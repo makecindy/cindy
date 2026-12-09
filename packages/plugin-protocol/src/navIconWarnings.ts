@@ -15,7 +15,20 @@ const unpainted = new Set(['mask', 'clippath', 'filter']);
 const shapes = new Set(['path', 'circle', 'rect', 'ellipse', 'polyline', 'polygon', 'text', 'tspan', 'line']);
 type Declared = { value: string; source: string };
 type Finding = { color: string; ratio: number; scheme: Scheme; source: string; origin: 'explicit' | 'currentColor' | 'default'; prop: string; text: boolean };
-const darkMedia = /\(\s*prefers-color-scheme\s*:\s*dark\s*\)/i;
+function mediaScheme(media: string): Scheme | undefined {
+  const match = /^\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)$/i.exec(media.trim());
+  return match?.[1].toLowerCase() as Scheme | undefined;
+}
+
+function ruleScope(sheet: Element, rule: postcss.Rule) {
+  const conditions: string[] = [];
+  const media = sheet.getAttribute('media')?.trim();
+  if (media && media.toLowerCase() !== 'all') conditions.push(media);
+  for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
+    if (p.type === 'atrule') conditions.push(p.name.toLowerCase() === 'media' ? p.params : '@' + p.name + ' ' + p.params);
+  }
+  return conditions;
+}
 
 function luminance(channels: number[]) {
   const [r, g, b] = channels.map(channel => {
@@ -45,7 +58,7 @@ function specificity(selector: string, el: Element): number {
 }
 
 function readRules(elements: Element[]) {
-  const rules: { selectors: string[]; scheme?: Scheme; prop: string; value: string; important: boolean }[] = [];
+  const rules: { selectors: string[]; schemes: Scheme[]; unconditional: boolean; prop: string; value: string; important: boolean }[] = [];
   let hasDark = false;
   for (const sheet of elements.filter(el => el.tagName === 'style')) {
     try {
@@ -53,16 +66,11 @@ function readRules(elements: Element[]) {
       root.walkDecls(decl => {
         const rule = decl.parent;
         if (rule?.type !== 'rule') return;
-        let scheme: Scheme | undefined;
-        for (let p = rule.parent; p; p = p.type === 'root' ? undefined : p.parent) {
-          if (p.type === 'atrule' && p.name.toLowerCase() === 'media') {
-            if (darkMedia.test(p.params)) scheme = 'dark';
-            else if (/prefers-color-scheme\s*:\s*light/i.test(p.params)) scheme = 'light';
-          }
-        }
-        hasDark ||= scheme === 'dark';
+        const conditions = ruleScope(sheet, rule);
+        const schemes = (['light', 'dark'] as const).filter(scheme => conditions.every(condition => !mediaScheme(condition) || mediaScheme(condition) === scheme));
+        hasDark ||= conditions.some(condition => mediaScheme(condition) === 'dark');
         if (paints.has(decl.prop) || opacities.has(decl.prop) || decl.prop.startsWith('--')) {
-          rules.push({ selectors: rule.selectors, scheme, prop: decl.prop, value: decl.value, important: !!decl.important });
+          rules.push({ selectors: rule.selectors, schemes, unconditional: !conditions.length, prop: decl.prop, value: decl.value, important: !!decl.important });
         }
       });
     } catch { continue; }
@@ -112,14 +120,14 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
       }
       let defaultStopPaint = false;
       for (const rule of rules) {
-        if (rule.scheme && rule.scheme !== scheme) continue;
+        if (!rule.schemes.includes(scheme)) continue;
         const score = Math.max(...rule.selectors.map(s => specificity(s, el)));
         if (score < 0) continue;
         const priority = score + (rule.important ? 10000 : 0);
         if (priority < (priorities.get(rule.prop) ?? -1)) continue;
         priorities.set(rule.prop, priority);
         computed.set(rule.prop, { value: rule.value, source: `样式规则 ${rule.selectors.join(', ')} 的 ${rule.prop}` });
-        if (rule.prop === 'stop-color') defaultStopPaint = !rule.scheme;
+        if (rule.prop === 'stop-color') defaultStopPaint = rule.unconditional;
       }
       const style = el.getAttribute('style');
       if (style) {
@@ -255,42 +263,85 @@ function readAnimation(declarations: [string, string][], keyframes: Set<string>)
 
 function animationWarning(elements: Element[], file: string): NavIconWarning | undefined {
   const keyframes = new Set<string>();
-  const blocks: [string, string][][] = [];
+  type Declaration = { prop: string; value: string; important: boolean };
+  type Block = { selectors: string[]; conditions: string[]; declarations: Declaration[] };
+  const blocks: Block[] = [];
+  const relevant = (prop: string) => /^(?:-(?:webkit|moz|o)-)?animation(?:-name|-duration|-iteration-count)?$/i.test(prop);
+  const declarationsOf = (nodes: postcss.ChildNode[]): Declaration[] => nodes.flatMap(node =>
+    node.type === 'decl' && relevant(node.prop) ? [{ prop: node.prop, value: node.value, important: !!node.important }] : []);
   for (const sheet of elements.filter(el => el.tagName === 'style')) {
     try {
       const root = postcss.parse(sheet.textContent ?? '');
       root.walkAtRules(keyframesRule, rule => { keyframes.add(rule.params.trim().replace(/^(['"])(.*)\1$/, '$2')); });
       root.walkRules(rule => {
         for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) if (p.type === 'atrule' && keyframesRule.test(p.name)) return;
-        blocks.push(rule.nodes.filter(node => node.type === 'decl').map(decl => [decl.prop, decl.value]));
+        const declarations = declarationsOf(rule.nodes);
+        if (declarations.length) blocks.push({ selectors: rule.selectors, conditions: ruleScope(sheet, rule), declarations });
       });
     } catch { continue; }
   }
-  for (const el of elements) {
-    const style = el.getAttribute('style');
-    if (!style) continue;
-    try {
-      const declarations: [string, string][] = [];
-      postcss.parse(style).walkDecls(decl => { declarations.push([decl.prop, decl.value]); });
-      blocks.push(declarations);
-    } catch { continue; }
-  }
   if (!keyframes.size) return;
-  const parsed = blocks.map(block => readAnimation(block, keyframes));
-  const anyDuration = Math.max(0, ...parsed.flatMap(lists => lists.durations ?? []));
-  const anyCount = Math.max(1, ...parsed.flatMap(lists => lists.counts ?? []));
-  const counts: number[] = [];
-  for (const lists of parsed) {
+  let maxCount = 0;
+  const complex = (selector: string) => selector !== '*' && selector !== ':root' && !/^(?:[a-z][\w-]*)?(?:[.#][\w-]+)*$/i.test(selector);
+  type Ranked = { priority: number; order: number; lists: AnimationLists };
+  let order = 0;
+  const rank = (declarations: Declaration[], score: number): Ranked[] => declarations.map(declaration => ({
+    priority: score + (declaration.important ? 10000 : 0), order: order++,
+    lists: readAnimation([[declaration.prop, declaration.value]], keyframes),
+  }));
+  const prepared = blocks.map(block => ({
+    ...block,
+    ranked: rank(block.declarations, 0),
+    extraScope: JSON.stringify(block.conditions.filter(condition => !mediaScheme(condition)).sort()),
+  }));
+  const record = (cascade: Ranked[]) => {
+    const lists: AnimationLists = {};
+    for (const entry of cascade.sort((a, b) => a.priority - b.priority || a.order - b.order)) Object.assign(lists, entry.lists);
     (lists.names ?? []).forEach((name, i) => {
       if (name === undefined || !keyframes.has(name)) return;
-      const duration = lists.durations ? lists.durations[i % lists.durations.length] : anyDuration;
-      const count = lists.counts ? lists.counts[i % lists.counts.length] : anyCount;
-      if (duration > 0 && count > 0) counts.push(count);
+      const duration = lists.durations ? lists.durations[i % lists.durations.length] : 0;
+      const count = lists.counts ? lists.counts[i % lists.counts.length] : 1;
+      if (duration > 0 && count > 0) maxCount = Math.max(maxCount, count);
     });
+  };
+  for (const scheme of ['light', 'dark'] as const) {
+    const active = prepared.filter(block => block.conditions.every(condition => !mediaScheme(condition) || mediaScheme(condition) === scheme));
+    const complexRules = new Map<string, Ranked[]>();
+    for (const block of active) {
+      for (const selector of block.selectors.filter(complex)) {
+        const key = JSON.stringify([selector, block.extraScope]);
+        const entries = complexRules.get(key) ?? [];
+        entries.push(...block.ranked);
+        complexRules.set(key, entries);
+      }
+    }
+    for (const entries of complexRules.values()) record(entries);
+    for (const el of elements) {
+      let inline: Ranked[] = [];
+      const style = el.getAttribute('style');
+      if (style) {
+        try { inline = rank(declarationsOf(postcss.parse(style).nodes), 1000); } catch { }
+      }
+      const base: Ranked[] = [...inline];
+      const conditional = new Map<string, Ranked[]>();
+      for (const block of active) {
+        const score = Math.max(...block.selectors.map(selector => specificity(selector, el)));
+        if (score < 0) continue;
+        const entries = block.ranked.map(entry => ({ ...entry, priority: entry.priority + score }));
+        if (block.extraScope === '[]') base.push(...entries);
+        else {
+          const scoped = conditional.get(block.extraScope) ?? [];
+          scoped.push(...entries);
+          conditional.set(block.extraScope, scoped);
+        }
+      }
+      record(base);
+      for (const entries of conditional.values()) record([...base, ...entries]);
+    }
   }
-  if (!counts.length) return;
-  const infinite = counts.includes(Infinity);
-  const playback = infinite ? '无限循环' : `播放 ${Math.max(...counts)} 次后停止`;
+  if (!maxCount) return;
+  const infinite = maxCount === Infinity;
+  const playback = infinite ? '无限循环' : `播放 ${maxCount} 次后停止`;
   return {
     code: 'NAV_ICON_ANIMATION', file, infinite,
     message: `${file} 含有 CSS 动画（${playback}）。导航图标会一直显示在侧栏，上架审核时会重点检查动画是否干扰使用。建议只在表示状态时使用动画，并在 @media (prefers-reduced-motion: reduce) 里停止动画。`,

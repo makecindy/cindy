@@ -194,5 +194,79 @@
       "已移除 animateTransform"
     ],
     "warnings": []
+  },
+  "gradient-sheet-media.svg": {
+    "ok": true,
+    "contains": [
+      "stop-color=\"black\""
+    ],
+    "absent": [
+      "stop-color=\"white\""
+    ],
+    "warnings": []
+  },
+  "css-animation-inline-infinite.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_ANIMATION"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_ANIMATION",
+        "infinite": true
+      }
+    ],
+    "messagesContain": [
+      "无限循环"
+    ]
+  },
+  "css-animation-inline-duration.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_ANIMATION"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_ANIMATION",
+        "infinite": false
+      }
+    ],
+    "messagesContain": [
+      "播放 2 次后停止"
+    ]
+  },
+  "css-animation-unrelated-duration.svg": {
+    "ok": true,
+    "warnings": []
+  },
+  "css-animation-important.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_ANIMATION"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_ANIMATION",
+        "infinite": false
+      }
+    ],
+    "messagesContain": [
+      "播放 3 次后停止"
+    ]
+  },
+  "css-animation-complex-selector.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_ANIMATION"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_ANIMATION",
+        "infinite": true
+      }
+    ],
+    "messagesContain": [
+      "无限循环"
+    ]
   }
 }
