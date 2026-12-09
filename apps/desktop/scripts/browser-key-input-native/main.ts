@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { BrowserWindow, session, webContents, type WebContents } from 'electron';
 import { RsbWebviewBackend } from '../../src/main/mcp-integrations/browser-backend/rsb-webview-backend.js';
 import { TabRegistry } from '../../src/main/rsb-browser-bridge/registry.js';
+import { runCdpCommands } from '../../../../packages/lizi-mcps/src/browser/cdp.js';
 
 export async function run(root: string) {
   const results: unknown[] = [];
@@ -37,7 +38,7 @@ export async function run(root: string) {
   };
   const act = (request: Parameters<typeof backend.call>[0]['request']) => call({ action: 'act', request });
   const read = async (label: string) => {
-    const state = await guest.executeJavaScript('({html:editor.innerHTML,text:editor.innerText,active:document.activeElement?.id,focused:document.hasFocus(),ul:document.querySelectorAll("ul>li").length,ol:document.querySelectorAll("ol>li").length,events})');
+    const state = await guest.executeJavaScript('({input:document.querySelector("input")?.value,html:editor.innerHTML,text:editor.innerText,active:document.activeElement?.id,focused:document.hasFocus(),ul:document.querySelectorAll("ul>li").length,ol:document.querySelectorAll("ol>li").length,events})');
     results.push({ label, state }); return state;
   };
   const reset = async (suffix = '') => { await guest.loadURL(url + suffix); };
@@ -56,6 +57,9 @@ export async function run(root: string) {
       assert.ok(ref, 'real accessibility snapshot textbox ref');
       await checkedAct({ kind: 'type', ref, text: 'First' });
       await checkedAct({ kind: 'press', ref, key });
+      await checkedAct({ kind: 'wait', fn: key === 'Enter'
+        ? '() => Boolean(document.querySelector("#editor > div"))'
+        : '() => Boolean(document.querySelector("#editor > br"))', timeoutMs: 3000 });
       await checkedAct({ kind: 'type', ref, text: 'Second', slowly: true });
       const state = await read(key);
       assert.equal(state.text.replace(/\n$/, ''), 'First\nSecond');
@@ -70,6 +74,7 @@ export async function run(root: string) {
       await checkedAct({ kind: 'click', selector: '#' + button });
       await checkedAct({ kind: 'press', selector: '#editor', key: 'End' });
       await checkedAct({ kind: 'press', selector: '#editor', key: 'Enter' });
+      await checkedAct({ kind: 'wait', selector: '#editor > ' + tag + ' > li:nth-child(2)', timeoutMs: 3000 });
       await checkedAct({ kind: 'type', selector: '#editor', text: 'Second', slowly: true });
       const state = await read(tag + '-two-items');
       assert.equal(state.html, '<' + tag + '><li>First</li><li>Second<br></li></' + tag + '>');
@@ -87,22 +92,20 @@ export async function run(root: string) {
     assert.equal(changedTarget.ok, false);
     assert.match(changedTarget.message ?? '', /changed the action target/);
     assert.equal((await read('replaced-key-target')).html, '<p>Original</p>');
-    await reset();
-    await checkedAct({ kind: 'type', selector: '#editor', text: 'First' });
-    const begin = await call({ action: 'recipeCommand', recipeCommand: { method: 'Cindy.begin' } });
-    const sessionId = (begin.data as { sessionId: string }).sessionId;
-    for (const [method, params] of [
-      ['Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', text: '\r' }],
-      ['Input.insertText', { text: 'Second' }],
-    ] as const) {
-      const result = await call({ action: 'recipeCommand', recipeCommand: { method, params, sessionId } });
-      assert.equal(result.ok, false);
-    assert.match(result.message ?? '', /not supported.*act/);
+    for (const [filter, field] of [['Anonymous editor', 'text'], ['Anonymous input', 'input']] as const) {
+      await reset();
+      const runtime = backend as unknown as Parameters<typeof runCdpCommands>[0];
+      const target = { targetId: 'anonymous-tab' };
+      const nodes = await runCdpCommands(runtime, target, [{ method: 'nodes', params: { filter } }]);
+      assert.equal(nodes.ok, true, JSON.stringify(nodes));
+      const listing = nodes.results[0]?.result as { nodes: string };
+      const node = Number(listing.nodes.match(/\[(\d+)\] textbox /)?.[1]);
+      assert.ok(node, 'public cdp nodes returned the anonymous textbox');
+      const typed = await runCdpCommands(runtime, target, [{ method: 'type', params: { node, text: 'CDP compatible' } }]);
+      results.push({ label: 'public-cdp-type-' + field, nodes, typed });
+      assert.equal(typed.ok, true, JSON.stringify(typed));
+      assert.equal((await read('cdp-readback-' + field))[field], 'CDP compatible');
     }
-    const dom = await call({ action: 'recipeCommand', recipeCommand: { method: 'DOM.getDocument', sessionId } });
-    assert.equal(dom.ok, true);
-    assert.equal((await read('unsupported-cdp-no-mutation')).html, 'First');
-    await call({ action: 'recipeCommand', recipeCommand: { method: 'Cindy.end', sessionId } });
     assert.equal(win.isVisible(), false);
     assert.equal(win.isFocused(), false);
   } finally {

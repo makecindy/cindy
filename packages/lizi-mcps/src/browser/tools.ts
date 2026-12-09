@@ -700,7 +700,6 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
       'status 返回实际浏览器模式; setBackend 仅在用户明确要求时切换并保存全局浏览器模式(内置 rsb-webview / 外置 external / 用户自己的浏览器 user-browser,即「我的浏览器」),会进入任务审批,不要因报错或断连自行切换,也不要在 shell 中自行启动 Playwright/Chrome。' +
       '只要页面上的文字时用 read:{action:"read",url} 或 pages:[…] 打开、等内容出现、返回可见文字后关闭;{action:"read",targetId} 读已打开的页面。' +
       '优先使用 snapshot 返回的 ref 执行 click/type/press,不要猜测 CSS selector。' +
-      '内置 rsb-webview 不支持 CDP 的 Input.dispatchKeyEvent/Input.insertText（含 cdp type）；用 act press/type，追加文字用 slowly:true，动作后读回验证。' +
       'act/open/navigate/upload 可带 afterSnapshot:{}，一次返回动作结果和精简快照；可用 selector 限定区域。' +
       '已经确定的连续几步用 action=batch + steps:[…] 一次做完(每步是本工具的一份普通参数,顺序执行,失败即停)。' +
       '注意:直接调用本工具时,wait/evaluate/saveResource 不是顶层 action(会报 INVALID_ARGS),它们只能作为 act 的 request.kind 子操作(配方 steps 里仅 wait/evaluate 是合法 DSL action,saveResource 在配方中同样不可用)。',

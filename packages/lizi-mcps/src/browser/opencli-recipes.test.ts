@@ -77,50 +77,6 @@ afterEach(() => {
 });
 
 describe("bundled OpenCLI recipes", () => {
-  it.each(['unsupported', 'transport-failed'])('handles native X input failure without masking errors (%s)', async mode => {
-    vi.useFakeTimers();
-    let text = '';
-    let sent = false;
-    const visible = { offsetParent: {}, getClientRects: () => [{}] };
-    const toast = { ...visible, textContent: 'Your post was sent', hasAttribute: () => false,
-      setAttribute: () => {}, querySelectorAll: () => [] };
-    const button = { ...visible, disabled: false, getAttribute: () => null, click: () => { sent = true; } };
-    const box = { ...visible, focus: () => {},
-      get innerText() { return text; }, get textContent() { return text; } };
-    const execCommand = vi.fn((_command: string, _ui: boolean, value: string) => { text = value; return true; });
-    const document = {
-      execCommand,
-      querySelector: (selector: string) => selector.includes('tweetTextarea') ? box : null,
-      querySelectorAll: (selector: string) => selector.includes('tweetTextarea') ? [box]
-        : selector.includes('tweetButton') ? [button] : selector.includes('alert') && sent ? [toast] : [],
-    };
-    const message = mode === 'unsupported'
-      ? 'CDP keyboard input is not supported by rsb-webview; use act press or act type and read back the result'
-      : 'embedded browser control generation was replaced';
-    const nativeType = vi.fn(async () => { throw new Error(message); });
-    const page = { goto: async () => {}, wait: async () => {}, nativeType,
-      evaluate: async (js: string) => runInNewContext(js, {
-        document, window: { location: { origin: 'https://x.com' } }, URL, setTimeout,
-      }),
-    } as unknown as IPage;
-    const running = executeAdapter('twitter/post', { text: 'Anonymous input fixture' }, page);
-    const checked = running.then(value => ({ value, error: undefined }), error => ({ value: undefined, error }));
-    await vi.runAllTimersAsync();
-    const outcome = await checked;
-    expect(nativeType).toHaveBeenCalledWith('Anonymous input fixture');
-    if (mode === 'unsupported') {
-      expect(outcome.error).toBeUndefined();
-      expect(outcome.value).toMatchObject([{ status: 'success', text: 'Anonymous input fixture' }]);
-      expect(execCommand).toHaveBeenCalledWith('insertText', false, 'Anonymous input fixture');
-      expect(text).toBe('Anonymous input fixture');
-      expect(sent).toBe(true);
-    } else {
-      expect(outcome.error?.message).toContain(message);
-      expect(execCommand).not.toHaveBeenCalled();
-      expect(sent).toBe(false);
-    }
-  });
-
   it.each(['ready', 'fallback-mp4', 'fallback-mov', 'rejected', 'timeout', 'image'])(
     'publishes X attachments only after processing succeeds (%s)', async mode => {
       vi.useFakeTimers();

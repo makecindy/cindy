@@ -108,7 +108,7 @@ afterEach(() => {
 });
 
 describe('RsbWebviewBackend — bundled recipe sessions', () => {
-  it('rejects raw CDP keyboard input before transport and binds native key events to the guest', async () => {
+  it('preserves existing CDP input transport and binds native key events to the guest', async () => {
     const wc = fakeWc();
     const send = vi.fn(async (_method: string) => ({}));
     const events: Array<{ type: string; keyCode: string; modifiers?: string[] }> = [];
@@ -131,8 +131,8 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
       const sessionId = (begin.data as { sessionId: string }).sessionId;
       for (const method of ['Input.dispatchKeyEvent', 'Input.insertText']) {
         const reply = await backend.call({ action: 'recipeCommand', targetId: 't', recipeCommand: { method, sessionId, params: { key: 'Enter', text: 'text' } } });
-        expect(reply).toMatchObject({ ok: false, message: expect.stringMatching(/not supported.*act/) });
-        expect(send.mock.calls.some(([sent]) => sent === method)).toBe(false);
+        expect(reply.ok).toBe(true);
+        expect(send.mock.calls.some(([sent]) => sent === method)).toBe(true);
       }
       const reply = await backend.call({ action: 'act', targetId: 't', request: { kind: 'press', key: 'Shift+Enter' } });
       expect(reply.ok).toBe(true);
