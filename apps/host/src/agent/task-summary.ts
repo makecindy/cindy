@@ -18,7 +18,13 @@ export interface HostTaskSummaryDeps {
   publish(event: Record<string, unknown>): void;
 }
 
-export function createHostTaskSummary(deps: HostTaskSummaryDeps): SessionTaskSummaryCore {
+export interface HostTaskSummary extends SessionTaskSummaryCore {
+  turnDone(sessionId: string): Promise<void>;
+  pinned(sessionId: string): void;
+  sessionsListed(): Promise<void>;
+}
+
+export function createHostTaskSummary(deps: HostTaskSummaryDeps): HostTaskSummary {
   function captureScope(): TaskSummaryScope | null {
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot) return null;
@@ -35,7 +41,7 @@ export function createHostTaskSummary(deps: HostTaskSummaryDeps): SessionTaskSum
     };
   }
 
-  return createSessionTaskSummaryCore({
+  const core = createSessionTaskSummaryCore({
     captureScope,
     readAuxiliaryChain: () => {
       const review = deps.getAutoReview();
@@ -61,4 +67,11 @@ export function createHostTaskSummary(deps: HostTaskSummaryDeps): SessionTaskSum
       return maker ? maker.oneShot(agentKind, prompt, request) : '';
     },
   });
+
+  return {
+    ...core,
+    turnDone: sessionId => core.maybeGenerate(sessionId, { force: true }),
+    pinned: sessionId => { void core.maybeGenerate(sessionId, { force: true }); },
+    sessionsListed: () => core.backfill(),
+  };
 }

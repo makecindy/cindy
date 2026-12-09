@@ -527,6 +527,7 @@ import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/
 import { runOwnerLocationPicker } from './owner-location-picker.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createHostGitWatchClient } from './host-git-watch';
+import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
 import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
 import { registerHostTerminalLifecycle, registerHostTerminalClient } from './terminal/hostTerminalClient.js';
@@ -1725,6 +1726,13 @@ function installHostClientMode(): boolean {
   });
   hostManagementIpcProxy = ipcProxy;
   const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
+  const pinnedCardMode = createPinnedCardModeRelay({
+    send: async enabled => {
+      const entry = findHostIpcEntry(SET_PINNED_CARD_SUMMARIES_CHANNEL);
+      if (!entry) throw new Error('Pinned card summaries entry is not registered');
+      return ipcProxy.invoke(entry, [enabled]);
+    },
+  });
   const forwardSkillhubRefresh = (
     channel: typeof SKILLHUB_LOCAL_STATE_CHANGED | 'skillhub:usage-analytics-refreshed',
     ownerStamp: unknown,
@@ -1752,6 +1760,10 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
+      if (entry.channel === SET_PINNED_CARD_SUMMARIES_CHANNEL) {
+        pinnedCardMode.remember(args[0]);
+        return ipcProxy.invoke(entry, args, document);
+      }
       if (entry.channel === 'billing:open-subscription-portal') {
         return openHostBillingPortal({
           request: () => ipcProxy.invoke(entry, args, document),
@@ -2062,6 +2074,7 @@ function installHostClientMode(): boolean {
       if (!signal.aborted) {
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
         await applyHostAuthStateImpl(auth);
+        await pinnedCardMode.replay();
         if (!ownerWillChange && auth.dataOwnerId !== null) {
           void ghostsSync?.refresh().catch(() => undefined);
           void ghostMirrors?.refresh({ broadcast: true }).catch(() => undefined);

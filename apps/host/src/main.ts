@@ -2235,7 +2235,7 @@ const touchUserSend = createHostTouchUserSend({
 });
 const inputQueue = createInputQueue({
   memoryReceipts,
-  onTurnDone: (id: string) => hostTaskSummary.maybeGenerate(id, { force: true }),
+  onTurnDone: hostTaskSummary.turnDone,
   beforeProfileReopen: () => {
     const ownerId = getActiveAppSession().dataOwnerId;
     if (makerMemory && ownerId) refreshHostMakerMemorySettings(makerMemory, profileDir, ownerId);
@@ -3696,7 +3696,7 @@ const serverDeps = {
   },
   listSessions: async (body?: Record<string, unknown>) => {
     if (!sessionStorage) return [];
-    void hostTaskSummary.backfill();
+    void hostTaskSummary.sessionsListed();
     return readHostSessionList(getDbClient().drizzle, body);
   },
   readProjectInfo,
@@ -3748,7 +3748,7 @@ const serverDeps = {
       persistSessionFields: (sessionId, patch) => runtimeSelection.persistSessionFields(sessionId, patch),
       move: sessionMove.move,
       onManualTitleWrite: sessionId => hostAutoTitle.markManuallyRenamed(sessionId),
-      onPinned: sessionId => { void hostTaskSummary.maybeGenerate(sessionId, { force: true }); },
+      onPinned: hostTaskSummary.pinned,
       onSoftDelete: async (sessionId, owner) => {
         await inputQueue.disposeSession(sessionId, { deleted: true });
         if (getCurrentDbClientSnapshot() !== owner) return;

@@ -16,6 +16,8 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createInputQueue } from './input-queue.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostTaskSummary } from './task-summary.ts';
+import { createPinnedCardModeRelay } from '../../../desktop/src/main/hostPinnedCardModeRelay.ts';
+import { sessionTaskSummaryIpcBindings } from '../ipc-bindings/session-task-summary.ts';
 
 async function waitFor(predicate, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs;
@@ -96,18 +98,19 @@ async function fixture(t) {
     agentCalls.push(agentKind);
     return '会话模型写的摘要';
   } };
-  const summary = createHostTaskSummary({
+  const startHost = () => createHostTaskSummary({
     getAutoReview: () => autoReview,
     getMaker: () => maker,
     profileHoldReason: () => held,
     profileHoldGeneration: () => holdGeneration,
     publish: event => events.push(event),
   });
+  const summary = startHost();
 
-  async function seedPinned(database, id) {
+  async function seedPinned(database, id, extra = {}) {
     await database.drizzle.insert(sessions).values({
       id, title: '置顶任务', workingDir: root, agentKind: 'cc', model: 'claude-fable-5-2',
-      status: 'active', createdAt: 1000, updatedAt: Date.now(), pinnedAt: 2000,
+      status: 'active', createdAt: 1000, updatedAt: Date.now(), pinnedAt: 2000, ...extra,
     });
     await database.drizzle.insert(messages).values({
       id: `${id}-u`, clientId: `${id}-u`, sessionId: id, role: 'user', content: JSON.stringify('检查置顶卡片'), createdAt: 3000,
@@ -120,15 +123,20 @@ async function fixture(t) {
   const summaryEvents = id => events.filter(e => e.type === 'session_changed' && e.sessionId === id && typeof e.patch?.summary === 'string');
 
   return {
-    root, ownerA, ownerB, summary, events, dispatches, summaryEvents, seedPinned, summaryOf,
+    root, ownerA, ownerB, summary, startHost, events, dispatches, summaryEvents, seedPinned, summaryOf,
     maxActive: () => maxActive, agentCalls,
     setChainSource: source => { chainSource = source; },
     setRouteDisabled: value => { routeDisabled = value; },
     setAnswer: fn => { answer = fn; },
     setHeld: reason => { held = reason; holdGeneration += 1; },
+    releaseHold: () => { held = null; holdGeneration += 1; },
     switchToOwnerB: () => {
       commitVolatileAppSession('cloud', 'owner-b', true);
       setCurrentDbClient(ownerB.database, 'owner-b');
+    },
+    switchToOwnerA: () => {
+      commitVolatileAppSession('cloud', 'owner-a', true);
+      setCurrentDbClient(ownerA.database, 'owner-a');
     },
   };
 }
@@ -228,7 +236,7 @@ for (const failure of ['rejecting utility', 'throwing trigger', 'rejecting trigg
         triggered.push(id);
         if (failure === 'throwing trigger') throw new Error('trigger threw');
         if (failure === 'rejecting trigger') return Promise.reject(new Error('trigger rejected'));
-        return f.summary.maybeGenerate(id, { force: true });
+        return f.summary.turnDone(id);
       },
     });
     t.after(async () => { await queue.dispose(); });
@@ -241,3 +249,105 @@ for (const failure of ['rejecting utility', 'throwing trigger', 'rejecting trigg
     assert.equal(await f.summaryOf(f.ownerA.database, 'p4'), null);
   });
 }
+
+test('listing tasks backfills each opened account database once, again after reopening it, and never on later lists', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  await f.seedPinned(f.ownerA.database, 'b1');
+  await f.seedPinned(f.ownerA.database, 'b2');
+  await f.seedPinned(f.ownerB.database, 'b3');
+  f.setAnswer(async (_prompt, opts) => (opts.sessionId === 'b2' ? { ok: false } : { ok: true, text: `摘要 ${opts.sessionId}` }));
+  f.summary.setPinnedSectionCardMode(true);
+  await waitFor(async () => f.dispatches.length === 2 && (await f.summaryOf(f.ownerA.database, 'b1')) === '摘要 b1');
+  await f.summary.sessionsListed();
+  await f.summary.sessionsListed();
+  assert.deepEqual([...f.dispatches].sort(), ['b1', 'b2']);
+
+  f.switchToOwnerB();
+  await f.summary.sessionsListed();
+  await f.summary.sessionsListed();
+  assert.deepEqual(f.dispatches.slice(2), ['b3']);
+  assert.equal(await f.summaryOf(f.ownerB.database, 'b3'), '摘要 b3');
+
+  f.switchToOwnerA();
+  await f.summary.sessionsListed();
+  assert.deepEqual(f.dispatches.slice(3), ['b2']);
+  assert.equal(await f.summaryOf(f.ownerA.database, 'b2'), null);
+});
+
+test('a backfill stops before the next task once the account changes', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  f.summary.setPinnedSectionCardMode(true);
+  await f.summary.sessionsListed();
+  await f.seedPinned(f.ownerB.database, 'r1');
+  await f.seedPinned(f.ownerB.database, 'r2');
+  await f.seedPinned(f.ownerA.database, 'r2');
+  const pending = gate();
+  f.setAnswer(async () => { await pending.promise; return { ok: true, text: '切换前的摘要' }; });
+  f.switchToOwnerB();
+  const run = f.summary.sessionsListed();
+  await waitFor(() => f.dispatches.length === 1);
+  f.switchToOwnerA();
+  pending.release();
+  await run;
+  assert.deepEqual(f.dispatches, ['r1']);
+  assert.equal(await f.summaryOf(f.ownerB.database, 'r1'), null);
+  assert.equal(await f.summaryOf(f.ownerA.database, 'r2'), null);
+});
+
+test('a hold raised and released while a summary is in flight still drops the result', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  f.summary.setPinnedSectionCardMode(true);
+  await f.summary.sessionsListed();
+  await f.seedPinned(f.ownerA.database, 'h1');
+  const pending = gate();
+  f.setAnswer(async () => { await pending.promise; return { ok: true, text: '暂停前的摘要' }; });
+  const run = f.summary.turnDone('h1');
+  await waitFor(() => f.dispatches.length === 1);
+  f.setHeld('profile-switch');
+  f.releaseHold();
+  pending.release();
+  await run;
+  assert.equal(await f.summaryOf(f.ownerA.database, 'h1'), null);
+  assert.deepEqual(f.summaryEvents('h1'), []);
+});
+
+test('every turn end asks for a fresh summary, even right after the previous one', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  f.summary.setPinnedSectionCardMode(true);
+  await f.summary.sessionsListed();
+  await f.seedPinned(f.ownerA.database, 'd1');
+  let round = 0;
+  f.setAnswer(async () => ({ ok: true, text: `第 ${++round} 次摘要` }));
+  await f.summary.turnDone('d1');
+  await f.summary.turnDone('d1');
+  assert.deepEqual(f.dispatches, ['d1', 'd1']);
+  assert.equal(await f.summaryOf(f.ownerA.database, 'd1'), '第 2 次摘要');
+});
+
+test('after the Host restarts, the card mode the window chose is sent again and a turn end keeps the existing summary', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  await f.seedPinned(f.ownerA.database, 'k1', { summary: '已有摘要' });
+  f.setAnswer(async () => ({ ok: false }));
+  let host = f.summary;
+  const sent = [];
+  const relay = createPinnedCardModeRelay({
+    send: async enabled => {
+      sent.push(enabled);
+      const bindings = sessionTaskSummaryIpcBindings({ setPinnedSectionCardMode: value => host.setPinnedSectionCardMode(value) });
+      bindings['local-db:sessions:set-pinned-card-summaries']([enabled]);
+    },
+  });
+  await relay.replay();
+  assert.deepEqual(sent, []);
+  relay.remember(true);
+  await relay.replay();
+  await host.sessionsListed();
+
+  host = f.startHost();
+  await relay.replay();
+  await host.sessionsListed();
+  await host.turnDone('k1');
+
+  assert.deepEqual(sent, [true, true]);
+  assert.equal(await f.summaryOf(f.ownerA.database, 'k1'), '已有摘要');
+});
