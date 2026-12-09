@@ -60,6 +60,7 @@ describe('private MCP App server revisions', () => {
       uri: 'ui://form', mimeType: 'text/html;profile=mcp-app', text: '<html>form</html>',
     }] } });
     const current = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
       owner: () => owner,
       config: () => ({ ...config, generation }),
       revisionKey: () => key,
@@ -85,6 +86,7 @@ describe('private MCP App server revisions', () => {
       uri: 'ui://form', mimeType: 'text/html;profile=mcp-app', text: '<html>form</html>',
     }] } });
     const current = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
       owner: () => owner,
       config: () => ({ ...config, generation: 3 }),
       revisionKey: () => key,
@@ -119,6 +121,7 @@ describe('private MCP App server revisions', () => {
     }] } });
     const closeOld = vi.spyOn(oldConnection, 'close');
     const current = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
       owner: () => owner,
       config: () => ({ ...config, generation }),
       revisionKey: () => key,
