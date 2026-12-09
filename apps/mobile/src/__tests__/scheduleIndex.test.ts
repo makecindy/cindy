@@ -8,7 +8,6 @@ import {
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
   invalidateScheduleIndexForDevice,
-  invalidateScheduleIndexForExplicitRefresh,
   invalidateScheduleIndexesAfterLinkRecovery,
   loadDeviceSessionScheduleIndex,
   loadLightweightSessionScheduleIndex,
@@ -1164,19 +1163,26 @@ it('flushes coalesced refreshes and bypasses throttle TTL on explicit refresh wi
     expect(invoke).toHaveBeenCalledTimes(2);
 
     await vi.advanceTimersByTimeAsync(2_000);
-    invalidateScheduleIndexForExplicitRefresh('dev-explicit');
-    const settled = await Promise.all(pending);
+    const explicit = loadDeviceSessionScheduleIndex('dev-explicit', invoke as unknown as RemoteInvoke, () => true, {
+      run: limiterRuns, explicitRefresh: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
     expect(invoke).toHaveBeenCalledTimes(4);
+    const settled = await Promise.all([...pending, explicit]);
     expect(limiterCallCount).toBe(2);
     expect(maxLimiterSlots).toBe(1);
+    expect(settled.every(index => index === settled[0])).toBe(true);
     expect(settled[0]?.get('task-1')?.unreadRunIds).toEqual(['run-2']);
 
     await vi.advanceTimersByTimeAsync(1_000);
-    invalidateScheduleIndexForExplicitRefresh('dev-explicit');
-    const refreshed = await loadDeviceSessionScheduleIndex('dev-explicit', invoke as unknown as RemoteInvoke, () => true, { run: limiterRuns });
+    const refreshed = await loadDeviceSessionScheduleIndex('dev-explicit', invoke as unknown as RemoteInvoke, () => true, {
+      run: limiterRuns, explicitRefresh: true,
+    });
     expect(invoke).toHaveBeenCalledTimes(6);
     expect(limiterCallCount).toBe(3);
     expect(refreshed.get('task-1')?.unreadRunIds).toEqual(['run-3']);
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    expect(invoke).toHaveBeenCalledTimes(6);
   } finally {
     resetScheduleIndexThrottleForTesting();
     vi.useRealTimers();

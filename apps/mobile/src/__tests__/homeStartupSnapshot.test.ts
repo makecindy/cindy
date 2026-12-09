@@ -88,6 +88,7 @@ async function boot(preferencesReady = true) {
   const setDisplayOrderSeed = vi.fn();
   const hydrateRemoteProjectAliases = vi.fn();
   const loadHomeRef = ref<() => void>(noop);
+  const refreshDeviceScheduleIndex = vi.fn();
   const bindings = {
     ...presence, ...sync, ...cache, remoteSessionStore, startBoundedStartupRead, withTransientRemoteRetry,
     runIndependentSnapshotReads, toDeviceListItems, observeDirectoryBudgetExpiry, isSharedTaskPeer,
@@ -99,7 +100,7 @@ async function boot(preferencesReady = true) {
     screenFocusedRef: ref(true), devicesRef: ref([]), deviceRosterStateRef: ref('none'),
     homeDeviceRosterPublisher: new HomeDeviceRosterPublisher(), selectedDeviceIdRef: ref(null),
     homeCacheDirectoryRef: ref('waiting'), pendingHomeCacheRestoreRef: ref(null), lastSyncedAtRef: ref(null),
-    homeFullReloadOnFocusRef: ref(null), syncInFlightRef: ref(null), syncQueuedRef: ref(null), loadHomeRef,
+    homeFullReloadOnFocusRef: ref(null), syncInFlightRef: ref(null), syncQueuedRef: ref(null), loadHomeRef, refreshDeviceScheduleIndex,
     presenceFreshnessRef: ref(presence.createPresenceFreshnessTracker()), revokedDevices,
     revokedDevicesStore: { getSnapshot: () => revokedDevices }, readDeviceList, invoke,
     reconcileDeviceViews: (devices: unknown) => ({ devices }), clearDirectoryBudget: noop,
@@ -130,7 +131,7 @@ async function boot(preferencesReady = true) {
   const cancel = startup();
   const finishPreferences = () => { bindings.homeViewPreferencesHydrated = true; mount().startSilentHomeSync(); };
   return { directory, owner, route, rosterVersionRef, directoryBudgetRef, revokedDevices, invoke, readDeviceList,
-    finishPreferences, hydrateRemoteProjectAliases, commitDisplayOrder,
+    finishPreferences, hydrateRemoteProjectAliases, commitDisplayOrder, refreshDeviceScheduleIndex,
     setDisplayOrderSeed, cancel, loadHome, deliver: () => read.resolve(original),
     finish: (rows = [row('new-a', 'a')]) => list.resolve(rows) };
 }
@@ -154,6 +155,21 @@ async function checkRows(ids: string[]) {
   expect(saved(JSON.parse(disk.get(key)!).devices)).toEqual(ids);
   expect(saved((await cache.getCachedHomeListState(user)).devices)).toEqual(ids);
 }
+
+it('keeps a queued explicit schedule refresh when silent sync overlaps a late Home snapshot', async () => {
+  const app = await boot();
+  await advance(2000);
+  void app.loadHome({ visible: true, explicitScheduleRefresh: true });
+  void app.loadHome();
+  app.deliver();
+  await advance();
+  app.finish();
+  await advance();
+  expect(app.readDeviceList).toHaveBeenCalledTimes(2);
+  expect(app.refreshDeviceScheduleIndex).toHaveBeenCalledTimes(1);
+  expect(app.refreshDeviceScheduleIndex).toHaveBeenCalledWith('a', ['new-a'], expect.objectContaining({ explicitRefresh: true }));
+  await checkRows(['new-a', 'old-b']);
+});
 
 it.each(['early', 'during', 'after', 'persisted', 'queued', 'preferences'])('restores only unrefreshed Home rows (%s)', async timing => {
   const app = await boot(timing !== 'preferences');

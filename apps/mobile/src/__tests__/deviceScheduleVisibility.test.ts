@@ -15,8 +15,10 @@ import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { readHomeSessionList } from '@/session/homeDeviceSync';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
+import { createRemoteSyncRunner } from '@/device-link/remoteSyncTask';
 
-const source = ts.createSourceFile('screen.tsx', readFileSync('app/devices/[deviceId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const screen = readFileSync('app/devices/[deviceId].tsx', 'utf8');
+const source = ts.createSourceFile('screen.tsx', screen, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let effectSource = '';
 let dependencies: string[] = [];
 let syncSource = '';
@@ -35,7 +37,7 @@ function visit(node: ts.Node) {
 visit(source);
 const runSessionSync = new Function('bindings', ts.transpile(`
   const { deviceId, deviceName, getMobileAuthOwner, isMobileAuthOwnerCurrent, listQueryScope,
-    listQueryScopeRef, setLoading, setError, remoteSessionStore, withTransientRemoteRetry, subscribe,
+    listQueryScopeRef, scheduleRefreshRequestRef, setLoading, setError, remoteSessionStore, withTransientRemoteRetry, subscribe,
     getSubscriptionIdentity, invoke, LIST_LIMIT, requestedListFilter, readHomeSessionList, readTeammateTasks,
     remoteScheduleEventStore, invalidateOfflineScheduleIndexFailureFor, loadSharedSessionScheduleIndex,
     maker, canLoadScheduleIndex, includeScheduleHistory, setLastSyncedAt, setSyncedListQueryScope,
@@ -90,7 +92,7 @@ it.each([
   try {
     await runSessionSync({
       deviceId, deviceName: 'Studio', getMobileAuthOwner, isMobileAuthOwnerCurrent, listQueryScope,
-      listQueryScopeRef: { current: listQueryScope }, setLoading: vi.fn(), setError,
+      listQueryScopeRef: { current: listQueryScope }, scheduleRefreshRequestRef: { current: null }, setLoading: vi.fn(), setError,
       remoteSessionStore: { ...remoteSessionStore, requestReseed: reseed },
       withTransientRemoteRetry: (operation: () => unknown) => operation(),
       subscribe: async () => {},
@@ -161,6 +163,71 @@ it.each(['blur', 'background'] as const)('reloads a cancelled first index after 
   run();
   await Promise.all(pending);
   expect(list).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])('consumes pull-refresh intent only in the current list scope (superseded=%s)', async (superseded) => {
+  vi.useFakeTimers();
+  let queued: Promise<unknown> | undefined;
+  try {
+    const deviceId = 'device-refresh';
+    const listQueryScope = { deviceId, filter: 'all', includeScheduleHistory: true };
+    const listQueryScopeRef = { current: listQueryScope };
+    const listSides = vi.fn(async () => ({ runs: [] }));
+    const maker = { schedule: { list: async () => [], listSidebarIndexRuns: listSides } } as unknown as Pick<MobileMakerTransport, 'schedule'>;
+    await loadSharedSessionScheduleIndex(deviceId, maker, undefined, { includeHistory: true });
+    let finishList!: (rows: unknown[]) => void;
+    const list = new Promise<unknown[]>(resolve => { finishList = resolve; });
+    const invoke = vi.fn().mockReturnValueOnce(list).mockResolvedValue([]);
+    const setScheduleIndex = vi.fn();
+    const loads: ReturnType<typeof loadSharedSessionScheduleIndex>[] = [];
+    const bindings = {
+      deviceId, deviceName: 'Mac', maker, listQueryScope, listQueryScopeRef, invoke, setScheduleIndex,
+      scheduleRefreshRequestRef: { current: null }, getMobileAuthOwner, isMobileAuthOwnerCurrent,
+      useCallback: (fn: unknown) => fn,
+      useRemoteSyncTask: (task: () => Promise<void>) => createRemoteSyncRunner(task).run,
+      withTransientRemoteRetry: (task: () => Promise<unknown>) => task(),
+      loadSharedSessionScheduleIndex: (...args: Parameters<typeof loadSharedSessionScheduleIndex>) => {
+        const load = loadSharedSessionScheduleIndex(...args);
+        loads.push(load);
+        return load;
+      },
+      canLoadScheduleIndex: () => true, LIST_LIMIT: 30, includeScheduleHistory: true, requestedListFilter: 'all',
+      subscribe: async () => undefined, isCurrentSessionScheduleIndex, readHomeSessionList, getSubscriptionIdentity: () => 1,
+      readTeammateTasks: ({ sessions }: { sessions: unknown[] }) => sessions,
+      remoteSessionStore: {
+        captureDeviceSessionListMutationEpoch: () => 0, isDeviceSessionListMutationEpochCurrent: () => true,
+        getHomeSessions: () => [], setDeviceSessions: vi.fn(),
+      },
+      remoteScheduleEventStore: { clearDeviceMirrorInvalidation: vi.fn() },
+      invalidateOfflineScheduleIndexFailureFor: vi.fn(), setLoading: vi.fn(), setError: vi.fn(),
+      setLastSyncedAt: vi.fn(), setSyncedListQueryScope: vi.fn(), formatRemoteError: (error: unknown) => { throw error; },
+    };
+    const body = screen.slice(screen.indexOf('const syncSessions = useCallback('), screen.indexOf('  useEffect(() => {\n    const unregisterReseed'));
+    const { loadSessions, refreshSessions } = new Function(...Object.keys(bindings), ts.transpile(`${body}\nreturn { loadSessions, refreshSessions };`))(...Object.values(bindings));
+    const refreshed = refreshSessions();
+    await Promise.resolve();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    void loadSessions();
+    noteScheduleEventInIndexCache(deviceId, { invalidate: true, sessionId: 'task', scheduleListChanged: false });
+    queued = loadSharedSessionScheduleIndex(deviceId, maker, undefined, { includeHistory: true });
+    void queued.catch(() => undefined);
+    expect(listSides).toHaveBeenCalledTimes(1);
+    if (superseded) listQueryScopeRef.current = { ...listQueryScope, filter: 'archived' };
+    finishList([]);
+    await refreshed;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listSides).toHaveBeenCalledTimes(superseded ? 1 : 2);
+    if (superseded) expect(setScheduleIndex).not.toHaveBeenCalled();
+    else {
+      await Promise.all([queued, ...loads]);
+      expect(setScheduleIndex).toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(SCHEDULE_INDEX_EVENT_COALESCE_MS);
+    expect(listSides).toHaveBeenCalledTimes(2);
+  } finally {
+    resetScheduleIndexThrottleForTesting();
+    vi.useRealTimers();
+  }
 });
 
 it.each([false, true])('applies a fresh recovery read from the queued history refresh, but not an invalidated response (invalidated=%s)', async (invalidated) => {
