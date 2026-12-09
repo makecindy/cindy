@@ -1,0 +1,9 @@
+{
+  "maker:mcp:custom:create": "de8a47b69f27ba2b",
+  "maker:mcp:custom:delete": "0a0492751c72f76e",
+  "maker:mcp:custom:list": "42ce8f4cf4b3659d",
+  "maker:mcp:custom:refresh": "7f31829b2d0b5f7b",
+  "maker:mcp:custom:update": "f881acb4fc3c86e6",
+  "maker:mcp:duplicates:choose": "b98525e6b15e8015",
+  "maker:mcp:duplicates:list": "455e596978b9d85d"
+}

@@ -6,6 +6,7 @@ const resetDraftWorkspaceTargets = vi.fn();
 vi.mock('@/lib/composerDraftStore', () => ({
   saveDraft: (...args: unknown[]) => saveDraft(...args),
   plainTextToTiptapDoc: (text: string) => ({ type: 'doc', plain: text }),
+  clearComposerVoiceDictation: vi.fn(),
 }));
 
 vi.mock('@/state/newMakerDraft', () => ({

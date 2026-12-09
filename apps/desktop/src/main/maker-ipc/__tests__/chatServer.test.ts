@@ -4346,6 +4346,48 @@ describe('Chat Server result delivery and refresh', () => {
     expect(JSON.stringify(failures)).not.toContain('private preparation details');
   });
 
+  it.each([
+    ['conversation', 'complete'],
+    ['work', 'fail'],
+    ['talk', 'fail'],
+  ] as const)('explains an unsupported read-only engine and settles %s with %s', async (kind, action) => {
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    deps.ensureLane = vi.fn(async () => ({ ok: false as const, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' as const, message: 'engine detail' }));
+    deps.onStepSettled = vi.fn();
+    if (kind !== 'conversation') {
+      const planId = '70000000-0000-4000-8000-000000000001';
+      const plan = { id: planId, kind, revision: 1, source_message_id: execution.source_message_id,
+        request_text: 'Read the project', organizer_id: botId, creator_id: selfId, status: 'running', current_step: 0,
+        steps: [{ position: 0, botId, botName: 'Bot', task: 'Read', status: 'running' }],
+        created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+      fixture.handle.mockImplementation((route, _method, body) => {
+        if (body?.action === 'fail') plan.status = 'waiting';
+        if (route === '/executions/claim') {
+          const next = claimed ? null : { ...execution, plan_id: planId, plan_step: 0 };
+          claimed = true;
+          return { body: { execution: next } };
+        }
+        if (route.includes('/plans')) return { body: [plan] };
+        return response(route);
+      });
+    }
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deps.dispatch).not.toHaveBeenCalled();
+    const notices = fixture.handle.mock.calls.filter(([route, method, body]) => route === `/conversations/${roomId}/messages` && method === 'POST'
+      && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice'));
+    expect(notices).toHaveLength(1);
+    expect(notices[0][2]).toMatchObject({
+      operationId: `capability:${execution.id}:${execution.epoch}:READ_ONLY_ENGINE_UNSUPPORTED`,
+      content: [{ type: 'card', namespace: 'cindy.capability-notice', data: { code: 'READ_ONLY_ENGINE_UNSUPPORTED' } }],
+    });
+    const settlements = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail' || body?.action === 'complete');
+    expect(settlements.map(([, , body]) => body.action)).toEqual([action]);
+    expect(JSON.stringify(settlements)).not.toContain('engine detail');
+    if (kind !== 'conversation') {
+      expect(deps.onStepSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: 'failed', planDone: false }), undefined);
+    }
+  });
+
   it.each(['failure', 'success'] as const)('starts attachment downloads only after lane preparation: %s', async (outcome) => {
     fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
     const files = Array.from({ length: 12 }, (_, n) => ({ type: 'media', mediaId: `60000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`, caption: `f${n}.pdf` }));

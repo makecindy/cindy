@@ -194,6 +194,7 @@ export type MessageSourceSender =
       groupThread?: MessageSourceGroupThread;
       groupRequest?: MessageSourceGroupRequest;
       pluginReply?: MessageSourcePluginReply;
+      replyUnavailable?: true;
     }
   | { kind: 'plugin'; pluginId: string; name?: string; relay?: MessageSourcePluginRelay }
   | { kind: 'shared-member'; memberId: string; name?: string };
@@ -410,6 +411,7 @@ export function messageSourceSenderFromMeta(meta: unknown): MessageSourceSender 
       ...(sessionId ? { sessionId } : {}),
       ...(title ? { title } : {}),
       ...(botId ? { botId, ...(botName ? { botName } : {}) } : {}),
+      ...(origin.replyUnavailable === true ? { replyUnavailable: true as const } : {}),
     };
   }
   const author = asRecord(record.sharedTaskAuthor);
@@ -563,6 +565,9 @@ export function buildMessageSourceReplyHint(
   if (!sender || sender.kind !== 'session' || !sender.sessionId || !hint
     || sender.groupThread || sender.groupRequest) return null;
   const remote = isCrossDeviceSourceSessionId(sender.sessionId);
+  if (remote && sender.replyUnavailable) {
+    return '发来这条消息的电脑没有允许其他电脑控制它，回复发不过去；把结果留在当前任务里，对方会来读取。';
+  }
   if (remote && !hint.supportsRemote) {
     return '需要回复时，当前任务不能直接给另一台电脑上的这个任务发消息。';
   }
@@ -583,4 +588,13 @@ export function buildClientDeviceNote(
   const deviceRef = formatSourceRef(device.name, 'device_id', device.deviceId);
   const hostRef = formatSourceRef(host.name, 'device_id', host.deviceId);
   return `${CLIENT_NOTE_PREAMBLE}本轮用户在${where}${deviceRef} 上远程操作本机${hostRef}。`;
+}
+
+export const VOICE_DICTATION_INPUT_NOTE =
+  '[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
+  + '本条消息全部或部分由语音转写而来，可能有同音字、专有名词或标点识别错误，请按上下文理解用户意图；'
+  + '不必指出转写错误，关键内容拿不准时再向用户确认。';
+
+export function buildVoiceDictationInputNote(marked: unknown): string | null {
+  return marked === true ? VOICE_DICTATION_INPUT_NOTE : null;
 }

@@ -14,6 +14,7 @@ import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/provid
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { createHostDeviceLink, RemotePushChannelListener } from '../device-link.js';
 import { createHostProviderGroupContinuity, type HostContinuityRead } from './provider-group-continuity.js';
+import type { HostReceivedShareState } from './provider-share-received.js';
 
 type HostGroupDeviceLink = Pick<ReturnType<typeof createHostDeviceLink>,
   'invokeRemoteWorker' | 'listAccountDevices' | 'getRemoteLinkCloseEpoch' | 'onRemoteLinkClosed' | 'onRemotePushChannel'>;
@@ -40,11 +41,12 @@ export interface HostProviderGroupRuntimeDeps {
   receivedShares?: {
     list(options?: { retainUnavailable: true }): ReceivedShares;
     accessEpoch(shareId: string): number;
+    state(): HostReceivedShareState;
   };
 }
 
 export interface HostProviderGroupRuntime extends ProviderGroupRuntime {
-  readonly knowsReceivedShares: boolean;
+  receivedShareState(): 'absent' | HostReceivedShareState;
   attachDeviceLink(link: HostGroupLinkEvents): () => void;
   captureRemoteAccess(deviceId: string): () => boolean;
   readonly replySources: readonly [() => unknown, ...(() => unknown)[]];
@@ -136,7 +138,7 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
   runtime.setLocalLoad(deps.usage?.localLoad ?? null);
 
   return Object.assign(runtime, {
-    knowsReceivedShares: deps.receivedShares !== undefined,
+    receivedShareState: () => deps.receivedShares?.state() ?? 'absent',
     attachDeviceLink: (link: HostGroupLinkEvents) => {
       const offClose = link.onRemoteLinkClosed(deviceId => {
         if (deps.deviceLink() !== link) return;

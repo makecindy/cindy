@@ -3,6 +3,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { TAB_IDS } from '../../renderer/lib/tabLabels.js';
 import { APP_SHORTCUT_DEFINITIONS } from '../appShortcuts.js';
+import { additionalSettingsSchemas } from '../settingsEditableCatalog.js';
 import { IM_DEFAULT_SETTINGS_CHANNELS, IM_DEFAULT_SETTINGS } from '../imDefaultSettings.js';
 import { SUBAGENT_MODEL_CARD_KEYS } from '../subagentModelSettings.js';
 import { WORKLOUDER_MODELS, WORKLOUDER_CODEX_DEFAULT_SETTINGS, WORKLOUDER_CODEX_COMMAND_SLOTS, WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS,
@@ -30,7 +31,7 @@ describe('settings read catalog independent coverage anchors', () => {
     const layoutPrimitives = ['SettingsSection', 'SettingsCard'];
     for (const primitive of layoutPrimitives) expect(text('renderer/components/ui/settings-rows.tsx'), primitive).toMatch(new RegExp(`export function ${primitive}\\b`));
     const classified = new Set([...Object.values(SETTINGS_READ_CATALOG).flatMap(field => [field.control, ...field.controlAncestors]), ...Object.values(SETTINGS_READ_COLLECTION_CATALOG).map(item => item.control),
-      ...SETTINGS_READ_EXTERNAL_CATALOG.map(item => item.control), 'HelpAssistantPanel', ...layoutPrimitives]);
+      ...SETTINGS_READ_EXTERNAL_CATALOG.map(item => item.control), 'HelpAssistantPanel', 'MemoryEntriesPanel', ...layoutPrimitives]);
     expect([...new Set(actualSections)].filter(control => !classified.has(control))).toEqual([]);
   });
   it('has every IM global and native-channel 12-leaf default, and every subagent card key', () => {
@@ -42,11 +43,15 @@ describe('settings read catalog independent coverage anchors', () => {
     }
     expectIds(SUBAGENT_MODEL_CARD_KEYS.map(key => `subagentModel.${key}`));
   });
-  it('classifies all shortcuts including hidden and platform-only definitions', () => {
-    expect([...SETTINGS_READ_SHORTCUT_IDS].sort()).toEqual(APP_SHORTCUT_DEFINITIONS.map(def => def.id).sort());
-    expect(APP_SHORTCUT_DEFINITIONS).toHaveLength(60);
-    for (const shortcut of APP_SHORTCUT_DEFINITIONS) {
-      const field = SETTINGS_READ_CATALOG[`shortcuts.${shortcut.id}`];
+  it('classifies 60 published shortcuts and the native-only away shortcut without extending v2', () => {
+    expect(SETTINGS_READ_SHORTCUT_IDS).toHaveLength(60);
+    expect([...SETTINGS_READ_SHORTCUT_IDS, 'away-guard'].sort()).toEqual(APP_SHORTCUT_DEFINITIONS.map(def => def.id).sort());
+    expect(APP_SHORTCUT_DEFINITIONS).toHaveLength(61);
+    expect(SETTINGS_READ_FIELD_IDS).not.toContain('shortcuts.away-guard');
+    expect(additionalSettingsSchemas.shortcuts.safeParse({ entries: [{ id: 'away-guard', code: 'KeyL', ctrl: true, shift: true, meta: false, alt: false }] }).success).toBe(false);
+    for (const id of SETTINGS_READ_SHORTCUT_IDS) {
+      const shortcut = APP_SHORTCUT_DEFINITIONS.find(def => def.id === id)!;
+      const field = SETTINGS_READ_CATALOG[`shortcuts.${id}`];
       expect(field.platforms).toEqual(shortcut.platforms ?? ['darwin', 'win32', 'linux']);
       expect(field.sourcePath).toBe(`shared/appShortcuts.ts#${shortcut.id}`);
     }
