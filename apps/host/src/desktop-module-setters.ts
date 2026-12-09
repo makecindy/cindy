@@ -139,6 +139,7 @@ export const DESKTOP_MODULE_SETTERS: Readonly<Record<string, DesktopModuleSetter
   'apps/desktop/src/main/maker-ipc/botLinkedProjectStoreCore.ts#setBotLinkedProject': { status: 'internal', reason: 'Writes a specific linked-project record. Host incoming copies use mergeCompanionWorkbench in companion-cloud/hostCore.ts.' },
   'apps/desktop/src/main/maker-ipc/botModelSelectionCoordinator.ts#configureBotModelSelectionCoordinator': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/maker-ipc/botRuntimeEpochRefreshSignal.ts#configureBotRuntimeEpochRefreshRequest': { status: 'not-applicable', reason: 'The Host companion adapter restores and rebuilds before admitting work. Desktop per-profile IPC edits and hot refresh are not exposed by agent/companion-local.ts.' },
+  'apps/desktop/src/main/maker-ipc/botSkillMigrationAdmission.ts#setBotSkillMigrationWriteAdmission': { status: 'bound', where: 'apps/host/src/main.ts' },
   'apps/desktop/src/main/maker-ipc/botSkillStore.ts#setBotProjectSkillsDir': { status: 'internal', reason: 'Called by prepareBotProjectWorkspace when a profile uses the teammate project skills directory.' },
   'apps/desktop/src/main/maker-ipc/botSkillStore.ts#setBotSkillEnabled': { status: 'internal', reason: 'Mutates a specific local Skill entry, used by the shared botSkillService.' },
   'apps/desktop/src/main/maker-ipc/createdTaskTitles.ts#installTaskTitleWriter': { status: 'bound', where: 'apps/host/src/main.ts' },

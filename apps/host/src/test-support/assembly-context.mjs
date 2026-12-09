@@ -34,6 +34,16 @@ export function testAssemblyContext(sources = {}) {
       profileHoldGeneration: () => 0,
       assertWritable: () => { throw new Error('testAssemblyContext: localDbAdmission not configured'); },
     },
+    companionProfile: {
+      readOwnerStamp: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
+      isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => 0,
+      assertWritable() { throw new Error('No companion write admission configured for this test'); },
+      async readEffectiveBotModelChain() { return []; },
+      async closeSession() {},
+      onChanged() {},
+      log: { warn() {} },
+    },
     github: {
       owner: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
       isBoundaryPending: () => false,
