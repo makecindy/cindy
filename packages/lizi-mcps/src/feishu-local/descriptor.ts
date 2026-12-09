@@ -479,9 +479,11 @@ export function matchesEmbeddedImage(cell: unknown, uploadToken: string): boolea
     IMAGE_CELL_TOKEN_KEYS.some(key => record[key] === uploadToken), 3);
 }
 
+class CellFingerprintDepthExceeded extends Error {}
+
 function canonicalFingerprintCell(cell: unknown, depth = 0): unknown {
   if (!cell || typeof cell !== 'object') return cell;
-  if (depth > 4) return null;
+  if (depth > 4) throw new CellFingerprintDepthExceeded();
   if (Array.isArray(cell)) return cell.map(entry => canonicalFingerprintCell(entry, depth + 1));
   const record = cell as Record<string, unknown>;
   if (Object.prototype.hasOwnProperty.call(record, 'value')) {
@@ -495,21 +497,29 @@ function canonicalFingerprintCell(cell: unknown, depth = 0): unknown {
   return projection;
 }
 
-export function canonicalCellProjection(values: unknown[][]): unknown[][] {
-  return values.map(row => row.map(cell => canonicalFingerprintCell(cell)));
+export function canonicalCellProjection(values: unknown[][]): unknown[][] | null {
+  try {
+    return values.map(row => row.map(cell => canonicalFingerprintCell(cell)));
+  } catch (error) {
+    if (!(error instanceof CellFingerprintDepthExceeded)) throw error;
+    return null;
+  }
 }
 
-function canonicalCellJson(values: unknown[][]): string {
-  return JSON.stringify(canonicalCellProjection(values));
+function canonicalCellJson(values: unknown[][]): string | null {
+  const projection = canonicalCellProjection(values);
+  return projection === null ? null : JSON.stringify(projection);
 }
 
 export function sameCanonicalCellValues(before: unknown[][], after: unknown[][]): boolean {
-  return canonicalCellJson(before) === canonicalCellJson(after);
+  const expected = canonicalCellJson(before);
+  return expected !== null && expected === canonicalCellJson(after);
 }
 
-export function rowHash(values: unknown[][]): string {
-  let hash = 0x811c9dc5;
+export function rowHash(values: unknown[][]): string | null {
   const text = canonicalCellJson(values);
+  if (text === null) return null;
+  let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i += 1) {
     hash ^= text.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193) >>> 0;

@@ -7,6 +7,7 @@ import {
   a1RangeCovers,
   parseA1Range,
   rowHash,
+  sameCanonicalCellValues,
 } from '../feishu-local/descriptor.js';
 import type {
   FeishuLocalAuthState,
@@ -340,6 +341,29 @@ describe('cindy_feishu_local MCP server', () => {
       expect(image.reason_code).toBe('CLI_FAILED');
       expect(clear.reason_code).toBe('CLI_FAILED');
       expect(state.calls.map(call => call.argv[1])).toEqual(['+cells-get', '+cells-get']);
+    });
+
+    it('does not issue a fingerprint or preview writes for unsupported cell depth', async () => {
+      const deepCell = Array.from({ length: 5 }).reduce<unknown>(
+        value => ({ value }), { type: 'text', text: 'fixture text' },
+      );
+      const values = [['identity', deepCell]];
+      const { port, state } = makeFakePort(() => indexedCells([92], ['H', 'I'], values));
+
+      expect(rowHash(values)).toBeNull();
+      expect(sameCanonicalCellValues(values, values)).toBe(false);
+      expect(rowHash([['identity', null]])).toMatch(/^fnv1a-/);
+      const read = await callTool(port, 'read_cells', { ...sheet, range: rowRange });
+      expect(read).toMatchObject({ ok: false, reason_code: 'CLI_FAILED' });
+      expect(read).not.toHaveProperty('row_hash');
+      noRawOutput(read);
+
+      const args = { ...sheet, row_range: rowRange, expected_row_hash: rowHash([['identity', 'fixture text']]) };
+      const image = await callTool(port, 'set_cell_image', { ...args, cell: target, image_ref: imageRef });
+      const clear = await callTool(port, 'clear_cells', { ...args, range: target });
+      expect(image).toMatchObject({ ok: false, reason_code: 'CLI_FAILED' });
+      expect(clear).toMatchObject({ ok: false, reason_code: 'CLI_FAILED' });
+      expect(state.calls.map(call => call.argv[1])).toEqual(['+cells-get', '+cells-get', '+cells-get']);
     });
 
     it('does not treat a clipped whole-axis read as covering a target outside its returned bounds', async () => {

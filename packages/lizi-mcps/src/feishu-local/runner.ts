@@ -264,7 +264,11 @@ export class FeishuLocalRunner {
     if (!hasVerifiableCells(matrix.values)) {
       return error('CLI_FAILED', 'Feishu CLI returned no verifiable cell values; raw output was withheld.', target_device);
     }
-    return { ok: true, ...matrix, row_hash: rowHash(matrix.values) };
+    const fingerprint = rowHash(matrix.values);
+    if (fingerprint === null) {
+      return error('CLI_FAILED', 'Feishu CLI returned cell values too deeply nested to fingerprint; raw output was withheld.', target_device);
+    }
+    return { ok: true, ...matrix, row_hash: fingerprint };
   }
 
   async status(input: FeishuLocalStatusInput = {}): Promise<FeishuLocalStatus | FeishuLocalError> {
