@@ -1,3 +1,4 @@
+import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
 import type { ObservedClaudeProcessExit } from './local-process-spawn.js';
 
 const protocolTypes = new Set([
@@ -39,9 +40,18 @@ export class ClaudeProcessExitDiagnostics {
     const signal = observed ? observed.signal : sdkExit?.[2] ?? null;
     const lastEventType = this.protocolGeneration === generation ? this.lastEventType : null;
     const lastRequestId = this.protocolGeneration === generation ? this.lastRequestId : null;
+    const status = observed || sdkExit ? 'Claude Code process exited' : 'Claude Code stream failed';
+    const details = [
+      `exit code: ${exitCode ?? 'unknown'}`, `signal: ${signal ?? 'none reported'}`,
+      `last event: ${lastEventType ?? 'unknown'}`,
+      ...(observed?.pid == null ? [] : [`pid: ${observed.pid}`]),
+      ...(observed ? [`abort requested: ${observed.abortRequested}`] : []),
+      ...(lastRequestId ? [`last request ID: ${lastRequestId}`] : []),
+    ];
     return {
+      ...extractNonSecretErrorSignals(message),
       sdkError: 'unknown',
-      message: `${observed || sdkExit ? 'Claude Code process exited' : 'Claude Code stream failed'} (exit code: ${exitCode ?? 'unknown'}, signal: ${signal ?? 'none reported'}, last event: ${lastEventType ?? 'unknown'}). Cause unknown.`,
+      message: `${status} (${details.join(', ')}). Cause unknown.`,
       processExit: {
         pid: observed?.pid ?? null, exitCode, signal, abortRequested: observed?.abortRequested ?? null,
         lastEventType, lastRequestId,

@@ -229,11 +229,12 @@ describe('ClaudeCodeAgent forward loop crash teardown', () => {
     stream.emit({ type: 'result', subtype: 'success', result: 'ok', request_id: 'req_previous' });
     await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
     await handle.send({ type: 'user', content: 'second' });
-    stream.fail(new Error('Claude Code process exited with code 1. stderr: private HTTP body with bearer token'));
+    stream.fail(new Error('Claude Code process exited with code 1. stderr: HTTP 429 private HTTP body with bearer token'));
     await collected;
     const errors = events.filter(e => e.type === 'error');
     expect(errors).toHaveLength(1);
     expect(errors[0]?.data).toMatchObject({
+      errorStatus: 429,
       processExit: { pid: null, exitCode: 1, signal: null, abortRequested: null, lastEventType: null, lastRequestId: null },
     });
     expect(events.filter(e => e.type === 'done')).toHaveLength(2);

@@ -42,12 +42,13 @@ vi.mock('@/lib/memorySettingsStore', () => ({
   getMakerMemoryEnabled: () => true,
 }));
 
+const errorBannerLog = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({
+  createLogger: (name: string) => ({
     debug: vi.fn(),
     info: vi.fn(),
     warn: vi.fn(),
-    error: vi.fn(),
+    error: name === 'maker/error-banner' ? errorBannerLog : vi.fn(),
   }),
 }));
 
@@ -4614,6 +4615,24 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).error).toBe(
       'Authorization: [REDACTED] (HTTP 401)',
     );
+  });
+
+  it('logs the Claude exit diagnostic without logging the preceding user message', async () => {
+    makerChatStore.ensureInitialMessages(SESSION_ID);
+    await flushPromises();
+    emitDbMessageCreated({
+      id: 'private-user-row', clientId: 'private-user-client', role: 'user',
+      content: 'private prompt sentinel', createdAt: '2026-01-01T00:00:01.000Z',
+    });
+    const message = 'Claude Code process exited (exit code: 1, last event: message_delta). Cause unknown.';
+    onEvent?.({ sessionId: SESSION_ID, event: {
+      type: 'error', source: 'claude-code',
+      data: { reason: 'sdk_stream_crashed', sdkError: 'unknown', message, isTerminal: true },
+    } });
+    await flushPromises();
+    expect(errorBannerLog).toHaveBeenCalledWith('SDK error surfaced to user', expect.stringContaining(message));
+    expect(JSON.stringify(errorBannerLog.mock.lastCall)).not.toContain('private prompt sentinel');
+    expect(makerChatStore.getSnapshot(SESSION_ID).error).toBe(message);
   });
 
   it('keeps remote auth retry side effects in the primary renderer', async () => {
