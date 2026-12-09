@@ -5276,9 +5276,9 @@ export class GhostManager {
     return this.runExclusiveMutation((mutation) => mutation.removeInstallApproval(id));
   }
 
-  private async removeInstallApprovalUnlocked(id: string): Promise<boolean> {
+  private async removeInstallApprovalUnlocked(id: string, expectedApproval?: string): Promise<boolean> {
     try {
-      await this.receiptStore.remove(id);
+      await this.receiptStore.remove(id, expectedApproval);
       this.untrustedApprovals.delete(this.isolationKey(id));
       return true;
     } catch (err) {
@@ -5416,7 +5416,7 @@ export class GhostManager {
       this.untrustedApprovals.add(this.isolationKey(relId));
       const fromPart = this.prepareInterruptedUninstall(relId, marker);
       assertCurrent();
-      await this.receiptStore.remove(relId);
+      await this.receiptStore.remove(relId, marker.trashId ? approvalTokenFor(this.receiptStore.read(relId)) : undefined);
       assertCurrent();
       if (this.receiptStore.readForRecovery(relId).state !== 'missing') return false;
       if (fromPart !== undefined && !await this.cleanupUninstallSourceState(relId, fromPart, assertPackageAbsent)) {
@@ -5550,7 +5550,7 @@ export class GhostManager {
         };
       }
     }
-    const approvalRemoved = await this.removeInstallApprovalUnlocked(relId);
+    const approvalRemoved = await this.removeInstallApprovalUnlocked(relId, confirmed?.approval);
     if (this.options.onUninstallSourceState) this.untrustedApprovals.add(this.isolationKey(relId));
     const replacementPresent = () => Boolean(trashDir) && this.recoveryEntryKind(dir) !== 'missing';
     let cleanupComplete = true;
@@ -5571,7 +5571,10 @@ export class GhostManager {
     }
     if (replacementPresent()) {
       try {
-        await this.receiptStore.clearPendingMutation(relId);
+        const pending = this.receiptStore.readPendingMutationSync(relId);
+        if (pending.state === 'valid' && pending.mutation.kind === 'uninstall' && pending.mutation.trashId === trashId) {
+          this.receiptStore.clearPendingMutationSync(relId);
+        }
         this.untrustedApprovals.delete(this.isolationKey(relId));
       } catch (error) {
         this.options.log?.warn('detached plugin uninstall journal cleanup failed', { id: relId, code: ghostUninstallStorageErrorCode(error) });

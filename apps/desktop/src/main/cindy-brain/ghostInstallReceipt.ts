@@ -520,11 +520,17 @@ export class GhostInstallReceiptStore {
     await this.pruneStaleSkillSnapshots(receipt);
   }
 
-  async remove(id: string): Promise<void> {
+  async remove(id: string, expectedApproval?: string): Promise<void> {
     const receiptPath = this.receiptPath(id);
     if (!this.assertPathParentSync(receiptPath)) return;
     const receiptKind = await classifyCleanupEntry(receiptPath);
-    if (receiptKind === 'missing') {
+    let revision: string | undefined;
+    if (expectedApproval !== undefined) {
+      const current = this.readForRecovery(id);
+      if (current.state !== 'approved' || 'approved:' + current.receipt.revision !== expectedApproval) return;
+      revision = current.receipt.revision;
+      this.removeSync(id);
+    } else if (receiptKind === 'missing') {
     } else if (receiptKind !== 'file') {
       throw new Error(`ghost receipt path is not a regular file: ${receiptPath}`);
     } else {
@@ -536,7 +542,8 @@ export class GhostInstallReceiptStore {
     }
     const snapshotPath = await this.assertManagedSnapshotParent(id, { createMissing: false });
     if (!snapshotPath) return;
-    const parentDir = path.dirname(snapshotPath);
+    if (revision && await classifyCleanupEntry(path.join(snapshotPath, revision)) === 'missing') return;
+    const parentDir = revision ? snapshotPath : path.dirname(snapshotPath);
     const parentStats = await fs.promises.lstat(parentDir, { bigint: true });
     await this.mutateSnapshot({
       parentDir,
@@ -546,7 +553,7 @@ export class GhostInstallReceiptStore {
         ino: parentStats.ino,
       },
       operation: 'remove',
-      targetName: id.split('/').at(-1)!,
+      targetName: revision ?? id.split('/').at(-1)!,
     });
   }
 
