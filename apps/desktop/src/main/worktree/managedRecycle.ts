@@ -7,9 +7,8 @@ const fs = originalFs.promises;
 
 import {
   captureUnmergedDiscardBaseline, captureWorktreeContent, discardableWorktreePaths,
-  releaseSnapshotRef, SNAPSHOT_REF_PREFIX, snapshotTreePaths, unmergedDiscardBaselineMatches,
-  unmergedDiscardHeadAndIndexMatches, worktreeContentMatches, worktreeStagedContentMatches,
-  WorktreeUnmergedIndexError,
+  releaseSnapshotRef, SNAPSHOT_REF_PREFIX, unmergedDiscardBaselineMatches,
+  worktreeContentMatches, WorktreeUnmergedIndexError,
 } from './contentSnapshot';
 import { isEmptiedWorktree } from './emptiedWorktree';
 import { gitExec } from './gitExec';
@@ -20,10 +19,19 @@ import { inventoryWorktree, sameWorktreeFiles, verifyRecoveryArchive } from './r
 import {
   newRecycleRecord, readRecycleRecord, writeRecycleRecord, worktreeGeneration, type WorktreeRecycleRecord,
 } from './recycleJournal';
+import {
+  configureResidualArchiveVerifier,
+  readDirectoryIdentity,
+  residualFilesCovered,
+  residualFilesCoveredForUnmergedDiscard,
+  type ResidualArchiveVerifier,
+} from './residualRecovery';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
+import { removeDirectoryWithBoundedRetries } from './removeDirectory';
+import { reapAbandonedWorktreeRuntimeLeases } from './runtimeLeases';
 import { isManagedWorktreePath } from './safety';
 import {
-  assertManagedResourcePath, assertWorktreeGitIdentity, formatDirectoryIdentity,
+  assertManagedResourcePath, assertWorktreeGitIdentity,
   gitMetadataUsable, isSameDirectoryIdentity, isUnprovableLegacyDirectoryIdentity,
 } from './resourceSafety';
 import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
@@ -79,15 +87,14 @@ export async function checkpointWorktreeForReuse(meta: WorktreeMeta): Promise<vo
   await writeRecycleRecord(record);
 }
 
-async function directoryIdentity(value: string): Promise<string | null> {
-  try {
-    const stat = await fs.lstat(value, { bigint: true });
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('worktree directory identity is unsafe');
-    return formatDirectoryIdentity(stat);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  }
+const verifyResidualArchive: ResidualArchiveVerifier = async (worktreePath, archive) => {
+  await verifyRecoveryArchive(archive);
+  return sameWorktreeFiles(await inventoryWorktree(worktreePath), archive.files, true);
+};
+configureResidualArchiveVerifier(verifyResidualArchive);
+
+function directoryIdentity(value: string): Promise<string | null> {
+  return readDirectoryIdentity(value, fs);
 }
 
 async function hasGitLink(worktreePath: string): Promise<boolean> {
@@ -98,78 +105,6 @@ async function hasGitLink(worktreePath: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
-}
-
-async function residualFilesAllowed(
-  root: string,
-  sinceMs: number,
-  saved: ReadonlySet<string> | null,
-  discardable: readonly string[] | null,
-): Promise<boolean> {
-  const discarded = (relative: string): boolean => discardable!.some((entry) => (
-    entry.endsWith('/') ? `${relative}/` === entry || relative.startsWith(entry) : relative === entry
-  ));
-  const walk = async (directory: string, prefix: string): Promise<boolean> => {
-    let entries;
-    try { entries = await fs.readdir(directory, { withFileTypes: true }); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
-      throw error;
-    }
-    for (const entry of entries) {
-      const relative = `${prefix}${entry.name}`;
-      const entryPath = path.join(directory, entry.name);
-      if (relative === '.git') continue;
-      if (entry.isDirectory()) {
-        if (saved && discarded(relative)) continue;
-        if (!(await walk(entryPath, `${relative}/`))) return false;
-        continue;
-      }
-      let stat;
-      try { stat = await fs.lstat(entryPath); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-        throw error;
-      }
-      if (Math.max(stat.mtimeMs, stat.birthtimeMs) > sinceMs) return false;
-      if (saved && !saved.has(relative) && !discarded(relative)) return false;
-    }
-    return true;
-  };
-  return walk(root, '');
-}
-
-async function residualFilesCovered(
-  meta: WorktreeMeta,
-  record: WorktreeRecycleRecord,
-  snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
-): Promise<boolean> {
-  if (record.archive) {
-    await verifyRecoveryArchive(record.archive);
-    if (!sameWorktreeFiles(await inventoryWorktree(meta.path), record.archive.files, true)) return false;
-  } else {
-    const since = record.removingSince;
-    if (typeof since !== 'number' || !Number.isFinite(since)) return false;
-    const discardable = Array.isArray(record.removalDiscardable) ? record.removalDiscardable : null;
-    const saved = discardable ? await snapshotTreePaths(meta.baseRepo, snapshot.tree) : null;
-    if (!(await residualFilesAllowed(meta.path, since, saved, discardable))) return false;
-  }
-  if (!(await gitMetadataUsable(meta.path))) return true;
-  await assertWorktreeGitIdentity(meta);
-  return worktreeStagedContentMatches(meta.path, snapshot);
-}
-
-async function residualFilesCoveredForUnmergedDiscard(
-  meta: WorktreeMeta,
-  record: WorktreeRecycleRecord,
-  baseline: NonNullable<WorktreeRecycleRecord['discardUnmerged']>,
-): Promise<boolean> {
-  const since = record.removingSince;
-  if (typeof since !== 'number' || !Number.isFinite(since)) return false;
-  const discardable = Array.isArray(record.removalDiscardable) ? record.removalDiscardable : null;
-  const saved = discardable ? await snapshotTreePaths(meta.baseRepo, baseline.tree) : null;
-  if (!(await residualFilesAllowed(meta.path, since, saved, discardable))) return false;
-  if (!(await gitMetadataUsable(meta.path))) return true;
-  await assertWorktreeGitIdentity(meta);
-  return unmergedDiscardHeadAndIndexMatches(meta.path, baseline);
 }
 
 export async function requestWorktreeRecycle(
@@ -375,8 +310,8 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       );
       const verifyResidualFiles = async (): Promise<boolean> => (
         discardUnmerged
-          ? residualFilesCoveredForUnmergedDiscard(meta, record, discardUnmerged)
-          : residualFilesCovered(meta, record, snapshot!)
+          ? residualFilesCoveredForUnmergedDiscard(meta, record, discardUnmerged, fs)
+          : residualFilesCovered(meta, record, snapshot!, fs, verifyResidualArchive)
       );
       const contentUnchanged = async (): Promise<boolean> => {
         if (record.phase === 'removing') return verifyResidualFiles();
@@ -408,6 +343,7 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       }
       try {
         if (useMultiboxForRemove) {
+          await reapAbandonedWorktreeRuntimeLeases(meta.path);
           await gitExec(removeArgs, meta.baseRepo, { extraEnv: buildMultiboxGitEnv() });
         } else {
           await gitExec(removeArgs, meta.baseRepo);
@@ -418,7 +354,7 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
         await assertManagedResourcePath(meta, store.getAllPaths());
         if (!(await verifyResidualFiles())) return defer('residual-files-changed');
         if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
-        await fs.rm(meta.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        await removeDirectoryWithBoundedRetries(fs.rm, meta.path);
       }
       if (await directoryIdentity(meta.path) !== null) return defer('directory-still-present');
       await gitExec(['worktree', 'prune'], meta.baseRepo);

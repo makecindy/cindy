@@ -113,17 +113,36 @@ try {
       contract: init.headers[HOST_IPC_CONTRACT_HEADER] });
     return fetch(url, init);
   };
+  const sessionActionArgs = new Map([
+    ['local-db:sessions:dismiss-pending-alerts', [['e2e-session']]],
+    ['local-db:sessions:touchUserSend', ['e2e-session']],
+  ]);
+  const desktopOwner = { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1, canEnterApp: true };
+  let currentOwner = signedOut();
   const pinnedProxy = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, fetch: recording,
-    readOwner: signedOut, applyAuthState: () => undefined, log: message => logs.push(message) });
+    readOwner: () => currentOwner, applyAuthState: () => undefined, log: message => logs.push(message) });
   const registry = new Map(HOST_IPC_ENTRIES.map(entry => [entry.channel, entry]));
   const moveEntry = registry.get('maker:input:move');
   assert.ok(moveEntry);
   await assert.rejects(pinnedProxy.invoke(moveEntry, ['e2e-session', 'e2e-input', 0]), { code: 'OWNER_CHANGED' });
   assert.deepEqual(sent, []);
 
-  const signedOutEntries = HOST_IPC_ENTRIES.filter(entry => entry !== moveEntry);
-  for (const entry of signedOutEntries) {
-    await assert.rejects(pinnedProxy.invoke(entry, ['e2e-session']), { code: 'PRECONDITION_FAILED' }, entry.channel);
+  const forwardedEntries = HOST_IPC_ENTRIES.filter(entry => entry !== moveEntry);
+  for (const entry of forwardedEntries) {
+    const args = sessionActionArgs.get(entry.channel);
+    if (args) {
+      const requestsBefore = sent.length;
+      await assert.rejects(pinnedProxy.invoke(entry, [...args, desktopOwner]), { code: 'OWNER_CHANGED' }, entry.channel);
+      assert.equal(sent.length, requestsBefore, entry.channel);
+      currentOwner = desktopOwner;
+      try {
+        await assert.rejects(pinnedProxy.invoke(entry, [...args, desktopOwner]), { code: 'PRECONDITION_FAILED' }, entry.channel);
+      } finally {
+        currentOwner = signedOut();
+      }
+    } else {
+      await assert.rejects(pinnedProxy.invoke(entry, ['e2e-session']), { code: 'PRECONDITION_FAILED' }, entry.channel);
+    }
   }
   const upgradedScheduleChannels = new Set([
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
@@ -131,7 +150,7 @@ try {
   ]);
   assert.deepEqual(sent.map(({ path, contract }) => ({ path, contract })), [
     { path: HOST_IPC_MANIFEST_PATH, contract: undefined },
-    ...signedOutEntries.map(entry => {
+    ...forwardedEntries.map(entry => {
       const channel = upgradedScheduleChannels.has(entry.channel) ? `${entry.channel}:v2` : entry.channel;
       return { path: hostIpcPath(channel), contract: hostIpcFingerprint(registry.get(channel)) };
     }),

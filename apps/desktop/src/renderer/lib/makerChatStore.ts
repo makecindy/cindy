@@ -586,6 +586,7 @@ export interface ChatMessage {
   outputLimit?: OutputLimitDetails;
   errorProviderId?: string;
   errorDismissed?: boolean;
+  diagnosticOnly?: boolean;
   isSyntheticTrigger?: boolean;
   isContinuationTrigger?: boolean;
   images?: Array<ImageRef | { base64: string; mimeType: string; originalName?: string }>;
@@ -15063,6 +15064,7 @@ function isUndisposedErrorRowFor(
 ): boolean {
   return (
     row.role === 'error' &&
+    !row.diagnosticOnly &&
     !row.errorDismissed &&
     row.clientId !== disposedErrorPersistId &&
     typeof row.content === 'string' &&
@@ -17916,6 +17918,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(toolLoop ? { toolLoop } : {}),
         ...(outputLimit ? { outputLimit } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),
+        ...(c.diagnosticOnly === true ? { diagnosticOnly: true } : {}),
         ...(c.dismissed === true ? { errorDismissed: true } : {}),
       };
     }

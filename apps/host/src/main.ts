@@ -3101,6 +3101,7 @@ const hostAssemblyContext = createHostAssemblyContext({
     ...taskWriteAdmission,
   },
   localDbAdmission: taskWriteAdmission,
+  waitForSessionError: (sid, cid) => inputQueue.whenTurnErrorPersisted(sid, cid),
   canPublishSkillhub,
   companionCloudReads: () => companionCloudReads,
   learn: {

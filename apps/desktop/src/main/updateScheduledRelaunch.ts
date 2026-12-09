@@ -3,6 +3,15 @@ import type { ScheduledRelaunchSetting } from '../shared/scheduledRelaunch';
 
 export const SCHEDULED_RELAUNCH_MAX_CHECK_GAP_MS = 2 * 60 * 1000;
 export const SCHEDULED_RELAUNCH_COUNTDOWN_MS = 60 * 1000;
+export const SCHEDULED_RELAUNCH_COUNTDOWN_SLEEP_SLACK_MS = 30 * 1000;
+
+export function sleptDuringScheduledRelaunchCountdown(
+  startedAtMs: number,
+  nowMs: number,
+  countdownMs = SCHEDULED_RELAUNCH_COUNTDOWN_MS,
+): boolean {
+  return nowMs - startedAtMs > countdownMs + SCHEDULED_RELAUNCH_COUNTDOWN_SLEEP_SLACK_MS;
+}
 
 export function nextScheduledRelaunchAtMs(setting: ScheduledRelaunchSetting, afterMs: number): number {
   const candidate = new Date(afterMs);

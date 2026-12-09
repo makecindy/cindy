@@ -30,6 +30,7 @@ import {
   HOST_STARTUP_RESUME_CAPABILITY,
 } from '@cindy/maker-shared/host-ipc-registry';
 
+import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 
 export interface HostIpcOwnerView {
@@ -44,6 +45,7 @@ export interface HostIpcProxyDeps {
   readonly instanceId?: string;
   readonly fetch?: typeof fetch;
   readonly readOwner: () => HostIpcOwnerView;
+  readonly isOwnerBoundaryPending?: () => boolean;
   readonly readUiLocale?: () => SupportedLocale;
   readonly preconditionMessage?: () => string;
   readonly applyAuthState: (state: unknown) => void;
@@ -454,9 +456,21 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
         args = args.slice(0, 4);
       }
+      const sessionAction = entry.channel === 'local-db:sessions:touchUserSend' || entry.channel === 'local-db:sessions:dismiss-pending-alerts';
+      if (sessionAction) {
+        const origin = args.at(-1);
+        if (deps.isOwnerBoundaryPending?.() || !isDataOwnerPushStamp(origin) || !origin.dataOwnerId || !before.owner.canEnterApp ||
+          !matchesHostIpcOwnerStamp(origin, before.owner)) throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        args = args.slice(0, -1);
+      }
       const access = hostIpcAccessForArgs(entry, args);
       try {
-        return await attempt(entry, args, before.owner, document);
+        const result = await attempt(entry, args, before.owner, document);
+        if (sessionAction) {
+          const current = deps.readOwner();
+          if (deps.isOwnerBoundaryPending?.() || !current.canEnterApp || !matchesHostIpcOwnerStamp(before.owner, current)) throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        }
+        return result;
       } catch (error) {
         if (!(error instanceof ReattachNeeded)) throw error;
         if (access !== 'read') {
