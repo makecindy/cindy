@@ -14,7 +14,7 @@ import type {
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 import type { CreateScheduleInput } from '@cindy/maker-scheduler';
 import { LOCAL_SCHEDULE_AGENT_DEVICE } from './listModels.js';
-import { attachMultiPrSessionWarning, attachRemoteMultiPrSessionWarning } from './_prSessionGuard.js';
+import { attachPrWarnings, attachRemotePrWarnings } from './_prSessionGuard.js';
 import { stabilizePreRunHookForCreate } from '@cindy/maker-scheduler';
 
 export function registerScheduleCreateTool(
@@ -310,7 +310,7 @@ export function registerScheduleCreateTool(
         }, {
           op: 'create',
           args: [input],
-          map: (data) => attachRemoteMultiPrSessionWarning(deps, device!, data),
+          map: (data) => attachRemotePrWarnings(deps, device!, data),
         });
         } catch (err) {
           const classified = classifySchedulerError(err);
@@ -456,7 +456,9 @@ export function registerScheduleCreateTool(
             const source = await deps.getSessionProject(caller);
             if (!source.remoteHostId && source.projectDir) input = { ...input, inheritedProjectDir: source.projectDir };
           }
-          created = await scheduler.create(input);
+          created = await (caller && input.targetSessionId === caller && deps.withReplyOrigin
+            ? deps.withReplyOrigin(caller, () => scheduler.create(input))
+            : scheduler.create(input));
         } catch (err) {
           if (provisioned) {
             await provisioned.rollback().catch(() => undefined);
@@ -468,7 +470,7 @@ export function registerScheduleCreateTool(
         }
         await authorizeDelivery?.(created);
         await authorizeGroupDelivery?.(created);
-        const withWarning = await attachMultiPrSessionWarning(scheduler, created);
+        const withWarning = await attachPrWarnings(scheduler, created);
         if (!provisioned) return withWarning;
         return {
           ...withWarning,

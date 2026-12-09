@@ -853,6 +853,106 @@ describe('provider group bindings', () => {
     expect(bindings.listProviderGroupBindings()).toEqual(expectedLocal);
   });
 
+  async function lateCleanupFailure(owner: string, action: 'move' | 'clear', { remoteAt = 1, now = 2 } = {}) {
+    const files = bindingFiles(owner);
+    const marker = { revision: 'kept' };
+    const remoteBinding = { ...files.remoteBinding, at: remoteAt };
+    const other = { ...files.remoteBinding, at: 1, futureBindingField: true };
+    fs.writeFileSync(files.remoteFile, JSON.stringify({ marker, sessions: { moving: remoteBinding, other } }));
+    const remoteBytes = fs.readFileSync(files.remoteFile);
+    const nextBinding = action === 'move' ? files.localBinding : null;
+    let published = 0;
+    const rename = onLocalBindingPublished(files.localFile, () => { published++; });
+    const originalOpen = fs.openSync;
+    const open = vi.spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof fs.openSync>) => {
+      if (published && args[0] === files.remoteFile) throw Object.assign(new Error('fixture read denied'), { code: 'EACCES' });
+      return originalOpen(...args);
+    });
+    let error: unknown;
+    try {
+      await bindings.writeProviderGroupBinding('moving', nextBinding, now).catch((caught: unknown) => { error = caught; });
+    } finally {
+      rename.mockRestore();
+      open.mockRestore();
+    }
+    expect(published).toBe(1);
+    expect(error).toBeInstanceOf(bindings.ProviderGroupCleanupIncompleteError);
+    expect(error).toMatchObject({ code: 'CLEANUP_INCOMPLETE', sessionId: 'moving', cause: { code: 'UNREADABLE' } });
+    return { ...files, marker, other, nextBinding, remoteBytes, error: error as Error };
+  }
+
+  async function settleStaleHandle(error: Error): Promise<'absent' | 'resolved' | 'rejected'> {
+    const retry = (error as Error & { retryCleanup?: () => Promise<void> }).retryCleanup;
+    if (!retry) return 'absent';
+    return retry.call(error).then(() => 'resolved' as const, () => 'rejected' as const);
+  }
+
+  it.each(['move', 'clear'] as const)('reports CLEANUP_INCOMPLETE after a late failure during %s and recovers by issuing the write again', async (action) => {
+    const f = await lateCleanupFailure('late-cleanup-' + action, action);
+    expect(f.error).not.toHaveProperty('retryCleanup');
+    expect(fs.readFileSync(f.remoteFile)).toEqual(f.remoteBytes);
+    await bindings.writeProviderGroupBinding('moving', f.nextBinding, 3);
+    expect(JSON.parse(fs.readFileSync(f.remoteFile, 'utf8'))).toEqual({ marker: f.marker, sessions: { other: f.other } });
+    expect(bindings.listProviderGroupBindings()).toEqual({
+      keep: f.keepLocal, ...(f.nextBinding ? { moving: { ...f.nextBinding, at: 3 } } : {}),
+    });
+  });
+
+  it.each([100, 99])('keeps a later remote assignment at %i after a cleanup failure at 100', async (at) => {
+    const f = await lateCleanupFailure('late-cleanup-reassigned-' + at, 'clear', { now: 100 });
+    const later = { providerId: 'openai', memberKey: 'local', groupDeviceId: 'new-desk' };
+    await bindings.writeProviderGroupBinding('moving', later, at);
+    await settleStaleHandle(f.error);
+    expect(bindings.readProviderGroupBinding('moving')).toEqual({ ...later, at });
+  });
+
+  it('keeps a remote assignment that is still holding the lock when the stale failure is handled', async () => {
+    const f = await lateCleanupFailure('late-cleanup-queued', 'clear', { now: 100 });
+    const later = { providerId: 'openai', memberKey: 'local', groupDeviceId: 'new-desk' };
+    let stale: Promise<unknown> | undefined;
+    const originalRename = fs.renameSync;
+    vi.spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
+      originalRename(source, destination);
+      if (!stale && destination === f.remoteFile) stale = settleStaleHandle(f.error);
+    });
+    await bindings.writeProviderGroupBinding('moving', later, 100);
+    expect(stale).toBeDefined();
+    await stale;
+    expect(bindings.readProviderGroupBinding('moving')).toEqual({ ...later, at: 100 });
+  });
+
+  it('never reports a finished cleanup while an original entry with a larger timestamp is still visible', async () => {
+    const f = await lateCleanupFailure('late-cleanup-future-dated', 'clear', { remoteAt: 200, now: 100 });
+    const settled = await settleStaleHandle(f.error);
+    expect(settled === 'resolved' ? bindings.readProviderGroupBinding('moving') : null).toBeNull();
+    await bindings.writeProviderGroupBinding('moving', null, 101);
+    expect(bindings.readProviderGroupBinding('moving')).toBeNull();
+  });
+
+  it.each([false, true])('keeps a later release mark (stale failure handled before the mark: %s)', async (handledFirst) => {
+    const f = await lateCleanupFailure('late-cleanup-release-' + handledFirst, 'move');
+    if (handledFirst) await settleStaleHandle(f.error);
+    await bindings.markProviderGroupReleased('moving', f.localBinding, 6);
+    const releaseFile = path.join(path.dirname(f.localFile), 'provider-group-released.json');
+    const releaseBytes = fs.readFileSync(releaseFile);
+    await settleStaleHandle(f.error);
+    expect(bindings.isProviderGroupReleased('moving', f.localBinding)).toBe(true);
+    expect(fs.readFileSync(releaseFile)).toEqual(releaseBytes);
+  });
+
+  it.each(['move', 'clear'] as const)('keeps the remote entry and reports nothing finished while the local file is unreadable after %s', async (action) => {
+    const f = await lateCleanupFailure('late-cleanup-unreadable-' + action, action);
+    const localBytes = fs.readFileSync(f.localFile);
+    fs.writeFileSync(f.localFile + '.next', '{unreadable');
+    fs.renameSync(f.localFile + '.next', f.localFile);
+    const settled = await settleStaleHandle(f.error);
+    expect(settled).not.toBe('resolved');
+    expect(fs.readFileSync(f.remoteFile)).toEqual(f.remoteBytes);
+    fs.writeFileSync(f.localFile, localBytes);
+    await bindings.writeProviderGroupBinding('moving', f.nextBinding, 3);
+    expect(JSON.parse(fs.readFileSync(f.remoteFile, 'utf8')).sessions).toEqual({ other: f.other });
+  });
+
   it.each([
     { action: 'move', boundary: 'owner change' },
     { action: 'move', boundary: 'teardown' },
@@ -933,4 +1033,24 @@ describe('provider group bindings', () => {
       },
     })).toEqual({ sessions: { r1: { providerId: 'anthropic', memberKey: 'local', groupDeviceId: 'mini', at: 1 } } });
   });
+});
+
+it('keeps plugin and ordinary groups in the same files, with local-only bindings and CAS cleanup', async () => {
+  const providerId = 'acp-plugin:example:engine';
+  const remoteId = 'acp-plugin:_root__example:engine';
+  const key = 'device:mini:' + remoteId;
+  const original = await store.writeProviderGroup('regular-plugin-test', { members: [{ kind: 'local' }] });
+  const group = (await store.writeProviderGroup(providerId, { members: [{ kind: 'local' },
+    { kind: 'device', agentDeviceId: 'mini', providerId: remoteId }] }))!;
+  expect(store.readProviderGroup('regular-plugin-test')).toEqual(original);
+  expect(store.readProviderGroup(providerId)).toEqual(group);
+  await bindings.writeProviderGroupBinding('plugin-group-task', { providerId, memberKey: key });
+  expect(bindings.readProviderGroupBinding('plugin-group-task')).toMatchObject({ providerId, memberKey: key });
+  await expect(bindings.writeProviderGroupBinding('plugin-remote-group-task', { providerId, memberKey: key, groupDeviceId: 'mini' })).rejects.toThrow('Invalid provider group binding');
+  await store.writeProviderGroup(providerId, { ...group, autoSwitch: false }, group);
+  await expect(store.writeProviderGroup(providerId, null, group)).rejects.toThrow('PROVIDER_GROUP_CHANGED');
+  await store.writeProviderGroup(providerId, null);
+  expect(bindings.readProviderGroupBinding('plugin-group-task')).toBeNull();
+  expect(bindings.isProviderGroupReleased('plugin-group-task', { providerId })).toBe(true);
+  expect(store.readProviderGroup('regular-plugin-test')).toEqual(original);
 });

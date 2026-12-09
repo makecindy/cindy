@@ -532,7 +532,14 @@ export class RemoteVoiceCallBridge {
     const call = this.active;
     if (!call || call.sender !== sender || call.callId !== event.callId) return;
     const inner = event.event;
-    if (inner.type === 'dictation-suspended') return;
+    if (
+      inner.type === 'dictation-suspended' ||
+      inner.type === 'realtime-request-rejected' ||
+      inner.type === 'realtime-idle-ended' ||
+      inner.type === 'realtime-reconnect-audio-lost'
+    ) {
+      return;
+    }
 
     if (call.mode === 'speech') {
       this.handleSpeechServiceEvent(call, event);
@@ -1101,6 +1108,7 @@ export class RemoteVoiceCallBridge {
             voice: selection.voice,
             playInteractionSound,
             openingGreeting: resolved.openingGreeting,
+            submitRetainedText: true,
           } satisfies RemoteVoiceCallStartResult;
         } catch (error) {
           this.clearActive(call);
@@ -1122,6 +1130,27 @@ export class RemoteVoiceCallBridge {
         const pcm = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
         this.deps.service.audio(sender, req.callId, pcm, undefined, req.inputGeneration);
         return { ok: true };
+      }
+
+      case 'submit-turn': {
+        const call = this.requireActive(controllerDeviceId, req.callId);
+        if (this.deps.isChangingAccount() || call.reply || call.speech?.questionPending) return false;
+        this.armWatchdog(call);
+        if (call.mode === 'realtime') {
+          this.cancelPumps(call);
+          return this.deps.service.submitRealtimeText(sender, req.callId, req.text);
+        }
+        this.interruptSpeech(call, 'if-playing');
+        call.speech!.activeInputId = req.inputId;
+        this.pushWireEvent(call, { type: 'realtime-thinking' });
+        try {
+          const accepted = await this.deps.service.submitTurn(sender, req.callId, req.inputId, req.text, false);
+          if (!accepted) this.settleSpeechInput(call, req.inputId);
+          return accepted;
+        } catch (error) {
+          this.settleSpeechInput(call, req.inputId, true);
+          throw error;
+        }
       }
 
       case 'finish-utterance': {

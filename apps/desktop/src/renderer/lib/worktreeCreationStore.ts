@@ -27,8 +27,33 @@ export type WorktreeCreationState =
 
 const states = new Map<string, WorktreeCreationState>();
 const listeners = new Set<() => void>();
+const EMPTY_FAILED_WORKTREE_IDS: ReadonlySet<string> = new Set();
+let failedWorktreeSessionIds: ReadonlySet<string> = EMPTY_FAILED_WORKTREE_IDS;
+const failedListeners = new Set<() => void>();
+const subscribeNever = () => () => {};
+
+function syncFailedWorktreeSessionIds(): void {
+  const next = new Set<string>();
+  for (const [sessionId, state] of states) {
+    if (state.status === 'failed') next.add(sessionId);
+  }
+  if (
+    next.size === failedWorktreeSessionIds.size
+    && [...next].every((id) => failedWorktreeSessionIds.has(id))
+  ) {
+    return;
+  }
+  failedWorktreeSessionIds = next.size === 0 ? EMPTY_FAILED_WORKTREE_IDS : next;
+  for (const fn of failedListeners) {
+    try {
+      fn();
+    } catch {
+    }
+  }
+}
 
 function notify(): void {
+  syncFailedWorktreeSessionIds();
   for (const fn of listeners) {
     try {
       fn();
@@ -190,6 +215,29 @@ export function formatWorktreeCreationProgress(
     case 'refreshing':
       return t('newChat.worktreeCreatingOverlay.progressRefreshingIndex');
   }
+}
+
+function subscribeFailedWorktrees(fn: () => void): () => void {
+  failedListeners.add(fn);
+  return () => {
+    failedListeners.delete(fn);
+  };
+}
+
+function getFailedWorktreeSessionIds(): ReadonlySet<string> {
+  return failedWorktreeSessionIds;
+}
+
+function getEmptyFailedWorktreeSessionIds(): ReadonlySet<string> {
+  return EMPTY_FAILED_WORKTREE_IDS;
+}
+
+export function useFailedWorktreeSessionIds(enabled = true): ReadonlySet<string> {
+  return useSyncExternalStore(
+    enabled ? subscribeFailedWorktrees : subscribeNever,
+    enabled ? getFailedWorktreeSessionIds : getEmptyFailedWorktreeSessionIds,
+    enabled ? getFailedWorktreeSessionIds : getEmptyFailedWorktreeSessionIds,
+  );
 }
 
 export function useWorktreeCreation(

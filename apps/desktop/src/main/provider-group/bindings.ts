@@ -1,7 +1,7 @@
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile, OverrideSettingsError } from '../maker-host/override-settings-file.js';
-import { isProviderGroupProviderId, withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
+import { isProviderGroupProviderId, isLocalProviderGroupId, isLocalProviderGroupMemberKey, withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
 import { captureProviderManagementScope, withProviderGroupMutation } from './managementScope.js';
 import type { ProviderGroupBindingCleanup } from './store.js';
 
@@ -33,6 +33,14 @@ interface ReleaseFile {
   sessions: Record<string, ProviderGroupRelease>;
 }
 
+export class ProviderGroupCleanupIncompleteError extends Error {
+  readonly code = 'CLEANUP_INCOMPLETE';
+  constructor(readonly sessionId: string, cause: unknown) {
+    super('The local binding update completed, but remote binding cleanup failed', { cause });
+    this.name = 'ProviderGroupCleanupIncompleteError';
+  }
+}
+
 export function createProviderGroupBindings(ports: {
   completeProviderGroupBindingCleanup(providerId: string, token: string, assertCaller?: () => void): Promise<void>;
   listProviderGroupBindingCleanups: typeof import('./store.js').listProviderGroupBindingCleanups;
@@ -42,28 +50,27 @@ const { completeProviderGroupBindingCleanup, listProviderGroupBindingCleanups, r
 
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
-const MEMBER_KEY_PATTERN = /^[A-Za-z0-9_.:-]{1,300}$/;
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/; const MAX_PROVIDER_GROUP_BINDINGS = 4000;
 
 function normalizeBinding(raw: unknown, remote: boolean): ProviderGroupBinding | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
-  if (!isProviderGroupProviderId(value.providerId)) return null;
-  if (typeof value.memberKey !== 'string' || !MEMBER_KEY_PATTERN.test(value.memberKey)) return null;
+  if (!(remote ? isProviderGroupProviderId(value.providerId) : isLocalProviderGroupId(value.providerId))) return null;
+  if (!isLocalProviderGroupMemberKey(value.providerId as string, value.memberKey)) return null;
   const at = typeof value.at === 'number' && Number.isFinite(value.at) && value.at > 0 ? value.at : 0;
-  if (!remote) return { providerId: value.providerId, memberKey: value.memberKey, at };
+  if (!remote) return { providerId: value.providerId as string, memberKey: value.memberKey, at };
   if (typeof value.groupDeviceId !== 'string' || !DEVICE_ID_PATTERN.test(value.groupDeviceId)) return null;
-  return { providerId: value.providerId, memberKey: value.memberKey, groupDeviceId: value.groupDeviceId, at };
+  return { providerId: value.providerId as string, memberKey: value.memberKey, groupDeviceId: value.groupDeviceId, at };
 }
 
 function normalizeRelease(raw: unknown): ProviderGroupRelease | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
-  if (!isProviderGroupProviderId(value.providerId)) return null;
+  if (!(value.groupDeviceId === undefined ? isLocalProviderGroupId(value.providerId) : isProviderGroupProviderId(value.providerId))) return null;
   const at = typeof value.at === 'number' && Number.isFinite(value.at) && value.at > 0 ? value.at : 0;
-  if (value.groupDeviceId === undefined) return { providerId: value.providerId, at };
+  if (value.groupDeviceId === undefined) return { providerId: value.providerId as string, at };
   if (typeof value.groupDeviceId !== 'string' || !DEVICE_ID_PATTERN.test(value.groupDeviceId)) return null;
-  return { providerId: value.providerId, groupDeviceId: value.groupDeviceId, at };
+  return { providerId: value.providerId as string, groupDeviceId: value.groupDeviceId, at };
 }
 
 function prune<T extends { at: number }>(sessions: Record<string, T>): Record<string, T> {
@@ -251,7 +258,7 @@ async function writeIn(
         }, { assertCurrent, compactIfOversized: true });
       } catch (error) {
         assertCurrent();
-        throw new Error('The local binding update completed, but remote binding cleanup failed', { cause: error });
+        throw new ProviderGroupCleanupIncompleteError(sessionId, error);
       }
     }
     assertCurrent();

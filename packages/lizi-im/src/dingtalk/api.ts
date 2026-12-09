@@ -29,6 +29,22 @@ export interface DingTalkOutboundTarget {
   sessionWebhookExpiresAt: number | null;
 }
 
+function markdownTitle(text: string): string {
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (/^(?:`{3,}|~{3,})/.test(trimmed)) continue;
+    const preview = trimmed
+      .replace(/^(?:#{1,6}|>|[-+*]|\d+\.)\s+/, "")
+      .replace(/!?\[([^\]]*)\]\([^)]+\)/g, "$1")
+      .replace(/^(\*\*|__|`)(.+)\1$/, "$2")
+      .trim();
+    if (!preview || /^[-*_#\s]+$/.test(preview)) continue;
+    const chars = Array.from(preview);
+    return chars.length > 64 ? chars.slice(0, 63).join("") + "…" : preview;
+  }
+  return "Cindy";
+}
+
 export class DingTalkApiClient {
   private accessToken: AccessTokenCache | null = null;
   private oapiAccessToken: AccessTokenCache | null = null;
@@ -68,7 +84,7 @@ export class DingTalkApiClient {
   }
 
   async sendMarkdown(target: DingTalkOutboundTarget, text: string): Promise<void> {
-    const markdown = { title: "Cindy", text };
+    const markdown = { title: markdownTitle(text), text };
     await this.sendReply(
       target,
       { msgtype: "markdown", markdown },

@@ -1,7 +1,8 @@
 import { PROJECT_ARCHIVE_GUARD_SQL, type ProjectArchiveGuard } from '../../projectArchiveGuard.js';
+import { ACTIVE_REMOTE_WORKER_PROXY_SQL, activeRemoteWorkerArchiveError } from '../../orcaRemoteWorkerArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState } from './mcpAppViewState.js';
 import { fastModeFromStorage, fastModeToStorage } from '@cindy/maker-shared';
-import { groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
+import { effectiveBotLanePermissionMode, groupLaneGuestPolicy } from '@cindy/maker-shared/botGroupChat';
 import { extractToolResultDiagnostics } from '@cindy/maker-shared/tool-result-compaction';
 import { runPluginUsageTransaction } from './pluginUsageTx.js';
 import { runSessionImportTransaction } from './sessionImportTx.js';
@@ -1079,18 +1080,6 @@ function tableColumns(db: Database.Database, table: string): Set<string> {
   return new Set(rows.map((row) => row.name));
 }
 
-function effectiveBotLanePermissionMode(
-  canonicalMode: string,
-  role: string,
-  routeKey: string | null | undefined,
-): string {
-  if (role !== 'group') return canonicalMode;
-  const policy = groupLaneGuestPolicy(routeKey);
-  if (policy === 'ro') return 'ask';
-  if (policy === 'auto' && canonicalMode === 'bypassPermissions') return 'auto';
-  return canonicalMode;
-}
-
 function botsPersistSessionPermission(
   db: Database.Database,
   args: unknown,
@@ -1322,15 +1311,36 @@ function botsDeleteProfile(
           .run(at, ...sessionIds, botId);
       }
       if (keepTaskHistory) {
+        const messageColumns = tableColumns(db, 'messages');
+        const canVerifyOpening = hasLinkRoles
+          && ['role', 'client_id', 'agent_kind', 'agent_meta', 'content'].every(column => messageColumns.has(column));
+        const lifecycleColumns = tableColumns(db, 'bot_lifecycle_events');
+        const archivedCanonical = ['bot_id', 'session_id', 'event_type'].every(column => lifecycleColumns.has(column))
+          ? ` OR (opening_link.role = 'history' AND EXISTS
+              (SELECT 1 FROM bot_lifecycle_events opening_archive
+                WHERE opening_archive.bot_id = opening_link.bot_id
+                  AND opening_archive.session_id = sessions.id AND opening_archive.event_type = 'archived'))`
+          : '';
+        const meta = "CASE WHEN json_valid(messages.agent_meta) THEN messages.agent_meta ELSE '{}' END";
+        const openingOnly = canVerifyOpening ? ` AND NOT COALESCE(
+          messages.role = 'assistant' AND messages.agent_kind IS NULL
+          AND json_type(${meta}, '$.botOpening.invitationId') = 'text'
+          AND length(json_extract(${meta}, '$.botOpening.invitationId')) > 0
+          AND messages.client_id = 'bot-opening:' || json_extract(${meta}, '$.botOpening.invitationId')
+          AND messages.content = json_extract(${meta}, '$.botOpening.text')
+          AND EXISTS (SELECT 1 FROM bot_session_links opening_link
+            WHERE opening_link.session_id = sessions.id AND opening_link.bot_id = ?
+              AND (opening_link.role = 'canonical'${archivedCanonical})
+              AND opening_link.bot_id = json_extract(${meta}, '$.botOpening.botId')), 0)` : '';
         const hasInteraction = `(sessions.user_send_at IS NOT NULL OR EXISTS
-          (SELECT 1 FROM messages WHERE messages.session_id = sessions.id))`;
+          (SELECT 1 FROM messages WHERE messages.session_id = sessions.id${openingOnly}))`;
         db.prepare(`UPDATE sessions
           SET source = CASE WHEN ${hasInteraction} THEN 'desktop' ELSE sessions.source END,
               status = CASE WHEN ${hasInteraction} THEN 'archived' ELSE 'deleted' END,
               updated_at = ?
           WHERE source = 'bot' AND id IN (${placeholders})${hasLinkRoles ? ` AND id NOT IN
             (SELECT session_id FROM bot_session_links WHERE bot_id = ? AND role IN ('group', 'channel'))` : ''}`)
-          .run(at, ...sessionIds, ...(hasLinkRoles ? [botId] : []));
+          .run(...(canVerifyOpening ? [botId, botId] : []), at, ...sessionIds, ...(hasLinkRoles ? [botId] : []));
       } else {
         db.prepare(`UPDATE sessions SET source = 'desktop', status = ?, updated_at = ?
           WHERE source = 'bot' AND id IN (${placeholders})${hasLinkRoles ? ` AND id NOT IN
@@ -1589,7 +1599,7 @@ function sessionAgentSwitchFallback(db: Database.Database, args: unknown): void 
   const updatedAt = expectNumber(payload.updatedAt, 'updatedAt');
   const transaction = db.transaction(() => {
     const sessionResult = db.prepare(
-      'UPDATE sessions SET sdk_session_id = NULL, updated_at = ? WHERE id = ?',
+      'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ? WHERE id = ?',
     ).run(updatedAt, sessionId);
     if (sessionResult.changes !== 1) {
       throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
@@ -2230,6 +2240,9 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
           code: 'PRECONDITION_FAILED',
         });
       }
+      if (status === 'archived' && db.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId)) {
+        throw activeRemoteWorkerArchiveError(sessionId);
+      }
       if (existing.source === 'bot' && (status === 'archived' || existing.status === 'archived')) {
         db.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'group'").run(now, sessionId);
       }
@@ -2313,6 +2326,7 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
       assertSessionDeleteTarget({ ...existing, hasCommittedWorker }, payload.deleteTarget);
     }
     if (existing.source === 'bot' && !db.prepare(TASK_LIST_BOT_LANE_SQL).get(sessionId)) throw Object.assign(new Error('Bot sessions must use Bot lifecycle: ' + sessionId), { code: 'PRECONDITION_FAILED' });
+    if (status === 'archived' && db.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
     const now = Date.now();
     if (existing.source === 'bot') {
       db.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'group'").run(now, sessionId);
@@ -3068,6 +3082,7 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
           legacyTranscriptParentUuids,
           toolParentUuids,
           nativeForkAnchorSessionMap,
+          message,
         ),
         message.agent_kind,
         message.created_at - historyTimeOffset,
@@ -3654,21 +3669,46 @@ function orcaReleaseWorkerCreationReservation(db: Database.Database, args: unkno
   );
 }
 
+function forkedOrcaReportId(
+  message: { client_id: string; role: string; content: string },
+  parsedMeta: Record<string, unknown> | null,
+): string | null {
+  if (message.role !== 'user') return null;
+  let body: unknown;
+  try {
+    body = JSON.parse(message.content);
+  } catch {
+    return null;
+  }
+  if (!isRecord(body) || body.orcaSource !== 'worker' || typeof body.content !== 'string') return null;
+  const origin = parsedMeta?.origin;
+  if (isRecord(origin) && origin.kind !== 'orca') return null;
+  const existing = typeof parsedMeta?.orcaReportId === 'string' ? parsedMeta.orcaReportId.trim() : '';
+  if (existing) return existing;
+  const clientId = message.client_id.trim();
+  return clientId || null;
+}
+
 function remapForkedAgentMeta(
   raw: string | null,
   map: Map<string, string>,
   legacyTranscriptParentUuids: Set<string> = new Set(),
   toolParentUuids: Set<string> = new Set(),
   nativeForkAnchorSessionMap: Map<string, string> = new Map(),
+  message?: { client_id: string; role: string; content: string },
 ): string | null {
-  if (!raw || raw === 'null') return raw;
-  let parsed: Record<string, unknown>;
+  if (!raw || raw === 'null') {
+    const reportId = message ? forkedOrcaReportId(message, null) : null;
+    return reportId ? JSON.stringify({ orcaReportId: reportId }) : raw;
+  }
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(raw) as Record<string, unknown>;
+    parsed = JSON.parse(raw);
   } catch {
     return raw;
   }
-  const next = { ...parsed };
+  if (!isRecord(parsed)) return raw;
+  const next: Record<string, unknown> = { ...parsed };
   if (
     typeof next.uuid === 'string' &&
     legacyTranscriptParentUuids.has(next.uuid) &&
@@ -3706,6 +3746,8 @@ function remapForkedAgentMeta(
     const mapped = nativeForkAnchorSessionMap.get(nativeForkAnchor.sdkSessionId);
     if (mapped) next.nativeForkAnchor = { ...nativeForkAnchor, sdkSessionId: mapped };
   }
+  const reportId = message ? forkedOrcaReportId(message, next) : null;
+  if (reportId) next.orcaReportId = reportId;
   return JSON.stringify(next);
 }
 

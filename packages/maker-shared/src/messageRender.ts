@@ -62,6 +62,7 @@ export interface MessageRenderNormalizedMessage<
   isStreaming?: boolean;
   settledAt?: string;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  observedThinking?: string | null;
   turnCompleted?: boolean;
   failedSamplingAttempt?: boolean;
   media?: readonly MessageRenderToolMediaLike[];
@@ -627,6 +628,16 @@ export interface CodexPlanSnapshotApplyResult<
   toolUseId: string | null;
 }
 
+export function readAcpPlanTerminal(event: { source?: unknown; type?: unknown; data?: unknown; turnScope?: unknown }) {
+  if (event.source != null || event.turnScope === 'background') return null;
+  const data = readRecord(event.data);
+  const turnId = data?.acpPlanTurnId;
+  if (typeof turnId !== 'string' || !turnId) return null;
+  if (event.type !== 'done' && !(event.type === 'error' && data?.isTerminal === true)) return null;
+  const completed = event.type === 'done' && data?.stopReason === 'end_turn' && data.cancelled !== true;
+  return { turnId, status: completed ? 'completed' as const : 'interrupted' as const };
+}
+
 export function applyCodexPlanSnapshotOnDone<
   TMessage extends MessageRenderSourceMessageLike,
 >(
@@ -636,6 +647,7 @@ export function applyCodexPlanSnapshotOnDone<
   terminalStatus?: unknown,
   planUpdatedAtMs?: number,
   cancelled?: boolean,
+  preserveTerminalStamp = false,
 ): CodexPlanSnapshotApplyResult<TMessage> {
   const authoritativeSnapshot = Array.isArray(snapshot) ? snapshot : null;
   const isSuccessfulTerminal = terminalStatus === 'completed' && cancelled !== true;
@@ -656,6 +668,11 @@ export function applyCodexPlanSnapshotOnDone<
 
     const input = readRecord(toolInputOf(message));
     if (!Array.isArray(input?.plan)) continue;
+
+    if (preserveTerminalStamp && (
+      message.terminalPlanSnapshot === true || message.turnCompleted === false ||
+      content?.terminalPlanSnapshot === true || content?.turnCompleted === false
+    )) return { messages, changed: false, toolUseId };
 
     const nextPlan = authoritativeSnapshot ?? input.plan;
     const planChanged =

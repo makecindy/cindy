@@ -19,6 +19,7 @@ import { registerGithubTools, type GithubToolCallbacks } from './xdt-helper/gith
 import { registerMcpSetupTool, type McpSetupCallback } from './xdt-helper/mcp_setup.js';
 import { registerSharedTaskProgressTool, registerSharedTaskTools, type SharedTaskToolCallback } from './xdt-helper/shared_task.js';
 import { registerSessionTagTools, type SessionTagsCallback } from './xdt-helper/session_tags.js';
+import { GROUP_MESSAGE_GUIDE } from './xdt-helper/group-message-guidance.js';
 import { registerGroupChatTools, type GroupChatToolCallbacks } from './xdt-helper/groups.js';
 
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
@@ -83,6 +84,7 @@ import {
   registerSetSessionContextWindowTool,
   registerGetChatHistoryTool,
   registerGetTaskDigestTool,
+  registerListDispatchedTasksTool,
   registerSearchChatHistoryTool,
   registerSubmitGithubIssueTool,
   registerStartSkillLearningTool,
@@ -237,8 +239,8 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
     '其余本机。',
   ].join(''),
   groups: [
-    '仅用于已加入的多人群聊（以当前登录人类用户身份）：查群、搜/读群消息与话题、发言/回复话题、点表情；',
-    '共用宿主云端群聊连接（群内任务可省略 group_id）。查普通任务、老对话或伙伴私聊请用 history。',
+    GROUP_MESSAGE_GUIDE,
+    '共用宿主云端群聊连接（群内任务可省略 group_id）。查普通任务、老对话或伙伴私聊记录请用 history。',
   ].join(''),
 };
 
@@ -496,6 +498,7 @@ export interface XdtHelperMcpDeps {
   turnNotification?: TurnNotificationCallbacks;
   sessionToolCatalog?: SessionToolCatalogCallbacks;
   sendToSession?: SendToSessionCallback;
+  supportsFileHandoff?: boolean;
   sessionUrl?: (sessionId: string) => string;
   listAvailableModels?: ListAvailableModelsDeps['listAvailableModels'];
   sendToRemoteSession?: SendToRemoteSessionCallback;
@@ -734,6 +737,7 @@ function createXdtHelperCore(
     registerSharedTaskProgressTool(registry, historyDeps);
     registerSearchChatHistoryTool(registry, historyDeps);
     registerGetTaskDigestTool(registry, historyDeps);
+    registerListDispatchedTasksTool(registry, historyDeps);
   }
   if (deps.sessionQueue) {
     registerListSessionQueueTool(registry, deps.sessionQueue, () => resolveLiziMcpSessionContext(sessionCtx));
@@ -777,6 +781,7 @@ function createXdtHelperCore(
     registerSendToSessionTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       sendToSession: deps.sendToSession,
+      supportsFileHandoff: deps.supportsFileHandoff,
       supportsExpiry: !!deps.sessionQueue?.readExpiredSessionInput,
       ...(deps.sendToRemoteSession ? { sendToRemoteSession: deps.sendToRemoteSession } : {}),
       ...(deps.sendToSharedTask ? { sendToSharedTask: deps.sendToSharedTask } : {}),
@@ -962,7 +967,11 @@ export function createXdtHelperMcpServer(
       const definition = questions.get(name);
       if (!definition || (!pi && (name === 'ask_user_question_async' ? !supportsAsyncQuestionTool(context)
         : !['codex', 'claude-code', 'pi'].includes(context.agentKind ?? '')))) return [];
-      return [directListing(name, definition.description, definition.inputShape)];
+      return [{
+        ...directListing(name, definition.description, definition.inputShape),
+        ...(name === 'ask_user_question_async' && context.agentKind === 'claude-code'
+          ? { _meta: { 'anthropic/alwaysLoad': true } } : {}),
+      }];
     });
   };
 

@@ -379,6 +379,24 @@ describe('provider share insights', () => {
     expect(result.usage?.parties[0].days[0].inputTokens).toBe(10);
     expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(MAX_FRAME_BYTES - 1_024);
   });
+  it('drops optional routing metadata before sacrificing otherwise readable quota at the frame limit', async () => {
+    const { deps } = fixture();
+    const quota = await deps.quota();
+    const models = Array.from({ length: 200 }, (_, index) => String(index).padEnd(256, 'x'));
+    const accounts = Array.from({ length: 32 }, () => ({
+      ...quota.accounts[0], balance: null,
+      windows: [{ kind: 'week' as const, label: 'Weekly', remainingPercent: 90, resetsAt: null, windowMinutes: 10_080, models }],
+      routing: { models, coolingScopes: {} },
+    }));
+    const read = createProviderShareInsightsReader({ ...deps, quota: async () => ({ ...quota, accounts }) });
+    const result = await read('peer', request);
+    expect(result.status).toEqual({ quota: 'ready', usage: 'ready' });
+    expect(result.quota?.accounts).toHaveLength(accounts.length);
+    expect(result.quota?.accounts[0]?.windows[0]?.models).toEqual(models);
+    expect(result.quota?.accounts.every(account => account.routing === undefined)).toBe(true);
+    expect(accounts[0]?.routing.models).toEqual(models);
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(MAX_FRAME_BYTES - 1_024);
+  });
   it('rejects unauthorized members and a guest-supplied provider id', async () => {
     const { read, state } = fixture();
     await expect(read('peer', { ...request, providerId: 'other' })).rejects.toThrow(

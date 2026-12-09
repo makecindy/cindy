@@ -6,7 +6,7 @@ import { classifySchedulerError } from './errors.js';
 import { isLocalDevice, runOnDevice, writeDeviceShape } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
 import { LOCAL_SCHEDULE_AGENT_DEVICE } from './listModels.js';
-import { attachMultiPrSessionWarning, attachRemoteMultiPrSessionWarning } from './_prSessionGuard.js';
+import { attachPrWarnings, attachRemotePrWarnings } from './_prSessionGuard.js';
 import type { LiziMcpSessionContext, SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 import { stabilizePreRunHookForUpdate, type UpdateScheduleInput } from '@cindy/maker-scheduler';
@@ -235,7 +235,7 @@ export function registerScheduleUpdateTool(
         return runOnDevice(deps, device, async () => undefined, {
           op: 'update',
           args: expected ? [id, remotePatch, expected] : [id, remotePatch],
-          map: (data) => attachRemoteMultiPrSessionWarning(deps, device!, data),
+          map: (data) => attachRemotePrWarnings(deps, device!, data),
         });
       }
       return withScheduler(deps, async (scheduler) => {
@@ -274,7 +274,7 @@ export function registerScheduleUpdateTool(
         const authorizeGroupDelivery = getSessionContext && patch.groupDelivery
           ? deps.captureCindyGroupDeliveryOwner?.(getSessionContext())
           : undefined;
-        const updated = await scheduler.updateFromCurrent(id, async (existing) => {
+        const update = () => scheduler.updateFromCurrent(id, async (existing) => {
           const nextUseWorktree = Object.prototype.hasOwnProperty.call(input, 'useWorktree')
             ? input.useWorktree
             : existing.useWorktree;
@@ -313,9 +313,12 @@ export function registerScheduleUpdateTool(
             stabilizeCommand: deps.hookScript.stabilizeCommand,
           });
         }, expected);
+        const caller = getSessionContext?.().sessionId;
+        const updated = await (bindToCurrentSession && caller && deps.withReplyOrigin
+          ? deps.withReplyOrigin(caller, update) : update());
         await authorizeDelivery?.(updated);
         await authorizeGroupDelivery?.(updated);
-        return attachMultiPrSessionWarning(scheduler, updated);
+        return attachPrWarnings(scheduler, updated);
       });
     },
   });

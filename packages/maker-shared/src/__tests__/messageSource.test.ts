@@ -22,6 +22,8 @@ import {
   captureMessageDispatchRoute,
   messageDispatchRouteMismatch,
   messageDispatchRouteLabel,
+  buildVoiceDictationInputNote,
+  VOICE_DICTATION_INPUT_NOTE,
 } from '../messageSource';
 
 describe('dispatch route snapshots', () => {
@@ -373,6 +375,20 @@ describe('buildClientDeviceNote', () => {
   it('is byte-stable for the same devices', () => {
     const device = { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' as const };
     expect(buildClientDeviceNote(device)).toBe(buildClientDeviceNote(device));
+  });
+});
+
+describe('buildVoiceDictationInputNote', () => {
+  it('returns the fixed Chinese note only for a literal true marker', () => {
+    expect(buildVoiceDictationInputNote(true)).toBe(VOICE_DICTATION_INPUT_NOTE);
+    expect(VOICE_DICTATION_INPUT_NOTE).toBe(
+      '[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
+      + '本条消息全部或部分由语音转写而来，可能有同音字、专有名词或标点识别错误，请按上下文理解用户意图；'
+      + '不必指出转写错误，关键内容拿不准时再向用户确认。',
+    );
+    for (const value of [undefined, null, false, 'true', 1, {}]) {
+      expect(buildVoiceDictationInputNote(value)).toBeNull();
+    }
   });
 });
 

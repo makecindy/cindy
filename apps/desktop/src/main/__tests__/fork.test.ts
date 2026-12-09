@@ -2321,6 +2321,49 @@ describe('forkSessionAtMessage', () => {
     expect(forkRecoveryContentFromTx()).toMatchObject({ sourceAgentKind: 'acp', consumed: false });
   });
 
+  it('keeps stable read_report references for long Orca worker reports in recovery fork handoffs', async () => {
+    const longReport = `${'排查细节。'.repeat(250)}结论：已修复。`;
+    const source = makeSourceRow({
+      source: 'desktop', agentKind: 'acp', providerId: PLUGIN_PROVIDER, model: 'deepseek-v4-pro', lastTurnEndedAt: 2600,
+    });
+    const reportRow = makeMessageRow({
+      id: 'm-rep',
+      clientId: 'report-orig-1',
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content: longReport }),
+      agentMeta: JSON.stringify({
+        origin: { kind: 'orca', senderLabel: 'Backend', senderSessionId: 'ws-1', displayText: longReport, reportSummary: '已修复', reportOutcome: 'completed' },
+      }),
+      createdAt: 2000,
+      rowid: 10,
+    });
+    const forkedReportRow = makeMessageRow({
+      id: 'm-rep-2',
+      clientId: 'forked-client-2',
+      role: 'user',
+      content: JSON.stringify({ orcaSource: 'worker', content: longReport }),
+      agentMeta: JSON.stringify({
+        orcaReportId: 'report-orig-2',
+        origin: { kind: 'orca', senderLabel: 'Frontend', senderSessionId: 'ws-2', displayText: longReport, reportSummary: '已验证', reportOutcome: 'completed' },
+      }),
+      createdAt: 2200,
+      rowid: 15,
+    });
+    const reply = makeMessageRow({ role: 'assistant', clientId: 'r-client', createdAt: 2500, rowid: 20 });
+    selectQueue.push(
+      [source], [{ clientId: 'r-client' }], [source], [reply], [], [reportRow, forkedReportRow, reply],
+      [makeSourceRow({ id: 'child', source: 'side-chat', agentKind: 'acp', sdkSessionId: null })],
+    );
+
+    await createSideChat('src-session');
+
+    const recovery = forkRecoveryContentFromTx();
+    expect(String(recovery.handoff)).toContain('read_report(report_id: "report-orig-1")');
+    expect(String(recovery.handoff)).toContain('read_report(report_id: "report-orig-2")');
+    expect(String(recovery.handoff)).not.toContain('forked-client-2');
+    expect(String(recovery.handoff)).not.toContain('排查细节。排查细节。排查细节。');
+  });
+
   it.each([
     ['device-b', 'device-c', 'device-b'],
     [null, 'device-c', null],
@@ -2753,7 +2796,11 @@ describe('forkSessionAtMessage', () => {
     );
   });
 
-  it('re-arms the copied handoff when forking from the first user after an engine switch', async () => {
+  it.each([false, true])('preserves the handoff when forking from the first user after a switch (compacted=%s)', async (compacted) => {
+    const originalUser = makeMessageRow({
+      id: 'original-user', clientId: 'original-user-client', role: 'user', createdAt: 1000, rowid: 1,
+      content: 'Keep the original implementation constraint.',
+    });
     const boundary = makeMessageRow({
       id: 'switch-boundary',
       clientId: 'switch-boundary-client',
@@ -2764,7 +2811,8 @@ describe('forkSessionAtMessage', () => {
         fromModel: 'gpt-5.4',
         toModel: 'claude-sonnet-4-6',
         fromSdkSessionId: 'parked-codex',
-        handoff: 'full handoff',
+        handoff: compacted ? 'shortened preview' : 'full handoff',
+        ...(compacted ? { handoffChars: 5000 } : {}),
         consumed: true,
       }),
       createdAt: 2500,
@@ -2775,12 +2823,13 @@ describe('forkSessionAtMessage', () => {
       clientId: 'first-claude-user-client',
       role: 'user',
       agentKind: 'cc',
+      content: 'Do not include this anchor in the replay.',
       createdAt: 3000,
       rowid: 20,
     });
     selectQueue.push([makeSourceRow({ sdkSessionId: 'fresh-claude-session' })]);
     selectQueue.push([target]);
-    selectQueue.push([boundary]);
+    selectQueue.push([originalUser, boundary]);
     selectQueue.push([
       makeSourceRow({
         sdkSessionId: null,
@@ -2796,9 +2845,16 @@ describe('forkSessionAtMessage', () => {
       resetHandoffBoundaryClientId: string | null;
       newSession: Record<string, unknown>;
     };
-    expect(txArgs.resetHandoffBoundaryClientId).toBe('switch-boundary-client');
+    expect(txArgs.resetHandoffBoundaryClientId).toBe(compacted ? null : 'switch-boundary-client');
     expect(txArgs.newSession.sdkSessionId).toBeNull();
     expect(txArgs.newSession.agentKind).toBe('cc');
+    if (compacted) {
+      const recovery = forkRecoveryContentFromTx();
+      expect(recovery).toMatchObject({ consumed: false, reason: 'native-session-recovery' });
+      expect(recovery.handoff).toContain(originalUser.content);
+      expect(recovery.handoff).not.toContain(target.content);
+      expect(recovery.handoff).not.toContain('shortened preview');
+    }
   });
 
   it('does not reuse an older Codex turn anchor for the first user after an engine switch', async () => {

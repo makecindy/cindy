@@ -140,6 +140,17 @@ describe('remote agent channel', () => {
     expect(isRemoteAgentReadInvoke(REMOTE_AGENT_CHANNEL, [release])).toBe(false);
   });
 
+  it('carries the Worker archive reason opt-in only as an explicit true', () => {
+    const probe = { op: 'worker-archive', sessionId: 'task-1' };
+    const stop = { ...probe, runId: otherId };
+    expect(parseRemoteAgentRequest(probe)).toEqual(probe);
+    expect(parseRemoteAgentRequest({ ...probe, acceptsArchiveReasons: true })).toEqual({ ...probe, acceptsArchiveReasons: true });
+    expect(parseRemoteAgentRequest({ ...stop, acceptsArchiveReasons: true })).toEqual({ ...stop, acceptsArchiveReasons: true });
+    expect(parseRemoteAgentRequest({ ...stop, acceptsArchiveReasons: 'yes' })).toEqual(stop);
+    expect(() => parseRemoteAgentRequest({ ...probe, sessionId: '../other', acceptsArchiveReasons: true })).toThrow('REMOTE_AGENT_INVALID');
+    expect(remoteAgentErrorCode('[REMOTE_AGENT_WORKER_UNCLOSED] kept')).toBe('REMOTE_AGENT_WORKER_UNCLOSED');
+  });
+
   it('validates native fork boundaries and never retries a fork as a read', () => {
     const request = { op: 'fork', sourceSessionId: 'g123', newSessionId: otherId,
       agentKind: 'pi', sourceSdkSessionId: '/guest/pi-sessions/source.jsonl', model: 'model' };
@@ -315,6 +326,16 @@ describe('remote agent channel', () => {
     expect(parseRemoteAgentCaps({ ...caps, pluginEngineLocalApplication: 'yes' })).not.toHaveProperty('pluginEngineLocalApplication');
     expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true, pluginEngineLocalApplication: true }))
       .toMatchObject({ pluginEngineLocalApplication: true });
+    expect(parseRemoteAgentCaps(caps)).not.toHaveProperty('pluginEngineHostedSkills');
+    expect(parseRemoteAgentCaps({ ...caps, pluginEngineHostedSkills: 'yes' })).not.toHaveProperty('pluginEngineHostedSkills');
+    expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true, pluginEngineHostedSkills: true }))
+      .toMatchObject({ pluginEngineHostedSkills: true });
+    expect(parseRemoteAgentCaps(caps)).not.toHaveProperty('pluginEngineGroupAssigned');
+    for (const value of [false, 'yes', 1, null]) {
+      expect(parseRemoteAgentCaps({ ...caps, pluginEngineGroupAssigned: value })).not.toHaveProperty('pluginEngineGroupAssigned');
+    }
+    expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true, pluginEngineGroupAssigned: true }))
+      .toMatchObject({ pluginEngines: true, pluginEngineGroupAssigned: true });
     expect(parseRemoteAgentCaps({ ...caps, pluginEngines: true })).toMatchObject({ pluginEngines: true, agents: [{ kind: 'pi', available: true }] });
   });
 

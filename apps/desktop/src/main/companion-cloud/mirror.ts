@@ -152,20 +152,28 @@ export function createCompanionMirror(deps: {
   latestRows: (sessionId: string, limit: number) => Promise<CompanionMirrorRow[]>;
   uploadMedia?: CompanionMediaUpload;
   replyAttachments?: (botId: string, sessionId: string, row: CompanionMirrorRow, text: string) => Promise<CompanionMirrorAttachment[]>;
+  syncSince?: (botId: string) => number | undefined;
   log?: CompanionLog;
 }) {
-  async function ensureRoom(botId: string, actorId: string, name: string): Promise<string> {
+  async function ensureRoom(botId: string, actorId: string, name: string, assertWritable?: () => void, request = deps.api): Promise<string> {
     const known = deps.state.bot(botId);
-    if (known?.actorId === actorId && known.roomId) return known.roomId;
+    if (known?.actorId === actorId && known.roomId) {
+      if (assertWritable && !/^[0-9a-f-]{1,64}$/i.test(known.roomId)) throw new Error('INVALID_ROOM_ID');
+      return known.roomId;
+    }
     const body = { kind: 'direct', name: name.trim().slice(0, 160) || '伙伴', participants: [actorId], sourceId: actorId };
     let room: { id: string };
     try {
-      room = await deps.api<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}`, ...body });
+      assertWritable?.();
+      room = await request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}`, ...body });
     } catch (error) {
       if (!chatRejection(error, 409, 'OPERATION_CONFLICT')) throw error;
       const suffix = createHash('sha256').update(body.name).digest('hex').slice(0, 12);
-      room = await deps.api<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body });
+      assertWritable?.();
+      room = await request<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body });
     }
+    if (assertWritable && (typeof room?.id !== 'string' || !/^[0-9a-f-]{1,64}$/i.test(room.id))) throw new Error('INVALID_ROOM_ID');
+    assertWritable?.();
     deps.state.update(botId, actorId, entry => { entry.roomId = room.id; });
     return room.id;
   }
@@ -182,8 +190,9 @@ export function createCompanionMirror(deps: {
     const pendingAt = rows.findIndex(blocksCursor);
     const safeCount = pendingAt < 0 ? rows.length : pendingAt;
     const recent = new Set(deps.state.bot(botId)?.mirror?.recent ?? []);
+    const since = deps.syncSince?.(botId);
     for (const [index, row] of rows.entries()) {
-      if (recent.has(row.id) || !mirrorMessageText(row)) continue;
+      if (recent.has(row.id) || !mirrorMessageText(row) || (since !== undefined && row.createdAt < since)) continue;
       const sourceId = `cindy:${sessionId}:${row.id}`;
       const authorId = row.role === 'user' ? deps.humanActorId() : actorId;
       const media: Array<{ type: string; mediaId?: string; caption?: string }> = [];

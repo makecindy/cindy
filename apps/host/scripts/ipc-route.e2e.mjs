@@ -97,7 +97,7 @@ try {
     .then(async response => ({ status: response.status, body: await response.json() }));
 
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH, { 'x-cindy-host-instance': endpoint.instanceId }), { status: 200, body: {
-    protocol: HOST_IPC_PROTOCOL, instanceId: endpoint.instanceId,
+    protocol: HOST_IPC_PROTOCOL, instanceId: endpoint.instanceId, focusConfirmation: true,
     entries: HOST_IPC_ENTRIES.map(entry => ({ channel: entry.channel, fingerprint: hostIpcFingerprint(entry) })),
   } });
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH), { status: 428, body: { error: 'host_instance_required' } });
@@ -165,8 +165,10 @@ try {
   const next = readHostEndpoint(profile);
   assert.equal(next.baseUrl, endpoint.baseUrl);
   assert.notEqual(next.instanceId, endpoint.instanceId);
+  const replacementReadProbe = registry.get('billing:get-balance');
+  assert.equal(replacementReadProbe?.access, 'read');
   sent.length = 0;
-  await assert.rejects(pinnedProxy.invoke(HOST_IPC_ENTRIES[0], ['e2e-session']), { code: 'CONNECTION_FAILED' });
+  await assert.rejects(pinnedProxy.invoke(replacementReadProbe, []), { code: 'CONNECTION_FAILED' });
   assert.ok(logs.includes('Host instance changed; staying on the pinned instance'), logs.join('\n'));
   assert.ok(sent.every(request => request.instance !== next.instanceId), 'a pinned proxy never stamps the replacement instance');
   assert.ok(sent.some(request => request.path === '/control/attachment'));
@@ -174,7 +176,7 @@ try {
   sent.length = 0;
   const unpinned = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, fetch: recording, readOwner: signedOut,
     applyAuthState: () => undefined });
-  await assert.rejects(unpinned.invoke(HOST_IPC_ENTRIES[0], ['e2e-session']), { code: 'CONNECTION_FAILED' });
+  await assert.rejects(unpinned.invoke(replacementReadProbe, []), { code: 'CONNECTION_FAILED' });
   assert.deepEqual(sent.map(request => request.path), ['/control/attachment']);
   await stop(replacement);
   console.log('PASS: production Host offers the window registry; proxy paths, headers and envelope reach the owner gate over real HTTP');

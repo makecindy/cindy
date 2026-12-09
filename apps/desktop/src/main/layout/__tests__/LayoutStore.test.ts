@@ -212,3 +212,16 @@ it.each([NaN, Infinity, -1, 119, 16001])('rejects invalid sidebar preference %s 
   expect(store.setLayout(next)).toHaveProperty('rejection');
   expect(store.getLayout()).toEqual(before);
 });
+
+it('reads the layout another process saved after the first read and keeps the cached tree while the file is unchanged', () => {
+  const store = makeStore();
+  const first = store.getLayout();
+  expect(store.getLayout()).toBe(first);
+  const saved = structuredClone(first);
+  if (saved.content.type !== 'split' || saved.content.children[1].node.type !== 'pane') throw new Error('fixture');
+  saved.content.children[1].node.preferredWidth = 333;
+  fs.writeFileSync(`${filePath}.host`, JSON.stringify(saved), 'utf-8');
+  fs.renameSync(`${filePath}.host`, filePath);
+  expect(store.getLayout()).toEqual(saved);
+  expect(store.getLayout()).toBe(store.getLayout());
+});

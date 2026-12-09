@@ -414,7 +414,7 @@ export function registerMcpAppsIpc(
                         assertMcpAppDocumentCaller(document.viewId, boundCaller);
                         openMcpAppCindyLink(target);
                       } },
-                    ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext),
+                    ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext, host.localPackageAssets(document.viewId)),
               },
           async id => {
             const { bindPluginSessionPage } = await import('./pluginSession.js');
@@ -437,7 +437,8 @@ export function registerMcpAppsIpc(
           const unwatch = onRemoteLinkClosed(peer, closed);
           if (getRemoteLinkCloseEpoch(peer) !== linkEpoch) closed();
           return unwatch;
-        } : undefined);
+        } : !('deviceId' in input) && input.yieldRetainedPluginView === true
+          ? () => host.requestRetainedViewSlot(caller) : undefined);
     } catch (error) {
       const message = error instanceof Error
         ? (extractIpcError(new Error(error.message))?.message ?? error.message) : '';
