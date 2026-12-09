@@ -1,0 +1,296 @@
+import { DeviceLinkError, type LinkAcceptPayload } from '@cindy/device-link';
+
+const REMOTE_PR_READ_CHANNELS = new Set([
+  'git-context:pr-refs:list',
+  'git-context:pr-status',
+  'git-context:mr-status',
+  'git-context:github-read',
+]);
+
+const IPC_ERROR_PREFIX_RE = /^(?:Error invoking remote method '[^']+':\s*)?(?:Error:\s*)?\[([A-Z0-9_]+)\]\s*([\s\S]*)$/;
+const MAX_TRACKED_PEERS = 256;
+
+export type RemotePrChannelRefusal =
+  | { kind: 'device-link'; code: 'CHANNEL_NOT_ALLOWED'; message: string }
+  | { kind: 'ipc'; code: 'GITHUB_READ_UNSUPPORTED'; message: string };
+
+interface PeerRecord {
+  missing: Map<string, RemotePrChannelRefusal>;
+  version?: string;
+  offer?: string;
+}
+
+export interface RemotePrReadSupportCache {
+  isTrackedChannel(channel: string): boolean;
+  getRefusal(deviceId: string, channel: string): RemotePrChannelRefusal | null;
+  trackedDeviceIds(): string[];
+  captureEpoch(deviceId: string): string;
+  recordSuccess(deviceId: string, channel: string, capturedEpoch: string): void;
+  recordFailure(
+    deviceId: string,
+    channel: string,
+    error: unknown,
+    capturedEpoch: string,
+  ): RemotePrChannelRefusal | null;
+  observePresence(
+    deviceId: string,
+    snap: { available: boolean; recovered?: boolean; appVersion?: string },
+  ): void;
+  observeLinkAccept(
+    deviceId: string,
+    accepted: Pick<LinkAcceptPayload, 'appVersion' | 'allowlistHash' | 'capabilities'>,
+  ): void;
+  forgetDevice(deviceId: string): void;
+  clearAll(): void;
+}
+
+function normalizeErrorParts(error: unknown): { code: string | null; message: string } | null {
+  if (!error) return null;
+  const rawCode = typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code
+    : null;
+  const rawMessage = error instanceof Error
+    ? error.message
+    : typeof error === 'string'
+      ? error
+      : typeof error === 'object' && 'message' in error && typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message
+        : null;
+  if (rawMessage === null && rawCode === null) return null;
+  let code = rawCode;
+  let message = (rawMessage ?? '').trim();
+  const matched = IPC_ERROR_PREFIX_RE.exec(message);
+  if (matched) {
+    if (!code) code = matched[1] ?? null;
+    if (!rawCode || matched[1] === rawCode) {
+      message = (matched[2] ?? '').trim();
+    }
+  }
+  const nested = IPC_ERROR_PREFIX_RE.exec(message);
+  if (nested && code && nested[1] === code) {
+    message = (nested[2] ?? '').trim();
+  }
+  return { code, message };
+}
+
+export function extractRemotePrChannelRefusal(
+  error: unknown,
+  channel: string,
+): RemotePrChannelRefusal | null {
+  if (!REMOTE_PR_READ_CHANNELS.has(channel)) return null;
+  const parts = normalizeErrorParts(error);
+  if (!parts) return null;
+  const { code, message } = parts;
+  if (
+    (code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED')
+    && message === `channel '${channel}' not allowed remotely`
+  ) {
+    return { kind: 'device-link', code: 'CHANNEL_NOT_ALLOWED', message };
+  }
+  if (
+    channel === 'git-context:github-read'
+    && (code === 'GITHUB_READ_UNSUPPORTED'
+      || message === 'GITHUB_READ_UNSUPPORTED'
+      || message.startsWith('GITHUB_READ_UNSUPPORTED:'))
+  ) {
+    return { kind: 'ipc', code: 'GITHUB_READ_UNSUPPORTED', message: message || 'GITHUB_READ_UNSUPPORTED' };
+  }
+  return null;
+}
+
+function linkAcceptOfferKey(
+  accepted: Pick<LinkAcceptPayload, 'allowlistHash' | 'capabilities'>,
+): string {
+  const capabilities = Array.isArray(accepted.capabilities)
+    ? [...accepted.capabilities].sort()
+    : [];
+  return JSON.stringify([accepted.allowlistHash ?? null, capabilities]);
+}
+
+export function createRemotePrReadSupportCache(): RemotePrReadSupportCache {
+  const peers = new Map<string, PeerRecord>();
+  const deviceForgetSeq = new Map<string, number>();
+  let clearAllGeneration = 0;
+  let nextForgetSeq = 0;
+
+  const currentEpoch = (deviceId: string): string =>
+    `${clearAllGeneration}:${deviceForgetSeq.get(deviceId) ?? 0}`;
+
+  const bumpDeviceForgetSeq = (deviceId: string): void => {
+    nextForgetSeq += 1;
+    if (!deviceForgetSeq.has(deviceId) && deviceForgetSeq.size >= MAX_TRACKED_PEERS) {
+      deviceForgetSeq.delete(deviceForgetSeq.keys().next().value!);
+    }
+    deviceForgetSeq.set(deviceId, nextForgetSeq);
+  };
+
+  const ensurePeer = (deviceId: string): PeerRecord => {
+    const existing = peers.get(deviceId);
+    if (existing) return existing;
+    if (peers.size >= MAX_TRACKED_PEERS) {
+      peers.delete(peers.keys().next().value!);
+    }
+    const created: PeerRecord = { missing: new Map() };
+    peers.set(deviceId, created);
+    return created;
+  };
+
+  const forgetDevice = (deviceId: string): void => {
+    peers.delete(deviceId);
+    bumpDeviceForgetSeq(deviceId);
+  };
+
+  const clearAll = (): void => {
+    peers.clear();
+    deviceForgetSeq.clear();
+    clearAllGeneration += 1;
+  };
+
+  return {
+    isTrackedChannel(channel: string): boolean {
+      return REMOTE_PR_READ_CHANNELS.has(channel);
+    },
+
+    getRefusal(deviceId: string, channel: string): RemotePrChannelRefusal | null {
+      if (!REMOTE_PR_READ_CHANNELS.has(channel)) return null;
+      return peers.get(deviceId)?.missing.get(channel) ?? null;
+    },
+
+    trackedDeviceIds(): string[] {
+      return [...peers.keys()];
+    },
+
+    captureEpoch(deviceId: string): string {
+      return currentEpoch(deviceId);
+    },
+
+    recordSuccess(deviceId: string, channel: string, capturedEpoch: string): void {
+      if (!REMOTE_PR_READ_CHANNELS.has(channel)) return;
+      if (currentEpoch(deviceId) !== capturedEpoch) return;
+      peers.get(deviceId)?.missing.delete(channel);
+    },
+
+    recordFailure(
+      deviceId: string,
+      channel: string,
+      error: unknown,
+      capturedEpoch: string,
+    ): RemotePrChannelRefusal | null {
+      const refusal = extractRemotePrChannelRefusal(error, channel);
+      if (!refusal) return null;
+      if (currentEpoch(deviceId) !== capturedEpoch) return null;
+      const peer = ensurePeer(deviceId);
+      peer.missing.set(channel, refusal);
+      return refusal;
+    },
+
+    observePresence(
+      deviceId: string,
+      snap: { available: boolean; recovered?: boolean; appVersion?: string },
+    ): void {
+      if (!snap.available || snap.recovered) {
+        forgetDevice(deviceId);
+        if (snap.available && typeof snap.appVersion === 'string' && snap.appVersion.length > 0) {
+          ensurePeer(deviceId).version = snap.appVersion;
+        }
+        return;
+      }
+      if (typeof snap.appVersion === 'string' && snap.appVersion.length > 0) {
+        const existing = peers.get(deviceId);
+        if (existing && existing.version !== undefined && existing.version !== snap.appVersion) {
+          forgetDevice(deviceId);
+          ensurePeer(deviceId).version = snap.appVersion;
+        } else if (existing) {
+          existing.version = snap.appVersion;
+        } else {
+          ensurePeer(deviceId).version = snap.appVersion;
+        }
+      }
+    },
+
+    observeLinkAccept(
+      deviceId: string,
+      accepted: Pick<LinkAcceptPayload, 'appVersion' | 'allowlistHash' | 'capabilities'>,
+    ): void {
+      const version = typeof accepted.appVersion === 'string' && accepted.appVersion.length > 0
+        ? accepted.appVersion
+        : undefined;
+      const offer = linkAcceptOfferKey(accepted);
+      const existing = peers.get(deviceId);
+      if (
+        existing
+        && ((version !== undefined && existing.version !== undefined && existing.version !== version)
+          || (existing.offer !== undefined && existing.offer !== offer))
+      ) {
+        forgetDevice(deviceId);
+      }
+      const peer = ensurePeer(deviceId);
+      if (version !== undefined) peer.version = version;
+      peer.offer = offer;
+    },
+
+    forgetDevice,
+    clearAll,
+  };
+}
+
+export async function runWithRemotePrReadSupport<T>(
+  cache: RemotePrReadSupportCache,
+  deviceId: string,
+  channel: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (!cache.isTrackedChannel(channel)) return run();
+  const refused = cache.getRefusal(deviceId, channel);
+  if (refused) {
+    if (refused.kind === 'device-link') {
+      throw new DeviceLinkError(refused.code, refused.message);
+    }
+    throw new Error(refused.message);
+  }
+  const epoch = cache.captureEpoch(deviceId);
+  try {
+    const result = await run();
+    cache.recordSuccess(deviceId, channel, epoch);
+    return result;
+  } catch (error) {
+    cache.recordFailure(deviceId, channel, error, epoch);
+    throw error;
+  }
+}
+
+const defaultCache = createRemotePrReadSupportCache();
+
+export function runMobilePrReadWithSupportCache<T>(
+  deviceId: string,
+  channel: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  return runWithRemotePrReadSupport(defaultCache, deviceId, channel, run);
+}
+
+export function observeMobilePrReadPresence(
+  deviceId: string,
+  snap: { available: boolean; recovered?: boolean; appVersion?: string },
+): void {
+  defaultCache.observePresence(deviceId, snap);
+}
+
+export function observeMobilePrReadLinkAccept(
+  deviceId: string,
+  accepted: Pick<LinkAcceptPayload, 'appVersion' | 'allowlistHash' | 'capabilities'>,
+): void {
+  defaultCache.observeLinkAccept(deviceId, accepted);
+}
+
+export function forgetMobilePrReadSupportForDevice(deviceId: string): void {
+  defaultCache.forgetDevice(deviceId);
+}
+
+export function trackedMobilePrReadSupportDeviceIds(): string[] {
+  return defaultCache.trackedDeviceIds();
+}
+
+export function resetMobilePrReadSupportCache(): void {
+  defaultCache.clearAll();
+}
