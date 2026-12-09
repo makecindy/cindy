@@ -70,6 +70,7 @@ import * as worktreeStore from '../worktree/worktreeStore.js';
 import {
   ensurePrRefsBackfill,
   listAllPrRefs,
+  listRemoteListablePrRefs,
   listGithubPrSessions,
   listPrRefs,
   managePrRefs,
@@ -608,7 +609,7 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   ipcMain.handle(GIT_CONTEXT_INVOKE.PR_REFS_LIST_ALL, async () => {
     if (getCurrentDbClientUserId() === null) return null;
     void ensurePrRefsBackfill();
-    return listAllPrRefs(undefined, isDeviceLinkInvoke());
+    return isDeviceLinkInvoke() ? listRemoteListablePrRefs() : listAllPrRefs();
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.PR_REFS_MANAGE, async (event, payload: unknown) => {

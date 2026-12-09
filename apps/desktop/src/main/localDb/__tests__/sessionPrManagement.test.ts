@@ -19,6 +19,7 @@ import {
   managePrRefs,
   listPrRefs,
   listAllPrRefs,
+  listRemoteListablePrRefs,
   recordPrRefsForMessage,
   recordPrRefsForImportedMessages,
   recomputePrRefsForSession,
@@ -222,8 +223,10 @@ describe('manual PR management', () => {
     }
     markProvisionalSession('draft');
     try {
-      expect((await listAllPrRefs()).every(row => row.sessionId === 'deleted')).toBe(true);
-      expect((await listAllPrRefs(undefined, true)).map(row => row.sessionId).sort())
+      const local = await listAllPrRefs();
+      expect(local).toHaveLength(2000);
+      expect(local.every(row => row.sessionId === 'deleted')).toBe(true);
+      expect((await listRemoteListablePrRefs()).map(row => row.sessionId).sort())
         .toEqual(['archived', 'promoted-side-chat', 's']);
     } finally {
       forgetProvisionalSession('draft');

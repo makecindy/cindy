@@ -403,25 +403,40 @@ async function reconcilePrRefsForSession(
   }
 }
 
-export async function listAllPrRefs(dbClient: DbClient = getDbClient(), remote = false): Promise<SessionPrRef[]> {
+export async function listAllPrRefs(dbClient: DbClient = getDbClient()): Promise<SessionPrRef[]> {
   const db = dbClient.drizzle;
-  const base = and(isNull(sessionPrRefs.removedAt), eq(sessionPrRefs.associationSource, 'explicit'));
-  const order = [desc(sessionPrRefs.pinned), desc(manualPrPriority()), desc(sessionPrRefs.lastSeenAt)];
-  if (!remote) {
-    const rows = await db.select(prRefColumns()).from(sessionPrRefs).where(base).orderBy(...order).limit(2000);
-    return rows.map(rowToSessionPrRef);
-  }
+  const rows = await db
+    .select(prRefColumns())
+    .from(sessionPrRefs)
+    .where(and(isNull(sessionPrRefs.removedAt), eq(sessionPrRefs.associationSource, 'explicit')))
+    .orderBy(
+      desc(sessionPrRefs.pinned),
+      desc(manualPrPriority()),
+      desc(sessionPrRefs.lastSeenAt),
+    )
+    .limit(2000);
+  return rows.map(rowToSessionPrRef);
+}
+
+export async function listRemoteListablePrRefs(dbClient: DbClient = getDbClient()): Promise<SessionPrRef[]> {
   const drafts = listProvisionalSessionIds();
-  const rows = await db.select(prRefColumns()).from(sessionPrRefs)
+  const rows = await dbClient.drizzle
+    .select(prRefColumns())
+    .from(sessionPrRefs)
     .innerJoin(sessions, eq(sessions.id, sessionPrRefs.sessionId))
     .where(and(
-      base,
+      isNull(sessionPrRefs.removedAt),
+      eq(sessionPrRefs.associationSource, 'explicit'),
       ordinaryTaskListFilter(),
       ne(sessions.status, 'deleted'),
       sql.raw(remoteVisibleSessionSql('sessions')),
       drafts.length ? sql`${sessions.id} not in (select value from json_each(${JSON.stringify(drafts)}))` : undefined,
     ))
-    .orderBy(...order)
+    .orderBy(
+      desc(sessionPrRefs.pinned),
+      desc(manualPrPriority()),
+      desc(sessionPrRefs.lastSeenAt),
+    )
     .limit(2000);
   return rows.map(rowToSessionPrRef);
 }
