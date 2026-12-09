@@ -23,6 +23,7 @@ import { makerGoalAssembly } from './maker-goal.js';
 import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
+import { mediaPlanAssembly } from './media-plan.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
 import { pluginAuthorFamily } from './plugin-author.js';
 import { profileFamily } from './profile.js';
@@ -52,6 +53,7 @@ const families = [
   makerProjectAutomationAssembly,
   makerProviderAuthFamily,
   makerSubscriptionPoolFamily,
+  mediaPlanAssembly,
   ownerLocationResetAssembly,
   pluginAuthorFamily,
   profileFamily,
