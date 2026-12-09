@@ -40,7 +40,7 @@ function withoutCapacity(release: Release, caller: string, peer: string, limit?:
 }
 
 export function isMcpAppOpenRejectedBeforeAllocation(error: unknown): boolean {
-  return /\bMCP_APP_(?:SERVER_CHANGED|TOOL_(?:UNAVAILABLE|NOT_VISIBLE|LIST_TOO_LARGE)|CARD_(?:UNAVAILABLE|TOO_LARGE)|(?:SOURCE|VIEW|SESSION)_UNAVAILABLE|RESOURCE_(?:MISSING|NOT_FOUND|TOO_LARGE)|INVALID_(?:RESOURCE|PAGINATION)|FILES_LOCAL_ONLY|PLUGIN_(?:DISABLED|UNINSTALLED)|CONNECTION_(?:CLOSED|LIMIT))\b/.test(String(error))
+  return /\bMCP_APP_(?:SERVER_CHANGED|TOOL_(?:UNAVAILABLE|NOT_VISIBLE|LIST_TOO_LARGE)|CARD_(?:UNAVAILABLE|TOO_LARGE)|(?:SOURCE|VIEW|SESSION)_UNAVAILABLE|RESOURCE_(?:MISSING|NOT_FOUND|TOO_LARGE)|INVALID_(?:RESOURCE|PAGINATION)|FILES_LOCAL_ONLY|PACKAGE_ASSETS_LOCAL_ONLY|PLUGIN_(?:DISABLED|UNINSTALLED)|CONNECTION_(?:CLOSED|LIMIT))\b/.test(String(error))
     || /\bMCP_PLUGIN_(?:UNAVAILABLE|CSP_DOMAIN_NOT_DECLARED)\b/.test(String(error));
 }
 
@@ -81,7 +81,7 @@ export class McpAppViewSlots {
   }
 
   async control(owner: unknown, caller: string, peer: string, input: Record<string, unknown>,
-    send: (allocated?: (limit?: WindowLimit) => void) => Promise<unknown>, linkEpoch = 0, watchClose?: (closed: () => void) => () => void): Promise<unknown> {
+    send: (allocated?: (limit?: WindowLimit) => void) => Promise<unknown>, linkEpoch = 0, onWait?: (cancel: () => void) => () => void): Promise<unknown> {
     const { op, openId } = input;
     if (typeof openId !== 'string') return op === 'wait-for-view-slot' ? false : send();
     const id = JSON.stringify([caller, openId]);
@@ -94,7 +94,7 @@ export class McpAppViewSlots {
     }
     if (op === 'wait-for-view-slot') {
       if (previous?.refusedAt === undefined) return false;
-      const unwatch = watchClose?.(() => {
+      const unwatch = previous.granted ? undefined : onWait?.(() => {
         if (!previous.granted) this.cancel(id, previous);
       });
       try { return await previous.ready; }

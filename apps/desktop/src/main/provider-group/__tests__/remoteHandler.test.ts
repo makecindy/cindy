@@ -989,3 +989,12 @@ describe('O1 directory budget expiry stays resource-local', () => {
     expect(c.pick.readConfig(O, 'openai')).toBeNull();
   });
 });
+
+it('does not expose local plugin groups through ordinary provider lists or shared group sizes', () => {
+  const providerId = 'acp-plugin:example:engine';
+  const readGroup = vi.fn(() => normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'ordinary'));
+  expect(sharedProviderGroupSize({ readGroup, isRemoteAllowed: () => true }, providerId)).toBeNull();
+  expect(decorateProviderListWithGroups({ providers: [{ id: providerId }] }, readGroup))
+    .toEqual({ providers: [{ id: providerId }] });
+  expect(readGroup).not.toHaveBeenCalled();
+});

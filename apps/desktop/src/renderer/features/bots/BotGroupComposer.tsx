@@ -44,6 +44,7 @@ import type { AttachedFile } from '@/lib/fileTypes';
 import { isAnnotationBurnInError, materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import {
   BOT_GROUP_COMPOSER_COLUMN,
   BOT_GROUP_COMPOSER_DOCK,
@@ -723,7 +724,7 @@ export function BotGroupComposer({
         if (event.target === botGroupInputElement(textareaRef.current)) mention.composingRef.current = false;
       }}>
       <div className={cn(BOT_GROUP_COMPOSER_COLUMN, thread && 'max-w-none')}>
-        {error ? <p role="alert" className="mb-2 text-13 text-[var(--error-fg)]">{error}</p> : null}
+        {error ? <ErrorNotice role="alert" className="mb-2" message={error} onDismiss={() => setError('')} /> : null}
         <FieldVoiceInputNotice
           {...voice.noticeProps}
           className="mb-2"

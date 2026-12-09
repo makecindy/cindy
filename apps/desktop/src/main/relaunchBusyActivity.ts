@@ -6,6 +6,29 @@ export interface RelaunchBusyActivitySources {
   anyCindySlotJobRunning: () => boolean;
   anyPiSubagentRunning: () => boolean;
   anySchedulerRunRunning: () => Promise<boolean>;
+  anyNonResumableSchedulerRunRunning?: () => Promise<boolean>;
+}
+
+export interface RelaunchScheduleSessionStorage {
+  hasRunningRuns: () => Promise<boolean>;
+  listRunningRunSessionIds?: () => Promise<Array<string | null>>;
+}
+
+export async function readNonResumableScheduleBusy(
+  storage: RelaunchScheduleSessionStorage | null,
+  inTurnSessionIds: readonly string[],
+): Promise<boolean> {
+  if (!storage) return false;
+  if (!storage.listRunningRunSessionIds) {
+    return storage.hasRunningRuns();
+  }
+  const runningSessionIds = await storage.listRunningRunSessionIds();
+  if (runningSessionIds.length === 0) return false;
+  const inTurn = new Set<string>();
+  for (const id of inTurnSessionIds) {
+    if (typeof id === 'string' && id.length > 0) inTurn.add(id);
+  }
+  return runningSessionIds.some((sessionId) => !sessionId || !inTurn.has(sessionId));
 }
 
 export interface RelaunchBusyActivity {
@@ -80,10 +103,13 @@ export async function evaluateRelaunchActivityStatus(
       activeTaskCount = undefined;
     }
   }
-  let hasNonResumableBackgroundWork = result.reasons.some((reason) => reason !== 'session-in-turn');
+  let hasNonResumableBackgroundWork = result.reasons.some(
+    (reason) => reason !== 'session-in-turn' && reason !== 'scheduler-run-running',
+  );
   if (!hasNonResumableBackgroundWork) {
+    const checkScheduler = sources.anyNonResumableSchedulerRunRunning ?? sources.anySchedulerRunRunning;
     try {
-      hasNonResumableBackgroundWork = await sources.anySchedulerRunRunning();
+      hasNonResumableBackgroundWork = await checkScheduler();
     } catch {
       hasNonResumableBackgroundWork = true;
     }
@@ -93,9 +119,20 @@ export async function evaluateRelaunchActivityStatus(
     if (!recheck.busy) {
       return { busy: false, activeTaskCount: 0, hasNonResumableBackgroundWork: false };
     }
+    let recheckNonResumable = recheck.reasons.some(
+      (reason) => reason !== 'session-in-turn' && reason !== 'scheduler-run-running',
+    );
+    if (!recheckNonResumable && recheck.reasons.includes('scheduler-run-running')) {
+      const checkScheduler = sources.anyNonResumableSchedulerRunRunning ?? sources.anySchedulerRunRunning;
+      try {
+        recheckNonResumable = await checkScheduler();
+      } catch {
+        recheckNonResumable = true;
+      }
+    }
     return {
       busy: true,
-      hasNonResumableBackgroundWork: recheck.reasons.some((reason) => reason !== 'session-in-turn'),
+      hasNonResumableBackgroundWork: recheckNonResumable,
     };
   }
   return {

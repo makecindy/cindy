@@ -1983,7 +1983,7 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
 
   it('asks for the live route on steer and the send route on dispatch', async () => {
     const route = { agentKind: 'claude-code' as const, supportsRemote: false };
-    const sendToSessionHint = vi.fn((_id: string, receiver: 'live' | 'send') => receiver === 'live' ? route : undefined);
+    const sendToSessionHint = vi.fn(async (_id: string, receiver: 'live' | 'send') => receiver === 'live' ? route : undefined);
     const h = createHarness({ sendToSessionHint });
     const href = 'cindy://session/target';
     const referenced = (clientId: string) => makeItem(clientId, href, {
@@ -1997,6 +1997,24 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
     expect(JSON.stringify(h.sendToAgent.mock.calls[0]?.[1])).not.toContain('send_to_session');
     expect(sendToSessionHint.mock.calls).toEqual([['route-steer', 'live'], ['route-send', 'send']]);
+  });
+
+  it('does not steer a late ACP capability result into a later turn', async () => {
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    const sendToSessionHint = vi.fn(async () => {
+      await ready;
+      return { agentKind: 'acp' as const, supportsRemote: false };
+    });
+    const h = createHarness({ sendToSessionHint });
+    h.setRunning(true);
+    h.setTurnGeneration(1);
+    const steering = h.coordinator.steer('acp-late-capability', makeItem('late-capability', 'Status?'));
+    await vi.waitFor(() => expect(sendToSessionHint).toHaveBeenCalledOnce());
+    h.setTurnGeneration(2);
+    release();
+    await steering;
+    expect(h.steerToAgent).not.toHaveBeenCalled();
   });
 
   it('carries message sources through steer delivery and the steer user row', async () => {
@@ -24336,5 +24354,229 @@ describe('queue message hold (stop point)', () => {
     expect(h.sendToAgent).not.toHaveBeenCalled();
     expect(queuedIds(h, sid)).toEqual(['urgent-stopped', 'a']);
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+  });
+});
+
+describe('tail recovery', () => {
+  async function failQueueHead(sid: string) {
+    const h = createHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('REHYDRATE_FAILED', 'Could not complete the project operation.'));
+    h.coordinator.enqueue(sid, makeItem('head', 'original input'));
+    await flush();
+    return h;
+  }
+
+  function failWorkerTurn(receipt: boolean) {
+    const h = createHarness();
+    const runtime = { instanceId: 'worker-runtime' };
+    h.setTurnSessionIdentity(runtime);
+    h.setTurnGeneration(1);
+    const item = makeItem('assignment', 'write the third draft');
+    item.createOpts.orcaRole = 'worker';
+    if (receipt) h.coordinator.rememberDirectWorkerInput(runtime, 1, item, h.coordinator.getInputAbortSignal('worker'));
+    const meta = { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 };
+    h.coordinator.onTurnEvent('worker', 'error', 'upstream went silent', undefined, meta);
+    h.coordinator.onTurnEvent('worker', 'done', undefined, undefined, meta);
+    return h;
+  }
+
+  it('names the failed input as the retry target and keeps the id stable across projections', async () => {
+    const h = await failQueueHead('tail-retry');
+    const tail = h.coordinator.getProjection('tail-retry').tailRecovery;
+    expect(tail).toMatchObject({ action: 'retry', targetClientId: 'head' });
+    expect(h.coordinator.getProjection('tail-retry').tailRecovery?.id).toBe(tail?.id);
+  });
+
+  it.each([[true, 'continue'], [false, 'dismiss']] as const)(
+    'publishes the host continue decision when no input can be retried: receipt %s',
+    async (receipt, action) => {
+      const h = failWorkerTurn(receipt);
+      await flush();
+      const projection = h.coordinator.getProjection('worker');
+      expect(projection.tailRecovery).toEqual({ id: expect.any(String), action });
+      h.coordinator.enqueue('worker', makeItem('next', 'next'));
+      expect(h.coordinator.getProjection('worker').tailRecovery).toBeUndefined();
+    },
+  );
+
+  it('drops the tail once the error is cleared and mints a new id for the next failure', async () => {
+    const h = await failQueueHead('tail-renew');
+    const first = h.coordinator.getProjection('tail-renew').tailRecovery!.id;
+    h.coordinator.clearError('tail-renew', { expectedTailRecoveryId: first });
+    expect(h.coordinator.getProjection('tail-renew').tailRecovery).toBeUndefined();
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('REHYDRATE_FAILED', 'Could not complete the project operation.'));
+    await h.coordinator.retryLastError('tail-renew');
+    await flush();
+    const second = h.coordinator.getProjection('tail-renew').tailRecovery;
+    expect(second).toMatchObject({ action: 'retry', targetClientId: 'head' });
+    expect(second?.id).not.toBe(first);
+  });
+
+  it('ignores a retry or dismiss that names a stale tail', async () => {
+    const h = await failQueueHead('tail-stale');
+    const before = h.coordinator.getProjection('tail-stale');
+    expect((await h.coordinator.retryLastErrorWithOutcome('tail-stale', undefined, undefined, { expectedTailRecoveryId: 'stale' })).outcome)
+      .toBe('superseded');
+    expect(h.coordinator.clearError('tail-stale', { expectedTailRecoveryId: 'stale' })).toMatchObject({
+      error: before.error,
+      tailRecovery: before.tailRecovery,
+    });
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
+  it('does not let a second controller retry the next failure with the first tail id', async () => {
+    const h = await failQueueHead('tail-twice');
+    const id = h.coordinator.getProjection('tail-twice').tailRecovery!.id;
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('REHYDRATE_FAILED', 'Could not complete the project operation.'));
+    const first = await h.coordinator.retryLastErrorWithOutcome('tail-twice', undefined, undefined, { expectedTailRecoveryId: id });
+    await flush();
+    const next = h.coordinator.getProjection('tail-twice').tailRecovery;
+    const second = await h.coordinator.retryLastErrorWithOutcome('tail-twice', undefined, undefined, { expectedTailRecoveryId: id });
+    await flush();
+    expect([first.outcome, second.outcome]).toEqual(['resumed', 'superseded']);
+    expect(next).toMatchObject({ action: 'retry', targetClientId: 'head' });
+    expect(next?.id).not.toBe(id);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.coordinator.getProjection('tail-twice').tailRecovery).toEqual(next);
+  });
+
+  it('rechecks the tail id right before the retry mutates the queue', async () => {
+    const h = await failQueueHead('tail-recheck');
+    const id = h.coordinator.getProjection('tail-recheck').tailRecovery!.id;
+    const state = (h.coordinator as unknown as { getState: (sid: string) => { error: string | null } }).getState('tail-recheck');
+    const result = await h.coordinator.retryLastErrorWithOutcome('tail-recheck', undefined, undefined, {
+      expectedTailRecoveryId: id,
+      beforeMutation: async () => { state.error = 'a newer failure'; },
+    });
+    await flush();
+    expect(result.outcome).toBe('superseded');
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.coordinator.getProjection('tail-recheck')).toMatchObject({ error: 'a newer failure', tailRecovery: { action: 'retry' } });
+  });
+
+  it('drops a guarded retry when the host hides the tail before the queue changes', async () => {
+    const h = await failQueueHead('tail-hidden');
+    let visible = true;
+    const result = await h.coordinator.retryLastErrorWithOutcome('tail-hidden', undefined, undefined, {
+      expectedTailRecoveryId: h.coordinator.getProjection('tail-hidden').tailRecovery!.id,
+      tailRecoveryVisible: () => visible,
+      beforeMutation: async () => { visible = false; },
+    });
+    await flush();
+    expect(result.outcome).toBe('superseded');
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
+  it('offers only Dismiss when a retry would repeat a configuration refusal', async () => {
+    const h = createHarness(), sid = 'tail-config';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('REHYDRATE_FAILED', '[REMOTE_COMPAT_MODE_UNSUPPORTED] Update the other computer.'));
+    h.coordinator.enqueue(sid, makeItem('head', 'original input'));
+    await flush();
+    const projection = h.coordinator.getProjection(sid);
+    expect(projection.errorRetryText).not.toBeNull();
+    expect(projection.tailRecovery).toEqual({ id: expect.any(String), action: 'dismiss' });
+    h.sendToAgent.mockResolvedValueOnce({ kind: 'session-dispatch', dispatched: true } as never);
+    const retried = await h.coordinator.retryLastErrorWithOutcome(sid, undefined, undefined, { expectedTailRecoveryId: projection.tailRecovery!.id });
+    expect(retried.outcome).toBe('resumed');
+  });
+
+  it('validates and forwards the tail guard through the desktop retry handler', async () => {
+    const h = await failQueueHead('tail-ipc');
+    const retry = createInputRetryHarness(h.coordinator);
+    await expect(retry('tail-ipc', { expectedTailRecoveryId: 3 })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await retry('tail-ipc', { expectedTailRecoveryId: 'stale' });
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    await retry('tail-ipc', { expectedTailRecoveryId: h.coordinator.getProjection('tail-ipc').tailRecovery!.id });
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives a repeated failure with the same message a new id', async () => {
+    const h = failWorkerTurn(false);
+    await flush();
+    const first = h.coordinator.getProjection('worker').tailRecovery!.id;
+    const meta = { sessionInstanceId: 'worker-runtime', sessionTurnGeneration: 1 };
+    h.coordinator.onTurnEvent('worker', 'error', 'upstream went silent', undefined, meta);
+    h.coordinator.onTurnEvent('worker', 'done', undefined, undefined, meta);
+    await flush();
+    const second = h.coordinator.getProjection('worker').tailRecovery;
+    expect(second).toEqual({ id: expect.any(String), action: 'dismiss' });
+    expect(second!.id).not.toBe(first);
+    expect(h.coordinator.clearError('worker', { expectedTailRecoveryId: first }).error).toBe('upstream went silent');
+  });
+
+  it('republishes Continue once the failed turn settles after its terminal events', async () => {
+    const h = createHarness();
+    const runtime = { instanceId: 'worker-runtime' };
+    h.setTurnSessionIdentity(runtime);
+    h.setTurnGeneration(1);
+    const item = makeItem('assignment', 'write the third draft');
+    item.createOpts.orcaRole = 'worker';
+    h.coordinator.rememberDirectWorkerInput(runtime, 1, item, h.coordinator.getInputAbortSignal('worker'));
+    h.setRunning(true);
+    const meta = { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 };
+    h.coordinator.onTurnEvent('worker', 'error', 'upstream went silent', undefined, meta);
+    h.coordinator.onTurnEvent('worker', 'done', undefined, undefined, meta);
+    await flush();
+    expect(latestProjection(h.projections).tailRecovery).toMatchObject({ action: 'dismiss' });
+    h.setRunning(false);
+    const emitted = h.projections.length;
+    h.coordinator.onExternalTurnSettled('worker');
+    expect(h.projections).toHaveLength(emitted + 1);
+    expect(latestProjection(h.projections)).toMatchObject({ errorCanContinue: true, tailRecovery: { action: 'continue' } });
+    h.coordinator.onExternalTurnSettled('worker');
+    expect(h.projections).toHaveLength(emitted + 1);
+  });
+
+  it('gives each late steer persistence failure its own id even with identical text', () => {
+    const h = createHarness(), sid = 'tail-detached';
+    const state = (h.coordinator as unknown as {
+      getState: (id: string) => { detachedSteerPersistenceError: { message: string; recoveryClientId?: string } | null };
+    }).getState(sid);
+    const message = 'Failed to persist user message: disk full';
+    state.detachedSteerPersistenceError = { message };
+    const first = h.coordinator.getProjection(sid).tailRecovery;
+    expect(first).toEqual({ id: expect.any(String), action: 'dismiss' });
+    state.detachedSteerPersistenceError = { message };
+    const second = h.coordinator.getProjection(sid).tailRecovery;
+    expect(second?.id).not.toBe(first?.id);
+    expect(h.coordinator.clearError(sid, { expectedTailRecoveryId: first!.id }).error).toBe(message);
+    expect(h.coordinator.clearError(sid, { expectedTailRecoveryId: second!.id }).error).toBeNull();
+  });
+
+  it('republishes Continue once a pending question that kept the host busy is dismissed', async () => {
+    const h = createHarness();
+    const runtime = { instanceId: 'worker-runtime' };
+    h.setTurnSessionIdentity(runtime);
+    h.setTurnGeneration(1);
+    const item = makeItem('assignment', 'write the third draft');
+    item.createOpts.orcaRole = 'worker';
+    h.coordinator.rememberDirectWorkerInput(runtime, 1, item, h.coordinator.getInputAbortSignal('worker'));
+    h.setPendingInteraction(true);
+    const meta = { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 };
+    h.coordinator.onTurnEvent('worker', 'error', 'upstream went silent', undefined, meta);
+    h.coordinator.onTurnEvent('worker', 'done', undefined, undefined, meta);
+    await flush();
+    expect(latestProjection(h.projections).tailRecovery).toMatchObject({ action: 'dismiss' });
+    const emitted = h.projections.length;
+    h.coordinator.refreshTailRecovery('worker');
+    expect(h.projections).toHaveLength(emitted);
+    h.setPendingInteraction(false);
+    h.coordinator.refreshTailRecovery('worker');
+    expect(h.projections).toHaveLength(emitted + 1);
+    expect(latestProjection(h.projections).tailRecovery).toMatchObject({ action: 'continue' });
+  });
+
+  it('rejects Retry when the host only offers Continue', async () => {
+    const h = failWorkerTurn(true);
+    await flush();
+    const id = h.coordinator.getProjection('worker').tailRecovery!.id;
+    expect((await h.coordinator.retryLastErrorWithOutcome('worker', undefined, undefined, { expectedTailRecoveryId: id })).outcome)
+      .toBe('superseded');
+    expect(h.coordinator.getProjection('worker').tailRecovery).toEqual({ id, action: 'continue' });
   });
 });

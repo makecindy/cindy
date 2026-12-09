@@ -40,7 +40,11 @@ import type {
   VoiceConversationModel,
   VoiceConversationStart,
 } from '../../shared/voiceConversation.js';
-import { acquireVoiceConversationLease, releaseVoiceConversationLease } from './lease.js';
+import {
+  acquireVoiceConversationLease,
+  hasVoiceConversationLease,
+  releaseVoiceConversationLease,
+} from './lease.js';
 import { SpeechSynthesisSession, type SpeechConnection } from './speech.js';
 import { SpeechSynthesisQueue } from './speechQueue.js';
 import { loadSpeechVoices } from './voices.js';
@@ -160,7 +164,9 @@ export class VoiceConversationService {
   ) {}
 
   isBusy(): boolean {
-    return Boolean(this.call || this.preview || this.deps.hasDictation());
+    return Boolean(
+      this.call || this.preview || this.deps.hasDictation() || hasVoiceConversationLease(),
+    );
   }
 
   models(): VoiceConversationModel[] {
@@ -1773,6 +1779,16 @@ export class VoiceConversationService {
 
   async promoteTurn(sender: VoiceCallSender, id: string, inputId: string): Promise<boolean> {
     return this.requireCall(sender, id).dialogue?.promote(inputId) ?? false;
+  }
+
+  submitRealtimeText(sender: VoiceCallSender, id: string, text: string): boolean {
+    const call = this.requireCall(sender, id);
+    if (call.kind !== 'conversation' || call.selection.mode !== 'realtime' ||
+      call.realtimeQuestion || call.realtimeReconnecting || call.suspendedForDictation) return false;
+    call.realtime?.interrupt();
+    const accepted = call.realtime?.sendTextTurn(text) != null;
+    if (accepted) call.userSpoke = true;
+    return accepted;
   }
 
   async submitTurn(sender: VoiceCallSender, id: string, inputId: string, text: string, forceHandoff: boolean): Promise<boolean> {

@@ -7,6 +7,7 @@ import {
 } from '../../shared/agentInputQueue.js';
 import type { InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
+import type { ObserveSleepDecision } from '../sleepAware.js';
 
 export const NETWORK_RECOVERY_MAX_WAIT_MS = 24 * 60 * 60 * 1000;
 
@@ -194,11 +195,12 @@ interface PendingNetworkWait {
 type SessionAttemptTrack = NetworkRecoveryBudget;
 
 export interface NetworkRecoveryAutoResumeDeps {
+  observeSleepDecision?: ObserveSleepDecision;
   now(): number;
   random(): number;
   setTimer(fn: () => void, delayMs: number): unknown;
   clearTimer(handle: unknown): void;
-  isEligible(sessionId: string): Promise<boolean>;
+  isEligible(sessionId: string, waitToken?: number): Promise<boolean>;
   getAgentDeviceId?(sessionId: string): Promise<string | null>;
   resolveRemoteDevicePeer?(agentDeviceId: string): string | null;
   isLocallyOffline?(): boolean;
@@ -455,6 +457,9 @@ export class NetworkRecoveryAutoResume {
     this.recoveryProbeSample = null;
     this.probeStep = 0;
     if (this.waits.size === 0) return;
+    if (source === 'system-resume') {
+      this.deps.observeSleepDecision?.('would-defer', { source, waitingCount: this.waits.size });
+    }
     this.deps.log('network-recovery wake signal received', { source, waitingCount: this.waits.size });
     this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
   }
@@ -644,7 +649,7 @@ export class NetworkRecoveryAutoResume {
     const generation = this.generations.get(sessionId);
     wait.firing = true;
     try {
-      if (!(await this.deps.isEligible(sessionId))) {
+      if (!(await this.deps.isEligible(sessionId, token))) {
         this.clearSessionWait(sessionId, wait);
         this.deps.cancel(sessionId, token);
         return;
@@ -658,6 +663,9 @@ export class NetworkRecoveryAutoResume {
         !this.isRemoteDeviceReachable(wait.agentDeviceId)) return;
 
       const nextAttempt = countAsOnlineAttempt ? wait.onlineAttempts + 1 : wait.onlineAttempts;
+      if (countAsOnlineAttempt) {
+        this.deps.observeSleepDecision?.('would-defer', { sessionId, source: 'online-attempt', attempt: nextAttempt });
+      }
       this.tracks.set(sessionId, {
         firstFailedAt: wait.firstFailedAt,
         expiresAt: wait.expiresAt,

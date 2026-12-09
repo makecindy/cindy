@@ -385,6 +385,17 @@ test('input projection awaits recovery and steer includes the authoritative stat
   assert.deepEqual((await request('/api/input/steer', init)).body, { ok: true, projection });
 });
 
+test('steer forwards the remote steer options to the input queue', async (t) => {
+  const calls = [];
+  const request = await withServer(t, { input: {
+    steer: async (...args) => { calls.push(args); return true; },
+  } });
+  const body = { sessionId: 's', item: { clientId: 'c' }, options: { removeFromQueue: true, expectedClearBoundaryMs: null } };
+  const init = { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) };
+  assert.deepEqual((await request('/api/input/steer', init)).body, { ok: true });
+  assert.deepEqual(calls, [['s', { clientId: 'c' }, undefined, { removeFromQueue: true, expectedClearBoundaryMs: null }]]);
+});
+
 test('me reports the bound owner without leaking credentials', async (t) => {
   const request = await withServer(t);
   const me = await request('/me', { headers: { authorization: `Bearer ${TOKEN}` } });
@@ -729,7 +740,7 @@ test('private Host pushes are native-only in live SSE and both replay modes', as
   await native.through(ready);
   const channels = ['ghosts:recommendations-changed', 'ghosts:unread-snapshot', 'ghosts:badge',
     'ghosts:recent-usage-changed', 'ghosts:workdir-prefs-changed', 'ghosts:errand-prefs-changed',
-    HOST_IM_STATUS_INVALIDATED, 'maker:goal:status-changed'];
+    HOST_IM_STATUS_INVALIDATED, 'maker:goal:status-changed', 'worktree:create-progress'];
   const full = channels.map(channel => events.publish({ type: 'plugin_push', channel,
     payload: { privateFixture: channel }, ownerStamp: { dataOwnerId: 'fixture-owner', ownerGeneration: 1 } }));
   const fence = events.publish({ type: 'done', sessionId: 'public-task' });
