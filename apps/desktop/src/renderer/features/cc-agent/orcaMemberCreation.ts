@@ -23,6 +23,7 @@ export interface OrcaMemberCreationError {
     | 'NOT_FOUND'
     | 'WORKER_LIMIT_HARD_EXCEEDED'
     | 'BUSY'
+    | 'CANCELLED'
     | 'DEVICE_UNAVAILABLE'
     | 'OTHER';
   cause: unknown;
@@ -50,11 +51,20 @@ export type OrcaMemberCreationResult =
 
 type CreationStage = 'preflight' | 'local-write' | 'remote-write';
 
+class OrcaCreationCancelled extends Error {}
+
+function assertCreationMayProceed(shouldProceed: (() => boolean) | undefined) {
+  if (shouldProceed?.() === false) throw new OrcaCreationCancelled('Orca creation cancelled before writing');
+}
+
 function failedCreation(
   cause: unknown,
   leadSessionId: string | null,
   stage: CreationStage,
 ): OrcaMemberCreationFailure {
+  if (cause instanceof OrcaCreationCancelled) {
+    return { status: 'not-created', leadSessionId, error: { code: 'CANCELLED', cause } };
+  }
   const ipcCode = extractIpcError(
     cause instanceof RemoteWorkerProjectCapabilityError ? cause.cause : cause,
   )?.code;
@@ -144,6 +154,7 @@ interface OrcaMemberInput {
   deviceId?: string | null;
   form: CreateWorkerForm;
   label: string;
+  shouldProceed?: () => boolean;
 }
 
 function workerProjectAndModelFields(form: CreateWorkerForm) {
@@ -188,6 +199,7 @@ export async function requestCreateOrcaMember(input: OrcaMemberInput): Promise<O
   let stage: CreationStage = 'preflight';
   try {
     if (deviceId) await assertRemoteWorkerCreationSupported(deviceId, form);
+    assertCreationMayProceed(input.shouldProceed);
     stage = deviceId ? 'remote-write' : 'local-write';
     return creationReceipt(await invokeCreateOrcaMember({ ...input, deviceId }, 'team'), leadSessionId, label);
   } catch (cause) {
@@ -249,6 +261,7 @@ export function createOrcaEnableRequest() {
     beforeSingleRequest?: () => void,
   ): Promise<OrcaMemberCreationResult | SingleEnableResult> {
     const { leadSessionId: sourceSessionId, deviceId, form, label, companion } = input;
+    const shouldProceed = beforeSingleRequest ? undefined : input.shouldProceed;
     let leadSessionId = companion ? null : sourceSessionId;
     let stage: CreationStage = 'preflight';
     if (enabling) {
@@ -265,7 +278,10 @@ export function createOrcaEnableRequest() {
         effort: form.effort as Parameters<typeof window.electronAPI.maker.enableOrca>[1]['effort'],
         delegateTask: form.initialTask || undefined,
       };
-      if (companion) stage = 'local-write';
+      if (companion) {
+        assertCreationMayProceed(shouldProceed);
+        stage = 'local-write';
+      }
       const targetLeadId = companion ? (await createCompanionLead(form, companion)).id : sourceSessionId;
       leadSessionId = targetLeadId;
       if (companion) {
@@ -281,17 +297,25 @@ export function createOrcaEnableRequest() {
           await enableRemoteCollabForSession(remote);
           return { status: 'single-complete', leadSessionId: targetLeadId };
         }
-        const receipt = await requestRemoteCollabForSession(remote, () => { stage = 'remote-write'; });
+        const receipt = await requestRemoteCollabForSession(remote, () => {
+          assertCreationMayProceed(shouldProceed);
+          stage = 'remote-write';
+        });
         return creationReceipt(receipt, targetLeadId, label);
       }
 
+      assertCreationMayProceed(shouldProceed);
       stage = 'local-write';
       const receipt = await window.electronAPI.maker.enableOrca(targetLeadId, options);
       if (beforeSingleRequest) return { status: 'single-complete', leadSessionId: targetLeadId };
       return creationReceipt(receipt, targetLeadId, label);
     } catch (cause) {
       const failure = failedCreation(cause, leadSessionId, stage);
-      if (companion && leadSessionId && (beforeSingleRequest || failure.status === 'not-created')) {
+      if (companion && leadSessionId && (
+        beforeSingleRequest || (
+          failure.status === 'not-created' && failure.error.code !== 'CANCELLED' && shouldProceed?.() !== false
+        )
+      )) {
         await sessionService.setStatus(leadSessionId, 'archived').catch(() => undefined);
       }
       return failure;

@@ -1,6 +1,12 @@
 import { createInstance } from 'i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  __testing as dataOwnerTesting,
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  setDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import type { CollabDispatchOutcome } from '../../../../main/maker-ipc/collabSendOutcome';
 import type { CreateWorkerForm } from '../CreateWorkerPopover';
@@ -50,6 +56,7 @@ function stubIpc() {
 }
 
 afterEach(() => {
+  dataOwnerTesting.reset();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -167,6 +174,31 @@ describe('requesting the first Orca member', () => {
       leadSessionId: null,
     });
     expect(enableOrca).not.toHaveBeenCalled();
+  });
+
+  it('checks authorization before each of the companion writes', async () => {
+    const { createSession, enableOrca, updateSession } = stubIpc();
+    const companion = { botId: 'bot-1', defaultContinueTask: 'Continue', fallbackTitle: 'Collaboration' };
+    const request = createOrcaEnableRequest();
+    await expect(request({ ...input, companion, shouldProceed: () => false })).resolves.toMatchObject({
+      status: 'not-created', leadSessionId: null, error: { code: 'CANCELLED' },
+    });
+    expect(createSession).not.toHaveBeenCalled();
+
+    const leadReceipt = Promise.withResolvers<{ id: string }>();
+    createSession.mockReturnValueOnce(leadReceipt.promise);
+    setDataOwnerGeneration('owner-a');
+    const owner = getDataOwnerGeneration();
+    const pending = request({ ...input, companion, shouldProceed: () => isDataOwnerGenerationCurrent(owner) });
+    expect(createSession).toHaveBeenCalledTimes(1);
+    setDataOwnerGeneration('owner-b');
+    leadReceipt.resolve({ id: 'companion-lead-1' });
+
+    await expect(pending).resolves.toMatchObject({
+      status: 'not-created', leadSessionId: 'companion-lead-1', error: { code: 'CANCELLED' },
+    });
+    expect(enableOrca).not.toHaveBeenCalled();
+    expect(updateSession).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -313,6 +345,32 @@ describe('remote Orca request phases', () => {
       error: { code: 'DEVICE_UNAVAILABLE', ipcCode: 'DEVICE_LINK_NOT_CONNECTED', cause: { cause } },
     });
     expect(invoke).toHaveBeenCalledExactlyOnceWith('remote-1', 'maker:get-capabilities', ['claude-code']);
+  });
+
+  it.each(['enable', 'append'] as const)('does not write the remote %s after switching accounts during preflight', async (kind) => {
+    const { invoke } = stubIpc();
+    const capabilityReply = Promise.withResolvers<{
+      supportsOrcaWorkerPermissionMode: boolean;
+      supportsOrcaWorkerProject: boolean;
+    }>();
+    invoke.mockReturnValueOnce(capabilityReply.promise);
+    setDataOwnerGeneration('owner-a');
+    const owner = getDataOwnerGeneration();
+    const guarded = {
+      ...remote,
+      form: { ...form, workingDir: '/project' },
+      shouldProceed: () => isDataOwnerGenerationCurrent(owner),
+    };
+
+    const pending = kind === 'enable' ? createOrcaEnableRequest()(guarded) : requestCreateOrcaMember(guarded);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('remote-1', 'maker:get-capabilities', ['claude-code']);
+    setDataOwnerGeneration('owner-b');
+    capabilityReply.resolve({ supportsOrcaWorkerPermissionMode: true, supportsOrcaWorkerProject: true });
+
+    await expect(pending).resolves.toMatchObject({
+      status: 'not-created', leadSessionId: remote.leadSessionId, error: { code: 'CANCELLED' },
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 });
 
