@@ -3424,7 +3424,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "依本機時間（{{timeZone}}）計算，僅在時段內且閒置無任務時自動重啟更新。",
       "autoUpdateWindowAnytime": "不限時段（閒置時更新）",
       "autoUpdateWindowDailyRange": "每天 {{range}}",
-      "autoUpdateWindowSavedToast": "已儲存自動更新時段"
+      "autoUpdateWindowSavedToast": "已儲存自動更新時段",
+      "scheduledRelaunchConfirm": "開啟",
+      "scheduledRelaunchLabel": "定時強制安裝更新",
+      "scheduledRelaunchDescription": "到設定時間時，如有已下載的更新，提醒 1 分鐘後重啟安裝，不等閒置，也不等任務結束。",
+      "scheduledRelaunchEnabledToast": "已開啟定時強制安裝更新",
+      "scheduledRelaunchDisabledToast": "已關閉定時強制安裝更新",
+      "scheduledRelaunchConfirmTitle": "開啟定時強制安裝更新？",
+      "scheduledRelaunchConfirmDescription": "開啟後，到設定時間（預設每天 {{time}}，可修改）如果有已下載好的更新，即使你正在使用電腦或有任務在執行，{{appName}} 也會在提醒 1 分鐘後重啟安裝，提醒時可以選擇今天略過。執行中的任務會在重啟後自動繼續，但背景指令、正在產生的內容等會被中斷。此選項只能在本機設定中關閉。",
+      "scheduledRelaunchTimeLabel": "安裝時間",
+      "scheduledRelaunchTimeSavedToast": "已儲存安裝時間",
+      "scheduledRelaunchDaysLabel": "重複",
+      "scheduledRelaunchDaysDescription": "至少選擇一天。",
+      "scheduledRelaunchDaysSavedToast": "已儲存重複設定",
+      "scheduledRelaunchTimeDescription": "依本機時間計算，至少選一天；錯過設定時間（如電腦在睡眠）時，當天不再補裝。",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "依本機時間（{{timeZone}}）計算，至少選一天；錯過設定時間（如電腦在睡眠）時，當天不再補裝。"
     },
     "apiKey": {
       "showKey": "顯示金鑰",
@@ -13234,6 +13248,12 @@
       "enableDescription": "開啟後，更新下載完成時，如果這台電腦已閒置 10 分鐘且沒有正在執行的任務，{{appName}} 會自動重新啟動完成安裝。",
       "disableDescription": "關閉後，更新下載完成時需要你手動重新啟動才會安裝。",
       "settingsHint": "也可以隨時在「設定 → 關於」中修改。"
+    },
+    "scheduledRelaunch": {
+      "title": "即將重啟以安裝更新",
+      "message": "{{appName}} 將在 1 分鐘後重啟以安裝更新，執行中的任務會在重啟後自動繼續。",
+      "restartNow": "立即重啟",
+      "skipToday": "今天略過"
     }
   },
   "sidebar": {
