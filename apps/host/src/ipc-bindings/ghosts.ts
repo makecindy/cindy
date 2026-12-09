@@ -198,6 +198,10 @@ export function ghostsIpcBindings(deps: GhostsIpcDeps): Record<string, HostIpcBi
       service().markUsed(id as string, ctx.owner),
     'ghosts:models:list': async (_args, ctx) =>
       service().listPickerModels(ctx.uiLocale),
+    'ghosts:handoff-folder': ([id, key, identity], ctx) => {
+      if (!ctx.callerDocument) return null;
+      return service().handoffFolder(id as string, key as string, identity as string, ctx.owner, ctx.registerReplyCheck);
+    },
     'ghosts:readme': async ([id, locale]) =>
       service().readReadme(id as string, locale as string | null | undefined),
     'ghosts:reload': async ([id], ctx) =>

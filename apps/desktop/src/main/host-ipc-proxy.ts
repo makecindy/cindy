@@ -453,6 +453,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     async invoke(entry, args, document) {
       document?.signal.throwIfAborted();
       const before = { instanceId, owner: deps.readOwner() };
+      if (entry.channel === 'maker:input:move') {
+        if (!before.owner.dataOwnerId || !matchesHostIpcOwnerStamp(args[4], before.owner)) {
+          throw createIpcError('OWNER_CHANGED', 'The queue belongs to a different account generation');
+        }
+        args = args.slice(0, 4);
+      }
       const sessionAction = entry.channel === 'local-db:sessions:touchUserSend' || entry.channel === 'local-db:sessions:dismiss-pending-alerts';
       if (sessionAction) {
         const origin = args.at(-1);

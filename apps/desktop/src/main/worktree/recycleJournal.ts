@@ -56,6 +56,10 @@ export interface WorktreeRecycleRecord {
   emptiedTreeRetry?: true;
   removingSince?: number;
   removalDiscardable?: string[];
+  standardPosixCheckoutPermissions?: true;
+  losslessVerify?: {
+    preserveBranch?: true;
+  };
 }
 
 export function recycleJournalRoot(): string {
@@ -86,6 +90,16 @@ function hasRestoredHeadPin(record: WorktreeRecycleRecord): boolean {
   return discardedSnapshot.ref.startsWith(prefix)
     && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(discardedSnapshot.ref.slice(prefix.length))
     && snapshot.ref === `${discardedSnapshot.ref}-head` && snapshot.commit === snapshot.head;
+}
+
+function isValidLosslessVerify(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (key !== 'preserveBranch') return false;
+  }
+  return record.preserveBranch === undefined || record.preserveBranch === true;
 }
 
 function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
@@ -125,6 +139,9 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
       || typeof record.discardedSnapshot.ref !== 'string'
       || typeof record.discardedSnapshot.commit !== 'string'))
     || (record.multiboxRestore !== undefined && record.multiboxRestore !== true)
+    || (record.standardPosixCheckoutPermissions !== undefined
+      && (record.standardPosixCheckoutPermissions !== true || record.losslessVerify?.preserveBranch !== true || record.archive !== undefined))
+    || !isValidLosslessVerify(record.losslessVerify)
     || typeof record.requestedAt !== 'string' || !Number.isFinite(Date.parse(record.requestedAt))
     || !Number.isInteger(record.attempts) || record.attempts < 0
     || (record.retryPolicy !== undefined && (!record.retryPolicy
@@ -182,9 +199,9 @@ export async function readRecycleRecordFrom(
   }
 }
 
-export async function writeRecycleRecord(record: WorktreeRecycleRecord): Promise<void> {
+export async function writeRecycleRecord(record: WorktreeRecycleRecord, root = recycleJournalRoot()): Promise<void> {
   if (!/^[a-f0-9]{64}$/.test(record.id)) throw new Error('invalid worktree resource id');
-  const root = recycleJournalRoot();
+  if (!isValidLosslessVerify(record.losslessVerify)) throw new Error('invalid worktree lossless verification manifest');
   await fs.mkdir(root, { recursive: true });
   await publishJournalLocation(root);
   const removedSnapshot = record.snapshot ?? record.discardedSnapshot;
@@ -196,6 +213,22 @@ export async function writeRecycleRecord(record: WorktreeRecycleRecord): Promise
   }
   await writeRecordFile(path.join(root, `${record.id}.json`), record);
   notifyWorktreeRecycleRecordChanged(record.id);
+}
+
+export async function rollBackUnstartedRemoval(
+  root: string,
+  removing: WorktreeRecycleRecord,
+  previous: WorktreeRecycleRecord | null,
+): Promise<void> {
+  if (!/^[a-f0-9]{64}$/.test(removing.id) || removing.phase !== 'removing'
+    || (previous && previous.id !== removing.id)) throw new Error('invalid worktree removal rollback');
+  const target = path.join(root, removing.id + '.json');
+  if (await fs.readFile(target, 'utf8') !== JSON.stringify(removing)) {
+    throw new Error('worktree removal journal changed before rollback');
+  }
+  if (previous) await writeRecordFile(target, previous);
+  else await fs.unlink(target);
+  notifyWorktreeRecycleRecordChanged(removing.id);
 }
 
 export async function watchRecycleJournal(onChange: () => void, onError: (error: unknown) => void): Promise<() => void> {

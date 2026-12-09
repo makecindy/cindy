@@ -1,21 +1,26 @@
 // @vitest-environment jsdom
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 import {
   _resetPendingAlertAttentionForTests,
   noteSessionTurnStartedForAlerts,
   refreshPendingAlerts,
+  useInterruptedAskClientId,
   usePendingAlertAttention,
 } from '@/hooks/usePendingAlertAttention';
+import type { InterruptedAwaitingAnswer } from '../../../shared/interruptedTurn';
 import {
   addSessionAttention,
+  applyMainSessionAttentionCleared,
   clearSessionAttention,
   getSessionAttentionKind,
 } from '@/lib/sessionAttentionStore';
 
 vi.mock('@/lib/sessionAttentionStore', () => ({
   addSessionAttention: vi.fn(),
+  applyMainSessionAttentionCleared: vi.fn(),
   clearSessionAttention: vi.fn(() => true),
   getSessionAttentionKind: vi.fn(() => 'error'),
 }));
@@ -25,6 +30,7 @@ const clearMock = vi.mocked(clearSessionAttention);
 const kindMock = vi.mocked(getSessionAttentionKind);
 const errorTailPendingMock = vi.fn<() => Promise<string[]>>();
 const interruptedPendingMock = vi.fn<() => Promise<string[]>>();
+const interruptedAwaitingAnswerMock = vi.fn<() => Promise<InterruptedAwaitingAnswer[]>>();
 const createdListeners: Array<
   (payload: { sessionId: string; message: { role?: string; agentMeta?: unknown } }, ownerStamp?: unknown) => void
 > = [];
@@ -37,6 +43,7 @@ async function reconcile(ids: string[]): Promise<void> {
 
 describe('usePendingAlertAttention (派生收敛)', () => {
   beforeEach(() => {
+    setDataOwnerGeneration('owner-a');
     _resetPendingAlertAttentionForTests();
     createdListeners.length = 0;
     patchedListeners.length = 0;
@@ -45,6 +52,7 @@ describe('usePendingAlertAttention (派生收敛)', () => {
         sessions: {
           errorTailPending: errorTailPendingMock,
           interruptedPending: interruptedPendingMock,
+          interruptedAwaitingAnswer: interruptedAwaitingAnswerMock,
         },
         sessionsPush: {
           onPatched: (cb: typeof patchedListeners[number]) => {
@@ -66,6 +74,7 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     kindMock.mockReturnValue('error');
     errorTailPendingMock.mockResolvedValue([]);
     interruptedPendingMock.mockResolvedValue([]);
+    interruptedAwaitingAnswerMock.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -357,6 +366,129 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     if (newError) expect(clearMock).not.toHaveBeenCalledWith('resumed', expect.anything());
     else expect(clearMock).toHaveBeenCalledWith('resumed', { intent: 'explicit' });
     expect(clearMock).not.toHaveBeenCalledWith('waiting', expect.anything());
+  });
+
+  it('中断时在等回答的任务打蓝点，不被重算改红，确认后清掉', async () => {
+    interruptedPendingMock.mockResolvedValue(['asking', 'working']);
+    interruptedAwaitingAnswerMock.mockResolvedValue([{ sessionId: 'asking', askClientId: 'blocking-card' }]);
+    renderHook(() => usePendingAlertAttention());
+    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('working', 'error'));
+    expect(addMock).toHaveBeenCalledWith('asking', 'awaiting');
+    expect(addMock).not.toHaveBeenCalledWith('asking', 'error');
+
+    addMock.mockClear();
+    await reconcile([]);
+    expect(addMock).not.toHaveBeenCalledWith('asking', 'error');
+
+    kindMock.mockReturnValue('awaiting');
+    patchedListeners[0]!({ sessionId: 'asking', patch: { lastTurnEndedAt: Date.now() } });
+    expect(clearMock).toHaveBeenCalledWith('asking');
+  });
+
+  it('启动决定期间被藏起的等回答任务也打蓝点，之后的中断补丁不改红', async () => {
+    interruptedPendingMock.mockResolvedValue([]);
+    interruptedAwaitingAnswerMock.mockResolvedValue([{ sessionId: 'asking', askClientId: 'blocking-card' }]);
+    const { result, rerender } = renderHook(({ id }: { id: string }) => {
+      usePendingAlertAttention();
+      return useInterruptedAskClientId(id);
+    }, { initialProps: { id: 'asking' } });
+    await act(async () => {
+      await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('asking', 'awaiting'));
+    });
+    expect(result.current).toBe('blocking-card');
+    rerender({ id: 'dismissed-and-continued' });
+    expect(result.current).toBeNull();
+    rerender({ id: 'asking' });
+
+    addMock.mockClear();
+    patchedListeners[0]!({ sessionId: 'asking', patch: { interruptedTurnStartedAt: Date.now() - 1000 } });
+    expect(addMock).toHaveBeenCalledWith('asking', 'awaiting');
+    expect(addMock).not.toHaveBeenCalledWith('asking', 'error');
+    await reconcile([]);
+    expect(addMock).not.toHaveBeenCalledWith('asking', 'error');
+    act(() => {
+      patchedListeners[0]!({ sessionId: 'asking', patch: { lastTurnEndedAt: Date.now() } });
+    });
+    expect(result.current).toBeNull();
+  });
+
+  it.each([
+    new Error('No handler registered'),
+    new Error('[CHANNEL_NOT_ALLOWED] Channel unavailable'),
+    new Error("Error invoking remote method 'local-db:sessions:interrupted-awaiting-answer': Error: [UNSUPPORTED_CAPABILITY] Capability is not supported in host client mode"),
+    Object.assign(new Error('Capability is not supported by this Host'), { code: 'UNSUPPORTED_CAPABILITY' }),
+  ])('旧宿主没有等回答查询时保留中断和错误红点（%s）', async (error) => {
+    interruptedPendingMock.mockResolvedValue(['asking']);
+    errorTailPendingMock.mockResolvedValue(['failed']);
+    interruptedAwaitingAnswerMock.mockRejectedValue(error);
+    renderHook(() => usePendingAlertAttention());
+    await vi.waitFor(() => {
+      expect(addMock).toHaveBeenCalledWith('asking', 'error');
+      expect(addMock).toHaveBeenCalledWith('failed', 'error');
+    });
+    expect(addMock).not.toHaveBeenCalledWith('asking', 'awaiting');
+    expect(interruptedAwaitingAnswerMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['owner-a', 'owner-b'])('账号代次变更后重新读取原问题卡（%s）', async (nextOwner) => {
+    kindMock.mockImplementation(id => id === 'previous-error' ? 'error' : 'awaiting');
+    errorTailPendingMock.mockResolvedValueOnce(['previous-error']);
+    interruptedAwaitingAnswerMock.mockResolvedValue([{ sessionId: 'asking', askClientId: 'previous-card' }]);
+    const { result } = renderHook(() => {
+      usePendingAlertAttention();
+      return useInterruptedAskClientId('asking');
+    });
+    await act(async () => {});
+    expect(result.current).toBe('previous-card');
+
+    interruptedAwaitingAnswerMock.mockResolvedValue([{ sessionId: 'asking', askClientId: 'current-card' }]);
+    await act(async () => { setDataOwnerGeneration(nextOwner); });
+    expect(interruptedAwaitingAnswerMock).toHaveBeenCalledTimes(2);
+    expect(applyMainSessionAttentionCleared).toHaveBeenCalledWith('asking', 'passive');
+    expect(applyMainSessionAttentionCleared).toHaveBeenCalledWith('previous-error', 'explicit');
+    expect(result.current).toBe('current-card');
+  });
+
+  it('退出及重新登录后，旧账号延迟返回的提问和告警都不应用', async () => {
+    let finishOldQuestions!: (rows: InterruptedAwaitingAnswer[]) => void;
+    let finishOldErrors!: (ids: string[]) => void;
+    interruptedAwaitingAnswerMock.mockReturnValueOnce(new Promise(resolve => { finishOldQuestions = resolve; }));
+    errorTailPendingMock.mockReturnValueOnce(new Promise(resolve => { finishOldErrors = resolve; }));
+    const { result } = renderHook(() => {
+      usePendingAlertAttention();
+      return useInterruptedAskClientId('asking');
+    });
+
+    await act(async () => { setDataOwnerGeneration(null); });
+    expect(interruptedAwaitingAnswerMock).toHaveBeenCalledTimes(1);
+    interruptedAwaitingAnswerMock.mockResolvedValue([{ sessionId: 'asking', askClientId: 'current-card' }]);
+    await act(async () => { setDataOwnerGeneration('owner-a'); });
+
+    await act(async () => {
+      finishOldQuestions([{ sessionId: 'asking', askClientId: 'stale-card' }]);
+      finishOldErrors(['stale-error']);
+    });
+    expect(result.current).toBe('current-card');
+    expect(addMock).not.toHaveBeenCalledWith('stale-error', 'error');
+  });
+
+  it('新账号的提问查询尚未就绪时重试', async () => {
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => {
+        usePendingAlertAttention();
+        return useInterruptedAskClientId('asking');
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      interruptedAwaitingAnswerMock.mockRejectedValueOnce(new Error('PRECONDITION_FAILED: database not ready'));
+      interruptedAwaitingAnswerMock.mockResolvedValue([{ sessionId: 'asking', askClientId: 'ready-card' }]);
+      await act(async () => { setDataOwnerGeneration('owner-b'); });
+      expect(result.current).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(result.current).toBe('ready-card');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('自动继续放弃时按中断补丁补上红点，之后的续跑确认照常清点', async () => {
