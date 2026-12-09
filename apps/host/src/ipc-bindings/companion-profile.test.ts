@@ -292,7 +292,9 @@ for (const existingCanonical of [false, true]) test(
     captureOwner: () => ({ client, userDataDir: host.ownerRoot, assertCurrent() {} }),
     queueBotInvitation() {},
   });
-  await writer.createBotProfile({ id: 'pending-invitation', name: 'Pending', prepareInvitation: true });
+  await writer.createBotProfile({ id: 'pending-invitation', name: 'Pending', prepareInvitation: true,
+    userContextSource: 'Recovered user context' });
+  const workspace = path.join(botProfileDir(host.ownerRoot, 'pending-invitation'), 'workspace');
   const readCanonical = async () => (await client.drizzle.select({ id: botProfiles.canonicalSessionId })
     .from(botProfiles).where(eq(botProfiles.id, 'pending-invitation')))[0]?.id;
   let previous: string | null = null;
@@ -309,6 +311,8 @@ for (const existingCanonical of [false, true]) test(
       closeSession: async () => {}, warn() {}, onChanged() {},
     });
     previous = (await open({ botId: 'pending-invitation', expectedCanonicalSessionId: null, expectedProfileVersion: 1 })).canonicalSessionId;
+  } else {
+    await fs.promises.rm(workspace, { recursive: true, force: true });
   }
   host.hold(true);
   await assert.rejects(recoverHostCompanionInvitations(host.profileDir, host.ports), /Fixture hold/);
@@ -326,7 +330,18 @@ for (const existingCanonical of [false, true]) test(
   await recoverHostCompanionInvitations(host.profileDir, ports);
   await welcomeStored.promise;
   if (previous) assert.equal(await readCanonical(), previous);
-  else assert.ok(await readCanonical());
+  else {
+    const sessionId = await readCanonical();
+    assert.ok(sessionId);
+    const [session] = await client.drizzle.select({ workingDir: sessions.workingDir }).from(sessions).where(eq(sessions.id, sessionId));
+    assert.ok(session.workingDir);
+    assert.equal(await fs.promises.realpath(session.workingDir), await fs.promises.realpath(workspace));
+  }
+  assert.match(await fs.promises.readFile(path.join(workspace, 'AGENTS.md'), 'utf8'), /Pending/);
+  await fs.promises.access(path.join(workspace, '.agents', 'skills', 'hand-off', 'SKILL.md'));
+  const folder = await readBotProfileFolder(host.ownerRoot, 'pending-invitation');
+  assert.equal(folder.userContextSource, 'Recovered user context');
+  assert.equal(folder.config.projectMode, true);
   assert.equal(host.messageEvents.length, 1);
   assert.equal((host.messageEvents[0] as { type: string }).type, 'message_created');
 });
@@ -391,7 +406,11 @@ test('retries a failed ordinary invitation through the Host IPC only while writa
     captureOwner: () => ({ client, userDataDir: host.ownerRoot, assertCurrent() {} }),
     queueBotInvitation() {},
   });
-  await writer.createBotProfile({ id: botId, name: 'Failed invitation', prepareInvitation: true });
+  await writer.createBotProfile({ id: botId, name: 'Failed invitation', prepareInvitation: true,
+    userContextSource: 'Retry user context' });
+  const home = botProfileDir(host.ownerRoot, botId);
+  await fs.promises.mkdir(home, { recursive: true });
+  await fs.promises.writeFile(path.join(home, 'SOUL.md'), 'Edited identity');
   const version = and(eq(botProfileVersions.botId, botId), eq(botProfileVersions.version, 1));
   const [pending] = await client.drizzle.select({ json: botProfileVersions.capabilitiesJson }).from(botProfileVersions).where(version);
   const config = JSON.parse(pending.json);
@@ -416,7 +435,13 @@ test('retries a failed ordinary invitation through the Host IPC only while writa
   await assert.rejects(host.invoke(retry, 'fixture'), /PRECONDITION_FAILED/);
   await host.invoke(retry, botId);
   await ready.promise;
-  assert.ok((await readProfile()).sessionId);
+  const completed = await readProfile();
+  assert.ok(completed.sessionId);
+  assert.equal(JSON.parse(completed.json).userContextSource, 'Retry user context');
+  const folder = await readBotProfileFolder(host.ownerRoot, botId);
+  assert.equal(folder.identitySource, 'Edited identity');
+  assert.equal(folder.userContextSource, 'Retry user context');
+  assert.equal(folder.config.projectMode, true);
   assert.equal(host.messageEvents.length, 1);
 });
 
@@ -430,20 +455,27 @@ test('Host continues a committed ordinary invitation after the renderer request 
     .from(botProfiles).innerJoin(botProfileVersions, and(eq(botProfileVersions.botId, botProfiles.id),
       eq(botProfileVersions.version, botProfiles.currentVersion))).where(eq(botProfiles.id, botId)))[0];
   const ports = { ...host.ports,
-    onProjectAliasesChanged() { abort.abort(); },
-    onChanged(id: string) {
+    onChanged(id: string, change?: 'created' | 'updated') {
       if (id !== botId) return;
+      if (change === 'created') abort.abort();
       void readProfile().then(profile => {
         if (profile && JSON.parse(profile.json).invitation?.stage === 'ready') ready.resolve();
       }).catch(ready.reject);
     },
   };
   const create = companionProfileIpcBindings(host.profileDir, ports)['local-db:bots:create'];
-  await assert.rejects(async () => create([{ id: botId, name: 'Cancelled creation', prepareInvitation: true }], {
+  await assert.rejects(async () => create([{ id: botId, name: 'Cancelled creation', prepareInvitation: true,
+    identitySource: 'Fixture identity', userContextSource: 'Creation user context' }], {
     owner: ports.readOwnerStamp(), caller: 'local', signal: abort.signal,
   }), { name: 'AbortError' });
   await ready.promise;
-  assert.ok((await readProfile()).sessionId);
+  const completed = await readProfile();
+  assert.ok(completed.sessionId);
+  assert.equal(JSON.parse(completed.json).userContextSource, 'Creation user context');
+  const folder = await readBotProfileFolder(host.ownerRoot, botId);
+  assert.equal(folder.identitySource, 'Fixture identity');
+  assert.equal(folder.userContextSource, 'Creation user context');
+  assert.equal(folder.config.projectMode, true);
   assert.equal(host.messageEvents.length, 1);
 });
 

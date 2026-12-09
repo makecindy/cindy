@@ -25,6 +25,8 @@ import {
 
 export interface BotInvitationCallbacks {
   assertWritable?(): void;
+  prepareProfile?(profile: { displayName: string; identitySource: string; config: Record<string, unknown> },
+    assertWritable: () => void): Promise<void>;
   canStartWelcome?(config: Record<string, unknown>): Promise<boolean>;
   getUserName?(): string | null | undefined;
   createCanonicalSession(input: {
@@ -167,6 +169,7 @@ export function queueBotInvitation(
       try { assertOwner(); return true; } catch { return false; }
     },
   };
+  let profilePrepared = false;
   waitingForModel.delete(key);
   pending.set(key, task);
   drainInvitations();
@@ -246,6 +249,13 @@ export function queueBotInvitation(
       }
     };
     try {
+      if (!profilePrepared && callbacks.prepareProfile) {
+        assertOwner();
+        await callbacks.prepareProfile({ displayName: first.profile.displayName, identitySource: first.version.identitySource,
+          config: first.config }, assertOwner);
+        assertOwner();
+        profilePrepared = true;
+      }
       let state = first.invitation;
       if (portraitOnly) {
         await save({ stage: 'avatar' });
@@ -271,7 +281,7 @@ export function queueBotInvitation(
             await seedBotSkillIfMissing(userDataDir, botId, skill);
           }
         assertOwner();
-        await writeBotProfileFolder(userDataDir, botId, { identitySource: identity });
+        if (!callbacks.prepareProfile || draft) await writeBotProfileFolder(userDataDir, botId, { identitySource: identity });
         assertOwner();
         await save({ stage: 'avatar' }, identity);
       }

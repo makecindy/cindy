@@ -12,14 +12,14 @@ import { reconcileBotProfileFolderCore } from '../../../desktop/src/main/localDb
 import { readText } from '../../../desktop/src/main/localDb/ipc/botProfileWriterCore.js';
 import { readCompanionHistory, searchCompanionHistory } from '../../../desktop/src/main/localDb/ipc/botHistoryCore.js';
 import { botProfiles, botProfileVersions } from '../../../desktop/src/main/localDb/schema.js';
-import { botProfileDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
-import { ensureWorkspaceRepository, readWorkspaceRepositoryStatus } from '../../../desktop/src/main/maker-ipc/botProjectMode.js';
+import { botProfileDir, seedMissingBotProfileFiles } from '../../../desktop/src/main/maker-ipc/botProfileFolder.js';
+import { ensureWorkspaceRepository, prepareBotProjectWorkspace, readWorkspaceRepositoryStatus } from '../../../desktop/src/main/maker-ipc/botProjectMode.js';
 import { ownTeammateProjectState } from '../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { requireObject, requireString, throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
-import { createHostCompanionProfileWriter, type HostCompanionProfilePorts } from '../agent/companion-local.js';
+import { createHostCompanionProfileWriter, createHostCompanionProjectNamer, type HostCompanionProfilePorts } from '../agent/companion-local.js';
 import type { HostIpcBinding } from './index.js';
 import type { createHostMessageStore } from '../message-store.js';
 
@@ -82,6 +82,12 @@ function enqueueCompanionInvitation(profileDir: string, ports: CompanionProfileI
     closeSession: ports.closeSession, onChanged: ports.onChanged, warn: ports.log.warn,
   });
   queueBotInvitation(botId, { assertWritable,
+    async prepareProfile({ displayName, identitySource, config: { userContextSource, ...config } }, assertCurrent) {
+      await seedMissingBotProfileFiles(owner.userDataDir, botId, { identitySource,
+        userContextSource: typeof userContextSource === 'string' ? userContextSource : '', config }, assertCurrent);
+      await prepareBotProjectWorkspace({ botId, displayName, ownerRoot: owner.userDataDir, assertWritable: assertCurrent },
+        createHostCompanionProjectNamer({ client: owner.client, assertCurrent }, ports.onProjectAliasesChanged));
+    },
     async createCanonicalSession(input) {
       if (input.expectedCanonicalSessionId) {
         assertWritable();

@@ -283,14 +283,17 @@ export function createBotProfileWriter<T>(ports: BotProfileWriterPorts<T>) {
       throw error;
     }
     const committedInvitation = prepareInvitation && ports.assertCommittedInvitationWritable;
-    const preparationOwner = committedInvitation ? { ...owner, assertCurrent: committedInvitation } : owner;
-    preparationOwner.assertCurrent();
-    try {
-      await ports.onNewTeammate(id, preparationOwner);
-    } catch (error) {
-      ports.warn('new buddy V2 setup failed; retries on next start', { botId: id, error: String(error) });
+    if (committedInvitation) {
+      committedInvitation();
+    } else {
+      owner.assertCurrent();
+      try {
+        await ports.onNewTeammate(id, owner);
+      } catch (error) {
+        ports.warn('new buddy V2 setup failed; retries on next start', { botId: id, error: String(error) });
+      }
+      owner.assertCurrent();
     }
-    preparationOwner.assertCurrent();
     if (prepareInvitation) {
       ports.queueBotInvitation?.(id);
       if (committedInvitation) {
