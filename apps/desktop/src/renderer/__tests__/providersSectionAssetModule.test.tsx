@@ -403,10 +403,11 @@ it('shows Command Code monthly credits only when the provider reports the grant'
 });
 
 function renderUsageDetail(routing: ProviderView['routing']) {
+  const model = { id: 'qa-model', name: 'QA model', contextWindow: 8192, efforts: [], defaultEffort: null };
   const provider: ProviderView = {
     id: 'custom-usage-detail', name: 'Usage detail', source: 'user', connected: true,
     auth: { method: 'apiKey' }, access: { kind: 'api' }, agents: ['claude-code', 'codex'],
-    models: { 'claude-code': [{ id: 'qa-model', name: 'QA model' }] }, routing,
+    models: { 'claude-code': routing['claude-code'] ? [model] : [], codex: routing.codex ? [model] : [] }, routing,
   };
   providersState.providers = [provider];
   renderSection();
@@ -428,14 +429,18 @@ it.each(['mixed', 'mimo'] as const)('only refreshes MiMo quota in provider detai
   Object.assign(window.electronAPI.maker, { fetchProviderAccountUsage: fetchUsage });
   renderUsageDetail(routes === 'mixed' ? { 'claude-code': deepSeekRoute, codex: mimoRoute } : { codex: mimoRoute });
   const usage = within(await screen.findByTestId('provider-usage-module'));
-  for (const state of ['providerAccountUsage.mimo.error.auth', '85%', 'providerAccountUsage.kimi.stale']) {
-    await usage.findByText(state);
+  function quotaRefresh() {
     expect(usage.queryByRole('button', { name: 'providerAccountUsage.deepSeek.refresh' })).toBeNull();
     expect(usage.queryByText('providerAccountUsage.deepSeek.refreshFailed')).toBeNull();
     expect(usage.queryByText('providerAccountUsage.deepSeek.lastSuccessfulRead')).toBeNull();
-    const refresh = usage.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' });
-    if (state !== 'providerAccountUsage.kimi.stale') fireEvent.click(refresh);
+    return usage.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' });
   }
+  await usage.findByText('providerAccountUsage.mimo.error.auth');
+  fireEvent.click(quotaRefresh());
+  await usage.findByText('85%');
+  fireEvent.click(quotaRefresh());
+  await usage.findByText('providerAccountUsage.kimi.stale');
+  quotaRefresh();
   expect(fetchUsage.mock.calls).toEqual([false, true, true].map(forceRefresh => [{ providerId: 'custom-usage-detail', forceRefresh }]));
 });
 
