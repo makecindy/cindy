@@ -289,16 +289,20 @@ test('unblocks in-flight captureHome immediately on dispose even when readRegist
   assert.equal(await pending, null);
 });
 
-test('invitation authority replaces a cached registry without a WebSocket event and reuses a verified local home on recovery', async t => {
+test('invitation authority requires a fresh read without WebSocket events, including on recovery', async t => {
   let actor;
   let cached;
   let patches = 0;
+  let failRead = false;
   const s = stream(t, 0.5, undefined, {
-    readRegistryImpl(_count, startedAt) {
+    readRegistryImpl(_count, startedAt, maxAgeMs) {
+      if (failRead) throw new Error('Fixture registry read failed');
       const registered = actor && { ...actor };
-      cached ??= { enabled: true, humanActorId: 'human', registeredActors: registered ? [registered] : [],
-        actors: new Map(registered?.homeDeviceId === 'fixture' ? [[registered.externalId, registered]] : []),
-        assertCurrent() {}, ageMs: () => Date.now() - startedAt, isFresh: () => true };
+      if (!cached || maxAgeMs === 0) {
+        cached = { enabled: true, humanActorId: 'human', registeredActors: registered ? [registered] : [],
+          actors: new Map(registered?.homeDeviceId === 'fixture' ? [[registered.externalId, registered]] : []),
+          assertCurrent() {}, ageMs: () => Date.now() - startedAt, isFresh: () => true };
+      }
       return Promise.resolve(cached);
     },
     onInvalidate() { cached = undefined; },
@@ -327,10 +331,69 @@ test('invitation authority replaces a cached registry without a WebSocket event 
   assert.equal(recovered?.actorId, actor.id);
   assert.equal(patches, 1);
 
+  failRead = true;
+  await assert.rejects(s.runtime.captureInvitationHome('new-bot', () => {}), /COMPANION_AUTHORITY_UNAVAILABLE/);
+  failRead = false;
+
   actor.homeDeviceId = 'another-device';
   assert.equal(await s.runtime.captureInvitationHome('new-bot', () => {}), null);
   assert.equal(patches, 1, 'A retry does not claim another device’s actor');
   await assert.rejects(s.runtime.captureInvitationHome('new-bot', () => { throw new Error('profile held'); }), /profile held/);
+});
+
+test('overlapping invitations preserve each other’s unassigned-home check and local home proof', { timeout: 5_000 }, async t => {
+  const actors = ['first', 'second'].map(id => ({ id, externalId: id, kind: 'bot', name: id, homeDeviceId: null }));
+  const firstPatch = Promise.withResolvers();
+  const allowFirstPatch = Promise.withResolvers();
+  const secondProof = Promise.withResolvers();
+  const allowSecondProof = Promise.withResolvers();
+  let invalidations = 0;
+  const s = stream(t, 0.5, undefined, {
+    readRegistryImpl(_count, startedAt) {
+      const registeredActors = actors.map(actor => ({ ...actor }));
+      return { enabled: true, humanActorId: 'human', registeredActors,
+        actors: new Map(registeredActors.filter(actor => actor.homeDeviceId === 'fixture').map(actor => [actor.externalId, actor])),
+        assertCurrent() {}, ageMs: () => Date.now() - startedAt, isFresh: () => true };
+    },
+    onInvalidate() { invalidations++; },
+    readProfiles: async () => actors.map(actor => ({ id: actor.externalId, status: 'active' })),
+    async verifyLocalHome(botId) {
+      if (botId === 'second') {
+        secondProof.resolve();
+        await allowSecondProof.promise;
+      }
+      return { actorId: botId, humanActorId: 'human', deviceId: 'fixture', assertCurrent() {}, isFresh: () => true };
+    },
+    async request(route, _signal, method, body, _actorId, assertCurrent) {
+      assert.equal(method, 'PATCH');
+      const actor = actors.find(candidate => route === '/actors/' + candidate.id);
+      assert.ok(actor);
+      if (actor.id === 'first') {
+        firstPatch.resolve();
+        await allowFirstPatch.promise;
+      }
+      assertCurrent();
+      assert.equal(actor.homeDeviceId, body.expectedHomeDeviceId);
+      actor.homeDeviceId = body.homeDeviceId;
+    },
+  });
+  const first = s.runtime.captureInvitationHome('first', () => {});
+  await firstPatch.promise;
+  const second = s.runtime.captureInvitationHome('second', () => {});
+  const proofs = Promise.all([first, second]);
+  void proofs.catch(() => {});
+  await secondProof.promise;
+  allowFirstPatch.resolve();
+  try {
+    assert.equal((await first)?.actorId, 'first');
+  } finally {
+    allowSecondProof.resolve();
+  }
+  const [firstHome, secondHome] = await proofs;
+  assert.equal(secondHome?.actorId, 'second');
+  firstHome.assertCurrent();
+  secondHome.assertCurrent();
+  assert.equal(invalidations, 0);
 });
 
 test('actor.changed detaches a stalled refresh and restores readiness', async t => {
@@ -374,13 +437,14 @@ test('companion-entry settles readRegistry on invalidate and caller signal even 
     rmSync(profile, { recursive: true, force: true });
   });
   let calls = 0;
+  let respond = () => new Promise(() => {});
   const entry = createHostCompanionEntry({
     selfDeviceId: () => 'host-1',
     profileHoldGeneration: () => 0,
     profileHeld: () => false,
-    request() {
+    request(route) {
       calls++;
-      return new Promise(() => {});
+      return respond(route);
     },
   });
   t.after(() => entry.dispose());
@@ -397,4 +461,20 @@ test('companion-entry settles readRegistry on invalidate and caller signal even 
   assert.equal(calls, 2, 'second readRegistry entered ports.request');
   caller.abort(reason);
   await assert.rejects(pending2, err => err === reason);
+
+  entry.invalidate();
+  const previous = Promise.withResolvers();
+  const actor = { id: 'new-actor', externalId: 'new-bot', kind: 'bot', name: 'New', homeDeviceId: 'host-1' };
+  let actorReads = 0;
+  respond = route => route === '/me'
+    ? Promise.resolve({ actor: { id: 'human' }, deviceId: 'host-1', capabilities: { companionHome: true } })
+    : ++actorReads === 1 ? previous.promise : Promise.resolve([actor]);
+  const stale = entry.readRegistry();
+  await setImmediate();
+  const fresh = entry.readRegistry(0);
+  previous.resolve([]);
+  const staleSnapshot = await stale;
+  assert.equal(staleSnapshot.actors.size, 0);
+  assert.equal((await fresh).actors.get('new-bot')?.id, actor.id);
+  staleSnapshot.assertCurrent();
 });

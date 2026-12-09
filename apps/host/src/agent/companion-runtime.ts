@@ -338,22 +338,28 @@ export function startHostCompanionRuntime(ports: {
     const assertAccess = () => { signal.throwIfAborted(); check(); assertCurrent(); };
     const refreshFromServer = async () => {
       assertAccess();
-      invalidate();
-      await raceWithAbort(refreshAndConnect(), signal);
-      if (!registryFresh() && refreshFlight) await raceWithAbort(refreshFlight, signal);
+      if (refreshFlight) await raceWithAbort(refreshFlight, signal);
       assertAccess();
+      const previous = registry;
+      await raceWithAbort(refreshAndConnect(0), signal);
+      assertAccess();
+      if (registry === previous) throw new Error('COMPANION_AUTHORITY_UNAVAILABLE');
+    };
+    const readEligibleActor = () => {
+      if (!registry?.isFresh() || !runtime || runtime.isShadowed(botId)
+          || !profiles.some(profile => profile.id === botId && profile.status === 'active')) return null;
+      registry.assertCurrent();
+      const actors = registry.registeredActors.filter(actor => actor.kind === 'bot' && actor.externalId === botId);
+      return actors.length === 1 && !actors[0].disabled ? actors[0] : null;
     };
     await refreshFromServer();
-    const snapshot = registry;
-    const actors = snapshot?.registeredActors.filter(actor => actor.kind === 'bot' && actor.externalId === botId);
-    const actor = actors?.length === 1 ? actors[0] : undefined;
-    if (!snapshot?.isFresh() || !runtime || !actor || actor.disabled || runtime.isShadowed(botId)
-        || !profiles.some(profile => profile.id === botId && profile.status === 'active')) return null;
+    const actor = readEligibleActor();
+    if (!actor) return null;
     if (actor.homeDeviceId == null) {
       const assertUnassigned = () => {
         assertAccess();
-        snapshot.assertCurrent();
-        if (registry !== snapshot || !snapshot.isFresh() || runtime?.isShadowed(botId) !== false)
+        const latest = readEligibleActor();
+        if (latest?.id !== actor.id || latest.homeDeviceId != null)
           throw new Error('COMPANION_AUTHORITY_UNAVAILABLE');
       };
       await ports.request(
