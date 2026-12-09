@@ -94,7 +94,7 @@ function copyLegacyMemoryShardsSync(sourceDir: string, targetDir: string): void 
   for (const entry of fsSync.readdirSync(sourceDir, { withFileTypes: true })) {
     if (!entry.isFile() || !parseFilename(entry.name)) continue;
     const source = path.join(sourceDir, entry.name);
-    if (fsSync.lstatSync(source).isSymbolicLink()) continue;
+    if (fsSync.lstatSync(source, { bigint: true }).isSymbolicLink()) continue;
     const target = path.join(targetDir, entry.name);
     try {
       fsSync.copyFileSync(source, target, fsSync.constants.COPYFILE_EXCL);
@@ -107,7 +107,7 @@ function copyLegacyMemoryShardsSync(sourceDir: string, targetDir: string): void 
 function removeLinkedDatabaseFilesSync(dbPath: string): void {
   for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`]) {
     try {
-      if (fsSync.lstatSync(file).isSymbolicLink()) fsSync.unlinkSync(file);
+      if (fsSync.lstatSync(file, { bigint: true }).isSymbolicLink()) fsSync.unlinkSync(file);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
@@ -144,7 +144,7 @@ function mergeLegacyShardsSync(sourceDir: string, targetDir: string): number {
     const parsed = entry.isFile() ? parseFilename(entry.name) : null;
     if (!parsed) continue;
     const source = path.join(sourceDir, entry.name);
-    if (fsSync.lstatSync(source).isSymbolicLink()) continue;
+    if (fsSync.lstatSync(source, { bigint: true }).isSymbolicLink()) continue;
     const content = fsSync.readFileSync(source);
     const staged = path.join(targetDir, `.cindy-merge-${randomUUID()}.tmp`);
     fsSync.writeFileSync(staged, content, { flag: 'wx', mode: 0o600 });
@@ -176,7 +176,7 @@ function hasLegacyShardsSync(dir: string): boolean {
   try {
     for (const entry of fsSync.readdirSync(dir, { withFileTypes: true })) {
       if (!entry.isFile() || !parseFilename(entry.name)) continue;
-      if (fsSync.lstatSync(path.join(dir, entry.name)).isSymbolicLink()) continue;
+      if (fsSync.lstatSync(path.join(dir, entry.name), { bigint: true }).isSymbolicLink()) continue;
       return true;
     }
   } catch {
@@ -926,7 +926,7 @@ export class MakerMemoryManager {
       const dir = path.join(memoryRoot, entry);
       let filenames: string[];
       try {
-        if (!(await fs.stat(dir)).isDirectory()) continue;
+        if (!(await fs.stat(dir, { bigint: true })).isDirectory()) continue;
         this.assertScopeUnchanged(scopeAtEntry);
         filenames = await fs.readdir(dir);
       } catch {
@@ -974,7 +974,7 @@ export class MakerMemoryManager {
       this.assertScopeUnchanged(scopeAtEntry);
       const userDir = path.join(path.dirname(memoryRoot), USER_MEMORY_SUBDIR);
       try {
-        if ((await fs.stat(userDir)).isDirectory()) {
+        if ((await fs.stat(userDir, { bigint: true })).isDirectory()) {
           this.assertScopeUnchanged(scopeAtEntry);
           await fs.rm(userDir, { recursive: true, force: true });
           total += 1;
@@ -997,7 +997,7 @@ export class MakerMemoryManager {
       for (const entry of entries) {
         const dir = path.join(memoryRoot, entry);
         try {
-          const stat = await fs.stat(dir);
+          const stat = await fs.stat(dir, { bigint: true });
           if (!stat.isDirectory()) continue;
           const botOwned = await isLegacyBotMemoryDir(dir);
           this.assertScopeUnchanged(scopeAtEntry);
