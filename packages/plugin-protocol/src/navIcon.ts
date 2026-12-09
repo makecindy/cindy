@@ -2,7 +2,9 @@ import { TokenType, tokenize } from '@csstools/css-tokenizer';
 import { DOMParser, XMLSerializer, onWarningStopParsing, type Element } from '@xmldom/xmldom';
 import postcss from 'postcss';
 import { svgAttributes, svgElements } from './navIconProfile.js';
-import { navIconWarnings } from './navIconWarnings.js';
+import { navIconWarnings, type NavIconWarning } from './navIconWarnings.js';
+
+export type { NavIconWarning } from './navIconWarnings.js';
 
 export const NAV_ICON_INPUT_BYTES = 64 * 1024;
 const namespace = 'http://www.w3.org/2000/svg';
@@ -10,8 +12,8 @@ const graphics = new Set('path rect circle ellipse line polyline polygon text us
 const numberPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
 export type NavIconResult =
-  | { ok: true; svg: string; changes: string[]; warnings: string[] }
-  | { ok: false; code: 'input_size' | 'xml' | 'view_box' | 'no_graphic' | 'output_size'; reason: string };
+  | { ok: true; svg: string; changes: string[]; warnings: NavIconWarning[] }
+  | { ok: false; code: 'NAV_ICON_INPUT_TOO_LARGE' | 'NAV_ICON_MALFORMED' | 'NAV_ICON_INVALID_VIEWBOX' | 'NAV_ICON_NO_GRAPHICS' | 'NAV_ICON_TOO_LARGE'; reason: string };
 
 function unsafeCss(css: string): boolean {
   const tokens = tokenize({ css }).filter(t => t[0] !== TokenType.Whitespace && t[0] !== TokenType.Comment);
@@ -58,7 +60,7 @@ function moveStopStyle(el: Element, changes: Set<string>) {
 }
 
 export function sanitizeNavIcon(input: string, file = 'mainView.navIcon'): NavIconResult {
-  if (Buffer.byteLength(input) > NAV_ICON_INPUT_BYTES) return { ok: false, code: 'input_size', reason: 'SVG 源文件超过 64 KiB，请先精简文件' };
+  if (Buffer.byteLength(input) > NAV_ICON_INPUT_BYTES) return { ok: false, code: 'NAV_ICON_INPUT_TOO_LARGE', reason: 'SVG 源文件超过 64 KiB，请先精简文件' };
   try {
     if (/<!DOCTYPE\b/i.test(input)) throw new Error();
     const doc = new DOMParser({ onError: onWarningStopParsing }).parseFromString(input, 'image/svg+xml');
@@ -74,7 +76,7 @@ export function sanitizeNavIcon(input: string, file = 'mainView.navIcon'): NavIc
         if (attr.name === 'xmlns:xlink' && attr.value === 'http://www.w3.org/1999/xlink') continue;
         const allowedNamespace = !attr.namespaceURI ||
           (attr.name === 'xlink:href' && attr.namespaceURI === 'http://www.w3.org/1999/xlink') ||
-          (attr.prefix === 'xml' && attr.namespaceURI === 'http://www.w3.org/XML/1998/namespace');
+          (attr.prefix === 'NAV_ICON_MALFORMED' && attr.namespaceURI === 'http://www.w3.org/XML/1998/namespace');
         if (!allowedNamespace || !svgAttributes.has(name) || /^(?:xlink:)?href$/.test(name) && !/^#[^\s]+$/.test(attr.value) || unsafeCss(attr.value)) {
           el.removeAttributeNode(attr);
           changes.add('已移除属性 ' + attr.name);
@@ -105,12 +107,16 @@ export function sanitizeNavIcon(input: string, file = 'mainView.navIcon'): NavIc
       }
     };
     visit(root, false);
-    if (!normalizeDimensions(root, changes)) return { ok: false, code: 'view_box', reason: '请提供有效的 viewBox，或正数宽高' };
-    if (!elements.some(el => graphics.has(el.tagName))) return { ok: false, code: 'no_graphic', reason: '清洗后没有图形，请添加路径或形状' };
-    const svg = new XMLSerializer().serializeToString(root);
-    if (Buffer.byteLength(svg) > 6144) return { ok: false, code: 'output_size', reason: '清洗后的 SVG 仍超过 6144 字节，请精简路径' };
-    return { ok: true, svg, changes: [...changes], warnings: navIconWarnings(elements, file) };
+    if (!normalizeDimensions(root, changes)) return { ok: false, code: 'NAV_ICON_INVALID_VIEWBOX', reason: '请提供有效的 viewBox，或正数宽高' };
+    if (!elements.some(el => graphics.has(el.tagName))) return { ok: false, code: 'NAV_ICON_NO_GRAPHICS', reason: '清洗后没有图形，请添加路径或形状' };
+    const serializer = new XMLSerializer();
+    const oversize = { ok: false, code: 'NAV_ICON_TOO_LARGE', reason: '清洗后的 SVG 仍超过 6144 字节，请精简路径' } as const;
+    if (Buffer.byteLength(serializer.serializeToString(root)) > 6144) return oversize;
+    const warnings = navIconWarnings(elements, file, changes);
+    const svg = serializer.serializeToString(root);
+    if (Buffer.byteLength(svg) > 6144) return oversize;
+    return { ok: true, svg, changes: [...changes], warnings };
   } catch {
-    return { ok: false, code: 'xml', reason: 'SVG 解析失败，请检查 XML 格式及样式' };
+    return { ok: false, code: 'NAV_ICON_MALFORMED', reason: 'SVG 解析失败，请检查 XML 格式及样式' };
   }
 }

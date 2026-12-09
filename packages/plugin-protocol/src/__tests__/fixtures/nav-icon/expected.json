@@ -23,9 +23,16 @@
       "other.svg",
       "draft"
     ],
-    "warningIncludes": [
-      "深色模式会沿用相同颜色",
-      "#1f2937 在深色侧栏背景"
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#1f2937",
+        "scheme": "dark",
+        "background": "#181818"
+      }
     ]
   },
   "gradient.svg": {
@@ -38,22 +45,34 @@
   },
   "no-graphics.svg": {
     "ok": false,
-    "code": "no_graphic"
+    "code": "NAV_ICON_NO_GRAPHICS"
   },
   "bad-viewbox.svg": {
     "ok": false,
-    "code": "view_box"
+    "code": "NAV_ICON_INVALID_VIEWBOX"
   },
   "missing-viewbox.svg": {
     "ok": false,
-    "code": "view_box"
+    "code": "NAV_ICON_INVALID_VIEWBOX"
   },
   "malformed.svg": {
     "ok": false,
-    "code": "xml"
+    "code": "NAV_ICON_MALFORMED"
   },
   "oversize.svg": {
     "ok": false,
-    "code": "output_size"
+    "code": "NAV_ICON_TOO_LARGE"
+  },
+  "raw-budget.svg": {
+    "ok": false,
+    "code": "NAV_ICON_INPUT_TOO_LARGE",
+    "repeatInput": 1024
+  },
+  "gradient-css.svg": {
+    "ok": true,
+    "contains": [
+      "stop-color=\"#767676\"",
+      "url(#g)"
+    ]
   }
 }
