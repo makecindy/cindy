@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   webContentsSend: null as ReturnType<typeof vi.fn> | null,
   tx: null as ((name: string, args: unknown) => Promise<unknown>) | null,
   catalogPush: vi.fn(),
+  hiddenProjectKeys: [] as string[],
   ownerStamp: { dataOwnerId: 'test-owner', ownerGeneration: 1 },
 }));
 
@@ -36,6 +37,9 @@ vi.mock('../../../device-link/broadcast-tap.js', () => ({
   captureDataOwnerBroadcastScope: () => ({ ownerStamp: h.ownerStamp }),
   isDataOwnerBroadcastScopeCurrent: () => true,
   tapWindowBroadcast: h.catalogPush,
+}));
+vi.mock('../../../sidebarSettingsStoreCore.js', () => ({
+  loadSidebarSettingsSnapshot: () => ({ hiddenProjectKeys: h.hiddenProjectKeys }),
 }));
 
 import { tx as runDbTx } from '../../worker/opHandlers/tx';
@@ -190,6 +194,23 @@ describe('local-db:recent-workdirs:remove', () => {
 });
 
 describe('local-db:recent-workdirs:list exists probe', () => {
+  it('reports host-hidden projects without removing the existing directory record', async () => {
+    const path = existingDir.replace(/\\/g, '/');
+    seed(path, 1);
+    h.hiddenProjectKeys = [`local:${path}`];
+    try {
+      expect(await invoke('local-db:recent-workdirs:list')).toEqual([
+        expect.objectContaining({ path, exists: true, hidden: true }),
+      ]);
+      h.hiddenProjectKeys = [];
+      expect(await invoke('local-db:recent-workdirs:list')).toEqual([
+        expect.not.objectContaining({ hidden: true }),
+      ]);
+      expect(rows()).toEqual([{ path }]);
+    } finally {
+      h.hiddenProjectKeys = [];
+    }
+  });
   beforeEach(() => {
     h.handlers.clear();
     createDb();

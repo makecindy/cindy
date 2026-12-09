@@ -2,6 +2,7 @@ export interface RecentWorkdirRow {
   path: string;
   lastUsedAt: string;
   exists?: boolean;
+  hidden?: boolean;
   knownAgentKinds?: readonly string[];
 }
 
@@ -13,6 +14,7 @@ function isRecentWorkdirRow(value: unknown): value is RecentWorkdirRow {
     row.path.length > 0 &&
     typeof row.lastUsedAt === 'string' &&
     (row.exists === undefined || typeof row.exists === 'boolean') &&
+    (row.hidden === undefined || typeof row.hidden === 'boolean') &&
     (row.knownAgentKinds === undefined || (Array.isArray(row.knownAgentKinds) &&
       row.knownAgentKinds.every(kind => typeof kind === 'string')))
   );

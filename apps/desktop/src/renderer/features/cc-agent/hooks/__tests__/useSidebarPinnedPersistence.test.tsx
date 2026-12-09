@@ -212,6 +212,31 @@ it('applies external sidebar changes to the active list and inbox projection', (
   unmount();
 });
 
+it.each([true, false])('waits for remote catalog before cleaning saved project settings (project exists: %s)', (exists) => {
+  const mode = renderHook(useTaskListMode);
+  act(() => mode.result.current.setMode('tasks'));
+  const remote = 'device:cloud:/projects/test';
+  const local = 'local:/local-project';
+  const missing = 'device:known:/deleted';
+  const seed = renderFilter();
+  act(() => {
+    seed.result.current.toggleProject(remote);
+    seed.result.current.toggleProject(missing);
+    seed.result.current.setManualProjectOrder([remote, missing, local], [remote, missing, local]);
+  });
+  seed.unmount();
+  const view = renderHook(({ keys, catalogs }) => {
+    const filter = useSidebarFilter(new Set(), SNAPSHOT);
+    useSidebarFilterGc('tasks', keys, filter.gc, catalogs);
+    return filter;
+  }, { initialProps: { keys: [local], catalogs: new Map<string, unknown>([['known', []]]) } });
+  expect(view.result.current.projects).toEqual([remote]);
+  expect(view.result.current.manualProjectOrder).toEqual([remote, local]);
+  view.rerender({ keys: exists ? [local, remote] : [local], catalogs: new Map([['known', []], ['cloud', []]]) });
+  expect(view.result.current.projects).toEqual(exists ? [remote] : 'all');
+  expect(view.result.current.manualProjectOrder).toEqual(exists ? [remote, local] : [local]);
+});
+
 describe('pinned sidebar persistence', () => {
   it('ignores drag reorders in recency mode and keeps manual dragging available', async () => {
     durablePinnedOrder = ['older', 'newer'];

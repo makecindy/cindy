@@ -155,7 +155,7 @@ export interface UseSidebarFilterReturn {
   toggleProject: (workingDir: string) => void;
   ensureProjectIncluded: (workingDir: string) => void;
   setProjectsAll: () => void;
-  gc: (activeWorkingDirs: readonly string[]) => void;
+  gc: (activeWorkingDirs: readonly string[], loadedRemoteCatalogs?: ReadonlyMap<string, unknown>, remoteOnly?: boolean) => void;
   setVendor: (v: FilterVendor) => void;
   toggleVendor: (key: string) => void;
   setLastActivity: (lastActivity: FilterLastActivity) => void;
@@ -225,13 +225,44 @@ export function useSidebarFilterGc(
   mode: TaskListMode,
   activeProjectKeys: readonly string[],
   gc: UseSidebarFilterReturn['gc'],
+  loadedRemoteCatalogs?: ReadonlyMap<string, unknown>,
 ): void {
   const gcDoneRef = useRef<Record<TaskListMode, boolean>>({ tasks: false, inbox: false });
+  const checkedCatalogs = useRef<Record<TaskListMode, Set<string>>>({ tasks: new Set(), inbox: new Set() });
   useEffect(() => {
-    if (gcDoneRef.current[mode] || activeProjectKeys.length === 0) return;
-    gc(activeProjectKeys);
-    gcDoneRef.current[mode] = true;
-  }, [mode, activeProjectKeys, gc]);
+    const checked = checkedCatalogs.current[mode];
+    if (!gcDoneRef.current[mode] && activeProjectKeys.length > 0) {
+      gc(activeProjectKeys, loadedRemoteCatalogs);
+      gcDoneRef.current[mode] = true;
+      for (const deviceId of loadedRemoteCatalogs?.keys() ?? []) checked.add(deviceId);
+      return;
+    }
+    const firstArrivals = new Map<string, unknown>();
+    for (const [deviceId, rows] of loadedRemoteCatalogs ?? []) {
+      if (checked.has(deviceId)) continue;
+      checked.add(deviceId);
+      firstArrivals.set(deviceId, rows);
+    }
+    if (firstArrivals.size > 0) gc(activeProjectKeys, firstArrivals, true);
+  }, [mode, activeProjectKeys, gc, loadedRemoteCatalogs]);
+}
+
+function keepUnloadedRemoteKeys(
+  active: readonly string[],
+  saved: readonly string[],
+  catalogs?: ReadonlyMap<string, unknown>,
+  remoteOnly = false,
+): readonly string[] {
+  if (!catalogs) return active;
+  return [...active, ...saved.filter(key => {
+    const encodedDeviceId = /^device:([^:]+):/.exec(key)?.[1];
+    if (!encodedDeviceId) return remoteOnly;
+    try {
+      return !catalogs.has(decodeURIComponent(encodedDeviceId));
+    } catch {
+      return false;
+    }
+  })];
 }
 
 function loadPluginSources(key: string): PluginSessionFilter {
@@ -552,9 +583,11 @@ export function useSidebarFilter(
     });
   });
 
-  const gc = useStableCallback((activeWorkingDirs: readonly string[]) => {
+  const gc = useStableCallback((activeWorkingDirs: readonly string[], loadedRemoteCatalogs?: ReadonlyMap<string, unknown>, remoteOnly = false) => {
       setProjectsState((prev) => {
-        const next = gcProjectsAgainstActive(prev, activeWorkingDirs, window.electronAPI.platform);
+        if (prev === 'all') return prev;
+        const active = keepUnloadedRemoteKeys(activeWorkingDirs, prev, loadedRemoteCatalogs, remoteOnly);
+        const next = gcProjectsAgainstActive(prev, active, window.electronAPI.platform);
         if (next === prev) return prev;
         persistProjects(next, ownerId, mode);
         return next;
@@ -563,7 +596,7 @@ export function useSidebarFilter(
         if (prev.length === 0) return prev;
         const next = normalizeManualProjectOrder(
           prev,
-          activeWorkingDirs,
+          keepUnloadedRemoteKeys(activeWorkingDirs, prev, loadedRemoteCatalogs, remoteOnly),
           window.electronAPI.platform,
         );
         if (next.length === prev.length && next.every((wd, index) => wd === prev[index]))

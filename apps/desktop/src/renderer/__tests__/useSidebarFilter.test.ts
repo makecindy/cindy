@@ -786,11 +786,13 @@ describe('removeProjectsFromFilter', () => {
     expect(removeProjectsFromFilter(prev, new Set(['/a']), 'linux')).toEqual(['local:/b']);
   });
 
-  it('matches Windows local paths case-insensitively without folding remote, device, or POSIX keys', () => {
+  it('matches Windows local and device drive paths without folding SSH or POSIX keys', () => {
     const prev: FilterProjects = [
       'local:C:/Repo',
       'remote:host-a:C:/Repo',
       'device:device-a:C:/Repo',
+      'device:device-b:C:/Repo',
+      'device:device-a:/Users/Lee/Repo',
       'local:/Users/Lee/Repo',
     ];
 
@@ -801,11 +803,17 @@ describe('removeProjectsFromFilter', () => {
           'local:c:/repo',
           'remote:host-a:c:/repo',
           'device:device-a:c:/repo',
+          'device:device-a:/users/lee/repo',
           'local:/users/lee/repo',
         ]),
         'win32',
       ),
-    ).toEqual(['remote:host-a:C:/Repo', 'device:device-a:C:/Repo', 'local:/Users/Lee/Repo']);
+    ).toEqual([
+      'remote:host-a:C:/Repo',
+      'device:device-b:C:/Repo',
+      'device:device-a:/Users/Lee/Repo',
+      'local:/Users/Lee/Repo',
+    ]);
   });
 
   it('keeps a different-cased POSIX double-slash project in the filter', () => {

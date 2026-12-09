@@ -142,11 +142,7 @@ function applyScheduleTimings(
   return next ?? index;
 }
 const subs = new Set<() => void>();
-subscribeDataOwnerGeneration(() => {
-  if (recentWorkdirsByDevice.size === 0) return;
-  recentWorkdirsByDevice = new Map();
-  subs.forEach(fn => fn());
-});
+let recentWorkdirsOwnerSubscribed = false;
 let initialDiscoverySettled = false;
 let initialDiscoveryGeneration = 0;
 let bootstrapLoadingDeviceIds: ReadonlySet<string> = new Set();
@@ -1398,6 +1394,14 @@ const actions = {
 
   setRecentWorkdirs(deviceId: string, rows: readonly RecentWorkdirRow[]): void {
     if (!shards.has(deviceId) || explicitlyRemovedDevices.has(deviceId)) return;
+    if (!recentWorkdirsOwnerSubscribed) {
+      subscribeDataOwnerGeneration(() => {
+        if (recentWorkdirsByDevice.size === 0) return;
+        recentWorkdirsByDevice = new Map();
+        subs.forEach(fn => fn());
+      });
+      recentWorkdirsOwnerSubscribed = true;
+    }
     const previous = recentWorkdirsByDevice.get(deviceId);
     if (JSON.stringify(previous) === JSON.stringify(rows)) return;
     recentWorkdirsByDevice = new Map(recentWorkdirsByDevice).set(deviceId, rows);

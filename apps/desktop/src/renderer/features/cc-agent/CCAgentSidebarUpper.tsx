@@ -1446,7 +1446,7 @@ function ExpandedView({
   const remoteRecentWorkdirs = useRemoteRecentWorkdirs();
   const persistentRemoteProjects = useMemo<readonly PersistentRemoteProject[]>(
     () => remoteDevices.flatMap(device => (remoteRecentWorkdirs.get(device.deviceId) ?? [])
-      .filter(row => row.exists !== false)
+      .filter(row => row.exists !== false && row.hidden !== true)
       .map(row => ({
         workingDir: row.path,
         lastUsedAt: row.lastUsedAt,
@@ -1928,7 +1928,7 @@ function ExpandedView({
     [collapse],
   );
 
-  useSidebarFilterGc(taskListMode, gcProjectKeys, filter.gc);
+  useSidebarFilterGc(taskListMode, gcProjectKeys, filter.gc, remoteRecentWorkdirs);
 
   const teammatesElsewhere = useCompanionCloud().demotedBotIds;
   const visibleProjects = useMemo(() => {
@@ -2903,7 +2903,7 @@ function ExpandedView({
 
   const handleBrowseFiles = useStableCallback((project: ProjectNode) => {
       const candidates = project.deviceLinkDeviceId ? remoteProjectSessions : sessions;
-      const href = projectFilesRoute(project, activeSessionId, candidates);
+      const href = projectFilesRoute(project, activeSessionId, candidates, localPlatform);
       if (href) navigate(href);
       else toast.warning(t('ccAgent.sidebar.browseEmpty'));
     });
