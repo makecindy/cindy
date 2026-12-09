@@ -8,6 +8,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Scheduler } from '@cindy/maker-scheduler';
+import { getManagedWorktreeBasePath } from '../../../shared/managedWorktreePaths';
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
@@ -49,10 +50,17 @@ import { commitVolatileAppSession } from '../../appSessionState';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import * as schema from '../../localDb/schema';
+import { createWorkingDirectoryPreflight } from '../../maker-ipc/workingDirectoryPreflight';
+import { createWorkingDirectoryRecovery } from '../../maker-ipc/workingDirectoryRecovery';
 import { DrizzleScheduleStorage } from '../../scheduler-host/storage';
 import { configureAppDataDir, configureUserDataDir } from '../../userDataPath';
 import { hibernateManagedWorktreeWith } from '../../worktree/hibernateWorktreeCore';
-import { getManagedWorktreeReadinessForSession } from '../../worktree/restore';
+import {
+  getManagedWorktreeReadinessForSession,
+  getWorktreeRestoreStatus,
+  restoreHibernatedAttachedWorktreeForSession,
+  restoreWorktreeForSession,
+} from '../../worktree/restore';
 import type { WorktreeMeta } from '../../worktree/types';
 import * as store from '../../worktree/worktreeStore';
 import { createHibernateTaskWorktreeService, type HibernateSchedulerPort } from '../hibernateTaskWorktreeCore';
@@ -145,6 +153,34 @@ async function insertSession(id: string, overrides: Partial<typeof schema.sessio
     updatedAt: now,
     ...overrides,
   });
+}
+
+async function readWorkingDir(sessionId: string): Promise<string | null> {
+  const [session] = await client.drizzle.select({ workingDir: schema.sessions.workingDir })
+    .from(schema.sessions).where(eq(schema.sessions.id, sessionId));
+  return session?.workingDir ?? null;
+}
+
+function createPreflight(restoreAttachment: boolean) {
+  const log = { debug: vi.fn(), warn: vi.fn() };
+  return createWorkingDirectoryPreflight({
+    workingDirectoryRecovery: createWorkingDirectoryRecovery({
+      stat: fs.stat,
+      mkdir: async (dir) => { await fs.mkdir(dir, { recursive: true }); },
+    }),
+    statWorkingDirectory: fs.stat,
+    readBoundWorkingDir: readWorkingDir,
+    getUserDataPath: () => path.dirname(dbPath),
+    isCindyMakeWorktreePath: () => false,
+    assertCindyMakeWorkspace: async () => {},
+    getManagedWorktreeBasePath,
+    getManagedWorktreeReadinessForSession,
+    findSimilarDirOnDisk: async () => null,
+    listActiveSessions: () => [],
+    emitWorkDirMissingError: vi.fn(),
+    workdirLog: log,
+    log,
+  }, restoreAttachment ? restoreHibernatedAttachedWorktreeForSession : undefined);
 }
 
 function makeService(overrides: Partial<{
@@ -476,6 +512,64 @@ describe('createHibernateTaskWorktreeService', () => {
     expect(readiness).toBe('ready');
     expect(await fs.readFile(path.join(target.worktreePath, 'notes.txt'), 'utf8')).toBe('unsaved-work\n');
     expect(git(target.worktreePath, 'symbolic-ref', '--short', 'HEAD')).toBe(target.branch);
+  }, 20_000);
+
+  it('restores an explicitly hibernated attachment before the owning task can send from its repository', async () => {
+    const owner = 'attached-owner';
+    const peer = 'attached-peer';
+    const { repoDir, worktreePath, branch } = await createRepoWorktree(owner, { worktreePathInDb: null });
+    await client.drizzle.update(schema.sessions).set({ workingDir: repoDir }).where(eq(schema.sessions.id, owner));
+    await insertSession(peer, { workingDir: repoDir, projectDir: repoDir });
+    await fs.writeFile(path.join(worktreePath, 'attachment.txt'), 'only in the worktree\n');
+    git(worktreePath, 'add', 'attachment.txt');
+    git(worktreePath, 'commit', '-m', 'attachment checkpoint');
+    const head = git(worktreePath, 'rev-parse', 'HEAD');
+    expect(head).not.toBe(git(repoDir, 'rev-parse', 'HEAD'));
+
+    const hibernated = await makeService()({ callerSessionId: peer, sessionId: owner });
+    expect(hibernated).toMatchObject({ ok: true, snapshotHead: head, branch, restorable: true });
+    await expect(fs.lstat(worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(git(repoDir, 'worktree', 'list', '--porcelain')).not.toContain(`worktree ${worktreePath}`);
+
+    await expect(createPreflight(false)(owner, repoDir, 'claude-code')).resolves.toBe(true);
+    await expect(fs.lstat(worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const check = createPreflight(true);
+    await expect(check(peer, repoDir, 'claude-code')).resolves.toBe(true);
+    await expect(fs.lstat(worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(check(owner, repoDir, 'claude-code')).resolves.toBe(true);
+    await expect(fs.readFile(path.join(worktreePath, 'attachment.txt'), 'utf8')).resolves.toBe('only in the worktree\n');
+    expect(git(repoDir, 'worktree', 'list', '--porcelain')).toContain(
+      `worktree ${worktreePath}\nHEAD ${head}\nbranch refs/heads/${branch}`,
+    );
+    expect(git(worktreePath, 'rev-parse', 'HEAD')).toBe(head);
+    expect(git(worktreePath, 'symbolic-ref', '--short', 'HEAD')).toBe(branch);
+    await expect(readWorkingDir(owner)).resolves.toBe(repoDir);
+  }, 20_000);
+
+  it('keeps a failed automatic attachment restore available to the existing manual retry', async () => {
+    const owner = 'blocked-attachment-owner';
+    const peer = 'blocked-attachment-peer';
+    const { repoDir, worktreePath, branch } = await createRepoWorktree(owner);
+    await client.drizzle.update(schema.sessions).set({ workingDir: repoDir }).where(eq(schema.sessions.id, owner));
+    await insertSession(peer, { workingDir: repoDir, projectDir: repoDir });
+    const head = git(worktreePath, 'rev-parse', 'HEAD');
+    expect(await makeService()({ callerSessionId: peer, sessionId: owner })).toMatchObject({ ok: true, snapshotHead: head });
+    await expect(getWorktreeRestoreStatus(owner)).resolves.toMatchObject({ state: 'restorable', autoRestoreFailed: false });
+
+    await fs.writeFile(worktreePath, 'occupied path');
+    await expect(createPreflight(true)(owner, repoDir, 'claude-code')).resolves.toBe(false);
+    await expect(getWorktreeRestoreStatus(owner)).resolves.toMatchObject({
+      state: 'restorable', autoRestoreFailed: true, autoRestoreFailureReason: 'git-error',
+    });
+    await expect(fs.readFile(worktreePath, 'utf8')).resolves.toBe('occupied path');
+    await fs.unlink(worktreePath);
+
+    await expect(restoreWorktreeForSession(owner)).resolves.toMatchObject({ ok: true });
+    await expect(getWorktreeRestoreStatus(owner)).resolves.toMatchObject({ state: 'present', worktreePath });
+    expect(git(worktreePath, 'rev-parse', 'HEAD')).toBe(head);
+    expect(git(worktreePath, 'symbolic-ref', '--short', 'HEAD')).toBe(branch);
+    await expect(readWorkingDir(owner)).resolves.toBe(repoDir);
   }, 20_000);
 
   it('enforces caller and target authorization, busy/waiting/runtime guards, and missing scheduler fail-closed', async () => {

@@ -79,6 +79,7 @@ export { configureWorktreeStoreDbSync } from './worktreeStoreCore.js';
 export {
   getWorktreeRestoreStatus,
   getManagedWorktreeReadinessForSession,
+  restoreHibernatedAttachedWorktreeForSession,
   restoreMissingManagedWorktreeForSession,
   restoreWorktreeForSession,
   setWorktreeFreshStartListener,
