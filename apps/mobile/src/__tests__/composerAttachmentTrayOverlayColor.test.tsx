@@ -390,6 +390,8 @@ describe("composer attachment tray overlay foreground", () => {
     // Keep this assertion on the style passed to the real preview Pressable:
     // restoring the old flex: 1 in the unconstrained wrap row must fail this test.
     expect(previewStyle.flex).toBeUndefined();
+    expect(previewStyle.flexBasis).toBeUndefined();
+    expect(previewStyle.width).toBeUndefined();
     expect(previewStyle.flexShrink).toBe(1);
     expect(previewStyle.minHeight).toBeGreaterThanOrEqual(44);
     const buttons = host.querySelectorAll<HTMLButtonElement>("button");
