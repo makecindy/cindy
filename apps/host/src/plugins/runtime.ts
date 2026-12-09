@@ -1270,7 +1270,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             check();
             await revokePluginTaskOwnership(db, id);
             const result = await manager.uninstall(installedGhostPhysicalRelId(target), {
-              notify: false, cleanupPrivateState: true, assertCurrent: check,
+              notify: false, cleanupPrivateState: true, assertCurrent: check, confirmedPackage: { approval, assertCurrent: check },
             });
             if ('rejection' in result) throwHostPluginMutationError(result.rejection);
             committed = true;
@@ -1278,7 +1278,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             commitMarketRemoval?.();
           };
           try {
-            if (withMarketRemoval) await withMarketRemoval(check, remove);
+            if (withMarketRemoval) await options.manager.withInstallApprovalLock(installedGhostPhysicalRelId(target), () => withMarketRemoval(check, remove));
             else await remove();
           } catch (error) {
             removalFailure = { error };

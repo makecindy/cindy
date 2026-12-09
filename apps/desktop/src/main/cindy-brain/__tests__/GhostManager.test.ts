@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -3282,10 +3283,11 @@ describe('GhostManager · 装入/更新崩溃窗口恢复(事务标记)', () => 
 
   it('卸载崩在撤批准之后、删目录之前:恢复据 uninstall 标记删净残留目录', async () => {
     await manager.install(await makeCindy('a.cindy', goodManifest()));
+    const approval = ghostInstallApprovalToken(manager.list()[0].approval);
     await fs.promises.rm(receiptPath('_ns/_root/hello'), { force: true });
     await fs.promises.writeFile(
       pendingMarkerPath('_ns/_root/hello'),
-      JSON.stringify({ version: 1, id: '_ns/_root/hello', kind: 'uninstall' }),
+      JSON.stringify({ version: 1, id: '_ns/_root/hello', kind: 'uninstall', approval }),
     );
     expect(fs.existsSync(path.join(rootDir, '_ns', '_root', 'hello'))).toBe(true);
 
@@ -3296,9 +3298,10 @@ describe('GhostManager · 装入/更新崩溃窗口恢复(事务标记)', () => 
 
   it('卸载崩在撤批准之前:恢复据 uninstall 标记把 receipt 与目录都删净', async () => {
     await manager.install(await makeCindy('a.cindy', goodManifest()));
+    const approval = ghostInstallApprovalToken(manager.list()[0].approval);
     await fs.promises.writeFile(
       pendingMarkerPath('_ns/_root/hello'),
-      JSON.stringify({ version: 1, id: '_ns/_root/hello', kind: 'uninstall' }),
+      JSON.stringify({ version: 1, id: '_ns/_root/hello', kind: 'uninstall', approval }),
     );
     expect(fs.existsSync(receiptPath('_ns/_root/hello'))).toBe(true);
 
@@ -4211,6 +4214,72 @@ describe('GhostManager · uninstall', () => {
     expect(fs.existsSync(original.ghost.approvedSkillRoot!)).toBe(false);
   });
 
+  it.each(['confirmed', 'recovery', 'legacy'] as const)('serializes approval commits across processes during %s uninstall', async mode => {
+    const install = async (version: string) => {
+      const result = await manager.install(await makeCindy(version + '.cindy', {
+        ...goodManifest(), version, slots: ['tool', 'skill'], skill: { items: [{ dir: 'skills/demo', name: 'demo', description: 'Demo' }] },
+      }, { 'skills/demo/SKILL.md': '---\nname: demo\ndescription: Demo\n---\n\n' + version }), { namespace: 'acme' });
+      if (!('ghost' in result)) throw Error(JSON.stringify(result));
+      return result.ghost;
+    };
+    const original = await install('1.0.0');
+    const relId = installedGhostPhysicalRelId(original);
+    const root = manager.approvalStateRoot();
+    const store = new GhostInstallReceiptStore(() => root);
+    const receipt = path.join(root, relId + '.json');
+    const trashId = crypto.randomUUID();
+    const trash = path.join(path.dirname(original.dir), '.cindy-uninstall-' + trashId);
+    const marker = store.pendingMutationPath(relId);
+    const approval = ghostInstallApprovalToken(original.approval);
+    const lockDir = path.join(path.dirname(root), '.plugin-approval-locks');
+    await manager.withInstallApprovalLock(relId, async () => {});
+    const [lockFile] = fs.readdirSync(lockDir);
+    // A second OS process tests write admission without touching any approval or package.
+    const admission = () => execFileSync(process.execPath, ['-e', `
+      const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+      try { db.exec('BEGIN IMMEDIATE'); process.stdout.write('available'); }
+      catch (err) { if (err.errcode !== 5) throw err; process.stdout.write('busy'); }
+      finally { db.close(); }`, path.join(lockDir, lockFile!)], { encoding: 'utf8' });
+    expect(admission()).toBe('available');
+    const results: string[] = [];
+    const rm = fs.rmSync;
+    const revoke = vi.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+      if (file === receipt) results.push(admission());
+      rm(file, options);
+    });
+    try {
+      if (mode === 'recovery') {
+        await store.writePendingMutation(relId, { kind: 'uninstall', trashId, approval });
+        fs.renameSync(original.dir, trash);
+        const fresh = new GhostManager({ getRootDir: () => rootDir });
+        try { await fresh.retryInterruptedMutationsAfterDbReady(); } finally { fresh.disposeNotificationIndex(); }
+      } else {
+        expect(await manager.uninstall(relId, { confirmedPackage: { approval, assertCurrent() {} } })).toEqual({ ok: true });
+      }
+    } finally { revoke.mockRestore(); }
+    expect(results).toEqual(['busy']);
+    const rename = fs.promises.rename;
+    const publish = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (to === receipt) results.push(admission());
+      await rename(from, to);
+    });
+    const replacement = await install('2.0.0').finally(() => publish.mockRestore());
+    expect(results).toEqual(['busy', 'busy']);
+    if (mode === 'legacy') {
+      const journal = JSON.stringify({ version: 2, id: relId, kind: 'uninstall', trashId });
+      fs.writeFileSync(marker, journal);
+      fs.mkdirSync(trash);
+      const fresh = new GhostManager({ getRootDir: () => rootDir });
+      try { expect(fresh.list().find(g => g.dir === replacement.dir)?.approval).toEqual(replacement.approval); }
+      finally { fresh.disposeNotificationIndex(); }
+      expect(fs.existsSync(trash)).toBe(false);
+      expect(fs.readFileSync(marker, 'utf8')).toBe(journal);
+    }
+    expect(JSON.parse(fs.readFileSync(path.join(replacement.dir, 'ghost.json'), 'utf8')).version).toBe('2.0.0');
+    expect(store.read(relId)).toMatchObject({ state: 'approved', receipt: { manifest: { version: '2.0.0' } } });
+    expect(fs.readFileSync(path.join(replacement.approvedSkillRoot!, 'skills/demo/SKILL.md'), 'utf8')).toContain('2.0.0');
+  });
+
   it('keeps the approved package and retries when confirmed uninstall cannot rename it', async () => {
     const cleanup = vi.fn(async () => true);
     manager = new GhostManager({ getRootDir: () => rootDir, onUninstallSourceState: cleanup });
@@ -4569,6 +4638,7 @@ describe('GhostManager · uninstall', () => {
         version: 1,
         id: '_ns/_root/hello',
         kind: 'uninstall',
+        approval: ghostInstallApprovalToken(manager.list()[0].approval),
         builtinTombstone: true,
       })}\n`,
     );

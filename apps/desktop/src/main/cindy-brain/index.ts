@@ -9075,8 +9075,8 @@ async function uninstallGhostAndCleanupLocked(
         const pageSourceKey = getPluginSessionCleanupKey(ghost);
         await uninstallTasks(storagePart, async () => {
           options?.assertCurrent?.();
-          const confirmedPackage = marketTarget && options?.confirmed && options.assertCurrent
-            ? { approval: options.confirmed.approval, assertCurrent: options.assertCurrent }
+          const confirmedPackage = options?.confirmed
+            ? { approval: options.confirmed.approval, assertCurrent: () => { assertConfirmedGhostUninstallOwner(options.confirmed!); options.assertCurrent?.(); } }
             : undefined;
           const result = await mutation.uninstall(relId, {
             notify: false, cleanupPrivateState: true, ...(confirmedPackage ? { confirmedPackage } : {}),
@@ -9086,7 +9086,7 @@ async function uninstallGhostAndCleanupLocked(
           commitMarketRemoval?.();
         }, pageSourceKey);
       };
-      if (withLedger) await withLedger(remove);
+      if (withLedger) await manager.withInstallApprovalLock(relId, () => withLedger(remove));
       else await remove();
     }).catch((error: unknown) => {
       if (!packageRemoved) throw error;

@@ -1,3 +1,4 @@
+import { acquireApprovalLockSync, withApprovalLock } from './ghostApprovalLock.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -33,6 +34,7 @@ import {
   isGhostRuntimeControlPoint,
   ghostManifestToAuthorFormat,
   isValidGhostId,
+  isGhostInstallApprovalToken,
   validateGhostManifestLocaleResource,
   validateNormalizedGhostManifest,
   type GhostManifest,
@@ -261,7 +263,7 @@ export type GhostPendingMutation =
       sourceStateArchiveId?: string;
       simulatorPreviousRelId?: string;
     }
-  | { kind: 'uninstall'; builtinTombstone?: boolean; privateStateStoragePart?: string; trashId?: string };
+  | { kind: 'uninstall'; builtinTombstone?: boolean; privateStateStoragePart?: string; trashId?: string; approval?: string };
 
 function validUninstallStoragePart(id: string, value: unknown): value is string {
   const target = parsePluginInstallRelId(id);
@@ -360,6 +362,7 @@ export class GhostInstallReceiptStore {
 
   captureLegacyFirstPartyEligibilitySync(id: string, expectedRevision: string): void {
     const identity = parsePluginInstallRelId(id);
+    using lock = acquireApprovalLockSync(this.rootDir(), id);
     const read = this.readForRecovery(id);
     if (!identity || identity.namespace !== null || read.state !== 'approved' ||
         read.receipt.revision !== expectedRevision || hasDeliveryNamespace(read.receipt)) {
@@ -506,12 +509,12 @@ export class GhostInstallReceiptStore {
         flag: 'wx',
         mode: 0o600,
       });
-      if (options.assertCurrent) {
-        options.assertCurrent();
-        fs.renameSync(temp, target);
-      } else {
-        await fs.promises.rename(temp, target);
-      }
+      await withApprovalLock(root, relId, async () => {
+        if (options.assertCurrent) {
+          options.assertCurrent();
+          fs.renameSync(temp, target);
+        } else await fs.promises.rename(temp, target);
+      });
     } catch (error) {
       throw error;
     } finally {
@@ -526,7 +529,9 @@ export class GhostInstallReceiptStore {
     const receiptKind = await classifyCleanupEntry(receiptPath);
     let revision: string | undefined;
     if (expectedApproval !== undefined) {
+      using lock = acquireApprovalLockSync(this.rootDir(), id);
       const current = this.readForRecovery(id);
+      if (current.state === 'unreadable' || current.state === 'invalid') throw new Error('Cannot identify the installed approval');
       if (current.state !== 'approved' || 'approved:' + current.receipt.revision !== expectedApproval) return;
       revision = current.receipt.revision;
       this.removeSync(id);
@@ -838,6 +843,10 @@ export class GhostInstallReceiptStore {
       root,
       `.pending-${id.replaceAll('/', '.')}-${process.pid}-${crypto.randomBytes(6).toString('hex')}.tmp`,
     );
+    if (entry.kind === 'uninstall' && entry.approval === undefined) {
+      const current = this.read(id);
+      entry = { ...entry, approval: current.state === 'approved' ? 'approved:' + current.receipt.revision : current.state };
+    }
     const version = entry.kind === 'uninstall' && entry.trashId !== undefined ? 2 : 1;
     try {
       await fs.promises.writeFile(temp, `${JSON.stringify({ version, id, ...entry })}\n`, {
@@ -906,6 +915,9 @@ export class GhostInstallReceiptStore {
       if (raw.builtinTombstone !== undefined && typeof raw.builtinTombstone !== 'boolean') {
         return { state: 'invalid', reason: 'journal builtinTombstone is invalid' };
       }
+      if (raw.approval !== undefined && !isGhostInstallApprovalToken(raw.approval)) {
+        return { state: 'invalid', reason: 'journal uninstall approval is invalid' };
+      }
       const part = raw.privateStateStoragePart;
       if (part !== undefined && !validUninstallStoragePart(id, part)) {
         return { state: 'invalid', reason: 'journal uninstall storage identity is invalid' };
@@ -917,6 +929,7 @@ export class GhostInstallReceiptStore {
           ...(raw.builtinTombstone === true ? { builtinTombstone: true } : {}),
           ...(part !== undefined ? { privateStateStoragePart: part } : {}),
           ...(detachedUninstall ? { trashId } : {}),
+          ...(typeof raw.approval === 'string' ? { approval: raw.approval } : {}),
         },
       };
     }
