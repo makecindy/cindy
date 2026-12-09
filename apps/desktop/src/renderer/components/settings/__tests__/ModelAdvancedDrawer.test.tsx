@@ -1112,7 +1112,7 @@ it('clears capability-owned image declaration and override when returning to cat
   try {
     const built = buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' },
       runtimes: { codex: { baseUrl: 'https://images.example.invalid/v1', wireProtocol: 'openai-responses',
-        models: [{ id: 'img-1', name: 'Image 1' }] } } });
+        models: [{ id: 'img-1', name: 'Image 1', discoveredMetadata: { supportsImageInput: true } }] } } });
     const routing = (built as unknown as { routing?: Record<string, Record<string, unknown> | undefined> }).routing;
     const source = { ...built, connected: true,
       routing: { ...routing, codex: { ...routing?.codex, imageApi: 'openai-images' } } } as unknown as ProviderView;
