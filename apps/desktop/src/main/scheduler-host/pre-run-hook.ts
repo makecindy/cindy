@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { access, readdir, stat } from 'node:fs/promises';
 import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult, type ScheduleWebhookEvent } from '@cindy/maker-scheduler';
-import { capAppend as capAppendBase, killProcessTree } from './proc-util';
+import { capAppend as capAppendBase, observeProcess } from './proc-util';
 import { PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
@@ -380,7 +380,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     let stdoutTruncated = false;
     let stderrTruncated = false;
     let settled = false;
-    let child: ReturnType<typeof spawn>;
+    let killTree: (() => void) | undefined;
 
     const settle = (partial: { exitCode: number | null; spawnError?: string }): void => {
       if (settled) return;
@@ -428,23 +428,19 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       });
     };
 
-    const armForceSettle = (): void => {
-      setTimeout(() => settle({ exitCode: null }), 1_000).unref?.();
-    };
-
     const timer =
       remainingTimeoutMs === undefined
         ? undefined
         : setTimeout(() => {
             timedOut = true;
-            if (child) killProcessTree(child.pid, child, armForceSettle);
+            if (killTree) killTree();
             else settle({ exitCode: null });
           }, remainingTimeoutMs);
     timer?.unref?.();
 
     const onAbort = (): void => {
       aborted = true;
-      if (child) killProcessTree(child.pid, child, armForceSettle);
+      if (killTree) killTree();
       else settle({ exitCode: null });
     };
     input.signal?.addEventListener('abort', onAbort, { once: true });
@@ -452,6 +448,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     const webhookHealthy = input.stdinPayload.webhookHealthy === true;
     const start = (resolvedEnv: { env: NodeJS.ProcessEnv; executable?: string }): void => {
       if (settled || aborted || timedOut) return;
+      let child: ReturnType<typeof spawn>;
       try {
         if (legacy && !resolvedEnv.executable) throw new Error('xdt-node requires a Node executable on PATH');
         const nodeScriptEnv = webhookHealthy
@@ -480,15 +477,15 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         if (stderr.length + text.length > OUTPUT_CAP) stderrTruncated = true;
         stderr = capAppendBase(stderr, text, OUTPUT_CAP);
       });
-      child.on('error', (err) => {
-        settle({ exitCode: null, spawnError: err.message });
-      });
+      const lifecycle = observeProcess(child, 1_000);
+      killTree = lifecycle.killTree;
       if (nodeScript && process.versions.electron && timer) {
         child.once('exit', () => clearTimeout(timer));
       }
-      child.on('close', (code) => {
-        settle({ exitCode: code });
-      });
+      void lifecycle.completion.then(result => settle({
+        exitCode: result.code,
+        ...(result.kind === 'error' ? { spawnError: result.spawnError } : {}),
+      }));
 
       try {
         child.stdin?.on('error', () => undefined);

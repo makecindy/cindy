@@ -51,35 +51,16 @@ vi.mock('../../localDb/schema', () => ({
 }));
 
 
-const killProcessTreeMock = vi.hoisted(() =>
-  vi.fn(
-    (
-      _pid: number | undefined,
-      child: { kill: (signal: string) => void },
-      onSettled?: () => void,
-    ) => {
-      child.kill('SIGKILL');
-      onSettled?.();
-    },
-  ),
-);
-vi.mock('../proc-util', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../proc-util')>();
-  return { ...actual, killProcessTree: killProcessTreeMock };
-});
-
 import { ScriptScheduleRunner, buildScriptEnv } from '../script-runner.desktop';
 import { ScheduleNotifier } from '../notifier';
 
 function childProcess() {
   const child = new EventEmitter() as EventEmitter & {
-    pid: number;
     stdin: PassThrough;
     stdout: PassThrough;
     stderr: PassThrough;
     kill: ReturnType<typeof vi.fn>;
   };
-  child.pid = 123;
   child.stdin = new PassThrough();
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
@@ -123,7 +104,6 @@ describe('ScriptScheduleRunner', () => {
     getSessionRowSnapshotStrict.mockReset();
     getManagedWorktreeReadinessForSession.mockReset();
     getManagedWorktreeReadinessForSession.mockResolvedValue('ready');
-    killProcessTreeMock.mockClear();
   });
 
   it.each([
@@ -707,7 +687,7 @@ describe('ScriptScheduleRunner', () => {
 
     controller.abort();
     await expect(resultPromise).rejects.toThrow('script execution aborted');
-    expect(killProcessTreeMock).not.toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
 
     resolveCall({ ok: true });
   });
@@ -742,7 +722,7 @@ describe('ScriptScheduleRunner', () => {
     child.emit('close', 0);
 
     await expect(resultPromise).rejects.toThrow('script execution timed out after 20ms');
-    expect(killProcessTreeMock).not.toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
 
     resolveCall({ ok: true });
   });
@@ -862,7 +842,7 @@ describe('ScriptScheduleRunner', () => {
 
     await expect(resultPromise).rejects.toThrow('call frame received after complete');
     expect(broker.call).not.toHaveBeenCalled();
-    expect(killProcessTreeMock).toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalled();
   });
 
   it('explains that plain stdout must be JSONL protocol frames and logs belong on stderr', async () => {
@@ -880,7 +860,7 @@ describe('ScriptScheduleRunner', () => {
 
     await expect(resultPromise).rejects.toThrow('script stdout must contain JSONL protocol frames only');
     await expect(resultPromise).rejects.toThrow('logs belong on stderr');
-    expect(killProcessTreeMock).toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalled();
   });
 
   it('rejects protocol JSON with an unknown or missing frame type', async () => {
@@ -899,7 +879,7 @@ describe('ScriptScheduleRunner', () => {
     await expect(resultPromise).rejects.toThrow(
       'invalid or missing type; expected "call" or "complete"',
     );
-    expect(killProcessTreeMock).toHaveBeenCalled();
+    expect(child.kill).toHaveBeenCalled();
   });
 
   it('explains that a successful exit still requires a complete protocol frame', async () => {
@@ -939,12 +919,17 @@ describe('ScriptScheduleRunner', () => {
       spawnMock.mockReturnValue(child);
       const controller = new AbortController();
       controller.abort();
-      const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
+      const broker = { call: vi.fn() };
+      const runner = new ScriptScheduleRunner({ broker, logger: {} });
       const resultPromise = runner.fire(schedule(), { runId: 'run-1', firedAt: 1, signal: controller.signal });
       const assertion = expect(resultPromise).rejects.toThrow('script execution aborted');
 
       await vi.advanceTimersByTimeAsync(1_500);
       await assertion;
+      child.stdout.write(`${JSON.stringify({ protocol: 'cindy-script/1', type: 'call', id: 'late', method: 'jira.get' })}\n`);
+      expect(broker.call).not.toHaveBeenCalled();
+      child.emit('close', null);
+      expect(child.kill).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }

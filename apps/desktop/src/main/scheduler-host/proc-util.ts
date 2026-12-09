@@ -102,3 +102,34 @@ export function killProcessTree(
   }
   onSettled?.(false);
 }
+
+export type ProcessCompletion =
+  | { kind: 'close'; code: number | null; signal: NodeJS.Signals | null }
+  | { kind: 'error'; code: null; spawnError: string }
+  | { kind: 'kill-timeout'; code: null };
+
+export function observeProcess(child: ChildProcess, killWaitMs: number) {
+  let settled = false;
+  let killTimer: NodeJS.Timeout | undefined;
+  let resolveCompletion!: (result: ProcessCompletion) => void;
+  const completion = new Promise<ProcessCompletion>(resolve => { resolveCompletion = resolve; });
+  const settle = (result: ProcessCompletion): void => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(killTimer);
+    resolveCompletion(result);
+  };
+  const onError = (error: Error) => settle({ kind: 'error', code: null, spawnError: error.message });
+  child.on('error', onError);
+  child.once('close', (code, signal) => {
+    child.removeListener('error', onError);
+    settle({ kind: 'close', code, signal });
+  });
+  const killTree = (): void => {
+    if (settled || killTimer) return;
+    killTimer = setTimeout(() => settle({ kind: 'kill-timeout', code: null }), killWaitMs);
+    killTimer.unref?.();
+    killProcessTree(child.pid, child);
+  };
+  return { completion, killTree };
+}

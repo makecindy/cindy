@@ -21,7 +21,7 @@ import { readTaskMoveStateSafely, taskMoveInputMessage } from '../task-migration
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
 import { remapMissingPluginSkillProjection, type PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
-import { capAppend, killProcessTree } from './proc-util';
+import { capAppend, observeProcess } from './proc-util';
 import { skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import type { SchedulerDrizzleDb } from './storage.desktop';
 import type { isManagedScheduledTarget, restoreScheduledTarget } from './restore-target.desktop';
@@ -344,12 +344,7 @@ export class ScriptScheduleRunner {
     };
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
-    let scheduleForceSettle: () => void = () => {};
-    let childHasExited = false;
-    const killTree = (): void => {
-      if (childHasExited) return;
-      killProcessTree(child.pid, child, () => scheduleForceSettle());
-    };
+    const { completion: exitPromise, killTree } = observeProcess(child, 1_500);
     let completed: CompleteFrame | null = null;
     let completeReceived = false;
     let pendingComplete: CompleteFrame | null = null;
@@ -504,7 +499,7 @@ export class ScriptScheduleRunner {
       }
     };
 
-    child.stdout?.on('data', (chunk: Buffer) => {
+    const onStdout = (chunk: Buffer): void => {
       stdoutBuffer += stdoutDecoder.write(chunk);
       while (true) {
         const newline = stdoutBuffer.indexOf('\n');
@@ -517,10 +512,12 @@ export class ScriptScheduleRunner {
         protocolError = new Error('script protocol frame too large');
         killTree();
       }
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
+    };
+    const onStderr = (chunk: Buffer): void => {
       collectStderr(stderrDecoder.write(chunk));
-    });
+    };
+    child.stdout?.on('data', onStdout);
+    child.stderr?.on('data', onStderr);
 
     writeFrame({
       type: 'start',
@@ -533,24 +530,6 @@ export class ScriptScheduleRunner {
         ...(schedule.targetSessionId ? { targetSessionId: schedule.targetSessionId } : {}),
         ...(ctx.webhook ? { webhook: ctx.webhook } : {}),
       },
-    });
-
-    const exitPromise = new Promise<{ code: number | null; spawnError?: string }>((resolve) => {
-      let settled = false;
-      const settle = (value: { code: number | null; spawnError?: string }): void => {
-        if (settled) return;
-        settled = true;
-        resolve(value);
-      };
-      scheduleForceSettle = () => {
-        const timer = setTimeout(
-          () => settle({ code: null, spawnError: 'process did not exit after kill' }),
-          1_500,
-        );
-        timer.unref?.();
-      };
-      child.on('error', (error) => settle({ code: null, spawnError: error.message }));
-      child.on('close', (code) => settle({ code }));
     });
 
     const onAbort = (): void => {
@@ -574,7 +553,8 @@ export class ScriptScheduleRunner {
     timer?.unref?.();
 
     const exit = await exitPromise;
-    childHasExited = true;
+    child.stdout?.removeListener('data', onStdout);
+    child.stderr?.removeListener('data', onStderr);
     stdoutBuffer += stdoutDecoder.end();
     collectStderr(stderrDecoder.end());
 
@@ -602,11 +582,13 @@ export class ScriptScheduleRunner {
         : protocolError ??
           (timedOut
             ? new Error(`script execution timed out after ${timeoutMs}ms`)
-            : exit.spawnError
+            : exit.kind === 'error'
               ? new Error(`script spawn failed: ${exit.spawnError}`)
-              : exit.code !== 0
-                ? new Error(`script exited with code ${exit.code}: ${stderrTail}`)
-                : null);
+              : exit.kind === 'kill-timeout'
+                ? new Error('script spawn failed: process did not exit after kill')
+                : exit.code !== 0
+                  ? new Error(`script exited with code ${exit.code}: ${stderrTail}`)
+                  : null);
       if (preTerminalError) {
         await drainInflightCalls();
         throw preTerminalError;
