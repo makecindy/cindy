@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 
 import { registerSendToSessionTool, XdtHelperToolRegistry, type SendToSessionCallback } from '@cindy/mcps';
 import { canRecoverDirectSessionOrigin } from '../../maker-ipc/queuedInputOrigin.js';
@@ -27,6 +29,10 @@ import {
 } from '../../maker-ipc/makerSendTransaction';
 
 import { createAgentSwitchBoundaryInsert } from '../../maker-ipc/agentSwitchDepsCore';
+import type { DbClient } from '../../localDb/client/DbClient';
+import { writeMessageRow, type MessageWriteBody, type MessageWriteOptions } from '../../localDb/messageWrite';
+import { messages, sessions } from '../../localDb/schema';
+import { tx as runInprocTx } from '../../localDb/worker/opHandlers/tx';
 import { relocateForFreshStart } from '../../maker-ipc/sessionAgentSwitchHandler';
 import { withSharedSessionResumeRecovery } from '../../maker-ipc/sharedSessionResumeRecovery';
 import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
@@ -42,6 +48,51 @@ import { RemoteConnectionPool } from '../controller/connectionPool';
 import { hostRewritesResumeId, probeSharedReconnectQuota, startRemoteAgentSession, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture, type StartRemoteAgentDeps } from '../controller/startRemote';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
+
+export async function writeSharedAccountBoundary(
+  session: { id: string; status: string; sdkSessionId: string | null; clearedAt: number | null },
+  body: MessageWriteBody,
+  options: MessageWriteOptions,
+  hooks?: {
+    beforePublishTx?(): void;
+    afterPublishTx?(): void;
+    settled?(published: boolean): void;
+  },
+) {
+  const sqlite = new Database(':memory:');
+  try {
+    sqlite.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, status TEXT NOT NULL, sdk_session_id TEXT, cleared_at INTEGER, list_message_count INTEGER
+      );
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL,
+        content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER NOT NULL, rewind_at INTEGER,
+        UNIQUE (session_id, client_id)
+      );
+    `);
+    sqlite.prepare('INSERT INTO sessions (id, status, sdk_session_id, cleared_at) VALUES (?, ?, ?, ?)')
+      .run(session.id, session.status, session.sdkSessionId, session.clearedAt);
+    const syncSession = () => sqlite.prepare('UPDATE sessions SET status = ?, sdk_session_id = ?, cleared_at = ? WHERE id = ?')
+      .run(session.status, session.sdkSessionId, session.clearedAt, session.id);
+    const client = {
+      drizzle: drizzle(sqlite, { schema: { messages, sessions } }),
+      tx: async (name: string, args: { publication?: string }) => {
+        if (args.publication !== 'publish') return runInprocTx(sqlite, { name, args });
+        hooks?.beforePublishTx?.();
+        syncSession();
+        const result = runInprocTx(sqlite, { name, args });
+        hooks?.afterPublishTx?.();
+        syncSession();
+        return result;
+      },
+    } as unknown as DbClient;
+    return await writeMessageRow(client, session.id, body, options);
+  } finally {
+    hooks?.settled?.(sqlite.prepare('SELECT 1 FROM messages WHERE client_id = ? AND rewind_at IS NULL').get(body.clientId) !== undefined);
+    sqlite.close();
+  }
+}
 
 export function sharedAccountSendTransaction(ports: Pick<MakerSendTransactionDeps,
   'getSession' | 'captureSharedReconnectRecovery' | 'bootstrapSession' | 'peekPendingHandoff'

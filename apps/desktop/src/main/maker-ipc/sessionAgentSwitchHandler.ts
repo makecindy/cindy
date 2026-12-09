@@ -353,7 +353,10 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   setSessionProvider(sessionId: string, providerId: string | null): void;
   supersedePendingCredentialSwitch?(sessionId: string): void;
   projectDeferredCredentialSwitchIntent?(sessionId: string): PublicAgentSwitchIntent | null;
-  insertBoundaryMessage(sessionId: string, content: AgentSwitchBoundaryContent, onPublished?: () => void): Promise<string>;
+  insertBoundaryMessage(sessionId: string, content: AgentSwitchBoundaryContent, publication?: {
+    beforePublish(): void;
+    onPublished(): void;
+  }): Promise<string>;
   applyResumeFallbackAtomically(
     sessionId: string,
     clientId: string,
@@ -801,7 +804,7 @@ export async function relocateForFreshStart(
     let boundaryId: string | null = null;
     try {
       boundaryId = deferred
-        ? await deps.insertBoundaryMessage(sessionId, boundaryContent, setPending)
+        ? await deps.insertBoundaryMessage(sessionId, boundaryContent, { beforePublish: assertCurrent, onPublished: setPending })
         : await deps.insertBoundaryMessage(sessionId, boundaryContent);
     } catch (err) {
       if (deferred) throw err;

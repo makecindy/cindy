@@ -7,7 +7,7 @@ import type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../
 export type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 import { broadcastSubagentRunsInvalidated } from './subagentRuns.js';
 import { invalidateSessionGetFlight } from './sessionGetSingleFlight.js';
-import { writeMessageRow } from '../messageWrite.js';
+import { writeMessageRow, type MessageWriteOptions } from '../messageWrite.js';
 import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 
 import { ipcMain, BrowserWindow } from 'electron';
@@ -1224,6 +1224,7 @@ export async function createMessage(
     shouldBroadcast?: () => boolean;
     beforePublish?: () => Promise<void>;
     onPublished?: () => void;
+    publicationGuard?: MessageWriteOptions['publicationGuard'];
     deferMediaRefs?: boolean;
     expectedClearBoundaryMs?: number | null;
     requireNoUserMessage?: boolean;

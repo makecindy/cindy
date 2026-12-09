@@ -82,7 +82,8 @@ import { IpcHarness } from '../../maker-ipc/__tests__/helpers/ipcHarness';
 import { sendToSessionLocks, hasSendToSessionLock, isSendToSessionLockHeldByCurrentCall, withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import { SnapshotOperationDeadlineError } from '../../utils/operationBudget';
 import type { Maker } from '@cindy/maker-core';
-import { exerciseConnectionPool, sharedAccountRegisterWiring, sharedAccountSendTransaction, sharedAccountSessionTool } from './poolHarness';
+import { exerciseConnectionPool, sharedAccountRegisterWiring, sharedAccountSendTransaction, sharedAccountSessionTool, writeSharedAccountBoundary } from './poolHarness';
+import type { MessageWriteBody, MessageWriteOptions } from '../../localDb/messageWrite';
 import { getActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog';
 import { createModelRoutingTransform, setClaudeProxyGatewayKeyReader, setClaudeProxySessionIdResolver } from '../../maker-host/anthropic-compat-proxy-host';
 import { setCustomProviderKeyReader } from '../../maker-host/provider-route';
@@ -610,11 +611,12 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
   async function exercise(original: 'a' | 'b', failure: 'cold' | 'run' | 'cold-auth' | 'send-auth' | 'idle-send' | 'reconnect' | 'scheduled-reconnect' | 'session-reconnect' | 'live-quota-reconnect',
     { disconnectHandoff = false, replayAttachments = false, orcaInput,
       stopRecoveryAt, automaticOrigin, liveQuotaInput, liveQuotaBoundary, inputBeforeQuotaReply, quotaInputStage = 'call',
-      quotaInvalidation, relayQuota = false, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false }: {
+      quotaInvalidation, relayQuota = false, rejectIpcSelection = false, reviewEdge, reviewSetting, ordinarySend = false, reviewNew, moveDuringQuotaRecovery = false, publicationRace }: {
         reviewNew?: 'direct-fifo' | 'mcp-unconfirmed' | 'mcp-transport-error' | 'direct-no-offer' | 'initial-transport-error' | 'clear-inflight' | 'admission-pause' | 'prepare-failed';
         reviewSetting?: 'permission' | 'plan';
         ordinarySend?: boolean;
         moveDuringQuotaRecovery?: boolean;
+        publicationRace?: 'deleted-before' | 'archived-after' | 'native-after' | 'clear-after';
         reviewEdge?: "commit-cancel" | "upload-cancel" | "direct-permit" | "boundary-published";
         disconnectHandoff?: boolean;
         replayAttachments?: boolean;
@@ -664,8 +666,8 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     const donor = await createSubscriptionProvider('anthropic', accounts[replacement], 'Fixture B', () => randomUUID().replaceAll('-', '').slice(0, 8));
     await setRemoteProviderInvocationEnabled(published, true);
     if (orcaInput || relayQuota) await setRemoteProviderInvocationEnabled(donor, true);
-    const row: AgentSwitchSessionRow = { id: task, status: 'active', agentKind: 'cc', model: MODEL,
-      providerId: published, agentDeviceId: shareRoute, remoteHostId: null, orcaRole, sdkSessionId: null, workingDir: project };
+    const row: AgentSwitchSessionRow & { clearedAt: number | null } = { id: task, status: 'active', agentKind: 'cc', model: MODEL,
+      providerId: published, agentDeviceId: shareRoute, remoteHostId: null, orcaRole, sdkSessionId: null, clearedAt: null, workingDir: project };
     const history: Array<HandoffSourceMessage & { clientId: string; sessionId: string }> = [];
     const pending = createAgentHandoffPendingRegistry(async () => null);
     const writeHistoryRow: UserMessageDurableWritePorts['createDbMessage'] = async (sessionId, body) => {
@@ -1254,14 +1256,30 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
         const prepareEntered = Promise.withResolvers<void>();
         const releasePrepare = Promise.withResolvers<void>();
         let preparations = 0;
-        const writeHandoff = vi.fn(async (_id: string, _body: unknown, options: { beforePublish(): Promise<void>; onPublished(): void }) => {
-          await options.beforePublish();
-          expect(row.sdkSessionId).toBe(active.id === '<pending>' ? null : active.id);
-          expect(await pending.peek(task)).toBeNull();
-          options.onPublished();
-          if (reviewEdge === 'boundary-published') service.noteUserAction(task);
-          return { id: randomUUID() };
-        });
+        let boundaryPublished: boolean | undefined;
+        const writeHandoff = vi.fn(async (_id: string, body: MessageWriteBody, options: MessageWriteOptions) =>
+          writeSharedAccountBoundary(row, body, {
+            ...options,
+            beforePublish: async () => {
+              await options.beforePublish?.();
+              expect(row.sdkSessionId).toBe(active.id === '<pending>' ? null : active.id);
+              expect(await pending.peek(task)).toBeNull();
+            },
+          }, {
+            beforePublishTx: () => {
+              if (publicationRace === 'deleted-before') row.status = 'deleted';
+            },
+            afterPublishTx: () => {
+              if (publicationRace === 'archived-after') row.status = 'archived';
+              if (publicationRace === 'native-after') row.sdkSessionId = 'newer-native';
+              if (publicationRace === 'clear-after') {
+                row.clearedAt = Date.now();
+                row.sdkSessionId = null;
+              }
+              if (reviewEdge === 'boundary-published') service.noteUserAction(task);
+            },
+            settled: published => { boundaryPublished = published; },
+          }));
         const wiring = sharedAccountRegisterWiring({
           maker: {
             getSession: () => live,
@@ -1332,7 +1350,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           },
           providerGroupService: service,
           getProviderGroupGuestSwitch: () => guestSwitch,
-          getSessionRowSnapshotStrict: async () => ({ ...row, clearedAt: null }),
+          getSessionRowSnapshotStrict: async () => ({ ...row }),
           setSdkSessionId: id => { row.sdkSessionId = id; },
           listMessagesForAgentHandoff: async () => {
             await persistence.drainPersistQueue();
@@ -2017,9 +2035,22 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
             if (reviewEdge === 'boundary-published') {
               await sent.catch(() => undefined);
               expect(writeHandoff).toHaveBeenCalledOnce();
+              expect(boundaryPublished).toBe(true);
               expect(sends).toBe(2);
               expect(row.sdkSessionId).not.toBe(oldNative);
               expect(await pending.peek(task)).toContain(marker);
+              return;
+            }
+            if (publicationRace) {
+              await expect(sent).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LIMITED');
+              expect(writeHandoff).toHaveBeenCalledOnce();
+              expect(boundaryPublished).toBe(false);
+              expect(sends).toBe(2);
+              expect(await pending.peek(task)).toBeNull();
+              const expectedNative = {
+                'deleted-before': oldNative, 'archived-after': oldNative, 'native-after': 'newer-native', 'clear-after': null,
+              }[publicationRace];
+              expect(row.sdkSessionId).toBe(expectedNative);
               return;
             }
             if (reviewSetting) {
@@ -2320,6 +2351,9 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
     { timeout: 90_000 }, async reviewNew => exercise('a', 'live-quota-reconnect', { liveQuotaInput: 'session', reviewNew }));
   it('preserves the native session and handoff after publishing the relocation boundary', { timeout: 90_000 },
     async () => exercise('a', 'live-quota-reconnect', { reviewEdge: 'boundary-published' }));
+  it.each(['deleted-before', 'archived-after', 'native-after', 'clear-after'] as const)(
+    'rejects a stale relocation boundary with the native ID intact (%s)', { timeout: 90_000 },
+    async publicationRace => exercise('a', 'live-quota-reconnect', { publicationRace }));
   it.each(['initial-transport-error', 'clear-inflight', 'admission-pause', 'prepare-failed'] as const)(
     'acknowledges shared Claude queue ownership during %s', { timeout: 90_000 }, async reviewNew =>
       exercise('a', 'live-quota-reconnect', { liveQuotaInput: 'session', ordinarySend: true, reviewNew,

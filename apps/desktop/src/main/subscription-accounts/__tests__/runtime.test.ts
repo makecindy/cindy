@@ -420,7 +420,8 @@ import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import type { IpcHandler } from '../../maker-ipc/ipcHandlerRegistry.js';
 import { registerMakerSessionSendHandler } from '../../maker-ipc/sessionSendHandler.js';
 import { registerStopSessionBackgroundTasksHandler } from '../../maker-ipc/stopSessionBackgroundTasksHandler.js';
-import { registerSharedAccountStopAll, sharedAccountHandoffProbe, sharedAccountRegisterWiring, sharedAccountSendTransaction, sharedAccountSessionTool } from '../../remote-agent/__tests__/poolHarness.js';
+import { registerSharedAccountStopAll, sharedAccountHandoffProbe, sharedAccountRegisterWiring, sharedAccountSendTransaction, sharedAccountSessionTool, writeSharedAccountBoundary } from '../../remote-agent/__tests__/poolHarness.js';
+import type { MessageWriteBody, MessageWriteOptions } from '../../localDb/messageWrite.js';
 import { createContextOverflowRollover } from '../../maker-ipc/contextOverflowRollover.js';
 import { acceptSessionRuntimeMutation, applySessionRuntimeOverrideForStart, clearAllSessionRuntimeControlStates } from '../../maker-ipc/sessionRuntimeControl.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
@@ -8795,12 +8796,14 @@ describe('shared subscription recovery through controller and account allocation
             }
           });
         };
-        const insertBoundary = vi.fn(async (_id: string, _body: unknown, options: { beforePublish(): Promise<void>; onPublished(): void }) => {
-          await options.beforePublish();
-          if (boundary === 'boundary-write-failed') throw new Error('Synthetic handoff write failure');
-          options.onPublished();
-          return { id: 'boundary' };
-        });
+        const insertBoundary = vi.fn(async (_id: string, body: MessageWriteBody, options: MessageWriteOptions) =>
+          writeSharedAccountBoundary({ ...row, clearedAt: null }, body, {
+            ...options,
+            beforePublish: async () => {
+              await options.beforePublish?.();
+              if (boundary === 'boundary-write-failed') throw new Error('Synthetic handoff write failure');
+            },
+          }));
         const history = () => [
           { role: 'user', content: 'Keep the codeword PINEAPPLE-42.', createdAt: 1 },
           { role: 'assistant', content: 'Previous work is complete; continue remaining work.', createdAt: 2 },

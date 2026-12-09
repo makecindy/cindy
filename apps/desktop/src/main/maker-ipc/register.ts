@@ -10549,22 +10549,29 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   overflowCursor: page.overflowCursor,
                 };
               },
-              insertBoundaryMessage: createAgentSwitchBoundaryInsert((id, body, onPublished) =>
-                createDbMessage(id, { ...body, createdAt: boundaryCreatedAt }, {
+              insertBoundaryMessage: createAgentSwitchBoundaryInsert((id, body, publication) => {
+                const handoff = reconnectHandoff;
+                if (!publication || !handoff || handoff.to === undefined) throw new Error(PROVIDER_GROUP_SUPERSEDED_ERROR);
+                const publicationGuard = { sdkSessionId: handoff.to, clearedAt: clearBoundary ?? null };
+                return createDbMessage(id, { ...body, createdAt: boundaryCreatedAt }, {
+                  publicationGuard,
                   onPublished: () => {
-                    if (reconnectHandoff) reconnectHandoff.published = true;
-                    onPublished?.();
+                    handoff.published = true;
+                    publication.onPublished();
                   },
                   beforePublish: async () => {
                     const row = await getSessionRowSnapshotStrict(id);
                     assertResumeRecoveryCurrent();
+                    publication.beforePublish();
                     if (!session || maker.getSession(id) !== session || !row || row.status === 'deleted' || row.status === 'archived'
-                      || guestRelocation?.isCurrent() === false || row.sdkSessionId !== reconnectHandoff?.to
+                      || row.sdkSessionId !== publicationGuard.sdkSessionId
                       || (clearBoundary !== undefined && (row.clearedAt ?? null) !== clearBoundary)) {
                       throw new Error(PROVIDER_GROUP_SUPERSEDED_ERROR);
                     }
+                    publicationGuard.clearedAt = row.clearedAt ?? null;
                   },
-                })),
+                });
+              }),
             } : agentSwitchDeps;
             nativeRelocation = await relocateForFreshStart(relocationDeps, {
               sessionId: o.id,
