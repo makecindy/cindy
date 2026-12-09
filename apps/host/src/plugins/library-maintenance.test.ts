@@ -815,8 +815,8 @@ test('routed readonly issuance requires a usable root and a live epoch through n
 });
 
 test('writeChunk revokes on root loss during append but preserves the grant for a missing stream path', async t => {
-  for (const loseRoot of [true, false]) {
-    await t.test(loseRoot ? 'library root lost' : 'only stream path missing', async t => {
+  for (const scenario of ['library root lost', 'library root replaced', 'library root restored', 'only stream path missing']) {
+    await t.test(scenario, async t => {
       const customParent = path.join(profile(t), 'custom');
       const f = await routed(t, customParent, 'split');
       const root = path.dirname(f.source);
@@ -824,19 +824,24 @@ test('writeChunk revokes on root loss during append but preserves the grant for 
       const started = await f.endpoint.library(f.id, { op: 'writeBegin', path: 'stream.bin', totalBytes: 1 });
       assert.ok(started.ok && 'op' in started && started.op === 'writeBegin');
       const open = fs.promises.open;
+      const offline = path.join(customParent, 'offline');
       let moved = false;
       t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
         const [file, flags] = args;
         if (typeof file === 'string' && flags === 'a' && path.basename(file) === `${started.streamId}.stream`) {
-          fs.renameSync(loseRoot ? root : path.dirname(file), path.join(customParent, 'offline'));
+          fs.renameSync(scenario === 'only stream path missing' ? path.dirname(file) : root, offline);
           moved = true;
+          if (scenario === 'library root replaced') fs.mkdirSync(root);
+          if (scenario === 'library root restored') {
+            return open(...args).finally(() => fs.renameSync(offline, root));
+          }
         }
         return open(...args);
       });
       const result = await f.endpoint.library(f.id, { op: 'writeChunk', streamId: started.streamId, seq: 1, content: 'X' });
       assert.ok(moved);
-      if (loseRoot) {
-        assertUnavailableWithoutGrant(result);
+      if (scenario === 'library root lost' || scenario === 'library root replaced') {
+        assert.ok(!result.ok && result.errorCode === 'LIBRARY_UNAVAILABLE', JSON.stringify(result));
         assert.equal(f.state.grant, '');
         assert.deepEqual(f.revokedSessions, f.readonlySessions);
       } else {
