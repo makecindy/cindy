@@ -28,6 +28,7 @@ import {
   registerUpdateWorkerTool,
   registerSetWorkerRuntimeTool,
   registerListAvailableModelsTool,
+  type ArchiveWorkerDeps,
   type ListAvailableModelsDeps,
   type SetWorkerRuntimeDeps,
   type QueuedMessageControlErrorCode,
@@ -39,9 +40,10 @@ import type { ControlResult, ControlWorkerAgent, ControlWorkerEngine } from '../
 import { resolveLiziMcpSessionContext } from '../session-context.js';
 import type { WorkerBatchContext } from '../xdt-helper/create_workers.js';
 import type { SendToWorkerDeps } from '../xdt-helper/send_to_worker.js';
+import type { OrcaRosterReceipt } from './rosterReceipt.js';
 import { errorPayload, okPayload } from '../xdt-helper/_payload.js';
 
-export interface OrcaMcpDeps extends WorkerBatchContext {
+export interface OrcaMcpDeps extends WorkerBatchContext, OrcaRosterReceipt {
   authorizeCall?: ToolCallAuthorizer;
   logger?: import('../types.js').LiziMcpLogger;
   startTeam: (params: {
@@ -171,9 +173,7 @@ export interface OrcaMcpDeps extends WorkerBatchContext {
     ControlResult<{ workerId: string }, 'WORKER_NOT_FOUND' | 'ALREADY_IDLE'>
   >;
   endTeam: (params: { leadSessionId: string }) => Promise<ControlResult>;
-  archiveWorker: (params: { callerLeadSessionId: string; workerId: string }) => Promise<
-    ControlResult<{ workerId: string; withdrawnFailureNotices?: number }, 'WORKER_NOT_FOUND' | 'UNSUPPORTED_CAPABILITY' | 'WORKER_STATE_CHANGED'>
-  >;
+  archiveWorker: ArchiveWorkerDeps['archiveWorker'];
   updateWorker: (params: {
     callerLeadSessionId: string;
     workerId: string;
@@ -335,8 +335,13 @@ function registerOrcaDiagnosticTools(
     handler: async () => {
       const ctx = resolveLeadSessionContext(getSessionContext);
       if (!ctx) return errorPayload('LEAD_NOT_SUPPORTED', '当前 session 类型不支持作为 Lead。');
+      const receipt = await deps.captureRosterReceipt?.(ctx.sessionId);
       const result = await deps.getWorkspaceInfo({ leadSessionId: ctx.sessionId });
       if (!result.ok) return controlErrorPayload(result);
+      if (result.workflow) {
+        receipt?.confirmRoster(result.workers.map(({ worker_id, label, role }) => ({ workerId: worker_id, label, role })),
+          result.workflow.workflow_id);
+      }
       return okPayload({
         workflow: result.workflow,
         ui_capacity: result.ui_capacity,
@@ -439,11 +444,13 @@ export function createOrcaMcpServer(
     startTeam: deps.startTeam,
   });
   registerCreateWorkerTool(sink, {
+    captureRosterReceipt: deps.captureRosterReceipt,
     sessionId: ctx.sessionId,
     getSessionContext,
     createWorker: deps.createWorker,
   });
   registerCreateWorkersTool(sink, {
+    captureRosterReceipt: deps.captureRosterReceipt,
     getWorkerBatchStore: deps.getWorkerBatchStore,
     requiresActiveBatchTurn: deps.requiresActiveBatchTurn,
     sessionId: ctx.sessionId,
@@ -451,6 +458,7 @@ export function createOrcaMcpServer(
     createWorker: deps.createWorker,
   });
   registerListWorkersTool(sink, {
+    captureRosterReceipt: deps.captureRosterReceipt,
     sessionId: ctx.sessionId,
     getSessionContext,
     listWorkers: deps.listWorkers,
@@ -507,10 +515,12 @@ export function createOrcaMcpServer(
     endTeam: deps.endTeam,
   });
   registerArchiveWorkerTool(sink, {
+    captureRosterReceipt: deps.captureRosterReceipt,
     getSessionContext,
     archiveWorker: deps.archiveWorker,
   });
   registerUpdateWorkerTool(sink, {
+    captureRosterReceipt: deps.captureRosterReceipt,
     getSessionContext,
     updateWorker: deps.updateWorker,
   });

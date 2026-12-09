@@ -55,6 +55,30 @@ function hardLimitFailure(hardLimit: number) {
 }
 
 describe('create_workers tool', () => {
+  it('only acknowledges the members returned by a slow creation receipt', async () => {
+    vi.useFakeTimers();
+    try {
+      const second = Promise.withResolvers<ReturnType<typeof created>>();
+      const createWorker = vi.fn<CreateWorkerDeps['createWorker']>()
+        .mockResolvedValueOnce(created(1, 16)).mockReturnValueOnce(second.promise);
+      const confirmMembers = vi.fn();
+      const registry = new XdtHelperToolRegistry();
+      registerCreateWorkersTool(registry, {
+        sessionId: 'lead-1', createWorker, getWorkerBatchStore: createWorkerBatchStore(() => createWorker),
+        captureRosterReceipt: async () => ({ confirmMembers, confirmRoster: vi.fn(), confirmRemoval: vi.fn() }),
+      });
+      const call = registry.call('create_workers', { workers: [worker(1), worker(2)] });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(parse(await call)).toMatchObject({ status: 'in_progress', results: [{ status: 'created' }, { status: 'creating' }] });
+      expect(confirmMembers).toHaveBeenCalledExactlyOnceWith([{ workerId: 'worker-id-1', label: 'worker_1', role: 'developer' }]);
+      second.resolve(created(2, 16));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(confirmMembers).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('recovers a slow batch through list_workers after the caller times out', async () => {
     vi.useFakeTimers();
     try {

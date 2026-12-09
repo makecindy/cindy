@@ -109,6 +109,25 @@ describe('orcaTeamStore', () => {
     expect(h.runtimeCleanup).not.toHaveBeenCalled();
   });
 
+  it('does not accept an old account’s roster note after a new account is installed', async () => {
+    const { orcaTeamRosterNotes } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'old-account');
+    await seedOrcaWorkers(client);
+    const initial = await orcaTeamRosterNotes.plan('lead-session-1');
+    expect(initial?.note).toContain('当前名单快照');
+    setCurrentDbClient(client, 'new-account');
+    initial!.accept();
+    const restored = await orcaTeamRosterNotes.plan('lead-session-1');
+    expect(restored?.note).toContain('worker-1');
+    restored!.accept();
+    await expect(orcaTeamRosterNotes.plan('lead-session-1')).resolves.toBeNull();
+    await client.exec("UPDATE sessions SET status = 'archived' WHERE id = 'worker-session-1'");
+    const removed = await orcaTeamRosterNotes.plan('lead-session-1');
+    expect(removed?.note).toContain('不在名单里了：未命名成员（worker_id "worker-1"）');
+    expect(removed?.note).toContain('当前团队共 1 位');
+  });
+
   it('updates worker identity and rewrites only the generated session title', async () => {
     const { updateWorkerIdentity } = await import('../orcaTeamStore.js');
     const client = createTestDbClient();

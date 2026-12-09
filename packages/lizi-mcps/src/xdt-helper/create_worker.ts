@@ -1,3 +1,4 @@
+import type { OrcaRosterReceipt } from '../orca/rosterReceipt.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -96,7 +97,7 @@ export type CreateWorkerControlResult = ControlResult<CreateWorkerSuccessData, C
   limit?: WorkerLimitSnapshot;
 };
 
-export interface CreateWorkerDeps {
+export interface CreateWorkerDeps extends OrcaRosterReceipt {
   sessionId: string | undefined;
   vendorOptions?: Record<string, unknown>;
   getSessionContext?: () => {
@@ -318,6 +319,7 @@ export function registerCreateWorkerTool(
       if (modelGroupError) {
         return errorPayload('INVALID_PARAMS', modelGroupError);
       }
+      const receipt = await deps.captureRosterReceipt?.(ctx.sessionId);
       const result = await deps.createWorker({
         leadSessionId: ctx.sessionId,
         role,
@@ -350,6 +352,7 @@ export function registerCreateWorkerTool(
             : {}),
         });
       }
+      receipt?.confirmMembers([{ workerId: result.workerId, label, role: role.trim() }]);
       return okPayload({
         worker_id: result.workerId,
         worker_session_id: result.workerSessionId,

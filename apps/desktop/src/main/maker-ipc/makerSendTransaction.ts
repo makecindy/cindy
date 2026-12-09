@@ -1,3 +1,4 @@
+import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
@@ -306,6 +307,7 @@ export interface MakerSendTransactionLog {
 }
 
 export interface MakerSendTransactionDeps {
+  planOrcaRosterNote: PlanOrcaRosterNote;
   readDispatchRoute?(session: MakerSendTransactionSession, scheduled: boolean): import('@cindy/maker-shared/message-source').MessageDispatchRoute | undefined;
   onUserProviderDispatch?(sessionId: string): void;
   onManualPiDispatch?(sessionId: string): void;
@@ -2020,7 +2022,21 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           }
           return withTelegramQuestionPolicy(so[TELEGRAM_QUESTION_ORIGIN], sess, dispatch);
         };
-        const send = () => withInputPolicy(questionOptions => sess.send(outgoing as never, {
+        const rosterNote = allowsEnvironmentNotes && !startsWithSlashCommand &&
+          !isPureControlSlashCommand(normalized as HandoffWireMessage) &&
+          !persistUserMessage?.autoResume && !so.persistUserMessage?.automaticReplaySourceClientId &&
+          !recovery && !so.retryUserClientId && !persistUserMessage?.sharedTaskAuthor &&
+          !so[PI_CACHE_RECOVERY_EXPECTATION] &&
+          !acceptedAttachmentReplay(requestedSendOpts) && persistUserMessage?.delivery !== 'steer' &&
+          !reconcilePersistText.startsWith('[UI_ACTION_TRIGGER]') &&
+          (extractIpcUserMessageText(normalized).trim().length > 0 || reconcileHasAttachments ||
+            messageContainsImage(normalized, persistUserMessage?.content))
+          ? await deps.planOrcaRosterNote(sessionId)
+          : null;
+        const vendorInput = rosterNote
+          ? prependNoteToWireUserMessage(outgoing as HandoffWireMessage, rosterNote.note)
+          : outgoing;
+        const send = () => withInputPolicy(questionOptions => sess.send(vendorInput as never, {
           ...questionOptions,
           ...(retryTranscriptUserEntryId ? { retryTranscriptUserEntryId } : {}),
           ...(beforeProviderStart ? { beforeProviderStart } : {}),
@@ -2252,6 +2268,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
           : reconnect ? reconnect.captureOffer(send, sendEvidence) : send());
         if (sendEvidence?.failure?.kind === 'unconfirmed') throw sendEvidence.failure.error;
+        if (sendResult.accepted) rosterNote?.accept();
         if (sendResult.accepted) recovery?.onDispatched?.();
         if (inputHandoffOwnerNote && sendResult.accepted) deps.inputHandoffOwnerNoteDelivered?.(sessionId);
         sendAccepted = sendResult.accepted;

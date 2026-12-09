@@ -808,6 +808,7 @@ describe('OrcaTeamService', () => {
     const directSend = vi.fn();
     const normalEnqueue = vi.fn();
     const dispatcher = createOrcaInterAgentDispatcher({
+      planOrcaRosterNote: async () => null,
       createId: () => 'startup-continue',
       getSessionMeta: async () => ({}),
       getSessionRowSnapshot: async () => ({ title: 'Worker', status: 'active', userSendAt: null }),
