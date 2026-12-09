@@ -207,6 +207,19 @@ describe('diagnostic redaction', () => {
     expect(output).not.toMatch(/a{8}/);
   });
 
+  it.each(['Basic dTpw', 'basic dXNlcjpwYXNz', 'bAsIc Og=='])('redacts Basic credentials outside named headers (%s)', (header) => {
+    const scheme = header.split(' ')[0];
+    expect(redactDiagnosticText('retry with ' + header + '.', MAX_MESSAGE_CHARS)).toBe('retry with ' + scheme + ' <redacted:credential>.');
+  });
+
+  it.each([
+    ['at /Users/John Smith/app.ts:1:2', 'at /Users/<user>/app.ts:1:2'],
+    ['at /home/John\\ Smith/app.ts', 'at /home/<user>/app.ts'],
+    ['directory "/home/John Smith"', 'directory "/home/<user>"'],
+  ])('redacts the full POSIX home directory segment (%s)', (input, expected) => {
+    expect(redactDiagnosticText(input, MAX_MESSAGE_CHARS)).toBe(expected);
+  });
+
   it('keeps useful text from long inputs without whitespace', () => {
     const output = redactDiagnosticText(`error {"detail":"${'x'.repeat(5000)}"}`, MAX_MESSAGE_CHARS);
     expect(output.startsWith('error {"detail":"x')).toBe(true);
@@ -612,6 +625,31 @@ describe('StructuredDiagnosticsReporter', () => {
     expect(reporter.peekQueue()).toHaveLength(0);
   });
 
+  it('honors Retry-After when shrinking a 413 batch and draining after a poison event', async () => {
+    const { reporter, state, sent, advance } = createHarness();
+    await reporter.start();
+    reporter.record({ level: 'warn', category: 'runtime-error', message: 'oversized' });
+    reporter.record({ level: 'warn', category: 'runtime-error', message: 'remaining' });
+    state.responders.push(
+      () => ({ ok: false, status: 413, retryAfter: '2' }),
+      () => ({ ok: false, status: 413, retryAfter: '3' }),
+    );
+
+    expect(await reporter.flush({ force: true })).toMatchObject({ kind: 'failed', status: 413, retryInMs: 2000 });
+    expect(await reporter.flush({ force: true })).toEqual({ kind: 'retry-after' });
+    await advance(1999);
+    expect(sent).toHaveLength(1);
+    await advance(1);
+    expect(sent[1].events.map((event) => event.message)).toEqual(['oversized']);
+    expect(reporter.getStatus().pendingCount).toBe(1);
+    expect(await reporter.flush({ force: true })).toEqual({ kind: 'retry-after' });
+    await advance(2999);
+    expect(sent).toHaveLength(2);
+    await advance(1);
+    expect(sent[2].events.map((event) => event.message)).toEqual(['remaining']);
+    expect(reporter.getStatus().pendingCount).toBe(0);
+  });
+
   it('clears instantly when disabled or signed out, and ignores the in-flight receipt', async () => {
     const { reporter, state, stored } = createHarness();
     await reporter.start();
@@ -823,6 +861,24 @@ describe('StructuredDiagnosticsReporter storage and lifecycle', () => {
     const { reporter } = createHarness({ storage: storage.sync });
     await reporter.start();
     expect(reporter.getStatus().pendingCount).toBe(0);
+  });
+
+  it('restores a startup event after offline auth resolution and restart', async () => {
+    const auth = { scope: undefined as string | undefined };
+    const { reporter, stored, deps } = createHarness({ getAuthScope: () => auth.scope, getOnline: () => false });
+    await reporter.start();
+    reporter.record({ level: 'warn', category: 'runtime-error', message: 'startup event' });
+    await reporter.whenPersisted();
+    expect(restorePersistedDiagnosticQueue(stored.get(DIAGNOSTIC_QUEUE_STORAGE_KEY))[0].accountScope).toBe('pending');
+
+    auth.scope = 'acct-a';
+    reporter.notifyAuthScopeChanged();
+    await reporter.whenPersisted();
+    reporter.dispose();
+
+    const restarted = createHarness({ storage: deps.storage, randomId: () => 'new-session' });
+    await restarted.reporter.start();
+    expect(restarted.reporter.peekQueue()).toMatchObject([{ accountScope: 'acct-a', event: { message: 'startup event' } }]);
   });
 
   it('rewrites an entry recorded right after a sign-out', async () => {

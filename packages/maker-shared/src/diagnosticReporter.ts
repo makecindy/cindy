@@ -428,10 +428,7 @@ export class StructuredDiagnosticsReporter {
     if (!this.enabled || this.disposed) return;
     const before = this.queue.length;
     this.reconcileScope();
-    if (this.queue.length !== before) {
-      this.persist();
-      this.emit();
-    }
+    if (this.queue.length !== before) this.emit();
   }
 
   setEnabled(enabled: boolean): void {
@@ -539,23 +536,24 @@ export class StructuredDiagnosticsReporter {
       if (this.queue.length > 0) this.armRetry(0, 'drain');
       return { kind: 'uploaded', batchId: batch.batchId, count: batch.entryIds.length };
     }
+    const retryAfterMs = parseRetryAfterMs(result.retryAfter, now);
+    if (retryAfterMs !== null) this.serverRetryAfterDeadline = now + retryAfterMs;
     if (result.status === 413) {
+      const retryInMs = Math.max(0, this.serverRetryAfterDeadline - now);
       if (batch.entryIds.length === 1) {
         const poison = batch.entryIds[0];
         this.queue = this.queue.filter((entry) => entry.id !== poison);
         this.lastError = 'payload-too-large';
         this.persist();
-        if (this.queue.length > 0) this.armRetry(0, 'drain');
+        if (this.queue.length > 0) this.armRetry(retryInMs, 'drain');
         return { kind: 'dropped-poison', batchId: batch.batchId };
       }
       this.batchEventLimit = Math.max(1, Math.ceil(batch.entryIds.length / 2));
       this.nextAttemptAt = 0;
       this.lastError = 'payload-too-large';
-      this.armRetry(0, 'retry');
-      return { kind: 'failed', batchId: batch.batchId, retryInMs: 0, status: 413 };
+      this.armRetry(retryInMs, 'retry');
+      return { kind: 'failed', batchId: batch.batchId, retryInMs, status: 413 };
     }
-    const retryAfterMs = parseRetryAfterMs(result.retryAfter, now);
-    if (retryAfterMs !== null) this.serverRetryAfterDeadline = now + retryAfterMs;
     const step = BACKOFF_STEPS_MS[Math.min(this.backoffIndex, BACKOFF_STEPS_MS.length - 1)];
     this.backoffIndex += 1;
     this.nextAttemptAt = Math.max(now + step, this.serverRetryAfterDeadline);
@@ -594,7 +592,10 @@ export class StructuredDiagnosticsReporter {
         changed = true;
       }
     }
-    if (changed) this.queue = next;
+    if (changed) {
+      this.queue = next;
+      this.persist();
+    }
     return scope;
   }
 

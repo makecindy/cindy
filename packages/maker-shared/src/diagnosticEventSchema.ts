@@ -180,7 +180,7 @@ const DIAGNOSTIC_REDACT_RULES: readonly DiagnosticRedactRule[] = [
     replace: '<redacted:email>',
   },
   {
-    pattern: /(\/(?:Users|home)\/+)([^/\\\s:*?"<>|]+)/gi,
+    pattern: /(\/(?:Users|home)\/+)(?:\\+[ \t]|[^/\\\r\n:*?"<>|])+/gi,
     replace: (_match, prefix) => `${prefix}<user>`,
   },
   {
@@ -205,7 +205,7 @@ export function redactDiagnosticText(input: string, maxChars: number): string {
   for (const rule of DIAGNOSTIC_REDACT_RULES) {
     text = text.replace(new RegExp(rule.pattern.source, rule.pattern.flags), rule.replace as never);
   }
-  text = redactSensitiveText(text);
+  text = redactSensitiveText(text).replace(/\b(basic)\s+[A-Za-z0-9+/]{2,}={0,2}/gi, '$1 <redacted:credential>');
   return truncateDiagnosticText(text, maxChars);
 }
 
