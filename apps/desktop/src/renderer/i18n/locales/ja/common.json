@@ -12357,6 +12357,7 @@
         "hook-generation": "自動化スクリプト",
         "automation-verification": "インポートの検証",
         "plugin-text": "プラグインのテキスト",
+        "decisions": "意思決定モデル",
         "voice-dialogue": "音声会話",
         "voice-exit": "音声終了の判断",
         "voice-refinement": "音声テキストの推敲",

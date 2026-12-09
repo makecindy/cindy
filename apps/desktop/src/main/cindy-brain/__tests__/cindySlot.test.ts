@@ -2852,6 +2852,25 @@ it('requires declared model API and shares the existing inflight limit', async (
   expect(evaluate).toHaveBeenCalledTimes(1);
 });
 
+it('passes the decision model source and the own-model provider to plugins in camelCase', async () => {
+  const ghost = fakeGhost({ model: { models: ['decisions'] } });
+  ghost.approvedCindyModelActions = ['decisions'];
+  const getGhost = () => ghost;
+  const listed = makeSlot({ getGhost, readEvaluationImage: async () => Buffer.alloc(0), evaluate: vi.fn(async () => ({ ok: true, models: [
+    { id: 'example-decision', provider_id: 'xd', name: 'Example Decision', source: 'cindy' },
+    { id: 'example-chat', provider_id: 'example-subscription', name: 'Example Chat · Plan', source: 'own', subscription: true },
+  ] })) });
+  expect(await listed.slot.handleModelRequest('art', { kind: 'list_models', api: 'decisions' })).toEqual({ ok: true, models: [
+    { model: 'example-decision', providerId: 'xd', name: 'Example Decision', source: 'cindy' },
+    { model: 'example-chat', providerId: 'example-subscription', name: 'Example Chat · Plan', source: 'own', subscription: true },
+  ] });
+  const evaluate = vi.fn(async () => ({ ok: true, model: 'example-chat', provider_id: 'example-subscription', source: 'own', answers: { q: { type: 'noul', noul: 0.4 } }, usage: null, estimated_cost: null }));
+  const answered = makeSlot({ getGhost, evaluate, readEvaluationImage: async () => Buffer.alloc(0) });
+  expect(await answered.slot.handleModelRequest('art', { kind: 'decisions', model: 'example-chat', providerId: 'example-subscription', questions: { q: { type: 'noul', instructions: 'Check' } }, state: 's' }))
+    .toEqual({ ok: true, model: 'example-chat', providerId: 'example-subscription', source: 'own', answers: { q: { type: 'noul', noul: 0.4 } }, usage: null, estimatedCost: null });
+  expect(evaluate).toHaveBeenCalledWith(expect.objectContaining({ action: 'decisions', model_id: 'example-chat', provider_id: 'example-subscription' }), expect.anything());
+});
+
 describe('plugin direct media request', () => {
   const request = {
     kind: 'media_request',
