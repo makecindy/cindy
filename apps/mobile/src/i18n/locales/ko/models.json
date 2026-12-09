@@ -1,5 +1,6 @@
 {
   "picker": {
+    "windowUnverified": "컨텍스트 창 미확인",
     "nativePermissions": "로컬 앱 · 전체 접근",
     "clientPermissions": "로컬 앱 · 앱 도구만",
     "adjust": "조정",

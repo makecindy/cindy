@@ -18,7 +18,7 @@ import { isBoundedPluginResponse, parsePluginManagementDetail, parsePluginManage
   parsePluginManagementSnapshot, marketItemMatchesPlugin, pluginNeedsUiApproval, type ManagedPlugin,
   parsePluginUiConsent, pluginApprovalToken, samePluginMarketSourceIdentity, isPluginMarketSourceIdentity, type ManagedMarketDetail, type PluginManagementReceipt, type PluginManagementSnapshot } from '@/plugins/pluginManagementTypes';
 import { createPluginManagementSlot, pluginManagementSlotFor, pluginOperationHold } from '@/plugins/pluginManagementSlot';
-import { parsePluginMarketPage, pluginMarketFacts, pluginMarketIconUri, pluginMarketShowsCommunityNotice, pluginMarketSourceUnverified,
+import { parsePluginMarketPage, pluginMarketFacts, pluginMarketFilterCount, pluginMarketIconUri, pluginMarketShowsCommunityNotice, pluginMarketSourceUnverified,
   pluginMarketSubtitle } from '@/plugins/pluginMarketCatalog';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -776,6 +776,19 @@ describe('mobile plugin market', () => {
     expect(parsePluginMarketPage({ items: [{ ...fresh, publisherKind: 'official' }], nextCursor: 'next',
       counts: { all: 3, public: 2, organization: 0, personal: 0, custom: 1, official: 1 } })).toMatchObject({
       nextCursor: 'next', counts: { all: 3, official: 1 }, items: [{ publisherKind: 'official' }] });
+  });
+  it('counts plugins the organization added together with its own in the team filter', () => {
+    const counts = { all: 4, public: 3, organization: 1, personal: 0, custom: 0 };
+    const withAdded = parsePluginMarketPage({ items: [], counts: { ...counts, organizationAdopted: 2 } }).counts;
+    expect(withAdded).toEqual({ ...counts, organizationAdopted: 2 });
+    expect(pluginMarketFilterCount(withAdded, 'organization')).toBe(3);
+    expect(pluginMarketFilterCount(withAdded, 'all')).toBe(4);
+    const older = parsePluginMarketPage({ items: [], counts }).counts;
+    expect(older).not.toHaveProperty('organizationAdopted');
+    expect(pluginMarketFilterCount(older, 'organization')).toBe(1);
+    expect(pluginMarketFilterCount(null, 'organization')).toBeUndefined();
+    for (const organizationAdopted of [-1, 1.5, '1', 4])
+      expect(() => parsePluginMarketPage({ items: [], counts: { ...counts, organizationAdopted } })).toThrow('INVALID_RESPONSE');
   });
   it.each([
     ['too many items', { items: Array(101).fill(fresh) }],
