@@ -47,6 +47,7 @@ import {
   setComposerDraftImeComposing,
   setComposerDraftOwner,
   setComposerDraftRemoteSessionResolver,
+  syncRemoteComposerDraft,
 } from '@/lib/composerDraftStore';
 import { isRemoteMediaUrl, parseRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 
@@ -605,6 +606,31 @@ describe('composerDraftSyncBridge', () => {
       await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
       expect(remoteInvoke.mock.calls).toEqual((next ? [first, next] : [first]).map(text => ['mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ text })]]));
       expect(localMutate.mock.calls.map(([mutation]) => mutation.text)).toEqual(['C', 'C']);
+    });
+
+    it('matches main’s existing remote continuation after a return to local with a receipt in flight', async () => {
+      await recoverC({ drafts: [{ sessionKey: key, text: 'B', revision: 3, updatedAt: Date.now(), attachments: [] }], revision: 3 });
+      setComposerDraftRemoteSessionResolver(() => 'mac-mini');
+      recheckLocalComposerDraftReplayRoutes();
+      remoteInvoke.mockResolvedValueOnce({ sessionKey: key, revision: 0, draft: null });
+      await syncRemoteComposerDraft('mac-mini', key);
+      remoteInvoke.mockClear();
+      const held = Promise.withResolvers<{ applied: boolean; revision: number; draft: null }>();
+      remoteInvoke.mockReturnValueOnce(held.promise).mockResolvedValue({ applied: true, revision: 2, draft: null });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        edit('D');
+        await vi.advanceTimersByTimeAsync(400);
+        expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ text: 'D', baseRevision: 0 })]);
+        setComposerDraftRemoteSessionResolver(() => null);
+        recheckLocalComposerDraftReplayRoutes();
+        edit('L');
+        await vi.advanceTimersByTimeAsync(400);
+        expect(remoteInvoke).toHaveBeenCalledTimes(1);
+      } finally { vi.useRealTimers(); held.resolve({ applied: true, revision: 1, draft: null }); }
+      await vi.waitFor(() => expect(localMutate.mock.calls.map(([mutation]) => mutation.text)).toEqual(['C', 'C']));
+      expect(remoteInvoke).toHaveBeenCalledTimes(2);
+      expect(remoteInvoke).toHaveBeenLastCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ text: 'L', baseRevision: 1 })]);
     });
   });
 
