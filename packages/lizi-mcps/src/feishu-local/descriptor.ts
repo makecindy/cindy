@@ -403,8 +403,9 @@ const FINGERPRINT_METADATA_KEYS = new Set([
 ]);
 
 function canonicalFingerprintCell(cell: unknown, depth = 0): unknown {
-  if (!cell || typeof cell !== 'object' || Array.isArray(cell)) return cell;
+  if (!cell || typeof cell !== 'object') return cell;
   if (depth > 4) return null;
+  if (Array.isArray(cell)) return cell.map(entry => canonicalFingerprintCell(entry, depth + 1));
   const record = cell as Record<string, unknown>;
   if (Object.prototype.hasOwnProperty.call(record, 'value')) {
     return canonicalFingerprintCell(record.value, depth + 1);

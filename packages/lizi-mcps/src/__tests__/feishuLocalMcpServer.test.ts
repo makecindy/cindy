@@ -1043,4 +1043,39 @@ describe('cindy_feishu_local MCP server', () => {
       expect(clear.reason_code).toBe('OK');
     });
   });
+
+  it('uses the styled rich-text fingerprint for both write guards', async () => {
+    const spreadsheet = 'fixture-token';
+    const sheet = { sheet_id: 'sheet-fixture' };
+    const rowRange = 'A92:B92';
+    const textRun = { type: 'text', text: 'identity' };
+    const imageRun = { type: 'embed-image', image_token: 'fixture-image-token' };
+    const styledRuns = [
+      { text: textRun.text, style: { bold: true }, type: textRun.type },
+      { image_token: imageRun.image_token, type: imageRun.type },
+    ];
+    let currentRuns = [textRun, imageRun];
+    const { port } = makeFakePort((_range, include) => ({
+      values: [[{ rich_text: include.includes('style') ? styledRuns : currentRuns }, null]],
+    }));
+    const read = await callTool(port, 'read_cells', { spreadsheet, sheet, range: rowRange, include: ['style'] });
+    expect(read.ok).toBe(true);
+    const guard = { spreadsheet, sheet, row_range: rowRange, expected_row_hash: read.row_hash, dry_run: true };
+    const imageArgs = {
+      ...guard, cell: 'B92', image_ref: 'cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png',
+    };
+    const clearArgs = { ...guard, range: 'B92' };
+    expect((await callTool(port, 'set_cell_image', imageArgs)).reason_code).toBe('OK');
+    expect((await callTool(port, 'clear_cells', clearArgs)).reason_code).toBe('OK');
+
+    for (const changedRuns of [
+      [{ ...textRun, text: 'different identity' }, imageRun],
+      [textRun, { ...imageRun, image_token: 'fixture-other-image' }],
+      [imageRun, textRun],
+    ]) {
+      currentRuns = changedRuns;
+      expect((await callTool(port, 'set_cell_image', imageArgs)).reason_code).toBe('ROW_CHANGED');
+      expect((await callTool(port, 'clear_cells', clearArgs)).reason_code).toBe('ROW_CHANGED');
+    }
+  });
 });
