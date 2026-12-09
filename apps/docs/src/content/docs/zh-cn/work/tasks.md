@@ -4,7 +4,17 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/hooks/useSidebarHierarchy.ts"
+  - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/DeviceSectionHeader.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectsSection.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/sections/ProjectNode.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskInbox.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionItem.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionCard.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/SessionInfoMeta.tsx"
+  - "apps/desktop/src/renderer/styles/globals.css"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
@@ -16,8 +26,8 @@ sources:
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "docs/faq.md"
-verified: 2026-12-06
-verifiedRevision: e20b7c95ff798f491b67f21442afdd068a284ad8
+verified: 2026-12-09
+verifiedRevision: bcc0e9bc0f9d63a93db362136ecaa6bdc9b484d9
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
