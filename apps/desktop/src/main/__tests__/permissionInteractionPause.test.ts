@@ -8,6 +8,7 @@ import { selectMakerBroadcastTargets } from '../maker-ipc/broadcastTargets';
 import { flushLocalDeltaBroadcastForSession } from '../maker-ipc/localDeltaBroadcast';
 import { createSharedPermission, guardSharedPermissionAnswer, type SharedPermission } from '../maker-ipc/sharedPermission';
 import { schedulePendingInteractionTimeout } from '../maker-ipc/interactionTimeout';
+import { migratedDecisionResolver } from '../maker-ipc/sessionExecutionActions';
 import { beginInteractionRoute, installDesktopInteractionHandler, type InteractionHandler, type InteractionSession } from '../maker-ipc/interactionRouter';
 import { completeSharedProviderTrustDecision } from '../maker-ipc/interactionResolveOrigin';
 import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, setSharedTaskInteractionReader, type SharedTaskPeerCapture } from '../device-link/sharedTaskDispatch.js';
@@ -17,7 +18,7 @@ const ast = ts.createSourceFile('register.ts', source, ts.ScriptTarget.ES2022, t
 const names = new Set([
   'installDesktopInteractionListener', 'wakePresetSilentTurnForInteraction', 'clearPendingInteraction', 'publishWorkerQuestionState', 'hasPendingWorkerQuestion',
   'schedulePendingPermissionTimeout',
-  'resolvePendingInteraction', 'cancelPendingInteraction', 'defaultDecisionForPending',
+  'resolvePendingInteraction', 'cancelPendingInteraction', 'defaultDecisionForPending', 'submittedPlanCancellationSource',
   'cleanupPendingAgentInteractionsForSession', 'takePendingInteractionsForSession',
   'bindSharedPermission', 'broadcastToAllWindows', 'sendToLocalMakerWindows', 'getPendingInteractionsForSession',
 ]);
@@ -94,6 +95,7 @@ function harness() {
     broadcastSessionPatched: vi.fn(),
     agentInputCoordinatorHolder: coordinator, inputCoordinator: coordinator,
     schedulePendingInteractionTimeout,
+    migratedDecisionResolver,
     installDesktopInteractionHandler,
     shouldNotifyAgentIslandForSession: () => false,
     flushAssistantBlock: vi.fn(), onInteractionMessage: vi.fn(),
