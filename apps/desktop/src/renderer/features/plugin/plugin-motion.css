@@ -170,11 +170,11 @@
     flex-shrink: 1;
   }
 
-  .plugin-management-header[data-catalog-library='skills'] {
+  .plugin-management-header:is([data-catalog-library='skills'], [data-catalog-library='prompts']) {
     height: 7rem;
   }
 
-  .plugin-management-header[data-catalog-library='skills'] .plugin-management-header-frame {
+  .plugin-management-header:is([data-catalog-library='skills'], [data-catalog-library='prompts']) .plugin-management-header-frame {
     display: grid;
     grid-template-areas:
       'tools'
@@ -186,22 +186,22 @@
     row-gap: var(--space-2);
   }
 
-  .plugin-management-header[data-catalog-library='skills'] .plugin-management-tabs {
+  .plugin-management-header:is([data-catalog-library='skills'], [data-catalog-library='prompts']) .plugin-management-tabs {
     grid-area: tabs;
     width: 100%;
   }
 
-  .plugin-management-header[data-catalog-library='skills'] .plugin-management-tab {
+  .plugin-management-header:is([data-catalog-library='skills'], [data-catalog-library='prompts']) .plugin-management-tab {
     min-width: max-content;
     flex: 1 0 auto;
   }
 
-  .plugin-management-header[data-catalog-library='skills'] .plugin-management-tools {
+  .plugin-management-header:is([data-catalog-library='skills'], [data-catalog-library='prompts']) .plugin-management-tools {
     grid-area: tools;
     width: 100%;
   }
 
-  .plugin-management-header[data-catalog-library='skills'] .plugin-management-search-control {
+  .plugin-management-header:is([data-catalog-library='skills'], [data-catalog-library='prompts']) .plugin-management-search-control {
     min-width: 0;
     max-width: none;
     flex: 1 1 auto;

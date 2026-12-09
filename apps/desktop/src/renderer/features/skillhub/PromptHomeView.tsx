@@ -118,7 +118,7 @@ function PromptCatalog({ active, owner, onSelectCatalogTab, deviceControl }: Pro
           <header className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1 basis-72 pt-1">
               <h1 className="text-28 font-medium leading-tight text-[var(--text-primary)]">{t('skillhub.home.promptsTitle')}</h1>
-              <p className="mt-2 max-w-2xl text-14 leading-6 text-[var(--text-secondary)]">{t('skillhub.home.promptsDescription')}</p>
+              <p className="mt-2 max-w-2xl text-14 leading-[1.714] text-[var(--text-secondary)]">{t('skillhub.home.promptsDescription')}</p>
             </div>
             {deviceControl && <CatalogTargetControls computer={deviceControl} />}
           </header>
