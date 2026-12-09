@@ -742,52 +742,56 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         if (!await supportsCredentialProfile(connectBound, binary)) {
           return { ok: false as const, reasonCode: 'LOCAL_CLI_VERSION_UNSUPPORTED' as const };
         }
-        const validateAndCommitProfile = async (home: string) => {
+        const setupHome = await fs.mkdtemp(path.join(options.profileDir, 'feishu-local-login-'));
+        try {
+          const env = baseEnv(setupHome, platform);
+          const profileDir = configDir(setupHome, platform);
+          if (mode === 'import-terminal') {
+            const terminalArchive = await archiveDir(configDir(options.homeDir, platform));
+            assertBound(connectBound);
+            if (!terminalArchive) return { ok: false as const, reasonCode: 'NOT_AUTHORIZED' as const, message: 'Feishu CLI profile was not created.' };
+            await materializeDir(terminalArchive, profileDir);
+          } else {
+            const start = await spawnBoundCli(connectBound, binary,
+              ['auth', 'login', '--domain', 'sheets,drive', '--no-wait', '--json'],
+              env, options.profileDir, 30_000);
+            if (!start.ok) return cliFailure(start);
+            const payload = parseJsonObject(start.stdout);
+            const url = typeof payload?.verification_url === 'string' ? payload.verification_url : null;
+            const deviceCode = typeof payload?.device_code === 'string' ? payload.device_code : null;
+            if (!url || !deviceCode || !isValidVerificationUrl(url)) {
+              return { ok: false as const, reasonCode: 'CLI_FAILED' as const, message: 'Feishu CLI did not return a valid device authorization URL.' };
+            }
+            try {
+              if (input.onAuthorizationUrl) await input.onAuthorizationUrl(url);
+            } catch {
+              return { ok: false as const, reasonCode: 'SETUP_UNAVAILABLE' as const, message: 'Feishu Local CLI setup was cancelled or unavailable.' };
+            }
+            assertBound(connectBound);
+            const complete = await spawnBoundCli(connectBound, binary,
+              ['auth', 'login', '--device-code', deviceCode, '--json'],
+              env, options.profileDir, 10 * 60_000);
+            if (!complete.ok) return cliFailure(complete);
+          }
           const status = await spawnBoundCli(connectBound, binary, ['auth', 'status', '--json'],
-            baseEnv(home, platform), options.profileDir, 15_000);
+            env, options.profileDir, 15_000);
           const auth = authStateFromStatus(status);
           if (!auth || auth.state !== 'ready') {
             return { ok: false as const, reasonCode: auth?.reason_code ?? (status.ok ? 'NOT_AUTHORIZED' : cliFailure(status).reasonCode) };
           }
           assertBound(connectBound);
-          if (input.beforeCommit) await input.beforeCommit();
-          assertBound(connectBound);
-          const archive = await archiveDir(configDir(home, platform));
+          const archive = await archiveDir(profileDir);
           assertBound(connectBound);
           if (!archive) return { ok: false as const, reasonCode: 'NOT_AUTHORIZED' as const, message: 'Feishu CLI profile was not created.' };
+          if (input.beforeCommit) await input.beforeCommit();
+          assertBound(connectBound);
           if (!await commitCredentialArchive(connectBound, expected, archive)) {
             return { ok: false as const, reasonCode: 'SETUP_REQUIRED' as const, message: 'Feishu CLI credentials changed; retry setup.' };
           }
           assertBound(connectBound);
           return { ok: true as const };
-        };
-        if (mode === 'import-terminal') return await validateAndCommitProfile(options.homeDir);
-        const loginHome = await fs.mkdtemp(path.join(options.profileDir, 'feishu-local-login-'));
-        try {
-          const env = baseEnv(loginHome, platform);
-          const start = await spawnBoundCli(connectBound, binary,
-            ['auth', 'login', '--domain', 'sheets,drive', '--no-wait', '--json'],
-            env, options.profileDir, 30_000);
-          if (!start.ok) return cliFailure(start);
-          const payload = parseJsonObject(start.stdout);
-          const url = typeof payload?.verification_url === 'string' ? payload.verification_url : null;
-          const deviceCode = typeof payload?.device_code === 'string' ? payload.device_code : null;
-          if (!url || !deviceCode || !isValidVerificationUrl(url)) {
-            return { ok: false as const, reasonCode: 'CLI_FAILED' as const, message: 'Feishu CLI did not return a valid device authorization URL.' };
-          }
-          try {
-            if (input.onAuthorizationUrl) await input.onAuthorizationUrl(url);
-          } catch {
-            return { ok: false as const, reasonCode: 'SETUP_UNAVAILABLE' as const, message: 'Feishu Local CLI setup was cancelled or unavailable.' };
-          }
-          assertBound(connectBound);
-          const complete = await spawnBoundCli(connectBound, binary,
-            ['auth', 'login', '--device-code', deviceCode, '--json'],
-            env, options.profileDir, 10 * 60_000);
-          if (!complete.ok) return cliFailure(complete);
-          return await validateAndCommitProfile(loginHome);
         } finally {
-          await fs.rm(loginHome, { recursive: true, force: true }).catch(() => {});
+          await fs.rm(setupHome, { recursive: true, force: true }).catch(() => {});
         }
       } catch {
         return { ok: false as const, reasonCode: 'SETUP_UNAVAILABLE' as const, message: 'Feishu Local CLI setup could not be completed.' };

@@ -19,6 +19,7 @@ interface FakeState {
   probe: FeishuLocalBinaryProbe;
   auth: FeishuLocalAuthState;
   imageReadback: unknown[][];
+  imageReceipt: unknown;
   styleProjection: boolean;
   verifyClear: boolean;
   verifyFormats: boolean;
@@ -49,6 +50,7 @@ function makeFakePort(readPayload?: (range: string, include: string) => unknown)
     probe: { installed: true, binary_source: 'fixed-path', version: '1.0.57', version_supported: true },
     auth: { state: 'ready', identity_alias: 'Fixture User', scopes: [...FEISHU_LOCAL_REQUIRED_SCOPES] },
     imageReadback: [[{ type: 'embed-image', file_token: 'fixture-image-token' }]],
+    imageReceipt: { ok: true, data: { file_token: 'fixture-image-token' } },
     styleProjection: false,
     verifyClear: true,
     verifyFormats: true,
@@ -99,6 +101,7 @@ function makeFakePort(readPayload?: (range: string, include: string) => unknown)
         }
         return okJson({ values: [['value']] });
       }
+      if (argv.includes('+cells-set-image') && !argv.includes('--dry-run')) return okJson(state.imageReceipt);
       return okJson({ ok: true });
     },
     resolveImage: async () => ({ cwd: '/tmp/fixture', relativePath: 'image.png', cleanup: state.cleanup }),
@@ -523,6 +526,7 @@ describe('cindy_feishu_local MCP server', () => {
     ['file_token', [[{ type: 'embed-image', file_token: 'fixture-image-token' }]]],
     ['image_token', [[{ type: 'image', image_token: 'fixture-image-token' }]]],
     ['nested value', [[{ value: { type: 'embed-image', image_token: 'fixture-image-token' } }]]],
+    ['rich_text', [[{ rich_text: [{ type: 'embed-image', image_token: 'fixture-image-token' }] }]]],
   ] as const)('verifies a structured image cell with %s', async (_name, values) => {
     const { port, state } = makeFakePort();
     state.imageReadback = values as unknown as unknown[][];
@@ -537,6 +541,24 @@ describe('cindy_feishu_local MCP server', () => {
     });
     expect(write.ok).toBe(true);
     expect(write.verified).toBe(true);
+  });
+
+  it.each(['different identity', 'missing upload identity'] as const)('does not verify an existing image with %s', async reason => {
+    const previousImage = { type: 'embed-image', image_token: 'fixture-previous-image' };
+    const previousRow = [identityRow[0].map((cell, index) => index === 8 ? previousImage : cell)];
+    const { port, state } = makeFakePort(range => ({ values: range === 'I92' ? [[previousImage]] : previousRow }));
+    if (reason === 'missing upload identity') state.imageReceipt = { ok: true, data: {} };
+    const base = {
+      spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' }, cell: 'I92',
+      row_range: 'A92:K92', expected_row_hash: rowHash(previousRow),
+      image_ref: 'cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png',
+    };
+    const dryRun = await callTool(port, 'set_cell_image', base);
+    const write = await callTool(port, 'set_cell_image', {
+      ...base, dry_run: false, confirmation_token: dryRun.confirmation_token,
+    });
+    expect(write).toMatchObject({ ok: false, reason_code: 'VERIFY_FAILED' });
+    expect(write.verified).toBeUndefined();
   });
 
   it('maps clear_cells to +cells-clear with --yes and never writes an empty string', async () => {

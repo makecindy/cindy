@@ -480,14 +480,43 @@ describe('Feishu local CLI Node port', () => {
     expect(spawnFn).not.toHaveBeenCalled();
   });
 
-  it('imports a terminal login without starting a new device flow', async () => {
+  it('imports the validated terminal snapshot without starting a new device flow', async () => {
     const spawnFn = loginSpawn('https://open.feishu.cn/verify?user_code=ABC');
-    const { port, credentials } = await createPort({ spawnFn, initial: null });
-    const result = await port.connect({ mode: 'import-terminal', beforeCommit: async () => {} });
+    const { port, configDir, homeDir, credentials } = await createPort({ spawnFn, initial: null });
+    const result = await port.connect({
+      mode: 'import-terminal',
+      beforeCommit: async () => fs.writeFile(path.join(configDir, 'auth.json'), 'fixture-later-terminal-profile'),
+    });
     expect(result.ok).toBe(true);
-    expect(credentials.value).not.toBeNull();
-    expect(spawnFn.mock.calls.some(([, argv]) => argv.includes('auth') && argv.includes('status'))).toBe(true);
+    expect(credentials.value).toBe(archive('fixture-terminal-profile'));
+    const statusCall = spawnFn.mock.calls.find(([, argv]) => argv[0] === 'auth' && argv[1] === 'status');
+    expect(statusCall?.[2].env?.HOME).toEqual(expect.any(String));
+    expect(statusCall?.[2].env?.HOME).not.toBe(homeDir);
     expect(spawnFn.mock.calls.some(([, argv]) => argv.includes('login'))).toBe(false);
+  });
+
+  it('does not replace saved credentials when the terminal snapshot cannot authorize', async () => {
+    let terminalHome: string;
+    const spawnFn = fakeSpawn((argv, env, child) => {
+      const reply = argv[0] === '--version' ? '1.0.57' : JSON.stringify({ identities: { user: {
+        available: env.HOME === terminalHome, tokenStatus: 'valid', scope: 'sheets:spreadsheet drive:drive',
+      } } });
+      setImmediate(() => {
+        child.stdout.emit('data', reply);
+        child.emit('close', 0);
+      });
+    });
+    const initial = archive('fixture-managed-profile');
+    const { port, root, homeDir, credentials } = await createPort({ spawnFn, initial });
+    terminalHome = homeDir;
+    const beforeCommit = vi.fn();
+    await expect(port.connect({ mode: 'import-terminal', beforeCommit })).resolves.toMatchObject({
+      ok: false, reasonCode: 'NOT_AUTHORIZED',
+    });
+    expect(beforeCommit).not.toHaveBeenCalled();
+    expect(credentials.value).toBe(initial);
+    expect(credentials.writes).toEqual([]);
+    expect((await fs.readdir(root)).filter(name => name.startsWith('feishu-local-login-'))).toHaveLength(0);
   });
 
   it('passes only a validated verification URL to the setup callback', async () => {
@@ -646,9 +675,10 @@ describe('Feishu local CLI Node port', () => {
 
     await expect(port.connect({ mode, beforeCommit })).resolves.toMatchObject({ ok: false, reasonCode: 'SCOPE_MISSING' });
     const completionCall = spawnFn.mock.calls.find(([, argv]) => argv.includes('--device-code'));
-    const profileHome = mode === 'login' ? completionCall?.[2].env?.HOME : homeDir;
+    const profileHome = spawnFn.mock.lastCall?.[2].env?.HOME;
     expect(profileHome).toEqual(expect.any(String));
-    if (mode === 'login') expect(profileHome).not.toBe(homeDir);
+    expect(profileHome).not.toBe(homeDir);
+    if (mode === 'login') expect(profileHome).toBe(completionCall?.[2].env?.HOME);
     expect(spawnFn).toHaveBeenLastCalledWith(mode === 'login' ? completionCall?.[0] : expect.any(String), ['auth', 'status', '--json'],
       expect.objectContaining({ env: expect.objectContaining({ HOME: profileHome }) }));
     expect(beforeCommit).not.toHaveBeenCalled();

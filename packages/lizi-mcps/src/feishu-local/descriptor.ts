@@ -390,6 +390,14 @@ export function parseCellValues(stdout: string, range: string, required?: A1Boun
   return matrix && (!required || a1RangeCovers(matrix.bounds, required)) ? matrix.values : null;
 }
 
+export function parseSetCellImageToken(stdout: string): string | null {
+  const root = parseJsonObject(stdout);
+  if (!root || root.ok === false) return null;
+  const receipt = cellRecord(root.data) ?? root;
+  const token = readString(receipt.file_token);
+  return token?.trim() ? token : null;
+}
+
 const FINGERPRINT_METADATA_KEYS = new Set([
   'style', 'format', 'textStyle', 'cellStyle', 'data_validation', 'comment', 'formula',
 ]);

@@ -11,6 +11,7 @@ import {
   parseA1Cell,
   parseA1Range,
   parseCellValues,
+  parseSetCellImageToken,
   rowHash,
   type A1Bounds,
   type FeishuLocalSheetRef,
@@ -153,17 +154,14 @@ function isImageCellType(value: unknown): boolean {
   return typeof value === 'string' && /^(?:embed-)?image$/i.test(value);
 }
 
-function isEmbeddedImageCell(cell: unknown, depth = 0): boolean {
+function matchesEmbeddedImage(cell: unknown, uploadToken: string, depth = 0): boolean {
   if (depth > 3 || !cell || typeof cell !== 'object' || Array.isArray(cell)) return false;
   const record = cell as Record<string, unknown>;
-  const hasToken = IMAGE_CELL_TOKEN_KEYS.some(key =>
-    typeof record[key] === 'string' && (record[key] as string).trim().length > 0);
-  if (hasToken && (isImageCellType(record.type) || isImageCellType(record.kind))) return true;
-  return ['value', 'image', 'embedImage', 'data'].some(key => isEmbeddedImageCell(record[key], depth + 1));
-}
-
-function hasEmbeddedImage(values: unknown[][]): boolean {
-  return values.some(row => row.some(cell => isEmbeddedImageCell(cell)));
+  if ((isImageCellType(record.type) || isImageCellType(record.kind)) &&
+      IMAGE_CELL_TOKEN_KEYS.some(key => record[key] === uploadToken)) return true;
+  if (Array.isArray(record.rich_text) &&
+      record.rich_text.some(part => matchesEmbeddedImage(part, uploadToken, depth + 1))) return true;
+  return ['value', 'image', 'embedImage', 'data'].some(key => matchesEmbeddedImage(record[key], uploadToken, depth + 1));
 }
 
 function samePayload(actual: ConfirmationPayload | null, expected: ConfirmationPayload): boolean {
@@ -479,14 +477,18 @@ export class FeishuLocalRunner {
       if (!write.ok) return this.cliError(write, target.target_device);
       let verified = false;
       if (input.verify !== false) {
+        const uploadToken = write.outputTruncated ? null : parseSetCellImageToken(write.stdout);
+        if (!uploadToken) {
+          return error('VERIFY_FAILED', 'The image identity is missing from the write receipt; re-read the target cell before retrying.', target.target_device);
+        }
         const readback = await this.guarded(operation, () => this.readValues({
           spreadsheet: input.spreadsheet,
           sheet: input.sheet,
           range: input.cell,
         }, target.target_device, operation));
         if (!readback.ok) return readback;
-        if (!hasEmbeddedImage(readback.values)) {
-          return error('VERIFY_FAILED', 'The target cell did not contain an embedded image after the write.', target.target_device);
+        if (!matchesEmbeddedImage(readback.values[0]?.[0], uploadToken)) {
+          return error('VERIFY_FAILED', 'The target cell did not confirm the uploaded image; re-read it before retrying.', target.target_device);
         }
         verified = true;
       }
