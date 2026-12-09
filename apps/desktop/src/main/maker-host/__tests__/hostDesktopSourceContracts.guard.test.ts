@@ -774,7 +774,7 @@ describe('event types the desktop pipeline acts on, classified for the Host', ()
     'codex/usage_receipt': {
       host: 'usage-recording.ts records account_usage receipts via the shared sessionCodexTurnUsageCore.ts',
     },
-    compact_boundary: { host: 'turn-executor.mjs wireNotes.reset' },
+    compact_boundary: { host: 'turn-executor.mjs wireNotes.compact' },
     done: {
       host: 'turn-executor.mjs finish: flush, Codex plan, change record, Git savepoint, turn end',
       gaps: ['A9 turn-end seal', 'A10 last activity', 'A13 list preview and pinned summary', 'checkpoint 4 and 5 (auto-resume)'],

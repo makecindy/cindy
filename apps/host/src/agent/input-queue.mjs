@@ -1901,7 +1901,7 @@ export function createInputQueue(deps) {
             (updated, previous) => {
               const stamped = remote
                 ? stampTrustedDeviceLinkQueuedOrigin(
-                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true),
+                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, { preserveSemanticOrigin: true }),
                     true,
                     source,
                   )
@@ -1948,7 +1948,7 @@ export function createInputQueue(deps) {
             const result = coordinator.updateContentWithResult(id, clientId, prepared.item, (updated, previous) => {
               const stamped = remote
                 ? stampTrustedDeviceLinkQueuedOrigin(
-                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true),
+                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, { preserveSemanticOrigin: true }),
                     true,
                     source,
                   )

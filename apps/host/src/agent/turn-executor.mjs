@@ -15,6 +15,7 @@ import { createMakerSendTransaction, prepareDirectoryGrantsForBootstrap } from '
 import { createSessionStderrOptions, isSessionRunningError } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { withRehydrateCloseSuppressed } from '../../../desktop/src/main/maker-host/rehydrateCloseSuppression.ts';
 import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNoteMemory.ts';
+import { isMobileControllerInvoke } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
@@ -762,7 +763,7 @@ export function createTurnExecutor(deps) {
         }
       }
       if (event.turnScope === 'background') noteBackgroundActivity(session, event);
-      if (event.type === 'compact_boundary') wireNotes.reset(sessionId);
+      if (event.type === 'compact_boundary') wireNotes.compact(sessionId);
       noteTurnDiffEvent(sessionId, event, session.remoteHostId !== null);
       if (event.type === 'turn_diff') return;
       if (turn.changeRecordStarted && event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
@@ -1237,7 +1238,8 @@ export function createTurnExecutor(deps) {
     beforeDispatchDirectUserTurn: startGitBaseline,
     onUndispatchedDirectUserTurn: id => { const turn = turns.get(id); if (turn) settleGitBaseline(id, turn, 'abort'); },
     readHostDeviceIdentity: deps.readHostDeviceIdentity,
-    planRepeatableWireNotes: (id, notes, options) => wireNotes.plan(id, notes, options),
+    isMobileClientInvoke: isMobileControllerInvoke,
+    planRepeatableWireNotes: wireNotes.reserve,
     peekPlanReconcileNote: async id => {
       const snapshot = await behindDurableWrites(id, `plan-reconcile-read:${id}`, () => readCodexPlanState(id));
       if (!snapshot) return null;

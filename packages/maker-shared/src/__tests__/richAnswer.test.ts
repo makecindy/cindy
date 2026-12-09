@@ -885,6 +885,10 @@ describe('limits and layout found in review', () => {
 describe('rich answer delivery guide', () => {
   it('keeps literal send buttons in the resident basic prompt and syntax first in the full guide', async () => {
     const { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT, RICH_ANSWER_GUIDE } = await import('../richAnswerGuide');
+    for (const [prompt, budget] of [[ANSWER_DELIVERY_PROMPT, 3353], [PI_ANSWER_DELIVERY_PROMPT, 3453], [RICH_ANSWER_GUIDE, 15449]] as const) {
+      expect(new TextEncoder().encode(prompt).byteLength).toBeLessThan(budget);
+      expect(prompt).toContain('last [客户端说明]');
+    }
     for (const prompt of [ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT]) {
       expect(prompt).toContain('button: {label,send}');
       expect(prompt).toContain('rich-answers');

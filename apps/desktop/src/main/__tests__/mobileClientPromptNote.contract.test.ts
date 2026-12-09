@@ -15,7 +15,8 @@ describe('注入接线(源码级守卫)', () => {
     expect(source).toContain('prependPrivateChatContext(withGoalInactiveNote as HandoffWireMessage, replyQuoteNote, sessionId, deps.prepareSendUserMessage)');
     expect(source).toContain('prependNoteToWireUserMessage(withReplyQuoteNote as HandoffWireMessage, messageSourceNote)');
     expect(source).toContain("prependNoteToWireUserMessage(withVoiceDictationNote as HandoffWireMessage, plannedNotes['client-environment'])");
-    expect(source).toContain('deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: attachedHandoff.attached })');
+    expect(source).toContain('deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, {');
+    expect(source).toContain("force: attachedHandoff.attached, confirmedLocal: deviceInput && so[DEVICE_INPUT_ORIGIN] === 'local'");
     expect(source).toContain('readWireSourceDevice(so.sourceDevice)');
     expect(source).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind)');
     expect(source).toContain('content: persistUserMessage.content');
@@ -118,7 +119,7 @@ describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
   });
 
   it('直连 maker:send / maker:steer 在 IPC 边界按 invoke context 盖设备来源', () => {
-    expect(register.match(/stampDirectSendSourceDevice\([^)]*readDeviceLinkInvokeSourceDevice\(\)\)/g)?.length).toBe(2);
+    expect(register.split('stampDirectDeviceInput(message,')).toHaveLength(3);
   });
 
   it('coordinator 在 drain 与 steer 两处都透传设备来源', () => {

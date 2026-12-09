@@ -12,7 +12,7 @@ import { prependNoteToWireUserMessage, type HandoffWireMessage } from './agentHa
 import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import { isMobileControllerInvoke } from '../device-link/invoke-context.js';
 import { markSharedGuestSteer } from '../maker-host/sharedGuestTurnRegistry.js';
-import { buildClientEnvironmentNote, shouldPrependMobileClientPromptNote } from './mobileClientPromptNote.js';
+import { buildClientEnvironmentNote, isDeviceInputSource, DEVICE_INPUT_ORIGIN, type DeviceInputOrigin, shouldPrependMobileClientPromptNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote, readWireSourceDevice } from './messageSourceNote.js';
 import { SIDE_CHAT_CONTEXT } from './sideChatContext.js';
 import { buildVoiceDictationInputNote } from '@cindy/maker-shared/message-source';
@@ -45,7 +45,7 @@ export interface MakerSteerTransactionDeps {
   getHostSourceDevice: () => ReturnType<NonNullable<MakerSendTransactionDeps['readHostDeviceIdentity']>> | undefined;
   getResolvedMainLocale: MakerSendTransactionDeps['getResolvedMainLocale'];
   getMainClassicalStyle: MakerSendTransactionDeps['getMainClassicalStyle'];
-  wireNoteMemory: Pick<ReturnType<typeof createWireNoteMemory>, 'plan'>;
+  wireNoteMemory: Pick<ReturnType<typeof createWireNoteMemory>, 'reserve'>;
   inputHandoffSteerNote(id: string, message: unknown): string | null;
   inputHandoffNoteDelivered(id: string): void;
   mcpAppModelContext: MakerSendTransactionDeps['readMcpAppModelContext'];
@@ -73,6 +73,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       signal?: AbortSignal;
       beforeProviderStart?: () => Promise<void>;
       fromMobileClient?: boolean;
+      [DEVICE_INPUT_ORIGIN]?: DeviceInputOrigin;
       uiLanguage?: string;
       classicalStyle?: string;
       voiceDictation?: unknown;
@@ -205,7 +206,9 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       : withSteerReplyQuoteNote;
     const steerDevice = readWireSourceDevice(so.sourceDevice);
     const steerAllowsEnvironmentNotes = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
-    const steerNote = steerAllowsEnvironmentNotes
+    const deviceInput = so[DEVICE_INPUT_ORIGIN] !== 'unknown' && isDeviceInputSource({ ...so, origin: so.sourceOrigin }) && !so[FORWARDED_REQUEST_RECEIPT]
+      && !so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !so[MCP_APP_MESSAGE_GUARD];
+    const steerNote = steerAllowsEnvironmentNotes && deviceInput
       ? buildClientEnvironmentNote({
           device: steerDevice,
           host: steerDevice ? getHostSourceDevice() : undefined,
@@ -218,11 +221,11 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
           classicalStyle: turnClassicalStyleFromSendOpts(so, getMainClassicalStyle()),
         })
       : null;
-    const steerNotePlan = steerAllowsEnvironmentNotes
-      ? wireNoteMemory.plan(sessionId, {
+    using steerNotePlan = steerAllowsEnvironmentNotes
+      ? await wireNoteMemory.reserve(sessionId, {
           'client-environment': steerNote,
           'side-chat': meta?.parentSessionId && (await readSessionSource(sessionId)) === 'side-chat' ? SIDE_CHAT_CONTEXT : null,
-        }, { force: false })
+        }, { confirmedLocal: deviceInput && so[DEVICE_INPUT_ORIGIN] === 'local' })
       : null;
     const steerPlannedNotes = steerNotePlan?.notes ?? {};
     const steerVoiceDictationNote = steerAllowsEnvironmentNotes
@@ -279,6 +282,9 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       if (so[MCP_APP_MESSAGE_GUARD]) await so[MCP_APP_MESSAGE_GUARD]!();
       await so.beforeProviderStart?.();
       sess = readCurrentSteerSession();
+      if (sess !== authorizationSession || sess.getTurnGeneration() !== authorizationTurn) {
+        throw new Error(`[STALE_TURN] Session ${sessionId} changed before steer delivery`);
+      }
       if (so.sharedTaskAuthor) releaseGuestSteer = markSharedGuestSteer(sess);
       publishUiSessionIntervention(sessionId);
       noteInteractionRouteSteer(sess);
@@ -302,8 +308,8 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         [AUTO_REVIEW_DELEGATED_CONTINUATION]: so[AUTO_REVIEW_DELEGATED_CONTINUATION],
         [AUTO_REVIEW_USER_INTENT]: restoredSteerIntent,
       });
-      appContext?.consume();
       steerNotePlan?.commit();
+      appContext?.consume();
       if (steerHandoffNote) inputHandoffNoteDelivered(sessionId);
       log.info('steer: delivered', { sessionId, agentKind: sess.agentKind });
     } catch (err) {
