@@ -522,7 +522,10 @@ export function classifyCiChanges(files, options = {}) {
 				if (matchesAny(file, CROSS_APP_HOST_TO_MOBILE_PATTERNS)) {
 					requireMobileFull();
 				}
-			} else if (file.startsWith("apps/host/scripts/")) {
+			} else if (
+				file.startsWith("apps/host/scripts/") ||
+				file === "apps/host/src/plugins/plugin-storage-lock.test.ts"
+			) {
 				guardWorkspacesNeeded.add("apps/desktop");
 			}
 			continue;

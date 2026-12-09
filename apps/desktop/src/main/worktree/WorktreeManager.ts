@@ -72,6 +72,7 @@ import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
 import { withCheckoutQueue, withMultiboxHeavyOpQueue, withRepoWorktreeQueue } from './worktreeConcurrency';
 import {
   acquireWorktreeRuntimeLease,
+  reapAbandonedWorktreeRuntimeLeases,
   recordWorktreeRuntimeLeaseChild,
   reclaimOrphanedWorktreeRuntimeLeases,
   releaseWorktreeRuntimeLease,
@@ -770,6 +771,7 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
           }
         }
         if (multibox) {
+          await reapAbandonedWorktreeRuntimeLeases(wp, assertWriteAllowed);
           await gitExec(buildMultiboxRemoveArgs(wp), baseRepo, { extraEnv: buildMultiboxGitEnv() });
         } else {
           await gitExec(['worktree', 'remove', wp], baseRepo);
@@ -1762,7 +1764,7 @@ async function createWorktreeInner(
   }
 }
 
-export const REMOVAL_PREVIEW_BUDGET_MS = 2_000;
+export const REMOVAL_PREVIEW_BUDGET_MS = 5_000;
 
 export interface RemovalPreviewOptions {
   budgetMs?: number;
@@ -2240,6 +2242,7 @@ async function removeWorktreeForSessionInner(
           ? ['worktree', 'remove', '--force', removalPath]
           : ['worktree', 'remove', removalPath];
       if (useMultibox) {
+        await reapAbandonedWorktreeRuntimeLeases(removalPath, assertWrite);
         await gitExec(removeArgs, meta.baseRepo, { extraEnv: buildMultiboxGitEnv() });
       } else {
         await gitExec(removeArgs, meta.baseRepo);
