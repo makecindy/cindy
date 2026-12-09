@@ -24,6 +24,7 @@ import type { GhostInstallConsentPrompt } from '../ghostInstallConsent.js';
 import type { PluginManagementReceipt } from '../../../shared/pluginManagement.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
+import { forgeOidcInstallConfirmFacts } from '../forgeOidcInstallConfirmBridge.js';
 
 const installAndDock = createDesktopGhostPackageInstaller({
   reject: rejection => { throw new Error(rejection.reason); },
@@ -103,6 +104,7 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed'] as const)('Forge insta
   const root: InstalledGhost = { manifest, namespace: null, instanceKey: '_root__helper', dir: '/plugins/_root/helper', enabled: true,
     approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' } };
   const digest = 'a'.repeat(64), install = vi.fn<(...args: unknown[]) => Promise<InstalledGhost>>(async () => ({ ...root, namespace: 'acme' })), update = vi.fn<(...args: unknown[]) => Promise<InstalledGhost>>(async () => root);
+  const syncConfirmation = vi.fn();
   const prompt = vi.fn<(request: Omit<GhostInstallConsentRequest, 'requestId'>) => Promise<boolean>>(async () => {
     if (mode === 'changed') root.approval = { state: 'approved', revision: '22222222-2222-4222-8222-222222222222' };
     return mode !== 'cancel';
@@ -117,6 +119,7 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed'] as const)('Forge insta
     forgeOidcInstallConfirmFacts: () => null, beginGhostMutation: () => () => {},
     withGhostInstallLock: async (_id: string, fn: () => unknown) => fn(), installAndDock: install,
     updateLocalGhostPackageLocked: update, markGhostRecommendationInstalled() {},
+    syncForgeDebugIdentityConfirmation: syncConfirmation,
     throwIpcError: (code: string) => { throw new Error(code); }, log: { warn() {} },
   }).installOrUpdateLocalGhostPackageFromForge;
   const pending = entry('/tmp/helper.cindy', { ghostId: 'helper', packageSha256: digest, mutationOwner: {}, consentPrompt: prompt,
@@ -128,6 +131,7 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed'] as const)('Forge insta
     expect((await pending).action).toBe('installed');
     expect(install.mock.calls[0]?.[2]).toMatchObject({ namespace: mode === 'copy' ? 'acme' : 'local', enable: true });
     expect(update).not.toHaveBeenCalled();
+    expect(syncConfirmation).toHaveBeenCalledWith(expect.anything(), mode === 'copy' ? 'acme' : 'local', false);
   } else {
     expect((await pending).action).toBe('updated');
     expect(update.mock.calls[0]?.[5]).toBe('_root__helper');
@@ -554,6 +558,46 @@ it('keeps an already installed plugin enabled when its page is absent at startup
 });
 
 
+it.each([
+  ['a personal identity confirms the typed plugin id', 'personal', true, true],
+  ['a personal identity cancels the typed plugin id', 'personal', false, null],
+  ['an enterprise identity installs a local copy without the debug confirmation', 'org', true, false],
+] as const)('Forge debug identity confirmation: %s', async (_name, membershipKind, typed, recorded) => {
+  const manifest: InstalledGhost['manifest'] = { schemaVersion: 3, minCindyVersion: '0.0.0', id: 'helper', name: 'Helper',
+    version: '1.0.0', kind: 'chip', entry: 'main.js', network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity',
+      label: 'Cindy identity', source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } };
+  const local: InstalledGhost = { manifest, namespace: 'local', instanceKey: '_ns__local__helper', dir: '/plugins/_ns/local/helper',
+    enabled: true, approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' } };
+  const request = vi.fn(async () => typed);
+  const syncConfirmation = vi.fn();
+  const install = vi.fn<(...args: unknown[]) => Promise<InstalledGhost>>(async () => local);
+  const entry = forgeCallbacks({
+    getGhostManager: () => ({ list: () => [], inspect: async () => ({ manifest, canonicalManifest: manifest, packageSha256: 'a'.repeat(64), trust: { level: 'unverified' } }) }),
+    rejectReservedGhostId() {}, rejectBrokerWithoutDeclaredRedirectPort() {}, rejectUnauthorizedTokenBroker() {},
+    getAuthState: () => ({ isAuthenticated: true, user: membershipKind === 'org'
+      ? { membershipKind: 'org', orgSlug: 'acme' } : { membershipKind: 'personal', orgSlug: null } }),
+    forgeInstallOriginForMembership: () => 'agent-forge', isValidPluginNamespace: () => true, isValidNewGhostId: () => true,
+    readLocalGhostUpdateSource: () => ({ sourceChanged: false, authorizationOverrides: {} }),
+    ghostInstallApprovalToken, obtainGhostInstallConsent, findInstalledGhostForDeliveryTarget, forgeOidcInstallConfirmFacts,
+    ensureForgeOidcInstallConfirmBridge: () => ({ request }),
+    beginGhostMutation: () => () => {}, withGhostInstallLock: async (_id: string, run: () => unknown) => run(),
+    installAndDock: install, markGhostRecommendationInstalled() {}, syncForgeDebugIdentityConfirmation: syncConfirmation,
+    throwIpcError: (code: string) => { throw new Error(code); }, log: { warn() {} },
+  }).installOrUpdateLocalGhostPackageFromForge;
+  const pending = entry('/tmp/helper.cindy', { ghostId: 'helper', packageSha256: 'a'.repeat(64), mutationOwner: {},
+    consentPrompt: async () => true, namespace: 'local', installCopy: true });
+  if (recorded === null) {
+    await expect(pending).rejects.toThrow('MUTATION_CANCELLED');
+    expect(install).not.toHaveBeenCalled();
+    expect(syncConfirmation).not.toHaveBeenCalled();
+    return;
+  }
+  await expect(pending).resolves.toMatchObject({ action: 'installed' });
+  expect(request).toHaveBeenCalledTimes(membershipKind === 'personal' ? 1 : 0);
+  if (membershipKind === 'personal') expect(request.mock.calls[0]?.[0]).toMatchObject({ purpose: 'debug', hosts: ['api.example.com'] });
+  expect(syncConfirmation).toHaveBeenCalledWith(local, 'local', recorded);
+});
+
 it.each([false, true])('Forge same local instance with another copy: sourceChanged=%s', async sourceChanged => {
   const manifest: InstalledGhost['manifest'] = { schemaVersion: 3, minCindyVersion: '0.0.0', id: 'helper', name: 'Helper', version: '1.0.0', kind: 'chip', entry: 'main.js' };
   const local: InstalledGhost = { manifest, namespace: 'local', instanceKey: '_ns__local__helper', dir: '/plugins/_ns/local/helper', enabled: true,
@@ -569,6 +613,7 @@ it.each([false, true])('Forge same local instance with another copy: sourceChang
     ghostInstallApprovalToken, obtainGhostInstallConsent, forgeOidcInstallConfirmFacts: () => null,
     beginGhostMutation: () => () => {}, withGhostInstallLock: async (_id: string, run: () => unknown) => run(),
     updateLocalGhostPackageLocked: update, markGhostRecommendationInstalled() {},
+    syncForgeDebugIdentityConfirmation() {},
     throwIpcError: (code: string) => { throw new Error(code); }, log: { warn() {} },
   }).installOrUpdateLocalGhostPackageFromForge;
   await expect(entry('/tmp/helper.cindy', { ghostId: 'helper', packageSha256: 'a'.repeat(64), mutationOwner: {}, consentPrompt: prompt }))

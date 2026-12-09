@@ -125,6 +125,7 @@ export interface PluginManagementReceipt {
   consent?: {
     requestId: string;
     installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
+    pluginScope?: 'public' | 'organization';
     initiator: 'user' | 'agent';
     origin: 'market' | 'custom-market' | 'local-file' | 'forge';
     originLabel?: string;
@@ -255,6 +256,7 @@ export function parsePluginManagementReceipt(value: unknown, operationId: string
     const c = value.consent;
     if (!record(c) || !str(c.requestId) || !oneOf(c.initiator, ['user', 'agent']) || !oneOf(c.origin, ['market', 'custom-market', 'local-file', 'forge'])
       || !optionalString(c.originLabel) || (c.communityMarket !== undefined && c.communityMarket !== true)
+      || (c.pluginScope !== undefined && !oneOf(c.pluginScope, ['public', 'organization']))
       || (c.originSource !== undefined && !isPluginMarketSourceIdentity(c.originSource))
       || (c.originSourceChanged !== undefined && c.originSourceChanged !== true) || (c.purpose !== undefined && !oneOf(c.purpose, ['task-capability', 'ui-capability']))
       || (c.trust !== undefined && !oneOf(c.trust, ['unverified', 'cindy-official', 'reviewed', 'verified-publisher']))

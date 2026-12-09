@@ -9,6 +9,11 @@ import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghos
 import { loadGhostFirstPartyFactsLoader, type GhostFirstPartyFactsLoad } from '../../cindy-brain/ghostFirstPartyFacts.js';
 import { authorizeGhostTokenBroker, isTrustedPublicMarketPackage } from '../../cindy-brain/ghostFirstPartyPrivilege.js';
 import { loadConnectionAudienceResolver } from '../../cindy-brain/connectionAudienceResolver.js';
+import {
+  createDebugIdentityConfirmationStore,
+  debugIdentityConfirmationFor,
+  DEBUG_IDENTITY_CONFIRMATIONS_FILE,
+} from '../../cindy-brain/debugIdentityConfirmations.js';
 import { PluginMarketLedger } from '../../plugin-market/ledger.js';
 import { createOrganizationPrefixStore } from '../../plugin-market/organizationPrefixStore.js';
 import { installedMarketManifestIdentity } from '../../plugin-market/installedManifestIdentity.js';
@@ -55,7 +60,8 @@ const createDesktop = createGhostProductionCallbacks<Desktop>({
     'listInstalledGhostsAsync', 'listAvailableGhostsAsync', 'captureGhostMutationOwner', 'isSameAppSession',
     'getPluginMarketLedger', 'pluginMarketAuthorizationTargetFor',
     'getGhostFirstPartyFactsLoader', 'loadGhostFirstPartyFactsForGhost', 'isGhostTokenBrokerAuthorized',
-    'readInstalledGhostManifestIdentity', 'getConnectionAudienceResolver', 'resolveConnectionAudienceForGhost',
+    'readInstalledGhostManifestIdentity', 'getDebugIdentityConfirmationStore', 'getConnectionAudienceResolver',
+    'resolveConnectionAudienceForGhost',
   ],
   variables: ['ghostOwnerScope'],
   initialize: 'let pluginMarketLedgerSingleton = null; let ghostFirstPartyFactsLoaderSingleton = null; let connectionAudienceResolverSingleton = null;',
@@ -81,7 +87,7 @@ describe('plugin identity and managed Skills: desktop production functions and t
   const roots: string[] = [];
   afterAll(async () => { for (const root of roots) await fs.rm(root, { recursive: true, force: true }); });
 
-  async function setup(mode: 'cloud' | 'local', user: User | null) {
+  async function setup(mode: 'cloud' | 'local', user: User | null, options: { confirmDebug?: boolean } = {}) {
     const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-plugin-identity-')));
     roots.push(profile);
     const hostModule = (name: string) => import(/* @vite-ignore */ `../../../../../host/src/${name}`);
@@ -120,6 +126,18 @@ describe('plugin identity and managed Skills: desktop production functions and t
       if (!('ghost' in result)) throw new Error(JSON.stringify(result));
       const part = installedGhostStoragePart(result.ghost);
       parts[name] = part;
+      if ('forge' in plugin && options.confirmDebug) {
+        const snapshot = readInstalledGhostManifestSnapshot(result.ghost.dir, GHOST_INSTALL_MANIFEST_MAX_BYTES);
+        const confirmation = debugIdentityConfirmationFor({
+          approval: result.ghost.approval,
+          packageSha256: manager.approvedInstallEvidence(part)?.packageSha256,
+          rawManifestSha256: snapshot.ok ? snapshot.snapshot.rawManifestSha256 : null,
+          hosts: ['api.example.com'],
+        });
+        expect(confirmation).not.toBeNull();
+        createDebugIdentityConfirmationStore(() => ownerScopedUserDataPath('plugin-identity', DEBUG_IDENTITY_CONFIRMATIONS_FILE))
+          .record(part, confirmation!);
+      }
       if (!('market' in plugin)) continue;
       const sha256 = manager.approvedInstallEvidence(part)?.packageSha256 ?? '';
       expect(sha256).toMatch(/^[0-9a-f]{64}$/);
@@ -140,6 +158,7 @@ describe('plugin identity and managed Skills: desktop production functions and t
       getAuthState: () => ({ isAuthenticated: user !== null, user }),
       PluginMarketLedger, loadGhostFirstPartyFactsLoader, authorizeGhostTokenBroker, createOrganizationPrefixStore,
       loadConnectionAudienceResolver, readInstalledGhostManifestSnapshot, installedMarketManifestIdentity,
+      createDebugIdentityConfirmationStore, debugIdentityConfirmationFor, DEBUG_IDENTITY_CONFIRMATIONS_FILE,
       GHOST_INSTALL_MANIFEST_MAX_BYTES, deliveryNamespaceFields, parsePluginInstanceId,
       getGhostRuntime: () => ({ stop() {} }), log: { info() {}, warn() {}, error() {}, debug() {} },
     });
@@ -160,8 +179,8 @@ describe('plugin identity and managed Skills: desktop production functions and t
     return { manager, parts, desktop, host, desktopSkills };
   }
 
-  async function compare(mode: 'cloud' | 'local', user: User | null) {
-    const { manager, parts, desktop, host, desktopSkills } = await setup(mode, user);
+  async function compare(mode: 'cloud' | 'local', user: User | null, options: { confirmDebug?: boolean } = {}) {
+    const { manager, parts, desktop, host, desktopSkills } = await setup(mode, user, options);
     try {
       const summary: Record<string, unknown> = {};
       const kinds: Record<string, unknown> = {};
@@ -221,8 +240,8 @@ describe('plugin identity and managed Skills: desktop production functions and t
     });
   }, PARITY_TIMEOUT_MS);
 
-  it('with a personal account signed in', async () => {
-    const { summary, kinds, parts } = await compare('cloud', PERSONAL_USER);
+  it('with a personal account signed in and a Forge copy confirmed for debug identity', async () => {
+    const { summary, kinds, parts } = await compare('cloud', PERSONAL_USER, { confirmDebug: true });
     expect(getAppCapabilities().canUseCindyAccountServices).toBe(true);
     expect(summary).toEqual({
       thirdParty: { facts: 'ready', verified: false, broker: false, slackBroker: false, audience: false },
@@ -241,6 +260,13 @@ describe('plugin identity and managed Skills: desktop production functions and t
       debugIdentity: { kind: 'debug', audience: 'cindy:dev:debug-fixture', releaseId: undefined },
     });
     expect(parts.debugIdentity).toBe('_ns__local__debug-fixture');
+  }, PARITY_TIMEOUT_MS);
+
+  it('with a personal account signed in and a Forge copy that was never confirmed for debug identity', async () => {
+    const { summary, kinds } = await compare('cloud', PERSONAL_USER);
+    expect(summary.debugIdentity).toEqual({ facts: 'ready', verified: false, broker: false, audience: false });
+    expect(kinds.debugIdentity).toBeNull();
+    expect(kinds.publicIdentity).toEqual({ kind: 'public', audience: 'cindy:public:identity-fixture', releaseId: 'release-1' });
   }, PARITY_TIMEOUT_MS);
 
   it('with account services unavailable (local mode, nobody signed in)', async () => {

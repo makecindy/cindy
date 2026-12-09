@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { GhostManifest } from '../../../shared/ghost.js';
+import { ghostInstallApprovalToken, type GhostInstallApproval, type GhostManifest } from '../../../shared/ghost.js';
 import {
   ghostManifestDigest,
   type PluginMarketInstallationRecord,
@@ -279,7 +279,57 @@ describe('public market branch of the Connection audience resolver', () => {
 
 describe('debug branch of the Connection audience resolver', () => {
   const manifest = manifestOf();
-  const debugOptions = { readInstallOrigin: () => 'agent-forge' as const, readInstallNamespace: () => 'local' as string | null };
+  const approval: GhostInstallApproval = { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' };
+  const confirmation = {
+    approvalRevision: ghostInstallApprovalToken(approval),
+    packageSha256: PACKAGE_SHA,
+    rawManifestSha256: ghostManifestDigest(manifest),
+    hosts: ['service-a.x.test'],
+  };
+  const debugOptions = {
+    readInstallOrigin: () => 'agent-forge' as const,
+    readInstallNamespace: () => 'local' as string | null,
+    readInstallApproval: () => approval,
+    readDebugIdentityConfirmation: () => confirmation,
+  };
+
+  it('gives a Forge copy without a typed plugin id confirmation no debug identity', () => {
+    const warn = vi.fn();
+    const resolver = build(manifest, null, {
+      ...debugOptions,
+      readDebugIdentityConfirmation: () => null,
+      log: { info: vi.fn(), warn },
+    });
+    expect(resolver.resolve('_ns__local__plugin-a', personal)).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[1]).toMatchObject({
+      reason: 'membership-not-org',
+      otherReasons: expect.stringContaining('debug-confirmation-missing'),
+    });
+  });
+
+  it.each([
+    ['the manifest bytes', { readDebugIdentityConfirmation: () => ({ ...confirmation, rawManifestSha256: 'c'.repeat(64) }) }],
+    ['the identity hosts', { readDebugIdentityConfirmation: () => ({ ...confirmation, hosts: ['other.x.test'] }) }],
+    ['the package', { readApprovedPackageSha256: () => 'd'.repeat(64) }],
+    ['the install approval', { readInstallApproval: () => ({ state: 'approved' as const, revision: '22222222-2222-4222-8222-222222222222' }) }],
+    ['an unapproved install', { readInstallApproval: () => ({ state: 'legacy-unapproved' as const }) }],
+  ])('drops the confirmation after a change of %s', (_name, change) => {
+    expect(build(manifest, null, { ...debugOptions, ...change }).resolve('_ns__local__plugin-a', personal)).toBeNull();
+  });
+
+  it('drops the confirmation when the installed manifest declares other identity hosts', () => {
+    const moved = manifestOf({ hosts: ['moved.x.test'] });
+    expect(build(manifest, null, { ...debugOptions, installedManifest: moved }).resolve('_ns__local__plugin-a', personal)).toBeNull();
+  });
+
+  it('fails closed when the confirmation record cannot be read', () => {
+    const resolver = build(manifest, null, {
+      ...debugOptions,
+      readDebugIdentityConfirmation: () => { throw new Error('disk unavailable'); },
+    });
+    expect(resolver.resolve('_ns__local__plugin-a', personal)).toBeNull();
+  });
 
   it('resolves a Forge local development copy for a personal identity without releaseId', () => {
     const resolver = build(manifest, null, debugOptions);

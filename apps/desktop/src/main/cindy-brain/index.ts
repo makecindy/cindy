@@ -748,11 +748,17 @@ import { GhostInstallConsentWindowBridge } from './ghostInstallConsentWindowBrid
 import { GhostNetworkSlot } from './networkSlot.js';
 import {
   type ConnectionAudienceResolution,
+  declaredOidcTokenHosts,
   isConnectionSecretReady,
   isReservedConnectionPluginSlug,
   loadConnectionAudienceResolver,
   type ConnectionAudienceResolver,
 } from './connectionAudienceResolver.js';
+import {
+  createDebugIdentityConfirmationStore,
+  debugIdentityConfirmationFor,
+  DEBUG_IDENTITY_CONFIRMATIONS_FILE,
+} from './debugIdentityConfirmations.js';
 import {
   bindPendingMarketRecordToInspectedPackage,
   loadGhostFirstPartyFactsLoader,
@@ -4453,6 +4459,12 @@ function readInstalledGhostManifestIdentity(
   return result.ok ? installedMarketManifestIdentity(result.snapshot) : null;
 }
 
+function getDebugIdentityConfirmationStore() {
+  return createDebugIdentityConfirmationStore(
+    () => ownerScopedUserDataPath('plugin-identity', DEBUG_IDENTITY_CONFIRMATIONS_FILE),
+  );
+}
+
 function getConnectionAudienceResolver(): ConnectionAudienceResolver {
   if (!connectionAudienceResolverSingleton) {
     connectionAudienceResolverSingleton = loadConnectionAudienceResolver({
@@ -4461,6 +4473,11 @@ function getConnectionAudienceResolver(): ConnectionAudienceResolver {
         getPluginMarketLedger().lookupInstallationForOidc(pluginMarketAuthorizationTargetFor(ghostId)),
       readApprovedPackageSha256: (ghostId) =>
         getGhostManager().approvedInstallEvidence(ghostId)?.packageSha256 ?? null,
+      readInstallApproval: (ghostId) => findGhostForInstanceId(ghostId)?.approval,
+      readDebugIdentityConfirmation: (ghostId) => {
+        const ghost = findGhostForInstanceId(ghostId);
+        return ghost ? getDebugIdentityConfirmationStore().read(installedGhostStoragePart(ghost)) : null;
+      },
       readInstallOrigin: (ghostId) => getGhostManager().readEffectiveInstallOrigin(ghostId),
       readInstallNamespace: (ghostId) => getGhostManager().readDeliveryNamespace(ghostId),
       readNamespaceState: (ghostId) => getGhostManager().readNamespaceState(ghostId),
@@ -8617,6 +8634,29 @@ export async function updatePersonalLocalPlugins() {
   });
 }
 
+function syncForgeDebugIdentityConfirmation(
+  ghost: InstalledGhost,
+  namespace: string | null,
+  confirmed: boolean,
+): void {
+  if (namespace !== LOCAL_PLUGIN_NAMESPACE) return;
+  const instanceKey = installedGhostStoragePart(ghost);
+  try {
+    const store = getDebugIdentityConfirmationStore();
+    const identity = confirmed ? readInstalledGhostManifestIdentity(instanceKey) : null;
+    const confirmation = identity ? debugIdentityConfirmationFor({
+      approval: (getGhostManager().findInstalledInstance(instanceKey) ?? ghost).approval,
+      packageSha256: getGhostManager().approvedInstallEvidence(instanceKey)?.packageSha256,
+      rawManifestSha256: identity.rawManifestSha256,
+      hosts: declaredOidcTokenHosts(identity.manifest),
+    }) : null;
+    if (confirmation) store.record(instanceKey, confirmation);
+    else store.clear(instanceKey);
+  } catch {
+    log.warn('plugin debug identity confirmation unavailable', { ghostId: instanceKey });
+  }
+}
+
 export async function installOrUpdateLocalGhostPackageFromForge(
   cindyFilePath: string,
   expected: {
@@ -8709,39 +8749,41 @@ export async function installOrUpdateLocalGhostPackageFromForge(
           (installed && existingForForge && installedGhostStoragePart(installed) !== installedGhostStoragePart(existingForForge))) {
         throwIpcError('PRECONDITION_FAILED', '目标插件在确认后已变化，请重新选择');
       }
+      const debugConfirmed = confirmFacts?.purpose === 'debug';
       if (!installed) {
-        return {
-          ghost: await installAndDock(manager, cindyFilePath, {
-            ghostId: inspected.manifest.id,
-            enable: true,
-            expectedPackageSha256: expected.packageSha256,
-            consent: { decision: consent, manifest: inspected.manifest },
-            ...(installOrigin ? { installOrigin } : {}),
-            namespace: forgeNamespace,
-          }).then((ghost) => {
-            try {
-              markGhostRecommendationInstalled(installedGhostStoragePart(ghost));
-            } catch {
-              log.warn('ghost recommendation install history unavailable');
-            }
-            return ghost;
-          }),
-          action: 'installed',
-        };
+        const ghost = await installAndDock(manager, cindyFilePath, {
+          ghostId: inspected.manifest.id,
+          enable: true,
+          expectedPackageSha256: expected.packageSha256,
+          consent: { decision: consent, manifest: inspected.manifest },
+          ...(installOrigin ? { installOrigin } : {}),
+          namespace: forgeNamespace,
+        }).then((installedGhost) => {
+          try {
+            markGhostRecommendationInstalled(installedGhostStoragePart(installedGhost));
+          } catch {
+            log.warn('ghost recommendation install history unavailable');
+          }
+          return installedGhost;
+        });
+        syncForgeDebugIdentityConfirmation(ghost, forgeNamespace, debugConfirmed);
+        return { ghost, action: 'installed' };
       }
+      const ghost = await updateLocalGhostPackageLocked(
+        manager,
+        cindyFilePath,
+        inspected,
+        expected.packageSha256,
+        ghostInstallApprovalToken(installed.approval),
+        installedGhostStoragePart(installed),
+        consent,
+        installOrigin,
+        expected.isCurrent,
+        updateSource?.sourceChanged,
+      );
+      syncForgeDebugIdentityConfirmation(ghost, forgeNamespace, debugConfirmed);
       return {
-        ghost: await updateLocalGhostPackageLocked(
-          manager,
-          cindyFilePath,
-          inspected,
-          expected.packageSha256,
-          ghostInstallApprovalToken(installed.approval),
-          installedGhostStoragePart(installed),
-          consent,
-          installOrigin,
-          expected.isCurrent,
-          updateSource?.sourceChanged,
-        ),
+        ghost,
         action: 'updated',
         sourceChanged: updateSource?.sourceChanged === true,
       };

@@ -413,6 +413,27 @@ describe('obtainGhostInstallConsent', () => {
     );
   });
 
+  it('passes the market scope of a market install to the confirmation and nothing else', async () => {
+    for (const pluginScope of ['public', 'organization'] as const) {
+      const prompt = userPrompt(true);
+      await obtainGhostInstallConsent(
+        { mode: 'prompt', prompt, initiator: 'user', origin: 'market', pluginScope },
+        null,
+        manifest(['api.weather.test']),
+        reviewedDigest,
+      );
+      expect(prompt.mock.calls[0]?.[0]).toMatchObject({ origin: 'market', pluginScope, installationSource: { kind: 'market' } });
+    }
+    const forge = userPrompt(true);
+    await obtainGhostInstallConsent(
+      { mode: 'prompt', prompt: forge, initiator: 'agent', origin: 'forge', pluginScope: 'public' },
+      null,
+      manifest(['api.weather.test']),
+      reviewedDigest,
+    );
+    expect(forge.mock.calls[0]?.[0]).not.toHaveProperty('pluginScope');
+  });
+
   it('does not prompt for an update without new permissions', async () => {
     const prompt = userPrompt(true);
     await expect(

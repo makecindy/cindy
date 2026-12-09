@@ -8,7 +8,7 @@ import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { PluginPermissionList, usePluginConsentPermissionFacts, type PluginPermissionFact } from '@/features/plugin/PluginPermissionList';
 import { permissionItemIcon } from '@/features/plugin/lib/permissionItemIcon';
-import { pageBrowserFeatureLines, pageBrowserFeatureSummary, pluginIdentitySourceFromInstallation, type PluginIdentitySource } from '../../shared/ghostPermissionDetail';
+import { consentPluginIdentitySource, pageBrowserFeatureLines, pageBrowserFeatureSummary, type PluginIdentitySource } from '../../shared/ghostPermissionDetail';
 import type { GhostPermissionItem } from '../../shared/ghost';
 import {
   ghostInstallConsentOriginSourceText,
@@ -439,7 +439,7 @@ export function GhostInstallConsentHost() {
                   originSourceChanged={request.originSourceChanged === true} originSource={request.originSource}
                   runningEngineTurnCount={activeEngineTurns || undefined}
                   allowDeferAfterEngineTurns={canDeferAfterTasks}
-                  identitySource={request.trust === 'cindy-official' ? 'public' : pluginIdentitySourceFromInstallation(request.installationSource?.kind)} />
+                  identitySource={consentPluginIdentitySource(request)} />
               </>,
               maxWidth: canDeferAfterTasks ? 540 : 440,
               textClassName: GHOST_INSTALL_CONSENT_TEXT_CLASS,

@@ -1,5 +1,5 @@
 import { isValidGhostId, isValidGhostNetworkHostPattern } from '../../shared/ghost.js';
-import type { GhostManifest } from '../../shared/ghost.js';
+import type { GhostInstallApproval, GhostManifest } from '../../shared/ghost.js';
 import {
   hasDeliveryNamespace,
   LOCAL_PLUGIN_NAMESPACE,
@@ -12,6 +12,11 @@ import {
   type InstalledMarketManifestIdentity,
 } from '../plugin-market/installedManifestIdentity.js';
 import { PLUGIN_MEMBER_PUBLISHER_GHOST_ID } from '../plugin-publisher/types.js';
+import {
+  debugIdentityConfirmationFor,
+  matchesDebugIdentityConfirmation,
+  type DebugIdentityConfirmation,
+} from './debugIdentityConfirmations.js';
 
 export interface ConnectionAudienceIdentity {
   membershipId: string;
@@ -105,6 +110,8 @@ export interface LoadConnectionAudienceResolverOptions {
   ): PluginMarketInstallationRecord | MarketInstallationLookup | null;
   readApprovedPackageSha256?(ghostId: string): string | null;
   readInstallOrigin?(ghostId: string): 'manual' | 'agent-forge';
+  readInstallApproval?(ghostId: string): GhostInstallApproval | undefined;
+  readDebugIdentityConfirmation?(ghostId: string): DebugIdentityConfirmation | null;
   readInstallNamespace?(ghostId: string): string | null | undefined;
   readNamespaceState?(ghostId: string): 'confirmed' | 'pending' | 'unconfirmed' | 'unknown';
   isPendingLegacyNamespace?(ghostId: string): boolean;
@@ -407,6 +414,21 @@ export function loadConnectionAudienceResolver(
         if (typeof verified === 'string') return reject(verified);
         const allowedHosts = normalizedOidcHosts(verified.manifest);
         if (allowedHosts.length === 0) return reject('oidc-host-declaration-missing');
+        let confirmed: boolean;
+        try {
+          confirmed = matchesDebugIdentityConfirmation(
+            options.readDebugIdentityConfirmation?.(ghostId) ?? null,
+            debugIdentityConfirmationFor({
+              approval: options.readInstallApproval?.(ghostId),
+              packageSha256: options.readApprovedPackageSha256?.(ghostId),
+              rawManifestSha256: verified.rawManifestSha256,
+              hosts: allowedHosts,
+            }),
+          );
+        } catch {
+          return reject('debug-confirmation-unavailable');
+        }
+        if (!confirmed) return reject('debug-confirmation-missing');
         options.log?.info('ghost Connection audience resolved', {
           ghostId,
           pluginSlug,
@@ -425,7 +447,12 @@ export function loadConnectionAudienceResolver(
 
       const resolved = resolveOrganization() ?? resolvePublicMarket() ?? resolveDebug();
       if (resolved) return resolved;
-      for (const reason of attempts) warnRejected(reason);
+      options.log?.warn('ghost Connection audience resolution rejected', {
+        ghostId,
+        pluginSlug,
+        reason: attempts[0],
+        ...(attempts.length > 1 ? { otherReasons: attempts.slice(1).join(',') } : {}),
+      });
       return null;
     },
   };

@@ -1,4 +1,5 @@
 import type { GhostPermissionItem } from './ghost.js';
+import { LOCAL_PLUGIN_NAMESPACE } from './pluginIdentity.js';
 
 type PageFeatures = NonNullable<GhostPermissionItem['pageBrowserFeatures']>;
 type Translate = (key: string, args?: Record<string, string>) => string;
@@ -21,9 +22,32 @@ export function pageBrowserFeatureLines(pages: PageFeatures | undefined, t: Tran
 
 export type PluginIdentitySource = 'public' | 'organization';
 
-export function pluginIdentitySourceFromInstallation(kind: string | undefined): PluginIdentitySource | undefined {
+export interface PluginIdentityConsentFacts {
+  origin?: string;
+  pluginScope?: PluginIdentitySource;
+  installationSource?: { kind?: string; namespace?: string };
+  target?: { namespace: string | null } | null;
+}
+
+export function consentPluginIdentitySource(request: PluginIdentityConsentFacts): PluginIdentitySource | undefined {
+  if (request.pluginScope === 'public' || request.pluginScope === 'organization') return request.pluginScope;
+  const kind = request.installationSource?.kind;
   if (kind === 'organization') return 'organization';
-  return kind === 'official' || kind === 'market' ? 'public' : undefined;
+  if (request.origin === 'market') return undefined;
+  if (kind === 'market') return 'public';
+  return request.origin === 'forge' && request.target?.namespace === LOCAL_PLUGIN_NAMESPACE ? 'public' : undefined;
+}
+
+export function installedPluginIdentitySource(ghost: {
+  installationSource?: { kind?: string };
+  namespace?: string | null;
+  publishingSource?: { kind: string; source?: string };
+}): PluginIdentitySource | undefined {
+  const kind = ghost.installationSource?.kind;
+  if (kind === 'organization') return 'organization';
+  if (kind === 'market') return 'public';
+  return ghost.namespace === LOCAL_PLUGIN_NAMESPACE && ghost.publishingSource?.kind === 'local'
+    && ghost.publishingSource.source === 'agent-forge' ? 'public' : undefined;
 }
 
 export function permissionItemTitle(

@@ -107,11 +107,19 @@ function sourceNotice(consent: Consent, t: Translate): string | undefined {
   return undefined;
 }
 
+function identityScope(consent: Consent): "public" | "organization" | undefined {
+  if (consent.pluginScope === "public" || consent.pluginScope === "organization") return consent.pluginScope;
+  const kind = consent.installationSource?.kind;
+  if (kind === "organization") return "organization";
+  if (consent.origin === "market") return undefined;
+  return kind === "market" ? "public" : undefined;
+}
+
 function identityLabelKey(item: PluginPermissionItem, consent: Consent): string {
   if (item.labelKey !== "networkSecretOrganizationIdentity" || !item.labelArgs?.hosts) return item.labelKey;
-  const kind = consent.installationSource?.kind;
-  if (consent.trust === "cindy-official" || kind === "official" || kind === "market") return "networkSecretPublicIdentity";
-  return kind === "organization" ? "networkSecretOrganizationIdentityHosts" : "networkSecretIdentityHosts";
+  const scope = identityScope(consent);
+  return scope === "public" ? "networkSecretPublicIdentity"
+    : scope === "organization" ? "networkSecretOrganizationIdentityHosts" : "networkSecretIdentityHosts";
 }
 
 export function pluginConsentPresentation(consent: Consent, t: Translate, deviceName?: string,
