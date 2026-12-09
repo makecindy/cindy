@@ -13,6 +13,7 @@ type TextSpan = {
   from: number;
   to: number;
   chip?: PMNode;
+  prefixThrough?: number;
 };
 
 type TextProjection = { text: string; spans: TextSpan[]; end: number };
@@ -21,16 +22,21 @@ function projectText(content: Fragment): TextProjection {
   const spans: TextSpan[] = [];
   let text = '';
   let paragraphEnd: number | undefined;
-  const append = (value: string, from: number, to: number, chip?: PMNode) => {
+  const append = (value: string, from: number, to: number, chip?: PMNode): TextSpan => {
     const start = text.length;
     text += value;
-    spans.push({ start, end: text.length, from, to, chip });
+    const span = { start, end: text.length, from, to, chip };
+    spans.push(span);
+    return span;
   };
-  const visit = (node: PMNode, pos: number, prefix = '', indent = '') => {
+  const visit = (node: PMNode, pos: number, prefix = '', indent = '', firstInItem = false) => {
     if (node.type.name === 'paragraph') {
       const start = pos + 1;
       if (paragraphEnd !== undefined) append('\n', paragraphEnd, start);
-      if (prefix) append(prefix, start, start);
+      if (prefix) {
+        const span = append(prefix, start, start);
+        if (firstInItem) span.prefixThrough = start + node.content.size;
+      }
       node.forEach((child, offset) => {
         const from = start + offset;
         const chip = child.type.name === 'pastedTextChip' ? child : undefined;
@@ -46,7 +52,7 @@ function projectText(content: Fragment): TextProjection {
       const itemPrefix = `${indent}${marker}${node.attrs.separator}`;
       const itemIndent = ' '.repeat(itemPrefix.length);
       item.forEach((block, childOffset, childIndex) =>
-        visit(block, pos + 2 + offset + childOffset, childIndex === 0 ? itemPrefix : itemIndent, itemIndent));
+        visit(block, pos + 2 + offset + childOffset, childIndex === 0 ? itemPrefix : itemIndent, itemIndent, childIndex === 0));
     });
   };
   content.forEach((node, pos) => visit(node, pos));
@@ -90,7 +96,22 @@ export function locateBotGroupTextPosition(doc: PMNode, offset: number) {
 }
 
 export function botGroupClipboardText(doc: PMNode, from: number, to: number): string {
-  return botGroupEditorText(doc).slice(botGroupTextOffset(doc, from), botGroupTextOffset(doc, to));
+  if (from === to) return '';
+  const { text, spans } = projection(doc);
+  let start = botGroupTextOffset(doc, from);
+  const end = botGroupTextOffset(doc, to);
+  let copied = '';
+  for (const span of spans) {
+    if (span.from > to) break;
+    if (span.from < from || span.prefixThrough === undefined) continue;
+    if (span.from < to && span.prefixThrough <= to) {
+      if (span.from === from) start = span.start;
+    } else {
+      copied += text.slice(start, span.start);
+      start = span.end;
+    }
+  }
+  return copied + text.slice(start, end);
 }
 
 export function botGroupUnchangedChips(doc: PMNode, start: number, end: number, delta: number) {

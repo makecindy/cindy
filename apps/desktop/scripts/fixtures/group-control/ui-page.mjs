@@ -62,8 +62,12 @@ export default {
       data: { ...base, messages: 40, sendStatus: true },
     },
     'composer-lists': {
-      about: 'The group editor recognizes numbered and bulleted lists, continues them on Shift+Enter and exits on an empty item',
+      about: 'Group lists recognize markers, continue and exit on Shift+Enter, and roundtrip through plain-text copy and paste',
       data: { ...base, sidebar: false },
+    },
+    'reply-composer-lists': {
+      about: 'Topic reply lists share group list continuation and Markdown clipboard behavior',
+      data: { ...base, sidebar: false, replyComposer: true },
     },
     'human-line-breaks': {
       about: 'Send numbered multiline prose through the group composer and read it after its receipt',
@@ -555,11 +559,17 @@ export default {
       await ui.capture('share-pending');
       return;
     }
-    if (ui.case === 'composer-lists') {
+    if (ui.case === 'composer-lists' || ui.case === 'reply-composer-lists') {
       const input = page.locator('[data-bot-group-composer]').getByRole('textbox');
-      for (const [marker, tag, style, lines] of [
-        ['1. ', 'ol', 'decimal', ['第一项', '第二项']],
-        ['- ', 'ul', 'disc', ['无序第一项', '无序第二项']],
+      const copyPlainText = () => input.evaluate(async element => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const data = new DataTransfer();
+        element.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: data }));
+        return data.getData('text/plain');
+      });
+      for (const [marker, nextMarker, tag, style, lines] of [
+        ['7. ', '8. ', 'ol', 'decimal', ['第一项', '第二项']],
+        ['- ', '- ', 'ul', 'disc', ['无序第一项', '无序第二项']],
       ]) {
         await input.pressSequentially(marker);
         const items = input.locator(`${tag} > li`);
@@ -570,6 +580,22 @@ export default {
         await page.keyboard.insertText(lines[1]);
         assert.deepEqual(await items.allTextContents(), lines);
         assert.equal(await items.first().evaluate(item => getComputedStyle(item).listStyleType), style);
+        if (tag === 'ol') {
+          await input.press('Shift+ArrowLeft');
+          assert.equal(await copyPlainText(), lines[1].slice(-1));
+        }
+        await input.press('ControlOrMeta+A');
+        const copied = await copyPlainText();
+        const listText = `${marker}${lines[0]}\n${nextMarker}${lines[1]}`;
+        const previousList = tag === 'ul' ? '7. 第一项\n8. 第二项\n' : '';
+        assert.equal(copied, previousList + listText);
+        await input.evaluate((element, text) => {
+          const data = new DataTransfer();
+          data.setData('text/plain', text);
+          element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+        }, copied);
+        assert.deepEqual(await items.allTextContents(), lines);
+        if (tag === 'ol') assert.equal(await input.locator('ol').getAttribute('start'), '7');
         await input.press('Shift+Enter');
         await input.press('Shift+Enter');
         assert.equal(await items.count(), 2);

@@ -2205,6 +2205,53 @@ describe('BotGroupChatView', () => {
   });
 
   it.each([
+    ['ol', '7. ', '8. ', '8'],
+    ['ul', '- ', '- ', null],
+  ])('copies complete %s items as Markdown, but leaves partial text unmarked', async (tag, first, second, start) => {
+    const draft = `${first}first item\n${second}second item`;
+    saveDraft(botGroupAttachmentScope('g1'), { attachments: [], text: botGroupDraftDoc(draft) });
+    renderView();
+    const input = await screen.findByRole('textbox') as HTMLElement & { editor: Editor };
+    const [firstText, secondText] = Array.from(input.querySelectorAll(`${tag} > li > p`), p => p.firstChild!);
+    const { editor } = input;
+    const firstFrom = editor.view.posAtDOM(firstText, 0);
+    const secondFrom = editor.view.posAtDOM(secondText, 0);
+    const firstTo = firstFrom + 'first item'.length;
+    const secondTo = secondFrom + 'second item'.length;
+    function select(from: number, to: number) {
+      act(() => {
+        input.focus();
+        editor.commands.setTextSelection({ from, to });
+      });
+    }
+    function copy(from: number, to: number) {
+      select(from, to);
+      const formats = new Map<string, string>();
+      fireEvent.copy(input, {
+        clipboardData: { clearData: () => formats.clear(), setData: (type: string, text: string) => formats.set(type, text) },
+      });
+      return formats.get('text/plain');
+    }
+
+    expect(copy(firstFrom, firstTo)).toBe(`${first}first item`);
+    expect(copy(firstFrom, firstTo - 1)).toBe('first ite');
+    expect(copy(firstFrom + 6, firstTo)).toBe('item');
+    expect(copy(firstFrom, secondFrom)).toBe(`${first}first item\n`);
+    expect(copy(firstFrom + 6, secondTo)).toBe(`item\n${second}second item`);
+    expect(copy(firstFrom, secondTo - 1)).toBe(`${first}first item\nsecond ite`);
+    expect(copy(firstFrom, secondTo)).toBe(draft);
+    const copied = copy(secondFrom, secondTo);
+    expect(copied).toBe(`${second}second item`);
+
+    select(firstFrom, secondTo);
+    fireEvent.paste(input, { clipboardData: { items: [], getData: (type: string) => type === 'text/plain' ? copied : '' } });
+    expect(Array.from(input.querySelectorAll(`${tag} > li`), item => item.textContent)).toEqual(['second item']);
+    expect(input.querySelector(tag)?.getAttribute('start')).toBe(start);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0].text).toBe(copied));
+  });
+
+  it.each([
     ['long', 'line\n'.repeat(23) + 'last'],
     ['short', 'short text'],
   ])('tells why a %s paste past the topic reply limit does not fit', async (_kind, pasted) => {

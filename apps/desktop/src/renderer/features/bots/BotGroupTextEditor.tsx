@@ -7,7 +7,7 @@ import Text from '@tiptap/extension-text';
 import HardBreak from '@tiptap/extension-hard-break';
 import History from '@tiptap/extension-history';
 import Placeholder from '@tiptap/extension-placeholder';
-import { TextSelection } from '@tiptap/pm/state';
+import { Selection, TextSelection } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { useTranslation } from 'react-i18next';
 import {
@@ -202,6 +202,15 @@ export function BotGroupTextEditor({
             ),
           );
         else {
+          const { doc, selection, schema } = view.state;
+          if (selection.from <= Selection.atStart(doc).from && selection.to >= Selection.atEnd(doc).to) {
+            const list = botGroupListDoc(text);
+            if (list) {
+              const tr = view.state.tr.replaceWith(0, doc.content.size, schema.nodeFromJSON(list).content);
+              view.dispatch(tr.setSelection(Selection.atEnd(tr.doc)));
+              return true;
+            }
+          }
           const nodes: PMNode[] = [];
           text.split('\n').forEach((line, i) => {
             if (i) nodes.push(view.state.schema.nodes.hardBreak.create());
