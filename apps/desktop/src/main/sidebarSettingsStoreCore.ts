@@ -81,6 +81,7 @@ const stores = new Map<
   ReturnType<typeof createOverrideSettingsFile<SidebarSettingsShape>>
 >();
 const writeChains = new Map<string, Promise<unknown>>();
+let pushedHiddenProjectKeys: { scopeKey: string; projectKeys: readonly string[] } | null = null;
 
 function normalizeHiddenProjectKeys(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -201,6 +202,10 @@ function readCurrentSettings(): {
     return { settings: { ...DEFAULTS }, pinnedOrderIsAuthoritative: false };
   }
   const store = currentStore();
+  const scopeKey = activeOwnerScopeKey();
+  if (pushedHiddenProjectKeys?.scopeKey !== scopeKey) {
+    pushedHiddenProjectKeys = { scopeKey, projectKeys: store.readState().value.hiddenProjectKeys };
+  }
   store.invalidateIfChanged();
   const current = store.readState();
   return {
@@ -441,6 +446,7 @@ function broadcastHiddenProjectKeysChanged(
   ownerStamp: DataOwnerPushStamp,
   catalogChanged = true,
 ): void {
+  pushedHiddenProjectKeys = { scopeKey: activeOwnerScopeKey(), projectKeys: Array.from(projectKeys) };
   if (catalogChanged) emitProjectCatalogChanged();
   platform.broadcast(
     'sidebar-settings:hidden-project-keys-changed',
@@ -463,13 +469,12 @@ function broadcastHiddenMainViewGhostIdsChanged(
 
 export function broadcastSidebarSettingsFromFile(): void {
   if (isAppSessionBoundaryPending() || sidebarStoreAccessResult() === 'blocked') return;
-  const store = currentStore();
-  const previousHidden = store.readState().value.hiddenProjectKeys;
   const snapshot = loadSidebarSettingsSnapshot();
-  if (store.isUnreadable()) return;
+  if (currentStore().isUnreadable()) return;
   const owner = { dataOwnerId: snapshot.dataOwnerId, ownerGeneration: snapshot.ownerGeneration };
   broadcastPinnedOrderChanged(snapshot.pinnedOrder, owner);
-  const hiddenChanged = !sameStringArray(previousHidden, snapshot.hiddenProjectKeys);
+  const previous = pushedHiddenProjectKeys?.scopeKey === activeOwnerScopeKey() ? pushedHiddenProjectKeys.projectKeys : null;
+  const hiddenChanged = !previous || !sameStringArray(previous, snapshot.hiddenProjectKeys);
   broadcastHiddenProjectKeysChanged(snapshot.hiddenProjectKeys, owner, hiddenChanged);
   broadcastHiddenMainViewGhostIdsChanged(snapshot.hiddenMainViewGhostIds, owner);
 }

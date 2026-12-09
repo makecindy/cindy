@@ -11,6 +11,7 @@ import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-
 
 import { usePrActions, usePrRefsForSessions } from '@/contexts/PrRefsContext';
 import { useAllProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
+import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { useSessionDisplayRunningState } from '@/features/cc-agent/hooks/useSessionDisplayRunningState';
 import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
@@ -220,6 +221,7 @@ function buildTaskInput(
     },
     meta: {
       automatic: session.companion?.role === 'routine' || session.source === 'scheduler',
+      isRunning,
       workingPhase,
       compactDetail,
       startedAtMs,
@@ -241,10 +243,7 @@ export function classifyBotWorkspaceTasks(
   inboxContext?: BotWorkspaceInboxContext,
   options?: { groupAssistant?: boolean; nowMs?: number },
 ): BotWorkspaceTasksSummary {
-  const metaBySession = new Map<
-    Session,
-    { automatic: boolean; workingPhase: string | null; compactDetail: string | null; startedAtMs: number | null }
-  >();
+  const metaBySession = new Map<Session, ReturnType<typeof buildTaskInput>['meta']>();
   const inputs = sessions.map((session) => {
     const built = buildTaskInput(
       session,
@@ -279,7 +278,7 @@ export function classifyBotWorkspaceTasks(
       inboxSection: classified.inboxSection,
       attention,
       unreadDone: classified.unreadDone,
-      isRunning: classified.isRunning,
+      isRunning: meta.isRunning,
       automatic: meta.automatic,
       activityAt: classified.activityAtMs,
       workingPhase: meta.workingPhase,
@@ -484,6 +483,7 @@ export function useBotWorkspaceData(
   const localActivityMap = useAgentIslandActivityMap();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(rawTasks);
+  const nowMs = useTaskSnoozeClock(rawTasks);
 
   const summary = useMemo(
     () => {
@@ -497,9 +497,11 @@ export function useBotWorkspaceData(
         localRunningSnapshot,
         BOT_WORKSPACE_TASK_LIMIT,
         inboxContext,
+        { nowMs },
       );
     },
     [
+      nowMs,
       rawTasks,
       displayRunningSessionIds,
       attentionKinds,
@@ -599,6 +601,7 @@ export function useBotNestedTasksMap(
   const localActivityMap = useAgentIslandActivityMap();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(allSessions);
+  const nowMs = useTaskSnoozeClock(allSessions);
 
   return useMemo(() => {
     void remoteActivityRevision;
@@ -632,11 +635,13 @@ export function useBotNestedTasksMap(
           localRunningSnapshot,
           Infinity,
           inboxContext,
+          { nowMs },
         ),
       );
     }
     return result;
   }, [
+    nowMs,
     partnerKeys,
     allSessions,
     creators,

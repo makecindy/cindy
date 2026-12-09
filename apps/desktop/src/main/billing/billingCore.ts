@@ -87,6 +87,7 @@ export type BillingCoreDependencies = {
   getBaseUrl: () => string;
   getShareBaseUrl: () => string;
   now: () => number;
+  paymentHistoryFallbacks: Map<string, number>;
 };
 
 export type BillingServerChannel = Exclude<
@@ -313,7 +314,7 @@ export function createBillingOperations(deps: BillingCoreDependencies): {
   requestSubscriptionPortalSession: (payload?: unknown) => Promise<{ url: string }>;
 } {
   const { fetch, getBaseUrl, getShareBaseUrl, now } = deps;
-  const legacyPaymentHistoryUntil = new Map<string, number>();
+  const legacyPaymentHistoryUntil = deps.paymentHistoryFallbacks;
   const invoke = async <T>(path: string, options: Omit<ApiFetchOptions, 'baseUrl'> = {}) => {
     try {
       return await fetch<T>(path, {

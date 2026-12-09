@@ -798,6 +798,7 @@
     "taskAlreadyCreated": "Esta tarefa já existe no computador. Suas mensagens salvas serão retomadas lá."
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Escolha um modelo com janela de contexto conhecida ou configure a janela deste modelo no computador que executa a tarefa e selecione o modelo novamente. Depois, reenvie a mensagem.",
     "REMOTE_AGENT_GROUP_FULL": "Todas as contas ou computadores que podem executar esta tarefa atingiram o limite de tarefas simultâneas. Aguarde uma tarefa em andamento terminar ou aumente o limite nas configurações do provedor.",
     "SUBSCRIPTION_ACCOUNTS_FULL": "Todas as contas ou computadores que podem executar esta tarefa atingiram o limite de tarefas simultâneas. Aguarde uma tarefa em andamento terminar ou aumente o limite nas configurações do provedor.",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarefa SSH não pode trocar de Harness. Escolha um modelo no Harness atual ou crie uma nova tarefa SSH com o Harness necessário.",
@@ -1042,6 +1043,8 @@
     "restore": "Restaurar padrões"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Mudar para {{label}} e continuar",
+    "pluginSwitchUnavailable": "Este computador não está mais disponível. Tente novamente.",
     "title": "Continuar em {{label}}?",
     "body": "Para usar a cota de todas as contas de forma equilibrada, envie esta mensagem de {{label}} ({{quota}}). O contexto desta conversa será levado para o outro computador. As mensagens mais antigas podem ser condensadas e o histórico completo continuará disponível.",
     "quota": "{{left}}% restante",

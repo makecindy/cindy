@@ -1033,7 +1033,7 @@ test('Learn Device Link uses the same account routes and native-only replay hide
 test('Learn evidence honors pending, disabled, and enabled effective Maker Memory', async t => {
   const f = await fixture(t);
   const ownerRoot = path.dirname(path.dirname(f.history));
-  const shard = path.join(ownerRoot, 'maker-memory', 'scratch', 'user_release.md');
+  const shard = path.join(ownerRoot, 'user-memory', 'user_release.md');
   fs.mkdirSync(path.dirname(shard), { recursive: true });
   fs.writeFileSync(shard, 'Always check the synthetic release checklist.');
   const settings = path.join(ownerRoot, 'memory-settings.json');
@@ -1046,6 +1046,14 @@ test('Learn evidence honors pending, disabled, and enabled effective Maker Memor
   assert.equal((await f.collectProfile()).used, false);
   setMaker(true);
   assert.equal((await f.collectProfile()).used, true);
+  const legacy = path.join(ownerRoot, 'maker-memory', 'scratch', 'user_release.md');
+  fs.mkdirSync(path.dirname(legacy), { recursive: true });
+  fs.writeFileSync(legacy, 'old preference');
+  fs.writeFileSync(shard, 'updated preference');
+  assert.match((await f.collectProfile()).block, /updated preference/);
+  assert.doesNotMatch((await f.collectProfile()).block, /old preference/);
+  fs.unlinkSync(shard);
+  assert.equal((await f.collectProfile()).used, false);
 });
 
 test('an unpinned desktop receives native Learn events on initial attachment and reconnect', { timeout: 15_000 }, async t => {

@@ -1,6 +1,7 @@
 import type { SupportedLocale } from '../../shared/locale.js';
 import { groupFailureNoticeReadKey, teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
 
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { chatGroupFailure } from './chatServerErrors.js';
 
@@ -296,7 +297,7 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
         target: { kind: 'session' as const, sessionId },
       })),
     ],
-    revision: JSON.stringify([
+    revision: createHash('sha256').update(JSON.stringify([
       activity.phase,
       group.updatedAt,
       group.name,
@@ -312,7 +313,7 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       group.planningBotId,
       group.serverBacked ? null : readPosition(group.id),
       group.assistantSessionIds ?? [],
-    ]),
+    ])).digest('hex'),
   };
 }
 
@@ -598,6 +599,7 @@ export function createBotGroupRemoteResourceProvider(
           result = await execution('sendMessage')({
             groupId,
             text: input.text,
+            ...(input.title !== undefined ? { title: input.title } : {}),
             mentions: input.mentions,
             clientId: input.clientId,
             division: input.division === true,
@@ -702,7 +704,7 @@ export function createBotGroupRemoteResourceProvider(
           break;
         case 'update': {
           const patch: Record<string, unknown> = { groupId };
-          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites'] as const) {
+          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'chatMode', 'topicPostPermission'] as const) {
             if (input[key] !== undefined) patch[key] = input[key];
           }
           if (input.expectedRevision !== undefined) patch.expectedRevision = input.expectedRevision;

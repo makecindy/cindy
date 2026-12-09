@@ -1447,6 +1447,19 @@ describe('ErrorBanner OpenAI connection recovery', () => {
     expect(screen.getByText('chat.errorBanner.usageLimitAutoContinueAt')).toBeTruthy();
   });
 
+  it('does not resume the turn from retry while a plugin group switch is still continuing it', async () => {
+    let finishSwitch!: (switched: boolean) => void;
+    const onSwitch = vi.fn(() => new Promise<boolean>(resolve => { finishSwitch = resolve; }));
+    const retry = vi.fn();
+    render(<ErrorBanner error="Something went wrong" retryText="retry this turn" onRetry={retry} agentKind="acp"
+      providerGroupSwitch={{ label: 'providerGroup.pluginSwitchContinue', onSwitch }} />);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'providerGroup.pluginSwitchContinue' })));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' })));
+    await act(async () => finishSwitch(true));
+    expect(onSwitch).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
   it.each([['failed-before-switch'], [null]] as const)(
     'captures recovery clientId (%s) before awaiting model group switch',
     async (initialRecoveryId) => {

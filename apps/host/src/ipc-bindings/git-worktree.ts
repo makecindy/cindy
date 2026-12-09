@@ -200,6 +200,15 @@ function normalizePrRefs(rows: SessionPrRef[]): SessionPrRef[] {
 }
 
 export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, HostIpcBinding> {
+  return gitWorktreeAccess(deps).bindings;
+}
+
+export function gitWorktreeRepositoryAccess(deps: GitWorktreeDeps) {
+  const { withRepository, authorizeGitDir } = gitWorktreeAccess(deps);
+  return { withRepository, authorizeGitDir };
+}
+
+function gitWorktreeAccess(deps: GitWorktreeDeps) {
   const isOwnerCurrent = deps.isOwnerCurrent ?? (stamp => {
     const now = getActiveDataOwnerPushStamp();
     return now.dataOwnerId === stamp.dataOwnerId && now.ownerGeneration === stamp.ownerGeneration;
@@ -415,7 +424,7 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
     };
   }
 
-  return {
+  const bindings: Record<string, HostIpcBinding> = {
     'git-context:find-linked-worktree': (args, ctx) => read(ctx, async (admission) => {
       const body = (args[0] ?? {}) as { sessionId?: unknown };
       const sessionId = requireSessionId(body.sessionId);
@@ -593,4 +602,5 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
     'worktree:list-all': (_args, ctx) => read(ctx, (admission) =>
       deps.getWorktree().listAll(admission.owner, admission.client)),
   };
+  return { bindings, withRepository, authorizeGitDir };
 }

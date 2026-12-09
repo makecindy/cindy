@@ -2366,6 +2366,18 @@ describe('BotGroupChatView', () => {
     expect(document.querySelector('[data-bot-group-message-id="long-bot"]')?.textContent).toContain('line 23');
   });
 
+  it('restores a title-only topic draft when returning to the group', async () => {
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode: 'topic', topicPostPermission: 'all' }) });
+    const view = renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+    fireEvent.change(screen.getByTestId('bot-group-topic-title-input'), { target: { value: 'Draft headline' } });
+    view.unmount();
+    expect(getDraftPresence(botGroupAttachmentScope('g1'))).toBe(true);
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+    expect((screen.getByTestId('bot-group-topic-title-input') as HTMLInputElement).value).toBe('Draft headline');
+  });
+
   it('keeps surrounding text and restores the complete folded draft', async () => {
     const view = renderView();
     const input = await screen.findByRole('textbox') as HTMLTextAreaElement;
@@ -9018,7 +9030,7 @@ describe('sidebar topic reply navigation', () => {
     </RightSidebarHostProvider></FeatureSidebarSlotProvider></Tooltip.Provider>);
     const timeline = await screen.findByTestId('bot-group-timeline');
     const notice = await waitFor(() => {
-      const element = timeline.querySelector(`[data-render-item-key*="${id}"] p`);
+      const element = timeline.querySelector(`[data-render-item-key*="${id}"] [data-testid="bot-group-runtime-failure-notice"]`);
       expect(element).toBeTruthy();
       return element!;
     });

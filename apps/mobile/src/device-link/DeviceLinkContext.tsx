@@ -41,6 +41,7 @@ import {
   isBotGroupViewTopic,
   sharedTaskTopics,
   SHARED_TASK_CAPABILITY,
+  SHARED_TASK_EXTENDED_GUESTS_CAPABILITY,
   DeviceLinkError,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
@@ -72,9 +73,12 @@ import {
   PROVIDER_GROUP_CHANGED_CHANNEL,
   PROTOCOL_VERSION,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
+  COMPOSER_DRAFT_CHANGED_CHANNEL,
+  parseComposerDraftChangedEvent,
   parseRemoteResourceChangedPayload,
   parseRemoteVoiceCallPushPayload,
   parseRemoteTerminalPushPayload,
+  type ComposerDraftChangedEvent,
   type DeviceLinkConnectionIssue,
   type DeviceLinkStatus,
   type DeviceView,
@@ -430,6 +434,15 @@ export function subscribeRemoteProjectAliasesChanged(listener: (deviceId: string
 export function subscribeRemoteFavoritesChanged(listener: (deviceId: string) => void): () => void {
   remoteFavoritesChangedListeners.add(listener);
   return () => { remoteFavoritesChangedListeners.delete(listener); };
+}
+const remoteComposerDraftChangedListeners = new Set<
+  (deviceId: string, event: ComposerDraftChangedEvent) => void
+>();
+export function subscribeRemoteComposerDraftChanged(
+  listener: (deviceId: string, event: ComposerDraftChangedEvent) => void,
+): () => void {
+  remoteComposerDraftChangedListeners.add(listener);
+  return () => { remoteComposerDraftChangedListeners.delete(listener); };
 }
 const remoteOrcaWorkerChangedListeners = new Set<(deviceId: string, leadSessionId: string) => void>();
 export function subscribeRemoteOrcaWorkerChanged(
@@ -1485,7 +1498,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const getAccessToken = auth.getAccessToken;
     const connectionOptions: Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> = {
       getHello: () => ({
-        capabilities: [SHARED_TASK_CAPABILITY],
+        capabilities: [SHARED_TASK_CAPABILITY, SHARED_TASK_EXTENDED_GUESTS_CAPABILITY],
         deviceName: normalizeAgentNetReportedName(mobileDeviceName(), `Cindy ${Platform.OS}`),
         platform: Platform.OS,
         app: 'cindy',
@@ -2976,6 +2989,13 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
   }
   if (push.channel === 'maker:model-favorites:changed') {
     for (const listener of remoteFavoritesChangedListeners) listener(env.src);
+    return;
+  }
+  if (push.channel === COMPOSER_DRAFT_CHANGED_CHANNEL) {
+    const parsed = parseComposerDraftChangedEvent(push.payload);
+    if (parsed) {
+      for (const listener of remoteComposerDraftChangedListeners) listener(env.src, parsed);
+    }
     return;
   }
   if (push.channel === PROJECT_ALIASES_CHANGED_CHANNEL) {

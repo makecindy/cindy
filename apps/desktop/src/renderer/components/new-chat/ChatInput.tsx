@@ -142,6 +142,7 @@ import {
   hasComposerVoiceDictation,
   markComposerVoiceDictation,
   restoreRemoteOptimisticDraft,
+  setComposerDraftImeComposing,
   subscribeDraft as subscribeComposerDraft,
   registerDraftFlush,
   tiptapDocHasContent,
@@ -1938,7 +1939,12 @@ export function ChatInput({
           setMentionDragCaret(editorRef.current, null);
           return false;
         },
+        compositionstart: () => {
+          setComposerDraftImeComposing(true);
+          return false;
+        },
         compositionend: (view) => {
+          setComposerDraftImeComposing(false);
           setTimeout(() => {
             if (view.isDestroyed || view.composing) return;
             promoteTrailingPlainListParagraph(view);
@@ -2524,6 +2530,9 @@ export function ChatInput({
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
+  useEffect(() => () => {
+    setComposerDraftImeComposing(false);
+  }, []);
 
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -3709,7 +3718,7 @@ export function ChatInput({
   useEffect(() => {
     if (!editor || !storageKey) return;
     const dataOwnerAtSubscription = editorDataOwnerRef.current;
-    return subscribeComposerDraft(storageKey, () => {
+    return subscribeComposerDraft(storageKey, (source) => {
       if (!isDataOwnerIdCurrent(dataOwnerAtSubscription)) return;
       const draft = getComposerDraft(storageKey);
       if (!draft) return;
@@ -3723,14 +3732,14 @@ export function ChatInput({
         JSON.stringify(normalizedDraftText) ===
         JSON.stringify(composerDocIsEmpty(editor.state.doc) ? null : editor.getJSON());
       if (textUnchanged) {
-        if (!editor.isFocused) editor.commands.focus();
+        if (source !== 'host-sync' && !editor.isFocused) editor.commands.focus();
         return;
       }
       isRestoringRef.current = true;
       try {
         if (normalizedDraftText) {
           editor.commands.setContent(normalizedDraftText);
-          editor.commands.focus('end');
+          if (source !== 'host-sync') editor.commands.focus('end');
         } else {
           editor.commands.clearContent();
         }
@@ -5040,7 +5049,7 @@ export function ChatInput({
             historyIndexRef.current = -1;
             hydratedHistoryDocumentRef.current = null;
             draftRef.current = null;
-            if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
+            if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
             if (makeResult.kind === 'preflight') {
               const {
                 agentKind,
@@ -5117,7 +5126,7 @@ export function ChatInput({
                 { silent: true },
               );
             } else {
-              clearComposerDraft(sourceStorageKey);
+              clearComposerDraft(sourceStorageKey, { reason: 'sent' });
             }
           }
           return;
@@ -5276,11 +5285,11 @@ export function ChatInput({
                 hydratedHistoryDocumentRef.current = null;
                 draftRef.current = null;
               }
-              if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
+              if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
               return;
             }
             if (!options?.preserveNewerContent || !sourceStorageKey) {
-              if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
+              if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
               return;
             }
             const currentDraft = getComposerDraft(sourceStorageKey);
@@ -5383,7 +5392,7 @@ export function ChatInput({
           historyIndexRef.current = -1;
           hydratedHistoryDocumentRef.current = null;
           draftRef.current = null;
-          if (sourceStorageKey) clearComposerDraft(sourceStorageKey);
+          if (sourceStorageKey) clearComposerDraft(sourceStorageKey, { reason: 'sent' });
         };
         let optimisticComposerRestored = false;
         const immediateRestoreClientId =

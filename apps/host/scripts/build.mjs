@@ -17,7 +17,7 @@ import { assertWebRegion, selectReleaseRegion, validateDevelopmentEndpoints } fr
 import { redundantCopies } from '../src/release-dependency-copies.mjs';
 import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
 
-const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM } = await tsImport('./host-package-inputs.ts', import.meta.url);
+const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const host = path.join(repo, 'apps/host');
@@ -128,7 +128,7 @@ function createNodePlugins(dependencies) { return [
     builder.onResolve({ filter: /^[^./]/ }, args => {
       if (args.path.endsWith('?raw') || args.pluginData?.hostRawAsset) return;
       if (isBuiltin(args.path)) return { path: args.path, external: true };
-      if (args.path === 'electron' || args.path.startsWith('electron/')) {
+      if (isElectronPackage(args.path)) {
         throw new Error(`Node runtime imports Electron: ${path.relative(repo, args.importer)}`);
       }
       const name = packageName(args.path);

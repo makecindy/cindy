@@ -15,7 +15,7 @@ const history = vi.hoisted(() => ({
   runsScheduleId: 'schedule-a',
 }));
 vi.mock('../../hooks/useRuns', () => ({
-  useRuns: () => ({ ...history, hasLoaded: true, loading: false, error: null }),
+  useRuns: () => ({ ...history, runsItemKey: `local:${history.runsScheduleId}`, hasLoaded: true, loading: false, error: null }),
 }));
 vi.mock('../../hooks/useSessionReferences', () => ({
   useSessionReferences: () => new Map(),
@@ -42,7 +42,31 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@/lib/errorDiagnosisPrompt', () => ({
   buildErrorDiagnosisPrompt: (_t: unknown, url: string | null, source: { details: string }) => `${url ?? 'no session'}\n${source.details}`,
-  prefillErrorDiagnosisDraft: vi.fn(),
+  prefillErrorDiagnosisDraft: vi.fn((_prompt: string, target?: { deviceId?: string | null; deviceName?: string | null }) => ({
+    workspacePrompt: 'dialogue',
+    workspaceTargetRequest: {
+      requestId: 'mock-req',
+      deviceId: target?.deviceId ?? null,
+      deviceName: target?.deviceName ?? null,
+      workingDir: null,
+      explicitNoProject: true,
+    },
+  })),
+  resolveErrorDiagnosisTarget: vi.fn((target?: { deviceId?: string | null; deviceName?: string | null }) => ({
+    deviceId: target?.deviceId ?? null,
+    deviceName: target?.deviceName ?? null,
+    draftKey: target?.deviceId ? `__new_maker_draft__:device:${target.deviceId}` : '__new_maker_draft__',
+    routeState: {
+      workspacePrompt: 'dialogue',
+      workspaceTargetRequest: {
+        requestId: 'mock-req',
+        deviceId: target?.deviceId ?? null,
+        deviceName: target?.deviceName ?? null,
+        workingDir: null,
+        explicitNoProject: true,
+      },
+    },
+  })),
 }));
 afterEach(cleanup);
 
@@ -104,6 +128,24 @@ describe('RunHistoryPane diagnosis ownership', () => {
     },
   );
 
+  it('displays status-only skip guidance in history without counting it as output', () => {
+    const resultText = '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.';
+    history.runsScheduleId = 'schedule-a';
+    history.runs = [{
+      id: 'pr-check', scheduleId: 'schedule-a', status: 'skipped',
+      firedAt: 1, finishedAt: 2, readAt: 2, resultText,
+    }];
+    render(pane(schedule('schedule-a', 'target-a')));
+    expect(screen.getByText('scheduler.runs.prHookStatusOnlyRecovery')).toBeTruthy();
+    expect(screen.getByText(resultText)).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'scheduler.runs.filter.actionable' }));
+    expect(screen.queryByText(resultText)).toBeNull();
+    expect(screen.queryByText('scheduler.runs.prHookStatusOnlyRecovery')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'scheduler.runs.filter.all' }));
+    expect(screen.getByText(resultText)).toBeTruthy();
+    expect(screen.getByText('scheduler.runs.prHookStatusOnlyRecovery')).toBeTruthy();
+  });
+
   it('does not assign a later target to a run that never recorded a task', () => {
     history.runsScheduleId = 'schedule-a';
     history.runs = [{
@@ -115,6 +157,7 @@ describe('RunHistoryPane diagnosis ownership', () => {
     fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
     expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(
       expect.stringContaining('no session\nscheduleId: schedule-a\nrunId: early-run'),
+      { deviceId: null },
     );
   });
 });
@@ -191,6 +234,7 @@ describe('RunHistoryCard 前置检查结果', () => {
     });
     expect(screen.getByText(resultText, { exact: false })).toBeTruthy();
     expect(screen.getByText('scheduler.runs.queueWaitTimeoutRecovery')).toBeTruthy();
+    expect(screen.queryByText('scheduler.runs.prHookStatusOnlyRecovery')).toBeNull();
     expect(screen.getByText('scheduler.runs.status.skipped')).toBeTruthy();
     expect(screen.queryByText('chat.unreadFailedScheduleBanner.text')).toBeNull();
   });
@@ -220,7 +264,38 @@ describe('RunHistoryCard 前置检查结果', () => {
     expect(screen.queryByText('provider mismatch')).toBeNull();
     fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
     fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
-    expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(expect.stringContaining('no session\nscheduleId: schedule-1\nrunId: early-run'));
+    expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(
+      expect.stringContaining('no session\nscheduleId: schedule-1\nrunId: early-run'),
+      { deviceId: null },
+    );
+  });
+
+  it('forwards the remote device identity when diagnosing a remote automation failure', () => {
+    vi.mocked(prefillErrorDiagnosisDraft).mockClear();
+    render(
+      <MemoryRouter>
+        <RunHistoryCard
+          run={{
+            id: 'remote-run',
+            scheduleId: 'schedule-1',
+            sessionId: 'remote-session',
+            firedAt: 1,
+            finishedAt: 2,
+            status: 'failed',
+            errorMsg: 'remote execution error',
+          }}
+          agentKind="codex"
+          deviceId="remote-dev-1"
+          deviceName="Remote Box"
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(
+      expect.stringContaining('device=remote-dev-1'),
+      { deviceId: 'remote-dev-1', deviceName: 'Remote Box' },
+    );
   });
   it('通过结果显示摘要且默认折叠', () => {
     const { container } = renderRun({
@@ -386,6 +461,22 @@ describe('RunHistoryCard 费用展示', () => {
     });
 
     expect(screen.getByText('scheduler.runs.runCost')).toBeTruthy();
+  });
+
+  it('费用为零但存在真实 Token 消耗时优先显示 Token 用量', () => {
+    renderRun({
+      id: 'run-zero-cost-with-tokens',
+      scheduleId: 'schedule-1',
+      firedAt: 1,
+      finishedAt: 11,
+      status: 'success',
+      costAttribution: 'zero',
+      costUsd: 0,
+      totalTokens: 45_200,
+    });
+
+    expect(screen.getByText('scheduler.runs.runTokens')).toBeTruthy();
+    expect(screen.queryByText('scheduler.runs.runCost')).toBeNull();
   });
 
   it.each([

@@ -47,12 +47,13 @@ export interface WorktreeRuntimeLease {
 export async function acquireWorktreeRuntimeLease(
   sessionId: string,
   cwd: string,
+  assertWriteAllowed?: () => void,
 ): Promise<WorktreeRuntimeLease | null> {
   const root = managedWorktreeRoot(cwd);
   if (!root) return null;
   return withWorktreeResourceLock(root, async () => {
-    return publishRuntimeLease(sessionId, await physicalWorktreeKey(root), runtimeRoot());
-  });
+    return publishRuntimeLease(sessionId, await physicalWorktreeKey(root), runtimeRoot(), assertWriteAllowed);
+  }, undefined, assertWriteAllowed);
 }
 
 const LEASE_HEARTBEAT_MS = 5 * 60_000;
@@ -90,10 +91,17 @@ async function ownProcessIdentity(): Promise<DesktopProcessIdentity | null> {
   }
 }
 
-async function publishRuntimeLease(sessionId: string, physicalPath: string, directory: string): Promise<WorktreeRuntimeLease> {
+async function publishRuntimeLease(
+  sessionId: string,
+  physicalPath: string,
+  directory: string,
+  assertWriteAllowed?: () => void,
+): Promise<WorktreeRuntimeLease> {
+  assertWriteAllowed?.();
   await fs.mkdir(directory, { recursive: true });
   const lease = { file: leaseFile(sessionId, directory), physicalPath };
   const processIdentity = (await ownProcessIdentity()) ?? undefined;
+  assertWriteAllowed?.();
   try {
     await fs.writeFile(lease.file, JSON.stringify({
       version: 1, pid: process.pid, path: physicalPath, heartbeatMs: LEASE_HEARTBEAT_MS, processIdentity,
@@ -381,6 +389,7 @@ export async function readWorktreeRuntimePaths(): Promise<Set<string> | null> {
 
 export async function reclaimOrphanedWorktreeRuntimeLeases(
   worktreePath: string,
+  assertWriteAllowed?: () => void,
 ): Promise<number> {
   const target = await physicalWorktreeKey(worktreePath);
   let reclaimed = 0;
@@ -417,6 +426,7 @@ export async function reclaimOrphanedWorktreeRuntimeLeases(
           || (await Promise.all(childPids.map((pid) => isGitProcessTreeAlive(pid))).then((alive) => alive.some(Boolean)))) {
           continue;
         }
+        assertWriteAllowed?.();
         await fs.unlink(file);
         reclaimed += 1;
       } catch (error) {

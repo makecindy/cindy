@@ -75,6 +75,7 @@ function refreshPluginApps(
       )
         throw new Error('MCP_APP_SERVER_CHANGED');
     };
+    const ui = getPluginToolUi(ghost.manifest) ?? { resources: [], tools: {} };
     const config: AppServerConfig = {
       id: pluginAppServerId(ghost),
       url: '',
@@ -89,6 +90,11 @@ function refreshPluginApps(
         title: ghost.manifest.name,
         trust: ghost.trust?.level ?? 'unverified',
         installationSource: ghost.installationSource ?? { kind: 'unknown' },
+        assetPage(uri) {
+          const page = getPluginToolUi(ghost.manifest)?.resources.find(resource => resource.uri === uri);
+          return page?.assetRoot ? { file: page.file, assetRoot: page.assetRoot } : undefined;
+        },
+        browserFeatures: uri => ui.resources.find(page => page.uri === uri)?.browserFeatures,
         domains: pluginUiDomains(ghost.manifest),
         assertCurrent,
         createTransport: () =>
@@ -96,7 +102,7 @@ function refreshPluginApps(
             instance,
             revision,
             tools: ghost.manifest.tools ?? [],
-            ui: getPluginToolUi(ghost.manifest) ?? { resources: [], tools: {} },
+            ui,
             hosts: ghost.manifest.network?.hosts,
             assertCurrent,
             readHtml: (html) => {

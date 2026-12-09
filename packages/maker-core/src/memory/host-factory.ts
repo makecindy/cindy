@@ -21,6 +21,7 @@ export interface MakerMemoryHostContext {
   sqliteFactory: SqliteFactory;
   logger: Logger;
   botMemoryDir?(ownerRoot: string, botId: string): string;
+  isProjectlessScope?(scopeKey: string): boolean;
   projectMemoryDir?(scopeKey: string, ownerRoot: string): string | null;
   isOneShotRouteDisabled?(agent: AgentKind): Promise<boolean>;
   reviewOneShot?: MakerMemoryManagerDeps['reviewOneShot'];
@@ -63,6 +64,7 @@ export function createMakerMemoryManagerForHost(ctx: MakerMemoryHostContext): Ma
           },
         }
       : {}),
+    ...(ctx.isProjectlessScope ? { isProjectlessScope: ctx.isProjectlessScope } : {}),
     sqliteFactory: ctx.sqliteFactory,
     agents: {},
     logger: ctx.logger,

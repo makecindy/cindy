@@ -16,12 +16,26 @@ export default {
     'install-loading': { about: 'Explicit installation keeps the install spinner in both card styles.' },
     'market-detail': { about: 'Community detail explains its identity without publishing an author.' },
     'local-detail': { about: 'Installed local detail keeps a distinct source mark.' },
+    'team-added': { about: 'Marketplace plugins the organization added keep their publisher and gain the team shared mark, in market and installed cards.' },
+    'team-added-detail': { about: 'The detail header of an organization-added marketplace plugin keeps its publisher next to the team shared mark.' },
   },
   async check(page, ui) {
     assert.equal(await page.getByText('PRIVATE_AUTHOR', { exact: true }).count(), 0);
     if (ui.case.startsWith('detail-loading')) {
       await page.getByRole('heading', { level: 1, name: 'ntfy' }).waitFor();
       assert.equal(await page.locator('.plugin-detail-identity-actions > button').isDisabled(), true);
+    } else if (ui.case === 'team-added') {
+      await page.getByText('周报助手', { exact: true }).waitFor();
+      if (ui.role === 'before') return;
+      const teamShared = await ui.t('settings.ghosts.page.origin.organization');
+      assert.ok(await page.getByText(teamShared, { exact: true }).count() >= 4);
+      assert.equal(await page.getByText(await ui.t('settings.ghosts.market.publisherKind.official'), { exact: true }).count(), 4);
+      assert.equal(await page.getByText(await ui.t('settings.ghosts.market.publisherKind.community'), { exact: true }).count(), 1);
+    } else if (ui.case === 'team-added-detail') {
+      await page.getByRole('heading', { level: 1, name: '飞书' }).waitFor();
+      if (ui.role === 'before') return;
+      assert.equal(await page.getByText(await ui.t('settings.ghosts.page.origin.organization'), { exact: true }).count(), 1);
+      assert.equal(await page.getByText(await ui.t('settings.ghosts.market.publisherKind.official'), { exact: true }).count(), 1);
     } else if (ui.case === 'market-detail') {
       await page.getByText(await ui.t('settings.ghosts.market.communityDisclaimer'), { exact: true }).waitFor();
     } else if (ui.case === 'local-detail') {

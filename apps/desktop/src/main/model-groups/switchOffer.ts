@@ -48,6 +48,7 @@ export function isModelGroupRecoverySource(source: string | null | undefined): b
 
 export interface ModelGroupRecoveryRequest {
   scheduled?: boolean;
+  readOnlyLocal?: boolean;
   visited: ReadonlySet<string>;
   coolingRoutes?: readonly string[];
   accountUnavailable: boolean;
@@ -133,7 +134,8 @@ export async function computeModelGroupSwitchOffer(
         || (Boolean(unavailableDeviceId) && candidate.agentDeviceId === unavailableDeviceId)
         || (accountUnavailable && sameLocation && candidate.providerId === current.providerId && sameAccount);
       if (failed) recovery?.recordUnavailable(candidate);
-      const locationBlocked = (!!sshHostId || recovery?.scheduled === true) && !!candidate.agentDeviceId;
+      const locationBlocked = ((!!sshHostId || recovery?.scheduled === true) && !!candidate.agentDeviceId)
+        || (recovery?.readOnlyLocal === true && (!!candidate.agentDeviceId || candidate.agentKind === 'acp'));
       return locationBlocked || failed || recovery?.visited.has(key)
         ? { ...candidate, off: true }
         : candidate;

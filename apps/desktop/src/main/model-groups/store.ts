@@ -1,7 +1,10 @@
 import {
   MODEL_GROUPS_DEFAULTS,
+  findModelGroupRoute,
   normalizeModelGroupsConfig,
   type ModelGroupsConfig,
+  type ModelGroupSourceRoute,
+  type ModelGroupSourceRouteEdit,
 } from '../../shared/modelGroups.js';
 import { effectiveModelGroupsConfig, type SourceCatalog } from './sourceRoutes.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -18,6 +21,7 @@ const store = createOverrideSettingsFile<ModelGroupsConfig>({
     ...(next.routes.length > 0 ? { routes: next.routes } : {}),
     ...(next.sourceRoutes?.length ? { sourceRoutes: next.sourceRoutes } : {}),
     ...(next.hiddenAuto?.length ? { hiddenAuto: next.hiddenAuto } : {}),
+    ...(next.autoName && Object.keys(next.autoName).length > 0 ? { autoName: next.autoName } : {}),
     ...(next.autoStrategy && Object.keys(next.autoStrategy).length > 0 ? { autoStrategy: next.autoStrategy } : {}),
     ...(next.autoSwitchOff?.length ? { autoSwitchOff: next.autoSwitchOff } : {}),
     ...(next.autoSources && Object.keys(next.autoSources).length > 0 ? { autoSources: next.autoSources } : {}),
@@ -68,19 +72,48 @@ export function readModelGroupsConfigForSelected(): ModelGroupsConfig {
   return forSelected.config;
 }
 
-export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoStrategy', 'autoSwitchOff', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
+export function hasModelGroup(groupId: string): boolean {
+  return findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: groupId }) !== null;
+}
+
+export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;
 export type ModelGroupsKeptField = typeof MODEL_GROUPS_KEPT_FIELDS[number];
+
+function applySourceRouteEdits(
+  before: ModelGroupSourceRoute[],
+  next: readonly ModelGroupSourceRoute[],
+  edits: readonly ModelGroupSourceRouteEdit[],
+): ModelGroupSourceRoute[] {
+  if (!edits.length) return before;
+  const stored = new Map(before.map(route => [route.id, route]));
+  const edited = new Map(next.map(route => [route.id, route]));
+  for (const { id, change } of edits) {
+    const route = edited.get(id);
+    if (change === 'remove') {
+      stored.delete(id);
+    } else if (route && !route.auto) {
+      const original = stored.get(id);
+      if (change === 'members') stored.set(id, route);
+      else if (original) stored.set(id, { ...route, sources: original.sources });
+    }
+  }
+  return [...stored.values()];
+}
 
 export function writeModelGroupsConfig(
   config: ModelGroupsConfig,
   keep: readonly ModelGroupsKeptField[] = [],
+  sourceRouteEdits?: readonly ModelGroupSourceRouteEdit[],
 ): ModelGroupsConfig {
   const before = readStoredModelGroupsConfig();
   const pick = <K extends ModelGroupsKeptField>(key: K) => (keep.includes(key) ? before[key] : config[key]);
   store.writePatch({
     routes: config.routes.filter((route) => !route.parent),
-    sourceRoutes: (pick('sourceRoutes') ?? []).filter((route) => !route.auto),
+    sourceRoutes: sourceRouteEdits
+      ? applySourceRouteEdits(before.sourceRoutes ?? [], config.sourceRoutes ?? [], sourceRouteEdits)
+      : (pick('sourceRoutes') ?? []).filter((route) => !route.auto),
     hiddenAuto: pick('hiddenAuto') ?? [],
+    autoName: pick('autoName') ?? {},
     autoStrategy: pick('autoStrategy') ?? {},
     autoSwitchOff: pick('autoSwitchOff') ?? [],
     autoSources: pick('autoSources') ?? {},
