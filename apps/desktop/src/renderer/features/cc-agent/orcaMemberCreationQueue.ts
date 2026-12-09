@@ -1,31 +1,34 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 
 import type { CreateWorkerForm } from './CreateWorkerPopover';
-import type { WorkerInfo } from './hooks/workerProjectionStore';
 import type { OrcaMemberCreationResult } from './orcaMemberCreation';
+import {
+  readOrcaActiveTeamCreationState,
+  type OrcaActiveTeamCreationState,
+  type OrcaCreationRosterWorker,
+} from './orcaMemberCreationState';
 import { createWorkerLabel } from './workerLabel';
+
+export type { OrcaActiveTeamCreationState } from './orcaMemberCreationState';
 
 export interface OrcaQueuedMember {
   id: string;
   form: CreateWorkerForm;
 }
 
-type QueueWorker = Pick<WorkerInfo, 'workerId' | 'sessionId' | 'label' | 'status'>;
-
-export interface OrcaActiveTeamCreationState {
-  teamId: string | null;
-  hardLimit: number;
-  workers: readonly QueueWorker[];
-}
-
-type StopReason = 'owner-changed' | 'team-changed' | 'stopped';
+type StopReason = 'owner-changed' | 'team-changed' | 'device-unavailable' | 'stopped';
 type NotStartedReason = StopReason
   | 'state-unavailable'
   | 'capacity'
   | 'first-member-failed'
-  | 'first-member-uncertain'
-  | 'device-unavailable';
+  | 'first-member-uncertain';
+
+interface OrcaReconciliationMatch {
+  readonly memberId: string;
+  readonly worker: OrcaCreationRosterWorker;
+}
 
 export interface OrcaQueuedMemberProgress {
   readonly id: string;
@@ -40,35 +43,43 @@ export interface OrcaMemberCreationQueueSnapshot {
   readonly status: 'idle' | 'running' | 'finished';
   readonly leadSessionId: string | null;
   readonly members: readonly OrcaQueuedMemberProgress[];
+  readonly reconciliation: readonly OrcaReconciliationMatch[] | null;
 }
 
 type RequestMember = (request: {
   leadSessionId: string;
   form: CreateWorkerForm;
   label: string;
+  shouldProceed: () => boolean;
 }) => Promise<OrcaMemberCreationResult>;
 
-export interface OrcaMemberCreationQueueInput {
+export type OrcaMemberCreationQueueInput = {
   leadSessionId: string;
   leadDeviceId?: string;
   members: readonly OrcaQueuedMember[];
-  readActiveTeamState: (leadSessionId: string) => Promise<OrcaActiveTeamCreationState | null>;
-  enableFirst?: RequestMember;
+  readActiveTeamState?: (leadSessionId: string) => Promise<OrcaActiveTeamCreationState | null>;
   append: RequestMember;
-}
+} & ({ enableFirst: RequestMember; expectedTeamId?: never } | { enableFirst?: never; expectedTeamId: string });
 
 export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInput) {
   const owner = getDataOwnerGeneration();
   const members = input.members.map(({ id, form }) => ({ id, form: { ...form } }));
-  const devices = members.map(({ form }) => form.executionDeviceId ?? input.leadDeviceId);
+  let leadDeviceId = input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId);
+  const executionDevice = (index: number) => members[index].form.executionDeviceId ?? leadDeviceId;
   const listeners = new Set<() => void>();
+  const observedWorkerIds = new Set<string>();
   let snapshot: OrcaMemberCreationQueueSnapshot = {
     status: 'idle',
     leadSessionId: input.leadSessionId,
     members: members.map(({ id }) => ({ id, label: null, progress: { status: 'pending' } })),
+    reconciliation: null,
   };
   let active: Promise<OrcaMemberCreationQueueSnapshot> | null = null;
-  let teamId: string | null = null;
+  let reconciliation: {
+    members: readonly OrcaQueuedMemberProgress[];
+    promise: Promise<readonly OrcaReconciliationMatch[] | null>;
+  } | null = null;
+  let teamId: string | null = input.expectedTeamId ?? null;
   let stopReason: StopReason | null = null;
 
   function publish(patch: Partial<OrcaMemberCreationQueueSnapshot>) {
@@ -101,8 +112,12 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
 
   async function readState(leadSessionId: string) {
     try {
-      const state = await input.readActiveTeamState(leadSessionId);
-      return state && Number.isSafeInteger(state.hardLimit) && state.hardLimit >= 0 ? state : null;
+      const state = input.readActiveTeamState
+        ? await input.readActiveTeamState(leadSessionId)
+        : await readOrcaActiveTeamCreationState(leadSessionId, leadDeviceId ?? null);
+      if (!state || !Number.isSafeInteger(state.hardLimit) || state.hardLimit < 0) return null;
+      for (const worker of state.workers) observedWorkerIds.add(worker.workerId);
+      return state;
     } catch {
       return null;
     }
@@ -141,9 +156,14 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
 
     let result: OrcaMemberCreationResult;
     try {
-      result = await request({ leadSessionId, form: members[index].form, label: member.label });
+      result = await request({ leadSessionId, form: members[index].form, label: member.label, shouldProceed: canSend });
     } catch (cause) {
       result = { status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause } };
+    }
+    if (result.status === 'not-created' && result.error.code === 'CANCELLED') {
+      canSend();
+      updateMember(index, { progress: { status: 'not-started', reason: stopReason ?? 'stopped' } });
+      return null;
     }
     if (!isDataOwnerGenerationCurrent(owner)) {
       stop('owner-changed');
@@ -155,10 +175,9 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
 
   function availableSlots(state: OrcaActiveTeamCreationState) {
     const activeCount = state.workers.filter(worker => isActiveWorkerStatus(worker.status)).length;
-    const listed = new Set(state.workers.map(worker => worker.workerId));
     const reserved = snapshot.members.filter(({ progress }) =>
       progress.status === 'creating' || progress.status === 'uncertain'
-      || (progress.status === 'created' && !listed.has(progress.workerId))).length;
+      || (progress.status === 'created' && !observedWorkerIds.has(progress.workerId))).length;
     return state.hardLimit - activeCount - reserved;
   }
 
@@ -167,7 +186,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     let state: OrcaActiveTeamCreationState | null = initial;
     while (canSend() && snapshot.members.some(member => member.progress.status === 'pending')) {
       const hasFreeDevice = snapshot.members.some((member, i) =>
-        member.progress.status === 'pending' && !batches.has(devices[i]));
+        member.progress.status === 'pending' && !batches.has(executionDevice(i)));
       if (!hasFreeDevice) {
         await Promise.race(batches.values());
         continue;
@@ -188,7 +207,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       const selected = new Map<string | undefined, number[]>();
       for (const [i, member] of snapshot.members.entries()) {
         if (slots <= 0) break;
-        const device = devices[i];
+        const device = executionDevice(i);
         if (member.progress.status !== 'pending' || batches.has(device)) continue;
         const group = selected.get(device) ?? [];
         if (group.length >= 2) continue;
@@ -202,7 +221,20 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
           if (result?.status !== 'not-created' && result?.status !== 'uncertain') return;
           if (result.error.code === 'WORKER_LIMIT_HARD_EXCEEDED') skipPending('capacity');
           if (result.error.code === 'NOT_FOUND') stop('team-changed');
-          if (result.error.code === 'DEVICE_UNAVAILABLE') skipPending('device-unavailable', j => devices[j] === device);
+          const { ipcCode } = result.error;
+          if (ipcCode !== 'DEVICE_LINK_CONTROL_DISABLED' && ipcCode !== 'DEVICE_LINK_REMOTE_DISABLED'
+              && ipcCode !== 'DEVICE_LINK_ACCESS_REVOKED') return;
+          if (leadDeviceId) {
+            stop('device-unavailable');
+            return;
+          }
+          const affectedDevice = ipcCode === 'DEVICE_LINK_ACCESS_REVOKED'
+            ? members[i].form.agentDeviceId ?? device
+            : device;
+          if (affectedDevice) {
+            skipPending('device-unavailable', j =>
+              executionDevice(j) === affectedDevice || members[j].form.agentDeviceId === affectedDevice);
+          }
         })).then(() => { batches.delete(device); });
         batches.set(device, batch);
       }
@@ -230,7 +262,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       skipPending('state-unavailable');
       return;
     }
-    if (enableFirst ? state.teamId !== null : state.teamId === null || (teamId !== null && teamId !== state.teamId)) {
+    if (enableFirst ? state.teamId !== null : teamId === null || teamId !== state.teamId) {
       stop('team-changed');
       return;
     }
@@ -249,6 +281,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
         return;
       }
       publish({ leadSessionId: first.leadSessionId });
+      if (first.leadSessionId !== leadSessionId) leadDeviceId = getStickySessionDeviceId(first.leadSessionId);
       if (!snapshot.members.some(member => member.progress.status === 'pending')) return;
       state = await readState(first.leadSessionId);
       if (!canSend()) return;
@@ -266,6 +299,34 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     await appendPending(snapshot.leadSessionId ?? leadSessionId, state);
   }
 
+  function reconcileUncertain(): Promise<readonly OrcaReconciliationMatch[] | null> {
+    const leadSessionId = snapshot.leadSessionId;
+    if (leadSessionId === null || !isDataOwnerGenerationCurrent(owner)) return Promise.resolve(null);
+    const uncertain = snapshot.members.filter(member => member.progress.status === 'uncertain');
+    if (uncertain.length === 0) return Promise.resolve([]);
+    const inFlight = reconciliation;
+    if (inFlight) {
+      return uncertain.every(member => inFlight.members.includes(member))
+        ? inFlight.promise
+        : inFlight.promise.then(reconcileUncertain);
+    }
+
+    const promise = readState(leadSessionId).then((state) => {
+      reconciliation = null;
+      if (!isDataOwnerGenerationCurrent(owner)) return null;
+      const matches = state?.teamId && (!teamId || state.teamId === teamId)
+        ? uncertain.flatMap((member) => {
+            const worker = state.workers.find(candidate => candidate.label === member.label);
+            return worker ? [{ memberId: member.id, worker }] : [];
+          })
+        : null;
+      publish({ reconciliation: matches });
+      return matches;
+    });
+    reconciliation = { members: uncertain, promise };
+    return promise;
+  }
+
   function run(prepare?: () => void) {
     if (active) return active;
     active = Promise.resolve().then(async () => {
@@ -274,6 +335,7 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
           prepare?.();
           await runPending();
         }
+        if (snapshot.members.some(member => member.progress.status === 'uncertain')) await reconcileUncertain();
       } finally {
         publish({ status: 'finished' });
         active = null;
@@ -310,17 +372,6 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       });
     },
     stop,
-    async reconcileUncertain() {
-      const leadSessionId = snapshot.leadSessionId;
-      if (leadSessionId === null || !isDataOwnerGenerationCurrent(owner)) return null;
-      const uncertain = snapshot.members.filter(member => member.progress.status === 'uncertain');
-      if (uncertain.length === 0) return [];
-      const state = await readState(leadSessionId);
-      if (!isDataOwnerGenerationCurrent(owner) || !state?.teamId || (teamId && state.teamId !== teamId)) return null;
-      return uncertain.flatMap((member) => {
-        const worker = state.workers.find(candidate => candidate.label === member.label);
-        return worker ? [{ memberId: member.id, worker }] : [];
-      });
-    },
+    reconcileUncertain,
   };
 }
