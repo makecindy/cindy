@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync, renameSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,8 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { removeRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
 import { scanAtResourceCatalog } from '../../../desktop/src/main/maker-ipc/atResourcesCore.js';
+import { createProjectSkillPreparation } from '../../../desktop/src/main/maker-ipc/agentSkillListIpcBoundary.js';
+import { prepareAtResourceSkillLinks } from '../../../desktop/src/main/maker-ipc/atResourceSkillPreparation.js';
 import { projectSkillLinkWrites } from '../../../desktop/src/main/maker-host/projectSkillLinkWrites.js';
 import { prepareSharedProjectSkillLinks } from '../../../desktop/src/main/maker-host/shared-global-skills.js';
 import { recordProjectRoot, setProjectDirectories } from '../../../desktop/src/main/projectDirectoryStore.js';
@@ -429,6 +432,88 @@ test('guards the skill parent at publication and rolls back its own link after r
   await current.create(file, target, check);
   assert.equal(await fs.realpath(file), source);
 });
+
+for (const implementation of ['legacy', 'registered'] as const) {
+  for (const speed of ['normal', 'slow'] as const) {
+    test('overlapping @ scans share ' + implementation + ' skill preparation (' + speed + ' fs)', async t => {
+      const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-at-overlap-')));
+      t.after(() => fs.rm(root, { recursive: true, force: true }));
+      configureUserDataDir(root);
+      configureAppDataDir(root);
+      const source = path.join(root, '.claude', 'skills');
+      const adapter = path.join(root, '.agents');
+      const destination = path.join(adapter, 'skills');
+      for (const name of ['alpha', 'beta']) {
+        await fs.mkdir(path.join(source, name), { recursive: true });
+        await fs.writeFile(path.join(source, name, 'SKILL.md'), '---\nname: ' + name + '\ndescription: Fixture skill\n---\n');
+      }
+      await fs.writeFile(path.join(root, 'readme.txt'), 'fixture');
+      const identity = await captureProjectRoot(root);
+      const requests = new AsyncLocalStorage<'first' | 'second'>();
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const secondStarted = Promise.withResolvers<void>();
+      const readdir = fs.readdir;
+      const mkdir = fs.mkdir;
+      let contenders = 0;
+      t.mock.method(fs, 'readdir', async (...args: Parameters<typeof readdir>) => {
+        const entries = await readdir(...args);
+        if (args[0] === source && args[1]?.withFileTypes && requests.getStore() === 'second') {
+          return entries.filter(entry => entry.name.toString() === 'beta');
+        }
+        return entries;
+      });
+      const watched = implementation === 'legacy' ? destination : adapter;
+      t.mock.method(fs, 'mkdir', async (...args: Parameters<typeof mkdir>) => {
+        if (args[0] === watched && (implementation !== 'legacy' || contenders === 0)) {
+          contenders++;
+          if (contenders === 1) {
+            entered.resolve();
+            await resume.promise;
+            if (speed === 'slow') await new Promise<void>(resolve => setImmediate(resolve));
+          }
+        }
+        return Reflect.apply(mkdir, fs, args);
+      });
+      const legacy = createProjectSkillPreparation(async workingDir => {
+        try { return (await prepareSharedProjectSkillLinks({ workingDir })).changed; }
+        catch { return false; }
+      });
+      let firstPreparation: Promise<unknown> | undefined;
+      let secondPreparation: Promise<unknown> | undefined;
+      const scan = (request: 'first' | 'second') => requests.run(request, () =>
+        scanAtResourceCatalog('pi', { workingDir: root, query: 'readme' }, async () => [identity], check, (registered, guard) => {
+          const work = implementation === 'legacy' ? legacy('account', root)
+            : prepareAtResourceSkillLinks('account', registered, guard, check);
+          if (request === 'first') firstPreparation = work;
+          else {
+            secondPreparation = work;
+            secondStarted.resolve();
+          }
+          return work;
+        }));
+      const first = scan('first');
+      await Promise.race([entered.promise, first.then(result => assert.fail('First scan did not reach directory creation: ' + result.error))]);
+      const second = scan('second');
+      try {
+        await Promise.race([secondStarted.promise, second.then(() => assert.fail('Second scan did not reach skill preparation'))]);
+        if (firstPreparation !== secondPreparation) await second;
+      } finally {
+        resume.resolve();
+      }
+      const results = await Promise.all([first, second]);
+      for (const result of results) {
+        assert.equal(result.success, true, result.error);
+        assert.deepEqual(result.items.map(item => item.relPath), ['readme.txt']);
+      }
+      assert.equal(firstPreparation, secondPreparation);
+      assert.equal(contenders, 1);
+      for (const name of ['alpha', 'beta']) {
+        assert.equal(await fs.realpath(path.join(destination, name)), path.join(source, name));
+      }
+    });
+  }
+}
 
 for (const destinationExists of [true, false]) {
   const readOnlyDirectory = destinationExists ? 'skill directory' : 'project root with no skill destination';

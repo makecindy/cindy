@@ -881,7 +881,7 @@ import {
   readClaudeApiKey,
 } from '../maker-host/auth-adapters.js';
 import { resolveSubscriptionPoolProvider } from '../subscription-accounts/agent.js';
-import { projectSkillLinkWrites } from '../maker-host/projectSkillLinkWrites.js';
+import { prepareAtResourceSkillLinks } from './atResourceSkillPreparation.js';
 import { prepareSharedProjectSkillLinks } from '../maker-host/shared-global-skills.js';
 import {
   activeCindyBuiltInAgentSkillsAsync,
@@ -9573,11 +9573,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (isAppSessionBoundaryPending() || !isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('OWNER_CHANGED', 'Account changed');
       };
       return scanAtResourceCatalog(kind, params, listAtResourceProjectRoots, check,
-        remote ? undefined : async (root, assertCurrent) => {
-          const writes = await projectSkillLinkWrites(root, assertCurrent);
-          const result = await prepareSharedProjectSkillLinks({ workingDir: root.canonical, writes });
-          for (const warning of result.warningsToReport) log.warn('shared project skill link warning', { warning });
-        });
+        remote ? undefined : (root, assertCurrent) => prepareAtResourceSkillLinks(JSON.stringify(owner), root, assertCurrent,
+          warning => log.warn('shared project skill link warning', { warning })));
     },
   );
 
