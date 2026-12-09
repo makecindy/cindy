@@ -144,6 +144,7 @@ export function createBlobStore(ports: BlobStorePaths) {
           } else {
             await fs.writeFile(tmpPath, params.buffer!, { flag: 'wx' });
           }
+          params.assertStillValid?.();
           try {
             await fs.link(tmpPath, dest);
           } catch (err) {
