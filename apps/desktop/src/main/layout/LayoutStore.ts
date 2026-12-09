@@ -25,14 +25,28 @@ export interface LayoutMutationResult {
   persisted: boolean;
 }
 
+function fileStamp(file: string): string | null {
+  try {
+    const stat = fs.statSync(file, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch {
+    return null;
+  }
+}
+
 export class LayoutStore {
   private cached: Layout | null = null;
+  private cachedStamp: string | null = null;
 
   constructor(private readonly options: LayoutStoreOptions) {}
 
   getLayout(): Layout {
-    if (this.cached) return this.cached;
     const file = this.options.getFilePath();
+    if (this.cached) {
+      const stamp = fileStamp(file);
+      if (stamp === null || stamp === this.cachedStamp) return this.cached;
+    }
+    this.cachedStamp = fileStamp(file);
     let raw: unknown = null;
     let readError: string | null = null;
     try {
@@ -97,6 +111,7 @@ export class LayoutStore {
     try {
       fs.writeFileSync(tmp, JSON.stringify(layout, null, 2), 'utf-8');
       fs.renameSync(tmp, file);
+      this.cachedStamp = fileStamp(file);
       return true;
     } catch (err) {
       this.options.log?.warn('layout store persist failed', {

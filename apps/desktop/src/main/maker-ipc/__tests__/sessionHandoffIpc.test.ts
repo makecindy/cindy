@@ -265,7 +265,7 @@ describe('maker:session:handoff (receiving computer)', () => {
   });
   it('accepts a plain checked hand-off only with its exact text and advertises the capability', async () => {
     const s = setup();
-    expect(SESSION_HANDOFF_CAPABILITY).toEqual({ taskActionVersion: 1, plainRequestBody: 1, pluginCaller: 1, silentDelivery: 1 });
+    expect(SESSION_HANDOFF_CAPABILITY).toEqual({ taskActionVersion: 1, plainRequestBody: 1, pluginCaller: 1, silentDelivery: 1, taskActionLease: 1 });
     const source = { sessionId: 'source', clientId: 'human', plainBody: true, delegatedText: 'Fix #12 and merge it.' };
     await s.handle('device-A', { ...request, message: 'Fix #12 and merge it.', requestSource: source });
     expect(s.send).toHaveBeenCalledWith(expect.objectContaining({ message: 'Fix #12 and merge it.',
@@ -402,6 +402,47 @@ describe('maker:session:handoff (receiving computer)', () => {
         within({ controllerDeviceId: 'device-A', channel: DL_SESSION_HANDOFF_CHANNEL }),
       ).rejects.toThrow('Task visibility is not ready');
       expect(send).toHaveBeenCalledOnce();
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  it('admits a leased hand-off without calling the sender back and stops it once the sender revokes', async () => {
+    const send = vi.fn(async (): Promise<SessionHandoffSendResult> => ({
+      ok: true, agentKind: 'codex', wakeKind: 'queued', targetTitle: null, targetLastUserSendAt: null,
+    }));
+    const validate = vi.fn(async () => true);
+    registerSessionHandoffIpc({ send, validate });
+    const handler = handlers.get(DL_SESSION_HANDOFF_CHANNEL)!;
+    const within = (value: unknown) => runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'device-A', channel: DL_SESSION_HANDOFF_CHANNEL } as DeviceLinkInvokeContext,
+      () => handler({}, value),
+    );
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      const leased = (receipt: string) => ({ ...request, taskActionReceipt: receipt, taskActionLease: 1,
+        sender: { ...request.sender, replyUnavailable: true } });
+      expect(await within({ action: 'task-action-lease', renew: [], revoke: ['revoke-first'] }))
+        .toEqual({ settled: [], unknown: [] });
+      expect(await within(leased('revoke-first'))).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      expect(send).not.toHaveBeenCalled();
+      expect(await within(leased('lease-1'))).toMatchObject({ ok: true, wakeKind: 'queued' });
+      expect(await within(leased('lease-2'))).toMatchObject({ ok: true });
+      expect(validate).not.toHaveBeenCalled();
+      const [first, second] = send.mock.calls.map(call => (call as unknown as [import('../sessionHandoffIpc.js').SessionHandoffSendParams])[0]);
+      expect(first!.origin).toMatchObject({ senderSessionId: 'device-A::sender-1', replyUnavailable: true });
+      await expect(first!.taskActionDeliveryGuard!()).resolves.toBeUndefined();
+
+      expect(await within({ action: 'task-action-lease', renew: ['lease-2'], revoke: ['lease-1'] }))
+        .toEqual({ settled: [], unknown: [] });
+      await expect(first!.taskActionDeliveryGuard!()).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
+
+      await second!.taskActionDeliveryGuard!.onSettled!();
+      expect(await within({ action: 'task-action-lease', renew: ['lease-2', 'other'], revoke: [] }))
+        .toEqual({ settled: ['lease-2'], unknown: ['other'] });
+      expect(await within(leased('lease-2'))).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+      expect(send).toHaveBeenCalledTimes(2);
+      await expect(within({ action: 'task-action-lease', renew: 'lease-2' })).rejects.toThrow('Invalid task action lease ids');
     } finally {
       setRemoteBotSessionLookup(null);
     }
@@ -784,6 +825,13 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
         action: 'steer', sessionId: 's1', message: 'change direction',
         sender: { sessionId: 'lead-1', title: 'Main' }, taskActionReceipt: 'r-steer',
       };
+      await within({ action: 'task-action-lease', renew: [], revoke: ['revoked-steer', 'revoked-edit'] });
+      expect(await within({ ...steerReq, taskActionReceipt: 'revoked-steer', taskActionLease: 1 }))
+        .toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      expect(await within({ ...steerReq, action: 'queue-update', queuedMessageId: 'q-1',
+        taskActionReceipt: 'revoked-edit', taskActionLease: 1 })).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      expect(steerSession).not.toHaveBeenCalled();
+      expect(updateQueuedMessage).not.toHaveBeenCalled();
       expect(await within(steerReq)).toEqual({ ok: true, queuedMessageId: 'remote-task-action:r-steer' });
       expect(steerSession).toHaveBeenCalledWith(expect.objectContaining({
         targetSessionId: 's1',

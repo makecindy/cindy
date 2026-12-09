@@ -340,9 +340,13 @@ export async function readProviderShareQuotaAccounts(
   });
 }
 
+function readShareGroup(providerId: string) {
+  return pluginEngineKeyFromProviderId(providerId) ? null : readProviderGroup(providerId);
+}
+
 async function readGroupQuota(providerId: string) {
   const assertCurrent = captureProviderManagementScope();
-  const group = readProviderGroup(providerId);
+  const group = readShareGroup(providerId);
   if (!group) {
     const accounts = await readProviderShareQuotaAccounts(providerId);
     return { group: accounts.length > 1, partial: false, accounts };
@@ -385,7 +389,7 @@ async function readGroupQuota(providerId: string) {
     );
   }
   assertCurrent();
-  if (JSON.stringify(group) !== JSON.stringify(readProviderGroup(providerId)))
+  if (JSON.stringify(group) !== JSON.stringify(readShareGroup(providerId)))
     throwIpcError('PRECONDITION_FAILED', 'Provider group changed');
   return {
     group: true,
@@ -467,7 +471,7 @@ function sanitizeQuotaAccount(raw: ProviderShareQuotaAccount): ProviderShareQuot
 export async function readProviderShareQuota(providerId: string) {
   const scope = captureQuotaScope();
   const { assertCurrent } = scope;
-  const config = JSON.stringify(readProviderGroup(providerId));
+  const config = JSON.stringify(readShareGroup(providerId));
   const key = JSON.stringify([providerId, config]);
   const { value: result } = await quotaReader.read(
     {
@@ -488,7 +492,7 @@ export async function readProviderShareQuota(providerId: string) {
     throw error;
   });
   assertCurrent();
-  if (config !== JSON.stringify(readProviderGroup(providerId)))
+  if (config !== JSON.stringify(readShareGroup(providerId)))
     throwIpcError('PRECONDITION_FAILED', 'Provider group changed');
   return result;
 }

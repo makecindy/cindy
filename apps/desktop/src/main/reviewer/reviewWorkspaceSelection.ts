@@ -3,6 +3,7 @@ import path from 'node:path';
 import { BrowserWindow, dialog, type IpcMainInvokeEvent } from 'electron';
 
 import { t } from '../i18n.desktop.js';
+import { confirmThreeInWindow } from '../mainConfirmation.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import type { LoadedReviewEvidence } from './reviewEvidence.js';
 
@@ -24,22 +25,16 @@ export async function selectReviewWorkspace(
   assertTrustedAppRendererEvent(event);
   const parent = BrowserWindow.fromWebContents(event.sender);
   if (!parent || parent.isDestroyed()) return null;
-  const choice = await dialog.showMessageBox(parent, {
-    type: 'question',
+  const choice = await confirmThreeInWindow(parent, {
     title: t('review.workspaceSelection.title'),
     message: t('review.workspaceSelection.message'),
     detail: workingDir,
-    buttons: [
-      t('review.workspaceSelection.current'),
-      t('review.workspaceSelection.choose'),
-      t('review.workspaceSelection.cancel'),
-    ],
-    defaultId: 1,
-    cancelId: 2,
-    noLink: true,
+    confirmText: t('review.workspaceSelection.choose'),
+    tertiaryText: t('review.workspaceSelection.current'),
+    cancelText: t('review.workspaceSelection.cancel'),
   });
-  if (parent.isDestroyed() || choice.response === 2) return null;
-  if (choice.response === 0) return workingDir;
+  if (parent.isDestroyed() || choice === 'cancel') return null;
+  if (choice === 'tertiary') return workingDir;
   const picked = await dialog.showOpenDialog(parent, {
     title: t('review.workspaceSelection.title'),
     buttonLabel: t('review.workspaceSelection.open'),

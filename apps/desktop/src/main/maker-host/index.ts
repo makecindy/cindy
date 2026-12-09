@@ -12,6 +12,7 @@ import { readGeneratedImageEpoch } from '../cindy-media/generatedImageStorage';
 import { resolveHelperSurface } from '../mcp-integrations/helperSurface.js';
 import { applyBotRuntimeToolPolicy } from './botRuntimeToolPolicy.js';
 import { readAgentCapabilityCatalog, type AgentCapabilityQuery } from './agentCapabilityCatalog.js';
+import { readAcpSendToSessionHint } from './acpSendToSessionHint.js';
 import { listCindyManagedSkills, prepareCindyCodexSkills, markCindyOfficialSkills } from './managed-skills.js';
 import { scanLocalCustomizations } from '../skillhub/customizationScanHost';
 import { createCompanionImportProvider } from '../bot-import/importProvider.js';
@@ -161,9 +162,14 @@ import {
 } from '../maker-ipc/register.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
+import { readProviderGroup } from '../provider-group/store.js';
+import { readModelGroupSessionBinding } from '../model-groups/sessionBindings.js';
+import { verifiedPluginGroupMember } from '../provider-group/pluginGroupSessionEligibility.js';
+import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import { createSubscriptionFastPolicy } from './subscription-fast-policy.js';
 import { getProviderGroupGuestSwitch } from '../provider-group/guestSwitch.js';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
+import { notifyLocalProvidersChanged } from '../provider-sync/localProviderChanges.js';
 import {
   captureRemoteControlTargetAccess,
   getSelfDeviceId,
@@ -180,7 +186,12 @@ import { tryGetSharedTaskHost } from '../device-link/sharedTaskRuntime.js';
 import { runWithSharedTaskCallerGuard } from '../device-link/sharedTaskApi.js';
 import { isCrossRegionProviderShareTarget, renewCrossRegionProviderShareLink } from '../device-link/providerShareCrossRegion.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
-import { parseProviderShareAgentDeviceId, skipsReceivedShareCredentialConsent } from '../device-link/providerShareGuest.js';
+import {
+  parseProviderShareAgentDeviceId,
+  receivedShareCredentialTrustInfo,
+  skipsReceivedShareCredentialConsent,
+  trustReceivedShareCredentialConsent,
+} from '../device-link/providerShareGuest.js';
 import { t } from '../i18n.desktop.js';
 import { MACHINE_STATUS_CHANNEL } from '@cindy/device-link';
 import { invokeDeviceValue } from '../maker-ipc/orcaRemoteWorkers.js';
@@ -305,7 +316,11 @@ import { ensureCurrentAccountProviderReadiness } from './account-provider-readin
 import { ACCOUNT_PROVIDER_NOT_READY_CODE } from '../../shared/accountProviderReadiness.js';
 import { listBotImConnectionsForBot } from '../im/shared/botImConnectionStore.js';
 import { listPersonalChannelsForCompanion } from '../im/shared/personalChannelStore.js';
+import { isSharedChannelSession, noteSessionStartAccountIndex } from '../im/shared/channelSessionLanes.js';
+import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
+import { withholdAccountMemoryIndexInSharedConversation } from './shared-conversation-memory.js';
 import {
+  hasCodexUpstreamServerError,
   getRejectedCodexDownshiftModel,
   getObservedCodexUpstreamCapacity,
   subscribeCodexUpstreamCapacity,
@@ -568,6 +583,7 @@ export function refreshSelectableModelsAndBroadcast(payload: Record<string, unkn
     }
   }
   tapWindowBroadcast(MAKER_PUSH.PROVIDER_CHANGED, payload);
+  notifyLocalProvidersChanged();
   followReferenceModelPricingAfterProviderChange();
 }
 
@@ -852,6 +868,22 @@ export async function listBotRuntimeMcpServers({ agentKind, remoteHostId }: { ag
 
 function companionToolAgentKind(kind: EngineKind): AgentKind {
   return kind === 'acp' ? 'pi' : kind;
+}
+
+export async function readSessionAcpSendToSessionHint(session: Session, reviewMode?: boolean) {
+  const owner = getCurrentDbClientSnapshot();
+  return readAcpSendToSessionHint({
+    agentKind: session.agentKind,
+    providers: (_mcpProviders.pi ?? []).filter(provider => provider.name === 'cindy_helper').map(provider => ({
+      ...provider, capability: { title: provider.name, description: '', source: 'builtin' as const },
+    })),
+    context: { agentKind: 'pi', workingDir: session.workDir, sessionId: session.id,
+      sessionInstanceId: session.instanceId, remoteHostId: session.remoteHostId },
+    reviewMode,
+    hasAcceptedHelper: () => session.hasAcceptedMcpServer('cindy_helper') === true,
+    isCurrent: () => !!owner && owner === getCurrentDbClientSnapshot() && !isAppSessionBoundaryPending()
+      && _maker?.getSession(session.id) === session && !session.hasStartedClosing(),
+  });
 }
 
 function createDesktopBotCapabilityService() {
@@ -1706,6 +1738,7 @@ export function getMaker(): Maker {
         }),
       getCodexSubagentIdentity: ({ childThreadId }) =>
         getObservedCodexSubagentIdentity(childThreadId),
+      hasCodexUpstreamServerError,
       getRejectedCodexDownshiftModel,
       getObservedCodexUpstreamCapacity,
       subscribeCodexUpstreamCapacity,
@@ -1829,6 +1862,7 @@ export function getMaker(): Maker {
         } catch {
         }
       }
+      notifyLocalProvidersChanged();
       invalidatePiEnvironment();
     });
     desktopClaudeAuthAdapter.setOnInvalidatedBroadcast((reason) => {
@@ -1847,6 +1881,7 @@ export function getMaker(): Maker {
         } catch {
         }
       }
+      notifyLocalProvidersChanged();
       invalidatePiEnvironment();
     });
     void desktopCodexAuthAdapter.warmUp();
@@ -2208,12 +2243,34 @@ export function getMaker(): Maker {
           maxPages: lastPage,
           maxInputBytes: REMOTE_AGENT_PDF_MAX_BYTES,
         }),
-        isGroupAssigned: (sessionId) => readProviderGroupBinding(sessionId) !== null,
+        isGroupAssigned: (sessionId) => {
+          const binding = readProviderGroupBinding(sessionId);
+          return binding !== null && !isPluginGroupProviderId(binding.providerId);
+        },
+        isPluginGroupAssigned: async (sessionId, deviceId, providerId) => {
+          const binding = readProviderGroupBinding(sessionId);
+          if (!binding || !isPluginGroupProviderId(binding.providerId)) return false;
+          const owner = activeOwnerScopeKey();
+          const row = await getSessionRowSnapshotStrict(sessionId);
+          if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending() || row?.agentKind !== 'acp'
+            || row.providerId !== providerId || row.agentDeviceId !== deviceId || row.source !== 'desktop' || row.status !== 'active'
+            || row.orcaRole || row.orcaRemoteLead || row.remoteHostId || isSessionSharedTaskActive(sessionId)
+            || readModelGroupSessionBinding(sessionId, { repair: false })) return false;
+          const member = verifiedPluginGroupMember(binding, readProviderGroup(binding.providerId), {
+            agentKind: 'acp', providerId, agentDeviceId: deviceId,
+            model: row.model ?? null, sdkSessionId: row.sdkSessionId ?? null, remoteHostId: row.remoteHostId ?? null,
+          });
+          return member?.key === binding.memberKey;
+        },
         groupSwitch: getProviderGroupGuestSwitch(),
         isSharedProviderDevice: (deviceId) => parseProviderShareAgentDeviceId(deviceId) !== null,
         webFetch: guardedOutboundFetch,
-        sharedProviderCredentialNotice: () => t('newChat.sharedProviderCredential.description'),
+        sharedProviderCredentialNotice: (ownerName) => ownerName
+          ? t('newChat.sharedProviderCredential.descriptionWithOwner').replaceAll('{{name}}', ownerName)
+          : t('newChat.sharedProviderCredential.description'),
         skipSharedProviderCredentialConsent: skipsReceivedShareCredentialConsent,
+        sharedProviderCredentialTrustInfo: receivedShareCredentialTrustInfo,
+        trustSharedProviderCredentialConsent: trustReceivedShareCredentialConsent,
         logger: desktopMakerLogger,
       }),
       makerMemory: makerMemoryManager,
@@ -2353,6 +2410,12 @@ export function getMaker(): Maker {
             });
             if (mount) createOpts.hostSkills = [mount];
           }
+          await withholdAccountMemoryIndexInSharedConversation(sessionId, createOpts, {
+            isSharedSession: (id) => isSharedChannelSession(id) || isSessionSharedTaskActive(id),
+            noteStart: noteSessionStartAccountIndex,
+            manager: makerMemoryManager,
+            warn: (message, fields) => desktopMakerLogger.warn(message, fields),
+          });
           if (botRuntimeSnapshot?.unavailableSkills.length) {
             desktopMakerLogger.warn('Bot configured Skills unavailable for runtime', {
               botId: botRuntimeSnapshot.botId,
@@ -2863,6 +2926,7 @@ export async function broadcastCodexAuthStateChanged(): Promise<void> {
       } catch {
       }
     }
+    notifyLocalProvidersChanged();
   } catch (e) {
     desktopMakerLogger.warn('broadcastCodexAuthStateChanged: broadcast state failed', {
       error: e instanceof Error ? e.message : String(e),
@@ -2881,6 +2945,7 @@ export async function broadcastClaudeAuthStateChanged(): Promise<void> {
       } catch {
       }
     }
+    notifyLocalProvidersChanged();
   } catch (e) {
     desktopMakerLogger.warn('broadcastClaudeAuthStateChanged: broadcast state failed', {
       error: e instanceof Error ? e.message : String(e),
@@ -2896,6 +2961,7 @@ export function broadcastXaiAuthStateChanged(): void {
     } catch {
     }
   }
+  notifyLocalProvidersChanged();
 }
 
 export async function softCloseCcSessionsForHost(

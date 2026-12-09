@@ -3,6 +3,7 @@ import { AppPreferenceControl } from './components/AppPreferenceControl';
 import { AppWindowSync } from './components/layout/AppWindowSync';
 import { readLocalWorkerCreationSelection } from './state/workerCreationPrefs';
 import { useModelFavoritesHost } from './state/useModelFavoritesHost';
+import { useComposerDraftHost } from './state/useComposerDraftHost';
 import { getDataOwnerGeneration, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from './contexts/dataOwnerGeneration';
 import { RouterProvider } from 'react-router-dom';
 
@@ -50,6 +51,7 @@ import { GhostConfirmDialogHost } from '@/cindy-brain/GhostConfirmDialogHost';
 import { GhostFormDialogHost } from '@/cindy-brain/GhostFormDialogHost';
 import { PluginModelPickerHost } from '@/cindy-brain/PluginModelPickerHost';
 import { LocalAgentConfirmationHost } from '@/components/LocalAgentConfirmationHost';
+import { MainConfirmationHost } from '@/components/MainConfirmationHost';
 import { RemoteControlConsentHost } from '@/components/RemoteControlConsentHost';
 import { ForgeOidcInstallConfirmHost } from '@/cindy-brain/ForgeOidcInstallConfirmHost';
 import { GhostInstallConsentHost } from '@/cindy-brain/GhostInstallConsentHost';
@@ -179,7 +181,7 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
     permissionMode: draft.newChatDefaultPermissionMode ?? cc.permissionMode,
     fastMode: (draft.fastModeByModel[cc.model] ?? false),
     providerId: cc.providerId ?? null,
-  });
+  }, payload.ownerStamp);
   window.electronAPI.syncNewMakerDraft(payload);
 }
 
@@ -267,6 +269,7 @@ export function App() {
   }, []);
 
   useModelFavoritesHost();
+  useComposerDraftHost();
 
   useEffect(() => {
     let applyingReset = false;
@@ -501,6 +504,7 @@ export function App() {
                               <GhostFormDialogHost />
                               <PluginModelPickerHost />
                               <LocalAgentConfirmationHost />
+                              <MainConfirmationHost />
                               <RemoteControlConsentHost />
                               <ForgeOidcInstallConfirmHost />
                               <GhostInstallConsentHost />

@@ -201,6 +201,25 @@ const botCapabilities = {
   select: vi.fn(async () => ({ ok: true as const, joined: true, effective: 'next-turn' as const })),
 };
 
+it.each(['darwin', 'win32', 'linux'])('advertises input handoff only from a capable tool host (%s)', async platform => {
+  const { createXdtHelperMcpServer } = await vi.importActual<typeof import('@cindy/mcps')>('@cindy/mcps');
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const client = new Client({ name: 'handoff-list', version: '1' });
+  try {
+    Object.defineProperty(process, 'platform', { ...originalPlatform, value: platform });
+    createDesktopMcpProviders({ botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+      pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never, invokeRemote: vi.fn() });
+    const deps = mockState.capturedProvidersConfig!.xdtHelper as XdtHelperMcpDeps;
+    const server = createXdtHelperMcpServer({ inputHandoff: deps.inputHandoff }, { agentKind: 'pi', sessionId: 'task', workingDir: '/work' });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    expect((await client.listTools()).tools.some(tool => tool.name === 'request_input_handoff')).toBe(platform === 'darwin');
+  } finally {
+    Object.defineProperty(process, 'platform', originalPlatform);
+    await client.close();
+  }
+});
+
 it('records the same safe iLink rejection reason in the text result and log', async () => {
   mockState.wechat.sendText.mockRejectedValueOnce(
     new WechatIlinkError('SEND_REJECTED', 'private response detail', true, { ret: 1205 }),
@@ -389,7 +408,7 @@ function movedDelivery(remoteResults: Record<string, RemoteSessionHandoffResult>
   const deliveries: string[] = [];
   const invokeRemote = vi.fn(async (deviceId: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
     const { action, sessionId } = args[0] as { action?: string; sessionId: string };
-    if (action === 'task-action-capability') return { ok: true, result: { taskActionVersion: 1 } };
+    if (action === 'task-action-capability') return { ok: true, result: { taskActionVersion: 1, taskActionLease: 1 } };
     const address = `${deviceId}::${sessionId}`;
     deliveries.push(address);
     return { ok: true, result: remoteResults[address] };

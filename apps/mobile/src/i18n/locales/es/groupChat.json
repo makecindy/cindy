@@ -148,6 +148,16 @@
         "details": "Cuando Cindy y la conexión vuelvan a funcionar, envía el mensaje de nuevo."
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Comprueba en los ajustes del grupo en qué equipo se ejecuta el asistente.",
+        "details": "Si enviaste la solicitud, comprueba en los ajustes del grupo qué equipo elegiste para el asistente. En ese equipo, elige un modelo disponible o una ruta inteligente en Nueva tarea y vuelve a probar en un tema nuevo."
+      },
+      "unknown": {
+        "advice": "Comprueba qué miembro iba a responder.",
+        "details": "Comprueba qué miembro iba a responder y si su modelo está disponible. Después, reenvía el mensaje."
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}} no puede responder: el dispositivo del amigo ha alcanzado su límite de sesión remota.",
@@ -215,7 +225,8 @@
       "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Algunos adjuntos no llegaron a {{name}} por un fallo de descarga y por el límite de adjuntos. Vuelve a enviar los archivos necesarios para esta solicitud.",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, conecta tu Cindy para que Cindy pueda trabajar por ti (ahora no tienes ningún Cindy conectado).",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, elige un equipo para este grupo para continuar con la solicitud.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "El equipo que {{name}} eligió para este grupo está desconectado."
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "El equipo que {{name}} eligió para este grupo está desconectado.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} no puede responder aquí: su modelo actual no admite abrir el proyecto en modo de solo lectura. La persona propietaria del amigo puede cambiarlo en este grupo a un modelo de Codex, Claude Code o Pi de su equipo."
     }
   },
   "plan": {

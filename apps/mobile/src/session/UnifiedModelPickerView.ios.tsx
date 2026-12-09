@@ -736,12 +736,21 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
   );
 
   const activeFilter = searching ? "all" : p.filter;
-  const railPosition = useNativeState<string | null>(activeFilter);
+  const sources = useMemo(() => groupSourceFilters(p.filters), [p.filters]);
+  const visibleSourceIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of [...sources.pinned, ...sources.routes, ...sources.local]) ids.add(item.id);
+    for (const device of sources.devices) {
+      for (const item of device.filters) ids.add(item.id);
+    }
+    return ids;
+  }, [sources]);
+  const resolvedRailFilter = visibleSourceIds.has(activeFilter) ? activeFilter : null;
+  const railPosition = useNativeState<string | null>(resolvedRailFilter);
   useEffect(() => {
     if (!p.visible) return;
-    if (railPosition.get() !== activeFilter) railPosition.set(activeFilter);
-  }, [p.visible, activeFilter, railPosition]);
-  const sources = useMemo(() => groupSourceFilters(p.filters), [p.filters]);
+    if (railPosition.get() !== resolvedRailFilter) railPosition.set(resolvedRailFilter);
+  }, [p.visible, resolvedRailFilter, railPosition]);
   const sourceIcon = (item: SourceFilter, ink: string) =>
     item.id === "all" ? (
       <Glyph icon={LayoutGrid} size={iconSize.lg} color={ink} />
@@ -1669,8 +1678,8 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
       before += 1;
       for (const group of p.otherModels.groups) found ??= visit(group.key, group.rows);
     }
-    return !navigated && found && before >= 4 ? found : undefined;
-  }, [favoritesGroup, navigated, otherGroups, p.fallbackOption, p.modelGroups, p.otherModels?.groups, p.pluginEngines?.groups]);
+    return !navigated && p.visible && !searching && !p.queryPending && found && before >= 4 ? found : undefined;
+  }, [favoritesGroup, navigated, otherGroups, p.fallbackOption, p.modelGroups, p.otherModels?.groups, p.pluginEngines?.groups, p.queryPending, p.visible, searching]);
   const canObserveScrollPhase =
     typeof onScrollPhaseChange === "function" &&
     Platform.OS === "ios" &&
@@ -1754,7 +1763,7 @@ export const UnifiedModelPickerView = memo(function UnifiedModelPickerView(p: Un
         active: rootActive,
         header: listHeader,
         content: listContent,
-        initialScrollTargetId,
+        initialScrollTargetId: formResetEpoch === 0 ? initialScrollTargetId : undefined,
         scrollResetKey: formResetEpoch > 0 ? `form-${formResetEpoch}` : undefined,
         scrollModifiers,
       }}

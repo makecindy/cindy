@@ -756,7 +756,9 @@
     "certificateError": "Verifikasi sertifikat gagal. Periksa apakah hostname URL dasar cocok dengan sertifikat, serta rantai sertifikat dan konfigurasi kepercayaan CA organisasi kamu.",
     "networkUnreachable": "Kesalahan jaringan: layanan untuk sementara tidak dapat dijangkau.",
     "networkUnreachableRetry": "Kesalahan jaringan: layanan untuk sementara tidak dapat dijangkau. Ketuk Coba lagi untuk mencoba kembali.",
+    "upstreamServerError": "Layanan penyedia model mengembalikan galat (server_error). Balasan ini tidak selesai.",
     "upstreamStatusError": "Layanan penyedia model mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
+    "upstreamServerErrorWithProvider": "{{provider}} mengembalikan galat (server_error). Balasan ini tidak selesai.",
     "upstreamStatusErrorWithProvider": "{{provider}} mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
     "modelAccessDenied": "Akun penyedia modelmu saat ini tidak punya akses ke model ini. Ganti model atau verifikasi akses ke penyedia.",
     "modelAccessDeniedWithProvider": "Akun {{provider}}-mu tidak punya akses ke model ini. Ganti model atau periksa akses model.",
@@ -1033,6 +1035,8 @@
     "restore": "Pulihkan default"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Beralih ke {{label}} dan lanjutkan",
+    "pluginSwitchUnavailable": "Komputer ini tidak lagi tersedia. Coba lagi.",
     "title": "Lanjutkan di {{label}}?",
     "body": "Agar kuota setiap akun terpakai merata, sebaiknya pesan ini dikirim dari {{label}} ({{quota}}). Beberapa giliran obrolan terakhir dan ringkasannya ikut terbawa; detail yang lebih lama mungkin tidak tersimpan.",
     "quota": "Sisa {{left}}%",

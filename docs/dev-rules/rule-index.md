@@ -27,6 +27,7 @@
 | [通用工程规范（不可约简判断）](engineering-conventions.md) | 新增测试、设计 IPC 风格、优化读取/缓存/轮询性能或落地 i18n 术语之前 | 主题 |
 | [开发环境与依赖准备](environment-setup.md) | 首次克隆、新 worktree 安装依赖或修改依赖配置之前 | 路径 |
 | [IM 轮次与续接回传](im-turn-flow.md) | 修改 IM 任务派发、插话、轮次回传或宿主续接之前 | 路径 |
+| [交互视图工程规则](interactive-views.md) | 改动交互视图隔离、授权、跨端兼容、作者契约或共享消息投影、设备通道、安装批准、权限展示前 | 路径 |
 | [客户端日志上报与脱敏（红线）](log-upload-and-redaction.md) | 修改客户端日志采集、脱敏、上报、崩溃补传或手机诊断卡之前 | 路径 |
 | [maker-core 与 Agent 行为边界](maker-core-and-agent-behavior.md) | 修改 `packages/maker-core/**` 或进入模型 system 段的提示词之前 | 路径 |
 | [Mobile 开发与冷更边界](mobile-development.md) | 开发/调试 `apps/mobile` 或修改原生配置/插件/模块之前 | 路径 |
@@ -39,8 +40,10 @@
 | [仓库结构与核心入口速查](repo-map.md) | 首次定位模块归属、跨端入口或不确定改动影响面之前 | 主题 |
 | [服务器通道调用审查](server-channel-review.md) | 新增或修改直接/间接的服务器请求、订阅、推送、同步、轮询或重试之前 | 路径 |
 | [伙伴工具装配](../product-rules/cindy-bots-runtime.md) | 修改伙伴的 MCP 挂载、工具权限、Codex 能力路由或 IM 连接之前 | 路径 |
+| [Cindy 记忆（普通任务的长期记忆）](../product-rules/cindy-memory.md) | 改动 Cindy 记忆的作用域、索引、写入与读取工具、记忆页或保存回执前。 | 路径 |
 | [Cindy 核心产品原则](../product-rules/core-product-principles.md) | 新增或调整产品功能、判断能力应进入 Core / Skill / 插件、设计人机交互或多端体验之前 | 主题 |
 | [代输入与续接](../product-rules/input-handoff.md) | 修改代输入卡、宿主读页与执行、终端 askpass 或表单值传递之前 | 路径 |
+| [插件交互视图](../product-rules/plugin-views.md) | 为插件或自定义 MCP 页面命名、设计新能力或调整跨设备体验之前 | 路径 |
 | [区域与版本关系](../product-rules/region-and-editions.md) | 新增或修改区域分支逻辑、构建身份、端点选择、区域相关 UI 或对外 文案之前 | 路径 |
 | [Telegram 任务结果回传](../product-rules/telegram-bot-parity.md) | 修改个人或官方 Telegram 的任务回复、后台轮次回传或群聊授权之前 | 路径 |
 
@@ -61,6 +64,7 @@
 | [Electron 进程边界与 Renderer 安全](electron-security-and-process-boundaries.md) | `apps/desktop/src/preload/**`<br>`apps/desktop/src/main/security/**`<br>`apps/desktop/src/main/webview-security.ts`<br>`apps/desktop/src/main/bootstrap-electron.ts`<br>`apps/desktop/src/main/secondary-windows.ts`<br>`apps/desktop/src/main/*-window/**`<br>`apps/desktop/src/main/**/window.ts`<br>`apps/desktop/src/main/**/*Ipc.ts`<br>`apps/desktop/src/main/maker-ipc/{register,channels}.ts` |
 | [开发环境与依赖准备](environment-setup.md) | `pnpm-workspace.yaml`<br>`.npmrc`<br>`.nvmrc`<br>`scripts/ensure-deps.mjs` |
 | [IM 轮次与续接回传](im-turn-flow.md) | `apps/desktop/src/main/im/**`<br>`apps/desktop/src/main/hook-control/**`<br>`apps/desktop/src/main/maker-ipc/channelTurnSignal.ts`<br>`apps/desktop/src/main/input-handoff/**` |
+| [交互视图工程规则](interactive-views.md) | `apps/desktop/src/main/mcp-apps/**`<br>`apps/desktop/src/main/mcp-integrations/pluginAppRegistryCore.ts`<br>`apps/desktop/src/main/device-link/{sharedTaskDispatch,sharedTaskMessageOrigin}.ts`<br>`apps/desktop/src/renderer/components/chat/McpAppCard.tsx`<br>`apps/desktop/src/renderer/cindy-brain/PluginUiView.tsx`<br>`apps/mobile/src/session/{McpAppCard,McpAppViews,NativeMcpAppSurface}.tsx`<br>`apps/mobile/src/session/{mcpAppView,mcpAppNativeDocument}.ts`<br>`apps/mobile/modules/cindy-html-preview/**`<br>`apps/host/src/plugins/gateway.ts`<br>`packages/maker-shared/src/{mcpApps,mcpAppSdk,mcpAppSdkCache,mcpAppController}.ts`<br>`packages/plugin-protocol/src/{toolUi,appCsp,hostUi,manifest}.ts`<br>`packages/plugin-protocol/scripts/authorManifest.mjs`<br>`packages/plugin-protocol/author/**` |
 | [客户端日志上报与脱敏（红线）](log-upload-and-redaction.md) | `apps/desktop/src/main/log-upload/**`<br>`apps/desktop/src/main/{logger,lifecycle}.ts`<br>`apps/desktop/src/shared/{mainLogRecordFormat,logUpload,logRetention}.ts`<br>`apps/mobile/src/debug/{mobileDebugLog,mobileDebugRecord,mobileDebugFiles,diagnosticEvents}*`<br>`apps/mobile/src/session/PhoneDiagnosticCard.tsx` |
 | [maker-core 与 Agent 行为边界](maker-core-and-agent-behavior.md) | `packages/maker-core/**`<br>`apps/desktop/src/main/maker-host/*prompt*.md` |
 | [Mobile 开发与冷更边界](mobile-development.md) | `apps/mobile/**` |
@@ -72,6 +76,8 @@
 | [远程连接与手机端适配](remote-and-mobile-adaptation.md) | `packages/{device-link,remote-file-service,maker-remote-ssh}/**`<br>`apps/desktop/src/main/device-link/**`<br>`apps/mobile/src/device-link/**` |
 | [服务器通道调用审查](server-channel-review.md) | `packages/{device-link,device-link-relay,heartbeat-client}/**`<br>`apps/desktop/src/main/{heartbeatService,clientEndpointsService,serverApiClient*}.ts`<br>`apps/desktop/src/main/companion-cloud/**` |
 | [伙伴工具装配](../product-rules/cindy-bots-runtime.md) | `packages/maker-core/src/agents/codex/capability-routing.ts`<br>`apps/desktop/src/main/maker-host/**/{botMcpCatalog,botToolsetAvailability}*` |
+| [Cindy 记忆（普通任务的长期记忆）](../product-rules/cindy-memory.md) | `packages/maker-core/src/memory/**`<br>`packages/lizi-mcps/src/memory/**`<br>`apps/desktop/src/main/maker-ipc/makerMemoryEntriesService.ts`<br>`apps/desktop/src/renderer/components/memory/**` |
 | [代输入与续接](../product-rules/input-handoff.md) | `apps/desktop/src/main/input-handoff/**`<br>`apps/desktop/src/renderer/features/input-handoff/**`<br>`apps/mobile/src/inputHandoff/**`<br>`packages/device-link/src/**/inputHandoff*` |
+| [插件交互视图](../product-rules/plugin-views.md) | `apps/desktop/src/main/mcp-apps/**`<br>`packages/plugin-protocol/src/toolUi.ts`<br>`apps/desktop/src/renderer/cindy-brain/PluginUiView.tsx`<br>`apps/desktop/src/renderer/components/chat/McpAppCard.tsx`<br>`apps/mobile/src/session/McpAppCard.tsx` |
 | [区域与版本关系](../product-rules/region-and-editions.md) | `apps/desktop/src/shared/{brandRegion,regionCode}.ts`<br>`packages/maker-shared/src/brandIdentity.ts`<br>`packages/maker-shared/src/{clientEndpoints,clientEndpointSchema}.ts`<br>`config/endpoint*.json`<br>`scripts/shared/{client-endpoint-build-env.cjs,desktop-dev-region.mjs}`<br>`apps/desktop/src/main/{clientEndpointsService,regionUserData}.ts`<br>`apps/desktop/scripts/package-desktop.mjs`<br>`apps/mobile/app.config.js`<br>`apps/mobile/src/config/clientEndpointStartup.ts`<br>`apps/mobile/scripts/lib/mobile-dev-region.mjs`<br>`scripts/brand-terminology-guard.mjs` |
 | [Telegram 任务结果回传](../product-rules/telegram-bot-parity.md) | `packages/lizi-im/src/telegram/**`<br>`apps/desktop/src/main/im/telegram/**`<br>`apps/desktop/src/main/hook-control/**` |
