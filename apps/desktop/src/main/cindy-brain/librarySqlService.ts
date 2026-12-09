@@ -30,6 +30,7 @@ export class LibrarySqlService {
   private nextId = 1;
   private readonly pending = new Map<number, { resolve: (v: LibraryDbResult<Record<string, unknown>>) => void }>();
   private disposed = false;
+  private closingWorker: Worker | null = null;
   private readonly core: ReturnType<typeof createLibraryDbCore> | null;
 
   constructor(private readonly deps: LibrarySqlServiceDeps) {
@@ -81,7 +82,9 @@ export class LibrarySqlService {
   }
 
   private async call(payload: Record<string, unknown>): Promise<LibraryDbResult<Record<string, unknown>>> {
-    if (this.disposed) return { ok: false, code: 'DB_ERROR', message: '服务已 dispose' };
+    if (this.disposed || (this.closingWorker && payload.op !== 'closeAllStrict')) {
+      return { ok: false, code: 'DB_ERROR', message: '服务已 dispose' };
+    }
     if (this.core) {
       return this.callCore(payload);
     }
@@ -170,6 +173,22 @@ export class LibrarySqlService {
 
   async close(dbPath: string): Promise<void> {
     await this.call({ op: 'close', dbPath });
+  }
+
+  async disposeStrict(): Promise<void> {
+    if (this.disposed) return;
+    if (this.closingWorker && this.worker !== this.closingWorker) throw new Error('Library worker close receipt lost');
+    if (this.pending.size) throw new Error('Library database is still busy');
+    if (this.core) this.core.closeAllStrict();
+    else if (this.worker) {
+      const worker = this.worker;
+      this.closingWorker = worker;
+      const reply = await this.call({ op: 'closeAllStrict' });
+      if (!reply.ok || reply.closedAll !== true) throw new Error('Library database close was not confirmed');
+      await worker.terminate();
+      this.closingWorker = null;
+    }
+    this.disposed = true;
   }
 
   async dispose(): Promise<void> {

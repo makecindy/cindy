@@ -2951,6 +2951,23 @@ export class LibraryVault {
     });
   }
 
+  async invalidateStrict(): Promise<void> {
+    this.invalidating = true;
+    await this.runSerialized(async () => {
+      for (const stream of this.streams.values()) {
+        if (!await stream.isChainCurrent()) throw new Error('Library upload directory changed');
+        const stat = fs.lstatSync(stream.tmpAbs, { bigint: true, throwIfNoEntry: false });
+        if (stat) {
+          if (!stat.ino || !matchesStagedIdentity(stat, stream.stagedIdentity)) throw new Error('Library upload changed');
+          await fs.promises.unlink(stream.tmpAbs);
+        }
+        this.streams.delete(stream.streamId);
+        this.deps.onStreamClosed?.(stream.streamId);
+      }
+    });
+    await this.invalidate();
+  }
+
   async invalidate(checkpointAllowed = true): Promise<void> {
     this.invalidating = true;
     await this.runSerialized(async () => {

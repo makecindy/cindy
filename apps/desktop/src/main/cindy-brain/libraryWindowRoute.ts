@@ -1,0 +1,253 @@
+import { createHash, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { isDeepStrictEqual } from 'node:util';
+
+export interface LibraryDocument {
+  readonly connection: string;
+  readonly hostInstance: string;
+  readonly owner: string;
+  readonly generation: number;
+  readonly pluginId: string;
+  readonly installation: string;
+  readonly approval: string;
+  readonly libraryIdentity: string;
+  readonly libraryGeneration: number;
+  readonly document: string;
+  readonly window: string;
+}
+
+type Artifact = { file: string; identity: string };
+type WindowAction =
+  | { op: 'reveal'; relative: string; artifact: Artifact }
+  | { op: 'saveAs'; relative: string; artifact: Artifact; defaultName: string; ghostName: string }
+  | { op: 'clipboardWrite'; bytes: number; digest: string }
+  | { op: 'readonly'; root: string };
+type WindowReply = { op: 'reveal' | 'clipboardWrite' } | { op: 'readonly'; granted: boolean } |
+  { op: 'saveAs'; bytes: number } | { op: 'saveAs'; cancelled: true };
+
+export interface LibraryWindowTicket {
+  readonly requestId: string;
+  readonly document: LibraryDocument;
+}
+export interface LibraryWindowPorts {
+  assertCurrent(): void;
+  showItemInFolder(file: string): void;
+  showSaveDialog(defaultName: string, ghostName: string): Promise<string | null>;
+  writeClipboardPng(bytes: Buffer): void;
+  decodePngPixels(bytes: Buffer): Buffer;
+  readClipboardPixels(): Buffer;
+  isFocused(): boolean;
+  grantReadonly(root: string, assertCurrent: () => void): Promise<LibraryReadonlyGrant | null>;
+}
+
+export interface LibraryReadonlyGrant {
+  isGranted(): boolean;
+  revoke(): void;
+}
+
+const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+
+function fileIdentity(stat: fs.BigIntStats): string {
+  if (!stat.isFile() || stat.ino === 0n) throw new Error('Library file identity unavailable');
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('/');
+}
+
+function checkArtifact({ file, identity }: Artifact) {
+  if (!path.isAbsolute(file) || fs.realpathSync.native(file) !== file ||
+      fileIdentity(fs.lstatSync(file, { bigint: true })) !== identity) throw new Error('Library file changed');
+}
+
+async function exportFile(artifact: Artifact, destination: string, assertCurrent: () => void) {
+  checkArtifact(artifact);
+  const parent = path.dirname(destination);
+  const parentIdentity = fs.statSync(parent, { bigint: true });
+  const sameParent = () => {
+    const current = fs.statSync(parent, { bigint: true });
+    return parentIdentity.ino !== 0n && current.ino === parentIdentity.ino && current.dev === parentIdentity.dev;
+  };
+  const temporary = path.join(parent, '.cindy-saveas-' + randomUUID() + '.tmp');
+  const source = await fs.promises.open(artifact.file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  try {
+    const before = await source.stat({ bigint: true });
+    if (fileIdentity(before) !== artifact.identity) throw new Error('Library export source changed');
+    assertCurrent();
+    const output = await fs.promises.open(temporary, 'wx', 0o600);
+    const owned = await output.stat({ bigint: true });
+    const ownsTemporary = () => {
+      const current = fs.lstatSync(temporary, { bigint: true, throwIfNoEntry: false });
+      return sameParent() && current?.isFile() && owned.ino !== 0n &&
+        current.dev === owned.dev && current.ino === owned.ino && current.nlink === 1n;
+    };
+    let published = false;
+    try {
+      try {
+        await pipeline(source.createReadStream(), output.createWriteStream());
+      } finally {
+        await output.close();
+      }
+      checkArtifact(artifact);
+      if (!ownsTemporary()) throw new Error('Library export destination changed');
+      assertCurrent();
+      fs.renameSync(temporary, destination);
+      published = true;
+      return Number(before.size);
+    } finally {
+      if (!published && ownsTemporary()) fs.unlinkSync(temporary);
+    }
+  } finally {
+    await source.close();
+  }
+}
+
+export class DesktopLibraryWindows {
+  private grant: { document: LibraryDocument; handle: LibraryReadonlyGrant } | undefined;
+  private latestGrant: symbol | undefined;
+
+  invalidateInstallation(pluginId: string) {
+    for (const { document } of this.pending.values()) {
+      if (document.pluginId === pluginId) this.invalidateDocument(document);
+    }
+    if (this.grant?.document.pluginId === pluginId) this.invalidateDocument(this.grant.document);
+  }
+
+  invalidateDocument(document: LibraryDocument) {
+    for (const [id, entry] of this.pending) {
+      if (isDeepStrictEqual(entry.document, document)) this.pending.delete(id);
+    }
+    if (this.grant && isDeepStrictEqual(this.grant.document, document)) {
+      this.grant.handle.revoke();
+      this.grant = undefined;
+    }
+  }
+
+  private readonly pending = new Map<string, {
+    document: LibraryDocument;
+    request: { op?: unknown; path?: unknown; content?: unknown };
+    ports: LibraryWindowPorts;
+    consumed: boolean;
+  }>();
+
+  async request<T>(document: LibraryDocument, request: { op?: unknown; path?: unknown; content?: unknown },
+    ports: LibraryWindowPorts, send: (ticket: LibraryWindowTicket) => Promise<T>): Promise<T> {
+    ports.assertCurrent();
+    const requestId = randomUUID();
+    const binding = { ...document };
+    this.pending.set(requestId, { document: binding, ports, request: { ...request }, consumed: false });
+    try {
+      const reply = await send({ requestId, document: { ...binding } });
+      ports.assertCurrent();
+      return reply;
+    } finally {
+      this.pending.delete(requestId);
+    }
+  }
+
+  async deliver(ticket: LibraryWindowTicket, action: WindowAction): Promise<WindowReply> {
+    const entry = this.pending.get(ticket.requestId);
+    if (!entry || entry.consumed || !isDeepStrictEqual(entry.document, ticket.document)) {
+      throw new Error('Library window request expired');
+    }
+    const { request, ports } = entry;
+    const assertCurrent = () => {
+      if (this.pending.get(ticket.requestId) !== entry) throw new Error('Library window document expired');
+      ports.assertCurrent();
+    };
+    assertCurrent();
+    entry.consumed = true;
+    if (action.op === 'readonly') {
+      if (request.op !== 'open' && request.op !== 'status') throw new Error('Unexpected library grant');
+      if (!ports.isFocused()) {
+        if (this.grant && isDeepStrictEqual(this.grant.document, entry.document)) {
+          this.grant.handle.revoke();
+          this.grant = undefined;
+        }
+        return { op: 'readonly', granted: false };
+      }
+      const attempt = Symbol();
+      this.latestGrant = attempt;
+      this.grant?.handle.revoke();
+      this.grant = undefined;
+      const check = () => {
+        assertCurrent();
+        if (this.latestGrant !== attempt || !ports.isFocused()) throw new Error('Library focus changed');
+      };
+      const handle = await ports.grantReadonly(action.root, check);
+      try {
+        check();
+        if (!handle?.isGranted()) {
+          handle?.revoke();
+          return { op: 'readonly', granted: false };
+        }
+        this.grant = { document: entry.document, handle };
+        return { op: 'readonly', granted: true };
+      } catch (error) {
+        handle?.revoke();
+        throw error;
+      }
+    }
+    if (request.op !== action.op) throw new Error('Library window action changed');
+    if (action.op === 'clipboardWrite') {
+      if (typeof request.content !== 'string') throw new Error('Missing original library PNG');
+      const bytes = Buffer.from(request.content, 'base64');
+      if (bytes.length !== action.bytes || hash(bytes) !== action.digest) throw new Error('Library PNG changed');
+      const pixels = ports.decodePngPixels(bytes);
+      if (!pixels.length) throw new Error('Invalid library PNG');
+      assertCurrent();
+      ports.writeClipboardPng(bytes);
+      if (!pixels.equals(ports.readClipboardPixels())) throw new Error('Clipboard confirmation failed');
+      return { op: 'clipboardWrite' };
+    }
+    if (request.path !== action.relative) throw new Error('Library window path changed');
+    checkArtifact(action.artifact);
+    assertCurrent();
+    if (action.op === 'reveal') {
+      ports.showItemInFolder(action.artifact.file);
+      return { op: 'reveal' };
+    }
+    const destination = await ports.showSaveDialog(action.defaultName, action.ghostName);
+    assertCurrent();
+    if (destination === null) return { op: 'saveAs', cancelled: true };
+    return { op: 'saveAs', bytes: await exportFile(action.artifact, destination, assertCurrent) };
+  }
+}
+
+export function authorizeLibraryWindow(ticket: LibraryWindowTicket, assertCurrent: (document: LibraryDocument) => void,
+  deliver: (ticket: LibraryWindowTicket, action: WindowAction) => Promise<WindowReply>) {
+  const captured = { requestId: ticket.requestId, document: { ...ticket.document } };
+  const route = async (action: WindowAction) => {
+    assertCurrent(captured.document);
+    const reply = await deliver(captured, action);
+    assertCurrent(captured.document);
+    if (reply.op !== action.op) throw new Error('Invalid library window receipt');
+    return reply;
+  };
+  const artifact = (file: string): Artifact => ({ file, identity: fileIdentity(fs.lstatSync(file, { bigint: true })) });
+  return {
+    assertTarget(owner: string | null, pluginId: string, installation: string, approval: string, identity: string, generation: number) {
+      const doc = captured.document;
+      assertCurrent(doc);
+      if (doc.owner !== owner || doc.pluginId !== pluginId || doc.installation !== installation || doc.approval !== approval ||
+          doc.libraryIdentity !== identity || doc.libraryGeneration !== generation) throw new Error('Library window target changed');
+    },
+    async reveal(file: string, relative: string) {
+      await route({ op: 'reveal', relative, artifact: artifact(file) });
+    },
+    async saveAs(file: string, relative: string, defaultName: string, ghostName: string) {
+      const reply = await route({ op: 'saveAs', relative, artifact: artifact(file), defaultName, ghostName });
+      if (reply.op !== 'saveAs') throw new Error('Missing export receipt');
+      return 'cancelled' in reply ? { ok: true as const, ...reply } :
+        { ok: true as const, cancelled: false as const, path: relative, ...reply };
+    },
+    async clipboardWrite(bytes: Buffer) {
+      await route({ op: 'clipboardWrite', bytes: bytes.length, digest: hash(bytes) });
+    },
+    async readonly(root: string) {
+      const reply = await route({ op: 'readonly', root });
+      return reply.op === 'readonly' && reply.granted === true;
+    },
+  };
+}
+
+export type AuthorizedLibraryWindow = ReturnType<typeof authorizeLibraryWindow>;

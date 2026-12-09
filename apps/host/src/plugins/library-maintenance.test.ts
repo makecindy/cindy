@@ -1,0 +1,355 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { inflateSync } from 'node:zlib';
+import { Worker } from 'node:worker_threads';
+import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.ts';
+import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
+import { createSnapshotProcess } from '../snapshot-process.mjs';
+import { createHostGhostManager } from '../plugins-installed.ts';
+import { LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.ts';
+import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts';
+import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
+import { resolveBetterSqliteNativeBinding } from '../../../desktop/src/main/localDb/betterSqliteFactory.ts';
+import { createGhostExecutionPipe } from '../../../desktop/src/main/cindy-brain/executionPipe.ts';
+import { LibraryBindingStore } from '../../../desktop/src/main/cindy-brain/libraryBinding.ts';
+import { createLibraryDbCore, type SqliteDatabaseConstructor } from '../../../desktop/src/main/cindy-brain/libraryDbCore.ts';
+import { LibrarySqlService } from '../../../desktop/src/main/cindy-brain/librarySqlService.ts';
+import { LibraryStagingStore } from '../../../desktop/src/main/cindy-brain/libraryStaging.ts';
+import { LibraryVault } from '../../../desktop/src/main/cindy-brain/libraryVault.ts';
+import { GhostLibrarySlot, type GhostLibrarySlotDeps } from '../../../desktop/src/main/cindy-brain/librarySlot.ts';
+import { createLibraryDrainEndpoint, holdBothLibrarySlots } from '../../../desktop/src/main/cindy-brain/libraryDrain.ts';
+import {
+  authorizeLibraryWindow, DesktopLibraryWindows, type LibraryDocument, type LibraryWindowPorts,
+} from '../../../desktop/src/main/cindy-brain/libraryWindowRoute.ts';
+
+const desktopRequire = createRequire(new URL('../../../desktop/package.json', import.meta.url));
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNgAAAAAgAB5Sfe/AAAAABJRU5ErkJggg==';
+const content = Buffer.from([0, 254, 4, 13, 10]);
+const operation = { operationId: 'relocate-7', generation: 7, ids: ['painter', 'new-painter'] };
+const atGeneration = (generation: number) => generation === operation.generation;
+const unused = (): never => { throw new Error('Unexpected fixture port'); };
+
+function profile(t: TestContext) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-library-core-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+async function installation(t: TestContext) {
+  const root = profile(t);
+  const options = { userDataDir: root, ownerId: LOCAL_DATA_OWNER_ID };
+  configureGhostSnapshotProcess(createSnapshotProcess);
+  const parent = createHostGhostManager(options);
+  const manifest = { schemaVersion: 3, minCindyVersion: '0.1.61', id: 'painter', name: 'Painter',
+    kind: 'chip', version: '1.0.0', entry: 'main.js', library: true,
+    tools: [{ name: 'paint', description: 'fixture', parameters: { type: 'object' } }] };
+  const result = await parent.install(await writeTestCindyPackage(path.join(root, 'painter.cindy'), manifest, { 'main.js': '' }),
+    { namespace: null, uiCapabilityApproved: true });
+  assert.ok('ghost' in result, JSON.stringify(result));
+  const id = installedGhostStoragePart(result.ghost);
+  parent.disposeNotificationIndex();
+  const manager = createHostGhostManager(options);
+  t.after(() => manager.disposeNotificationIndex());
+  const ghost = manager.list().find(item => installedGhostStoragePart(item) === id);
+  assert.ok(ghost?.enabled);
+  assert.equal(ghost.approval?.state, 'approved');
+  assert.equal(ghostInstallApprovalToken(ghost.approval), ghostInstallApprovalToken(result.ghost.approval));
+  const library = (key: string) => path.join(root, 'library', key);
+  let now = 1000;
+  const deps: GhostLibrarySlotDeps = {
+    getGhost: key => key === id ? ghost : null,
+    bindingStore: new LibraryBindingStore({ getFile: () => path.join(root, 'bindings.json'),
+      getManagedRoots: () => [root], getDefaultRoot: library }),
+    getDefaultRoot: library, captureOwnerScope: () => 'owner',
+    createVault: d => new LibraryVault(d), createSqlService: d => new LibrarySqlService(d),
+    workerScriptPath: unused, betterSqliteModulePath: unused, getDiskFreeBytes: async () => 1024 ** 4,
+    now: () => now += 100_000,
+  };
+  const legacy = new GhostLibrarySlot(deps);
+  const opened = await legacy.handleLibraryRequest(id, { op: 'open' });
+  assert.ok(opened.ok && opened.op === 'open');
+  const written = await legacy.handleLibraryRequest(id, { op: 'write', path: 'work.bin',
+    content: content.toString('base64'), encoding: 'base64' });
+  assert.ok(written.ok, JSON.stringify(written));
+  await legacy.disposeAll();
+  const doc: LibraryDocument = { document: 'original-document', window: 'original-window', owner: 'owner',
+    hostInstance: 'original-host', connection: 'original-connection', pluginId: id, installation: ghost.dir,
+    approval: ghostInstallApprovalToken(ghost.approval), generation: 7, libraryGeneration: opened.libraryGeneration!,
+    libraryIdentity: opened.libraryIdentity! };
+  return { root, id, deps, doc, source: path.join(library(id), 'work.bin') };
+}
+
+async function routed(t: TestContext) {
+  const f = await installation(t);
+  const desktop = new DesktopLibraryWindows();
+  const endpoint = createLibraryDrainEndpoint(f.deps, atGeneration, desktop);
+  const destination = path.join(f.root, 'export.bin');
+  const state = { current: true, focused: true, grant: '', clipboard: Buffer.alloc(0), revealed: [] as string[],
+    dialogs: [] as string[], writes: 0, cancelled: false };
+  const pixels = (bytes: Buffer) => {
+    const start = bytes.indexOf('IDAT');
+    return inflateSync(bytes.subarray(start + 4, start + 4 + bytes.readUInt32BE(start - 4))).subarray(1);
+  };
+  const ports: LibraryWindowPorts = {
+    assertCurrent() { if (!state.current) throw new Error('Document disappeared'); },
+    showItemInFolder(file) { state.revealed.push(file); },
+    async showSaveDialog(name) { state.dialogs.push(name); return state.cancelled ? null : destination; },
+    writeClipboardPng(bytes) { state.writes++; state.clipboard = Buffer.from(pixels(bytes)); },
+    decodePngPixels: pixels, readClipboardPixels: () => state.clipboard,
+    isFocused: () => state.focused,
+    async grantReadonly(root, check) {
+      check();
+      state.grant = root;
+      return { isGranted: () => state.grant === root, revoke: () => { state.grant = ''; } };
+    },
+  };
+  const dispatch = (request: Record<string, unknown>, change?: (doc: LibraryDocument) => LibraryDocument) => {
+    const pipe = createGhostExecutionPipe({ dispatcher: unused, download: unused, node: unused, files: unused,
+      fetch: unused, warn: unused, library: async (id, payload) => desktop.request(f.doc, request, ports, ticket => {
+        const window = authorizeLibraryWindow(ticket, captured => {
+          assert.deepEqual(captured, f.doc);
+          ports.assertCurrent();
+        }, (target, action) => desktop.deliver({ ...target, document: change?.(target.document) ?? target.document }, action));
+        return endpoint.library(id, payload, window);
+      }) });
+    return pipe(f.id, { type: 'library-request', ...request }, () => state.current)!;
+  };
+  return { ...f, endpoint, desktop, ports, destination, state, dispatch };
+}
+
+test('an approved installation reopens its artwork and routes native effects to the requesting document', async t => {
+  const f = await routed(t);
+  const open = await f.dispatch({ op: 'open' });
+  assert.ok(open && typeof open === 'object' && 'authorizedReadonly' in open && open.authorizedReadonly);
+  assert.equal(f.state.grant, path.dirname(f.source));
+  f.state.focused = false;
+  assert.equal((await f.dispatch({ op: 'status' }) as {authorizedReadonly: boolean}).authorizedReadonly, false);
+  assert.equal(f.state.grant, '');
+  assert.deepEqual(await f.dispatch({ op: 'reveal', path: 'work.bin' }), { ok: true, op: 'reveal', path: 'work.bin' });
+  assert.deepEqual(f.state.revealed, [f.source]);
+  assert.deepEqual(await f.dispatch({ op: 'saveAs', path: 'work.bin', name: '../export.bin' }),
+    { ok: true, op: 'saveAs', path: 'work.bin', cancelled: false, bytes: content.length });
+  assert.deepEqual(f.state.dialogs, ['export.bin']);
+  assert.ok(fs.existsSync(f.destination));
+  assert.deepEqual(fs.readFileSync(f.destination), content);
+  assert.deepEqual(await f.dispatch({ op: 'clipboardWrite', encoding: 'base64', content: png }),
+    { ok: true, op: 'clipboardWrite', bytes: Buffer.from(png, 'base64').length });
+  assert.deepEqual(f.state.clipboard, Buffer.from([0]));
+  assert.equal(f.state.writes, 1);
+  f.ports.readClipboardPixels = () => Buffer.from([1]);
+  assert.equal((await f.dispatch({ op: 'clipboardWrite', encoding: 'base64', content: png }) as {ok: boolean}).ok, false);
+});
+
+test('cancel, replaced source, lost document and changed destination window leave the existing export intact', async t => {
+  const f = await routed(t);
+  fs.writeFileSync(f.destination, 'existing');
+  f.state.cancelled = true;
+  assert.deepEqual(await f.dispatch({ op: 'saveAs', path: 'work.bin' }), { ok: true, op: 'saveAs', cancelled: true });
+  assert.equal((await f.dispatch({ op: 'reveal', path: 'work.bin' }, doc => ({ ...doc, window: 'later' })) as {ok:boolean}).ok, false);
+  assert.deepEqual(f.state.revealed, []);
+
+  f.ports.showSaveDialog = async () => {
+    fs.renameSync(f.source, f.source + '.old');
+    fs.writeFileSync(f.source, 'different');
+    return f.destination;
+  };
+  assert.equal((await f.dispatch({ op: 'saveAs', path: 'work.bin' }) as {ok:boolean}).ok, false);
+  f.ports.showSaveDialog = async () => { f.state.current = false; return f.destination; };
+  await assert.rejects(f.dispatch({ op: 'saveAs', path: 'work.bin' }), /disappeared/);
+  assert.equal(fs.readFileSync(f.destination, 'utf8'), 'existing');
+  assert.equal(fs.readdirSync(f.root).some(name => name.startsWith('.cindy-saveas-')), false);
+});
+
+test('a replayed clipboard callback and mismatched PNG cannot produce another native write', async t => {
+  const f = await routed(t);
+  const request = { op: 'clipboardWrite', content: png };
+  await f.desktop.request(f.doc, request, f.ports, async ticket => {
+    const window = authorizeLibraryWindow(ticket, () => {}, (target, action) => f.desktop.deliver(target, action));
+    await window.clipboardWrite(Buffer.from(png, 'base64'));
+    await assert.rejects(window.clipboardWrite(Buffer.from(png, 'base64')), /expired/);
+  });
+  await f.desktop.request(f.doc, request, f.ports, async ticket => {
+    const window = authorizeLibraryWindow(ticket, () => {}, (target, action) => f.desktop.deliver(target, action));
+    await assert.rejects(window.clipboardWrite(Buffer.from('other')), /changed/);
+  });
+  assert.equal(f.state.writes, 1);
+});
+
+test('an active native SQLite cursor keeps the handle owned until a later strict close succeeds', async t => {
+  const root = profile(t);
+  const file = path.join(root, 'works.sqlite');
+  let native!: Database.Database;
+  class Captured extends Database {
+    constructor(filename: string, options?: Database.Options) { super(filename, options); native = this; }
+  }
+  const sql = new LibrarySqlService({ workerScriptPath: unused, betterSqliteModulePath: unused,
+    inProcessCtor: Captured as unknown as SqliteDatabaseConstructor,
+    createCore: DatabaseCtor => createLibraryDbCore({ DatabaseCtor, nativeBinding: resolveBetterSqliteNativeBinding() }) });
+  assert.ok((await sql.open(file)).ok);
+  const cursor = native.prepare('SELECT 1 UNION ALL SELECT 2').iterate();
+  assert.equal(cursor.next().done, false);
+  await assert.rejects(sql.disposeStrict());
+  assert.equal(native.open, true);
+  cursor.return?.();
+  await sql.disposeStrict();
+  assert.equal(native.open, false);
+});
+
+test('a worker business failure blocks the drain until a close receipt and actual worker exit', async t => {
+  const root = profile(t);
+  const workerFile = path.join(root, 'worker.mjs');
+  const wrapper = path.join(root, 'driver.cjs');
+  const log = path.join(root, 'close-attempts');
+  const esbuild = desktopRequire('esbuild') as typeof import('esbuild');
+  await esbuild.build({ entryPoints: [fileURLToPath(new URL('../../../desktop/src/main/cindy-brain/libraryDbWorker.ts', import.meta.url))],
+    outfile: workerFile, bundle: true, platform: 'node', format: 'esm', target: 'node22' });
+  fs.writeFileSync(wrapper, [
+    "const fs = require('node:fs');",
+    "const { threadId } = require('node:worker_threads');",
+    'const log = ' + JSON.stringify(log) + ';',
+    'module.exports = class extends require(' + JSON.stringify(desktopRequire.resolve('better-sqlite3')) + ') {',
+    '  close() {',
+    "    const first = !fs.existsSync(log); fs.appendFileSync(log, threadId + '\\n');",
+    "    if (first) throw new Error('close interrupted');",
+    '    super.close();',
+    '  }',
+    '};',
+  ].join('\n'));
+  const terminate = Worker.prototype.terminate;
+  const exited: number[] = [];
+  t.mock.method(Worker.prototype, 'terminate', async function (this: Worker) {
+    const code = await terminate.call(this);
+    exited.push(this.threadId);
+    return code;
+  });
+  const sql = new LibrarySqlService({ workerScriptPath: () => workerFile, betterSqliteModulePath: () => wrapper,
+    betterSqliteNativeBinding: resolveBetterSqliteNativeBinding });
+  t.after(() => sql.dispose());
+  assert.ok((await sql.open(path.join(root, 'works.sqlite'))).ok);
+  await assert.rejects(sql.disposeStrict(), /close was not confirmed/);
+  await sql.disposeStrict();
+  assert.deepEqual(exited, [-1]);
+  const attempts = fs.readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0], attempts[1]);
+  assert.notEqual(attempts[0], '0');
+});
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+test('both slots block staging and wait for the original prepare before granting maintenance', async t => {
+  const f = await installation(t);
+  const entered = deferred();
+  const finish = deferred();
+  let creates = 0;
+  let pause = true;
+  const deps: GhostLibrarySlotDeps = { ...f.deps,
+    prepareRequest: () => { if (pause) { entered.resolve(); return finish.promise; } },
+    createStagingStore(d) { creates++; return new LibraryStagingStore(d); },
+  };
+  const first = createLibraryDrainEndpoint(deps, atGeneration);
+  const second = createLibraryDrainEndpoint(deps, atGeneration);
+  const begin = { op: 'staging.begin', taskId: 'upload', sourceRevision: '1', totalBytes: 0 };
+  const pending = second.library(f.id, begin);
+  await entered.promise;
+  const operationHere = { ...operation, ids: [f.id, 'other'] };
+  const hold = holdBothLibrarySlots(operationHere, first, second);
+  const abort = new AbortController();
+  const drain = hold.drain(abort.signal);
+  abort.abort();
+  await assert.rejects(drain);
+  assert.throws(() => hold.release());
+  for (const slot of [first, second]) {
+    for (const op of ['staging.begin', 'staging.chunk', 'staging.commit', 'staging.release', 'db.open', 'writeBegin']) {
+      assert.equal((await slot.library(f.id, { op })).ok, false);
+    }
+  }
+  finish.resolve();
+  assert.equal((await pending).ok, false);
+  assert.equal(creates, 0);
+  assert.deepEqual(await hold.drain(), operationHere);
+  hold.release();
+  const next = holdBothLibrarySlots(operationHere, first, second);
+  assert.throws(() => hold.assertDrained());
+  assert.throws(() => hold.release());
+  assert.equal((await first.library(f.id, begin)).ok, false);
+  await next.drain();
+  next.release();
+  pause = false;
+  await second.library(f.id, begin);
+  assert.equal(creates, 1);
+});
+
+test('a failed staging close keeps the actual store and both gates for retry', async t => {
+  const f = await installation(t);
+  let attempts = 0;
+  let stores = 0;
+  const entered = deferred();
+  const finish = deferred();
+  class UnavailableVault extends LibraryVault {
+    override async invalidateStrict() {
+      attempts++;
+      if (attempts === 1) { entered.resolve(); await finish.promise; throw new Error('staging close failed'); }
+      return super.invalidateStrict();
+    }
+  }
+  const deps: GhostLibrarySlotDeps = { ...f.deps, createStagingStore(d) {
+    stores++;
+    return new LibraryStagingStore({ ...d, createVault: v => new UnavailableVault(v) });
+  } };
+  let live = true;
+  const desktop = createLibraryDrainEndpoint(deps, () => live);
+  const host = createLibraryDrainEndpoint(deps, () => live);
+  const request = { op: 'staging.list' };
+  assert.ok((await desktop.library(f.id, request)).ok);
+  const hold = holdBothLibrarySlots({ ...operation, ids: [f.id] }, desktop, host);
+  const first = hold.drain();
+  await entered.promise;
+  assert.equal((await desktop.library(f.id, request)).ok, false);
+  finish.resolve();
+  await assert.rejects(first, /staging close failed/);
+  assert.throws(() => hold.assertDrained());
+  assert.equal((await host.library(f.id, request)).ok, false);
+  await hold.drain();
+  assert.equal(stores, 1);
+  assert.equal(attempts, 2);
+  live = false;
+  assert.throws(() => hold.release(), /expired/);
+});
+
+test('a grant must exist in the original session and leaving the document revokes it', async t => {
+  const f = await routed(t);
+  const check = async () => (await f.dispatch({ op: 'open' }) as { authorizedReadonly: boolean }).authorizedReadonly;
+  assert.equal(await check(), true);
+  f.desktop.invalidateDocument(f.doc);
+  assert.equal(f.state.grant, '');
+  assert.equal(await check(), true);
+  const hold = f.endpoint.hold({ ...operation, ids: [f.id] });
+  await hold.drain(AbortSignal.timeout(5000));
+  assert.equal(f.state.grant, '');
+  hold.release();
+  f.ports.grantReadonly = async () => ({ isGranted: () => false, revoke() {} });
+  assert.equal(await check(), false);
+});
+
+test('the serving slot checks the library epoch and owner before any native effect', async t => {
+  const f = await routed(t);
+  for (const wrong of [{ libraryGeneration: -1 }, { owner: 'other-owner' }]) {
+    const doc = { ...f.doc, ...wrong };
+    await f.desktop.request(doc, { op: 'reveal', path: 'work.bin' }, f.ports, async ticket => {
+      const permit = authorizeLibraryWindow(ticket, () => {}, (target, action) => f.desktop.deliver(target, action));
+      assert.equal((await f.endpoint.library(f.id, { op: 'reveal', path: 'work.bin' }, permit)).ok, false);
+    });
+  }
+  assert.deepEqual(f.state.revealed, []);
+});

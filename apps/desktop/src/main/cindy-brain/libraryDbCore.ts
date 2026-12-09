@@ -316,6 +316,12 @@ export function createLibraryDbCore(opts: {
     openDatabase,
     closeDatabase,
     closeAll,
+    closeAllStrict() {
+      for (const [file, db] of Object.entries(open)) {
+        db.close();
+        delete open[file];
+      }
+    },
     execStatement,
     batch,
     migrate,

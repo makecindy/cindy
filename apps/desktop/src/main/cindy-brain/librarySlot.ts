@@ -1,3 +1,4 @@
+import type { AuthorizedLibraryWindow } from './libraryWindowRoute.js';
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -162,6 +163,8 @@ class GhostLibraryRequestCancelled extends Error {}
 
 export interface GhostLibrarySlotDeps {
   getGhost(id: string): InstalledGhost | null;
+  routedWindows?: boolean;
+  assertAdmitted?(ghostId: string): void;
   prepareRequest?(ghostId: string): Promise<void> | undefined;
   bindingStore: LibraryBindingStore;
   getDefaultRoot(ghostId: string): string;
@@ -370,9 +373,9 @@ export class GhostLibrarySlot {
     }
   }
 
-  async handleLibraryRequest(ghostId: string, payload: unknown): Promise<GhostPipeLibraryResult> {
+  async handleLibraryRequest(ghostId: string, payload: unknown, window?: AuthorizedLibraryWindow): Promise<GhostPipeLibraryResult> {
     try {
-      return await this.dispatch(ghostId, payload);
+      return await this.dispatch(ghostId, payload, window);
     } catch (err) {
       if (err instanceof GhostLibraryRequestCancelled) {
         return fail('LIBRARY_UNAVAILABLE', err.message, 'CANCELLED');
@@ -385,7 +388,7 @@ export class GhostLibrarySlot {
     }
   }
 
-  private async dispatch(ghostId: string, payload: unknown): Promise<GhostPipeLibraryResult> {
+  private async dispatch(ghostId: string, payload: unknown, window?: AuthorizedLibraryWindow): Promise<GhostPipeLibraryResult> {
     let ghostTarget = this.eligibleGhostTarget(ghostId);
     if (ghostTarget === null) {
       return fail('NOT_DECLARED', '插件未装入、已停用或未声明 "library" 能力', 'PERMISSION_DENIED');
@@ -409,6 +412,7 @@ export class GhostLibrarySlot {
     const preparing = this.deps.prepareRequest?.(ghostId);
     if (preparing) {
       await preparing;
+      this.deps.assertAdmitted?.(ghostId);
       ghostTarget = this.eligibleGhostTarget(ghostId);
       if (ghostTarget === null) {
         return fail('NOT_DECLARED', '插件未装入、已停用或未声明 "library" 能力', 'PERMISSION_DENIED');
@@ -439,7 +443,7 @@ export class GhostLibrarySlot {
       const session = await this.getOrCreateSession(ghostId, target.ownerScopeKey, target, checkedGhostTarget);
       this.assertRequestCurrent(ghostId, target, session);
       this.assertRequestCurrent(ghostId, session.requestTarget, session, target.ghostTarget);
-      const result = await this.runOp(ghostId, session, op, req, target);
+      const result = await this.runOp(ghostId, session, op, req, target, window);
       this.assertRequestCurrent(ghostId, target, session);
       return result;
     };
@@ -486,6 +490,7 @@ export class GhostLibrarySlot {
       session = this.sessions.get(ghostId);
       if (session === staleRoot) session = undefined;
     }
+    this.deps.assertAdmitted?.(ghostId);
     if (!session) {
       session = this.createSession(ghostId, resolution, scopeKey, target);
       this.sessions.set(ghostId, session);
@@ -761,6 +766,7 @@ export class GhostLibrarySlot {
   }
 
   private getOrCreateStagingStore(ghostId: string, ownerScopeKey: string): LibraryStagingStore {
+    this.deps.assertAdmitted?.(ghostId);
     const key = this.stagingStoreKey(ownerScopeKey, ghostId);
     const existing = this.stagingStores.get(key);
     if (existing) return existing;
@@ -974,6 +980,12 @@ export class GhostLibrarySlot {
     const session = this.sessions.get(ghostId);
     if (!session) return;
     if (expected && session !== expected) return;
+    if (this.deps.assertAdmitted) {
+      const work = this.closeSessionStrict(ghostId, session);
+      this.sessionTeardowns.set(ghostId, work);
+      try { await work; } finally { this.sessionTeardowns.delete(ghostId); }
+      return;
+    }
     this.sessions.delete(ghostId);
     for (const [streamId, epoch] of this.writeEpochByStream) {
       if (epoch.ghostId === ghostId) this.writeEpochByStream.delete(streamId);
@@ -992,6 +1004,29 @@ export class GhostLibrarySlot {
     } finally {
       this.sessionTeardowns.delete(ghostId);
     }
+  }
+
+  private async closeSessionStrict(id: string, session: GhostLibrarySession) {
+    await session.sql.disposeStrict();
+    await session.vault.invalidateStrict();
+    if (this.extraDirGrant?.ghostId === id) await this.syncAgentReadonlyExtraDir(id, null);
+    if (this.extraDirOpenerGhostId === id) this.extraDirOpenerGhostId = null;
+    for (const [stream, epoch] of this.writeEpochByStream) {
+      if (epoch.ghostId === id) this.writeEpochByStream.delete(stream);
+    }
+    this.sessions.delete(id);
+  }
+
+  async closeForMaintenance(id: string) {
+    await this.sessionTeardowns.get(id);
+    const session = this.sessions.get(id);
+    if (session) await this.closeSessionStrict(id, session);
+    for (const [key, store] of this.stagingStores) {
+      if (key.split('\0')[1] !== id) continue;
+      await store.disposeStrict();
+      this.stagingStores.delete(key);
+    }
+    this.advanceRelocationGeneration(id);
   }
 
   async disposeGhost(ghostId: string): Promise<void> {
@@ -1118,7 +1153,13 @@ export class GhostLibrarySlot {
     op: string,
     req: Record<string, unknown>,
     requestTarget: GhostLibraryRequestTarget = session.requestTarget,
+    window?: AuthorizedLibraryWindow,
   ): Promise<GhostPipeLibraryResult> {
+    if (window) {
+      const ghost = this.deps.getGhost(ghostId);
+      if (!ghost) throw new GhostLibraryRequestCancelled('Library 插件已变化');
+      window.assertTarget(session.ownerScopeKey, ghostId, ghost.dir, ghostInstallApprovalToken(ghost.approval), session.identity, session.generation);
+    }
     if (session.drift !== null && op !== 'open' && op !== 'status') {
       return fail(
         'LIBRARY_UNAVAILABLE',
@@ -1169,19 +1210,24 @@ export class GhostLibrarySlot {
           }
         }
         this.extraDirOpenerGhostId = ghostId;
-        await this.syncAgentReadonlyExtraDir(ghostId, vault.getRootDir());
+        let authorizedReadonly: boolean | undefined;
+        if (this.deps.routedWindows) authorizedReadonly = r.state !== 'unavailable' && (await window?.readonly(vault.getRootDir()) ?? false);
+        else await this.syncAgentReadonlyExtraDir(ghostId, vault.getRootDir());
         const body = {
           ok: true as const, op: 'open' as const, state: r.state, reason: r.reason ?? undefined,
           usedBytes: r.usedBytes, fileCount: r.fileCount, location: session.locationKind,
         };
-        return { ...body, ...this.handshakeFields(session, r.state) } as GhostPipeLibraryResult;
+        return { ...body, ...this.handshakeFields(session, r.state),
+          ...(authorizedReadonly === undefined ? {} : { authorizedReadonly }) } as GhostPipeLibraryResult;
       }
       case 'status': {
         const r = await vault.status();
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!r.ok) return vaultFail(r);
+        let authorizedReadonly: boolean | undefined = this.deps.routedWindows ? false : undefined;
         if (this.extraDirOpenerGhostId === ghostId) {
-          await this.syncAgentReadonlyExtraDir(ghostId, vault.getRootDir());
+          if (this.deps.routedWindows) authorizedReadonly = r.state !== 'unavailable' && (await window?.readonly(vault.getRootDir()) ?? false);
+          else await this.syncAgentReadonlyExtraDir(ghostId, vault.getRootDir());
         }
         const body = {
           ok: true as const, op: 'status' as const, state: r.state, reason: r.reason ?? undefined,
@@ -1189,7 +1235,8 @@ export class GhostLibrarySlot {
           diskFreeBytes: r.diskFreeBytes, softLimitBytes: r.softLimitBytes,
           softLimitExceeded: r.softLimitExceeded, location: r.location,
         };
-        return { ...body, ...this.handshakeFields(session, r.state) } as GhostPipeLibraryResult;
+        return { ...body, ...this.handshakeFields(session, r.state),
+          ...(authorizedReadonly === undefined ? {} : { authorizedReadonly }) } as GhostPipeLibraryResult;
       }
       case 'read': {
         const r = await vault.read({ path: req.path, encoding: req.encoding, offset: req.offset, length: req.length });
@@ -1272,7 +1319,7 @@ export class GhostLibrarySlot {
         }
         const abs = await vault.resolveExistingFile(req.path);
         if (!abs) return fail('NOT_FOUND', `库内没有这个文件:${req.path}`);
-        if (!this.deps.showItemInFolder) {
+        if (this.deps.routedWindows ? !window : !this.deps.showItemInFolder) {
           return fail('UNSUPPORTED', '当前宿主不能在文件夹中显示', 'IMPLEMENTATION_UNSUPPORTED');
         }
 
@@ -1288,7 +1335,8 @@ export class GhostLibrarySlot {
           '账号已切换,在文件夹中显示已取消',
         );
         if (stale) return stale;
-        this.deps.showItemInFolder(abs);
+        if (window) await window.reveal(abs, req.path);
+        else this.deps.showItemInFolder!(abs);
         return { ok: true, op: 'reveal', path: req.path };
       }
       case 'saveAs': {
@@ -1298,7 +1346,7 @@ export class GhostLibrarySlot {
         const relPath = req.path;
         const abs = await vault.resolveExistingFile(relPath);
         if (!abs) return fail('NOT_FOUND', `库内没有这个文件:${relPath}`);
-        if (!this.deps.showSaveDialog) {
+        if (this.deps.routedWindows ? !window : !this.deps.showSaveDialog) {
           return fail('UNSUPPORTED', '当前宿主不能弹出另存为', 'IMPLEMENTATION_UNSUPPORTED');
         }
         const ghost = this.deps.getGhost(ghostId);
@@ -1321,7 +1369,8 @@ export class GhostLibrarySlot {
         this.saveAsDialogInFlight = true;
         let picked: { canceled: boolean; filePath?: string };
         try {
-          picked = await this.deps.showSaveDialog({
+          if (window) return await window.saveAs(abs, relPath, base, ghost.manifest.name);
+          picked = await this.deps.showSaveDialog!({
             defaultPath: base,
             ghostName: ghost.manifest.name,
           });
@@ -1401,7 +1450,7 @@ export class GhostLibrarySlot {
         if (!isPngBuffer(pngBytes)) {
           return fail('PATH_INVALID', 'clipboardWrite 只接受 PNG 字节', 'INVALID_REQUEST');
         }
-        if (!this.deps.writeClipboardPng) {
+        if (this.deps.routedWindows ? !window : !this.deps.writeClipboardPng) {
           return fail('UNSUPPORTED', '当前宿主不能写入系统剪贴板', 'IMPLEMENTATION_UNSUPPORTED');
         }
 
@@ -1418,7 +1467,8 @@ export class GhostLibrarySlot {
         );
         if (stale) return stale;
         try {
-          await this.deps.writeClipboardPng(pngBytes);
+          if (window) await window.clipboardWrite(pngBytes);
+          else await this.deps.writeClipboardPng!(pngBytes);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           this.deps.log?.warn('ghost library clipboardWrite failed', { ghostId, err: message });
