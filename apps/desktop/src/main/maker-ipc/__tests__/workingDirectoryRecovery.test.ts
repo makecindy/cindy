@@ -818,6 +818,36 @@ describe('working directory conversation recovery', () => {
     })).toBe('ordinary');
   });
 
+  it.each(['root', 'nested'] as const)('does not recreate the %s directory of a missing project used directly as a worktree', async (location) => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-ext-wt-missing-project-'));
+    roots.push(root);
+    const gitDir = path.join(root, 'repo', '.git', 'worktrees', 'selected-project');
+    const projectDir = path.join(root, 'separate', 'projects', 'selected-project');
+    const workingDir = location === 'root' ? projectDir : path.join(projectDir, 'packages', 'app');
+    const fallback = path.join(root, 'fallback');
+    await fsp.mkdir(gitDir, { recursive: true });
+    await fsp.mkdir(workingDir, { recursive: true });
+    await fsp.writeFile(path.join(projectDir, '.git'), `gitdir: ${gitDir}\n`);
+    await fsp.writeFile(path.join(gitDir, 'gitdir'), `${path.join(projectDir, '.git')}\n`);
+    await fsp.rm(projectDir, { recursive: true });
+
+    const mkdir = vi.fn((dir: string, opts: { recursive: true }) => fsp.mkdir(dir, opts));
+    const allocate = vi.fn(async () => fallback);
+    const recovery = createWorkingDirectoryRecovery({
+      stat: (dir) => fsp.stat(dir),
+      mkdir,
+      probeExternalWorktree: (sessionId, dir) => probeMissingExternalWorktree(sessionId, dir, {
+        readSessionMeta: async () => ({ worktreePath: null, projectDir }),
+      }),
+    }, allocate);
+
+    expect(await recovery.recover('task', workingDir)).toBe(true);
+    expect(mkdir).not.toHaveBeenCalled();
+    expect(allocate).toHaveBeenCalledWith('task', workingDir, 'missing-directory', expect.any(Function));
+    expect(recovery.resolve('task', workingDir)).toBe(fallback);
+    await expect(fsp.stat(projectDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('detects a missing external worktree accessed through a symlinked parent alias without creating an empty directory', async () => {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-ext-wt-symlink-'));
     roots.push(root);

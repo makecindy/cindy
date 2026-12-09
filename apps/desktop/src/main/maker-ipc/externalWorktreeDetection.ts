@@ -44,7 +44,7 @@ function isMissingFsError(error: unknown): boolean {
 async function resolveCanonicalComparablePath(
   rawPath: string,
   deadline: number,
-): Promise<{ status: 'ok'; canonicalPath: string; comparablePath: string } | { status: 'unavailable' }> {
+): Promise<{ status: 'ok'; canonicalPath: string; comparablePath: string; hasMissingSuffix: boolean } | { status: 'unavailable' }> {
   let probe = path.resolve(rawPath);
   const missingSegments: string[] = [];
   for (;;) {
@@ -57,7 +57,7 @@ async function resolveCanonicalComparablePath(
       const comparablePath = process.platform === 'win32'
         ? canonicalPath.toLowerCase()
         : canonicalPath;
-      return { status: 'ok', canonicalPath, comparablePath };
+      return { status: 'ok', canonicalPath, comparablePath, hasMissingSuffix: missingSegments.length > 0 };
     } catch (error) {
       if (!isMissingFsError(error)) return { status: 'unavailable' };
       if (Date.now() >= deadline) return { status: 'unavailable' };
@@ -306,7 +306,16 @@ export async function probeMissingExternalWorktree(
         }
       }
 
-      return sawIncomplete ? 'unavailable' : 'ordinary';
+      if (sawIncomplete) return 'unavailable';
+      if (meta?.projectDir?.trim()) {
+        const canonicalProject = await resolveCanonicalComparablePath(meta.projectDir, deadline);
+        if (canonicalProject.status !== 'ok') return 'unavailable';
+        if (canonicalProject.hasMissingSuffix && (
+          canonicalTarget.comparablePath === canonicalProject.comparablePath ||
+          isStrictDescendantComparable(canonicalTarget.comparablePath, canonicalProject.comparablePath)
+        )) return 'unavailable';
+      }
+      return 'ordinary';
     });
   } catch (error) {
     if (isUnavailableFilesystemError(error)) return 'unavailable';
