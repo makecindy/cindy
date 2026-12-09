@@ -41,6 +41,7 @@ import {
   isBotGroupViewTopic,
   sharedTaskTopics,
   SHARED_TASK_CAPABILITY,
+  SHARED_TASK_EXTENDED_GUESTS_CAPABILITY,
   DeviceLinkError,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
@@ -1497,7 +1498,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const getAccessToken = auth.getAccessToken;
     const connectionOptions: Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> = {
       getHello: () => ({
-        capabilities: [SHARED_TASK_CAPABILITY],
+        capabilities: [SHARED_TASK_CAPABILITY, SHARED_TASK_EXTENDED_GUESTS_CAPABILITY],
         deviceName: normalizeAgentNetReportedName(mobileDeviceName(), `Cindy ${Platform.OS}`),
         platform: Platform.OS,
         app: 'cindy',
