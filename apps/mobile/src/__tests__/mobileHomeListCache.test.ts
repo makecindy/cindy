@@ -5,6 +5,7 @@ import { resolveProjectAliasForSessions } from '@cindy/maker-shared/project-alia
 import type { RemoteSession } from '@/session/types';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { unarchiveSessionAfterSend } from '@/session/unarchiveAfterSend';
 
 const store = vi.hoisted(() => new Map<string, string>());
 const USER_ID = 'user-1';
@@ -429,6 +430,36 @@ describe('mobileHomeListCache', () => {
       expect(restored.sessions.find(row => row.id === task.id)).toMatchObject({
         status: 'active', archivedAt: null,
       });
+    } finally {
+      remoteSessionStore.clear();
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it.each([true, false])('persists a restore after sending only if the host confirms it (%s)', async confirmed => {
+    const task = makeSession(
+      confirmed ? 'send-restore-confirmed' : 'send-restore-rejected', 'mac',
+      { status: 'archived', archivedAt: isoAt(4) },
+    );
+    setMobileAuthOwner(USER_ID);
+    try {
+      remoteSessionStore.setDeviceSessions('mac', 'Mac', [task]);
+      await cacheHomeListSnapshot(USER_ID, [task]);
+
+      let statusBeforeReceipt: RemoteSession['status'] | undefined;
+      await unarchiveSessionAfterSend(task.id, 'mac', async <T,>() => {
+        remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
+          sessionId: task.id, patch: { status: 'active' },
+        });
+        statusBeforeReceipt = (await getCachedHomeListSnapshot(USER_ID))[0]?.sessions[0]?.status;
+        if (!confirmed) throw new Error('HOST_REJECTED');
+        return { ...task, status: 'active', archivedAt: null, updatedAt: isoAt(5) } as T;
+      });
+
+      expect(statusBeforeReceipt).toBe('archived');
+      expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0]).toMatchObject(confirmed
+        ? { status: 'active', archivedAt: null, updatedAt: isoAt(5) }
+        : { status: 'archived', archivedAt: isoAt(4) });
     } finally {
       remoteSessionStore.clear();
       setMobileAuthOwner(null);

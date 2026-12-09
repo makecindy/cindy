@@ -1,6 +1,8 @@
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { isExplicitRemoteNotFoundError } from './newSessionWorktree';
 import { isHostManagedSession } from './hostManagedSession';
+import { cacheConfirmedHomeSessionStatus } from './mobileHomeListCache';
 import {
   remoteSessionStore,
   resolveSessionWriteDevices,
@@ -26,8 +28,9 @@ export function unarchiveSessionAfterSend(
   invoke: SessionPatchInvoke,
   readSession?: () => Promise<Pick<RemoteSession, 'status' | 'orcaRole' | 'source'> | null>,
 ): Promise<void> {
+  const owner = getMobileAuthOwner();
   const run = (inFlightByTask.get(sessionId) ?? Promise.resolve())
-    .then(() => unarchiveOnce(sessionId, deviceId, invoke, readSession));
+    .then(() => unarchiveOnce(sessionId, deviceId, invoke, owner, readSession));
   inFlightByTask.set(sessionId, run);
   void run.finally(() => {
     if (inFlightByTask.get(sessionId) === run) inFlightByTask.delete(sessionId);
@@ -41,14 +44,16 @@ async function unarchiveOnce(
   sessionId: string,
   deviceId: string,
   invoke: SessionPatchInvoke,
+  owner: ReturnType<typeof getMobileAuthOwner>,
   readSession?: () => Promise<Pick<RemoteSession, 'status' | 'orcaRole' | 'source'> | null>,
 ): Promise<void> {
+  if (!isMobileAuthOwnerCurrent(owner)) return;
   const cached = remoteSessionStore.getSessions().find((item) => item.id === sessionId);
   let known: Pick<RemoteSession, 'status' | 'orcaRole' | 'source'> | null | undefined = cached;
   if (!known) {
     try { known = await readSession?.(); } catch { return; }
   }
-  if (known?.status !== 'archived' || known.orcaRole === 'worker') return;
+  if (!isMobileAuthOwnerCurrent(owner) || known?.status !== 'archived' || known.orcaRole === 'worker') return;
   if (isHostManagedSession(known) || isSharedTaskPeer(deviceId)) return;
   const row = remoteSessionStore.getSessions().find((item) => item.id === sessionId);
   const { rpcDeviceId, shardId } = resolveSessionWriteDevices(sessionId, row, deviceId)
@@ -70,7 +75,12 @@ async function unarchiveOnce(
     if (updated && write.isLatest()) {
       const currentUpdatedAt = remoteSessionStore.getSessions()
         .find((item) => item.id === sessionId)?.updatedAt ?? null;
-      remoteSessionStore.applySessionPatch(shardId, sessionId, pickWriteFields(updated, fields, currentUpdatedAt));
+      const settled = pickWriteFields(updated, fields, currentUpdatedAt);
+      remoteSessionStore.applySessionPatch(shardId, sessionId, settled);
+      if (settled.status === 'active') {
+        void cacheConfirmedHomeSessionStatus(owner.accountId, shardId, sessionId, settled,
+          () => isMobileAuthOwnerCurrent(owner) && write.isLatest());
+      }
       if (!row || sessionPendingWrites.consumeMaskedPush(sessionId, fields)) {
         remoteSessionStore.requestReseed(shardId);
       }

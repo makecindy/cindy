@@ -7,8 +7,8 @@ import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-co
 import { isExplicitRemoteNotFoundError, isMissingRemoteSessionRow } from '@/session/newSessionWorktree';
 import { createLatestWriteGuard, pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
 import { createDisclosureController, commitRegisteredLevel, detachDisclosureScope, runDisclosure } from '@/session/listDisclosureController';
-import { cacheHomeListSnapshot, getCachedHomeListSnapshot, removeMissingHomeSession } from '@/session/mobileHomeListCache';
-import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { cacheConfirmedHomeSessionStatus, cacheHomeListSnapshot, getCachedHomeListSnapshot, removeMissingHomeSession } from '@/session/mobileHomeListCache';
+import { remoteSessionStore, sessionPendingWrites } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
 
 vi.mock('@react-native-async-storage/async-storage', () => {
@@ -370,5 +370,28 @@ describe('orphan task status actions', () => {
       expect(remoteSessionStore.getSessions().map(s => s.id).sort()).toEqual(expected);
       expect((await getCachedHomeListSnapshot('another'))[0].sessions.map(s => s.id)).toEqual([row.id]);
     }
+  });
+
+  it('persists a detail restore after the pending write masks the host push', async () => {
+    const f = fixture();
+    const archivedAt = '2026-11-01T00:00:00Z';
+    const row = { ...session, status: 'archived', createdAt: archivedAt, archivedAt } as RemoteSession;
+    remoteSessionStore.clear();
+    remoteSessionStore.setDeviceSessions('shard', 'PC', [row]);
+    await cacheHomeListSnapshot('owner', [row]);
+    const patch = callback('app/sessions/[sessionId].tsx', 'patchSessionMeta', {
+      ...f.bindings, currentSession: row, remoteSessionStore, sessionPendingWrites, cacheConfirmedHomeSessionStatus,
+    });
+
+    patch({ status: 'active' });
+    remoteSessionStore.applyRemotePush('shard', 'local-db:sessions:patched', {
+      sessionId: row.id, patch: { status: 'active' },
+    });
+    expect((await getCachedHomeListSnapshot('owner'))[0].sessions[0].status).toBe('archived');
+    f.resolve({ ...row, status: 'active', archivedAt: null });
+    await tick();
+
+    expect((await getCachedHomeListSnapshot('owner'))[0].sessions[0]).toMatchObject({ status: 'active', archivedAt: null });
+    remoteSessionStore.clear();
   });
 });
