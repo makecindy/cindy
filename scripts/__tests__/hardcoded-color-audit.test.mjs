@@ -248,6 +248,23 @@ test('JSX expressions break Markdown label exemptions', () => {
 // - Existing gap: no failed comparison probe before an independent JSX text node.
 // - Minimal input: `a < b`, a template literal, and a later `<p>[#4022](pr.md)</p>`.
 // - Tier: unit; checks matcher and added-line audit.
+test('raw-text mode stays linear on dotted prose-like input', () => {
+  const source = 'a.'.repeat(8000) + 'a';
+  const start = performance.now();
+  matchBareColors(source);
+  assert.ok(performance.now() - start < 500, 'raw-text detection must not rescan dotted suffixes');
+});
+
+test('generic arrow declarations do not create JSX text link exemptions', () => {
+  const source = "const id = <T extends unknown>(x: T) => x; render('[', node.style.color = '#fff', '](help.md)');";
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+});
+
+test('control-flow regex statements preserve later PR-link exclusions', () => {
+  const source = "if (ok) /['\"']/u.test(value); const label = '[#4022](pr.md)';";
+  assert.deepEqual(matchBareColors(source), []);
+});
+
 test('a failed JSX probe stays local and does not suppress later tag text', () => {
   const source = 'const smaller = a<b; const token = `' + '{`' + '`; const view = <p>[#4022](pr.md)</p>;';
   assert.deepEqual(matchBareColors(source), [], source);
