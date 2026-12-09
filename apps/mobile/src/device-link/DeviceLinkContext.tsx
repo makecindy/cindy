@@ -1221,6 +1221,23 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     );
     if (!plan) return { retry: false };
 
+    const recordUnavailablePresence = (deviceId: string, kind: 'disabled' | 'offline') => {
+      markPresenceAvailabilityEpoch(presenceAvailabilityEpochsRef.current, deviceId);
+      const snapshot = latestPresenceByDeviceRef.current.get(deviceId);
+      if (snapshot) {
+        latestPresenceByDeviceRef.current.set(deviceId, kind === 'disabled'
+          ? { ...snapshot, remoteControlEnabled: false }
+          : { ...snapshot, online: false });
+      }
+      presenceUnavailableVerdictsRef.current.set(deviceId, {
+        kind,
+        responseEvidenceEpoch: capturePresenceAvailabilityEpoch(remoteResponseEvidenceEpochs, deviceId),
+      });
+      publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => {
+        availabilityByDevice.set(deviceId, false);
+      });
+    };
+
     const result = await rehydrateDeviceLinkPeer(plan, {
       isCancelled: () => (
         backgroundReleaseInFlightRef.current
@@ -1277,16 +1294,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       },
       onDeviceRemoteDisabled: (deviceId) => {
         clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
-        publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => {
-          availabilityByDevice.set(deviceId, false);
-        });
-        presenceUnavailableVerdictsRef.current.set(deviceId, {
-          kind: 'disabled',
-          responseEvidenceEpoch: capturePresenceAvailabilityEpoch(
-            remoteResponseEvidenceEpochs,
-            deviceId,
-          ),
-        });
+        recordUnavailablePresence(deviceId, 'disabled');
         if (syncReconnectingPeer(deviceId)) bumpAvailabilityVersion();
         presencePendingRecoveryDeviceIdsRef.current.add(deviceId);
         clearDeviceResponsivenessTrackingFor(deviceId);
@@ -1304,16 +1312,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           bumpAvailabilityVersion();
           return;
         }
-        publishPresenceAvailabilityMutation(deviceId, (availabilityByDevice) => {
-          availabilityByDevice.set(deviceId, false);
-        });
-        presenceUnavailableVerdictsRef.current.set(deviceId, {
-          kind: 'offline',
-          responseEvidenceEpoch: capturePresenceAvailabilityEpoch(
-            remoteResponseEvidenceEpochs,
-            deviceId,
-          ),
-        });
+        recordUnavailablePresence(deviceId, 'offline');
         if (syncReconnectingPeer(deviceId)) bumpAvailabilityVersion();
         presencePendingRecoveryDeviceIdsRef.current.add(deviceId);
         clearDeviceResponsivenessTrackingFor(deviceId);
