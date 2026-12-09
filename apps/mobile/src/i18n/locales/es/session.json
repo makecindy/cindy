@@ -801,6 +801,7 @@
     "taskAlreadyCreated": "Esta tarea ya existe en la computadora. Sus mensajes guardados se reanudarán allí."
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Elige un modelo con una ventana de contexto conocida o configura la de este modelo en el equipo que ejecuta la tarea y vuelve a seleccionarlo. Después, reenvía el mensaje.",
     "REMOTE_AGENT_GROUP_FULL": "Todas las cuentas o computadoras que pueden ejecutar esta tarea alcanzaron su límite de tareas simultáneas. Espera a que termine una tarea en curso o aumenta el límite en la configuración del proveedor.",
     "SUBSCRIPTION_ACCOUNTS_FULL": "Todas las cuentas o computadoras que pueden ejecutar esta tarea alcanzaron su límite de tareas simultáneas. Espera a que termine una tarea en curso o aumenta el límite en la configuración del proveedor.",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarea SSH no puede cambiar de Harness. Elige un modelo de su Harness actual o crea una nueva tarea SSH con el Harness que necesites.",
@@ -1045,6 +1046,8 @@
     "restore": "Restaurar valores predeterminados"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Cambiar a {{label}} y continuar",
+    "pluginSwitchUnavailable": "Este ordenador ya no está disponible. Inténtalo de nuevo.",
     "title": "¿Continuar en {{label}}?",
     "body": "Para usar la cuota de cada cuenta de manera uniforme, envía este mensaje desde {{label}} ({{quota}}). Se trasladará contexto de esta conversación. Es posible que se condensen los mensajes anteriores, y el historial completo seguirá disponible.",
     "quota": "{{left}}% restante",
@@ -1097,6 +1100,7 @@
     "failures": {
       "gone": "La rama de restauración ya no existe, por lo que no se puede restaurar desde la aplicación",
       "noWorktree": "Esta sesión no tiene un worktree que se pueda restaurar",
+      "referencesUnverified": "No se pudo comprobar si otra tarea sigue usando este worktree",
       "gitError": "Git no pudo volver a crear este worktree",
       "unknown": "Error desconocido"
     },

@@ -9,7 +9,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/curr
 import { messages, sessions } from '../localDb/schema';
 import { tx } from '../localDb/worker/opHandlers/tx.js';
 import { createSessionActionRuntime } from '../maker-ipc/sessionActionRuntime.js';
-import { commitRewindAtMessage, previewRewindAtMessage } from '../maker-orchestration/rewind';
+import { commitRewindAtMessage, previewRewindAtMessage } from '../maker-orchestration/rewind.desktop';
 import type { RewindCommitArgs } from '../localDb/client/tx/types';
 
 vi.mock('../device-link/index.js', () => ({
@@ -63,7 +63,6 @@ vi.mock('../maker-host/index.js', () => ({
     getSessionMeta: async () => ({ sdkSessionId: fakeSession.sdkSessionId }),
     closeSession: closeSessionMock,
   }),
-  withRehydrateCloseSuppressed: (_sessionId: string, fn: () => Promise<unknown>) => fn(),
 }));
 
 vi.mock('../git-context/prRefsStore.js', () => ({

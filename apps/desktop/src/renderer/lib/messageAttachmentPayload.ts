@@ -78,6 +78,13 @@ export function isRemoteMaterializationValid(
   return true;
 }
 
+function remoteInlineImageKey(file: AttachedFile, targetRemoteDeviceId?: string | null): string | undefined {
+  if (targetRemoteDeviceId && file.category === 'image' && !file.url && file.base64) {
+    return `clipboard://${file.id}`;
+  }
+  return undefined;
+}
+
 export function serializeAttachedFiles(
   files?: readonly AttachedFile[],
   targetRemoteDeviceId?: string | null,
@@ -88,7 +95,7 @@ export function serializeAttachedFiles(
     const effectiveUrl = materializedOnTarget ? (file.remoteMediaUrl ?? file.url) : file.url;
     const effectivePath = materializedOnTarget
       ? (file.remoteStagedPath ?? file.remoteMediaUrl ?? file.path)
-      : file.path;
+      : remoteInlineImageKey(file, targetRemoteDeviceId) ?? file.path;
     return {
       id: file.id,
       name: file.name,
@@ -153,8 +160,9 @@ export function buildUserMessageAttachmentPayload(
     .map((file) => ({ name: file.name, path: file.path }));
   const persistImageRefs = (files ?? []).flatMap((file): ImageRef[] => {
     if (file.category !== 'image') return [];
-    const materializedOnTarget = isRemoteMaterializationValid(file, targetRemoteDeviceId);
-    const url = materializedOnTarget ? (file.remoteMediaUrl ?? file.url) : file.url;
+    const url = isRemoteMaterializationValid(file, targetRemoteDeviceId)
+      ? (file.remoteMediaUrl ?? file.url)
+      : file.url || remoteInlineImageKey(file, targetRemoteDeviceId);
     if (!url) return [];
     return [{
       url,

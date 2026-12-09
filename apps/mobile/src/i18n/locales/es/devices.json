@@ -140,7 +140,7 @@
       "confirm": {
         "title": "¿Actualizar Cindy en «{{name}}»?",
         "description": "Cindy se actualizará de {{from}} a {{to}} y se reiniciará en ese dispositivo. La conexión remota se interrumpirá brevemente.",
-        "busyWarning": "Las tareas en ejecución o en segundo plano en ese dispositivo se interrumpirán al reiniciar.",
+        "busyWarning": "Hay tareas o procesos en segundo plano en ejecución en ese dispositivo. Las tareas de conversación que cumplan los requisitos continuarán automáticamente tras reiniciar, mientras que los comandos en segundo plano y las generaciones en curso se detendrán.",
         "linuxPermissionHint": "Las instalaciones administradas de Linux pueden pedir una contraseña del sistema en el equipo remoto.",
         "windowsPermissionHint": "Las instalaciones en una carpeta protegida pueden pedir permisos del sistema en el equipo remoto.",
         "action": "Actualizar ahora"

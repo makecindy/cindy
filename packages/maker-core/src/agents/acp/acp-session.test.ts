@@ -4185,6 +4185,30 @@ describe('AcpAgent (the acp engine)', () => {
     });
   });
 
+  it('settles an image a plugin engine reports as one finished tool call with the image as process media', () => {
+    const generated = { kind: 'image' as const, data: 'Z2VuZXJhdGVkLWltYWdl', mimeType: 'image/jpeg' };
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'acp-generated-image' });
+    const events = translator.handleUpdate({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'agy-generated-image-0123456789abcdef0123456789abcdef',
+      title: 'generate_image',
+      kind: 'other',
+      status: 'completed',
+      rawInput: { ImageName: 'red_apple' },
+      content: [
+        { type: 'content', content: { type: 'text', text: 'Generated image: red_apple_1796793432001.jpg' } },
+        { type: 'content', content: { type: 'image', data: generated.data, mimeType: generated.mimeType } },
+      ],
+    });
+    expect(events.find((e) => e.type === 'tool_use')?.data).toMatchObject({ toolName: 'generate_image', input: { ImageName: 'red_apple' } });
+    expect(events.find((e) => e.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'agy-generated-image-0123456789abcdef0123456789abcdef',
+      fullText: 'Generated image: red_apple_1796793432001.jpg',
+      isError: false,
+      processMedia: [generated],
+    });
+  });
+
   it('propagates native ACP tool media and recovers Host MCP processMedia for local and remote ACP sessions', () => {
     const shotImage = { kind: 'image' as const, data: 'aW1hZ2UtYnl0ZXM=', mimeType: 'image/jpeg' };
     const nativeImage = { kind: 'image' as const, data: 'bmF0aXZlLWltZw==', mimeType: 'image/png' };
@@ -7751,5 +7775,48 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect(events.some((e) => e.type === 'done')).toBe(false);
     expect(session.isTurnRunning()).toBe(false);
     await session.close();
+  });
+
+  it('reports ACP resume support on open and marks unsupported resume probes false without leaking transport', async () => {
+    const observed: Array<[string, boolean]> = [];
+    const makeEngine = (agent: FakeAgent) => new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      observeResumeSupport: (harnessKey, supported) => { observed.push([harnessKey, supported]); },
+      endpoints: { connect: async () => agent.transport },
+    });
+
+    const loadAgent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      handlers: { 'session/load': () => ({}) },
+    });
+    const loadSession = await makeEngine(loadAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:agy:agy', resumeSessionId: 'parked-1',
+    });
+    expect(loadSession.id).toBe('parked-1');
+    await loadSession.close();
+
+    const noResumeAgent = createFakeAgent({ agentCapabilities: { loadSession: false } });
+    const freshSession = await makeEngine(noResumeAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:ephemeral:e1',
+    });
+    await freshSession.close();
+
+    const probeAgent = createFakeAgent({ agentCapabilities: { loadSession: false } });
+    await expect(makeEngine(probeAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:ephemeral:e1', resumeSessionId: 'stale-1',
+    })).rejects.toSatisfy((error: unknown) => {
+      const cause = error instanceof AgentStartupStoppedError ? error.cause : error;
+      return cause instanceof AcpResumeUnavailableError && cause.why === 'unsupported';
+    });
+
+    expect(observed).toEqual([
+      ['agy:agy', true],
+      ['ephemeral:e1', false],
+      ['ephemeral:e1', false],
+    ]);
   });
 });

@@ -37,6 +37,8 @@ import {
   RoutedDeviceLinkClient,
   type DeviceLinkClientOptions,
   DL_REMOTE_TERMINAL_CHANNEL,
+  DL_VOICE_CALL_CHANNEL,
+  DL_VOICE_CALL_EVENT_CHANNEL,
   FILE_PEER_CHANNEL,
   isProviderSharePeer,
   isScopedPeer,
@@ -46,6 +48,7 @@ import {
   PROVIDER_SHARE_RELAY_CAPABILITY,
   sharedTaskTopics,
   SHARED_TASK_CAPABILITY,
+  SHARED_TASK_EXTENDED_GUESTS_CAPABILITY,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
@@ -1461,7 +1464,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   const hello = (busy: boolean): HelloPayload => {
     const settings = readDeviceLinkSettings();
     return {
-      capabilities: [SHARED_TASK_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY, PROVIDER_SHARE_AVAILABILITY_CAPABILITY],
+      capabilities: [
+        SHARED_TASK_CAPABILITY,
+        SHARED_TASK_EXTENDED_GUESTS_CAPABILITY,
+        PROVIDER_SHARE_RELAY_CAPABILITY,
+        PROVIDER_SHARE_AVAILABILITY_CAPABILITY,
+      ],
       deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
       platform: process.platform,
       app: 'cindy',
@@ -2102,6 +2110,12 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     }
     if (p?.channel === SSH_ACCESS_ANNOUNCE_CHANNEL) {
       if (!isScopedPeer(env.src)) sshAccessController?.receiveAnnounce(env.src, p.payload);
+      return;
+    }
+    if (p?.channel === DL_VOICE_CALL_EVENT_CHANNEL) {
+      if (!isScopedPeer(env.src) && !isDeviceRevoked(env.src)) {
+        notifyRemoteVoiceCallEvent(env.src, p.payload);
+      }
       return;
     }
     const sharePeer = parseProviderSharePeer(env.src);
@@ -3338,7 +3352,7 @@ export async function remoteInvoke(
   deviceId: string,
   channel: string,
   args: unknown[],
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true },
+  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true },
 ): Promise<InvokeResultPayload> {
   if (options?.liveProviderMetadata) return remoteInvokeLive(deviceId, channel, args, { ...options, noResultCache: true });
   const closeEpoch = getRemoteLinkCloseEpoch(deviceId);
@@ -3352,7 +3366,7 @@ export async function remoteInvoke(
 
 async function remoteInvokeLive(
   deviceId: string, channel: string, args: unknown[],
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' },
+  options?: { onRequestWritten?: () => void; preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' },
 ): Promise<InvokeResultPayload> {
   options?.preSend?.();
   assertNotStandby();
@@ -3380,6 +3394,7 @@ async function remoteInvokeLive(
   if (
     (channel === FILE_PEER_CHANNEL && (args[0] as { action?: unknown } | null)?.action === 'close')
     || (channel === DL_REMOTE_TERMINAL_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'close')
+    || (channel === DL_VOICE_CALL_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'end')
   ) {
     preSend();
     if (isDelegatedToLiveDaemon()) {
@@ -3390,7 +3405,8 @@ async function remoteInvokeLive(
         deviceId,
         { channel, args },
         resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-        options?.preSend ? { preSend } : undefined,
+        options?.preSend || options?.onRequestWritten
+          ? { ...(options?.preSend ? { preSend } : {}), ...(options?.onRequestWritten ? { onRequestWritten: options.onRequestWritten } : {}) } : undefined,
       );
     }
     if (!client?.isLinkReady(deviceId))
@@ -3412,7 +3428,8 @@ async function remoteInvokeLive(
           deviceId,
           { channel, args },
           resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-          options?.preSend ? { preSend } : undefined,
+          options?.preSend || options?.onRequestWritten
+          ? { ...(options?.preSend ? { preSend } : {}), ...(options?.onRequestWritten ? { onRequestWritten: options.onRequestWritten } : {}) } : undefined,
         );
       } catch (err) {
         if (err instanceof DeviceLinkError && err.code === 'LINK_NOT_OPEN') {
@@ -3453,6 +3470,17 @@ async function remoteInvokeLive(
     );
   if (!responsivenessTracker) return run();
   return responsivenessTracker.guardInvoke(deviceId, channel, run);
+}
+
+const remoteVoiceCallEventListeners = new Set<(deviceId: string, payload: unknown) => void>();
+export function onRemoteVoiceCallEvent(listener: (deviceId: string, payload: unknown) => void): () => void {
+  remoteVoiceCallEventListeners.add(listener);
+  return () => { remoteVoiceCallEventListeners.delete(listener); };
+}
+function notifyRemoteVoiceCallEvent(deviceId: string, payload: unknown): void {
+  for (const listener of remoteVoiceCallEventListeners) {
+    try { listener(deviceId, payload); } catch { }
+  }
 }
 
 interface RemotePushChange {

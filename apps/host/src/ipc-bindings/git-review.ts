@@ -10,6 +10,7 @@ import {
   parseFileDiffPayload,
   parseImagePreviewPayload,
   parseMarkdownPreviewPayload,
+  parseOpenFilePayload,
   parseReviewDataPayload,
   parseSessionId,
   readReviewBranchDiff,
@@ -20,17 +21,22 @@ import {
   readReviewImagePreview,
   readReviewMarkdownPreview,
   readReviewSummary,
+  resolveReviewOpenTarget,
 } from '../../../desktop/src/main/git-review/readCore.js';
 import {
-  makeReviewScope,
   resolveReviewScope,
   type SessionReviewRow,
 } from '../../../desktop/src/main/git-review/scopeResolverCore.js';
+import {
+  createSshPreviewReaderDeps,
+  withSessionReviewExecution,
+} from '../../../desktop/src/main/git-review/sshReviewBackendCore.js';
 import { readStatus } from '../../../desktop/src/main/git-review/statusReader.js';
 import { readSvnDiffs, readSvnStatus } from '../../../desktop/src/main/git-review/svnReader.js';
 import type { GitReviewDeps } from '../../../desktop/src/main/git-review/types.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { isIpcError, isIpcErrorCode } from '../../../desktop/src/shared/ipc-errors.js';
 import { createReadOnlyGitBudget, READ_ONLY_GIT_TIMEOUT_MS } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import type {
   ReviewBranchBaseCandidate,
@@ -59,13 +65,15 @@ import {
   type GitReadAdmission,
   type GitReadOwnerChecks,
 } from '../agent/git-read-admission.js';
-import { createReadOnlyReviewBackend } from '../agent/git-review-backend.js';
+import { createReadOnlyReviewBackend, type ReadOnlyReviewBackend } from '../agent/git-review-backend.js';
+import { createHostSshReviewDeps, type GitReviewSshPool } from '../agent/git-review-ssh.js';
 import { detectHostWorktreeForRead } from '../agent/worktree-lifecycle.js';
 import { readOwnerWorktreeScope, scopeAuthorizesDirectory } from '../agent/worktree-read-scope.js';
 import type { GitWorktreeLifecycleReads } from './git-worktree.js';
 
 export interface GitReviewReadDeps extends GitReadOwnerChecks {
   getWorktree(): Pick<GitWorktreeLifecycleReads, 'getForSession'>;
+  getSshPool?(): GitReviewSshPool | null;
 }
 
 type Fields = Readonly<Record<string, 'optional' | 'required'>>;
@@ -201,6 +209,7 @@ export const GIT_REVIEW_RESULT_FIELDS = {
       reason: 'required', error: 'required',
     } satisfies ResultFields<ReviewMarkdownPreviewData>,
   },
+  'git-review:open-target': { result: { targetReal: 'required' } satisfies ResultFields<{ targetReal: string }> },
   'git-review:summary': { result: SUMMARY },
 };
 
@@ -208,8 +217,11 @@ const FORWARDABLE_REVIEW_ERROR = /^\[(INVALID_PARAMS|PRECONDITION_FAILED|PERMISS
 
 function rethrowReviewError(error: unknown, ctx: HostIpcHandlerContext): never {
   if (ctx.signal.aborted) throw error;
-  if (error instanceof Error && FORWARDABLE_REVIEW_ERROR.test(error.message)) throw error;
-  throwIpcError('INTERNAL', error instanceof Error ? error.message : String(error));
+  const message = error instanceof Error ? error.message : String(error);
+  const forwarded = FORWARDABLE_REVIEW_ERROR.exec(message);
+  if (forwarded && isIpcError(error)) throw error;
+  if (forwarded && isIpcErrorCode(forwarded[1])) throwIpcError(forwarded[1], message.slice(forwarded[0].length).trimStart());
+  throwIpcError('INTERNAL', message);
 }
 
 async function readSessionRow(admission: GitReadAdmission, sessionId: string): Promise<SessionReviewRow | null> {
@@ -227,28 +239,25 @@ async function readSessionRow(admission: GitReadAdmission, sessionId: string): P
   return rows[0] ?? null;
 }
 
-function remoteSessionScope(row: SessionReviewRow): ReviewScope {
-  return makeReviewScope(row.id, {
-    workingDir: row.workingDir,
-    worktreePath: row.worktreePath,
-    disabledReason: 'remote-session',
-    disabledMessage: 'Git review for remote sessions is not available yet',
-    resolutionChain: [{ source: 'remote', path: row.workingDir, ok: false, reason: row.remoteHostId ?? 'remote-resolver' }],
-  });
-}
-
-export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, HostIpcBinding> {
+export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: 'local-only' | 'local-and-ssh') {
   const admit = createGitReadAdmission(deps);
 
   async function resolveScope(
+    row: SessionReviewRow | null,
     sessionId: string,
     supportedVcs: 'git' | 'git-and-svn',
     admission: GitReadAdmission,
     ctx: HostIpcHandlerContext,
     deadlineAtMs: number,
   ): Promise<ReviewScope> {
-    const row = await readSessionRow(admission, sessionId);
-    if (row?.remoteHostId) return remoteSessionScope(row);
+    if (row?.remoteHostId) {
+      return resolveReviewScope(sessionId, {
+        getSessionRow: async () => row,
+        getManagedWorktreePath: () => null,
+        resolveSessionDir: () => throwIpcError('INTERNAL', 'SSH review scope has no local directory'),
+        git: runGit,
+      }, supportedVcs);
+    }
     const managed = row ? await deps.getWorktree().getForSession(sessionId, admission.owner, admission.client) : null;
     admission.assertCurrent();
     const owned = await readOwnerWorktreeScope(admission.client, ctx.signal);
@@ -283,63 +292,76 @@ export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, Ho
     return scope;
   }
 
-  function review<T>(
+  function review<P extends { sessionId: string }, T>(
     ctx: HostIpcHandlerContext,
     supportedVcs: 'git' | 'git-and-svn',
-    task: (deps: GitReviewDeps) => Promise<T>,
+    parse: () => P,
+    task: (input: P, deps: GitReviewDeps) => Promise<T>,
+    remoteRefusal?: string,
   ): Promise<T> {
     return admit(ctx, async (admission) => {
       const deadlineAtMs = performance.now() + READ_ONLY_GIT_TIMEOUT_MS;
-      const reviewDeps: GitReviewDeps = {
-        resolveScope: sessionId => resolveScope(sessionId, supportedVcs, admission, ctx, deadlineAtMs),
-        readStatus: scope => scope.vcs === 'svn' ? readSvnStatus(scope) : readStatus(scope),
-        readDiffs: (scope, status, options) => scope.vcs === 'svn'
-          ? readSvnDiffs(scope, status, options) : readDiffs(scope, status, options),
-      };
-      const backend = createReadOnlyReviewBackend(admission, ctx.signal, deadlineAtMs);
+      let backend: ReadOnlyReviewBackend | null = null;
       try {
-        return await withGitExecutionBackend(backend, () => task(reviewDeps));
+        const input = parse();
+        const row = await readSessionRow(admission, input.sessionId);
+        const reviewDeps: GitReviewDeps = {
+          resolveScope: async sessionId => resolveScope(
+            sessionId === input.sessionId ? row : await readSessionRow(admission, sessionId),
+            sessionId, supportedVcs, admission, ctx, deadlineAtMs),
+          readStatus: scope => scope.vcs === 'svn' ? readSvnStatus(scope) : readStatus(scope),
+          readDiffs: (scope, status, options) => scope.vcs === 'svn'
+            ? readSvnDiffs(scope, status, options) : readDiffs(scope, status, options),
+        };
+        if (row?.remoteHostId && remoteRefusal) throwIpcError('PRECONDITION_FAILED', remoteRefusal);
+        if (row?.remoteHostId) {
+          if (sources === 'local-only') throwIpcError('PRECONDITION_FAILED', 'Review evidence requires a local source');
+          const remote = createHostSshReviewDeps({
+            pool: deps.getSshPool?.() ?? null, row, admission, signal: ctx.signal, deadlineAtMs,
+          });
+          return await withSessionReviewExecution(input.sessionId, async () => {
+            const result = await task(input, reviewDeps);
+            remote.assertLive();
+            return result;
+          }, remote.deps);
+        }
+        const local = createReadOnlyReviewBackend(admission, ctx.signal, deadlineAtMs);
+        backend = local;
+        return await withGitExecutionBackend(local, () => task(input, reviewDeps));
       } catch (error) {
         rethrowReviewError(error, ctx);
       } finally {
-        await backend.dispose();
+        await backend?.dispose();
       }
     });
   }
 
-  const unavailableRemotePreview = () =>
-    throwIpcError('PRECONDITION_FAILED', 'Git review for remote sessions is not available yet');
+  return review;
+}
+
+export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, HostIpcBinding> {
+  const review = createGitReviewReadOperation(deps, 'local-and-ssh');
+  const remotePreview = { createRemotePreviewDeps: createSshPreviewReaderDeps };
 
   return {
-    'git-review:branch-diff': (args, ctx) => review(ctx, 'git', (reviewDeps) => {
-      const { sessionId, baseRef, options } = parseBranchDiffPayload(args[0]);
-      return readReviewBranchDiff(sessionId, baseRef, options, reviewDeps);
-    }),
-    'git-review:commit-diff': (args, ctx) => review(ctx, 'git', (reviewDeps) => {
-      const { sessionId, oid, options } = parseCommitDiffPayload(args[0]);
-      return readReviewCommitDiff(sessionId, oid, options, reviewDeps);
-    }),
-    'git-review:commits': (args, ctx) => review(ctx, 'git', (reviewDeps) => {
-      const { sessionId, baseRef } = parseCommitsPayload(args[0]);
-      return readReviewCommits(sessionId, baseRef, reviewDeps);
-    }),
-    'git-review:file-diff': (args, ctx) => review(ctx, 'git-and-svn', (reviewDeps) => {
-      const { sessionId, request } = parseFileDiffPayload(args[0]);
-      return readReviewFileDiff(sessionId, request, reviewDeps);
-    }),
-    'git-review:get': (args, ctx) => review(ctx, 'git-and-svn', (reviewDeps) => {
-      const { sessionId, options } = parseReviewDataPayload(args[0]);
-      return readReviewData(sessionId, options, reviewDeps);
-    }),
-    'git-review:image-preview': (args, ctx) => review(ctx, 'git', (reviewDeps) => {
-      const { sessionId, request } = parseImagePreviewPayload(args[0]);
-      return readReviewImagePreview(sessionId, request, { ...reviewDeps, createRemotePreviewDeps: unavailableRemotePreview });
-    }),
-    'git-review:markdown-preview': (args, ctx) => review(ctx, 'git', (reviewDeps) => {
-      const { sessionId, request } = parseMarkdownPreviewPayload(args[0]);
-      return readReviewMarkdownPreview(sessionId, request, { ...reviewDeps, createRemotePreviewDeps: unavailableRemotePreview });
-    }),
-    'git-review:summary': (args, ctx) => review(ctx, 'git-and-svn', (reviewDeps) =>
-      readReviewSummary(parseSessionId(args[0]), reviewDeps)),
+    'git-review:branch-diff': (args, ctx) => review(ctx, 'git', () => parseBranchDiffPayload(args[0]),
+      ({ sessionId, baseRef, options }, reviewDeps) => readReviewBranchDiff(sessionId, baseRef, options, reviewDeps)),
+    'git-review:commit-diff': (args, ctx) => review(ctx, 'git', () => parseCommitDiffPayload(args[0]),
+      ({ sessionId, oid, options }, reviewDeps) => readReviewCommitDiff(sessionId, oid, options, reviewDeps)),
+    'git-review:commits': (args, ctx) => review(ctx, 'git', () => parseCommitsPayload(args[0]),
+      ({ sessionId, baseRef }, reviewDeps) => readReviewCommits(sessionId, baseRef, reviewDeps)),
+    'git-review:file-diff': (args, ctx) => review(ctx, 'git-and-svn', () => parseFileDiffPayload(args[0]),
+      ({ sessionId, request }, reviewDeps) => readReviewFileDiff(sessionId, request, reviewDeps)),
+    'git-review:get': (args, ctx) => review(ctx, 'git-and-svn', () => parseReviewDataPayload(args[0]),
+      ({ sessionId, options }, reviewDeps) => readReviewData(sessionId, options, reviewDeps)),
+    'git-review:image-preview': (args, ctx) => review(ctx, 'git', () => parseImagePreviewPayload(args[0]),
+      ({ sessionId, request }, reviewDeps) => readReviewImagePreview(sessionId, request, { ...reviewDeps, ...remotePreview })),
+    'git-review:markdown-preview': (args, ctx) => review(ctx, 'git', () => parseMarkdownPreviewPayload(args[0]),
+      ({ sessionId, request }, reviewDeps) => readReviewMarkdownPreview(sessionId, request, { ...reviewDeps, ...remotePreview })),
+    'git-review:open-target': (args, ctx) => review(ctx, 'git', () => parseOpenFilePayload(args[0]),
+      async ({ sessionId, path }, reviewDeps) => ({ targetReal: await resolveReviewOpenTarget(sessionId, path, reviewDeps) }),
+      'Opening files is unavailable for SSH workspace review'),
+    'git-review:summary': (args, ctx) => review(ctx, 'git-and-svn', () => ({ sessionId: parseSessionId(args[0]) }),
+      ({ sessionId }, reviewDeps) => readReviewSummary(sessionId, reviewDeps)),
   };
 }

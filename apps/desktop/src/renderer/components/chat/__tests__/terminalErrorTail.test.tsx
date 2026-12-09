@@ -69,6 +69,18 @@ describe('terminal error tail across noninteractive boundaries', () => {
     expect(findErrorTailMessage([...messages, progress, messages.at(-1)!])).toBeNull();
   });
 
+  it('keeps an IM dispatch diagnostic visible without resuming an older request', () => {
+    const [diagnostic] = makerChatStore.__mapServerMessagesForTest([{
+      id: 'dispatch', clientId: 'dispatch', sessionId: 'terminal-tail', role: 'error',
+      content: { message: 'Resend in chat', reason: 'unknown_startup_failure', diagnosticOnly: true },
+      createdAt: new Date().toISOString(),
+    } as Message]);
+    expect(diagnostic).toMatchObject({ role: 'error', content: 'Resend in chat', diagnosticOnly: true });
+    const messages = [...restoredRows(), diagnostic!];
+    expect(findErrorTailMessage(messages)).toBeNull();
+    expect(findDismissedErrorTailMessage(messages, 'dispatch')).toBeNull();
+  });
+
   it('does not scan past dismissed or disposed failures to revive an older error', () => {
     const messages = restoredRows();
     const earlier = { ...messages[1]!, clientId: 'earlier' };

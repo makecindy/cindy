@@ -63,7 +63,7 @@ export function BotGroupSpeakerRow({ deviceId, avatar, identity, sessionId, acti
     : activity === 'planning'
     ? t('groupChat.speaking.planning')
     : t('chat.teammateProcess.processing');
-  const stateLabel = waiting ? t(revealWaiting ? 'groupChat.waitingConfirm' : 'groupChat.waitingForOwner', { name: '' }) : isStopping || executionStatus === 'queued' || activity === 'planning' ? label : elapsedTitle;
+  const stateLabel = waiting ? t(revealWaiting ? 'groupChat.waitingConfirm' : 'groupChat.waitingForOwner', { name: '' }).trim() : isStopping || executionStatus === 'queued' || activity === 'planning' ? label : elapsedTitle;
   return <View style={styles.row} testID="botGroup.speaking" accessibilityLabel={`${identity.name}, ${waiting ? t(revealWaiting ? 'groupChat.waitingConfirm' : 'groupChat.waitingForOwner', { name: identity.name }) : label}`}>
     {avatar}
     <View style={styles.body}>

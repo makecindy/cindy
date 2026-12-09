@@ -837,13 +837,14 @@ export function formatPluginEngineModelQuota(
   countdown: (resetsAtSeconds: number, now: number, windowMinutes?: number | null) => string | null,
   modelName?: string | null,
   exhaustedLabel?: string,
+  knownMultiPool = false,
 ): string | null {
   if (!usage?.windows?.length || !modelId || modelId === PLUGIN_ENGINE_DEFAULT_MODEL) return null;
   const { primary, windows } = pickPluginModelPickerWindow(
     usage,
     { id: modelId, displayName: modelName },
     now,
-    { prefer: 'weekly' },
+    { prefer: 'weekly', ...(knownMultiPool ? { knownMultiPool: true } : {}) },
   );
   if (!primary) return null;
   const exhausted = windows.filter(

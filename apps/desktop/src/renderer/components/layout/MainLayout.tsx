@@ -176,7 +176,7 @@ import { useSchemaDriftWarningToast } from '@/hooks/useSchemaDriftWarningToast';
 import { useVoiceInputShortcutRecoveryToast } from '@/hooks/useVoiceInputShortcutRecoveryToast';
 import { usePluginRemovalNoticeToast } from '@/hooks/usePluginRemovalNoticeToast';
 import { requestProjectFocus } from '@/state/pendingProjectFocus';
-import { patchDraft } from '@/state/newMakerDraft';
+import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
 import { cn } from '@/lib/utils';
 import { FloatingUpdateBanner } from '@/components/sidebar/UpdateBanner';
 import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
@@ -884,8 +884,7 @@ export function MainLayout() {
         return;
       }
       if (payload.type === 'new-session') {
-        patchDraft({ workingDir: payload.workingDir, extraDirs: [], writableDirs: [] });
-        navigate('/cc-agent/new');
+        openNewTaskInProject(navigate, { deviceId: null, workingDir: payload.workingDir });
         return;
       }
       if (payload.type === 'share-import') {

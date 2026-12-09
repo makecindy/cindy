@@ -55,6 +55,7 @@ export interface ComposerDraft {
   focusAtEnd?: boolean;
   quotes?: ChatQuote[];
   botGroupQuote?: BotGroupQuoteView;
+  botGroupTopicTitle?: string;
   botGroupMentions?: BotGroupTrackedMention[];
   browserComments?: BrowserCommentDraftItem[];
 }
@@ -290,11 +291,11 @@ const syncBridge = createComposerDraftSyncBridge({
       };
       if (draftHasContent(next)) {
         drafts.set(key, next);
-        notifyDraftListeners(key);
+        notifyDraftListeners(key, 'host-sync');
       } else {
         if ((listeners.get(key)?.size ?? 0) > 0) {
           drafts.set(key, next);
-          notifyDraftListeners(key);
+          notifyDraftListeners(key, 'host-sync');
         }
         drafts.delete(key);
       }
@@ -321,11 +322,11 @@ const syncBridge = createComposerDraftSyncBridge({
     };
     if (draftHasContent(nextDraft)) {
       drafts.set(key, nextDraft);
-      notifyDraftListeners(key);
+      notifyDraftListeners(key, 'host-sync');
     } else {
       if ((listeners.get(key)?.size ?? 0) > 0) {
         drafts.set(key, nextDraft);
-        notifyDraftListeners(key);
+        notifyDraftListeners(key, 'host-sync');
       }
       drafts.delete(key);
     }
@@ -409,12 +410,12 @@ function hydratePersistedDrafts(): void {
   }
 }
 
-function notifyDraftListeners(key: string): void {
+function notifyDraftListeners(key: string, source: DraftChangeSource = 'local'): void {
   const set = listeners.get(key);
   if (!set) return;
   for (const fn of set) {
     try {
-      fn();
+      fn(source);
     } catch (err) {
       log.warn('listener threw:', err);
     }
@@ -530,7 +531,9 @@ export function flushComposerDraftPersistence(): void {
 }
 
 type DraftListener = () => void;
-const listeners = new Map<string, Set<DraftListener>>();
+type DraftChangeSource = 'local' | 'host-sync';
+type DraftChangeListener = (source: DraftChangeSource) => void;
+const listeners = new Map<string, Set<DraftChangeListener>>();
 
 const presenceListeners = new Map<string, Set<DraftListener>>();
 const presenceCache = new Map<string, boolean>();
@@ -566,7 +569,7 @@ export function draftHasContent(draft: ComposerDraft | undefined): boolean {
   if (!draft) return false;
   if (draft.attachments.length > 0) return true;
   if (draft.quotes && draft.quotes.length > 0) return true;
-  if (draft.botGroupQuote) return true;
+  if (draft.botGroupQuote || draft.botGroupTopicTitle?.trim()) return true;
   if (draft.browserComments && draft.browserComments.length > 0) return true;
   return tiptapDocHasContent(draft.text);
 }
@@ -728,7 +731,7 @@ function saveDraftAtKey(
     if (set)
       for (const fn of set) {
         try {
-          fn();
+          fn('local');
         } catch (err) {
           log.warn('listener threw:', err);
         }
@@ -781,7 +784,7 @@ export function clearDraftAndNotify(
     drafts.set(key, { text: null, attachments: [] });
     for (const fn of set) {
       try {
-        fn();
+        fn('local');
       } catch (err) {
         log.warn('clearDraftAndNotify listener threw:', err);
       }
@@ -1141,7 +1144,7 @@ export function quickStartTextToTiptapDoc(text: string): JSONContent {
   return applyQuickStartPillMark(normalized);
 }
 
-export function subscribeDraft(sessionId: string, handler: DraftListener): () => void {
+export function subscribeDraft(sessionId: string, handler: DraftChangeListener): () => void {
   const key = draftKey(sessionId);
   let set = listeners.get(key);
   if (!set) {

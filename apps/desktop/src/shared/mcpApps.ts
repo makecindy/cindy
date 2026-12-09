@@ -1,5 +1,8 @@
 ﻿export * from '@cindy/maker-shared/mcp-apps';
 
+export const MCP_APP_OFFSCREEN_KEEP_MS = 5_000;
+export const MCP_APP_WINDOW_RETENTION_LIMIT = 2;
+
 export function hasExecutionComputerFile(value: unknown): boolean {
   const queue: Array<{ value: unknown; depth: number }> = [{ value, depth: 0 }];
   let visited = 0;

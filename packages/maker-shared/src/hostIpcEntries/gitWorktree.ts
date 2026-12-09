@@ -19,7 +19,7 @@ const head = object({
   branch: nullable(text),
   shortSha: nullable(text),
 });
-const prRef = object({
+export const hostSessionPrRef = object({
   id: text,
   sessionId: text,
   firstSeenAt: number,
@@ -131,8 +131,8 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     head: nullable(head),
     source: nullable(choice('telemetry', 'worktree', 'workingDir', 'remote')),
   }) },
-  { ...read, channel: 'git-context:pr-refs:list', params: [sessionId], result: array(prRef) },
-  { ...read, channel: 'git-context:pr-refs:list-all', params: [], result: nullable(array(prRef)) },
+  { ...read, channel: 'git-context:pr-refs:list', params: [sessionId], result: array(hostSessionPrRef) },
+  { ...read, channel: 'git-context:pr-refs:list-all', params: [], result: nullable(array(hostSessionPrRef)) },
   { ...read, channel: 'worktree:branch-sync-status', params: [object({
     baseRepo: absolutePath,
     branch: bounded(1024),
@@ -144,6 +144,11 @@ export const GIT_WORKTREE_IPC: readonly HostIpcEntry[] = [
     totalIdleBytes: number,
     safeReclaimableBytes: number,
     isMacOs: boolean,
+    usesMultibox: optional(boolean),
+    diskFreeBytes: optional(number),
+    diskTotalBytes: optional(number),
+    mainBranch: optional(text),
+    defaultBranch: optional(text),
   }) },
   { ...read, channel: 'worktree:detect-cwd', params: [detectCwd], result: object({
     isGitRepo: boolean,
