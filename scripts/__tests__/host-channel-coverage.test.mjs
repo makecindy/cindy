@@ -832,6 +832,54 @@ function scanDesktopFixture(body, filename = 'review.ts') {
   return { ...result, rows: summarize({ ...result, contract: new Set() }).rows };
 }
 
+test('dynamic event-only registration is unresolved only for methods that could register IPC', () => {
+  const result = scanDesktopFixture(`
+    import type { IpcMain } from 'electron';
+    type Events = Pick<IpcMain, 'on' | 'once'>;
+    interface Local { on(name: string, cb: () => void): void; once(name: string, cb: () => void): void }
+    function install(port: Events & { label: string; id: string }, local: Local,
+      method: keyof Events, info: 'label' | 'id') {
+      local[method]('fixture:local', () => {});
+      port.on('fixture:static', () => {});
+      port[method]('fixture:dynamic-event', () => {});
+      return port[info];
+    }
+  `);
+  assert.deepEqual(result.unresolved.map(({ expression }) => expression), ['port[method]']);
+  assert.match(checkCoverageInvariants(result).join('\n'), /review\.ts:9 port\[method\]/);
+  assert.deepEqual(result.rows.map(debtKey), ['event:fixture:static']);
+});
+
+test('conditional receiver branches carry IPC into direct registrations and structural parameters', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain, type WebContents } from 'electron';
+    interface Port { on(name: string, cb: () => void): unknown }
+    declare const local: Port, other: Port, flag: boolean, a: WebContents, b: WebContents;
+    function install(port: Port) { port.on('fixture:conditional-event', () => {}); }
+    install(flag ? local : (ipcMain));
+    (flag ? ipcMain : local).on('fixture:direct', () => {});
+    (flag ? a.ipc : b.ipc).on('fixture:window', () => {});
+    const view = flag ? a.ipc : b.ipc;
+    view.on('fixture:window-alias', () => {});
+    (flag ? local : other).on('fixture:local', () => {});
+  `);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey).sort(), ['event:fixture:conditional-event', 'event:fixture:direct']);
+  assert.deepEqual(result.rows.filter(isWindowClass).map(debtKey).sort(), ['event:fixture:window', 'event:fixture:window-alias']);
+  assert.throws(() => checkDebtBaseline(result.rows, { channels: [] }), /event:fixture:conditional-event/);
+});
+
+test('opaque conditional forwarding reports the IPC branch but ignores a condition-only reference', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain } from 'electron';
+    declare const flag: boolean, other: unknown;
+    declare function use(port: unknown): void;
+    use(flag ? (flag ? ipcMain : other) : other);
+    use(ipcMain ? true : false);
+  `);
+  assert.deepEqual(result.unresolved.map(({ line, expression }) => [line, expression]), [[5, 'ipcMain']]);
+});
+
 test('proxy call entries incur debt even when the forwarding body stays unchanged', () => {
   const body = `
     function registerHostIpcProxies(opts: { entries?: readonly unknown[] }) {}

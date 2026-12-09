@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { hasDynamicRegistration, isReceiverWrapper, receiverScope, receiverUse } from './host-channel-receiver.ts';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const desktopRoot = path.join(repoRoot, 'apps/desktop');
@@ -464,10 +465,9 @@ export function scanIpcRegistrations(program, service, sources) {
   const memberName = node => ts.isPropertyAccessExpression(node) ? node.name.text
     : ts.isElementAccessExpression(node) ? staticString(node.argumentExpression) : undefined;
   const member = node => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
-  const transparent = node => ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node);
   const unwrapTransparent = expression => {
     let node = expression;
-    while (transparent(node)) node = node.expression;
+    while (isReceiverWrapper(node)) node = node.expression;
     return node;
   };
   const localDeclaration = expression => {
@@ -514,27 +514,37 @@ export function scanIpcRegistrations(program, service, sources) {
     }
     unsupported(node);
   }
-  const windowReceiver = (node, seen = new Set()) => {
+  const sourceScope = (node, seen = new Set()) => {
+    const value = unwrapTransparent(node);
+    if (ts.isConditionalExpression(value)) {
+      const left = sourceScope(value.whenTrue, new Set(seen));
+      const right = sourceScope(value.whenFalse, seen);
+      if (left === right) return left;
+      return 'global';
+    }
     const decl = localDeclaration(node);
-    if (!decl || seen.has(decl)) return false;
-    if (ownedBy(decl, electronFile, ['WebContents', 'WebFrameMain', 'ServiceWorkerMain']) && decl.name?.text === 'ipc') return true;
-    if (injectedScopes.has(decl)) return injectedScopes.get(decl) === 'window';
+    if (!decl || seen.has(decl)) return;
+    if (ownedBy(decl, electronFile, ['WebContents', 'WebFrameMain', 'ServiceWorkerMain']) && decl.name?.text === 'ipc') return 'window';
+    if (injectedScopes.has(decl)) return injectedScopes.get(decl);
     seen.add(decl);
     if (ts.isShorthandPropertyAssignment(decl)) {
       const source = checker.getShorthandAssignmentValueSymbol(decl)?.valueDeclaration;
-      return source && (injectedScopes.get(source) === 'window' || source.initializer && windowReceiver(source.initializer, seen));
+      return injectedScopes.get(source) ?? (source?.initializer && sourceScope(source.initializer, seen));
     }
-    return decl.initializer && windowReceiver(decl.initializer, seen);
+    return decl.initializer && sourceScope(decl.initializer, seen);
   };
+  const windowReceiver = node => sourceScope(node) === 'window';
   const proxyInputs = new Map();
   const injectedScopes = new Map();
   const injected = new Set();
-  const registrar = (receiver, method) => {
+  const registrar = (expression, method) => receiverScope(expression, receiver => {
     const type = checker.getTypeAtLocation(receiver);
     const decls = type.getProperty(method)?.declarations ?? [];
-    if (type.symbol?.declarations?.some(decl => decl.getSourceFile() === electronFile && decl.name?.text === 'IpcMainServiceWorker')) return 'window';
-    if (decls.some(decl => injected.has(decl)) || decls.length && carriesRegistrar(type)) {
-      return windowReceiver(receiver) ? 'window' : 'global';
+    if (decls.length && type.symbol?.declarations?.some(decl => decl.getSourceFile() === electronFile && decl.name?.text === 'IpcMainServiceWorker')) return 'window';
+    if (decls.length) {
+      const scope = sourceScope(receiver);
+      if (scope) return scope;
+      if (carriesRegistrar(type) || decls.some(decl => injected.has(decl))) return 'global';
     }
     for (const decl of decls) {
       if (ownedBy(decl, electronFile, ['IpcMainServiceWorker'])) return 'window';
@@ -542,7 +552,7 @@ export function scanIpcRegistrations(program, service, sources) {
       if (ownedBy(decl, registryFile, ['IpcHandlerRegistry'])) return 'global';
     }
     return undefined;
-  };
+  });
   const receiverTypes = new Map();
   function carriesRegistrar(type) {
     if (!receiverTypes.has(type)) {
@@ -589,6 +599,8 @@ export function scanIpcRegistrations(program, service, sources) {
     receiverNames.set(sf, potentialReceivers);
   }
   let flowVersion = 0;
+  const knownRegistrarType = type => carriesRegistrar(type) || [...REGISTER_METHODS.keys()].some(key =>
+    type.getProperty(key)?.declarations?.some(decl => injected.has(decl)));
   function traceInjection(target, destination, source) {
     if (!target) return false;
     const type = checker.getNonNullableType(target);
@@ -599,9 +611,11 @@ export function scanIpcRegistrations(program, service, sources) {
       injectedScopes.set(destination, scope);
       flowVersion++;
     }
-    if (carriesRegistrar(type)) return true;
-    for (const decl of members) {
-      if (!injected.has(decl)) { injected.add(decl); flowVersion++; }
+    if (!carriesRegistrar(type) && !ts.isConditionalExpression(unwrapTransparent(receiverUse(source)))
+      && knownRegistrarType(checker.getTypeAtLocation(source))) {
+      for (const decl of members) {
+        if (!injected.has(decl)) { injected.add(decl); flowVersion++; }
+      }
     }
     return true;
   }
@@ -634,8 +648,7 @@ export function scanIpcRegistrations(program, service, sources) {
   function checkReceiverFlow(node) {
     if (!ts.isExpression(node) || !(ts.isIdentifier(node) || member(node))) return;
     if (!receiverNames.get(node.getSourceFile()).has(ts.isIdentifier(node) ? node.text : memberName(node))) return;
-    let value = node;
-    while (transparent(value.parent)) value = value.parent;
+    const value = receiverUse(node);
     const parent = value.parent;
     if (member(parent) && parent.expression === value) return;
     if (!(ts.isAsExpression(parent) || ts.isCallExpression(parent) || ts.isVariableDeclaration(parent)
@@ -644,8 +657,7 @@ export function scanIpcRegistrations(program, service, sources) {
       || ts.isTypeAssertionExpression(parent))) return;
     if (parent.name === value && !ts.isShorthandPropertyAssignment(parent)) return;
     const type = checker.getTypeAtLocation(node);
-    if (!carriesRegistrar(type) && !injectedScopes.has(localDeclaration(node)) &&
-      ![...REGISTER_METHODS.keys()].some(key => type.getProperty(key)?.declarations?.some(decl => injected.has(decl)))) return;
+    if (!knownRegistrarType(type) && !sourceScope(node)) return;
     if (ts.isCallExpression(parent)) {
       if (member(parent.expression) && memberName(parent.expression) === 'bind') return;
       const index = parent.arguments.indexOf(value);
@@ -1059,7 +1071,8 @@ export function scanIpcRegistrations(program, service, sources) {
         if (REGISTER_METHODS.has(method)) {
           const scope = registrar(node.expression, method);
           if (scope) followMethod(node, method, scope);
-        } else if (!method && ts.isElementAccessExpression(node) && registrar(node.expression, 'handle')) unsupported(node);
+        } else if (!method && ts.isElementAccessExpression(node) && hasDynamicRegistration(node.expression,
+          literalStrings(checker.getTypeAtLocation(node.argumentExpression)), REGISTER_METHODS, registrar)) unsupported(node);
       }
       ts.forEachChild(node, visit);
     };
