@@ -1098,6 +1098,7 @@ it('preserves a completed Docker deployment when re-claiming the same domain, an
   await vi.runAllTimersAsync();
   const firstResult = await firstAttempt;
   expect(firstResult.error).toBe('AGENT_NET_VERIFY_FAILED');
+  expect(firstResult.state.dockerClaiming).toBeUndefined();
   expect(h.config.get('account-a')!.deployments.find((d) => d.address === 'recover.example.com')).toMatchObject({
     relayId: claimedRelayId,
     complete: false,
@@ -1162,6 +1163,7 @@ it('blocks forget-deployment and exposes dockerClaiming while a Docker claim is 
   await vi.runAllTimersAsync();
   const result = await claiming;
   expect(result.error).toBeUndefined();
+  expect(result.state.dockerClaiming).toBeUndefined();
   expect(getState().dockerClaiming).toBeUndefined();
   expect(h.config.get('account-a')!.deployments.find((d) => d.relayId === claimedRelayId)).toMatchObject({ complete: true });
 });

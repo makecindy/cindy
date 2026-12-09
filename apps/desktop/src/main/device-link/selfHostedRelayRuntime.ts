@@ -1615,6 +1615,7 @@ async function claimDocker(input: { address: string; name: string; setupToken: s
   };
   dockerClaiming = true;
   emitChanged();
+  let errorCode: SelfHostedRelayErrorCode | undefined;
   try {
     const sharingAuth = await sharingAuthConfig();
     assertOwner();
@@ -1659,7 +1660,6 @@ async function claimDocker(input: { address: string; name: string; setupToken: s
     });
     if (inUse) restartDeviceLinkForRelayChange();
     log.info('docker relay claimed');
-    return { state: getState() };
   } catch (error) {
     assertOwner();
     const code = error instanceof DockerRelayClaimError || error instanceof RelayDeployError ? error.code : 'DEPLOY_FAILED';
@@ -1673,11 +1673,12 @@ async function claimDocker(input: { address: string; name: string; setupToken: s
       });
     }
     log.warn('docker relay claim failed', { code });
-    return { state: getState(), error: code };
+    errorCode = code;
   } finally {
     dockerClaiming = false;
     emitChanged();
   }
+  return errorCode ? { state: getState(), error: errorCode } : { state: getState() };
 }
 
 function upgradeDeployment(relayId: string): CommandResult {
