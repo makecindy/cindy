@@ -4,7 +4,8 @@ export type { DiscoveryOptions, SocketDiscovery } from './socketPorts.js';
 export type { PeerChannel, RosterEntry, Transport, TransportOptions, TransportDiagnostics, NatMappingKind, PortMapController, PortMappingEntry, PortMapProtocol } from './types.js';
 export { AGENT_NET_SESSION_V2, ChannelEvents, classifyNatMapping, formatTransportDiagnosticsLog, isUsableIpv6Candidate } from './types.js';
 export {
-  isFakeIp, isIpv4Literal, parseDohIpv4, resolveHostViaFetchDoh, resolveUdpServerPortable, splitHostPort,
+  isFakeIp, isIpv4Literal, parseDohIpv4, parseDohIpv4All, resolveHostViaFetchDoh, resolveHostsViaFetchDoh,
+  resolveUdpServerPortable, resolveUdpServerCandidatesPortable, selectRelayServerAddress, splitHostPort,
   type FetchDohOptions, type ResolveUdpServerPortableOptions,
 } from './doh.js';
 export { fromBase64Url, toBase64Url, keyHex, utf8, decodeUtf8, concatBytes } from './portableBytes.js';

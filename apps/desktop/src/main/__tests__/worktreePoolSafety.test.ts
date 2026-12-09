@@ -11,6 +11,7 @@ vi.mock('../worktree/legacyRuntimeGuard', () => ({
 }));
 vi.mock('../worktree/runtimeLeases', () => ({
   readWorktreeRuntimePaths: async () => new Set(liveSessionRows.filter((row) => row.status === 'archived').flatMap((row) => [row.workingDir, row.worktreePath].filter(Boolean))),
+  reapAbandonedWorktreeRuntimeLeases: async () => 0,
 }));
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import path from 'node:path';
