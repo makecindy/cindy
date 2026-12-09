@@ -7,6 +7,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { Logger, McpProvider, McpProviderContext } from '@cindy/maker-core';
 import type { AppServerConfig } from '../../mcp-apps/connection.js';
+import type { CustomMcpConfig } from '../../../shared/customMcp.js';
 import {
   getActiveCodexBridgeServerNames,
   getCodexExtraSpawnConfig,
@@ -163,7 +164,7 @@ describe('codexEnvironment', () => {
         headers: { Authorization: 'Bearer test-only-token' },
       });
       expect(context.agentKind).toBe('codex');
-      const server = new McpServer({ name: 'custom_test', version: '1.0.0' });
+      const server = new McpServer({ name: 'custom_test', version: `1.0.${instances.length}` });
       instances.push(server);
       return server;
     });
@@ -186,6 +187,7 @@ describe('codexEnvironment', () => {
     expect(bound).toHaveProperty('mcp_servers.custom_test.enabled', true);
     const url = bound['mcp_servers.custom_test.url'] as string;
 
+    const handshakeVersions: string[] = [];
     for (const id of [1, 2]) {
       const response = await config.bridge!.withDiscoveryContext({
         agentKind: 'codex', sessionId: 'local-task', sessionInstanceId: 'local-instance',
@@ -206,9 +208,58 @@ describe('codexEnvironment', () => {
       const body = await response.text();
       expect(response.status).toBe(200);
       expect(body).toContain('"name":"custom_test"');
+      handshakeVersions.push(/"version":"(1\.0\.\d+)"/.exec(body)?.[1] ?? '');
     }
-    expect(appProxy).toHaveBeenCalledTimes(2);
+    expect(handshakeVersions).toEqual(['1.0.1', '1.0.2']);
     expect(instances[0]).not.toBe(instances[1]);
+  });
+
+  it('captures a custom MCP endpoint at the first handshake instead of at environment startup', async () => {
+    const capturedUrls: string[] = [];
+    let liveUrl = 'https://old.test/mcp';
+    const liveConfigs = (): CustomMcpConfig => ({
+      id: 'custom_test', name: 'Custom Test', transport: 'http', url: liveUrl, headers: {},
+    });
+    const appProxy = vi.fn((read: () => AppServerConfig) => {
+      capturedUrls.push(read().url);
+      return new McpServer({ name: 'custom_test', version: '1.0.0' });
+    });
+    const provider = new CustomMcpProvider(
+      liveConfigs(),
+      () => 'test-only-token',
+      appProxy,
+      1,
+      () => liveConfigs(),
+      () => 1,
+    );
+    registerAppServer(provider.name, () => provider.appServerConfig());
+    const config = await getCodexExtraSpawnConfig({
+      mcpProviders: [provider], logger: noopLogger(),
+    });
+
+    liveUrl = 'https://new.test/mcp';
+    const vendorOptions = { [CODEX_ALLOWED_BUILTIN_PLUGIN_IDS_KEY]: [], cindyRuntimeMcpServerNames: ['custom_test'] as string[] };
+    const bound = config.buildSessionMcpConfig!('local-instance', { vendorOptions });
+    const response = await config.bridge!.withDiscoveryContext({
+      agentKind: 'codex', sessionId: 'local-task', sessionInstanceId: 'local-instance',
+      workingDir: '/test', vendorOptions,
+    }, () => fetch(bound['mcp_servers.custom_test.url'] as string, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${config.bridge!.token}`,
+        accept: 'application/json, text/event-stream',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2024-11-05', capabilities: {},
+          clientInfo: { name: 'test-client', version: '1.0.0' } },
+      }),
+    }));
+    expect(response.status).toBe(200);
+    await response.text();
+
+    expect(capturedUrls).toEqual(['https://old.test/mcp', 'https://new.test/mcp']);
   });
 
   it('disables cindy_make per thread unless the Session carries the Cindy Make marker', async () => {
