@@ -41,7 +41,7 @@ export const MAX_NESTED_VISIBLE = 4;
 
 export type BotNestedTaskAction = (
   id: string,
-  action: 'archive' | 'delete',
+  action: 'archive' | 'delete' | 'unarchive',
   session: BotWorkspaceTaskItem['session'],
 ) => void;
 
@@ -146,9 +146,7 @@ function NestedTaskContextMenu({
         open={open}
         onCloseMenu={onClose}
         returnFocus={returnFocus}
-        fallbackAction={(id, action) => {
-          if (action !== 'unarchive') onTaskAction?.(id, action, session);
-        }}
+        fallbackAction={(id, action) => onTaskAction?.(id, action, session)}
         contextMenuEvents={{
           ...pointerGuard,
           onCloseAutoFocus: (event) => {

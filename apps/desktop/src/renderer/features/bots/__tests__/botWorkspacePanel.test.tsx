@@ -12,6 +12,11 @@ import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { buildSessionCreatedBy, parseSessionCreatedBy } from '../../../../shared/sessionOrigin';
 import { resolveEmbeddedSidebarHost } from '@/features/right-sidebar/lib/embeddedSidebarHost';
 import { registerSessionMenuActions } from '@/features/cc-agent/sidebar/sessionMenuActionsStore';
+import {
+  getOfflineInboxIntent,
+  queueOfflineSessionArchive,
+  resetOfflineInboxIntents,
+} from '@/features/device-link/offlineInboxIntentsStore';
 
 const h = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -24,6 +29,9 @@ const h = vi.hoisted(() => ({
   islandMap: new Map<string, { sessionId: string; phase: string; compactDetail?: string; workingPhase?: string; startedAtMs?: number | null }>(),
   embeddedProps: [] as Array<Record<string, unknown>>,
   pin: vi.fn(),
+  runSessionAction: vi.fn(async () => undefined),
+  unarchiveSession: vi.fn(async () => undefined),
+  bindingState: vi.fn<() => Promise<'attached' | 'unbound'>>(async () => 'unbound'),
   clearSessionAttention: vi.fn(),
   runningSnapshot: new Map<string, Record<string, unknown>>(),
 }));
@@ -73,15 +81,23 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }),
   useOptionalConfirmDialog: () => null,
 }));
-vi.mock('@/features/cc-agent/hooks/useSessionLifecycleActions', () => ({
-  useSessionLifecycleActions: () => ({
-    runSessionAction: vi.fn(async () => undefined),
-    unarchiveSession: vi.fn(async () => undefined),
-  }),
-}));
+vi.mock('@/features/cc-agent/hooks/useSessionLifecycleActions', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/cc-agent/hooks/useSessionLifecycleActions')>();
+  return {
+    ...actual,
+    useSessionLifecycleActions: () => ({
+      ...actual.useSessionLifecycleActions({ includeArchived: 'all' }),
+      runSessionAction: h.runSessionAction,
+      unarchiveSession: h.unarchiveSession,
+    }),
+  };
+});
 vi.mock('@/features/cc-agent/hooks/useProjectInfo', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   useAllProjectInfo: () => ({ local: undefined, remote: new Map() }),
+}));
+vi.mock('@/features/cc-agent/lib/sessionBindingAction', () => ({
+  readBindingActionState: h.bindingState,
 }));
 vi.mock('@/features/cc-agent/SessionRenameInput', () => ({
   SessionRenameInput: () => null,
@@ -91,6 +107,8 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: {
     getSessionDeviceId: (id: string) => h.remoteSessions.find((s) => s.id === id)?.deviceLinkDeviceId,
     pinSessionOrigin: h.pin,
+    getDeviceSessions: (id: string) => h.remoteSessions.filter((s) => s.deviceLinkDeviceId === id),
+    getSessionScheduleBindings: () => [],
     subscribe: () => () => undefined,
     getSnapshot: () => ({}),
   },
@@ -125,7 +143,8 @@ vi.mock('@/contexts/PrRefsContext', () => ({
   usePrRefsForSession: () => [],
   usePrStatuses: () => ({ statuses: new Map(), successfulStatuses: new Map() }),
 }));
-vi.mock('@/lib/orcaSessionIdentity', () => ({
+vi.mock('@/lib/orcaSessionIdentity', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/orcaSessionIdentity')>()),
   resolveSessionRoute: async (id: string) => `/cc-agent/${id}`,
 }));
 vi.mock('../botFollowScopes', async (importOriginal) => ({
@@ -176,6 +195,7 @@ vi.mock('@/features/right-sidebar/lib/openBotGlanceTab', async (importOriginal) 
 });
 
 const { BotGlanceTabBody } = await import('../../right-sidebar/plugins/bot-glance/BotGlanceTabBody');
+const { BotTaskDetailPane } = await import('../../right-sidebar/plugins/bot-glance/BotTaskDetailPane');
 const {
   BotIconStripActiveTasks,
   BotNestedExpandToggle,
@@ -205,6 +225,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetOfflineInboxIntents();
   vi.clearAllMocks();
 });
 
@@ -465,6 +486,54 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       cleanup();
       unregister();
     }
+  });
+
+  it.each(['archive', 'unarchive', 'attached'] as const)('handles offline %s in the teammate detail without registered sidebar actions', async (action) => {
+    const deviceId = 'offline-detail-device';
+    const session = makeSession({
+      id: 'offline-detail-task',
+      title: 'Offline partner task',
+      userSendAt: '2026-12-06T09:40:00Z',
+      deviceLinkDeviceId: deviceId,
+      deviceLinkConnectionStatus: 'disconnected',
+    });
+    const otherDeviceId = 'other-offline-device';
+    await queueOfflineSessionArchive(otherDeviceId, session.id, session);
+    if (action === 'unarchive') await queueOfflineSessionArchive(deviceId, session.id, session);
+    if (action === 'attached') h.bindingState.mockResolvedValueOnce('attached');
+    h.remoteSessions = [session];
+    const [task] = classifyBotWorkspaceTasks(
+      [{ ...session, status: action === 'unarchive' ? 'archived' : 'active' }],
+      new Set(), new Map(), new Map(), () => null,
+    ).allTasks;
+    expect(task).toBeTruthy();
+
+    render(<BotTaskDetailPane
+      rootSessionId="root-s1"
+      bot={{ id: 'bot-1', name: 'Cindy' }}
+      selectedTaskId={session.id}
+      selectedTaskDeviceId={deviceId}
+      taskItem={task}
+      allTasks={[task]}
+      viewVisible
+      onBack={vi.fn()}
+      onSelectTask={vi.fn()}
+    />);
+    fireEvent.keyDown(screen.getByTestId('bot-glance-task-menu'), { key: 'Enter' });
+    const key = action === 'unarchive' ? 'unarchive' : 'archived';
+    const item = screen.getByRole('menuitem', { name: `ccAgent.sidebar.sessionMenu.${key}` });
+    expect(item.getAttribute('aria-disabled')).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.delete' }).getAttribute('aria-disabled')).toBe('true');
+    await act(async () => fireEvent.click(item));
+    if (action === 'archive') {
+      await waitFor(() => expect(getOfflineInboxIntent(deviceId, session.id)?.kind).toBe('archive'));
+    } else {
+      await waitFor(() => expect(getOfflineInboxIntent(deviceId, session.id)).toBeUndefined());
+    }
+    if (action === 'attached') expect(h.bindingState).toHaveBeenCalledExactlyOnceWith(session.id, expect.objectContaining({ deviceLinkDeviceId: deviceId }));
+    expect(getOfflineInboxIntent(otherDeviceId, session.id)?.kind).toBe('archive');
+    expect(h.runSessionAction).not.toHaveBeenCalled();
+    expect(h.unarchiveSession).not.toHaveBeenCalled();
   });
 
   it('clears passive done attention when viewing a completed task in Level-2, but preserves awaiting/error and blocks Esc during awaiting prompts', () => {

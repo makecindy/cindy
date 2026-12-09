@@ -47,6 +47,9 @@ import {
   useWorkerProjectionOwner,
 } from '@/features/cc-agent/hooks/workerProjectionStore';
 import { SessionRenameInput } from '@/features/cc-agent/SessionRenameInput';
+import { canQueueOfflineSessionArchive, hasQueuedOfflineArchive } from '@/features/cc-agent/lib/offlineSessionArchive';
+import { readBindingActionState } from '@/features/cc-agent/lib/sessionBindingAction';
+import { removeOfflineInboxIntent } from '@/features/device-link/offlineInboxIntentsStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useCCSessions } from '@/hooks/useCCSessions';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
@@ -120,7 +123,7 @@ export function BotTaskDetailPane({
   const status: BotTaskVisualStatus = taskItem?.status ?? 'pending';
   const { confirm } = useConfirmDialog();
   const { patchLocal } = useCCSessions({ includeArchived: 'all' });
-  const { runSessionAction, unarchiveSession } = useSessionLifecycleActions({
+  const { runSessionAction, unarchiveSession, queueOfflineArchive } = useSessionLifecycleActions({
     includeArchived: 'all',
   });
 
@@ -259,15 +262,33 @@ export function BotTaskDetailPane({
 
   const handleArchive = useCallback(async () => {
     const session = taskItem?.session;
-    if (!session || remoteWritesBlocked) return;
+    if (!session) return;
+    if (canQueueOfflineSessionArchive(session)) {
+      if (await readBindingActionState(session.id, session) === 'attached') {
+        toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+        return;
+      }
+      await queueOfflineArchive(session, undefined);
+      return;
+    }
+    if (remoteWritesBlocked) return;
     await runSessionAction(session.id, 'archive', { activeSessionId: undefined });
-  }, [remoteWritesBlocked, runSessionAction, taskItem?.session]);
+  }, [queueOfflineArchive, remoteWritesBlocked, runSessionAction, t, taskItem?.session]);
 
   const handleUnarchive = useCallback(async () => {
     const session = taskItem?.session;
-    if (!session || remoteWritesBlocked) return;
+    if (!session) return;
+    if (session.deviceLinkDeviceId && canQueueOfflineSessionArchive(session) && hasQueuedOfflineArchive(session)) {
+      try {
+        await removeOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
+      } catch {
+        toast.error(t('ccAgent.sidebar.unarchiveFailed'));
+      }
+      return;
+    }
+    if (remoteWritesBlocked) return;
     await unarchiveSession(session.id);
-  }, [remoteWritesBlocked, taskItem?.session, unarchiveSession]);
+  }, [remoteWritesBlocked, t, taskItem?.session, unarchiveSession]);
 
   const handleDelete = useCallback(async () => {
     const session = taskItem?.session;
