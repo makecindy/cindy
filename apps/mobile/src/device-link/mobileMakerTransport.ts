@@ -419,6 +419,7 @@ export interface MobileWorktreeListBranchesResult {
   branches: string[];
   current: string;
   remoteDefaultBranch?: string;
+  remoteBranches?: string[];
 }
 
 export interface MobileWorktreeMeta {
