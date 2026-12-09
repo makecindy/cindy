@@ -1786,6 +1786,11 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
+      if (isAccountScopedPluginRead(entry.channel)) {
+        return deliverPluginRead(document.signal, () =>
+          isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
+        () => ipcProxy.invoke(entry, args, document));
+      }
       if (entry.channel === 'local-db:orca-workflows:get-by-worker-session'
         || entry.channel === 'local-db:orca-workflows:list-workers-by-lead' || entry.channel === 'local-db:orca-workflows:list-workers-by-leads') {
         if (entry.channel !== 'local-db:orca-workflows:get-by-worker-session') {
@@ -1815,11 +1820,6 @@ function installHostClientMode(): boolean {
           admit: () => admitBillingMainWindowFrame(() => mainWindowRef)(event),
           signal: document.signal, openExternal: url => shell.openExternal(url),
         });
-      }
-      if (isAccountScopedPluginRead(entry.channel)) {
-        return deliverPluginRead(document.signal, () =>
-          isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
-        () => ipcProxy.invoke(entry, args, document));
       }
       if (entry.channel === 'ghosts:ui-prompts') {
         const owner = projectWindowOwnerStamp();
