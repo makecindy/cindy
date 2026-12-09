@@ -227,12 +227,16 @@ test('first creation rejects replacement before the SQLite connection is registe
 });
 
 test('two first applicants released together grant exactly one exclusive lock', async t => {
+  const stopChildren: Array<() => Promise<void>> = [];
+  t.after(async () => {
+    await Promise.all(stopChildren.map(stop => stop()));
+  });
   const f = fixture(t);
   const children = await Promise.all([0, 1].map(async () => {
     const child = fork(new URL('../test-support/plugin-storage-lock-holder.ts', import.meta.url),
       [JSON.stringify(f.writer), JSON.stringify(install('alpha')), 'wait'], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
     const exit = once(child, 'exit');
-    t.after(async () => {
+    stopChildren.push(async () => {
       if (child.exitCode === null && child.signalCode === null) child.kill();
       await exit;
     });
