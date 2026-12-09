@@ -1,22 +1,23 @@
-/**
- * 被更新电脑一侧：同账号另一台电脑（或本机拓扑卡片）查询这台电脑是否有可安装的
- * Cindy 新版本，并在用户二次确认后触发内置更新链路。
- *
- * - 完全复用既有的 updateService.ts 入口（checkAppUpdateForAgent / applyConfirmedAppUpdateForAgent），
- *   不新开下载、替换或重启路径。
- * - 先回答再延迟 APPLY_DELAY_MS 触发更新，避免本地已 ready 时 macOS 在回包发出前退出进程。
- * - 捕获发起时的账号代次：下载或等待期间退出 / 切换账号，会在 beforeRelaunch / beforeSpawn
- *   拦下，绝不替后来的账号重启。
- * - 准入（同账号桌面、对方开了远程控制、未撤销）由 dispatch 在调用前完成；这里只处理业务。
- */
-
 import {
   PEER_APP_UPDATE_VERSION,
   parsePeerAppUpdateRequest,
+  type AutoUpdateWindow,
   type PeerAppUpdateErrorCode,
   type PeerAppUpdateInstallAccepted,
   type PeerAppUpdateStatus,
 } from '@cindy/device-link';
+
+export interface PeerAppUpdatePolicySnapshot {
+  autoRelaunchOnIdle: boolean;
+  autoUpdateWindow: AutoUpdateWindow | null;
+  unattendedInstallSupported: boolean;
+  timeZone?: string;
+}
+
+export interface PeerAppUpdatePolicyPatch {
+  autoRelaunchOnIdle?: boolean;
+  autoUpdateWindow?: AutoUpdateWindow | null;
+}
 
 export interface PeerAppUpdateCheckResult {
   status: string;
@@ -29,8 +30,15 @@ export type PeerAppUpdateApplyResult =
   | { status: 'relaunching'; targetVersion?: string }
   | { status: 'failed'; reason: string; errorCode?: string; stagedVersion?: string };
 
+export interface PeerAppUpdateActivitySnapshot {
+  busy: boolean;
+  activeTaskCount?: number;
+  hasNonResumableBackgroundWork?: boolean;
+}
+
 export interface PeerAppUpdatePorts {
   platform: NodeJS.Platform;
+  runtimeKind?: 'desktop' | 'host';
   appVersion(): string;
   check(): Promise<PeerAppUpdateCheckResult>;
   apply(options: {
@@ -38,10 +46,11 @@ export interface PeerAppUpdatePorts {
     beforeRelaunch: () => Promise<boolean>;
     beforeSpawn?: () => boolean;
   }): Promise<PeerAppUpdateApplyResult>;
-  /** True when restarting would interrupt running tasks or background work; errors fail closed to true. */
   isBusy(): Promise<boolean>;
-  /** Captures the active account scope; returns true only while that same account remains active. */
+  readActivity?(): Promise<PeerAppUpdateActivitySnapshot>;
   captureScope(): () => boolean;
+  readPolicy?(): PeerAppUpdatePolicySnapshot;
+  writePolicy?(patch: PeerAppUpdatePolicyPatch): void;
   now(): number;
   log: {
     info(message: string, meta?: Record<string, unknown>): void;
@@ -49,13 +58,9 @@ export interface PeerAppUpdatePorts {
   };
 }
 
-/** 回答先离开这台电脑，再触发下载 / 重启。 */
 export const PEER_APP_UPDATE_APPLY_DELAY_MS = 400;
-/** 短时缓存只读 manifest 查询，避免用户连续开关卡片反复请求 CDN。 */
 const STATUS_CACHE_TTL_MS = 30_000;
-/** 记住最近一次后台安装失败的错误码，供发起端进度观察器及时报错。 */
 const FAILURE_TTL_MS = 5 * 60_000;
-/** 进程重启阶段超时保护：若更新器未退出当前进程，清理内存占位允许重试。 */
 const RELAUNCH_STALE_MS = 15_000;
 
 export class PeerAppUpdateError extends Error {
@@ -84,11 +89,14 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     relaunchStaleTimer = null;
   };
 
-  async function readBusyFailClosed(): Promise<boolean> {
+  async function readActivityFailClosed(): Promise<PeerAppUpdateActivitySnapshot> {
     try {
-      return await ports.isBusy();
+      if (ports.readActivity) {
+        return await ports.readActivity();
+      }
+      return { busy: await ports.isBusy() };
     } catch {
-      return true;
+      return { busy: true };
     }
   }
 
@@ -121,7 +129,22 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     return checked;
   }
 
-  async function handleStatus(): Promise<PeerAppUpdateStatus> {
+  function policyFields(): Partial<PeerAppUpdateStatus> {
+    const extra: Partial<PeerAppUpdateStatus> = {};
+    if (ports.runtimeKind) extra.runtimeKind = ports.runtimeKind;
+    if (ports.readPolicy) {
+      const policy = ports.readPolicy();
+      extra.autoRelaunchOnIdle = policy.autoRelaunchOnIdle;
+      extra.autoUpdateWindow = policy.autoUpdateWindow;
+      extra.unattendedInstallSupported = policy.unattendedInstallSupported;
+      extra.canManageAutoUpdate = Boolean(ports.writePolicy);
+      if (policy.timeZone) extra.timeZone = policy.timeZone;
+    }
+    return extra;
+  }
+
+  async function handleStatus(forceRefresh = false): Promise<PeerAppUpdateStatus> {
+    const policy = policyFields();
     if (activeInstall) {
       return {
         version: PEER_APP_UPDATE_VERSION,
@@ -129,14 +152,16 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
         currentVersion: ports.appVersion(),
         targetVersion: activeInstall.targetVersion,
         platform: ports.platform,
+        ...policy,
       };
     }
 
-    const checked = await runCheck(true);
+    const checked = await runCheck(!forceRefresh);
     const base = {
       version: PEER_APP_UPDATE_VERSION,
       currentVersion: checked.currentVersion || ports.appVersion(),
       platform: ports.platform,
+      ...policy,
     };
     const lastErrorCode = recentFailureCode(checked.targetVersion);
 
@@ -150,14 +175,20 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
           ...(checked.targetVersion ? { targetVersion: checked.targetVersion } : {}),
         };
       case 'ready':
-      case 'available':
+      case 'available': {
+        const activity = await readActivityFailClosed();
         return {
           ...base,
           state: checked.status,
           ...(checked.targetVersion ? { targetVersion: checked.targetVersion } : {}),
-          busy: await readBusyFailClosed(),
+          busy: activity.busy,
+          ...(activity.activeTaskCount !== undefined ? { activeTaskCount: activity.activeTaskCount } : {}),
+          ...(activity.hasNonResumableBackgroundWork !== undefined
+            ? { hasNonResumableBackgroundWork: activity.hasNonResumableBackgroundWork }
+            : {}),
           ...(lastErrorCode ? { lastErrorCode } : {}),
         };
+      }
       case 'no_installable_update':
         return {
           ...base,
@@ -172,6 +203,27 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
           ...(lastErrorCode ? { lastErrorCode } : {}),
         };
     }
+  }
+
+  async function handleSetPolicy(
+    patch: PeerAppUpdatePolicyPatch,
+    controllerDeviceId: string,
+    controllerName: string,
+  ): Promise<PeerAppUpdateStatus> {
+    if (!ports.writePolicy) {
+      throw new PeerAppUpdateError('PEER_APP_UPDATE_UNSUPPORTED', 'remote auto-update policy not supported');
+    }
+    const isOwnerCurrent = ports.captureScope();
+    if (!isOwnerCurrent()) {
+      throw new PeerAppUpdateError('PEER_APP_UPDATE_UNAVAILABLE', 'no active account scope');
+    }
+    ports.writePolicy(patch);
+    ports.log.info('peer auto-update policy updated', {
+      controllerDeviceId: controllerDeviceId.slice(0, 8),
+      controllerName,
+      ...patch,
+    });
+    return handleStatus(false);
   }
 
   const currentActiveInstall = () => activeInstall;
@@ -200,7 +252,6 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     }
 
     const checked = await runCheck(false);
-    // Re-check after awaiting runCheck(false) so concurrent install requests do not overwrite activeInstall.
     const existingAfter = currentActiveInstall();
     if (existingAfter) {
       if (existingAfter.targetVersion === expectedVersion) {
@@ -312,7 +363,14 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     if (!request) {
       throw new PeerAppUpdateError('PEER_APP_UPDATE_INVALID', 'invalid peer app update request');
     }
-    if (request.action === 'status') return handleStatus();
+    if (request.action === 'status') return handleStatus(request.forceRefresh === true);
+    if (request.action === 'set-policy') {
+      const patch: PeerAppUpdatePolicyPatch = {
+        ...(request.autoRelaunchOnIdle !== undefined ? { autoRelaunchOnIdle: request.autoRelaunchOnIdle } : {}),
+        ...(request.autoUpdateWindow !== undefined ? { autoUpdateWindow: request.autoUpdateWindow } : {}),
+      };
+      return handleSetPolicy(patch, controllerDeviceId, controllerName);
+    }
     return handleInstall(request.expectedVersion, controllerDeviceId, controllerName);
   }
 

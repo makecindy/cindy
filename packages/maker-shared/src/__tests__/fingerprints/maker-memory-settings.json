@@ -1,0 +1,8 @@
+{
+  "maker:maker-memory:set-enabled": "dd97e435c7aa94e9",
+  "maker:memory:get-settings": "ae850d64cd60c59c",
+  "maker:memory:get-settings-state": "7a7496c3146a9397",
+  "maker:memory:preserve-legacy-maker-disabled": "1d9aeba7cdd13191",
+  "maker:memory:reset-settings": "1b88532ba5d8805f",
+  "maker:memory:set": "ea33661912e0ddec"
+}

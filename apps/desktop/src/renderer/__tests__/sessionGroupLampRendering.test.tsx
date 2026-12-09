@@ -17,15 +17,20 @@ import { SidebarFilterPopover } from '../features/cc-agent/sidebar/SidebarFilter
 import { useConversationSearch } from '../features/cc-agent/sidebar/ConversationSearchBox';
 import { SidebarInlineSearch } from '../features/cc-agent/sidebar/SidebarInlineSearch';
 import { ConfirmDialogProvider, useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
+import { consumePendingProjectFocus, markProjectLocated, requestProjectFocus } from '@/state/pendingProjectFocus';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-// The teammate data adapter owns auth/presence. This fixture exercises task mode switching.
-vi.mock('@/features/bots/useTeammateInboxEntries', () => ({ useTeammateInboxEntries: () => [] }));
-vi.mock('@/components/ui/tooltip', () => ({ Tip: ({ children }: { children: ReactNode }) => children }));
-vi.mock('@/features/device-link/useMachineSwitcher', () => ({ useEffectiveSelectedMachineId: () => 'all' }));
+vi.mock('@/components/ui/tooltip', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/ui/tooltip')>(),
+  Tip: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock('@/features/device-link/useMachineSwitcher', () => ({
+  useEffectiveSelectedMachineId: () => 'all',
+  useMachineSwitcher: () => ({ devices: [] }),
+}));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
 vi.mock('@/hooks/useSidebarCardMode', () => ({ useSidebarMainViewMode: () => ({ mode: 'text' }) }));
 vi.mock('@cindy/maker-shared/cindy-make-feature', () => ({ CINDY_MAKE_ENABLED: true }));
@@ -35,14 +40,10 @@ vi.mock('../features/cc-agent/hooks/useRemoteHostProjectOrders', () => ({
   useRemoteHostProjectOrders: () => ({ orders: new Map() }),
 }));
 vi.mock('../features/cc-agent/sidebar/MainListScopeHeader', () => ({ MainListScopeHeader: ({ fold }: { fold: { label: string; onClick: () => void } | null }) => fold ? <button onClick={fold.onClick}>{fold.label}</button> : null }));
-// main 633e27c76 起设备段头包了远程桌面快捷入口(挂 device-link presence 订阅,需要
-// preload 桥);本文件只验证段头灯语与折叠豁免,段头壳层直接透传子节点。
 vi.mock('../features/cc-agent/sidebar/DeviceSectionHeader', () => ({
   DeviceSectionHeader: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 vi.mock('../features/cc-agent/sidebar/sections/UnclassifiedSection', () => ({ UnclassifiedSection: () => null }));
-// Keep ProjectsSection, its private SessionGroupNode, SessionEntryList, collapse model,
-// lamp aggregation and remote store real. Only unrelated services/leaf rows are stubbed.
 const leafRowRenders = vi.hoisted(() => new Map<string, number>());
 vi.mock('../features/cc-agent/sidebar/SessionItem', () => ({
   SessionItem: ({ session, onClick }: { session: Session; onClick: (id: string) => void }) => {
@@ -75,12 +76,13 @@ function props(groupDevice: boolean): ProjectsSectionProps {
     filter: {
       creators: 'all', creatorOptions: [], toggleCreator: vi.fn(), setCreatorsAll: vi.fn(), setCreatorsNone: vi.fn(),
       hideAutomations: false, setHideAutomations: vi.fn(),
-      groupBy: 'project', groupDialogue: true, groupAutomation: false, groupDevice, sortBy: 'recency',
+      hideTaskCreated: false, setHideTaskCreated: vi.fn(),
+      groupBy: 'project', groupDialogue: true, groupAutomation: false, groupPlugin: true, groupDevice, sortBy: 'recency',
       pinnedSortBy: 'manual', setPinnedSortBy: vi.fn(),
       projectOrder: 'activity', manualProjectOrder: [], projects: 'all', status: 'active', isFilterActive: false,
       projectsAsSet: null, isSessionContentFiltered: false, vendor: 'all', lastActivity: 'all', manualPinnedOrder: [],
       setStatus: vi.fn(), toggleProject: vi.fn(), ensureProjectIncluded: vi.fn(), setProjectsAll: vi.fn(), gc: vi.fn(),
-      setVendor: vi.fn(), setLastActivity: vi.fn(), setGroupBy: vi.fn(), setGroupDialogue: vi.fn(), setGroupAutomation: vi.fn(), setGroupDevice: vi.fn(),
+      setVendor: vi.fn(), toggleVendor: vi.fn(), setLastActivity: vi.fn(), setGroupBy: vi.fn(), setGroupDialogue: vi.fn(), setGroupAutomation: vi.fn(), setGroupPlugin: vi.fn(), setGroupDevice: vi.fn(),
       setSortBy: vi.fn(), setProjectOrder: vi.fn(), resetContentFilters: vi.fn(), setManualProjectOrder: vi.fn(),
       setManualPinnedOrder: vi.fn(), promotePin: vi.fn(), removePin: vi.fn(),
     },
@@ -96,16 +98,17 @@ function props(groupDevice: boolean): ProjectsSectionProps {
   };
 }
 
-/** Seven remote tasks in the shared dialogue group: five default rows and two older rows. */
 function groupProps(groupDevice: boolean): ProjectsSectionProps {
-  const ids = ['first', 'extra-1', 'extra-2', 'extra-3', 'extra-4', 'idle', 'lit'];
-  return { ...props(groupDevice), dialogues: oldSessions(ids, { deviceLinkDeviceId: 'remote' }) };
+  return {
+    ...props(groupDevice),
+    dialogues: oldSessions(['first', 'extra-1', 'extra-2', 'extra-3', 'extra-4', 'idle', 'lit'], {
+      deviceLinkDeviceId: 'remote',
+    }),
+  };
 }
 
 beforeEach(() => {
   localStorage.clear();
-  // ProjectsSection 渲染时读 window.electronAPI.platform 做项目键比较(main 897de9031);
-  // jsdom 没有 preload 桥,这里只补 platform 字段,与 windowCloseBehavior 用例同法。
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: { platform: 'darwin' } as unknown as Window['electronAPI'],
@@ -115,9 +118,6 @@ afterEach(() => { remoteProjectsStore.__resetPinnedOriginsForTest(); cleanup(); 
 
 const phases = ['running', 'needs-interaction', 'error', 'completed'] as const;
 
-// #7469, unit: actual ProjectsSection -> ProjectNode memo -> SessionEntryList.
-// Existing lamp tests did not update a different project; two one-row projects
-// expose needless subtree rendering while retaining live remote lamp updates.
 it('skips an untouched project subtree on a title patch and still updates its remote lamp', () => {
   const p = props(false);
   const rows = remoteSessions().slice(0, 2).map((s, i) => ({
@@ -143,18 +143,14 @@ it('skips an untouched project subtree on a title patch and still updates its re
   expectLamp(header(), null);
 });
 
-// #11575, unit: real display menu → real ProjectsSection and its memoized project rows.
-// Fixed-limit folding tests do not cover a preference change reaching mounted groups.
-// Two groups with older rows beyond the new default expose a disconnected menu or list.
-it('updates both mounted project groups and preserves exemptions and local Show all', async () => {
-  const now = new Date('2026-11-22T12:00:00Z');
-  vi.setSystemTime(now);
+it('updates mounted project groups without hiding recent, running or attention rows or changing dialogue groups', async () => {
+  vi.setSystemTime(new Date('2026-12-09T12:00:00Z'));
   const p = props(false);
   p.filter.sortBy = 'created';
   const alpha = oldSessions(['a-1', 'a-2', 'a-3', 'a-4', 'a-5', 'a-recent', 'a-old'], {
     workingDir: '/Alpha', workspaceKind: 'project', _count: { messages: 1 },
   });
-  alpha[5].lastActivityAt = '2026-11-22T11:00:00Z';
+  alpha[5].lastActivityAt = '2026-12-09T11:00:00Z';
   const beta = oldSessions(['b-1', 'b-2', 'b-3', 'b-4', 'b-running', 'b-attention'], {
     workingDir: '/Beta', workspaceKind: 'project', _count: { messages: 1 },
   });
@@ -176,25 +172,25 @@ it('updates both mounted project groups and preserves exemptions and local Show 
       </>
     );
   }
+
   const visible = (sessions: Session[]) =>
     sessions.filter(({ id }) => screen.queryByTestId(`row-${id}`)).map(({ id }) => id);
   const compactAlpha = ['a-1', 'a-2', 'a-recent'];
   const compactBeta = ['b-1', 'b-2', 'b-running', 'b-attention'];
   const visibleDialogues = ['d-1', 'd-2', 'd-3', 'd-4', 'd-5'];
   const view = render(<Sidebar />);
-
   expect(visible(alpha)).toEqual(['a-1', 'a-2', 'a-3', 'a-4', 'a-5', 'a-recent']);
   expect(visible(beta)).toEqual(beta.map(({ id }) => id));
   expect(visible(p.dialogues)).toEqual(visibleDialogues);
-  const display = await screen.findByRole('menuitem', { name: /^ccAgent\.sidebar\.displayHeading/ });
-  fireEvent.keyDown(display, { key: 'ArrowRight' });
-  const projectLimit = await screen.findByRole('menuitem', {
-    name: /^ccAgent\.sidebar\.projectSessionLimitHeading/,
+
+  fireEvent.keyDown(await screen.findByRole('menuitem', { name: /^ccAgent\.sidebar\.displayHeading/ }), {
+    key: 'ArrowRight',
   });
-  fireEvent.keyDown(projectLimit, { key: 'ArrowRight' });
+  fireEvent.keyDown(await screen.findByRole('menuitem', { name: /^ccAgent\.sidebar\.projectSessionLimitHeading/ }), {
+    key: 'ArrowRight',
+  });
   const two = await screen.findByRole('menuitemradio', { name: '2' });
   fireEvent.click(two);
-  // No rerender or direct storage mutation between the menu action and the two row assertions.
   expect(visible(alpha)).toEqual(compactAlpha);
   expect(visible(beta)).toEqual(compactBeta);
   expect(visible(p.dialogues)).toEqual(visibleDialogues);
@@ -209,26 +205,38 @@ it('updates both mounted project groups and preserves exemptions and local Show 
   expect(visible(beta)).toEqual(compactBeta);
 
   view.unmount();
-  render(<Sidebar />);
+  render(<ProjectsSection {...p} />);
   expect(visible(alpha)).toEqual(compactAlpha);
   expect(visible(beta)).toEqual(compactBeta);
+});
+
+it('lights only the located project header, restarts on a repeat locate and clears after 1.2s', () => {
+  vi.useFakeTimers();
+  const p = props(false);
+  p.projects = groupSessions(remoteSessions().slice(0, 2).map((s, i) => ({
+    ...s, workingDir: `/project-${i}`, workspaceKind: 'project' as const,
+    userSendAt: s.updatedAt, _count: { messages: 1 },
+  }))).projects;
+  p.allKnownProjects = p.projects;
+  render(<ProjectsSection {...p} />);
+  const lit = () => p.projects.map((project) => screen.getByText(project.displayName)
+    .closest('[data-project-header]')!.classList.contains('bg-sidebar-item-hover'));
+  expect(lit()).toEqual([false, false]);
+  act(() => markProjectLocated(p.projects[1].projectKey));
+  expect(lit()).toEqual([false, true]);
+  act(() => { vi.advanceTimersByTime(600); });
+  act(() => markProjectLocated(p.projects[1].projectKey));
+  act(() => { vi.advanceTimersByTime(1199); });
+  expect(lit()).toEqual([false, true]);
+  act(() => { vi.advanceTimersByTime(1); });
+  expect(lit()).toEqual([false, false]);
 });
 
 function activity(phase: typeof phases[number]) {
   applyRemoteSessionActivity('remote', { sessionId: 'lit', phase, attention: true, compactDetail: '' });
 }
 
-// Issue #6575: render real ProjectsSection headers and observe the contextmenu
-// boundary that opens the ancestor's organize menu. Existing lamp/drag tests do
-// not right-click headers. Minimal regression input: one grouped dialogue and a
-// bubbling, cancelable contextmenu event. Reuse this unit fixture to cover both
-// device layouts, the shared Make header and the real ProjectNode menu.
-// Standalone: 6.47s including pnpm (Vitest 5.01s, 2.68s collection); reuses
-// the existing component fixture without another jsdom file or module resets.
 describe('Sidebar group context menus', () => {
-  // Issue #6575 P1 / DESIGN §14.2: the actual header is distinct from Radix's
-  // positioning anchor. Existing key tests dispatched to an unfocused header,
-  // hiding the lost focus. Unit: real menu opened by either keyboard shortcut.
   it.each(['ContextMenu', 'F10'])('returns focus to the dialogue header after %s then Escape', async (key) => {
     const p = props(false);
     p.dialogues = [{ id: 'dialogue', title: 'Dialogue task', status: 'active', workspaceKind: 'dialogue' } as Session];
@@ -238,7 +246,6 @@ describe('Sidebar group context menus', () => {
     fireEvent.keyDown(header, { key, shiftKey: key === 'F10' });
     const menu = await screen.findByRole('menu');
     fireEvent.keyDown(menu, { key: 'Escape' });
-    // Radix schedules close-auto-focus after its focus scope unmounts.
     await act(async () => { await new Promise<void>((resolve) => setTimeout(resolve, 0)); });
     expect(screen.queryByRole('menu')).toBeNull();
     expect(document.activeElement).toBe(header);
@@ -270,8 +277,6 @@ describe('Sidebar group context menus', () => {
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'ccAgent.search.placeholder' }));
   });
 
-  // #6641 / DESIGN §14.2: no-op/notification-only actions have no next focus
-  // owner; a real confirmation or search input must keep its own focus.
   it('returns focus after an archive action opens no follow-up dialog', async () => {
     const p = props(false);
     p.dialogues = [{ id: 'running', title: 'Running', status: 'active', workspaceKind: 'dialogue' } as Session];
@@ -321,10 +326,6 @@ describe('Sidebar group context menus', () => {
     expect(document.activeElement).toBe(outside);
   });
 
-  // The dedicated menu must act on the full group, including folded rows, and
-  // never expose project actions or silently archive a local subset of a mixed group.
-  // #6641: pinned rows are absent from the visible list but remain searchable,
-  // participate in remote guards and stay within their owning device section.
   it.each(['active', 'archived'] as const)('offers scoped search and bulk %s actions for local dialogues', async (status) => {
     const p = props(false);
     p.filter.status = status;
@@ -437,10 +438,10 @@ describe('Sidebar group context menus', () => {
     p.allKnownProjects = p.projects;
     p.allProjectKeysForOrder = p.projects.map((project) => project.projectKey);
     const onSidebarContextMenu = vi.fn();
-    render(<div onContextMenu={onSidebarContextMenu}>
+    render(<ConfirmDialogProvider><div onContextMenu={onSidebarContextMenu}>
       <ProjectsSection {...p} />
       <span>Sidebar blank area</span>
-    </div>);
+    </div></ConfirmDialogProvider>);
     const header = screen.getByText('settings.cindyMake.title').closest<HTMLElement>('[role="button"]')!;
     const event = createEvent.contextMenu(header);
     fireEvent(header, event);
@@ -454,11 +455,6 @@ describe('Sidebar group context menus', () => {
   });
 });
 
-// PR #6196 / manualProjectSortDrag: the historical handle/filter overlap made
-// every project header reject drag start. Existing lamp tests use activity order,
-// so they never mount SortableList. Reuse this real ProjectsSection/ProjectNode
-// unit harness with two projects in custom order; selectors come from the actual
-// SortableJS instance, and its real onEnd must persist the reordered projects.
 describe('Manual project sorting', () => {
   it('leaves the real project header draggable and persists a completed reorder', () => {
     const p = props(false);
@@ -481,8 +477,6 @@ describe('Manual project sorting', () => {
     expect(header.matches(sortable.option('handle') as string)).toBe(true);
     expect(header.closest(sortable.option('filter') as string)).toBeNull();
 
-    // Sortable owns pointer geometry; replay its drop boundary against the real
-    // list and DOM move rather than copying its reorder or persistence logic.
     list.append(moved);
     act(() => {
       sortable.option('onEnd')!.call(sortable, Object.assign(new Event('end'), {
@@ -536,8 +530,6 @@ describe.each([false, true])('Dialogue groups with device grouping %s', (groupDe
   });
 });
 
-// Use the real starting store/hook as the parent display-running source. No fake
-// absorption or direct prop replacement: ProjectsSection must settle it itself.
 function StartingSidebar(p: ProjectsSectionProps) {
   const starting = useStartingSessionIds(p.runningSessionIds);
   return <ProjectsSection {...p} runningSessionIds={new Set([...p.runningSessionIds, ...starting])} />;
@@ -547,11 +539,10 @@ function groupHeader(root: HTMLElement = document.body) {
 }
 function deviceHeader(name: string) { return screen.getByText(name).closest('button')!; }
 function expectLamp(header: Element, phase: typeof phases[number] | null) {
-  expect(Boolean(header.querySelector('.session-status-breathing'))).toBe(phase === 'running');
+  const runningIndicator = '[data-sidebar-right-status="running"], .session-status-breathing';
+  expect(Boolean(header.querySelector(runningIndicator))).toBe(phase === 'running');
   for (const tone of ['awaiting', 'error', 'done']) {
     const expected = phase === 'needs-interaction' ? 'awaiting' : phase === 'completed' ? 'done' : phase;
-    // All collapsed sidebar headers (project, session group, device) share SidebarRightStatusIndicator
-    // so every status dot keeps the same size and right-slot contract.
     expect(Boolean(header.querySelector(`[data-sidebar-right-status="${tone}"]`))).toBe(tone === expected);
   }
 }
@@ -575,7 +566,6 @@ describe.each([false, true])('Dialogue group starting lifecycle, device grouping
       fireEvent.click(groupHeader());
       expectLamp(groupHeader(), null);
       expect(screen.getByTestId('row-lit')).toBeTruthy();
-      // No timer advancement: the terminal UI must be correct immediately.
     });
   }
 
@@ -593,8 +583,6 @@ describe.each([false, true])('Dialogue group starting lifecycle, device grouping
     expectLamp(groupHeader(), 'completed');
   });
 
-  // Bug 2026-11-18: a remote turn that ended without a running push (fast or read on
-  // completion) stayed "starting" for the 2-minute TTL, so the inbox kept it in working.
   it('settles when the remote turn-end time advances, without a running push or TTL', () => {
     vi.useFakeTimers();
     const p = groupProps(groupDevice);
@@ -657,6 +645,45 @@ describe('Dialogue groups across devices', () => {
     view.rerender(<ProjectsSection {...p} collapsed={new Set()} />);
     expectLamp(projectHeader(), null);
     expect(screen.getByTestId('row-lit')).toBeTruthy();
+  });
+
+  it('reveals a folded device section for a locate request and its task', () => {
+    vi.useFakeTimers();
+    const p = props(true);
+    const session = remoteSessions()[2];
+    const projectKey = 'device-link:remote:/demo';
+    p.projects = [{
+      projectKey, displayName: 'Demo project', workingDir: '/demo', scope: 'local',
+      sessions: [session], remoteHostId: null, deviceLinkDeviceId: 'remote',
+      deviceLinkDeviceName: 'Remote device', deviceLinkConnectionStatus: 'connected',
+      segments: 1, latestActivityAt: session.updatedAt,
+    }];
+    render(<ProjectsSection {...p} />);
+    const projectNode = () => document.querySelector(`[data-project-workingdir="${projectKey}"]`);
+    const sectionGrid = () => deviceHeader('Remote device').nextElementSibling!;
+    const fold = () => {
+      fireEvent.click(deviceHeader('Remote device'));
+      act(() => { vi.runAllTimers(); });
+      expect(projectNode()).toBeNull();
+    };
+    try {
+      fold();
+      act(() => requestProjectFocus(projectKey));
+      expect(deviceHeader('Remote device').getAttribute('aria-expanded')).toBe('true');
+      expect(projectNode()).toBeTruthy();
+      expect(sectionGrid().classList.contains('duration-0')).toBe(true);
+      expect(localStorage.getItem('cc-agent.sidebar.deviceGroupCollapsed')).toBe('[]');
+
+      fold();
+      expect(sectionGrid().classList.contains('duration-0')).toBe(false);
+      expect(deviceHeader('Remote device').getAttribute('aria-expanded')).toBe('false');
+
+      act(() => requestProjectFocus(projectKey, { sessionId: session.id }));
+      expect(deviceHeader('Remote device').getAttribute('aria-expanded')).toBe('true');
+      expect(projectNode()).toBeTruthy();
+    } finally {
+      act(() => consumePendingProjectFocus());
+    }
   });
 
   it.each(phases)('keeps %s lamps and exempt rows on the owning device', (phase) => {
@@ -731,7 +758,6 @@ describe('Dialogue groups across devices', () => {
   });
 });
 
-// Unit: the two modes are exclusive; archived inbox tasks stay reachable under active tree filters.
 it('switches between project navigation and inbox while retaining access to processed tasks', () => {
   const p = props(false);
   const task = { ...remoteSessions()[0], _count: { messages: 1 }, workingDir: '/inbox-layout', workspaceKind: 'project' as const };

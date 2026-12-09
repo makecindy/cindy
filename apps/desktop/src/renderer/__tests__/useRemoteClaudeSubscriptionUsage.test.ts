@@ -1,15 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * useRemoteClaudeSubscriptionUsage 单测。
- *
- * reduce 纯函数与本机版同一语义;行为用例覆盖两条 review 修复:
- *   - owner 栅栏:owner A 发起的隧道读在切到 owner B 后才 resolve → 整帧丢弃,
- *     module 缓存不得把 A 的余量顶给 B(缓存跨路由重挂载存活,组件卸载挡不住);
- *   - CHANNEL_NOT_ALLOWED 负缓存带 TTL:TTL 内不重复探测,到期后重新探测
- *     (被控端升级后同 deviceId 重连);收到该设备订阅 push 立即解除负缓存。
- */
-
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -101,12 +91,10 @@ describe('owner fence on async backfill', () => {
     const { result, unmount } = renderHook(() => useRemoteClaudeSubscriptionUsage('device-1'));
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
 
-    // owner A → owner B(路由树重挂载在真实应用里会发生,module 缓存不受影响)。
     setDataOwnerGeneration('owner-b');
     read.resolve({ fiveHour: { utilization: 34 } });
     await flushMicrotasks();
 
-    // 迟到的 A 账号快照必须整帧丢弃:hook 状态与缓存都不得出现该值。
     expect(result.current).toBeNull();
     unmount();
     const { result: remounted } = renderHook(() => useRemoteClaudeSubscriptionUsage('device-1'));
@@ -120,7 +108,6 @@ describe('owner fence on async backfill', () => {
     expect(result.current).toMatchObject({ fiveHour: { utilization: 12 } });
     unmount();
 
-    // 换号后重挂载:上一个账号读到的余量不得作为 seed 顶给新账号。
     setDataOwnerGeneration('owner-b');
     mocks.invoke.mockReturnValue(deferred<unknown>().promise);
     const { result: next } = renderHook(() => useRemoteClaudeSubscriptionUsage('device-1'));
@@ -140,13 +127,11 @@ describe('CHANNEL_NOT_ALLOWED negative cache', () => {
     first.unmount();
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
 
-    // TTL 内重挂载:不再探测(老被控端保持降级占位,不打无谓隧道请求)。
     const second = renderHook(() => useRemoteClaudeSubscriptionUsage('device-old'));
     await flushMicrotasks();
     second.unmount();
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
 
-    // TTL 过期(被控端可能已升级):重新探测。
     vi.setSystemTime(1_788_300_000_000 + 16 * 60_000);
     const third = renderHook(() => useRemoteClaudeSubscriptionUsage('device-old'));
     await flushMicrotasks();
@@ -159,7 +144,6 @@ describe('CHANNEL_NOT_ALLOWED negative cache', () => {
     const { result, unmount } = renderHook(() => useRemoteClaudeSubscriptionUsage('device-old'));
     await flushMicrotasks();
 
-    // 被控端升级后推来订阅快照 = 能力已具备:应用快照并解除负缓存。
     act(() => {
       for (const cb of [...mocks.pushListeners]) {
         cb({
@@ -175,7 +159,6 @@ describe('CHANNEL_NOT_ALLOWED negative cache', () => {
     mocks.invoke.mockResolvedValue({ fiveHour: { utilization: 9 } });
     const { result: remounted } = renderHook(() => useRemoteClaudeSubscriptionUsage('device-old'));
     await flushMicrotasks();
-    // 负缓存已清 → 重新走隧道读。
     expect(mocks.invoke).toHaveBeenCalledTimes(2);
     expect(remounted.current).toMatchObject({ fiveHour: { utilization: 9 } });
   });

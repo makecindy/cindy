@@ -13,8 +13,7 @@ import { useConversationTaskDrawer } from './useConversationTaskDrawer';
 import { buildWideSessionNavLayout } from './wideSessionNav';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 
-/** Group chats use the same drawer lifecycle and retained Home as task chats. */
-export function BotGroupPaneLayout({ children }: { children: ReactNode }) {
+export function BotGroupPaneLayout({ children }: { children: (drawerCoveringChat: boolean) => ReactNode }) {
   const paneLayout = useSessionPaneLayout();
   const geometry = useAdaptiveWindow();
   const { width, height } = geometry;
@@ -39,7 +38,7 @@ export function BotGroupPaneLayout({ children }: { children: ReactNode }) {
         marginLeft: detail.x, marginRight: Math.max(0, width - detail.x - detail.width),
       }]} accessibilityElementsHidden={drawer.sessionListDrawerOverlayMounted}
         importantForAccessibility={drawer.sessionListDrawerOverlayMounted ? 'no-hide-descendants' : 'auto'}>
-        <PaneViewportProvider value={viewport}>{children}</PaneViewportProvider>
+        <PaneViewportProvider value={viewport}>{children(drawer.sessionListDrawerOverlayMounted)}</PaneViewportProvider>
       </View>
     </GestureDetector>
     {!threadRootId ? <Stack.Screen options={{ gestureEnabled: !drawer.sessionListDrawerFloating && !drawer.sessionListDrawerOverlayMounted }} /> : null}
@@ -56,8 +55,6 @@ export function BotGroupPaneLayout({ children }: { children: ReactNode }) {
         motion={drawer.sessionListDrawerMotion}
         resize={layout.resizeBounds ? { bounds: layout.resizeBounds, onResize: preference.setWidth } : undefined} />
     </MessageHistoryOverlay>
-    {/* The side-by-side edge belongs to ResidentHomeListProvider, which also
-        holds this route: its drag band must cover both panes. */}
   </View>;
 }
 

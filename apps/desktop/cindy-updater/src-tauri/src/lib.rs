@@ -14,17 +14,12 @@ use tauri::image::Image;
 use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, State, Theme};
 
-/// PNG embedded at compile time, decoded at runtime so the window/taskbar
-/// icons are downsampled by the OS instead of pulling a pre-rasterized 32×32
-/// out of icon.ico (which makes the wordmark look like a smudge at small
-/// sizes). Mirrors how the Electron main app feeds icon.png to BrowserWindow.
 static ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 
 #[derive(Clone, Serialize)]
 struct StatusPayload {
     phase: Phase,
     message: String,
-    /// 0..=100, only meaningful for `Extracting`/`Replacing`. -1 = indeterminate.
     progress: i32,
     error: Option<String>,
     can_retry: bool,
@@ -48,8 +43,6 @@ impl StatusPayload {
         Ok(previous)
     }
 
-    /// Taking the restart flag makes Close idempotent; an active attempt cannot
-    /// be closed even before its first progress event has reached the WebView.
     fn take_close_relaunch(&mut self) -> Option<bool> {
         if !matches!(self.phase, Phase::Done | Phase::Failed) {
             return None;
@@ -93,8 +86,6 @@ fn quit_now(app: AppHandle, state: State<'_, AppState>) {
 #[tauri::command]
 fn retry_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let mut status = state.last_status.lock().unwrap();
-    // Publish the running state under the same mutex used by Close and Retry.
-    // No second click can start a worker or exit between acceptance and spawn.
     let previous = status.begin_retry()?;
     let result = (|| {
         if !installer::retry_available(&installer::retry_archive(&state.args)) {
@@ -115,8 +106,6 @@ fn retry_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String
     result
 }
 
-/// First attempt and manual Retry use the same worker and installer, including
-/// the original UAC handoff when permission is still required.
 fn start_installer(handle: AppHandle, args: CliArgs) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("cindy-update".into())
@@ -142,9 +131,6 @@ pub fn run() {
         env!("CARGO_PKG_VERSION"),
         args
     ));
-    // Best-effort sweep of >7-day-old current and legacy update leftovers in %TEMP%.
-    // Catches backup dirs from prior failed rollbacks that we intentionally
-    // kept around for manual recovery. Bounded so disk doesn't grow forever.
     installer::sweep_stale_temp_dirs();
 
     let initial_status = StatusPayload {
@@ -173,19 +159,10 @@ pub fn run() {
         .setup(move |app| {
             let win = app.get_webview_window("main");
 
-            // Override the (low-res) embedded .ico with a runtime-decoded PNG,
-            // so Windows downsamples a 512×512 source for whatever DPI/size
-            // the title bar and taskbar ask for.
             if let (Ok(icon), Some(w)) = (Image::from_bytes(ICON_PNG), win.as_ref()) {
                 let _ = w.set_icon(icon);
             }
 
-            // Window is created hidden (tauri.conf.json `visible: false`) so
-            // we can paint its native background to match the resolved theme
-            // BEFORE showing it. Without this, the user sees one white frame
-            // between window-shown and the WebView's first CSS paint — even
-            // when --theme=dark — because both the win32 surface and the
-            // WebView default to white until HTML/CSS lands.
             if let Some(w) = win.as_ref() {
                 let handle = app.handle().clone();
                 w.on_window_event(move |event| {
@@ -197,11 +174,8 @@ pub fn run() {
                 let resolved = match app.state::<AppState>().args.theme {
                     ThemeArg::Light => Theme::Light,
                     ThemeArg::Dark => Theme::Dark,
-                    // Fall back to the OS preference so auto still matches
-                    // the @media (prefers-color-scheme) branch the CSS picks.
                     ThemeArg::Auto => w.theme().unwrap_or(Theme::Light),
                 };
-                // Mirrors --card-bg in ui/style.css (light #f8f8f6, dark #1f1f1e).
                 let bg = match resolved {
                     Theme::Dark => Color(0x1f, 0x1f, 0x1e, 0xff),
                     _ => Color(0xf8, 0xf8, 0xf6, 0xff),
@@ -288,7 +262,6 @@ mod retry_state_tests {
         assert!(!status.can_retry);
         assert_eq!(status.begin_retry().err().as_deref(), Some("in_progress"));
         assert_eq!(status.take_close_relaunch(), None);
-        // Thread creation failure restores the same retry and Close choices.
         status = previous;
         assert!(status.begin_retry().is_ok());
     }

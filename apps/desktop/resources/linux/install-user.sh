@@ -7,10 +7,55 @@ umask 077
 fail() { printf 'Cindy: %s\n' "$*" >&2; exit 1; }
 [[ $(uname -s) == Linux ]] || fail 'This installer requires Linux.'
 [[ $EUID -ne 0 ]] || fail 'Run as your desktop user, not root or sudo.'
+mode=${1:-}
+if [[ $mode == --uninstall ]]; then
+  [[ $# -ge 1 && $# -le 2 ]] || fail 'Usage: install-user.sh --uninstall [PREFIX]'
+  for tool in realpath flock rm rmdir dirname mktemp mv grep; do
+    command -v "$tool" >/dev/null || fail "Missing dependency: $tool (see docs/linux.md)."
+  done
+  prefix=${2:-"$HOME/.local/opt/cindy"}
+  [[ $prefix == /* && $prefix != *$'\n'* && $prefix != *$'\r'* ]] || fail 'PREFIX must be an absolute path without line breaks.'
+  [[ ! -L $prefix ]] || fail 'PREFIX must be a managed directory, not a symlink.'
+  prefix=$(realpath -m -- "$prefix")
+  user_home=$(realpath -e -- "$HOME")
+  [[ $prefix == "$user_home/"* && $prefix != "$user_home" ]] || fail 'PREFIX must be inside your home directory.'
+  marker="$prefix/.cindy-user-install"
+  [[ -d $prefix && -O $prefix && -f $marker && ! -L $marker && -O $marker ]] || fail 'PREFIX is not a managed Cindy installation.'
+  case "$(< "$marker")" in
+    cindy-user-install-v1:global|cindy-user-install-v1:cn|cindy-user-install-v1:pending) ;;
+    *) fail 'Invalid managed installation marker.' ;;
+  esac
+  exec 9> "$prefix/.install.lock"
+  flock -n 9 || fail 'Another installation is in progress.'
+  # Unregister desktop entry, shared-mime-info XML and defaults before deleting
+  # the prefix. This cleanup is optional: any managed PREFIX that --install
+  # accepted must stay uninstallable, so a missing, outdated or failing helper
+  # (e.g. XDG directories outside HOME) only produces a warning. Prefer the
+  # helper shipped beside this uninstaller; an installed helper from an older
+  # release may predate --unregister.
+  register_helper=''
+  script_helper="$(dirname -- "$0")/register-desktop.sh"
+  installed_helper="$prefix/current/resources/linux/register-desktop.sh"
+  if [[ -f $script_helper && ! -L $script_helper ]] && grep -q -- '--unregister' "$script_helper"; then
+    register_helper=$script_helper
+  elif [[ -f $installed_helper && ! -L $installed_helper && -O $installed_helper ]] && grep -q -- '--unregister' "$installed_helper"; then
+    register_helper=$installed_helper
+  fi
+  if [[ -z $register_helper ]] || ! bash "$register_helper" --unregister "$prefix"; then
+    printf 'Cindy: desktop integration was not removed; remove any "Cindy (User)" menu entry and file associations manually.\n' >&2
+  fi
+  # Move the prefix aside while still holding the install lock, so a concurrent
+  # --install/--apply can never write into a directory that is being deleted.
+  trash=$(mktemp -d "$(dirname -- "$prefix")/.cindy-uninstall.XXXXXXXX")
+  mv -T -- "$prefix" "$trash/prefix" || { rmdir -- "$trash"; fail 'Could not remove PREFIX.'; }
+  exec 9>&-
+  rm -rf -- "$trash"
+  printf 'Uninstalled Cindy from %s (user data and keyring preserved).\n' "$prefix"
+  exit 0
+fi
 for tool in bsdtar sha256sum stat dd mktemp realpath flock find readlink mv ln; do
   command -v "$tool" >/dev/null || fail "Missing dependency: $tool (see docs/linux.md)."
 done
-mode=${1:-}
 case "$mode" in
   --install)
     [[ $# -ge 3 && $# -le 4 ]] || fail 'Usage: install-user.sh --install PACKAGE.deb SHA256 [PREFIX]'
@@ -22,7 +67,7 @@ case "$mode" in
     [[ $# -eq 8 ]] || fail 'Invalid update transaction arguments.'
     archive=$2 digest=${3,,} size=$4 prefix=$5 expected_version=$6 expected_region=$7 expected_current=$8
     ;;
-  *) fail 'Usage: install-user.sh --install PACKAGE.deb SHA256 [PREFIX]' ;;
+  *) fail 'Usage: install-user.sh --install PACKAGE.deb SHA256 [PREFIX] | --uninstall [PREFIX]' ;;
 esac
 [[ $digest =~ ^[a-f0-9]{64}$ ]] || fail 'A SHA-256 from the trusted release is required.'
 [[ $size =~ ^[1-9][0-9]{0,10}$ ]] || fail 'Invalid package size.'

@@ -1,8 +1,9 @@
 import { randomUUID, createHash } from 'node:crypto';
+import { parseBase64DataUrl } from '@cindy/maker-shared';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { withOpenCodeGoSessionHeader } from './opencode-go-session.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
-import { withCopilotResponsesHeaders } from './copilot-account-url.js';
+import { withCopilotInferenceHeaders } from './copilot-account-url.js';
 import { once } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { ChatSseTranslator, translateResponsesRequestWithContext, isUnsupportedResponsesFeatureError, unsupportedFeatureErrorBody, type ResponsesRequest } from '@cindy/responses-chat-bridge';
@@ -15,7 +16,7 @@ import * as googleVertex from '@earendil-works/pi-ai/api/google-vertex';
 import * as azureOpenaiResponses from '@earendil-works/pi-ai/api/azure-openai-responses';
 import * as bedrockConverseStream from '@earendil-works/pi-ai/api/bedrock-converse-stream';
 import * as mistralConversations from '@earendil-works/pi-ai/api/mistral-conversations';
-import { PI_REASONING_EFFORTS, PROVIDER_MODEL_CATALOG, providerEndpointBindings, providerModelRecord, providerModelGenerationRecord, providerModelAdapterId, providerPresetModelRecord, type CatalogModel, type ProviderModelRecord, type PiModelApi } from '@cindy/model-providers';
+import { copilotModelsUrl, PI_REASONING_EFFORTS, PROVIDER_MODEL_CATALOG, providerEndpointBindings, providerModelRecord, providerModelGenerationRecord, providerModelAdapterId, providerPresetModelRecord, type CatalogModel, type ProviderModelRecord, type PiModelApi } from '@cindy/model-providers';
 
 export function invocationModelRecord(model: CatalogModel, upstream: string, api?: PiModelApi): ProviderModelRecord | undefined {
   const selected = model.api ?? api;
@@ -23,8 +24,6 @@ export function invocationModelRecord(model: CatalogModel, upstream: string, api
     ?? (selected ? providerPresetModelRecord(model.catalogPresetId, model.id, selected, upstream) : undefined)
     ?? providerModelGenerationRecord(model.id, upstream, selected, model.catalogPresetId);
   if (!selected && !known) return undefined;
-  // The active catalog is authoritative; unknown capability must not silently
-  // discard images in native bridges while the Pi runtime allows them.
   const supportsImageInput = model.supportsImageInput ?? model.modalities?.input.includes('image')
     ?? known?.supportsImageInput ?? known?.modalities?.input.includes('image') ?? true;
   return {
@@ -43,7 +42,34 @@ export function invocationModelRecord(model: CatalogModel, upstream: string, api
 
 export const NATIVE_ADAPTER_ERROR_BODY_LIMIT = 16 * 1024;
 
-/** Diagnostic prefix only. Cancel the remaining body so a huge error cannot hang the clone. */
+const BEDROCK_FAILURE_CODES = new Set([
+  'AccessDeniedException', 'ResourceNotFoundException', 'ThrottlingException',
+  'ValidationException', 'InternalServerException', 'ServiceUnavailableException',
+  'ModelErrorException', 'ModelNotReadyException', 'ModelTimeoutException',
+  'ServiceQuotaExceededException', 'UnrecognizedClientException', 'ExpiredTokenException',
+]);
+
+export function bedrockFailureDiagnostic(message: Pick<AssistantMessage, 'diagnostics'>): {
+  status?: number; detail: string;
+} | undefined {
+  if (!Array.isArray(message.diagnostics) || message.diagnostics.length > 32) return;
+  for (const diagnostic of message.diagnostics) {
+    if (!diagnostic || diagnostic.type !== 'bedrock_response_failure') continue;
+    const details = diagnostic.details;
+    if (!details || typeof details !== 'object' || Array.isArray(details)) continue;
+    const status = typeof details.status === 'number' && Number.isInteger(details.status)
+      && details.status >= 400 && details.status < 600 ? details.status : undefined;
+    const errorCode = typeof details.errorCode === 'string' && BEDROCK_FAILURE_CODES.has(details.errorCode)
+      ? details.errorCode : undefined;
+    const requestId = typeof details.requestId === 'string' && details.requestId.length === 36
+      && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(details.requestId)
+      ? details.requestId : undefined;
+    if (status === undefined && !errorCode && !requestId) continue;
+    return { status, detail: [errorCode && `errorCode=${errorCode}`, requestId && `providerRequest=${requestId}`]
+      .filter(Boolean).join('; ') };
+  }
+}
+
 export async function readBoundedResponseText(
   response: Response,
   maxBytes = NATIVE_ADAPTER_ERROR_BODY_LIMIT,
@@ -63,8 +89,6 @@ export async function readBoundedResponseText(
       size += take.byteLength;
     }
   } finally {
-    // A cloned response's cancellation waits for the other branch to settle.
-    // The adapter cannot consume that branch until this diagnostic read returns.
     void reader.cancel().catch(() => undefined);
   }
   return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('utf8');
@@ -84,9 +108,14 @@ const zeroUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tot
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 
 const HISTORY_PREFIX = 'cindy-pi-history-v1:';
-function visibleHistoryKey(content: AssistantMessage['content']): string {
+function harnessCallId(id: string, api: Api): string {
+  if (api !== 'openai-responses' && api !== 'azure-openai-responses') return id;
+  const separator = id.indexOf('|');
+  return separator > 0 ? id.slice(0, separator) : id;
+}
+function visibleHistoryKey(content: AssistantMessage['content'], api: Api): string {
   return JSON.stringify({ text: content.filter(block => block.type === 'text').map(block => block.text).join(''),
-    calls: content.filter(block => block.type === 'toolCall').map(block => [block.id, block.name, block.arguments]) });
+    calls: content.filter(block => block.type === 'toolCall').map(block => [harnessCallId(block.id, api), block.name, block.arguments]) });
 }
 function validHistoryContent(value: unknown): value is AssistantMessage['content'] {
   return Array.isArray(value) && value.every(block => block && typeof block === 'object' && (
@@ -96,12 +125,11 @@ function validHistoryContent(value: unknown): value is AssistantMessage['content
       && !Array.isArray(block.arguments) && (block.thoughtSignature === undefined || typeof block.thoughtSignature === 'string'))));
 }
 
-/** Remove only provider-invalid remnants from a failed assistant attempt. */
 export function sanitizePiAssistantContent(content: AssistantMessage['content']): AssistantMessage['content'] {
   return content.filter(block => !(block.type === 'thinking' && block.thinkingSignature === ''));
 }
 
-function nativeHistory(request: ResponsesRequest, identity: string): Map<string, AssistantMessage['content'][]> {
+function nativeHistory(request: ResponsesRequest, identity: string, api: Api): Map<string, AssistantMessage['content'][]> {
   const saved = new Map<string, AssistantMessage['content'][]>();
   for (const item of Array.isArray(request.input) ? request.input : []) {
     const encrypted = (item as Record<string, unknown>).encrypted_content;
@@ -111,20 +139,17 @@ function nativeHistory(request: ResponsesRequest, identity: string): Map<string,
       if (value.identity !== identity || !validHistoryContent(value.content)) continue;
       const content = sanitizePiAssistantContent(value.content);
       if (content.length === 0) continue;
-      const key = visibleHistoryKey(content);
+      const key = visibleHistoryKey(content, api);
       saved.set(key, [...(saved.get(key) ?? []), content]);
-    } catch { /* Foreign or incomplete opaque history never becomes native content. */ }
+    } catch { }
   }
   return saved;
 }
 
-/** Pi owns native payloads, thinking dialects and response parsing. Cindy translates harness envelopes. */
 export interface PiProviderTransportOptions {
   row: ProviderModelRecord;
   providerId: string;
-  /** Catalog preset the connection was created from; survives renames and endpoint edits. */
   catalogPresetId?: string;
-  /** Account-specific destination; the catalog row still identifies its adapter. */
   upstream?: string;
   copilotOAuth?: boolean;
   apiKey: string;
@@ -133,14 +158,6 @@ export interface PiProviderTransportOptions {
   fetchImpl: typeof fetch;
 }
 
-/**
- * Internal request header that carries the caller's stable conversation identity into
- * `createPiProviderFetch` (the Claude bridge sets it from `x-claude-code-session-id`).
- * The SDK rebuilds the outbound request from `options.headers`, so the inbound `init.headers`
- * never reach the upstream — this carrier is read here, handed to the adapter as `sessionId`
- * and turned into the provider-specific conversation header (OpenCode Go: `x-opencode-session`,
- * #5325). It is a per-request value, never shared mutable state.
- */
 export const NATIVE_BRIDGE_SESSION_HEADER = 'x-cindy-native-bridge-session';
 
 function nativeBridgeSessionId(init: RequestInit | undefined): string | undefined {
@@ -153,7 +170,6 @@ function nativeBridgeSessionId(init: RequestInit | undefined): string | undefine
   return trimmed || undefined;
 }
 
-/** Provider-specific authentication must not be bypassed by a matching harness wire. */
 export function requiresNativeProviderAuth(row: ProviderModelRecord | undefined): boolean {
   const identity = row && providerModelAdapterId(row);
   return identity === 'github-copilot' || identity === 'cloudflare-ai-gateway';
@@ -161,7 +177,6 @@ export function requiresNativeProviderAuth(row: ProviderModelRecord | undefined)
 
 const HOST_CREDENTIAL_APIS = new Set<string>(['google-vertex', 'bedrock-converse-stream']);
 
-/** Vertex ADC / Bedrock IAM may only target Main-approved cloud endpoints. */
 export function hostCredentialEndpointAllowed(api: string, destination: string): boolean {
   if (!HOST_CREDENTIAL_APIS.has(api)) return true;
   return Object.values(PROVIDER_MODEL_CATALOG.providers).some((rows) =>
@@ -202,11 +217,6 @@ function cloudflareGatewayHeaders(
   };
 }
 
-/**
- * Pi adapters read a missing level as "thinking off" (Z.AI sends `thinking.type=disabled`).
- * Models whose catalog marks `off` unsupported reject that: GLM-5.3 answers 400/1210 (#5402).
- * For those, a request without an effort uses the declared default instead.
- */
 function nativeThinkingLevel(requested: unknown, row: ProviderModelRecord, model: Model<Api>): ThinkingLevel | undefined {
   const efforts = row.efforts ?? [];
   const effort = reconcileOutboundReasoningEffort(requested, efforts);
@@ -219,7 +229,11 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
   const destination = options.upstream ?? row.upstream;
   assertHostCredentialEndpoint(row.execution.pi.api, destination, options.apiKey);
   const headers = withProviderAppAttribution(destination, options.headers, row.execution.pi.headers);
-  const model: Model<Api> = { id: modelId, name: row.name, provider: providerModelAdapterId(row) ?? options.providerId,
+  const adapter = providerModelAdapterId(row);
+  const api = row.execution.pi.api;
+  const copilot = options.copilotOAuth && !!copilotModelsUrl(destination);
+  const copilotChat = copilot && (api === 'openai-completions' || api === 'anthropic-messages');
+  const model: Model<Api> = { id: modelId, name: row.name, provider: adapter ?? (copilotChat ? 'github-copilot' : options.providerId),
     api: row.execution.pi.api, baseUrl: destination, contextWindow: row.contextWindow ?? 200_000,
     maxTokens: row.maxOutput ?? Math.min(4096, row.contextWindow ?? 200_000), reasoning: row.reasoning ?? (row.efforts?.length ?? 0) > 0,
     input: (row.supportsImageInput ?? row.modalities?.input.includes('image') ?? true) ? ['text', 'image'] : ['text'],
@@ -229,14 +243,13 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
       [level, row.efforts?.includes(level) ? row.execution.pi.thinkingLevelMap?.[level] ?? level : null])) },
     compat: row.execution.pi.compat,
     samplingParams: row.execution.pi.samplingParams,
-    headers: options.copilotOAuth && row.execution.pi.api === 'openai-responses'
-      ? withCopilotResponsesHeaders(destination, headers)
+    headers: (copilot && api === 'openai-responses') || copilotChat
+      ? withCopilotInferenceHeaders(destination, headers)
       : headers,
   };
   return model;
 }
 
-/** Use the same SDK, model identity and destination as chat, with a bounded probe. */
 export async function probePiProvider(options: PiProviderTransportOptions, signal: AbortSignal, maxTokens?: number): Promise<AssistantMessage> {
   const model = nativeInvocationModel(options, options.row.id);
   const adapter = adapters[model.api];
@@ -247,7 +260,7 @@ export async function probePiProvider(options: PiProviderTransportOptions, signa
     env: options.env,
     headers: cloudflare ? cloudflareGatewayHeaders(options.apiKey, options.headers)
       : withProviderAppAttribution(model.baseUrl, options.headers),
-    ...(!['google-generative-ai', 'google-vertex', 'bedrock-converse-stream'].includes(model.api)
+    ...(!['google-vertex', 'bedrock-converse-stream'].includes(model.api)
       ? { fetch: options.fetchImpl } : {}),
     signal, maxRetries: 0, maxTokens: Math.min(maxTokens ?? 16, model.maxTokens),
     ...(maxTokens !== undefined ? { reasoning: nativeThinkingLevel(undefined, options.row, model) } : {}),
@@ -262,9 +275,9 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
     } });
     const model = nativeInvocationModel(options, request.model);
     const identity = createHash('sha256').update(JSON.stringify([options.providerId, model.api, model.baseUrl, model.id])).digest('hex');
-    const savedHistory = nativeHistory(request, identity);
+    const savedHistory = nativeHistory(request, identity, model.api);
     const context: Context = { messages: [] };
-    const toolNames = new Map<string, string>();
+    const nativeTools = new Map<string, { id: string; name: string }>();
     for (const message of converted.request.messages) {
       if (message.role === 'system' || message.role === 'developer') {
         context.systemPrompt = [context.systemPrompt, message.content].filter(Boolean).join('\n\n');
@@ -273,8 +286,10 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
           ? [{ type: 'text', text: message.content }] : message.content.map(part => {
             if (part.type === 'text') return { type: 'text', text: part.text };
             if (part.type === 'image_url') {
-              const match = /^data:([^;,]+);base64,([\s\S]+)$/.exec(part.image_url.url);
-              if (match) return { type: 'image', mimeType: match[1], data: match[2] };
+              const parsed = parseBase64DataUrl(part.image_url.url, /^data:([^;,]+);base64$/, {
+                allowLineTerminators: true,
+              });
+              if (parsed) return { type: 'image', mimeType: parsed.header[1], data: parsed.payload };
             }
             throw new Error('This native API requires inline text or image content');
           });
@@ -284,16 +299,22 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
         if (message.reasoning_content) content.push({ type: 'thinking', thinking: message.reasoning_content });
         if (message.content) content.push({ type: 'text', text: message.content });
         for (const tool of message.tool_calls ?? []) {
-          toolNames.set(tool.id, tool.function.name);
           content.push({ type: 'toolCall', id: tool.id, name: tool.function.name, arguments: JSON.parse(tool.function.arguments) });
         }
         const sanitized = sanitizePiAssistantContent(content);
         if (sanitized.length === 0) continue;
+        const restored = savedHistory.get(visibleHistoryKey(sanitized, model.api))?.shift() ?? sanitized;
+        for (const block of restored) {
+          if (block.type !== 'toolCall') continue;
+          nativeTools.set(block.id, block);
+          nativeTools.set(harnessCallId(block.id, model.api), block);
+        }
         context.messages.push({ role: 'assistant', api: model.api, provider: model.provider,
-          model: model.id, content: savedHistory.get(visibleHistoryKey(sanitized))?.shift() ?? sanitized, usage: zeroUsage(), stopReason: message.tool_calls?.length ? 'toolUse' : 'stop', timestamp: 0 });
+          model: model.id, content: restored, usage: zeroUsage(), stopReason: message.tool_calls?.length ? 'toolUse' : 'stop', timestamp: 0 });
       } else if (message.role === 'tool') {
-        context.messages.push({ role: 'toolResult', toolCallId: message.tool_call_id,
-          toolName: toolNames.get(message.tool_call_id) ?? '', content: [{ type: 'text', text: message.content }], isError: false, timestamp: 0 });
+        const tool = nativeTools.get(message.tool_call_id);
+        context.messages.push({ role: 'toolResult', toolCallId: tool?.id ?? message.tool_call_id,
+          toolName: tool?.name ?? '', content: [{ type: 'text', text: message.content }], isError: false, timestamp: 0 });
       }
     }
     context.tools = converted.request.tools?.map(tool => ({ name: tool.function.name,
@@ -302,8 +323,6 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
     if (!adapter) throw new Error('Native API is not supported by the bundled Pi adapter');
     const abort = new AbortController();
     const signal = init?.signal ? AbortSignal.any([init.signal, abort.signal]) : abort.signal;
-    // Keep diagnostics local to this invocation. Adapter error messages may contain
-    // response bodies, credentials or user content, so never forward those strings.
     let httpStatus: number | undefined;
     let rejectionReason: 'context_length_exceeded' | undefined;
     const diagnosticFetch: typeof fetch = async (input, init) => {
@@ -312,9 +331,6 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
       const response = await options.fetchImpl(input, init);
       httpStatus = response.status;
       if (response.status !== 400 || !response.body) return response;
-      // Observe the SDK's existing read, with no tee, extra request or delayed body
-      // consumption. Only a complete bounded JSON object can supply a safe enum;
-      // arbitrary messages (including strings resembling codes) stay private.
       const chunks: Uint8Array[] = [];
       let size = 0;
       const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
@@ -335,27 +351,27 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
             if (code === 'context_length_exceeded' || type === 'context_length_exceeded') {
               rejectionReason = 'context_length_exceeded';
             }
-          } catch { /* Unknown, malformed or incomplete bodies retain the safe fallback. */ }
+          } catch { }
         },
       }));
       return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     };
-    const failureMessage = (phase: 'adapter-event' | 'stream-read') => {
-      const category = httpStatus === 401 ? 'authentication'
-        : httpStatus === 403 ? 'permission'
-        : httpStatus === 429 ? 'rate_limit'
-        : httpStatus !== undefined && httpStatus >= 500 ? 'provider_unavailable'
-        : httpStatus !== undefined && httpStatus >= 400 ? 'request_rejected'
+    const failureMessage = (phase: 'adapter-event' | 'stream-read', error?: AssistantMessage) => {
+      const diagnostic = model.api === 'bedrock-converse-stream' && error ? bedrockFailureDiagnostic(error) : undefined;
+      const failureStatus = diagnostic?.status ?? httpStatus;
+      const category = failureStatus === 401 ? 'authentication'
+        : failureStatus === 403 ? 'permission'
+        : failureStatus === 429 ? 'rate_limit'
+        : failureStatus !== undefined && failureStatus >= 500 ? 'provider_unavailable'
+        : failureStatus !== undefined && failureStatus >= 400 ? 'request_rejected'
         : 'unknown';
-      const status = httpStatus !== undefined && httpStatus >= 400 && httpStatus < 600
-        ? `; HTTP ${httpStatus}` : '';
+      const status = failureStatus !== undefined && failureStatus >= 400 && failureStatus < 600
+        ? `; HTTP ${failureStatus}` : '';
       const reason = rejectionReason ? `; reason=${rejectionReason}` : '';
-      return `Native provider request failed [phase=${phase}${status}; category=${category}${reason}; request=${responseId}]`;
+      const provider = diagnostic?.detail ? `; ${diagnostic.detail}` : '';
+      return `Native provider request failed [phase=${phase}${status}; category=${category}${reason}${provider}; request=${responseId}]`;
     };
     const cloudflareGateway = model.provider === 'cloudflare-ai-gateway';
-    // Conversation identity is per request. OpenCode Go rejects requests without a stable
-    // `x-opencode-session`; without an inbound identity the route falls back to the helper's
-    // one-shot (per-request) value rather than inventing a shared or pseudo-stable id.
     const sessionId = nativeBridgeSessionId(init);
     const routeHeaders = withOpenCodeGoSessionHeader(withProviderAppAttribution(model.baseUrl, options.headers), {
       providerId: options.providerId, catalogPresetId: options.catalogPresetId, upstream: model.baseUrl, sessionId,
@@ -364,9 +380,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
       apiKey: cloudflareGateway ? undefined : options.apiKey, env: options.env,
       headers: cloudflareGateway ? cloudflareGatewayHeaders(options.apiKey, routeHeaders) : routeHeaders,
       ...(sessionId ? { sessionId } : {}),
-      // Pi's Google SDK rejects injected fetch. Its native transport must be used; all other
-      // adapters that support injection use Cindy's existing outbound route.
-      ...(!['google-generative-ai', 'google-vertex', 'bedrock-converse-stream'].includes(model.api)
+      ...(!['google-vertex', 'bedrock-converse-stream'].includes(model.api)
         ? { fetch: diagnosticFetch } : {}),
       signal, maxRetries: 0,
       ...(options.row.supportsFastMode === true && request.service_tier === 'priority' &&
@@ -407,16 +421,12 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
             if (event.type === 'text_delta') chunk({ content: event.delta });
             else if (event.type === 'thinking_delta') chunk({ reasoning_content: event.delta });
             else if (event.type === 'toolcall_end') chunk({ tool_calls: [{ index: event.contentIndex,
-              id: event.toolCall.id, type: 'function', function: { name: event.toolCall.name, arguments: JSON.stringify(event.toolCall.arguments) } }] });
+              id: harnessCallId(event.toolCall.id, model.api), type: 'function', function: { name: event.toolCall.name, arguments: JSON.stringify(event.toolCall.arguments) } }] });
             else if (event.type === 'done') {
               const usage = event.message.usage;
               chunk({}, event.reason === 'toolUse' ? 'tool_calls' : event.reason === 'length' ? 'length' : 'stop',
                 { prompt_tokens: usage.input + usage.cacheRead + usage.cacheWrite, completion_tokens: usage.output,
                   prompt_tokens_details: { cached_tokens: usage.cacheRead } });
-              // Names such as create_worker/create_workers keep the shorter tool
-              // pending until finish(). Flush those reserved output indices before
-              // assigning an index to native history; otherwise history can occupy
-              // the pending tool's slot and the Anthropic bridge drops the call.
               const closingEvents: unknown[] = [];
               const terminalEvents: unknown[] = [];
               for (const value of translator.finish(true)) {
@@ -428,7 +438,8 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
                 }
               }
               emit(closingEvents);
-              if (event.message.content.some(block => ('thinkingSignature' in block && block.thinkingSignature) || ('thoughtSignature' in block && block.thoughtSignature) || ('textSignature' in block && block.textSignature))) {
+              if (event.message.content.some(block => (block.type === 'toolCall' && harnessCallId(block.id, model.api) !== block.id)
+                || ('thinkingSignature' in block && block.thinkingSignature) || ('thoughtSignature' in block && block.thoughtSignature) || ('textSignature' in block && block.textSignature))) {
                 historyItem = { type: 'reasoning', id: `rs_${randomUUID().replaceAll('-', '')}`, summary: [],
                   encrypted_content: HISTORY_PREFIX + Buffer.from(JSON.stringify({ identity, content: event.message.content })).toString('base64') };
                 const output_index = lastOutputIndex + 1;
@@ -436,7 +447,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
                   { type: 'response.output_item.done', output_index, item: historyItem }]);
               }
               emit(terminalEvents); ended = true;
-            } else if (event.type === 'error') { emit(translator.fail(failureMessage('adapter-event'))); ended = true; }
+            } else if (event.type === 'error') { emit(translator.fail(failureMessage('adapter-event', event.error))); ended = true; }
           }
           if (pending.length) controller.enqueue(pending.shift()!);
           else controller.close();
@@ -448,7 +459,6 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
 }
 
 
-/** Responses-facing adapter used by Codex. Cancellation remains owned by the inbound request. */
 export async function handlePiProviderRequest(
   fetchImpl: typeof fetch, body: ResponsesRequest, res: ServerResponse,
 ): Promise<void> {
@@ -481,8 +491,6 @@ export async function handlePiProviderRequest(
       if (!res.destroyed) res.end();
     } finally { await reader.cancel().catch(() => undefined); }
   } catch (error) {
-    // 「协议特性不支持」是确定性错误:必须落成终态 400,不能冒泡出去让代理兜底包成
-    // 502 —— Codex 把 502 当成瞬态网关故障,会反复重提同一个失败请求(自动续跑死循环,#9344)。
     if (isUnsupportedResponsesFeatureError(error) && !res.headersSent) {
       res.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(unsupportedFeatureErrorBody(error)));

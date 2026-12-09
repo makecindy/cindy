@@ -1,14 +1,14 @@
-// Opt-in real Chromium, private profile/port, no credentials. The caller replaces
-// the UI process while a page operation is pending in the production Host runtime.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import net from 'node:net';
 import { chromium } from 'playwright-core';
 import { once } from 'node:events';
+import { assertHandoffBrowserAllowed } from '../../../../scripts/shared/desktop-handoff-test.mjs';
 import { createHostPlatformTools } from '../../src/platform/tools.ts';
 import { createBrowserBackendSettingsStore } from '../../../desktop/src/main/browser-backend-settings-store.ts';
 
 export async function browserContinuity(profileDir) {
+  assertHandoffBrowserAllowed();
   const reservation = net.createServer();
   reservation.listen(0, '127.0.0.1');
   await once(reservation, 'listening');
@@ -37,8 +37,6 @@ export async function browserContinuity(profileDir) {
     secretIo: { readStrict: () => null, write: () => { throw new Error('Fixture forbids credentials'); } },
     uploadRoots: async () => [],
     browserExtensions: { getPageControl: () => null, getPageControlUnavailableReason: () => 'plugin-missing' },
-    // Isolated HOME has no login keychain. This credential-free fixture must
-    // never prompt for or consult the user's real macOS keychain.
     managedLaunch: { cdpPort, headless: true, useMockKeychain: true, executablePath: chromium.executablePath() },
   });
   const runtime = tools.browser.getBrowserMcpDeps().getRuntime();

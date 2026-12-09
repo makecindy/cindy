@@ -1,26 +1,11 @@
-/**
- * The settings files the Desktop owns, read and written by the host.
- *
- * The browser client must show exactly what the Desktop shows, so this module is
- * not a second store: it reads the same paths the Desktop main process reads and
- * normalizes them with the same shared code the Desktop uses.
- *
- *   machine-wide preferences  <dataDir>/<file>
- *   account-scoped state      <dataDir>/owners/<sha256(owner)[0:20]>/<file>
- *
- * Missing or unreadable files fall back to the shared defaults in
- * `apps/desktop/src/shared`, which is what the Desktop renders in that case too.
- * Writes go to those same paths with tmp+rename, so the two clients converge on
- * one copy instead of drifting apart.
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
+import { withCrossProcessLock } from '../../desktop/src/main/device-link/crossProcessLock.ts';
 import { coerceLayout } from '../../desktop/src/shared/layoutTree.ts';
 import { normalizeAppearanceSettings } from '../../desktop/src/shared/appearanceSettings.ts';
-import { normalizeAppShortcutOverrides } from '../../desktop/src/shared/appShortcuts.ts';
+import { appShortcutOverridesOf, normalizeAppShortcutOverrides } from '../../desktop/src/shared/appShortcuts.ts';
 import { normalizeVoiceInputDataSnapshot } from '../../desktop/src/shared/voiceInputData.ts';
 
 const FILE_NAMES = {
@@ -57,7 +42,6 @@ function readJsonFile(file) {
   }
 }
 
-/** Same paths the Desktop derives for an explicit owner (see dataOwnerPath.ts). */
 export function profileSettingPaths(dataDir, ownerId) {
   const ownerRoot = ownerId
     ? path.join(dataDir, 'owners', dataOwnerStorageKey(ownerId))
@@ -89,11 +73,6 @@ function normalizeAnalytics(raw) {
   };
 }
 
-/**
- * Sidebar state normalization. The Desktop implementation
- * (`main/sidebarSettingsStore.ts`) imports Electron, so the host mirrors its
- * normalization rules rather than importing it — same shape, same limits.
- */
 function normalizeSidebar(raw) {
   const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const strings = (input, limit) => {
@@ -140,8 +119,6 @@ export function readProfileSettings(input) {
   sources.sidebar = { status: sidebarFile.status, file: paths.sidebar };
   sources.voiceInput = { status: voiceFile.status, file: paths.voiceInputData };
 
-  // `coerceLayout` already ships the Desktop's read-path behavior: a corrupt or
-  // missing archive falls back to the default tree instead of failing the UI.
   const layout = coerceLayout(layoutFile.value).layout;
 
   return {
@@ -149,7 +126,7 @@ export function readProfileSettings(input) {
     layout,
     analytics: normalizeAnalytics(analyticsFile.value),
     appShortcuts: {
-      overrides: normalizeAppShortcutOverrides(shortcutsFile.value, platform),
+      overrides: normalizeAppShortcutOverrides(appShortcutOverridesOf(shortcutsFile.value), platform),
       platform,
     },
     sidebar: normalizeSidebar(sidebarFile.value),
@@ -165,18 +142,23 @@ function writeJsonAtomic(file, value) {
   fs.renameSync(temporary, file);
 }
 
-/**
- * Merge a validated appearance patch into the Desktop's file and return the new
- * normalized settings. Unknown or malformed fields are dropped by the shared
- * normalizer, exactly like the Desktop's own parse step.
- */
-export function writeAppearanceSettingsPatch(input, patch) {
-  const paths = profileSettingPaths(input.dataDir, input.ownerId);
-  const current = readJsonFile(paths.appearance);
-  const merged = { ...(current.value && typeof current.value === 'object' ? current.value : {}), ...patch };
-  const normalized = normalizeAppearanceSettings(merged);
-  writeJsonAtomic(paths.appearance, normalized);
-  return normalized;
+export async function writeAppearanceSettingsPatch(input, patch, assertWritable = () => {}) {
+  const file = profileSettingPaths(input.dataDir, input.ownerId).appearance;
+  assertWritable();
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  return withCrossProcessLock(
+    `${file}.lock`,
+    { label: 'appearance-settings', waitMs: 12_000, beforeAttempt: assertWritable },
+    async (lock) => {
+      if (!lock.held) throw new Error('appearance settings are busy in another process');
+      assertWritable();
+      const current = readJsonFile(file);
+      const merged = { ...(current.value && typeof current.value === 'object' ? current.value : {}), ...patch };
+      const normalized = normalizeAppearanceSettings(merged);
+      writeJsonAtomic(file, normalized);
+      return normalized;
+    },
+  );
 }
 
 export function writeLayout(input, layout) {
@@ -185,21 +167,4 @@ export function writeLayout(input, layout) {
   if (coerced.fallback) throw new Error(`invalid layout: ${coerced.reason ?? 'unknown reason'}`);
   writeJsonAtomic(paths.layout, coerced.layout);
   return coerced.layout;
-}
-
-export function writeSidebarSettings(input, value) {
-  const paths = profileSettingPaths(input.dataDir, input.ownerId);
-  if (!paths.sidebar) throw new Error('sidebar settings require an active account');
-  const normalized = normalizeSidebar(value);
-  writeJsonAtomic(paths.sidebar, normalized);
-  return normalized;
-}
-
-export function writeAppShortcutOverrides(input, overrides, platform = process.platform) {
-  const paths = profileSettingPaths(input.dataDir, input.ownerId);
-  writeJsonAtomic(paths.shortcuts, overrides ?? {});
-  return {
-    overrides: normalizeAppShortcutOverrides(overrides, platform),
-    platform,
-  };
 }

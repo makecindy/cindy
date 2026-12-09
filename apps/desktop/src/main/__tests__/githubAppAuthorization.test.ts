@@ -1,11 +1,10 @@
-// tier: unit. OAuth rotation/account boundaries; production store entry with encrypted IO ports.
 import { describe, expect, it, vi } from 'vitest';
 import { createGithubAppAuthorization, type GithubRefreshCredential, type GithubUserGrant } from '../git-context/githubAppAuthorization';
 
 const grant: GithubUserGrant = { userId: '12', login: 'example', accessToken: 'synthetic-access',
   refreshToken: 'synthetic-refresh', expiresAt: 500_000, refreshExpiresAt: 10_000_000 };
-function fixture() {
-  let raw: string | null = null;
+function fixture(initialRecord: string | null = null) {
+  let raw = initialRecord;
   let scope = 'owner-a';
   let now = 0;
   let queue = Promise.resolve();
@@ -59,6 +58,20 @@ describe('GitHub App user authorization', () => {
     expect(await f.store.readToken()).toBeNull();
     expect(f.raw()).toBeNull();
     expect(f.refresh).toHaveBeenCalledOnce();
+  });
+  it('reconnects or disconnects an expired grant with a pending refresh without replaying it', async () => {
+    const pendingRecord = JSON.stringify({ ...grant, expiresAt: -1, refreshPending: true });
+    const reconnect = fixture(pendingRecord);
+    const disconnect = fixture(pendingRecord);
+    await expect(reconnect.store.readToken()).rejects.toThrow('GITHUB_AUTHORIZATION_REFRESH_PENDING');
+    await reconnect.store.save(grant);
+    expect(await reconnect.store.readToken()).toBe(grant.accessToken);
+    expect(JSON.parse(reconnect.raw()!)).toEqual(grant);
+    await disconnect.store.clear();
+    expect(await disconnect.store.readToken()).toBeNull();
+    expect(disconnect.raw()).toBeNull();
+    expect(reconnect.refresh).not.toHaveBeenCalled();
+    expect(disconnect.refresh).not.toHaveBeenCalled();
   });
   it('keeps stored authorization on a transient failure without exposing upstream secrets', async () => {
     const f = fixture(); await f.store.save(grant); f.expire();

@@ -1,12 +1,3 @@
-/**
- * A 代输入 step answered on a screenshot of the target window: the owner taps
- * a spot, and may type into the field that has focus there. It is mounted only
- * while the owner has the dialog open, so the picture is fetched only when
- * asked for. It lives only in this component's state for the current revision;
- * it comes from Main on the executing computer or from the sealed offer for a
- * task on another computer, and is dropped as soon as the step changes.
- */
-
 import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -60,7 +51,6 @@ export function InputHandoffPictureStep({
     onError(null);
     try {
       const session = await openInputHandoffPicture(sessionId, inputHandoffPresentation(snapshot));
-      // Closed while it loaded: end the exchange instead of leaving it open on the computer.
       if (!alive.current) {
         session.close();
         return;
@@ -73,7 +63,6 @@ export function InputHandoffPictureStep({
     }
   }, [onError, sessionId, snapshot]);
 
-  // Each revision is one picture: open it once, and close the exchange when the step changes.
   useEffect(() => {
     alive.current = true;
     if (!inputBlocked) void load();
@@ -85,7 +74,6 @@ export function InputHandoffPictureStep({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mounted once per revision by the card
   }, []);
 
-  // Each exchange answers once: after a failed answer, open a fresh one so the picture works again.
   const retry = (message: string) => {
     if (!alive.current) return;
     void load();

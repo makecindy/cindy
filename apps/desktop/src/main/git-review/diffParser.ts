@@ -1,10 +1,3 @@
-/**
- * Unified diff parser for git-review.
- *
- * The parser accepts git output produced by `--patch-with-raw -z`, where a
- * NUL-separated raw header may appear before the textual patch.
- */
-
 import type { DiffChangeKind, DiffLine, FileDiff, Hunk } from './types.js';
 
 const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
@@ -212,15 +205,12 @@ function ensurePreviousNoNewline(hunk: Hunk | null): void {
   if (prev) prev.noTrailingNewLine = true;
 }
 
-/**
- * Stable per-source file identity. Deliberately content-independent so the
- * renderer's expand state survives refreshes while the agent keeps editing.
- */
 function makeFileId(source: FileDiff['source'], path: string, idPrefix?: string): string {
   return idPrefix ? `${source}:${idPrefix}:${path}` : `${source}:${path}`;
 }
 
 export function parseGitDiff(raw: string, opts: {
+  unifiedOnly?: boolean;
   source: FileDiff['source'];
   idPrefix?: string;
   pathHint?: string | null;
@@ -231,7 +221,7 @@ export function parseGitDiff(raw: string, opts: {
   isUntracked?: boolean;
   error?: string | null;
 }): FileDiff {
-  const patchStart = raw.indexOf('diff --git ');
+  const patchStart = opts.unifiedOnly ? -1 : raw.indexOf('diff --git ');
   const rawPart = patchStart >= 0 ? raw.slice(0, patchStart) : '';
   const patch = patchStart >= 0 ? raw.slice(patchStart).replace(/\0/g, '') : raw.replace(/\0/g, '');
   const rawMeta = parseRawMeta(rawPart);
@@ -257,9 +247,6 @@ export function parseGitDiff(raw: string, opts: {
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    // Git prefixes hunk body lines, so a deleted "-- note" arrives as "--- note"
-    // and an added "++ x" as "+++ x". Those prefixes only mean a file header once
-    // the current hunk's line counts are used up.
     const inHunkBody = current !== null && (
       oldLine < current.oldStart + current.oldLines
       || newLine < current.newStart + current.newLines
@@ -392,9 +379,6 @@ export function parseGitDiff(raw: string, opts: {
     source: opts.source,
     path: finalPath,
     oldPath,
-    // untracked 文件经 `--no-index /dev/null` 读出的 patch 会带 new file mode,
-    // 按 patch 解析是 'added';这里以 status 层事实为准,保证 renderer 端
-    // untracked 判定(如 discard 确认文案)拿到一致的 'untracked'。
     status: opts.isUntracked ? 'untracked' : status,
     kind: opts.kind ?? 'text',
     size: opts.size ?? null,

@@ -81,14 +81,6 @@ function resolveTiming(options: CodexWebUsageRefreshOptions): AdaptiveQuotaRefre
   };
 }
 
-/**
- * Creates a cached-first Codex account usage reader.
- *
- * IPC reads should preserve the immediate warm-start path from SQLite and let
- * the slower ChatGPT web usage fetch update the shared snapshot in the
- * background. Refreshes are coalesced and adaptively throttled (active vs idle
- * + reset-boundary recheck + failure backoff) to avoid unnecessary WHAM traffic.
- */
 export function createCodexAccountUsageSnapshotReader(
   deps: CodexWebUsageRefreshDeps,
   options: CodexWebUsageRefreshOptions = {},
@@ -232,7 +224,6 @@ export function createCodexAccountUsageSnapshotReader(
       credentials = await deps.readCredentials();
     } catch (err) {
       deps.onRefreshError(err);
-      // A temporary read failure keeps the warm cache, subject to the current owner guard.
       return deps.readCachedSnapshot();
     }
     if (!credentials) {
@@ -254,8 +245,6 @@ export function createCodexAccountUsageSnapshotReader(
       }
     }
     if (readOptions?.fresh) {
-      // A request already in flight may have observed quota before the reset. Let it settle,
-      // then fetch again without the UI read throttle; credential checks still guard publication.
       await refreshInFlightByKey.get(refreshKey(accessToken, accountId))?.promise;
       if (!await isRefreshStillCurrent(accessToken, accountId)) return null;
       await triggerRefresh(accessToken, accountId, {

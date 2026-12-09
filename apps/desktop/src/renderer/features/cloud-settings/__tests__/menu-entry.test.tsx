@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MachineSwitcherMenu } from '@/features/cc-agent/sidebar/MachineSwitcherMenu';
 
-const state = vi.hoisted(() => ({ mode: 'cloud', selected: vi.fn(), toggle: vi.fn() }));
+const state = vi.hoisted(() => ({
+  mode: 'cloud',
+  authUser: null as null | { id: string; orgId: string; membershipKind: 'org' },
+  selected: vi.fn(),
+  toggle: vi.fn(),
+}));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ mode: state.mode }),
-  useOptionalAuthUser: () => null,
+  useOptionalAuthUser: () => state.authUser,
   useOptionalDataOwnerGeneration: () => 0,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -30,6 +35,8 @@ vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), error: vi.fn() } }));
 afterEach(() => {
   cleanup();
   state.mode = 'cloud';
+  state.authUser = null;
+  delete (window as { electronAPI?: unknown }).electronAPI;
   vi.clearAllMocks();
 });
 
@@ -52,9 +59,44 @@ it.each(['cloud', 'local'])(
     await setup();
     expect(screen.queryByRole('menuitem', { name: 'cloudSettings.instance.title' })).toBeNull();
     expect(
-      screen.getByRole('menuitem', { name: 'ccAgent.sidebar.machineSwitcher.remoteSettings' }),
+      screen.getByRole('menuitem', { name: 'ccAgent.sidebar.machineSwitcher.manageDevices' }),
     ).toBeTruthy();
     expect(state.selected).not.toHaveBeenCalled();
     expect(state.toggle).not.toHaveBeenCalled();
   },
 );
+
+it('keeps cloud computer actions out of the sidebar machine menu even for eligible org members', async () => {
+  const cloudComputerEntry = vi.fn(async () => ({
+    enabled: true,
+    membershipId: 'member-1',
+    organizationId: 'org-1',
+    url: 'https://console.example.test/console/orgs/org-1/personal/cloud',
+    computer: { status: 'linked' },
+    canAdd: true,
+  }));
+  state.authUser = { id: 'member-1', orgId: 'org-1', membershipKind: 'org' };
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: { deviceLink: { cloudComputerEntry } },
+  });
+
+  await setup();
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(
+    screen.queryByRole('menuitem', { name: 'ccAgent.sidebar.machineSwitcher.manageCloud' }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole('menuitem', { name: 'ccAgent.sidebar.machineSwitcher.addCloud' }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole('menuitem', { name: 'ccAgent.sidebar.machineSwitcher.preparingCloud' }),
+  ).toBeNull();
+  expect(cloudComputerEntry).not.toHaveBeenCalled();
+  expect(
+    screen.getByRole('menuitem', { name: 'ccAgent.sidebar.machineSwitcher.manageDevices' }),
+  ).toBeTruthy();
+});

@@ -10,7 +10,6 @@ import { HostSettingsError } from './operations.js';
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../shared/hookControlIpc.js';
 type Key = Pick<WorkspaceProviderSourceEntry, 'channel' | 'teamId' | 'workspace'>;
 const idFor = (row: Key) => createHash('sha256').update(JSON.stringify([row.channel, row.teamId, row.workspace])).digest('base64url');
-// Official bots share one set of project sources; per-channel rows are older data kept as is.
 const shared = (row: Key) => row.channel === SHARED_PREFS_CHANNEL;
 function project(state: ReturnType<ReturnType<typeof getHostWorkspaceProviderSourceStore>['inspect']>) {
   if (state.status !== 'ready') return state;
@@ -49,9 +48,16 @@ export const nativeWorkspaceProviderSettings = {
     const keys = new Map([...raw.value.entries, ...(context?.targets ?? [])].map(row => [idFor(row), row]));
     const entries = desired.map(row => {
       const key = keys.get(row.workspaceId); if (!key) throw new HostSettingsError('UNSUPPORTED_CAPABILITY');
-      if (!before.value.entries.some(old => settingsValuesEqual(row, old)) && (!(context?.targets ?? []).some(target => idFor(target) === row.workspaceId)
+      const changed = !before.value.entries.some(old => settingsValuesEqual(row, old));
+      if (changed && (!(context?.targets ?? []).some(target => idFor(target) === row.workspaceId)
         || !catalog.providers.some(provider => provider.id === row.providerId && provider.connected && !provider.suspended && !provider.modelDiscoveryFailure))) throw new HostSettingsError('MODEL_UNAVAILABLE');
-      return { channel: key.channel, teamId: key.teamId, workspace: key.workspace, providerId: row.providerId };
+      return {
+        channel: key.channel,
+        teamId: key.teamId,
+        workspace: key.workspace,
+        providerId: row.providerId,
+        ...(changed ? { modelGroup: undefined } : {}),
+      };
     });
     const kept = raw.value.entries.filter(row => !shared(row));
     const edited = [...new Set([...before.value.entries, ...desired].filter(row => !before.value.entries.some(old => settingsValuesEqual(old, row)) || !desired.some(next => settingsValuesEqual(next, row))).map(row => keys.get(row.workspaceId)?.workspace).filter((name): name is string => name !== undefined))];

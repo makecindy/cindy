@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, it, expect } from 'vitest';
 import { extractPayloadToolResultMedia as media, extractPayloadToolResultFiles as files, extractPayloadToolCardIds as cards } from '../payloadSummary.js';
 import { hasVisibleHistoryResult } from '../historyViewProjection.js';
@@ -64,7 +65,6 @@ describe('portable plugin results', () => {
         }
       }
     }
-    // A language prefix alone must not turn ordinary output into source code.
     expect(files('Saved ' + prefix + '"' + url + '"')).toEqual([{ url, title: 'prefixed.pdf' }]);
   });
   it.each([
@@ -104,7 +104,6 @@ describe('portable plugin results', () => {
           .toEqual([{ url, title: 'Callback' }]);
       }
     }
-    // A Markdown quote marker alone is not the arrow operator.
     expect(files('> ' + quote + url + quote)).toEqual([{ url, title: 'callback.pdf' }]);
   });
   it.each(["'", '"', String.fromCharCode(96)])('handles long escaped source literals ending in a backslash: %s', (quote) => {
@@ -157,8 +156,6 @@ describe('portable plugin results', () => {
     expect(files(source)).toEqual([]);
   });
   it('preserves the legacy direct-path punctuation alphabet in real references', () => {
-    // #4692 accepted these filename characters. Source filtering must not
-    // redefine the URL alphabet and silently point to a different file.
     for (const punctuation of "!#$%&'(*+,-.:;=?@[]^_{}~" + String.fromCharCode(96)) {
       const title = 'report' + punctuation + 'final.pdf';
       const url = 'xdt-file:///tmp/' + title;
@@ -387,5 +384,80 @@ describe('portable plugin results', () => {
   ])('rejects incomplete or non-absolute file references: %s', (url) => {
     expect(files(`Saved ${url}`)).toEqual([]);
     expect(files(JSON.stringify({ _xdt_model_files: [{ url }] }))).toEqual([]);
+  });
+});
+
+describe('properties from fix history', () => {
+  const Q = ["'", '"', String.fromCharCode(96)] as const;
+  const nameChar = fc.constantFrom(...("abcxyz019-_.,#%'!$&(*+;=@[]^{}~" + Q[2]).split(''));
+  const fileName = fc
+    .tuple(fc.array(nameChar, { minLength: 1, maxLength: 8 }), fc.constantFrom('.pdf', '.png', '.md'))
+    .map(([chars, ext]) => chars.join('') + ext);
+
+  const deliveryTemplate = fc.constantFrom(
+    'Saved URL',
+    '[report](URL)',
+    '## Report: URL',
+    'Saved "URL"',
+    "Saved 'URL'",
+    `Saved ${Q[2]}URL${Q[2]}`,
+    `> ${Q[2]}URL${Q[2]}`,
+  );
+  const sourceTemplate = fc.constantFrom(
+    'const path = LIT;',
+    'return LIT',
+    'open(LIT)',
+    'paths = [LIT, LIT]',
+    'const path = "prefix" + LIT',
+    'const message = enabled ? LIT : undefined',
+    'const message = fallback || LIT',
+    'const path = () => LIT',
+    'const message = { text: LIT }',
+    '// fixture: URL',
+    '/* fixture: URL */',
+  );
+  const literal = fc
+    .tuple(fc.constantFrom(...Q), fc.constantFrom('', 'r', 'f', '"""', 'Open '))
+    .map(([quote, extra]) => {
+      if (extra === '"""') return '"""URL"""';
+      if (extra === 'Open ') return `${quote}Open URL${quote}`;
+      return quote === Q[2] ? `${quote}URL${quote}` : `${extra}${quote}URL${quote}`;
+    });
+  type Line = { template: string; delivered: boolean };
+  const line = fc.oneof(
+    deliveryTemplate.map((template): Line => ({ template, delivered: true })),
+    fc.tuple(sourceTemplate, literal).map(([template, lit]): Line => ({ template: template.split('LIT').join(lit), delivered: false })),
+  );
+
+  it('a tool output yields exactly its delivery lines, never its source literals or comments', () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.tuple(line, fileName), { minLength: 1, maxLength: 6 }),
+        fc.constantFrom('plain', 'text', 'array'),
+        (entries, envelope) => {
+          fc.pre(!entries.some(([entry, name], index) =>
+            Q.some((q) => entry.template.includes(q) && name.includes(q))
+            && (!entry.delivered || index < entries.length - 1 || name.includes(`${entry.template.includes("'") ? "'" : Q[2]};`))));
+          const urls = entries.map(([, name], index) => `xdt-file:///tmp/d${index}/${name}`);
+          const doc = entries.map(([entry], index) => entry.template.split('URL').join(urls[index])).join('\n');
+          const output = envelope === 'plain' ? doc : envelope === 'text' ? JSON.stringify({ text: doc }) : JSON.stringify([doc]);
+          const expected = entries.flatMap(([entry], index) => (entry.delivered ? [urls[index]] : []));
+          expect(files(output).map((file) => file.url)).toEqual(expected);
+        },
+      ),
+      { seed: 20261220, numRuns: 400 },
+    );
+  });
+
+  it('never throws or stalls on arbitrary quote / comment soup around a reference', () => {
+    const soup = fc
+      .array(fc.constantFrom('"', "'", String.fromCharCode(96), '\\', '/*', '*/', '//', '\n', ' ', '+', ',', '=', '(', ')', 'x', 'xdt-file:///tmp/a.pdf'), { maxLength: 60 })
+      .map((parts) => parts.join(''));
+    fc.assert(
+      fc.property(soup, (text) => {
+        for (const file of files(text)) expect(text.includes(file.url)).toBe(true);
+      }),
+      { seed: 20261221, numRuns: 600 },
+    );
   });
 });

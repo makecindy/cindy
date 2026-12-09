@@ -1,4 +1,9 @@
 import { ctx, mountPage, subscription } from '../../ui-page/harness';
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { RailPanels } from '../../../src/renderer/features/cc-agent/CCAgentSidebarUpper';
+import { RailNav } from '../../../src/renderer/features/cc-agent/sidebar/RailNav';
+import { FeatureSidebarSlotProvider } from '../../../src/renderer/features/feature-context';
 import { ProjectsSection } from '../../../src/renderer/features/cc-agent/sidebar/sections/ProjectsSection';
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
 import { useSidebarFilter } from '../../../src/renderer/features/cc-agent/hooks/useSidebarFilter';
@@ -43,8 +48,11 @@ function task(index: number, title: string, preview: string, project: string | n
     _count: { messages: 5 },
   } as Session;
 }
-const names = ['cindy', 'mobile-client'];
-const tasks = examples.map(([title, preview], i) =>
+const showWecom = ctx.case === 'wecom-project';
+const names = showWecom ? ['Cindy'] : ['cindy', 'mobile-client'];
+const tasks = showWecom ? [
+  { ...task(0, '整理本周版本计划', '来自企业微信群', 'Cindy'), source: 'wecom' } as Session,
+] : examples.map(([title, preview], i) =>
   task(i, title, preview, names[Number(i === 4)]),
 );
 const projects = names.map((name) => ({
@@ -60,10 +68,13 @@ const projects = names.map((name) => ({
   latestActivityAt: '',
   sessions: tasks.filter((s) => s.workingDir === '/Projects/' + name),
 }));
-const dialogues = [
+const dialogues = showWecom ? [
+  { ...task(6, '咨询下次发布时间', '来自企业微信私聊', null), source: 'wecom' } as Session,
+] : [
   task(6, '讨论一周的计划', '记录待办事项。', null),
   { ...task(7, '[Schedule] 每日检查', '已结束。', null), source: 'scheduler' } as Session,
 ];
+const limitScenario = ctx.case === 'project-session-limit';
 const limitProjects = ['Atlas', 'Beacon'].map((name, projectIndex) => ({
   ...projects[projectIndex],
   projectKey: `local:/Projects/${name}`,
@@ -72,35 +83,96 @@ const limitProjects = ['Atlas', 'Beacon'].map((name, projectIndex) => ({
   sessions: Array.from({ length: 6 }, (_, index) => {
     const timestamp = new Date(Date.UTC(2020, 0, 30 - index)).toISOString();
     const row = task(10 + projectIndex * 6 + index, `${name} session ${index + 1}`, '', name);
-    return { ...row, createdAt: timestamp, updatedAt: timestamp };
+    return {
+      ...row,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      lastActivityAt: projectIndex === 0 && index === 4
+        ? new Date(Date.now() - 60 * 60 * 1000).toISOString()
+        : undefined,
+    };
   }),
 }));
+const shownProjects = limitScenario ? limitProjects : projects;
+const limitSessions = limitProjects.flatMap((project) => project.sessions);
+const limitRunning = new Set(['example-21']);
+const noSchedule = new Map();
+const noAttentionKinds = new Map();
 const empty = new Set<string>();
 const running = new Set(['example-2', 'example-4']);
 const unread = new Set(['example-1', 'example-3']);
 function List() {
   const filter = useSidebarFilter(empty, snapshot);
-  const limitScenario = ctx.data.projectSessionLimit === true;
-  const projectRows = limitScenario ? limitProjects : projects;
+  const navigate = useNavigate();
+  const [collapsedRail, setCollapsedRail] = useState(false);
+  const [activeSessionId, setActiveSessionId] = useState(limitScenario ? 'example-10' : 'example-0');
+  if (collapsedRail) {
+    return (
+      <FeatureSidebarSlotProvider isCollapsed>
+        <aside className="w-12 min-h-screen bg-sidebar pt-3 text-foreground" data-ui-page-subject>
+          <button data-ui-page-control onClick={() => setCollapsedRail(false)}>Expand sidebar</button>
+          <RailNav
+            navigate={navigate}
+            sessions={limitSessions}
+            activeSessionId={activeSessionId}
+            manualPinnedOrder={[]}
+            pinnedSortBy="manual"
+            runningSessionIds={limitRunning}
+            notifications={empty}
+            attentionKinds={noAttentionKinds}
+            urgentSessionIds={empty}
+            attachedSessionIds={empty}
+            onReorderPinned={noop}
+          />
+          <RailPanels
+            projects={limitProjects}
+            unclassified={[]}
+            dialogues={[]}
+            sortBy="created"
+            activeSessionId={activeSessionId}
+            viewedSessionId={activeSessionId}
+            runningSessionIds={limitRunning}
+            notifications={empty}
+            attachedSessionIds={empty}
+            scheduleSessionIndex={noSchedule}
+            onSessionClick={setActiveSessionId}
+            onAction={noop}
+            onRename={noop}
+            onTogglePin={noop}
+            onMoveSession={undefined}
+            projectOptions={undefined}
+            onScheduleAction={noop}
+            onCreateDialogue={noop}
+            isCreateDialogueDisabled={false}
+            onCreateInProject={noop}
+            onSettings={noop}
+          />
+        </aside>
+      </FeatureSidebarSlotProvider>
+    );
+  }
   return (
     <aside className={`min-h-screen bg-sidebar pr-2 pt-3 text-foreground${limitScenario ? ' w-80' : ''}`} data-ui-page-subject>
+      {limitScenario && (
+        <button data-ui-page-control onClick={() => setCollapsedRail(true)}>Collapse sidebar</button>
+      )}
       <ProjectsSection
-        projects={projectRows}
-        allKnownProjects={projectRows}
+        projects={shownProjects}
+        allKnownProjects={shownProjects}
         unclassified={[]}
         dialogues={limitScenario ? [] : dialogues}
         filter={filter}
         collapsed={empty}
         isAllCollapsed={false}
-        allProjectKeysForOrder={projectRows.map((p) => p.projectKey)}
-        activeSessionId={limitScenario ? 'example-10' : 'example-0'}
-        runningSessionIds={limitScenario ? new Set(['example-21']) : running}
+        allProjectKeysForOrder={shownProjects.map((p) => p.projectKey)}
+        activeSessionId={activeSessionId}
+        runningSessionIds={limitScenario ? limitRunning : running}
         notifications={limitScenario ? empty : unread}
         attachedSessionIds={empty}
         scheduleSessionIndex={new Map()}
         onAction={noop}
         onRename={noop}
-        onSessionClick={noop}
+        onSessionClick={limitScenario ? setActiveSessionId : noop}
         onTogglePin={noop}
         onScheduleAction={noop}
         onToggleProject={noop}

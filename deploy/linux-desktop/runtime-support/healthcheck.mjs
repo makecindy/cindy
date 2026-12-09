@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/local/bin/node
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -26,7 +26,6 @@ async function loginReceiverAlive(socket) {
   } catch { return false; }
 }
 
-/** Startup may await owner authorization; readiness never grants that exception. */
 export async function checkHealth(value, {
   deviceId, startup = false, now = Date.now(), socket = recoverySocket,
 }) {

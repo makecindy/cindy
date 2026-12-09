@@ -1,6 +1,3 @@
-/**
- * 供应商组设置的 IPC 业务体：入参校验，以及「新加入的电脑必须是这台电脑已经能用的同一个供应商」。
- */
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ipcMain, type IpcMainInvokeEvent } from 'electron';
 
@@ -20,13 +17,16 @@ vi.mock('../store.js', () => ({ readProviderGroup: vi.fn(), writeProviderGroup: 
 vi.mock('../bindings.desktop.js', () => ({ pruneProviderGroupBindings: vi.fn() }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopProviderService: vi.fn() }));
 vi.mock('../../subscription-accounts/runtime.js', () => ({ refreshSubscriptionPool: vi.fn() }));
+vi.mock('../../subscription-accounts/apiKeyMembers.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../subscription-accounts/apiKeyMembers.js')>()),
+  apiKeyPoolMembers: () => [], apiKeyMemberForConnection: () => undefined, migratedLocalAccountGroup: () => false,
+}));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: vi.fn(() => 'owner-a'),
   isAppSessionBoundaryPending: vi.fn(() => false),
 }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 vi.mock('../../device-link/index.js', () => ({ broadcast: vi.fn(), getSelfDeviceId: vi.fn(() => 'self'), remoteInvoke: vi.fn(), remoteBackgroundInvoke: vi.fn() }));
-// 同账号管理的转发另有 managementClient.test.ts；IPC 回归只替换转发，不拉进分享运行时。
 vi.mock('../managementClient.js', () => ({ invokeProviderManagement: vi.fn() }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
   captureProviderShareGroupRecovery: vi.fn<() => (ids: readonly string[]) => Promise<void>>(() => async () => {}),
@@ -36,7 +36,7 @@ vi.mock('../../device-link/providerShareRuntime.js', () => ({
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
 
-import type { ProviderGroupCandidate, ProviderGroupConfig } from '../../../shared/providerGroup';
+import type { LocalProviderKeyChecks, ProviderGroupCandidate, ProviderGroupConfig } from '../../../shared/providerGroup';
 import type { ProviderManagementRequest, ProviderShareManagementCommand } from '../../../shared/providerManagement';
 import {
   executeProviderGroupCommand,
@@ -54,11 +54,14 @@ import { getProviderGroupDirectory, getProviderGroupRouter } from '../runtime';
 import { invokeProviderManagement } from '../managementClient';
 import { captureProviderShareGroupRecovery } from '../../device-link/providerShareGuest';
 import { pruneProviderGroupBindings } from '../bindings.desktop';
-import { readProviderGroup, writeProviderGroup } from '../store';
+import { listProviderGroups, readProviderGroup, writeProviderGroup } from '../store';
 import { broadcast } from '../../device-link/index';
+import { setBroadcastTapListener } from '../../device-link/broadcast-tap';
 import { createProviderGroupDirectory } from '../directory';
 import { connectTestMaintenanceGate, disconnectTestMaintenanceGate } from '../../instance-runtime/__tests__/maintenanceGateFixture';
 import type { ProviderView } from '@cindy/model-providers';
+import type { OpenAiGroupProbeResult } from '../../../shared/openAiAccountGroup';
+import { beginProviderRouteMutation } from '../../maker-host/provider-route.js';
 
 const LOCAL = { key: 'local', kind: 'local' as const, agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false };
 const MINI = {
@@ -75,8 +78,6 @@ const SHARED = {
   ...MINI, key: 'share:s1:anthropic', kind: 'share' as const, agentDeviceId: 'share:s1', providerId: 'anthropic',
 };
 
-// Unit through the local command handler. Existing fixtures only add remote
-// computers. A model refusal must never commit a scheduling connection.
 it('admits distinct OpenAI connections from either anchor and probes only API keys', async () => {
   const model = { id: 'gpt-4.1-mini', name: 'mini', contextWindow: 100_000, efforts: [], defaultEffort: null };
   const subscription = (id: string) => ({ id, name: id, source: 'builtin', auth: { method: 'oauth' },
@@ -142,7 +143,6 @@ it('admits distinct OpenAI connections from either anchor and probes only API ke
     await expect(allocate({ order: [accountId, providerId] })).resolves.toMatchObject({
       localAccountSettings: { order: [accountId, providerId] },
     });
-    // 与智能路由同一套选法(旧的四种名字读取时换算，见 shared/routeStrategy.ts)。
     await expect(allocate({ strategy: 'weighted' })).resolves.toMatchObject({ strategy: 'weighted' });
     await expect(allocate({ accountId: 'unrelated', weight: 10 })).rejects.toThrow('PRECONDITION_FAILED');
     expect(d.writeGroup).toHaveBeenCalledWith(providerId, expect.anything(), snapshot);
@@ -151,6 +151,82 @@ it('admits distinct OpenAI connections from either anchor and probes only API ke
     } })).toThrow();
   }
   expect(probe.mock.calls).toEqual([['work-key'], ['work-key'], ['lab-key']]);
+});
+
+function billingMergeFixture(canonical: boolean, keyIsSource: boolean) {
+  const model = { id: 'gpt-4.1-mini', name: 'mini', contextWindow: 100_000, efforts: [], defaultEffort: null };
+  const key = { id: 'billing-key', name: 'Key', source: 'user', auth: { method: 'apiKey' }, agents: ['codex'],
+    connected: true, models: { codex: [model] }, routing: { codex: {
+      upstream: 'https://api.openai.com/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-responses',
+    } } } as ProviderView;
+  const subscription = { id: 'other-subscription', name: 'Subscription', source: 'builtin', auth: { method: 'oauth' },
+    subscriptionPool: 'openai', connected: true, models: {}, routing: {} } as ProviderView;
+  let records = [key, subscription];
+  const d = deps([]);
+  d.listLocalAccounts = vi.fn(async () => records);
+  d.listGroups = () => ({});
+  const write = vi.fn(async (_source: string, _target: string, assertCurrent: () => void) => { assertCurrent(); });
+  if (canonical) d.mergeLocalAccounts = write;
+  const probe = vi.fn<NonNullable<ProviderGroupCommandDeps['probeAccount']>>();
+  d.probeAccount = probe;
+  const source = keyIsSource ? key.id : subscription.id;
+  const target = keyIsSource ? subscription.id : key.id;
+  return { d, probe, write, key, subscription, source, target, setRecords: (next: ProviderView[]) => { records = next; },
+    merge: () => executeProviderGroupCommand(d, { action: 'account-merge', providerId: source, targetProviderId: target }) };
+}
+const decline: OpenAiGroupProbeResult = { ok: false, code: 'QUOTA_EXCEEDED', billingCode: 'credit_balance_exhausted' };
+
+it.each([
+  [false, false], [false, true], [true, false], [true, true],
+] as const)('merges a billing-held key with real failed probe retained (canonical=%s, keyIsSource=%s)', async (canonical, keyIsSource) => {
+  const f = billingMergeFixture(canonical, keyIsSource);
+  f.probe.mockResolvedValue(decline);
+  await expect(f.merge()).resolves.toEqual({ ok: true, probe: decline });
+  expect(f.probe).toHaveBeenCalledExactlyOnceWith(f.key.id);
+  if (canonical) expect(f.write).toHaveBeenCalledExactlyOnceWith(f.source, f.target, expect.any(Function));
+  else expect(f.d.writeGroup).toHaveBeenCalledExactlyOnceWith(f.target, expect.objectContaining({ localAccountIds: [f.source] }), null);
+  expect(f.d.changed).toHaveBeenCalledExactlyOnceWith(f.target);
+  expect(decline.ok).toBe(false);
+});
+
+it.each(['AUTH_INVALID', 'RATE_LIMITED', 'MODEL_NOT_FOUND', 'QUOTA_EXCEEDED', 'UNKNOWN'] as const)('does not merge on a nonbilling %s probe failure', async code => {
+  const f = billingMergeFixture(true, true);
+  const result = { ok: false, code };
+  f.probe.mockResolvedValue(result);
+  await expect(f.merge()).resolves.toEqual(result);
+  expect(f.write).not.toHaveBeenCalled();
+  expect(f.d.changed).not.toHaveBeenCalled();
+});
+
+it('rejects a billing probe when its credential revision changes before commit', async () => {
+  const f = billingMergeFixture(true, true);
+  f.probe.mockImplementation(async () => {
+    const finish = beginProviderRouteMutation(f.key.id);
+    finish.commit(); finish();
+    return decline;
+  });
+  await expect(f.merge()).rejects.toThrow('PRECONDITION_FAILED');
+  expect(f.write).not.toHaveBeenCalled();
+  expect(f.d.changed).not.toHaveBeenCalled();
+});
+
+it('rejects a billing probe when the target became an alias while testing', async () => {
+  const f = billingMergeFixture(true, false);
+  f.probe.mockImplementation(async () => {
+    f.setRecords([f.subscription, { ...f.key, subscriptionPoolAlias: true, subscriptionPoolTarget: 'another-provider' }]);
+    return decline;
+  });
+  await expect(f.merge()).rejects.toThrow('PRECONDITION_FAILED');
+  expect(f.write).not.toHaveBeenCalled();
+  expect(f.d.changed).not.toHaveBeenCalled();
+});
+
+it('does not report a successful billing merge when the legacy writer did not save', async () => {
+  const f = billingMergeFixture(false, true);
+  f.probe.mockResolvedValue(decline);
+  f.d.writeGroup.mockResolvedValue(null);
+  await expect(f.merge()).rejects.toThrow('PROVIDER_GROUP_CHANGED');
+  expect(f.d.changed).not.toHaveBeenCalled();
 });
 
 afterEach(() => vi.mocked(isAppSessionBoundaryPending).mockReturnValue(false));
@@ -180,7 +256,6 @@ function deps(candidates: ProviderGroupCandidate[], existing: ProviderGroupConfi
 }
 
 describe('parseProviderGroupCommand', () => {
-  // Unit/protocol, §6.2：独立偏好动作不能走一次换号决定，坏布尔值不得触发写入。
   it('validates and saves an explicit per-task balancing preference', async () => {
     const d = deps([]);
     d.rebalancePreference = vi.fn(async () => true);
@@ -192,7 +267,6 @@ describe('parseProviderGroupCommand', () => {
     expect(() => parseProviderGroupCommand({ ...request, enabled: 'false' })).toThrow('enabled must be boolean');
     expect(() => parseProviderGroupCommand({ ...request, sessionId: '../s1' })).toThrow();
   });
-  // Unit: the real command boundary must preserve the confirmed message ID instead of a session-wide decision.
   it('passes a confirmed message id through parsing and execution', async () => {
     const d = deps([]);
     d.rebalanceDecision = vi.fn(async () => true);
@@ -250,6 +324,21 @@ describe('parseProviderGroupCommand', () => {
 });
 
 describe('executeProviderGroupCommand reads', () => {
+  it('includes local connection holds only on the opted-in Settings list', async () => {
+    const health = await import('../localOpenAiAccounts');
+    const checks: LocalProviderKeyChecks[] = [{ providerId: 'fixture-key', checks: [{ agent: 'codex', hold: 'AUTH_INVALID' }] }];
+    const read = vi.spyOn(health, 'localOpenAiKeyChecks').mockReturnValue(checks);
+    onTestFinished(() => read.mockRestore());
+    vi.mocked(listProviderGroups).mockReturnValue({});
+    registerProviderGroupIpc();
+    const listener = vi.mocked(ipcMain.handle).mock.calls.at(-1)![1];
+    const event = {} as IpcMainInvokeEvent;
+    expect(await listener(event, { action: 'list' })).toEqual({});
+    expect(read).not.toHaveBeenCalled();
+    expect(await listener(event, { action: 'list', includeKeyChecks: true })).toEqual({ groups: {}, keyChecks: checks });
+    expect(read).toHaveBeenCalledOnce();
+  });
+
   it('lists local groups without touching the network and forwards remote views', async () => {
     const d = deps([]);
     const listGroups = vi.fn(() => ({ anthropic: { strategy: 'expiring', autoSwitch: true, members: [] } }));
@@ -285,12 +374,10 @@ describe('executeProviderGroupCommand reads', () => {
         status('device:vm:anthropic', 'cooling'),
       ],
     };
-    // 这台电脑读不到 mini 的目录(连不上)。
     const readDeviceCatalog = vi.fn(async (agentDeviceId: string): Promise<never[]> => {
       throw new Error('[DEVICE_LINK_DEVICE_UNRESPONSIVE] target device ' + agentDeviceId + ' is unresponsive (circuit open)');
     });
     const marked = await markMembersUnreachableHere(view, { readDeviceCatalog }, 'self');
-    // 只核对组所在电脑看着能用、由这台直连的「我的其他电脑」：组所在电脑自己、本机这台、冷却中的都不读。
     expect(readDeviceCatalog.mock.calls.map(([id]) => id)).toEqual(['mini']);
     expect(marked.members.map((m) => [m.key, m.unreachableHere === true])).toEqual([
       ['local', false],
@@ -298,7 +385,6 @@ describe('executeProviderGroupCommand reads', () => {
       ['device:self:anthropic', false],
       ['device:vm:anthropic', false],
     ]);
-    // 其余字段照组所在电脑的回包。
     expect(marked.members[1]).toMatchObject({ state: 'available', running: 2 });
   });
 
@@ -311,7 +397,6 @@ describe('executeProviderGroupCommand reads', () => {
     };
     const reachable = vi.fn(async () => []);
     expect(await markMembersUnreachableHere(view, { readDeviceCatalog: reachable }, 'self')).toBe(view);
-    // 还不知道本机是哪台(没登录)：不判断。
     const unused = vi.fn(async () => []);
     expect(await markMembersUnreachableHere(view, { readDeviceCatalog: unused }, null)).toBe(view);
     expect(unused).not.toHaveBeenCalled();
@@ -323,7 +408,6 @@ describe('executeProviderGroupCommand reads', () => {
       providerId: 'anthropic', config,
       members: [{ key: SHARED.key, kind: SHARED.kind, label: 'Kai', state, running: 4, limit: 4, weight: 1, paused: false }],
     };
-    // 分享按账号收到，跨区连接却按电脑启用：组所在电脑能用，不代表查看电脑也能直连。
     const readDeviceCatalog = vi.fn(async () => { throw new Error('[REMOTE_AGENT_SHARE_REMOVED] share not found'); });
     const result = await markMembersUnreachableHere(view, { readDeviceCatalog }, 'self');
     expect(readDeviceCatalog).toHaveBeenCalledExactlyOnceWith('share:s1');
@@ -340,7 +424,6 @@ describe('executeProviderGroupCommand reads', () => {
         config,
         members: [{ key: member.key, kind: member.kind, label: 'member', state: 'available' as const, running: 0, limit: 4, weight: 1, paused: false }],
       };
-      // 读目录一直没有结果(还没超时、熔断也还没打开)。
       const slow = vi.fn(() => new Promise<never[]>(() => undefined));
       const pending = markMembersUnreachableHere(view, { readDeviceCatalog: slow }, 'self');
       await vi.advanceTimersByTimeAsync(PROVIDER_GROUP_REACHABILITY_CHECK_TIMEOUT_MS);
@@ -370,7 +453,6 @@ describe('provider group IPC remote management', () => {
     { action: 'manage-group', command: { action: 'get', providerId: 'anthropic' } },
     { action: 'manage-group', command: { action: 'save-if-current', providerId: 'anthropic', config, expectedConfig: config } },
   ];
-  // 走真正注册的 IPC listener，确保进入管理页的路径也使用查看端可达性投影。
   function invokeRemoteCommand(
     d: ProviderGroupCommandDeps,
     remoteManage: (deviceId: string, request: ProviderManagementRequest) => Promise<unknown>,
@@ -431,8 +513,6 @@ describe('provider group IPC remote management', () => {
     expect(sharedView.members[0]).not.toHaveProperty('unreachableHere');
   });
 
-  // Regression 2026-10-26, unit: the settings page uses remote-manage instead of
-  // remote-view. One authorized shared member missing locally used to appear unreachable.
   it.each(groupRequests)('restores a missing shared member before probing the remote $command.action view', async (request) => {
     const d = deps([]);
     const sharedView = {
@@ -492,8 +572,6 @@ describe('provider group IPC remote management', () => {
 });
 
 describe('executeProviderGroupCommand save', () => {
-  // Unit regression (provider-groups.md §3): save rechecks the real candidate directory.
-  // Existing save tests supplied already-accepted candidates and missed the independent-ID filter.
   it('accepts independently adding both subscription connections from the same computer', async () => {
     const accounts = ['openai-sub-12345678', 'openai-sub-abcdef01'].map((id, index): ProviderView => ({
       id, name: `Codex ${index}`, source: 'builtin', connected: true, subscriptionAccountPool: 'openai', auth: { method: 'oauth' },
@@ -598,7 +676,6 @@ describe('executeProviderGroupCommand save', () => {
   it('passes the editing snapshot through candidate validation to the atomic writer', async () => {
     const initial: ProviderGroupConfig = { strategy: 'expiring', autoSwitch: true, members: [LOCAL] };
     const d = deps([{ key: MINI.key, kind: 'device', agentDeviceId: 'mini', providerId: MINI.providerId, label: 'Mac mini', providerName: 'Claude' }], initial);
-    // 目录读取期间另一个编辑已落盘；最终写入处检查，而不是只在开始时检查。
     d.writeGroup.mockRejectedValueOnce(new Error('[PROVIDER_GROUP_CHANGED] changed while reading candidates'));
     await expect(executeProviderGroupCommand(d, {
       action: 'save-if-current', providerId: 'anthropic', expectedConfig: initial,
@@ -629,7 +706,6 @@ describe('executeProviderGroupCommand save', () => {
     await executeProviderGroupCommand(d, {
       action: 'save',
       providerId: 'anthropic',
-      // 渲染端带来的账号名只是快照，以目录为准。
       config: { strategy: 'expiring', autoSwitch: true, members: [LOCAL, { ...MINI, providerName: 'Stale name' }] },
     });
     const written = d.writeGroup.mock.calls[0][1] as ProviderGroupConfig;
@@ -648,7 +724,6 @@ describe('executeProviderGroupCommand save', () => {
       config: { strategy: 'expiring', autoSwitch: true, members: [LOCAL, { ...SHARED, hostDeviceId: 'forged' }] },
     });
     expect((d.writeGroup.mock.calls[0][1] as ProviderGroupConfig).members[1].hostDeviceId).toBe('kai-pc');
-    // 设置页即使带着伪造的快照保存(例如只改了暂停)，也以目录里的值为准。
     await executeProviderGroupCommand(d, {
       action: 'save',
       providerId: 'anthropic',
@@ -740,9 +815,15 @@ describe('executeProviderGroupCommand save', () => {
 
 describe('provider management receiver account boundary', () => {
   it('invalidates the local model catalog when a subscription group changes', () => {
+    const tap = vi.fn();
+    setBroadcastTapListener(tap);
+    onTestFinished(() => setBroadcastTapListener(null));
     vi.mocked(broadcast).mockClear();
     createProviderGroupCommandDeps().changed('openai');
     expect(broadcast).toHaveBeenCalledWith('maker:provider:changed', {});
+    expect(tap.mock.calls.map(([channel, payload]) => [channel, payload])).toEqual([
+      ['provider-group:changed', { refreshProviders: true }],
+    ]);
     vi.mocked(broadcast).mockClear();
     createProviderGroupCommandDeps().changed('xai');
     expect(broadcast).not.toHaveBeenCalledWith('maker:provider:changed', {});
@@ -763,8 +844,6 @@ describe('provider management receiver account boundary', () => {
     expect(reply.result).toEqual({ providerId: 'anthropic', config, members: [] });
   });
 
-  // 同账号管理：新增备注与转分享决定共用主人操作入口，受邀者读取仍不在此范围。
-  // PR #7772 的分区摘要同样只允许主人读取；复用真实管理 parser，防止新查询在远程被拒。
   it.each([
     { action: 'shared-provider-ids' },
     { action: 'reshare-decide', id: 'rs-pending', decision: 'approve' },
@@ -774,13 +853,32 @@ describe('provider management receiver account boundary', () => {
     expect(parseProviderManagementRequest({ action: 'manage-share', command })).toEqual({ action: 'manage-share', command });
     vi.mocked(executeProviderShareManagementCommand).mockResolvedValueOnce({ ok: true });
     expect(await handleProviderManagementRequest({ action: 'manage-share', command })).toMatchObject({ result: { ok: true } });
-    expect(executeProviderShareManagementCommand).toHaveBeenLastCalledWith(command);
+    expect(executeProviderShareManagementCommand).toHaveBeenLastCalledWith(command, expect.any(Function));
     vi.mocked(parseProviderShareCommand).mockReturnValueOnce({ action: 'received' });
     expect(() => parseProviderManagementRequest({ action: 'manage-share', command: { action: 'received' } }))
       .toThrow(/PERMISSION_DENIED/);
   });
 
-  // 「用量」块的按天明细(provider-groups.md §7)：只读的分享者查询，和 own-usage 一样经管理通道转交。
+  it.each([
+    { action: 'set-fast-policy', providerId: 'anthropic', allowFast: true },
+    { action: 'set-visibility', providerId: 'anthropic', visibility: { quota: false } },
+  ] satisfies ProviderShareManagementCommand[])('passes the caller guard to the $action write boundary', async (command) => {
+    vi.mocked(parseProviderShareCommand).mockReturnValueOnce(command);
+    const persist = vi.fn();
+    let authorized = true;
+    vi.mocked(executeProviderShareManagementCommand).mockImplementationOnce(async (_command, assertCurrent) => {
+      await Promise.resolve();
+      authorized = false;
+      assertCurrent?.();
+      persist();
+      return { ok: true };
+    });
+    await expect(handleProviderManagementRequest({ action: 'manage-share', command }, {
+      assertCaller: () => { if (!authorized) throw new Error('caller revoked'); },
+    })).rejects.toThrow('caller revoked');
+    expect(persist).not.toHaveBeenCalled();
+  });
+
   it('accepts the daily usage query as an owner operation', () => {
     const command = { action: 'usage-history', providerId: 'anthropic' } as const;
     vi.mocked(parseProviderShareCommand).mockReturnValueOnce(command);
@@ -812,10 +910,6 @@ describe('provider management receiver account boundary', () => {
   });
 });
 
-// Unit/regression, docs/cloud-instances.md「维护」：同账号电脑经 DeviceLink、云服务网页经中转，都由
-// handleProviderManagementRequest 执行供应商组与分享管理。云实例上，改动从接下到落定都计入维护在途，
-// 维护开始后以可重试的 CLOUD_MAINTENANCE_RETRY 拒绝且不执行；读取照常回答、不计入。修复前只有网页
-// 这条入口计入，另一台电脑经 DeviceLink 保存的组可能在封存之后才写完，进不了升级前的备份。
 describe('provider management on a cloud instance under maintenance', () => {
   const config: ProviderGroupConfig = { strategy: 'expiring', autoSwitch: true, members: [LOCAL] };
   const save = {
@@ -880,4 +974,149 @@ describe('provider management on a cloud instance under maintenance', () => {
     await expect(handleProviderManagementRequest(request)).resolves.toMatchObject({ result: expect.anything() });
     expect(gate.inFlight).toBe(0);
   });
+});
+
+describe('provider group account and rebalance actions (characterization)', () => {
+  const model = { id: 'gpt-4.1-mini', name: 'mini', contextWindow: 100_000, efforts: [], defaultEffort: null };
+  const subscription = (id: string) => ({ id, name: id, source: 'builtin', auth: { method: 'oauth' },
+    subscriptionPool: 'openai', connected: true, models: {}, routing: {} }) as ProviderView;
+  const api = (id: string) => ({ id, name: id, source: 'user', auth: { method: 'apiKey' }, agents: ['codex'],
+    connected: true, models: { codex: [model] }, routing: { codex: {
+      upstream: 'https://api.openai.com/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-responses',
+    } } }) as ProviderView;
+  const pool = (): ProviderGroupConfig => ({ members: [], localAccountIds: ['work-key'] } as unknown as ProviderGroupConfig);
+  function accounts(groups: Record<string, ProviderGroupConfig>) {
+    const d = deps([], groups.openai ?? null);
+    d.listLocalAccounts = vi.fn(async () => [subscription('openai'), subscription('spare'), api('work-key'), api('lab-key')]);
+    d.listGroups = () => groups;
+    return d;
+  }
+
+  it('refreshes the quota of an included subscription account and returns only id, identity and usage', async () => {
+    const d = accounts({ openai: pool() });
+    const refresh = vi.fn(async () => ({ accounts: [
+      { id: 'openai', identity: { email: 'a@example.test' }, usage: { percent: 12 }, token: 'never-returned' },
+    ] }));
+    d.refreshAccountQuota = refresh as unknown as ProviderGroupCommandDeps['refreshAccountQuota'];
+    await expect(executeProviderGroupCommand(d, { action: 'account-quota', providerId: 'openai', accountId: 'openai' }))
+      .resolves.toEqual([{ id: 'openai', identity: { email: 'a@example.test' }, usage: { percent: 12 } }]);
+    expect(refresh).toHaveBeenCalledWith('openai', true);
+    for (const accountId of ['spare', 'work-key']) {
+      await expect(executeProviderGroupCommand(d, { action: 'account-quota', providerId: 'openai', accountId }))
+        .rejects.toThrow('PRECONDITION_FAILED');
+    }
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes an account with the prior group as the guard, then prunes bindings and reports the change', async () => {
+    const d = accounts({ openai: pool() });
+    const prior = d.readGroup('openai');
+    await expect(executeProviderGroupCommand(d, { action: 'account-remove', providerId: 'openai', accountId: 'work-key' }))
+      .resolves.toEqual({ ok: true });
+    expect(d.writeGroup).toHaveBeenCalledWith('openai', { ...prior, localAccountIds: [] }, prior);
+    expect(d.pruneBindings).toHaveBeenCalledWith('openai', new Set());
+    expect(d.changed).toHaveBeenCalledWith('openai');
+    await expect(executeProviderGroupCommand(d, { action: 'account-remove', providerId: 'openai', accountId: 'lab-key' }))
+      .rejects.toThrow('PRECONDITION_FAILED');
+    expect(d.writeGroup).toHaveBeenCalledTimes(1);
+  });
+
+  it('tests only an included, connected API-key account of the group', async () => {
+    const d = accounts({ openai: pool() });
+    const probe = vi.fn<NonNullable<ProviderGroupCommandDeps['probeAccount']>>(async () => ({ ok: true }));
+    d.probeAccount = probe;
+    await expect(executeProviderGroupCommand(d, { action: 'account-test', providerId: 'openai', accountId: 'work-key', agent: 'codex' }))
+      .resolves.toEqual({ ok: true });
+    expect(probe).toHaveBeenCalledWith('work-key', 'codex');
+    for (const accountId of ['lab-key', 'openai']) {
+      await expect(executeProviderGroupCommand(d, { action: 'account-test', providerId: 'openai', accountId }))
+        .rejects.toThrow('PRECONDITION_FAILED');
+    }
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(d.writeGroup).not.toHaveBeenCalled();
+  });
+
+  it('hands the rebalance suggestion of a task to the runtime and returns it unchanged', async () => {
+    const d = deps([]);
+    const suggestion = { memberKey: MINI.key, reason: 'quota' };
+    d.rebalanceSuggestion = vi.fn(async () => suggestion) as unknown as ProviderGroupCommandDeps['rebalanceSuggestion'];
+    expect(parseProviderGroupCommand({ action: 'rebalance-suggestion', sessionId: 's1' })).toEqual({ action: 'rebalance-suggestion', sessionId: 's1' });
+    expect(await executeProviderGroupCommand(d, { action: 'rebalance-suggestion', sessionId: 's1' })).toBe(suggestion);
+    expect(d.rebalanceSuggestion).toHaveBeenCalledWith('s1');
+    expect(() => parseProviderGroupCommand({ action: 'rebalance-suggestion', sessionId: '../s1' })).toThrow('INVALID_PARAMS');
+  });
+});
+
+describe('read actions skip their repair writes when the caller does not allow them', () => {
+  it('get still projects the reshare summary but only checks it again when repairs are allowed', async () => {
+    const reshare = { summary: vi.fn(() => ({ approved: 1, pending: 0, rejected: 0 }) as never), refreshIfStale: vi.fn() };
+    for (const [allowed, refreshes] of [[undefined, 1], [true, 1], [false, 0]] as const) {
+      const d = deps([], { members: [SHARED] } as unknown as ProviderGroupConfig);
+      d.reshare = reshare;
+      reshare.refreshIfStale.mockClear();
+      if (allowed !== undefined) d.allowsRepairWrites = () => allowed;
+      d.router.view = vi.fn(async (providerId: string) => ({ providerId, config: { members: [SHARED] }, members: [{ key: SHARED.key }] })) as never;
+      const view = await executeProviderGroupCommand(d, { action: 'get', providerId: 'anthropic' });
+      expect(view).toMatchObject({ members: [{ key: SHARED.key, reshare: { approved: 1 } }] });
+      expect(reshare.refreshIfStale, `allowed=${allowed}`).toHaveBeenCalledTimes(refreshes);
+    }
+  });
+
+  it('account-detail migrates a legacy account group only when repairs are allowed', async () => {
+    const api = (id: string) => ({ id, name: id, source: 'user', auth: { method: 'apiKey' }, agents: ['codex'], connected: true,
+      models: { codex: [{ id: 'm', name: 'm', contextWindow: 1, efforts: [], defaultEffort: null }] },
+      routing: { codex: { upstream: 'https://api.openai.com/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' } } }) as ProviderView;
+    const legacy = { members: [], localAccountIds: ['lab-key'] } as unknown as ProviderGroupConfig;
+    for (const [allowed, migrations] of [[undefined, 1], [false, 0]] as const) {
+      const d = deps([], legacy);
+      d.listLocalAccounts = vi.fn(async () => [api('work-key'), api('lab-key')]);
+      d.listGroups = () => ({ 'work-key': legacy });
+      const migrate = vi.fn(async () => {});
+      d.migrateLocalAccounts = migrate as unknown as ProviderGroupCommandDeps['migrateLocalAccounts'];
+      if (allowed !== undefined) d.allowsRepairWrites = () => allowed;
+      await expect(executeProviderGroupCommand(d, { action: 'account-detail', providerId: 'work-key' })).resolves.toMatchObject({
+        group: { providerId: 'work-key', config: legacy },
+      });
+      expect(migrate, `allowed=${allowed}`).toHaveBeenCalledTimes(migrations);
+      if (migrations) expect(migrate).toHaveBeenCalledWith('work-key', legacy);
+      expect(d.writeGroup).not.toHaveBeenCalled();
+    }
+  });
+});
+
+it('admits only local plugin group management and checks new remote members before saving', async () => {
+  const providerId = 'acp-plugin:example:engine';
+  const key = 'device:mini:acp-plugin:_root__example:engine';
+  const candidate: ProviderGroupCandidate = { key, kind: 'device', agentDeviceId: 'mini', providerId: 'acp-plugin:_root__example:engine',
+    label: 'Mini', providerName: 'Example' };
+  const config = { strategy: 'order', autoSwitch: true, members: [{ kind: 'local' },
+    { kind: 'device', agentDeviceId: 'mini', providerId: candidate.providerId }] };
+  const command = parseProviderGroupCommand({ action: 'save-if-current', providerId, config, expectedConfig: null });
+  if (command.action !== 'save-if-current') throw new Error('expected a save command');
+  const f = deps([candidate]);
+  await expect(executeProviderGroupCommand(f, command)).resolves.toMatchObject({ providerId, config: { members: [
+    { key: 'local', providerId }, { key, providerId: candidate.providerId },
+  ] } });
+  expect(f.directory.listCandidates).toHaveBeenCalledWith(providerId, null, { fresh: true });
+  const old = deps([{ ...candidate, blocked: 'mismatch' }]);
+  await expect(executeProviderGroupCommand(old, command)).rejects.toThrow('PRECONDITION_FAILED');
+  expect(old.writeGroup).not.toHaveBeenCalled();
+  for (const action of ['account-list', 'remote-view']) {
+    expect(() => parseProviderGroupCommand({ action, providerId, deviceId: 'mini' })).toThrow('UNSUPPORTED_CAPABILITY');
+  }
+  expect(() => parseProviderManagementRequest({ action: 'manage-group', command: { action: 'get', providerId } })).toThrow('UNSUPPORTED_CAPABILITY');
+  await expect(executeProviderGroupCommand(f, { ...command, config: { ...command.config, allowFast: true } })).rejects.toThrow('INVALID_PARAMS');
+});
+
+it('deletes a plugin group with the same compare-and-delete guard as ordinary groups', async () => {
+  const providerId = 'acp-plugin:example:engine';
+  const expectedConfig = { strategy: 'order', autoSwitch: true, members: [{ kind: 'local' }] };
+  const command = parseProviderGroupCommand({ action: 'delete-if-current', providerId, expectedConfig });
+  if (command.action !== 'delete-if-current') throw new Error('expected a delete command');
+  const f = deps([]);
+  f.syncFastPolicy = vi.fn(async () => {});
+  await executeProviderGroupCommand(f, command);
+  expect(f.writeGroup).toHaveBeenCalledWith(providerId, null, expect.objectContaining({ members: [expect.objectContaining({ kind: 'local' })] }));
+  expect(f.syncFastPolicy).not.toHaveBeenCalled();
+  expect(f.pruneBindings).toHaveBeenCalledWith(providerId, null);
 });

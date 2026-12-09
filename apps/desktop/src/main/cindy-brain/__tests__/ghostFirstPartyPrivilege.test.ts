@@ -6,6 +6,7 @@ import {
   authorizeGhostHostPrimitive,
   authorizeGhostTokenBroker,
   resolveGhostFirstPartyPrivilege,
+  byokModelRelayOrganization,
   type GhostFirstPartyFacts,
   type GhostFirstPartyMarketRecord,
 } from '../ghostFirstPartyPrivilege.js';
@@ -66,8 +67,6 @@ function market(
 }
 
 describe('resolveGhostFirstPartyPrivilege', () => {
-  // Confirmed scope: Broker is an enterprise credential. An official name or
-  // verified public/bundled bytes no longer grants it to a local/public package.
   it.each(['cindy-art', 'xd-feishu', 'helper'])('does not grant Broker to a local copy named %s', ghostId => {
     expect(authorizeGhostTokenBroker(ghostId, { kind: 'ready', facts: facts({
       ghostId, namespace: 'local', builtin: true, installOrigin: 'agent-forge', currentOrganization: CURRENT_ORG,
@@ -116,7 +115,6 @@ describe('resolveGhostFirstPartyPrivilege', () => {
     expect(isTrustedMivoSecretAlias({ ...trusted, marketRecord: market({ scope: 'organization', organizationId: 'org-xd', source: 'legacy-adopted' }) }, false)).toBe(false);
     expect(isTrustedMivoSecretAlias({ ...trusted, marketRecord: market({ scope: 'organization', organizationId: 'org-xd', approvedPackageSha256: null }) }, false)).toBe(false);
   });
-  // Scope changed: public/bundled source is not an enterprise credential grant.
   it.each(['xd-feishu', 'xd-atlassian', 'cindy-art'])('rejects bundled %s without enterprise binding', ghostId => {
     expect(resolveGhostFirstPartyPrivilege(facts({ ghostId, builtin: true }))).toMatchObject({
       brokerEligible: false, hostPrimitiveEligible: false, basis: 'denied-unknown-origin',
@@ -283,8 +281,6 @@ describe('resolveGhostFirstPartyPrivilege', () => {
       approvedPackageSha256: 'b'.repeat(64),
     });
 
-    // Both hashes are package identities. No manifest digest participates, so
-    // keeping ghost.json identical cannot make these different bytes eligible.
     expect(
       authorizeGhostTokenBroker('acme-feishu', {
         kind: 'ready',
@@ -451,11 +447,6 @@ describe('resolveGhostFirstPartyPrivilege', () => {
     }
   });
 
-  // 台账里有这条 id 但 installed 为 false 时,曾经会整段跳过市场分支、落到末尾那条
-  // 「本地包 + 本组织前缀 → 放行」的兜底。于是同一条 `scope: 'personal'` 记录
-  // (明确不可信)把 installed 从 true 改成 false,结论就从 deny 翻成 allow ——
-  // **把一个字段置 false 反而提权**,安全判据里的 fail-open。
-  // 而且这条路正是冒名场景:市场台账里已经有这个 id,本地却装了个同名手搓包。
   it('does not let a not-installed ledger row fall through to the local-package tail', () => {
     for (const scope of ['personal', 'public', 'organization'] as const) {
       expect(
@@ -473,7 +464,6 @@ describe('resolveGhostFirstPartyPrivilege', () => {
         basis: 'denied-unknown-origin',
       });
     }
-    // 手动本地包不能借一个 installed=false 的市场行取得资格。
   });
 
   it('fails closed when facts are unavailable, even for official-looking ids', () => {
@@ -537,11 +527,6 @@ describe('resolveGhostFirstPartyPrivilege', () => {
         scope,
       ).toMatchObject({ brokerEligible: false, hostPrimitiveEligible: false });
     }
-    // ⚠️ 上面那组用的 id 是 `cindy-art`,而当前组织前缀是 `acme`——它其实死在
-    // 「前缀不匹配」那一步,**根本没走到 source 判断**,所以单靠它会给出假信心
-    // (reviewer 指出)。下面这组前缀真的匹配,才是实际验证 organization 分支
-    // 必须同时要求 `source === 'market'` 的用例:少了那个检查,`legacy-adopted`
-    // 与自定义来源的 organization 行都会被判成「本组织市场安装」而拿到 Broker。
     for (const source of ['legacy-adopted', 'git-market', 'local-market'] as const) {
       expect(
         resolveGhostFirstPartyPrivilege(
@@ -558,7 +543,6 @@ describe('resolveGhostFirstPartyPrivilege', () => {
         basis: 'denied-unknown-origin',
       });
     }
-    // 同一个 id 只要 builtin 事实为真就走优先级 1,台账怎么写都不影响。
     expect(
       resolveGhostFirstPartyPrivilege(
         facts({
@@ -637,4 +621,20 @@ describe('resolveGhostFirstPartyPrivilege', () => {
       basis: 'denied-unknown-origin',
     });
   });
+});
+
+it('only admits current enterprise market bytes and explicitly installed current-org Forge plugins', () => {
+  const orgMarket = market({ scope: 'organization', organizationId: CURRENT_ORG.organizationId });
+  const base = { ghostId: 'engine-fixture', currentOrganization: CURRENT_ORG, namespace: CURRENT_ORG.orgSlug };
+  expect(byokModelRelayOrganization(facts({ ...base, marketRecord: orgMarket }))).toBe(CURRENT_ORG.organizationId);
+  expect(byokModelRelayOrganization(facts({ ...base, installOrigin: 'agent-forge' }))).toBe(CURRENT_ORG.organizationId);
+  for (const input of [
+    { ...base },
+    { ...base, namespace: null, marketRecord: orgMarket, legacyPendingNamespace: true },
+    { ...base, namespace: 'local', installOrigin: 'agent-forge' as const },
+    { ...base, namespace: 'another-org', marketRecord: orgMarket },
+    { ...base, marketRecord: { ...orgMarket, approvedPackageSha256: null } },
+    { ...base, marketRecord: { ...orgMarket, scope: 'public' as const, organizationId: null } },
+    { ...base, marketRecord: { ...orgMarket, source: 'legacy-adopted' as const } },
+  ]) expect(byokModelRelayOrganization(facts(input))).toBeNull();
 });

@@ -19,8 +19,8 @@ export default {
   name: 'task-list-identifiers',
   entry: './fixture.tsx',
   viewport: { width: 348, height: 486 },
-  real: 'ProjectsSection with scope header, collapsed groups, two-line SessionCard rows, PR and activity indicators and display menu',
-  notCovered: 'Uses example sessions, local device, teammate assignments and PR snapshots.',
+  real: 'ProjectsSection, ProjectNode, display settings menu, RailNav, RailPanels, task rows, PR and activity indicators',
+  notCovered: 'Synthetic task data, sidebar collapse state and selected task routing; no full client, real device, account or persistent profile.',
   stubs: {
     'src/renderer/features/device-link/useDeviceLinkDeviceList': {
       partial: 'export const useDeviceLinkDeviceList=()=>[];',
@@ -38,10 +38,10 @@ export default {
     },
     'src/renderer/features/cc-agent/hooks/useRemoteHostProjectOrders': {
       partial:
-        "export const useLocalHostProjectOrder=()=>({snapshot:undefined}); export const useRemoteHostProjectOrders=()=>({orders:new Map()}); export const projectOrderWriteScopeForSelection=()=>({kind:'viewer'});",
+        "export const useLocalHostProjectOrder=()=>({snapshot:{manualProjectOrder:[],projectOrder:'activity'}}); export const useRemoteHostProjectOrders=()=>({orders:new Map()}); export const projectOrderWriteScopeForSelection=()=>({kind:'viewer'});",
     },
     'src/renderer/contexts/PrRefsContext': {
-      partial: `const refs = Object.fromEntries([1,2,3,5].map(i => ['example-'+i,[{sessionId:'example-'+i, owner:'example',repo:'desktop',prNumber:1200+i}]])); export const usePrRefsForSession=id=>refs[id]??[]; export const usePrStatus=id=>({ok:true,status:id==='example-1'?'open':'merged',unresolvedCount:id==='example-1'?1:0});`,
+      partial: `const refs = Object.fromEntries([1,2,3,5].map(i => ['example-'+i,[{sessionId:'example-'+i, owner:'example',repo:'desktop',prNumber:1200+i}]])); export const usePrRefsForSession=id=>refs[id]??[]; export const usePrStatus=id=>id==='example-1'?{ok:true,status:'open',unresolvedCount:1,checks:{total:2,passed:2,failed:0,pending:0,skipped:0}}:id==='example-3'?{ok:true,status:'open',unresolvedCount:0,checks:{total:4,passed:2,failed:2,pending:0,skipped:0}}:{ok:true,status:'merged',unresolvedCount:0,checks:{total:2,passed:2,failed:0,pending:0,skipped:0}};`,
     },
     'src/renderer/features/bots/botFollowScopes': {
       partial:
@@ -49,16 +49,26 @@ export default {
     },
   },
   cases: {
+    'wecom-project': {
+      about: 'Personal WeCom tasks with and without a project when IM grouping is on',
+      data: { avatar },
+      storage: {
+        ...storage,
+        'cc-agent.sidebar.filter.groupBy': 'project',
+        'cc-agent.sidebar.filter.groupIm': 'true',
+        'cc-agent.sidebar.dialogueGroupCollapsed': '[]',
+      },
+    },
     default: {
       about: 'Reclaim title space without losing message previews, PRs or activity',
       data: { avatar },
       storage,
     },
     visible: { about: 'List with the three identifiers enabled', data: { avatar }, storage },
+    'project-tip': { about: 'Project icon checkbox explains pinned rows without crowding the menu', viewport: { width: 620, height: 486 }, data: { avatar }, storage },
     'project-session-limit': {
-      about: 'Change two open project groups from 5 to 2 default rows, then show all in only one',
+      about: 'Change the shared default count, retain exempt rows and verify the collapsed rail project',
       viewport: { width: 940, height: 640 },
-      data: { projectSessionLimit: true },
       storage: {
         ...storage,
         'sidebar.mainListMode': 'text',
@@ -70,12 +80,13 @@ export default {
     if (ui.case === 'project-session-limit') {
       const atlas = page.locator('[data-project-working-dir="local:/Projects/Atlas"]');
       const beacon = page.locator('[data-project-working-dir="local:/Projects/Beacon"]');
-      const atlasRows = atlas.locator('[data-session-id]');
-      const beaconRows = beacon.locator('[data-session-id]');
-      await atlasRows.last().waitFor();
-      assert.equal(await atlasRows.count(), 5);
-      assert.equal(await beaconRows.count(), 6);
-      await ui.capture('default-five');
+      const rows = (group) => group.locator('[data-session-id]');
+      const ids = (group) => rows(group).evaluateAll((elements) => elements.map((el) => el.dataset.sessionId));
+      const compactAtlas = ['example-10', 'example-11', 'example-14'];
+      const compactBeacon = ['example-16', 'example-17', 'example-21'];
+      await rows(atlas).last().waitFor();
+      assert.equal(await rows(atlas).count(), 5);
+      assert.equal(await rows(beacon).count(), 6);
 
       await page.locator('button').filter({ has: page.locator('svg.lucide-sliders-horizontal') }).click({ force: true });
       for (const key of ['displayHeading', 'projectSessionLimitHeading']) {
@@ -91,21 +102,50 @@ export default {
       await ui.capture('select-two');
       for (let i = 0; i < 3; i++) await page.keyboard.press('Escape');
       await page.getByRole('menu').first().waitFor({ state: 'hidden' });
-      assert.equal(await atlasRows.count(), 2);
-      assert.equal(await beaconRows.count(), 3);
+      assert.deepEqual(await ids(atlas), compactAtlas);
+      assert.deepEqual(await ids(beacon), compactBeacon);
       assert.equal(await beacon.locator('[data-session-id="example-21"] [data-sidebar-right-status="running"]').count(), 1);
       await page.mouse.move(935, 635);
       await ui.capture('both-projects-compact');
 
-      await atlas.getByRole('button', { name: await ui.t('ccAgent.sidebar.showAllSessions', { count: 6 }) }).click();
-      assert.equal(await atlasRows.count(), 6);
-      assert.equal(await beaconRows.count(), 3);
+      const showAll = await ui.t('ccAgent.sidebar.showAllSessions', { count: 6 });
+      await atlas.getByRole('button', { name: showAll }).click();
+      assert.equal(await rows(atlas).count(), 6);
+      assert.deepEqual(await ids(beacon), compactBeacon);
       await page.mouse.move(935, 635);
       await ui.capture('only-atlas-expanded');
+
+      const railProject = page.locator('[data-rail-panel-level="2"]');
+      const openAtlasInRail = async () => {
+        await page.getByRole('button', { name: 'Collapse sidebar' }).click();
+        await page.getByRole('button', { name: await ui.t('ccAgent.sidebar.railNav.projects'), exact: true }).press('Enter');
+        await page.locator('[data-rail-panel-level="1"]').getByRole('menuitem', { name: /^Atlas/ }).press('Enter');
+        await rows(railProject).first().waitFor();
+      };
+      await openAtlasInRail();
+      assert.deepEqual(await ids(railProject), compactAtlas);
+      await ui.capture('rail-compact');
+      await page.getByRole('button', { name: 'Expand sidebar' }).click();
+      await atlas.getByRole('button', { name: showAll }).click();
+      await atlas.locator('[data-session-id="example-13"]').press('Enter');
+      await openAtlasInRail();
+      assert.deepEqual(await ids(railProject), ['example-10', 'example-11', 'example-12', 'example-13', 'example-14', 'example-15']);
+      assert.equal(await railProject.getByRole('button', { name: showAll }).count(), 0);
       return;
     }
     const first = page.locator('[data-session-id="example-0"]');
     await first.waitFor();
+    if (ui.case === 'wecom-project') {
+      const im = page.getByText(await ui.t('ccAgent.sidebar.filterGroupBy.im'), { exact: true }).first();
+      const dm = page.locator('[data-session-id="example-6"]');
+      await dm.waitFor();
+      await im.click();
+      await dm.waitFor({ state: 'hidden' });
+      assert.ok(await first.isVisible());
+      await im.click();
+      await dm.waitFor();
+      return;
+    }
     const checkContext = async () => {
       for (const text of [
         '#1201',
@@ -135,12 +175,15 @@ export default {
       .filter({ hasText: await ui.t('ccAgent.sidebar.taskInfoHeading') })
       .first()
       .press('ArrowRight');
+    if (ui.case === 'project-tip') {
+      await page.getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.taskInfo.project'), exact: true }).hover();
+      await page.getByRole('tooltip').getByText(await ui.t('ccAgent.sidebar.taskInfo.projectPinnedHint')).waitFor();
+      await ui.capture('project-icon-tip');
+    }
     for (const field of ['harness', 'project', 'teammate'])
       await page
-        .getByRole('menuitemcheckbox', {
-          name: await ui.t('ccAgent.sidebar.taskInfo.' + field),
-          exact: true,
-        })
+        .getByRole('menuitemcheckbox')
+        .filter({ has: page.getByText(await ui.t('ccAgent.sidebar.taskInfo.' + field), { exact: true }) })
         .click();
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');

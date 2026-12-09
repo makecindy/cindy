@@ -4,10 +4,9 @@ import { Pause, Play, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DownloadMeter } from '@/components/ui/download-meter';
+import { SearchInput } from '@/components/ui/search-input';
 import type { DownloadProgress } from '../../../shared/downloadProgress';
 
-/** One visibility rule for both runtimes: installed items only appear in search;
- * active/paused/failed downloads stay visible, once, even while searching. */
 export function localModelBrowserItems<T>({
   catalog,
   featured,
@@ -89,7 +88,6 @@ export function LocalDownloadActions({
   );
 }
 
-/** Shared presentation extracted from Ollama; runtime adapters own transport and state. */
 export function LocalModelCard({
   name,
   packaging,
@@ -218,14 +216,12 @@ export function LocalModelBrowser<T>({
           </span>
           {!searching && summary}
         </div>
-        <input
+        <SearchInput
           id={id}
           aria-label={t('settings.providers.local.searchPlaceholder')}
           value={query}
-          onChange={(e) => onQuery(e.target.value)}
+          onChange={onQuery}
           placeholder={t('settings.providers.local.searchPlaceholder')}
-          className={localModelInputClass}
-          style={localModelInputStyle}
         />
         {searching && visible.length === 0 && (
           <span className="text-12" style={{ color: 'var(--text-tertiary)' }}>
@@ -298,7 +294,6 @@ export function LocalRuntimeInstallView({
   label,
 }: {
   description: string;
-  /** Standard progress drawn by the shared DownloadMeter. */
   download?: { label: string; progress: DownloadProgress; error?: string | null };
   canInstall: boolean;
   installing: boolean;

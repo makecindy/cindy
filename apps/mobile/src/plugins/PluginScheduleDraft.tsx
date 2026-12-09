@@ -6,10 +6,17 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
+  useWindowDimensions,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import type { PluginNativeIntent } from "@cindy/device-link";
+import {
+  parseScheduleUnsupportedReason,
+  type ScheduleUnsupportedReason,
+} from "@cindy/maker-shared/schedule-errors";
 import {
   createMobileScheduleDraft,
   buildMobileScheduleInput,
@@ -23,8 +30,16 @@ import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
 } from "@/auth/authOwnerGeneration";
-import { normalizeMobileAgentCapabilities } from "@/session/agentCapabilities";
+import {
+  normalizeMobileAgentCapabilities,
+  type MobileAgentCapabilities,
+} from "@/session/agentCapabilities";
 import { ModelPickerSheet } from "@/session/ModelPickerSheet";
+import {
+  resolveHostModelGroup,
+  useHostModelGroupPickerOptions,
+  useHostModelGroupsPayload,
+} from "@/session/hostModelGroups";
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   findPluginEngine,
@@ -46,24 +61,33 @@ import {
   type ThemeColors,
 } from "@/theme";
 
-/** Opening this draft never writes a schedule. Only the native Save gesture may create one. */
+const SCHEDULE_REFUSAL_KEYS = {
+  'agent-location': 'plugins.automationRemoteAgentLocationUnsupported',
+  'desktop-notifications': 'plugins.automationDesktopNotificationUnsupported',
+  'bound-model-selection': 'plugins.automationBoundModelSelectionUnsupported',
+} as const satisfies Record<ScheduleUnsupportedReason, string>;
+
 export function PluginScheduleDraft({
   intent,
   deviceId,
   onClose,
+  pushRefreshActive = true,
 }: {
   intent: Extract<PluginNativeIntent, { kind: "schedule" }>;
   deviceId: string;
   onClose(): void;
+  pushRefreshActive?: boolean;
 }) {
   const { t } = useTranslation(),
     { colors } = useTheme(),
     styles = useThemedStyles(makeStyles);
+  const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
   const link = useDeviceLink(),
     maker = useMobileMakerTransport(deviceId),
     providers = useDeviceProviders(deviceId);
-  // 旧版电脑会静默丢掉运行位置，只有它声明支持定时任务的位置选择才列出远程模型。
-  const [remoteSupported, setRemoteSupported] = useState(false);
+  const [capabilities, setCapabilities] = useState<MobileAgentCapabilities | null>();
+  const remoteSupported = capabilities?.supportsScheduleAgentDeviceSelection === true;
   const owner = useRef(getMobileAuthOwner()).current,
     alive = useRef(true),
     sent = useRef(false),
@@ -98,22 +122,21 @@ export function PluginScheduleDraft({
           : d.cronExpr,
     }));
   };
+  const [checkEnabled, setCheckEnabled] = useState(true);
   const [picker, setPicker] = useState(false),
+    [pickerVisible, setPickerVisible] = useState(false),
     [busy, setBusy] = useState(false),
-    [unknown, setUnknown] = useState(false);
+    [saveError, setSaveError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
+    setCapabilities(undefined);
     maker
       .getCapabilities("claude-code")
       .then((value) => {
-        if (!cancelled)
-          setRemoteSupported(
-            normalizeMobileAgentCapabilities(value)
-              ?.supportsScheduleAgentDeviceSelection === true,
-          );
+        if (!cancelled) setCapabilities(normalizeMobileAgentCapabilities(value));
       })
       .catch(() => {
-        if (!cancelled) setRemoteSupported(false);
+        if (!cancelled) setCapabilities(null);
       });
     return () => {
       cancelled = true;
@@ -128,10 +151,12 @@ export function PluginScheduleDraft({
     maker,
     deviceId,
     picker || draft.agentKind === "acp",
+    pushRefreshActive,
   );
   const remotePluginEngines = useControlledRemotePluginEngines({
     controlledDeviceId: deviceId,
     enabled: (picker || !!draft.modelAgentDeviceId) && remoteSupported,
+    pushRefreshActive,
     discoverAll: picker && remoteSupported,
     invoke: link.invoke,
     remoteCatalogs,
@@ -152,17 +177,15 @@ export function PluginScheduleDraft({
     },
     [],
   );
+  const isCurrent = () => alive.current &&
+    isMobileAuthOwnerCurrent(owner) &&
+    liveEpoch.current === epoch &&
+    AppState.currentState === "active";
   const assertCurrent = () => {
-    if (
-      !alive.current ||
-      !isMobileAuthOwnerCurrent(owner) ||
-      liveEpoch.current !== epoch ||
-      AppState.currentState !== "active"
-    )
-      throw new Error("PLUGIN_DRAFT_CLOSED");
+    if (!isCurrent()) throw new Error("PLUGIN_DRAFT_CLOSED");
   };
   const save = async () => {
-    if (sent.current || !draft.model || !draft.providerId) return;
+    if (sent.current || capabilities === undefined || !draft.model || !draft.providerId) return;
     const validation =
       frequency === "interval" &&
       draft.intervalMinutesTouched &&
@@ -183,19 +206,36 @@ export function PluginScheduleDraft({
     }
     sent.current = true;
     setBusy(true);
+    setSaveError(null);
     try {
       const result = await link.invoke<{ id: string }>(
         deviceId,
         "maker:schedule:create",
-        [buildMobileScheduleInput(draft)],
+        [{ ...buildMobileScheduleInput({
+          ...draft,
+          notifyDesktop: draft.notifyDesktop && capabilities?.supportsScheduleDesktopNotification !== false,
+        }),
+          ...(checkEnabled && intent.preRunPlugin ? { preRunPlugin: intent.preRunPlugin } : {}),
+        }],
         { preSend: assertCurrent },
       );
       if (!result || typeof result.id !== "string")
         throw new Error("PLUGIN_DRAFT_UNCONFIRMED");
       assertCurrent();
       onClose();
-    } catch {
-      if (alive.current) setUnknown(true);
+    } catch (error) {
+      if (alive.current) {
+        const invalidParamsPrefix = '[INVALID_PARAMS]';
+        const suffix = isCurrent() && error instanceof Error && error.message.startsWith(invalidParamsPrefix)
+          ? error.message.slice(invalidParamsPrefix.length)
+          : '';
+        const reason = suffix.trimStart();
+        const refusal = reason && reason.length < suffix.length ? reason : undefined;
+        const unsupported = refusal && parseScheduleUnsupportedReason(refusal);
+        const localizedRefusal = unsupported ? t(SCHEDULE_REFUSAL_KEYS[unsupported]) : refusal;
+        if (refusal) sent.current = false;
+        setSaveError(localizedRefusal ?? t("plugins.automationUnconfirmed"));
+      }
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -212,6 +252,52 @@ export function PluginScheduleDraft({
             translate: (_key, _fallback, _values) =>
               t("plugins.automationInvalid"),
           });
+  const hostModelGroupsPayload = useHostModelGroupsPayload(
+    deviceId,
+    maker,
+    picker || Boolean(draft.modelGroup),
+  );
+  const selectScheduleModelGroup = async (
+    id: string,
+    overrides?: { effort?: string; fastMode?: boolean | "ultrafast" },
+  ): Promise<boolean> => {
+    const resolved = await resolveHostModelGroup(
+      maker,
+      id,
+      overrides ? { effort: overrides.effort || undefined, fastMode: overrides.fastMode } : undefined,
+      remoteSupported ? undefined : { agentDeviceId: null },
+    );
+    assertCurrent();
+    if (!resolved || resolved.outcome !== "routed") return false;
+    const { route } = resolved;
+    const mappedAgent = route.agentKind === "cc" ? "claude-code" : route.agentKind;
+    setDraft((d) => ({
+      ...d,
+      ...(route.agentDeviceId && remoteSupported
+        ? { modelAgentKind: mappedAgent, modelAgentDeviceId: route.agentDeviceId }
+        : { modelAgentKind: undefined, modelAgentDeviceId: undefined }),
+      agentKind: mappedAgent,
+      model: route.model,
+      providerId: route.providerId,
+      effort: route.effort ?? overrides?.effort ?? "",
+      fastMode: route.fastMode ?? overrides?.fastMode ?? false,
+      modelGroup: id,
+    }));
+    setPicker(false);
+    return true;
+  };
+  const scheduleModelGroupOptions = useHostModelGroupPickerOptions(
+    hostModelGroupsPayload?.groups ?? null,
+    draft.modelGroup ?? null,
+    (id) => selectScheduleModelGroup(id),
+    t,
+    {
+      sourceRoutesPayload: hostModelGroupsPayload,
+      activeRouteId: draft.modelGroup ?? null,
+      onPickMerged: (routeId, value) =>
+        selectScheduleModelGroup(routeId, { effort: value.effort, fastMode: value.fast }),
+    },
+  );
   const remoteCatalog = draft.modelAgentDeviceId
     ? remoteCatalogs.find((catalog) => catalog.deviceId === draft.modelAgentDeviceId)
     : undefined;
@@ -242,23 +328,40 @@ export function PluginScheduleDraft({
         ?.models[draft.agentKind]?.find((model) => model.id === draft.model)
         ?.name ?? draft.model;
   const remoteName = remoteCatalog?.name ?? (draftIsPluginEngine ? activeEngine?.deviceName : undefined);
-  const modelName = remoteName ? `${shownModel} · ${remoteName}` : shownModel;
+  const activeRouteLabel = draft.modelGroup
+    ? (hostModelGroupsPayload?.groups.find((g) => g.id === draft.modelGroup)?.name
+      ?? hostModelGroupsPayload?.expandedRoutes.find((r) => r.id === draft.modelGroup)?.parent.name
+      ?? null)
+    : null;
+  const concreteModelName = remoteName ? `${shownModel} · ${remoteName}` : shownModel;
+  const modelName = activeRouteLabel
+    ? (concreteModelName ? `${activeRouteLabel} (${concreteModelName})` : activeRouteLabel)
+    : concreteModelName;
   return (
     <>
       <SheetModal
         visible={!picker}
+        onClosed={() => { if (picker) setPickerVisible(true); }}
         keyboardAvoiding
         onBackdropPress={() => {}}
         onRequestClose={onClose}
       >
         <ScrollView
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={styles.sheet}
+          style={{ flexGrow: 0, maxHeight: height - insets.top - spacing.lg }}
+          contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + spacing.lg }]}
         >
           <Text style={styles.title}>{t("plugins.automationDraft")}</Text>
           <Text style={styles.hint}>
             {intent.ghostName} · {t("plugins.automationDraftHint")}
           </Text>
+          {intent.preRunPlugin ? (
+            <View style={styles.checkRow}>
+              <Text style={styles.checkLabel}>{t("plugins.automationCheck", { name: intent.ghostName })}</Text>
+              <Switch value={checkEnabled} onValueChange={setCheckEnabled} disabled={sent.current}
+                accessibilityLabel={t("plugins.automationCheck", { name: intent.ghostName })} />
+            </View>
+          ) : null}
           <Text style={styles.body}>{t("plugins.automationName")}</Text>
           <TextInput
             accessibilityLabel={t("plugins.automationName")}
@@ -381,11 +484,7 @@ export function PluginScheduleDraft({
           {validation ? (
             <Text style={styles.hint}>{validation.message}</Text>
           ) : null}
-          {unknown ? (
-            <Text style={styles.hint}>
-              {t("plugins.automationUnconfirmed")}
-            </Text>
-          ) : null}
+          {saveError ? <Text style={styles.hint}>{saveError}</Text> : null}
           {busy ? <ActivityIndicator color={colors.textSecondary} /> : null}
           <View style={styles.buttons}>
             <Pressable
@@ -399,6 +498,7 @@ export function PluginScheduleDraft({
               accessibilityRole="button"
               disabled={
                 sent.current ||
+                capabilities === undefined ||
                 !!validation ||
                 !draft.model ||
                 !draft.providerId
@@ -412,8 +512,9 @@ export function PluginScheduleDraft({
         </ScrollView>
       </SheetModal>
       <ModelPickerSheet
-        visible={picker}
-        onClose={() => setPicker(false)}
+        visible={pickerVisible}
+        onClose={() => setPickerVisible(false)}
+        onClosed={() => setPicker(false)}
         agentKind={draft.agentKind === "acp" ? "claude-code" : draft.agentKind}
         providers={providers.providers}
         providersReady={providers.ready}
@@ -436,7 +537,6 @@ export function PluginScheduleDraft({
         keyboardAvoidingBehavior={Platform.OS === "ios" ? "padding" : "height"}
         emptyHint={t("plugins.modelsUnavailable")}
         unified={{
-          // 旧版电脑不认运行位置，不能把远程模型列出来再悄悄在本机运行。
           remote: remoteSupported
             ? {
                 catalogs: remoteCatalogs,
@@ -446,6 +546,7 @@ export function PluginScheduleDraft({
             : undefined,
           scope: JSON.stringify([owner.accountKey, deviceId]),
           agents: ["claude-code", "codex", "pi"],
+          ...(scheduleModelGroupOptions ? { modelGroups: scheduleModelGroupOptions } : {}),
           loadCapabilities: async (kind) => {
             const caps = normalizeMobileAgentCapabilities(
               await maker.getCapabilities(kind),
@@ -470,8 +571,9 @@ export function PluginScheduleDraft({
                       providerId: selection.providerId,
                       effort: selection.effort || "",
                       fastMode: false,
+                      modelGroup: undefined,
                     }));
-                    setPicker(false);
+                    setPickerVisible(false);
                     return true;
                   },
                 },
@@ -489,8 +591,9 @@ export function PluginScheduleDraft({
               providerId: value.providerId,
               effort: value.effort || "",
               fastMode: value.fast,
+              modelGroup: undefined,
             }));
-            setPicker(false);
+            setPickerVisible(false);
             return true;
           },
         }}
@@ -505,6 +608,9 @@ const makeStyles = (colors: ThemeColors) =>
       padding: spacing.lg,
       gap: spacing.md,
     },
+    checkRow: { flexDirection: "row", alignItems: "center", gap: spacing.md, minHeight: 44 },
+    checkLabel: { flex: 1, fontSize: typeScale.body, lineHeight: lineHeight.body,
+      fontWeight: fontWeight.medium, color: colors.textPrimary },
     frequencies: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm },
     frequency: {
       minHeight: 44,

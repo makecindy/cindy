@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { SystemCard } from '../SystemCard';
 
-// Unrelated card variants have their own integration tests.
 vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBots: () => [] }));
 vi.mock('@/features/bots/BotCollaborationCard', () => ({
   BotSessionTaskCard: () => null,
@@ -27,7 +26,6 @@ it('shows a model-only boundary without inventing a Harness change', () => {
   expect(screen.queryByText(/Claude Code/)).toBeNull();
 });
 
-// provider-groups.md §6.2：用户确认为了先用那台的配额换号时，分隔条在位置后写明原因(手机端同一句)。
 it('says why the task moved when the user switched accounts to use quota first', async () => {
   await i18n.changeLanguage('zh-CN');
   render(<SystemCard cardType="agent-switch" data={{
@@ -119,4 +117,22 @@ it.each(SUPPORTED_LOCALES)('distinguishes a summary fallback from native resume:
   }} />);
   expect(screen.getByText(i18n.t('chat.systemCard.agentSwitch.resumedBadge'))).toBeTruthy();
   expect(screen.queryByText(i18n.t('chat.systemCard.agentSwitch.fallbackBadge'))).toBeNull();
+});
+
+it.each(SUPPORTED_LOCALES)('localizes providerRestarting auto-resume-pending row: %s', async (locale) => {
+  await i18n.changeLanguage(locale);
+  const { container } = render(
+    <SystemCard
+      cardType="auto-resume-pending"
+      data={{ attempt: 2, maxAttempts: 6, providerRestarting: true }}
+    />,
+  );
+  const expected = i18n.t('chat.systemCard.autoResumePending.providerRestartingWithProgress', {
+    attempt: 2,
+    total: 6,
+  });
+  expect(i18n.exists('chat.systemCard.autoResumePending.providerRestarting', { lng: locale, fallbackLng: false })).toBe(true);
+  expect(i18n.exists('chat.systemCard.autoResumePending.providerRestartingWithProgress', { lng: locale, fallbackLng: false })).toBe(true);
+  expect(screen.getByText(expected)).toBeTruthy();
+  expect(container.textContent).not.toContain('chat.systemCard.');
 });

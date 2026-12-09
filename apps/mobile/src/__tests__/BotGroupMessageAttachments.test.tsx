@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ResolveRemoteMediaFn } from '@/session/remoteMedia';
 import { openBrowserAsync } from 'expo-web-browser';
 
-// The shared renderer imports site-video; replace only its native surface.
+vi.mock('react-native-reanimated', async () => ({
+  default: { View: (await import('react-native')).View },
+}));
+
 vi.mock('@/platform/gestureHandler', () => {
   const chain = (): any => new Proxy({}, { get: (_target, key) => key === 'then' ? undefined : () => chain() });
   return { GestureDetector: ({ children }: { children: unknown }) => children, Gesture: { LongPress: chain } };
@@ -16,8 +19,6 @@ vi.mock('expo-modules-core', () => ({
   requireNativeViewManager: () => () => null,
 }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
-// Assertions read English copy. Keep the real i18n initializer and English catalog
-// without collecting the eleven unused locale catalogs (most of this file's import time).
 vi.mock('@/i18n/locales/es', () => ({ default: {} }));
 vi.mock('@/i18n/locales/fr', () => ({ default: {} }));
 vi.mock('@/i18n/locales/de', () => ({ default: {} }));
@@ -30,9 +31,8 @@ vi.mock('@/i18n/locales/zh-TW', () => ({ default: {} }));
 vi.mock('@/i18n/locales/ja', () => ({ default: {} }));
 vi.mock('@/i18n/locales/ko', () => ({ default: {} }));
 
-// Keep the real group attachment, AttachmentStrip, MediaPreview and LegendList hooks.
-// Only native surfaces and unrelated viewers are replaced for Node rendering.
 const imageEvents = vi.hoisted(() => new Map<string, { onLoad: (event: unknown) => void; onError: () => void; onDisplay: () => void; transition: number }>());
+const cachedImagePaths = vi.hoisted(() => new Map<string, string>());
 const nativeTextRoots = vi.hoisted(() => new Map<string, {
   selectable: boolean;
   onTextLayout?: (event: { nativeEvent: { lines: string[] } }) => void;
@@ -85,11 +85,11 @@ vi.mock('react-native-uitextview', async () => {
 });
 vi.mock('expo-image', async () => {
   const { createElement } = await import('react');
-  return { Image: ({ source, onLoad, onError, onDisplay, transition, style }: any) => {
+  return { Image: Object.assign(({ source, onLoad, onError, onDisplay, transition, style }: any) => {
     imageEvents.set(source.uri, { onLoad, onError, onDisplay, transition });
     const frame = Object.assign({}, ...[style].flat().filter(Boolean));
-    return createElement('img', { src: source.uri, 'data-width': frame.width, 'data-height': frame.height });
-  } };
+    return createElement('img', { src: source.uri, 'data-cache-key': source.cacheKey, 'data-width': frame.width, 'data-height': frame.height });
+  }, { getCachePathAsync: async (key: string) => cachedImagePaths.get(key) ?? null }) };
 });
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), useFocusEffect: vi.fn(), useNavigation: () => ({ isFocused: () => true, addListener: () => () => {} }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({
@@ -104,7 +104,8 @@ vi.mock('@/theme', async () => {
   return { ...tokens, monoFont: 'monospace', useTheme: () => ({ colors, mode: 'light' }), useThemedStyles: (make: any) => make(colors) };
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, MAX_FONT_SIZE_MULTIPLIER: 2 }));
-vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
+const auth = vi.hoisted(() => ({ accountGeneration: 1, user: undefined as { id: string } | undefined }));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('@/session/usePluginResultCard', () => ({ usePluginResultCard: () => ({}), useSessionPluginResource: () => ({ title: 'Art' }) }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: vi.fn() }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
@@ -145,15 +146,12 @@ vi.mock('@/session/AuthorizationMessageCard', () => ({ AuthorizationMessageCard:
 vi.mock('@/session/CompanionMessageActions', () => ({ CompanionMessageActions: () => null }));
 vi.mock('@/session/CompanionMessageCard', () => ({ CompanionMessageCard: () => null }));
 vi.mock('@/session/PendingSendBubble', () => ({ PendingSendBubble: () => null }));
-// Stores and cards these attachment/Markdown bodies never reach; real imports dominate collection.
 vi.mock('@/session/remoteSessionStore', () => ({
   useRemoteDeviceIdentity: () => null, useRemoteSessionMessages: () => [], useRemoteSessionTitles: () => undefined,
 }));
 vi.mock('@/device-link/remoteStatus', () => ({ describeAgentAuthError: () => null }));
 vi.mock('@/plugins/PluginCardActions', () => ({ PluginCardActions: () => null }));
 vi.mock('@/session/sessionOutbox', () => ({ outboxItemAttachments: () => [] }));
-// The package barrel re-exports ~70 transport modules. Keep the production helpers these
-// attachment and Markdown paths call, loaded from their dependency-light source files.
 vi.mock('@cindy/device-link', async () => ({
   ...await import('../../../../packages/device-link/src/attachmentOssRef'),
   ...await import('../../../../packages/device-link/src/peerAttachment'),
@@ -170,6 +168,8 @@ import { MessageLoadingImage } from '@/session/MessageLoadingImage';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { MessageContentLongPressContext } from '@/session/messageContentLongPress';
 import { SelectionQuoteContext } from '@/session/selectionQuote';
+import { __testing as mediaCacheTesting } from '@/chat/chatServerMediaCache';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -183,7 +183,7 @@ const resolveMedia = vi.fn<ResolveRemoteMediaFn>(async (_media, options) => ({
   ossKey: 'thumbnail', size: 10, expiresAt: '',
 }));
 
-beforeEach(() => { resolveMedia.mockClear(); imageEvents.clear(); nativeTextRoots.clear(); vi.mocked(openBrowserAsync).mockClear(); });
+beforeEach(() => { resolveMedia.mockClear(); imageEvents.clear(); cachedImagePaths.clear(); nativeTextRoots.clear(); vi.mocked(openBrowserAsync).mockClear(); });
 
 async function renderAttachment(messageId: string) {
   host = document.createElement('div');
@@ -313,8 +313,108 @@ describe('group image attachments outside LegendList (#5278)', () => {
   });
 });
 
-// #9650: group and cloud-companion rich answers render MarkdownBody in a plain ScrollView.
-// Before the fix, LegendList row state read a null list store and Android crashed on entry.
+describe('direct-server group image previews', () => {
+  const photo = { id: 'photo', name: 'photo.jpg', category: 'image' as const, mimeType: 'image/jpeg', size: 4_000_000, url: null, path: null };
+  const original = { ...photo, url: 'https://example.invalid/signed/original' };
+  const thumbnail = { ...photo, mimeType: 'image/webp', url: 'https://example.invalid/signed/thumbnail', thumbnail: true as const };
+  const renderServer = async (resolveServerMedia: any, roomId: string, historyRevision?: string) => {
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: 'direct-photo', roomId, historyRevision, align: 'left', onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments: [photo],
+    })));
+    return host;
+  };
+
+  it('replaces a thumbnail that fails to render with the original instead of leaving a broken preview', async () => {
+    const resolveServerMedia = vi.fn(async (_id: string, _signal?: AbortSignal, options?: { thumbnail?: boolean }) => options?.thumbnail ? thumbnail : original);
+    const view = await renderServer(resolveServerMedia, 'room-thumbnail-fallback');
+    expect(resolveServerMedia).toHaveBeenCalledExactlyOnceWith('photo', expect.any(AbortSignal), { thumbnail: true });
+    expect(view.querySelector('img')?.getAttribute('src')).toBe(thumbnail.url);
+    await act(async () => imageEvents.get(thumbnail.url)!.onError());
+    expect(resolveServerMedia).toHaveBeenLastCalledWith('photo', expect.any(AbortSignal), undefined);
+    expect(view.querySelector('img')?.getAttribute('src')).toBe(original.url);
+  });
+
+  it('uses the image from the prior launch, but never from a previous history revision', async () => {
+    auth.user = { id: 'group-test-user' };
+    setMobileAuthOwner(auth.user.id);
+    try {
+      const resolveServerMedia = vi.fn(async (_id: string, _signal?: AbortSignal, options?: { thumbnail?: boolean }) => options?.thumbnail ? thumbnail : original);
+      const initial = await renderServer(resolveServerMedia, 'room-relaunch', 'history-before-leave');
+      const diskKey = initial.querySelector('img')!.getAttribute('data-cache-key')!;
+      expect(diskKey).toBeTruthy();
+      cachedImagePaths.set(diskKey, '/cache/expo-image/photo.webp');
+      act(() => root!.unmount());
+      host!.remove();
+      mediaCacheTesting.reset();
+      auth.accountGeneration = 0;
+      resolveServerMedia.mockClear();
+
+      const view = await renderServer(resolveServerMedia, 'room-relaunch', 'history-before-leave');
+      await vi.waitFor(async () => {
+        await act(async () => undefined);
+        expect(view.querySelector('img')?.getAttribute('src')).toBe('file:///cache/expo-image/photo.webp');
+      });
+      expect(resolveServerMedia).not.toHaveBeenCalled();
+      await act(async () => view.querySelector<HTMLElement>('[data-testid="message.mediaPreviewButton"]')!.click());
+      expect(resolveServerMedia).toHaveBeenCalledExactlyOnceWith('photo', expect.any(AbortSignal));
+      expect(view.querySelector('[data-testid="lightbox"]')?.getAttribute('data-url')).toBe(original.url);
+
+      act(() => root!.unmount());
+      host!.remove();
+      cachedImagePaths.delete(diskKey);
+      await renderServer(resolveServerMedia, 'room-relaunch', 'history-before-leave');
+      cachedImagePaths.set(diskKey, '/cache/expo-image/photo.webp');
+      act(() => root!.unmount());
+      host!.remove();
+      resolveServerMedia.mockClear();
+      const rejoined = await renderServer(resolveServerMedia, 'room-relaunch', 'history-after-rejoin');
+      expect(rejoined.querySelector('img')?.getAttribute('src')).toBe(thumbnail.url);
+      expect(resolveServerMedia).toHaveBeenCalledExactlyOnceWith('photo', expect.any(AbortSignal), { thumbnail: true });
+    } finally {
+      auth.accountGeneration = 1;
+      auth.user = undefined;
+      act(() => setMobileAuthOwner(null));
+    }
+  });
+
+  it('tries the original when a stale local thumbnail and its remote replacement both fail', async () => {
+    auth.user = { id: 'group-test-user' };
+    setMobileAuthOwner(auth.user.id);
+    try {
+      const diskUri = 'file:///cache/expo-image/stale.webp';
+      const resolveServerMedia = vi.fn(async (_id: string, _signal?: AbortSignal, options?: { thumbnail?: boolean }) => options?.thumbnail ? thumbnail : original);
+      const initial = await renderServer(resolveServerMedia, 'room-stale-local', 'history-with-image');
+      const diskKey = initial.querySelector('img')!.getAttribute('data-cache-key')!;
+      expect(diskKey).toBeTruthy();
+      cachedImagePaths.set(diskKey, diskUri);
+      act(() => root!.unmount());
+      host!.remove();
+      mediaCacheTesting.reset();
+      resolveServerMedia.mockClear();
+
+      const view = await renderServer(resolveServerMedia, 'room-stale-local', 'history-with-image');
+      await vi.waitFor(async () => {
+        await act(async () => undefined);
+        expect(view.querySelector('img')?.getAttribute('src')).toBe(diskUri);
+      });
+      await act(async () => imageEvents.get(diskUri)!.onError());
+      expect(view.querySelector('img')?.getAttribute('src')).toBe(thumbnail.url);
+      await act(async () => imageEvents.get(thumbnail.url)!.onError());
+      expect(view.querySelector('img')?.getAttribute('src')).toBe(original.url);
+      expect(resolveServerMedia.mock.calls.map(([, , options]) => options)).toEqual([{ thumbnail: true }, undefined]);
+      await act(async () => imageEvents.get(original.url)!.onError());
+      expect(resolveServerMedia).toHaveBeenCalledTimes(2);
+      expect(view.querySelector('[data-testid="message.mediaThumbFallback"]')).not.toBeNull();
+    } finally {
+      auth.user = undefined;
+      act(() => setMobileAuthOwner(null));
+    }
+  });
+});
+
 describe('rich answer bodies outside LegendList', () => {
   it('renders Markdown and lit file paths around a cindy-ui block without a list provider', async () => {
     host = document.createElement('div');
@@ -408,7 +508,6 @@ describe('group attachments the computer has not fetched yet', () => {
   });
 
   it('never hands a strip both a picture and a file, since a strip draws pictures first', () => {
-    // [report.pdf, photo.png] must not become [photo.png, report.pdf].
     expect(summary(botGroupAttachmentRuns([ready('r', 'report.pdf'), picture('p', 'photo.png')]))).toEqual(['r', 'p']);
     expect(summary(botGroupAttachmentRuns([picture('p', 'a.png'), picture('q', 'b.png'), ready('r', 'r.pdf'), ready('s', 's.md'), picture('t', 't.png')])))
       .toEqual(['p+q', 'r+s', 't']);
@@ -422,7 +521,6 @@ describe('group attachments the computer has not fetched yet', () => {
       messageId: 'm', align: 'left', onResolveRemoteMedia: resolveMedia,
       attachments: [pending('late', 'late.png', 'loading'), pending('gone', 'gone.md', 'unavailable')],
     })));
-    // The real English copy: a status word under each name, never the "open it on your computer" file.
     expect(host.querySelector('[aria-label="late.png, Loading…"]')).not.toBeNull();
     expect(host.querySelector('[aria-label="gone.md, Unavailable right now"]')).not.toBeNull();
     expect(host.textContent).toContain('Loading…');
@@ -437,8 +535,6 @@ vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 
-// #8603 / unit: mount the real MarkdownBody on native host substitutes. The
-// parser-only tests cannot catch a renderer that still emits identical bullets.
 it('renders nested reply levels inside one selectable text run', async () => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   await act(async () => root!.render(createElement(MarkdownBody, {
@@ -449,9 +545,6 @@ it('renders nested reply levels inside one selectable text run', async () => {
   expect(host.querySelectorAll('[data-testid="message.markdownTextRun"]')).toHaveLength(1);
 });
 
-// #10103 / unit: existing rendering tests never dispatch a selection after
-// streaming completes. UITextView does not re-emit layout when only selectable
-// changes: unchanged text/frame keeps its cached layout and native text tree.
 it('quotes across nested items after streaming completes without another native layout', async () => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   const commitQuote = vi.fn();
@@ -492,8 +585,6 @@ it('retains nesting when an inline image puts a reply item on the single-block p
   expect(marker!.parentElement!.textContent).toContain('B');
 });
 
-// #10103: real text-run output must carry native paragraph layout, including
-// continuation chunks. DOM substitutes verify the native contract, not wrapping.
 it.each([true, false])('keeps paragraph indentation on long nested text and its bounded continuation (selectable=%s)', async (selectable) => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   const child = 'child 😀 **bold** '.repeat(200);
@@ -509,8 +600,6 @@ it.each([true, false])('keeps paragraph indentation on long nested text and its 
   expect(paragraphs.at(-1)!.textContent).toBe('\u2003◦ sibling');
 });
 
-// Native span families must match their root even when nested list text runs
-// use UIKit but streaming/fallback quote and highlighted-code blocks do not.
 it.each([
   { selectable: false, allowIosUITextView: true },
   { selectable: true, allowIosUITextView: false },

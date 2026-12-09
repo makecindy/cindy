@@ -1,36 +1,24 @@
-import Store from 'electron-store';
 import { validateGhostRecommendations, type GhostRecommendation } from '@cindy/plugin-protocol';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { isArchiveInstanceKey, isGhostInstanceId } from '../../shared/pluginIdentity.js';
+import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
+import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { assertGhostPrefsWritable } from './ghostPreferenceRelocation.js';
 
 interface Entry {
   id: string;
   items?: GhostRecommendation[];
   installedAt?: number;
-  /** Durable successful first-install time; independent of consumed recommendation priority. */
   addedAt?: number;
 }
 interface Shape {
   entries: Entry[];
 }
-let instance: Store<Shape> | undefined;
-let directory: string | undefined;
-function store(): Store<Shape> {
-  const current = ownerScopedUserDataPath();
-  if (!instance || directory !== current) {
-    instance = new Store<Shape>({
-      name: 'ghost-recommendations',
-      cwd: current,
-      defaults: { entries: [] },
-      clearInvalidConfig: true,
-    });
-    directory = current;
-  }
-  return instance;
-}
 
-export function readGhostRecommendationEntries(): Entry[] {
-  const raw: unknown = store().get('entries');
+const DEFAULTS: Shape = { entries: [] };
+const log = desktopMakerLogger.child('ghost-recommendations');
+
+function normalizeEntries(raw: unknown): Entry[] {
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((entry): Entry[] => {
     if (!entry || typeof entry.id !== 'string' ||
@@ -52,14 +40,36 @@ export function readGhostRecommendationEntries(): Entry[] {
   });
 }
 
-function update(id: string, patch: Partial<Entry>): void {
-  if (!isGhostInstanceId(id) && !isArchiveInstanceKey(id)) throw new Error('Invalid plugin identity');
-  const entries = readGhostRecommendationEntries();
-  const previous = entries.find((e) => e.id === id);
-  store().set('entries', [...entries.filter((e) => e.id !== id), { ...previous, ...patch, id }]);
+const store = createOverrideSettingsFile<Shape>({
+  filePath: () => ownerScopedUserDataPath('ghost-recommendations.json'),
+  defaults: DEFAULTS,
+  normalize: (raw) => ({
+    entries: normalizeEntries((raw as { entries?: unknown } | null)?.entries),
+  }),
+  log,
+  label: 'ghost-recommendations',
+  preserveUnreadableFile: true,
+  logLoadedValue: false,
+  logReadErrorDetails: false,
+});
+
+export function readGhostRecommendationEntries(): Entry[] {
+  store.invalidateIfChanged();
+  return normalizeEntries(store.read().entries);
 }
 
-/** Caller derives identity from the live sandbox binding, never from author payload. */
+function update(id: string, patch: Partial<Entry>): void {
+  if (!isGhostInstanceId(id) && !isArchiveInstanceKey(id)) throw new Error('Invalid plugin identity');
+  assertGhostPrefsWritable('ghost-recommendations.json');
+  const entries = readGhostRecommendationEntries();
+  const previous = entries.find((e) => e.id === id);
+  const merged: Entry = { ...previous, ...patch, id };
+  if (merged.installedAt === undefined) delete merged.installedAt;
+  if (merged.addedAt === undefined) delete merged.addedAt;
+  if (merged.items === undefined) delete merged.items;
+  store.writePatch({ entries: [...entries.filter((e) => e.id !== id), merged] }, { preserveDefaults: true });
+}
+
 export function replaceGhostRecommendations(
   id: string,
   value: unknown,
@@ -74,14 +84,12 @@ export function replaceGhostRecommendations(
   return { ok: true };
 }
 
-/** Explicit first installs only. Updates/default installs must not call this. */
 export function markGhostRecommendationInstalled(id: string): void {
   const now = Date.now();
   const existing = readGhostRecommendationEntries().find(entry => entry.id === id);
   update(id, { installedAt: now, addedAt: existing?.addedAt ?? now });
 }
 
-/** New installation only. Updates never overwrite chronology or grant recommendation priority. */
 export function recordGhostAdded(id: string): void {
   const existing = readGhostRecommendationEntries().find(entry => entry.id === id);
   if (existing?.addedAt === undefined) update(id, { addedAt: Date.now() });
@@ -92,29 +100,28 @@ export function consumeGhostRecommendationPriority(id: string): void {
 }
 
 export function forgetGhostRecommendations(id: string): void {
-  store().set(
-    'entries',
-    readGhostRecommendationEntries().filter((e) => e.id !== id),
-  );
+  assertGhostPrefsWritable('ghost-recommendations.json');
+  store.writePatch({
+    entries: readGhostRecommendationEntries().filter((e) => e.id !== id),
+  }, { preserveDefaults: true });
 }
 
 function isStoredPluginIdentity(id: string): boolean {
   return isGhostInstanceId(id) || isArchiveInstanceKey(id);
 }
 
-/** Move publisher recommendations onto the archived instance key. */
 export function relocateGhostRecommendations(fromId: string, toId: string): void {
   if (fromId === toId) return;
   if (!isStoredPluginIdentity(fromId) || !isStoredPluginIdentity(toId)) {
     throw new Error('Invalid plugin identity');
   }
+  assertGhostPrefsWritable('ghost-recommendations.json');
   const entries = readGhostRecommendationEntries();
   if (!entries.some((entry) => entry.id === fromId)) return;
   if (entries.some((entry) => entry.id === toId)) {
     throw new Error('recommendation destination already exists');
   }
-  store().set(
-    'entries',
-    entries.map((entry) => (entry.id === fromId ? { ...entry, id: toId } : entry)),
-  );
+  store.writePatch({
+    entries: entries.map((entry) => (entry.id === fromId ? { ...entry, id: toId } : entry)),
+  }, { preserveDefaults: true });
 }

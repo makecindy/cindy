@@ -24,7 +24,6 @@ describe('resolveXdAssetModuleState', () => {
     expect(resolveXdAssetModuleState({ ...OK, billingAccessible: false })).toEqual({
       kind: 'hidden',
     });
-    // 关键:企业账号即使凭据同步失败也不该看到「重试余额」——那笔钱不属于这个账号。
     expect(
       resolveXdAssetModuleState({ ...OK, billingAccessible: false, syncState: 'failed' }),
     ).toEqual({ kind: 'hidden' });
@@ -32,7 +31,6 @@ describe('resolveXdAssetModuleState', () => {
 
   it('凭据同步失败 → 故障态(本该有、这次拿不到,所以给重试)', () => {
     expect(resolveXdAssetModuleState({ ...OK, syncState: 'failed' })).toEqual({ kind: 'fault' });
-    // 故障态优先于「余额还没回来」:两者同时成立时用户需要的是恢复入口。
     expect(resolveXdAssetModuleState({ ...OK, syncState: 'failed', available: null })).toEqual({
       kind: 'fault',
     });

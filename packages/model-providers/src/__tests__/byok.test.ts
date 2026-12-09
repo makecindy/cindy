@@ -44,8 +44,6 @@ const credentials = {
 };
 
 describe("BYOK wire contract", () => {
-  // Unit: the BYOK v2 member directory adds a bounded icon and ignores future display
-  // fields at the three directory levels. A single extra field previously rejected the snapshot.
   it("reads v2 artwork and drops unknown directory, provider and image-binding fields", () => {
     const icon = '<svg>' + 'a'.repeat(6133) + '</svg>';
     const imageBinding = {
@@ -95,6 +93,51 @@ describe("BYOK wire contract", () => {
       ok: true, value: { providers: [{ icon: "<svg/>" }] },
     });
     expect(parseByokProvidersResponse(response)).toEqual(parseByokProvidersResponse(directory));
+  });
+
+  const v3 = (upstreamAccess?: unknown, schemaVersion = 3) => ({
+    ...directory,
+    schemaVersion,
+    providers: [{
+      ...directory.providers[0],
+      icon: "<svg/>",
+      ...(upstreamAccess === undefined ? {} : { upstreamAccess }),
+    }],
+  });
+  it.each([
+    { state: "requires_application", reason: "not_listed" },
+    { state: "requires_application", reason: "revoked", applyUrl: "https://apply.example.test/22" },
+    { state: "requires_application", reason: "not_listed", applyUrl: "https://a.example.test/" + "a".repeat(1000) },
+  ])("reads a v3 upstream lock and keeps v2 artwork (valid fixture %#)", (upstreamAccess) => {
+    expect(parseByokProvidersResponse(v3(upstreamAccess))).toMatchObject({
+      ok: true,
+      value: { schemaVersion: 3, providers: [{ icon: "<svg/>", upstreamAccess }] },
+    });
+  });
+
+  it("treats a v3 provider without upstreamAccess as open", () => {
+    const parsed = parseByokProvidersResponse(v3());
+    expect(parsed).toMatchObject({ ok: true, value: { schemaVersion: 3, providers: [{ icon: "<svg/>" }] } });
+    if (parsed.ok) expect(parsed.value.providers[0]).not.toHaveProperty("upstreamAccess");
+  });
+
+  it.each([
+    ["null", null],
+    ["wrong state", { state: "approved", reason: "not_listed" }],
+    ["unknown reason", { state: "requires_application", reason: "idle" }],
+    ["missing reason", { state: "requires_application" }],
+    ["extra key", { state: "requires_application", reason: "revoked", note: "x" }],
+    ["http link", { state: "requires_application", reason: "revoked", applyUrl: "http://apply.example.test" }],
+    ["unparseable link", { state: "requires_application", reason: "revoked", applyUrl: "apply" }],
+    ["non-string link", { state: "requires_application", reason: "revoked", applyUrl: 1 }],
+    ["oversized link", { state: "requires_application", reason: "revoked", applyUrl: "https://a.example.test/" + "a".repeat(1002) }],
+  ])("rejects a malformed v3 upstream lock (%s)", (_name, upstreamAccess) => {
+    expect(parseByokProvidersResponse(v3(upstreamAccess)).ok).toBe(false);
+  });
+
+  it.each([1, 2])("rejects upstreamAccess in a v%i directory", (schemaVersion) => {
+    const access = { state: "requires_application", reason: "not_listed" };
+    expect(parseByokProvidersResponse(v3(access, schemaVersion)).ok).toBe(false);
   });
 
   it("preserves a full Provider-prefixed model ID and rejects oversized IDs", () => {

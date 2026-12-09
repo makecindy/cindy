@@ -34,6 +34,7 @@ import Svg, {
 import type { ShareVector } from "./conversationShareRichAnswer";
 import {
   CONVERSATION_SHARE_HAIRLINE,
+  type ConversationShareAvatarPreset,
   type ConversationShareMessage,
   type ConversationShareWebViewColors,
 } from "@/session/conversationShareWebViewHtml";
@@ -41,8 +42,10 @@ import { createConversationShareAssetGate } from "@/session/conversationShareAss
 import {
   buildConversationShareSvgLayout,
   conversationShareSvgRenderSize,
+  type ConversationShareSvgAvatar,
   type ConversationShareSvgBubble,
 } from "@/session/conversationShareSvgLayout";
+import { iconStroke } from "@/theme/tokens";
 import { monoFont, typeScale } from "@/theme";
 
 export interface ConversationShareSvgHandle {
@@ -55,15 +58,19 @@ const shareCharacterAsset = require("../../assets/share/cindy-share-character.jp
 const shareLogoLightAsset = require("../../assets/login/login-wordmark.png");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shareLogoDarkAsset = require("../../assets/login/login-wordmark-dark.png");
+const shareAvatarPresetAssets: Readonly<Record<ConversationShareAvatarPreset, number>> = {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  cindy: require("../../assets/bot-presets/cindy.png"),
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  dash: require("../../assets/bot-presets/dash.png"),
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  lizi: require("../../assets/bot-presets/lizi.png"),
+};
 const SHARE_CHARACTER_SIZE = 22;
 const SHARE_LOGO_HEIGHT = 18;
 const SHARE_LOCKUP_GAP = 6;
 const SHARE_EXPORT_TIMEOUT_MS = 20_000;
-// Leave time within the existing export deadline for fallback layout + capture.
 const SHARE_DECODE_TIMEOUT_MS = 15_000;
-// Export-card geometry: a 1px code/table border in the SVG coordinate system,
-// not a Lucide icon stroke (whose thinnest token is intentionally 1.75). Message
-// bubbles use the chat's hairline instead.
 const SHARE_BUBBLE_STROKE_WIDTH = 1;
 
 export const ConversationShareSvg = forwardRef<
@@ -79,7 +86,7 @@ export const ConversationShareSvg = forwardRef<
   ref,
 ) {
   const svgRef = useRef<Svg | null>(null);
-  const [imageKeysByUri] = useState(() => {
+  const [{ imageKeysByUri, avatarPresetKeys }] = useState(() => {
     const original = buildConversationShareSvgLayout({
       allShareableIds,
       colors,
@@ -92,13 +99,26 @@ export const ConversationShareSvg = forwardRef<
       occurrences.push(`image-${index}`);
       keys.set(image.uri, occurrences);
     });
-    return keys;
+    const presetKeys = new Map<ConversationShareAvatarPreset, string[]>();
+    original.avatars.forEach((avatar, index) => {
+      if (avatar.imageUri) {
+        const occurrences = keys.get(avatar.imageUri) ?? [];
+        occurrences.push(`avatar-${index}`);
+        keys.set(avatar.imageUri, occurrences);
+      } else if (avatar.preset) {
+        const occurrences = presetKeys.get(avatar.preset) ?? [];
+        occurrences.push(`avatar-preset-${index}`);
+        presetKeys.set(avatar.preset, occurrences);
+      }
+    });
+    return { imageKeysByUri: keys, avatarPresetKeys: presetKeys };
   });
   const [assetGate] = useState(() =>
     createConversationShareAssetGate([
       "character",
       "logo",
       ...Array.from(imageKeysByUri.values()).flat(),
+      ...Array.from(avatarPresetKeys.values()).flat(),
     ]),
   );
   const [readyAssets, setReadyAssets] = useState<ReadonlySet<string> | null>(
@@ -130,15 +150,38 @@ export const ConversationShareSvg = forwardRef<
       }),
     [allShareableIds, colors, captureMessages, width],
   );
-  // Removing a failed URI must not remount already decoded SVG occurrences.
-  const keyedImages = useMemo(() => {
+  const { keyedImages, keyedAvatars } = useMemo(() => {
     const occurrences = new Map<string, number>();
-    return layout.images.map((image) => {
+    const nextImages = layout.images.map((image) => {
       const occurrence = occurrences.get(image.uri) ?? 0;
       occurrences.set(image.uri, occurrence + 1);
       return { ...image, key: imageKeysByUri.get(image.uri)![occurrence]! };
     });
-  }, [imageKeysByUri, layout.images]);
+    const presetOccurrences = new Map<ConversationShareAvatarPreset, number>();
+    const nextAvatars = layout.avatars.map((avatar, index) => {
+      if (avatar.imageUri) {
+        const occurrence = occurrences.get(avatar.imageUri) ?? 0;
+        occurrences.set(avatar.imageUri, occurrence + 1);
+        return {
+          ...avatar,
+          key: imageKeysByUri.get(avatar.imageUri)![occurrence]!,
+          assetKey: imageKeysByUri.get(avatar.imageUri)![occurrence]!,
+        };
+      }
+      if (avatar.preset) {
+        const occurrence = presetOccurrences.get(avatar.preset) ?? 0;
+        presetOccurrences.set(avatar.preset, occurrence + 1);
+        const presetKey = avatarPresetKeys.get(avatar.preset)?.[occurrence];
+        return {
+          ...avatar,
+          key: presetKey ?? `avatar-fallback-${index}`,
+          assetKey: presetKey,
+        };
+      }
+      return { ...avatar, key: `avatar-fallback-${index}`, assetKey: undefined };
+    });
+    return { keyedImages: nextImages, keyedAvatars: nextAvatars };
+  }, [avatarPresetKeys, imageKeysByUri, layout.avatars, layout.images]);
   const renderSize = useMemo(
     () =>
       conversationShareSvgRenderSize(
@@ -148,7 +191,6 @@ export const ConversationShareSvg = forwardRef<
     [layout],
   );
   const logoAsset = colors.dark ? shareLogoDarkAsset : shareLogoLightAsset;
-  // The screen keys this component by prepared snapshot + theme.
   const exportJob = useRef<{
     promise: Promise<string>;
     cancel(): void;
@@ -252,13 +294,19 @@ export const ConversationShareSvg = forwardRef<
     >
       {Platform.OS === "android" && !renderSize.sourceTooLarge
         ? [
-            { source: shareCharacterAsset, keys: ["character"] },
-            { source: logoAsset, keys: ["logo"] },
+            { source: shareCharacterAsset, keys: ["character"], bundled: true },
+            { source: logoAsset, keys: ["logo"], bundled: true },
+            ...Array.from(avatarPresetKeys, ([preset, keys]) => ({
+              source: shareAvatarPresetAssets[preset],
+              keys,
+              bundled: true,
+            })),
             ...Array.from(imageKeysByUri, ([uri, keys]) => ({
               source: { uri },
               keys,
+              bundled: false,
             })),
-          ].map(({ source, keys }) => (
+          ].map(({ source, keys, bundled }) => (
             <NativeImage
               key={keys[0]}
               source={source}
@@ -266,16 +314,10 @@ export const ConversationShareSvg = forwardRef<
               fadeDuration={0}
               style={styles.decodeProbe}
               onLoad={() => {
-                // Bundled footer bitmaps are held by this mounted view.
-                // Release Android may resolve them to resource names, which the
-                // URI-only queryCache API cannot look up as native res:/ IDs.
-                if (keys[0] === "character" || keys[0] === "logo") {
+                if (bundled) {
                   keys.forEach(assetGate.markReady);
                   return;
                 }
-                // Android SVG cache hits do not emit onLoad. This mounted Image
-                // holds the same unresized Fresco bitmap; encoded/disk cache alone
-                // is insufficient, including when Fresco refuses a large bitmap.
                 const uri = NativeImage.resolveAssetSource(source)?.uri;
                 const cached = uri ? NativeImage.queryCache?.([uri]) : undefined;
                 if (!uri || !cached) {
@@ -309,6 +351,18 @@ export const ConversationShareSvg = forwardRef<
         />
         {!renderSize.sourceTooLarge ? (
           <>
+            {keyedAvatars.map((avatar, avatarIndex) => (
+              <SvgAvatarView
+                avatar={avatar}
+                clipId={`share-avatar-${avatarIndex}`}
+                key={avatar.key}
+                onLoad={() => {
+                  if (Platform.OS !== "android" && avatar.assetKey) {
+                    assetGate.markReady(avatar.assetKey);
+                  }
+                }}
+              />
+            ))}
             {layout.bubbles.map((bubble, bubbleIndex) => (
               <SvgBubbleView
                 bubble={bubble}
@@ -397,8 +451,6 @@ export const ConversationShareSvg = forwardRef<
         ) : null}
       </Svg>
       {readyAssets ? (
-        // A newly mounted native layout event is the commit barrier: capture
-        // must see the fallback SVG, even when its outer size did not change.
         <View
           collapsable={false}
           onLayout={() => exportJob.current?.capture(renderSize.sourceTooLarge)}
@@ -409,6 +461,62 @@ export const ConversationShareSvg = forwardRef<
   );
 });
 
+function SvgAvatarView({
+  avatar,
+  clipId,
+  onLoad,
+}: {
+  avatar: ConversationShareSvgAvatar;
+  clipId: string;
+  onLoad: () => void;
+}) {
+  const radius = avatar.size / 2;
+  const cx = avatar.x + radius;
+  const cy = avatar.y + radius;
+  const href = avatar.imageUri
+    ? { uri: avatar.imageUri }
+    : avatar.preset
+      ? shareAvatarPresetAssets[avatar.preset]
+      : null;
+  const fontSize = Math.round(avatar.size * 0.46);
+  return (
+    <>
+      <Circle cx={cx} cy={cy} fill={avatar.background} r={radius} />
+      {href ? (
+        <>
+          <Defs>
+            <ClipPath id={clipId}>
+              <Circle cx={cx} cy={cy} r={radius} />
+            </ClipPath>
+          </Defs>
+          <SvgImage
+            clipPath={`url(#${clipId})`}
+            height={avatar.size}
+            href={href}
+            onLoad={onLoad}
+            preserveAspectRatio="xMidYMid slice"
+            width={avatar.size}
+            x={avatar.x}
+            y={avatar.y}
+          />
+        </>
+      ) : (
+        <SvgText
+          fill={avatar.textColor}
+          fontFamily="Arial"
+          fontSize={fontSize}
+          fontWeight="bold"
+          textAnchor="middle"
+          x={cx}
+          y={cy + fontSize * 0.36}
+        >
+          {avatar.text}
+        </SvgText>
+      )}
+    </>
+  );
+}
+
 function SvgBubbleView({
   bubble,
   clipIdPrefix,
@@ -418,6 +526,13 @@ function SvgBubbleView({
 }) {
   return (
     <>
+      {bubble.buddyIcon && (
+        <G transform={`translate(${bubble.buddyIcon.x} ${bubble.buddyIcon.y}) scale(${14 / 24})`}
+          fill="none" stroke={bubble.buddyIcon.color} strokeWidth={iconStroke.regular} strokeLinecap="round" strokeLinejoin="round">
+          <Rect x={4} y={8} width={16} height={12} rx={2} />
+          <Path d="M12 8V4H8 M2 14h2 M20 14h2 M15 13v2 M9 13v2" />
+        </G>
+      )}
       {bubble.fill || bubble.stroke ? (
         <Rect
           fill={bubble.fill ?? "none"}
@@ -453,6 +568,7 @@ function SvgBubbleView({
           fontSize={block.fontSize}
           fontWeight={block.bold ? "bold" : "normal"}
           fontStyle={block.italic ? "italic" : "normal"}
+          textAnchor={block.textAnchor}
           textDecoration={block.decoration}
           key={`text-${blockIndex}`}
           x={block.x}
@@ -464,8 +580,6 @@ function SvgBubbleView({
               key={`line-${lineIndex}`}
               x={block.x}
             >
-              {/* Lines are already laid out: preserve code indentation and the
-                  spaces at styled-run boundaries in native SVG text. */}
               {line ? line.replace(/ /g, "\u00a0") : " "}
             </TSpan>
           ))}
@@ -485,8 +599,6 @@ const styles = StyleSheet.create({
   },
 });
 
-// A nested Svg creates a native root/viewport and can clip the rest of a long export.
-// Keep every shape in the single capture root; map the component viewBox with groups.
 function ShareVectorView({
   item,
   clipId,

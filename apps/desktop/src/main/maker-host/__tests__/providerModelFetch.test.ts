@@ -1,10 +1,9 @@
-/**
- * provider-model-fetch 单测：URL 推导（modelsUrl 优先 / baseUrl 推导）、cc vs codex 鉴权头、
- * 响应三形状解析（{data} / {models} / 字符串数组）与错误分类。fetch 注入不联网
- * （模式同 providerDiagnostics.test.ts）。
- */
-
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { configureCodexCatalogBinary } from '../../agent-binaries/codexCatalogVersion.js';
 import { describe, it, expect, vi } from 'vitest';
+import codexPackage from '../../../../../../tools/codex-package/latest.json';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
 import * as appSessionState from '../../appSessionState.js';
 import { acceptsModelSourceSnapshot, modelSourceRequestSignature } from '../model-source-snapshots.js';
@@ -29,11 +28,44 @@ function fakeResponse(status: number, body: string): Response {
 }
 
 describe('implicit Codex model manifests', () => {
+  it.each([undefined, 'https://relay.example/team/v1/models?client_version=0.147.0'])(
+    'refreshes the Sub2API preset catalog for the packaged runtime (%s)', async modelsUrl => {
+      const fetcher = vi.fn(async url => {
+        const current = String(url) === `https://relay.example/team/v1/models?client_version=${codexPackage.version}`;
+        return fakeResponse(200, JSON.stringify({ models: [{ slug: current ? 'gpt-6.2-sol' : 'gpt-5.6-sol' }] }));
+      });
+      const result = await fetchProviderModels(spec({ agent: 'pi', catalogPresetId: 'sub2api',
+        baseUrl: 'https://relay.example/team/v1', wireProtocol: 'openai-responses', modelsUrl }), fetcher);
+      expect(result).toMatchObject({ ok: true, models: [{ id: 'gpt-6.2-sol' }] });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    });
+  it('discovers current models after the selected Codex package changes', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'cindy-codex-catalog-'));
+    try {
+      await writeFile(path.join(root, 'codex-package.json'), JSON.stringify({ version: '0.167.2', entrypoint: 'bin/codex' }));
+      configureCodexCatalogBinary(() => path.join(root, 'bin', 'codex'));
+      const fetcher = vi.fn(async url => fakeResponse(200, JSON.stringify({
+        models: [{ slug: new URL(String(url)).searchParams.get('client_version') === '0.167.2' ? 'gpt-6.2-sol' : 'gpt-5.6-sol' }],
+      })));
+      for (const route of [
+        { agent: 'codex' as const },
+        { agent: 'pi' as const, catalogPresetId: 'sub2api' },
+        { agent: 'claude-code' as const, catalogPresetId: 'sub2api', modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0' },
+      ]) {
+        const result = await fetchProviderModels(spec({ ...route, baseUrl: 'https://relay.example/v1' }), fetcher);
+        expect(result.models?.map(model => model.id)).toEqual(['gpt-6.2-sol']);
+      }
+      expect(fetcher).toHaveBeenCalledTimes(3);
+    } finally {
+      configureCodexCatalogBinary(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   it('requests the Codex capability view only for an implicit Codex Responses catalog', () => {
     expect(buildModelsFetchRequest(spec({ agent: 'codex', wireProtocol: 'openai-responses' })).url)
-      .toBe('https://api.acme.example/anthropic/v1/models?client_version=0.147.0');
+      .toBe(`https://api.acme.example/anthropic/v1/models?client_version=${codexPackage.version}`);
     expect(buildModelsFetchRequest(spec({ agent: 'codex' })).url)
-      .toBe('https://api.acme.example/anthropic/v1/models?client_version=0.147.0');
+      .toBe(`https://api.acme.example/anthropic/v1/models?client_version=${codexPackage.version}`);
     expect(buildModelsFetchRequest(spec({ agent: 'codex', wireProtocol: 'openai-chat' })).url)
       .toBe('https://api.acme.example/anthropic/v1/models');
     expect(buildModelsFetchRequest(spec({ agent: 'claude-code', wireProtocol: 'openai-responses' })).url)
@@ -59,14 +91,12 @@ describe('implicit Codex model manifests', () => {
     );
     expect(result).toMatchObject({ ok: true, models: [{ id: 'gpt-6.1-sol-oneai' }] });
     expect(calls).toEqual([
-      'https://api.acme.example/anthropic/v1/models?client_version=0.147.0',
+      `https://api.acme.example/anthropic/v1/models?client_version=${codexPackage.version}`,
       'https://api.acme.example/anthropic/v1/models',
     ]);
   });
 });
 
-// Unit regression: real fetch entry, legacy saved /v1/models plus three inference
-// protocols. Prior account tests passed an already-correct /models URL and missed this.
 it.each(['claude-code', 'codex', 'pi'] as const)('discovers Copilot models independently of the %s inference API', async agent => {
   const result = await fetchProviderModels(spec({ agent,
     baseUrl: 'https://api.enterprise.githubcopilot.com',
@@ -146,8 +176,6 @@ describe('Token Rhythm discovery reads', () => {
 });
 
 describe('import discovery limits', () => {
-  // #9101 review regression: three identical Chat runtimes must perform one
-  // HTTP read, while each consumer still issues its own agent-bound receipt.
   it('coalesces concurrent Hinoki reads without sharing agent provenance', async () => {
     const agents = ['claude-code', 'codex', 'pi'] as const;
     const request = spec({ baseUrl: 'https://inference.hinoki.security/v1',
@@ -156,7 +184,6 @@ describe('import discovery limits', () => {
     const gate = new Promise<void>(resolve => { release = resolve; });
     const fetcher = vi.fn(async () => {
       await gate;
-      // Controlled provenance-marker counterexample, not an observed Hinoki payload.
       return fakeResponse(200, JSON.stringify({ data: [{ id: 'future-model',
         owned_by: 'fake-source', magpie_label: 'Model · fake-source' }] }));
     });
@@ -226,9 +253,6 @@ describe('import discovery limits', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
-  // #9101, unit: saved refresh omits allowEmpty. Exercise the production fetch
-  // contract, including raw empty vs parser-filtered empty and business errors;
-  // existing generic/Ollama cases do not cover Hinoki's authenticated view.
   it.each(['claude-code', 'codex', 'pi'] as const)
   ('keeps Hinoki %s discovery authenticated and distinguishes empty from failure', async agent => {
     const request = spec({ agent, baseUrl: 'https://inference.hinoki.security/v1',
@@ -255,8 +279,6 @@ describe('import discovery limits', () => {
         async () => fakeResponse(200, '{"data":[]}'))).toMatchObject({ ok: false });
     }
   });
-  // Provider onboarding contract: real discovery entry, no new preset/schema flag.
-  // Previously a valid empty Magpie catalog was indistinguishable from malformed data.
   it.each(['claude-code', 'codex', 'pi'] as const)
   ('recognizes an empty Magpie catalog for %s without sending credentials to hello', async agent => {
     const result = await fetchProviderModels(spec({ agent,
@@ -398,7 +420,7 @@ describe('buildModelsFetchRequest', () => {
     const result = await fetchProviderModels(spec({ agent: 'codex',
       baseUrl: 'https://sub2api.example/backend-api/codex', wireProtocol: 'openai-responses',
     }), async (url, init) => {
-      expect(url).toBe('https://sub2api.example/backend-api/codex/models?client_version=0.147.0');
+      expect(url).toBe(`https://sub2api.example/backend-api/codex/models?client_version=${codexPackage.version}`);
       expect(init?.headers).toMatchObject({ authorization: 'Bearer sk-test' });
       return fakeResponse(200, JSON.stringify({ models: [{ slug: 'gpt-6-sol',
         supported_reasoning_levels: [{ effort: 'high' }, { effort: 'max' }], default_reasoning_level: 'high',
@@ -463,7 +485,6 @@ describe('buildModelsFetchRequest', () => {
   });
 
   it('explicit modelsUrl wins over derivation only when same-host as baseUrl', () => {
-    // 同主机（Moonshot 形态：baseUrl …/anthropic，列模型在同 host 的 /v1/models）→ 采用。
     expect(
       buildModelsFetchRequest(
         spec({
@@ -472,10 +493,15 @@ describe('buildModelsFetchRequest', () => {
         }),
       ).url,
     ).toBe('https://api.moonshot.cn/v1/models');
-    // 跨主机（用户改了 baseUrl、快照仍指旧主机）→ 忽略隐藏字段，回退 baseUrl 推导，防 key 误投。
     expect(
       buildModelsFetchRequest(spec({ modelsUrl: 'https://api.moonshot.cn/v1/models' })).url,
     ).toBe('https://api.acme.example/anthropic/v1/models');
+    expect(buildModelsFetchRequest(spec({ catalogPresetId: 'sub2api',
+      modelsUrl: 'https://catalog.example/v1/models?client_version=0.147.0&tenant=a' })).url)
+      .toBe('https://api.acme.example/anthropic/v1/models');
+    expect(buildModelsFetchRequest(spec({ catalogPresetId: 'sub2api',
+      modelsUrl: 'https://previous.example/v1/models?client_version=0.147.0' })).url)
+      .toBe('https://api.acme.example/anthropic/v1/models');
   });
 
   it('cc wire sends anthropic-version + x-api-key + Bearer; codex wire sends Bearer only', () => {
@@ -615,7 +641,7 @@ describe('fetchProviderModels', () => {
           data: [
             { id: 'kimi-k3', display_name: 'Kimi K3' },
             { id: 'kimi-k2.6', name: 'Kimi K2.6' },
-            { id: 'kimi-k2.6' }, // 重复 id 去重
+            { id: 'kimi-k2.6' },
             { id: 'bare-id' },
           ],
         }),
@@ -810,7 +836,7 @@ it.each([404, 405])('falls back from an explicit manifest after %i', async statu
     .mockResolvedValueOnce(fakeResponse(200, '{"data":[{"id":"grok-4.7","reasoningEfforts":["low","high"]}]}'));
   const modelsUrl = 'https://relay.example/proxy/v1/models?client_version=0.147.0&tenant=test';
   const result = await fetchProviderModels(spec({ agent: 'codex', wireProtocol: 'openai-responses',
-    baseUrl: 'https://relay.example/proxy/v1', modelsUrl }), fetcher);
+    baseUrl: 'https://relay.example/proxy/v1', catalogPresetId: 'sub2api', modelsUrl }), fetcher);
   expect(result).toMatchObject({ ok: true, models: [{ id: 'grok-4.7', discoveredMetadata: { efforts: ['low', 'high'] } }] });
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(String(fetcher.mock.calls[0][0])).toBe(modelsUrl);
@@ -820,7 +846,8 @@ it.each([404, 405])('falls back from an explicit manifest after %i', async statu
 
 it.each([401, 403, 429, 503])('does not disguise manifest authorization or availability failures (%i)', async status => {
   const fetcher = vi.fn(async () => fakeResponse(status, '{}'));
-  const result = await fetchProviderModels(spec({ modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0' }), fetcher);
+  const result = await fetchProviderModels(spec({ baseUrl: 'https://relay.example/v1', catalogPresetId: 'sub2api',
+    modelsUrl: 'https://relay.example/v1/models?client_version=0.147.0' }), fetcher);
   expect(result.ok).toBe(false);
   expect(fetcher).toHaveBeenCalledOnce();
 });

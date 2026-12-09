@@ -1,8 +1,3 @@
-/**
- * create_worker 工具单测 —— schema 校验 + host 透传。
- * label 是 switch_focus 的稳定定位键，工具层要和 desktop 创建边界共用同一组约束。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
@@ -50,8 +45,6 @@ function setupWorkerSession() {
 }
 
 describe('create_worker tool', () => {
-  // PR2: the public tool must preserve a new worktree request and return actual spawn facts.
-  // Existing directory tests only cover an explicit existing path. Unit, real registry schema.
   it.each([{}, { source_branch: 'release' }])('passes new_worktree %j and returns the actual directory and owned checkout', async (request) => {
     const registry = new XdtHelperToolRegistry();
     const createWorker = vi.fn(async () => ({ ok: true as const, workerId: 'worker', workerSessionId: 'session',
@@ -115,7 +108,6 @@ describe('create_worker tool', () => {
   });
 
   it('flattens a one-level-nested images array instead of failing schema validation', async () => {
-    // 模型常见误传是多套一层([[/a.png],[/b.png]]); 接口要自愈而不是报参数错。
     const { registry, createWorker } = setup();
     const result = await registry.call('create_worker', {
       role: 'developer', agent: 'codex', label: 'worker',
@@ -128,7 +120,6 @@ describe('create_worker tool', () => {
   });
 
   it('unwraps the XML-style {item:[...]} wrapper instead of failing schema validation', async () => {
-    // 实测形态: 模型/兼容层把数组参数输出成 {item:[...]}(TapTap 会话 5 连败的元凶)。
     const { registry, createWorker } = setup();
     const result = await registry.call('create_worker', {
       role: 'developer', agent: 'codex', label: 'worker',
@@ -142,7 +133,6 @@ describe('create_worker tool', () => {
   });
 
   it('wraps a single-element-collapsed {item:string} and bare string into an array', async () => {
-    // 实测形态: 单图时 <item> 单实例被兼容层折叠成标量 —— scout 单图 4 连拒的根因。
     const { registry, createWorker } = setup();
     const wrapped = await registry.call('create_worker', {
       role: 'developer', agent: 'codex', label: 'w1',
@@ -172,6 +162,20 @@ describe('create_worker tool', () => {
     expect(result.isError).toBe(true);
     expect(createWorker).not.toHaveBeenCalled();
   });
+
+  it.each([['DELIVERY_UNKNOWN', 'unknown'], ['SEND_FAILED', 'not_delivered']])(
+    'reports the first task separately from creation for %s', async (code, expected) => {
+      const { registry, createWorker } = setup();
+      createWorker.mockResolvedValueOnce({ ok: true, workerId: 'w', workerSessionId: 's', dispatched: false,
+        dispatchOutcome: { kind: 'host-send', source: 'orca', context: 'initial_task', accepted: false,
+          code, message: 'remote receipt' } });
+      const result = parse(await registry.call('create_worker', {
+        role: 'developer', label: 'worker', initial_task: 'review',
+      }));
+      expect(result).toMatchObject({ worker_id: 'w', initial_task_state: expected, dispatched: false });
+      expect(result).not.toHaveProperty('queued_message_id');
+    },
+  );
 
   it('describes the subagent distinction before creating a worker', () => {
     const { registry } = setup();
@@ -209,6 +213,12 @@ describe('create_worker tool', () => {
         limit: { hard_limit: 3, occupied_slots: 3, remaining_slots: 0 },
       },
     });
+
+    const data = (parse(result) as { data: { user_report: string; suggestions: string[] } }).data;
+    expect(data.user_report).toContain('上限 3');
+    expect(data.user_report).toContain('剩余 0');
+    expect(data.user_report).toContain('既有 Worker 不受影响');
+    expect(data.suggestions).toContain('复用已有 Worker，通过 send_to_worker 继续派发任务。');
   });
 
   it('rejects non-slug labels at schema boundary before calling host', async () => {
@@ -347,8 +357,6 @@ describe('create_worker tool', () => {
   });
 });
 
-// Unit/public registry: optional agent schema and actual route/default provenance are wire behavior.
-// Previous cases supplied agent and could not catch echoing request fields instead of resolved fields.
 it('accepts omitted agent and returns the resolved route and branch fallback', async () => {
   const { registry, createWorker } = setup();
   createWorker.mockResolvedValueOnce({ ok: true, workerId: 'worker', workerSessionId: 'session',
@@ -358,4 +366,72 @@ it('accepts omitted agent and returns the resolved route and branch fallback', a
   const result = parse(await registry.call('create_worker', { role: 'developer', label: 'worker' }));
   expect(result).toMatchObject({ agent: 'pi', model: 'test-model', provider_id: 'provider', agent_device_id: 'device',
     defaults: { source: 'memory' }, worktree_source: { source_branch: 'main', fallback_reason: 'saved branch missing' } });
+});
+
+it('forwards model_group on create_worker, echoes resolved model_group, and rejects conflicting route overrides', async () => {
+  const { registry, createWorker } = setup();
+  createWorker.mockResolvedValueOnce({
+    ok: true,
+    workerId: 'worker-mg',
+    workerSessionId: 'session-mg',
+    resolved: {
+      agent: 'codex',
+      model: 'gpt-6',
+      providerId: 'openai',
+      modelGroup: 'frontline',
+      agentDeviceId: null,
+      effort: 'high',
+      fastMode: false,
+    },
+  });
+  const ok = parse(await registry.call('create_worker', {
+    role: 'developer',
+    label: 'mg_worker',
+    model_group: 'frontline',
+    effort: 'high',
+  }));
+  expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({
+    modelGroup: 'frontline',
+    effort: 'high',
+  }));
+  expect(ok).toMatchObject({ ok: true, model_group: 'frontline', model: 'gpt-6', provider_id: 'openai' });
+
+  for (const conflict of [
+    { role: 'developer', label: 'bad_1', model_group: 'frontline', agent: 'codex' },
+    { role: 'developer', label: 'bad_2', model_group: 'frontline', model: 'gpt-6' },
+    { role: 'developer', label: 'bad_3', model_group: 'frontline', provider_id: 'openai' },
+    { role: 'developer', label: 'bad_4', model_group: 'frontline', agent_device_id: 'mac-2' },
+  ]) {
+    const res = await registry.call('create_worker', conflict);
+    expect(res.isError).toBe(true);
+    expect(parse(res)).toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+  }
+  expect(createWorker).toHaveBeenCalledTimes(1);
+
+  createWorker.mockResolvedValueOnce({
+    ok: true,
+    workerId: 'worker-remote-mg',
+    workerSessionId: 'session-remote-mg',
+    executionDeviceId: 'mac-2',
+    resolved: {
+      agent: 'codex',
+      model: 'gpt-6',
+      providerId: 'openai',
+      modelGroup: 'worker-route',
+      agentDeviceId: null,
+      effort: 'medium',
+      fastMode: false,
+    },
+  });
+  const remoteRes = parse(await registry.call('create_worker', {
+    role: 'developer',
+    label: 'remote_mg',
+    execution_device_id: 'mac-2',
+    model_group: 'worker-route',
+  }));
+  expect(remoteRes).toMatchObject({ ok: true, model_group: 'worker-route', execution_device_id: 'mac-2' });
+  expect(createWorker).toHaveBeenLastCalledWith(expect.objectContaining({
+    executionDeviceId: 'mac-2',
+    modelGroup: 'worker-route',
+  }));
 });

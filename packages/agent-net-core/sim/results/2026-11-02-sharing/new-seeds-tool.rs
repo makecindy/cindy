@@ -1,4 +1,3 @@
-//! INSTRUMENT: 新种子上和指定 KCP 配置比批量用时与额外字节。用法：hold <场景> <窗口> <KCP 标签> <种子数> <起始种子>
 use agent_net_core::{Config, RecoveryPolicy};
 use agent_net_sim::kcp::{KcpPeer, KcpVariant};
 use agent_net_sim::{CorePeer, Workload, run, scenarios};

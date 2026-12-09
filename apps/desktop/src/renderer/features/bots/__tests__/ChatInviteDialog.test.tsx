@@ -39,6 +39,24 @@ describe('invitation validity', () => {
     expect(mocks.success).not.toHaveBeenCalled();
   });
 
+  it('shows a group public address without a revoke action', async () => {
+    const address = 'https://share.example.test/g/cindy';
+    mocks.createInvite.mockResolvedValue({ ok: true, link: address, expiresAt: null, reusable: true, publicAddress: true });
+    await create();
+    expect((screen.getByLabelText(k('inviteLink')) as HTMLInputElement).value).toBe(address);
+    expect(screen.getByText(k('publicAddressHint'))).toBeTruthy();
+    expect(screen.queryByRole('button', { name: k('revokeLink') })).toBeNull();
+    expect(screen.queryByText(k('revokeUnsupported'))).toBeNull();
+  });
+
+  it('previews a public address as a public group rather than an invitation from someone', async () => {
+    mocks.previewInvite.mockResolvedValue({ ok: true, groupId: 'room', name: 'Room', expiresAt: null, reusable: true, joined: false, publicAddress: 'cindy' });
+    await act(async () => { render(<ChatInviteDialog initialLink="cindy://public-group/cindy" onClose={vi.fn()} />); });
+    expect(await screen.findByText(k('publicGroup'))).toBeTruthy();
+    expect(screen.queryByText(k('invitedBy'))).toBeNull();
+    expect(screen.queryByText(k('reusableLink'))).toBeNull();
+  });
+
   it.each([false, true])('retries only the invitation with the same operation after automatic generation fails (created=%s)', async created => {
     mocks.createInvite.mockResolvedValueOnce({ ok: false, errorCode: 'REQUEST_TIMEOUT' });
     render(<ChatInviteDialog groupId="new-room" created={created} onClose={vi.fn()} />);
@@ -49,7 +67,6 @@ describe('invitation validity', () => {
     expect(mocks.createInvite.mock.calls[0][0]).toEqual(mocks.createInvite.mock.calls[1][0]);
   });
 
-  // Automatic generation must remain dismissible; earlier unit cases only settled requests before closing.
   it('allows closing during automatic generation and ignores its late result', async () => {
     let finish!: (value: unknown) => void;
     mocks.createInvite.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));

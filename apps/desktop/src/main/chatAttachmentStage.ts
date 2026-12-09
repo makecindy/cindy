@@ -1,11 +1,3 @@
-/**
- * Copies a dangerous local attachment into a controlled cache under an inert
- * `.bin` filename before the renderer stores or sends the attachment record.
- *
- * The caller validates the selected path, resolves symlinks, then copies from
- * the same already-opened file object that was checked. This keeps the source
- * path from being swapped between validation and copy.
- */
 import path from 'node:path';
 
 import { isDangerousAttachmentName } from '../shared/attachmentSafety.js';

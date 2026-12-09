@@ -33,14 +33,19 @@ describe('tool result metadata reuse', () => {
     expect(parse.mock.calls.filter(([text]) => text === content)).toHaveLength(2);
   });
 
-  it('evicts old entries by count and total retained text', () => {
+  it('evicts old entries by count and total retained text without caching non-xdt outputs', () => {
     const oldest = '{"xdt_card_id":"old"}';
     const parse = vi.spyOn(JSON, 'parse');
     extractGhostCardId(oldest);
     for (let i = 0; i < 512; i++) extractGhostCardId(`{"xdt_card_id":"${i}"}`);
     extractGhostCardId(oldest);
     expect(parse.mock.calls.filter(([text]) => text === oldest)).toHaveLength(2);
-    for (let i = 0; i < 3; i++) extractGhostCardId(String(i) + ' '.repeat(12 * 1024 * 1024));
+    for (let i = 0; i < 3; i++) extractGhostCardId(String(i) + ' '.repeat(2 * 1024 * 1024));
+    extractGhostCardId(oldest);
+    expect(parse.mock.calls.filter(([text]) => text === oldest)).toHaveLength(2);
+    for (let i = 0; i < 3; i++) {
+      extractGhostCardId(JSON.stringify({ xdt_card_id: `big-${i}`, text: ' '.repeat(2 * 1024 * 1024) }));
+    }
     extractGhostCardId(oldest);
     expect(parse.mock.calls.filter(([text]) => text === oldest)).toHaveLength(3);
   });
