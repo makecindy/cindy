@@ -71,6 +71,7 @@ export function createHostPullRequestReader(deps: {
   deviceId(): string;
   readGitlabToken?(host: string): string | null;
   captureGitlabCredentialReader?(): GitlabCredentialReader | null;
+  createGlabTokenSource?(): Parameters<typeof createGitlabTokenChain>[0]['glab'];
 }) {
   const requests = new AsyncLocalStorage<Request>();
   function active() {
@@ -89,7 +90,7 @@ export function createHostPullRequestReader(deps: {
     const key = gitlabChainKey(scopeKey, host);
     const entry = gitlabChains.get(key) ?? {
       chain: createGitlabTokenChain({
-        glab: createGlabCliTokenSource(),
+        glab: (deps.createGlabTokenSource ?? createGlabCliTokenSource)(),
         pluginToken: () => null,
       }),
       rejectedPluginDigest: null,
@@ -106,23 +107,27 @@ export function createHostPullRequestReader(deps: {
     const gitlabChecks = new Map<string, () => boolean>();
     const gitlabPluginDigests = new Map<string, string>();
     let reader: GitlabCredentialReader | null | undefined;
-    const readPluginCredential = (host: string): { raw: string; token: string; isCurrent: () => boolean } | null => {
-      if (reader === undefined) reader = deps.captureGitlabCredentialReader?.() ?? null;
-      const credential = reader?.(host);
-      const raw = credential?.token ?? deps.readGitlabToken?.(host);
-      const token = raw?.trim();
-      if (!raw || !token) return null;
-      const isCurrent = credential?.isCurrent ?? (() => deps.readGitlabToken?.(host) === raw);
-      return { raw, token, isCurrent };
+    const readPluginCredential = (host: string) => {
+      try {
+        if (reader === undefined) reader = deps.captureGitlabCredentialReader?.() ?? null;
+        const credential = reader?.(host);
+        const raw = credential?.token ?? deps.readGitlabToken?.(host);
+        const token = raw?.trim();
+        if (!raw || !token) return { ok: true, credential: null } as const;
+        const isCurrent = credential?.isCurrent ?? (() => deps.readGitlabToken?.(host) === raw);
+        return { ok: true, credential: { token, isCurrent } } as const;
+      } catch {
+        return { ok: false, credential: null } as const;
+      }
     };
     const [token, gitlab] = await Promise.all([
       github ? scope.readToken() : noGithubToken,
       Promise.all(hosts.map(async host => {
         const normalizedHost = host.toLowerCase();
         const entry = gitlabChain(scope.key, normalizedHost);
-        const credential = readPluginCredential(host);
+        const { ok: pluginReadSucceeded, credential } = readPluginCredential(host);
         const credentialDigest = credential ? digest(credential.token) : null;
-        if (refresh || (entry.rejectedPluginDigest !== null && credentialDigest !== entry.rejectedPluginDigest)) {
+        if (refresh || (pluginReadSucceeded && entry.rejectedPluginDigest !== null && credentialDigest !== entry.rejectedPluginDigest)) {
           entry.rejectedPluginDigest = null;
           entry.chain.invalidateNegativeCache();
         }
@@ -132,7 +137,7 @@ export function createHostPullRequestReader(deps: {
           usedPlugin = true;
           gitlabChecks.set(host, credential.isCurrent);
           addHostIpcReplyCheck(ctx, credential.isCurrent);
-          return credential.raw;
+          return credential.token;
         });
         if (usedPlugin && credentialDigest && result.ok) {
           gitlabPluginDigests.set(normalizedHost, credentialDigest);

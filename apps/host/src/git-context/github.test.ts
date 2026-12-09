@@ -41,6 +41,7 @@ import { createSkillhubHostIpcRoute } from '../skills/skillhub-ipc-route.js';
 import { createHostServerApi } from '../server-api.js';
 import { createHostServer } from '../server.mjs';
 import { createHostGithubService, type GithubHostDeps } from './github.js';
+import { createHostPullRequestReader } from './github-pr-read.js';
 
 const ownerA = { dataOwnerId: 'fixture-a', ownerGeneration: 1 };
 const ownerB = { dataOwnerId: 'fixture-b', ownerGeneration: 2 };
@@ -1395,6 +1396,52 @@ test('held MR reads preserve the plugin registry and reject a retired connection
   assert.deepEqual(tokens.slice(-2), ['Bearer fixture-replaced', 'Bearer fixture-replaced']);
   beforeReply = async () => { await fs.writeFile(path.join(ghost.dir, '.disabled'), ''); };
   assert.equal((await read()).status, 409);
+});
+
+test('GitLab reads fall back to glab when the optional plugin credential source throws', async t => {
+  const query = { provider: 'gitlab', host: 'git.fixture.invalid', owner: 'group/sub', repo: 'project', prNumber: 2 };
+  const cliToken = 'fixture-cli-token';
+  const fail = (): never => { throw new Error('fixture plugin credential read error'); };
+  for (const [source, plugin] of Object.entries({
+    capture: { captureGitlabCredentialReader: fail },
+    read: { captureGitlabCredentialReader: () => fail },
+    legacy: { readGitlabToken: fail },
+  })) {
+    await t.test(source, async () => {
+      const hostReads: string[] = [];
+      const authHeaders: (string | null)[] = [];
+      const reader = createHostPullRequestReader({
+        ...plugin,
+        deviceId: () => 'fixture-host',
+        createGlabTokenSource: () => ({
+          async readTokenDetailed(host) {
+            hostReads.push(host);
+            return { ok: true, token: cliToken };
+          },
+          rejectToken: () => assert.fail('unexpected token rejection'),
+          invalidateNegativeCache: () => assert.fail('unexpected invalidation'),
+        }),
+        capture: () => ({
+          key: 'fixture-scope', held: false, holdGeneration: 0,
+          check() {}, checkGithub() {}, checkWrite() {},
+          readToken: async () => ({ ok: false, reason: 'gh-not-logged-in' }),
+          fetchGithub: async () => assert.fail('unexpected GitHub fetch'),
+          fetchGitlab: () => async (url, init) => {
+            authHeaders.push(new Headers(init?.headers).get('authorization'));
+            const pathname = new URL(String(url)).pathname;
+            return Response.json(pathname === '/api/graphql' ? { data: {} }
+              : { iid: 2, title: 'MR read via glab', state: 'opened', source_branch: 'fix/cli' });
+          },
+        }),
+      });
+      const rows = await reader.statuses({ owner: ownerA, signal: new AbortController().signal }, [query], {});
+      const [row] = rows;
+      assert.ok(row?.ok);
+      assert.equal(row.title, 'MR read via glab');
+      assert.deepEqual(hostReads, [query.host]);
+      assert.deepEqual(authHeaders, [`Bearer ${cliToken}`, `Bearer ${cliToken}`]);
+    });
+  }
 });
 
 test('GitLab 401 backs off unchanged plugin token and recovers immediately on rotation or refresh', deadline, async t => {
