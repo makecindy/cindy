@@ -18,7 +18,9 @@
 
 - `maker:remote-agent:v1` 的 `caps` 追加可选能力位 `pluginEngineGroupAssigned: true`，只在同账号控制端且执行端已接入插件引擎时声明。它表示执行端接受既有 `open` 载荷中 `agentKind: 'acp'` 与 `groupAssigned: true` 的组合，并不表示任何特定引擎或模型已开放。
 - 执行端仅允许同账号直连、无 `relay`、无 `options.localApplication` 的这类任务；原有 `virtualWorkspace: true`、精确 `options.providerId`、引擎与模型远程调用授权仍需通过。跨账号分享、组中转和本机应用使用远程插件引擎仍不接受组分配。
-- 旧执行端不声明该能力且拒绝上述组合，后续支持插件引擎组分配的新发起端只能在收到真值时将这类任务分给该执行端；旧发起端不发送该组合，连接新执行端行为不变。本次只实现执行端及能力声明，不改发起端分配。Desktop 与 Node Host 复用同一 `createRemoteAgentHost`，后者接入 `pluginEngines` 时也声明此能力。本节不新增通道或跨端往返。
+- 旧执行端不声明该能力且拒绝上述组合，支持插件引擎组分配的发起端只将任务分给声明该位的执行端，启动和重新连接时再次确认能力；旧发起端不发送该组合，连接新执行端行为不变。Desktop 与 Node Host 复用同一 `createRemoteAgentHost`，后者接入 `pluginEngines` 时也声明此能力。本节不新增通道。
+- 执行端在启动原生会话之前确认所有可用订阅账号均不支持请求模型时，启动失败回包可带错误码 `PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE`。新发起端只对未启动且收到该明确拒绝的组任务尝试其他成员；旧端仍使用原错误消息，不根据未知错误码重发。
+- 只有 Desktop 发起本机插件引擎组任务。已有原生会话不自动跨电脑迁移。组的任务切换建议可返回 `kind: 'plugin-switch'`、`memberKey` 和 `label`；不认识此建议的旧界面忽略它。用户确认后执行既有任务交接，使用同账号的目标引擎；不转移插件原生会话 ID。
 
 ## Orca Worker 归档原因
 

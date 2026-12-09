@@ -297,6 +297,7 @@ import {
 } from '@/lib/controlledTaskAgentLocation';
 import { resolveUsageAccountLocation } from '@/lib/usageAccountLocation';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
+import { pluginGroupContinueErrorId, usePluginGroupContinueOffer } from '@/features/provider-group/PluginGroupContinueOffer';
 import { offerSessionRebalance, useSessionRebalancePrefetch } from '@/features/provider-group/sessionRebalancePrompt';
 import {
   canExposeWritableDirsChange,
@@ -2189,7 +2190,7 @@ function CCAgentSessionContent({
   sessionRef.current = session;
   const isRunningRef = useRef(agentStatus.isRunning);
   isRunningRef.current = agentStatus.isRunning;
-  useSessionRebalancePrefetch(sessionId, remoteDeviceId, !awaitingCreation && !agentStatus.isRunning && !readOnly);
+  useSessionRebalancePrefetch(sessionId, remoteDeviceId, !pluginEngineTask && !awaitingCreation && !agentStatus.isRunning && !readOnly);
   const { providers: localProviders, loading: localProvidersLoading, error: localProvidersError } = useProviders();
   const { mode: authMode, user: authUser, dataOwnerId, dataOwnerGeneration, deviceId: selfDeviceId } = useAuth();
   const {
@@ -5935,6 +5936,32 @@ function CCAgentSessionContent({
     pendingGoalConsumedRef.current = false;
   }, [sessionId]);
 
+  const recoveryPending = syntheticContinuationPending || !!activeReconnect?.recoveryAction;
+  const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
+    && !recoveryPending && !error && !credentialSwitchWait
+    && !isStreaming && !agentStatus.isRunning && !!sessionId;
+  const showLiveErrorBanner = !readOnly && !!error && !hasInlineOverloadRetry({
+    error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
+  });
+  const liveBannerErrorClientId = showLiveErrorBanner
+    ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId })
+    : null;
+  const providerGroupSwitch = usePluginGroupContinueOffer({
+    sessionId,
+    hostDeviceId: remoteDeviceId,
+    errorId: pluginGroupContinueErrorId({
+      pluginEngineTask,
+      tailErrorId: errorTailMsg?.clientId,
+      tailInterrupted: errorTailKind === 'interrupted',
+      showTail: showErrorTailBanner,
+      liveErrorId: liveBannerErrorClientId,
+      liveStopped: showLiveErrorBanner && !errorIsRecoverable && !errorTailBannerHidden
+        && !recoveryPending && !credentialSwitchWait && !networkRecoveryWait
+        && !isStreaming && !agentStatus.isRunning,
+    }),
+    onContinue: handleErrorTailContinue,
+  });
+
   if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session?.source)) {
     return <Navigate to="/cc-agent" replace />;
   }
@@ -6106,15 +6133,8 @@ function CCAgentSessionContent({
       }}
     /> : null;
   };
-  const recoveryPending = syntheticContinuationPending || !!activeReconnect?.recoveryAction;
-  const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
-    && !recoveryPending && !error && !credentialSwitchWait
-    && !isStreaming && !agentStatus.isRunning && !!sessionId;
-  const showLiveErrorBanner = !readOnly && !!error && !hasInlineOverloadRetry({
-    error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
-  });
   const bannerErrorClientId = showLiveErrorBanner
-    ? getLiveErrorMessageClientId({ error, errorPersistId, historyLoaded, messages, disposedErrorPersistId })
+    ? liveBannerErrorClientId
     : showErrorTailBanner ? errorTailMsg!.clientId : null;
   const retryErrorClientId = !readOnly && !!sessionId && !!dismissedErrorTailMsg
     && dismissedErrorTailMsg.errorReason !== APP_EXIT_INTERRUPTED_REASON
@@ -6151,6 +6171,7 @@ function CCAgentSessionContent({
                 <ErrorTailErrorBanner
                   onReselectFailedModel={reselectFailedModel}
                   onChooseComputer={sharedTaskRecovery.askAgain}
+                  providerGroupSwitch={providerGroupSwitch}
                   errorText={errorTailText}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                   errorReason={errorTailMsg?.errorReason}
@@ -6248,6 +6269,7 @@ function CCAgentSessionContent({
                 onCancelUsageLimitWait={cancelUsageLimitWait}
                 usageLimitRecovery={usageLimitRecovery}
                 modelGroupSwitch={modelGroupSwitch}
+                providerGroupSwitch={providerGroupSwitch}
                 onCancel={handleDismissError}
                 agentKind={session?.agentKind}
                 remoteHostId={session?.remoteHostId ?? undefined}

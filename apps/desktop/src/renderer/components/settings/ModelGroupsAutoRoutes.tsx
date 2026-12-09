@@ -1,11 +1,12 @@
 import { wholeSourceStatus } from '@/features/model-groups/sourceAvailability';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Sparkles, X } from 'lucide-react';
+import { RotateCcw, Sparkles, X } from 'lucide-react';
 import { useInRouterContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { ProviderMark } from '@/components/new-chat/ModelSelector';
+import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
@@ -754,6 +755,13 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
   const patchOwn = (patch: (current: ModelGroupSourceRoute) => ModelGroupSourceRoute) => save((latest) => ({
     ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? patch(item) : item)),
   }));
+  const setName = (name: string) => (route.auto
+    ? save((latest) => ({ ...latest, autoName: { ...(latest.autoName ?? {}), [route.id]: name } }))
+    : patchOwn((current) => ({ ...current, name })));
+  const resetName = () => save((latest) => ({
+    ...latest,
+    autoName: Object.fromEntries(Object.entries(latest.autoName ?? {}).filter(([id]) => id !== route.id)),
+  }));
   const setStrategy = (strategy: RouteStrategy) => (route.auto
     ? void save((latest) => ({ ...latest, autoStrategy: { ...(latest.autoStrategy ?? {}), [route.id]: strategy } }))
     : patchOwn((current) => ({ ...current, strategy })));
@@ -830,17 +838,30 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
     <SettingsPageScope>
       <div data-testid="model-groups-source-route" data-source-route={route.id} className="flex min-w-0 flex-col">
         <SettingsPageHeader
-          title={route.auto ? route.name : (
+          title={
             <EditableRouteTitle
               key={route.id}
               value={route.name}
               label={t('modelGroups.settings.name')}
               hint={t('modelGroups.settings.nameHint')}
-              onCommit={(name) => patchOwn((current) => ({ ...current, name }))}
+              onCommit={setName}
             />
-          )}
+          }
           description={route.auto && !route.hidden ? t('modelGroups.sources.note') : undefined}
-          action={!route.auto && onSwitchToModel && hasSources ? (
+          action={route.auto && route.customName ? (
+            <Button
+              variant="secondary"
+              tone="quiet"
+              size="md"
+              data-model-group-reset-name
+              data-settings-search-action="Restores an automatic smart provider's default name"
+              onClick={() => void resetName()}
+              className="shrink-0 gap-1.5"
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+              <span>{t('settings.providers.menu.resetName')}</span>
+            </Button>
+          ) : !route.auto && onSwitchToModel && hasSources ? (
             <RouteTypeSelect
               value="provider"
               disabled={switchingKind}
