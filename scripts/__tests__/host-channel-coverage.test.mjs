@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { connectedDeviceInvokes, deviceRouteFiles, invokeOwnership, localInvokeUses, preloadOwnershipMethods } from '../host-channel-ownership.mjs';
 
 import {
   HOST_GHOST_MIRRORS_FILE, HOST_IPC_ENTRIES_PREFIX, OWNERSHIP_RULES, hostGhostMirrorChannels, SYNC_LOCAL_DOMAINS,
@@ -984,4 +985,67 @@ test('forwarded receiver defaults keep explicit and implicit registrations separ
   assert.deepEqual(result.rows.filter(isWindowClass).map(debtKey).sort(), ['invoke:review:explicit-unknown-window', 'invoke:review:explicit-window']);
   assert.deepEqual(result.rows.filter(isDebt).map(debtKey).sort(), ['invoke:review:default-main', 'invoke:review:undefined-main', 'invoke:review:unknown-default']);
   assert.throws(() => checkDebtBaseline(result.rows, { channels: [] }), /review:default-main/);
+});
+
+test('compatibility and device ownership apply only to the registered invoke key', () => {
+  for (const rule of invokeOwnership) {
+    const row = { channel: rule.key, file: main('example.ts'), kind: 'invoke' };
+    const expected = rule.owner === 'C' ? 'C:device-link' : 'legacy';
+    assert.equal(owner(row), expected, rule.key);
+    assert.notEqual(owner({ ...row, kind: 'event' }), expected, rule.key);
+    assert.notEqual(owner({ ...row, kind: 'event', sync: true }), expected, rule.key);
+    assert.notEqual(owner({ ...row, channel: rule.key + ':next' }), expected);
+    assert.equal(owner(row, new Set(['invoke:' + rule.key])), 'contract');
+  }
+});
+
+test('a renderer consuming an old invoke invalidates compatibility ownership, including a destructured plugin method', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, 'renderer.ts');
+  const source = [
+    'declare const api: { pluginPublisher: { startInstalled(): void; cancel(id: string): void } };',
+    'const { cancel: stop } = api.pluginPublisher;',
+    'stop("transfer");',
+    'const unrelated = { cancel() {}, bindRevoke() {} }; unrelated.cancel(); unrelated.bindRevoke();',
+    'declare const ipc: { invoke(key: string): void; send(key: string): void };',
+    'const key = "maker:" + "bot-delegation:cancel"; ipc.invoke(key); ipc.send(key);',
+    'window.electronAPI.cancelOldDelegation();',
+  ].join('\n');
+  const program = virtualProgram(ts, { [file]: source });
+  const checker = program.getTypeChecker();
+  const preload = ts.createSourceFile('preload.ts',
+    'const bridge = { cancelOldDelegation: () => ipcRenderer.invoke("maker:bot-delegation:cancel") }',
+    ts.ScriptTarget.ESNext, true);
+  const { constValues } = createConstResolver(checker);
+  const methods = preloadOwnershipMethods(ts, [preload], constValues);
+  const issues = localInvokeUses(ts, program.getSourceFile(file), checker, constValues, methods);
+  assert.deepEqual(issues.map(issue => issue.split(': 本机')[0]), ['plugin-publisher:cancel', 'maker:bot-delegation:cancel', 'maker:bot-delegation:cancel']);
+});
+
+test('device ownership requires the production factory port, shared handler and matching HTTP implementation', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const options = { noResolve: true, noLib: true, types: [], allowJs: true,
+    target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
+  const host = ts.createCompilerHost(options, true);
+  const changes = new Map([
+    ['apps/host/src/main.ts', ['remoteWorker: request =>', 'unusedWorker: request =>']],
+    ['apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts', ['registry.handle(MAKER_INVOKE.TEAM_END', 'registry.handle("other-team-action"']],
+    ['apps/host/src/service.mjs', ['await deps.input.updateText(', 'await deps.input.otherAction(']],
+    ['apps/host/src/device-link.ts', ['registry.register(ORCA_REMOTE_WORKER_BRIDGE_CHANNEL', 'registry.register("other-bridge"']],
+  ]);
+  const read = host.readFile;
+  host.readFile = file => {
+    const text = read(file);
+    const edit = changes.get(path.relative(root, file).split(path.sep).join('/'));
+    if (!edit) return text;
+    assert.ok(text.includes(edit[0]), edit[0]);
+    return text.replace(edit[0], edit[1]);
+  };
+  const program = ts.createProgram(deviceRouteFiles.map(file => path.join(root, file)), options, host);
+  const connected = connectedDeviceInvokes(ts, file => program.getSourceFile(path.join(root, file)),
+    createConstResolver(program.getTypeChecker()).constValues);
+  assert.deepEqual([...connected].sort(), ['local-db:orca-workflows:get-by-lead', 'local-db:sessions:delete-status:v1',
+    'maker:worker:idle', 'maker:worker:list', 'model-groups:route-note']);
 });
