@@ -691,8 +691,8 @@ export class ScheduleWebhookRemote {
     );
     try {
       if (!this.deps.baseUrl() || !(await this.deps.getAccessToken()) || generation !== this.generation) return;
-      if (!this.loaded || this.isStale()) {
-        const reloading = this.reloadRequested;
+      const reloading = !this.loaded || this.isStale() ? this.reloadRequested : null;
+      if (reloading !== null) {
         const { endpoints } = await this.request<{ endpoints: RemoteEndpointView[] }>('GET', '/endpoints');
         const result = await this.request<{ released: { scheduleId: string; releaseId: string }[] }>('GET', '/endpoints/released')
           .catch((error: unknown) => {
@@ -711,10 +711,6 @@ export class ScheduleWebhookRemote {
         if (generation !== this.generation) return;
         this.views.clear();
         for (const endpoint of endpoints) this.views.set(endpoint.scheduleId, endpoint);
-        this.loaded = true;
-        this.reloadedThrough = reloading;
-        this.reloadedAt = Date.now();
-        if (!this.isStale()) this.staleSince = 0;
       }
       for (const [scheduleId, wanted] of wantedSnapshot) {
         if (generation !== this.generation) return;
@@ -747,6 +743,12 @@ export class ScheduleWebhookRemote {
       }
       for (const scheduleId of this.identities.keys()) {
         if (!wantedSnapshot.has(scheduleId)) this.rememberIdentity(scheduleId, undefined);
+      }
+      if (reloading !== null) {
+        this.loaded = true;
+        this.reloadedThrough = reloading;
+        this.reloadedAt = Date.now();
+        if (!this.isStale()) this.staleSince = 0;
       }
       try {
         await this.syncGithub(githubPrsSnapshot, githubAutomationsSnapshot);

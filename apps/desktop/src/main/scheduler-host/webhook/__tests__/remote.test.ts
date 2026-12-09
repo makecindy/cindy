@@ -918,6 +918,56 @@ it('stops the endpoint sync on a rate-limited upsert and retries the pending wri
   } finally { remote.stop(); vi.clearAllTimers(); vi.useRealTimers(); await server.close(); }
 });
 
+it.each(['PUT', 'DELETE'])('keeps the delivery grace period expired until endpoint %s succeeds', async method => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  const existing = schedule('existing');
+  const changing = schedule('changing');
+  const writing = vi.fn();
+  let writeResponse: Promise<Response> | undefined;
+  const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false, fetch: (input, init) => {
+      if (writeResponse && init?.method === method) {
+        writing();
+        return writeResponse;
+      }
+      return fetch(input, init);
+    }, socketOptions: async () => ({}), logger: {}, onBatch: async () => {} });
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  let finishWrite!: (response: Response) => void;
+  try {
+    await remote.sync(method === 'PUT' ? [existing] : [existing, changing]);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    await remote.refresh();
+    writeResponse = Promise.resolve(new Response(null, { status: 503 }));
+    await remote.sync(method === 'PUT' ? [existing, changing] : [existing]);
+    expect(remote.canDeliver(existing.id)).toBe(true);
+    clock.mockReturnValue(now + 5 * 60_000);
+    await remote.refresh();
+    expect(remote.canDeliver(existing.id)).toBe(true);
+    clock.mockReturnValue(now + 10 * 60_000);
+    expect(remote.canDeliver(existing.id)).toBe(false);
+    writing.mockClear();
+    writeResponse = new Promise(resolve => { finishWrite = resolve; });
+    const refresh = remote.refresh();
+    await vi.waitFor(() => expect(writing).toHaveBeenCalledOnce());
+    expect(remote.canDeliver(existing.id)).toBe(false);
+    finishWrite(new Response(null, { status: 503 }));
+    await refresh;
+    expect(remote.canDeliver(existing.id)).toBe(false);
+    writeResponse = undefined;
+    await remote.refresh();
+    expect(remote.canDeliver(existing.id)).toBe(true);
+    expect(server.endpoints.has(changing.id)).toBe(method === 'PUT');
+  } finally {
+    finishWrite?.(new Response(null, { status: 503 }));
+    clock.mockRestore();
+    remote.stop();
+    await server.close();
+  }
+});
+
 it('expires the delivery grace period across repeated failed GitHub subscription writes', async () => {
   const server = new FakeServer();
   server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [], automationSubscriptions: true };
