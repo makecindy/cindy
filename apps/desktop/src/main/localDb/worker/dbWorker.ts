@@ -41,7 +41,9 @@ activeWorkerPort.on('message', async (req: RpcRequest) => {
     const result = state ? requireReadyDb().transaction(() => {
       if (corruptionError) throw createCorruptDbUnavailableError(corruptionError);
       admitWorkerTransaction(state, () => activeWorkerPort.postMessage({ memberAdmission: req.id }));
-      return tx(requireReadyDb(), req.args);
+      const result = tx(requireReadyDb(), req.args);
+      admitWorkerTransaction(state, () => activeWorkerPort.postMessage({ memberAdmission: req.id, committing: true }));
+      return result;
     }).immediate() : await dispatchRequest(req);
     activeWorkerPort.postMessage({ id: req.id, ok: true, result, timing: timing() } satisfies RpcResponse);
   } catch (err) {

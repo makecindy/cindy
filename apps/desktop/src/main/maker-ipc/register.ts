@@ -18515,8 +18515,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         err: err instanceof Error ? err.message : String(err),
       });
     }, { assertCurrent: async () => { getDeviceLinkInvokeContext()?.assertOrcaMemberAccess?.(); } }),
-    broadcastWorkerChanged: leadSessionId =>
-      broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId }),
+    broadcastWorkerChanged: (leadSessionId, scope) =>
+      broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId }, scope),
     captureAuthority: () => captureOrcaTaskAuthority(),
     waitForLeadHistory: (...args) => orcaUiAssignmentHistoryGate.waitUntilQueryable(...args),
     runAssignmentOnce: (...args) => orcaUiAssignmentDispatchClaims.runOnce(...args),
@@ -18778,8 +18778,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     clearManualInterrupt,
     restoreManualInterrupt,
     forgetWorkerSession: forgetKnownOrcaWorkerSession,
-    broadcastOrcaWorkerChanged: (leadSessionId) => {
-      broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId });
+    broadcastOrcaWorkerChanged: (leadSessionId, scope) => {
+      broadcastToAllWindows(MAKER_PUSH.ORCA_WORKER_CHANGED, { leadSessionId }, scope);
     },
     onLeadWorkerReportsSettled: (leadSessionId) => {
       if (

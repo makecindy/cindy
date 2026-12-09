@@ -109,7 +109,10 @@ export function createMemberProjectReader(profileDir: string, owner: CurrentDbCl
         throwIpcError('PERMISSION_DENIED', 'Project registration changed');
       return () => {
         check();
-        if (included.length && generation !== registrationGeneration(db)) throwIpcError('PERMISSION_DENIED', 'Project registration changed');
+        for (let cursor = generation; cursor.removal; cursor = cursor.removal.next) {
+          if (listedRoots.has(normalizedProjectPath(cursor.removal.path)))
+            throwIpcError('PERMISSION_DENIED', 'Project registration changed');
+        }
         const currentGrants = readAtResourceRootGrants(included);
         for (const grant of granted) {
           if (!currentGrants.some(item => item.project === grant.project && !item.attachmentScope &&

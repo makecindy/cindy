@@ -189,7 +189,8 @@ import type {
 } from './remoteBotSessionBoundary.js';
 import { getControllerPlatform, isMobilePlatform, supportsRemoteGhostGrantPlatform } from './controllerPlatform';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
-import { ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite } from '@cindy/device-link';
+import { memberWriter } from './memberWriteFence.js';
+import { ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_MEMBER_DAEMON_ROUTE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite } from '@cindy/device-link';
 import {
   redactInputProjectionForSharedGuest,
   redactMessageRowForSharedGuest,
@@ -419,6 +420,7 @@ export interface DaemonInboundBridge {
 }
 
 export interface InboundDispatchPorts {
+  captureMemberNotification?: () => NonNullable<ReturnType<typeof getDeviceLinkInvokeContext>>['memberNotification'];
   captureMemberAccess?: (peer: string, write: boolean) => () => void;
   sameAccountCapabilities?: () => string[];
   allowBotGroupViewTopics?: boolean;
@@ -3964,7 +3966,8 @@ async function handleInvoke(
       prepareMemberReply: prepare => { prepareMemberReply = prepare; },
     }, async () => {
       assertMemberAccess();
-      const result = await executeInvoke(src, payload, timing);
+      const execute = () => executeInvoke(src, payload, timing);
+      const result = await (assertMemberWrite ? memberWriter.run(src, execute) : execute());
       if (result.ok && assertMemberWrite) { assertMemberWrite(); successfulWrite = true; }
       if (result.ok && prepareMemberReply) {
         checkProject = await prepareMemberReply();
@@ -5355,9 +5358,10 @@ async function runInvoke(
   src: string,
   payload: InvokePayload | undefined,
   timing = new RemoteInvokeTiming(),
+  daemonBridge = false,
 ): Promise<InvokeResultPayload> {
   if (isProviderSharePeer(src)) return runProviderShareInvoke(src, payload, timing);
-  if (!isSharedTaskPeer(src)) return runAuthorizedInvoke(src, payload, timing);
+  if (!isSharedTaskPeer(src)) return runAuthorizedInvoke(src, payload, timing, daemonBridge);
   const sharedTask = captureSharedTaskPeer(src);
   try {
     if (!sharedTask || !payload) throw new Error('SharedTask unavailable');
@@ -5470,7 +5474,7 @@ function noteDaemonEdgeOffline(): void {
 
 function sameAccountCapabilities(embeddedLink = true): string[] {
   return ports.sameAccountCapabilities?.() ?? [
-    ...(embeddedLink && ports.captureMemberAccess ? [ORCA_MEMBER_WRITE_V1] : []),
+    ...(ports.captureMemberAccess ? [embeddedLink ? ORCA_MEMBER_WRITE_V1 : ORCA_MEMBER_DAEMON_ROUTE] : []),
     DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
     DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,
@@ -5556,7 +5560,7 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
       }
       result = subscription;
     } else {
-      result = await runInvoke(src, payload);
+      result = await runInvoke(src, payload, new RemoteInvokeTiming(), true);
     }
     if (!ownerIsCurrent()) {
       throw new Error('[NOT_FOUND] Session does not exist');
@@ -6052,9 +6056,9 @@ async function abortProviderShareReshareRuns(
 }
 
 async function runAuthorizedInvoke(
-  src: string, payload: InvokePayload | undefined, timing: RemoteInvokeTiming,
+  src: string, payload: InvokePayload | undefined, timing: RemoteInvokeTiming, daemonBridge = false,
 ): Promise<InvokeResultPayload> {
-  if (payload && isOrcaMemberWrite(payload.channel) && (!ports.captureMemberAccess || !getDeviceLinkInvokeContext()?.assertOrcaMemberAccess))
+  if (!daemonBridge && payload && isOrcaMemberWrite(payload.channel) && (!ports.captureMemberAccess || !getDeviceLinkInvokeContext()?.assertOrcaMemberAccess))
     return { ok: false, error: { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] Team member write admission is unavailable' } };
   return withRemoteDbAdmission(payload?.channel, () => executeRemoteInvoke(src, payload, timing));
 }
@@ -6630,6 +6634,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
   try {
     let args = payload.args ?? [];
     const invocationOwner = broadcastTap.captureDataOwnerBroadcastScope();
+    const memberNotification = isOrcaMemberWrite(payload.channel) ? ports.captureMemberNotification?.() : undefined;
     const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE
       ? captureInboundController(src) : undefined;
     const githubPluginLink = ordinaryPeer && isGithubPluginWriteInvoke(payload.channel, args)
@@ -6701,6 +6706,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
           ? { providerPicker: providerPickerRequest(payload) } : {}),
         sharedTask: getDeviceLinkInvokeContext()?.sharedTask,
         sharedTaskSetting: getDeviceLinkInvokeContext()?.sharedTaskSetting,
+        memberNotification,
         assertOrcaMemberAccess: getDeviceLinkInvokeContext()?.assertOrcaMemberAccess,
         prepareMemberReply: getDeviceLinkInvokeContext()?.prepareMemberReply,
         ...(workerPreferenceLink ? { assertWorkerPreferenceAccess: () => {

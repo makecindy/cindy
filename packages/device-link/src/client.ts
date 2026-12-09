@@ -1,4 +1,4 @@
-import { ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite } from './orcaWorkerRoles.js';
+import { supportsOrcaMemberWrites, isOrcaMemberWrite } from './orcaWorkerRoles.js';
 import {
   isPeerResetRetryableInvoke,
   isPeerResetRetryableReadChannel,
@@ -6083,7 +6083,7 @@ export class DeviceLinkClient {
   ): void {
     const peer = this.getPeerTransport(dst);
     this.clearSameAccountDirectGrace(dst);
-    if (source === 'outbound-accept') peer.supportsOrcaMemberWrite = capabilities?.includes(ORCA_MEMBER_WRITE_V1) === true;
+    if (source === 'outbound-accept') peer.supportsOrcaMemberWrite = supportsOrcaMemberWrites(capabilities);
     if (source === 'outbound-accept') peer.supportsGithubRead = capabilities?.includes(DEVICE_LINK_CAPABILITY_GITHUB_READ_V1) === true;
     if (this.directNegotiator && this.opts.directRuntimeEnabled?.() !== false && capabilities?.includes(DIRECT_LINK_CAPABILITY)
       && (!isScopedPeer(dst) || (isProviderSharePeer(dst)

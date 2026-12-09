@@ -1,4 +1,4 @@
-import { readOnlyGitExec } from '../worktree/readOnlyGit.js';
+import { readOnlyGitExec, readOnlyStatusArgs } from '../worktree/readOnlyGit.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { WorkerProjectProbe } from '../git-context/sessionDirResolver.js';
@@ -61,8 +61,10 @@ export async function probeWorkerProject(
     result.baseRepo = first ? first.slice(9) : root;
     if (!details) return result;
     assertCurrent?.();
+    const statusArgs = readOnly ? await readOnlyStatusArgs(directory, options) : ['status'];
+    assertCurrent?.();
     const { stdout: status } = await runGit(
-      ['status', '--porcelain=v2', '--branch', '--untracked-files=normal'],
+      [...statusArgs, '--porcelain=v2', '--branch', '--untracked-files=normal'],
       directory,
       options,
     );

@@ -1,3 +1,4 @@
+import { memberWriter, reserveMemberCommit } from '../../device-link/memberWriteFence.js';
 import { updateOrcaIdentity, markOrcaMemberRole } from '../worker/opHandlers/orcaMemberTx.js';
 import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
@@ -2697,7 +2698,9 @@ parentPort.on('message', async (req) => {
     startDbRequest(req.startState);
     const result = req.memberAdmission ? requireReadyDb().transaction(() => {
       admitWorkerTransaction(req.memberAdmission, () => parentPort.postMessage({memberAdmission: req.id}));
-      return dispatchTx(requireReadyDb(), req.args);
+      const result = dispatchTx(requireReadyDb(), req.args);
+      admitWorkerTransaction(req.memberAdmission, () => parentPort.postMessage({ memberAdmission: req.id, committing: true }));
+      return result;
     }).immediate() : await dispatch(req.op, req.args);
     parentPort.postMessage({ id: req.id, ok: true, result, timing: timing() });
   } catch (err) {
@@ -2714,7 +2717,7 @@ interface RpcDispatch {
 }
 
 interface PendingRpc extends RpcDispatch {
-  admitMember?: () => void;
+  admitMember?: (committing: boolean) => void;
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   timeout: ReturnType<typeof setTimeout>;
@@ -2731,6 +2734,7 @@ function elapsedMs(from: number, to: number): number {
 }
 
 interface QueuedRpc {
+  memberPeer?: string;
   replan?: ReplanRpcLimit;
   preSend?: () => void;
   enqueuedAt: number;
@@ -2794,6 +2798,7 @@ export class WorkerThreadTransport implements DbTransport {
   private corruptionError: Error | null = null;
   private vecLoaded = false;
   private readonly pending = new Map<number, PendingRpc>();
+  private readonly memberCommits = new Map<number, () => void>();
   private readonly postedReplans = new Map<number, string>();
   private readonly replanCounts = new Map<string, number>();
   private readonly timedOut = new Map<number, TimedOutRpc>();
@@ -2824,6 +2829,7 @@ export class WorkerThreadTransport implements DbTransport {
       const queued: QueuedRpc = {
         replan,
         preSend,
+        memberPeer: memberWriter.getStore(),
         enqueuedAt: performance.timeOrigin + performance.now(),
         req,
         transferList: transferList ?? [],
@@ -3044,9 +3050,13 @@ export class WorkerThreadTransport implements DbTransport {
     const state = member ? new Int32Array(new SharedArrayBuffer(4)) : undefined;
     if (state) item.req.memberAdmission = state;
     this.pending.set(id, {
-      admitMember: state && (() => {
+      admitMember: state && ((committing) => {
         let admitted = -1;
-        try { item.preSend!(); admitted = 1; } catch {}
+        try {
+          item.preSend!();
+          if (committing && item.memberPeer) this.memberCommits.set(id, reserveMemberCommit(item.memberPeer));
+          admitted = 1;
+        } catch {}
         Atomics.store(state, 0, admitted);
         Atomics.notify(state, 0);
       }),
@@ -3109,6 +3119,8 @@ export class WorkerThreadTransport implements DbTransport {
       this.emitTerminated({ code: null, signal: null, error });
     });
     worker.on('exit', (code) => {
+      for (const finish of this.memberCommits.values()) finish();
+      this.memberCommits.clear();
       if (workerTerminated) return;
       workerTerminated = true;
       const err = new Error(`db worker exited with code ${code}`);
@@ -3158,8 +3170,10 @@ export class WorkerThreadTransport implements DbTransport {
   }
 
   private handleMessage(msg: WorkerMessage): void {
-    if ('memberAdmission' in msg) { this.pending.get(msg.memberAdmission)?.admitMember?.(); return; }
+    if ('memberAdmission' in msg) { this.pending.get(msg.memberAdmission)?.admitMember?.(msg.committing === true); return; }
     if ('id' in msg) {
+      this.memberCommits.get(msg.id)?.();
+      this.memberCommits.delete(msg.id);
       this.releaseReplan(msg.id);
       if (!msg.ok && isSqliteCorruption(msg.error) && !this.corruptionError) {
         this.corruptionError = Object.assign(new Error(msg.error.message), { code: msg.error.code });

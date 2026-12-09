@@ -1,4 +1,5 @@
-import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import type { DataOwnerBroadcastScope } from '../device-link/broadcastTapCore.js';
+import { getDeviceLinkInvokeContext, publishMemberChange } from '../device-link/invoke-context.js';
 import type { EngineKind } from '@cindy/maker-core';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import type { OrcaWorkerRecord } from '../localDb/orcaTeamStore.js';
@@ -28,7 +29,7 @@ interface OrcaTeamUiDeps {
   switchFocus?(leadId: string, workerIdOrLabel: string): Promise<{ ok: true; workerId: string } | { ok: false; errorCode: string; message: string }>;
   setWorkerFocus(teamId: string, workerId: string, leadId?: string, check?: () => void): Promise<void>;
   resumeFocusedWorker(worker: OrcaWorkerRecord): void;
-  broadcastWorkerChanged(leadSessionId: string): void;
+  broadcastWorkerChanged(leadSessionId: string, scope?: DataOwnerBroadcastScope): void;
   captureAuthority(): Promise<{ assertCurrent(): Promise<void> }>;
   waitForLeadHistory(leadSessionId: string, snapshotBeforeMs: number): Promise<boolean>;
   runAssignmentOnce: ReturnType<typeof createOrcaUiAssignmentDispatchClaims>['runOnce'];
@@ -347,7 +348,7 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
     const access = getDeviceLinkInvokeContext()?.assertOrcaMemberAccess;
     if (access) {
       await deps.setWorkerFocus(target.teamId, target.id, b.leadSessionId, access);
-      deps.broadcastWorkerChanged(b.leadSessionId);
+      publishMemberChange(deps.broadcastWorkerChanged, b.leadSessionId);
       access();
     } else await deps.setWorkerFocus(target.teamId, target.id);
 
@@ -355,7 +356,7 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
       deps.resumeFocusedWorker(target);
     }
 
-    if (!access) deps.broadcastWorkerChanged(b.leadSessionId);
+    if (!access) publishMemberChange(deps.broadcastWorkerChanged, b.leadSessionId);
     return { ok: true, workerId: target.id };
   });
 

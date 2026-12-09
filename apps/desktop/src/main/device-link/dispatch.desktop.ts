@@ -123,6 +123,11 @@ export const {
   __testing,
   remoteAgentLimitUsage
 } = createInboundDispatch({
+  captureMemberNotification() {
+    const db = getCurrentDbClientSnapshot();
+    const scope = broadcastTap.captureDataOwnerBroadcastScope();
+    return { scope, current: () => !!db && db === getCurrentDbClientSnapshot() && broadcastTap.isDataOwnerBroadcastScopeCurrent(scope) };
+  },
   captureMemberAccess(peer) {
     const owner = getCurrentDbClientSnapshot();
     const globalGeneration = remoteControlAccessGeneration();

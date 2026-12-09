@@ -1,5 +1,5 @@
 import {
-  ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1, DeviceLinkError, HistoryViewDeltaCache, InboundInvokeTransferOptions, InvokeDeltaBases,
+  supportsOrcaMemberWrites, isOrcaMemberWrite, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1, DeviceLinkError, HistoryViewDeltaCache, InboundInvokeTransferOptions, InvokeDeltaBases,
   InvokeResultCache, InvokeScheduler, PROTOCOL_VERSION, RemoteListingReadCoalescer, RetiredInvokeTracker, SessionMessageReuse, acceptedPushDeflateDictionaries,
   bypassInvokeScheduling, decodeModelSpeedPayload, decodePushTransfer, decodeSessionTagCatalog, encodeInvokeResultTransfer,
   encodeModelSpeedPayload, encodePushTransfer, isEncodedPushPayload, isHistoryViewDeltaMiss, pushDeflateCapabilities,
@@ -409,7 +409,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       peer.generation += 1;
       peer.linkOnSession = true;
       this.clearReplaceGrace(peer);
-      peer.orcaMemberWrite = Array.isArray(accept.capabilities) && accept.capabilities.includes(ORCA_MEMBER_WRITE_V1);
+      peer.orcaMemberWrite = Array.isArray(accept.capabilities) && supportsOrcaMemberWrites(accept.capabilities);
       peer.githubRead = Array.isArray(accept.capabilities) && accept.capabilities.includes(DEVICE_LINK_CAPABILITY_GITHUB_READ_V1);
       const resume = accepted as { agentNetInvokeEpoch?: unknown; agentNetResumeOnly?: unknown } | null;
       const epoch = resume?.agentNetInvokeEpoch;

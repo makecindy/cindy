@@ -251,6 +251,7 @@ export { broadcast };
 import { isLiveShareCatalogRead, parseModelCatalogKey } from '../../shared/controlledModelCatalog.js';
 import { handleProviderMetadataSourcePush, invokeProviderMetadataContinuity, invalidateProviderMetadataContinuity, onProviderDirectoryDenied, onProviderMetadataDenied, isTemporaryProviderMetadataFailure } from './providerMetadataContinuity.js';
 import { retireControlOffRetention } from './controlOffRetention.js';
+import { changeMemberAuthority } from './memberWriteFence.js';
 import { bumpDeviceAccessGeneration, noteControllerAccessAllowed, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
 import { createOrcaCatalogAuthority } from './orcaCatalogAuthority.js';
 import {
@@ -2806,10 +2807,12 @@ export function replaceDeviceIdentityAndRestart(): { restarting: true } {
 
 export async function setRemoteControlEnabled(enabled: boolean, assertCurrent?: () => void): Promise<void> {
   pollExternalSettingsChange();
-  await updateDeviceLinkSetting('remoteControlEnabled', () => {
+  const update = () => updateDeviceLinkSetting('remoteControlEnabled', () => {
     assertCurrent?.();
     return enabled;
   });
+  if (enabled) await update();
+  else await changeMemberAuthority(null, update);
   syncRemoteControlAccessGeneration();
   if (!enabled) {
     desktopWolService.cancelPendingPowerActions();
@@ -2899,12 +2902,12 @@ export async function revokeController(deviceId: string): Promise<void> {
   const releaseRevocation = pluginSyncAccess.beginRevocation(deviceId);
   try {
     pollExternalSettingsChange();
-    await updateDeviceLinkSetting('revokedControllers', (latest) =>
+    await changeMemberAuthority(deviceId, () => updateDeviceLinkSetting('revokedControllers', latest =>
       latest.includes(deviceId) ? latest : [...latest, deviceId],
-    );
+    ));
     syncSettingsToRemoteDaemon();
     pluginSyncAccess.invalidate(deviceId);
-    bumpDeviceAccessGeneration(deviceId);
+    await bumpDeviceAccessGeneration(deviceId);
     try {
       client?.closeLink(deviceId, 'revoked', 'inbound');
     } catch (err) {

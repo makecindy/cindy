@@ -537,6 +537,10 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     const listed = await runtime.orca.projectContext(id, undefined, { checkBeforeReply: cb => { prepareList = cb; } });
     assert.ok(listed.projects.some(project => project.path === dir));
     const deliverList = await prepareList();
+    const unrelated = path.join(profile, 'unlisted-project');
+    db.drizzle.insert(recentWorkdirs).values({ path: unrelated, lastUsedAt: Date.now() }).run();
+    assert.equal((await removeRecentWorkdir(unrelated)).deleted, true);
+    assert.doesNotThrow(deliverList);
     assert.equal((await removeRecentWorkdir(dir)).deleted, true);
     assert.throws(deliver, /registration changed/);
     assert.throws(deliverList, /registration changed/);
