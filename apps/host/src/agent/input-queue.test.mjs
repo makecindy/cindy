@@ -70,7 +70,7 @@ import { buildCompletedPlanGuardNote, buildPlanReconcileNote } from '../../../de
 import { buildGoalInactiveNote } from '../../../desktop/src/main/goal-host/inactiveNote.ts';
 import { createSessionStderrOptions } from '../../../desktop/src/main/maker-ipc/sessionRequest.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
-import { getActiveAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
+import { commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
@@ -10057,23 +10057,22 @@ for (const outcome of ['committed', 'write rejected', 'owner changed']) {
     const t = lifoCleanup(original);
     const db = await recoveryDatabase(t);
     await db.createTask('s');
-    let ownerGeneration = 0;
-    const readOwnerStamp = () => {
-      const stamp = getActiveDataOwnerPushStamp();
-      return { ...stamp, ownerGeneration: stamp.ownerGeneration + ownerGeneration };
-    };
+    const bumpOwner = () => commitVolatileAppSession('cloud', getActiveDataOwnerPushStamp().dataOwnerId, true);
     const r = await silentStopHarness(t, { queue: {
-      getOwner: getCurrentDbClientSnapshot, readOwnerStamp,
+      getOwner: getCurrentDbClientSnapshot, readOwnerStamp: getActiveDataOwnerPushStamp,
       async persistMessage(id, row, options) {
         if (row.content?.reason !== 'silent-stop-exhausted') return db.persistMessage(id, row, options);
         assert.deepEqual(db.errorRows(id), []);
         if (outcome === 'write rejected') throw new Error('fixture write failed');
         const persisted = await db.persistMessage(id, row, options);
-        if (outcome === 'owner changed') ownerGeneration++;
+        if (outcome === 'owner changed') bumpOwner();
         return persisted;
       },
     } });
     const sequence = [];
+    const events = createEventHub();
+    const cursor = events.replay({});
+    t.after(r.h.onHubEvent(event => events.publish(event)));
     t.after(r.h.onHubEvent(event => {
       if (event.type === 'input_projection' || (event.type === 'error' && event.data?.reason === 'silent-stop-exhausted')) sequence.push(event);
     }));
@@ -10088,6 +10087,27 @@ for (const outcome of ['committed', 'write rejected', 'owner changed']) {
     if (outcome === 'owner changed') {
       assert.equal(error, undefined);
       assert.equal(db.errorRows('s').length, 1);
+      const token = 'fixture-only';
+      const instanceId = 'fixture-silent-stop';
+      const server = createHostServer({ events, instanceId, token, readSessionOwnerStamp: getActiveDataOwnerPushStamp });
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      t.after(() => { server.closeAllConnections(); server.close(); });
+      const owner = getActiveDataOwnerPushStamp();
+      const response = await fetch('http://127.0.0.1:' + server.address().port + '/events?protocol=2&since=0&runtime=' + cursor.runtime, {
+        headers: { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId,
+          'x-cindy-host-owner': owner.dataOwnerId, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) },
+        signal: AbortSignal.timeout(5000),
+      });
+      assert.equal(response.status, 200);
+      let stream = '';
+      for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+        stream += chunk;
+        if (stream.includes('"phase":"ready"')) break;
+      }
+      const frames = stream.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+      assert.equal(frames[0].reason, null);
+      assert.equal(frames.filter(event => event.type === 'input_receipt' && event.inputClientId === 'a' && event.status === 'recorded').length, 0);
+      assert.equal(r.response.writableEnded, false);
       return;
     }
     assert.ok(error);
@@ -10105,13 +10125,13 @@ for (const outcome of ['committed', 'write rejected', 'owner changed']) {
     const [row] = db.errorRows('s');
     assert.equal(r.h.queue.readErrorBinding('s', instance), row.client_id);
     assert.equal(r.h.queue.readErrorBinding('s', error.data.message), undefined);
-    ownerGeneration++;
+    bumpOwner();
     assert.equal(r.h.queue.readErrorBinding('s', instance), undefined);
   });
 }
 
 test('silent stop: a decision that fails before its settle still ends the turn, and the next input runs', async t => {
-  const r = await silentStopHarness(t, { failBanner: true });
+  const r = await silentStopHarness(t, { failBanner: true, queue: { readOwnerStamp: getActiveDataOwnerPushStamp } });
   await r.turn('one');
   await r.decide();
   await r.sent(2);

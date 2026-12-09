@@ -135,13 +135,17 @@ export function createTurnExecutor(deps) {
     log,
   }) : null;
   const turnStreamFields = turn => ({ inputClientId: turn.clientId, ...(turn.resumeOf ? { autoResumeOf: turn.resumeOf } : {}) });
+  function isSilentStopOwnerCurrent(ownerStamp) {
+    const active = deps.readOwnerStamp?.();
+    return !deps.readOwnerStamp || Boolean(active?.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, active));
+  }
   async function surfaceSilentStopFailure(id, turn, cause) {
     const session = turn.session;
-    const ownerStamp = deps.readOwnerStamp?.();
+    const ownerStamp = turn.silentStopOwnerStamp;
     const generation = session?.getTurnGeneration();
     const current = () => deps.isCurrent() && turns.get(id) === turn && !turn.abortRequested
       && deps.getMaker()?.getSession(id) === session && session?.getTurnGeneration() === generation
-      && (!deps.readOwnerStamp || (ownerStamp?.dataOwnerId && matchesHostIpcOwnerStamp(deps.readOwnerStamp(), ownerStamp)));
+      && isSilentStopOwnerCurrent(ownerStamp);
     if (!current() || turn.terminal) return;
     const instance = session && ownerStamp?.dataOwnerId ? errorReceipts.observe(session) : undefined;
     const stillCurrent = () => current() && (!instance || errorReceipts.has(session, instance));
@@ -459,6 +463,7 @@ export function createTurnExecutor(deps) {
   }
 
   function settleSilentStopSegment(sessionId, turn, session, history, event, usageSlot = null) {
+    turn.silentStopOwnerStamp = deps.readOwnerStamp?.();
     turn.silentStopPending = true;
     turn.silentStopDoneAt = Date.now();
     settleTurnBoundary(sessionId, history, event, usageSlot);
@@ -467,6 +472,7 @@ export function createTurnExecutor(deps) {
 
   const silentStopSettled = new EventEmitter();
   function endSilentStopTurn(sessionId, turn, reason) {
+    const ownerStamp = turn.silentStopOwnerStamp;
     turn.silentStopPending = false;
     if (turn.resumeOf !== undefined) deps.resumeAnswered?.(sessionId, turn.resumeOf);
     void finish(sessionId, turn).then(() => {
@@ -487,7 +493,7 @@ export function createTurnExecutor(deps) {
         }
       }
       if (surfaced || turn.abortRequested || turn.interruptedByShutdown
-        || typeof turn.clientId !== 'string' || !deps.isCurrent()) return;
+        || typeof turn.clientId !== 'string' || !deps.isCurrent() || !isSilentStopOwnerCurrent(ownerStamp)) return;
       deps.hub.publish({ type: 'input_receipt', sessionId, ...turnStreamFields(turn), clientId: turn.clientId, status: 'recorded' });
     }, () => {});
   }
