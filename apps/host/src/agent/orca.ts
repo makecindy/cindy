@@ -308,7 +308,11 @@ export function createHostOrca(ports: HostOrcaPorts) {
     shouldQueueNewTurn: (id, report) => coordinator().shouldQueueNewTurn(id, report),
     hasSendToSessionLock: hasSessionRouteLock,
     withSendToSessionLock: withSessionRouteLock,
-    steerControlInput: (id, item, expectedTurn) => coordinator().steerControlInput(id, { item }, expectedTurn),
+    steerControlInput: (id, item, expectedTurn) => {
+      const check = ports.captureNewWork?.();
+      return coordinator().steerControlInput(id, { item }, { ...expectedTurn,
+        beforeMutation: async () => { check?.(); } });
+    },
     buildCreateOptsForQueuedSession: readStartOptions,
     enqueueQueuedMessage(id, item, own) {
       const assertCurrent = captureAuthority();
@@ -972,6 +976,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     getSessionQueueSnapshot: queueTools.getSessionQueueSnapshot,
     bindRestoredReportAcceptance(prepare: typeof restoredReportAcceptance) { restoredReportAcceptance = prepare; },
+    withInputAttempt<T>(run: () => Promise<T>): Promise<T> { return ports.input.withInputAttempt(run); },
     captureAuthority, assertLocalExecution, assertOrcaTaskExecution, assertQueuedExecution, synthesize,
     isHydrated: isOrcaMcpHydrated,
     async prepareStart(id: string, opts: MakerSessionCreateOpts, stored?: Parameters<typeof appendOrcaDiscoveryPrompt>[1]) {

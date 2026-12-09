@@ -209,9 +209,12 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       check();
       return session;
     },
-    async prepareDirectTurn(id) {
+    withInputAttempt: input.withInputAttempt,
+    claimQueuedInput: input.claimQueuedInput,
+    captureNewInput: input.captureNewInput,
+    async prepareDirectTurn(id, checkNew) {
       assertCurrent();
-      const abandon = await input.beginImTurnUnderSendLock(id);
+      const abandon = await input.beginImTurnUnderSendLock(id, checkNew);
       try {
         assertCurrent();
         return abandon;

@@ -72,6 +72,7 @@ interface Options {
   sessionControl?: ReturnType<typeof createHostSessionControl>;
   turnNotification?: TurnNotificationCallbacks;
   hostDiagnostics?: HostDiagnosticsToolCallbacks;
+  withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   groupTasks?: ReturnType<typeof import('./group-task-tool.js').createHostGroupTaskTool>;
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
   t(key: string): string;
@@ -248,7 +249,7 @@ export function createHostToolService(options: Options) {
       getSessionProject: readCurrentSessionProject,
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
-    xdtHelper: { authorizeCall, ...projectTools, ...options.learn,
+    xdtHelper: { authorizeCall, withInputAttempt: options.withInputAttempt, ...projectTools, ...options.learn,
       ...(options.groupTasks ? { sendToSession: options.groupTasks } : {}),
       ...(options.groupChat
         ? {

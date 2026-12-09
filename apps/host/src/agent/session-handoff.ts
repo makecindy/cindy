@@ -40,6 +40,7 @@ import type { HostWorktreeLifecycle } from './worktree-lifecycle.js';
 const FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS = 60_000;
 
 export function createHostSessionHandoff(ports: {
+  assertNewWork?(): void;
   input: ReturnType<typeof createInputQueue>;
   worktree: HostWorktreeLifecycle;
   provisioning?: HandoffProvisioningService;
@@ -297,6 +298,7 @@ export function createHostSessionHandoff(ports: {
     openSessionCommit: async (row, assertCurrent) => {
       const db = getDbClient();
       assertCurrent();
+      ports.assertNewWork?.();
       await db.drizzle.insert(sessions).values(row).run();
     },
     broadcastCreated: ports.broadcastCreated,

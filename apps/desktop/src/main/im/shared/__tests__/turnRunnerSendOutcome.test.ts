@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -4710,6 +4713,57 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
       }),
       { threadTs: undefined },
     );
+  });
+
+  it.each(['between turns', 'during preparation'])('keeps the queued IM input through maintenance %s', async timing => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maintenance-im-'));
+    const receipt = path.join(dir, 'accepted');
+    const runtime = readImRuntimePorts();
+    const entered = deferred<void>();
+    const resume = deferred<void>();
+    let epoch = 0;
+    let closed = false;
+    const claim = () => { const generation = epoch; return () => !closed && generation === epoch; };
+    runtime.captureNewInput = () => { const current = claim(); return () => { if (!current()) throw Error('MAINTENANCE_RETRY'); }; };
+    runtime.claimQueuedInput = () => closed ? undefined : claim();
+    let preparations = 0;
+    runtime.prepareDirectTurn = async (_id, check) => {
+      if (++preparations === 2 && timing === 'during preparation') { entered.resolve(); await resume.promise; }
+      check?.();
+    };
+    const h = setupSession(async () => ({ accepted: true }));
+    h.send.mockImplementation(async (msg, opts) => {
+      await opts?.afterTurnReserved?.();
+      await opts?.beforeProviderStart?.();
+      await opts?.onAccepted?.();
+      const origin = opts?.[MAIN_OWNED_SEND_CONTEXT]?.origin;
+      const record = [origin?.kind === 'im' ? origin.taskId : null, typeof msg === 'string' ? msg : msg.content];
+      fs.appendFileSync(receipt, JSON.stringify(record) + '\n');
+      return { accepted: true };
+    });
+    const accepted = () => fs.readFileSync(receipt, 'utf8').trimEnd().split('\n').map(row => JSON.parse(row));
+    const fence = () => { epoch++; closed = true; };
+    try {
+      const expected = [['original-1', 'first'], ['original-2', 'second']];
+      if (timing === 'during preparation') expected.push(['original-3', 'third']);
+      for (const [userMessageId, text] of expected) await runDefaultTurn(vi.fn(), { userMessageId, text });
+      expect(accepted()).toEqual([['original-1', 'first']]);
+      if (timing === 'between turns') { fence(); closed = false; fence(); }
+      h.emit({ type: 'done', data: {} });
+      if (timing === 'during preparation') { await entered.promise; fence(); resume.resolve(); }
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(accepted()).toEqual([['original-1', 'first']]);
+      closed = false;
+      await vi.advanceTimersByTimeAsync(1_500);
+      h.emit({ type: 'done', data: {} });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(accepted()).toEqual(expected);
+    } finally {
+      resume.resolve(); delete runtime.captureNewInput; delete runtime.claimQueuedInput; delete runtime.prepareDirectTurn;
+      vi.useRealTimers();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('stopActiveTurn aborts the running turn and drops queued sends without dispatching them', async () => {

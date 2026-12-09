@@ -10016,6 +10016,43 @@ test('L342 controller bridge fixture', { timeout: 60_000, skip: process.env.CIND
   lines.close();
 });
 
+test('maintenance refuses IM and Hook direct markers under the send lock', async t => {
+  let starts = 0;
+  const maintenance = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const h = createHarness({ maintenance, markStarted: async () => { starts++; } });
+  t.after(() => h.queue.dispose());
+  const session = await h.maker.createSession({ id: 'im', agentKind: 'claude-code', workingDir: os.tmpdir() });
+  h.queue.wireHostSession(session);
+  const early = maintenance.captureAdmission();
+  const fence = maintenance.prepare(new AbortController().signal);
+  await fence.result;
+  const [closed] = await Promise.allSettled([h.queue.beginImTurnUnderSendLock('im')]);
+  assert.equal(starts, 0);
+  assert.match(String(closed.reason), /MAINTENANCE_RETRY/);
+  fence.cancel();
+  await assert.rejects(h.queue.beginImTurnUnderSendLock('im', early), /MAINTENANCE_RETRY/);
+  assert.equal(starts, 0);
+});
+
+test('maintenance refuses an MCP card after the first boundary read spans a fence', async t => {
+  const maintenance = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const reading = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const h = createHarness({ maintenance, getOwner: () => 'owner', loadClearBoundary: async () => {
+    reading.resolve(); await resume.promise; return null;
+  } });
+  t.after(() => h.queue.dispose());
+  const send = h.queue.sendAppMessage('card', { serverId: 'test', tool: { name: 'test' } },
+    [{ type: 'text', text: 'late card' }], async () => {});
+  await reading.promise;
+  maintenance.prepare(new AbortController().signal).cancel();
+  resume.resolve();
+  const [result] = await Promise.allSettled([send]);
+  assert.match(String(result.reason), /MAINTENANCE_RETRY/);
+  assert.deepEqual(h.maker.getSession('card')?.sent ?? [], []);
+  assert.equal(h.queue.hasQueuedItems('card'), false);
+});
+
 test('maintenance rejects Device Link direct sends before opening a turn, including across its lock', { timeout: 10000 }, async t => {
   const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
   const h = createHarness({ maintenance: gate });

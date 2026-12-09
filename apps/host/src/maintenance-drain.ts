@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 
 const categories = ['turn', 'queue-write', 'interaction', 'scheduler', 'terminal', 'background', 'pi', 'collaboration', 'ghost', 'slot', 'remote'] as const;
@@ -23,6 +24,11 @@ export function createMaintenanceDrain(
 ) {
   let active: symbol | undefined;
   let epoch = 0;
+  const requests = new AsyncLocalStorage<{ epoch: number; pending: boolean }>();
+  function requestEpoch() {
+    const request = requests.getStore();
+    return request?.pending ? request.epoch : active ? -1 : epoch;
+  }
   let invalidate: (() => void) | undefined;
   function blockers(): MaintenanceBlocker[] {
     const result: MaintenanceBlocker[] = [];
@@ -41,7 +47,7 @@ export function createMaintenanceDrain(
     return result;
   }
 
-  function assertAccepting(expectedEpoch = epoch) {
+  function assertAccepting(expectedEpoch = requestEpoch()) {
     if (active || expectedEpoch !== epoch) throwIpcError('PRECONDITION_FAILED', maintenanceRetryMessage);
   }
 
@@ -107,11 +113,19 @@ export function createMaintenanceDrain(
     onHostEvent(event: { type: string }) { if (event.type === 'interaction_request') invalidate?.(); },
     assertAccepting,
     invalidate() { invalidate?.(); },
+    async withInputAttempt<T>(run: () => Promise<T>) {
+      const scope = { epoch: requestEpoch(), pending: true };
+      try { return await requests.run(scope, run); }
+      finally { scope.pending = false; }
+    },
+    claimQueuedInput() {
+      const claimed = epoch;
+      return active ? undefined : () => !active && claimed === epoch;
+    },
     captureAdmission(deferUntilNewInput = false) {
-      if (!deferUntilNewInput) assertAccepting();
-      const closedAtCapture = active !== undefined;
-      const current = epoch;
-      return () => assertAccepting(closedAtCapture ? -1 : current);
+      const current = requestEpoch();
+      if (!deferUntilNewInput) assertAccepting(current);
+      return () => assertAccepting(current);
     },
     get closed() { return active !== undefined; },
   };

@@ -283,6 +283,7 @@ export interface HostDeviceLinkPorts {
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
   abortRuntimeSession: HostSessionAbort;
   send(sessionId: string, message: unknown, createOpts?: unknown, sendOpts?: unknown): Promise<unknown>;
+  withInputAttempt?<T>(action: () => Promise<T>): Promise<T>;
   captureNewInput?: () => () => void;
   assertRemoteInputControlBoundary(sessionId: string, opts: unknown): Promise<MainOwnedInputBoundaryStamp>;
   setExtraDirs(sessionId: string, dirs: string[]): Promise<string[] | { dirs: string[] } | void>;
@@ -1466,7 +1467,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   });
   const invoke = async (channel: string, args: unknown[]) => {
     assertCurrent();
-    const work = registry.dispatch(channel, args);
+    const run = () => registry.dispatch(channel, args);
+    const work = deps.withInputAttempt ? deps.withInputAttempt(run) : run();
     pending.add(work);
     try { const result = await work; assertCurrent(); return result; }
     finally { pending.delete(work); }

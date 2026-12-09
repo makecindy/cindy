@@ -1492,6 +1492,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         };
       },
     },
+    withInputAttempt: maintenance.withInputAttempt,
     groupTasks: createHostGroupTaskTool({
       activeInput: inputQueue.activeGroupInput, provenance: inputQueue.acceptedInputProvenance,
       isTaskCardOpener: (id, target) => groupEntry?.isTaskCardOpener(id, target) === true,
@@ -1675,6 +1676,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
           && !isAppSessionBoundaryPending() ? decision : { verdict: 'block' };
       },
       allowPendingPage: interactionBroker.allowHostPage,
+      captureNewInput: maintenance.captureAdmission,
       send: (...args) => inputQueue.sendAppMessage(...args),
     },
   });
@@ -5291,6 +5293,7 @@ function startDeviceLink(): void {
     return graph.autoReview.oneShot.requestUtilityText(graph.maker, prompt, { ...opts, source: 'group-planning' });
   });
   const sessionHandoff = (isSelfDeviceId: (id: string) => boolean) => createHostSessionHandoff({
+    assertNewWork: maintenance.assertAccepting,
     input: inputQueue, worktree, provisioning: hostWorktreeProvisioning ?? undefined, isSelfDeviceId, assertProviderExecutionSupported,
     modelGroupStart: hostModelGroups.sessionStart,
     captureCompanionDelivery: async botId => (await companionAssembly?.runtime()?.captureHome(botId))?.assertCurrent ?? null,
@@ -5501,6 +5504,7 @@ function startDeviceLink(): void {
     }), input);
     },
     send: (sessionId, message, createOpts, sendOpts) => inputQueue.send(sessionId, message, createOpts, sendOpts),
+    withInputAttempt: maintenance.withInputAttempt,
     captureNewInput: maintenance.captureAdmission,
     assertRemoteInputControlBoundary: (sessionId, opts) => inputQueue.assertRemoteInputControlBoundary(sessionId, opts),
     setExtraDirs: setSessionExtraDirs,

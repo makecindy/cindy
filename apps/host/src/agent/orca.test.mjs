@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { AsyncResource } from 'node:async_hooks';
 import { once } from 'node:events';
+import { createMaintenanceDrain } from '../maintenance-drain.ts';
+import { idleMaintenanceSources } from '../test-support/maintenance-activity.ts';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -268,7 +270,8 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       }
     });
     const persist = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: hub.publish });
-    const input = createInputQueue({ getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
+    const maintenance = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+    const input = createInputQueue({ maintenance, getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
       getOrca: () => orca, readSession: read, persistMessage: persist, hub,
       hasAssistantProgressAfter: hasAssistantProgressAfterMessage,
       persistQueueSnapshot: saveAgentInputQueueSnapshot,
@@ -287,6 +290,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     });
     let host;
     const orca = createHostOrca({
+      captureNewWork: maintenance.captureAdmission,
       profileDir: profile, ownerDir: profile, current: () => getActiveAppSession().dataOwnerId === ownerId, getMaker: () => maker, input,
       selection: { admitLocalRoute: async () => {}, assertReviewSettingsUnlocked: async () => {}, pendingSwitches }, modelGroups: {},
       readProviderViews: async () => [provider], assertProviderExecutionSupported() {}, readClaudeApiKey: () => null,
@@ -378,7 +382,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     await until(() => host.state().status === 'online');
     await orca.startRemoteWorkers();
     if (restoreReports) await orca.restoreReportQueues();
-    return { orca, mcp, input, maker, terminal, unavailableModels, restoredQueues, host, prepareReview, publish: hub.publish, eventsSince: hub.getEventsSince,
+    return { orca, mcp, input, maker, maintenance, terminal, unavailableModels, restoredQueues, host, prepareReview, publish: hub.publish, eventsSince: hub.getEventsSince,
       pendingRuntime: id => pendingSwitches.get(id),
       failNextRemoteBootstrap() { failRemoteBootstrap = true; },
       beforeNextWorkerBootstrapFinishes: barrier => { workerBootstrapBarrier = barrier; },
@@ -713,6 +717,30 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   });
   assert.equal(dispatch.ok, true, JSON.stringify(dispatch));
   await until(() => runtime.maker.getSession(first.workerSessionId)?.sent.some(text => typeof text === 'string' && text.includes('check the fixture')));
+  await t.test('maintenance refuses a real interrupt_worker spanning the target metadata read', async t => {
+    const id = first.workerSessionId;
+    const reading = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const getMeta = runtime.maker.getSessionMeta.bind(runtime.maker);
+    t.mock.method(runtime.maker, 'getSessionMeta', async target => {
+      if (target === id) { reading.resolve(); await resume.promise; }
+      return getMeta(target);
+    });
+    const session = runtime.maker.getSession(id);
+    let stops = 0;
+    const originalStop = session.requestGracefulStop;
+    session.requestGracefulStop = async () => { stops++; return { status: 'requested' }; };
+    t.after(() => { session.requestGracefulStop = originalStop; });
+    const call = fromAgent(runtime.mcp, 'lead', 'interrupt_worker', { target_session_id: id, message: 'late priority' });
+    await Promise.race([reading.promise, call.then(result => { throw Error(JSON.stringify(result)); })]);
+    runtime.maintenance.prepare(new AbortController().signal).cancel();
+    resume.resolve();
+    const result = await call;
+    assert.equal(stops, 0);
+    assert.equal(result.ok, false);
+    assert.equal(result.queued_message_id, undefined);
+  });
+
   await t.test('Host diagnostics expose pending interactions and clear them without crossing Lead ownership', async t => {
     t.mock.method(runtime.orca.remoteWorkers, 'listExecutionDirectory', async () => ({ devices: [], authoritative: false }));
     const sessionId = first.workerSessionId;

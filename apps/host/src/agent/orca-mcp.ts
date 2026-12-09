@@ -87,6 +87,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     }
   }
   const deps: OrcaMcpDeps = {
+    withInputAttempt: orca.withInputAttempt,
     getWorkerBatchStore: createWorkerBatchStore(getCurrentDbClientSnapshot),
     startTeam: ({ leadSessionId, workerPermissionMode }) => fromLead(leadSessionId, () => orca.startTeam(leadSessionId, workerPermissionMode)),
     createWorker: params => fromLead(params.leadSessionId, async () => {
@@ -302,6 +303,7 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
   };
 
   const bridge = createOrcaWorkerBridgeMcpProvider({
+    withInputAttempt: orca.withInputAttempt,
     getMaker: ports.getMaker,
     logger: log,
     persistUserMessage: ports.persistUserMessage,

@@ -835,7 +835,11 @@ export function createInputQueue(deps) {
         return result;
       }, signal);
     }
+    const withInputAttempt = action => deps.maintenance ? deps.maintenance.withInputAttempt(action) : action();
     const api = {
+      withInputAttempt,
+      claimQueuedInput: deps.maintenance?.claimQueuedInput,
+      captureNewInput: () => deps.maintenance?.captureAdmission(),
       goalInputBlocked: exclusiveTurnBlocked,
       withGoalTurn: (id, signal, assertAuthority, dispatch) =>
         withExclusiveTurn(id, signal, assertAuthority, dispatch, 'Goal'),
@@ -869,11 +873,12 @@ export function createInputQueue(deps) {
       cancelUndispatchedHostTurn: id => executor.cancelUndispatchedHostTurn(id),
       noteSilentStopUserSend: id => executor.noteSilentStopUserSend(id),
       onSilentStopSettled: (id, listener) => executor.onSilentStopSettled(id, listener),
-      async beginImTurnUnderSendLock(id) {
+      async beginImTurnUnderSendLock(id, checkNew = deps.maintenance?.captureAdmission()) {
         refuseWhileHeld();
         assertCurrent();
         assertTaskNotBeingRemoved(id);
         if (closing || stateFor(id).closed) throw new Error('session is closed');
+        checkNew?.();
         return executor.beginHostTurn(id);
       },
       noteSilentStopUserSend: id => autoResume.silentStopAutoResumeGuard.noteUserSend(id),
@@ -890,12 +895,12 @@ export function createInputQueue(deps) {
           if (closing) throw new Error('session is closed');
           assertCurrent(); return scheduleBridge.hasPendingInput(id);
         },
-        enqueuePrompt: req => command(req.sessionId, async (_state, admission) => {
+        enqueuePrompt: req => withInputAttempt(() => command(req.sessionId, async (_state, admission) => {
           refuseWhileHeld();
           scheduleAdmissions.set(req.sessionId, admission);
           try { return await scheduleBridge.enqueuePrompt(req); }
           finally { scheduleAdmissions.delete(req.sessionId); }
-        }),
+        })),
         removeQueuedPrompt: (id, clientId) => {
           assertCurrent(); coordinator.remove(id, clientId);
         },
@@ -1864,8 +1869,8 @@ export function createInputQueue(deps) {
       },
       async enqueueStartupContinuation(id, item, isCurrent) {
         try {
-          return await command(id, () => !ownerStopping && !closing && profileHold === null && isCurrent()
-            && coordinator.enqueueStartupInterruptedContinuation(id, item));
+          return await withInputAttempt(() => command(id, () => !ownerStopping && !closing && profileHold === null && isCurrent()
+            && coordinator.enqueueStartupInterruptedContinuation(id, item)));
         } catch {
           return false;
         }
@@ -1932,7 +1937,7 @@ export function createInputQueue(deps) {
         }
       },
     };
-    api.sendAppMessage = createAppMessageSender({
+    const sendAppMessage = createAppMessageSender({
       queueOnly: true, owner: deps.getOwner,
       readClearBoundary: deps.loadClearBoundary,
       restoreQueue: id => command(id, () => {}),
@@ -1942,6 +1947,7 @@ export function createInputQueue(deps) {
         createOpts: storedSessionOptions(meta), model: meta.model, workingDir: meta.workingDir }),
       enqueue: (id, item) => api.enqueue(id, item),
     });
+    api.sendAppMessage = (...args) => withInputAttempt(() => sendAppMessage(...args));
     return api;
   }
   const api = Object.fromEntries(Object.keys(runtime).map(name => [name, (...args) => runtime[name](...args)]));

@@ -1,6 +1,6 @@
 import { taskFileHandoffRoot } from '../../maker-ipc/taskFileHandoff';
 
-import { getImMaker as getMaker, listImProviders, readImRuntimePorts } from './runtimePorts.js';
+import { getImMaker as getMaker, listImProviders, readImRuntimePorts, type ImRuntimePorts } from './runtimePorts.js';
 import { refineCreatedTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 import { captureChannelAccount } from './openChannelSession';
 import { beginTemporaryImPermission } from './temporaryTurnPermission';
@@ -221,6 +221,8 @@ function askMultiExtras(req: InteractionRequest) {
 }
 
 const PRE_DISPATCH_ACK_CLEANUP_TIMEOUT_MS = 1500;
+class DeferredImQueueClaim extends Error {}
+
 const DISPATCH_RETRY_MS = 500;
 
 function resolveTurnFileRoots(
@@ -290,6 +292,7 @@ interface TurnState {
 }
 
 interface QueuedSend {
+  checkNew?: () => void;
   contextSnapshot?: ImContextSnapshot;
   wecomDirectReply?: ImMessageSource['wecomDirectReply'];
   messageOrigin?: ImMessageOrigin;
@@ -445,6 +448,7 @@ export type ImTurnDispatch =
     };
 
 export interface ImTurnRunner {
+  withInputAttempt?: ImRuntimePorts['withInputAttempt'];
   attachSessionOutput(
     session: MakerSession,
     userId: string,
@@ -569,13 +573,14 @@ export function createTurnRunner(
 
   async function sendWithDirectTurn<T extends { accepted: boolean }>(
     sessionId: string,
+    checkNew: (() => void) | undefined,
     send: (prepare: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
     const prepared: { abandon?: () => Promise<void> } = {};
     let accepted = false;
     try {
       const result = await send(async () => {
-        prepared.abandon = (await runtime.prepareDirectTurn?.(sessionId)) || undefined;
+        prepared.abandon = (await runtime.prepareDirectTurn?.(sessionId, checkNew)) || undefined;
       });
       accepted = result.accepted;
       return result;
@@ -910,6 +915,7 @@ export function createTurnRunner(
       beforeProviderStart?: () => Promise<void>;
     },
   ): Promise<ImTurnDispatch> {
+    const checkNew = runtime.captureNewInput?.();
     const { botContextId, userId, userMessageId, text, attachments, scopeKey } = args;
     const account = captureImAccountGeneration();
     const guestCapped = isPersonalGuest(args);
@@ -1135,7 +1141,7 @@ export function createTurnRunner(
         }
       }
       return await dispatchPreparedAgentTurn(args, cold ? { ...target, authChecked: false } : target, {
-        row: refreshed, release: releaseOnce, reacquire: () => acquirePreWireLock(false), isCurrent, finish: finishPreWire,
+        checkNew, row: refreshed, release: releaseOnce, reacquire: () => acquirePreWireLock(false), isCurrent, finish: finishPreWire,
       });
     } finally {
       finishPreWire();
@@ -1146,7 +1152,7 @@ export function createTurnRunner(
   async function dispatchPreparedAgentTurn(
     args: Parameters<typeof dispatchAgentTurnInternal>[0],
     target: RouteTarget,
-    preWire: { row?: ImSessionRow; release(): void; reacquire(): Promise<void>; isCurrent(): boolean; finish(): void },
+    preWire: { checkNew?: () => void; row?: ImSessionRow; release(): void; reacquire(): Promise<void>; isCurrent(): boolean; finish(): void },
   ): Promise<ImTurnDispatch> {
     const { botContextId, userId, userMessageId, text, attachments, scopeKey } = args;
     const guestCapped = deps.personalGuests !== undefined && args.requesterIsOwner !== true
@@ -1546,6 +1552,7 @@ export function createTurnRunner(
       replyContext: args.replyContext,
     });
     const item: QueuedSend = {
+      checkNew: preWire.checkNew,
       contextSnapshot: args.contextSnapshot,
       ...(channel === 'wecom' && target.botOwned?.lane === 'canonical' && args.requesterIsOwner === true
         ? { wecomDirectReply: { botContextId, companionId: target.botOwned.botId, userId } } : {}),
@@ -1585,6 +1592,7 @@ export function createTurnRunner(
     };
 
     if (!preWire.isCurrent()) return abortBeforeWiring(turn);
+    item.checkNew?.();
     const resumeQueued = state.waitingForAuthRetry;
     state.waitingForAuthRetry = false;
     if (resumeQueued && args.queueMode === 'external') maybeDispatchNextQueued(state, userId);
@@ -1646,6 +1654,7 @@ export function createTurnRunner(
       && readChannelToolScope(identity) === scope && adapter.steerWhileBusy?.(botId, incoming.chatId) === true;
     if (!current() || await deps.companion?.prepareSend?.(item.rowId) || !current()) return null;
     try {
+      item.checkNew?.();
       await session.steer(item.userMessage, {
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: item.turn.userMessageId ?? undefined },
@@ -1655,6 +1664,7 @@ export function createTurnRunner(
         beforeProviderStart: async () => {
           if (!current()) throw new Error('[NO_ACTIVE_TURN]');
           await item.beforeProviderStart?.();
+          item.checkNew?.();
           if (!current()) throw new Error('[NO_ACTIVE_TURN]');
         },
       });
@@ -2078,7 +2088,7 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
       );
       failureSource = 'session.send';
-      const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
+      const sendResult = await sendWithDirectTurn(rowId, item.checkNew, prepare => state.makerSession.send(outgoingMessage as typeof item.userMessage, {
         planMode: false,
         origin: channel === 'telegram' && ownsChannelOutput(state) && !item.turn.notificationReply
           ? telegramOriginForTurn(state, userId, item.turn.scopeKey, item.requesterIsOwner === true, effectiveTurnPolicy) : { kind: 'user', surface: 'im' },
@@ -2386,7 +2396,7 @@ export function createTurnRunner(
         return { kind: 'rejected', reason: turnPolicyFailureReason };
       }
       const normalized = normalizeSendError(err, failureSource);
-      if (normalized.reason === 'SESSION_RUNNING') {
+      if (err instanceof DeferredImQueueClaim || normalized.reason === 'SESSION_RUNNING') {
         releaseTurnInteractionRoute(item.turn, 'session_running_race');
         const i = state.queue.indexOf(item.turn);
         if (i >= 0) state.queue.splice(i, 1);
@@ -2803,8 +2813,13 @@ export function createTurnRunner(
       armDispatchRetry(state, userId);
       return;
     }
-    const next = state.sendQueue.shift();
-    if (!next) return;
+    const next = state.sendQueue[0];
+    if (runtime.claimQueuedInput) {
+      const current = runtime.claimQueuedInput();
+      if (!current) { armDispatchRetry(state, userId); return; }
+      next.checkNew = () => { if (!current()) throw new DeferredImQueueClaim(); };
+    }
+    state.sendQueue.shift();
     void dispatchQueuedSend(state, userId, next).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
       log.error(`dispatchQueuedSend threw (queued path): ${msg}`);
@@ -4794,7 +4809,7 @@ export function createTurnRunner(
         runtime.readAutoReviewHistory,
         { hadOutput: useContinuationPrompt },
       );
-      const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
+      const sendResult = await sendWithDirectTurn(rowId, item.checkNew, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
         origin: channel === 'telegram' && ownsChannelOutput(state) && !turn.notificationReply
           ? telegramOriginForTurn(state, userId, turn.scopeKey, item.requesterIsOwner === true, effectiveTurnPolicy)
@@ -5893,6 +5908,7 @@ export function createTurnRunner(
       updateReplyMediaScope(state);
       return true;
     },
+    withInputAttempt: runtime.withInputAttempt,
     runAgentTurn,
     persistInboundUserMessageEarly,
     dispatchAgentTurn,
