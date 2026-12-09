@@ -3635,6 +3635,141 @@ it('keeps live Codex usage planType ahead of unrefreshed auth planType so capaci
   }
 });
 
+it('prefers a fresh Codex RPC planType over an inherited plan from an overlapping quota-only event', async () => {
+  vi.useFakeTimers();
+  try {
+    const baseNow = Date.UTC(2026, 11, 9, 13, 0, 0);
+    vi.setSystemTime(baseNow);
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+    let usedPercent = 10;
+    let usagePlan: string | undefined = 'plus';
+    const resetsAt = Math.floor(baseNow / 1000) + 86_400;
+    h.read.mockImplementation(async () => ({
+      authenticated: true, identity: 'rpc-overlap@example.test', plan: 'plus', planType: 'plus',
+    }));
+    h.tokens.mockImplementation(async () => ({ chatgptAccountId: 'ws-overlap', canDispatch: () => true }));
+    let releaseRpc: (() => void) | undefined;
+    h.usage.mockImplementation(async () => {
+      if (releaseRpc) {
+        await new Promise<void>((resolve) => {
+          const prev = releaseRpc!;
+          releaseRpc = () => { prev(); resolve(); };
+        });
+      }
+      return {
+        ...(usagePlan ? { codexPlan: usagePlan } : {}),
+        codexUsage: {
+          appServerBuckets: {
+            codex: {
+              limitId: 'codex', updatedAt: Date.now(), primary: null,
+              secondary: { usedPercent, windowMinutes: 10_080, resetsAt },
+            },
+          },
+        },
+      };
+    });
+
+    const store = getSubscriptionCapacityStore();
+    const accountScopeKey = codexCapacityAccountKey('default');
+    const poolKey = 'weekly';
+    store.clearAccount(accountScopeKey);
+
+    await readSubscriptionPool('openai');
+    vi.setSystemTime(baseNow + 1_000);
+    store.recordTurn({ accountScopeKey, poolKey, usd: 12, tokens: 100_000, cacheReadTokens: 0, atMs: Date.now() });
+    vi.setSystemTime(baseNow + 2_000);
+    usedPercent = 30;
+    await refreshSubscriptionPool('openai', true);
+    expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'ready', fullUsd: 60 });
+
+    const lease = await acquireSubscriptionAccount('openai', undefined, []);
+    try {
+      vi.setSystemTime(baseNow + 3_000);
+      usagePlan = 'pro';
+      usedPercent = 5;
+      let finishRpc!: () => void;
+      const rpcGate = new Promise<void>((resolve) => { finishRpc = resolve; });
+      releaseRpc = () => {};
+      h.usage.mockImplementationOnce(async () => {
+        await rpcGate;
+        return {
+          codexPlan: 'pro',
+          codexUsage: {
+            appServerBuckets: {
+              codex: {
+                limitId: 'codex', updatedAt: Date.now(), primary: null,
+                secondary: { usedPercent: 5, windowMinutes: 10_080, resetsAt },
+              },
+            },
+          },
+        };
+      });
+      const pendingRefresh = refreshSubscriptionPool('openai', true);
+      await vi.waitFor(() => expect(h.usage).toHaveBeenCalledTimes(3));
+      observeSubscriptionAccountUsage(lease!.account, {
+        limitId: 'codex',
+        secondary: { usedPercent: 32, windowMinutes: 10_080, resetsAt },
+      });
+      finishRpc();
+      await pendingRefresh;
+    } finally {
+      lease?.release();
+    }
+    expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'warming', fullUsd: null });
+    expect(store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === poolKey)?.planTier).toBe('pro');
+    store.clearAccount(accountScopeKey);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reconciles a Claude auth plan change without seeding the new tier baseline from reused cached usage', async () => {
+  vi.useFakeTimers();
+  try {
+    const baseNow = Date.UTC(2026, 11, 9, 14, 0, 0);
+    vi.setSystemTime(baseNow);
+    h.pools.anthropic = { strategy: 'expiring', accounts: [account('default')] };
+    let plan = 'max';
+    let planTier: string | undefined = 'max_20x';
+    let utilization = 10;
+    const resetsAt = Math.floor(baseNow / 1000) + 86_400;
+    h.read.mockImplementation(async () => ({
+      authenticated: true, identity: 'claude-ttl@example.test', plan, ...(planTier ? { planTier } : {}),
+    }));
+    h.usage.mockImplementation(async () => ({
+      claudeUsage: {
+        sevenDay: { utilization, resetsAt },
+        updatedAt: Date.now(),
+      },
+    }));
+
+    const store = getSubscriptionCapacityStore();
+    const accountScopeKey = 'anthropic:default';
+    const poolKey = 'weekly';
+    store.clearAccount(accountScopeKey);
+
+    await readSubscriptionPool('anthropic');
+    vi.setSystemTime(baseNow + 1_000);
+    store.recordTurn({ accountScopeKey, poolKey, usd: 240, tokens: 1_000_000, cacheReadTokens: 0, atMs: Date.now() });
+    vi.setSystemTime(baseNow + 2_000);
+    utilization = 30;
+    await refreshSubscriptionPool('anthropic', true);
+    expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'ready', fullUsd: 1200 });
+
+    plan = 'pro';
+    planTier = undefined;
+    vi.setSystemTime(baseNow + 60_000);
+    await readSubscriptionPool('anthropic');
+    const record = store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === poolKey);
+    expect(record?.planTier).toBe('pro');
+    expect(record?.samples).toEqual([]);
+    expect(record?.active).toBeNull();
+    store.clearAccount(accountScopeKey);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe('Claude account renewal', () => {
   const firstExpiry = '2030-02-01T00:00:00.000Z';
   const secondExpiry = '2030-01-05T00:00:00.000Z';

@@ -124,6 +124,8 @@ import {
   observeCodexCapacityQuota,
   readClaudeCapacityEstimates,
   readCodexCapacityEstimates,
+  reconcileClaudeAccountCapacityPlan,
+  reconcileCodexAccountCapacityPlan,
 } from '../usage/subscriptionCapacityQuota.js';
 import {
   ADAPTIVE_QUOTA_TIERS,
@@ -164,6 +166,7 @@ type Usage = {
   codexResetCreditExpiries?: readonly number[];
   codexPlan?: string;
   codexUsagePlan?: string;
+  codexUsagePlanSeq?: number;
 };
 interface AccountSnapshot {
   accountKey?: string;
@@ -234,6 +237,7 @@ interface OwnerRuntime {
   tokenChecks: Map<string, symbol>;
   tokenMutationEpoch: Map<string, number>;
   storedLoginReadSeq: number;
+  codexUsagePlanSeq: number;
   claudeUsageThrottle: Map<string, {
     identity: string | undefined;
     backoffMs: number;
@@ -364,6 +368,7 @@ function currentRuntime(): OwnerRuntime {
       tokenChecks: new Map(),
       tokenMutationEpoch: new Map(),
       storedLoginReadSeq: 0,
+      codexUsagePlanSeq: 0,
       claudeUsageThrottle: new Map(),
       quotaCooling: loadCooling(),
       authCoolingUntil: new Map(),
@@ -401,7 +406,13 @@ function accountStillPresent(state: OwnerRuntime, provider: SubscriptionProvider
     : id === 'default' && defaultAccountBound(provider);
 }
 
-async function persistUsage(state: OwnerRuntime, provider: SubscriptionProvider, id: string, info: AccountSnapshot): Promise<void> {
+async function persistUsage(
+  state: OwnerRuntime,
+  provider: SubscriptionProvider,
+  id: string,
+  info: AccountSnapshot,
+  options?: { reusedUsage?: boolean },
+): Promise<void> {
   if (!info.auth.authenticated || !info.usage || !accountStillPresent(state, provider, id)) return;
   const fingerprint = usageFingerprint(provider, info);
   const payload = provider === 'anthropic' ? info.usage.claudeUsage && {
@@ -415,17 +426,24 @@ async function persistUsage(state: OwnerRuntime, provider: SubscriptionProvider,
   if (!payload) return;
   const observedAt = Date.now();
   if (provider === 'anthropic' && info.usage.claudeUsage) {
-    observeClaudeCapacityQuota(id, {
+    const claudeSnapshot = {
       ...info.usage.claudeUsage,
       subscriptionType: info.auth.plan ?? info.usage.claudeUsage.subscriptionType,
       planTier: info.auth.planTier ?? info.usage.claudeUsage.planTier,
       planDisplayName: info.auth.planDisplayName ?? info.usage.claudeUsage.planDisplayName,
-    }, observedAt);
+    };
+    if (options?.reusedUsage) {
+      reconcileClaudeAccountCapacityPlan(id, claudeSnapshot, observedAt);
+    } else {
+      observeClaudeCapacityQuota(id, claudeSnapshot, observedAt);
+    }
   } else if (provider === 'openai' && info.usage.codexUsage) {
-    observeCodexCapacityQuota(id, {
-      ...info.usage.codexUsage,
-      planType: info.usage.codexUsagePlan ?? info.auth.planType ?? info.auth.plan ?? info.usage.codexPlan,
-    }, observedAt);
+    const codexPlanType = info.usage.codexUsagePlan ?? info.auth.planType ?? info.auth.plan ?? info.usage.codexPlan;
+    if (options?.reusedUsage) {
+      reconcileCodexAccountCapacityPlan(id, codexPlanType, observedAt);
+    } else {
+      observeCodexCapacityQuota(id, { ...info.usage.codexUsage, planType: codexPlanType }, observedAt);
+    }
   }
   await writeStoredAccountUsage(provider, id, payload, () => accountStillPresent(state, provider, id)
     && state.cache.get(keyOf(provider, id)) === info).catch(() => log.warn('Account quota persistence unavailable'));
@@ -881,7 +899,8 @@ export function observeSubscriptionAccountUsage(
         }
       : { ...cached.usage, codexUsage,
         ...(typeof codexEvent?.planType === 'string'
-          ? { codexPlan: codexEvent.planType, codexUsagePlan: codexEvent.planType } : {}),
+          ? { codexPlan: codexEvent.planType, codexUsagePlan: codexEvent.planType, codexUsagePlanSeq: ++state.codexUsagePlanSeq }
+          : {}),
       };
   const plan = usage.codexPlan;
   const planChanged = plan && (plan !== cached.auth.plan || plan !== cached.auth.planType);
@@ -1112,8 +1131,10 @@ async function snapshot(
   let beforeEarly: AccountSnapshot | undefined;
   const flight = (async (): Promise<AccountSnapshot> => {
     const startedAt = Date.now();
+    const codexPlanSeqAtStart = state.codexUsagePlanSeq;
     let result: AccountSnapshot;
     let observedUsage = false;
+    let reusedUsageForCapacity = false;
     if (id === 'default' && !defaultAccountBound(provider)) {
       result = { auth: { authenticated: false }, at: Date.now() };
     } else {
@@ -1326,12 +1347,29 @@ async function snapshot(
         const plan = auth.plan ?? usage?.codexPlan
           ?? (earlySnapshot && eventDuringRead ? latest?.usage?.codexPlan : undefined);
         const planType = auth.planType ?? plan;
+        const eventReportedCodexPlan =
+          eventDuringRead
+          && latest?.usage?.codexUsagePlan
+          && (latest.usage.codexUsagePlanSeq ?? 0) > codexPlanSeqAtStart
+            ? latest.usage.codexUsagePlan
+            : undefined;
+        const rpcReportedCodexPlan = readSucceeded ? usage?.codexPlan : undefined;
         const preservedCodexUsagePlan = usage && 'codexUsagePlan' in usage ? usage.codexUsagePlan : undefined;
+        const preservedCodexUsagePlanSeq = usage && 'codexUsagePlanSeq' in usage ? usage.codexUsagePlanSeq : undefined;
+        const inheritedCodexUsagePlan = readSucceeded
+          ? (sameAccount(current) ? current?.usage?.codexUsagePlan : undefined)
+          : preservedCodexUsagePlan;
         const codexUsagePlan = provider === 'openai'
-          ? (eventDuringRead ? latest?.usage?.codexUsagePlan : undefined)
-            ?? (readSucceeded
-              ? usage?.codexPlan ?? (sameAccount(current) ? current?.usage?.codexUsagePlan : undefined)
-              : preservedCodexUsagePlan)
+          ? eventReportedCodexPlan ?? rpcReportedCodexPlan ?? inheritedCodexUsagePlan
+          : undefined;
+        const codexUsagePlanSeq = provider === 'openai'
+          ? eventReportedCodexPlan
+            ? latest?.usage?.codexUsagePlanSeq
+            : rpcReportedCodexPlan
+              ? ++state.codexUsagePlanSeq
+              : (readSucceeded
+                ? (sameAccount(current) ? current?.usage?.codexUsagePlanSeq : undefined)
+                : preservedCodexUsagePlanSeq)
           : undefined;
         if (earlySnapshot) {
           earlySnapshot.auth.plan = plan;
@@ -1342,7 +1380,12 @@ async function snapshot(
           ...(codexImageAuth ? { codexImageAuth } : {}),
           auth: earlySnapshot?.auth ?? { ...auth, plan, ...(provider === 'openai' ? { planType } : {}) },
           usage: provider === 'openai' && usage
-            ? { ...usage, codexPlan: planType, ...(codexUsagePlan ? { codexUsagePlan } : {}) }
+            ? {
+                ...usage,
+                codexPlan: planType,
+                ...(codexUsagePlan ? { codexUsagePlan } : {}),
+                ...(codexUsagePlanSeq !== undefined ? { codexUsagePlanSeq } : {}),
+              }
             : usage,
           ...(storedLoginResets ? { storedLoginResets } : {}),
           ...(storedLoginResetsSeq !== undefined ? { storedLoginResetsSeq } : {}),
@@ -1351,6 +1394,7 @@ async function snapshot(
             : reuseUsage || !readSucceeded ? current?.usageAt
             : eventDuringRead && usage === latest?.usage ? latest?.usageAt : Date.now(),
         };
+        reusedUsageForCapacity = reuseUsage || !readSucceeded;
         observedUsage ||= !!current?.usage && (current.auth.plan !== result.auth.plan
           || current.auth.planTier !== result.auth.planTier || current.auth.planDisplayName !== result.auth.planDisplayName
           || current.auth.planType !== result.auth.planType);
@@ -1402,7 +1446,7 @@ async function snapshot(
     if (!result.auth.authenticated && !result.unavailable && (!previous || previous.auth.authenticated)) {
       await writeStoredAccountUsage(provider, id, null, () => accountStillPresent(state, provider, id)
         && state.cache.get(key) === result).catch(() => log.warn('Account quota persistence unavailable'));
-    } else if (observedUsage) await persistUsage(state, provider, id, result);
+    } else if (observedUsage) await persistUsage(state, provider, id, result, { reusedUsage: reusedUsageForCapacity });
     if (provider === 'openai' && !result.auth.authenticated && !result.unavailable
       && (!previous || previous.auth.authenticated || previous.unavailable)) {
       await clearSignedOutCodexModels(state, id, () => state.cache.get(key) === result);

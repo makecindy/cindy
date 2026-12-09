@@ -446,27 +446,58 @@ export function resolveCapacityTurnAccount(route: CapacityTurnRoute): CapacityTu
 export function clearClaudeAccountCapacity(
   accountId: string,
   store: SubscriptionCapacityStore = defaultStore,
+  floorAtMs?: number,
 ): boolean {
-  return !isAppSessionBoundaryPending() && store.clearAccount(claudeCapacityAccountKey(accountId));
+  return !isAppSessionBoundaryPending() && store.clearAccount(claudeCapacityAccountKey(accountId), floorAtMs);
+}
+
+export function reconcileClaudeAccountCapacityPlan(
+  accountId: string,
+  snapshot: ClaudeSubscriptionUsageSnapshot | null | undefined,
+  nowMs = Date.now(),
+  store: SubscriptionCapacityStore = defaultStore,
+): boolean {
+  if (isAppSessionBoundaryPending()) return false;
+  const planTier = resolveCapacityObservedPlanTier('claude', [
+    snapshot?.planTier,
+    snapshot?.planDisplayName,
+    snapshot?.subscriptionType,
+  ]);
+  if (!planTier) return false;
+  return store.reconcilePlanTier(claudeCapacityAccountKey(accountId), planTier, nowMs);
 }
 
 export function clearCodexAccountCapacity(
   accountId: string,
   store: SubscriptionCapacityStore = defaultStore,
+  floorAtMs?: number,
 ): boolean {
-  return !isAppSessionBoundaryPending() && store.clearAccount(codexCapacityAccountKey(accountId));
+  return !isAppSessionBoundaryPending() && store.clearAccount(codexCapacityAccountKey(accountId), floorAtMs);
+}
+
+export function reconcileCodexAccountCapacityPlan(
+  accountId: string,
+  planType: string | null | undefined,
+  nowMs = Date.now(),
+  store: SubscriptionCapacityStore = defaultStore,
+): boolean {
+  if (isAppSessionBoundaryPending()) return false;
+  const planTier = resolveCapacityObservedPlanTier('codex', [planType]);
+  if (!planTier) return false;
+  return store.reconcilePlanTier(codexCapacityAccountKey(accountId), planTier, nowMs);
 }
 
 export function clearPluginEngineAccountCapacity(
   baseEngineKey: string,
   accountId: string,
   store: SubscriptionCapacityStore = defaultStore,
+  floorAtMs?: number,
 ): boolean {
   if (isAppSessionBoundaryPending()) return false;
   const scopeKey = pluginCapacityAccountKey(baseEngineKey, accountId);
   ensurePluginWindowsOwner();
   latestPluginWindowsByAccount.delete(scopeKey);
-  return store.clearAccount(scopeKey);
+  return store.clearAccount(scopeKey, floorAtMs);
 }
 
 export function reconcilePluginEngineAccountCapacityPlan(

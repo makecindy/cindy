@@ -27,6 +27,7 @@ export class SubscriptionCapacityStore {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private dirty = false;
   private listeners = new Set<() => void>();
+  private clearedFloorByAccount = new Map<string, number>();
 
   constructor(
     private readonly filePath: () => string = () =>
@@ -56,6 +57,10 @@ export class SubscriptionCapacityStore {
   observeQuota(input: ObserveCapacityQuotaInput): { sampleEmitted: boolean } {
     const target = this.filePath();
     const file = this.load(target);
+    const clearedFloor = this.clearedFloorByAccount.get(input.accountScopeKey);
+    if (clearedFloor !== undefined && Number.isFinite(input.atMs) && input.atMs < clearedFloor) {
+      return { sampleEmitted: false };
+    }
     const key = capacityRecordStorageKey(input.accountScopeKey, input.poolKey);
     const existing = file.pools[key];
     const { record, sampleEmitted } = observeCapacityQuota(existing, input);
@@ -97,6 +102,10 @@ export class SubscriptionCapacityStore {
     if (typeof planTier !== 'string' || !planTier.trim()) return false;
     const target = this.filePath();
     const file = this.load(target);
+    const clearedFloor = this.clearedFloorByAccount.get(accountScopeKey);
+    if (clearedFloor !== undefined && typeof atMs === 'number' && Number.isFinite(atMs) && atMs < clearedFloor) {
+      return false;
+    }
     const prefix = `${accountScopeKey}|`;
     let changed = false;
     let samplesCleared = false;
@@ -115,9 +124,17 @@ export class SubscriptionCapacityStore {
     return samplesCleared;
   }
 
-  clearAccount(accountScopeKey: string): boolean {
+  clearAccount(accountScopeKey: string, floorAtMs?: number): boolean {
     const target = this.filePath();
     const file = this.load(target);
+    if (typeof floorAtMs === 'number' && Number.isFinite(floorAtMs)) {
+      this.clearedFloorByAccount.set(
+        accountScopeKey,
+        Math.max(this.clearedFloorByAccount.get(accountScopeKey) ?? -Infinity, floorAtMs),
+      );
+    } else {
+      this.clearedFloorByAccount.delete(accountScopeKey);
+    }
     const prefix = `${accountScopeKey}|`;
     let removed = false;
     for (const key of Object.keys(file.pools)) {
@@ -147,6 +164,7 @@ export class SubscriptionCapacityStore {
     this.flush();
     this.cache = null;
     this.cachePath = null;
+    this.clearedFloorByAccount.clear();
   }
 
   private load(target: string): SubscriptionCapacityFile {
@@ -154,6 +172,9 @@ export class SubscriptionCapacityStore {
     if (this.cache && this.cachePath === normalizedTarget) return this.cache;
     if (this.dirty && this.cache && this.cachePath && this.cachePath !== normalizedTarget) {
       this.flush();
+    }
+    if (this.cachePath !== normalizedTarget) {
+      this.clearedFloorByAccount.clear();
     }
     this.cachePath = normalizedTarget;
     if (!normalizedTarget || !path.isAbsolute(normalizedTarget)) {

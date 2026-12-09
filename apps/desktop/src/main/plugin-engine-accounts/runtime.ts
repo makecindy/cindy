@@ -616,8 +616,14 @@ async function readStatus(
       && isDifferentPersistedPluginIdentity(poolAccount?.lastConfirmedIdentity, reportedCapacityIdentity, identity),
     );
     let capacityCleared = false;
+    let switchedAccountUsageCleared = false;
     if (!mismatch && (switchedQuotaIdentity || switchedPersistedIdentity)) {
-      capacityCleared = clearPluginEngineAccountCapacity(ref.engineKey, accountId);
+      invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
+      if (state.usage.get(key)?.usage) {
+        state.usage.delete(key);
+        switchedAccountUsageCleared = true;
+      }
+      capacityCleared = clearPluginEngineAccountCapacity(ref.engineKey, accountId, undefined, snapshot.at);
     } else {
       const capacityPlan = planForCapacity(snapshot, poolAccount);
       if (capacityPlan) {
@@ -635,7 +641,7 @@ async function readStatus(
     )
       changed(ref.engineKey);
     else {
-      if (capacityCleared) changed(ref.engineKey, 'usage');
+      if (capacityCleared || switchedAccountUsageCleared) changed(ref.engineKey, 'usage');
       if (previous && identityChanged) quotaModelsChanged();
     }
     const hadUsage = !!state.usage.get(key)?.usage;
