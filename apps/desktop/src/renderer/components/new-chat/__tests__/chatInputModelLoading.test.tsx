@@ -205,7 +205,7 @@ const props = {
 
 it.each(['untouched', 'new text', 'same text rewritten', 'duplicate revision after rewrite', 'unsaved over live record'] as const)(
   'reconciles a missed clear in the mounted input after reconnect: %s', async edit => {
-    const key = 'reconnected-local-draft';
+    const key = 'reconnected-local-draft-' + edit.replaceAll(' ', '-');
     const previousOwner = getDataOwnerGeneration();
     type State = import('@cindy/maker-shared/host-event-stream').HostConnectionState;
     const listeners = new Set<(state: State) => void>();
@@ -264,10 +264,13 @@ it.each(['untouched', 'new text', 'same text rewritten', 'duplicate revision aft
       const expected = edit === 'untouched' ? '' : rewritten ? 'old' : 'new';
       expect(h.editor!.getText()).toBe(expected);
       expect(list).toHaveBeenCalledTimes(2);
-      if (edit === 'untouched') expect(mutate).not.toHaveBeenCalled();
-      else if (edit !== 'unsaved over live record') expect(mutate).toHaveBeenLastCalledWith(expect.objectContaining({
-        op: 'setText', sessionKey: key, text: expected, baseRevision: 2,
-      }));
+      if (edit !== 'unsaved over live record') {
+        expect(mutate).not.toHaveBeenCalled();
+        cleanup();
+        await act(async () => { resetComposerDraftSyncForTest(); setComposerDraftOwner('local-draft-reconnect'); });
+        render(<ChatInput {...props} sessionId={key} draftKey={key} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+        expect(h.editor!.getText()).toBe(expected);
+      }
     } finally {
       cleanup();
       resetComposerDraftSyncForTest();

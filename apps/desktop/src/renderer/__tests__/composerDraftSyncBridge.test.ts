@@ -361,7 +361,7 @@ describe('composerDraftSyncBridge', () => {
     reopened.resetForTest();
   });
 
-  it.each([null, 4, 5])('only saves an explicit staged edit if the captured live revision is still current (%s)', async reconnectedRevision => {
+  it.each([null, 4, 5, 'unchanged'] as const)('only saves changed staged text against the captured live revision (%s)', async reconnectedRevision => {
     const key = 'local-staged-edit', notify = observeHostConnection(), now = Date.now();
     const staged = plainTextToComposerDocument('staged')!;
     expect(writePersistedLocalComposerDraftReplay(currentOwnerPrefix(), currentOwnerPrefix() + key, {
@@ -374,16 +374,16 @@ describe('composerDraftSyncBridge', () => {
     expect(activeText.get(key)).toEqual(staged);
     await bridge.pushText(key, staged);
     expect(localMutate).not.toHaveBeenCalled();
-    const explicit = plainTextToComposerDocument('explicit');
+    const explicit = plainTextToComposerDocument(reconnectedRevision === 'unchanged' ? host.text : 'explicit');
     bridge.markLocalTextEdit(key);
     activeText.set(key, explicit);
-    if (reconnectedRevision !== null) {
+    if (typeof reconnectedRevision === 'number') {
       localList.mockResolvedValue({ drafts: [{ ...host, revision: reconnectedRevision }], revision: reconnectedRevision });
       notify({ status: 'connected', connection: 2, recovery: 1 });
       await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
     }
     await bridge.pushText(key, explicit);
-    if (reconnectedRevision === 5) expect(localMutate).not.toHaveBeenCalled();
+    if (reconnectedRevision === 5 || reconnectedRevision === 'unchanged') expect(localMutate).not.toHaveBeenCalled();
     else expect(localMutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'explicit', baseRevision: 4 }));
     bridge.resetForTest();
   });

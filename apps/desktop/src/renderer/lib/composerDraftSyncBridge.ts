@@ -1469,6 +1469,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (pendingReplay) {
         const edit = pendingReplay.explicitEdit;
         if (editRoutes.get(key) !== route || !localTextEditedAt.has(key)) return;
+        if (lastSyncedTextByKey.get(key) === plain && lastSyncedRichByKey.get(key) === richKey) {
+          confirmLocalText(key);
+          return;
+        }
         if (textDoc && plain.trim()) retainLocalTextReplay(key, pendingReplay, textDoc, updatedAt);
         if (!edit || edit.route !== route) return;
         pendingReplay.explicitEdit = undefined;
