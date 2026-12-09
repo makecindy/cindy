@@ -324,7 +324,8 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:agent:status',
     webPath: 'maker.agent.getStatus',
     hostPath: '/api/agents/status',
-    body: ([agentKind]) => ({ agentKind }),
+    body: ([agentKind, options]) => (options && typeof options === 'object' && (options as { binaryOnly?: unknown }).binaryOnly === true
+      ? { agentKind, binaryOnly: true } : { agentKind }),
   },
   {
     desktopChannel: 'maker:auth:trigger-login',

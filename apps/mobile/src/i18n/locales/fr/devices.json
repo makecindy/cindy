@@ -140,7 +140,7 @@
       "confirm": {
         "title": "Mettre à jour Cindy sur « {{name}} » ?",
         "description": "Cindy passera de {{from}} à {{to}} et redémarrera sur cet appareil. La connexion à distance sera brièvement interrompue.",
-        "busyWarning": "Les tâches en cours ou en arrière-plan sur cet appareil seront interrompues par le redémarrage.",
+        "busyWarning": "Des tâches ou travaux en arrière-plan sont en cours sur cet appareil. Les tâches de conversation admissibles reprendront automatiquement après le redémarrage, tandis que les commandes en arrière-plan et générations en cours seront arrêtées.",
         "linuxPermissionHint": "Les installations Linux gérées peuvent demander un mot de passe système sur l’ordinateur cible.",
         "windowsPermissionHint": "Les installations dans un dossier protégé peuvent demander une autorisation système sur l’ordinateur cible.",
         "action": "Mettre à jour"

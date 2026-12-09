@@ -18,10 +18,20 @@ export type DeviceLinkCommittedSettings =
     readonly ownerId: string;
     readonly profileKey: string;
     readonly disabledControlDeviceIds: readonly string[];
+    readonly evidence?: DeviceLinkRevocationEvidence;
   }
   | { readonly status: 'unavailable' };
 
-export type DeviceLinkRevocationUnknownReason = 'settings-unavailable' | 'owner-changed' | 'profile-changed' | 'evidence-unavailable';
+export const DEVICE_LINK_REVOCATION_COUNTS_V1 = 'revocation-counts-v1';
+
+export interface DeviceLinkRevocationEvidence {
+  readonly format: unknown;
+  readonly counts: unknown;
+}
+
+export type DeviceLinkCloseEpochs = ReadonlyMap<string, number>;
+
+export type DeviceLinkRevocationUnknownReason = 'settings-unavailable' | 'owner-changed' | 'profile-changed' | 'evidence-unavailable' | 'evidence-invalid';
 
 export type DeviceLinkRevocationCapture =
   | { readonly state: 'closed'; readonly target: DeviceLinkReadTarget; readonly closedBy: DeviceLinkSettingTarget }
@@ -103,10 +113,38 @@ function closedBy(target: DeviceLinkReadTarget, disabled: readonly string[]): De
   return disabled.includes(SHARE_SETTING_PREFIX + target[1]) ? ['share', target[1]] : null;
 }
 
+function evidenceTargets(target: DeviceLinkReadTarget): readonly DeviceLinkRevocationTarget[] {
+  return target[0] === 'device'
+    ? [['owner'], target]
+    : [['owner'], ['device', target[2]], ['share', target[1]]];
+}
+
+function revocationStamp(
+  target: DeviceLinkReadTarget,
+  evidence: DeviceLinkRevocationEvidence | undefined,
+  closeEpochs: DeviceLinkCloseEpochs,
+  scope: DeviceLinkRevocationScope,
+): string | DeviceLinkRevocationUnknownReason {
+  if (evidence?.format !== DEVICE_LINK_REVOCATION_COUNTS_V1) return 'evidence-unavailable';
+  const counts = evidence.counts;
+  if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return 'evidence-invalid';
+  const values: number[] = [];
+  for (const key of evidenceTargets(target).map(deviceLinkRevocationKey)) {
+    const value = Object.hasOwn(counts, key) ? (counts as Record<string, unknown>)[key] : 0;
+    if (!Number.isSafeInteger(value) || (value as number) < 0) return 'evidence-invalid';
+    values.push(value as number);
+  }
+  if (target[0] === 'share-peer') values.push(closeEpochs.get(deviceLinkRevocationKey(target)) ?? 0);
+  return JSON.stringify([scope.ownerId, scope.profileKey, target, values]);
+}
+
+const NO_CLOSE_EPOCHS: DeviceLinkCloseEpochs = new Map();
+
 export function captureRevocation(
   target: DeviceLinkReadTarget,
   settings: DeviceLinkCommittedSettings,
   scope: DeviceLinkRevocationScope,
+  closeEpochs: DeviceLinkCloseEpochs = NO_CLOSE_EPOCHS,
 ): DeviceLinkRevocationCapture {
   if (target[0] === 'device') requireId(target[1]);
   else shareHostRevocationTarget({ shareId: target[1], hostDeviceId: target[2] });
@@ -115,15 +153,17 @@ export function captureRevocation(
   if (settings.profileKey !== scope.profileKey) return { state: 'unknown', target, reason: 'profile-changed' };
   const closed = closedBy(target, settings.disabledControlDeviceIds);
   if (closed) return { state: 'closed', target, closedBy: closed };
-  return { state: 'unknown', target, reason: 'evidence-unavailable' };
+  const stamp = revocationStamp(target, settings.evidence, closeEpochs, scope);
+  return stamp.startsWith('[') ? { state: 'current', target, stamp } : { state: 'unknown', target, reason: stamp as DeviceLinkRevocationUnknownReason };
 }
 
 export function assertRevocationCurrent(
   capture: DeviceLinkRevocationCapture,
   settings: DeviceLinkCommittedSettings,
   scope: DeviceLinkRevocationScope,
+  closeEpochs: DeviceLinkCloseEpochs = NO_CLOSE_EPOCHS,
 ): void {
-  const fresh = captureRevocation(capture.target, settings, scope);
+  const fresh = captureRevocation(capture.target, settings, scope, closeEpochs);
   if (capture.state !== 'current') throw new DeviceLinkRevocationError(fresh.state === 'closed' ? fresh : capture);
   if (fresh.state !== 'current' || fresh.stamp !== capture.stamp) throw new DeviceLinkRevocationError(fresh);
 }

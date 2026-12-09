@@ -1726,6 +1726,17 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(await harness.storage.hasRunningRuns('sch-x')).toBe(true);
       expect(await harness.storage.hasRunningRuns('sch-y')).toBe(false);
       expect(await harness.storage.hasRunningRuns()).toBe(true);
+      expect(await harness.storage.listRunningRunSessionIds()).toEqual([null]);
+      harness.sqlite.prepare("INSERT INTO sessions (id, title) VALUES ('sched-sess', 'scheduled')").run();
+      await harness.storage.insertRun({
+        id: 'run-session',
+        scheduleId: 'sch-y',
+        sessionId: 'sched-sess',
+        firedAt: now - 10_000,
+        status: 'running',
+        heartbeatAt: now,
+      });
+      expect((await harness.storage.listRunningRunSessionIds()).sort()).toEqual(['sched-sess', null].sort());
     } finally {
       harness.close();
     }
