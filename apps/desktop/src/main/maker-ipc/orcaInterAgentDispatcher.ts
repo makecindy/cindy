@@ -4,6 +4,11 @@ import { createQueuedAcceptedCallbacks } from './queuedAcceptedCallbacks.js';
 import {
   formatAgentMessage,
   formatOrcaCommunicationMessage,
+  formatOrcaReportNotice,
+  normalizeOrcaReportOutcome,
+  normalizeOrcaReportSummary,
+  shouldSendOrcaReportNotice,
+  type OrcaReportOutcome,
 } from '@cindy/orca-workflow';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
 import { restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
@@ -71,6 +76,8 @@ export interface DispatchOrcaInterAgentMessageParams {
   delivery?: 'queue' | 'steer';
   silent?: boolean;
   imagePaths?: string[];
+  reportSummary?: string;
+  reportOutcome?: OrcaReportOutcome;
   onReserved?: () => void;
   beforeReserve?: () => Promise<void>;
   onAccepted?: () => void | Promise<void>;
@@ -328,9 +335,19 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     let workerRolePromise: Promise<string | undefined> | undefined;
     const resolveRole = (): Promise<string | undefined> =>
       (workerRolePromise ??= resolveOrcaWorkerRole(deps, params));
+    const reportSummary = normalizeOrcaReportSummary(params.reportSummary);
+    const reportOutcome = normalizeOrcaReportOutcome(params.reportOutcome);
     const buildAgentMessageText = async (): Promise<string> => params.hostContinuation
       ? params.rawContent
-      : formatAgentMessage(params.source, params.rawContent, params.workerId, await resolveRole());
+      : formatOrcaAgentText({
+          source: params.source,
+          rawContent: params.rawContent,
+          reportId: clientId,
+          workerId: params.workerId,
+          workerRole: await resolveRole(),
+          summary: reportSummary,
+          outcome: reportOutcome,
+        });
     const persistedContent = params.hostContinuation
       ? params.rawContent
       : formatOrcaCommunicationMessage(params.source, params.rawContent);
@@ -467,6 +484,8 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         ...(senderSessionId ? { senderSessionId } : {}),
         ...(senderMessageClientId ? { senderMessageClientId } : {}),
         ...(params.autoBridge ? { autoBridge: true } : {}),
+        ...(params.source === 'worker' && reportSummary ? { reportSummary } : {}),
+        ...(params.source === 'worker' && reportOutcome ? { reportOutcome } : {}),
       };
     };
     let steerFallbackReason: OrcaSteerFallbackReason | undefined;
@@ -807,9 +826,19 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     const senderMessageClientId = senderSessionId
       ? await resolveOrcaSenderMessageClientId(deps, senderSessionId, params.senderMessageClientId)
       : undefined;
+    const reportSummary = normalizeOrcaReportSummary(params.reportSummary);
+    const reportOutcome = normalizeOrcaReportOutcome(params.reportOutcome);
     const queued = buildQueuedOrcaInterAgentMessage({
       clientId,
-      agentMessageText: formatAgentMessage(params.source, params.rawContent, params.workerId, workerRole),
+      agentMessageText: formatOrcaAgentText({
+        source: params.source,
+        rawContent: params.rawContent,
+        reportId: clientId,
+        workerId: params.workerId,
+        workerRole,
+        summary: reportSummary,
+        outcome: reportOutcome,
+      }),
       persistedContent: formatOrcaCommunicationMessage(params.source, params.rawContent),
       origin: {
         kind: 'orca',
@@ -817,6 +846,8 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         displayText: params.rawContent,
         ...(senderSessionId ? { senderSessionId } : {}),
         ...(senderMessageClientId ? { senderMessageClientId } : {}),
+        ...(params.source === 'worker' && reportSummary ? { reportSummary } : {}),
+        ...(params.source === 'worker' && reportOutcome ? { reportOutcome } : {}),
       },
       createOpts,
     });
@@ -1053,7 +1084,14 @@ export function rebuildQueuedOrcaWorkerMessage(
   workerId: string,
   workerRole?: string,
 ): AgentInputQueuedMessage {
-  const agentMessageText = formatAgentMessage('worker', rawContent, workerId, workerRole);
+  const agentMessageText = formatOrcaAgentText({
+    source: 'worker',
+    rawContent,
+    reportId: entry.clientId,
+    workerId,
+    workerRole,
+    outcome: entry.origin?.kind === 'orca' ? normalizeOrcaReportOutcome(entry.origin.reportOutcome) : undefined,
+  });
   const persistedContent = formatOrcaCommunicationMessage('worker', rawContent);
   return {
     ...entry,
@@ -1064,9 +1102,36 @@ export function rebuildQueuedOrcaWorkerMessage(
       content: persistedContent,
     },
     ...(entry.origin?.kind === 'orca'
-      ? { origin: { ...entry.origin, displayText: rawContent } }
+      ? { origin: { ...withoutReportSummary(entry.origin), displayText: rawContent } }
       : {}),
   };
+}
+
+function withoutReportSummary<T extends { reportSummary?: string }>(origin: T): Omit<T, 'reportSummary'> {
+  const { reportSummary: _summary, ...rest } = origin;
+  return rest;
+}
+
+export function formatOrcaAgentText(params: {
+  source: OrcaInterAgentMessageSource;
+  rawContent: string;
+  reportId: string;
+  workerId?: string;
+  workerRole?: string;
+  summary?: string;
+  outcome?: OrcaReportOutcome;
+}): string {
+  if (params.source === 'worker' && shouldSendOrcaReportNotice(params.rawContent)) {
+    return formatOrcaReportNotice({
+      rawContent: params.rawContent,
+      reportId: params.reportId,
+      ...(params.workerId ? { workerId: params.workerId } : {}),
+      ...(params.workerRole ? { workerRole: params.workerRole } : {}),
+      ...(params.summary ? { summary: params.summary } : {}),
+      ...(params.outcome ? { outcome: params.outcome } : {}),
+    });
+  }
+  return formatAgentMessage(params.source, params.rawContent, params.workerId, params.workerRole);
 }
 
 function buildQueuedOrcaInterAgentMessage(params: {

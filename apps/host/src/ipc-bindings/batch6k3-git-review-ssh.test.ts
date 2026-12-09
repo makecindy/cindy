@@ -16,7 +16,7 @@ import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessio
 import { readDiffs } from '../../../desktop/src/main/git-review/diffReader.ts';
 import {
   readReviewBranchDiff, readReviewCommitDiff, readReviewCommits, readReviewData, readReviewFileDiff,
-  readReviewImagePreview, readReviewMarkdownPreview, readReviewSummary,
+  readReviewImagePreview, readReviewMarkdownPreview, readReviewSummary, resolveReviewOpenTarget,
 } from '../../../desktop/src/main/git-review/readCore.ts';
 import { defaultScopeResolverDeps, resolveReviewScope } from '../../../desktop/src/main/git-review/scopeResolver.ts';
 import {
@@ -415,6 +415,26 @@ test('a connection replaced or an account changed while a dispatched command run
   }
   f.fake.state.afterExec = undefined;
   assert.equal((await f.read('git-review:summary', { sessionId: 'session-ssh' })).disabledReason, null);
+});
+
+test('open-target refuses an SSH session like the direct reader, before any dial or remote command', async t => {
+  const f = await fixture(t);
+  const direct = await f.direct('session-ssh', () => resolveReviewOpenTarget('session-ssh', 'tracked.txt', f.gitOnly))
+    .catch((error: Error) => error.message);
+  assert.match(String(direct), /^\[PRECONDITION_FAILED\] Opening files is unavailable for SSH workspace review/);
+  for (const failure of [null, 'SSH_HOST_UNVERIFIED']) {
+    f.fake.state.failure = failure;
+    const dials = f.fake.state.dials;
+    const execs = f.fake.state.execs.length;
+    const body = await f.call('git-review:open-target', { sessionId: 'session-ssh', path: 'tracked.txt' });
+    assert.equal(body.error?.code, 'PRECONDITION_FAILED', JSON.stringify(body));
+    assert.match(body.error!.message, /Opening files is unavailable for SSH workspace review/);
+    assert.doesNotMatch(JSON.stringify(body), /remote-repo|ssh-fixture/);
+    assert.equal(f.fake.state.dials, dials);
+    assert.equal(f.fake.state.execs.length, execs);
+  }
+  f.fake.state.failure = null;
+  assert.equal(f.fake.state.interactiveDials, 0);
 });
 
 test('the SSH read shares the request budget and stops issuing commands once the request is cancelled', async t => {

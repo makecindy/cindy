@@ -1,5 +1,6 @@
 {
   "picker": {
+    "windowUnverified": "上下文視窗未驗",
     "nativePermissions": "本機應用 · 全權存取",
     "clientPermissions": "本機應用 · 惟應用工具",
     "adjust": "調校",

@@ -128,6 +128,7 @@ export interface RunModelGroupBeforeSendPorts {
     commitLocalRoute?(): void;
   }): Promise<{ switched: boolean }>;
   pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
+  releaseLocalProviderGroup?(sessionId: string, providerId: string): Promise<void> | void;
   writeSwitchNote?(sessionId: string, note: ModelGroupRouteNote, clientId: string): Promise<void>;
   describeCause?(cause: ModelGroupTurnDecisionSwitch['cause']): string;
   runAsOwner?<T>(work: () => Promise<T>): Promise<T>;
@@ -421,6 +422,9 @@ export async function runModelGroupBeforeSend(
           switched = true;
           committedModel = sameRes.effectiveModelId ?? committedModel;
           if (sameRes.effectiveProviderId) committedProviderId = sameRes.effectiveProviderId;
+          if (!switchDecision.target.agentDeviceId) {
+            await ports.releaseLocalProviderGroup?.(sessionId, committedProviderId);
+          }
         }
       } else {
         const crossRes = await ports.performCrossSwitch({

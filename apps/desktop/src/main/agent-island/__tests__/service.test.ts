@@ -8805,4 +8805,238 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
     expect(service.getTaskOverview().map((s) => s.sessionId)).toEqual(['new-pinned-child']);
     expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toEqual(['new-pinned-child']);
   }, 20_000);
+
+  it('keeps brand-new task-created local tasks visible on the island when awaiting permission or errored under hideTaskCreated', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const published: AgentIslandDisplayState[] = [];
+    const readSessionSidebarFacts = vi.fn(async () => ({
+      source: 'desktop',
+      title: 'Child task',
+      pinnedAt: null,
+      hasCreatedBySession: true,
+      workingDir: '/repo',
+      projectDir: '/repo',
+      companionRole: null,
+    }));
+
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      readSessionSidebarFacts,
+      nativeHost: {
+        failed: false,
+        headless: false,
+        publish: (display) => {
+          published.push(display);
+          return true;
+        },
+        playSound: () => true,
+        suspend: () => undefined,
+      },
+    });
+    service.setEnabled(true);
+    service.setSidebarVisibility({
+      hiddenSessionIds: [],
+      knownSessionIds: [],
+      fallbackRules: { hideAutomations: false, hideIm: false, hideTaskCreated: true, hideTeammates: false },
+    });
+
+    service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, {
+      type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
+    });
+    service.handleAgentEvent({ sessionId: 'child-err', agentKind: 'codex' }, {
+      type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
+    });
+    service.handleAgentEvent({ sessionId: 'child-done', agentKind: 'codex' }, {
+      type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    handleInteractionRequestForTest(service, { sessionId: 'child-perm', agentKind: 'codex' }, {
+      requestId: 'req-perm-1',
+      kind: 'permission',
+      toolName: 'Bash',
+      input: { command: 'rm -rf tmp' },
+    });
+    service.handleAgentEvent({ sessionId: 'child-err', agentKind: 'codex' }, {
+      type: 'error',
+      source: 'codex',
+      data: { message: 'model unavailable' },
+    });
+    service.handleAgentEvent({ sessionId: 'child-done', agentKind: 'codex' }, doneEvent());
+
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId).sort()).toEqual([
+      'child-err',
+      'child-perm',
+    ]);
+    expect(service.getTaskOverview().map((s) => s.sessionId).sort()).toEqual([
+      'child-err',
+      'child-perm',
+    ]);
+  }, 20_000);
+
+  it('reveals and plays sound immediately when an already-hidden task-created session enters permission, plugin_setup, input_handoff, or error even with main window closed', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const published: AgentIslandDisplayState[] = [];
+    const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: {
+        failed: false,
+        headless: false,
+        publish: (display) => {
+          published.push(display);
+          return true;
+        },
+        playSound,
+        suspend: () => undefined,
+      },
+    });
+    service.setEnabled(true);
+    service.setSoundSettings({
+      enabled: true,
+      sounds: {
+        ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
+        attention: customSound('attention.wav'),
+        error: customSound('error.wav'),
+        complete: customSound('complete.wav'),
+      },
+    });
+    service.setSidebarVisibility({
+      hiddenSessionIds: ['child-perm', 'child-plugin', 'child-handoff', 'child-err', 'auto-child'],
+      knownSessionIds: ['child-perm', 'child-plugin', 'child-handoff', 'child-err', 'auto-child'],
+      taskCreatedOnlyHiddenSessionIds: ['child-perm', 'child-plugin', 'child-handoff', 'child-err'],
+      fallbackRules: { hideAutomations: true, hideIm: false, hideTaskCreated: true, hideTeammates: false },
+    });
+
+    for (const id of ['child-perm', 'child-plugin', 'child-handoff', 'child-err', 'auto-child']) {
+      service.handleAgentEvent({ sessionId: id, agentKind: 'codex' }, {
+        type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
+      });
+    }
+    playSound.mockClear();
+
+    handleInteractionRequestForTest(service, { sessionId: 'auto-child', agentKind: 'codex' }, {
+      requestId: 'req-auto',
+      kind: 'permission',
+      toolName: 'Bash',
+      input: { command: 'echo auto' },
+    });
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('auto-child');
+    expect(playSound).not.toHaveBeenCalled();
+
+    handleInteractionRequestForTest(service, { sessionId: 'child-perm', agentKind: 'codex' }, {
+      requestId: 'req-child-perm',
+      kind: 'permission',
+      toolName: 'Bash',
+      input: { command: 'rm -rf tmp' },
+    });
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-perm');
+    expect(playSound).toHaveBeenCalledWith(customSound('attention.wav'));
+
+    service.handlePluginSetupInteraction('child-plugin', 'req-plugin', 'Configure plugin', 'plugin_setup');
+    service.handlePluginSetupInteraction('child-handoff', 'req-handoff', 'Need user input', 'input_handoff');
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-plugin');
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-handoff');
+
+    playSound.mockClear();
+    service.handleAgentEvent({ sessionId: 'child-err', agentKind: 'codex' }, {
+      type: 'error',
+      source: 'codex',
+      data: { message: 'upstream failed' },
+    });
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-err');
+    expect(playSound).toHaveBeenCalledWith(customSound('error.wav'));
+
+    playSound.mockClear();
+    service.handleInteractionDismissed('child-perm', 'req-child-perm');
+    service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, doneEvent());
+    expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('child-perm');
+    expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+  }, 20_000);
+
+  it('re-hides a task-created session after approval and completion even if renderer pushed a snapshot during wait and main window stays open or closes', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    for (const closeMainWindowBeforeApproval of [false, true]) {
+      const published: AgentIslandDisplayState[] = [];
+      const playSound = vi.fn<(sound: AgentIslandSoundChoice) => boolean>(() => true);
+      let mainWindow: BrowserWindow | null = {
+        webContents: { send: vi.fn() },
+        isDestroyed: () => false,
+        isFocused: () => false,
+        isVisible: () => true,
+      } as unknown as BrowserWindow;
+      const service = new AgentIslandService({
+        getMainWindow: () => mainWindow,
+        nativeHost: {
+          failed: false,
+          headless: false,
+          publish: (display) => {
+            published.push(display);
+            return true;
+          },
+          playSound,
+          suspend: () => undefined,
+        },
+      });
+      service.setEnabled(true);
+      service.setSoundSettings({
+        enabled: true,
+        sounds: {
+          ...DEFAULT_AGENT_ISLAND_SOUND_SETTINGS.sounds,
+          attention: customSound('attention.wav'),
+          complete: customSound('complete.wav'),
+        },
+      });
+      service.setSidebarVisibility({
+        hiddenSessionIds: ['child-perm'],
+        knownSessionIds: ['child-perm'],
+        taskCreatedOnlyHiddenSessionIds: ['child-perm'],
+        fallbackRules: { hideAutomations: false, hideIm: false, hideTaskCreated: true, hideTeammates: false },
+      });
+
+      service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, {
+        type: 'status', source: 'codex', data: { isRunning: true, status: 'Running' },
+      });
+      playSound.mockClear();
+
+      handleInteractionRequestForTest(service, { sessionId: 'child-perm', agentKind: 'codex' }, {
+        requestId: 'req-child-perm',
+        kind: 'permission',
+        toolName: 'Bash',
+        input: { command: 'ls' },
+      });
+      expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-perm');
+      expect(playSound).toHaveBeenCalledWith(customSound('attention.wav'));
+
+      playSound.mockClear();
+      service.setSidebarVisibility({
+        hiddenSessionIds: ['child-perm', 'other-child'],
+        knownSessionIds: ['child-perm', 'other-child'],
+        taskCreatedOnlyHiddenSessionIds: ['child-perm', 'other-child'],
+        fallbackRules: { hideAutomations: false, hideIm: false, hideTaskCreated: true, hideTeammates: false },
+      });
+      expect(published.at(-1)?.sessions.map((s) => s.sessionId)).toContain('child-perm');
+      expect(playSound).not.toHaveBeenCalled();
+
+      if (closeMainWindowBeforeApproval) {
+        mainWindow = null;
+      }
+
+      service.handleInteractionDismissed('child-perm', 'req-child-perm');
+      service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, doneEvent());
+      expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('child-perm');
+      expect(published.at(-1)?.displaySurface).not.toBe('completionCard');
+      expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+
+      playSound.mockClear();
+      service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, {
+        type: 'status', source: 'codex', data: { isRunning: true, status: 'Running next turn' },
+      });
+      service.handleAgentEvent({ sessionId: 'child-perm', agentKind: 'codex' }, doneEvent());
+      expect(published.at(-1)?.sessions.map((s) => s.sessionId)).not.toContain('child-perm');
+      expect(published.at(-1)?.displaySurface).not.toBe('completionCard');
+      expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
+    }
+  }, 20_000);
 });
