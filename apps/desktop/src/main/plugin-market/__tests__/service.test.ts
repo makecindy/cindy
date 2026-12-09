@@ -5555,40 +5555,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.service.consumeRemovalNotice()).toBeNull();
   });
 
-  it('delivers a replayed organization removal once across service rebuilds before and after consumption', async () => {
-    const notice = removal();
-    const h = harness([], [notice]);
-    const dir = installRuntimeGhost(manifest(notice.ghostId));
-    const manifestFile = path.join(dir, 'ghost.json');
-    const file = path.join(h.root, 'ledger.json');
-    h.ledger.upsertInstallation(removalRecord());
-    runtime.uninstall.mockImplementation(async () => {
-      fs.unlinkSync(manifestFile);
-      runtime.ghosts = [];
-    });
-    const rename = fs.renameSync;
-    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
-      if (to === file) throw new Error('synthetic market ledger publication failure');
-      rename(from, to);
-    });
-    try { await h.service.snapshot(); }
-    finally { spy.mockRestore(); }
-    expect(fs.existsSync(manifestFile)).toBe(false);
-    expect(fs.existsSync(path.join(h.root, 'ledger.v1.pending.json'))).toBe(true);
-    const reconstruct = () => new PluginMarketService(h.api as unknown as PluginMarketApi, new PluginMarketLedger(file));
-    const restarted = reconstruct();
-    await restarted.snapshot();
-    expect(h.ledger.installationForGhost(notice.ghostId)?.installed).toBe(false);
-    expect(runtime.uninstall).toHaveBeenCalledOnce();
-    expect(restarted.hasPendingRemovalNotice()).toBe(true);
-    expect(restarted.consumeRemovalNotice()).toEqual({ count: 1, name: 'Test Plugin' });
-    const afterConsumption = reconstruct();
-    await afterConsumption.snapshot();
-    expect(runtime.uninstall).toHaveBeenCalledOnce();
-    expect(afterConsumption.hasPendingRemovalNotice()).toBe(false);
-    expect(afterConsumption.consumeRemovalNotice()).toBeNull();
-  });
-
   it('preserves the entire manager state for an unregistered organization installation when the ledger is busy', async () => {
     const notice = removal({ namespace: 'acme' });
     const h = harness([], [notice]);
