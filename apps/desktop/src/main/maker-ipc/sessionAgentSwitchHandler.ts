@@ -925,7 +925,7 @@ export async function performSessionAgentSwitch(
         ...(confirmedContextWindow !== undefined ? { confirmedContextWindow } : {}),
         ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
         ...(params.configStaged === true ? { configStaged: true } : {}),
-      ...(params.preserveScheduledBaseline === true ? { preserveScheduledBaseline: true } : {}),
+        ...(params.preserveScheduledBaseline === true ? { preserveScheduledBaseline: true } : {}),
       }, params.applyNow === true, params.assertSelectionCurrent, params.beforeMutation);
       // 组选回当前位置并且模型应用真正成功(非 deferred/superseded)时才持久化新绑定；
       // 没落地的调用不应该殊到已纳入组(chatgpt-codex-connector P2, PR #5792 review)。
@@ -1338,7 +1338,7 @@ export async function performSessionAgentSwitch(
               deps.pendingSwitches?.set(sessionId, {
                 ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
                 ...(params.configStaged === true ? { configStaged: true } : {}),
-      ...(params.preserveScheduledBaseline === true ? { preserveScheduledBaseline: true } : {}),
+                ...(params.preserveScheduledBaseline === true ? { preserveScheduledBaseline: true } : {}),
                 targetAgentKind,
                 model,
                 providerId: normalizedProviderId,
@@ -1364,7 +1364,7 @@ export async function performSessionAgentSwitch(
             deps.pendingSwitches?.set(sessionId, {
               ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
               ...(params.configStaged === true ? { configStaged: true } : {}),
-      ...(params.preserveScheduledBaseline === true ? { preserveScheduledBaseline: true } : {}),
+              ...(params.preserveScheduledBaseline === true ? { preserveScheduledBaseline: true } : {}),
               targetAgentKind,
               model,
               providerId: normalizedProviderId,
