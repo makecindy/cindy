@@ -46,7 +46,9 @@ import {
 import { createHostCompanionEntry } from './agent/companion-entry.js';
 import { createHostRelaunchActivity } from './relaunch-activity.js';
 import { describeRelaunchTurns } from '../../desktop/src/main/relaunchTurnFacts.js';
-import { listActiveClaudeBackgroundActivitySessions } from '../../desktop/src/main/maker-host/claude-session-background-activity.js';
+import {
+  clearClaudeSessionBackgroundActivity, getClaudeSessionBackgroundActivity, listActiveClaudeBackgroundActivitySessions,
+} from '../../desktop/src/main/maker-host/claude-session-background-activity.js';
 import { hasActivePiSubagentRuns, hasActivePiSubagentRunsSync } from '@cindy/maker-core/pi-subagent-runs';
 import { createHostGroupEntry } from './agent/group-entry.js';
 import { readHostCompanionDirectory } from './agent/companion-directory.js';
@@ -249,6 +251,7 @@ import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime, startupResumeGoalPorts } from './agent/goal-runtime.js';
 import { BUILTIN_API_KEY_SILENT_CHANNELS } from './ipc-bindings/builtin-api-key.js';
 import { connectAssembledGitWatch, resumeAssembledGitWatches } from './assembly/git-github.js';
+import { workerChangeOwner } from './agent/orcaWorkerIndex.js';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
 import { assembleWindowTerminal } from './assembly/window-terminal.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
@@ -408,6 +411,7 @@ import { createInteractionBroker } from './agent/interactions.mjs';
 import { messageToCamel, sessionToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { readHostSessionList, readHostSession } from './session-reads.js';
 import { createHostMessageStore, createHostMessageRecovery } from './message-store.js';
+import { hostReviewPdf } from './assembly/review/pdf.js';
 import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
@@ -418,6 +422,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
 import { captureHostTaskWriteAdmission, createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
 import { setBotSkillMigrationWriteAdmission } from '../../desktop/src/main/maker-ipc/botSkillMigrationAdmission.js';
+import { createHostSessionStop } from './assembly/maker-session-stop.js';
 import { createHostAutoTitle } from './agent/auto-title.ts';
 import { createHostModelGroups } from './agent/model-groups.ts';
 import { installTaskTitleWriter } from '../../desktop/src/main/maker-ipc/createdTaskTitles.js';
@@ -1426,9 +1431,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         return deviceLink.invokeOrcaWorkerBridge(peer, args);
       },
     }),
-    broadcastWorkerChanged: leadSessionId => eventHub.publish({
-      type: 'orca_worker_changed', sessionId: leadSessionId, leadSessionId,
-    }),
   });
   setSessionSenderAnchorCandidateReader(id => [
     ...inputQueue.activeInputClientIds(id).slice(-1),
@@ -1986,7 +1988,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
       selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
-      feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly, id => taskRestore.restoreArchivedSessionForSend(id)),
+      feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly),
       isCurrent: telegramCurrent,
       taskDefaults: { owner: getActiveDataOwnerPushStamp, read: (signal, register) => platformClient?.readImTaskDefaults(signal, register) },
       onStatusInvalidated: provider => {
@@ -2016,7 +2018,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),
         createDraft: draft => telegramStorage.create(draft),
         touchUserSendInDb: touchUserSend,
-        restoreArchivedSession: taskRestore.restoreArchivedSessionForSend,
         isBusyForArchive: isHostTaskBusyForArchive,
         readHiddenProjects: () => currentProfileSettings().sidebar.hiddenProjectKeys,
         worktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir),
@@ -2157,6 +2158,9 @@ const interactions = {
     plugins?.authorization.bridge.cleanupForSession(id, 'session_aborted');
   },
 };
+const hostHasPendingInteraction = (id: string) => interactionBroker.hasPending(id)
+  || fileConfirmation.pendingSnapshots(id).length > 0
+  || (plugins?.authorization.bridge.pendingSnapshots(id).length ?? 0) > 0;
 const insertSessionMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot,
   publish: (event: unknown) => {
     eventHub.publish(event);
@@ -2931,6 +2935,48 @@ const taskWriteAdmission = {
 const skillhubMarketFetch = createSkillhubMarketFetcher(serverApi, () =>
   readAuthEndpoints(account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion()).cindySkillHubApiBaseUrl);
 setBotSkillMigrationWriteAdmission(() => captureHostTaskWriteAdmission(taskWriteAdmission));
+const hostSessionStop = createHostSessionStop({
+  admission: taskWriteAdmission,
+  maker: () => agentGraph?.maker,
+  queue: {
+    abortSession: (id, assertAuthority) => inputQueue.abortSession(id, assertAuthority),
+    hasRunningTurns: () => inputQueue.hasRunningTurns(),
+    isTurnRunning: id => inputQueue.isTurnRunning(id),
+    isTurnRecovering: id => inputQueue.isTurnRecovering(id),
+    isTurnSettling: id => inputQueue.isTurnSettling(id),
+    isTurnContinuationPending: id => inputQueue.isTurnContinuationPending(id),
+    hasPendingQueuedWork: id => inputQueue.hasPendingQueuedWork(id),
+    hasQueuedItems: id => inputQueue.hasQueuedItems(id),
+    resetAutoResumeForExplicitStop: id => inputQueue.resetAutoResumeForExplicitStop(id),
+    pauseGoalForExplicitStop: id => inputQueue.pauseGoalForExplicitStop(id),
+    withTaskInputSuspended: (ids, work, admit) => inputQueue.withTaskInputSuspended(ids, work, admit),
+  },
+  isProvisional: isProvisionalSession,
+  hasPendingInteraction: hostHasPendingInteraction,
+  hasBackgroundActivity: getClaudeSessionBackgroundActivity,
+  clearBackgroundActivity: clearClaudeSessionBackgroundActivity,
+  captureInteractionCleanup: id => {
+    const detach = interactionBroker.captureDetach(id, 'session_closed');
+    const detachOrca = orca?.captureDetach(id);
+    const cleanupFileConfirmation = fileConfirmation.captureCleanupForSession(id, 'session_aborted');
+    const cleanupSetup = plugins?.authorization.bridge.captureCleanupForSession(id, 'session_aborted');
+    return () => {
+      if (!detach()) return;
+      detachOrca?.();
+      cleanupFileConfirmation();
+      cleanupSetup?.();
+    };
+  },
+  captureCurrent: () => {
+    const owner = activeOwnerScopeKey();
+    return () => {
+      assertHostIpcWritable();
+      if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) throw new Error('[NOT_FOUND] Host account changed');
+    };
+  },
+  drafts: sessionDraftPorts,
+  forgetRuntimeIntent: id => runtimeSelection.clearIntent(id),
+});
 const commitClientProvisionalSession = createHostProvisionalSessionCommit({
   ...taskWriteAdmission,
   drafts: sessionDraftPorts,
@@ -3055,6 +3101,7 @@ const hostAssemblyContext = createHostAssemblyContext({
     ...taskWriteAdmission,
   },
   localDbAdmission: taskWriteAdmission,
+  waitForSessionError: (sid, cid) => inputQueue.whenTurnErrorPersisted(sid, cid),
   canPublishSkillhub,
   companionCloudReads: () => companionCloudReads,
   learn: {
@@ -3117,6 +3164,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   backgroundTaskControl: { piSubagent: piSubagentControl, readSources: hostBackgroundTaskReadSources({
     maker: () => agentGraph?.maker, db: getDbClient, homeDir: os.homedir,
   }) },
+  sessionStop: hostSessionStop.ipc,
   chatEmbedding: {
     userDataDir: getUserDataDir,
     context: () => ({
@@ -3442,13 +3490,7 @@ const runtimePluginSettings = profileServices.plugins({
   },
   publish: event => eventHub.publish(event),
 });
-const isHostTaskBusyForArchive = (id: string) =>
-  !agentGraph
-  || inputQueue.isTurnRunning(id)
-  || inputQueue.isTurnRecovering(id)
-  || Boolean(agentGraph.maker.getSession(id)?.isTurnRunning())
-  || (agentGraph.maker.getSession(id)?.listBackgroundTasks().length ?? 0) > 0
-  || isProvisionalSession(id);
+const isHostTaskBusyForArchive = hostSessionStop.busy.forArchive;
 
 const listHostInTurnSessionIds = (): string[] => {
   const ids = new Set<string>(inputQueue.listRunningTurnSessionIds());
@@ -3462,11 +3504,7 @@ const listHostInTurnSessionIds = (): string[] => {
 
 const hostRelaunchActivity = createHostRelaunchActivity({
   resolveSources: () => ({
-    anySessionInTurn: () => {
-      if (!agentGraph) return true;
-      return inputQueue.hasRunningTurns()
-        || agentGraph.maker.listActiveSessions().some(session => session.isTurnRunning());
-    },
+    anySessionInTurn: hostSessionStop.anySessionInTurn,
     listClaudeBackgroundSessions: () => listActiveClaudeBackgroundActivitySessions(),
     anyGhostSessionBusy: () => false,
     anyBackgroundBashRunning: () => {
@@ -3495,7 +3533,7 @@ const serverDeps = {
   pluginChromium: () => chromiumReadiness,
   legacyPluginApprovals: () => plugins?.legacyPluginApprovals() ?? null,
   ipcRoute,
-  requiresNativeOwnerEvent,
+  requiresNativeOwnerEvent, workerChangeOwner,
   readSessionOwnerStamp,
   connectGitWatch: (stream: string, owner: HostIpcOwnerStamp) => connectAssembledGitWatch(hostAssemblyContext, stream, owner),
   beginOwnerBoundaryStop: () => ownerBoundary.begin(),
@@ -5392,21 +5430,9 @@ function startDeviceLink(): void {
       !(options?.excludeSettling && inputQueue.isTurnSettling(id))
       && (inputQueue.isTurnRunning(id) || agentGraph?.maker.getSession(id)?.isTurnRunning() === true)
     ),
-    hasPendingInteraction: id => interactionBroker.hasPending(id) || fileConfirmation.pendingSnapshots(id).length > 0
-      || (plugins?.authorization.bridge.pendingSnapshots(id).length ?? 0) > 0,
+    hasPendingInteraction: hostHasPendingInteraction,
     abortRuntimeSession: (id, assertAuthority) => inputQueue.abortSession(id, assertAuthority),
-    closeRuntimeSession: (id, rawOpts) => {
-      const owner = activeOwnerScopeKey();
-      const onlyIfIdle = typeof rawOpts === 'object' && rawOpts !== null
-        && (rawOpts as { onlyIfIdle?: unknown }).onlyIfIdle === true;
-      return withSendToSessionLock(id, async () => {
-        assertHostIpcWritable();
-        if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) throw new Error('[NOT_FOUND] Host account changed');
-        if (onlyIfIdle && isHostTaskBusyForArchive(id)) return;
-        await agentGraph?.maker.closeSession(id);
-        interactions.detach(id, 'session_closed');
-      });
-    },
+    closeRuntimeSession: (id, rawOpts) => hostSessionStop.close(id, rawOpts),
     onProjectTaskStatus: (sessionId, status) => {
       eventHub.publish({ type: 'session_changed', sessionId, status, patch: { status } });
     },
@@ -5582,7 +5608,7 @@ const stop = () => {
         remoteDaemonBridge.dispose();
         remoteDaemonBridge = null;
       }
-      const settled = await Promise.allSettled([startup, authRefreshFlight, requestsDrained]);
+      const settled = await Promise.allSettled([startup, authRefreshFlight, requestsDrained, hostReviewPdf.dispose()]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
       try { reapCodexToolTreesSync(); }
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }
