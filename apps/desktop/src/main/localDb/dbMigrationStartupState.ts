@@ -138,6 +138,12 @@ export function getDbMigrationStartupProgress(): DbMigrationStartupProgress | nu
   return activeJob ? { ...activeJob.state } : null;
 }
 
+/** Keep late reads attached to the job which emitted the notification, including throttled updates. */
+export function captureDbMigrationStartupReader(): typeof getDbMigrationStartupProgress {
+  const captured = activeJob;
+  return () => captured === activeJob ? getDbMigrationStartupProgress() : null;
+}
+
 export function hasDbMigrationStartupProgressListeners(): boolean {
   return listeners.size > 0;
 }

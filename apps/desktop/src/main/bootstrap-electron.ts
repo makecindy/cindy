@@ -1560,6 +1560,8 @@ import { registerLearnIpc, broadcastLearnEvent } from './learn-host/registerIpc.
 import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
 import { createLogger as createSchedulerLogger } from './logger.js';
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
+import { readDelegatedMigrationScope } from './delegatedHostAuth.js';
+import { registerMigrationWindow } from './localDb/migrationWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
 import { connectHostPlatformClient } from './host-platform/client.desktop.js';
@@ -9764,7 +9766,10 @@ const registerIpcHandlers = () => {
       if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
       target.webContents.send(DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL, progress);
     });
-    ipcMain.handle('local-db:migration:startup-progress', (event) => {
+    const migrationDelegation = hostDelegation();
+    if (migrationDelegation) registerMigrationWindow(ipcMain, migrationDelegation, () => mainWindowRef,
+      readDelegatedMigrationScope, assertTrustedAppRendererEvent);
+    else ipcMain.handle('local-db:migration:startup-progress', (event) => {
       assertTrustedAppRendererEvent(event);
       return getDbMigrationStartupProgress();
     });
