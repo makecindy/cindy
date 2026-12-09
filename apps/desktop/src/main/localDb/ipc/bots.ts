@@ -98,7 +98,7 @@ import {
 import { syncBotLanePermission, syncBotLinkedLanePermissions, syncBotPermissionsByBotId } from '../../maker-ipc/botPermissionSync.js';
 import { withSessionPermissionChange } from '../../maker-ipc/sessionPermissionChange.js';
 import { withBotPermissionChangeForBot } from '../../maker-ipc/botPermissionDispatch.js';
-import { broadcastSessionPatched, restoreArchivedSessionForSend } from './sessions.js';
+import { broadcastSessionPatched } from './sessions.js';
 
 import { generateBotCreationDraft, readBotCreationDraft, generateBotCreationAvatar } from '../../maker-ipc/botCreationDraft.js';
 import { botInvitationProgress, type BotInvitationProgress } from '../../../shared/botInvitation.js';
@@ -218,9 +218,8 @@ export function ensureBotGroupLaneSession(input: BotGroupLaneInput, registeredPr
 export { findBotChannelLaneSession, type EnsureBotChannelLaneResult } from './botChannelLaneCore.js';
 const channelLanes = createBotChannelLanes({
   captureOwner: captureBotOperationOwner, primaryRoute: config => readEffectiveBotPrimaryRoute(config),
-  restore: id => restoreArchivedSessionForSend(id), syncLane: syncBotLanePermission,
+  syncLane: syncBotLanePermission,
   syncLinked: syncBotLinkedLanePermissions, created: emitSessionCreated,
-  onDeletedArchive: id => log.warn('archived bot lane was deleted before it resumed; starting a new one', { sessionId: id }),
 });
 export const ensureBotChannelLaneSession = channelLanes.ensure;
 

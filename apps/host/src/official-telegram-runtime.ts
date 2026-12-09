@@ -36,7 +36,6 @@ import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { assertTaskNotBusyForArchive } from '../../desktop/src/main/localDb/archiveBusyGuard.js';
 import type { createInputQueue } from './agent/input-queue.mjs';
-import type { createHostTaskRestore } from './agent/task-restore.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
 import type { createHostMessageStore } from './message-store.js';
 import { createHostOfficialTelegramConnection } from './official-telegram-connection.js';
@@ -51,7 +50,6 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
   worktree?(): HostWorktreeLifecycle;
   touchUserSendInDb: HookSessionRunnerPorts['touchUserSendInDb'];
   emitSessionCreated: HookSessionRunnerPorts['emitSessionCreated'];
-  restoreArchivedSession: ReturnType<typeof createHostTaskRestore>['restoreArchivedSessionForSend'];
   isBusyForArchive(id: string): boolean;
   publish(event: Record<string, unknown>): void;
   readHiddenProjects(): readonly string[];
@@ -241,7 +239,6 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             assertCurrent();
             await ports.input.stop(id, { keepQueue: false, pauseQueue: true });
           },
-          restoreArchivedSession: (id, options) => ports.restoreArchivedSession(id, { ...options, assertAdmitted: assertCurrent }),
           async archiveSessionRow(id) {
             assertCurrent();
             assertTaskNotBusyForArchive(id, ports.isBusyForArchive);
