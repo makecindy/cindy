@@ -56,6 +56,7 @@ import {
   readMenubarCapacityEstimates,
   readPluginEngineCapacityEstimates,
   readSubscriptionCapacityForTarget,
+  reconcilePluginEngineAccountCapacityPlan,
   recordSubscriptionCapacityTurn,
   markLocalCapacityTurnInFlight,
   clearLocalCapacityTurnInFlight,
@@ -697,5 +698,74 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     observeCodexProviderCapacityQuota('openai', { ...generic, secondary: { ...generic.secondary, usedPercent: 30 } }, now + 600, store);
     expect(store.readEstimate('openai:default', CAPACITY_WEEKLY_POOL_KEY, { nowMs: now + 600 }))
       .toMatchObject({ status: 'ready', sampleCount: 1, fullUsd: 75 });
+  });
+
+  it('clears calibrated plugin, Claude, Codex, and Grok samples when the observed plan tier upgrades while ignoring stale cached plan readings', () => {
+    const fileFor = () => path.join(tmpDir, 'plan-upgrade-pools.json');
+    const store = new SubscriptionCapacityStore(fileFor, 0);
+    const notified = vi.fn();
+    store.subscribe(notified);
+    const now = Date.UTC(2026, 11, 5, 10);
+    const weekReset = now + 5 * 86_400_000;
+
+    const pluginUsage = (geminiRem: number, claudeRem: number, updatedAt: number) => ({
+      updatedAt,
+      windows: [
+        { label: 'Gemini Models · Weekly', remainingPercent: geminiRem, resetsAt: weekReset, windowMinutes: 10_080 },
+        { label: 'Claude and GPT Models · Weekly', remainingPercent: claudeRem, resetsAt: weekReset, windowMinutes: 10_080 },
+      ],
+    });
+    observePluginEngineCapacityQuota('antigravity:agy', 'default', pluginUsage(90, 90, now), now, store, { plan: 'Google AI Pro' });
+    store.recordTurn({
+      accountScopeKey: 'plugin:antigravity:agy:default',
+      poolKey: capacityGroupPoolKey('Gemini'),
+      poolLabel: 'Gemini',
+      usd: 24.8,
+      tokens: 80_000_000,
+      atMs: now + 1_000,
+    });
+    observePluginEngineCapacityQuota('antigravity:agy', 'default', pluginUsage(70, 90, now + 2_000), now + 2_000, store, { plan: 'Google AI Pro' });
+    expect(store.readEstimate('plugin:antigravity:agy:default', capacityGroupPoolKey('Gemini'), { nowMs: now + 2_000 }))
+      .toMatchObject({ status: 'ready', fullUsd: 124 });
+
+    notified.mockClear();
+    expect(reconcilePluginEngineAccountCapacityPlan('antigravity:agy', 'default', 'Google AI Ultra', now + 3_000, store)).toBe(true);
+    expect(notified).toHaveBeenCalledTimes(1);
+    const reloaded = new SubscriptionCapacityStore(fileFor, 0);
+    expect(reloaded.readEstimate('plugin:antigravity:agy:default', capacityGroupPoolKey('Gemini'), { nowMs: now + 3_000 }))
+      .toMatchObject({ status: 'warming', fullUsd: null, sampleCount: 0 });
+    expect(reloaded.readPoolRecords('plugin:antigravity:agy:default').every((rec) => rec.planTier === 'ultra')).toBe(true);
+
+    observePluginEngineCapacityQuota('antigravity:agy', 'default', pluginUsage(97, 97, now + 4_000), now + 4_000, reloaded, { plan: 'Google AI Ultra' });
+    observePluginEngineCapacityQuota('antigravity:agy', 'default', pluginUsage(70, 90, now + 2_000), now + 5_000, reloaded, { plan: 'Google AI Pro' });
+    expect(reloaded.readPoolRecords('plugin:antigravity:agy:default').every((rec) => rec.planTier === 'ultra')).toBe(true);
+
+    const resetSec = Math.floor(weekReset / 1000);
+    observeClaudeCapacityQuota('default', { subscriptionType: 'pro', sevenDay: { utilization: 10, resetsAt: resetSec } }, now, reloaded);
+    reloaded.recordTurn({ accountScopeKey: 'anthropic:default', poolKey: CAPACITY_WEEKLY_POOL_KEY, usd: 12, tokens: 1_000_000, atMs: now + 1_000 });
+    observeClaudeCapacityQuota('default', { subscriptionType: 'pro', sevenDay: { utilization: 30, resetsAt: resetSec } }, now + 2_000, reloaded);
+    expect(reloaded.readEstimate('anthropic:default', CAPACITY_WEEKLY_POOL_KEY, { nowMs: now + 2_000 }))
+      .toMatchObject({ status: 'ready', fullUsd: 60 });
+    observeClaudeCapacityQuota('default', { subscriptionType: 'max', planTier: 'max_20x', sevenDay: { utilization: 2, resetsAt: resetSec } }, now + 3_000, reloaded);
+    expect(reloaded.readEstimate('anthropic:default', CAPACITY_WEEKLY_POOL_KEY, { nowMs: now + 3_000 }))
+      .toMatchObject({ status: 'warming', fullUsd: null });
+
+    observeCodexCapacityQuota('default', { planType: 'plus', secondary: { usedPercent: 10, windowMinutes: 10_080, resetsAt: resetSec } }, now, reloaded);
+    reloaded.recordTurn({ accountScopeKey: 'openai:default', poolKey: CAPACITY_WEEKLY_POOL_KEY, usd: 12, tokens: 1_000_000, atMs: now + 1_000 });
+    observeCodexCapacityQuota('default', { planType: 'plus', secondary: { usedPercent: 30, windowMinutes: 10_080, resetsAt: resetSec } }, now + 2_000, reloaded);
+    expect(reloaded.readEstimate('openai:default', CAPACITY_WEEKLY_POOL_KEY, { nowMs: now + 2_000 }))
+      .toMatchObject({ status: 'ready', fullUsd: 60 });
+    observeCodexCapacityQuota('default', { planType: 'pro', secondary: { usedPercent: 3, windowMinutes: 10_080, resetsAt: resetSec } }, now + 3_000, reloaded);
+    expect(reloaded.readEstimate('openai:default', CAPACITY_WEEKLY_POOL_KEY, { nowMs: now + 3_000 }))
+      .toMatchObject({ status: 'warming', fullUsd: null });
+
+    observeXaiCapacityQuota('xai', { planLabel: 'Free', creditUsagePercent: 10, resetsAt: resetSec, updatedAt: now }, now, reloaded);
+    reloaded.recordTurn({ accountScopeKey: xaiCapacityAccountKey('xai'), poolKey: CAPACITY_WEEKLY_POOL_KEY, usd: 4, tokens: 1_000_000, atMs: now + 1_000 });
+    observeXaiCapacityQuota('xai', { planLabel: 'Free', creditUsagePercent: 30, resetsAt: resetSec, updatedAt: now + 2_000 }, now + 2_000, reloaded);
+    expect(reloaded.readEstimate(xaiCapacityAccountKey('xai'), CAPACITY_WEEKLY_POOL_KEY, { nowMs: now + 2_000 }))
+      .toMatchObject({ status: 'ready', fullUsd: 20 });
+    observeXaiCapacityQuota('xai', { planLabel: 'SuperGrok', creditUsagePercent: 2, resetsAt: resetSec, updatedAt: now + 3_000 }, now + 3_000, reloaded);
+    expect(reloaded.readEstimate(xaiCapacityAccountKey('xai'), CAPACITY_WEEKLY_POOL_KEY, { nowMs: now + 3_000 }))
+      .toMatchObject({ status: 'warming', fullUsd: null });
   });
 });

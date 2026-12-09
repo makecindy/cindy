@@ -11,6 +11,7 @@ import {
   clearPluginEngineAccountCapacity,
   observePluginEngineCapacityQuota,
   readPluginEngineCapacityEstimates,
+  reconcilePluginEngineAccountCapacityPlan,
 } from '../usage/subscriptionCapacityQuota.js';
 import {
   cancelPluginHarnessAccountLogin,
@@ -590,6 +591,15 @@ async function readStatus(
     if (identityChanged && priorLogin) priorLogin.recent = undefined;
     state.status.set(key, snapshot);
     const poolAccount = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === accountId);
+    let capacityCleared = false;
+    if (priorLogin && reportedIdentity && priorLogin.identity !== reportedIdentity) {
+      capacityCleared = clearPluginEngineAccountCapacity(ref.engineKey, accountId);
+    } else {
+      const capacityPlan = planForCapacity(snapshot, poolAccount);
+      if (capacityPlan) {
+        capacityCleared = reconcilePluginEngineAccountCapacityPlan(ref.engineKey, accountId, capacityPlan, snapshot.at);
+      }
+    }
     const admissibilityChanged = poolAccount
       ? admissibleFor(previous, poolAccount) !== admissibleFor(snapshot, poolAccount)
       : (previous ? previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed : snapshot.status?.state === 'signed-in');
@@ -600,7 +610,10 @@ async function readStatus(
       || !sameReportedModels(previous?.status, snapshot.status)
     )
       changed(ref.engineKey);
-    else if (previous && identityChanged) quotaModelsChanged();
+    else {
+      if (capacityCleared) changed(ref.engineKey, 'usage');
+      if (previous && identityChanged) quotaModelsChanged();
+    }
     const hadUsage = !!state.usage.get(key)?.usage;
     if (blocksUsage(snapshot) && (hadUsage || (previous?.status?.state === 'signed-in' && !blocksUsage(previous)))) {
       invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
@@ -697,7 +710,11 @@ async function readUsage(
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
     state.usage.set(key, { usage, at: readAt });
-    if (usage) observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt);
+    if (usage) {
+      const poolAccount = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === accountId);
+      const plan = planForCapacity(state.status.get(key), poolAccount);
+      observePluginEngineCapacityQuota(ref.engineKey, accountId, usage, readAt, undefined, plan ? { plan } : undefined);
+    }
     if (JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
     if (usage && probeResult) reconcileCoolingWithUsage(state, ref.engineKey, accountId, probeResult, readAt);
     return usage;
@@ -746,6 +763,19 @@ function quotaAccountIdentity(status: GhostHarnessAccountStatus | null): string 
   if (status?.state !== 'signed-in') return null;
   const email = status.identity?.email?.trim().toLowerCase();
   return status.fingerprint ? `fp:${status.fingerprint}` : email ? `email:${email}` : null;
+}
+
+function planForCapacity(
+  snapshot: StatusSnapshot | undefined,
+  account: PluginEngineAccountConfig | undefined,
+): string | undefined {
+  if (!snapshot) return undefined;
+  if (account?.reloginIdentity && snapshot.status?.state === 'signed-in' && !signedInFor(snapshot, account)) {
+    return undefined;
+  }
+  if (snapshot.failed) return account?.reloginIdentity ? undefined : snapshot.confirmedPlan?.plan;
+  if (snapshot.status?.state !== 'signed-in' || snapshot.status.verification) return undefined;
+  return snapshot.status.plan;
 }
 
 export function readLocalPluginAccountQuotaModels(engineKey: string, accountId: string, nowMs: number): readonly string[] {

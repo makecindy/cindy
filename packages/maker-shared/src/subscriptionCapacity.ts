@@ -40,6 +40,7 @@ export interface SubscriptionCapacityPoolRecord {
   poolLabel?: string;
   windowMinutes: number;
   percentPrecision?: 'integer';
+  planTier?: string;
   active: SubscriptionCapacityActiveWindow | null;
   samples: SubscriptionCapacitySample[];
   updatedAtMs: number;
@@ -92,6 +93,7 @@ export interface ObserveCapacityQuotaInput {
   atMs: number;
   localTurnInFlight?: boolean;
   percentPrecision?: 'integer' | 'decimal';
+  planTier?: string | null;
 }
 
 export const CAPACITY_WEEKLY_POOL_KEY = 'weekly';
@@ -170,6 +172,9 @@ export const CAPACITY_SAME_RESET_DROP_TOLERANCE_PERCENT = 2;
 export const CAPACITY_MIN_FULL_USD = 0.5;
 export const CAPACITY_MAX_FULL_USD = 50_000;
 export const CAPACITY_MAX_FULL_TOKENS = 10_000_000_000_000;
+export const CAPACITY_REGIME_SHIFT_RATIO = 2;
+export const CAPACITY_REGIME_SHIFT_CONFIRM_SAMPLES = 2;
+export const CAPACITY_REGIME_SHIFT_MIN_PRIOR_SAMPLES = 2;
 
 const MINUTE_MS = 60_000;
 
@@ -338,6 +343,96 @@ function pruneSamples(
     .slice(-CAPACITY_MAX_SAMPLES_PER_POOL);
 }
 
+function sampleCapacityMetric(sample: SubscriptionCapacitySample, useWeighted: boolean): number | null {
+  const value = useWeighted ? sample.fullWeightedTokens : sample.fullUsd;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
+  if (!useWeighted && (sample.usd <= 0 || value < CAPACITY_MIN_FULL_USD)) return null;
+  return value;
+}
+
+function hasUpwardRegimeShift(
+  prior: readonly SubscriptionCapacitySample[],
+  recent: readonly SubscriptionCapacitySample[],
+  useWeighted: boolean,
+): boolean {
+  const priorValues = prior
+    .map((sample) => sampleCapacityMetric(sample, useWeighted))
+    .filter((value): value is number => value !== null)
+    .sort((a, b) => a - b);
+  if (priorValues.length < CAPACITY_REGIME_SHIFT_MIN_PRIOR_SAMPLES) return false;
+  const recentValues = recent.map((sample) => sampleCapacityMetric(sample, useWeighted));
+  if (recentValues.some((value) => value === null)) return false;
+  const threshold = percentileSorted(priorValues, 0.75) * CAPACITY_REGIME_SHIFT_RATIO;
+  return recentValues.every((value) => value! >= threshold);
+}
+
+function applyUpwardRegimeShift(samples: SubscriptionCapacitySample[]): SubscriptionCapacitySample[] {
+  if (samples.length < CAPACITY_REGIME_SHIFT_MIN_PRIOR_SAMPLES + CAPACITY_REGIME_SHIFT_CONFIRM_SAMPLES) {
+    return samples;
+  }
+  const splitIndex = samples.length - CAPACITY_REGIME_SHIFT_CONFIRM_SAMPLES;
+  const prior = samples.slice(0, splitIndex);
+  const recent = samples.slice(splitIndex);
+  const priorUsd = prior
+    .map((sample) => sampleCapacityMetric(sample, false))
+    .filter((value): value is number => value !== null)
+    .sort((a, b) => a - b);
+  const recentUsd = recent.map((sample) => sampleCapacityMetric(sample, false));
+  if (priorUsd.length >= CAPACITY_REGIME_SHIFT_MIN_PRIOR_SAMPLES && recentUsd.every((value) => value !== null)) {
+    const threshold = percentileSorted(priorUsd, 0.75) * CAPACITY_REGIME_SHIFT_RATIO;
+    return recentUsd.every((value) => value! >= threshold) ? recent : samples;
+  }
+  return hasUpwardRegimeShift(prior, recent, true) ? recent : samples;
+}
+
+function isSpecificClaudeMaxTier(tier: string): boolean {
+  return tier === 'max-5x' || tier === 'max-20x';
+}
+
+export function reconcileObservedPlanTier(
+  previousTier: string | null | undefined,
+  incomingTier: string | null | undefined,
+): { planTier?: string; changed: boolean } {
+  const previous = typeof previousTier === 'string' && previousTier.trim() ? previousTier.trim() : undefined;
+  const incoming = typeof incomingTier === 'string' && incomingTier.trim() ? incomingTier.trim() : undefined;
+  if (!incoming) return { ...(previous ? { planTier: previous } : {}), changed: false };
+  if (!previous) return { planTier: incoming, changed: false };
+  if (previous === incoming) return { planTier: previous, changed: false };
+  if (previous === 'max' && isSpecificClaudeMaxTier(incoming)) return { planTier: incoming, changed: false };
+  if (incoming === 'max' && isSpecificClaudeMaxTier(previous)) return { planTier: previous, changed: false };
+  return { planTier: incoming, changed: true };
+}
+
+export function reconcileCapacityRecordPlanTier(
+  record: SubscriptionCapacityPoolRecord,
+  incomingTier: string | null | undefined,
+): { record: SubscriptionCapacityPoolRecord; changed: boolean; samplesCleared: boolean } {
+  const { planTier, changed } = reconcileObservedPlanTier(record.planTier, incomingTier);
+  if (changed) {
+    return {
+      record: {
+        ...record,
+        ...(planTier ? { planTier } : {}),
+        active: null,
+        samples: [],
+      },
+      changed: true,
+      samplesCleared: record.samples.length > 0,
+    };
+  }
+  if (planTier !== record.planTier) {
+    return {
+      record: {
+        ...record,
+        ...(planTier ? { planTier } : {}),
+      },
+      changed: true,
+      samplesCleared: false,
+    };
+  }
+  return { record, changed: false, samplesCleared: false };
+}
+
 export function observeCapacityQuota(
   record: SubscriptionCapacityPoolRecord | undefined,
   input: ObserveCapacityQuotaInput,
@@ -351,6 +446,8 @@ export function observeCapacityQuota(
     ? input.percentPrecision === 'integer' ? 'integer' : undefined
     : record?.percentPrecision;
   const precisionField = percentPrecision ? { percentPrecision } : {};
+  const planTierUpdate = reconcileObservedPlanTier(record?.planTier, input.planTier);
+  const planTierField = planTierUpdate.planTier ? { planTier: planTierUpdate.planTier } : {};
 
   if (!Number.isFinite(input.usedPercent) || !Number.isFinite(input.atMs)) {
     return {
@@ -360,6 +457,7 @@ export function observeCapacityQuota(
         poolKey: input.poolKey,
         ...(poolLabel ? { poolLabel } : {}),
         windowMinutes,
+        ...planTierField,
         active: null,
         samples: [],
         updatedAtMs: 0,
@@ -382,7 +480,8 @@ export function observeCapacityQuota(
     record !== undefined &&
     record.windowMinutes > 0 &&
     Math.max(record.windowMinutes, windowMinutes) / Math.min(record.windowMinutes, windowMinutes) > 2;
-  const existingSamples = windowLengthChanged ? [] : pruneSamples(record?.samples ?? [], atMs, percentPrecision);
+  const resetHistory = windowLengthChanged || planTierUpdate.changed;
+  const existingSamples = resetHistory ? [] : pruneSamples(record?.samples ?? [], atMs, percentPrecision);
 
   const freshActive = (): SubscriptionCapacityActiveWindow => ({
     resetsAtMs,
@@ -400,7 +499,7 @@ export function observeCapacityQuota(
     lastTurnAtMs: null,
   });
 
-  if (!record || !record.active || windowLengthChanged) {
+  if (!record || !record.active || resetHistory) {
     return {
       sampleEmitted: false,
       record: {
@@ -409,6 +508,7 @@ export function observeCapacityQuota(
         ...(poolLabel ? { poolLabel } : {}),
         windowMinutes,
         ...precisionField,
+        ...planTierField,
         active: freshActive(),
         samples: existingSamples,
         updatedAtMs: atMs,
@@ -426,6 +526,7 @@ export function observeCapacityQuota(
         ...(poolLabel ? { poolLabel } : {}),
         windowMinutes,
         ...precisionField,
+        ...planTierField,
         active: freshActive(),
         samples: existingSamples,
         updatedAtMs: atMs,
@@ -478,7 +579,7 @@ export function observeCapacityQuota(
           turnCount: active.segmentTurns,
           observedAtMs: atMs,
         };
-        nextSamples = pruneSamples([...existingSamples, sample], atMs, percentPrecision);
+        nextSamples = applyUpwardRegimeShift(pruneSamples([...existingSamples, sample], atMs, percentPrecision));
         sampleEmitted = true;
       }
     }
@@ -503,6 +604,7 @@ export function observeCapacityQuota(
       ...(poolLabel ? { poolLabel } : {}),
       windowMinutes,
       ...precisionField,
+      ...planTierField,
       active: nextActive,
       samples: nextSamples,
       updatedAtMs: Math.max(record.updatedAtMs, atMs),
@@ -815,6 +917,11 @@ export function parseSubscriptionCapacityFile(raw: unknown): SubscriptionCapacit
       }
     }
 
+    const planTier =
+      typeof item.planTier === 'string' && item.planTier.trim()
+        ? item.planTier.trim().slice(0, 64)
+        : undefined;
+
     pools[key] = {
       accountScopeKey: item.accountScopeKey.trim(),
       poolKey: item.poolKey.trim(),
@@ -823,6 +930,7 @@ export function parseSubscriptionCapacityFile(raw: unknown): SubscriptionCapacit
         : {}),
       windowMinutes,
       ...(item.percentPrecision === 'integer' ? { percentPrecision: 'integer' as const } : {}),
+      ...(planTier ? { planTier } : {}),
       active,
       samples: samples.slice(-CAPACITY_MAX_SAMPLES_PER_POOL),
       updatedAtMs,
@@ -975,6 +1083,34 @@ export function normalizeCapacityPlanTier(
   }
   if (/\b(plus|lite|basic|starter)\b/i.test(plan)) {
     return { family, tierKey: 'basic', multiplier: 1, defaultWeeklyUsd: 60 };
+  }
+  return null;
+}
+
+export function normalizeCapacityObservedPlanTier(
+  familyRaw: string | null | undefined,
+  planRaw: string | null | undefined,
+): string | null {
+  const family = normalizeFamilyKey(familyRaw);
+  const plan = (planRaw ?? '').trim().toLowerCase().replace(/×/g, 'x');
+  if (!plan) return null;
+  if (family === 'claude' && /\bmax\b/i.test(plan) && !/\b(5|20)x\b|max[_\s-]*(5|20)/i.test(plan)) {
+    return 'max';
+  }
+  const tier = normalizeCapacityPlanTier(family, plan);
+  if (tier) return tier.tierKey;
+  if (/\bfree\b/i.test(plan)) return 'free';
+  return null;
+}
+
+export function resolveCapacityObservedPlanTier(
+  familyRaw: string | null | undefined,
+  candidates: readonly unknown[],
+): string | null {
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue;
+    const tier = normalizeCapacityObservedPlanTier(familyRaw, candidate);
+    if (tier) return tier;
   }
   return null;
 }

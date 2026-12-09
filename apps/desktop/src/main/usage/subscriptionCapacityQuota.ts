@@ -18,6 +18,7 @@ import {
   compactCapacityPoolLabel,
   computeCapacityEstimate,
   createWarmingCapacityEstimate,
+  resolveCapacityObservedPlanTier,
   selectCodexCapacityWindow,
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
@@ -59,6 +60,7 @@ export interface CodexCapacityBucketShape {
   source?: string | null;
   limitId?: string | null;
   limitName?: string | null;
+  planType?: string | null;
   updatedAt?: number | null;
   primary?: CodexCapacityWindowShape | null;
   secondary?: CodexCapacityWindowShape | null;
@@ -459,12 +461,25 @@ export function clearPluginEngineAccountCapacity(
   baseEngineKey: string,
   accountId: string,
   store: SubscriptionCapacityStore = defaultStore,
-): void {
-  if (isAppSessionBoundaryPending()) return;
+): boolean {
+  if (isAppSessionBoundaryPending()) return false;
   const scopeKey = pluginCapacityAccountKey(baseEngineKey, accountId);
   ensurePluginWindowsOwner();
   latestPluginWindowsByAccount.delete(scopeKey);
-  store.clearAccount(scopeKey);
+  return store.clearAccount(scopeKey);
+}
+
+export function reconcilePluginEngineAccountCapacityPlan(
+  baseEngineKey: string,
+  accountId: string,
+  plan: string | null | undefined,
+  nowMs = Date.now(),
+  store: SubscriptionCapacityStore = defaultStore,
+): boolean {
+  if (isAppSessionBoundaryPending()) return false;
+  const planTier = resolveCapacityObservedPlanTier(`plugin:${baseEngineKey}`, [plan]);
+  if (!planTier) return false;
+  return store.reconcilePlanTier(pluginCapacityAccountKey(baseEngineKey, accountId), planTier, nowMs);
 }
 
 export function clearXaiAccountCapacity(
@@ -705,8 +720,11 @@ function observeLiveWindows(
   atMs: number,
   store: SubscriptionCapacityStore = defaultStore,
   family: string | null = null,
+  planTier: string | null = null,
 ): void {
-  if (isAppSessionBoundaryPending() || windows.length === 0) return;
+  if (isAppSessionBoundaryPending()) return;
+  if (planTier) store.reconcilePlanTier(accountScopeKey, planTier, atMs);
+  if (windows.length === 0) return;
   const localTurnInFlight = isLocalCapacityTurnInFlight(family, accountScopeKey);
   for (const w of windows) {
     store.observeQuota({
@@ -719,6 +737,7 @@ function observeLiveWindows(
       atMs,
       ...(w.percentPrecision ? { percentPrecision: w.percentPrecision } : {}),
       ...(localTurnInFlight ? { localTurnInFlight } : {}),
+      ...(planTier ? { planTier } : {}),
     });
   }
 }
@@ -729,12 +748,18 @@ export function observeClaudeCapacityQuota(
   nowMs = Date.now(),
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
+  const planTier = resolveCapacityObservedPlanTier('claude', [
+    snapshot?.planTier,
+    snapshot?.planDisplayName,
+    snapshot?.subscriptionType,
+  ]);
   observeLiveWindows(
     claudeCapacityAccountKey(accountId),
     extractClaudeCapacityWindows(snapshot, nowMs, { includeShort: true }),
     nowMs,
     store,
     'claude',
+    planTier,
   );
 }
 
@@ -744,12 +769,17 @@ export function observeCodexCapacityQuota(
   nowMs = Date.now(),
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
+  const planTier = resolveCapacityObservedPlanTier('codex', [
+    codex?.planType,
+    codex?.webSnapshot?.planType,
+  ]);
   observeLiveWindows(
     codexCapacityAccountKey(accountId),
     extractCodexCapacityWindows(codex, nowMs, { includeShort: true }),
     nowMs,
     store,
     'codex',
+    planTier,
   );
 }
 
@@ -795,6 +825,7 @@ export function observePluginEngineCapacityQuota(
   usage: GhostHarnessUsage | null | undefined,
   nowMs = Date.now(),
   store: SubscriptionCapacityStore = defaultStore,
+  options?: { plan?: string | null },
 ): void {
   if (isAppSessionBoundaryPending() || !usage) return;
   const scopeKey = pluginCapacityAccountKey(baseEngineKey, accountId);
@@ -802,12 +833,14 @@ export function observePluginEngineCapacityQuota(
   if (usage.windows?.length) {
     latestPluginWindowsByAccount.set(scopeKey, usage.windows);
   }
+  const planTier = resolveCapacityObservedPlanTier(`plugin:${baseEngineKey}`, [options?.plan]);
   observeLiveWindows(
     scopeKey,
     extractPluginCapacityWindows(usage, nowMs, { includeShort: true }),
     pluginUsageObservedAtMs(usage, nowMs),
     store,
     `plugin:${baseEngineKey}`,
+    planTier,
   );
 }
 
@@ -826,7 +859,15 @@ export function observeXaiCapacityQuota(
   nowMs = Date.now(),
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
-  observeLiveWindows(xaiCapacityAccountKey(providerId), extractXaiCapacityWindows(snapshot, nowMs), nowMs, store, 'xai');
+  const planTier = resolveCapacityObservedPlanTier('grok', [snapshot?.planLabel]);
+  observeLiveWindows(
+    xaiCapacityAccountKey(providerId),
+    extractXaiCapacityWindows(snapshot, nowMs),
+    nowMs,
+    store,
+    'xai',
+    planTier,
+  );
 }
 
 export function readCapacityEstimatesForWindows(

@@ -6,6 +6,7 @@ import {
   computeCapacityEstimate,
   observeCapacityQuota,
   parseSubscriptionCapacityFile,
+  reconcileCapacityRecordPlanTier,
   recordCapacityTurn,
   type ObserveCapacityQuotaInput,
   type RecordCapacityTurnInput,
@@ -90,6 +91,36 @@ export class SubscriptionCapacityStore {
     const record = file.pools[capacityRecordStorageKey(accountScopeKey, poolKey)];
     if (!record) return null;
     return computeCapacityEstimate(record, options);
+  }
+
+  reconcilePlanTier(accountScopeKey: string, planTier: string | null | undefined, atMs?: number): boolean {
+    if (typeof planTier !== 'string' || !planTier.trim()) return false;
+    const target = this.filePath();
+    const file = this.load(target);
+    const prefix = `${accountScopeKey}|`;
+    let changed = false;
+    let samplesCleared = false;
+    for (const [key, record] of Object.entries(file.pools)) {
+      if (!key.startsWith(prefix) && record.accountScopeKey !== accountScopeKey) continue;
+      if (
+        typeof atMs === 'number' &&
+        Number.isFinite(atMs) &&
+        record.active &&
+        atMs < Math.max(record.active.lastObservedAtMs, record.active.lastTurnAtMs ?? 0)
+      ) {
+        continue;
+      }
+      const next = reconcileCapacityRecordPlanTier(record, planTier);
+      if (!next.changed) continue;
+      file.pools[key] = next.record;
+      changed = true;
+      if (next.samplesCleared) samplesCleared = true;
+    }
+    if (changed) {
+      this.scheduleSave(target);
+      if (samplesCleared) this.notify();
+    }
+    return samplesCleared;
   }
 
   clearAccount(accountScopeKey: string): boolean {
@@ -199,6 +230,7 @@ function didRecordChange(
   if (prev.samples.length !== next.samples.length) return true;
   if (prev.poolLabel !== next.poolLabel) return true;
   if (prev.percentPrecision !== next.percentPrecision) return true;
+  if (prev.planTier !== next.planTier) return true;
   if (!prev.active !== !next.active) return true;
   if (!prev.active || !next.active) return false;
   return (

@@ -9,10 +9,12 @@ import {
   computeCapacityEstimate,
   formatCapacityMoney,
   formatCapacityTokens,
+  normalizeCapacityObservedPlanTier,
   normalizeCapacityPoolSlug,
   observeCapacityQuota,
   parseSubscriptionCapacityFile,
   percentileSorted,
+  reconcileCapacityRecordPlanTier,
   recordCapacityTurn,
   type SubscriptionCapacityPoolRecord,
 } from '../subscriptionCapacity';
@@ -547,5 +549,167 @@ describe('subscriptionCapacity', () => {
     expect(incompatible.sampleEmitted).toBe(false);
     expect(incompatible.record.samples).toHaveLength(0);
     expect(incompatible.record.windowMinutes).toBe(300);
+  });
+
+  it('invalidates capacity samples when planTier changes while preserving legacy backfill and transient gaps', () => {
+    const t0 = BASE_MS;
+    const weekReset = BASE_MS + 5 * 86_400_000;
+    const pool = {
+      accountScopeKey: 'plugin:antigravity:agy:default',
+      poolKey: capacityGroupPoolKey('Gemini'),
+      resetsAtMs: weekReset,
+      windowMinutes: WEEK_MINUTES,
+    };
+
+    let record = observeCapacityQuota(undefined, { ...pool, usedPercent: 10, atMs: t0 }).record;
+    record = recordCapacityTurn(record, {
+      accountScopeKey: pool.accountScopeKey,
+      poolKey: pool.poolKey,
+      usd: 24.8,
+      tokens: 80_000_000,
+      atMs: t0 + 10_000,
+    })!;
+    record = observeCapacityQuota(record, { ...pool, usedPercent: 30, atMs: t0 + 20_000 }).record;
+    expect(computeCapacityEstimate(record, { remainingPercent: 70, nowMs: t0 + 20_000 }))
+      .toMatchObject({ status: 'ready', fullUsd: 124 });
+
+    record = observeCapacityQuota(record, {
+      ...pool,
+      usedPercent: 31,
+      atMs: t0 + 30_000,
+      planTier: normalizeCapacityObservedPlanTier('plugin:agy', 'Google AI Pro'),
+    }).record;
+    expect(record.planTier).toBe('pro');
+    expect(record.samples).toHaveLength(1);
+
+    record = observeCapacityQuota(record, {
+      ...pool,
+      usedPercent: 32,
+      atMs: t0 + 40_000,
+      planTier: null,
+    }).record;
+    expect(record.planTier).toBe('pro');
+    expect(record.samples).toHaveLength(1);
+
+    const parsed = parseSubscriptionCapacityFile({
+      version: 1,
+      pools: { 'plugin:antigravity:agy:default|pool:gemini': record },
+    }).pools['plugin:antigravity:agy:default|pool:gemini']!;
+    expect(parsed.planTier).toBe('pro');
+
+    const upgraded = observeCapacityQuota(parsed, {
+      ...pool,
+      usedPercent: 3,
+      atMs: t0 + 50_000,
+      planTier: normalizeCapacityObservedPlanTier('plugin:agy', 'Google AI Ultra'),
+    });
+    expect(upgraded.sampleEmitted).toBe(false);
+    expect(upgraded.record.planTier).toBe('ultra');
+    expect(upgraded.record.samples).toHaveLength(0);
+    expect(upgraded.record.active?.baselineUsedPercent).toBe(3);
+    expect(computeCapacityEstimate(upgraded.record, { remainingPercent: 97, nowMs: t0 + 50_000 }))
+      .toMatchObject({ status: 'warming', fullUsd: null });
+  });
+
+  it('refines generic Claude max without clearing while invalidating pro-to-max and 5x-to-20x transitions', () => {
+    const baseRecord: SubscriptionCapacityPoolRecord = {
+      accountScopeKey: 'anthropic:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      windowMinutes: WEEK_MINUTES,
+      planTier: normalizeCapacityObservedPlanTier('claude', 'max')!,
+      active: null,
+      samples: [{
+        resetsAtMs: RESET_MS,
+        deltaPercent: 20,
+        usd: 60,
+        tokens: 10_000_000,
+        cacheReadTokens: 0,
+        fullUsd: 300,
+        fullTokens: 50_000_000,
+        turnCount: 2,
+        observedAtMs: BASE_MS,
+      }],
+      updatedAtMs: BASE_MS,
+    };
+    expect(baseRecord.planTier).toBe('max');
+
+    const refined = reconcileCapacityRecordPlanTier(
+      baseRecord,
+      normalizeCapacityObservedPlanTier('claude', 'max_20x'),
+    );
+    expect(refined.samplesCleared).toBe(false);
+    expect(refined.record.planTier).toBe('max-20x');
+    expect(refined.record.samples).toHaveLength(1);
+
+    const coarsened = reconcileCapacityRecordPlanTier(
+      refined.record,
+      normalizeCapacityObservedPlanTier('claude', 'max'),
+    );
+    expect(coarsened.changed).toBe(false);
+    expect(coarsened.samplesCleared).toBe(false);
+    expect(coarsened.record.planTier).toBe('max-20x');
+    expect(coarsened.record.samples).toHaveLength(1);
+
+    const downgraded = reconcileCapacityRecordPlanTier(
+      refined.record,
+      normalizeCapacityObservedPlanTier('claude', 'max_5x'),
+    );
+    expect(downgraded.changed).toBe(true);
+    expect(downgraded.samplesCleared).toBe(true);
+    expect(downgraded.record.planTier).toBe('max-5x');
+    expect(downgraded.record.samples).toHaveLength(0);
+  });
+
+  it('drops stale lower-tier samples after two consecutive upward-shifted samples without falsely triggering on single spikes, model shifts, or downward pollution', () => {
+    const pool = {
+      accountScopeKey: 'plugin:antigravity:agy:default',
+      poolKey: capacityGroupPoolKey('Gemini'),
+      resetsAtMs: RESET_MS,
+      windowMinutes: WEEK_MINUTES,
+    };
+    let record = observeCapacityQuota(undefined, { ...pool, usedPercent: 0, atMs: BASE_MS }).record;
+    let t = BASE_MS + 10_000;
+    let used = 0;
+
+    const addSegment = (usd: number, delta: number, weightedTokens = usd * 100_000) => {
+      record = recordCapacityTurn(record, {
+        accountScopeKey: pool.accountScopeKey,
+        poolKey: pool.poolKey,
+        usd,
+        tokens: usd * 200_000,
+        weightedTokens,
+        atMs: t,
+      })!;
+      t += 10_000;
+      used += delta;
+      ({ record } = observeCapacityQuota(record, { ...pool, usedPercent: used, atMs: t }));
+      t += 10_000;
+    };
+
+    addSegment(6.2, 5);
+    addSegment(6.1, 5);
+    addSegment(6.3, 5);
+    addSegment(6.2, 5);
+    expect(record.samples).toHaveLength(4);
+    expect(computeCapacityEstimate(record, { remainingPercent: 80, nowMs: t }).fullUsd).toBeCloseTo(124.5, 1);
+
+    addSegment(6.2, 5, 6.2 * 1_000_000);
+    addSegment(6.2, 5, 6.2 * 1_000_000);
+    expect(record.samples).toHaveLength(6);
+
+    addSegment(1.5, 5);
+    addSegment(1.5, 5);
+    expect(record.samples).toHaveLength(8);
+    expect(computeCapacityEstimate(record, { remainingPercent: 60, nowMs: t }).fullUsd).toBeCloseTo(124, 1);
+
+    addSegment(30, 5);
+    expect(record.samples).toHaveLength(9);
+    expect(computeCapacityEstimate(record, { remainingPercent: 55, nowMs: t }).fullUsd).toBeCloseTo(124, 1);
+
+    addSegment(31, 5);
+    expect(record.samples).toHaveLength(2);
+    const estimate = computeCapacityEstimate(record, { remainingPercent: 50, nowMs: t });
+    expect(estimate.status).toBe('ready');
+    expect(estimate.fullUsd).toBeCloseTo(615, 1);
   });
 });

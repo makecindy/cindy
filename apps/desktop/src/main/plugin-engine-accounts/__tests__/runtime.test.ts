@@ -6,6 +6,8 @@ import path from 'node:path';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CAPACITY_WEEKLY_POOL_KEY } from '@cindy/maker-shared/subscription-capacity';
+import { getSubscriptionCapacityStore, pluginCapacityAccountKey } from '../../usage/subscriptionCapacityQuota.js';
 import {
   AcpAccountError,
   AgentStartupStoppedError,
@@ -1656,4 +1658,69 @@ it('exposes only scoped digests for verified plugin engine logins, never the raw
   const matchedB = matchedView.accounts.find(account => account.id === B)!;
   expect(matchedB.accountKey).toMatch(/^plugin:[a-f0-9]{64}$/);
   expect(matchedB.accountKey).not.toBe(rootA.accountKey);
+});
+
+it('clears plugin account capacity samples when the signed-in plan upgrades or switches identity', async () => {
+  h.harnesses[0] = { ...h.harnesses[0]!, reportsUsage: true };
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+  }));
+  const scopeKey = pluginCapacityAccountKey(ENGINE, A);
+  const store = getSubscriptionCapacityStore();
+  store.clearAccount(scopeKey);
+  const now = Date.now() - 60_000;
+  const weekReset = now + 5 * 86_400_000;
+  h.status.set(A, { state: 'signed-in', identity: { email: 'user@example.com' }, fingerprint: 'fp-1', plan: 'Google AI Pro' });
+  h.usage.set(A, {
+    updatedAt: now,
+    windows: [{ label: 'Gemini Models · Weekly', remainingPercent: 90, resetsAt: weekReset, windowMinutes: 10_080 }],
+  });
+
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  store.recordTurn({
+    accountScopeKey: scopeKey,
+    poolKey: CAPACITY_WEEKLY_POOL_KEY,
+    usd: 24.8,
+    tokens: 80_000_000,
+    atMs: now + 1_000,
+  });
+  h.usage.set(A, {
+    updatedAt: now + 2_000,
+    windows: [{ label: 'Gemini Models · Weekly', remainingPercent: 70, resetsAt: weekReset, windowMinutes: 10_080 }],
+  });
+  const calibrated = await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(calibrated.accounts.find(account => account.id === A)?.capacity?.[0])
+    .toMatchObject({ status: 'ready', fullUsd: 124 });
+
+  h.status.set(A, { state: 'signed-in', identity: { email: 'user@example.com' }, fingerprint: 'fp-1', plan: 'Google AI Ultra' });
+  const upgraded = await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(upgraded.accounts.find(account => account.id === A)?.capacity?.[0])
+    .toMatchObject({ status: 'warming', fullUsd: null, sampleCount: 0 });
+
+  h.usage.set(A, {
+    updatedAt: now + 4_000,
+    windows: [{ label: 'Gemini Models · Weekly', remainingPercent: 70, resetsAt: weekReset, windowMinutes: 10_080 }],
+  });
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  store.recordTurn({
+    accountScopeKey: scopeKey,
+    poolKey: CAPACITY_WEEKLY_POOL_KEY,
+    usd: 120,
+    tokens: 200_000_000,
+    atMs: now + 5_000,
+  });
+  h.usage.set(A, {
+    updatedAt: now + 6_000,
+    windows: [{ label: 'Gemini Models · Weekly', remainingPercent: 50, resetsAt: weekReset, windowMinutes: 10_080 }],
+  });
+  const recalibrated = await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(recalibrated.accounts.find(account => account.id === A)?.capacity?.[0])
+    .toMatchObject({ status: 'ready', fullUsd: 600 });
+
+  h.status.set(A, { state: 'signed-in', identity: { email: 'other@example.com' }, fingerprint: 'fp-2', plan: 'Google AI Ultra' });
+  const switched = await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(switched.accounts.find(account => account.id === A)?.capacity?.[0])
+    .toMatchObject({ status: 'warming', fullUsd: null, sampleCount: 0 });
+  store.clearAccount(scopeKey);
 });

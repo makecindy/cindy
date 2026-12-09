@@ -414,9 +414,17 @@ async function persistUsage(state: OwnerRuntime, provider: SubscriptionProvider,
   if (!payload) return;
   const observedAt = Date.now();
   if (provider === 'anthropic' && info.usage.claudeUsage) {
-    observeClaudeCapacityQuota(id, info.usage.claudeUsage, observedAt);
+    observeClaudeCapacityQuota(id, {
+      ...info.usage.claudeUsage,
+      subscriptionType: info.auth.plan ?? info.usage.claudeUsage.subscriptionType,
+      planTier: info.auth.planTier ?? info.usage.claudeUsage.planTier,
+      planDisplayName: info.auth.planDisplayName ?? info.usage.claudeUsage.planDisplayName,
+    }, observedAt);
   } else if (provider === 'openai' && info.usage.codexUsage) {
-    observeCodexCapacityQuota(id, info.usage.codexUsage, observedAt);
+    observeCodexCapacityQuota(id, {
+      ...info.usage.codexUsage,
+      planType: info.auth.planType ?? info.auth.plan ?? info.usage.codexPlan,
+    }, observedAt);
   }
   await writeStoredAccountUsage(provider, id, payload, () => accountStillPresent(state, provider, id)
     && state.cache.get(keyOf(provider, id)) === info).catch(() => log.warn('Account quota persistence unavailable'));
