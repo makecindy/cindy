@@ -105,6 +105,12 @@ describe('device-hosted guest session root', () => {
 });
 
 describe('deviceHostedEnvironmentNote', () => {
+  it('recommends the media import action for image replies when Cindy tools are connected', () => {
+    const note = deviceHostedEnvironmentNote(hosted({ mcpServers: ['cindy'] }), '/shadow');
+    expect(note).toContain('import_image');
+    expect(note).toContain('xdt_image_urls');
+    expect(deviceHostedEnvironmentNote(hosted(), '/shadow')).not.toContain('import_image');
+  });
   it('uses an agent-local workspace while preserving the execution platform and shell', () => {
     const note = deviceHostedEnvironmentNote(hosted({ workingDir: '/Users/agent/ws', platform: 'win32', shell: 'bash', extraDirs: ['/Users/agent/additional'] }), '/Users/agent/ws');
     expect(note).toContain('/Users/agent/ws');

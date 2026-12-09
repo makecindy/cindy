@@ -1,4 +1,4 @@
-import type { AuthorizedLibraryWindow } from './libraryWindowRoute.js';
+import type { AuthorizedLibraryWindow, LibraryReadonlyTarget } from './libraryWindowRoute.js';
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -156,7 +156,13 @@ interface GhostLibrarySession {
 interface GhostLibraryRequestTarget {
   relocationGeneration: number;
   ownerScopeKey: string | null;
-  ghostTarget: string | null;
+  ghostTarget: GhostLibraryPluginTarget | null;
+}
+
+interface GhostLibraryPluginTarget {
+  readonly key: string;
+  readonly installation: string;
+  readonly approval: string;
 }
 
 class GhostLibraryRequestCancelled extends Error {}
@@ -164,7 +170,7 @@ class GhostLibraryRequestCancelled extends Error {}
 export interface GhostLibrarySlotDeps {
   getGhost(id: string): InstalledGhost | null;
   routedWindows?: boolean;
-  invalidateLibraryReadonly?(ghostId: string, owner: string | null, identity: string, generation: number): void;
+  invalidateLibraryReadonly?(target: LibraryReadonlyTarget): void;
   assertAdmitted?(ghostId: string): void;
   prepareRequest?(ghostId: string): Promise<void> | undefined;
   bindingStore: LibraryBindingStore;
@@ -258,11 +264,13 @@ export class GhostLibrarySlot {
     this.relocationGenerations.set(ghostId, (this.relocationGenerations.get(ghostId) ?? 0) + 1);
   }
 
-  private ghostRequestTarget(ghost: InstalledGhost | null): string | null {
-    return ghost ? JSON.stringify([
-      ghost.manifest.id, ghost.dir, ghost.namespace ?? null, ghost.enabled !== false,
-      ghostInstallApprovalToken(ghost.approval),
-    ]) : null;
+  private ghostRequestTarget(ghost: InstalledGhost | null): GhostLibraryPluginTarget | null {
+    if (!ghost) return null;
+    const installation = ghost.dir;
+    const approval = ghostInstallApprovalToken(ghost.approval);
+    return { installation, approval, key: JSON.stringify([
+      ghost.manifest.id, installation, ghost.namespace ?? null, ghost.enabled !== false, approval,
+    ]) };
   }
 
   private captureRequestTarget(
@@ -275,16 +283,16 @@ export class GhostLibrarySlot {
     return { relocationGeneration, ownerScopeKey, ghostTarget };
   }
 
-  private isRequestCurrent(ghostId: string, target: GhostLibraryRequestTarget, checkedGhostTarget?: string | null): boolean {
+  private isRequestCurrent(ghostId: string, target: GhostLibraryRequestTarget, checkedGhostTarget?: GhostLibraryPluginTarget | null): boolean {
     if (this.closing) return false;
     return !this.relocating.has(ghostId)
       && target.relocationGeneration === this.relocationGenerations.get(ghostId)
       && target.ownerScopeKey === this.deps.captureOwnerScope()
       && target.ghostTarget !== null
-      && target.ghostTarget === (checkedGhostTarget === undefined ? this.eligibleGhostTarget(ghostId) : checkedGhostTarget);
+      && target.ghostTarget.key === (checkedGhostTarget === undefined ? this.eligibleGhostTarget(ghostId) : checkedGhostTarget)?.key;
   }
 
-  private eligibleGhostTarget(ghostId: string): string | null {
+  private eligibleGhostTarget(ghostId: string): GhostLibraryPluginTarget | null {
     const ghost = this.deps.getGhost(ghostId);
     return this.checkEligibility(ghost) ? this.ghostRequestTarget(ghost) : null;
   }
@@ -293,7 +301,7 @@ export class GhostLibrarySlot {
     ghostId: string,
     target: GhostLibraryRequestTarget,
     session?: GhostLibrarySession,
-    checkedGhostTarget?: string | null,
+    checkedGhostTarget?: GhostLibraryPluginTarget | null,
   ): void {
     if (!this.isRequestCurrent(ghostId, target, checkedGhostTarget) || (session && this.sessions.get(ghostId) !== session)) {
       throw new GhostLibraryRequestCancelled('Library 请求目标已变化,操作已取消');
@@ -358,7 +366,7 @@ export class GhostLibrarySlot {
     ) {
       return { ok: false, errorCode: 'ACK_MISMATCH', message: 'Library epoch 已变化,原件已保留' };
     }
-    const hashed = await session.vault.hashFile(ack.path);
+    const hashed = this.observeLibraryAvailability(session, await session.vault.hashFile(ack.path));
     if (!hashed.ok || hashed.sha256 !== ack.sha256 || hashed.bytes !== ack.bytes) {
       return { ok: false, errorCode: 'ACK_MISMATCH', message: 'Library 正本已变化,原件已保留' };
     }
@@ -440,7 +448,7 @@ export class GhostLibrarySlot {
     }
 
     const target = this.captureRequestTarget(ghostId, this.deps.captureOwnerScope(), ghostTarget);
-    const runSessionOp = async (checkedGhostTarget?: string): Promise<GhostPipeLibraryResult> => {
+    const runSessionOp = async (checkedGhostTarget?: GhostLibraryPluginTarget): Promise<GhostPipeLibraryResult> => {
       const session = await this.getOrCreateSession(ghostId, target.ownerScopeKey, target, checkedGhostTarget);
       this.assertRequestCurrent(ghostId, target, session);
       this.assertRequestCurrent(ghostId, session.requestTarget, session, target.ghostTarget);
@@ -456,7 +464,7 @@ export class GhostLibrarySlot {
     ghostId: string,
     scopeKey: string | null,
     target = this.captureRequestTarget(ghostId, scopeKey),
-    checkedGhostTarget?: string,
+    checkedGhostTarget?: GhostLibraryPluginTarget,
   ): Promise<GhostLibrarySession> {
     this.assertRequestCurrent(ghostId, target, undefined, checkedGhostTarget);
     let session = this.sessions.get(ghostId);
@@ -496,7 +504,7 @@ export class GhostLibrarySlot {
       session = this.createSession(ghostId, resolution, scopeKey, target);
       this.sessions.set(ghostId, session);
       if (session.drift === null) {
-        const opened = await session.vault.open();
+        const opened = await this.openSessionVault(session);
         this.assertRequestCurrent(ghostId, target, session);
         if (
           opened.ok
@@ -611,7 +619,6 @@ export class GhostLibrarySlot {
   ): Promise<void> {
     session.drift = reason;
     if (this.extraDirOpenerGhostId === ghostId) this.extraDirOpenerGhostId = null;
-    this.invalidateRoutedReadonly(session);
     await this.syncAgentReadonlyExtraDir(ghostId, null);
   }
 
@@ -709,8 +716,33 @@ export class GhostLibrarySlot {
     };
   }
 
+  private libraryReadonlyTarget(session: GhostLibrarySession): LibraryReadonlyTarget | null {
+    const target = session.requestTarget.ghostTarget;
+    return target ? { pluginId: session.ghostId, owner: session.ownerScopeKey,
+      installation: target.installation, approval: target.approval, ...this.epochFields(session) } : null;
+  }
+
   private invalidateRoutedReadonly(session: GhostLibrarySession): void {
-    this.deps.invalidateLibraryReadonly?.(session.ghostId, session.ownerScopeKey, session.identity, session.generation);
+    const target = this.libraryReadonlyTarget(session);
+    if (target) this.deps.invalidateLibraryReadonly?.(target);
+  }
+
+  private observeLibraryAvailability<Result extends { ok: true; state?: string } | { ok: false; errorCode: string }>(
+    session: GhostLibrarySession, result: Result,
+  ): Result {
+    if (this.sessions.get(session.ghostId) === session &&
+        (result.ok ? result.state === 'unavailable' : result.errorCode === 'LIBRARY_UNAVAILABLE')) {
+      this.invalidateRoutedReadonly(session);
+    }
+    return result;
+  }
+
+  private async openSessionVault(session: GhostLibrarySession) {
+    return this.observeLibraryAvailability(session, await session.vault.open());
+  }
+
+  private async grantRoutedReadonly(window: AuthorizedLibraryWindow | undefined, root: string, state: string) {
+    return !!this.deps.invalidateLibraryReadonly && state !== 'unavailable' && (await window?.readonly(root) ?? false);
   }
 
   private epochFields(
@@ -830,7 +862,7 @@ export class GhostLibrarySlot {
     if (session.identity !== libraryIdentity || session.generation !== libraryGeneration) {
       return { ok: false, errorCode: 'ACK_MISMATCH', message: 'Library epoch 与当前库不一致,原件已保留' };
     }
-    const opened = await session.vault.open();
+    const opened = await this.openSessionVault(session);
     if (this.deps.captureOwnerScope() !== scopeKey) {
       return { ok: false, errorCode: 'OWNER_CHANGED', message: '账号已切换,staging 操作已取消' };
     }
@@ -838,7 +870,7 @@ export class GhostLibrarySlot {
     if (opened.state === 'unavailable') {
       return { ok: false, errorCode: 'LIBRARY_UNAVAILABLE', message: `Library 不可用(${opened.reason ?? 'io'})` };
     }
-    const hashed = await session.vault.hashFile(pathRel);
+    const hashed = this.observeLibraryAvailability(session, await session.vault.hashFile(pathRel));
     if (this.deps.captureOwnerScope() !== scopeKey) {
       return { ok: false, errorCode: 'OWNER_CHANGED', message: '账号已切换,staging 操作已取消' };
     }
@@ -1184,9 +1216,10 @@ export class GhostLibrarySlot {
     window?: AuthorizedLibraryWindow,
   ): Promise<GhostPipeLibraryResult> {
     if (window) {
-      const ghost = this.deps.getGhost(ghostId);
-      if (!ghost) throw new GhostLibraryRequestCancelled('Library 插件已变化');
-      window.assertTarget(session.ownerScopeKey, ghostId, ghost.dir, ghostInstallApprovalToken(ghost.approval), session.identity, session.generation);
+      this.assertRequestCurrent(ghostId, session.requestTarget, session);
+      const target = this.libraryReadonlyTarget(session);
+      if (!target) throw new GhostLibraryRequestCancelled('Library 插件已变化');
+      window.assertTarget(target);
     }
     if (session.drift !== null && op !== 'open' && op !== 'status') {
       return fail(
@@ -1209,7 +1242,7 @@ export class GhostLibrarySlot {
     };
     switch (op) {
       case 'open': {
-        const r = await vault.open();
+        const r = await this.openSessionVault(session);
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!r.ok) return vaultFail(r);
         if (r.state === 'unavailable' && (r.reason === 'disk-missing' || r.reason === 'binding-moved')) {
@@ -1229,6 +1262,7 @@ export class GhostLibrarySlot {
             const reason = live.kind === 'custom' && live.root === null && live.drift === 'binding-moved'
               ? 'binding-moved'
               : 'disk-missing';
+            if (r.state !== 'unavailable') this.invalidateRoutedReadonly(session);
             await this.latchCustomUnavailable(session, ghostId, reason);
             const drifted = {
               ok: true as const, op: 'open' as const, state: 'unavailable' as const,
@@ -1237,10 +1271,9 @@ export class GhostLibrarySlot {
             return { ...drifted, ...this.handshakeFields(session, 'unavailable') } as GhostPipeLibraryResult;
           }
         }
-        if (r.state === 'unavailable') this.invalidateRoutedReadonly(session);
         this.extraDirOpenerGhostId = ghostId;
         let authorizedReadonly: boolean | undefined;
-        if (this.deps.routedWindows) authorizedReadonly = r.state !== 'unavailable' && (await window?.readonly(vault.getRootDir()) ?? false);
+        if (this.deps.routedWindows) authorizedReadonly = await this.grantRoutedReadonly(window, vault.getRootDir(), r.state);
         else await this.syncAgentReadonlyExtraDir(ghostId, vault.getRootDir());
         const body = {
           ok: true as const, op: 'open' as const, state: r.state, reason: r.reason ?? undefined,
@@ -1250,13 +1283,12 @@ export class GhostLibrarySlot {
           ...(authorizedReadonly === undefined ? {} : { authorizedReadonly }) } as GhostPipeLibraryResult;
       }
       case 'status': {
-        const r = await vault.status();
+        const r = this.observeLibraryAvailability(session, await vault.status());
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!r.ok) return vaultFail(r);
-        if (r.state === 'unavailable') this.invalidateRoutedReadonly(session);
         let authorizedReadonly: boolean | undefined = this.deps.routedWindows ? false : undefined;
         if (this.extraDirOpenerGhostId === ghostId) {
-          if (this.deps.routedWindows) authorizedReadonly = r.state !== 'unavailable' && (await window?.readonly(vault.getRootDir()) ?? false);
+          if (this.deps.routedWindows) authorizedReadonly = await this.grantRoutedReadonly(window, vault.getRootDir(), r.state);
           else await this.syncAgentReadonlyExtraDir(ghostId, vault.getRootDir());
         }
         const body = {
