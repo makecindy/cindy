@@ -928,6 +928,7 @@ export function createTurnExecutor(deps) {
     readBoundWorkingDir: async id => [deps.getMaker().getSession(id)?.workDir || null,
       await readExecutionSession(id).then(row => row.workingDir ?? null, () => null)],
     listActiveSessions: () => deps.getMaker().listActiveSessions?.() ?? [],
+    restoreManagedWorktree: deps.restoreManagedWorktree,
     log,
   });
   const statDirectory = workingDirectory.statDirectory;

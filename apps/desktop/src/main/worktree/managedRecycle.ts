@@ -209,6 +209,7 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       record.directoryIdentity = (await directoryIdentity(meta.path)) ?? undefined;
       await writeRecycleRecord(record);
     }
+    if (record.losslessVerify?.preserveBranch) return false;
     const policy = recyclePolicy(record);
     if (policy.state === 'paused' || policy.state === 'kept') return false;
     const startedAt = performance.now();
