@@ -210,6 +210,25 @@ for (const [chain, disabled, expected] of [['custom', false, null], ['auto', tru
   });
 }
 
+test('ACP task summaries use the utility chain without falling back to a built-in agent', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  f.setChainSource('auto');
+  f.summary.setPinnedSectionCardMode(true);
+  await f.summary.sessionsListed();
+  await f.seedPinned(f.ownerA.database, 'plugin-task', { agentKind: 'acp' });
+  f.setAnswer(async () => ({ ok: false }));
+  await f.summary.maybeGenerate('plugin-task', { force: true });
+  assert.deepEqual(f.dispatches, ['plugin-task']);
+  assert.deepEqual(f.agentCalls, []);
+  assert.equal(await f.summaryOf(f.ownerA.database, 'plugin-task'), null);
+
+  f.setAnswer(async () => ({ ok: true, text: '插件任务摘要' }));
+  await f.summary.maybeGenerate('plugin-task', { force: true });
+  assert.deepEqual(f.dispatches, ['plugin-task', 'plugin-task']);
+  assert.deepEqual(f.agentCalls, []);
+  assert.equal(await f.summaryOf(f.ownerA.database, 'plugin-task'), '插件任务摘要');
+});
+
 for (const failure of ['rejecting utility', 'throwing trigger', 'rejecting trigger']) {
   test(`a ${failure} after a done event does not hold up the turn or the next input`, { timeout: 30_000 }, async t => {
     const f = await fixture(t);

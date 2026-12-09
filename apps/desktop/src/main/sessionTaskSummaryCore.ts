@@ -247,7 +247,7 @@ export function createSessionTaskSummaryCore(ports: SessionTaskSummaryPorts): Se
       };
       const text = utility.ok
         ? utility.text
-        : chain.source !== 'auto' || !ports.agentSupportsOneShot(agentKind) || !(await beforeSessionAgentDispatch())
+        : session.agentKind === 'acp' || chain.source !== 'auto' || !ports.agentSupportsOneShot(agentKind) || !(await beforeSessionAgentDispatch())
           ? ''
           : await ports.oneShot(agentKind, prompt, {
               source: 'task-summary',
