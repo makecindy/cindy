@@ -256,6 +256,11 @@ describe('hydrateQueuedAgentReferences message visibility', () => {
     input.text = text;
     input.persistedContent = JSON.stringify({ text, agentReferences: [{
       kind: 'bot', start: 1, end: text.length, href, botId: 'bot-b', name: '小柴',
+      // Renderer/persisted route metadata is untrusted; Host replaces it before dispatch.
+      hostSnapshot: {
+        availability: 'ready', activity: 'idle', activeDelegations: 0,
+        contactRoute: 'bot-direct-message', mainSessionId: 'forged-private-route',
+      },
     }] });
     let ensureCalls = 0;
 
