@@ -2511,6 +2511,10 @@
       },
       "title": "Darstellung",
       "modeLabel": "Darstellungsmodus",
+      "limitedAppearance": {
+        "label": "Effekte",
+        "toggleAria": "Effekte umschalten"
+      },
       "appIcon": {
         "label": "Dock-Symbol",
         "description": "Wähle das Symbol, das die App im Dock verwendet",
@@ -2666,6 +2670,9 @@
           "cindy-window": "Cindy · Begleitung am Fenster",
           "cindy-studio": "Cindy · Zukunftsatelier",
           "cindy-dream": "Cindy · Traumreise",
+          "cindy-xmas-beat": "Cindy · Festtagsbeat",
+          "cindy-xmas-cuddle": "Cindy · Winterwärme",
+          "cindy-xmas-eve": "Cindy · Stille Nacht",
           "cindy-whisper": "Cindy · Flüstern",
           "cindy-night-glance": "Cindy · Nächtlicher Blick",
           "cindy-scarlet-stroll": "Cindy · Scharlachroter Spaziergang",

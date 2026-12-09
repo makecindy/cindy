@@ -1,5 +1,6 @@
 import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 import '@/styles/chatContentDirection.css';
+import { WinterCap } from '@/components/xmas/WinterDecor';
 import {
   useCallback,
   useEffect,
@@ -8203,6 +8204,7 @@ export function ChatInput({
       {composerHeaderTarget === undefined ? pluginHeader : composerRegionVisible && pluginHeader &&
         composerHeaderTarget && createPortal(pluginHeader, composerHeaderTarget)}
       <div ref={paletteAnchorRef} className="relative w-full">
+        {composerRegionVisible && <WinterCap editor={editor} mascot={Boolean(sessionId)} busy={showStopButton} />}
         <ComposerCard
           ref={mergedCardRef}
           framed={showFusedWrapper}

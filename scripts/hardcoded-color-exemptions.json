@@ -679,5 +679,487 @@
   "owner": "running-indicator",
   "reviewDate": "2027-06-01",
   "maintenanceOwner": "kirozeng"
+ },
+ {
+  "glob": "apps/desktop/src/renderer/components/xmas/WinterCatArt.tsx",
+  "reason": "圣诞限定外观的插画固有色（小猫画稿、积雪与霜纹、发送按钮礼物／姜饼／花环／星星彩蛋）：只在外观「特效」开启且处于 12 月时渲染，不是界面语义色，也不供日常界面复用。DESIGN.md「限定外观插画例外」登记",
+  "owner": "xmas-limited-appearance",
+  "reviewDate": "2027-06-30",
+  "maintenanceOwner": "kirozeng",
+  "basis": "2026-12-09 用户交接的圣诞主题包，按原画稿逐值登记，不新增调色板。",
+  "matches": [
+   {
+    "value": "#202028",
+    "before": "\\ \\ const\\ fur\\ =\\ 'var\\(\\-\\-cat\\-fur,\\ "
+   },
+   {
+    "value": "#7891ad",
+    "before": "\\ stopColor=\"var\\(\\-\\-cat\\-cool\\-rim,\\ "
+   },
+   {
+    "value": "#5e555e",
+    "before": "\"\\ stopColor=\"var\\(\\-\\-cat\\-mid\\-rim,\\ "
+   },
+   {
+    "value": "#ac7b78",
+    "before": "\\ stopColor=\"var\\(\\-\\-cat\\-warm\\-rim,\\ "
+   },
+   {
+    "value": "#6c3435",
+    "before": "\\ \\ \\ <stop\\ offset=\"0%\"\\ stopColor=\""
+   },
+   {
+    "value": "#be6836",
+    "before": "\\ \\ <stop\\ offset=\"45%\"\\ stopColor=\""
+   },
+   {
+    "value": "#ffb35c",
+    "before": "\\ \\ <stop\\ offset=\"82%\"\\ stopColor=\""
+   },
+   {
+    "value": "#ffdaa4",
+    "before": "\\ <stop\\ offset=\"100%\"\\ stopColor=\""
+   },
+   {
+    "value": "#e63e49",
+    "before": "\\ \\ \\ <stop\\ offset=\"0%\"\\ stopColor=\""
+   },
+   {
+    "value": "#c92632",
+    "before": "\\ \\ <stop\\ offset=\"60%\"\\ stopColor=\""
+   },
+   {
+    "value": "#971824",
+    "before": "\\ <stop\\ offset=\"100%\"\\ stopColor=\""
+   },
+   {
+    "value": "#ffffff",
+    "before": "\\ \\ \\ <stop\\ offset=\"0%\"\\ stopColor=\""
+   },
+   {
+    "value": "#dfe4ec",
+    "before": "\\ \\ <stop\\ offset=\"60%\"\\ stopColor=\""
+   },
+   {
+    "value": "#aeb6c4",
+    "before": "\\ <stop\\ offset=\"100%\"\\ stopColor=\""
+   },
+   {
+    "value": "#d42b37",
+    "before": "\\ \\ \\ \\ \\ \\ <path\\ fill=\""
+   },
+   {
+    "value": "#a31b26",
+    "before": "\\ \\ \\ \\ \\ \\ <path\\ fill=\""
+   },
+   {
+    "value": "#6b7280",
+    "before": "\"40\"\\ cy=\"75\\.4\"\\ r=\"1\\.15\"\\ fill=\""
+   },
+   {
+    "value": "#8b93a1",
+    "before": "1\\.2\\ 7\\.2\\ 0\"\\ fill=\"none\"\\ stroke=\""
+   },
+   {
+    "value": "#202028",
+    "before": "\\ \\ \\ \\ \\ <path\\ fill=\"var\\(\\-\\-cat\\-fur,\\ "
+   },
+   {
+    "value": "#e8878f",
+    "before": "\\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ <path\\ fill=\""
+   },
+   {
+    "value": "#202028",
+    "before": "\\ \\ \\ \\ \\ \\ \\ \\ \\ \\ fill=\"var\\(\\-\\-cat\\-fur,\\ "
+   },
+   {
+    "value": "rgba(232, 240, 248, 0.62)",
+    "before": "\\ \\ \\ \\ <g\\ data\\-depth=\"4\\.2\"\\ stroke=\""
+   },
+   {
+    "value": "#fff2e5",
+    "before": "\\ \\ \\ \\ \\ \\ \\ <path\\ d=\\{eyeShape\\}\\ fill=\""
+   },
+   {
+    "value": "#22161c",
+    "before": "\\ rx=\"7\\.25\"\\ ry=\"5\\.85\"\\ fill=\""
+   },
+   {
+    "value": "#fffdf7",
+    "before": "8\"\\ height=\"4\\.2\"\\ rx=\"1\\.3\"\\ fill=\""
+   },
+   {
+    "value": "#c4a999",
+    "before": "scale\\(\\-1\\ 1\\)'\\ :\\ undefined\\}\\ fill=\""
+   },
+   {
+    "value": "#f0828b",
+    "before": "\"54\\.2\"\\ rx=\"3\\.4\"\\ ry=\"1\\.8\"\\ fill=\""
+   },
+   {
+    "value": "#f0828b",
+    "before": "\"53\\.6\"\\ rx=\"3\\.4\"\\ ry=\"1\\.8\"\\ fill=\""
+   },
+   {
+    "value": "rgba(244, 198, 194, 0.65)",
+    "before": "41\\.8\\ 58\\.2\"\\ fill=\"none\"\\ stroke=\""
+   },
+   {
+    "value": "#f27e7b",
+    "before": "Q35\\.65\\ 53\\.1\\ 36\\.6\\ 52\\.9Z\"\\ fill=\""
+   },
+   {
+    "value": "#c68e91",
+    "before": "62\\.1\\ Q37\\.1\\ 62\\ 35\\.7\\ 57\\.6Z\"\\ fill=\""
+   },
+   {
+    "value": "#ac7779",
+    "before": "63\\.3\\ Q37\\.6\\ 63\\.1\\ 36\\ 58\\.9Z\"\\ fill=\""
+   },
+   {
+    "value": "#c4a999",
+    "before": "42\\.2\\ 59\\.4\"\\ fill=\"none\"\\ stroke=\""
+   },
+   {
+    "value": "#f56b74",
+    "before": "\\ \\ \\ \\ \\ \\ \\ \\ \\ \\ <path\\ fill=\""
+   },
+   {
+    "value": "#f8fafc",
+    "before": "\\ \\ \\ \\ \\ \\ \\ \\ \\ \\ <path\\ fill=\""
+   },
+   {
+    "value": "#dce3ec",
+    "before": "\\ \\ \\ \\ \\ \\ \\ \\ \\ \\ <path\\ fill=\""
+   },
+   {
+    "value": "#ffffff",
+    "before": "cx=\"80\\.5\"\\ cy=\"31\\.5\"\\ r=\"6\"\\ fill=\""
+   },
+   {
+    "value": "#ffffff",
+    "before": "\\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ <path\\ fill=\""
+   },
+   {
+    "value": "#dfe7f0",
+    "before": "\\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ <path\\ fill=\""
+   },
+   {
+    "value": "#c68e91",
+    "before": "\"winter\\-paw\\-pads\"\\ fill=\""
+   },
+   {
+    "value": "#b69d83",
+    "before": "15t1\\.5\\ 10\"\\ fill=\"none\"\\ stroke=\""
+   },
+   {
+    "value": "#d88077",
+    "before": "4\\.2\\-\\.9\\ 8\\.8\\-6\\.5\\ 6\\.8\\-11\\.3Z\"\\ fill=\""
+   },
+   {
+    "value": "#86b2a2",
+    "before": "6\\ 8\\-4\\ 0\\-7\\.6\\-4\\.1\\-6\\.5\\-7\\.4Z\"\\ fill=\""
+   },
+   {
+    "value": "#ffdfa5",
+    "before": "\"6\\.7\"\\ cy=\"41\\.6\"\\ r=\"2\\.1\"\\ fill=\""
+   },
+   {
+    "value": "#f6efdf",
+    "before": "\"winter\\-thought\"\\ fill=\""
+   },
+   {
+    "value": "#887f82",
+    "before": "\\ fill=\"#f6efdf\"\\ stroke=\""
+   },
+   {
+    "value": "#63575d",
+    "before": "\\ \\ \\ \\ \\ \\ <g\\ fill=\""
+   }
+  ]
+ },
+ {
+  "glob": "apps/desktop/src/renderer/components/xmas/playWinterWreathRibbons.ts",
+  "reason": "圣诞限定外观的插画固有色（小猫画稿、积雪与霜纹、发送按钮礼物／姜饼／花环／星星彩蛋）：只在外观「特效」开启且处于 12 月时渲染，不是界面语义色，也不供日常界面复用。DESIGN.md「限定外观插画例外」登记",
+  "owner": "xmas-limited-appearance",
+  "reviewDate": "2027-06-30",
+  "maintenanceOwner": "kirozeng",
+  "basis": "2026-12-09 用户交接的圣诞主题包，按原画稿逐值登记，不新增调色板。",
+  "matches": [
+   {
+    "value": "#000",
+    "before": "\\ \\ \\ \\ \\['0%',\\ '"
+   },
+   {
+    "value": "#000",
+    "before": "\\ \\ \\ \\ \\['50%',\\ '"
+   },
+   {
+    "value": "#fff",
+    "before": "\\ \\ \\ \\ \\['62%',\\ '"
+   },
+   {
+    "value": "#8c8c8c",
+    "before": "\\ \\ \\ \\ \\['78%',\\ '"
+   },
+   {
+    "value": "#000",
+    "before": "\\ \\ \\ \\ \\['100%',\\ '"
+   }
+  ]
+ },
+ {
+  "glob": "apps/desktop/src/renderer/components/xmas/winter-send.css",
+  "reason": "圣诞限定外观的插画固有色（小猫画稿、积雪与霜纹、发送按钮礼物／姜饼／花环／星星彩蛋）：只在外观「特效」开启且处于 12 月时渲染，不是界面语义色，也不供日常界面复用。DESIGN.md「限定外观插画例外」登记",
+  "owner": "xmas-limited-appearance",
+  "reviewDate": "2027-06-30",
+  "maintenanceOwner": "kirozeng",
+  "basis": "2026-12-09 用户交接的圣诞主题包，按原画稿逐值登记，不新增调色板。",
+  "matches": [
+   {
+    "value": "#476e58",
+    "before": "\\ \\ background:\\ linear\\-gradient\\("
+   },
+   {
+    "value": "#344f40",
+    "before": "\\ linear\\-gradient\\(#476e58,\\ "
+   },
+   {
+    "value": "#ffdd80",
+    "before": "ellipse\\ at\\ 45%\\ 86%,\\ "
+   },
+   {
+    "value": "#787051",
+    "before": "ellipse\\ at\\ 45%\\ 86%,\\ #ffdd80,\\ "
+   },
+   {
+    "value": "#304c3e",
+    "before": "45%\\ 86%,\\ #ffdd80,\\ #787051\\ 48%,\\ "
+   }
+  ]
+ },
+ {
+  "glob": "apps/desktop/src/renderer/components/xmas/winter-wreath-ribbons.css",
+  "reason": "圣诞限定外观的插画固有色（小猫画稿、积雪与霜纹、发送按钮礼物／姜饼／花环／星星彩蛋）：只在外观「特效」开启且处于 12 月时渲染，不是界面语义色，也不供日常界面复用。DESIGN.md「限定外观插画例外」登记",
+  "owner": "xmas-limited-appearance",
+  "reviewDate": "2027-06-30",
+  "maintenanceOwner": "kirozeng",
+  "basis": "2026-12-09 用户交接的圣诞主题包，按原画稿逐值登记，不新增调色板。",
+  "matches": [
+   {
+    "value": "rgba(244, 178, 46, 0.72)",
+    "before": "\\ \\ \\-\\-ws\\-rim\\-inner:\\ "
+   },
+   {
+    "value": "rgba(238, 160, 28, 0.30)",
+    "before": "\\ \\ \\-\\-ws\\-rim\\-outer:\\ "
+   },
+   {
+    "value": "rgba(255, 218, 118, 0.80)",
+    "before": "\\ \\ \\-\\-ws\\-rim\\-inner:\\ "
+   },
+   {
+    "value": "rgba(255, 178, 56, 0.38)",
+    "before": "\\ \\ \\-\\-ws\\-rim\\-outer:\\ "
+   },
+   {
+    "value": "rgba(246, 182, 48, 0.25)",
+    "before": "\\ \\ \\-\\-ws\\-halo\\-core:\\ "
+   },
+   {
+    "value": "rgba(244, 168, 32, 0.08)",
+    "before": "\\ \\ \\-\\-ws\\-halo\\-mid:\\ "
+   },
+   {
+    "value": "rgba(242, 172, 38, 0.32)",
+    "before": "\\ \\ \\-\\-ws\\-ray\\-fill:\\ "
+   },
+   {
+    "value": "rgba(235, 172, 46, 0.72)",
+    "before": "\\ \\ \\-\\-ws\\-ring\\-stroke:\\ "
+   },
+   {
+    "value": "#de4c4a",
+    "before": "\\ \\ \\-\\-ws\\-red:\\ "
+   },
+   {
+    "value": "#c93b42",
+    "before": "\\ \\ \\-\\-ws\\-deep\\-red:\\ "
+   },
+   {
+    "value": "#e8af38",
+    "before": "\\ \\ \\-\\-ws\\-gold:\\ "
+   },
+   {
+    "value": "#f2c04c",
+    "before": "\\ \\ \\-\\-ws\\-bright\\-gold:\\ "
+   },
+   {
+    "value": "#4ba167",
+    "before": "\\ \\ \\-\\-ws\\-green:\\ "
+   },
+   {
+    "value": "#3c8b57",
+    "before": "\\ \\ \\-\\-ws\\-deep\\-green:\\ "
+   },
+   {
+    "value": "#f3bd42",
+    "before": "\\ \\ \\-\\-ws\\-star\\-fill:\\ "
+   },
+   {
+    "value": "#d48e1c",
+    "before": "\\ \\ \\-\\-ws\\-star\\-stroke:\\ "
+   },
+   {
+    "value": "#f6c64d",
+    "before": "\\ \\ \\-\\-ws\\-sparkle\\-fill:\\ "
+   },
+   {
+    "value": "#d6921e",
+    "before": "\\ \\ \\-\\-ws\\-sparkle\\-stroke:\\ "
+   },
+   {
+    "value": "#eaad30",
+    "before": "\\ \\ \\-\\-ws\\-dot\\-fill:\\ "
+   },
+   {
+    "value": "rgba(242, 170, 36, 0.22)",
+    "before": "\\ \\ \\-\\-ws\\-star\\-glow:\\ "
+   },
+   {
+    "value": "rgba(255, 214, 108, 0.30)",
+    "before": "\\ \\ \\-\\-ws\\-halo\\-core:\\ "
+   },
+   {
+    "value": "rgba(255, 178, 56, 0.10)",
+    "before": "\\ \\ \\-\\-ws\\-halo\\-mid:\\ "
+   },
+   {
+    "value": "rgba(255, 214, 114, 0.38)",
+    "before": "\\ \\ \\-\\-ws\\-ray\\-fill:\\ "
+   },
+   {
+    "value": "rgba(255, 207, 102, 0.72)",
+    "before": "\\ \\ \\-\\-ws\\-ring\\-stroke:\\ "
+   },
+   {
+    "value": "#ec5b59",
+    "before": "\\ \\ \\-\\-ws\\-red:\\ "
+   },
+   {
+    "value": "#d9464e",
+    "before": "\\ \\ \\-\\-ws\\-deep\\-red:\\ "
+   },
+   {
+    "value": "#f5c662",
+    "before": "\\ \\ \\-\\-ws\\-gold:\\ "
+   },
+   {
+    "value": "#fbdc88",
+    "before": "\\ \\ \\-\\-ws\\-bright\\-gold:\\ "
+   },
+   {
+    "value": "#5bbb7c",
+    "before": "\\ \\ \\-\\-ws\\-green:\\ "
+   },
+   {
+    "value": "#47a368",
+    "before": "\\ \\ \\-\\-ws\\-deep\\-green:\\ "
+   },
+   {
+    "value": "#fce296",
+    "before": "\\ \\ \\-\\-ws\\-star\\-fill:\\ "
+   },
+   {
+    "value": "#e8a734",
+    "before": "\\ \\ \\-\\-ws\\-star\\-stroke:\\ "
+   },
+   {
+    "value": "#fff0be",
+    "before": "\\ \\ \\-\\-ws\\-sparkle\\-fill:\\ "
+   },
+   {
+    "value": "#edb240",
+    "before": "\\ \\ \\-\\-ws\\-sparkle\\-stroke:\\ "
+   },
+   {
+    "value": "#fcdf8e",
+    "before": "\\ \\ \\-\\-ws\\-dot\\-fill:\\ "
+   },
+   {
+    "value": "rgba(255, 206, 92, 0.40)",
+    "before": "\\ \\ \\-\\-ws\\-star\\-glow:\\ "
+   }
+  ]
+ },
+ {
+  "glob": "apps/desktop/src/renderer/components/xmas/winter.css",
+  "reason": "圣诞限定外观的插画固有色（小猫画稿、积雪与霜纹、发送按钮礼物／姜饼／花环／星星彩蛋）：只在外观「特效」开启且处于 12 月时渲染，不是界面语义色，也不供日常界面复用。DESIGN.md「限定外观插画例外」登记",
+  "owner": "xmas-limited-appearance",
+  "reviewDate": "2027-06-30",
+  "maintenanceOwner": "kirozeng",
+  "basis": "2026-12-09 用户交接的圣诞主题包，按原画稿逐值登记，不新增调色板。",
+  "matches": [
+   {
+    "value": "#e4e8e4",
+    "before": "\\ linear\\-gradient\\(160deg,\\ "
+   },
+   {
+    "value": "#efefec",
+    "before": "160deg,\\ #e4e8e4,\\ "
+   },
+   {
+    "value": "#e8ebe7",
+    "before": "160deg,\\ #e4e8e4,\\ #efefec\\ 68%,\\ "
+   },
+   {
+    "value": "#303030",
+    "before": "\\ linear\\-gradient\\(145deg,\\ "
+   },
+   {
+    "value": "#242424",
+    "before": "145deg,\\ #303030,\\ "
+   },
+   {
+    "value": "#181818",
+    "before": "145deg,\\ #303030,\\ #242424\\ 50%,\\ "
+   },
+   {
+    "value": "#fff",
+    "before": "i\\ \\{\\ left:0;\\ top:0;\\ background:"
+   },
+   {
+    "value": "#77829270",
+    "before": "50%;\\ box\\-shadow:0\\ \\.4px\\ \\.8px\\ "
+   },
+   {
+    "value": "#ebcbb5",
+    "before": "\\ \\.winter\\-eye\\-smile\\)\\ \\{\\ color:\\ "
+   },
+   {
+    "value": "#f7a09a",
+    "before": "\\ \\.winter\\-cat\\-nose\\ \\{\\ fill:\\ "
+   },
+   {
+    "value": "#eac0b8",
+    "before": "\\ \\.winter\\-mouth\\-rest\\ \\{\\ stroke:\\ "
+   },
+   {
+    "value": "#272730",
+    "before": "\\.winter\\-cat\\-art\\ \\{\\ \\-\\-cat\\-fur:\\ "
+   },
+   {
+    "value": "#91c5e3",
+    "before": "\\ #272730;\\ \\-\\-cat\\-cool\\-rim:\\ "
+   },
+   {
+    "value": "#847888",
+    "before": "\\ #91c5e3;\\ \\-\\-cat\\-mid\\-rim:\\ "
+   },
+   {
+    "value": "#efa397",
+    "before": "\\ #847888;\\ \\-\\-cat\\-warm\\-rim:\\ "
+   }
+  ]
  }
 ]

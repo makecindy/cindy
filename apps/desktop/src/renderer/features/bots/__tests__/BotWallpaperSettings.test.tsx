@@ -247,7 +247,7 @@ describe('BotWallpaperSettings interaction flow', () => {
     await waitFor(() => expect(setPatch).toHaveBeenCalledWith('bot-1', { wallpaperId: 'none' }));
     await user.keyboard('{ArrowRight}');
     await waitFor(() =>
-      expect(setPatch).toHaveBeenCalledWith('bot-1', { wallpaperId: 'cindy-whisper' }),
+      expect(setPatch).toHaveBeenCalledWith('bot-1', { wallpaperId: 'cindy-xmas-beat' }),
     );
     await user.keyboard('{Home}');
     await waitFor(() => expect(reset).toHaveBeenCalledWith('bot-1'));

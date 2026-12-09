@@ -28,6 +28,8 @@ import {
   useFontSettings,
 } from '@/hooks/useFontSettings';
 import { useSidebarCardMode, useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
+import { useLimitedAppearancePreference } from '@/hooks/useLimitedAppearancePreference';
+import { Switch } from '@/components/ui/switch';
 import { getThemeFamilies, resolveFamilyVariant, type ThemeFamily } from '@/themes/families';
 import { resolveThemeValue } from '@/themes/theme-service';
 import type { Theme } from '@/themes/types';
@@ -336,6 +338,10 @@ export function AppearanceSection() {
   const customized = (key: string, legacy: boolean) => customizedKeys ? customizedKeys.includes(key) : legacy;
   const { mode: sidebarViewMode, setMode: setSidebarViewMode } = useSidebarCardMode();
   const { mode: sidebarMainViewMode, setMode: setSidebarMainViewMode } = useSidebarMainViewMode();
+  const {
+    enabled: limitedAppearanceEnabled,
+    setPreference: setLimitedAppearancePreference,
+  } = useLimitedAppearancePreference();
   const { t } = useTranslation();
   const [creatingTheme, setCreatingTheme] = useState(false);
   const [localThemesVersion, setLocalThemesVersion] = useState(0);
@@ -610,6 +616,18 @@ export function AppearanceSection() {
                   onKeyDown={handleKeyDown}
                 />
               </div>
+              }
+            />
+
+            <SettingsRow
+              title={<span id={appearanceSettings.limitedAppearance.targetId}>{t(appearanceSettings.limitedAppearance.titleKey)}</span>}
+              trailing={
+                <Switch
+                  data-setting-id={appearanceSettings.limitedAppearance.id}
+                  checked={limitedAppearanceEnabled}
+                  onCheckedChange={(next) => setLimitedAppearancePreference(next ? 'on' : 'off')}
+                  aria-label={t('settings.appearance.limitedAppearance.toggleAria')}
+                />
               }
             />
 

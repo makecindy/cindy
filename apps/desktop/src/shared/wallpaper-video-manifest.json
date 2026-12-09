@@ -158,5 +158,44 @@
       "sha256": "c627ee2ae28c87f19d19cedf4c89002c1a69864d5982e1173fa730eebe41346a",
       "bytes": 622300
     }
+  },
+  "cindy-xmas-beat": {
+    "delivery": "cdn",
+    "sha256": "5f327bd8dede91a2ad27e0827665de30a61e2d02ca163ecf3279f455d8bc0a25",
+    "bytes": 9408850,
+    "width": 1920,
+    "height": 1080,
+    "fps": 24,
+    "duration": 5.042,
+    "image": {
+      "sha256": "4925fbb0091e8e19ee74250f6cf6cf8632eebb566e72cccf4628b2c3417f21ad",
+      "bytes": 586268
+    }
+  },
+  "cindy-xmas-cuddle": {
+    "delivery": "cdn",
+    "sha256": "8cb0e2dd991ed8a174947d00ca44455cc4f0f3be26312d8468af75fbed8aecb4",
+    "bytes": 19860593,
+    "width": 1920,
+    "height": 1080,
+    "fps": 24,
+    "duration": 10.042,
+    "image": {
+      "sha256": "31aafd421c7cc9cfb84da925836a8e32d6e03de1db7beb1c05ffe7faa520243b",
+      "bytes": 511352
+    }
+  },
+  "cindy-xmas-eve": {
+    "delivery": "cdn",
+    "sha256": "017ab06b4d5f033d24392af6fe29c2c1d656ffdb76b2874f3ca6d51e872de3ec",
+    "bytes": 11550514,
+    "width": 1920,
+    "height": 1080,
+    "fps": 24,
+    "duration": 10.042,
+    "image": {
+      "sha256": "f3354da1a09a4513448506a4ac73dd41b75f9668ae992756306ec340a3ac27e5",
+      "bytes": 508778
+    }
   }
 }

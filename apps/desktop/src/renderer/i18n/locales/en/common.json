@@ -2511,6 +2511,10 @@
       },
       "title": "Appearance",
       "modeLabel": "Appearance Mode",
+      "limitedAppearance": {
+        "label": "Effects",
+        "toggleAria": "Toggle effects"
+      },
       "appIcon": {
         "label": "Dock icon",
         "description": "Choose the icon the app uses in the Dock",
@@ -2666,6 +2670,9 @@
           "cindy-window": "Cindy · Window Companion",
           "cindy-studio": "Cindy · Future Atelier",
           "cindy-dream": "Cindy · Dream Voyage",
+          "cindy-xmas-beat": "Cindy · Holiday Beat",
+          "cindy-xmas-cuddle": "Cindy · Cozy Companion",
+          "cindy-xmas-eve": "Cindy · Silent Eve",
           "cindy-whisper": "Cindy · Whisper",
           "cindy-night-glance": "Cindy · Night Glance",
           "cindy-scarlet-stroll": "Cindy · Scarlet Stroll",

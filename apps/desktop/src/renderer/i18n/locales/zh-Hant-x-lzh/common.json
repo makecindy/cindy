@@ -2473,6 +2473,10 @@
       },
       "title": "儀容",
       "modeLabel": "顯示之式",
+      "limitedAppearance": {
+        "label": "特效",
+        "toggleAria": "啟閉特效"
+      },
       "appIcon": {
         "label": "Dock 之標",
         "description": "擇應用於 Dock 所用之標",
@@ -2628,6 +2632,9 @@
           "cindy-window": "Cindy · 倚窗相伴",
           "cindy-studio": "Cindy · 未來工坊",
           "cindy-dream": "Cindy · 夢中遠遊",
+          "cindy-xmas-beat": "Cindy · 聖誕清拍",
+          "cindy-xmas-cuddle": "Cindy · 暖冬狸伴",
+          "cindy-xmas-eve": "Cindy · 良宵燈火",
           "cindy-whisper": "Cindy · 私語",
           "cindy-night-glance": "Cindy · 夜闌回眸",
           "cindy-scarlet-stroll": "Cindy · 赤夜緩步",

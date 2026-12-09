@@ -165,6 +165,9 @@ describe('AppearanceSection accessibility', () => {
       wallpapers.getAllByRole('radio').map((option) => option.getAttribute('aria-label')),
     ).toEqual([
       'settings.appearance.wallpaper.options.none',
+      'settings.appearance.wallpaper.options.cindy-xmas-beat',
+      'settings.appearance.wallpaper.options.cindy-xmas-cuddle',
+      'settings.appearance.wallpaper.options.cindy-xmas-eve',
       'settings.appearance.wallpaper.options.cindy-whisper',
       'settings.appearance.wallpaper.options.cindy-night-glance',
       'settings.appearance.wallpaper.options.cindy-scarlet-stroll',
@@ -224,5 +227,23 @@ describe('AppearanceSection accessibility', () => {
       'true',
     ]);
     expect(screen.queryByText(/settings\.appearance\.singleVariant\..*Notice/)).toBeNull();
+  });
+
+  it('renders and toggles the limited appearance switch', () => {
+    localStorage.removeItem('appearance.limitedAppearancePreference');
+    render(<AppearanceSection />);
+
+    const toggle = screen.getByRole('switch', {
+      name: 'settings.appearance.limitedAppearance.toggleAria',
+    });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(localStorage.getItem('appearance.limitedAppearancePreference')).toBe('off');
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(localStorage.getItem('appearance.limitedAppearancePreference')).toBeNull();
   });
 });
