@@ -4,6 +4,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ScrollViewProps } from 'react-native';
+import type { DeviceView } from '@cindy/device-link';
 
 const h = vi.hoisted(() => ({
   platform: 'ios' as 'ios' | 'android',
@@ -17,6 +18,10 @@ const h = vi.hoisted(() => ({
   roster: { items: [] as unknown[], online: false },
   openTeammate: vi.fn(),
   navState: undefined as undefined | { index: number; routes: Array<{ name: string; params?: unknown }> },
+  readDeviceList: vi.fn<() => Promise<{ devices: DeviceView[] }>>(),
+  setHome: vi.fn(),
+  availabilityVersion: 0,
+  revoked: new Set<string>(),
 }));
 vi.mock('react-native', async () => {
   const { createElement: el, useImperativeHandle } = await import('react');
@@ -26,13 +31,14 @@ vi.mock('react-native', async () => {
     useImperativeHandle(props.ref, () => ({ scrollToEnd: h.scrollToEnd }));
     return view(props);
   };
-  return { View: view, Pressable: view, ScrollView, ActivityIndicator: view, Platform: { get OS() { return h.platform; }, select: (o: any) => o[h.platform] ?? o.default },
+  return { View: view, Pressable: view, ScrollView, ActivityIndicator: view, AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
+    Platform: { get OS() { return h.platform; }, select: (o: any) => o[h.platform] ?? o.default },
     StyleSheet: { create: (s: any) => s, hairlineWidth: 1 } };
 });
 vi.mock('expo-router', () => ({ Stack: {
   Screen: ({ options }: any) => createElement('i', { 'data-native-bar': options.headerShown, 'data-fill': options.headerStyle?.backgroundColor, 'data-material': options.headerBlurEffect }),
   Toolbar: Object.assign(({ children }: any) => children, { View: ({ children }: any) => children }),
-}, useRouter: () => ({}), useNavigation: () => ({ getState: () => h.navState }), useFocusEffect: () => {} }));
+}, useRouter: () => ({}), useIsFocused: () => true, useNavigation: () => ({ getState: () => h.navState }), useFocusEffect: () => {} }));
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('react-native-safe-area-context', async () => ({ SafeAreaView: (await import('react-native')).View }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -40,12 +46,12 @@ vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key, language: 'en' } }))
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u' } }) }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).View }));
 vi.mock('@/components/RemoteCompanionAvatar', () => ({ RemoteCompanionAvatar: h.stub('avatar') }));
-vi.mock('@/chat/useCloudCompanion', () => ({ useCloudCompanionHome: () => ({ actors: [{ id: 'actor', name: 'Mia', avatar: null, homeDeviceId: 'mac' }], setHome: vi.fn(), refresh: vi.fn() }) }));
+vi.mock('@/chat/useCloudCompanion', () => ({ useCloudCompanionHome: () => ({ actors: [{ id: 'actor', name: 'Mia', avatar: null, homeDeviceId: 'mac' }], setHome: h.setHome, refresh: vi.fn() }) }));
 vi.mock('@/chat/useCloudCompanionRoom', () => ({ useCloudCompanionRoom: () => h.room }));
-vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ readDeviceList: vi.fn() }) }));
-vi.mock('@/device-link/devices', () => ({ toDeviceListItems: () => [] }));
+vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ readDeviceList: h.readDeviceList, availabilityVersion: h.availabilityVersion }) }));
+vi.mock('@/device-link/devices', async () => ({ toDeviceListItems: (await import('@cindy/maker-shared/device-list')).toDeviceListItems }));
 vi.mock('@/device-link/remoteResourceCache', () => ({ cachedBotItem: () => null }));
-vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => new Set() }));
+vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => h.revoked }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   const { palettes } = tokens;
@@ -79,9 +85,18 @@ vi.mock('@/session/messageContentLayout', () => ({ buildMessageContentLayout: ()
 vi.mock('lucide-react-native', () => ({ Settings2: h.stub('settings') }));
 vi.mock('@/platform/chrome/NativeChromeBackButton', () => ({ NativeChromeBackButton: h.stub('back') }));
 vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: h.stub('button') }));
-vi.mock('@/session/CompanionCardButton', () => ({ CompanionCardActions: h.stub('actions'), CompanionCardButton: h.stub('button') }));
-vi.mock('@/session/CompanionSettingsRow', () => ({ CompanionSettingsRow: h.stub('row') }));
-vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: h.stub('sheet') }));
+vi.mock('@/session/CompanionCardButton', () => ({
+  CompanionCardActions: ({ children }: any) => children,
+  CompanionCardButton: ({ testID, label, onPress, busy }: any) => createElement('button', { 'data-testid': testID, onClick: onPress, disabled: busy }, label),
+}));
+vi.mock('@/session/CompanionSettingsRow', () => ({
+  CompanionSettingsRow: ({ testID, label }: any) => createElement('button', { 'data-testid': testID }, label),
+}));
+vi.mock('@/session/CompanionSheet', () => ({
+  CompanionSheet: ({ visible, onClose, testID, title, children }: any) => visible
+    ? createElement('section', { 'data-testid': testID, 'aria-label': title }, createElement('button', { 'data-testid': 'picker-close', onClick: onClose }), children)
+    : null,
+}));
 vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () => ({ openTeammate: h.openTeammate }) }));
 vi.mock('@/session/useTeammateRoster', () => ({ TEAMMATE_COLLECTION_ID: 'teammates',
   useTeammateRoster: () => ({ items: h.roster.items, refresh: vi.fn(), isOnline: () => h.roster.online }) }));
@@ -103,12 +118,117 @@ let container: HTMLElement;
 beforeEach(() => {
   h.platform = 'ios'; h.selected = 'none'; h.mode = 'dark';
   h.strips.length = 0; h.room.status = 'ready'; h.room.before = null;
+  h.room.messages = [];
   h.timeline = undefined; h.scrollToEnd.mockClear(); h.room.loadOlder.mockClear();
   h.roster = { items: [], online: false }; h.openTeammate.mockReset(); h.navState = undefined;
+  h.availabilityVersion = 0; h.readDeviceList.mockReset().mockResolvedValue({ devices: [] }); h.setHome.mockReset();
   container = document.createElement('div'); root = createRoot(container);
 });
-afterEach(() => act(() => root.unmount()));
+afterEach(() => { act(() => root.unmount()); vi.useRealTimers(); });
 const render = () => act(async () => root.render(createElement(CloudCompanionScreen, { actorId: id(1), botId: 'mia', deviceId: 'mac', deviceName: 'Mac', title: 'Mia' })));
+const byTestId = (testId: string) => container.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+const tap = (testId: string) => act(async () => { byTestId(testId)!.click(); });
+const pickerId = 'cloudCompanion.picker';
+const macMini: DeviceView = { deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', appVersion: '1', lastSeenAt: null,
+  online: true, busy: false, remoteControlEnabled: true, isSelf: false };
+const macMiniRow = `${pickerId}.${macMini.deviceId}`;
+const savedHistory = message(5, id(1), [{ type: 'text', text: 'Saved conversation' }]);
+
+it.each(['history first', 'directory first'] as const)('shows the same eligible Mac mini in the open picker with %s', async (arrival) => {
+  h.room.status = 'loading';
+  h.readDeviceList.mockResolvedValueOnce({ devices: [{ ...macMini, remoteControlEnabled: false }] });
+  await render();
+  await tap('cloudCompanion.switch');
+  expect(byTestId(pickerId)).not.toBeNull();
+  expect(byTestId(macMiniRow)).toBeNull();
+
+  if (arrival === 'history first') {
+    h.room.status = 'ready';
+    h.room.messages = [savedHistory];
+    await render();
+    expect(container.textContent).toContain('Saved conversation');
+    expect(byTestId(macMiniRow)).toBeNull();
+  }
+
+  h.readDeviceList.mockResolvedValue({ devices: [macMini] });
+  h.availabilityVersion++;
+  await render();
+  expect(byTestId(pickerId)).not.toBeNull();
+  expect(byTestId(macMiniRow)?.textContent).toBe('Mac mini');
+
+  if (arrival === 'directory first') {
+    expect(container.textContent).not.toContain('Saved conversation');
+    h.room.status = 'ready';
+    h.room.messages = [savedHistory];
+    await render();
+    expect(container.textContent).toContain('Saved conversation');
+    expect(byTestId(macMiniRow)?.textContent).toBe('Mac mini');
+  }
+  expect(h.setHome).not.toHaveBeenCalled();
+});
+
+it('finds a directory-only device after an earlier retry and stops reading when closed', async () => {
+  vi.useFakeTimers();
+  await render();
+  await tap('cloudCompanion.switch');
+  expect(byTestId(pickerId)).not.toBeNull();
+  expect(byTestId(macMiniRow)).toBeNull();
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+  expect(h.readDeviceList).toHaveBeenCalledTimes(2);
+  expect(byTestId(macMiniRow)).toBeNull();
+  h.readDeviceList.mockResolvedValue({ devices: [macMini] });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+  expect(byTestId(macMiniRow)?.textContent).toBe('Mac mini');
+  await tap('picker-close');
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(h.readDeviceList).toHaveBeenCalledTimes(3);
+  expect(h.setHome).not.toHaveBeenCalled();
+});
+
+it('updates existing choices when another computer becomes eligible without closing the picker', async () => {
+  const iMac = { ...macMini, deviceId: 'imac', name: 'iMac' };
+  h.readDeviceList.mockResolvedValueOnce({ devices: [iMac] });
+  await render();
+  await tap('cloudCompanion.switch');
+  expect(byTestId(`${pickerId}.${iMac.deviceId}`)?.textContent).toBe('iMac');
+  expect(byTestId(macMiniRow)).toBeNull();
+
+  h.readDeviceList.mockResolvedValue({ devices: [iMac, macMini] });
+  h.availabilityVersion++;
+  await render();
+  expect(byTestId(`${pickerId}.${iMac.deviceId}`)?.textContent).toBe('iMac');
+  expect(byTestId(macMiniRow)?.textContent).toBe('Mac mini');
+  expect(h.setHome).not.toHaveBeenCalled();
+});
+
+it.each(['old first', 'new first'] as const)('does not apply old directory results to a reopened picker when replies arrive %s', async (arrival) => {
+  const staleTarget = { ...macMini, deviceId: 'stale-mac', name: 'Old Mac' };
+  const old = Promise.withResolvers<{ devices: DeviceView[] }>();
+  const next = Promise.withResolvers<{ devices: DeviceView[] }>();
+  h.readDeviceList.mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+  await render();
+  await tap('cloudCompanion.switch');
+  expect(byTestId(pickerId)).not.toBeNull();
+  await tap('picker-close');
+  expect(byTestId(pickerId)).toBeNull();
+  await tap('cloudCompanion.switch');
+  expect(byTestId(pickerId)).not.toBeNull();
+
+  const oldReply = () => act(async () => { old.resolve({ devices: [staleTarget] }); });
+  const newReply = () => act(async () => { next.resolve({ devices: [macMini] }); });
+  if (arrival === 'old first') {
+    await oldReply();
+    expect(byTestId(`${pickerId}.${staleTarget.deviceId}`)).toBeNull();
+    await newReply();
+  } else {
+    await newReply();
+    await oldReply();
+  }
+  expect(byTestId(`${pickerId}.${staleTarget.deviceId}`)).toBeNull();
+  expect(byTestId(macMiniRow)?.textContent).toBe('Mac mini');
+  expect(h.setHome).not.toHaveBeenCalled();
+});
 
 it.each(['light', 'dark'] as const)('protects the offline cloud identity in its native title in %s mode', async mode => {
   h.mode = mode;
