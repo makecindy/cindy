@@ -622,11 +622,15 @@ it('leaves idle teammate conversations out of the inbox until they need the user
   (routine.session as { source?: string; companion?: object }).source = 'bot';
   (routine.session as { companion?: object }).companion = { id: 'bot-1', role: 'routine' };
   const opened = listItem('opened', '2026-11-18T08:00:00Z');
-  (opened.session as { taskTeammate?: object }).taskTeammate = { id: 'bot-1', name: 'Mate' };
+  Object.assign(opened.session, {
+    taskTeammate: { id: 'bot-1', name: 'Mate' },
+    projectDir: '/Users/dev/owners/u1/bots/bot-1/workspace',
+    source: 'desktop',
+  });
   const mine = listItem('mine', '2026-11-18T08:00:00Z');
   const home = presentation({ chats: [routine, opened, mine] });
   const signals = { runningSessionIds: new Set<string>(), waitingSessionIds: new Set<string>(),
-    unreadSessionIds: new Set(['routine', 'opened', 'mine']) };
+    unreadSessionIds: new Set(['routine', 'mine']) };
   const ids = (key: string) => buildInboxHomeSections(home, new Set(), signals, Date.now())
     .find(s => s.key === key)!.data.flatMap(row => row.kind === 'session' ? [row.item.session.id] : []);
   expect(ids('inbox-inbox').sort()).toEqual(['mine', 'opened']);

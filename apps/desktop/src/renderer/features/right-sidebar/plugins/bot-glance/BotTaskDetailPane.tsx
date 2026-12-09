@@ -121,7 +121,7 @@ export function BotTaskDetailPane({
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
   const selectedAttentionKind = useSessionAttentionKind(selectedTaskId);
-  const status: BotTaskVisualStatus = taskItem?.status ?? 'pending';
+  const status: BotTaskVisualStatus = taskItem ? taskItem.status : 'pending';
   const { confirm } = useConfirmDialog();
   const { patchLocal } = useCCSessions({ includeArchived: 'all' });
   const { runSessionAction, unarchiveSession } = useSessionLifecycleActions({
@@ -341,7 +341,7 @@ export function BotTaskDetailPane({
     ? taskItem.session.imChannel
     : t('bots.workspace.homeChatWithPartner', { name: bot.name });
 
-  const statusText = !taskItem
+  const statusText = status === null ? null : !taskItem
     ? t('ccAgent.common.loading')
     : status === 'error'
       ? t('bots.collab.status.failed')
@@ -480,14 +480,16 @@ export function BotTaskDetailPane({
         )}
 
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-11 leading-[1.4] text-[var(--text-tertiary)]">
-          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-            {taskItem ? (
-              <BotTaskStatusIcon status={status} unread={taskItem.unreadDone} size={12} />
-            ) : (
-              <Spinner size={12} className="text-[var(--text-tertiary)]" aria-hidden />
-            )}
-            <span>{statusText}</span>
-          </span>
+          {statusText !== null ? (
+            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+              {taskItem ? (
+                <BotTaskStatusIcon status={status} unread={taskItem.unreadDone} size={12} />
+              ) : (
+                <Spinner size={12} className="text-[var(--text-tertiary)]" aria-hidden />
+              )}
+              <span>{statusText}</span>
+            </span>
+          ) : null}
           {liveDetail ? (
             <>
               <span aria-hidden>·</span>
