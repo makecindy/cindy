@@ -23,6 +23,7 @@ import { MAKER_BACKGROUND_TASK_CONTROL_IPC } from './hostIpcEntries/makerBackgro
 import { MAKER_BINARY_VERSION_IPC } from './hostIpcEntries/makerBinaryVersion.js';
 import { MAKER_BOT_GROUP_OUTBOX_IPC } from './hostIpcEntries/makerBotGroupOutbox.js';
 import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
+import { MAKER_CHAT_EMBEDDING_IPC } from './hostIpcEntries/makerChatEmbedding.js';
 import { MAKER_COLLABORATION_SETTINGS_IPC } from './hostIpcEntries/makerCollaborationSettings.js';
 import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
 import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
@@ -42,6 +43,7 @@ import { MAKER_RUNTIME_ROUTES_IPC } from './hostIpcEntries/makerRuntimeRoutes.js
 import { MAKER_SCHEDULE_IPC } from './hostIpcEntries/makerSchedule.js';
 import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSessionBackgroundActivity.js';
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
+import { MAKER_SESSION_STOP_IPC } from './hostIpcEntries/makerSessionStop.js';
 import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
 import { MAKER_SUBSCRIPTION_ACCOUNTS_IPC } from './hostIpcEntries/makerSubscriptionAccounts.js';
 import { MAKER_SUBSCRIPTION_POOL_IPC } from './hostIpcEntries/makerSubscriptionPool.js';
@@ -49,6 +51,7 @@ import { MAKER_TASK_PROJECTIONS_IPC } from './hostIpcEntries/makerTaskProjection
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 import { MAKER_WORKER_PERMISSION_IPC } from './hostIpcEntries/makerWorkerPermission.js';
 import { MEDIA_PLAN_IPC } from './hostIpcEntries/mediaPlan.js';
+import { ORCA_WORKER_INDEX_IPC } from './hostIpcEntries/orcaWorkerIndex.js';
 import { OWNER_LOCATION_READS_IPC } from './hostIpcEntries/ownerLocationReads.js';
 import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.js';
 import { PLUGIN_AUTHOR_IPC } from './hostIpcEntries/pluginAuthor.js';
@@ -57,6 +60,7 @@ import { PROFILE_IPC } from './hostIpcEntries/profile.js';
 import { PROVIDER_CATALOG_IPC } from './hostIpcEntries/providerCatalog.js';
 import { PROVIDER_CUSTOM_IPC } from './hostIpcEntries/providerCustom.js';
 import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
+import { SESSION_ACTIONS_IPC } from './hostIpcEntries/sessionActions.js';
 import { SESSION_READS_IPC } from './hostIpcEntries/sessionReads.js';
 import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 
@@ -136,6 +140,8 @@ export interface HostIpcEntry {
 }
 
 export const HOST_IPC_PROTOCOL = 1;
+
+export const HOST_STARTUP_RESUME_CAPABILITY = 'startup-resume-v1';
 export const HOST_IPC_PATH_PREFIX = '/api/ipc/';
 export const HOST_IPC_MANIFEST_PATH = '/control/ipc-manifest';
 export const HOST_IPC_CALLER_DOCUMENT_HEADER = 'x-cindy-ipc-document';
@@ -221,6 +227,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-binary-version': MAKER_BINARY_VERSION_IPC,
   'maker-bot-group-outbox': MAKER_BOT_GROUP_OUTBOX_IPC,
   'maker-browser': MAKER_BROWSER_IPC,
+  'maker-chat-embedding': MAKER_CHAT_EMBEDDING_IPC,
   'maker-collaboration-settings': MAKER_COLLABORATION_SETTINGS_IPC,
   'maker-compaction': MAKER_COMPACTION_IPC,
   'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,
@@ -240,6 +247,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-schedule': MAKER_SCHEDULE_IPC,
   'maker-session-background-activity': MAKER_SESSION_BACKGROUND_ACTIVITY_IPC,
   'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
+  'maker-session-stop': MAKER_SESSION_STOP_IPC,
   'maker-side-chat': MAKER_SIDE_CHAT_IPC,
   'maker-subscription-accounts': MAKER_SUBSCRIPTION_ACCOUNTS_IPC,
   'maker-subscription-pool': MAKER_SUBSCRIPTION_POOL_IPC,
@@ -247,6 +255,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-usage': MAKER_USAGE_IPC,
   'maker-worker-permission': MAKER_WORKER_PERMISSION_IPC,
   'media-plan': MEDIA_PLAN_IPC,
+  'orca-worker-index': ORCA_WORKER_INDEX_IPC,
   'owner-location-reads': OWNER_LOCATION_READS_IPC,
   'owner-location-resets': OWNER_LOCATION_RESETS_IPC,
   'plugin-author': PLUGIN_AUTHOR_IPC,
@@ -255,6 +264,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'provider-catalog': PROVIDER_CATALOG_IPC,
   'provider-custom': PROVIDER_CUSTOM_IPC,
   'remote-ssh': REMOTE_SSH_IPC,
+  'session-actions': SESSION_ACTIONS_IPC,
   'session-reads': SESSION_READS_IPC,
   'skillhub': SKILLHUB_IPC,
   'worktree-lifecycle': WORKTREE_LIFECYCLE_IPC,

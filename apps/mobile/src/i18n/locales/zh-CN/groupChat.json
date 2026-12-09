@@ -93,7 +93,14 @@
     "placeholderPlanProposed": "想换人或改步骤，直接说…",
     "placeholderPlanWaiting": "想让{{name}}改改，直接说…",
     "placeholderPlanRunning": "说的话会带给正在做的{{name}}…",
-    "send": "发送"
+    "send": "发送",
+    "topicPlaceholder": "发起新话题…",
+    "titlePlaceholder": "添加标题（可选）",
+    "addTitle": "添加标题",
+    "removeTitle": "移除标题",
+    "managersOnlyTopicNotice": "当前仅群主和管理员可发起新话题，你可以打开已有话题参与讨论。",
+    "newTopic": "新建话题",
+    "closeNewTopic": "收起发帖框"
   },
   "timeline": {
     "newMessages_one": "{{count}} 条新消息",
@@ -370,7 +377,17 @@
     "allowMemberMentionAll": "允许所有成员 @所有人",
     "allowMemberMentionAllHint": "开启后，所有成员都可 @所有人；关闭时仅群主和管理员可用。仅群主和管理员可更改。",
     "allowMentionAllBots": "允许 @所有伙伴",
-    "allowMentionAllBotsHint": "仅群主可更改。伙伴可能都会回复，大群请谨慎开启。此开关不影响 AI 代答。"
+    "allowMentionAllBotsHint": "仅群主可更改。伙伴可能都会回复，大群请谨慎开启。此开关不影响 AI 代答。",
+    "topicModeSection": "话题模式",
+    "topicMode": "话题模式",
+    "topicModeHint": "开启后，群首页按新话题排列，回复留在各自话题内，不支持将话题回复同步到群首页。",
+    "topicModeSwitchTitle": "开启话题模式？",
+    "topicModeSwitchMessage": "当前群聊的伙伴自动回复为「全部伙伴回复」。为避免刷屏，开启话题模式后将同时切换为「仅被 @ 的伙伴回复」。",
+    "topicModeSwitchConfirm": "开启话题模式",
+    "topicPostPermission": "谁可以发起新话题",
+    "topicPostPermissionAll": "所有成员",
+    "topicPostPermissionManagers": "仅群主和管理员",
+    "replyModeTopicAllNote": "话题模式下，自动回复仅对群首页新话题生效；话题内回复需 @ 提及或引用对应伙伴。"
   },
   "errors": {
     "memberLimit": "一个群需要 2–6 位伙伴",
@@ -400,7 +417,11 @@
     "allHumansMentionForbidden": "仅群主和管理员可以 @所有人。",
     "turnAlreadyStarted": "这位伙伴已开始执行，不能跳过",
     "stopOwnershipUnknown": "部分工作未能停止：无法确认由谁发起",
-    "nothingToStop": "当前没有可停止的工作"
+    "nothingToStop": "当前没有可停止的工作",
+    "topicPostForbidden": "当前仅群主和管理员可以发起新话题。",
+    "threadShareForbidden": "话题模式下不支持将话题回复同步到群首页。",
+    "topicRootDeleted": "原话题已删除，无法继续回复。",
+    "messageDeleteForbidden": "你没有权限删除这条消息。"
   },
   "followUp": {
     "next": "分工 · 下一步",
@@ -522,7 +543,14 @@
       "card": "卡片"
     },
     "selectText": "选择文本",
-    "repliedToTopic": "回复了话题"
+    "repliedToTopic": "回复了话题",
+    "rootDeletedReadOnly": "原话题已删除，当前仅可浏览历史回复。",
+    "deleteMessage": "删除消息",
+    "deleteMessageTitle": "删除这条消息？",
+    "deleteMessageBody": "删除后将无法恢复，群内所有成员都将不再看到这条消息。",
+    "deleteTopicTitle": "删除这个话题？",
+    "deleteTopicMessage": "原话题将被删除且无法恢复，已有回复将保留为只读记录。",
+    "deleteMessageConfirm": "删除"
   },
   "mask": {
     "toolAccess": "工具权限",
@@ -779,5 +807,10 @@
     "many_other": "{{count}} 条回复失败",
     "inlineMany": "{{names}} 等 {{count}} 位伙伴未能回复",
     "dismissAll": "全部清除"
+  },
+  "topicCard": {
+    "replyTopic": "回复话题",
+    "expand": "展开",
+    "collapse": "收起"
   }
 }

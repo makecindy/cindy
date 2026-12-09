@@ -1125,3 +1125,44 @@ describe('host IPC proxy · background task control on mixed Host versions', () 
     expect(host.ipc[0]!.body).toEqual({ args: args[1], owner: { dataOwnerId: 'owner-1', ownerGeneration: 1 } });
   });
 });
+
+describe('host IPC proxy · chat embedding settings in client mode', () => {
+  const channels = ['maker:chat-embedding:get', 'maker:chat-embedding:set', 'maker:chat-embedding:reset'];
+  const entries = channels.map((channel) => findHostIpcEntry(channel)!);
+  const stamp = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+  const args = [[], [false, stamp], [stamp]];
+
+  it('an older Host without the family gets no request, so the setting is never written locally or remotely', async () => {
+    const { host, proxy } = fakeHost();
+    const client = proxy();
+    for (const [index, entry] of entries.entries()) {
+      await expect(client.invoke(entry, args[index]!)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    }
+    expect(host.ipc).toHaveLength(0);
+  });
+
+  it('claims all three channels, refuses an untrusted sender before the Host, and forwards a trusted write once', async () => {
+    const { host, proxy } = fakeHost();
+    for (const entry of entries) host.offered.set(entry.channel, hostIpcFingerprint(entry));
+    const handles = new Map<string, (event: unknown, ...args: unknown[]) => unknown>();
+    const refuse = () => { throw new Error('not the main window'); };
+    const routed = registerHostIpcProxies({
+      ipcMain: { removeHandler: (ch) => { handles.delete(ch); }, handle: (ch, fn) => { handles.set(ch, fn as never); } },
+      proxy: proxy(), entries,
+      admit: {
+        'trusted-app-renderer': (event) => { if (!(event as { trusted?: boolean }).trusted) throw new Error('untrusted'); },
+        'trusted-main-shell-renderer': refuse, 'trusted-main-window-main-frame': refuse,
+      },
+    });
+    expect([...routed].sort()).toEqual([...channels].sort());
+    const sender = Object.assign(new EventEmitter(), { id: 1 });
+    await expect(handles.get(channels[1]!)!({ sender, trusted: false }, false, stamp)).rejects.toThrow('untrusted');
+    expect(host.ipc).toHaveLength(0);
+    const wire = { enabled: false, isCustomized: true, defaultEnabled: false, available: false, configuredEnabled: false };
+    host.replies.push(() => ({ status: 200, body: { ok: true, result: wire } }));
+    await expect(handles.get(channels[1]!)!({ sender, trusted: true }, false, stamp)).resolves.toEqual(wire);
+    expect(host.ipc).toHaveLength(1);
+    expect(host.ipc[0]!.headers).toMatchObject({ 'x-cindy-ipc-contract': hostIpcFingerprint(entries[1]!) });
+    expect(host.ipc[0]!.body).toEqual({ args: [false, stamp], owner: stamp });
+  });
+});

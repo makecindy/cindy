@@ -114,6 +114,23 @@ describe('codex account usage source slots', () => {
     expect((await usage.readCodexAccountUsageSnapshot())?.accountId).toBe('acc-1');
   });
 
+  it('delivers a delayed read to its original provider after another account completes', async () => {
+    let resume!: (row: null) => void;
+    const usage = await import('../usageBroadcaster');
+    mocks.queryOne.mockReturnValueOnce(new Promise(done => { resume = done; }));
+    const first = usage.recordCodexAccountUsageSnapshot(APP_SERVER_SNAPSHOT, 'openai-first');
+    await vi.waitFor(() => expect(mocks.queryOne).toHaveBeenCalled());
+    await usage.recordCodexAccountUsageSnapshot({ ...WEB_SNAPSHOT, accountId: 'acc-2' }, 'openai-second');
+    resume(null);
+    await first;
+    expect(mocks.broadcasts).toMatchObject([
+      { providerId: 'openai-second', snapshot: { accountId: 'acc-2' } },
+      { providerId: 'openai-first', snapshot: { accountId: 'acc-1' } },
+    ]);
+    expect((await usage.readCodexAccountUsageSnapshot('openai-first'))?.accountId).toBe('acc-1');
+    expect((await usage.readCodexAccountUsageSnapshot('openai-second'))?.accountId).toBe('acc-2');
+  });
+
   it('does not revive a cleared provider with a late hydration', async () => {
     let resolve!: (value: { snapshot: string }) => void;
     mocks.queryOne.mockReturnValueOnce(new Promise((done) => { resolve = done; }));

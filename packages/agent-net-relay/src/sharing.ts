@@ -65,7 +65,13 @@ export function createAgentNetSharing(options: AgentNetSharingOptions, host: Sha
     const listReceived = repo.providers.listReceived;
     repo.providers.listReceived = async guest => (await listReceived(guest)).filter(share => bindings.has(share.shareId));
     const statuses = new Map<string, Promise<{ online: boolean; capabilities: readonly string[] }>>();
-    return { tasks: createSharedTaskService(repo.tasks, host.now),
+    const deviceCapabilities = async (_accountId: string, deviceId: string) => {
+      const key = scope + '\0' + deviceId;
+      let status = statuses.get(key);
+      if (!status) { status = Promise.resolve(host.hostStatus(deviceId, scope)); statuses.set(key, status); }
+      return (await status).capabilities;
+    };
+    return { tasks: createSharedTaskService(repo.tasks, host.now, { deviceCapabilities }),
       providers: createProviderShareService(repo.providers, { ...options.providers, now: host.now,
         async hostStatus(_account, deviceId) {
           const share = state.shares.find(s => s.hostDeviceId === deviceId && s.ownerAccountId === _account && bindings.has(s.shareId));

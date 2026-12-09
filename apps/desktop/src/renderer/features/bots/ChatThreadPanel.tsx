@@ -8,7 +8,7 @@ import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowLeft, Bell, BellRing, CornerDownRight, MessageSquareShare } from 'lucide-react';
+import { ArrowLeft, Bell, BellRing, CornerDownRight, MessageSquareShare, Trash2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
@@ -158,7 +158,7 @@ export function animateThreadPanel(panel: HTMLElement, direction: 'open' | 'clos
   });
 }
 
-export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
@@ -168,6 +168,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   sharedReplies?: BotGroupSharedReplies;
   onPostPending?: (source: BotGroupMessageView) => (messageId: string | null) => void;
   onRevealShare?: (messageId: string) => boolean;
+  onDeleteMessage?: (messageId: string) => Promise<void> | void;
   onViewSession?: (sessionId: string, deviceId?: string) => void;
   onOpenBotChat?: (member: BotGroupMemberView) => void;
   canOpenBotChat?: (member: BotGroupMemberView | null | undefined) => boolean;
@@ -186,6 +187,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const readLocatedMention = useReadLocatedMention(group.id);
   const paneFocused = useSplitPaneFocus();
   const sharing = useShareSelectionActive(shareScope);
+  const topicMode = group.chatMode === 'topic';
   const readOnly = Boolean(group.archived || group.dissolvedAt);
   const contentRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -661,7 +663,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const attachmentState = useAttachments(attachmentScope);
   const sendReply = async (input: Omit<Parameters<ChatServerApi['reply']>[0], 'groupId' | 'rootId'>) => {
     const owner = getDataOwnerGeneration();
-    const toMain = alsoSend;
+    const toMain = !topicMode && alsoSend;
     const result = await api().reply({ groupId: group.id, rootId, ...input });
     if (result.ok && isDataOwnerGenerationCurrent(owner)) {
       setAlsoSend(false);
@@ -727,9 +729,13 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     const owned = isOtherHuman ? botGroupOwnedBotNames(member, members).join(separator) : '';
     const shared = message.id !== root?.id && !message.pending ? sharedState(message.id) : null;
     const onReveal = shared?.shareId ? () => revealShare(shared.shareId!) : undefined;
-    const postAction = readOnly || message.pending || message.id === root?.id || message.deleted || message.kind !== 'message' ? undefined
+    const postAction = topicMode || readOnly || message.pending || message.id === root?.id || message.deleted || message.kind !== 'message' ? undefined
       : shared?.bySelf ? onReveal && { key: 'reveal-in-main', label: t(key('thread.viewInMain')), icon: <CornerDownRight size={14} strokeWidth={2} className="shrink-0" />, onSelect: onReveal }
       : { key: 'post-to-main', label: t(key('thread.postToMain')), disabled: posting.has(message.id), icon: <MessageSquareShare size={14} strokeWidth={2} className="shrink-0" />, onSelect: () => void postToMain(message.id, false) };
+    const deleteAction = !readOnly && !message.pending && !message.deleted && message.canDelete && onDeleteMessage
+      ? { key: 'delete-message', label: t('bots.groupChat.timeline.deleteMessage'), icon: <Trash2 size={14} strokeWidth={2} className="shrink-0 text-[var(--error-fg)]" />, onSelect: () => void onDeleteMessage(message.id) }
+      : undefined;
+    const rowMenuActions = [postAction, deleteAction].filter((item): item is NonNullable<typeof item> => Boolean(item));
     return (
       <BotGroupTimelineItem
         failureReadGroupId={paneFocused && visible && threadFailurePaneFocused && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
@@ -764,7 +770,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         assistantEnabled={group.assistantEnabled}
         onMentionMember={!sharing ? onMentionMember : undefined}
         onMemberContextMenu={!sharing ? onMemberContextMenu : undefined}
-        menuActions={postAction ? [postAction] : undefined}
+        menuActions={rowMenuActions.length ? rowMenuActions : undefined}
         runtimeFailures={failuresBySource.get(message.id)}
         footer={shared ? <button type="button" onClick={onReveal} disabled={!onReveal}
           className="-ml-1.5 inline-flex min-h-6 select-none items-center gap-1 self-start rounded-full px-1.5 text-12 text-[var(--text-tertiary)] outline-none transition-colors duration-[var(--motion-fast)] enabled:hover:bg-[var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
@@ -930,6 +936,11 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               }
             />
           )}
+          {root?.deleted ? (
+            <p role="status" className="border-t border-[var(--border-default)] px-4 py-3 text-center text-13 text-[var(--text-tertiary)]">
+              {t('bots.groupChat.errors.topicRootDeleted')}
+            </p>
+          ) : (
             <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
               mode="thread"
               groupId={group.id}
@@ -939,7 +950,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               members={members}
               running={false}
               disabled={readOnly}
-              footerStart={sending => (
+              footerStart={topicMode ? undefined : sending => (
                 <label className={cn('inline-flex min-h-7 min-w-0 select-none items-center gap-2 text-13 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast)]',
                   sending || readOnly ? 'opacity-50' : 'cursor-pointer hover:text-[var(--text-primary)]')}>
                   <Checkbox checked={alsoSend} disabled={sending || readOnly} onChange={event => setAlsoSend(event.currentTarget.checked)} />
@@ -951,6 +962,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               onSendSettled={onSendSettled}
               onSent={onSent}
             />
+          )}
         </>}
         <BotGroupMemberContextMenu
           state={memberContextMenu}

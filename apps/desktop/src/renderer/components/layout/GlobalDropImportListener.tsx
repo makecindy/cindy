@@ -10,7 +10,7 @@ import {
   markGlobalDropIntercepted,
 } from '@/lib/globalDropIntercept';
 import { createLogger } from '@/lib/logger';
-import { patchDraft } from '@/state/newMakerDraft';
+import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
 import { CINDY_MIME_TYPE, SHARE_MIME_TYPE } from '../../../shared/fileTypes';
 
 const log = createLogger('GlobalDropImportListener');
@@ -155,8 +155,7 @@ export function GlobalDropImportListener({
           if (res.kind === 'share') {
             onOpenShareImport(path);
           } else if (res.kind === 'directory') {
-            patchDraft({ workingDir: path, extraDirs: [], writableDirs: [] });
-            navigate('/cc-agent/new');
+            openNewTaskInProject(navigate, { deviceId: null, workingDir: path });
           }
         })
         .catch((err) => log.warn('classify dropped path failed', err));

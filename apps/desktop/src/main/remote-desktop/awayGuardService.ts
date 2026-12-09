@@ -420,10 +420,13 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
         cover: () => target.activate(),
         lockScreen: lockNow,
       })
-        .then((outcome) => log.info('lock key answered', { source, outcome }))
+        .then((outcome) => {
+          log.info('lock key answered', { source, outcome });
+          return outcome;
+        })
         .catch(async (error) => {
           log.warn('lock key answer failed; locking instead', error);
-          await lockNow();
+          return (await lockNow()) ? 'locked' : 'failed';
         });
     },
   );

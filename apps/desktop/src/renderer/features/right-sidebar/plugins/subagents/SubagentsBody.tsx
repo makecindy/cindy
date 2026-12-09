@@ -66,9 +66,15 @@ function NavigableSubagentsBody(props: SubagentsBodyProps) {
   const navigate = useNavigate();
   const { sessionId, deviceLinkDeviceId } = props.ctx;
   const diagnose = useCallback((source: ErrorDiagnosisSource) => {
-    prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t,
-      buildSessionDeepLink(sessionId, { deviceId: deviceLinkDeviceId }), source));
-    navigate('/cc-agent/new');
+    const state = prefillErrorDiagnosisDraft(
+      buildErrorDiagnosisPrompt(
+        t,
+        buildSessionDeepLink(sessionId, { deviceId: deviceLinkDeviceId }),
+        source,
+      ),
+      { deviceId: deviceLinkDeviceId ?? null },
+    );
+    navigate('/cc-agent/new', { state });
   }, [t, navigate, sessionId, deviceLinkDeviceId]);
   return <ScopedSubagentsBody {...props}
     onDiagnose={deviceLinkDeviceId !== undefined && !isSharedTaskPeer(deviceLinkDeviceId) ? diagnose : undefined} />;

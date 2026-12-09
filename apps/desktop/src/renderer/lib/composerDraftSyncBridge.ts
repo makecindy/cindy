@@ -87,6 +87,8 @@ interface PendingRemoteClearEntry {
   reason: ComposerDraftClearReason;
   baseRevision?: number;
   clearedAt: number;
+  latestRecord?: ComposerDraftRecord;
+  request?: Promise<boolean>;
 }
 
 interface DirtyRemoteTextEntry {
@@ -388,6 +390,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const revKey = hostRevisionKey(key, remoteDeviceId);
     const prevRev = lastRevisionByKey.get(revKey) ?? 0;
     if (record.revision < prevRev) return;
+    const pending = pendingRemoteClearsByKey.get(key);
+    if (pending && pending.deviceId === remoteDeviceId) {
+      if (!pending.latestRecord || record.revision > pending.latestRecord.revision) {
+        pending.latestRecord = record;
+      }
+      return;
+    }
     lastRevisionByKey.set(revKey, record.revision);
 
     if (op !== 'hydrate') adapter.flushEditor(localKey);
@@ -459,6 +468,24 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
   }
 
+  function settleRemoteClear(
+    key: string,
+    pending: PendingRemoteClearEntry,
+    revision: number,
+    currentDraft?: ComposerDraftRecord | null,
+  ): void {
+    if (pendingRemoteClearsByKey.get(key) !== pending) return;
+    pendingRemoteClearsByKey.delete(key);
+    const record = pending.latestRecord && pending.latestRecord.revision > revision
+      ? pending.latestRecord
+      : currentDraft;
+    if (record) {
+      adapter.flushEditor(pending.localKey);
+      applyRecord(record, 'hydrate', pending.deviceId);
+    }
+    persistRemoteSnapshot(key, pending.localKey, pending.deviceId, pending.sessionKey);
+  }
+
   function applyClearEvent(
     sessionKey: string,
     revision: number,
@@ -472,6 +499,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (revision < prevRev) return;
     const inFlightLocal = inFlightLocalClearsByKey.get(revKey) ?? 0;
     const localClearedRev = localClearRevisionByKey.get(revKey) ?? 0;
+    const pending = pendingRemoteClearsByKey.get(key);
+    if (pending && pending.deviceId === remoteDeviceId &&
+        revision > Math.max(pending.baseRevision ?? 0, localClearedRev)) {
+      lastRevisionByKey.set(revKey, revision);
+      localClearRevisionByKey.set(revKey, revision);
+      settleRemoteClear(key, pending, revision);
+      return;
+    }
     if (inFlightLocal > 0 || revision <= localClearedRev) {
       lastRevisionByKey.set(revKey, Math.max(prevRev, revision));
       localClearRevisionByKey.set(revKey, Math.max(localClearedRev, revision));
@@ -590,6 +625,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (pending.ownerId !== ownerId || !isOwnerGenerationCurrent(ownerId, generation)) {
       return false;
     }
+    pending.request ??= sendPendingRemoteClear(key, pending, ownerId, generation).finally(() => {
+      pending.request = undefined;
+    });
+    return pending.request;
+  }
+
+  async function sendPendingRemoteClear(
+    key: string,
+    pending: PendingRemoteClearEntry,
+    ownerId: string,
+    generation: number,
+  ): Promise<boolean> {
     if (unsupportedRemoteDevices.has(pending.deviceId)) {
       pendingRemoteClearsByKey.delete(key);
       persistRemoteSnapshot(key, pending.localKey, pending.deviceId, pending.sessionKey);
@@ -609,7 +656,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         },
       );
       if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
-      if (!res) return false;
+      if (!res) {
+        if (pendingRemoteClearsByKey.get(key) !== pending) return true;
+        if (unsupportedRemoteDevices.has(pending.deviceId)) {
+          pendingRemoteClearsByKey.delete(key);
+          persistRemoteSnapshot(key, pending.localKey, pending.deviceId, pending.sessionKey);
+        }
+        return false;
+      }
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
       if (res.applied) {
         localClearRevisionByKey.set(
@@ -617,13 +671,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           Math.max(localClearRevisionByKey.get(revKey) ?? 0, res.revision),
         );
       }
-      if (pendingRemoteClearsByKey.get(key)?.clearedAt === pending.clearedAt) {
-        pendingRemoteClearsByKey.delete(key);
-      }
-      persistRemoteSnapshot(key, pending.localKey, pending.deviceId, pending.sessionKey);
+      settleRemoteClear(key, pending, res.revision, res.applied ? null : res.draft);
       return true;
     } catch {
-      return false;
+      return isOwnerGenerationCurrent(ownerId, generation) && !pendingRemoteClearsByKey.has(key);
     } finally {
       if (isOwnerGenerationCurrent(ownerId, generation)) {
         const nextCount = (inFlightLocalClearsByKey.get(revKey) ?? 0) - 1;
@@ -1337,6 +1388,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         clearedAt,
       });
       persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey, null, clearedAt);
+      await flushPendingClearForKey(key, ownerAtStart, generation);
+      return;
     }
 
     inFlightLocalClearsByKey.set(revKey, (inFlightLocalClearsByKey.get(revKey) ?? 0) + 1);
@@ -1357,15 +1410,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             Math.max(localClearRevisionByKey.get(revKey) ?? 0, res.revision),
           );
         }
-        if (pendingRemoteClearsByKey.get(key)?.clearedAt === clearedAt) {
-          pendingRemoteClearsByKey.delete(key);
-        }
-        if (target.kind === 'remote') {
-          persistRemoteSnapshot(key, localKey, target.deviceId, target.sessionKey);
-        }
-      } else if (target.kind === 'remote' && unsupportedRemoteDevices.has(target.deviceId)) {
-        pendingRemoteClearsByKey.delete(key);
-        removePersistedRemoteComposerDraft(key);
       }
     } catch (err) {
       log.debug('pushClear failed', { localKey, error: String(err) });

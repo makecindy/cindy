@@ -69,7 +69,9 @@ import {
   buildPayloadToolDiff,
   extractPayloadToolResultMedia,
   formatPayloadToolUseSummary,
+  isPayloadDirectPreviewableUrl,
 } from '@/session/messagePayload';
+import { generatedImageStepImages } from '@cindy/maker-shared/tool-process-media';
 import {
   parseOrcaPersistedMessage,
   buildOrcaDispatchCard,
@@ -391,7 +393,7 @@ export function normalizeRemoteMessages(
         body: interactionTool ? contentToPreview(tool.input) : tool.summary,
         secondaryBody,
         ...(orcaDispatchEvidence && { orcaDispatchEvidence }),
-        media: extractToolResultMedia(secondaryBody ?? ''),
+        media: toolStepMedia(tool.toolName, secondaryBody),
         files: extractPayloadToolResultFiles(secondaryBody ?? ''),
         cardIds: extractPayloadToolCardIds(secondaryBody ?? ''),
         turnEndCardIds: extractPayloadTurnEndCardIds(secondaryBody ?? ''),
@@ -1067,6 +1069,12 @@ function buildToolDiff(toolName: string, input: unknown): NormalizedToolDiff | u
 
 export function extractToolResultMedia(toolResult: string): NormalizedToolMedia[] {
   return extractPayloadToolResultMedia(toolResult);
+}
+
+function toolStepMedia(toolName: string, toolResult: string | undefined): NormalizedToolMedia[] {
+  const media = extractToolResultMedia(toolResult ?? '');
+  const generated = generatedImageStepImages(toolName, toolResult);
+  return generated.length ? [...media, ...generated.map(({ kind, url }) => ({ kind, url, previewable: isPayloadDirectPreviewableUrl(url) }))] : media;
 }
 
 function readStringRecord(value: unknown): Record<string, string> | null {
