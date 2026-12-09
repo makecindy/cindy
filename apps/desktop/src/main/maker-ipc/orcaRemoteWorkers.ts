@@ -68,7 +68,7 @@ export interface OrcaRemoteWorkersDeps {
   getOwnerToken?(): unknown;
   runInBackground?<T>(run: () => T): T;
   remoteInvoke(deviceId: string, channel: string, args: unknown[]): Promise<InvokeResultPayload>;
-  listDevices(): Promise<{ devices: DeviceLinkDeviceView[]; stale?: boolean; partial?: boolean }>;
+  listDevices(): Promise<{ devices: DeviceLinkDeviceView[]; stale?: boolean; partial?: boolean; accountDirectory?: boolean }>;
   getTeamService(): OrcaTeamService | null;
   notifyBlockedInput: OrcaRemoteWorkerRuntimeDeps['notifyBlockedInput'];
   broadcastOrcaWorkerChanged(leadSessionId: string): void;
@@ -294,12 +294,19 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
     });
   }
 
-  async function retryPendingReleases(): Promise<void> {
+  async function retryPendingReleases(
+    directoryRead?: Promise<Awaited<ReturnType<OrcaRemoteWorkersDeps['listDevices']>> | null>,
+  ): Promise<void> {
     const owner = ownerToken();
     const rows = await listUnreleasedEndedRemoteWorkers().catch(() => []);
-    if (owner !== ownerToken()) return;
+    if (owner !== ownerToken() || !ownerCurrent()) return;
+    const directory = rows.length > 0
+      ? await (directoryRead ?? deps.listDevices().catch(() => null)) : null;
+    if (owner !== ownerToken() || !ownerCurrent()) return;
+    const listedDeviceIds = directory?.accountDirectory === true && !directory.stale && !directory.partial
+      ? new Set(directory.devices.map(device => device.deviceId)) : null;
     await Promise.all(
-      rows.map((row) =>
+      rows.filter(row => !listedDeviceIds || listedDeviceIds.has(row.deviceId)).map((row) =>
         releaseAndMark(row).catch((err) =>
           deps.log.warn('orca remote worker: release retry failed', {
             workerId: row.workerId,
@@ -351,8 +358,8 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         deps.getTeamService()?.restoreWorkerPendingReport(row.proxySessionId, row);
       runtime.track(row);
     }
-    void refreshDeviceNames().catch(() => undefined);
-    void retryPendingReleases();
+    const directoryRead = refreshDirectory().catch(() => null);
+    void retryPendingReleases(directoryRead);
     releaseRetryTimer = setInterval(() => void retryPendingReleases(), RELEASE_RETRY_MS);
     releaseRetryTimer.unref?.();
   }

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { act, renderHook } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { createHashRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 import { clearSessionScroll, readSessionScroll, saveSessionScroll, sessionScrollKey } from '@/lib/sessionScrollStore';
@@ -8,6 +9,8 @@ import { clearSessionScroll, readSessionScroll, saveSessionScroll, sessionScroll
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   getStickySessionDeviceId: vi.fn(),
+  getByFilter: vi.fn(),
+  getVisibleMergedRemoteSessions: vi.fn(),
   setStatus: vi.fn(),
   resolveStatusWriteTarget: vi.fn(),
   refreshSessions: vi.fn(),
@@ -72,6 +75,7 @@ vi.mock('@/features/device-link/stickySessionOrigin', () => ({
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: {
     beginPendingStatus: mocks.beginPendingStatus,
+    getVisibleMergedRemoteSessions: mocks.getVisibleMergedRemoteSessions,
     applyPatch: mocks.applyRemotePatch,
     completePendingStatus: mocks.completePendingStatus,
     rollbackPendingStatus: mocks.rollbackPendingStatus,
@@ -90,6 +94,7 @@ vi.mock('@/lib/sessionsBus', () => ({
 vi.mock('@/lib/sessionsStore', () => ({
   sessionsStore: {
     beginStatusTransition: mocks.beginStatusTransition,
+    getByFilter: mocks.getByFilter,
     beginStatusTransitionWhenReady: mocks.beginStatusTransitionWhenReady,
     completeStatusTransition: mocks.completeStatusTransition,
     rollbackStatusTransition: mocks.rollbackStatusTransition,
@@ -121,6 +126,8 @@ import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/c
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getStickySessionDeviceId.mockReset();
+  mocks.getByFilter.mockReturnValue([]);
+  mocks.getVisibleMergedRemoteSessions.mockReturnValue([]);
   window.history.replaceState(null, '', '#/cc-agent/session-1');
   mocks.getRunningSnapshot.mockReturnValue(new Map());
   clearRemoteSessionActivity();
@@ -192,6 +199,85 @@ it('preserves the newest Archive when it follows an in-flight offline Undo of th
   });
   expect(mocks.setStatus).toHaveBeenNthCalledWith(2, 'session-1', 'active', target);
   expect(mocks.setStatus).toHaveBeenNthCalledWith(3, 'session-1', 'archived', target);
+});
+
+describe('explicit remote archive in the all-tasks view', () => {
+  it('commits the new router view before the exact remote archive can dispatch', async () => {
+    window.history.replaceState(null, '', '#/cc-agent/remote-session');
+    mocks.getStickySessionDeviceId.mockReturnValue('remote-host');
+    let archive: Promise<unknown> | undefined;
+    function Conversation() {
+      const { runSessionAction } = useSessionLifecycleActions({ includeArchived: 'all' });
+      return <button type="button" onClick={() => {
+        archive = runSessionAction('remote-session', 'archive', {
+          activeSessionId: 'remote-session',
+          statusWriteTarget: { kind: 'device-link', deviceId: 'remote-host' },
+          prepareArchive: async () => true,
+        });
+      }}>Archive current remote task</button>;
+    }
+    const router = createHashRouter([
+      { path: '/cc-agent/remote-session', element: <Conversation /> },
+      { path: '/cc-agent/new', element: <div>New task</div> },
+    ]);
+    mocks.navigate.mockImplementationOnce((to, options) => router.navigate(to, options));
+    let viewBeforeHostWrite = '';
+    mocks.setStatus.mockImplementationOnce(async (id, status) => {
+      viewBeforeHostWrite = screen.queryByText('New task') ? 'new' : 'original';
+      return { id, status };
+    });
+    const view = render(<RouterProvider router={router} />);
+    try {
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Archive current remote task' }));
+        await archive;
+      });
+      expect(viewBeforeHostWrite).toBe('new');
+      expect(screen.queryByRole('button', { name: 'Archive current remote task' })).toBeNull();
+    } finally {
+      view.unmount();
+      router.dispose();
+    }
+  });
+
+  it.each([
+    { route: 'remote-session', currentDevice: 'remote-host', confirm: true, leaves: true, writes: true },
+    { route: 'remote-session', currentDevice: 'remote-host', confirm: false, leaves: false, writes: false },
+    { route: 'remote-session', currentDevice: 'other-host', confirm: true, leaves: false, writes: true },
+    { route: 'remote-session', currentDevice: undefined, confirm: true, leaves: false, writes: true },
+    { route: 'other-session', currentDevice: 'remote-host', confirm: true, leaves: false, writes: true },
+    { route: 'files/remote-session?device=other-host', currentDevice: 'remote-host', confirm: true, leaves: false, writes: true },
+    { route: 'files/remote-session?device=remote-host', currentDevice: 'other-host', confirm: true, leaves: true, writes: true },
+    { route: 'files/remote-session', currentDevice: 'remote-host', confirm: true, leaves: false, writes: true },
+    { route: 'remote-session?device=local', currentDevice: 'remote-host', confirm: true, leaves: false, writes: true },
+  ])('exits only an accepted archive of the exact remote conversation ($route, $currentDevice, $confirm)', async ({
+    route, currentDevice, confirm, leaves, writes,
+  }) => {
+    window.history.replaceState(null, '', '#/cc-agent/' + route);
+    mocks.getStickySessionDeviceId.mockReturnValue(currentDevice);
+    mocks.getByFilter.mockReturnValue([{ id: 'remote-session' }]);
+    mocks.getVisibleMergedRemoteSessions.mockReturnValue([
+      { id: 'remote-session', deviceLinkDeviceId: 'remote-host' },
+      { id: 'remote-session', deviceLinkDeviceId: 'other-host' },
+    ]);
+    const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'all' }));
+    const target = { kind: 'device-link', deviceId: 'remote-host' } as const;
+    const prepareArchive = vi.fn(async () => confirm);
+    await act(async () => {
+      await result.current.runSessionAction('remote-session', 'archive', {
+        activeSessionId: 'remote-session', statusWriteTarget: target, prepareArchive,
+      });
+    });
+    expect(mocks.navigate).toHaveBeenCalledTimes(leaves ? 1 : 0);
+    if (writes) expect(mocks.setStatus).toHaveBeenCalledExactlyOnceWith('remote-session', 'archived', target);
+    else expect(mocks.setStatus).not.toHaveBeenCalled();
+    if (leaves) {
+      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', expect.anything());
+      expect(prepareArchive.mock.invocationCallOrder[0]).toBeLessThan(mocks.navigate.mock.invocationCallOrder[0]);
+      expect(mocks.navigate.mock.invocationCallOrder[0]).toBeLessThan(mocks.setStatus.mock.invocationCallOrder[0]);
+    }
+    expect(mocks.purgeSession).not.toHaveBeenCalled();
+  });
 });
 
 describe('explicit local archive in the all-tasks view', () => {
@@ -285,6 +371,7 @@ describe('archive uses current state after asynchronous checks', () => {
         );
         expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', {
           state: { workspacePrompt: 'generic' },
+          flushSync: true,
         });
         expect(mocks.completePendingStatus).toHaveBeenCalledOnce();
       } else {
@@ -503,6 +590,7 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
     );
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', {
       state: { workspacePrompt: 'generic' },
+      flushSync: true,
     });
     expect(mocks.completeStatusTransition).toHaveBeenCalledWith(
       { sessionId: 'session-1', token: 1 },
@@ -686,6 +774,7 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
     );
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', {
       state: { workspacePrompt: 'generic' },
+      flushSync: true,
     });
     expect(mocks.setStatus).toHaveBeenCalledWith('remote-session', 'archived', {
       kind: 'device-link',

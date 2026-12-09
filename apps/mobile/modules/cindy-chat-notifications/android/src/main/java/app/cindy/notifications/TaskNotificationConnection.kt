@@ -1,6 +1,7 @@
 package app.cindy.notifications
 
 import android.content.Context
+import android.os.Build
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -38,6 +39,7 @@ internal class TaskNotificationConnection(private val context: Context) {
       try {
         val query = okhttp3.HttpUrl.Builder().scheme("https").host("cursor.invalid")
           .addQueryParameter("preview", if (config.preview) "1" else "0")
+        if (Build.VERSION.SDK_INT >= 36) query.addQueryParameter("liveActivity", "1")
         if (cursor.matches(Regex("[0-9]{1,16}-[0-9]{1,10}"))) query.addQueryParameter("after", cursor)
         val request = Request.Builder().url(config.taskBase + "/api/device-link/push-stream?" + query.build().encodedQuery)
           .header("Authorization", "Bearer ${config.token}").header("Accept", "text/event-stream").build()
@@ -66,6 +68,15 @@ internal class TaskNotificationConnection(private val context: Context) {
                   ChatDelivery.receive(context, mapOf("tag" to payload.getString("collapseId"),
                     "title" to payload.getString("title"), "message" to payload.optString("body"),
                     "body" to payload.toString(), "channelId" to "chat-messages"))
+                } else if (event == "live-activity") {
+                  val payload = JSONObject(data)
+                  check(payload.optString("recipientId") == config.taskUser)
+                  try {
+                    Class.forName("app.cindy.agentactivity.AgentActivityDelivery")
+                      .getMethod("applyRemote", Context::class.java, String::class.java)
+                      .invoke(null, context, payload.toString())
+                  } catch (_: Exception) {
+                  }
                 }
                 if (id.matches(Regex("[0-9]{1,16}-[0-9]{1,10}")) && event in listOf("notification", "cursor")) {
                   cursor = id

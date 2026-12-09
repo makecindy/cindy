@@ -4,6 +4,7 @@ import { sessionRowKey } from '../sidebar/sessionRowKey';
 import { useSidebarNavigate } from '../sidebar/sidebarNavigation';
 import { isSessionRemovalRouteCurrent, useCanRedirectAfterDelete } from '../lib/sessionRemovalNavigation';
 import { makeGenericNewMakerRouteState } from '../lib/genericNewMakerRouteState';
+import { resolveDocModeFilesSession } from '../workdir-browse/lib/docModeSwitchProjects';
 import { getPendingOfflineArchiveUndo, queueOfflineArchiveForSession, undoQueuedOfflineArchive } from '../lib/offlineSessionArchive';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
@@ -42,6 +43,28 @@ import { isTaskBusyArchiveBlockedError, type SessionDeleteTarget } from '@cindy/
 const log = createLogger('useSessionLifecycleActions');
 
 const remoteStatusWrites = new Map<string, Promise<Session>>();
+
+function isActiveArchiveRoute(
+  sessionId: string,
+  activeSessionId: string | null | undefined,
+  target?: sessionService.SessionStatusWriteTarget,
+): boolean {
+  if (sessionId !== activeSessionId || !isSessionRemovalRouteCurrent(sessionId)) return false;
+  if (!target) return true;
+  const [routePath, routeQuery] = window.location.hash.slice(1).split('#', 1)[0].split('?');
+  const explicitDevice = new URLSearchParams(routeQuery).get('device');
+  if (routePath.startsWith('/cc-agent/files/')) {
+    const session = resolveDocModeFilesSession(
+      sessionsStore.getByFilter('all') ?? [],
+      sessionId,
+      remoteProjectsStore.getVisibleMergedRemoteSessions(),
+      explicitDevice,
+    );
+    return !!session && (session.deviceLinkDeviceId ?? undefined) === (target.kind === 'device-link' ? target.deviceId : undefined);
+  }
+  const routeDevice = explicitDevice === 'local' ? undefined : explicitDevice || getStickySessionDeviceId(sessionId);
+  return routeDevice === (target.kind === 'device-link' ? target.deviceId : undefined);
+}
 
 function setStatusInOrder(
   sessionId: string,
@@ -93,23 +116,18 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
     (
       sessionId: string,
       deviceId: string,
-      activeSessionId: string | null | undefined,
+      leaveArchivedSession?: () => void,
     ): RemotePendingStatusToken => {
       const archivedRowStaysInList = listFilter === 'all';
-      const leaveArchivedSession = () => {
-        if (sessionId === activeSessionId && isSessionRemovalRouteCurrent(sessionId)) {
-          navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
-        }
-      };
-      if (archivedRowStaysInList) flushSync(leaveArchivedSession);
+      if (archivedRowStaysInList) leaveArchivedSession?.();
       let token!: RemotePendingStatusToken;
       flushSync(() => {
         token = remoteProjectsStore.beginPendingStatus(deviceId, sessionId, 'archived');
       });
-      if (!archivedRowStaysInList) leaveArchivedSession();
+      if (!archivedRowStaysInList) leaveArchivedSession?.();
       return token;
     },
-    [navigate, listFilter],
+    [listFilter],
   );
 
   const runSessionAction = useCallback(
@@ -124,6 +142,11 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       const statusWriteTarget = rowTarget ?? await sessionService.resolveStatusWriteTarget(sessionId);
       const isDeviceLinkSession = statusWriteTarget.kind === 'device-link';
       const deviceId = statusWriteTarget.kind === 'device-link' ? statusWriteTarget.deviceId : undefined;
+      const leaveArchivedSession = () => {
+        if (isActiveArchiveRoute(sessionId, activeSessionId, rowTarget)) {
+          navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new'), flushSync: true });
+        }
+      };
       if (action === 'archive' && deviceId) {
         const pendingUndo = getPendingOfflineArchiveUndo(deviceId, sessionId);
         if (pendingUndo) await pendingUndo.catch(() => {});
@@ -137,7 +160,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
 
       if (action === 'archive' && prepareArchive) {
         if (isDeviceLinkSession) {
-          remoteStatus = beginRemoteArchive(sessionId, statusWriteTarget.deviceId, null);
+          remoteStatus = beginRemoteArchive(sessionId, statusWriteTarget.deviceId);
         }
         try {
           const confirmation = normalizeTaskArchiveConfirmation(
@@ -162,21 +185,12 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
 
       if (action === 'archive' && isDeviceLinkSession) {
         if (!remoteStatus) {
-          remoteStatus = beginRemoteArchive(sessionId, statusWriteTarget.deviceId, activeSessionId);
-        } else if (sessionId === activeSessionId && isSessionRemovalRouteCurrent(sessionId)) {
-          navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
+          remoteStatus = beginRemoteArchive(sessionId, statusWriteTarget.deviceId, leaveArchivedSession);
+        } else {
+          leaveArchivedSession();
         }
       } else if (action === 'archive') {
         const archivedRowStaysInList = listFilter === 'all';
-        const leaveArchivedSession = () => {
-          if (
-            sessionId === activeSessionId &&
-            isSessionRemovalRouteCurrent(sessionId) &&
-            (!rowTarget || getStickySessionDeviceId(sessionId) === undefined)
-          ) {
-            navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
-          }
-        };
         statusTransition = await sessionsStore.beginStatusTransitionWhenReady(
           sessionId,
           {
@@ -186,7 +200,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
           },
           (begin) => {
             if (archiveBlockedByRunning(sessionId, deviceId)) return null;
-            if (archivedRowStaysInList) flushSync(leaveArchivedSession);
+            if (archivedRowStaysInList) leaveArchivedSession();
             let transition: SessionStatusTransitionToken | null = null;
             flushSync(() => {
               transition = begin();
@@ -364,8 +378,8 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         toast.error(t('ccAgent.sidebar.archiveFailed'));
         return false;
       }
-      if (session.id === activeSessionId && isSessionRemovalRouteCurrent(session.id)) {
-        navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
+      if (deviceId && isActiveArchiveRoute(session.id, activeSessionId, { kind: 'device-link', deviceId })) {
+        navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new'), flushSync: true });
       }
       toast.info(t('ccAgent.sidebar.offlineArchive.queued'), {
         duration: 5000,
