@@ -9,7 +9,6 @@ export type NavIconWarning =
   | { code: 'NAV_ICON_LOW_CONTRAST'; file: string; message: string; color: string; ratio: number; scheme: Scheme; background: string; source: string };
 const paints = new Set(['fill', 'stroke', 'stop-color', 'color', 'flood-color', 'lighting-color']);
 const opacities = new Set(['opacity', 'fill-opacity', 'stroke-opacity', 'stop-opacity']);
-// mask、clipPath 只取形状或亮度，filter 原语不直接显示颜色，这些位置的颜色不参与对比度检查。
 const unpainted = new Set(['mask', 'clippath', 'filter']);
 const shapes = new Set(['path', 'circle', 'rect', 'ellipse', 'polyline', 'polygon', 'text', 'tspan', 'line']);
 type Declared = { value: string; source: string };

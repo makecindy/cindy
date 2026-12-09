@@ -656,7 +656,6 @@ function canTakeBareKey(
 }
 
 export class GhostManager {
-  // 按文件路径缓存清洗结果；文件的 inode、大小和修改时间不变时不重读、不重算。
   private readonly navIcons = new Map<string, { stamp: string; url: string | null }>();
   private readonly notificationIndex = new GhostNotificationIndex({
     roots: () => this.managedRootDirs(),

@@ -40,7 +40,6 @@ export function useSelectedSourceIconScheme(enabled: boolean, surface: 'selected
       el.dataset.sourceIconScheme = scheme;
     };
     applyPalette();
-    // 选中背景有过渡动画：只在选中状态变化后等过渡结束再算一次，悬停的过渡不触发重算。
     const selectionChanged = previousSelected.current !== selected;
     previousSelected.current = selected;
     const settle = () => {

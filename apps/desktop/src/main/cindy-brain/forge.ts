@@ -1256,7 +1256,6 @@ async function buildGhostPackage(
       if (f.rel === navIconPath) {
         const cleaned = sanitizeNavIconFile(content, navIconPath);
         if (!cleaned.ok) return { ok: false, errorCode: 'MANIFEST_INVALID', message: navIconPath + '：' + cleaned.reason, navIcon: { ...cleaned, file: navIconPath } };
-        // 已签名源码保留原字节，否则验签必失败；安装和加载时仍只显示清洗后的副本。
         const keepSigned = signatureEntry !== undefined && !content.equals(Buffer.from(cleaned.svg));
         if (!signatureEntry) content = Buffer.from(cleaned.svg);
         navIcon = {
