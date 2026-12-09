@@ -48,8 +48,6 @@ export function McpAppCard(props: McpAppCardProps) {
 }
 
 function MeasuredMcpAppCard(props: McpAppCardProps) {
-  // The cache hydrates asynchronously. Keep the normal 320/declared placeholder
-  // visible while it loads, then reuse the hydrated value on the next open.
   useSyncExternalStore(subscribeMobileHeights, getLoadedMobileHeights);
   return <InteractiveMcpAppCard {...props} />;
 }
@@ -63,8 +61,6 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
   const declaredHeight = mcpAppInitialHeight(initialHeight) ?? MCP_APP_DEFAULT_HEIGHT;
   const [state, setState] = useState<McpAppViewState>({ loading: true, height: declaredHeight });
   const foreground = host?.foreground ?? false;
-  // Keyboard resizing can temporarily remove the row from the visible set.
-  // Its focused document must survive that transition, including unsaved input.
   const list = useContext(MessageListVisibilityContext);
   const rowVisible = useContext(MessageListItemViewableContext);
   const card = useRef<ViewInstance>(null);
@@ -139,8 +135,6 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
     setView(undefined);
     if (!surfaceActive || (hasHost && !foreground)) {
       const remembered = deviceId ? getMobileHeights().get(JSON.stringify([deviceId, sessionId, clientId]), measuredWidth) : undefined;
-      // Keep a compact waiting row while it is offscreen so it cannot manufacture
-      // a new intersection by expanding into a full error placeholder.
       setState((previous) => ({ ...previous, height: remembered ?? previous.height ?? declaredHeight, loading: false,
         error: quotaOffscreen ? 'mcpApps.viewLimit' : undefined }));
       return;
@@ -166,8 +160,6 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
     const unsubscribe = current.subscribe(setState);
     return () => {
       unsubscribe();
-      // The persistent host owns the live WebView, including after this actual
-      // card/route unmount. Its close() removes that same View only at the bound.
       void current.close();
     };
   }, [open, hasHost, foreground, deviceId, sessionId, clientId, attempt, surfaceActive, quotaOffscreen, isPlugin, declaredHeight, pageSession]);
@@ -183,7 +175,7 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
   const pluginUnavailable = pageSession &&
     (error === 'mcpApps.sessionDisabled' || error === 'mcpApps.sessionUninstalled');
   const showSpinner = surfaceActive && loading;
-  const showRetry = !!error && !pluginUnavailable;
+  const showRetry = !!error && !pluginUnavailable && error !== 'mcpApps.openOnPluginComputer';
   const containerStyle = pageSession ? styles.page : styles.card;
   return (
     <View ref={card} collapsable={false} onLayout={() => { if (watchQuota) checkQuota.current(); }} style={[containerStyle, { borderColor: colors.border, backgroundColor: colors.surface }]}>

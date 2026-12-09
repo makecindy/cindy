@@ -32,8 +32,6 @@ describe('stop session background tasks IPC handler', () => {
     const clearBackgroundActivity = vi.fn();
     const noteSessionReset = vi.fn();
     const notifyGoalStop = vi.fn();
-    // Regression fixture: the old handler called getSession().isTurnRunning() and rejected
-    // with SESSION_RUNNING instead of honoring the user's emergency stop request.
     const maker = {
       closeSession,
       getSession: vi.fn(() => ({ isTurnRunning: () => true })),

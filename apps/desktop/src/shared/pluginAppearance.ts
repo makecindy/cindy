@@ -2,7 +2,6 @@ import { parsePluginAppearancePatch, isPluginAppearanceResource, type PluginAppe
 import type { ThemeFontResource } from './appearanceDefinition';
 const pluginUiRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
-/** Resource provenance is Host metadata in the existing appearance overrides. */
 export interface PluginAppearanceSource { instanceId: string; key: string }
 export interface PluginFontResource {
   source: PluginAppearanceSource; reference: string; hash: string; family: string;

@@ -1,45 +1,3 @@
-/**
- * composerDraftStore — Per-session draft for the chat composer (text + attachments).
- * ---------------------------------------------------------------------------
- * Purpose: Keep "in-flight" composer state isolated per CC Agent session.
- *
- * Without this store, the parent-held attachment list (`useAttachments` in
- * CCAgentSessionView) and the Tiptap editor instance inside ChatInput are
- * single instances that survive `sessionId` changes, so a draft typed in
- * session A leaks into session B when the user clicks B in the sidebar.
- *
- * Scope:
- * - The Map is the source of truth and lives for the renderer process.
- * - Task composer TEXT survives an app restart (2026-12-05, aligned with
- *   Mobile): `composerDraftPersistence` mirrors it to localStorage per account
- *   and reads it back when the data owner is set. Attachments, browser comments,
- *   group-chat state and routing intents stay in memory only; scoped composers
- *   (keys containing `:`) are not persisted at all. Windows share that storage,
- *   so each window mirrors the others' text writes (`storage` events) and never
- *   rewrites disk with text it did not change.
- *
- * Lifecycle:
- * - `saveDraft` is called by `useAttachments` (when sessionId changes, before
- *   the new session's attachments are restored) and by `ChatInput`'s editor
- *   `onUpdate` hook (every keystroke; cheap Map.set).
- * - `getDraft` is called by `useAttachments` and `ChatInput` after the
- *   sessionId switches, to restore whatever the user left in the new session.
- * - `clearDraft` is called from `dispatchSend` (after a successful send).
- * - `discardDraft` is called when a session is deleted: the draft and the
- *   staged attachment copies it owns are released, since the session can no
- *   longer be opened.
- * - Archive deliberately keeps the draft. Archive is reversible and asks
- *   nothing about the draft, so Restore (or opening the archived task, whose
- *   composer stays usable) must bring back the text and attachments. Kept
- *   entries are bounded by the renderer lifetime like any other draft; delete
- *   still releases them.
- *
- * Why a separate module instead of expanding `makerChatStore`:
- * - `makerChatStore` is the chat business state (messages, streaming flags,
- *   askUser bookkeeping). The composer draft is a UI/input concern. Mixing
- *   them blurs responsibility — keep this small and focused.
- */
-
 import type { AttachedFile } from '@/lib/fileTypes';
 import type { BrowserCommentDraftItem } from '@/lib/browserComments';
 import type { ChatQuote } from '@/lib/chatQuotes';
@@ -68,6 +26,12 @@ import {
   normalizeComposerDocumentJSON,
   plainTextToComposerDocument,
 } from './composerListDocument';
+import {
+  createComposerDraftSyncBridge,
+  isHostComposerDraftBridgeAvailable,
+} from './composerDraftSyncBridge';
+import { parseRemoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
+import type { ComposerDraftClearReason } from '@cindy/device-link';
 
 const log = createLogger('ComposerDraftStore');
 
@@ -77,41 +41,21 @@ export interface BuiltInSkillDraftIntent {
 }
 
 export interface ComposerDraft {
-  /** Tiptap JSON document. `null` means "no text draft saved" (treat as empty). */
   text: JSONContent | null;
-  /** Snapshot of attachments at save time. Empty array means no attachments. */
   attachments: AttachedFile[];
   permissionModeOverride?: PermissionMode;
-  /** Failed companion send being edited; follows this owner-scoped, in-memory draft only. */
   botGroupEdit?: {
     clientId: string;
     enqueueOperationId?: string;
     source: { groupId: string; clientId: string; revision: number };
     signature: string;
   };
-  /** Plugin-page handoff consumed by ChatInput after its editor hydration. */
   pendingGhostId?: string;
-  /** Routed built-in identity; re-resolve in the final task environment before sending. */
   builtInSkillIntent?: BuiltInSkillDraftIntent;
-  /**
-   * One-shot routed-entry intent: hydrate this draft, then place the caret at
-   * the final editable position. ChatInput consumes and clears the flag so a
-   * later ordinary remount does not steal focus.
-   */
   focusAtEnd?: boolean;
-  /** @deprecated 旧 renderer 的独立引用数组;saveDraft 会提升为正文节点。 */
   quotes?: ChatQuote[];
-  /** Unsent group reply reference, scoped to the same owner/group as this draft. */
   botGroupQuote?: BotGroupQuoteView;
   botGroupMentions?: BotGroupTrackedMention[];
-  /**
-   * 内置浏览器页面评论(browser-comment-chip):待随下一条消息发送的评论列表,
-   * composer 渲染为「N 条注释」胶囊,发送时序列化为 `# Browser comments:` 段
-   * 拼在正文后、截图并入附件。可选,旧写入点不带该字段时视为无评论——
-   * 会**覆写同会话草稿**的 saveDraft 调用方负责保留已有值;为新会话整体
-   * 预填(fork / rewind / skillhub)的写入点属有意重置,
-   * 不需要带。
-   */
   browserComments?: BrowserCommentDraftItem[];
 }
 
@@ -121,6 +65,7 @@ export interface RemoteOptimisticDraftFragment {
   text: JSONContent | null;
   attachments: readonly AttachedFile[];
   browserComments: readonly BrowserCommentDraftItem[];
+  voiceDictation?: boolean;
 }
 
 export interface RemoteOptimisticDraftSnapshot {
@@ -130,14 +75,6 @@ export interface RemoteOptimisticDraftSnapshot {
   browserComments: readonly BrowserCommentDraftItem[];
 }
 
-/**
- * Process-local discard boundary captured by async composer work. A successful
- * send uses `clearDraft` and deliberately does not invalidate this token:
- * files added while the send is settling are newer composer input. Explicit
- * discard (e.g. session delete; archive keeps the draft) advances the
- * generation so late work can recycle its files instead of resurrecting the
- * removed draft.
- */
 export interface ComposerDraftDiscardToken {
   ownerScopedKey: string;
   generation: number;
@@ -163,11 +100,6 @@ const ATTACHED_FILE_SNAPSHOT_KEYS = [
   'stagedPathShared',
 ] as const;
 
-/**
- * An attachment id is stable across edits (especially annotation edits), so
- * id-only cleanup can delete a newer file that happens to reuse the id. Keep
- * every mutable serialized field in the click-time snapshot comparison.
- */
 export function areAttachedFileSnapshotsEqual(left: AttachedFile, right: AttachedFile): boolean {
   return (
     ATTACHED_FILE_SNAPSHOT_KEYS.every((key) => left[key] === right[key]) &&
@@ -176,12 +108,6 @@ export function areAttachedFileSnapshotsEqual(left: AttachedFile, right: Attache
   );
 }
 
-/**
- * Remove one click-time optimistic fragment while retaining newer composer
- * input. Text is removed only when the fragment is still an exact document
- * prefix; if the user edited that prefix, keeping it is safer than erasing
- * their edit. Attachments and comments use their stable ids independently.
- */
 export function removeRemoteOptimisticDraftFragment(
   current: RemoteOptimisticDraftSnapshot,
   fragment: RemoteOptimisticDraftSnapshot,
@@ -203,9 +129,6 @@ export function removeRemoteOptimisticDraftFragment(
   const nextText = prefixMatches
     ? (() => {
         const remaining = currentBlocks.slice(fragmentBlocks.length);
-        // Recovery insertion places an empty paragraph between an older
-        // fragment and newer content. Remove that separator with the fragment
-        // so accepting the deferred send does not leave a blank line behind.
         if (
           remaining.length > 1 &&
           remaining[0]?.type === 'paragraph' &&
@@ -263,11 +186,6 @@ let botGroupOutboxAttachmentUrls: string[] = [];
 let botGroupThreadAttachmentUrls: string[] = [];
 let activeDataOwnerId: string | null = null;
 
-/**
- * Composer keys are process-local, so a renderer owner switch must not reuse
- * the previous owner's in-flight draft (especially the global New Maker slot).
- * Keep the raw session id at call sites while namespacing the backing store.
- */
 function ownerPrefix(): string {
   return `owner:${encodeURIComponent(activeDataOwnerId ?? 'signed-out')}:`;
 }
@@ -277,39 +195,207 @@ function draftKey(sessionId: string): string {
 }
 
 export function setComposerDraftOwner(ownerId: string | null): void {
-  if (activeDataOwnerId !== ownerId) setBotGroupThreadAttachmentUrls([]);
+  const ownerChanged = activeDataOwnerId !== ownerId;
+  if (ownerChanged) {
+    setBotGroupThreadAttachmentUrls([]);
+    for (const timer of persistTimers.values()) clearTimeout(timer);
+    persistTimers.clear();
+  }
   activeDataOwnerId = ownerId;
+  if (ownerChanged) {
+    syncBridge.resetOwnerState();
+  }
   hydratePersistedDrafts();
 }
 
-// ─── Restart persistence (text only; see composerDraftPersistence) ───────────
-
 const SIGNED_OUT_OWNER_PREFIX = `owner:${encodeURIComponent('signed-out')}:`;
-/** Owner namespaces already read back in this renderer (once per owner). */
 const hydratedOwnerPrefixes = new Set<string>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
-/**
- * Serialized text this renderer knows is on disk per key (read back, written
- * here, or written by another window). A save whose text equals it is not a
- * local edit, so it must not rewrite disk: with a task open in a second
- * window, the first window's unmount / switch snapshot of an older text would
- * otherwise replace the newer one.
- */
 const persistedTextSnapshots = new Map<string, string>();
 let flushOnPageHideRegistered = false;
 let crossWindowSyncRegistered = false;
+let remoteSessionDeviceResolver: ((sessionId: string) => string | null) | undefined;
 
-function isPersistableDraftKey(sessionId: string, key: string): boolean {
-  return !key.startsWith(SIGNED_OUT_OWNER_PREFIX) && isPersistableComposerDraftSessionId(sessionId);
+export function mergeIncomingAttachments(
+  existing: readonly AttachedFile[],
+  incoming: readonly AttachedFile[],
+  targetDeviceId?: string,
+): AttachedFile[] {
+  const existingById = new Map(existing.map((item) => [item.id, item]));
+  const mergedIncoming = incoming.map((item) => {
+    const prev = existingById.get(item.id);
+    if (!prev || prev.category !== 'image' || item.category !== 'image') return item;
+    const sameUnderlying =
+      (Boolean(prev.remoteMediaUrl) && prev.remoteMediaUrl === item.remoteMediaUrl) ||
+      (Boolean(prev.url) && prev.url === item.url) ||
+      (Boolean(prev.annotationSourceUrl) && prev.annotationSourceUrl === item.url);
+    if (
+      prev.annotated &&
+      prev.url &&
+      prev.url !== item.url &&
+      (sameUnderlying || !prev.remoteMediaUrl)
+    ) {
+      return prev;
+    }
+    if (
+      !prev.annotated &&
+      (prev.annotationStrokes?.length ?? 0) > 0 &&
+      (sameUnderlying || (!prev.remoteMediaUrl && prev.size === item.size))
+    ) {
+      return {
+        ...item,
+        annotationStrokes: prev.annotationStrokes,
+        ...(prev.annotationSourceUrl ? { annotationSourceUrl: prev.annotationSourceUrl } : {}),
+        ...(prev.annotationRegions ? { annotationRegions: prev.annotationRegions } : {}),
+        ...(prev.baseAnnotated ? { baseAnnotated: prev.baseAnnotated } : {}),
+      };
+    }
+    return item;
+  });
+  const incomingIds = new Set(incoming.map((item) => item.id));
+  const localOnly = existing.filter((item) => {
+    if (incomingIds.has(item.id)) return false;
+    if (targetDeviceId && item.remoteTargetDeviceId === targetDeviceId) return false;
+    if (!targetDeviceId && item.url?.startsWith('cindy-media://blobs/')) return false;
+    if (!targetDeviceId && item.path && !item.path.startsWith('clipboard://')) return false;
+    return true;
+  });
+  return [...mergedIncoming, ...localOnly];
 }
 
-/**
- * Read back the current owner's saved texts. Entries already in memory win:
- * they are newer than anything written before this renderer started.
- */
+const syncBridge = createComposerDraftSyncBridge({
+  getActiveOwnerId: () => activeDataOwnerId,
+  getOwnerPrefix: ownerPrefix,
+  getDraftSnapshot: (localKey) => {
+    const key = draftKey(localKey);
+    const existing = drafts.get(key);
+    return {
+      text: existing?.text ?? null,
+      attachments: existing?.attachments ?? [],
+      hasPendingLocalTextTimer: persistTimers.has(key),
+    };
+  },
+  flushEditor: (localKey) => {
+    flushDraft(localKey);
+  },
+  applySyncedState: (localKey, update) => {
+    const key = draftKey(localKey);
+    const existing = drafts.get(key);
+    if (update.op === 'clear') {
+      cancelPersistDraft(key);
+      const next: ComposerDraft = {
+        ...(existing ?? { text: null, attachments: [] }),
+        text: null,
+        attachments: [],
+      };
+      if (draftHasContent(next)) {
+        drafts.set(key, next);
+        notifyDraftListeners(key);
+      } else {
+        if ((listeners.get(key)?.size ?? 0) > 0) {
+          drafts.set(key, next);
+          notifyDraftListeners(key);
+        }
+        drafts.delete(key);
+      }
+      recomputeDraftPresence(localKey, key);
+      syncDraftUrlsToMain();
+      return;
+    }
+    const nextAttachments =
+      update.attachments !== undefined
+        ? update.preserveLocalOnlyAttachments
+          ? mergeIncomingAttachments(
+              existing?.attachments ?? [],
+              update.attachments,
+              update.targetDeviceId,
+            )
+          : update.attachments
+        : (existing?.attachments ?? []);
+    const nextText = update.text !== undefined ? update.text : (existing?.text ?? null);
+    if (update.text !== undefined) cancelPersistDraft(key);
+    const nextDraft: ComposerDraft = {
+      ...(existing ?? { text: null, attachments: [] }),
+      text: nextText,
+      attachments: nextAttachments,
+    };
+    if (draftHasContent(nextDraft)) {
+      drafts.set(key, nextDraft);
+      notifyDraftListeners(key);
+    } else {
+      if ((listeners.get(key)?.size ?? 0) > 0) {
+        drafts.set(key, nextDraft);
+        notifyDraftListeners(key);
+      }
+      drafts.delete(key);
+    }
+    recomputeDraftPresence(localKey, key);
+    syncDraftUrlsToMain();
+  },
+  tagAttachmentMaterialized: (localKey, attachmentId, info) => {
+    const key = draftKey(localKey);
+    const existing = drafts.get(key);
+    if (!existing) return;
+    let changed = false;
+    const nextAttachments = existing.attachments.map((file) => {
+      if (file.id !== attachmentId) return file;
+      if (
+        (info.sourceUrl !== undefined && file.url !== info.sourceUrl) ||
+        (info.sourcePath !== undefined && file.path !== info.sourcePath)
+      ) {
+        return file;
+      }
+      changed = true;
+      return {
+        ...file,
+        remoteTargetDeviceId: info.deviceId,
+        ...(info.mediaUrl ? { remoteMediaUrl: info.mediaUrl } : {}),
+        ...(info.stagedPath ? { remoteStagedPath: info.stagedPath } : {}),
+        ...(info.sourceUrl !== undefined ? { remoteMaterializedSourceUrl: info.sourceUrl } : {}),
+        ...(info.sourcePath !== undefined ? { remoteMaterializedSourcePath: info.sourcePath } : {}),
+      };
+    });
+    if (!changed) return;
+    drafts.set(key, { ...existing, attachments: nextAttachments });
+  },
+  resolveRemoteSessionDeviceId: (sessionId) => remoteSessionDeviceResolver?.(sessionId) ?? null,
+});
+
+export function setComposerDraftRemoteSessionResolver(
+  resolver: ((sessionId: string) => string | null) | undefined,
+): void {
+  remoteSessionDeviceResolver = resolver;
+}
+
+export function syncRemoteComposerDraft(deviceId: string, sessionKey: string): Promise<void> {
+  return syncBridge.syncRemoteDraft(deviceId, sessionKey);
+}
+
+export function setComposerDraftImeComposing(active: boolean): void {
+  syncBridge.setImeComposing(active);
+}
+
+export function onRemoteNewSessionDraftCleared(listener: () => void): () => void {
+  return syncBridge.onRemoteNewSessionDraftCleared(listener);
+}
+
+export function markRemoteDraftDeviceReconnected(deviceId: string): void {
+  syncBridge.markRemoteDeviceReconnected(deviceId);
+}
+
+function isPersistableDraftKey(sessionId: string, key: string): boolean {
+  if (key.startsWith(SIGNED_OUT_OWNER_PREFIX)) return false;
+  if (parseRemoteNewMakerDraftKey(sessionId)) return true;
+  return isPersistableComposerDraftSessionId(sessionId);
+}
+
 function hydratePersistedDrafts(): void {
   if (!activeDataOwnerId) return;
   const prefix = ownerPrefix();
+  if (isHostComposerDraftBridgeAvailable()) {
+    void syncBridge.hydrateOwner(activeDataOwnerId, prefix);
+    return;
+  }
   if (hydratedOwnerPrefixes.has(prefix)) return;
   hydratedOwnerPrefixes.add(prefix);
   registerCrossWindowSync();
@@ -335,19 +421,12 @@ function notifyDraftListeners(key: string): void {
   }
 }
 
-/**
- * Every window (main + tasks opened in their own window) shares one
- * localStorage but keeps its own in-memory Map. Mirror another window's text
- * writes into this Map so a stale copy here can neither show nor re-persist
- * older text (or text the other window already sent).
- */
 function registerCrossWindowSync(): void {
   if (crossWindowSyncRegistered) return;
   crossWindowSyncRegistered = true;
   try {
     globalThis.addEventListener?.('storage', applyOtherWindowDraftChange);
   } catch {
-    // No window (tests / workers): nothing else can write.
   }
 }
 
@@ -369,14 +448,17 @@ function applyOtherWindowDraftChange(event: StorageEvent): void {
   if (hasLocalEdit && current !== serialized) return;
   cancelPersistDraft(key);
   if (current === serialized) return;
-  // Text only: attachments and other in-memory parts stay with this window.
   drafts.set(key, { ...(existing ?? { attachments: [] }), text: incoming });
   notifyDraftListeners(key);
   recomputeDraftPresence(change.sessionId, key);
 }
 
-function persistDraftText(key: string): void {
-  const text = drafts.get(key)?.text;
+function persistDraftText(sessionId: string, key: string): void {
+  const text = drafts.get(key)?.text ?? null;
+  if (isHostComposerDraftBridgeAvailable()) {
+    void syncBridge.pushText(sessionId, text);
+    return;
+  }
   if (text && tiptapDocHasContent(text)) {
     const serialized = JSON.stringify(text);
     if (persistedTextSnapshots.get(key) === serialized) return;
@@ -396,12 +478,15 @@ function cancelPersistDraft(key: string): void {
 
 function schedulePersistDraft(sessionId: string, key: string): void {
   if (!isPersistableDraftKey(sessionId, key)) return;
+  if (isHostComposerDraftBridgeAvailable()) {
+    void syncBridge.syncAttachmentDiff(sessionId, drafts.get(key)?.attachments ?? []);
+  }
   cancelPersistDraft(key);
   persistTimers.set(
     key,
     setTimeout(() => {
       persistTimers.delete(key);
-      persistDraftText(key);
+      persistDraftText(sessionId, key);
     }, COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS),
   );
   if (!flushOnPageHideRegistered) {
@@ -409,22 +494,25 @@ function schedulePersistDraft(sessionId: string, key: string): void {
     try {
       globalThis.addEventListener?.('pagehide', flushComposerDraftPersistence);
     } catch {
-      // No window (tests / workers): debounced writes still land.
     }
   }
 }
 
-function dropPersistedDraft(sessionId: string, key: string): void {
+function dropPersistedDraft(
+  sessionId: string,
+  key: string,
+  reason: ComposerDraftClearReason = 'manual',
+): void {
   if (!isPersistableDraftKey(sessionId, key)) return;
   cancelPersistDraft(key);
+  if (isHostComposerDraftBridgeAvailable()) {
+    void syncBridge.pushClear(sessionId, reason);
+    return;
+  }
   removePersistedComposerDraft(key);
   persistedTextSnapshots.delete(key);
 }
 
-/**
- * Write every pending text now. Runs on `pagehide` (window close / app quit):
- * first settle the editors' own pending keystroke saves, then the debounce.
- */
 export function flushComposerDraftPersistence(): void {
   for (const flush of [...draftFlushers.values()]) {
     try {
@@ -433,51 +521,21 @@ export function flushComposerDraftPersistence(): void {
       log.warn('draft flush threw:', err);
     }
   }
+  const prefix = ownerPrefix();
   for (const key of [...persistTimers.keys()]) {
     cancelPersistDraft(key);
-    persistDraftText(key);
+    const sessionId = key.startsWith(prefix) ? key.slice(prefix.length) : key;
+    persistDraftText(sessionId, key);
   }
 }
 
-/**
- * External-write subscription: when an outside source (e.g. rewind) calls
- * `saveDraft` while the same session is already mounted in ChatInput, ChatInput
- * needs a way to know it should re-read the draft and force-set editor content.
- * The editor's restore-on-sessionId-change effect doesn't fire (sessionId
- * unchanged), so we publish a notify event the editor can listen to.
- *
- * Listeners are keyed by sessionId to avoid notifying every ChatInput instance
- * for unrelated drafts. Keystroke `saveDraft` calls from ChatInput itself are
- * tagged with `silent: true` so we don't loop the editor's own writes back into
- * a setContent reset (which would clobber the cursor and trigger another
- * onUpdate → another save → ...).
- */
 type DraftListener = () => void;
 const listeners = new Map<string, Set<DraftListener>>();
 
-/**
- * Draft-PRESENCE subscription channel (composer-draft-sidebar-indicator).
- * -------------------------------------------------------------------------
- * Separate from `listeners` above on purpose. `listeners` exist so a mounted
- * ChatInput can re-read + setContent when an EXTERNAL writer (rewind / fork)
- * overwrites its draft — and ChatInput's own keystroke saves pass
- * `silent: true` to stay out of that loop. The sidebar, however, needs to know
- * about EXACTLY those keystroke saves ("does session X have a non-empty
- * draft?"), so it cannot ride the `silent`-gated `listeners` channel.
- *
- * This channel fires regardless of `silent`, but only when a session's
- * has-content boolean actually FLIPS (false↔true) — see `recomputeDraftPresence`.
- * So the common case (typing more into an already-non-empty draft) notifies
- * zero sidebar items; only the empty↔non-empty transitions do.
- */
 const presenceListeners = new Map<string, Set<DraftListener>>();
-/** Last-known has-content boolean per session — ONLY used to diff for change
- *  detection in `recomputeDraftPresence`. NOT the read source of truth
- *  (`getDraftPresence` always computes fresh). */
 const presenceCache = new Map<string, boolean>();
 const allPresenceListeners = new Set<DraftListener>();
 
-/** Task housekeeping only needs identifiers, never composer contents. */
 export function getComposerDraftSessionIds(): string[] {
   const prefix = ownerPrefix();
   return [...drafts.entries()].filter(([key, draft]) => key.startsWith(prefix) && draftHasContent(draft))
@@ -488,13 +546,6 @@ export function subscribeAllDraftPresence(listener: DraftListener): () => void {
   return () => { allPresenceListeners.delete(listener); };
 }
 
-/**
- * Whether a Tiptap JSON doc carries any real content. Mirrors `isEditorEmpty`
- * in ChatInput: a `mentionChip` / `pastedTextChip`(长文本粘贴折叠卡)node
- * counts as content, and any text node with non-whitespace text counts.
- * Empty paragraphs / whitespace-only → no content. 两处判定必须同步演进,
- * 否则「只含 chip 的草稿」侧边栏不亮未发送标记(review P2)。
- */
 export function tiptapDocHasContent(node: JSONContent | null | undefined): boolean {
   if (!node) return false;
   if (
@@ -511,10 +562,6 @@ export function tiptapDocHasContent(node: JSONContent | null | undefined): boole
   return false;
 }
 
-/**
- * Whether a draft counts as "non-empty" for the sidebar indicator: it has real
- * text OR at least one attachment (image / file). Treats `undefined` as empty.
- */
 export function draftHasContent(draft: ComposerDraft | undefined): boolean {
   if (!draft) return false;
   if (draft.attachments.length > 0) return true;
@@ -524,17 +571,9 @@ export function draftHasContent(draft: ComposerDraft | undefined): boolean {
   return tiptapDocHasContent(draft.text);
 }
 
-/**
- * Recompute the has-content boolean for `sessionId` and notify presence
- * subscribers IFF it flipped. Called at the tail of every mutator
- * (`saveDraft` / `clearDraft` / `clearDraftAndNotify`), independent of the
- * `silent` flag — `silent` only gates the content `listeners` above.
- */
-/** Every write to a draft, including silent keystroke saves (the new-task title preview). */
 const contentListeners = new Map<string, Set<DraftListener>>();
 const draftFlushers = new Map<string, DraftListener>();
 
-/** External editor operations first settle the original pending keystroke save. */
 export function registerDraftFlush(sessionId: string, flush: DraftListener): () => void {
   const key = draftKey(sessionId);
   draftFlushers.set(key, flush);
@@ -545,7 +584,6 @@ export function flushDraft(sessionId: string): void {
   draftFlushers.get(draftKey(sessionId))?.();
 }
 
-/** Subscribe to every save / clear of `sessionId`'s draft, including silent keystroke saves. */
 export function subscribeDraftContent(sessionId: string, handler: DraftListener): () => void {
   const key = draftKey(sessionId);
   let set = contentListeners.get(key);
@@ -591,11 +629,6 @@ function recomputeDraftPresence(sessionId: string, key = draftKey(sessionId)): v
     }
 }
 
-/**
- * Read the draft for `sessionId`, or `undefined` if nothing was ever saved
- * (or it was cleared). Callers should treat `undefined` as "fresh, empty
- * composer".
- */
 export function getDraft(sessionId: string): ComposerDraft | undefined {
   return drafts.get(draftKey(sessionId));
 }
@@ -608,11 +641,9 @@ export function setDraftPermissionOverride(sessionId: string, mode: PermissionMo
   recomputeDraftPresence(sessionId, key);
 }
 
-/** Capture the current process-local discard generation for async draft work. */
 export function captureDraftDiscardToken(sessionId: string): ComposerDraftDiscardToken {
   const ownerScopedKey = draftKey(sessionId);
   const generation = draftDiscardGenerations.get(ownerScopedKey) ?? 0;
-  // Remember even an empty scope: a picker may still be preparing its first file.
   draftDiscardGenerations.set(ownerScopedKey, generation);
   return {
     ownerScopedKey,
@@ -620,27 +651,14 @@ export function captureDraftDiscardToken(sessionId: string): ComposerDraftDiscar
   };
 }
 
-/** Whether a captured draft scope has not been explicitly discarded. */
 export function isDraftDiscardTokenCurrent(token: ComposerDraftDiscardToken): boolean {
   return (draftDiscardGenerations.get(token.ownerScopedKey) ?? 0) === token.generation;
 }
 
-/**
- * Whether `sessionId` currently has a non-empty draft (text or attachments).
- * Computed fresh on each call so it never drifts from the Map — cheap because
- * a draft doc is small. Used as the `useSyncExternalStore` getSnapshot in
- * `useComposerDraftPresence`; returns a boolean primitive so React bails out
- * of re-render when unchanged.
- */
 export function getDraftPresence(sessionId: string): boolean {
   return draftHasContent(drafts.get(draftKey(sessionId)));
 }
 
-/**
- * Subscribe to has-content flips for `sessionId`. Returns an unsubscribe fn.
- * The sidebar's SessionItem uses this (via `useComposerDraftPresence`) to show
- * / hide its unsent-draft indicator.
- */
 export function subscribeDraftPresence(sessionId: string, handler: DraftListener): () => void {
   const key = draftKey(sessionId);
   let set = presenceListeners.get(key);
@@ -657,17 +675,6 @@ export function subscribeDraftPresence(sessionId: string, handler: DraftListener
   };
 }
 
-/**
- * Save (or overwrite) the draft for `sessionId`. Called frequently — always
- * cheap (Map.set + reference copy of the attachments array).
- *
- * NOTE: `attachments` is stored by reference. The caller (`useAttachments`)
- * always holds an immutable snapshot from React state, so this is safe.
- *
- * `opts.silent` (default false): when true, skip notifying subscribers. Use
- * this from ChatInput's own keystroke handler to avoid feedback loops. Use
- * default (notify) from external writers like rewind / fork pre-fill.
- */
 export function saveDraft(
   sessionId: string,
   draft: ComposerDraft,
@@ -676,7 +683,6 @@ export function saveDraft(
   saveDraftAtKey(sessionId, draftKey(sessionId), draft, opts);
 }
 
-/** Pin deferred recovery to the originating owner's namespace, even after switching accounts. */
 export function captureDraftRecoveryScope(sessionId: string) {
   const token = captureDraftDiscardToken(sessionId);
   return {
@@ -705,9 +711,6 @@ function saveDraftAtKey(
           quotes: [],
         }
       : draft;
-  // Typing, attachments and editor remounts save partial snapshots. Retain the
-  // routed identity only while its original leading command is still present;
-  // an explicit replacement draft or an edited command drops that intent.
   const intent = withQuotes.builtInSkillIntent
     ?? (opts?.silent ? drafts.get(key)?.builtInSkillIntent : undefined);
   const firstBlock = withQuotes.text?.content?.[0];
@@ -731,80 +734,50 @@ function saveDraftAtKey(
         }
       }
   }
-  // Presence notify is independent of `silent` — the sidebar must learn about
-  // keystroke saves (which are silent) too.
   recomputeDraftPresence(sessionId, key);
   syncDraftUrlsToMain();
   schedulePersistDraft(sessionId, key);
 }
 
-/**
- * Drop the draft for `sessionId` from the Map. Idempotent.
- *
- * Call sites:
- * - After successful send (the composer is already cleared).
- *
- * Session delete uses `discardDraft` instead; archive keeps the draft.
- */
-export function clearDraft(sessionId: string): void {
+export function clearDraft(
+  sessionId: string,
+  opts?: { reason?: ComposerDraftClearReason },
+): void {
   const key = draftKey(sessionId);
   drafts.delete(key);
+  voiceDictatedDraftKeys.delete(key);
   remoteOptimisticRecoveries.delete(key);
-  dropPersistedDraft(sessionId, key);
+  dropPersistedDraft(sessionId, key, opts?.reason ?? 'manual');
   recomputeDraftPresence(sessionId);
   syncDraftUrlsToMain();
 }
 
-/**
- * Discard a draft and release dangerous attachment copies owned by it.
- * `clearDraft` intentionally remains a non-destructive primitive because it
- * is also used after a successful send, when message history still references
- * the attachment paths.
- */
-export function discardDraft(sessionId: string): void {
+export function discardDraft(
+  sessionId: string,
+  opts?: { reason?: ComposerDraftClearReason },
+): void {
   const key = draftKey(sessionId);
   const draft = drafts.get(key);
   if (draft) cleanupStagedChatAttachmentFiles(draft.attachments);
   draftDiscardGenerations.set(key, (draftDiscardGenerations.get(key) ?? 0) + 1);
-  // Empty mounted editors/attachment trays before deleting the Map entry. This
-  // mirrors a Mobile attachment controller dispose: unmount snapshots cannot
-  // recreate the discarded draft, while late async files are fenced by the
-  // generation above and recycled by their owner.
-  clearDraftAndNotify(sessionId);
+  clearDraftAndNotify(sessionId, opts);
 }
 
-/** Discard a colon-delimited scope and its children, including empty scopes with async work. */
 export function discardDraftTree(sessionId: string): void {
   const root = draftKey(sessionId);
   const keys = new Set([root, ...drafts.keys(), ...draftDiscardGenerations.keys(), ...listeners.keys()]);
   for (const key of keys) {
-    if (key === root || key.startsWith(`${root}:`)) discardDraft(key.slice(ownerPrefix().length));
+    if (key === root || key.startsWith(`${root}:`)) discardDraft(key.slice(ownerPrefix().length), { reason: 'deleted' });
   }
 }
 
-/**
- * Clear the draft for `sessionId` AND notify any mounted ChatInput subscribed
- * to this key so it empties its live editor synchronously.
- *
- * Why this exists (vs bare `clearDraft`): the New Maker draft route hands the
- * composer content off to a freshly-created session and then navigates away.
- * That route's `onSend` returns `false`, so ChatInput never runs its own
- * post-send `clearContent` — the typed text stays in the Tiptap editor. A bare
- * `clearDraft` only deletes the Map entry; on unmount ChatInput's cleanup
- * effect snapshots the still-populated editor back under the same key,
- * resurrecting the text the next time the route mounts.
- *
- * This helper publishes an explicit empty draft FIRST (so the subscriber's
- * "no text → clearContent" branch empties the live editor), THEN deletes the
- * entry. By the time the unmount cleanup runs, the editor is empty and the Map
- * has no entry, so it skips the re-save.
- */
-export function clearDraftAndNotify(sessionId: string): void {
+export function clearDraftAndNotify(
+  sessionId: string,
+  opts?: { reason?: ComposerDraftClearReason },
+): void {
   const key = draftKey(sessionId);
   const set = listeners.get(key);
   if (set && set.size > 0) {
-    // Stage an explicit empty draft, then notify: the subscriber reads
-    // `getDraft` (must be present) and, seeing falsy text, clears its editor.
     drafts.set(key, { text: null, attachments: [] });
     for (const fn of set) {
       try {
@@ -815,10 +788,25 @@ export function clearDraftAndNotify(sessionId: string): void {
     }
   }
   drafts.delete(key);
+  voiceDictatedDraftKeys.delete(key);
   remoteOptimisticRecoveries.delete(key);
-  dropPersistedDraft(sessionId, key);
+  dropPersistedDraft(sessionId, key, opts?.reason ?? 'manual');
   recomputeDraftPresence(sessionId);
   syncDraftUrlsToMain();
+}
+
+const voiceDictatedDraftKeys = new Set<string>();
+
+export function markComposerVoiceDictation(sessionId: string | undefined): void {
+  if (sessionId) voiceDictatedDraftKeys.add(draftKey(sessionId));
+}
+
+export function hasComposerVoiceDictation(sessionId: string | undefined): boolean {
+  return !!sessionId && voiceDictatedDraftKeys.has(draftKey(sessionId));
+}
+
+export function clearComposerVoiceDictation(sessionId: string | undefined): void {
+  if (sessionId) voiceDictatedDraftKeys.delete(draftKey(sessionId));
 }
 
 function normalizedDraftBlocks(document: JSONContent | null | undefined): JSONContent[] {
@@ -837,7 +825,6 @@ function startsWithIds(current: readonly string[], prefix: readonly string[]): b
   return prefix.every((id, index) => current[index] === id);
 }
 
-/** Snapshot the recovery prefix before an async editor/session transition. */
 export function captureRemoteOptimisticRecoveryCheckpoint(
   sessionId: string,
 ): RemoteOptimisticRecoveryCheckpoint {
@@ -848,7 +835,6 @@ export function captureRemoteOptimisticRecoveryCheckpoint(
   };
 }
 
-/** Keep the first recovery snapshot while an editor still belongs to the same draft key. */
 export function getOrCreateRemoteOptimisticTransitionCheckpoint(
   current: RemoteOptimisticTransitionCheckpoint | null,
   storageKey: string,
@@ -860,11 +846,6 @@ export function getOrCreateRemoteOptimisticTransitionCheckpoint(
   };
 }
 
-/**
- * Save an editor snapshot taken across an async transition (voice stop/refine).
- * If a remote failure restored text while the transition was waiting, retain
- * the latest recovered prefix and treat the old editor snapshot as its tail.
- */
 export function saveComposerTextAfterAsyncTransition(
   sessionId: string,
   liveText: JSONContent | null,
@@ -912,12 +893,6 @@ export function saveComposerTextAfterAsyncTransition(
   );
 }
 
-/**
- * Restore a permanently failed remote optimistic send at the end of the
- * already-restored prefix for this composer key. The cursor lives beside the
- * in-memory draft, so failures that settle across reconnects remain FIFO while
- * text/files/comments added during the wait stay after that prefix.
- */
 export function restoreRemoteOptimisticDraft(
   sessionId: string,
   fragment: RemoteOptimisticDraftFragment,
@@ -988,7 +963,6 @@ export function restoreRemoteOptimisticDraft(
   let restoredText = currentText;
   let restoredIntent = baseDraft.builtInSkillIntent;
   if (tiptapDocHasContent(fragment.text)) {
-    // Identity belongs to the leading restored message, not a later FIFO fragment.
     if (recovery.textPrefix.length === 0) restoredIntent = fragment.builtInSkillIntent;
     const insertion = insertComposerDocumentForRestore(
       fragment.text!,
@@ -1029,29 +1003,17 @@ export function restoreRemoteOptimisticDraft(
     browserComments: restoredComments,
   };
   saveDraft(sessionId, restored, {
-    // A live caller applies the returned snapshot itself to preserve its focus
-    // and selection. A background recovery must notify any mounted view that
-    // now owns this key, while keeping the FIFO cursor for later failures.
     silent: effectiveOverride !== undefined,
     preserveRemoteOptimisticRecovery: true,
   });
+  if (fragment.voiceDictation && tiptapDocHasContent(fragment.text)) voiceDictatedDraftKeys.add(key);
   const saved = drafts.get(key) ?? restored;
   rememberBatchSnapshot(saved);
   return saved;
 }
 
-/**
- * 媒体回收器活引用取证(recycler.ts 的输入框草稿暂存区):全部会话草稿附件的
- * URL。草稿附件和尚未受理的远程乐观发送都是合法的零引用 blob，而这些状态
- * 只在 renderer 内存，main 读不到——存储清理由设置页发起时把这份清单随 IPC
- * 带给 main，回收器把它们当活引用豁免。宁可多报(混着老 xdt-image 地址也
- * 没关系，main 侧只抽 cindy-media 指纹)。
- */
 export function getAllDraftAttachmentUrls(): string[] {
   const urls = new Set<string>([...remoteOptimisticAttachmentUrls, ...botGroupOutboxAttachmentUrls, ...botGroupThreadAttachmentUrls]);
-  // Owner switches retain each owner's draft so switching back can restore it.
-  // Protect every retained namespace as well; reporting only the active owner
-  // would leave an old owner's still-restorable attachment eligible for sweep.
   for (const draft of drafts.values()) {
     for (const att of draft.attachments) {
       if (att.url) urls.add(att.url);
@@ -1067,7 +1029,6 @@ export function getAllDraftAttachmentUrls(): string[] {
   return [...urls];
 }
 
-/** Keep media referenced by a not-yet-accepted remote outbox item live. */
 export function setRemoteOptimisticAttachmentUrls(urls: readonly string[]): void {
   const next = [...new Set(urls)].sort();
   if (
@@ -1080,11 +1041,6 @@ export function setRemoteOptimisticAttachmentUrls(urls: readonly string[]): void
   syncDraftUrlsToMain();
 }
 
-/**
- * Keep media held by group chat messages that left the composer but are still being
- * sent or kept for 重试 live (botGroupOutbox.ts). A separate slot: the task outbox above
- * replaces its own list wholesale.
- */
 export function setBotGroupOutboxAttachmentUrls(urls: readonly string[]): void {
   const next = [...new Set(urls)].sort();
   if (
@@ -1097,7 +1053,6 @@ export function setBotGroupOutboxAttachmentUrls(urls: readonly string[]): void {
   syncDraftUrlsToMain();
 }
 
-/** Burned-in thread images remain retryable even while their panel is closed. */
 export function setBotGroupThreadAttachmentUrls(urls: readonly string[]): void {
   const next = [...new Set(urls)].sort();
   if (next.length === botGroupThreadAttachmentUrls.length && next.every((url, index) => url === botGroupThreadAttachmentUrls[index])) return;
@@ -1105,12 +1060,6 @@ export function setBotGroupThreadAttachmentUrls(urls: readonly string[]): void {
   syncDraftUrlsToMain();
 }
 
-/**
- * 草稿附件集合变化时把全量 URL 推给 main 登记(多窗口防误删:每个窗口是
- * 独立 renderer 进程、各一份本 Map,别的窗口发起清理时只能靠 main 侧登记表
- * 豁免本窗口的草稿)。按序列化去重,键击级 saveDraft 不产生重复 IPC;上报
- * 失败静默——取证是尽力而为的保护信号,绝不影响输入本身。
- */
 let lastReportedDraftUrlsKey = '';
 function syncDraftUrlsToMain(): void {
   try {
@@ -1124,10 +1073,6 @@ function syncDraftUrlsToMain(): void {
   }
 }
 
-/**
- * chat-text-quote:向会话草稿正文末尾追加一条引用(非 silent——挂载中的
- * ChatInput 立即刷新正文并把光标放到引用右侧)。
- */
 export function appendQuoteToDraft(sessionId: string, quote: ChatQuote): void {
   const existing = getDraft(sessionId);
   const currentDocument = prependLegacyQuotesToComposerDocument(
@@ -1147,11 +1092,6 @@ export function appendQuoteToDraft(sessionId: string, quote: ChatQuote): void {
   );
 }
 
-/**
- * browser-comment-chip:向会话草稿追加一条页面评论(非 silent——挂载中的
- * ChatInput 经 subscribeDraft 立即刷新评论胶囊)。web-browser 插件的
- * useBrowserComment 提交流程调用。
- */
 export function appendBrowserCommentToDraft(
   sessionId: string,
   item: BrowserCommentDraftItem,
@@ -1169,24 +1109,20 @@ export function appendBrowserCommentToDraft(
   );
 }
 
-/**
- * Wrap a plain string into a minimal Tiptap doc so it can be fed to
- * `saveDraft({ text })`. Used by the queue-tail-rewind path: when the user
- * cancels a queued message, its already-serialized plain text is re-injected
- * into the ChatInput editor via setContent. mention chips don't survive this
- * round-trip — the text shows as the literal string the chip serialized to
- * (e.g. `@some/path`), which is acceptable for an undo affordance.
- */
+export function resetComposerDraftSyncForTest(): void {
+  syncBridge.resetForTest();
+  hydratedOwnerPrefixes.clear();
+  persistedTextSnapshots.clear();
+  for (const timer of persistTimers.values()) clearTimeout(timer);
+  persistTimers.clear();
+  drafts.clear();
+  presenceCache.clear();
+}
+
 export function plainTextToTiptapDoc(text: string): JSONContent {
   return plainTextToComposerDocument(text);
 }
 
-/**
- * 递归给文档中所有 text 节点附加 quickStartPill mark（非 text 节点原样保留）。
- * 用于在 plainTextToComposerDocument 生成的规范化文档（含列表/围栏代码块）
- * 上统一加 mark，保证 quick-start 文本即使包含 markdown 列表标记也能
- * 正确渲染，行为与 plainTextToTiptapDoc 真正同构（review 反馈）。
- */
 function applyQuickStartPillMark(node: JSONContent): JSONContent {
   if (node.type === 'text') {
     return {
@@ -1200,22 +1136,11 @@ function applyQuickStartPillMark(node: JSONContent): JSONContent {
   return node;
 }
 
-/**
- * 与 plainTextToTiptapDoc 相同，但给文本附加 quickStartPill mark，
- * 使编辑器渲染为黑底白字胶囊标签（视觉区分卡片预填 vs 手动输入）。
- * 复用 plainTextToComposerDocument 保证列表/围栏/空段落规范化行为一致，
- * 再递归给所有 text 节点加 mark（review：不能绕过 normalizeComposerDocumentJSON）。
- */
 export function quickStartTextToTiptapDoc(text: string): JSONContent {
   const normalized = plainTextToComposerDocument(text);
   return applyQuickStartPillMark(normalized);
 }
 
-/**
- * Subscribe to external writes for `sessionId`. Returns an unsubscribe fn.
- * ChatInput uses this to force-setContent when an outside writer (rewind /
- * fork pre-fill) updates the draft for the currently-mounted session.
- */
 export function subscribeDraft(sessionId: string, handler: DraftListener): () => void {
   const key = draftKey(sessionId);
   let set = listeners.get(key);

@@ -83,9 +83,6 @@ export default {
       return;
     }
     if (ui.case.endsWith('speed')) {
-      // Regression #6559: the portaled speed control painted behind the editor.
-      // Existing speed tests lacked the modal; jsdom cannot check hit testing.
-      // Tier: Electron UI integration, with the actual form/picker and a fixture save boundary.
       const openConfiguration = async () => {
         await page.getByRole('button', { name: /Codex · GPT-6.1-Sol/ }).click();
         const row = page.locator('[data-unified-anchor]').filter({
@@ -120,7 +117,6 @@ export default {
         assert.equal(await (await option(mode)).getAttribute('aria-checked'), 'true');
         await ui.capture(`${mode}-saved`);
       }
-      // The row-end level mark opens the same slider + speed control inside the modal editor.
       await page.keyboard.press('Escape');
       const quickRow = page.locator('[data-unified-anchor]').filter({ has: page.getByText('GPT-6.1-Sol', { exact: true }) });
       await quickRow.hover();

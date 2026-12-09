@@ -179,6 +179,35 @@ describe('worktree:discard-precreated IPC handler', () => {
     expect(deps.discard).not.toHaveBeenCalled();
   });
 
+  it('reclaims only a failed-create residue of a claimed session, under the same lock and write scope', async () => {
+    const scope = { assertWriteAllowed: vi.fn(), ownerId: 'owner-a' };
+    const reclaimFailedCreate = vi.fn<NonNullable<PrecreatedWorktreeDiscardHandlerDeps['reclaimFailedCreate']>>()
+      .mockResolvedValueOnce({ status: 'discarded', branchDeleted: false })
+      .mockResolvedValueOnce(null);
+    const harness = new IpcHarness();
+    const deps = createDeps({
+      isSessionClaimed: vi.fn(async () => true), captureWriteScope: () => scope, reclaimFailedCreate, cancel: vi.fn(),
+    });
+    registerPrecreatedWorktreeDiscardHandler(harness, deps);
+
+    await expect(harness.invoke(WORKTREE_CANCEL_PRECREATED_CHANNEL, { sessionId: 'session-1', path: '/repo/.cindy-worktrees/one' }))
+      .resolves.toEqual({ discarded: true, branchDeleted: false });
+    expect(reclaimFailedCreate).toHaveBeenLastCalledWith('session-1', { path: '/repo/.cindy-worktrees/one' }, scope);
+    await expect(harness.invoke(WORKTREE_DISCARD_PRECREATED_CHANNEL, { sessionId: 'session-1', recoveryKey: 'recovery-key-123456' }))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(reclaimFailedCreate).toHaveBeenLastCalledWith('session-1', { recoveryKey: 'recovery-key-123456' }, scope);
+    expect(deps.cancel).not.toHaveBeenCalled();
+    expect(deps.discard).not.toHaveBeenCalled();
+    expect(deps.discardByRecoveryKey).not.toHaveBeenCalled();
+
+    const unclaimed = new IpcHarness();
+    const unclaimedDeps = createDeps({ captureWriteScope: () => scope, reclaimFailedCreate });
+    registerPrecreatedWorktreeDiscardHandler(unclaimed, unclaimedDeps);
+    await unclaimed.invoke(WORKTREE_DISCARD_PRECREATED_CHANNEL, { sessionId: 'session-1', path: '/repo/.cindy-worktrees/one' });
+    expect(reclaimFailedCreate).toHaveBeenCalledTimes(2);
+    expect(unclaimedDeps.discard).toHaveBeenCalledTimes(1);
+  });
+
   it('maps a registered path mismatch to a permission error', async () => {
     const harness = new IpcHarness();
     const deps = createDeps({
@@ -240,15 +269,6 @@ describe('worktree:discard-precreated IPC handler', () => {
     ).resolves.toEqual({ discarded: true });
   });
 
-  /*
-   * Test value (engineering-conventions §3.2)
-   * - Production entry: registerPrecreatedWorktreeDiscardHandler (worktree:discard-precreated / cancel-precreated).
-   * - Bug/rule basis: remote discard refusals previously emitted an unstructured PRECONDITION_FAILED message and
-   *   omitted reclaimOrphanedRuntimeLeases on discard, causing controllers to show a misleading offline toast.
-   * - Existing coverage gap: prior handler tests only asserted code === PRECONDITION_FAILED without checking the
-   *   structured preserve-reason wire marker, lock-contention mapping, or orphan-lease reclamation flag.
-   * - Minimal failing input: preserved({ reason: 'dirty' }), cross-process lock busy error, and recoveryKey discard.
-   */
   it('encodes structured preserve reasons into PRECONDITION_FAILED, maps lock contention to in-progress, and reclaims orphaned leases', async () => {
     const harness = new IpcHarness();
     const discardByRecoveryKey = vi.fn(async () => ({

@@ -1,13 +1,49 @@
+import CarPlay
 import UIKit
 
-/// One Expo window/root, even when UIKit connects only the CarPlay scene at launch.
-/// Retaining the window (rather than its initial view) also retains OTA root replacements.
 @MainActor
 public enum CindyCarPlayBootstrap {
+  nonisolated static let sceneConnected = Notification.Name("CindyCarPlaySceneConnected")
   public static var start: ((UIWindow) -> Void)?
   public static var window: UIWindow?
   private static var ready = false
   private static var pendingLinks: [() -> Void] = []
+  private nonisolated(unsafe) static var connectedSceneFlag = false
+  private nonisolated static let connectedSceneLock = NSLock()
+
+  public nonisolated static var hasConnectedScene: Bool {
+    connectedSceneLock.lock()
+    defer { connectedSceneLock.unlock() }
+    return connectedSceneFlag
+  }
+
+  public nonisolated static func markSceneConnected() {
+    connectedSceneLock.lock()
+    let firstConnection = !connectedSceneFlag
+    connectedSceneFlag = true
+    connectedSceneLock.unlock()
+    if firstConnection {
+      NotificationCenter.default.post(name: sceneConnected, object: nil)
+    }
+  }
+
+  public static func sceneConfiguration(for connectingSceneSession: UISceneSession) -> UISceneConfiguration {
+    if connectingSceneSession.role == .carTemplateApplication {
+      let configuration = UISceneConfiguration(
+        name: "Cindy CarPlay",
+        sessionRole: connectingSceneSession.role
+      )
+      configuration.sceneClass = CPTemplateApplicationScene.self
+      if #available(iOS 26.4, *) {
+        configuration.delegateClass = CindyCarPlaySceneDelegate.self
+      } else {
+        configuration.delegateClass = CindyCarPlayUnsupportedSceneDelegate.self
+      }
+      return configuration
+    }
+    let name = connectingSceneSession.role == .windowApplication ? "Default Configuration" : nil
+    return UISceneConfiguration(name: name, sessionRole: connectingSceneSession.role)
+  }
 
   public static func whenReady(_ action: @escaping () -> Void) {
     if ready { action() } else { pendingLinks.append(action) }
@@ -27,7 +63,6 @@ public enum CindyCarPlayBootstrap {
     let holder = UIWindow(frame: .zero)
     window = holder
     start(holder)
-    // The detached window exists for Expo's update/root ownership only.
     holder.isHidden = true
   }
 

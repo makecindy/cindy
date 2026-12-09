@@ -43,7 +43,6 @@ function started(plan: BotGroupPlanView): boolean {
   return plan.status !== 'proposed' && plan.status !== 'superseded' && plan.status !== 'dismissed';
 }
 
-// Stopped snapshots can retain a running step.
 function stepState(plan: BotGroupPlanView, step: BotGroupPlanStepView) {
   const state = botGroupPlanStepState(plan, step);
   if (state === 'running' && plan.status === 'stopped') return 'stopped';
@@ -108,7 +107,6 @@ function StepRowContent({ plan, step, identity, deviceId, online, muted, running
   }, [running, runningSince]);
   const timing = running ? formatLocalizedSeconds((now - runningSince!) / 1000)
     : step.status === 'done' && doneAt !== undefined && Number.isFinite(doneAt) && doneAt > 0 ? new Date(doneAt).toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit' }) : null;
-  // In a running plan the mark carries routine state; only exceptions need another label.
   const focused = plan.status === 'running';
   const state = stepState(plan, step);
   const status = focused && ['done', 'running', 'pending'].includes(state) ? timing : statusKey ? [t(statusKey), timing].filter(Boolean).join(' · ') : null;
@@ -149,7 +147,6 @@ function BotGroupTalkCard({ plan, identityFor, deviceId, online, pending, onEdit
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const [expanded, setExpanded] = useState(false);
-  // Avoid a narrow name column that wraps past two lines.
   const [wideNames, setWideNames] = useState<ReadonlySet<string>>(() => new Set());
   const cardWidth = useRef<number | null>(null);
   const turns = botGroupQueueWindow(plan);
@@ -343,7 +340,6 @@ export function BotGroupPlanCard({
   </View>;
 }
 
-/** Files a step created or changed, under its hand-off message. They live on the computer. */
 export function BotGroupHandoffFiles({ files }: { files: readonly string[] }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
@@ -444,7 +440,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   talkName: { flexGrow: 1, flexShrink: 1, minWidth: 0, color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.regular },
   talkNameWide: { width: '100%', flexGrow: 0, flexShrink: 0 },
   talkTail: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', alignContent: 'center', gap: spacing.sm, minHeight: lineHeight.bodySmall, marginLeft: 'auto' },
-  // Keep the expanded hitSlop inside the parent's bounds on native platforms.
   talkActionTail: { minHeight: 44 },
   talkStatus: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
   talkButton: { minHeight: 28, paddingHorizontal: spacing.md, borderWidth: 1, borderColor: colors.border, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center' },

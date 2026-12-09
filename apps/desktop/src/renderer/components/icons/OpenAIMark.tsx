@@ -1,9 +1,3 @@
-/**
- * OpenAIMark —— OpenAI 官方六瓣花结,单色 currentColor。
- * 模型厂牌 mark,与 Agent 身份的 ClaudeMark/CodexMark 区分
- * (2026-07-21 产品语义纠偏)。
- */
-
 import { OPENAI_MARK_PATH } from '../../../shared/brandMarkPaths';
 
 interface OpenAIMarkProps {

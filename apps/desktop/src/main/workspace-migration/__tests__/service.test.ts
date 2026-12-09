@@ -1,9 +1,3 @@
-/**
- * Test value (#10568): production request/startup/guard APIs, real isolated file trees.
- * Previous folder/runtime tests never moved a workspace across a durable cutover.
- * Minimum failures: live requester, occupied target, old logical script path, missing disk,
- * and a process dying after the original directory was renamed. Unit tier; no subprocess/DB.
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +10,7 @@ import {
   recoverWorkspaceMovesAtStartup,
   requestWorkspaceMove,
   workspaceMoveStatus,
+  withWorkspaceMoveDeletion,
 } from '../service.js';
 import { copyTree, directoryIdentity, inspectTree } from '../tree.js';
 import {
@@ -59,7 +54,6 @@ async function receipt() {
   return { file, value: JSON.parse(await fs.readFile(file, 'utf8')) };
 }
 
-/** Model a persisted intent from an exited host; no module reload or real process is needed. */
 async function previousProcess(update: Record<string, unknown> = {}) {
   const { file, value } = await receipt();
   Object.assign(value, { processToken: 'previous-host-process', pid: 2147483000 }, update);
@@ -71,9 +65,84 @@ async function previousProcess(update: Record<string, unknown> = {}) {
 }
 
 describe('offline workspace relocation', () => {
-  // #10568 P2: kill(pid, 0) alone cannot distinguish a new Cindy/other process
-  // that reused the requester's PID. Unit: public request/startup/status APIs;
-  // the prior dead-PID tests never exercised a live replacement or failed probe.
+  it('cancels only a provably deleted, untouched orphan and remains cancelled on restart', async () => {
+    await requestWorkspaceMove(owner, bot, target, current);
+    await previousProcess({ processIdentity: undefined });
+    await fs.rm(path.dirname(source), { recursive: true });
+    const deleted = vi.fn(async () => true);
+    await recoverWorkspaceMovesAtStartup(owner, true, deleted);
+    await recoverWorkspaceMovesAtStartup(owner, true, deleted);
+    expect(deleted).toHaveBeenCalledExactlyOnceWith(bot);
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('cancelled');
+    await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['profile-present', 'unknown-profile', 'home', 'backup', 'target', 'target-parent',
+    'previousTarget', 'targetIdentity', 'digest', 'backupRemaining', 'sourceIdentity'])(
+    'preserves recovery protection for an ambiguous pending move: %s', async (scenario) => {
+      await requestWorkspaceMove(owner, bot, target, current);
+      const initial = await workspaceMoveStatus(owner, bot);
+      const updates: Record<string, unknown> = { processIdentity: undefined };
+      if (scenario === 'previousTarget') updates.previousTarget = path.join(temporary, 'old-external');
+      if (scenario === 'targetIdentity') updates.targetIdentity = '1:2:3';
+      if (scenario === 'digest') updates.digest = 'already-inspected';
+      if (scenario === 'backupRemaining') updates.backupRemaining = false;
+      if (scenario === 'sourceIdentity') updates.sourceIdentity = '';
+      await previousProcess(updates);
+      if (scenario === 'home') await fs.rm(source, { recursive: true });
+      else if (scenario === 'backup') await fs.rename(source, initial.backup!);
+      else await fs.rm(path.dirname(source), { recursive: true });
+      if (scenario === 'target') {
+        await fs.mkdir(target);
+        await fs.writeFile(path.join(target, 'keep.txt'), 'external-data');
+      }
+      if (scenario === 'target-parent') await fs.rename(path.dirname(target), `${path.dirname(target)}-unmounted`);
+      const deleted = async () => {
+        if (scenario === 'unknown-profile') throw new Error('catalog unavailable');
+        return scenario !== 'profile-present';
+      };
+      await recoverWorkspaceMovesAtStartup(owner, true, deleted).catch(() => undefined);
+      expect((await receipt()).value.phase).not.toBe('cancelled');
+      if (scenario === 'backup') expect(await fs.readFile(path.join(initial.backup!, 'script.js'), 'utf8')).toBe('original-script');
+      if (scenario === 'target') expect(await fs.readFile(path.join(target, 'keep.txt'), 'utf8')).toBe('external-data');
+    },
+  );
+
+  it('does not probe orphan ownership for live requesters or nonexclusive startup', async () => {
+    await requestWorkspaceMove(owner, bot, target, current);
+    await fs.rm(path.dirname(source), { recursive: true });
+    const deleted = vi.fn(async () => true);
+    await recoverWorkspaceMovesAtStartup(owner, true, deleted);
+    expect(deleted).not.toHaveBeenCalled();
+    await previousProcess();
+    await expect(recoverWorkspaceMovesAtStartup(owner, false, deleted)).rejects.toThrow();
+    expect(deleted).not.toHaveBeenCalled();
+    expect((await receipt()).value.phase).toBe('pending');
+  });
+
+  it('keeps the original migration when deletion fails, cancelling only after its commit', async () => {
+    await requestWorkspaceMove(owner, bot, target, current);
+    const original = (await receipt()).value;
+    await expect(withWorkspaceMoveDeletion(owner, bot, current, async () => {
+      throw new Error('deletion rolled back');
+    })).rejects.toThrow('deletion rolled back');
+    expect((await receipt()).value).toEqual(original);
+    await withWorkspaceMoveDeletion(owner, bot, current, async cancel => {
+      expect((await receipt()).value.phase).toBe('pending');
+      await cancel();
+    });
+    expect((await receipt()).value.phase).toBe('cancelled');
+    expect(await fs.readFile(path.join(source, 'script.js'), 'utf8')).toBe('original-script');
+  });
+
+  it('refuses deletion during an incomplete cutover', async () => {
+    await requestWorkspaceMove(owner, bot, target, current);
+    await previousProcess({ phase: 'switching' });
+    const remove = vi.fn();
+    await expect(withWorkspaceMoveDeletion(owner, bot, current, remove)).rejects.toThrow('WORKSPACE_MOVE_IN_PROGRESS');
+    expect(remove).not.toHaveBeenCalled();
+  });
+
   it.each(['reused', 'same', 'unknown', 'legacy'] as const)(
     'uses recorded OS birth identity before deciding a live requester PID is %s',
     async (scenario) => {
@@ -111,8 +180,6 @@ describe('offline workspace relocation', () => {
     await recoverWorkspaceMovesAtStartup(owner, true);
   }
 
-  // An old absolute internal junction must not retain a dependency on a disk
-  // that can now be removed. Also verify later writes through the logical path.
   it('moves a buddy to a second location, back to default, and away again', async () => {
     await moveTo(target);
     await fs.symlink(
@@ -146,8 +213,6 @@ describe('offline workspace relocation', () => {
     expect(await fs.realpath(source)).toBe(await fs.realpath(target));
   });
 
-  // Losing the completion record must restore the latest committed workspace,
-  // including when the candidate was installed as a real directory.
   it.each(['other', 'default'] as const)('restores the last committed location when committing %s fails', async (destination) => {
     await moveTo(target);
     const nextTarget = destination === 'default' ? source : path.join(path.dirname(target), 'second-move');
@@ -212,8 +277,6 @@ describe('offline workspace relocation', () => {
     await expect(fs.lstat(nextTarget)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  // #10568 follow-up: a restored filesystem must remain usable even when its
-  // receipt cannot record the recovery, including on every subsequent startup.
   it('uses the restored original after target loss even when the failure receipt cannot be saved', async () => {
     await requestWorkspaceMove(owner, bot, target, current);
     const status = await workspaceMoveStatus(owner, bot);
@@ -286,8 +349,6 @@ describe('offline workspace relocation', () => {
     },
   );
 
-  // #12587: the linked receipt used to admit writers if publishing completed
-  // alone failed. Unlike target-loss recovery, the destination is still online.
   it('restores the original before startup when publishing completion fails', async () => {
     await requestWorkspaceMove(owner, bot, target, current);
     await previousProcess();
@@ -368,7 +429,6 @@ describe('offline workspace relocation', () => {
     await fs.writeFile(path.join(outside, 'SKILL.md'), 'shared');
     await fs.writeFile(path.join(source, 'assets', 'note.txt'), 'inside');
     try {
-      // Capability probe: Windows directory symlinks may need Developer Mode.
       await fs.symlink('assets', path.join(source, 'internal-link'), 'dir');
       await fs.symlink(path.relative(source, outside), path.join(source, 'external-link'), 'dir');
     } catch (error) {
@@ -635,7 +695,6 @@ describe('offline workspace relocation', () => {
     });
     try {
       await requestWorkspaceMove(owner, bot, target, current);
-      // Case-insensitive retry on Windows should remain idempotent.
       if (process.platform === 'win32') {
         const flipped = target[0]!.toLowerCase() + target.slice(1);
         expect((await requestWorkspaceMove(owner, bot, flipped, current)).phase).toBe('pending');

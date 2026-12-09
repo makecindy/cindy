@@ -1,11 +1,3 @@
-/**
- * pendingInteractions — 交互被作废时必须把卡片地址交还给调用方。
- *
- * 背景(2026-08 实测): 群里的活触发权限确认时, 授权卡会转投宿主私聊。那轮活一旦
- * 收口(正常结束 / 出错 / session 清理 / 抢跑), route 释放会 cancelPending 掉这次
- * 交互 —— 但旧实现只返回 boolean, 卡片地址被丢掉, 于是私聊里那张卡原样留着、按钮
- * 照旧可点。用户点下去不会有任何反应, 群里也不会动。
- */
 import { isSystemPermissionDenialReason } from '@cindy/maker-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -29,7 +21,6 @@ function register(
 }
 
 beforeEach(() => {
-  // 表是模块级单例 — 逐个清掉上一条用例的残留, 否则 requestId 会撞 already exists。
   for (const id of ['req-perm', 'req-plan', 'req-ask', 'req-gone']) {
     cancelPending(id, 'test_cleanup');
   }
@@ -52,7 +43,6 @@ describe('cancelPending 交还卡片地址', () => {
 
   it('permission: 登记原始卡片正文, resolve 时交还供收口卡保留决策正文', () => {
     const { resolve } = register('req-perm', 'permission', 'chat|555');
-    // register 走了默认 extras; 这里补登记带 permissionCard 的版本(新 requestId)。
     const resolve2 = vi.fn();
     registerPendingExternal('req-perm2', 'permission', 'chat|666', resolve2, vi.fn(), {
       permissionRequest: { toolName: 'Bash' },
@@ -68,7 +58,7 @@ describe('cancelPending 交还卡片地址', () => {
         body: '**参数预览**\n```json\n{"cmd": "ls"}\n```',
       },
     });
-    expect(getPendingCount()).toBe(1); // 只剩 req-perm 那条
+    expect(getPendingCount()).toBe(1);
     cancelPending('req-perm', 'cleanup');
   });
 
@@ -102,7 +92,6 @@ describe('rejectAllPending', () => {
   it('logout 收口用稳定系统码，迁移确认不会被当成用户拒绝', () => {
     const resolve = vi.fn();
     const reject = vi.fn((err: Error) => {
-      // Desktop→IM 迁移卡的 reject-callback：把 Error.message 收成 deny reason。
       resolve({ kind: 'permission', behavior: 'deny', reason: err.message });
     });
     registerPendingExternal('req-perm', 'permission', 'chat|560', resolve, reject);

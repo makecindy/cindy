@@ -17,10 +17,6 @@ interface UsageCache<T> {
   unsubscribe?: () => void;
 }
 
-/** One subscription source's display cache. Main owns account identity and sends
- * null on logout/rebinding. Reads may refresh in the background; errors are not
- * clears. The owner and epoch fences also apply while every panel is unmounted.
- */
 export function createSubscriptionUsageCache<T extends object>(readApi: () => UsageApi) {
   let cached: UsageCache<T> | undefined;
   const apply = (state: UsageCache<T>, value: unknown, invalidatePending = true) => {
@@ -50,7 +46,7 @@ export function createSubscriptionUsageCache<T extends object>(readApi: () => Us
     state.pendingReads++;
     void read().then(value => {
       if (state.epoch === epoch) apply(state, value, false);
-    }).catch(() => { /* Keep the last known quota during transient failures. */ }).finally(() => {
+    }).catch(() => { }).finally(() => {
       state.pendingReads--;
       if (state.pendingReads !== 0) return;
       const queued = [...state.queuedRefreshes].some(request => request.epoch === state.epoch);
@@ -75,8 +71,6 @@ export function createSubscriptionUsageCache<T extends object>(readApi: () => Us
       const snapshot = useCallback(() => enabled ? state.value : null, [state, enabled]);
       useEffect(() => {
         if (!enabled) return;
-        // First expansion shares pending data; foreground/reopen recovery queues
-        // one reread. Ordinary consumers retain latest-request-wins semantics.
         const resumed = live && (lastLiveState.current === state ||
           (state.hasLiveObservation && state.liveObservers === 0));
         if (live) {

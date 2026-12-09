@@ -23,7 +23,6 @@ vi.mock('../../cindy-brain/ghostPanels', async (importOriginal) => {
   };
 });
 
-/** stub electronAPI.layout:同步返回给定树 + 可手动触发 onChanged。 */
 let currentLayout: Layout;
 let changedListeners: Array<(payload: { layout: Layout }) => void>;
 const setLayoutMock = vi.fn<(layout: Layout) => Promise<void>>(async () => undefined);
@@ -67,7 +66,6 @@ function renderLayoutRoot() {
   );
 }
 
-/** row 容器 direct children 的 testid 顺序 —— 断言"顺序由树驱动"。 */
 function rowChildTestIds(): string[] {
   return [...screen.getByTestId('layout-root-content').children].map(
     (el) => el.getAttribute('data-testid') ?? '?',
@@ -307,9 +305,6 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
     expect(screen.getAllByTestId('layout-divider')).toHaveLength(3);
   });
 
-  // Bug:左置 right-tabs 收起后仍挂载，曾遮蔽聊天列的窗口左边缘标记，导致上方页签组
-  // 不给 ChromeActions 留 no-drag 命中洞。现有测试只有展开布局；最小输入为零宽 right-tabs
-  // + 带上方页签组的聊天列。经真实 LayoutRoot 验证面板消费的边缘合同及展开恢复；tier:unit。
   it('左置 right-tabs 收起时将窗口左边缘交给聊天列，重新展开后收回', () => {
     registerPanelKind({
       kind: 'tab-group:top',
@@ -365,15 +360,6 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
     expect(setLayoutMock).not.toHaveBeenCalled();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:LayoutRoot 渲染「聊天列」(chat-main 与上下页签组同在一层
-  //   column split);可观察的是聊天列作为根级弹性区域(flex-1、不吃像素宽)、列内有横缝、
-  //   下方页签组填满格;接管态(设置页)只剩聊天区且撑满整列。
-  // - Bug / 规则依据:页签组可停在聊天区上 / 下边(页签组模型);根横排里只有包着聊天区
-  //   的那块是弹性的,否则聊天列会按份额被钉成固定宽、页签组在设置页冒出来。
-  // - 现有覆盖缺口:此前 column split 只有插件 grid 用例,聊天区从不在列里。
-  // - 最小失败输入:chat-column{chat-main, tab-group:bottom} + right-tabs。
-  // - tier:unit(jsdom)。
   it('聊天列:chat-main 与下方页签组同列,列是根级弹性区域;接管态只剩聊天区', () => {
     registerPanelKind({
       kind: 'tab-group:bottom',
@@ -416,8 +402,6 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
       },
     };
     const rendered = renderLayoutRoot();
-    // 聊天列是最左的根级区域:列里的下方组贴着内容区左边(左栏收起时就是窗口左上角,
-    // 顶栏要给红绿灯让位);右边的面板不贴。
     expect(screen.getByTestId('p-bottom').getAttribute('data-window-left')).toBe('true');
     expect(screen.getByTestId('p-probe').getAttribute('data-window-left')).toBe('false');
     const column = document.querySelector<HTMLElement>('[data-layout-root-child-id="chat-column"]');
@@ -426,7 +410,6 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
     expect(column!.style.width).toBe('');
     expect(screen.getByTestId('p-chat')).toBeTruthy();
     expect(screen.getByTestId('p-bottom').getAttribute('data-fill')).toBe('true');
-    // 列内一条横缝 + 根级一条竖缝。
     expect(screen.getAllByTestId('layout-divider')).toHaveLength(3);
 
     rendered.rerender(
@@ -476,7 +459,6 @@ describe('LayoutRoot · 树驱动的顺序与在场', () => {
     const rendered = renderLayoutRoot();
     expect(document.querySelector('[data-layout-root-child-id="grid-restored"]')).toBeNull();
 
-    // 注册表变更会同步通知 LayoutRoot(页签组 pane 动态注册走同一信号),包进 act。
     act(() => {
       registerPanelKind({
         kind: 'ghost:restored',
@@ -642,9 +624,6 @@ it('expands the saved standalone window when the initial session restores an ope
   expect(expand).toHaveBeenCalledExactlyOnceWith(802);
 });
 
-// 回归 PR #13160 P1：360px 窄副窗下展开右栏或存在根级页签组/插件列时，若聊天区仍强占
-// min(400px, 100%) 且嵌套非 chat 列保持 flex-none，右栏会被挤成 0 宽、根级多面板会顶出
-// overflow-hidden 裁切右缘。经 LayoutRoot 真实渲染验证 --layout-chat-min 与 shrink 协同。
 describe('LayoutRoot · 窄副窗多面板下限让步', () => {
   it('effectiveChatMinPx 在宽窗保持 400px，窄窗按兄弟下限之和让步且不小于 0', () => {
     expect(effectiveChatMinPx(800, 121)).toBe(400);
@@ -692,7 +671,6 @@ describe('LayoutRoot · 窄副窗多面板下限让步', () => {
     );
     const rendered = render(view(false));
     const root = screen.getByTestId('layout-root-content');
-    // grid-narrow(120+1) + right-tabs(120+1) = 242px → 360px 窄窗下聊天区让步到 118px，三栏均不被裁
     expect(root.style.getPropertyValue('--layout-chat-min')).toBe(
       'min(400px, max(0px, calc(100cqw - 242px)))',
     );
@@ -700,18 +678,59 @@ describe('LayoutRoot · 窄副窗多面板下限让步', () => {
     expect(grid?.className).toContain('shrink');
     expect(grid?.className).not.toContain('flex-none');
 
-    // 收起右栏后，只剩 grid-narrow(121px) 占地板
     rendered.rerender(view(true));
     expect(root.style.getPropertyValue('--layout-chat-min')).toBe(
       'min(400px, max(0px, calc(100cqw - 121px)))',
     );
 
-    // 接管态（设置页）隐藏所有非 chat 面板，聊天区独享 100cqw
     rendered.rerender(
       <BuiltinPanelBridgeProvider value={bridge}>
         <LayoutRoot suppressNonChatPanels />
       </BuiltinPanelBridgeProvider>,
     );
     expect(root.style.getPropertyValue('--layout-chat-min')).toBe('min(400px, 100cqw)');
+  });
+
+  it('窗口本身拉窄低于 680px 时自动收起右栏，仅内容区变窄（如展开左栏）不误收', () => {
+    const onAutoCollapse = vi.fn();
+    const expand = vi.fn(async () => 0);
+    window.electronAPI.windowSidebarExpansion = expand;
+    const origInnerWidth = window.innerWidth;
+    window.innerWidth = 1000;
+    try {
+      const view = (collapsed: boolean) => (
+        <BuiltinPanelBridgeProvider value={bridge}>
+          <LayoutRoot rightTabsCollapsed={collapsed} onRightTabsAutoCollapse={onAutoCollapse} />
+        </BuiltinPanelBridgeProvider>
+      );
+      const rendered = render(view(false));
+      const root = screen.getByTestId('layout-root-content');
+
+      root.getBoundingClientRect = () =>
+        ({ width: 1000, height: 600, top: 0, right: 1000, bottom: 600, left: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(onAutoCollapse).not.toHaveBeenCalled();
+
+      root.getBoundingClientRect = () =>
+        ({ width: 650, height: 600, top: 0, right: 650, bottom: 600, left: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(onAutoCollapse).not.toHaveBeenCalled();
+
+      window.innerWidth = 650;
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(onAutoCollapse).toHaveBeenCalledTimes(1);
+
+      expand.mockClear();
+      rendered.rerender(view(true));
+      expect(expand).not.toHaveBeenCalled();
+    } finally {
+      window.innerWidth = origInnerWidth;
+    }
   });
 });

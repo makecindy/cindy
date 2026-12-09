@@ -48,7 +48,6 @@ function publish(target: PluginReviewTarget, patch: Partial<ReviewState>, owner:
   if (!isDataOwnerGenerationCurrent(owner)) return;
   const key = pluginReviewKey(target);
   states.set(key, { ...snapshot(key), ...patch });
-  // Only user-opened targets are cached; retain at most 64 inactive views.
   for (const candidate of states.keys()) {
     if (states.size <= 64) break;
     if (candidate !== key && !listeners.has(candidate) && !states.get(candidate)?.busy) states.delete(candidate);
@@ -68,21 +67,18 @@ export function pluginReviewErrorKey(error: unknown): string {
     : code === 'PERMISSION_DENIED' ? 'settings.ghosts.reviews.signIn' : 'settings.ghosts.reviews.loadFailed';
 }
 
-/** No network: rows consume the authorized list DTO and explicit successful mutations only. */
 export function usePluginRatingStatistics(item: PluginMarketItem | null | undefined): PluginRatingStatistics | undefined {
   useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const key = item?.reviewSource ? pluginReviewKey({ ...item.reviewSource, pluginId: item.pluginId }) : null;
   const state = useSyncExternalStore(useCallback(cb => subscribe(key, cb), [key]), useCallback(() => snapshot(key), [key]));
   const catalog = item?.ratingStatistics;
   const observed = useRef({ catalog, ignoredSummary: undefined as PluginRatingSummary | undefined });
-  // A refreshed list/detail DTO supersedes an older local mutation projection.
   if (observed.current.catalog !== catalog) {
     observed.current = { catalog, ignoredSummary: state.summary };
   }
   return state.summary !== observed.current.ignoredSummary ? state.summary ?? catalog : catalog;
 }
 
-/** Mounted only inside an explicitly opened review surface. No persistent second source of truth. */
 export function usePluginReviews(
   request: PluginReviewTargetRequest | PluginReviewTarget,
   { includePublic = false, onChanged, installedVersion }: {
@@ -115,7 +111,6 @@ export function usePluginReviews(
     const scope = JSON.stringify([selectionKey, owner.dataOwnerId, owner.generation, reload, includePublic]);
     const previous = loadedReview.current?.scope === scope ? loadedReview.current : null;
     let active = true;
-    // Keep the same target mounted during refresh and retry so the open editor retains its draft.
     if (!previous) setLoading(true);
     setLoaded(false);
     setError(null);
@@ -183,7 +178,6 @@ export function usePluginReviews(
   async function save(stars: PluginReviewStars, text: string, anonymous: boolean): Promise<boolean> {
     if (!target || !canWrite || !resolved || !isDataOwnerGenerationCurrent(resolved.owner) || !ready) return false;
     const key = pluginReviewKey(target);
-    // Read synchronously so two submit events cannot both use a stale render.
     if (snapshot(key).busy) return false;
     const owner = resolved.owner;
     publish(target, { busy: true }, owner);

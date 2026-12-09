@@ -1,10 +1,3 @@
-/**
- * legacyUserDataMigration.test — 首登轻量数据迁移(mToc)核心流程单测。
- *
- * Core migration tests use injected in-memory filesystem dependencies. A final
- * subprocess test runs against Electron itself to cover physical .asar access.
- */
-
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -54,7 +47,6 @@ if (requireElectronRuntime && !hasElectronRuntime) {
   );
 }
 
-/** 内存 fs 假体:Map 存文件(内容 + mtime),Set 存目录/符号链接;merge 复制不覆盖。 */
 function createMemFs() {
   const files = new Map<string, { content: string; mtimeMs: number }>();
   const dirs = new Set<string>();
@@ -63,7 +55,6 @@ function createMemFs() {
 
   const addDir = (p: string): void => {
     let cur = norm(p);
-    // 逐级登记祖先目录,pathExists 才能命中中间层。
     while (true) {
       dirs.add(cur);
       const parent = path.dirname(cur);
@@ -131,7 +122,7 @@ function createMemFs() {
     rename: async (src, dest) => {
       const s = files.get(norm(src));
       if (!s) throw new Error(`ENOENT: ${src}`);
-      if (files.has(norm(dest))) throw new Error(`EEXIST: ${dest}`); // Windows 语义
+      if (files.has(norm(dest))) throw new Error(`EEXIST: ${dest}`);
       files.delete(norm(src));
       files.set(norm(dest), s);
     },
@@ -256,7 +247,6 @@ describe('runLegacyUserDataMigration', () => {
     expect(phases).toEqual(['confirm', 'running', 'done']);
     expect(stages).toEqual(['db']);
     expect(readMarker(memfs)).toMatchObject({ sourceDb: 'xdt-maker-u1.db', mediaCopied: false });
-    // 全程只读老目录:源库仍在。
     expect(memfs.read(path.join(LEGACY, 'xdt-maker-u1.db'))).toBe('db-u1');
   });
 
@@ -287,7 +277,7 @@ describe('runLegacyUserDataMigration', () => {
     memfs.addFile(path.join(LEGACY, 'xdt-maker-old.db'), 'db-old', 100);
     memfs.addFile(path.join(LEGACY, 'xdt-maker-new.db'), 'db-new', 200);
     memfs.addFile(path.join(LEGACY, 'unrelated-u1.db'), 'not-mine', 9999);
-    memfs.addFile(path.join(LEGACY, 'xdt-maker-new.db-wal'), 'wal', 9999); // 非 .db 结尾,不算候选
+    memfs.addFile(path.join(LEGACY, 'xdt-maker-new.db-wal'), 'wal', 9999);
     const { deps } = makeDeps(memfs);
 
     const result = await runLegacyUserDataMigration('u1', deps);
@@ -359,7 +349,6 @@ describe('runLegacyUserDataMigration', () => {
     memfs.addDir(LEGACY);
     memfs.addFile(path.join(LEGACY, 'cindy-media', 'blobs', 'a.png'), 'legacy-a');
     memfs.addFile(path.join(LEGACY, 'cindy-media', 'blobs', 'b.png'), 'legacy-b');
-    // 同字节数(8)不同内容:视为已存在成品,保留不覆盖。
     memfs.addFile(path.join(USER_DATA, 'cindy-media', 'blobs', 'a.png'), 'newer-a!');
     const { deps } = makeDeps(memfs);
 
@@ -375,7 +364,7 @@ describe('runLegacyUserDataMigration', () => {
     memfs.addDir(USER_DATA);
     memfs.addDir(LEGACY);
     memfs.addFile(path.join(LEGACY, 'cindy-media', 'blobs', 'a.png'), 'full-content');
-    memfs.addFile(path.join(USER_DATA, 'cindy-media', 'blobs', 'a.png'), 'trunc'); // 上次截断
+    memfs.addFile(path.join(USER_DATA, 'cindy-media', 'blobs', 'a.png'), 'trunc');
     const { deps } = makeDeps(memfs);
 
     await runLegacyUserDataMigration('u1', deps);
@@ -387,7 +376,6 @@ describe('runLegacyUserDataMigration', () => {
     const memfs = createMemFs();
     memfs.addDir(USER_DATA);
     memfs.addFile(path.join(LEGACY, 'xdt-maker-u1.db'), 'good-db', 1);
-    // 模拟上次拷贝中途崩溃:tmp 残留、最终名不存在。
     memfs.addFile(path.join(USER_DATA, 'cindy-u1.db.mtoc-tmp'), 'trunca');
     const { deps } = makeDeps(memfs);
 
@@ -401,8 +389,7 @@ describe('runLegacyUserDataMigration', () => {
   it('跨 attempt 孤儿 sidecar:源侧无 wal 时,残留在最终名上的旧 wal 被清掉', async () => {
     const memfs = createMemFs();
     memfs.addDir(USER_DATA);
-    memfs.addFile(path.join(LEGACY, 'xdt-maker-u1.db'), 'db', 1); // 源侧无 wal/shm
-    // 上次 attempt 在「wal 已入位、db 未入位」窗口崩溃的残留。
+    memfs.addFile(path.join(LEGACY, 'xdt-maker-u1.db'), 'db', 1);
     memfs.addFile(path.join(USER_DATA, 'cindy-u1.db-wal'), 'stale-wal');
     const { deps } = makeDeps(memfs);
 
@@ -441,7 +428,6 @@ describe('runLegacyUserDataMigration', () => {
 
     expect(result).toEqual({ status: 'failed', error: 'disk full' });
     expect(memfs.has(markerPath)).toBe(false);
-    // 失败时最终名不存在——半成品只可能以 tmp 名残留,不会被下次"已存在跳过"转正。
     expect(memfs.has(path.join(USER_DATA, 'cindy-u1.db'))).toBe(false);
     expect(phases).toEqual(['confirm', 'running', 'failed']);
     expect(deps.log.warn).toHaveBeenCalled();
@@ -453,7 +439,6 @@ describe('runLegacyUserDataMigration', () => {
     memfs.addDir(LEGACY);
     memfs.addFile(path.join(LEGACY, 'dialogues', '2026-06-22', 'sess-1', 'note.md'), 'agent-output');
     memfs.addFile(path.join(LEGACY, 'dialogues', '2026-05-20', 'sess-2', 'data.json'), '{}');
-    // 空的 dialogue 工作目录(最常见形态)也要随迁成目录。
     memfs.addDir(path.join(LEGACY, 'dialogues', '2026-07-01', 'sess-3'));
     const { deps } = makeDeps(memfs);
 
@@ -464,7 +449,6 @@ describe('runLegacyUserDataMigration', () => {
       'agent-output',
     );
     expect(memfs.read(path.join(USER_DATA, 'dialogues', '2026-05-20', 'sess-2', 'data.json'))).toBe('{}');
-    // 老目录只读:源文件原样保留。
     expect(memfs.read(path.join(LEGACY, 'dialogues', '2026-06-22', 'sess-1', 'note.md'))).toBe(
       'agent-output',
     );
@@ -481,11 +465,9 @@ describe('runLegacyUserDataMigration', () => {
       path.join(workspace, 'apps', 'desktop', 'node_modules', 'plain-package', 'index.js'),
       'dependency',
     );
-    // 复现线上报错形态:pnpm package 目录链接被 Dirent.isDirectory() 判为 false。
     memfs.addSymbolicLink(
       path.join(workspace, 'packages', 'feature', 'node_modules', '@cindy', 'orca-workflow'),
     );
-    // node_modules 之外的链接也必须明确跳过，不能解引用到老目录外或形成递归环。
     memfs.addSymbolicLink(path.join(workspace, 'linked-workspace'));
     const listDirEntries = memfs.fsDeps.listDirEntries;
     vi.spyOn(memfs.fsDeps, 'listDirEntries').mockImplementation(async (dir) =>
@@ -551,14 +533,11 @@ describe('runLegacyUserDataMigration', () => {
 
     expect(result).toMatchObject({ status: 'migrated', browserProfileCopied: true });
     const newProfile = path.join(USER_DATA, 'browser-runtime', 'browser', 'Cindy');
-    // 登录态文件随迁到新品牌目录名下。
     expect(memfs.read(path.join(newProfile, 'user-data', 'Local State'))).toBe('local-state');
     expect(memfs.read(path.join(newProfile, 'user-data', 'Default', 'Cookies'))).toBe('cookies');
-    // Chrome 重建型缓存与单实例锁不搬。
     expect(memfs.has(path.join(newProfile, 'user-data', 'Default', 'Cache', 'blob0'))).toBe(false);
     expect(memfs.has(path.join(newProfile, 'user-data', 'Default', 'Code Cache', 'js0'))).toBe(false);
     expect(memfs.has(path.join(newProfile, 'user-data', 'SingletonLock'))).toBe(false);
-    // 老目录只读:源 profile 原样保留。
     expect(memfs.read(path.join(legacyProfile, 'user-data', 'Default', 'Cookies'))).toBe('cookies');
     expect(readMarker(memfs)).toMatchObject({ browserProfileCopied: true });
   });
@@ -592,12 +571,10 @@ describe('runLegacyUserDataMigration', () => {
     });
 
     const resultPromise = runLegacyUserDataMigration('u1', deps);
-    // 让流程推进到等待确认。
     await vi.waitFor(() => {
       expect(phases).toEqual(['confirm']);
       expect(releaseConfirm).not.toBeNull();
     });
-    // 确认前:不复制、不写 marker。
     expect(memfs.has(path.join(USER_DATA, 'cindy-u1.db'))).toBe(false);
     expect(memfs.has(markerPath)).toBe(false);
 

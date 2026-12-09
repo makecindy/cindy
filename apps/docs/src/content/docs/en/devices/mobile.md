@@ -7,6 +7,7 @@ sources:
   - "apps/desktop/src/renderer/components/sidebar/MobileDownloadDialog.tsx"
   - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
@@ -14,7 +15,7 @@ verified: 2026-12-02
 verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 ---
 
-1. Sign in on the computer. Click the phone icon **Download Cindy Mobile** by your avatar at the bottom of the sidebar to open **Control Cindy Remotely**.
+1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
 2. Install the same Cindy edition on the phone. When the desktop invites you to scan with the Cindy app, scan inside the app, check the device name on the computer and click **Allow**. Click **Refresh** if the code expires. If the QR code opens a download page instead, install the app and sign in with the same account.
 3. Look for **Allow same-account devices to control this machine** in the desktop dialog. If it shows **Enable**, open it and turn on the permission.
 4. Keep Cindy running and the computer online. On the phone, select the computer in the devices list, open an existing task and send a message. The same message should appear in the desktop task.

@@ -45,8 +45,6 @@ function stubBase64Support(native: boolean) {
   Object.defineProperty(RuntimeBytes, 'fromBase64', { value: native ? fromBase64 : undefined });
   vi.stubGlobal('Uint8Array', RuntimeBytes);
 }
-// Unit: the capture stream must deliver JPEG bytes above 0x7f unchanged on
-// both runtimes. The scheduling tests use ASCII frames and ignore Blob contents.
 it.each([true, false])('preserves JPEG bytes with native base64 support = %s', async (native) => {
   setup();
   const encoded = '/9j/2Q==';
@@ -140,8 +138,6 @@ it('clears the independent cursor when falling back to frames with a baked point
   expect(cursor).toHaveBeenLastCalledWith(null);
   owner.stop();
 });
-// Unit: a window-only or legacy frame has no usable dirty region. A caret and
-// a scroll must select different encoder policies without reading the video canvas.
 it('distinguishes caret and scrolling in JPEGs without native dirty regions', async () => {
   setup();
   let pixels = new Uint8ClampedArray(200 * 125 * 4);
@@ -168,24 +164,17 @@ it('distinguishes caret and scrolling in JPEGs without native dirty regions', as
   expect(onMotion).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(300);
   expect(onMotion).toHaveBeenLastCalledWith(false);
-  // A single pixel (caret, pulsing button) is not motion.
   pixels = pixels.slice();
   pixels.set([255, 255, 255, 255], 400);
   await vi.advanceTimersByTimeAsync(200);
   expect(onMotion).toHaveBeenCalledTimes(1);
   pixels = new Uint8ClampedArray(pixels.length).fill(200);
-  // Pixels are sampled at most every 150 ms, not on every frame.
   await vi.advanceTimersByTimeAsync(200);
   expect(onMotion).toHaveBeenLastCalledWith(true);
   expect(copyTo.mock.calls.length).toBeLessThan(15);
   owner.stop();
 });
 
-// Unit: a still screen used to be decoded and drawn 30 times a second, and every
-// frame read pixels back synchronously for motion. Unchanged frames now skip
-// decode and drawing, the capture's changed share replaces pixel reads, and a
-// cleared canvas asks for its picture again.
-// Minimum input: one picture, then "unchanged" replies, a change share, a clear.
 it('skips unchanged pictures, uses the reported change share and re-requests a cleared picture', async () => {
   const h = setup();
   const getImageData = vi.fn();
@@ -204,10 +193,8 @@ it('skips unchanged pictures, uses the reported change share and re-requests a c
   expect(read).toHaveBeenLastCalledWith(false);
   expect(createImageBitmap).toHaveBeenCalledTimes(1);
   expect(cursor).toHaveBeenLastCalledWith(pointer);
-  // Still after a quiet second, without reading a single pixel back.
   expect(onMotion).toHaveBeenLastCalledWith(false);
   expect(getImageData).not.toHaveBeenCalled();
-  // A caret-sized change is not motion; a large one is.
   next = { jpeg: 'anBlZw==', cursor: null, change: 0.001 };
   await vi.advanceTimersByTimeAsync(34);
   expect(onMotion).toHaveBeenCalledTimes(1);
@@ -215,7 +202,6 @@ it('skips unchanged pictures, uses the reported change share and re-requests a c
   await vi.advanceTimersByTimeAsync(34);
   expect(onMotion).toHaveBeenLastCalledWith(true);
   expect(getImageData).not.toHaveBeenCalled();
-  // After clearing, "unchanged" is not a picture: the next read asks for one.
   next = { unchanged: true, cursor: null };
   owner.clear();
   const drawn = h.drawImage.mock.calls.length;
@@ -225,8 +211,6 @@ it('skips unchanged pictures, uses the reported change share and re-requests a c
   owner.stop();
 });
 
-// Unit: a still desktop used to repaint at 30 fps. Chromium needs a fresh
-// canvas frame on first connection and PLI, even when the picture is still.
 it('only repaints a still canvas on transport feedback and requires a real first picture', async () => {
   const h = setup();
   const same = { unchanged: true, cursor: null } as const;
@@ -255,9 +239,6 @@ it('only repaints a still canvas on transport feedback and requires a real first
   stream.stop();
 });
 
-// Unit: a hidden viewer only paused the encoder while capture kept pulling 30
-// frames a second. Pausing stops reads without ending the stream (even past the
-// five-second no-frame limit) and unpausing asks for a full picture.
 it('stops reading while paused and asks for a full picture when unpaused', async () => {
   const h = setup();
   const read = vi.fn(async (_keyframe: boolean) => 'anBlZw==');
@@ -298,7 +279,6 @@ it('resumes after a display swap by dropping the old frame but keeping the strea
   expect(owner.resume()).toBe(true);
   finish(h.bitmap);
   await vi.advanceTimersByTimeAsync(0);
-  // Only the initial frame was drawn; the stale one is dropped, not cleared.
   expect(h.drawImage).toHaveBeenCalledOnce();
   expect(clearRect).not.toHaveBeenCalled();
   expect(h.track.stop).not.toHaveBeenCalled();
@@ -317,7 +297,6 @@ it('keeps a held stream through a display change slower than the no-frame limit'
   );
   owner.hold();
   frames = false;
-  // Creating a virtual display can take up to 8 seconds.
   await vi.advanceTimersByTimeAsync(8000);
   expect(failed).not.toHaveBeenCalled();
   expect(h.track.stop).not.toHaveBeenCalled();

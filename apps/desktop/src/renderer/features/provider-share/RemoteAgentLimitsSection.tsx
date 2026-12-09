@@ -31,7 +31,6 @@ interface LimitsDraft {
   guestHomeRetentionDays?: string;
 }
 
-/** 各供应商管理页共用同一份提供方额度与闲置收回时长；只展示提供方自己的占用合计。 */
 export function RemoteAgentLimitsSection({
   deviceId,
   remoteInvocationEnabled = true,
@@ -75,7 +74,6 @@ export function RemoteAgentLimitsSection({
     return () => { sequence.current += 1; reading.current = null; window.clearInterval(timer); };
   }, [load]);
 
-  // 远程管理旧版电脑时它的设置里没有闲置收回或按时间淘汰：不显示这一项，也不提交(旧版会拒绝不认识的字段)。
   const idleSupported = typeof view?.value.idleMinutes === 'number';
   const retentionSupported = typeof view?.value.guestHomeRetentionEnabled === 'boolean'
     && typeof view?.value.guestHomeRetentionDays === 'number';

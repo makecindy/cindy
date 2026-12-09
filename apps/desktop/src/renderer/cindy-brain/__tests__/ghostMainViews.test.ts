@@ -82,10 +82,13 @@ describe('projectGhostMainViews', () => {
         ghost('helper', {
           dir: '/plugins/_ns/acme/helper',
           namespace: 'acme',
+          defaultSidebarPlacement: 'top',
         }),
       ],
       { locale: 'en', isSidebarVisible: () => true },
     );
+    expect(projection.routeCapable.filter(item => item.defaultAtTop).map(item => item.instanceId))
+      .toEqual(['_ns__acme__helper']);
     expect(projection.routeCapable.map((item) => item.instanceId).sort()).toEqual([
       '_ns__acme__helper',
       'helper',

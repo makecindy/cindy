@@ -48,14 +48,13 @@ const emitted = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
 ).outputText;
 
-// PR #6196: helper tests cover receipt routing, but cannot catch the sidebar
-// forgetting to call it. Reuse this component's parsed source and run its actual
-// route/focus effects and row-click callback with React, not source assertions.
 const attentionStatements = expanded.body!.statements.filter(statement => {
   if (ts.isVariableStatement(statement)) {
     return statement.declarationList.declarations.some(declaration =>
       ts.isIdentifier(declaration.name)
-        && ['handleSessionClick', 'viewingOrdinarySession'].includes(declaration.name.text),
+        && [
+          'handleSessionClick', 'viewingOrdinarySession', 'activeLocalIslandActivity', 'activeLocalUnreadCompletion',
+        ].includes(declaration.name.text),
     );
   }
   if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false;
@@ -66,17 +65,22 @@ const attentionStatements = expanded.body!.statements.filter(statement => {
   const names = dependencies.elements.map(dependency => dependency.getText(source));
   return names.includes('viewedSessionId') && names.includes('viewingOrdinarySession');
 });
-if (attentionStatements.length !== 4) throw new Error('Missing production sidebar attention consumers');
+if (attentionStatements.length !== 7) throw new Error('Missing production sidebar attention consumers');
 const attentionCode = ts.transpileModule(
   attentionStatements.map(statement => statement.getText(source)).join('\n')
     .replaceAll('import.meta', 'importMeta'),
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;
 
+type IslandActivity = { phase: string; attention: boolean; completionToken?: string; lastActivityAtMs?: number | null };
+
 function attentionSidebar() {
   const clearAttention = vi.fn();
+  const islandActivity = new Map<string, IslandActivity>();
   const bindings = {
     useCallback, useStableCallback, useEffect, window, isOrdinaryViewedSessionSource,
+    useAgentIslandActivity: (sessionId: string) => islandActivity.get(sessionId) ?? null,
+    getSessionDeviceId: (sessionId: string) => (sessionId === 'remote' ? 'host' : undefined),
     activeSessionRemoteReceiptKey: undefined, activeRemoteAttentionRev: 0,
     scheduleSessionIndex: new Map(), remoteScheduleIndex: new Map(),
     markAutomationSessionRunsRead: vi.fn(), clearSystemSessionAttention: clearAttention,
@@ -112,11 +116,9 @@ function attentionSidebar() {
     viewedSessionSource?: string;
   }) {
     const onSessionClick = consume(...Object.values(bindings), viewedSessionId, viewedSessionSource);
-    // The row is a DOM boundary adapter; its callback and both effects above are
-    // the production ExpandedView code. Receipt payloads stay in helper tests.
     return createElement('button', { onClick: () => onSessionClick(clickedSessionId) }, 'Open task');
   }
-  return { Component: SidebarAttention, clearAttention };
+  return { Component: SidebarAttention, clearAttention, islandActivity };
 }
 
 type NotificationSession = {
@@ -127,6 +129,7 @@ type NotificationSession = {
   deviceLinkDeviceId?: string;
   hiddenAt?: string | null;
   orcaRole?: 'lead' | 'worker';
+  orcaLeadSessionId?: string;
   companion?: { role: 'canonical' | 'history' | 'thread' | 'routine' | 'group' | 'channel' } | null;
 };
 const send = vi.fn();
@@ -169,8 +172,6 @@ function dispatcher(local: NotificationSession[], remote: NotificationSession[] 
 }
 
 describe('disabled Make notification dispatch', () => {
-  // #6754 / unit: run the production sidebar callback to protect the event ID
-  // through each local dispatch branch, including the async hidden-bot fallback.
   it.each(['ordinary', 'worker', 'unknown'] as const)('forwards handoff request identity for %s tasks', async route => {
     const options = { inputHandoff: true as const, inputHandoffRequestId: 'request-1' };
     const fire = dispatcher(route === 'unknown' ? [] : [{
@@ -183,9 +184,6 @@ describe('disabled Make notification dispatch', () => {
     expect(send).toHaveBeenCalledExactlyOnceWith(route, expect.any(String), 'needs-reply', expect.objectContaining(options));
   });
 
-  // #9317 / unit: the sidebar callback is the production owner of every session
-  // notification. The alert identity has to survive each local dispatch branch,
-  // including the async hidden-bot fallback, or main never sees it.
   it.each(['ordinary', 'worker', 'unknown'] as const)('forwards the alert identity for %s tasks', async route => {
     const options = { alertEventId: 'turn:100:ask:1' };
     const fire = dispatcher(route === 'unknown' ? [] : [{
@@ -247,10 +245,6 @@ describe('disabled Make notification dispatch', () => {
 });
 
 describe('bot lane notification dispatch', () => {
-  // #10458 / unit: execute the production sidebar callback. Existing helper tests
-  // cover hidden lanes, but a group/channel session already in a list snapshot
-  // bypassed that fallback and emitted an extra external task notification.
-  // Island errors/approvals are owned independently by the main-process service.
   it.each((['group', 'channel'] as const).flatMap(role =>
     (['local', 'archived', 'remote'] as const).flatMap(location =>
       (['done', 'error', 'needs-reply'] as const).map(kind => ({ role, location, kind })),
@@ -329,6 +323,61 @@ describe('sidebar system attention consumers', () => {
     expect(clearAttention).not.toHaveBeenCalled();
   });
 
+  it('clears the viewed local task once per unread completion while the window is focused', () => {
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const { Component, clearAttention, islandActivity } = attentionSidebar();
+    const view = render(createElement(Component, { viewedSessionId: 'shown' }));
+    clearAttention.mockClear();
+
+    islandActivity.set('shown', { phase: 'running', attention: false });
+    view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
+    expect(clearAttention).not.toHaveBeenCalled();
+
+    islandActivity.set('shown', { phase: 'completed', attention: true, completionToken: 'turn-1' });
+    view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
+    expect(clearAttention.mock.calls).toEqual([['shown']]);
+    view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
+    expect(clearAttention.mock.calls).toEqual([['shown']]);
+
+    islandActivity.set('shown', { phase: 'completed', attention: false, completionToken: 'turn-1' });
+    view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
+    islandActivity.set('shown', { phase: 'completed', attention: true, completionToken: 'turn-2' });
+    view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
+    expect(clearAttention.mock.calls).toEqual([['shown'], ['shown']]);
+    hasFocus.mockRestore();
+  });
+
+  it('keeps the unread completion while the window is in the background until it regains focus', () => {
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const { Component, clearAttention, islandActivity } = attentionSidebar();
+    const view = render(createElement(Component, { viewedSessionId: 'shown' }));
+    clearAttention.mockClear();
+
+    islandActivity.set('shown', { phase: 'completed', attention: true, completionToken: 'turn-1' });
+    view.rerender(createElement(Component, { viewedSessionId: 'shown' }));
+    expect(clearAttention).not.toHaveBeenCalled();
+
+    hasFocus.mockReturnValue(true);
+    fireEvent(window, new Event('focus'));
+    expect(clearAttention.mock.calls).toEqual([['shown']]);
+    hasFocus.mockRestore();
+  });
+
+  it('leaves remote and plugin task completions to their own read paths', () => {
+    const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const { Component, clearAttention, islandActivity } = attentionSidebar();
+    const view = render(createElement(Component, { viewedSessionId: 'remote' }));
+    clearAttention.mockClear();
+    islandActivity.set('remote', { phase: 'completed', attention: true, completionToken: 'turn-1' });
+    view.rerender(createElement(Component, { viewedSessionId: 'remote' }));
+    expect(clearAttention).not.toHaveBeenCalled();
+
+    islandActivity.set('plugin-page', { phase: 'completed', attention: true, completionToken: 'turn-1' });
+    view.rerender(createElement(Component, { viewedSessionId: 'plugin-page', viewedSessionSource: 'plugin-page' }));
+    expect(clearAttention).not.toHaveBeenCalled();
+    hasFocus.mockRestore();
+  });
+
   it('clears the clicked task, including re-opening the already active task', async () => {
     const { Component, clearAttention } = attentionSidebar();
     const view = render(createElement(Component, { viewedSessionId: 'shown' }));
@@ -360,6 +409,22 @@ describe('Orca Worker notification dispatch', () => {
     dispatcher([lead, worker])('worker', kind);
     expect(leadOfWorker).toHaveBeenCalledWith('worker');
     expect(send).toHaveBeenCalledWith('worker', '重构登录 · Worker · developer', kind);
+  });
+
+  it('preserves interaction and error alerts for a remote row with only a Lead link', () => {
+    const fire = dispatcher([], [{
+      id: 'unresolved-role', title: 'Remote task', source: 'desktop',
+      deviceLinkDeviceId: 'host', orcaLeadSessionId: 'lead',
+    }]);
+    const handoff = { inputHandoff: true as const, inputHandoffRequestId: 'request' };
+    fire('unresolved-role', 'needs-reply', handoff);
+    fire('unresolved-role', 'error', { alertEventId: 'turn:100:error' });
+    expect(send).toHaveBeenCalledWith('unresolved-role', 'Remote task', 'needs-reply', {
+      remoteDevice: true, remoteDeviceId: 'host', ...handoff,
+    });
+    expect(send).toHaveBeenCalledWith('unresolved-role', 'Remote task', 'error', {
+      remoteDevice: true, remoteDeviceId: 'host', alertEventId: 'turn:100:error',
+    });
   });
 
   it('找不到 Lead 时退回 Worker 标题', () => {

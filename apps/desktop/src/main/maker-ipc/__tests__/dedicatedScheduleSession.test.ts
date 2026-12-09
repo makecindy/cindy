@@ -1,16 +1,3 @@
-/**
- * 测试价值：
- * - 生产入口与可观察结果：经 `createDedicatedScheduleSessionProvisioner`（Desktop 与 Node Host 共用唯一实现）
- *   验证 `schedule_create({ dedicatedSession })` 的 DB 建行、权限继承、worktree 自动/严格/禁用分流、
- *   commit 延迟广播、rollback 清理及来源任务安全拒绝。
- * - 回归依据：多 PR 并行或 /goal 中自动跟进需零 LLM 轮次原子新建独立任务并绑定调度，避免降级依赖
- *   Agent 读 todo 调 send_to_session 或误将多个 PR 绑进同一会话。
- * - 既有覆盖缺口：此前无原生 dedicatedSession 宿主配置器的单测，未覆盖非 git 工作区 'auto' 回退、
- *   未登记 worktree fail-closed、权限档防提权、异步/快路径回滚及来源会话准入。
- * - 最小失败输入：内存 SQLite + 伪造 worktree 端口，分别以普通 git 仓、非 git 目录、
- *   未登记 worktree、已有托管 worktree、对话任务和受限来源任务调用 provisioner。tier: unit。
- */
-
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -128,6 +115,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
 
     const provision = createDedicatedScheduleSessionProvisioner({
       captureOwner: () => () => {},
+      captureBotCreation: async () => null,
       resolveSessionProject: async () => {
         const dir = opts.projectDir === undefined ? '/repo' : opts.projectDir;
         return dir === null ? { ok: true as const, projectDir: null } : { ok: true as const, projectDir: dir };
@@ -407,8 +395,6 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     expect(after).toBeUndefined();
   });
 
-  // 回归依据：schedule_create({ dedicatedSession, modelGroup }) 此前建出的独立任务照抄来源会话模型且不绑 modelGroup，
-  // 导致触发时 runner 按既有会话跳过 modelGroup 选路；须在建行前 prepare、写入解析出的路由，并仅在 commit 时 attach（rollback 不留脏绑定）。tier: unit。
   it('resolves modelGroup onto the dedicated session row and attaches only on commit', async () => {
     await seedSourceSession('src-mg', {
       agentKind: 'cc',
@@ -451,7 +437,6 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
       localOnly: true,
       context: { effort: 'xhigh', fastMode: 'ultrafast' },
     });
-    // Must not attach before scheduler.create commits.
     expect(attach).not.toHaveBeenCalled();
 
     const db = drizzle(sqlite!, { schema });

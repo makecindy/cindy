@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { GhostManifest, GhostPermissionItem } from '../../../shared/ghost';
 import type { GhostInstallUiPresentation } from '../../../shared/ghostInstallConsent';
-import { permissionItemDetail } from '../../../shared/ghostPermissionDetail';
+import { pageBrowserFeatureLines, pageBrowserFeatureSummary, permissionItemDetail } from '../../../shared/ghostPermissionDetail';
 import { permissionItemIcon } from './lib/permissionItemIcon';
 import { usePluginDetailChoice } from './PluginDetailRecord';
 
@@ -24,7 +24,6 @@ export interface PluginPermissionFact {
 type PageTools = NonNullable<ReturnType<typeof getPluginToolUi>>['tools'];
 type Translate = ReturnType<typeof useTranslation>['t'];
 
-/** Detail-page copy only. Approval continues to use the original permission items. */
 function pluginDetailPermissionItems(items: readonly GhostPermissionItem[], tools: PageTools | undefined, hasConversationPage: boolean) {
   return items.filter(item => {
     const name = item.labelArgs?.name;
@@ -67,15 +66,17 @@ export function usePluginDetailPermissionFacts(items: readonly GhostPermissionIt
   ).flatMap(item => item.descriptions);
   const declaredPage = items.find(item => item.key === 'ui:pages');
   const technicalDetail = declaredPage && permissionItemDetail(declaredPage, t);
+  const technicalDetails: string[] = [];
+  if (declaredPage?.pageBrowserFeatures?.length) technicalDetails.push(t('settings.ghosts.perm.pageBrowserFeatureDetail'));
+  if (technicalDetail && !page.descriptions.includes(technicalDetail)) technicalDetails.push(technicalDetail);
   return facts.filter(item => !item.key.startsWith('ui:host:')).map(item =>
     item === page ? {
       ...page, descriptions: [...inlinePositions, ...hostDescriptions, ...page.descriptions],
-      technicalDetails: technicalDetail && !page.descriptions.includes(technicalDetail) ? [technicalDetail] : undefined,
+      technicalDetails,
     } : item,
   );
 }
 
-/** Group one consent section at a time so additions and removals remain distinguishable. */
 export function usePluginConsentPermissionFacts(
   items: readonly GhostPermissionItem[], ui?: GhostInstallUiPresentation, view: 'details' | 'overview' | 'capability' = 'details',
 ): PluginPermissionFact[] {
@@ -113,7 +114,7 @@ export function usePluginConsentPermissionFacts(
     }
     if (item.key === 'system-prompt') {
       let fragments: ReturnType<typeof parseGhostSystemPromptFragments>;
-      try { fragments = parseGhostSystemPromptFragments(JSON.parse(item.detail)); } catch { /* Preserve the exact detail for older Hosts. */ }
+      try { fragments = parseGhostSystemPromptFragments(JSON.parse(item.detail)); } catch { }
       const technicalDetails = fragments
         ? fragments.map(fragment => {
           const engines = fragment.agentKinds?.map(kind => ({ cc: 'Claude Code', codex: 'Codex', pi: 'Pi' })[kind])
@@ -155,14 +156,21 @@ export function usePluginConsentPermissionFacts(
       descriptions.push(...fact.descriptions);
     }
   }
+  const browserFeatures = pageBrowserFeatureLines(pages?.pageBrowserFeatures, t);
   const overview = [...new Set(descriptions)];
+  const featureSummary = pageBrowserFeatureSummary(pages?.pageBrowserFeatures, t);
+  if (featureSummary) {
+    overview.push(featureSummary);
+    technicalDetails.unshift(t('settings.ghosts.perm.pageBrowserFeatureDetail'));
+  }
+  descriptions.push(...browserFeatures);
   if (domains && domains !== '—') descriptions.push(t('settings.ghosts.perm.mcpUiDomains', { domains }));
   const group: PluginPermissionFact = {
     ...related[0]!,
     title: t(pages && ui?.conversationPage ? 'settings.ghosts.perm.mcpUi' : 'settings.ghosts.perm.uiHost'),
     descriptions: [...new Set(descriptions)],
     ...(overview.length ? { overview } : {}),
-    technicalDetails: [...new Set(technicalDetails)],
+    technicalDetails: [...new Set(technicalDetails)].filter(text => !browserFeatures.includes(text)),
     highRisk: related.some(fact => fact.highRisk),
   };
   const groupedKeys = new Set(related.map(fact => fact.key));
@@ -187,7 +195,7 @@ function permissionFacts(
       key: item.key,
       title: hosts.length > 1 && host ? t('settings.ghosts.perm.networkHosts') : t('settings.ghosts.perm.' + item.labelKey, item.labelArgs),
       descriptions: overviewOnly ? [] :
-        [hosts.length > 1 && host ? hostText : '', detail, item.detail].filter((value): value is string => Boolean(value)),
+        [hosts.length > 1 && host ? hostText : '', detail, item.detail, ...pageBrowserFeatureLines(item.pageBrowserFeatures, t)].filter((value): value is string => Boolean(value)),
       icon: permissionItemIcon(item),
       highRisk: item.detailKey === 'nodeRuntimeDetail' || item.detailKey === 'nodeMcpDetail' || item.detailKey === 'nodeInheritEnvDetail' ||
         detail?.startsWith('高风险') || detail?.startsWith('高風險') || detail?.startsWith('High risk'),
@@ -221,7 +229,6 @@ export function PluginLimitedList<T>({ items, limit = 5, choiceKey, className, b
   );
 }
 
-/** Groups display facts only; the caller retains the original approval items. */
 export function PluginPermissionList({ items, showAll = false, limit = 5, compact = false, choiceKey, change }: {
   items: readonly PluginPermissionFact[];
   showAll?: boolean;

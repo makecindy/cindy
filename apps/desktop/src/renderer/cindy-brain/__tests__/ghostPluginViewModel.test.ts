@@ -1,8 +1,3 @@
-/**
- * Contract tests for Plugin list/detail adapters over the shared Ghost model.
- * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
- */
-
 import { describe, expect, it } from 'vitest';
 
 import type { GhostManifest, InstalledGhost } from '../../../shared/ghost';
@@ -176,7 +171,6 @@ describe('ghostPluginViewModel', () => {
     });
 
     it('ranks unread above recently-used, then recent, then base order', () => {
-      // b is unread (top); d & a are recently used (d newest); c falls to base tail.
       expect(
         sortInstalledForDisplay(items, {
           recentIds: ['d', 'a'],
@@ -186,7 +180,6 @@ describe('ghostPluginViewModel', () => {
     });
 
     it('keeps base order stable when no signal applies and ignores marketUpdate entirely', () => {
-      // No unread / no recent → untouched. marketUpdate is not an input, so it cannot reorder.
       expect(
         sortInstalledForDisplay(items, { recentIds: [], unreadAtById: new Map() }).map(
           (item) => item.id,
@@ -217,7 +210,6 @@ describe('ghostPluginViewModel', () => {
 
     it('expands the window to cover every unread plugin beyond the cap', () => {
       const unread = new Map(Array.from({ length: 10 }, (_, i) => [`p-${i}`, i]));
-      // 10 unread > cap 8 → window grows to 10 so no unread plugin is folded.
       expect(installedVisibleCount(items, unread, 8)).toBe(10);
     });
 
@@ -308,7 +300,6 @@ describe('ghostPluginViewModel', () => {
     expect(toGhostPluginListItem(ghost, presentation)).not.toHaveProperty('iconDataUrl');
   });
 
-  // 已装版本也会采用市场 URL；旧占位 PNG 必须与缺图走同一显示分支。Tier: unit。
   it('treats the historical scaffold icon hash as an absent installed market icon', () => {
     const ghost = installed({ iconDataUrl: 'data:image/png;base64,LOCAL' });
     const item = marketItem();
@@ -322,7 +313,6 @@ describe('ghostPluginViewModel', () => {
     expect(toGhostPluginDetail(ghost, presentation)).not.toHaveProperty('iconDataUrl');
   });
 
-  // #12824: local folder markets also omit the catalog icon. Tier: unit.
   it.each(['git-market', 'local-market'] as const)('uses the installed package icon for an exact %s mapping', (sourceType) => {
     const ghost = installed({ iconDataUrl: 'data:image/png;base64,LOCAL' });
     const presentation = marketPresentationForInstalledGhost(
@@ -444,10 +434,7 @@ describe('plugin webview owner isolation', () => {
     const cloudB = ghostWebviewOwnerKey('cloud', 'owner-b');
     const local = ghostWebviewOwnerKey('local', null);
 
-    // 账号 A 与 B 即便装了同 id / 同版本 / 同入口的插件,宿主 key 也必须不同——
-    // 否则 React 复用同一 webview 实例,A 的 DOM 与内存态会留在 B 面前。
     expect(new Set([cloudA, cloudB, local]).size).toBe(3);
-    // 同一身份内稳定,不会无谓重挂面板。
     expect(ghostWebviewOwnerKey('cloud', 'owner-a')).toBe(cloudA);
   });
 
@@ -455,13 +442,10 @@ describe('plugin webview owner isolation', () => {
     const a = ghostWebviewOwnerKey('cloud', 'owner-a');
     const b = ghostWebviewOwnerKey('cloud', 'owner-b');
 
-    // A 打开着面板 → 切到 B:必须关掉,不许因为 B 也装了同 id 的插件就留着。
     expect(nextOpenPanelIdForOwner(a, b, 'ghost-shared')).toBeNull();
-    // 云 → 本地同样算换身份。
     expect(
       nextOpenPanelIdForOwner(a, ghostWebviewOwnerKey('local', null), 'ghost-shared'),
     ).toBeNull();
-    // 身份没变则原样保留(别把用户正在用的面板关掉)。
     expect(nextOpenPanelIdForOwner(a, a, 'ghost-shared')).toBe('ghost-shared');
     expect(nextOpenPanelIdForOwner(a, a, null)).toBeNull();
   });
