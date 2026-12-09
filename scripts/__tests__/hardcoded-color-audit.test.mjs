@@ -910,3 +910,58 @@ test('long style declarations retain color context beyond the former 64 KiB cuto
   }
 });
 
+// Test value
+// - Production entry and observable result: serialized HTML labels cannot hide CSS literals in another attribute.
+// - Bug basis: PR #8543 review; Markdown bracket pairing crossed HTML attribute boundaries.
+// - Existing coverage gap: stylesheet-template isolation did not cover HTML embedded in a source string.
+// - Minimal failure input: title opens a bracket, style contains #fff, and data-note closes a link label.
+// - Tier: unit; matcher and added-line audit run against an in-memory renderer source line.
+test('embedded HTML attributes cannot form cross-attribute Markdown labels', () => {
+  const source = `element.innerHTML = '<p title="[" style="color: #fff" data-note="](help.md)">copy</p>';`;
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  const finding = inspect(`${renderer}components/Example.tsx`, source).find(hit => hit.rule === 'bare-color');
+  assert.equal(finding?.value, '#fff');
+  assert.equal(finding?.disposition, 'block');
+});
+
+// Test value
+// - Production entry and observable result: Markdown text after nested child tags remains part of the parent JSX text stream.
+// - Bug basis: PR #8543 review; scanning stopped after self-closing and closing child tags.
+// - Existing coverage gap: direct JSX text and quoted-tag links were covered, but sibling positions after child tags were not.
+// - Minimal failure input: one PR label immediately after either <span /> or </span>.
+// - Tier: unit; matcher and added-line audit run against in-memory TSX.
+test('JSX text scanning resumes after self-closing and closing sibling tags', () => {
+  for (const source of [
+    'const view = <p><span />[#4022](pr.md)</p>;',
+    'const view = <p><span></span>[#4022](pr.md)</p>;',
+  ]) {
+    assert.deepEqual(matchBareColors(source), [], source);
+    assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), [], source);
+  }
+});
+
+// Test value
+// - Production entry and observable result: raw JSX attributes close on their literal quote, not JavaScript escape rules.
+// - Bug basis: PR #8543 review; a backslash before an attribute quote swallowed the next attribute.
+// - Existing coverage gap: JSX string collection was covered without raw backslashes before attribute delimiters.
+// - Minimal failure input: a title ending in a literal backslash followed by an aria-label PR link.
+// - Tier: unit; matcher and added-line audit run against valid in-memory TSX.
+test('backslashes do not escape quotes in raw JSX attributes', () => {
+  const source = String.raw`const view = <p title="C:\" aria-label="[#4022](pr.md)" />;`;
+  assert.deepEqual(matchBareColors(source), []);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
+});
+
+// Test value
+// - Production entry and observable result: angle-bracket Markdown destinations do not balance URL parentheses.
+// - Bug basis: PR #8543 review; a parenthesis inside <...> was mistaken for a nested destination delimiter.
+// - Existing coverage gap: quoted titles and ordinary destinations were covered, but angle-bracket URLs were not.
+// - Minimal failure input: one PR label with an unmatched open parenthesis inside an angle destination.
+// - Tier: unit; matcher and added-line audit run against an in-memory source string.
+test('Markdown angle-bracket destinations allow unmatched URL parentheses', () => {
+  const source = 'const label = "[#4022](<fix(draft.md>)";';
+  assert.deepEqual(matchBareColors(source), []);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), []);
+});
+
+
