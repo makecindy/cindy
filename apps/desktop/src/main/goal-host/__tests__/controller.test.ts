@@ -389,6 +389,21 @@ function makeController(depOverrides: Partial<GoalControllerDeps> = {}) {
   let hydratable = true;
   const deps: GoalControllerDeps = {
     storage,
+    commitEdit: async ({ expected, normalized, at }, assertCurrent) => {
+      assertCurrent();
+      const state = { ...expected, ...normalized };
+      const over = (state.maxTurns !== null && state.turnsUsed >= state.maxTurns)
+        || (state.budgetTokens !== null && state.tokensUsed >= state.budgetTokens);
+      const retireTurn = expected.status === 'active' && over;
+      const updated = await storage.update(expected.sessionId, { ...normalized, updatedAt: at,
+        ...(retireTurn ? { status: 'budgetLimited', lastReason: 'budget limit lowered below current usage' } : {}),
+      });
+      if (!updated) throw new Error('Goal disappeared');
+      const edited = normalized.objective !== undefined && normalized.objective !== expected.objective;
+      if (edited) await deps.persistUserMessage?.(expected.sessionId, updated.objective, { goalObjective: { updated: true } });
+      return { state: updated, retireTurn, resume: edited && ['paused','blocked','usageLimited'].includes(updated.status)
+        ? 'objective' : updated.status === 'budgetLimited' && !over ? 'budget' : null };
+    },
     getSession: (id) => (id === 's1' ? session : undefined),
     ensureSession: async (id) => (hydratable && id === 's1' ? session : undefined),
     isSessionInTurn: () => false,
