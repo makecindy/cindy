@@ -3298,6 +3298,22 @@ describe('Cindy Core media invocation state and security boundary', () => {
     );
   });
 
+  it.each([
+    { type: 'budget_exceeded', errorCode: 'VIDEO_BUDGET_EXCEEDED', message: '正在生成的视频结算后会释放占用的额度' },
+    { type: 'rate_limit_error', errorCode: 'UPSTREAM_REJECTED', message: 'provider supplied reason' },
+  ])('classifies a gateway video POST 429 with $type without retrying', async ({ type, errorCode, message }) => {
+    mocks.models.mockResolvedValue([{ id: 'image-model', name: 'Video Model', providerId: 'xd', mode: 'video_generation' }]);
+    mocks.guide.mockResolvedValue(resolvedGuide({ ...operation({ mode: 'sync', media: [] }, '/video/tasks'), capability: 'video.generate' }));
+    const invocationId = await prepare('video.generate');
+    mocks.outboundFetch.mockResolvedValueOnce(Response.json({
+      error: { message: 'provider supplied reason', type, param: null, code: '429' },
+    }, { status: 429, headers: { 'Retry-After': '1' } }));
+
+    await expect(callCindyMedia({ action: 'request', invocationId, body: { prompt: 'cat' } }))
+      .resolves.toMatchObject({ ok: false, errorCode, http_status: 429, retryable: false, outcomeKnown: true, message: expect.stringContaining(message) });
+    expect(mocks.outboundFetch).toHaveBeenCalledOnce();
+  });
+
   it.each(['poll', 'content'] as const)('observes final video settlement separately from the media result on HTTP 410 (%s)', async operationType => {
     const asyncOperation = {
       ...operation({ mode: 'async', taskIdPath: ['task_id'], poll: {

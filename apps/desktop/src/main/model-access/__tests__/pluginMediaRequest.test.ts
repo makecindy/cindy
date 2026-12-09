@@ -71,6 +71,26 @@ describe('plugin media gateway dispatch', () => {
     expect(onUnauthorized).toHaveBeenCalledOnce();
   });
 
+  it.each(['budget_exceeded', 'rate_limit_error'] as const)('distinguishes plugin video POST 429 with %s', async type => {
+    const { context, dispatch, send } = setup();
+    const payload = { error: { message: 'provider supplied reason', type, param: null, code: '429' } };
+    send.mockResolvedValueOnce(Response.json(payload, { status: 429 }));
+    const result = await dispatch({ operation: 'video.generate', model, body: {} }, context);
+
+    if (type === 'budget_exceeded') {
+      expect(result).toMatchObject({
+        ok: false, errorCode: 'VIDEO_BUDGET_EXCEEDED', retryable: false,
+        message: expect.stringContaining('正在生成的视频结算后会释放占用的额度'),
+      });
+    } else {
+      expect(result).toEqual({
+        ok: true, status: 429, contentType: 'application/json', encoding: 'utf8',
+        body: JSON.stringify(payload),
+      });
+    }
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('rejects a wrong model, conflicting request model, or revoked caller before dispatch', async () => {
     const { context, dispatch, send, allowsModel, getGuide } = setup();
     allowsModel.mockReturnValueOnce(false);

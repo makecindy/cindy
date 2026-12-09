@@ -10,6 +10,7 @@ import {
 } from '../../shared/ghost.js';
 import type { MediaAsyncPollGuide, ResolvedMediaInvocationGuide } from '../../shared/mediaInvocation.js';
 import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
+import { isVideoBudgetExceeded, VIDEO_BUDGET_EXCEEDED } from '../cindy-media/videoBudgetError.js';
 import type { GatewayMediaBillingRecorder, GatewayVideoBillingTarget, prepareGatewayMediaBilling } from '../usage/gatewayMediaBilling.js';
 import { readGatewayVideoBilling, type GatewayVideoBillingProjection } from '../usage/gatewayVideoSettlementHeader.js';
 import { videoSettlementBinding, videoSettlementTask, type VideoSettlementTask, type VideoSettlementObserver } from '../usage/gatewayVideoSettlementObservation.js';
@@ -355,6 +356,9 @@ export function createPluginMediaRequester(deps: Dependencies) {
       }
       if (!context.isCurrent()) return denied();
       if (!bytes) return failure('RESPONSE_TOO_LARGE', '网关响应超过媒体接口大小限制');
+      if (operation === 'video.generate' && isVideoBudgetExceeded(response.status, bytes)) {
+        return { ...failure(VIDEO_BUDGET_EXCEEDED.code, VIDEO_BUDGET_EXCEEDED.message), retryable: false as const };
+      }
       const contentType = (response.headers.get('content-type') ?? '')
         .replaceAll(connection.apiKey, '[redacted]');
       const binary = /^(?:audio|image|video)\//i.test(contentType)

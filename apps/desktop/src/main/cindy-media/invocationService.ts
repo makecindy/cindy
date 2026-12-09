@@ -14,6 +14,7 @@ import type {
   ResolvedMediaInvocationGuide,
 } from '../../shared/mediaInvocation.js';
 import { normalizeImageParameters, type ImageParameters } from './imageParameters.js';
+import { isVideoBudgetExceeded, VIDEO_BUDGET_EXCEEDED } from './videoBudgetError.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import * as authManager from '../authManager.js';
 import * as imageCacheStore from '../imageCacheStore.desktop.js';
@@ -518,6 +519,10 @@ async function dispatchRequest(input: {
     const buffer = body.value;
     if (input.operation === 'poll') input.connection.assertCurrent?.();
     if (!response.ok) {
+      if (input.providerId === 'xd' && input.operation === 'submit' && input.method === 'POST'
+        && input.capability.startsWith('video.') && isVideoBudgetExceeded(response.status, buffer)) {
+        throw new MediaInvocationError(VIDEO_BUDGET_EXCEEDED.code, VIDEO_BUDGET_EXCEEDED.message, false, response.status);
+      }
       const message = providerErrorMessage(buffer, managedHeaders);
       if (response.status >= 500) {
         if (input.operation === 'poll') {
