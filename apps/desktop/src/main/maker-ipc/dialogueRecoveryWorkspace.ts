@@ -7,6 +7,23 @@ import type { ExternalWorktreeMarkerReadResult } from './externalWorktreeDetecti
 import { dialogueConversationFallbackDir, worktreeConversationFallbackDir } from './workingDirectoryRecovery.js';
 
 const EXTERNAL_WORKTREE_MARKER_TIMEOUT_MS = 1_500;
+const markerMutationQueue = new Map<string, Promise<void>>();
+
+function enqueueMarkerMutation<T>(targetPath: string, task: () => Promise<T>): Promise<T> {
+  const prev = markerMutationQueue.get(targetPath) ?? Promise.resolve();
+  const run = prev.then(task, task);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  markerMutationQueue.set(targetPath, tail);
+  void tail.finally(() => {
+    if (markerMutationQueue.get(targetPath) === tail) {
+      markerMutationQueue.delete(targetPath);
+    }
+  });
+  return run;
+}
 
 export function requiredDialogueRecoveryRoot(workingDir: string): string | undefined {
   const defaultRoot = ownerScopedUserDataPath('dialogues');
@@ -78,7 +95,6 @@ export async function recordExternalWorktreeMarker(
   const deadline = Date.now() + timeoutMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const work = (async (): Promise<boolean> => {
-    let tempPath: string | null = null;
     try {
       assertWritable?.();
       if (timedOut || Date.now() >= deadline) return false;
@@ -95,25 +111,33 @@ export async function recordExternalWorktreeMarker(
           throw new Error('Working directory recovery owner changed');
         }
       };
-      await fs.mkdir(markerDir, { recursive: true });
-      assertOwnerAndWritable();
-      tempPath = path.join(markerDir, `.${path.basename(targetPath)}.${process.pid}.${randomUUID()}.tmp`);
-      const payload = JSON.stringify({
-        version: 1,
-        sessionId,
-        worktreeRoot,
-        observedWorkingDir: path.resolve(observedWorkingDir),
-        observedIsWorktreeRoot,
+      return await enqueueMarkerMutation(targetPath, async () => {
+        let tempPath: string | null = null;
+        try {
+          assertOwnerAndWritable();
+          await fs.mkdir(markerDir, { recursive: true });
+          assertOwnerAndWritable();
+          tempPath = path.join(markerDir, `.${path.basename(targetPath)}.${process.pid}.${randomUUID()}.tmp`);
+          const payload = JSON.stringify({
+            version: 1,
+            sessionId,
+            worktreeRoot,
+            observedWorkingDir: path.resolve(observedWorkingDir),
+            observedIsWorktreeRoot,
+          });
+          await fs.writeFile(tempPath, `${payload}\n`, { encoding: 'utf8', mode: 0o600 });
+          assertOwnerAndWritable();
+          await fs.rename(tempPath, targetPath);
+          tempPath = null;
+          return !timedOut;
+        } catch {
+          if (tempPath) {
+            await fs.unlink(tempPath).catch(() => undefined);
+          }
+          return false;
+        }
       });
-      await fs.writeFile(tempPath, `${payload}\n`, { encoding: 'utf8', mode: 0o600 });
-      assertOwnerAndWritable();
-      await fs.rename(tempPath, targetPath);
-      tempPath = null;
-      return !timedOut;
     } catch {
-      if (tempPath) {
-        await fs.unlink(tempPath).catch(() => undefined);
-      }
       return false;
     }
   })();
@@ -156,13 +180,19 @@ export async function clearExternalWorktreeMarker(
           throw new Error('Working directory recovery owner changed');
         }
       };
-      assertOwnerAndWritable();
-      try {
-        await fs.unlink(targetPath);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') return false;
-      }
-      return !timedOut;
+      return await enqueueMarkerMutation(targetPath, async () => {
+        try {
+          assertOwnerAndWritable();
+          try {
+            await fs.unlink(targetPath);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') return false;
+          }
+          return !timedOut;
+        } catch {
+          return false;
+        }
+      });
     } catch {
       return false;
     }

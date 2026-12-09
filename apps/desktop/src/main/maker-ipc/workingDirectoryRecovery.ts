@@ -94,7 +94,8 @@ export function createWorkingDirectoryRecovery(io: {
     wasLinkedWorktree?: boolean;
     linkedWorktreeRoot?: string;
     linkedWorktreeIsRoot?: boolean;
-    worktreeObservationStatus?: 'linked' | 'ordinary' | 'unavailable';
+    worktreeObservationStatus?: 'linked' | 'ordinary';
+    worktreeProbeInFlight?: boolean;
     markerSyncDone?: boolean;
   }>();
   function entryFor(sessionId: string, dir: string) {
@@ -195,7 +196,7 @@ export function createWorkingDirectoryRecovery(io: {
             },
           ).catch(() => false);
           if (persisted && pending.get(sessionId) === targetEntry) {
-            pending.set(sessionId, { ...targetEntry, markerSyncDone: true });
+            targetEntry.markerSyncDone = true;
           }
           return;
         }
@@ -209,7 +210,47 @@ export function createWorkingDirectoryRecovery(io: {
             },
           ).catch(() => false);
           if (cleared && pending.get(sessionId) === targetEntry) {
-            pending.set(sessionId, { ...targetEntry, markerSyncDone: true });
+            targetEntry.markerSyncDone = true;
+          }
+        }
+      };
+
+      const observeWorktree = async (
+        targetEntry: NonNullable<ReturnType<typeof pending.get>>,
+      ): Promise<void> => {
+        if (targetEntry.worktreeObservationStatus !== undefined) {
+          await syncMarker(targetEntry);
+          return;
+        }
+        if (io.resolveLinkedGitWorktreeRoot) {
+          if (targetEntry.worktreeProbeInFlight) return;
+          targetEntry.worktreeProbeInFlight = true;
+          let observation:
+            | { status: 'linked'; root: string; isRoot: boolean }
+            | { status: 'ordinary' }
+            | { status: 'unavailable' };
+          try {
+            observation = await io.resolveLinkedGitWorktreeRoot(workingDir)
+              .catch((): { status: 'unavailable' } => ({ status: 'unavailable' }));
+          } finally {
+            targetEntry.worktreeProbeInFlight = false;
+          }
+          if (pending.get(sessionId) !== targetEntry) return;
+          if (observation.status === 'linked') {
+            targetEntry.wasLinkedWorktree = true;
+            targetEntry.linkedWorktreeRoot = observation.root;
+            targetEntry.linkedWorktreeIsRoot = observation.isRoot;
+            targetEntry.worktreeObservationStatus = 'linked';
+            await syncMarker(targetEntry);
+          } else if (observation.status === 'ordinary') {
+            targetEntry.worktreeObservationStatus = 'ordinary';
+            await syncMarker(targetEntry);
+          }
+        } else if (!targetEntry.wasLinkedWorktree && io.isLinkedGitWorktree) {
+          const linked = await io.isLinkedGitWorktree(workingDir).catch(() => false);
+          if (linked && pending.get(sessionId) === targetEntry) {
+            targetEntry.wasLinkedWorktree = true;
+            targetEntry.linkedWorktreeIsRoot = true;
           }
         }
       };
@@ -217,7 +258,11 @@ export function createWorkingDirectoryRecovery(io: {
       const existing = entryFor(sessionId, workingDir);
       if (existing?.fallback) return;
       if (existing?.device !== undefined) {
-        await syncMarker(existing);
+        if (existing.worktreeObservationStatus !== undefined) {
+          await syncMarker(existing);
+        } else if (io.resolveLinkedGitWorktreeRoot && observedStat?.isDirectory() !== false) {
+          await observeWorktree(existing);
+        }
         return;
       }
       if (existing?.observationDeferred && !observedStat) return;
@@ -225,50 +270,11 @@ export function createWorkingDirectoryRecovery(io: {
       pending.set(sessionId, entry);
       const stat = observedStat ?? await io.stat(workingDir);
       if (pending.get(sessionId) !== entry) return;
-      const observed = {
-        workingDir: path.resolve(workingDir),
-        note: existing?.note ?? null,
-        device: stat.dev,
-        ...(existing?.wasLinkedWorktree ? { wasLinkedWorktree: true } : {}),
-        ...(existing?.linkedWorktreeRoot ? { linkedWorktreeRoot: existing.linkedWorktreeRoot } : {}),
-        ...(existing?.linkedWorktreeIsRoot !== undefined ? { linkedWorktreeIsRoot: existing.linkedWorktreeIsRoot } : {}),
-        ...(existing?.worktreeObservationStatus ? { worktreeObservationStatus: existing.worktreeObservationStatus } : {}),
-        ...(existing?.markerSyncDone ? { markerSyncDone: true } : {}),
-      };
-      pending.set(sessionId, observed);
+      entry.workingDir = path.resolve(workingDir);
+      entry.device = stat.dev;
+      entry.observationDeferred = false;
       if (stat.isDirectory()) {
-        if (observed.worktreeObservationStatus !== undefined) {
-          await syncMarker(observed);
-        } else if (io.resolveLinkedGitWorktreeRoot) {
-          const observation = await io.resolveLinkedGitWorktreeRoot(workingDir)
-            .catch((): { status: 'unavailable' } => ({ status: 'unavailable' }));
-          if (pending.get(sessionId) !== observed) return;
-          if (observation.status === 'linked') {
-            const updated = {
-              ...observed,
-              wasLinkedWorktree: true,
-              linkedWorktreeRoot: observation.root,
-              linkedWorktreeIsRoot: observation.isRoot,
-              worktreeObservationStatus: 'linked' as const,
-            };
-            pending.set(sessionId, updated);
-            await syncMarker(updated);
-          } else if (observation.status === 'ordinary') {
-            const updated = {
-              ...observed,
-              worktreeObservationStatus: 'ordinary' as const,
-            };
-            pending.set(sessionId, updated);
-            await syncMarker(updated);
-          } else {
-            pending.set(sessionId, { ...observed, worktreeObservationStatus: 'unavailable' as const });
-          }
-        } else if (!observed.wasLinkedWorktree && io.isLinkedGitWorktree) {
-          const linked = await io.isLinkedGitWorktree(workingDir).catch(() => false);
-          if (linked && pending.get(sessionId) === observed) {
-            pending.set(sessionId, { ...observed, wasLinkedWorktree: true, linkedWorktreeIsRoot: true });
-          }
-        }
+        await observeWorktree(entry);
       }
     },
     resolve(sessionId: string, workingDir: string): string {
