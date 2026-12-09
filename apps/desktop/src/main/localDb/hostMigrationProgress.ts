@@ -5,23 +5,51 @@ import { createHostFrameDecoder } from '@cindy/maker-shared/host-event-stream';
 import type { HostDelegationConfig } from '../host-delegation.js';
 import type { MigrationFrame } from '../../shared/localDbMigration.js';
 
-export type MigrationConfig = HostDelegationConfig & { confirmedInstance?: () => string | undefined };
+export type MigrationConfig = HostDelegationConfig & { confirmedInstance?: () => string | undefined; attachmentSignal?: () => AbortSignal };
 class UnsupportedMigrationProgress extends Error {}
 
 export interface MigrationScope { owner: string; generation: number; realm: string }
 
 export async function readHostMigration(config: MigrationConfig, signal: AbortSignal,
   current: (scope: MigrationScope) => boolean, receive?: (frame: MigrationFrame) => void) {
-  const instanceId = config.instanceId ?? config.confirmedInstance?.();
-  if (!instanceId) throw new Error('Host instance has not been confirmed');
+  const instance = () => config.instanceId ?? config.confirmedInstance?.();
+  for (let attempt = 1; ; attempt++) {
+    signal.throwIfAborted();
+    const instanceId = instance();
+    if (!instanceId) throw new Error('Host instance has not been confirmed');
+    const lifetime = config.instanceId ? undefined : config.attachmentSignal?.();
+    const attached = () => instance() === instanceId && (!lifetime || (!lifetime.aborted && lifetime === config.attachmentSignal?.()));
+    const check = () => {
+      signal.throwIfAborted();
+      if (!attached()) throw new Error('Host attachment changed');
+    };
+    try {
+      const result = await readBoundMigration(config, instanceId, lifetime ? AbortSignal.any([signal, lifetime]) : signal,
+        check, current, receive);
+      if (!receive) check();
+      return result;
+    } catch (error) {
+      if (signal.aborted || attached()) throw error;
+      if (receive || attempt >= 5) throw new Error('Host attachment changed');
+    }
+  }
+}
+
+async function readBoundMigration(config: MigrationConfig, instanceId: string, signal: AbortSignal,
+  checkAttachment: () => void, current: (scope: MigrationScope) => boolean, receive?: (frame: MigrationFrame) => void) {
   const headers: Record<string, string> = { authorization: 'Bearer ' + config.token,
     'x-cindy-host-instance': instanceId, [route.challenge]: randomUUID() };
+  if (!config.instanceId) headers.connection = 'close';
   const request = (path: string, method: string) => fetch(config.baseUrl + path, {
     signal: path === route.bind ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : signal,
     method, headers, redirect: 'error',
   });
   const bound = await request(route.bind, 'POST');
-  if (bound.status === 204) return null;
+  try { checkAttachment(); } catch (error) { await bound.body?.cancel(); throw error; }
+  if (bound.status === 204) {
+    receive?.({ seq: 0, progress: null, done: true });
+    return null;
+  }
   if (bound.status === 404) {
     await bound.body?.cancel();
     throw new UnsupportedMigrationProgress('Host does not support startup progress');
@@ -31,7 +59,7 @@ export async function readHostMigration(config: MigrationConfig, signal: AbortSi
   if (typeof binding.handle !== 'string' || typeof binding.owner !== 'string' || !binding.owner
     || typeof binding.realm !== 'string' || !Number.isSafeInteger(binding.generation)) throw new Error('Invalid migration binding');
   const check = () => {
-    signal.throwIfAborted();
+    checkAttachment();
     if (binding.challenge !== headers[route.challenge] || !current(binding)) throw new Error('Migration scope changed');
   };
   check();
@@ -49,6 +77,7 @@ export async function readHostMigration(config: MigrationConfig, signal: AbortSi
   const decode = createHostFrameDecoder(data => {
     check();
     const frame = data as unknown as MigrationFrame;
+    if (typeof frame.done !== 'boolean') throw new Error('Invalid migration frame');
     if (done || !Number.isSafeInteger(frame.seq) || frame.seq <= last) return;
     last = frame.seq;
     receive(frame);
@@ -71,7 +100,6 @@ export async function observeHostMigration(config: MigrationConfig, signal: Abor
   for (let attempt = 1; !signal.aborted; attempt++) {
     try {
       await readHostMigration(config, signal, current, frame => send({ ...frame, seq: ++seq }));
-      if (!signal.aborted) send({ progress: null, done: true, seq: ++seq });
       return;
     } catch (error) {
       if (signal.aborted) return;

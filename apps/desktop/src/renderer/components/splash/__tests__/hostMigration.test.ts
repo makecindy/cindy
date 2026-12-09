@@ -127,7 +127,7 @@ it('drops a queued old progress or finish after the receiving Splash changes sub
   expect(screen.queryByTestId('splash-panel')).toBeNull();
 });
 
-it('ends repeated first-frame EOF with unavailable', async () => {
+it.each([false, 'false'])('ends repeated EOF with unavailable (wire done=%j)', async done => {
   let binds = 0;
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     if (String(url).endsWith(route.bind)) {
@@ -135,7 +135,7 @@ it('ends repeated first-frame EOF with unavailable', async () => {
       return Response.json({ handle: 'fixture', owner: 'alice', realm: 'global', generation: 1,
         challenge: new Headers(init?.headers).get(route.challenge) });
     }
-    return new Response('data: {"seq":1,"progress":null,"done":false}\n\n');
+    return new Response('data: ' + JSON.stringify({ seq: 1, progress: null, done }) + '\n\n');
   });
   const send = vi.fn();
   await observeHostMigration({ baseUrl: 'http://127.0.0.1', token: 'fixture', instanceId: 'pinned' },
@@ -158,4 +158,50 @@ it('API-only delegation distinguishes missing instance or unsupported Host from 
   transport.mockResolvedValue(new Response(null, { status: 204 }));
   await observe('pinned');
   expect(send.mock.lastCall?.[0]).toMatchObject({ done: true });
+});
+
+it.each(['bind', 'snapshot', 'stream', 'reattach'])('refetches from the new attachment after late %s delivery', async point => {
+  const paused = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const stall = () => { paused.resolve(); return resume.promise; };
+  let instance = 'H0';
+  let lifetime = new AbortController();
+  const bindings: string[] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    const headers = new Headers(init?.headers);
+    const id = headers.get('x-cindy-host-instance')!;
+    if (String(url).endsWith(route.bind)) {
+      bindings.push(id);
+      if (bindings.length === 1 && (point === 'bind' || point === 'reattach')) { await stall(); return new Response(null, { status: 204 }); }
+      return Response.json({ handle: id, owner: 'alice', generation: 1, realm: 'global', challenge: headers.get(route.challenge) });
+    }
+    const frame = { done: false, seq: 1, progress: { progress: bindings.length === 1 ? 11 : 72 } };
+    if (point === 'snapshot') {
+      const response = Response.json(frame);
+      if (id === 'H0') response.json = async () => { await stall(); return frame; };
+      return response;
+    }
+    const terminal = 'data: {"seq":2,"done":true,"progress":null}\n\n';
+    return new Response(new ReadableStream({ async pull(controller) {
+      if (bindings.length === 1) await stall();
+      controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n' + terminal));
+      controller.close();
+    } }, { highWaterMark: 0 }));
+  });
+  const signal = new AbortController().signal;
+  const config = { baseUrl: 'http://127.0.0.1', token: 'fixture', confirmedInstance: () => instance,
+    attachmentSignal: () => lifetime.signal };
+  const delivered: string[] = [];
+  const run = point === 'snapshot' ? readHostMigration(config, signal, () => true)
+    : observeHostMigration(config, signal, () => true, f => {
+      if (f.done || f.progress) delivered.push(f.done ? 'done' : String(f.progress!.progress));
+    });
+  await paused.promise;
+  instance = point === 'reattach' ? 'H0' : 'H1';
+  if (point === 'reattach') { lifetime.abort(); lifetime = new AbortController(); }
+  resume.resolve();
+  const result = await run;
+  expect(bindings).toEqual(['H0', instance]);
+  if (point === 'snapshot') expect(result).toMatchObject({ progress: 72 });
+  else expect(delivered).toEqual(['72', 'done']);
 });
