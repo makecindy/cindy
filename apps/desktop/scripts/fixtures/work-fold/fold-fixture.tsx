@@ -1,7 +1,13 @@
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { mountPage, subscription } from '../../ui-page/harness';
 import { MessageStream } from '../../../src/renderer/components/chat/MessageStream';
-import type { ChatMessage } from '../../../src/renderer/lib/makerChatStore';
+import type { UiPageRuntime } from '../../ui-page/harness/types';
+import { PinnedPlanPanel } from '../../../src/renderer/components/new-chat/PinnedPlanPanel';
+import { PluginSetupPrompt } from '../../../src/renderer/components/new-chat/PluginSetupPrompt';
+import { hasComposerPlanObscuringPrompt, isPlanTurnWorking } from '../../../src/renderer/features/cc-agent/lib/planTurnActivity';
+import { InputHandoffCard } from '../../../src/renderer/features/input-handoff/InputHandoffCard';
+import { CindyMakeTabBody } from '../../../src/renderer/features/right-sidebar/plugins/cindy-make/CindyMakeTabBody';
+import { makerChatStore, type ChatMessage } from '../../../src/renderer/lib/makerChatStore';
 
 const startedAt = Date.now() - 95_000;
 const at = (seconds: number) => new Date(startedAt + seconds * 1000).toISOString();
@@ -39,6 +45,133 @@ function rowsFor(scenario: string): ChatMessage[] {
   return phases;
 }
 
+const todoSessionId = 'todo-activity-fixture';
+const todoTurnId = 'todo-turn';
+const todoPlanId = `plan:${todoTurnId}`;
+const offscreenPlan = { key: todoPlanId, visible: false };
+const todoCases = ['todo-activity', 'composer-todo-activity', 'cindy-make-todo-activity'];
+const todoPlanInput = {
+  plan: [
+    { step: 'Read the source data', status: 'completed' },
+    { step: 'Generate the summary', status: 'in_progress' },
+    { step: 'Check the output', status: 'pending' },
+  ],
+};
+const todoQuestion = {
+  sessionId: todoSessionId, type: 'ask_user_question', source: 'codex', persistId: 'question',
+  data: {
+    requestId: 'question',
+    questions: [{ id: 'scope', header: 'Scope', question: 'Which report?', multiSelect: false }],
+  },
+} as const;
+const pluginSetup = {
+  kind: 'plugin_setup', requestId: 'setup', revision: 1,
+  ghost: { id: 'fixture-connector', name: 'Fixture Connector' },
+};
+const setupStep = { id: 'connect', title: 'Connect the report source', description: 'Connect the example account.' };
+const inputHandoff = {
+  kind: 'input_handoff', requestId: 'handoff', revision: 1, phase: 'ready', stepNumber: 1,
+  purpose: 'Enter the report reference', source: { app: 'Browser' },
+  controls: [{ kind: 'text', id: 'reference', label: 'Reference' }],
+};
+const endTodoTurn = (cancelled: boolean) => ({
+  sessionId: todoSessionId, type: 'done', source: 'claude-code', data: { cancelled },
+} as const);
+
+const cindyMakeTodoContext = {
+  tabId: 'cindy-make-todo',
+  sessionId: todoSessionId,
+  workdir: '/repo',
+  remoteHostId: null,
+  deviceLinkDeviceId: null,
+  patchState: () => {},
+  onVisibilityChange: () => {},
+  setCloseInterceptor: () => () => {},
+};
+
+const subscribeTodo = (onChange: () => void) => makerChatStore.subscribe(todoSessionId, onChange);
+const readTodo = () => makerChatStore.getSnapshot(todoSessionId);
+const emitTodo = (event: Parameters<typeof makerChatStore.__applyStreamEventForTest>[1]) =>
+  makerChatStore.__applyStreamEventForTest(todoSessionId, event);
+const fixtureWindow = window as unknown as { __uiPage: UiPageRuntime };
+const publishInteraction = (request: object) =>
+  fixtureWindow.__uiPage.emit?.('todo-interaction', { sessionId: todoSessionId, request });
+const workStatus = (skipTurnReset = false) =>
+  makerChatStore.__applyStatusUpdateForTest(todoSessionId, {
+    sessionId: todoSessionId, status: 'Working', isRunning: true, tokenUsage: 0, costUsd: 0,
+    contextTokens: 0, contextWindow: 0, skipTurnReset,
+  });
+
+function resumeTodo() {
+  for (const requestId of [todoQuestion.data.requestId, pluginSetup.requestId, inputHandoff.requestId]) {
+    emitTodo({
+      sessionId: todoSessionId, type: 'permission_dismissed',
+      data: { requestId, reason: 'resolved', decision: { answers: { scope: 'Summary' } } },
+    });
+  }
+  workStatus();
+}
+
+function TodoActivityFixture({ scenario }: { scenario: string }) {
+  const state = useSyncExternalStore(subscribeTodo, readTodo);
+  const { pendingPluginSetup, pendingInputHandoff } = state;
+  const sidebar = scenario === 'cindy-make-todo-activity';
+  const composer = scenario === 'composer-todo-activity';
+  const publishSetup = (terminal: boolean) => publishInteraction(terminal
+    ? { ...pluginSetup, revision: 2, terminal: true, steps: [{ ...setupStep, phase: 'satisfied' }] }
+    : { ...pluginSetup, steps: [{ ...setupStep, phase: 'pending', action: { id: 'connect', kind: 'oauth_connect' } }] });
+  const seal = () => {
+    emitTodo({
+      sessionId: todoSessionId, type: 'done', source: 'codex',
+      data: { raw: { id: todoTurnId, status: 'completed' } },
+    });
+    workStatus();
+  };
+
+  return (
+    <div className="mx-auto flex h-screen w-full min-w-0 flex-col bg-[var(--surface)]" data-ui-page-subject>
+      <div data-ui-page-control>
+        <button type="button" onClick={resumeTodo}>Resume work</button>
+        <button type="button" onClick={() => emitTodo(todoQuestion)}>Wait for input</button>
+        <button type="button" onClick={() => emitTodo({ ...todoQuestion, data: { ...todoQuestion.data, delivery: 'async' } })}>Ask asynchronously</button>
+        <button type="button" onClick={() => emitTodo({ ...todoQuestion, data: { ...todoQuestion.data, isBlocking: false } })}>Ask without blocking</button>
+        <button type="button" onClick={() => publishSetup(false)}>Wait for plugin setup</button>
+        <button type="button" onClick={() => publishSetup(true)}>Complete plugin setup</button>
+        <button type="button" onClick={() => publishInteraction(inputHandoff)}>Wait for input handoff</button>
+        <button type="button" onClick={() => {
+          publishInteraction({ ...inputHandoff, revision: 2, phase: 'succeeded', terminal: true, controls: [] });
+          workStatus();
+        }}>Complete input handoff</button>
+        <button type="button" onClick={() => emitTodo(endTodoTurn(true))}>Stop work</button>
+        <button type="button" onClick={() => emitTodo(endTodoTurn(false))}>Complete turn</button>
+        <button type="button" onClick={() => workStatus(true)}>Run background task</button>
+        <button type="button" onClick={seal}>Render sealed plan</button>
+      </div>
+      {sidebar ? (
+        <div className="mx-auto min-h-0 w-full max-w-[480px] flex-1">
+          <CindyMakeTabBody state={{ taskSessionId: null }} ctx={cindyMakeTodoContext} />
+        </div>
+      ) : composer ? (
+        <div className="mt-auto flex justify-center">
+          <PinnedPlanPanel sessionId={todoSessionId} messages={state.messages} width={420}
+            inlinePlanVisibility={offscreenPlan} visible={!hasComposerPlanObscuringPrompt(state)}
+            animated={isPlanTurnWorking(state)} streaming={state.isStreaming} />
+        </div>
+      ) : (
+        <MessageStream workingDir="/repo" historyLoaded sessionId={todoSessionId} messages={state.messages}
+          isSessionStreaming isPlanTurnWorking={isPlanTurnWorking(state)} contentWidth={720} />
+      )}
+      <div className="mx-auto w-full max-w-[480px] shrink-0">
+        {pendingPluginSetup && (
+          <PluginSetupPrompt pending={pendingPluginSetup} viewerState="expanded" commandInFlight={null}
+            remote={false} onViewerStateChange={() => {}} onCommand={() => {}} />
+        )}
+        {pendingInputHandoff && <InputHandoffCard sessionId={todoSessionId} snapshot={pendingInputHandoff} />}
+      </div>
+    </div>
+  );
+}
+
 function WorkFoldFixture({ scenario }: { scenario: string }) {
   const [focus, setFocus] = useState<{ clientId: string; requestId: number }>();
   const locate = (clientId: string) => setFocus((current) => ({ clientId, requestId: (current?.requestId ?? 0) + 1 }));
@@ -51,6 +184,7 @@ function WorkFoldFixture({ scenario }: { scenario: string }) {
       ) : null}
       <MessageStream workingDir="/repo" historyLoaded sessionId="work-fold-fixture" messages={rowsFor(scenario)}
         isSessionStreaming={scenario === 'default' || scenario === 'single' || scenario === 'focus'}
+        isPlanTurnWorking={false}
         focusMessageClientId={focus?.clientId} focusMessageRequestId={focus?.requestId ?? 0}
         onJumpToMessage={locate} contentWidth={720} />
     </div>
@@ -59,10 +193,33 @@ function WorkFoldFixture({ scenario }: { scenario: string }) {
 
 void mountPage({
   route: '/fixture',
-  host: () => ({
+  host: (ctx) => ({
     agentIsland: { onSessionActivity: subscription('activity') },
-    maker: { polishWorkingStatus: async () => null },
+    maker: {
+      polishWorkingStatus: async () => null,
+      getPendingInteractions: async () => [],
+      onTurnChangeSetUpdated: subscription('turn-change-set'),
+      onInteractionRequest: subscription('todo-interaction'),
+      listTurnChangeSets: async () => [],
+    },
     onSelectionContextMenuAddToChat: subscription('selection'),
+    ...(todoCases.includes(ctx.case) && {
+      localDb: {
+        sessions: { get: async (id: string) => ({ id, agentKind: 'codex', sdkSessionId: null }) },
+        messages: { list: async () => [] },
+      },
+    }),
   }),
-  render: (ctx) => <WorkFoldFixture scenario={ctx.case} />,
+  render: (ctx) => {
+    if (todoCases.includes(ctx.case)) {
+      makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry: false });
+      workStatus();
+      emitTodo({
+        sessionId: todoSessionId, type: 'tool_use', source: 'codex', persistId: todoPlanId,
+        data: { toolUseId: todoPlanId, toolName: 'update_plan', input: todoPlanInput },
+      });
+      return <TodoActivityFixture scenario={ctx.case} />;
+    }
+    return <WorkFoldFixture scenario={ctx.case} />;
+  },
 });
