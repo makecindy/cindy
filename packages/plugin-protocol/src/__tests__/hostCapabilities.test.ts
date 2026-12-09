@@ -140,6 +140,7 @@ describe('hostCapabilities protocol contracts', () => {
       hostKind: 'headless',
       surfaces: {
         card: true,
+        interactiveViews: true,
         mcpApps: true,
         nativeUi: false,
         pick: false,

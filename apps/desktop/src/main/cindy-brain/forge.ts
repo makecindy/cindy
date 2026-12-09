@@ -118,7 +118,7 @@ function shouldSkip(name: string): boolean {
 }
 
 export type ForgePackResult =
-  | { ok: true; cindyPath: string; manifest: GhostManifest; buf: Buffer }
+  | { ok: true; cindyPath: string; manifest: GhostManifest; buf: Buffer; authorHint?: string }
   | {
       ok: false;
       errorCode:
@@ -476,7 +476,7 @@ function scaffoldFiles(input: ForgeScaffoldInput): Record<string, string | Buffe
   if (input.withUi) {
     const example = JSON.parse(interactiveExampleManifest) as { tools: unknown[]; mcpApps: unknown };
     manifest.tools = [...(manifest.tools as unknown[]), ...example.tools];
-    manifest.mcpApps = example.mcpApps;
+    manifest.interactiveViews = example.mcpApps;
   }
   const files: Record<string, string | Buffer> = {
     [GHOST_MANIFEST_FILE]: `${JSON.stringify(manifest, null, 2)}\n`,
@@ -746,7 +746,7 @@ async function buildGhostPackage(
   expectedRealDir?: string,
   options?: { authoring: true; iconPng?: Buffer },
 ): Promise<
-  | { ok: true; buf: Buffer; manifest: GhostManifest; manifestRaw: Record<string, unknown> }
+  | { ok: true; buf: Buffer; manifest: GhostManifest; manifestRaw: Record<string, unknown>; authorHint?: string }
   | Exclude<ForgePackResult, { ok: true }>
 > {
   try {
@@ -812,12 +812,24 @@ async function buildGhostPackage(
     if (reservedNamespace) {
       return { ok: false, errorCode: 'MANIFEST_INVALID', message: `清单不合格:${reservedNamespace}` };
     }
-    if (manifestRaw && typeof manifestRaw === 'object' && !Array.isArray(manifestRaw) &&
-        'mcpApps' in manifestRaw && manifestRaw.mcpApps && typeof manifestRaw.mcpApps === 'object' &&
-        'ui' in manifestRaw.mcpApps &&
-        !('minCindyVersion' in manifestRaw)) {
-      manifestRaw = { ...manifestRaw, minCindyVersion: PLUGIN_UI_MIN_CINDY_VERSION };
-      manifestBytes = Buffer.from(`${JSON.stringify(manifestRaw)}\n`, 'utf8');
+    let authorHint: string | undefined;
+    if (manifestRaw && typeof manifestRaw === 'object' && !Array.isArray(manifestRaw)) {
+      const source = manifestRaw as Record<string, unknown>;
+      const views = source.interactiveViews ?? source.mcpApps;
+      let packed = source;
+      if (views && typeof views === 'object' && 'ui' in views && !('minCindyVersion' in source)) {
+        packed = { ...source, minCindyVersion: PLUGIN_UI_MIN_CINDY_VERSION };
+      }
+      if (options?.authoring && views !== undefined) {
+        if ('mcpApps' in source) authorHint = '清单中的 mcpApps 已弃用，请改用 interactiveViews。';
+        if (!('interactiveViews' in source) || !('mcpApps' in source)) {
+          packed = { ...packed, interactiveViews: views, mcpApps: views };
+        }
+      }
+      if (packed !== source) {
+        manifestRaw = packed;
+        manifestBytes = Buffer.from(`${JSON.stringify(packed)}\n`, 'utf8');
+      }
     }
     const v = validateGhostManifest(manifestRaw);
     if (!v.ok) {
@@ -1276,6 +1288,7 @@ async function buildGhostPackage(
       buf,
       manifest,
       manifestRaw: (manifestRaw ?? {}) as Record<string, unknown>,
+      ...(authorHint ? { authorHint } : {}),
     };
   } catch (err) {
     return {
@@ -1376,7 +1389,7 @@ export async function packGhostDir(
       message: `写入打包产物失败:${err instanceof Error ? err.message : String(err)}`,
     };
   }
-  return { ok: true, cindyPath, manifest: built.manifest, buf: built.buf };
+  return { ok: true, cindyPath, manifest: built.manifest, buf: built.buf, ...(built.authorHint ? { authorHint: built.authorHint } : {}) };
 }
 
 function firstGhostAuthoringIssue(raw: Record<string, unknown>): string | null {

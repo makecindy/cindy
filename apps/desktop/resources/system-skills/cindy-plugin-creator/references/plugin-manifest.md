@@ -1,8 +1,11 @@
 ## 2. ghost.json 身份卡
 
-新版 `ghost.json` 的编辑器检查可使用同一公开版本 v3.4.0 的
-[TypeScript 声明](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.4.0/ghost.d.ts)和
-[JSON Schema](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.4.0/ghost.schema.json)。
+新版 `ghost.json` 的编辑器检查可使用同一公开版本 v3.6.0 的
+[TypeScript 声明](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.6.0/ghost.d.ts)和
+[JSON Schema](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.6.0/ghost.schema.json)。
+
+交互视图在源码清单里写 `interactiveViews`。Forge 打包时同时写入等值的旧名 `mcpApps`，供旧客户端读取；手写旧名仍可打包。两个字段都计入安装清单原有的 256 KiB 上限。
+
 将声明文件复制进自己的项目并用 `import type` 导入 `GhostManifest`，或在 `ghost.json` 中将
 `"$schema"` 设为 Schema 链接。清单内仍写 `"schemaVersion": 3`。Forge 打包和安装还会核对包内文件、
 字段间引用、字节数和宿主批准要求。

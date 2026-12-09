@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validateGhostManifest } from '../manifest.js';
+import { validateGhostManifest, validateStoredGhostManifest } from '../manifest.js';
 
 const base = {
   schemaVersion: 3, minCindyVersion: '0.1.0', id: 'future-declarations',
@@ -8,6 +8,19 @@ const base = {
 const extension = { mode: 'future', options: [1, null, { enabled: true }] };
 
 describe('declaration forward compatibility is not Host authorization', () => {
+  it('uses one declaration for both view names and rejects conflicting package declarations', () => {
+    const ui = { tools: {}, resources: [{ uri: 'ui://page', file: 'page.html' }] };
+    const mcpApps = { ui, extension };
+    const interactiveViews = { extension, ui };
+    for (const validate of [validateGhostManifest, validateStoredGhostManifest]) {
+      const expected = validate({ ...base, mcpApps });
+      expect(expected.ok).toBe(true);
+      expect(validate({ ...base, interactiveViews })).toEqual(expected);
+      expect(validate({ ...base, interactiveViews, mcpApps })).toEqual(expected);
+      expect(validate({ ...base, interactiveViews, mcpApps: { ui } }).ok).toBe(false);
+    }
+  });
+
   it('exposes a setting only when its read and update actions reference declared tools', () => {
     const tools = [
       { name: 'read_digest', description: 'Read digest' },

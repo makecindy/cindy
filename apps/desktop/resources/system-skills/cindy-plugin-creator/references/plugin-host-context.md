@@ -120,7 +120,7 @@ const caps = typeof cindy.host?.capabilities === 'function'
 //   protocolVersion: 1,
 //   hostVersion: '0.1.xxx',
 //   hostKind: 'desktop' | 'headless',
-//   surfaces: { card, mcpApps, nativeUi, pick, form, mobileRelay },
+//   surfaces: { card, interactiveViews, nativeUi, pick, form, mobileRelay },
 //   features: {
 //     'task.autoRenameGuard': true,
 //     'task.contextSnapshot': true,
@@ -137,6 +137,8 @@ const caps = typeof cindy.host?.capabilities === 'function'
 //   hostTools: [{ group: 'scheduler', server: 'cindy_scheduler', available: true, tools: [...] }],
 // }
 ```
+
+检测交互视图可用性时读取 `surfaces.interactiveViews ?? surfaces.mcpApps`，兼容只返回旧名的客户端。
 
 - **免声明、零用户数据**：不要求声明 `agent.hostTools: ["discovery"]`；`hostTools` 仅列出**本插件 manifest 已声明**的分组，不暴露用户是否启用了其他未声明的宿主服务。
 - **按特性分别判断**：无头 Node Host 即使接入了调度器，`features['scheduler.prTrigger']` 仍为 `false`；不要根据调度服务可用或其他调度特性为 `true` 推断它支持 PR/MR 事件触发。

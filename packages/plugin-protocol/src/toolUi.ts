@@ -21,6 +21,37 @@ export interface GhostUiNeeds { resources: GhostUiResource[]; tools: Record<stri
 export interface GhostMcpApps { ui?: GhostUiNeeds; host?: GhostHostUi; [key: string]: unknown }
 type UiManifest = { schemaVersion?: unknown; mcpApps?: unknown; tools?: unknown; network?: unknown };
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+function equalManifestJson(left: unknown, right: unknown): boolean {
+  const pending: [unknown, unknown][] = [[left, right]];
+  while (pending.length) {
+    const [a, b] = pending.pop()!;
+    if (a === b) continue;
+    if (Array.isArray(a)) {
+      if (!Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) pending.push([a[i], b[i]]);
+    } else {
+      if (!object(a) || !object(b)) return false;
+      const keys = Object.keys(a);
+      if (keys.length !== Object.keys(b).length) return false;
+      for (const key of keys) {
+        if (!Object.hasOwn(b, key)) return false;
+        pending.push([a[key], b[key]]);
+      }
+    }
+  }
+  return true;
+}
+
+export function normalizeInteractiveViewManifest(value: unknown):
+  { ok: true; value: unknown } | { ok: false; reason: string } {
+  if (!object(value) || !Object.hasOwn(value, 'interactiveViews')) return { ok: true, value };
+  const { interactiveViews, ...manifest } = value;
+  if (Object.hasOwn(manifest, 'mcpApps') && !equalManifestJson(manifest.mcpApps, interactiveViews)) {
+    return { ok: false, reason: 'interactiveViews 与 mcpApps 同时声明时内容必须一致' };
+  }
+  return { ok: true, value: { ...manifest, mcpApps: interactiveViews } };
+}
+
 const safeKey = (key: string) => /^[a-z][a-z0-9_-]{0,63}$/.test(key) && !['__proto__', 'constructor', 'prototype'].includes(key);
 const cspKeys = ['connectDomains', 'resourceDomains', 'frameDomains', 'baseUriDomains'] as const;
 const invalidInitialHeight = (value: unknown) => value !== undefined && !Number.isFinite(value);

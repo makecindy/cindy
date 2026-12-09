@@ -1,6 +1,6 @@
 import { isSafeGhostRelativePath } from './internal/ghostPath.js';
 import { GHOST_TOOLS_MAX } from './internal/toolsLimit.js';
-import { validateWithStoredMcpApps, ghostMcpAppsValidationError, parseGhostMcpApps, type GhostMcpApps } from './toolUi.js';
+import { validateWithStoredMcpApps, normalizeInteractiveViewManifest, ghostMcpAppsValidationError, parseGhostMcpApps, type GhostMcpApps } from './toolUi.js';
 import { parseGhostSecretCheck, type GhostSecretCheckDecl } from './secretCheck.js';
 import { parseGhostRoutineEvents, type GhostRoutineEvents } from './routineEvents.js';
 import { parseGhostModelsNeeds, type GhostModelsNeeds } from './pluginModels.js';
@@ -481,6 +481,7 @@ export const GHOST_SETUP_KV_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 export interface GhostManifest {
   systemPrompt?: GhostSystemPromptFragment[];
+  interactiveViews?: unknown;
   mcpApps?: unknown;
   mail?: true;
   mailReader?: { tool: string; hosts: string[]; markRead?: true };
@@ -869,11 +870,15 @@ function dropEmptyLegacyCapabilitySlots(
 
 export function validateStoredGhostManifest(value: unknown):
   { ok: true; manifest: GhostManifest } | { ok: false; reason: string } {
+  const aliases = normalizeInteractiveViewManifest(value);
+  if (!aliases.ok) return aliases;
+  if (aliases.value !== value) return validateGhostManifestInput(aliases.value, true);
   return validateWithStoredMcpApps(value, raw => validateGhostManifestInput(raw, true));
 }
 
 export function validateGhostManifest(value: unknown): ManifestValidation {
-  return validateGhostManifestInput(value, false);
+  const aliases = normalizeInteractiveViewManifest(value);
+  return aliases.ok ? validateGhostManifestInput(aliases.value, false) : aliases;
 }
 
 function validateGhostManifestInput(value: unknown, preserveHistoricalParameterSize: boolean): ManifestValidation {

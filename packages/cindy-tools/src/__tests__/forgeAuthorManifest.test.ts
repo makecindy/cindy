@@ -3,7 +3,7 @@ import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv
 import { validateGhostManifest } from '@cindy/plugin-protocol';
 import { expect, it } from 'vitest';
 
-const artifacts = new URL('../../../plugin-protocol/author/v3.4.0/', import.meta.url);
+const artifacts = new URL('../../../plugin-protocol/author/v3.6.0/', import.meta.url);
 const fixture = new URL('../../../../apps/desktop/resources/system-skills/cindy-plugin-creator/references/examples/forge-simulation/', import.meta.url);
 const readJson = (base: URL, name: string) => JSON.parse(readFileSync(new URL(name, base), 'utf8'));
 
@@ -34,6 +34,8 @@ it('validates the author example and structural invalid variants in both readers
       ...harness, byokModelRelay: { ...harness.byokModelRelay, enabled: true },
     }] }],
 
+    [true, { ...example, interactiveViews: bundledPage('ui').mcpApps }],
+    [false, { ...example, interactiveViews: { ui: { resources: 'invalid', tools: {} } } }],
     [true, bundledPage('ui')],
     [true, bundledPage('ui', ['worker', 'wasm'])],
     [false, bundledPage('ui', ['worker', 'worker'])],
