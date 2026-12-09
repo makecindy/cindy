@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 
 export const MESSAGE_METADATA_REFRESH = Symbol('message metadata refresh');
 
+export function isOwnerScopedInputProjection(event) {
+  return event.type === 'input_projection' && Object.hasOwn(event, 'ownerStamp');
+}
+
 export function createEventHub() {
   const subscribers = new Set();
   const nativeProgress = new Set();

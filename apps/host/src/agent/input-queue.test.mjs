@@ -12,6 +12,7 @@ import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { makerTaskProjectionsIpcBindings } from '../ipc-bindings/maker-task-projections.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
+import { requiresNativeOwnerEvent } from '../assembly/native-owner-events.ts';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6097,7 +6098,7 @@ async function undispatchedFixture(t, failure, beforeErrorWrite) {
   const h = createHarness({ async persistMessage(id, row, options) {
     if (row.role === 'error') await beforeErrorWrite?.();
     return db.persistMessage(id, row, options);
-  }, getOwner: getCurrentDbClientSnapshot,
+  }, getOwner: getCurrentDbClientSnapshot, readOwnerStamp: getActiveDataOwnerPushStamp,
     readSession: async id => ({ id, status: 'active', agentKind: 'claude-code', model: 'm', workingDir: db.root,
       providerId: 'xd', permissionMode: 'ask', planModeEnabled: false }) });
   t.after(() => h.queue.dispose());
@@ -6173,6 +6174,76 @@ test('a stored user turn that fails to dispatch exposes only a committed error r
   assert.ok(h.maker.getSession(id), 'an ordinary failure keeps the runtime');
   await h.queue.clearError(id);
   assert.equal(h.queue.readErrorBinding(id, instance), undefined);
+});
+
+test('a committed send error projection reaches only the current owner subscription', { timeout: 30_000 }, async t => {
+  const writing = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const settled = Promise.withResolvers();
+  const id = 'owner-scoped-send-error';
+  const { db, h } = await undispatchedFixture(t, 'vendor failed', async () => {
+    writing.resolve();
+    await release.promise;
+  });
+  await db.createTask(id);
+  const events = createEventHub();
+  t.after(h.onHubEvent(event => {
+    events.publish(event);
+    if (event.sessionId === id && event.type === 'error_persisted') settled.resolve(event.persistId);
+  }));
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  const previousStamp = { ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration - 1 };
+  let activeStamp = previousStamp;
+  const instanceId = 'fixture-owner-stream';
+  const token = 'fixture-only';
+  const server = createHostServer({ events, instanceId, token, requiresNativeOwnerEvent,
+    readSessionOwnerStamp: () => activeStamp });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+
+  async function subscribe(owner) {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/events?protocol=2', {
+      headers: { authorization: 'Bearer ' + token, ...(owner && {
+        'x-cindy-host-instance': instanceId, 'x-cindy-host-owner': owner.dataOwnerId,
+        'x-cindy-host-owner-generation': String(owner.ownerGeneration),
+      }) }, signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(response.status, 200);
+    return response.body.getReader();
+  }
+  async function readProjections(reader, persistId) {
+    let stream = '';
+    const decoder = new TextDecoder();
+    try {
+      while (!stream.includes('fixture_fence')) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        stream += decoder.decode(value, { stream: true });
+      }
+      return stream.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)))
+        .filter(event => event.type === 'input_projection' && event.projection.errorPersistId === persistId);
+    } finally { await reader.cancel(); }
+  }
+
+  await h.queue.enqueue(id, { clientId: 'input', text: 'hello' });
+  try {
+    await writing.promise;
+    const staleBrowser = await subscribe();
+    activeStamp = ownerStamp;
+    const staleOwner = await subscribe({ ...ownerStamp, dataOwnerId: 'another-owner' });
+    const staleGeneration = await subscribe(previousStamp);
+    const current = await subscribe(ownerStamp);
+    const browser = await subscribe();
+    release.resolve();
+    const persistId = await settled.promise;
+    events.publish({ type: 'fixture_fence' });
+    const results = await Promise.all([staleOwner, staleGeneration, staleBrowser, current, browser]
+      .map(reader => readProjections(reader, persistId)));
+    assert.deepEqual(results.map(projections => projections.length), [0, 0, 0, 1, 1]);
+    assert.deepEqual(results[3][0].ownerStamp, ownerStamp);
+    assert.equal(requiresNativeOwnerEvent(results[3][0]), true);
+    assert.equal(results[4][0].ownerStamp, undefined);
+  } finally { release.resolve(); }
 });
 
 test('a Pi prompt timeout after the user turn is stored also closes the stuck runtime', { timeout: 30_000 }, async t => {

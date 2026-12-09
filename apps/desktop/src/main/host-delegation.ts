@@ -6,7 +6,7 @@ import type { IpcMainInvokeEvent } from 'electron';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
-import { HOST_GIT_WATCH_STREAM_HEADER, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_GIT_WATCH_STREAM_HEADER, matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
@@ -706,6 +706,11 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     onError: input.onError,
     onEvent: payload => {
       if (payload?.type === 'input_projection') {
+        if (Object.hasOwn(payload, 'ownerStamp')) {
+          const owner = input.owner?.();
+          if (!owner?.dataOwnerId || !subscribedOwner || !matchesHostIpcOwnerStamp(payload.ownerStamp, subscribedOwner)
+            || !matchesHostIpcOwnerStamp(payload.ownerStamp, owner)) return;
+        }
         input.onInputProjection?.(payload.projection);
       } else if (payload?.type === 'interaction_request') {
         input.onInteractionRequest?.({ sessionId: payload.sessionId, request: payload.request });

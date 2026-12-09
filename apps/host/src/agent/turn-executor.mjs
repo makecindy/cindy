@@ -143,13 +143,13 @@ export function createTurnExecutor(deps) {
   function historyFor(id) {
     let history = histories.get(id);
     if (!history) {
-      history = createHostEventPersistence({ getOwner: deps.getOwner, isCurrent: deps.isCurrent,
+      history = createHostEventPersistence({ getOwner: deps.getOwner, readOwnerStamp: deps.readOwnerStamp, isCurrent: deps.isCurrent,
         persistMessage: deps.persistMessage, publish: event => deps.hub.publish(event),
-        bindErrorReceipt: (id, instance, persistId) => {
+        bindErrorReceipt: (id, instance, persistId, ownerStamp) => {
           if (!deps.isCurrent()) return false;
           if (errorReceipts.commit(deps.getMaker()?.getSession(id), instance, persistId)) return true;
           if (!deps.isCoordinatorErrorCurrent(id, instance) || !errorReceipts.commit(histories.get(id), instance, persistId)) return false;
-          deps.publishCoordinatorProjection(id);
+          deps.publishCoordinatorProjection(id, ownerStamp);
           return true;
         },
         getOrcaTeam: () => deps.getOrca?.()?.team,

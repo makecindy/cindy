@@ -12,6 +12,7 @@ import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvok
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
 import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { nextHostProjectionVersion } from './turn-error-receipts.ts';
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createTurnExecutor } from './turn-executor.mjs';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
@@ -339,8 +340,9 @@ export function createInputQueue(deps) {
       const { tailRecovery: _tailRecovery, ...rest } = value;
       return { ...rest, error: message, errorInstanceId: undefined, errorPersistId: null, queuePaused: true };
     }
-    function publish(value) {
-      if (isCurrent()) deps.hub?.publish({ type: 'input_projection', sessionId: value.sessionId, projection: project(value) });
+    function publish(value, ownerStamp) {
+      if (isCurrent()) deps.hub?.publish({ type: 'input_projection', sessionId: value.sessionId, projection: project(value),
+        ...(ownerStamp && { ownerStamp }) });
     }
     function persistenceFailed(id, error) {
       const state = stateFor(id);
@@ -457,7 +459,10 @@ export function createInputQueue(deps) {
       isProfileHeld: () => profileHold !== null,
       isCoordinatorErrorCurrent: (id, instance) => !states.get(id)?.persistenceError &&
         coordinator.getProjection(id).errorInstanceId === instance,
-      publishCoordinatorProjection: id => publish(coordinator.getProjection(id)),
+      publishCoordinatorProjection: (id, ownerStamp) => {
+        const active = deps.readOwnerStamp?.();
+        if (active?.dataOwnerId && matchesHostIpcOwnerStamp(ownerStamp, active)) publish(coordinator.getProjection(id), ownerStamp);
+      },
       resumeOriginOf: id => resumeOrigins.get(id),
       resumeAnswered: (id, origin) => { if (resumeOrigins.get(id) === origin) resumeOrigins.delete(id); },
       autoResumePendingOf: (id, origin) => {
