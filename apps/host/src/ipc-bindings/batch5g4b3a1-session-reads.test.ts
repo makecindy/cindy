@@ -226,7 +226,7 @@ test('a local client reads only interruptions that were waiting for an answer', 
     id: 'interrupted-question', clientId: 'interrupted-question', sessionId: 'wide',
     role: 'ask_user', content: JSON.stringify({ status: 'pending' }), createdAt: 6,
   }).run();
-  assert.deepEqual(await h.invoke(awaitingAnswer), ['wide']);
+  assert.deepEqual(await h.invoke(awaitingAnswer), [{ sessionId: 'wide', askClientId: 'interrupted-question' }]);
   assert.equal(h.requests.at(-1), hostIpcPath(awaitingAnswer));
   h.atReply(async () => { h.replaceDb(); });
   assert.deepEqual(await errorCode(await h.post(awaitingAnswer)), [409, 'owner_scope_changed']);

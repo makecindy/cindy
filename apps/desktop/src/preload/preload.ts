@@ -1,6 +1,7 @@
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+import type { InterruptedAwaitingAnswer } from '../shared/interruptedTurn';
 import { APP_PREFERENCE_REQUEST, APP_PREFERENCE_REPLY, APP_SETTINGS_CHANGED, type AppPreferenceControlBridge } from '../shared/appPreferenceControl.js';
 import { cloudWindowBridges } from './cloudBridges';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
@@ -6360,7 +6361,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:sessions:set-pinned-card-summaries', enabled),
       interruptedPending: (): Promise<string[]> =>
         ipcRenderer.invoke('local-db:sessions:interrupted-pending'),
-      interruptedAwaitingAnswer: (): Promise<string[]> =>
+      interruptedAwaitingAnswer: (): Promise<InterruptedAwaitingAnswer[]> =>
         ipcRenderer.invoke('local-db:sessions:interrupted-awaiting-answer'),
       interruptedResumeCandidates: (): Promise<
         { sessionId: string; interruptedAt: number; activity: string | null }[]

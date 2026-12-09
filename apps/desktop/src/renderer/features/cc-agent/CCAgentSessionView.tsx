@@ -248,10 +248,9 @@ import {
   APP_EXIT_INTERRUPTED_REASON,
   CONTINUE_AFTER_APP_EXIT_PROMPT,
   CONTINUE_AFTER_ERROR_PROMPT,
-  findReopenableAskClientId,
 } from '../../../shared/interruptedTurn';
 import { CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON } from '../../../shared/claudeGatewayError';
-import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
+import { refreshPendingAlerts, useInterruptedAskClientId } from '@/hooks/usePendingAlertAttention';
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
@@ -3105,9 +3104,8 @@ function CCAgentSessionContent({
       mainTurnActiveForSession,
     ],
   );
-  const interruptedAwaitingAskClientId = useMemo(
-    () => (interruptedFromSession ? findReopenableAskClientId(messages) : null),
-    [interruptedFromSession, messages],
+  const interruptedAwaitingAskClientId = useInterruptedAskClientId(
+    interruptedFromSession && !turnActiveDeviceId ? sessionId : undefined,
   );
   useEffect(() => {
     if (sessionId && session && !interruptedFromSession) refreshPendingAlerts();

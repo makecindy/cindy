@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   _resetPendingAlertAttentionForTests,
   noteSessionTurnStartedForAlerts,
   refreshPendingAlerts,
+  useInterruptedAskClientId,
   usePendingAlertAttention,
 } from '@/hooks/usePendingAlertAttention';
+import type { InterruptedAwaitingAnswer } from '../../../shared/interruptedTurn';
 import {
   addSessionAttention,
   clearSessionAttention,
@@ -25,7 +27,7 @@ const clearMock = vi.mocked(clearSessionAttention);
 const kindMock = vi.mocked(getSessionAttentionKind);
 const errorTailPendingMock = vi.fn<() => Promise<string[]>>();
 const interruptedPendingMock = vi.fn<() => Promise<string[]>>();
-const interruptedAwaitingAnswerMock = vi.fn<() => Promise<string[]>>();
+const interruptedAwaitingAnswerMock = vi.fn<() => Promise<InterruptedAwaitingAnswer[]>>();
 const createdListeners: Array<
   (payload: { sessionId: string; message: { role?: string; agentMeta?: unknown } }, ownerStamp?: unknown) => void
 > = [];
@@ -364,7 +366,7 @@ describe('usePendingAlertAttention (派生收敛)', () => {
 
   it('中断时在等回答的任务打蓝点，不被重算改红，确认后清掉', async () => {
     interruptedPendingMock.mockResolvedValue(['asking', 'working']);
-    interruptedAwaitingAnswerMock.mockResolvedValue(['asking']);
+    interruptedAwaitingAnswerMock.mockResolvedValue([{ sessionId: 'asking', askClientId: 'blocking-card' }]);
     renderHook(() => usePendingAlertAttention());
     await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('working', 'error'));
     expect(addMock).toHaveBeenCalledWith('asking', 'awaiting');
@@ -381,9 +383,18 @@ describe('usePendingAlertAttention (派生收敛)', () => {
 
   it('启动决定期间被藏起的等回答任务也打蓝点，之后的中断补丁不改红', async () => {
     interruptedPendingMock.mockResolvedValue([]);
-    interruptedAwaitingAnswerMock.mockResolvedValue(['asking']);
-    renderHook(() => usePendingAlertAttention());
-    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('asking', 'awaiting'));
+    interruptedAwaitingAnswerMock.mockResolvedValue([{ sessionId: 'asking', askClientId: 'blocking-card' }]);
+    const { result, rerender } = renderHook(({ id }: { id: string }) => {
+      usePendingAlertAttention();
+      return useInterruptedAskClientId(id);
+    }, { initialProps: { id: 'asking' } });
+    await act(async () => {
+      await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('asking', 'awaiting'));
+    });
+    expect(result.current).toBe('blocking-card');
+    rerender({ id: 'dismissed-and-continued' });
+    expect(result.current).toBeNull();
+    rerender({ id: 'asking' });
 
     addMock.mockClear();
     patchedListeners[0]!({ sessionId: 'asking', patch: { interruptedTurnStartedAt: Date.now() - 1000 } });
@@ -391,6 +402,10 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     expect(addMock).not.toHaveBeenCalledWith('asking', 'error');
     await reconcile([]);
     expect(addMock).not.toHaveBeenCalledWith('asking', 'error');
+    act(() => {
+      patchedListeners[0]!({ sessionId: 'asking', patch: { lastTurnEndedAt: Date.now() } });
+    });
+    expect(result.current).toBeNull();
   });
 
   it('旧宿主没有等回答查询时退回中断红点', async () => {

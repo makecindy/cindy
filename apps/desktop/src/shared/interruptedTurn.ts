@@ -104,20 +104,7 @@ export function interruptedAskCardState(card: {
   return 'settled';
 }
 
-export function findReopenableAskClientId(
-  messages: readonly {
-    role: string;
-    clientId: string;
-    askUserStatus?: string;
-    askUserWithdrawalReason?: string;
-  }[],
-): string | null {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i];
-    if (message.role === 'user') return null;
-    if (message.role !== 'ask_user') continue;
-    if (message.askUserStatus === 'answered' || message.askUserWithdrawalReason?.trim()) return null;
-    return message.clientId;
-  }
-  return null;
+export interface InterruptedAwaitingAnswer {
+  sessionId: string;
+  askClientId: string;
 }

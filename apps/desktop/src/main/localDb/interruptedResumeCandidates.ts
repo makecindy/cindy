@@ -4,7 +4,7 @@ import { getDbClient } from './client/current';
 import type { DbClient } from './client/DbClient';
 import { listInterruptedPendingRows, type InterruptedBotTaskLink } from './sessionActiveTurn';
 import { messages } from './schema';
-import { interruptedAskCardState, isBlockingAskUserToolName } from '../../shared/interruptedTurn';
+import { interruptedAskCardState, isBlockingAskUserToolName, type InterruptedAwaitingAnswer } from '../../shared/interruptedTurn';
 
 export interface InterruptedTurnToolUse {
   toolName: string;
@@ -18,6 +18,11 @@ export interface InterruptedResumeCandidateRow {
 }
 
 const messageRowid = sql<number>`rowid`;
+const isBlockingAskCard = sql`CASE WHEN json_valid(${messages.content}) THEN
+  COALESCE(json_extract(${messages.content}, '$.delivery') <> 'async', 1)
+  AND COALESCE(json_extract(${messages.content}, '$.requestId') NOT GLOB 'async-question:*', 1)
+  AND COALESCE(json_extract(${messages.content}, '$.requestId') NOT GLOB 'codex:*:async:*', 1)
+  ELSE 0 END`;
 
 function parseToolUse(raw: string | null): InterruptedTurnToolUse | null {
   if (!raw) return null;
@@ -65,16 +70,16 @@ async function hasAgentWorkAfter(db: DbClient['drizzle'], sessionId: string, aft
     || !isBlockingAskUserToolName(parseJsonRecord(row.content).toolName));
 }
 
-export async function findInterruptedAwaitingAnswerSessionIds(
+export async function findInterruptedAwaitingAnswerCards(
   rows: readonly { sessionId: string; startedAt: number }[],
   client?: DbClient,
-): Promise<Set<string>> {
-  if (rows.length === 0) return new Set();
+): Promise<Map<string, string>> {
+  if (rows.length === 0) return new Map();
   const db = (client ?? getDbClient()).drizzle;
   const matches = await Promise.all(
     rows.map(async ({ sessionId, startedAt }) => {
       const [card] = await db
-        .select({ content: messages.content, agentMeta: messages.agentMeta })
+        .select({ clientId: messages.clientId, content: messages.content, agentMeta: messages.agentMeta })
         .from(messages)
         .where(
           and(
@@ -82,6 +87,7 @@ export async function findInterruptedAwaitingAnswerSessionIds(
             isNull(messages.rewindAt),
             gte(messages.createdAt, startedAt),
             eq(messages.role, 'ask_user'),
+            isBlockingAskCard,
           ),
         )
         .orderBy(desc(messages.createdAt), desc(messageRowid))
@@ -89,17 +95,19 @@ export async function findInterruptedAwaitingAnswerSessionIds(
       if (!card) return null;
       const state = interruptedAskCardState(parseJsonRecord(card.content));
       if (state === 'settled') return null;
-      if (state === 'open') return sessionId;
+      if (state === 'open') return [sessionId, card.clientId] as const;
       const resolvedAt = readAskResolvedAt(card.agentMeta);
-      return resolvedAt !== null && (await hasAgentWorkAfter(db, sessionId, resolvedAt)) ? null : sessionId;
+      if (resolvedAt !== null && (await hasAgentWorkAfter(db, sessionId, resolvedAt))) return null;
+      return [sessionId, card.clientId] as const;
     }),
   );
-  return new Set(matches.filter((id): id is string => id !== null));
+  return new Map(matches.filter((match) => match !== null));
 }
 
-export async function listInterruptedAwaitingAnswerSessionIds(client: DbClient): Promise<string[]> {
+export async function listInterruptedAwaitingAnswer(client: DbClient): Promise<InterruptedAwaitingAnswer[]> {
   const rows = await listInterruptedPendingRows({ client });
-  return [...await findInterruptedAwaitingAnswerSessionIds(rows, client)];
+  const cards = await findInterruptedAwaitingAnswerCards(rows, client);
+  return Array.from(cards, ([sessionId, askClientId]) => ({ sessionId, askClientId }));
 }
 
 export async function listInterruptedResumeCandidateRows(
@@ -110,7 +118,7 @@ export async function listInterruptedResumeCandidateRows(
     (row) => row.botTask ? canResumeBotTask(row.botTask) : includeNonBotTasks,
   );
   if (interrupted.length === 0) return [];
-  const awaitingAnswer = await findInterruptedAwaitingAnswerSessionIds(interrupted);
+  const awaitingAnswer = await findInterruptedAwaitingAnswerCards(interrupted);
   const pending = interrupted.filter((row) => !awaitingAnswer.has(row.sessionId));
   if (pending.length === 0) return [];
   const db = getDbClient().drizzle;

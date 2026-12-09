@@ -1195,7 +1195,7 @@ describe('sessionActiveTurn', () => {
   });
 
   it('leaves turns interrupted on an unanswered question out of resume candidates', async () => {
-    const { findInterruptedAwaitingAnswerSessionIds, listInterruptedResumeCandidateRows } =
+    const { findInterruptedAwaitingAnswerCards, listInterruptedResumeCandidateRows } =
       await import('../interruptedResumeCandidates.js');
     const client = createTestDbClient();
     const startedAt = Date.now() - 10_000;
@@ -1216,7 +1216,8 @@ describe('sessionActiveTurn', () => {
     const askTool = { toolName: 'dynamic:cindy__ask_user_question', input: {} };
     const ids = [
       's-pending', 's-waiting-line', 's-closed-by-exit', 's-closed-by-user', 's-answered',
-      's-withdrawn', 's-old-question', 's-no-question',
+      's-withdrawn', 's-old-question', 's-no-question', 's-async-pending', 's-async-closed',
+      's-legacy-async', 's-legacy-codex-async', 's-blocking-with-async',
     ];
     for (const id of ids) await seedSession(client, id, { startedAt });
     await insert('p-1', 's-pending', 'ask_user', ask('pending'), startedAt + 100);
@@ -1231,12 +1232,24 @@ describe('sessionActiveTurn', () => {
     await insert('x-1', 's-withdrawn', 'ask_user', ask('cancelled', 'superseded'), startedAt + 100);
     await insert('o-1', 's-old-question', 'ask_user', ask('pending'), startedAt - 1);
     await insert('n-1', 's-no-question', 'tool_use', { toolName: 'Bash', input: {} }, startedAt + 100);
+    await insert('ap-1', 's-async-pending', 'ask_user', { ...ask('pending'), delivery: 'async' }, startedAt + 100);
+    await insert('ap-2', 's-async-pending', 'tool_use', { toolName: 'Bash', input: {} }, startedAt + 200);
+    await insert('ac-1', 's-async-closed', 'ask_user', { ...ask('cancelled'), delivery: 'async' }, startedAt + 100, { resolvedAt: startedAt + 500 });
+    await insert('la-1', 's-legacy-async', 'ask_user', { ...ask('pending'), requestId: 'async-question:id' }, startedAt + 100);
+    await insert('lc-1', 's-legacy-codex-async', 'ask_user', { ...ask('pending'), requestId: 'codex:connection:async:turn:item' }, startedAt + 100);
+    await insert('ba-1', 's-blocking-with-async', 'ask_user', ask('pending'), startedAt + 100);
+    await insert('ba-2', 's-blocking-with-async', 'ask_user', { ...ask('pending'), delivery: 'async' }, startedAt + 200);
 
-    expect([...await findInterruptedAwaitingAnswerSessionIds(ids.map((sessionId) => ({ sessionId, startedAt })))].sort())
-      .toEqual(['s-closed-by-exit', 's-pending', 's-waiting-line']);
+    expect(await findInterruptedAwaitingAnswerCards(ids.map((sessionId) => ({ sessionId, startedAt })))).toEqual(new Map([
+      ['s-pending', 'p-1'], ['s-waiting-line', 'w-1'], ['s-closed-by-exit', 'e-1'], ['s-blocking-with-async', 'ba-1'],
+    ]));
     expect((await listInterruptedResumeCandidateRows(() => true)).map((row) => row.sessionId).sort()).toEqual([
       's-answered',
+      's-async-closed',
+      's-async-pending',
       's-closed-by-user',
+      's-legacy-async',
+      's-legacy-codex-async',
       's-no-question',
       's-old-question',
       's-withdrawn',

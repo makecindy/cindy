@@ -143,7 +143,7 @@ import {
   setOnSessionTurnEndedPersisted,
 } from '../sessionActiveTurn';
 import {
-  listInterruptedAwaitingAnswerSessionIds,
+  listInterruptedAwaitingAnswer,
   listInterruptedResumeCandidateRows,
 } from '../interruptedResumeCandidates';
 import { formatIslandToolDetail } from '../../agent-island/toolDetail';
@@ -1238,7 +1238,7 @@ export function registerSessionIpc(
   ipcMain.handle('local-db:sessions:interrupted-awaiting-answer', async (event) => {
     assertTrustedAppRendererEvent(event);
     const ownerScope = captureSessionReadOwner();
-    return settleSessionRead(ownerScope, listInterruptedAwaitingAnswerSessionIds(getDbClient()));
+    return settleSessionRead(ownerScope, listInterruptedAwaitingAnswer(getDbClient()));
   });
 
   ipcMain.handle('local-db:sessions:interrupted-resume-candidates', async (event) => {

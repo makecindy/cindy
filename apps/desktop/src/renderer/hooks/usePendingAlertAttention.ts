@@ -1,6 +1,11 @@
-
-import { useEffect } from 'react';
-import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { useEffect, useSyncExternalStore } from 'react';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { getCindyMakeMessageAttention } from '../../shared/cindyMakeAttention';
 import {
   addSessionAttention,
@@ -14,7 +19,9 @@ const log = createLogger('pending-alert-attention');
 const MAX_INITIAL_ATTEMPTS = 5;
 let _startedThisWindow = false;
 const _interruptedOwned = new Set<string>();
-const _awaitingAnswerOwned = new Set<string>();
+const _awaitingAnswerOwned = new Map<string, string>();
+const awaitingAnswerListeners = new Set<() => void>();
+let awaitingAnswerOwner: DataOwnerGeneration | null = null;
 const _errorTailOwned = new Set<string>();
 let _refreshInFlight: Promise<void> | null = null;
 let _refreshDirty = false;
@@ -27,6 +34,7 @@ export function _resetPendingAlertAttentionForTests(): void {
   _startedThisWindow = false;
   _interruptedOwned.clear();
   _awaitingAnswerOwned.clear();
+  awaitingAnswerOwner = null;
   _errorTailOwned.clear();
   _interruptedAckedEarly.clear();
   _refreshInFlight = null;
@@ -36,14 +44,34 @@ export function _resetPendingAlertAttentionForTests(): void {
   _initialQueryGen = 0;
 }
 
-export function isInterruptedAwaitingAnswer(sessionId: string): boolean {
-  return _awaitingAnswerOwned.has(sessionId);
+function getInterruptedAskClientId(sessionId: string): string | null {
+  if (!awaitingAnswerOwner || !isDataOwnerGenerationCurrent(awaitingAnswerOwner)) return null;
+  return _awaitingAnswerOwned.get(sessionId) ?? null;
 }
 
-function markAwaitingAnswer(sessionId: string): void {
-  _awaitingAnswerOwned.add(sessionId);
+function subscribeAwaitingAnswers(notify: () => void): () => void {
+  awaitingAnswerListeners.add(notify);
+  const unsubscribeOwner = subscribeDataOwnerGeneration(notify);
+  return () => {
+    awaitingAnswerListeners.delete(notify);
+    unsubscribeOwner();
+  };
+}
+
+export function useInterruptedAskClientId(sessionId: string | undefined): string | null {
+  return useSyncExternalStore(subscribeAwaitingAnswers, () => sessionId ? getInterruptedAskClientId(sessionId) : null);
+}
+
+export function isInterruptedAwaitingAnswer(sessionId: string): boolean {
+  return getInterruptedAskClientId(sessionId) !== null;
+}
+
+function markAwaitingAnswer(sessionId: string, askClientId: string): void {
+  const changed = _awaitingAnswerOwned.get(sessionId) !== askClientId;
+  _awaitingAnswerOwned.set(sessionId, askClientId);
   _interruptedOwned.delete(sessionId);
   addSessionAttention(sessionId, 'awaiting');
+  if (changed) for (const notify of awaitingAnswerListeners) notify();
 }
 
 function markAlert(sessionId: string): void {
@@ -100,8 +128,9 @@ export function refreshPendingAlerts(): Promise<void> {
 
 function noteInterruptedAck(sessionId: string): void {
   _interruptedAckedEarly.add(sessionId);
-  if (_awaitingAnswerOwned.delete(sessionId) && getSessionAttentionKind(sessionId) === 'awaiting') {
-    clearSessionAttention(sessionId);
+  if (_awaitingAnswerOwned.delete(sessionId)) {
+    if (getSessionAttentionKind(sessionId) === 'awaiting') clearSessionAttention(sessionId);
+    for (const notify of awaitingAnswerListeners) notify();
   }
   if (!_interruptedOwned.delete(sessionId)) return;
   if (_errorTailOwned.has(sessionId)) return;
@@ -121,16 +150,19 @@ export function noteSessionTurnStartedForAlerts(sessionId: string): void {
 async function initialFetch(): Promise<void> {
   const gen = ++_queryGen;
   _initialQueryGen = gen;
+  const owner = getDataOwnerGeneration();
   const sessions = window.electronAPI.localDb.sessions;
   const [interrupted, errorTail, awaitingAnswer] = await Promise.all([
     sessions.interruptedPending(),
     sessions.errorTailPending(),
     Promise.resolve(sessions.interruptedAwaitingAnswer?.())
-      .then((ids) => new Set(ids ?? []))
-      .catch(() => new Set<string>()),
+      .then((rows) => new Map((rows ?? []).map(({ sessionId, askClientId }) => [sessionId, askClientId])))
+      .catch(() => new Map<string, string>()),
   ]);
-  for (const id of awaitingAnswer) {
-    if (!_interruptedAckedEarly.has(id)) markAwaitingAnswer(id);
+  if (!isDataOwnerGenerationCurrent(owner)) return;
+  awaitingAnswerOwner = owner;
+  for (const [id, askClientId] of awaitingAnswer) {
+    if (!_interruptedAckedEarly.has(id)) markAwaitingAnswer(id, askClientId);
   }
   for (const id of interrupted) {
     if (_interruptedAckedEarly.has(id) || awaitingAnswer.has(id)) continue;
@@ -176,8 +208,9 @@ export function usePendingAlertAttention(): void {
         return;
       }
       if (typeof patch.interruptedTurnStartedAt === 'number' && !('lastTurnEndedAt' in patch)) {
-        if (_awaitingAnswerOwned.has(sessionId)) {
-          markAwaitingAnswer(sessionId);
+        const askClientId = getInterruptedAskClientId(sessionId);
+        if (askClientId !== null) {
+          markAwaitingAnswer(sessionId, askClientId);
           return;
         }
         _interruptedAckedEarly.delete(sessionId);
