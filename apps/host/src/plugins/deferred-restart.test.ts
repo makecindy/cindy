@@ -14,6 +14,7 @@ import { trackPluginEngineSession } from '../../../desktop/src/main/cindy-brain/
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../desktop/src/shared/ghost.ts';
 import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostGhostManager } from '../plugins-installed.ts';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
@@ -605,29 +606,70 @@ test('a roster notification during update placement preserves the busy worker an
   const notify = createRosterChanged({ owner: () => stamp, runtime: () => f.runtime,
     held: () => false, publish, refresh: () => undefined });
   markGhostUnread(f.id, 'before update', 123);
-  const call = f.request('hold');
-  const updating = writer.update(await f.writePackage('2.0.0'), {
-    namespace: null, expectedInstalledApproval: ghostInstallApprovalToken(v1.approval),
-  });
+  const gate = holdOutboundFetch(t);
+  const call = f.request('fetch');
   try {
-    await reached.promise;
-    const reply = await notify({ ownerId: stamp.dataOwnerId, ownerGeneration: 1 });
-    assert.ok(f.runtime.node.isRunningInstall(v1) && f.runtime.node.hasPendingRequestsFor(f.id));
-    assert.equal(readGhostUnread(f.id)?.summary, 'before update');
-    assert.equal(publish.mock.callCount(), 0);
-    assert.deepEqual(reply?.body, { deferred: true, updating: true });
-  } finally { resume.resolve(); }
-  assert.ok('ghost' in await updating);
+    await gate.entered;
+    const updating = writer.update(await f.writePackage('2.0.0'), {
+      namespace: null, expectedInstalledApproval: ghostInstallApprovalToken(v1.approval),
+    });
+    try {
+      await reached.promise;
+      const reply = await notify({ ownerId: stamp.dataOwnerId, ownerGeneration: 1 });
+      assert.ok(f.runtime.node.isRunningInstall(v1) && f.runtime.node.hasPendingRequestsFor(f.id));
+      assert.equal(readGhostUnread(f.id)?.summary, 'before update');
+      assert.equal(publish.mock.callCount(), 0);
+      assert.deepEqual(reply?.body, { deferred: true, updating: true });
+    } finally { resume.resolve(); }
+    assert.ok('ghost' in await updating);
+    assert.equal((await notify({ ownerId: stamp.dataOwnerId, ownerGeneration: 1 }))?.status, 200);
+    assert.ok(f.runtime.node.isRunningInstall(v1));
+    const denied = await f.request('identity');
+    assert.ok(!denied.ok && denied.errorCode === 'PERMISSION_DENIED');
+  } finally { gate.release(); }
+  assert.deepEqual(await call, { ok: true, result: 'refused' });
   const v2 = f.current();
-  assert.equal((await notify({ ownerId: stamp.dataOwnerId, ownerGeneration: 1 }))?.status, 200);
-  assert.ok(f.runtime.node.isRunningInstall(v1));
-  await f.request('release');
-  assert.deepEqual(await call, { ok: true, result: 'released' });
   idle();
   await f.runCheck();
   await f.runtime.node.startResident(v2);
   assert.ok(f.runtime.node.isRunningInstall(v2));
   assert.equal(readGhostUnread(f.id)?.at, 123);
+});
+
+for (const running of [false, true]) test(
+  `an unrepairable journal isolates one plugin while another resident starts automatically (running=${running})`, bounded, async t => {
+  const f = await fixture(t, { badge: true, panel: { html: 'panel.html' } });
+  const original = running ? await f.started() : f.current();
+  const writer = createHostGhostManager({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID });
+  t.after(() => writer.disposeNotificationIndex());
+  const id = 'healthy-resident';
+  const installed = await writer.install(await f.writePackage('2.0.0', { id }), { namespace: null, uiCapabilityApproved: true });
+  assert.ok('ghost' in installed, JSON.stringify(installed));
+  const healthy = installed.ghost;
+  assert.ok(healthy.enabled && healthy.approval.state === 'approved');
+  assert.equal(f.runtime.node.isRunningInstall(healthy), false);
+  const relId = installedGhostPhysicalRelId(original);
+  const journal = ownerScopedPath(f.profile, LOCAL_DATA_OWNER_ID, 'ghost-install-state',
+    path.dirname(relId), '.pending-' + path.basename(relId) + '.json');
+  const broken = '{"version":1}';
+  await fs.writeFile(journal, broken);
+  markGhostUnread(f.id, 'waiting for recovery', 123);
+  if (running) await fs.rename(original.dir, path.join(f.profile, 'interrupted-backup'));
+  const start = t.mock.method(f.runtime.node, 'startResident');
+  const stamp = { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 1 };
+  const notify = createRosterChanged({ owner: () => stamp, runtime: () => f.runtime, held: () => false,
+    publish: ghosts => assert.deepEqual(ghosts.map(installedGhostStoragePart), [installedGhostStoragePart(healthy)]),
+    refresh: async ghosts => assert.deepEqual(ghosts.map(installedGhostStoragePart), [installedGhostStoragePart(healthy)]) });
+  const response = await notify({ ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration });
+  assert.equal(response?.status, 200);
+  assert.equal(start.mock.callCount(), 1);
+  await start.mock.calls[0]!.result;
+  assert.ok(f.runtime.node.isRunningInstall(healthy));
+  assert.deepEqual(await f.runtime.node.handleRequest(installedGhostStoragePart(healthy),
+    { type: 'node-request', method: 'version' }), { ok: true, result: '2.0.0' });
+  assert.equal(f.runtime.node.isRunningInstall(original), running);
+  assert.equal(readGhostUnread(f.id)?.summary, 'waiting for recovery');
+  assert.equal(await fs.readFile(journal, 'utf8'), broken);
 });
 
 test('a late roster snapshot cannot overwrite a newer publication', async () => {

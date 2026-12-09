@@ -11,7 +11,7 @@ export function createRosterChanged<T>(ports: {
   runtime(): RosterRuntime<T> | null;
   held(): boolean;
   publish(ghosts: T): void;
-  refresh(): Promise<unknown> | undefined;
+  refresh(ghosts: T): Promise<unknown> | undefined;
 }) {
   let sequence = 0;
   let published = 0;
@@ -38,7 +38,7 @@ export function createRosterChanged<T>(ports: {
       ports.publish(ghosts);
       const beforeRefresh = blocked();
       if (beforeRefresh) return beforeRefresh;
-      await ports.refresh();
+      await ports.refresh(ghosts);
     }
     return { status: 200, body: { applied: true },
       finalizeReply: () => blocked() ?? { status: 200, body: { applied: true } } };

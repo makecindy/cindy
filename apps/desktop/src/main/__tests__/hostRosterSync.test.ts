@@ -1,9 +1,11 @@
 import { bindRosterCallback } from '../cindy-brain/__tests__/rosterCallbackFixture.js';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { afterEach, expect, it, vi } from 'vitest';
+import { createHostClient } from '../host-delegation.js';
 import { createHostRosterSync } from '../host-roster-sync.js';
 import { ownerScopedPath } from '../dataOwnerPath.js';
 
@@ -152,10 +154,10 @@ it.each(['during', 'after'])('replays a saved change when the capability is conf
   f.capability.mockReturnValueOnce(probe.promise);
   f.change();
   await nextTurn();
-  if (when === 'during') f.sync.confirmed(f.client);
+  if (when === 'during') await f.sync.readStartupCapabilities();
   probe.reject(new Error('interrupted'));
   await nextTurn();
-  if (when === 'after') f.sync.confirmed(f.client);
+  if (when === 'after') await f.sync.readStartupCapabilities();
   await nextTurn();
   expect(f.post).toHaveBeenCalledOnce();
   expect(f.marker()).toBeNull();
@@ -195,4 +197,71 @@ it('automatically retries a notification deferred by an active installation', as
   await nextTurn();
   expect(f.post).toHaveBeenCalledTimes(2);
   expect(f.marker()).toBeNull();
+});
+
+it.each(['discovered', 'pinned', 'replaced'])('delivers a late capability reply only to the attached Host (%s)', async mode => {
+  const f = fixture();
+  const startupId = mode === 'replaced' ? 'old-host' : 'active-host';
+  const opened = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const posts: unknown[] = [];
+  let probes = 0;
+  const owner = f.ports.owner();
+  const server = http.createServer(async (req, res) => {
+    if (req.url === '/control/attachment' && ++probes === 1) {
+      opened.resolve();
+      await release.promise;
+      res.end(JSON.stringify({ protocol: 1, instanceId: startupId, capabilities: ['ghosts-roster-sync'] }));
+    } else if (req.url === '/control/attachment') {
+      res.writeHead(503).end();
+    } else if (req.url === '/api/auth/state') {
+      res.end(JSON.stringify(owner));
+    } else if (req.url === '/api/ghosts/roster-changed') {
+      posts.push(req.headers['x-cindy-host-instance']);
+      res.end(JSON.stringify({ applied: true }));
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = (server.address() as { port: number }).port;
+    const delegation = { baseUrl: 'http://127.0.0.1:' + port, token: 'fixture',
+      instanceId: mode === 'pinned' ? 'active-host' : undefined };
+    const client = createHostClient(delegation);
+    const eventClient = mode === 'pinned' ? client : createHostClient({ ...delegation, instanceId: 'active-host' });
+    const request = vi.spyOn(eventClient, 'request');
+    const sync = createHostRosterSync({ ...f.ports, client });
+    const startup = sync.readStartupCapabilities();
+    await opened.promise;
+    const beforeEvents = bindRosterCallback(new URL('../bootstrap-electron.ts', import.meta.url), 'beforeEvents', {
+      ipcProxy: { invalidate() {} }, delegation, hostClient: client, createHostClient: () => eventClient,
+      rosterSync: sync, projectWindowOwnerStamp: f.ports.owner, matchesHostIpcOwnerStamp: () => true,
+      applyHostAuthStateImpl: () => {}, ghostsSync: null, ghostMirrors: null, hostTerminalLifecycle: { replay() {} },
+    });
+    const attach = beforeEvents(new AbortController().signal, 'active-host');
+    sync.changed('install', ['example'], owner.dataOwnerId);
+    await attach;
+    const probe = request.mock.calls.findLastIndex(([route]) => route === '/control/attachment');
+    expect(probe).toBeGreaterThanOrEqual(0);
+    await expect(request.mock.results[probe]!.value).rejects.toThrow('503');
+    await nextTurn();
+    expect(f.marker()?.ids).toEqual(['example']);
+    expect(posts).toEqual([]);
+    release.resolve();
+    await startup;
+    await nextTurn();
+    const sends = request.mock.calls.flatMap(([route], i) =>
+      route === '/api/ghosts/roster-changed' ? [request.mock.results[i]!.value] : []);
+    expect(sends).toHaveLength(mode === 'replaced' ? 0 : 1);
+    await Promise.all(sends);
+    await nextTurn();
+    expect(posts).toEqual(mode === 'replaced' ? [] : ['active-host']);
+    expect(f.marker()?.ids ?? null).toEqual(mode === 'replaced' ? ['example'] : null);
+    expect(f.scheduled).toHaveLength(0);
+  } finally {
+    release.resolve();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

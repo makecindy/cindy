@@ -791,7 +791,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const canSweepRevokedUnread = () =>
     canWritePluginProjection() &&
     matchesHostIpcOwnerStamp(runtimeOwner, getActiveDataOwnerPushStamp());
-  function sweepRevokedUnread(ghosts: readonly InstalledGhost[]): void {
+  function sweepRevokedUnread(ghosts: readonly InstalledGhost[], isolated?: ReadonlySet<string>): void {
     if (!canSweepRevokedUnread()) return;
     if (options.manager.hasPendingMutationRecovery?.()) return;
     let entries;
@@ -805,6 +805,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
     for (const id of selectRevokedGhostUnreadIds(entries, ghosts, true)) {
       if (!canSweepRevokedUnread()) return;
+      if (isolated?.has(id)) continue;
       badge.forget(id);
       try {
         if (clearGhostUnread(id) !== null) {
@@ -860,13 +861,17 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const approvals = summarizeLegacyPluginApprovals(ghosts);
     if (legacyApprovals === null) log.info('legacy plugin approval census: %j', approvals);
     legacyApprovals = approvals;
-    sweepRevokedUnread(ghosts);
+    sweepRevokedUnread(ghosts, snapshot?.isolated);
     const effectiveGhosts = snapshot ? ghosts.map(withSuspension) : ghosts.map(ghost => getGhost(installedGhostStoragePart(ghost)) ?? { ...ghost, enabled: false });
     const versions = snapshot && new Map(effectiveGhosts.map(ghost => [installedGhostStoragePart(ghost), revision(ghost)]));
     browserExtensions.reconcile(effectiveGhosts);
     reconcilePluginHarnesses(effectiveGhosts);
     for (const [id, previous] of known) {
       if (desktopPause) return;
+      if (snapshot?.isolated.has(id)) {
+        deferredRestarts.delete(id);
+        continue;
+      }
       const nextRevision = versions ? versions.get(id) ?? '' : revision(getGhost(id));
       if (previous === nextRevision) {
         deferredRestarts.delete(id);
@@ -887,11 +892,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     if (snapshot && !snapshot.current()) return;
     await sandbox.revokeStale();
     assertCurrent();
+    if (snapshot && !snapshot.current()) return;
     for (const ghost of ghosts) {
       const id = installedGhostStoragePart(ghost);
       if (desktopPause) return;
       if (deferredRestarts.has(id)) continue;
-      if (!known.has(id)) await authorization.reconcile(ghost);
+      if (!known.has(id)) {
+        await authorization.reconcile(ghost);
+        if (snapshot && !snapshot.current()) return;
+      }
       assertCurrent(); known.set(id, revision(ghost));
       if (!restoring) startResident(ghost);
     }
@@ -908,7 +917,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       const snapshot = options.manager.captureSettledRoster();
       if (!snapshot) return;
       const current = () => admitted() && snapshot.current();
-      const ghosts = await reconcileInstalled({ ghosts: snapshot.ghosts, current });
+      const ghosts = await reconcileInstalled({ ...snapshot, current });
       if (current()) return ghosts;
     });
     reconciliation = next.then(() => {}, () => {});

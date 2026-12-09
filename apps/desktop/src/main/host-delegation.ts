@@ -54,11 +54,13 @@ export function resolveHostDelegation(input: {
 }
 
 export interface HostClient {
+  readonly instanceId?: string;
   request(path: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
 }
 
 export function createHostClient(config: HostDelegationConfig): HostClient {
   return {
+    instanceId: config.instanceId,
     async request(path, body, signal) {
       const response = await fetch(`${config.baseUrl}${path}`, {
         method: 'POST',
@@ -140,11 +142,15 @@ export async function readHostCapability(client: HostClient, name: string): Prom
   } catch { }
 }
 
-export async function readHostCapabilities(client: HostClient): Promise<ReadonlySet<string>> {
+export async function readHostCapabilities(
+  client: HostClient, onAttachment?: (capabilities: ReadonlySet<string>, instanceId?: string) => void,
+): Promise<ReadonlySet<string>> {
   try {
-    const body = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION) as { capabilities?: unknown } | null;
+    const body = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION) as { capabilities?: unknown; instanceId?: unknown } | null;
     const offered = Array.isArray(body?.capabilities) ? body.capabilities : [];
-    return new Set(offered.filter((item): item is string => typeof item === 'string'));
+    const capabilities = new Set(offered.filter((item): item is string => typeof item === 'string'));
+    onAttachment?.(capabilities, typeof body?.instanceId === 'string' ? body.instanceId : undefined);
+    return capabilities;
   } catch {
     return new Set();
   }

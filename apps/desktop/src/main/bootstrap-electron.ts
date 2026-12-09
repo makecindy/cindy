@@ -513,7 +513,6 @@ import {
   installUnsupportedMakerFallbacks,
   HOST_CLIENT_CAPABILITIES,
   createHostRelaunchActivityClientDelegate,
-  readHostCapabilities,
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
   forwardScheduleEvent,
@@ -1972,9 +1971,8 @@ function installHostClientMode(): boolean {
       activeOwner: projectWindowOwnerStamp(),
       boundaryPending: isAppSessionBoundaryPending(),
     });
-  const hostCapabilities = readHostCapabilities(hostClient);
+  const hostCapabilities = rosterSync.readStartupCapabilities();
   void hostCapabilities.then((capabilities) => {
-    if (capabilities.has('ghosts-roster-sync')) rosterSync.confirmed(hostClient);
     if (capabilities.has(HOST_CLIENT_CAPABILITIES.ghostComposerList)) {
       hostGhostComposerRead = createHostGhostComposerRead(delegatedIpcDeps);
     }

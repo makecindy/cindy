@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { ownerScopedPath } from './dataOwnerPath.js';
 import { atomicWriteFileSync, readAtomicFileSync } from './utils/atomicWriteFile.js';
-import { readHostCapability, type HostClient } from './host-delegation.js';
+import { readHostCapabilities, readHostCapability, type HostClient } from './host-delegation.js';
 
 import type { RosterChangeReason, NotifyRosterChange } from './cindy-brain/hostRosterNotifications.js';
 
@@ -29,8 +29,11 @@ export function createHostRosterSync(ports: {
     timer.unref();
     return () => clearTimeout(timer);
   });
+  let confirmedInstance: string | undefined;
   const connection = (client: HostClient) => ({
-    client, capability: undefined as boolean | undefined, nextProbe: 0, sending: false, again: false,
+    client,
+    capability: (client.instanceId && client.instanceId === confirmedInstance ? true : undefined) as boolean | undefined,
+    nextProbe: 0, sending: false, again: false,
     reason: 'reattach' as RosterChangeReason, ready: true, queued: false, attempts: 0, cancel: undefined as (() => void) | undefined,
   });
   let active = connection(ports.client);
@@ -116,10 +119,15 @@ export function createHostRosterSync(ports: {
   };
   return {
     changed,
-    confirmed(client: HostClient) {
-      if (active.client !== client || active.capability === true) return;
-      active.capability = true;
-      if (!active.sending) kick(active);
+    readStartupCapabilities() {
+      return readHostCapabilities(ports.client, (capabilities, instanceId) => {
+        if (!capabilities.has('ghosts-roster-sync')) return;
+        confirmedInstance = instanceId ?? ports.client.instanceId;
+        if (active.client !== ports.client && (!confirmedInstance || active.client.instanceId !== confirmedInstance)) return;
+        if (active.capability === true) return;
+        active.capability = true;
+        if (!active.sending) kick(active);
+      });
     },
     ownerChanged(previous: HostIpcOwnerStamp, next: HostIpcOwnerStamp) {
       if (previous.dataOwnerId === next.dataOwnerId) return;

@@ -2653,7 +2653,7 @@ export class GhostManager {
     return this.scanInstalled(true, locale).ghosts;
   }
 
-  captureSettledRoster(): { ghosts: InstalledGhost[]; current(): boolean } | undefined {
+  captureSettledRoster() {
     const version = (dir: string) => {
       const stat = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
       return stat && [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs].join(':');
@@ -2662,19 +2662,37 @@ export class GhostManager {
       const dirs = new Map<string, string | undefined>();
       const owner = this.currentOwnerContextKey();
       const pending = this.receiptStore.listPendingMutationIdsSync(dir => dirs.set(dir, version(dir)));
-      if (pending.state !== 'ok' || pending.blocked || pending.ids.length) return;
+      if (pending.state !== 'ok' || pending.blocked) return;
+      const isolatedPaths = new Set(pending.ids);
+      for (const id of isolatedPaths) {
+        const marker = this.receiptStore.readPendingMutationSync(id);
+        if (marker.state !== 'invalid' && marker.state !== 'unreadable') return;
+      }
       const unchanged = () => owner === this.currentOwnerContextKey()
         && [...dirs].every(([dir, before]) => version(dir) === before);
-      const ghosts = this.listReadOnly();
-      if (unchanged()) return { ghosts, unchanged, owner };
+      const { ghosts, registry, registryBlocked } = this.scanInstalled(true);
+      const isolated = new Set<string>();
+      if (isolatedPaths.size) {
+        if (registryBlocked) return;
+        for (const id of isolatedPaths) isolated.add(pluginInstallStoragePart(id));
+        for (const record of Object.values(registry.instances)) {
+          if (isolatedPaths.has(record.contentRelId)) isolated.add(record.instanceKey);
+        }
+        for (const ghost of ghosts) {
+          if (isolatedPaths.has(installedGhostPhysicalRelId(ghost))) isolated.add(installedGhostStoragePart(ghost));
+        }
+      }
+      const settled = isolated.size ? ghosts.filter(ghost => !isolated.has(installedGhostStoragePart(ghost))) : ghosts;
+      if (unchanged()) return { ghosts: settled, isolated, unchanged, owner };
     };
     const first = capture();
     if (!first) return;
     let unchanged = first.unchanged;
-    return { ghosts: first.ghosts, current: () => {
+    return { ghosts: first.ghosts, isolated: first.isolated, current: () => {
       if (unchanged()) return true;
       const next = capture();
-      if (!next || next.owner !== first.owner || !isDeepStrictEqual(first.ghosts, next.ghosts)) return false;
+      if (!next || next.owner !== first.owner || !isDeepStrictEqual(first.isolated, next.isolated)
+        || !isDeepStrictEqual(first.ghosts, next.ghosts)) return false;
       unchanged = next.unchanged;
       return true;
     } };

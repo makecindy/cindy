@@ -4064,7 +4064,7 @@ const serverDeps = {
   },
   ghosts: () => plugins?.list() ?? [],
   ghostRosterChanged: createRosterChanged({ owner: getActiveDataOwnerPushStamp, runtime: () => pluginGateway ? plugins : null,
-    held: () => inputQueue.isHeldForDesktop(), publish: publishGhostRoster, refresh: () => pluginGateway?.refresh() }),
+    held: () => inputQueue.isHeldForDesktop(), publish: publishGhostRoster, refresh: ghosts => pluginGateway?.refresh(ghosts) }),
   ghostMirrors: () => ({ ownerStamp: getActiveDataOwnerPushStamp(), ...ghostsIpcService.readMirrorsSnapshot() }),
   ghostComposerList: async (workingDir?: unknown, requested?: { ownerId?: unknown; ownerGeneration?: unknown }) => {
     const at = getActiveDataOwnerPushStamp();
