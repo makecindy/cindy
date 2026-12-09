@@ -1,4 +1,5 @@
 import './personalBuildMonitor.js';
+import { traceNativeAbiSmoke } from './nativeAbiSmokeTrace.js';
 import { configureWindowsAtomicRename } from './windowsAtomicRename.js';
 import './personalLaunchCwd.js';
 import fixPath from 'fix-path';
@@ -23,6 +24,7 @@ import { ensureSystemBinPathForMachineId } from './deviceId.js';
 import { initializeInstanceConfig } from './instance-runtime/config.js';
 import { isUnusedProfileDir, seedNewProfileDeviceLinkSettings } from './device-link/newProfileDefaults.js';
 
+if (traceNativeAbiSmoke('app:main-entry')) app.once('ready', () => traceNativeAbiSmoke('app:ready'));
 const instanceConfig = initializeInstanceConfig();
 if (instanceConfig) {
   app.commandLine.appendSwitch('disable-dev-shm-usage');
@@ -311,6 +313,7 @@ const mainCompileCache = startMainCompileCache({
 });
 
 async function dispatch(): Promise<void> {
+  traceNativeAbiSmoke('app:startup-dispatch:start');
   if (await dispatchCindyVersionStartup()) return;
   const cleanupDevInstance = await beginDesktopDevInstance(desktopDevInstanceOptions);
   process.once('exit', cleanupDevInstance);
@@ -319,11 +322,15 @@ async function dispatch(): Promise<void> {
     const { startFreshProfileInLocalMode } = await import('./appSessionState.js');
     startFreshProfileInLocalMode();
   }
+  traceNativeAbiSmoke('app:bootstrap-import:start');
   const mod = await import('./bootstrap-electron.js');
+  traceNativeAbiSmoke('app:bootstrap-import:done');
   markStartupMilestone('main-code-loaded');
   mainCompileCache.flush();
   if (process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1') void mainCompileCache.pruneUnused();
+  traceNativeAbiSmoke('app:bootstrap:start');
   await mod.bootstrapElectron();
+  traceNativeAbiSmoke('app:bootstrap:done');
 }
 
 dispatch().catch((err) => {

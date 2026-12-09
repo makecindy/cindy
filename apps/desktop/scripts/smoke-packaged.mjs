@@ -91,6 +91,11 @@ function cleanupUserData() {
 
 const SMOKE_USER = '__smoke_test__';
 const TIMEOUT_MS = 60_000;
+const traceFile = nativeAbiOut && process.env.CINDY_NATIVE_ABI_SMOKE_TRACE;
+
+function traceLaunch(stage) {
+  if (traceFile && path.isAbsolute(traceFile)) fs.appendFileSync(traceFile, `${new Date().toISOString()} ${stage}\n`);
+}
 
 const child = spawn(
   exePath,
@@ -109,6 +114,7 @@ const child = spawn(
     },
   },
 );
+child.once('spawn', () => traceLaunch('smoke:child-spawned'));
 
 let stdoutBuf = '';
 let stderrBuf = '';
@@ -121,12 +127,14 @@ child.stderr.on('data', (chunk) => {
 });
 
 const timeoutHandle = setTimeout(() => {
+  traceLaunch('smoke:timeout');
   console.error(`[smoke] ERROR: timeout after ${TIMEOUT_MS}ms, killing process`);
   try { child.kill('SIGKILL'); } catch { }
 }, TIMEOUT_MS);
 
 child.on('exit', (code, signal) => {
   clearTimeout(timeoutHandle);
+  traceLaunch('smoke:child-exited');
   const exitLabel = signal ? `signal=${signal}` : `code=${code}`;
   console.log(`[smoke] child exited: ${exitLabel}`);
 
@@ -207,6 +215,7 @@ child.on('exit', (code, signal) => {
       process.exit(1);
     }
     fs.writeFileSync(nativeAbiOut, `${JSON.stringify(parsed.native_abi, null, 2)}\n`);
+    traceLaunch('smoke:report-written');
   }
 
   console.log(

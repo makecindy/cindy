@@ -11,6 +11,7 @@ import { FuseV1Options, getCurrentFuseWire } from '@electron/fuses';
 import { build } from 'esbuild';
 import { unpackVerifiedHostPackages } from '../../host/scripts/host-package-ci.ts';
 import { describeBinary, type NativeAbiProbeReport, type ProbeBinary } from '../src/main/localDb/nativeAbiProbe.ts';
+import { appendNativeAbiSmokeTrace } from '../src/main/nativeAbiSmokeTrace.ts';
 import { verifyDesktopPackage } from './desktop-package-ci.mts';
 
 export type PackagedBinary = { file: string; format: string; arches: string[] };
@@ -223,10 +224,16 @@ function isolatedEnv(home: string) {
   return env;
 }
 
-async function runDesktopProbe(root: string, appName: string, directory: string, env: NodeJS.ProcessEnv) {
+export async function runDesktopProbe(root: string, appName: string, directory: string, env: NodeJS.ProcessEnv) {
   const output = path.join(directory, 'desktop-native-abi.json');
+  const trace = path.join(directory, 'desktop-native-abi.trace');
+  appendNativeAbiSmokeTrace(trace, 'runner:launch:start');
   const smoke = spawnSync(process.execPath, [path.join(scripts, 'smoke-packaged.mjs'), `--out-dir=${root}`,
-    `--app-name=${appName}`, `--native-abi-out=${output}`], { env, encoding: 'utf8', timeout: 180_000, windowsHide: true });
+    `--app-name=${appName}`, `--native-abi-out=${output}`], {
+    env: { ...env, CINDY_NATIVE_ABI_SMOKE_TRACE: trace }, encoding: 'utf8', timeout: 180_000, windowsHide: true,
+  });
+  appendNativeAbiSmokeTrace(trace, `runner:launch:done status=${smoke.status} signal=${smoke.signal ?? 'none'}`);
+  process.stderr.write(`[native-abi] Desktop smoke trace:\n${await readFile(trace, 'utf8')}`);
   process.stdout.write(smoke.stdout ?? '');
   process.stderr.write(smoke.stderr ?? '');
   assert.equal(smoke.status, 0, 'Desktop smoke failed');

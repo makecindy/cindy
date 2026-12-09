@@ -22,7 +22,7 @@ export type NativeAbiProbeReport = {
   nodePty: { version: string; binary: ProbeBinary; echoed: boolean; exitCode: number };
   sharp: { version: string; binary: ProbeBinary; libvips: string; width: number; height: number; first: number[]; last: number[] };
 };
-export type NativeAbiProbeInput = { require: NodeJS.Require; sqliteVec: string; temporary: string };
+export type NativeAbiProbeInput = { require: NodeJS.Require; sqliteVec: string; temporary: string; trace?: (stage: string) => void };
 
 type Statement = { run(...values: unknown[]): unknown; get(...values: unknown[]): unknown; all(...values: unknown[]): unknown[] };
 type ProbeDatabase = {
@@ -103,6 +103,7 @@ function loadedBinary(require: NodeJS.Require, pattern: RegExp) {
 }
 
 function probeSqlite(input: NativeAbiProbeInput) {
+  input.trace?.('abi:better-sqlite3:load:start');
   const Database = input.require('better-sqlite3') as new (file: string) => ProbeDatabase;
   const file = path.join(input.temporary, 'native-abi.db');
   const migrations = [
@@ -111,6 +112,7 @@ function probeSqlite(input: NativeAbiProbeInput) {
     'CREATE INDEX notes_tag ON notes(tag)',
   ];
   const writer = new Database(file);
+  input.trace?.('abi:better-sqlite3:load:done');
   writer.transaction(() => {
     migrations.forEach((sql, index) => {
       writer.exec(sql);
@@ -125,13 +127,17 @@ function probeSqlite(input: NativeAbiProbeInput) {
     const userVersion = Number(db.pragma('user_version', { simple: true }));
     const matched = Number((db.prepare('SELECT COUNT(*) AS c FROM notes WHERE tag = ?').get('a') as { c: number }).c);
     const integrity = String(db.pragma('integrity_check', { simple: true }));
+    input.trace?.('abi:better-sqlite3:probe:done');
+    input.trace?.('abi:sqlite-vec:load:start');
     db.loadExtension(input.sqliteVec);
+    input.trace?.('abi:sqlite-vec:load:done');
     const vecVersion = String((db.prepare('SELECT vec_version() AS v').get() as { v: string }).v);
     db.exec('CREATE VIRTUAL TABLE probe_vec USING vec0(embedding float[3])');
     const insert = db.prepare('INSERT INTO probe_vec (rowid, embedding) VALUES (?, ?)');
     [[1, 0, 0], [0, 1, 0], [0, 0, 1]].forEach((vector, index) => insert.run(BigInt(index + 1), Buffer.from(new Float32Array(vector).buffer)));
     const nearest = db.prepare('SELECT rowid FROM probe_vec WHERE embedding MATCH ? ORDER BY distance LIMIT 2')
       .all(Buffer.from(new Float32Array([0.1, 0.9, 0]).buffer)).map(row => Number((row as { rowid: number }).rowid));
+    input.trace?.('abi:sqlite-vec:probe:done');
     return {
       betterSqlite3: {
         version: packageVersion(input.require, 'better-sqlite3'),
@@ -146,12 +152,16 @@ function probeSqlite(input: NativeAbiProbeInput) {
 }
 
 async function probePty(input: NativeAbiProbeInput) {
+  input.trace?.('abi:node-pty:load:start');
   const pty = input.require('node-pty') as { spawn(file: string, args: string[], options: object): ProbePty };
+  input.trace?.('abi:node-pty:load:done');
   const token = `cindy-native-abi-${process.pid}`;
   const [file, args] = process.platform === 'win32'
     ? ['cmd.exe', ['/d', '/c', `echo ${token}`]]
     : ['/bin/sh', ['-c', `printf '%s\\n' ${token}`]];
+  input.trace?.('abi:node-pty:spawn:start');
   const terminal = pty.spawn(file, args, { name: 'xterm', cols: 80, rows: 24, cwd: input.temporary, env: process.env });
+  input.trace?.('abi:node-pty:spawn:done');
   let output = '';
   const exitCode = await new Promise<number>((resolve, reject) => {
     let code: number | null = null;
@@ -163,6 +173,7 @@ async function probePty(input: NativeAbiProbeInput) {
     terminal.onData(data => { output += data; settle(); });
     terminal.onExit(event => { code = event.exitCode; settle(); });
   });
+  input.trace?.('abi:node-pty:probe:done');
   return {
     version: packageVersion(input.require, 'node-pty'),
     binary: loadedBinary(input.require, process.platform === 'win32' ? /\/node-pty\/.*\/conpty\.node$/ : /\/node-pty\/.*\/pty\.node$/),
@@ -172,10 +183,13 @@ async function probePty(input: NativeAbiProbeInput) {
 }
 
 async function probeSharp(input: NativeAbiProbeInput) {
+  input.trace?.('abi:sharp:load:start');
   const sharp = input.require('sharp') as SharpModule;
+  input.trace?.('abi:sharp:load:done');
   const source = Buffer.from([255, 0, 0, 0, 0, 255]);
   const png = await sharp(source, { raw: { width: 2, height: 1, channels: 3 } }).flop().resize(4, 2, { kernel: 'nearest' }).png().toBuffer();
   const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true });
+  input.trace?.('abi:sharp:probe:done');
   return {
     version: packageVersion(input.require, 'sharp'),
     binary: loadedBinary(input.require, /\/@img\/sharp-[^/]+\/lib\/sharp-[^/]+\.node$/),

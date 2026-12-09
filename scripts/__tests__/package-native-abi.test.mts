@@ -445,3 +445,25 @@ test('packaged smoke forwards the native ABI request and fails when the app omit
     await assert.rejects(readFile(output), { code: 'ENOENT' });
   });
 });
+
+test('Desktop ABI runner prints the trace even if the smoke child is killed without output', { skip: process.platform === 'win32' && 'POSIX shell stands in for the packaged app' }, async () => {
+  await withTemp(async dir => {
+    const layout = packagedDesktopLayout(process.platform, 'Cindy Preview');
+    const executable = path.join(dir, ...layout.executable.split('/'));
+    await mkdir(path.dirname(executable), { recursive: true });
+    await writeFile(executable, [
+      '#!/bin/sh',
+      'printf "2026-01-01T00:00:00.000Z app:ready\n" >> "$CINDY_NATIVE_ABI_SMOKE_TRACE"',
+      'kill -KILL "$$"',
+    ].join('\n'));
+    await chmod(executable, 0o755);
+    const runner = fileURLToPath(new URL('../../apps/desktop/scripts/package-native-abi.mts', import.meta.url));
+    const run = spawnSync(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e',
+      'const [dir, runner] = process.argv.slice(1); await (await import(runner)).runDesktopProbe(dir, "Cindy Preview", dir, process.env);',
+      dir, runner], { encoding: 'utf8' });
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, /Desktop smoke trace:[\s\S]*runner:launch:start[\s\S]*smoke:child-spawned/);
+    assert.match(run.stderr, /2026-01-01T00:00:00\.000Z app:ready/);
+    assert.match(run.stderr, /smoke:child-exited[\s\S]*runner:launch:done status=1[\s\S]*Desktop smoke failed/);
+  });
+});
