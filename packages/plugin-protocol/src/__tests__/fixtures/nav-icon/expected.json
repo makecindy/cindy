@@ -45,6 +45,21 @@
       "stop-color=\"#abcdef\"",
       "stop-opacity=\".8\"",
       "url(#g)"
+    ],
+    "warningCodes": [
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#abcdef",
+        "scheme": "light",
+        "source": "<stop offset=\"0\"> 的 stop-color"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 80%",
+      "1.32:1"
     ]
   },
   "no-graphics.svg": {
@@ -398,11 +413,60 @@
       "stop-color:#767676;stop-color:oklch(.6 .1 200)",
       "stop-color:#fff!important;stop-color:#767676!important;stop-color:not-a-color!important;stop-opacity:1!important;stop-opacity:0!important;stop-opacity:invalid!important"
     ],
-    "warnings": []
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<stop offset=\"0\"> 的 stop-color"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<stop offset=\".2\"> 的 stop-color"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 80%",
+      "有效不透明度为 75%",
+      "2.82:1",
+      "2.61:1",
+      "2.96:1",
+      "2.76:1"
+    ]
   },
   "gradient-inline-all.svg": {
     "ok": true,
-    "unchanged": true
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<stop offset=\"0\"> 的 style 中的 stop-color"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 50%",
+      "1.83:1",
+      "1.91:1"
+    ]
   },
   "quoted-style.svg": {
     "ok": true,
@@ -420,6 +484,112 @@
     ]
   },
   "gradient-attribute-selector.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warnings": []
+  },
+  "opacity-fill.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#3b82f6",
+        "scheme": "light",
+        "source": "<rect> 的 fill"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 1%",
+      "1.01:1",
+      "几乎看不见"
+    ]
+  },
+  "opacity-group.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "rgba(59,130,246,.8)",
+        "scheme": "light",
+        "source": "<path> 的 stroke"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 2.5%",
+      "1.03:1"
+    ]
+  },
+  "opacity-gradient.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME",
+      "NAV_ICON_LOW_CONTRAST",
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_NO_DARK_SCHEME"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<stop offset=\"0\"> 的 stop-color"
+      },
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#767676",
+        "scheme": "light",
+        "source": "<stop offset=\"1\"> 的 stop-color"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 10%",
+      "有效不透明度为 20%",
+      "1.12:1",
+      "1.25:1"
+    ],
+    "contains": [
+      "stop-opacity=\".1\"",
+      "stop-opacity=\"20%\""
+    ]
+  },
+  "opacity-css.svg": {
+    "ok": true,
+    "unchanged": true,
+    "warningCodes": [
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#3b82f6",
+        "scheme": "light",
+        "source": "样式规则 .fill 的 fill"
+      }
+    ],
+    "messagesContain": [
+      "有效不透明度为 5%",
+      "1.05:1"
+    ]
+  },
+  "opacity-sufficient.svg": {
     "ok": true,
     "unchanged": true,
     "warnings": []

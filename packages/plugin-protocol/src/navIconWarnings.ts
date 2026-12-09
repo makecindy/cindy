@@ -14,7 +14,7 @@ const opacities = new Set(['opacity', 'fill-opacity', 'stroke-opacity', 'stop-op
 const unpainted = new Set(['mask', 'clippath', 'filter']);
 const shapes = new Set(['path', 'circle', 'rect', 'ellipse', 'polyline', 'polygon', 'text', 'tspan', 'line']);
 type Declared = { value: string; source: string };
-type Finding = { color: string; ratio: number; scheme: Scheme; source: string; origin: 'explicit' | 'currentColor' | 'default'; prop: string; text: boolean };
+type Finding = { color: string; ratio: number; scheme: Scheme; source: string; origin: 'explicit' | 'currentColor' | 'default'; prop: string; text: boolean; opacity: number };
 const contextualColor = new Set(('currentcolor accentcolor accentcolortext activetext buttonborder buttonface buttontext canvas canvastext field fieldtext graytext highlight highlighttext linktext mark marktext selecteditem selecteditemtext visitedtext activeborder activecaption appworkspace background buttonhighlight buttonshadow captiontext inactiveborder inactivecaption inactivecaptiontext infobackground infotext menu menutext scrollbar threeddarkshadow threedface threedhighlight threedlightshadow threedshadow window windowframe windowtext').split(' '));
 const cssWide = new Set(['inherit', 'initial', 'unset', 'revert', 'revert-layer']);
 
@@ -98,7 +98,8 @@ function readRules(elements: Element[]) {
         const schemes = (['light', 'dark'] as const).filter(scheme => conditions.every(condition => mediaScheme(condition) === scheme));
         if (!schemes.length) return;
         hasDark ||= schemes.length === 1 && schemes[0] === 'dark';
-        const prop = isStopPaint(decl.prop.toLowerCase()) ? decl.prop.toLowerCase() : decl.prop;
+        const lower = decl.prop.toLowerCase();
+        const prop = isStopPaint(lower) || opacities.has(lower) ? lower : decl.prop;
         if (isStopPaint(prop) && stopPaintValueKind(prop, decl.value) === 'invalid') return;
         if (paints.has(prop) || opacities.has(prop) || prop.startsWith('--')) {
           rules.push({ selectors: rule.selectors, schemes, unconditional: !conditions.length, prop, value: decl.value, important: !!decl.important });
@@ -116,23 +117,32 @@ function describe(el: Element) {
   return '<' + el.tagName + (id ? ` id="${id}"` : cls ? ` class="${cls}"` : offset ? ` offset="${offset}"` : '') + '>';
 }
 
-function isZero(value: string | undefined) {
-  if (value === undefined) return false;
-  const n = parseFloat(value);
-  return Number.isFinite(n) && n <= 0;
+function resolveVariable(value: string, computed: Map<string, Declared>) {
+  const variable = value.match(/^var\(\s*(--[\w-]+)\s*\)$/);
+  return variable ? computed.get(variable[1])?.value ?? value : value;
 }
 
-function measure(value: string, scheme: Scheme) {
+function opacityValue(computed: Map<string, Declared>, prop: string) {
+  const value = computed.get(prop)?.value;
+  if (value === undefined) return 1;
+  const resolved = resolveVariable(value, computed).trim();
+  if (!/^[+-]?(?:\d*\.\d+|\d+\.?\d*)(?:e[+-]?\d+)?%?$/i.test(resolved)) return 1;
+  const n = parseFloat(resolved) / (resolved.endsWith('%') ? 100 : 1);
+  return Math.min(1, Math.max(0, n));
+}
+
+function measure(value: string, scheme: Scheme, opacity: number) {
   const paint = color(value);
   if (!paint) return;
   const fg = paint.rgb();
-  if (!(fg.opacity > 0)) return;
+  const effectiveOpacity = Math.min(1, fg.opacity) * opacity;
+  if (!(effectiveOpacity > 0)) return;
   const bg = rgb(backgrounds[scheme]);
-  const blend = (channel: 'r' | 'g' | 'b') => fg[channel] * fg.opacity + bg[channel] * (1 - fg.opacity);
+  const blend = (channel: 'r' | 'g' | 'b') => fg[channel] * effectiveOpacity + bg[channel] * (1 - effectiveOpacity);
   const a = luminance([blend('r'), blend('g'), blend('b')]);
   const b = luminance([bg.r, bg.g, bg.b]);
   const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-  return ratio < 3 && Number.isFinite(ratio) ? ratio : undefined;
+  return ratio < 3 && Number.isFinite(ratio) ? { ratio, opacity: effectiveOpacity } : undefined;
 }
 
 export function navIconWarnings(elements: Element[], file: string, changes: Set<string>, mayMaterializeStopPaint: boolean) {
@@ -141,6 +151,7 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
   for (const scheme of ['light', 'dark'] as const) {
     const inherited = new Map<Element, Map<string, Declared>>();
     const hidden = new Map<Element, boolean>();
+    const groupOpacity = new Map<Element, number>();
     for (const el of elements) {
       const parent = el.parentNode as Element;
       const computed = new Map(inherited.get(parent));
@@ -165,7 +176,8 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
         try {
           postcss.parse(style).each(decl => {
             if (decl.type !== 'decl') return;
-            const prop = isStopPaint(decl.prop.toLowerCase()) ? decl.prop.toLowerCase() : decl.prop;
+            const lower = decl.prop.toLowerCase();
+            const prop = isStopPaint(lower) || opacities.has(lower) ? lower : decl.prop;
             if (isStopPaint(prop) && stopPaintValueKind(prop, decl.value) === 'invalid') return;
             const priority = 1000 + (decl.important ? 10000 : 0);
             if (priority < (priorities.get(prop) ?? -1)) return;
@@ -175,7 +187,9 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
         } catch { }
       }
       inherited.set(el, computed);
-      const skip = !!hidden.get(parent) || unpainted.has(el.tagName.toLowerCase()) || isZero(computed.get('opacity')?.value);
+      const opacity = (groupOpacity.get(parent) ?? 1) * opacityValue(computed, 'opacity');
+      groupOpacity.set(el, opacity);
+      const skip = !!hidden.get(parent) || unpainted.has(el.tagName.toLowerCase()) || opacity === 0;
       hidden.set(el, skip);
       if (mayMaterializeStopPaint && el.tagName === 'stop' && scheme === 'light' && defaultStopPaint && !style) {
         const paint = computed.get('stop-color')!.value;
@@ -190,25 +204,25 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
       else if (shapes.has(el.tagName)) props = el.tagName === 'line' ? ['stroke'] : ['stroke', 'fill'];
       else continue;
       for (const prop of props) {
-        if (isZero(computed.get(prop === 'stop-color' ? 'stop-opacity' : prop + '-opacity')?.value)) continue;
+        const paintOpacity = opacity * opacityValue(computed, prop === 'stop-color' ? 'stop-opacity' : prop + '-opacity');
+        if (paintOpacity === 0) continue;
         const declared = computed.get(prop);
         let finding: Pick<Finding, 'color' | 'source' | 'origin'>;
         if (!declared) {
           if (prop === 'stroke') continue;
           finding = { color: '#000000', source: `${describe(el)} 的 ${prop}`, origin: 'default' };
         } else {
-          let value = declared.value;
-          const variable = value.match(/^var\(\s*(--[\w-]+)\s*\)$/);
-          if (variable) value = computed.get(variable[1])?.value ?? value;
+          const value = resolveVariable(declared.value, computed);
           if (value.toLowerCase() === 'currentcolor') {
             const current = computed.get('color');
             finding = current ? { color: current.value, source: current.source, origin: 'explicit' } : { color: '#000000', source: declared.source, origin: 'currentColor' };
           } else finding = { color: value, source: declared.source, origin: 'explicit' };
         }
-        const ratio = measure(finding.color, scheme);
-        if (ratio === undefined) continue;
+        const measurement = measure(finding.color, scheme, paintOpacity);
+        if (!measurement) continue;
         const key = [scheme, finding.origin, finding.origin === 'explicit' ? finding.color.toLowerCase() : '', finding.source].join('\n');
-        if (!findings.has(key)) findings.set(key, { ...finding, ratio, scheme, prop, text: el.tagName === 'text' || el.tagName === 'tspan' });
+        const previous = findings.get(key);
+        if (!previous || measurement.ratio < previous.ratio) findings.set(key, { ...finding, ...measurement, scheme, prop, text: el.tagName === 'text' || el.tagName === 'tspan' });
       }
     }
   }
@@ -216,10 +230,10 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
   const undarkened = [...findings.values()].filter(f => !hasDark && f.scheme === 'dark' && f.origin === 'explicit');
   if (undarkened.length) {
     const props = [...new Set(undarkened.map(f => f.prop))].map(prop => `${prop}: #e5e7eb;`).join(' ');
-    const items = undarkened.map(f => `${f.source} 为 ${f.color}，在深色侧栏背景 ${backgrounds.dark} 上的对比度只有 ${f.ratio.toFixed(2)}:1，${visibility(f.ratio)}`);
+    const items = undarkened.map(f => `${f.source} 为 ${f.color}，${opacityDescription(f.opacity)}在深色侧栏背景 ${backgrounds.dark} 上的对比度只有 ${f.ratio.toFixed(2)}:1，${visibility(f.ratio)}`);
     warnings.push({
       code: 'NAV_ICON_NO_DARK_SCHEME', file,
-      message: `${file} 没有设置深色配色，深色模式会沿用浅色配色：${items.join('；')}。给这些图形加上 class="nav-mark"，再在 SVG 的 <style> 中加入：@media (prefers-color-scheme: dark) { .nav-mark { ${props} } }，换成的颜色与深色背景的对比度至少要达到 3:1。`,
+      message: `${file} 没有设置深色配色，深色模式会沿用浅色配色：${items.join('；')}。给这些图形加上 class="nav-mark"，再在 SVG 的 <style> 中加入：@media (prefers-color-scheme: dark) { .nav-mark { ${props} } }，换成的颜色与深色背景的对比度至少要达到 3:1。${undarkened.some(f => f.opacity < 1) ? '也可以提高有效不透明度，避免图形过淡。' : ''}`,
     });
   }
   for (const f of findings.values()) {
@@ -235,21 +249,28 @@ function visibility(ratio: number) {
   return ratio < 1.5 ? '几乎看不见' : '可能看不清';
 }
 
+function opacityDescription(opacity: number) {
+  if (opacity >= 1) return '';
+  const percent = opacity * 100;
+  return `有效不透明度为 ${percent < .01 ? '<0.01' : Number(percent.toFixed(2))}%，`;
+}
+
 function contrastMessage(f: Finding, file: string) {
   const mode = f.scheme === 'dark' ? '深色' : '浅色';
-  const contrast = `在${mode}侧栏背景 ${backgrounds[f.scheme]} 上的对比度只有 ${f.ratio.toFixed(2)}:1，${mode}模式下${visibility(f.ratio)}`;
+  const contrast = `${opacityDescription(f.opacity)}在${mode}侧栏背景 ${backgrounds[f.scheme]} 上的对比度只有 ${f.ratio.toFixed(2)}:1，${mode}模式下${visibility(f.ratio)}`;
   const darkFix = '在 <style> 的 @media (prefers-color-scheme: dark) 规则里为深色模式配一个更亮的颜色';
+  const opacityHint = f.opacity < 1 ? '也可以提高有效不透明度，避免图形过淡。' : '';
   if (f.origin === 'currentColor') {
-    return `${file} 中 ${f.source} 写的是 currentColor。导航图标按图片显示，currentColor 不会跟随 Cindy 的文字颜色，固定为黑色 #000000，${contrast}。请改用具体颜色，并${darkFix}。`;
+    return `${file} 中 ${f.source} 写的是 currentColor。导航图标按图片显示，currentColor 不会跟随 Cindy 的文字颜色，固定为黑色 #000000，${contrast}。请改用具体颜色，并${darkFix}。${opacityHint}`;
   }
   if (f.origin === 'default') {
     const shapeHint = f.prop === 'fill' && !f.text ? '如果这个图形只是线条，请加上 fill="none"；否则' : '';
-    return `${file} 中 ${f.source} 没有设置，默认是黑色 #000000，${contrast}。${shapeHint}请写明颜色，并${darkFix}。`;
+    return `${file} 中 ${f.source} 没有设置，默认是黑色 #000000，${contrast}。${shapeHint}请写明颜色，并${darkFix}。${opacityHint}`;
   }
   const adjustment = f.scheme === 'dark'
     ? '请在 <style> 的 @media (prefers-color-scheme: dark) 规则里把它换成更亮的颜色'
     : '请把 SVG 默认配色里的这个颜色换成更暗的颜色';
-  return `${file} 中 ${f.source} 为 ${f.color}，${contrast}。${adjustment}，对比度至少要达到 3:1。`;
+  return `${file} 中 ${f.source} 为 ${f.color}，${contrast}。${adjustment}，对比度至少要达到 3:1。${opacityHint}`;
 }
 
 type AnimationLists = { names?: (string | undefined)[]; durations?: number[]; counts?: number[] };
