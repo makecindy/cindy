@@ -4461,6 +4461,10 @@ function hasRoutedRecoveryPendingCard(messages: ChatMessage[]): boolean {
   );
 }
 
+function trackQueueSnapshot(remote: boolean): boolean {
+  return remote || globalThis.window?.electronAPI?.hostClientMode === true;
+}
+
 function applyInputProjection(
   projection: AgentInputProjection,
   opts: { supersedeQueries?: boolean } = {},
@@ -4479,7 +4483,7 @@ function applyInputProjection(
       return;
     }
   }
-  const snapshot = isRemoteSessionSticky(projection.sessionId) ? projection.queueSnapshot : undefined;
+  const snapshot = trackQueueSnapshot(isRemoteSessionSticky(projection.sessionId)) ? projection.queueSnapshot : undefined;
   const previous = sessions.get(projection.sessionId)?.remoteQueueSnapshot;
   if (snapshot && previous?.host === snapshot.host && previous.sequence >= snapshot.sequence) return;
   if (snapshot && previous && previous.host !== snapshot.host && opts.supersedeQueries !== false) {
@@ -10541,7 +10545,7 @@ function applyInputProjectionOperationResponse(
     return false;
   }
   const previous = sessions.get(sessionId)?.remoteQueueSnapshot;
-  if (operation.origin && previous && projection.queueSnapshot) {
+  if (trackQueueSnapshot(Boolean(operation.origin)) && previous && projection.queueSnapshot) {
     if (previous.host !== projection.queueSnapshot.host) {
       void requestInputProjection(sessionId, operation.origin, undefined, projection.queueSnapshot.host).catch(() => undefined);
       return false;
@@ -10572,10 +10576,10 @@ function supersedeInputProjectionOnTerminalEvent(
 
 function runInputProjectionOperation(
   sessionId: string,
-  invoke: (input: RoutableMaker['input']) => Promise<AgentInputProjection>,
+  invoke: (input: RoutableMaker['input'], operation: InputProjectionOperation) => Promise<AgentInputProjection>,
 ): Promise<{ applied: boolean; projection: AgentInputProjection }> {
   const operation = beginInputProjectionOperation(sessionId);
-  return invoke(operation.api.input).then((projection) => ({
+  return invoke(operation.api.input, operation).then((projection) => ({
     applied: applyInputProjectionOperationResponse(sessionId, operation, projection),
     projection,
   }));
@@ -13607,11 +13611,15 @@ function setQueueHold(sessionId: string, clientId: string | null): void {
 function moveQueueItem(sessionId: string, clientId: string, targetIndex: number): void {
   if (!sessionId || !clientId) return;
   const boundaryOpts = getRemoteInputClearBoundaryOpts(sessionId);
-  runInputProjectionOperation(sessionId, (input) =>
-    boundaryOpts
+  runInputProjectionOperation(sessionId, (input, operation) => {
+    if (!operation.origin && window.electronAPI?.hostClientMode) {
+      const { dataOwnerId, generation } = operation.dataOwner;
+      return input.move(sessionId, clientId, targetIndex, boundaryOpts, { dataOwnerId, ownerGeneration: generation });
+    }
+    return boundaryOpts
       ? input.move(sessionId, clientId, targetIndex, boundaryOpts)
-      : input.move(sessionId, clientId, targetIndex),
-  ).catch((err) => log.warn('moveQueueItem failed:', err));
+      : input.move(sessionId, clientId, targetIndex);
+  }).catch((err) => log.warn('moveQueueItem failed:', err));
 }
 
 function removeFromQueue(sessionId: string, clientId: string): void {

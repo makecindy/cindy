@@ -51,6 +51,7 @@ import { AUTO_REVIEW_DELEGATED_CONTINUATION, readAutoReviewUserText } from './au
 import type { createMessage as createDbMessage } from '../localDb/ipc/messages.js';
 import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import type { touchUserSendInDb } from '../localDb/ipc/sessions.js';
+import { isQueueEditConfirmation, sameEditDocument, type QueueEditConfirmation, type QueueEditHandle, type QueueEditHolder } from './queueEditConfirmation.js';
 import type { AgentInputQueueSnapshotItem, AgentInputQueueSnapshotState } from '../localDb/agentInputQueueSnapshots.js';
 import type { UnsentInput, UnsentInputMutation } from '@cindy/device-link';
 import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION } from '../maker-host/send-outcome.js';
@@ -533,6 +534,7 @@ export interface AgentInputCoordinatorDeps {
     items: AgentInputQueueSnapshotItem[],
     orcaReportsStopped?: boolean,
     queuePausedByUser?: boolean,
+    verifyEditCommit?: () => Promise<boolean>,
   ) => void | Promise<void>;
   loadClearBoundary?: (sessionId: string) => Promise<unknown>;
   loadQueueSnapshot?: (sessionId: string) => Promise<AgentInputQueuedMessage[] | AgentInputQueueSnapshotState>;
@@ -638,6 +640,7 @@ interface SessionInputState {
   executionPauseWriteHolders: number;
   interactionLocksPreservedOnStop: string[];
   queueEditLocks: string[];
+  pendingEdits: Map<string, { snapshot?: QueueEditConfirmation; restored?: boolean }>;
   queueAbortPending: boolean;
   activeTurn: ActiveTurn | null;
   providerContinuationCandidate?: { turn: ActiveTurn; sessionIdentity: object };
@@ -762,6 +765,7 @@ function createInitialInputState(
     executionPauseWriteHolders: 0,
     interactionLocksPreservedOnStop: [],
     queueEditLocks: [],
+    pendingEdits: new Map(),
     queueAbortPending: false,
     activeTurn: null,
     error: null,
@@ -1188,6 +1192,7 @@ export type DirectInputRecoveryReceipt = (() => void) & { confirm?: () => void }
 
 export class AgentInputCoordinator {
   private readonly projectionHost = crypto.randomUUID();
+  private readonly editLeases = new WeakMap<QueueEditHolder, string>();
   private projectionSequence = 0;
   private readonly terminalRecoveryOwners = new WeakMap<object, {
     instanceId: string; generation: number;
@@ -1722,7 +1727,6 @@ export class AgentInputCoordinator {
         dropped: staleClearItems.length,
       });
     }
-    this.restoredQueueSessions.add(sessionId);
     if (staleClearItems.length === 0) {
       this.lastQueueSnapshotJson.set(sessionId, JSON.stringify([items, savedOrcaReportsStopped, savedQueuePausedByUser]));
     } else {
@@ -1745,22 +1749,24 @@ export class AgentInputCoordinator {
     const restoredQueue: AgentInputQueuedMessage[] = [];
     let hasRestoredUnsent = false;
     for (const entry of restored as SnapshotQueueItem[]) {
-      const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, acceptedReplay, orcaBatchDispatch, ...item } = entry;
+      const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, acceptedReplay, orcaBatchDispatch, pendingEdit, ...item } = entry;
       if (ownedAttachmentReceipts?.length) this.deps.restoreQueueAttachments?.(sessionId, item.clientId, ownedAttachmentReceipts);
       if (generation) {
         hasRestoredUnsent = true;
         this.keepUnsentInput(sessionId, state, { generation, item });
       } else {
-        const queued = ownedAttachmentReceipts || acceptedReplay || orcaBatchDispatch || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
+        const queued = pendingEdit || ownedAttachmentReceipts || acceptedReplay || orcaBatchDispatch || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
         if (dispatchRefusal === REMOTE_COMPAT_QUEUE_REFUSAL) this.queuedRemoteCompatRefusals.add(queued);
         if (acceptedReplay) this.acceptedHistoryReplays.add(queued);
         if (queued.origin?.kind === 'orca' && (orcaBatchDispatch === 'preparing' || orcaBatchDispatch === 'unconfirmed')) {
           this.orcaBatchDispatch.set(queued, orcaBatchDispatch);
           if (orcaBatchDispatch === 'unconfirmed') this.restoredUnconfirmedBatch.add(queued);
         }
+        if (pendingEdit) state.pendingEdits.set(queued.clientId, { snapshot: pendingEdit, restored: true });
         restoredQueue.push(queued);
       }
     }
+    this.restoredQueueSessions.add(sessionId);
     if (state.queuedRoute) {
       for (const item of restoredQueue) {
         this.queuedRemoteCompatRefusals.delete(item);
@@ -1845,7 +1851,7 @@ export class AgentInputCoordinator {
       state.pendingCompacts.length > 0 ||
       state.queuePaused ||
       state.queueInteractionLocks.length > 0 ||
-      state.queueEditLocks.length > 0 ||
+      (state.queueEditLocks.length > 0 || state.pendingEdits.size > 0) ||
       state.recovery !== null ||
       this.deps.hasPendingCredentialSwitch?.(sessionId) === true ||
       this.isDispatchBoundaryBusy(sessionId, state)
@@ -2469,7 +2475,7 @@ export class AgentInputCoordinator {
       this.deps.hasPendingCredentialSwitch?.(sessionId) === true ||
       (state.activeTurn !== null && !isActiveTurnDispatched(state.activeTurn)) ||
       (opts.fromQueue &&
-        (state.queueEditLocks.includes(clientId) ||
+        (this.isQueueItemEditLocked(state, clientId) ||
           this.isHeldQueueRow(state, clientId) ||
           !state.pendingQueue.some((queued) => queued.clientId === clientId)))
     );
@@ -2526,6 +2532,7 @@ export class AgentInputCoordinator {
     const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
     assertSharedTaskQueueMutation(sharedTask, sessionId, 'input.send');
     const state = this.getState(sessionId);
+    if (opts?.removeFromQueue && state.pendingEdits.has(item.clientId)) return false;
     if (opts?.removeFromQueue === true && this.isHeldQueueRow(state, item.clientId)) {
       log.info('steer refused: queued message is paused', {
         sessionId,
@@ -4173,7 +4180,7 @@ export class AgentInputCoordinator {
     if (!trimmed) return this.getProjection(sessionId);
     const state = this.getState(sessionId);
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.edit', state.pendingQueue.find((item) => item.clientId === clientId));
-    if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
+    if (state.pendingEdits.has(clientId) || state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
     state.pendingQueue = state.pendingQueue.map((entry) => {
       if (entry.clientId !== clientId) return entry;
       const refsForUpdate = requireTrustedSnapshot && sessionRefs === undefined ? [] : sessionRefs;
@@ -4238,7 +4245,7 @@ export class AgentInputCoordinator {
       return { projection: this.getProjection(sessionId), updated: false };
     }
     const state = this.getState(sessionId);
-    if (state.steeringQueueClientIds.includes(clientId)) {
+    if (state.pendingEdits.has(clientId) || state.steeringQueueClientIds.includes(clientId)) {
       return { projection: this.getProjection(sessionId), updated: false };
     }
     const index = state.pendingQueue.findIndex((entry) => entry.clientId === clientId);
@@ -4328,7 +4335,7 @@ export class AgentInputCoordinator {
     if (clientIds.length < 2 || new Set(clientIds).size !== clientIds.length) {
       return { merged: false, projection: this.getProjection(sessionId) };
     }
-    if (clientIds.some((id) => state.steeringQueueClientIds.includes(id))) {
+    if (clientIds.some((id) => state.pendingEdits.has(id) || state.steeringQueueClientIds.includes(id))) {
       return { merged: false, projection: this.getProjection(sessionId) };
     }
     const firstIndex = state.pendingQueue.findIndex((item) => item.clientId === clientIds[0]);
@@ -4526,6 +4533,100 @@ export class AgentInputCoordinator {
     const state = this.getState(sessionId);
     this.scheduleDrain(sessionId, 'interaction-resolved');
     this.scheduleExternalTurnRetryIfNeeded(sessionId, state, 'interaction-resolved');
+  }
+
+  private isQueueItemEditLocked(state: SessionInputState, id: string): boolean {
+    return state.pendingEdits.has(id) || state.queueEditLocks.includes(id);
+  }
+
+  async acquirePendingEdit(sessionId: string, clientId: string, holder: QueueEditHolder,
+    expected?: { itemInstance: string; revision: number }): Promise<QueueEditHandle> {
+    const state = this.getState(sessionId);
+    const item = state.pendingQueue.find(row => row.clientId === clientId);
+    if (!item || !this.isQueueRestored(sessionId) || state.steeringQueueClientIds.includes(clientId)
+      || isSchedulerManagedInput(item) || isRemoteExecBackgroundWakeupClientId(clientId)) {
+      throw new Error('Queue item is unavailable for editing');
+    }
+    const entry = state.pendingEdits.get(clientId) ?? {};
+    const current = entry.snapshot;
+    const previous = current?.holders.find(h => sameEditDocument(h, holder));
+    if (expected && (expected.itemInstance !== current?.itemInstance || expected.revision !== (previous?.revision ?? current?.revision))) {
+      throw new Error('Queue edit is stale');
+    }
+    if (previous && entry.restored && !expected) throw new Error('Reconfirm the original queue item');
+    if (previous && (previous.acquisition !== holder.acquisition || previous.revision !== holder.revision)) {
+      throw new Error('Queue edit holder changed');
+    }
+    const acceptedHolder = previous ?? { ...holder };
+    const edit = {
+      itemInstance: current?.itemInstance ?? crypto.randomUUID(),
+      revision: current?.revision ?? 1,
+      holders: previous ? current!.holders : [...(current?.holders ?? []), acceptedHolder],
+    };
+    if ((!previous && edit.revision !== holder.revision) || !isQueueEditConfirmation(edit)) throw new Error('Invalid queue edit');
+    entry.snapshot = edit;
+    state.pendingEdits.set(clientId, entry);
+    this.emitProjection(sessionId);
+    await this.commitPendingEdit(sessionId, clientId, entry);
+    const lease = this.editLeases.get(acceptedHolder) ?? crypto.randomUUID();
+    this.editLeases.set(acceptedHolder, lease);
+    return { instance: this.projectionHost, lease, itemInstance: edit.itemInstance, holder: { ...acceptedHolder } };
+  }
+
+  async confirmPendingEdit(sessionId: string, clientId: string, handle: QueueEditHandle,
+    savedText: string | undefined): Promise<void> {
+    const state = this.getState(sessionId);
+    const entry = state.pendingEdits.get(clientId);
+    const edit = entry?.snapshot;
+    const holder = edit?.holders.find(h => sameEditDocument(h, handle.holder) && h.acquisition === handle.holder.acquisition);
+    if (!entry || !edit || !holder || !handle.lease || handle.lease !== this.editLeases.get(holder) || handle.instance !== this.projectionHost || handle.itemInstance !== edit.itemInstance
+      || (savedText !== undefined && holder.revision !== edit.revision)) throw new Error('Queue edit is stale');
+    const index = state.pendingQueue.findIndex(item => item.clientId === clientId);
+    const before = state.pendingQueue[index];
+    if (!before || state.steeringQueueClientIds.includes(clientId)) throw new Error('Queue edit was superseded');
+    let replacement: AgentInputQueuedMessage | undefined;
+    if (savedText !== undefined) {
+      if (!savedText.trim()) throw new Error('Edited queue text is empty');
+      replacement = updateQueuedMessageText(before, savedText);
+      this.deps.assertQueuedInputAdmissible?.(replacement);
+      state.pendingQueue[index] = this.preserveRestoredQueueProvenance(before, replacement);
+    }
+    const remaining = edit.holders.filter(h => h !== holder);
+    const revision = edit.revision + (replacement ? 1 : 0);
+    entry.snapshot = remaining.length ? { ...edit, revision, holders: remaining } : undefined;
+    try {
+      await this.commitPendingEdit(sessionId, clientId, entry);
+    } catch (error) {
+      if (state.pendingEdits.get(clientId) === entry) {
+        entry.snapshot = edit;
+        if (replacement) {
+          const replaced = state.pendingQueue.indexOf(replacement);
+          if (replaced >= 0) state.pendingQueue[replaced] = before;
+        }
+        this.maybePersistQueueSnapshot(sessionId);
+      }
+      throw error;
+    }
+    if (!entry.snapshot) state.pendingEdits.delete(clientId);
+    this.emit(sessionId);
+    this.scheduleDrain(sessionId, 'edit-confirmed');
+  }
+
+  private async commitPendingEdit(sessionId: string, clientId: string, entry: { snapshot?: QueueEditConfirmation }): Promise<void> {
+    if (!this.deps.persistQueueSnapshot || !this.deps.loadQueueSnapshot) throw new Error('Queue edit persistence unavailable');
+    const expected = entry.snapshot;
+    const load = this.deps.loadQueueSnapshot;
+    const verify = async () => {
+      const snapshot = await load(sessionId);
+      const saved = (Array.isArray(snapshot) ? snapshot : snapshot.items).find(row => row.clientId === clientId) as SnapshotQueueItem | undefined;
+      return !!saved && this.states.get(sessionId)?.pendingEdits.get(clientId) === entry
+        && entry.snapshot === expected && JSON.stringify(saved.pendingEdit) === JSON.stringify(expected);
+    };
+    this.lastQueueSnapshotJson.delete(sessionId);
+    await this.maybePersistQueueSnapshot(sessionId, verify);
+    if (this.states.get(sessionId)?.pendingEdits.get(clientId) !== entry || entry.snapshot !== expected) {
+      throw new Error('Queue edit superseded');
+    }
   }
 
   setEditLock(sessionId: string, clientId: string, locked: boolean): AgentInputProjection {
@@ -5217,6 +5318,12 @@ export class AgentInputCoordinator {
   }
 
   private emit(sessionId: string): void {
+    const state = this.states.get(sessionId);
+    if (state?.pendingEdits.size) {
+      for (const id of state.pendingEdits.keys()) {
+        if (!state.pendingQueue.some(item => item.clientId === id)) state.pendingEdits.delete(id);
+      }
+    }
     this.emitProjection(sessionId);
     this.maybePersistQueueSnapshot(sessionId);
   }
@@ -5232,7 +5339,7 @@ export class AgentInputCoordinator {
       && !queued.some(queuedItem => queuedItem.clientId === item.clientId));
     const snapshotItem = (item: AgentInputQueuedMessage): SnapshotQueueItem => {
       const { unsentGeneration: _generation, ownedAttachmentReceipts: _receipts,
-        dispatchRefusal: _refusal, acceptedReplay: _untrustedReplay, orcaBatchDispatch: _untrustedBatch, ...sanitized } = sanitizeQueuedMessageForPersistence(item) as SnapshotQueueItem;
+        pendingEdit: _untrustedEdit, dispatchRefusal: _refusal, acceptedReplay: _untrustedReplay, orcaBatchDispatch: _untrustedBatch, ...sanitized } = sanitizeQueuedMessageForPersistence(item) as SnapshotQueueItem;
       const receipts = item.files?.length || item.chatMessage.images?.length || item.chatMessage.files?.length
         ? this.deps.getQueueAttachmentReceipts?.(sessionId, item.clientId)
         : undefined;
@@ -5242,6 +5349,8 @@ export class AgentInputCoordinator {
       .filter((item) => !isSchedulerManagedInput(item) && !isRemoteExecBackgroundWakeupClientId(item.clientId))
       .map((item) => {
         const sanitized = snapshotItem(item);
+        const edit = state.pendingEdits.get(item.clientId)?.snapshot;
+        if (edit) sanitized.pendingEdit = edit;
         const batchDispatch = this.orcaBatchDispatch.get(item);
         if (batchDispatch) sanitized.orcaBatchDispatch = batchDispatch;
         if (sanitized.orcaReportDelivery && state.steeringQueueClientIds.includes(item.clientId)) {
@@ -5257,7 +5366,7 @@ export class AgentInputCoordinator {
       })));
   }
 
-  private maybePersistQueueSnapshot(sessionId: string): void {
+  private maybePersistQueueSnapshot(sessionId: string, verifyEditCommit?: () => Promise<boolean>): void | Promise<void> {
     if (!this.deps.persistQueueSnapshot) return;
     if (!this.restoredQueueSessions.has(sessionId)) return;
     const state = this.states.get(sessionId);
@@ -5268,7 +5377,9 @@ export class AgentInputCoordinator {
     const json = JSON.stringify([items, orcaReportsStopped, queuePausedByUser]);
     if (this.lastQueueSnapshotJson.get(sessionId) === json) return;
     this.lastQueueSnapshotJson.set(sessionId, json);
-    const result = queuePausedByUser
+    const result = verifyEditCommit
+      ? this.deps.persistQueueSnapshot(sessionId, items, orcaReportsStopped, queuePausedByUser, verifyEditCommit)
+      : queuePausedByUser
       ? this.deps.persistQueueSnapshot(sessionId, items, orcaReportsStopped, true)
       : orcaReportsStopped
         ? this.deps.persistQueueSnapshot(sessionId, items, true)
@@ -5280,6 +5391,7 @@ export class AgentInputCoordinator {
         }
       });
     }
+    return result;
   }
 
   private toProjection(sessionId: string, state: SessionInputState): AgentInputProjection {
@@ -5349,7 +5461,7 @@ export class AgentInputCoordinator {
       queuePaused: state.queuePaused,
       queueExpanded: state.queueExpanded,
       queueInteractionLocks: [...state.queueInteractionLocks],
-      queueEditLocks: [...state.queueEditLocks],
+      queueEditLocks: [...new Set([...state.queueEditLocks, ...state.pendingEdits.keys()])],
       queueAbortPending: state.queueAbortPending,
       error,
       ...(turnError && state.errorInstanceId ? { errorInstanceId: state.errorInstanceId } : {}),
@@ -5428,6 +5540,7 @@ export class AgentInputCoordinator {
     delete (projected as SnapshotQueueItem).unsentGeneration;
     delete (projected as SnapshotQueueItem).ownedAttachmentReceipts;
     delete (projected as SnapshotQueueItem).acceptedReplay;
+    delete (projected as SnapshotQueueItem).pendingEdit;
     delete (projected as SnapshotQueueItem).orcaBatchDispatch;
     Reflect.deleteProperty(projected, MCP_APP_MESSAGE_GUARD);
     Reflect.deleteProperty(projected, TASK_ACTION_INPUT_GUARD);
@@ -5782,7 +5895,7 @@ export class AgentInputCoordinator {
     if (this.getDrainableCompact(sessionId, state)) return 'compact-first';
     if (this.botRouteIdleWaits.get(head)?.() === false) return 'bot-route-busy';
     if (this.botCapabilityRefreshWaits.get(head)?.waiting) return 'bot-capability-refresh';
-    if (state.queueEditLocks.includes(head.clientId)) return 'edit-lock';
+    if (this.isQueueItemEditLocked(state, head.clientId)) return 'edit-lock';
     return null;
   }
 
@@ -5792,7 +5905,7 @@ export class AgentInputCoordinator {
     const replay = this.replayBatches.get(head);
     if (replay) {
       for (const [index, item] of state.pendingQueue.slice(1, 1 + replay.followers.length).entries()) {
-        if (item !== replay.followers[index] || item.held || state.queueEditLocks.includes(item.clientId)
+        if (item !== replay.followers[index] || item.held || this.isQueueItemEditLocked(state, item.clientId)
           || this.isPendingSessionInputExpired(item)) break;
         if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
         if (state.queuePaused && state.queuePausedByRestore && !this.restoredOrcaReports.has(item)) break;
@@ -5807,7 +5920,7 @@ export class AgentInputCoordinator {
       || this.remoteAccountFallbackUsed.has(item) || this.priorityInputs.has(item);
     if (!source || individuallyDispatched(head)) return targets;
     for (const item of state.pendingQueue.slice(1)) {
-      if (targets.length >= QUEUE_BATCH_MAX_ITEMS || item.held || state.queueEditLocks.includes(item.clientId)
+      if (targets.length >= QUEUE_BATCH_MAX_ITEMS || item.held || this.isQueueItemEditLocked(state, item.clientId)
         || this.isPendingSessionInputExpired(item)) break;
       if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
       if (individuallyDispatched(item)) break;
@@ -7724,7 +7837,7 @@ export class AgentInputCoordinator {
     const compact = state.pendingCompacts[0];
     const head = state.pendingQueue[0];
     const hasRunnableCompact = Boolean(compact && compact.waitForClientIds.length === 0);
-    const hasRunnableQueueHead = Boolean(head && !state.queueEditLocks.includes(head.clientId));
+    const hasRunnableQueueHead = Boolean(head && !this.isQueueItemEditLocked(state, head.clientId));
     if (!hasRunnableCompact && !hasRunnableQueueHead) return;
     if (state.activeTurn !== null) {
       if (state.sessionRunningRetryTimer) {

@@ -3211,6 +3211,7 @@ const hostAssemblyContext = createHostAssemblyContext({
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   },
   auxiliaryModels: hostAuxiliaryModels.ipc,
+  moveQueuedInput: (id, clientId, index, opts, check) => inputQueue.moveLocal(id, clientId, index, opts, check),
   backgroundTaskControl: { piSubagent: piSubagentControl, readSources: hostBackgroundTaskReadSources({
     maker: () => agentGraph?.maker, db: getDbClient, homeDir: os.homedir,
   }) },

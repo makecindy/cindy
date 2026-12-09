@@ -15,6 +15,7 @@ import { nextHostProjectionVersion } from './turn-error-receipts.ts';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createTurnExecutor } from './turn-executor.mjs';
 import { dismissHostErrorMessage } from './history.ts';
+import { prepareLocalQueueMove } from './queue-move.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
 import { hostCoordinatorDeps } from './coordinator-deps.ts';
@@ -352,20 +353,33 @@ export function createInputQueue(deps) {
       coordinator.setExecutionPaused(id, true);
       publish(coordinator.getProjection(id));
     }
-    function persist(id, snapshot, orcaReportsStopped = false, queuePausedByUser = false) {
+    function persist(id, snapshot, orcaReportsStopped = false, queuePausedByUser = false, verifyEditCommit = undefined) {
       const state = stateFor(id);
-      if (state.deleted || (closing && profileHold && !ownerStopping)) return state.writing;
+      if (state.deleted || (closing && profileHold && !ownerStopping)) {
+        if (verifyEditCommit) throw new Error('Edited queue is closing');
+        return state.writing;
+      }
       state.snapshot = snapshot;
       state.orcaReportsStopped = orcaReportsStopped;
       state.queuePausedByUser = queuePausedByUser;
-      const writing = state.writing.catch(() => {}).then(() => {
-        if (state.deleted) return;
+      const write = () => {
+        if (state.deleted) {
+          if (verifyEditCommit) throw new Error('Edited queue was deleted');
+          return;
+        }
         assertCurrent();
         return queuePausedByUser
           ? deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped, true)
           : orcaReportsStopped
             ? deps.persistQueueSnapshot?.(id, snapshot, true)
             : deps.persistQueueSnapshot?.(id, snapshot);
+      };
+      const writing = state.writing.catch(() => {}).then(async () => {
+        try { await write(); }
+        catch (error) {
+          if (!verifyEditCommit || !await verifyEditCommit()) throw error;
+          await write();
+        }
       });
       state.writing = writing;
       void writing.catch(error => persistenceFailed(id, error));
@@ -697,18 +711,19 @@ export function createInputQueue(deps) {
       return command(id, (state, admission) =>
         withSessionRouteLock(id, () => fn(state, admission, signal), signal));
     }
-    async function mutate(id, fn, boundary) {
-      return command(id, async state => {
+    async function mutate(id, fn, boundary, readAfterUnlock = false) {
+      return command(id, async (state, admission) => {
         refuseWhileHeld();
         if (boundary) assertControlBoundary(id, boundary);
         const pausedBeforeWrite = pauseForWrite(id);
         try {
-          const result = await fn();
+          const result = await fn(state, admission);
           await flushed(id);
-          return project(result);
+          if (!readAfterUnlock) return project(result);
         } finally {
           releaseWritePause(id, pausedBeforeWrite);
         }
+        return project(coordinator.getProjection(id));
       });
     }
     async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority) {
@@ -1726,6 +1741,33 @@ export function createInputQueue(deps) {
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, clientId, prepared.ownerId);
           }
         });
+      },
+      acquirePendingEdit(id, clientId, holder, expected) {
+        if (!deps.persistQueueSnapshot || !deps.loadQueueSnapshot) throw new Error('Queue edit persistence unavailable');
+        return command(id, () => {
+          refuseWhileHeld();
+          return coordinator.acquirePendingEdit(id, clientId, holder, expected);
+        });
+      },
+      confirmPendingEdit(id, clientId, handle, savedText) {
+        return command(id, () => {
+          refuseWhileHeld();
+          return coordinator.confirmPendingEdit(id, clientId, handle, savedText);
+        });
+      },
+      moveLocal(id, clientId, index, opts, check) {
+        const boundary = parseControlBoundary(id, opts);
+        return mutate(id, async (state, admission) => {
+          const recheck = () => {
+            check();
+            assertEditBoundary(id, boundary);
+            assertTaskAcceptsInput(id);
+            if (state.admission !== admission) throwIpcError('PRECONDITION_FAILED', 'Input superseded');
+          };
+          await prepareLocalQueueMove(id, deps.readSession, recheck);
+          recheck();
+          return coordinator.move(id, clientId, index);
+        }, boundary, true);
       },
       move: (id, clientId, index) => mutate(id, () => coordinator.move(id, clientId, index)),
       async setHold(id, clientId, options) {
