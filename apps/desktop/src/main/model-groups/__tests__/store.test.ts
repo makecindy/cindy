@@ -24,7 +24,7 @@ import {
 } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import { createModelGroupRuntime } from '../runtimeCore.js';
-import { readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from '../store.js';
+import { hasModelGroup, readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from '../store.js';
 
 const ROUTE = { id: 'r1', name: 'R', strategy: 'order' as const, candidates: [{ agentKind: 'codex' as const, providerId: 'a', model: 'gpt' }] };
 
@@ -58,6 +58,15 @@ afterEach(() => {
 });
 
 describe('model groups store', () => {
+  it('distinguishes an existing group from a deleted group without resolving its fallback model', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    writeModelGroupsConfig({ routes: [ROUTE] });
+    expect(hasModelGroup('r1')).toBe(true);
+    expect(hasModelGroup('missing')).toBe(false);
+    writeModelGroupsConfig({ routes: [] });
+    expect(hasModelGroup('r1')).toBe(false);
+  });
+
   it('reloads newly discovered local models after model catalog invalidation', async () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     let modelId = 'gpt-old';
