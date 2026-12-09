@@ -254,11 +254,12 @@ describe('computer-use IPC registration', () => {
       '      return;\n    }\n',
     );
     const registerClientDesktopCommands = vi.fn();
+    const registerFileBrowserTreeIpc = vi.fn();
     const run = (registerComputerUseIpc: () => void, consoleError = vi.fn()) =>
       compile<() => { runtimeAssembled: boolean; registered: boolean }>(
         `return () => {\n  let makerIpcsRegistered = false;\n  const runtimeAssembled = (() => {\n${branch}\n    return true;\n  })() === true;\n  return { runtimeAssembled, registered: makerIpcsRegistered };\n};`,
         {
-          hostClientMode: true, registerComputerUseIpc, registerClientDesktopCommands,
+          hostClientMode: true, registerComputerUseIpc, registerClientDesktopCommands, registerFileBrowserTreeIpc,
           ipcMain: {}, console: { error: consoleError },
         },
       )();

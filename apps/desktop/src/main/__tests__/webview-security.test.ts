@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { BrowserWindow, Session, WebContents } from 'electron';
-import { RSB_POPUP_SWIPE_ENABLE_CHANNEL } from '../../shared/navigationGestures';
+import {
+  GUEST_SCROLL_LIFECYCLE_CHANNEL,
+  RSB_POPUP_SWIPE_ENABLE_CHANNEL,
+} from '../../shared/navigationGestures';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const nativeSurfaceMocks = vi.hoisted(() => ({
@@ -274,7 +277,46 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
       expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
         command: 'app-shortcut', shortcutId: 'open-terminal',
       });
+      expect(guest.send).toHaveBeenCalledExactlyOnceWith(GUEST_SCROLL_LIFECYCLE_CHANNEL, {
+        type: 'interrupt',
+      });
     } finally {
+      storeSpy.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('interrupts guest swipe navigation when before-input-event forwards Alt+ArrowLeft back shortcut', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-back-shortcut-'));
+    const store = new AppShortcutStore({ platform: 'darwin', getFilePath: () => join(directory, 'keys.json') });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    const recording = vi.spyOn(appShortcuts, 'isAppShortcutRecordingActive').mockReturnValue(false);
+    try {
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+
+      const nonShortcutEvent = { preventDefault: vi.fn() };
+      guest.emit('before-input-event', nonShortcutEvent, {
+        type: 'keyDown', key: 'a', code: 'KeyA', meta: false, control: false, alt: false, shift: false,
+      });
+      expect(nonShortcutEvent.preventDefault).not.toHaveBeenCalled();
+      expect(guest.send).not.toHaveBeenCalled();
+
+      const backEvent = { preventDefault: vi.fn() };
+      guest.emit('before-input-event', backEvent, {
+        type: 'keyDown', key: 'ArrowLeft', code: 'ArrowLeft', meta: false, control: false, alt: true, shift: false,
+      });
+
+      expect(backEvent.preventDefault).toHaveBeenCalledOnce();
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'go-back',
+      });
+      expect(guest.send).toHaveBeenCalledExactlyOnceWith(GUEST_SCROLL_LIFECYCLE_CHANNEL, {
+        type: 'interrupt',
+      });
+    } finally {
+      recording.mockRestore();
       storeSpy.mockRestore();
       rmSync(directory, { recursive: true, force: true });
     }

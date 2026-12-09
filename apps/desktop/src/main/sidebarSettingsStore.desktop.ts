@@ -25,6 +25,7 @@ import type {
   SidebarMainViewHiddenWriteRequest,
 } from '../shared/sidebarSettings.js';
 export {
+  broadcastSidebarSettingsFromFile,
   commitHostSidebarHidden,
   inspectHostSidebarSettings,
   inspectSidebarSettings,

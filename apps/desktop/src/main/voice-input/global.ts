@@ -1,3 +1,4 @@
+import { notifyVoiceShortcutRegistrationChanged, withPendingVoiceShortcutCandidate } from './shortcutRegistrationEvents';
 import {
   app,
   BrowserWindow,
@@ -79,6 +80,8 @@ import {
 } from './overlayPlacement.js';
 import { voiceInputOverlayPositionStore } from './overlayPositionStore.js';
 import { voiceInputDataStore } from './VoiceInputDataStore.js';
+import { getAppShortcutStore } from '../app-shortcuts';
+import { findVoiceInputOverrideConflict } from '../../shared/appShortcuts';
 import { installWindowHiddenBroadcast } from '../windowHiddenBroadcast.js';
 import {
   resolveNativeVoiceActivation,
@@ -869,25 +872,40 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
   ipcMain.handle(
     'voice-input:settings:update-shortcut',
     async (_event, shortcut: VoiceInputShortcut | null | undefined): Promise<VoiceInputSettingsUpdateResult> => {
-      return queueShortcutMutation(async () => {
+      return queueShortcutMutation(async (): Promise<VoiceInputSettingsUpdateResult> => {
         const nextShortcut = shortcut ?? null;
-        if (process.platform === 'linux' && !supportsGlobalVoiceShortcut(process.platform, process.env)) {
-          if (nextShortcut && !supportsFocusedVoiceInputShortcut(nextShortcut)) {
-            return { ok: false, error: 'Choose a key combination or a function key for dictation in a Cindy input field.' };
+        if (nextShortcut && findVoiceInputOverrideConflict(nextShortcut, getAppShortcutStore().getOverrides())) {
+          return { ok: false, error: 'Voice input shortcut conflicts with a customized app shortcut.' };
+        }
+        return withPendingVoiceShortcutCandidate(nextShortcut, async (replaceCandidate) => {
+          if (process.platform === 'linux' && !supportsGlobalVoiceShortcut(process.platform, process.env)) {
+            if (nextShortcut && !supportsFocusedVoiceInputShortcut(nextShortcut)) {
+              return { ok: false, error: 'Choose a key combination or a function key for dictation in a Cindy input field.' };
+            }
+            return { ok: true, settings: voiceInputDataStore.updateSettings({ shortcut: nextShortcut }) };
           }
-          return { ok: true, settings: voiceInputDataStore.updateSettings({ shortcut: nextShortcut }) };
-        }
-        const registration = await setVoiceInputGlobalShortcut(nextShortcut);
-        if (!registration.ok && registration.errorCode !== 'permission') return registration;
-        if (!registration.ok) {
-          await setVoiceInputGlobalShortcut(null);
-        }
-        clearPendingShortcutRecoveryFailure();
-        return {
-          ok: true,
-          settings: voiceInputDataStore.updateSettings({ shortcut: nextShortcut }),
-          ...(registration.ok ? {} : { pendingInputMonitoring: true }),
-        };
+          const previousShortcut = registeredShortcut;
+          const registration = await setVoiceInputGlobalShortcut(nextShortcut);
+          if (!registration.ok && registration.errorCode !== 'permission') return registration;
+          if (!registration.ok) {
+            await setVoiceInputGlobalShortcut(null);
+          }
+          clearPendingShortcutRecoveryFailure();
+          let settings: VoiceInputSettings;
+          try {
+            settings = voiceInputDataStore.updateSettings({ shortcut: nextShortcut });
+          } catch (error) {
+            replaceCandidate(previousShortcut);
+            const restored = await setVoiceInputGlobalShortcut(previousShortcut);
+            if (!restored.ok) log.warn('voice shortcut rollback failed', { error: restored.error });
+            throw error;
+          }
+          return {
+            ok: true,
+            settings,
+            ...(registration.ok ? {} : { pendingInputMonitoring: true }),
+          };
+        });
       });
     },
   );
@@ -1286,6 +1304,18 @@ async function startWindowsNativeListener(
 }
 
 async function setVoiceInputGlobalShortcut(
+  shortcut: VoiceInputShortcut | null,
+): Promise<VoiceInputGlobalResult> {
+  const previousAccelerator = registeredAccelerator;
+  const previousNativeKey = registeredNativeShortcutKey;
+  const result = await applyVoiceInputGlobalShortcut(shortcut);
+  if (result.ok && (previousAccelerator !== registeredAccelerator || previousNativeKey !== registeredNativeShortcutKey)) {
+    notifyVoiceShortcutRegistrationChanged();
+  }
+  return result;
+}
+
+async function applyVoiceInputGlobalShortcut(
   shortcut: VoiceInputShortcut | null,
 ): Promise<VoiceInputGlobalResult> {
   if (DISABLE_GLOBAL_SHORTCUTS) return { ok: true };

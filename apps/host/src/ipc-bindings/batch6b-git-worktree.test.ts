@@ -116,6 +116,7 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
   const lifecycle = createHostWorktreeLifecycle(profile);
   const outcomes: string[] = [];
   const bindings = gitWorktreeIpcBindings({
+    assertWritable: () => { throw holdError('Synthetic hold'); }, profileHoldGeneration: () => 0,
     getWorktree: () => lifecycle,
     listWorktreeProvisioning: provisioning.listSnapshots,
     isOwnerCurrent: stamp => stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,

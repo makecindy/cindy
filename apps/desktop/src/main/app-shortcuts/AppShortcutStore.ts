@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { createLogger } from '../logger.js';
 import { inspectSettingsJson, isSettingsRecord } from '../maker-host/inspect-settings-json.js';
 import {
+  appShortcutOverridesOf,
   comboToElectronAccelerator,
   findAppShortcutConflict,
   getAppShortcutDefinition,
@@ -44,18 +46,33 @@ export interface AppShortcutStoreOptions {
   getFilePath: () => string;
   platform: string;
   linuxX11?: boolean;
+  osRelease?: string;
   onChanged?: (overrides: AppShortcutOverrides) => void;
+}
+
+function fileStamp(file: string): string | null {
+  try {
+    const stat = fs.statSync(file, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch {
+    return null;
+  }
 }
 
 export class AppShortcutStore {
   private overrides: AppShortcutOverrides | null = null;
+  private stamp: string | null = null;
   private readonly changeListeners = new Set<(overrides: AppShortcutOverrides) => void>();
 
   constructor(private readonly options: AppShortcutStoreOptions) {}
 
   private hostFile() {
     return createOverrideSettingsFile<Record<string, unknown>>({
-      filePath: this.options.getFilePath, defaults: {}, normalize: raw => ({ ...raw as Record<string, unknown> }),
+      filePath: this.options.getFilePath, defaults: {}, normalize: raw => {
+        const record = { ...raw as Record<string, unknown> };
+        if (appShortcutOverridesOf(record) !== record || !Object.keys(record).length) return record;
+        return { version: 1, overrides: normalizeAppShortcutOverrides(record, this.options.platform) };
+      },
       validateOverrides: raw => {
         if (raw.version !== undefined && raw.version !== 1) throw new Error('Invalid shortcut version');
         if (raw.overrides !== undefined && !isSettingsRecord(raw.overrides)) throw new Error('Invalid shortcuts');
@@ -79,7 +96,8 @@ export class AppShortcutStore {
         const reason = this.validateOverride(id, combo, current);
         if (reason) throw new Error(`Shortcut ${reason}`);
       }
-      return Object.keys(current).length ? { set: { version: 1, overrides: current } } : { clear: ['version', 'overrides'] };
+      if (this.restoredDefaultConflicts(current, editableIds).length) throw new Error('Shortcut conflict');
+      return { set: { version: 1, overrides: current } };
     }, options);
     this.overrides = normalizeAppShortcutOverrides(result.value.overrides, this.options.platform);
     const snapshot = { ...this.overrides };
@@ -98,21 +116,32 @@ export class AppShortcutStore {
     return inspectSettingsJson(this.options.getFilePath(), (raw) => {
       if (raw.version !== undefined && raw.version !== 1) throw new Error('unknown version');
       if (raw.overrides !== undefined && !isSettingsRecord(raw.overrides)) throw new Error('invalid overrides');
-      return normalizeAppShortcutOverrides(raw.overrides, this.options.platform);
+      return normalizeAppShortcutOverrides(appShortcutOverridesOf(raw), this.options.platform);
     }, 64 * 1024);
   }
 
   getOverrides(): AppShortcutOverrides {
+    if (fileStamp(this.options.getFilePath()) !== this.stamp) this.overrides = null;
     return { ...this.load() };
   }
 
+  async editLocked<T>(edit: () => T): Promise<T> {
+    const file = this.options.getFilePath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    return withCrossProcessLock(`${file}.lock`, { label: 'app-shortcuts-settings', waitMs: 12_000 }, async (lock) => {
+      if (!lock.held) throw new Error('app-shortcuts settings are busy in another process');
+      this.overrides = null;
+      return edit();
+    });
+  }
+
   getEffectiveCombos(id: AppShortcutId): AppShortcutCombo[] {
-    if (!isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11)) return [];
+    if (!isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11, this.options.osRelease)) return [];
     return this.getEffectiveMap().get(id) ?? [];
   }
 
   getEffectiveMap(yieldToCombos?: readonly AppShortcutCombo[]): Map<AppShortcutId, AppShortcutCombo[]> {
-    return getEffectiveAppShortcuts(this.load(), this.options.platform, yieldToCombos, this.options.linuxX11);
+    return getEffectiveAppShortcuts(this.load(), this.options.platform, yieldToCombos, this.options.linuxX11, this.options.osRelease);
   }
 
   setOverride(id: unknown, combo: unknown): AppShortcutOverrideRejection | null {
@@ -126,7 +155,7 @@ export class AppShortcutStore {
     if (!isAppShortcutId(id)) return 'unknown-id';
     const def = getAppShortcutDefinition(id);
     if (!def.rebindable) return 'not-rebindable';
-    if (!isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11)) return 'platform-unavailable';
+    if (!isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11, this.options.osRelease)) return 'platform-unavailable';
     if (combo === null) {
       return null;
     }
@@ -146,7 +175,7 @@ export class AppShortcutStore {
     if (def.scope === 'global' && !isGlobalAppShortcutComboUsable(normalized, this.options.platform)) {
       return 'global-unusable';
     }
-    if (findAppShortcutConflict(id, normalized, current, this.options.platform, this.options.linuxX11)) {
+    if (findAppShortcutConflict(id, normalized, current, this.options.platform, this.options.linuxX11, this.options.osRelease)) {
       return 'conflict';
     }
     return null;
@@ -158,13 +187,32 @@ export class AppShortcutStore {
     if (!(id in current)) return;
     const next = { ...current };
     delete next[id];
+    if (this.restoredDefaultConflicts(next, [id]).length) throw new Error('Shortcut conflict');
     this.replaceOverrides(next);
+  }
+
+  private restoredDefaultConflicts(overrides: AppShortcutOverrides, ids: readonly AppShortcutId[]): AppShortcutId[] {
+    const effective = getEffectiveAppShortcuts(overrides, this.options.platform, [], true);
+    return ids.filter(id => !Object.hasOwn(overrides, id) && (effective.get(id) ?? []).some(combo =>
+      findAppShortcutConflict(id, combo, overrides, this.options.platform, true) !== null,
+    ));
   }
 
   resetAll(): void {
     const current = this.load();
-    if (Object.keys(current).length === 0) return;
-    this.replaceOverrides({});
+    const next = { ...current };
+    const resetIds: AppShortcutId[] = [];
+    for (const id of Object.keys(current)) {
+      if (!isAppShortcutId(id) || !isAppShortcutAvailableOnPlatform(id, this.options.platform, this.options.linuxX11, this.options.osRelease)) continue;
+      delete next[id];
+      resetIds.push(id);
+    }
+    for (;;) {
+      const conflicts = this.restoredDefaultConflicts(next, resetIds);
+      if (!conflicts.length) break;
+      for (const id of conflicts) next[id] = current[id];
+    }
+    if (resetIds.some(id => !Object.hasOwn(next, id))) this.replaceOverrides(next);
   }
 
   portableSettings(): PortableOverrideSettings {
@@ -214,14 +262,10 @@ export class AppShortcutStore {
   private load(): AppShortcutOverrides {
     if (this.overrides) return this.overrides;
     const filePath = this.options.getFilePath();
+    this.stamp = fileStamp(filePath);
     try {
-      const raw = fs.readFileSync(filePath, 'utf-8');
-      const parsed = JSON.parse(raw) as unknown;
-      const overridesRaw =
-        parsed && typeof parsed === 'object'
-          ? (parsed as { overrides?: unknown }).overrides
-          : undefined;
-      this.overrides = normalizeAppShortcutOverrides(overridesRaw, this.options.platform);
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
+      this.overrides = normalizeAppShortcutOverrides(appShortcutOverridesOf(parsed), this.options.platform);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         log.warn('app shortcut overrides read failed, using defaults', {
@@ -252,6 +296,7 @@ export class AppShortcutStore {
         'utf-8',
       );
       fs.renameSync(tmp, filePath);
+      this.stamp = fileStamp(filePath);
     } catch (error) {
       log.warn('app shortcut overrides write failed', {
         error: error instanceof Error ? error.message : String(error),

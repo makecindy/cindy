@@ -3,10 +3,13 @@ import { validateCspDomains } from './appCsp.js';
 import { parseGhostHostUi, parseStoredGhostHostUi, type GhostHostUi } from './hostUi.js';
 import { GHOST_TOOLS_MAX } from './internal/toolsLimit.js';
 export const PLUGIN_UI_MIN_CINDY_VERSION = '0.1.122-beta';
+export type GhostUiBrowserFeature = 'worker' | 'wasm';
 export interface GhostUiResource {
   uri: string;
   file: string;
+  assetRoot?: string;
   csp?: { connectDomains?: string[]; resourceDomains?: string[]; frameDomains?: string[]; baseUriDomains?: string[] };
+  browserFeatures?: GhostUiBrowserFeature[];
   prefersBorder?: boolean;
   hostFullscreenButton?: boolean;
   initialHeight?: number;
@@ -51,10 +54,26 @@ export function parseGhostUi(
         (resource.prefersBorder !== undefined && typeof resource.prefersBorder !== 'boolean') ||
         (resource.hostFullscreenButton !== undefined && typeof resource.hostFullscreenButton !== 'boolean') ||
         (resource.domain !== undefined && typeof resource.domain !== 'string')) return null;
+    if (resource.assetRoot !== undefined && (typeof resource.assetRoot !== 'string' ||
+        !isSafeGhostRelativePath(resource.assetRoot) || !resource.file.startsWith(resource.assetRoot + '/') ||
+        resource.assetRoot.split('/').some(segment => segment.endsWith('.')))) {
+      if (source === 'package') return null;
+      if (resources === raw.resources) resources = raw.resources.slice();
+      const { assetRoot: _ignored, ...page } = resource;
+      resources[index] = page;
+    }
     if (invalidInitialHeight(resource.initialHeight)) {
       if (source === 'package') return null;
       if (resources === raw.resources) resources = raw.resources.slice();
-      const { initialHeight: _ignored, ...page } = resource;
+      const { initialHeight: _ignored, ...page } = resources[index];
+      resources[index] = page;
+    }
+    const features = resource.browserFeatures;
+    if (features !== undefined && (!Array.isArray(features) || features.length > 2 ||
+        features.some(feature => feature !== 'worker' && feature !== 'wasm') || new Set(features).size !== features.length)) {
+      if (source === 'package') return null;
+      if (resources === raw.resources) resources = raw.resources.slice();
+      const { browserFeatures: _ignored, ...page } = resources[index];
       resources[index] = page;
     }
     uris.add(resource.uri);

@@ -1024,6 +1024,13 @@ function formatReference(
   }
   if (reference.kind === 'bot') {
     const snapshot = reference.hostSnapshot;
+    const contactAction = !sendToSession
+      ? 'This task cannot send messages to this buddy. If the user asks for contact, explain that delivery is unavailable in this task.'
+      : !snapshot?.mainSessionId || snapshot.availability === 'unavailable'
+        ? 'This buddy cannot be contacted from the current Host status. If the user asks for contact, explain the unavailable or unresolved main chat; do not invent a recipient or claim delivery.'
+        : snapshot.mainSessionId.includes('::') && !sendToSession.supportsRemote
+          ? 'This task cannot send messages to this buddy on another computer. If the user asks for contact, explain that cross-computer delivery is unavailable.'
+          : `If the user asks to contact this buddy, ${formatSendToSessionCall(snapshot.mainSessionId, sendToSession)} once for its main chat, with a message composed for the user's request.`;
     return [
       '[Referenced Cindy Bot]',
       `Name: ${quotedMetadata(oneLine(reference.name))}`,
@@ -1038,7 +1045,7 @@ function formatReference(
         : [
             "Host status: not refreshed. Do not invent availability or activity.",
           ]),
-      `Action: infer intent from the surrounding request. Answer status questions from Host status without sending a new message. To contact this buddy, call send_to_session once with ${snapshot?.mainSessionId ? `target_session_id ${quotedMetadata(snapshot.mainSessionId)} (its main chat)` : 'the session_id that list_agents returns for this Bot ID'}.`,
+      `Action: infer intent from the surrounding request. Answer status questions from Host status without sending a new message. ${contactAction}`,
       "Boundary: Do not blindly forward the surrounding user text. A buddy message only confirms delivery, not that any work is done.",
       '[/Referenced Cindy Bot]',
     ].join('\n');

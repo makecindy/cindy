@@ -1,4 +1,11 @@
 import Database from 'better-sqlite3';
+import { createDbClient } from '../../localDb/client/DbClient.js';
+import { writeMessageRow } from '../../localDb/messageWrite.js';
+import { botProfiles, botRuntimeSnapshots, botSessionLinks } from '../../localDb/schema.js';
+import { hydrateQueuedAgentReferences } from '../agentInputReferences.js';
+import { buildMakerUserMessage } from '../../../shared/agentInputQueue.js';
+import { buildBotReferenceHref } from '@cindy/maker-shared/agent-input-projection';
+import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
@@ -8,6 +15,8 @@ import { readAutoReviewHistoryPage } from '../../localDb/agentHandoffHistory.js'
 import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
 import * as imPorts from '../../im/shared/runtimePorts.js';
 import { createHash } from 'node:crypto';
+import { createNativeHistoryRelocator } from '../../remote-agent/controller/relocateNativeHistory';
+import type { NativeHistoryCommand } from '../../remote-agent/nativeHistoryTransfer';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
 import { createBlobStore } from '../../cindy-media/blobStore.js';
@@ -55,7 +64,7 @@ import {
 } from '@cindy/maker-shared/interaction';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
-import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute } from '@cindy/maker-shared/message-source';
+import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute, VOICE_DICTATION_INPUT_NOTE } from '@cindy/maker-shared/message-source';
 import { describe, expect, it, vi } from 'vitest';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
@@ -79,7 +88,8 @@ import type { MakerSessionCreateOpts } from '../sessionRequest';
 import { CredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
 import path from 'node:path';
 import os from 'node:os';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import * as ownerContext from '../../ownerContext.js';
 import ts from 'typescript';
 import { createWorkingDirectoryRecovery } from '../workingDirectoryRecovery';
 import { createPreflightHarness, filesystemError } from './helpers/workingDirectoryPreflightHarness';
@@ -565,6 +575,131 @@ function createDeps(overrides: Partial<MakerSendTransactionDeps> = {}, session =
   };
   return { deps, session };
 }
+
+it.each(['pi', 'codex', 'claude-code', 'unavailable', 'disabled'])('projects queued buddy references after lazy startup (%s)', async kind => {
+  const { deps, session } = createDeps();
+  const hint = kind === 'unavailable' ? undefined : { agentKind: kind === 'disabled' ? 'pi' as const : kind as 'pi' | 'codex' | 'claude-code', supportsRemote: false };
+  Object.assign(session, { agentKind: hint?.agentKind ?? 'codex', sendToSessionHint: hint });
+  let started = false;
+  deps.getSession = vi.fn(() => started ? session : undefined);
+  deps.bootstrapSession = vi.fn(async () => {
+    started = true;
+    return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+  });
+  const accepted = vi.fn();
+  const transaction = createMakerSendTransaction(deps);
+  const queue = new AgentInputCoordinator({
+    sendToAgent: async (id, msg, opts, sendOpts) =>
+      (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
+    sendToSessionHint: () => started ? hint : undefined,
+    isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => session.agentKind,
+    getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+    steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), onAcceptedQueuedMessage: accepted,
+  });
+  const href = buildBotReferenceHref('fixture-buddy');
+  const chip = `[Buddy](${href})`;
+  const text = `${chip} Say hello.`;
+  const persistedContent = JSON.stringify({ text });
+  queue.enqueue(session.id, {
+    clientId: 'cold-buddy', text, persistedContent, workingDir: session.workDir, model: 'model', effort: 'medium', permissionMode: 'default',
+    toolsDisabled: kind === 'disabled',
+    chatMessage: { clientId: 'cold-buddy', content: persistedContent, role: 'user', createdAt: new Date(0).toISOString() },
+    createOpts: { agentKind: session.agentKind, model: 'model', workingDir: session.workDir },
+    agentReferences: [{ kind: 'bot', start: 0, end: chip.length, href, botId: 'fixture-buddy', name: 'Buddy',
+      hostSnapshot: { availability: 'ready', activity: 'idle', activeDelegations: 0, mainSessionId: 'buddy-main' } }],
+  });
+  await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+  expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+  expect(deps.createDbMessage).toHaveBeenCalledOnce();
+  const persisted = vi.mocked(deps.createDbMessage).mock.calls[0]![1];
+  expect(persisted.content).toBe(persistedContent);
+  expect(persisted.agentMeta?.agentFacingWireContent).toEqual(vi.mocked(session.send).mock.calls[0]![0]);
+  const wire = JSON.stringify(vi.mocked(session.send).mock.calls[0]![0]);
+  if (kind === 'unavailable' || kind === 'disabled') {
+    expect(wire).toContain('delivery is unavailable in this task');
+    expect(wire).not.toContain('target_session_id');
+  } else {
+    expect(wire).toContain('buddy-main');
+    expect(wire).toContain('send_to_session');
+    expect(wire).not.toContain('delivery is unavailable in this task');
+    expect(wire.includes('cindy_mcp_call_tool')).toBe(kind === 'pi');
+  }
+});
+
+it.each([1, 2, 0])('persists hydrated buddy reference delivery through helper and the send transaction (%s recipients)', async recipients => {
+  const client = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
+  const targets = ['fixture-buddy-a', 'fixture-buddy-b'];
+  const peer = new McpClient({ name: 'buddy-reference-fixture', version: '1.0.0' });
+  const runtime = new Map(targets.map(id => [id, createSession({ id })]));
+  const { deps } = createDeps({
+    getSession: id => runtime.get(id),
+    createDbMessage: async (id, body) => { await writeMessageRow(client, id, body); },
+  });
+  const transaction = createMakerSendTransaction(deps);
+  const helper = createXdtHelperMcpServer({ sendToSession: async input => {
+    const id = input.targetSessionId!;
+    if (!runtime.has(id)) throw new Error('Unexpected fixture recipient');
+    const result = await transaction.sendToAgentAccepted(id, input.message, undefined, {
+      persistUserMessage: { clientId: `greeting-${id}`, content: input.message },
+    });
+    if (!result.accepted) throw new Error('Fixture send transaction rejected delivery');
+    return { ok: true, targetSessionId: id, agentKind: 'codex', wakeKind: 'resumed',
+      targetTitle: null, targetLastUserSendAt: null };
+  } }, { agentKind: 'pi', workingDir: '/fixture', sessionId: 'ordinary-fixture-task' });
+  try {
+    for (const table of [sessions, messages, botProfiles, botRuntimeSnapshots, botSessionLinks]) {
+      const { name, columns } = getTableConfig(table);
+      await client.exec(`CREATE TABLE "${name}" (${columns.map(column => `"${column.name}" ${column.getSQLType()}`).join(', ')})`);
+    }
+    setCurrentDbClient(client, 'buddy-reference-fixture');
+    for (const id of targets) {
+      await client.drizzle.insert(sessions).values({ id, title: id, workingDir: '/fixture', model: 'fixture', createdAt: 1, updatedAt: 1 });
+      await client.exec('INSERT INTO bot_profiles (id, display_name, status) VALUES (?, ?, ?)', [id, id, 'active']);
+      await client.exec('INSERT INTO bot_session_links (session_id, bot_id, role) VALUES (?, ?, ?)', [id, id, 'canonical']);
+      await client.exec('INSERT INTO bot_runtime_snapshots (bot_id, session_id, status, prepared_at) VALUES (?, ?, ?, ?)', [id, id, 'applied', 1]);
+    }
+    const chips = targets.slice(0, recipients || 2).map(id => ({ id, href: buildBotReferenceHref(id) }));
+    const text = chips.map(chip => `[Buddy](${chip.href})`).join(' ') +
+      (recipients ? ' Send each a short greeting.' : ' Only report their status.');
+    const references = chips.map(chip => {
+      const wire = `[Buddy](${chip.href})`;
+      return { kind: 'bot' as const, start: text.indexOf(wire), end: text.indexOf(wire) + wire.length,
+        href: chip.href, botId: chip.id, name: 'Stale display name' };
+    });
+    const persistedContent = JSON.stringify({ text, agentReferences: references });
+    const queued = { text, clientId: 'fixture-input', persistedContent,
+      chatMessage: { clientId: 'fixture-input', role: 'user', content: persistedContent, createdAt: new Date(0).toISOString() },
+      agentReferences: references } as AgentInputQueuedMessage;
+    const hydrated = await hydrateQueuedAgentReferences(queued);
+    const wire = buildMakerUserMessage(hydrated, [], { sendToSession: { agentKind: 'pi', supportsRemote: false } });
+    const wireText = typeof wire === 'string' ? wire : typeof wire.content === 'string' ? wire.content
+      : wire.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
+    expect(wireText).not.toContain('Stale display name');
+    expect(JSON.parse(hydrated.persistedContent).agentReferences.every((reference: Record<string, unknown>) => !('hostSnapshot' in reference))).toBe(true);
+    const [localTransport, hostTransport] = InMemoryTransport.createLinkedPair();
+    await helper.connect(hostTransport);
+    await peer.connect(localTransport);
+    const listed = await peer.callTool({ name: 'list_tools', arguments: { name: 'send_to_session' } });
+    expect(JSON.stringify(listed)).toContain('target_session_id');
+    const calls = [...wireText.matchAll(/server="cindy_helper", tool="call_tool", and args=(\{[^\n]+\}\}) once/g)];
+    expect(calls).toHaveLength(chips.length);
+    if (recipients) for (const call of calls) {
+      const projected = JSON.parse(call[1]);
+      const result = await peer.callTool({ name: 'call_tool', arguments: {
+        ...projected, args: { ...projected.args, message: 'Isolated fixture greeting' },
+      } });
+      expect(JSON.stringify(result)).toContain('resumed');
+    }
+    expect(await client.query('SELECT session_id, content FROM messages ORDER BY session_id')).toEqual(
+      targets.slice(0, recipients).map(id => ({ session_id: id, content: 'Isolated fixture greeting' })),
+    );
+  } finally {
+    await peer.close();
+    await helper.close();
+    clearCurrentDbClient(client);
+    await client.dispose();
+  }
+});
 
 it('keeps the Telegram answer destination across successive question turns', async () => {
   const { deps, session } = createDeps();
@@ -2310,6 +2445,105 @@ describe('maker SEND transaction', () => {
       }
       expect(source.send).not.toHaveBeenCalled();
       expect(target.send).toHaveBeenCalledTimes(scenario === 'same choice' ? 1 : 0);
+    },
+  );
+
+  it.each(['slow', 'stop-read', 'stop-write', 'stalled'] as const)(
+    'settles the queued Claude send across two remote history endpoints (%s)', async scenario => {
+      vi.useFakeTimers();
+      try {
+        const sourceId = '12345678-1234-1234-1234-123456789012';
+        const targetId = '23456789-1234-1234-1234-123456789012';
+        const source = Buffer.from('abc');
+        const destination = Buffer.alloc(source.length);
+        const pendingSwitches = createPendingAgentSwitchRegistry();
+        const sessionId = 'session-1';
+        const target = createSession({ agentKind: 'claude-code', agentDeviceId: 'target' });
+        let live: (MakerSendTransactionSession & { sdkSessionId?: string }) | undefined;
+        let row: AgentSwitchSessionRow = {
+          id: sessionId, model: 'model', providerId: 'a', agentKind: 'cc', status: 'active',
+          sdkSessionId: sourceId, remoteHostId: null, orcaRole: null, agentDeviceId: 'source', workingDir: target.workDir,
+        };
+        await pendingSwitches.set(sessionId, { targetAgentKind: 'claude-code', model: 'model', providerId: 'a', targetAgentDeviceId: 'target' });
+        const blocked = Promise.withResolvers<void>();
+        let firstAttempt = true;
+        const trace: string[] = [];
+        const relocateNativeHistory = createNativeHistoryRelocator(target.workDir, async (device, _channel, args, options) => {
+          options?.preSend?.();
+          const { op, command } = args[0] as { op: string; command: NativeHistoryCommand };
+          if (op === 'caps') return { ok: true, result: {
+            version: 1, maxRuns: 1, uploadChunkBytes: 1024, maxPayloadBytes: 1024, nativeHistoryTransfer: true,
+          } };
+          trace.push(`${device}:${command.action}`);
+          if (firstAttempt && (scenario === 'stop-' + command.action || scenario === 'stalled' && command.action === 'read')) await blocked.promise;
+          if (scenario === 'slow' && (command.action === 'read' || command.action === 'write')) {
+            await new Promise(resolve => setTimeout(resolve, 35_000));
+          }
+          switch (command.action) {
+            case 'export': return { ok: true, result: { id: 'export', manifest: {
+              kind: command.kind, nativeId: sourceId, bytes: source.length, sha256: createHash('sha256').update(source).digest('hex'),
+            } } };
+            case 'import': return { ok: true, result: { id: 'import' } };
+            case 'read': return { ok: true, result: { data: source.subarray(command.offset, command.offset + 1).toString('base64') } };
+            case 'write': destination.set(Buffer.from(command.data, 'base64'), command.offset); return { ok: true, result: { offset: command.offset + 1 } };
+            case 'restore': expect(destination).toEqual(source); return { ok: true, result: { nativeId: targetId } };
+            case 'release': return { ok: true, result: {} };
+            default: throw new Error('unexpected history command');
+          }
+        });
+        const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+          pendingSwitches, relocateNativeHistory, getSessionRow: async () => ({ ...row }), getLiveSession: () => live,
+          closeSession: async () => { live = undefined; }, listMessagesForHandoff: async () => [],
+          applyAgentSwitchToDb: async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; },
+          setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary', applyResumeFallbackAtomically: vi.fn(),
+          setPendingHandoff: vi.fn(), bootstrapSwitchedSession: async () => { live = { ...target, sdkSessionId: row.sdkSessionId! }; },
+          withCloseSuppressed: (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+        };
+        const { deps } = createDeps({ getSession: () => live, applyPendingAgentSwitch: (id, opts) =>
+          applyPendingAgentSwitchIfIdle(switchDeps, id, opts) });
+        const transaction = createMakerSendTransaction(deps);
+        const coordinator = new AgentInputCoordinator({
+          sendToAgent: async (id, msg, createOpts, sendOpts) =>
+            (await transaction.sendToAgentAccepted(id, msg, { id, ...createOpts }, sendOpts)).outcome,
+          isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'claude-code',
+          getSdkSessionId: async () => row.sdkSessionId ?? undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+          steerToAgent: vi.fn(), abortSession: async () => {}, createUserMessage: vi.fn(),
+        });
+        const input: AgentInputQueuedMessage = { clientId: 'input', text: 'continue', persistedContent: 'continue',
+          permissionMode: 'default', workingDir: target.workDir, model: 'model', effort: 'medium',
+          createOpts: { agentKind: 'claude-code', workingDir: target.workDir, model: 'model' },
+          chatMessage: { role: 'user', clientId: 'input', content: 'continue', createdAt: new Date().toISOString() } };
+        coordinator.enqueue(sessionId, input, { manualUiSend: true });
+        await vi.advanceTimersByTimeAsync(0);
+        if (scenario === 'slow') {
+          await vi.advanceTimersByTimeAsync(120_001);
+          expect(pendingSwitches.get(sessionId)?.preparation).toBe('preparing');
+          await vi.advanceTimersByTimeAsync(90_000);
+        } else {
+          expect(trace.at(-1)).toBe(scenario === 'stop-write' ? 'target:write' : 'source:read');
+          if (scenario === 'stalled') await vi.advanceTimersByTimeAsync(120_000);
+          else coordinator.stop(sessionId);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(live).toBeUndefined();
+          expect(row.sdkSessionId).toBe(sourceId);
+          expect(pendingSwitches.get(sessionId)?.preparation).toBe(scenario === 'stalled' ? 'failed' : undefined);
+          expect(coordinator.getProjection(sessionId).turnInProgress).toBe(false);
+          expect(target.send).not.toHaveBeenCalled();
+          firstAttempt = false;
+          blocked.resolve();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(trace.slice(-2)).toEqual(['source:release', 'target:release']);
+          expect(trace).not.toContain('target:restore');
+          if (scenario === 'stalled') await coordinator.retryLastError(sessionId);
+          else coordinator.enqueue(sessionId, { ...input, clientId: 'after-stop',
+            chatMessage: { ...input.chatMessage, clientId: 'after-stop' } }, { manualUiSend: true });
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(row).toMatchObject({ agentDeviceId: 'target', sdkSessionId: targetId });
+        expect(trace.slice(-3)).toEqual(['target:restore', 'source:release', 'target:release']);
+        expect(target.send).toHaveBeenCalledOnce();
+        expect(deps.createDbMessage).toHaveBeenCalledOnce();
+      } finally { vi.useRealTimers(); }
     },
   );
 
@@ -4938,18 +5172,164 @@ describe('message source notes', () => {
     expect(persistedMeta(deps)).not.toHaveProperty('origin');
   });
 
-  it('states shared-task member authorship', async () => {
-    const { session, transaction } = setup();
-    await transaction.sendToAgentAccepted('session-1', 'hello', undefined, {
-      persistUserMessage: {
-        clientId: 'm-1',
-        content: 'hello',
-        sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-1' } as never,
-      },
+  it('states shared-task member authorship and marks shared before prepareUnhealthySession runs', async () => {
+    const { isSharedChannelSession, forgetNotedChannelSessionsForTest } = await import('../../im/shared/channelSessionLanes.js');
+    forgetNotedChannelSessionsForTest();
+    let sharedDuringPrepare: boolean | undefined;
+    const { session, deps, transaction } = setup();
+    deps.prepareUnhealthySession = vi.fn(async (id: string) => {
+      sharedDuringPrepare = isSharedChannelSession(id);
+      return false;
     });
-    expect(sentText(session)).toBe(
-      `[消息来源] 本条由共享任务成员「Alice」(member_id: mem-1) 发送，不是任务所有者本人。\n\nhello`,
-    );
+    try {
+      await transaction.sendToAgentAccepted('session-shared-order', 'hello', undefined, {
+        persistUserMessage: {
+          clientId: 'm-1',
+          content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-shared-order' } as never,
+        },
+      });
+      expect(sharedDuringPrepare).toBe(true);
+      expect(sentText(session)).toBe(
+        `[消息来源] 本条由共享任务成员「Alice」(member_id: mem-1) 发送，不是任务所有者本人。\n\nhello`,
+      );
+    } finally {
+      forgetNotedChannelSessionsForTest();
+    }
+  });
+
+  it('pauses send without dispatching when shared session account-index scrub is blocked or cannot recycle', async () => {
+    const {
+      SharedMemoryScrubBlockedError,
+      forgetNotedChannelSessionsForTest,
+      noteSessionStartAccountIndex,
+    } = await import('../../im/shared/channelSessionLanes.js');
+    forgetNotedChannelSessionsForTest();
+    try {
+      const blocked = setup();
+      blocked.deps.prepareUnhealthySession = vi.fn(async () => {
+        throw new SharedMemoryScrubBlockedError();
+      });
+      const blockedResult = await blocked.transaction.sendToAgentAccepted('session-scrub-blocked', 'hello', undefined, {
+        persistUserMessage: {
+          clientId: 'm-blocked',
+          content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-scrub-blocked' } as never,
+        },
+      });
+      expect(blockedResult).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(blocked.session.send).not.toHaveBeenCalled();
+
+      await noteSessionStartAccountIndex('session-stuck-index', true);
+      const stuck = setup();
+      stuck.deps.closeSessionIfCurrent = vi.fn(async () => undefined);
+      const stuckResult = await stuck.transaction.sendToAgentAccepted(
+        'session-stuck-index',
+        'hello',
+        { agentKind: 'claude-code', workingDir: '/tmp/w' },
+        {
+          persistUserMessage: {
+            clientId: 'm-stuck',
+            content: 'hello',
+            sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-stuck-index' } as never,
+          },
+        },
+      );
+      expect(stuckResult).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(stuck.session.send).not.toHaveBeenCalled();
+
+      const coldDirty = setup();
+      coldDirty.deps.getSession = vi.fn(() => undefined);
+      coldDirty.deps.bootstrapSession = vi.fn();
+      const coldResult = await coldDirty.transaction.sendToAgentAccepted(
+        'session-cold-dirty',
+        'hello',
+        { agentKind: 'acp', workingDir: '/tmp/w', resumeSessionId: 'acp-old-native' },
+        {
+          persistUserMessage: {
+            clientId: 'm-cold',
+            content: 'hello',
+            sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: 'session-cold-dirty' } as never,
+          },
+        },
+      );
+      expect(coldResult).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(coldDirty.deps.bootstrapSession).not.toHaveBeenCalled();
+    } finally {
+      forgetNotedChannelSessionsForTest();
+    }
+  });
+
+  it.each(['acp', 'codex'] as const)('keeps a live %s runtime intact when its persisted native id still needs a scrub', async (agentKind) => {
+    const { forgetNotedChannelSessionsForTest, noteSessionStartAccountIndex } = await import('../../im/shared/channelSessionLanes.js');
+    const sessionId = 'live-shared-with-native-id';
+    const session = createSession({ id: sessionId, agentKind, hasRecyclableProjectResourceDrift: () => true });
+    const { deps } = createDeps({
+      prepareUnhealthySession: vi.fn(async () => false),
+      reconcileCreateOptsWithDb: vi.fn(async (_id, opts) => { opts.resumeSessionId = 'native-id'; }),
+    }, session);
+    const transaction = createMakerSendTransaction(deps);
+    try {
+      await noteSessionStartAccountIndex(sessionId, true);
+      const result = await transaction.sendToAgentAccepted(sessionId, 'hello', {
+        agentKind, model: 'test-model', workingDir: '/tmp/w',
+      }, {
+        persistUserMessage: {
+          clientId: 'guest-input', content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId },
+        },
+      });
+      expect(result).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(deps.closeSessionIfCurrent).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(session.send).not.toHaveBeenCalled();
+    } finally {
+      forgetNotedChannelSessionsForTest();
+    }
+  });
+
+  it.each(['acp', 'codex'] as const)('checks persisted shared state before resuming %s and starts fresh after recovery', async (agentKind) => {
+    const { forgetNotedChannelSessionsForTest, noteSharedChannelSession } = await import('../../im/shared/channelSessionLanes.js');
+    const sessionId = 'persisted-shared-task';
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-shared-send-'));
+    const ownerPath = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((...parts) => path.join(dir, ...parts));
+    try {
+      await noteSharedChannelSession(sessionId);
+      forgetNotedChannelSessionsForTest();
+
+      const session = createSession({ id: sessionId, agentKind });
+      const { deps } = createDeps({
+        getSession: vi.fn(() => undefined),
+        bootstrapSession: vi.fn(async () => ({
+          session,
+          didInjectOrcaInstructions: false,
+          didInjectProjectContext: false,
+        })),
+      });
+      const transaction = createMakerSendTransaction(deps);
+      const supplied: MakerSessionCreateOpts = { agentKind, model: 'test-model', workingDir: '/tmp/w', resumeSessionId: 'old-native' };
+      expect(await transaction.prewarmSession(sessionId, supplied)).toBe(false);
+      const blocked = await transaction.sendToAgentAccepted(sessionId, 'hello', supplied, undefined);
+      expect(blocked).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+
+      let nativeId: string | undefined = 'old-native';
+      deps.prepareUnhealthySession = vi.fn(async () => {
+        nativeId = undefined;
+        return true;
+      });
+      deps.reconcileCreateOptsWithDb = vi.fn(async (_id, opts) => {
+        opts.resumeSessionId = nativeId;
+      });
+      const sent = await transaction.sendToAgentAccepted(sessionId, 'hello', supplied, undefined);
+      expect(sent).toMatchObject({ accepted: true });
+      expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ resumeSessionId: undefined }));
+      expect(session.send).toHaveBeenCalledTimes(1);
+    } finally {
+      forgetNotedChannelSessionsForTest();
+      ownerPath.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('skips the source note for hidden host instructions and automatic continuations', async () => {
@@ -6845,7 +7225,7 @@ describe('repeatable environment notes are sent only when they change', () => {
     expect(sentAt(session, 1)).toBe('b');
   });
 
-  it('keeps ACP leading slash commands clean and defuses slash mentions in host wire notes without altering user text', async () => {
+  it('keeps ACP leading slash commands at position zero, attaches defused handoff below prompt-bearing commands, and leaves /compact untouched', async () => {
     let handoff: string | null = 'Earlier turn mentioned /learn and /compact.\n\n== End of handoff note; the user\'s new message follows ==';
     const consumePendingHandoff = vi.fn(() => { handoff = null; });
     const session = createSession({ agentKind: 'acp' });
@@ -6854,19 +7234,106 @@ describe('repeatable environment notes are sent only when they change', () => {
       peekPendingHandoff: vi.fn(async () => handoff),
       consumePendingHandoff,
     });
-    await transaction.sendToAgentAccepted('session-1', '/plan 检查登录流程', undefined, { sourceDevice: phone });
-    expect(sentAt(session, 0)).toBe('/plan 检查登录流程');
+    await transaction.sendToAgentAccepted('session-1', '/compact', undefined, { sourceDevice: phone });
+    expect(sentAt(session, 0)).toBe('/compact');
     expect(consumePendingHandoff).not.toHaveBeenCalled();
 
+    await transaction.sendToAgentAccepted('session-1', '/plan 检查登录流程', undefined, { sourceDevice: phone });
+    const planDispatched = sentAt(session, 1);
+    expect(planDispatched.startsWith('/plan 检查登录流程\n\n')).toBe(true);
+    expect(planDispatched).not.toContain('[客户端说明]');
+    expect(planDispatched).toContain('Earlier turn mentioned learn and compact.');
+    expect(consumePendingHandoff).toHaveBeenCalledOnce();
+
+    handoff = 'Second handoff mentioning /learn and /compact.\n\n== End of handoff note; the user\'s new message follows ==';
     await transaction.sendToAgentAccepted('session-1', '顺便查一下为什么 /learn 会被触发', undefined, {
       sourceDevice: phone,
       persistUserMessage: { clientId: 'm-acp-1', content: '顺便查一下为什么 /learn 会被触发' },
     });
-    const dispatched = sentAt(session, 1);
+    const dispatched = sentAt(session, 2);
     expect(dispatched).toContain('[客户端说明]');
-    expect(dispatched).toContain('Earlier turn mentioned learn and compact.');
+    expect(dispatched).toContain('Second handoff mentioning learn and compact.');
     expect(dispatched).toMatch(/顺便查一下为什么 \/learn 会被触发$/);
-    expect(consumePendingHandoff).toHaveBeenCalledOnce();
+    expect(consumePendingHandoff).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('voice dictation input note', () => {
+  const host = { deviceId: 'mac-1', name: 'Mac' };
+  const phone = { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' as const };
+
+  function setup(agentKind: AgentKind = 'codex') {
+    const memory = createWireNoteMemory();
+    const session = createSession({ agentKind });
+    const { deps } = createDeps({
+      getSession: vi.fn(() => session),
+      readHostDeviceIdentity: vi.fn(() => host),
+      planRepeatableWireNotes: (sessionId, notes, opts) => memory.plan(sessionId, notes, opts),
+    });
+    return { session, deps, transaction: createMakerSendTransaction(deps) };
+  }
+  const sentAt = (session: MakerSendTransactionSession, index: number) =>
+    vi.mocked(session.send).mock.calls[index]?.[0];
+  const row = (clientId: string, content: string, voiceDictation?: true) => ({
+    persistUserMessage: { clientId, content, ...(voiceDictation ? { voiceDictation } : {}) },
+  });
+
+  it('prepends the note on every dictated message, keeps typed messages byte-identical, and stores only the original text', async () => {
+    const { session, deps, transaction } = setup();
+    await transaction.sendToAgentAccepted('session-1', '帮我查下杭州天气', undefined, row('v-1', '帮我查下杭州天气', true));
+    await transaction.sendToAgentAccepted('session-1', '再查下上海', undefined, row('v-2', '再查下上海', true));
+    await transaction.sendToAgentAccepted('session-1', '手打的', undefined, row('t-1', '手打的'));
+
+    expect(sentAt(session, 0)).toBe(`${VOICE_DICTATION_INPUT_NOTE}\n\n帮我查下杭州天气`);
+    expect(sentAt(session, 1)).toBe(`${VOICE_DICTATION_INPUT_NOTE}\n\n再查下上海`);
+    expect(sentAt(session, 2)).toBe('手打的');
+
+    const persisted = vi.mocked(deps.createDbMessage).mock.calls.map((call) => call[1]);
+    expect(persisted.map((message) => message.content)).toEqual(['帮我查下杭州天气', '再查下上海', '手打的']);
+    expect(persisted[0]?.agentMeta).toMatchObject({ voiceDictation: true });
+    expect(persisted[2]?.agentMeta).not.toHaveProperty('voiceDictation');
+  });
+
+  it('keeps typed sends byte-identical to sends without the field (unknown or non-true values ignored)', async () => {
+    const plain = setup();
+    await plain.transaction.sendToAgentAccepted('session-1', 'hello', undefined, row('t-1', 'hello'));
+    const claimed = setup();
+    await claimed.transaction.sendToAgentAccepted('session-1', 'hello', undefined, {
+      persistUserMessage: { clientId: 't-1', content: 'hello', voiceDictation: 'yes' },
+    });
+    expect(sentAt(claimed.session, 0)).toBe(sentAt(plain.session, 0));
+    expect(JSON.stringify(vi.mocked(claimed.session.send).mock.calls[0]?.[1]))
+      .toBe(JSON.stringify(vi.mocked(plain.session.send).mock.calls[0]?.[1]));
+    expect(vi.mocked(claimed.deps.createDbMessage).mock.calls[0]?.[1].agentMeta).not.toHaveProperty('voiceDictation');
+  });
+
+  it('orders the client note first, then the input note, then the user text', async () => {
+    const { session, transaction } = setup();
+    await transaction.sendToAgentAccepted('session-1', '打开报告', undefined, {
+      sourceDevice: phone, ...row('v-1', '打开报告', true),
+    });
+    const sent = sentAt(session, 0) as string;
+    const client = sent.indexOf('[客户端说明]');
+    const input = sent.indexOf('[输入说明]');
+    expect(client).toBe(0);
+    expect(input).toBeGreaterThan(client);
+    expect(sent.endsWith(`${VOICE_DICTATION_INPUT_NOTE}\n\n打开报告`)).toBe(true);
+  });
+
+  it('keeps native commands at the start of the input and does not store a replay marker for them', async () => {
+    const { session, deps, transaction } = setup('claude-code');
+    await transaction.sendToAgentAccepted('session-1', '/compact', undefined, row('v-1', '/compact', true));
+    expect(sentAt(session, 0)).toBe('/compact');
+    expect(vi.mocked(deps.createDbMessage).mock.calls[0]?.[1].agentMeta).not.toHaveProperty('voiceDictation');
+  });
+
+  it('adds a text block before attachments in block-shaped messages', async () => {
+    const { session, transaction } = setup();
+    const message = { type: 'user' as const, content: [{ type: 'text', text: '看看这张图' }, { type: 'image', path: '/tmp/a.png' }] };
+    await transaction.sendToAgentAccepted('session-1', message, undefined, row('v-1', '看看这张图', true));
+    const sent = sentAt(session, 0) as { content: Array<{ type: string; text?: string }> };
+    expect(sent.content[0]).toEqual({ type: 'text', text: VOICE_DICTATION_INPUT_NOTE });
+    expect(sent.content.slice(1)).toEqual(message.content);
   });
 });
 

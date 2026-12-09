@@ -83,6 +83,41 @@ describe('send_to_session tool', () => {
     expect(parse(await registry.call('send_to_session', { target_session_id: receipt.task_link, message: 'x' }))).toMatchObject({ errorCode: 'DELIVERY_UNKNOWN', data: { target_session_id: receipt.task_link, delivery_id: 'delivery' } });
   });
 
+  it('tells the agent when replies cannot come back and when a send to an older computer did not go out', async () => {
+    const registry = new XdtHelperToolRegistry();
+    const sendToRemoteSession = vi.fn<SendToRemoteSessionCallback>()
+      .mockResolvedValueOnce({ ok: true, agentKind: 'codex', wakeKind: 'queued', targetTitle: 'Remote', targetLastUserSendAt: null,
+        replyAccess: 'remote-control', replyAccessPrompt: true })
+      .mockResolvedValueOnce({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'not sent', replyAccess: 'controller-revoked' });
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'source', workingDir: '/fixture', agentKind: 'codex' }),
+      sendToSession: vi.fn(), sendToRemoteSession,
+    });
+    const sent = parse(await registry.call('send_to_session', { target_session_id: `studio::${UUID}`, message: 'hi' }));
+    expect(sent).toMatchObject({ ok: true, target_device_id: 'studio', reply_access: 'remote_control_off', reply_access_prompt: true });
+    expect(sent.reply_access_note).toContain('get_chat_history');
+    const refused = parse(await registry.call('send_to_session', { target_session_id: `studio::${UUID}`, message: 'hi' }));
+    expect(refused).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+      data: { target_device_id: 'studio', reply_access: 'controller_revoked' } });
+    expect(refused.data).not.toHaveProperty('reply_access_prompt');
+    expect(refused.data.reply_access_note).toContain('不要自行重试');
+  });
+
+  it('offers to restore the actual remote computer when a moved target rejects delivery', async () => {
+    const registry = new XdtHelperToolRegistry();
+    const failure = { ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const, message: 'not sent',
+      movedTo: { targetSessionId: 'studio::continued' }, replyAccess: 'controller-revoked' as const, replyAccessPrompt: true as const };
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'source', workingDir: '/fixture', agentKind: 'codex' }),
+      sendToSession: async () => failure, sendToRemoteSession: async () => failure,
+    });
+    for (const target_session_id of [UUID, `spare::${UUID}`]) {
+      const result = parse(await registry.call('send_to_session', { target_session_id, message: 'hi' }));
+      expect(result).toMatchObject({ ok: false, data: { moved_to: 'studio::continued',
+        target_device_id: 'studio', reply_access: 'controller_revoked', reply_access_prompt: true } });
+    }
+  });
+
   it('rejects shared targets with files before any delivery, including receipt reconciliation', async () => {
     const registry = new XdtHelperToolRegistry();
     const sendToSession = vi.fn();
