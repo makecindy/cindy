@@ -531,7 +531,7 @@ function markdownLinkLabels(source, { plainMarkdown = false } = {}) {
     const masked = source.replace(/(["'`])(?:\\.|(?!\1)[^\\])*?\1/g, part => ' '.repeat(part.length));
     const rawRanges = markdownLinksInText(masked, 0, masked.length);
     for (const range of rawRanges) {
-      if (/#\d+/.test(source.slice(range[0], range[1]))) ranges.push(range);
+      if (/#\d+/.test(masked.slice(range[0], range[1]))) ranges.push(range);
     }
   }
   let i = 0;
