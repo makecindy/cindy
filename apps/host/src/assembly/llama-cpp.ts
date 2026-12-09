@@ -103,16 +103,17 @@ export function createHostLlamaCppRuntime(ports: RuntimePorts) {
     }
     caller.signal.throwIfAborted();
     if (!active()) throwIpcError('OWNER_CHANGED', 'Active account changed');
-    if (closed || cleanup || needsDrain) throwIpcError('PRECONDITION_FAILED', 'BUSY');
+    if (closed || cleanup) throwIpcError('PRECONDITION_FAILED', 'BUSY');
     const runtime = current();
     const assertExecutor = () => {
       check();
       if (!presence.hasExecutor()) throwIpcError('PRECONDITION_FAILED', 'LOCAL_LLAMACPP_NOT_READY');
     };
-    const start = (reload = false) => write(async () => {
+    const start = async (reload = false) => {
       assertExecutor();
-      await runtime.start(reload, assertExecutor);
-    });
+      await runtime.start(reload, assertExecutor, write);
+      assertExecutor();
+    };
     const snapshot = async () => {
       await checkLayout();
       return runtime.snapshot();
@@ -123,7 +124,7 @@ export function createHostLlamaCppRuntime(ports: RuntimePorts) {
         try { check(); return true; }
         catch { return false; }
       },
-      service: { ...runtime, snapshot, start, stop: () => write(assert => runtime.stop(undefined, assert)) },
+      service: { ...runtime, snapshot, start, stop: () => runtime.stop(undefined, check, write) },
       refreshCatalog: () => { check(); return ports.refreshCatalog(); },
       broadcastChanged: () => { check(); ports.broadcastChanged(caller.owner); },
       ensureProvider: (models, stillActive, catalog) => ensureManagedLlamaCppProvider(models, stillActive, catalog, write),

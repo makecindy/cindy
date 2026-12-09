@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
+import type { WindowsListenerIdentity } from './windowsLlamaListener.js';
 import type { createWindowsLlamaRecovery } from './windowsLlamaRecovery.js';
 import { llamaCppProcessCommand } from './llamaCppProcess.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
@@ -53,6 +54,8 @@ import {
   type ReviewOwnerLivenessHandle,
 } from '../reviewer/reviewOwnerLiveness.js';
 
+type Writer = <T>(operation: () => Promise<T>) => Promise<T>;
+const direct: Writer = operation => operation();
 const exec = promisify(execFile);
 function isMissingOrCorruptRecord(error: unknown): boolean {
   return error instanceof SyntaxError || (error as NodeJS.ErrnoException)?.code === 'ENOENT';
@@ -207,6 +210,7 @@ export function createLlamaCppService(
   async function exclusive<T>(
     kind: NonNullable<LlamaCppSnapshot['operation']>['kind'],
     fn: (signal: AbortSignal) => Promise<T>,
+    writer: Writer = direct,
   ): Promise<T> {
     if (operation || disposing || stopping) throw new Error('BUSY');
     const current = new AbortController();
@@ -227,7 +231,7 @@ export function createLlamaCppService(
       resolveSettled = resolve;
     });
     try {
-      if (kind === 'start') return await fn(current.signal);
+      if (kind === 'start') return await writer(() => fn(current.signal));
       return await mutateConfiguration(current.signal, () => fn(current.signal));
     } finally {
       controller = undefined;
@@ -301,7 +305,7 @@ export function createLlamaCppService(
       } else previous.kill('SIGTERM');
     });
   }
-  async function install(ports?: LlamaCppDownloadPorts): Promise<void> {
+  async function install(ports: LlamaCppDownloadPorts): Promise<void> {
     return exclusive('install', async (signal) => {
       if (await installed()) return;
       const asset = await resolveLlamaCppRelease(signal, ports);
@@ -360,7 +364,7 @@ export function createLlamaCppService(
       }
     });
   }
-  async function download(input: LlamaCppDownloadInput, ports?: LlamaCppDownloadPorts): Promise<void> {
+  async function download(input: LlamaCppDownloadInput, ports: LlamaCppDownloadPorts): Promise<void> {
     return exclusive('download', async (signal) => {
       operation!.model = input;
       const repository = await resolveHfRepository(input.repo, signal, ports);
@@ -460,7 +464,7 @@ export function createLlamaCppService(
       owner = JSON.parse(await readFile(path.join(root, 'server-owner.json'), 'utf8'));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-      throw new Error(windowsRecovery ? 'PORT_CONFLICT' : 'BUSY');
+      throw new Error('BUSY');
     }
     if (
       owner?.identity?.version !== 1 ||
@@ -469,10 +473,10 @@ export function createLlamaCppService(
       owner.identity.port >= 65536 ||
       typeof owner.identity.token !== 'string'
     )
-      throw new Error(windowsRecovery ? 'PORT_CONFLICT' : 'BUSY');
+      throw new Error('BUSY');
     const status = await probeReviewOwnerLiveness(owner.identity);
     if (status === 'ended') return false;
-    if (status !== 'alive') throw new Error(windowsRecovery ? 'PORT_CONFLICT' : 'BUSY');
+    if (status !== 'alive') throw new Error('BUSY');
     if (reload) throw new Error('BUSY');
     const health = await fetch(`${origin}/health`, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
@@ -483,7 +487,7 @@ export function createLlamaCppService(
     if (!health.ok) throw new Error('BUSY');
     return true;
   }
-  async function start(reload = false, assertWritable: () => void = () => {}): Promise<void> {
+  async function start(reload = false, assertWritable: () => void = () => {}, writer: Writer = direct): Promise<void> {
     if (disposing || stopping) throw new Error('BUSY');
     if (operation?.kind === 'download' && child && controller) {
       const signal = controller.signal;
@@ -493,9 +497,11 @@ export function createLlamaCppService(
     }
     if (starting) {
       await starting;
-      return start(reload, assertWritable);
+      return start(reload, assertWritable, writer);
     }
     starting = exclusive('start', async (signal) => {
+      signal.throwIfAborted();
+      assertWritable();
       if (await reuseRuntime(reload, signal)) return;
       signal.throwIfAborted();
       assertWritable();
@@ -605,26 +611,25 @@ export function createLlamaCppService(
                   signal.throwIfAborted();
                   if (failed || child !== running) throw new Error('START_FAILED');
                   const ownerFile = path.join(root, 'server-owner.json');
-                  const temporary = `${ownerFile}.${randomUUID()}.tmp`;
-                  try {
-                    const windowsListener = await windowsRecovery?.capture(port, running.pid, signal);
-                    signal.throwIfAborted();
-                    if (failed || child !== running) throw new Error('START_FAILED');
-                    assertWritable();
-                    await writeFile(
-                      temporary,
-                      JSON.stringify({ identity: proof.identity, preset, windowsListener }),
-                      {
-                        mode: 0o600,
-                        flag: 'wx',
-                      },
-                    );
-                    signal.throwIfAborted();
-                    if (failed || child !== running) throw new Error('START_FAILED');
-                    assertWritable();
-                    await rename(temporary, ownerFile);
-                  } finally {
-                    await rm(temporary, { force: true });
+                  const publishOwner = async (windowsListener?: WindowsListenerIdentity) => {
+                    const temporary = ownerFile + '.' + randomUUID() + '.tmp';
+                    try {
+                      signal.throwIfAborted();
+                      if (failed || child !== running) throw new Error('START_FAILED');
+                      assertWritable();
+                      await writeFile(temporary, JSON.stringify({ identity: proof.identity, preset, windowsListener }), { mode: 0o600, flag: 'wx' });
+                      signal.throwIfAborted();
+                      if (failed || child !== running) throw new Error('START_FAILED');
+                      assertWritable();
+                      await rename(temporary, ownerFile);
+                    } finally {
+                      await rm(temporary, { force: true });
+                    }
+                  };
+                  await publishOwner();
+                  if (windowsRecovery) {
+                    const identity = await windowsRecovery.capture(port, running.pid, signal);
+                    if (identity) await publishOwner(identity);
                   }
                   signal.throwIfAborted();
                   if (failed || child !== running) throw new Error('START_FAILED');
@@ -645,17 +650,17 @@ export function createLlamaCppService(
         },
         signal,
       );
-    });
+    }, writer);
     try {
       await starting;
     } finally {
       starting = undefined;
     }
   }
-  async function stopRequested(afterStop?: () => Promise<void>, assertWritable?: () => void): Promise<void> {
+  async function stopRequested(afterStop?: () => Promise<void>, assertWritable?: () => void, writer: Writer = direct): Promise<void> {
     if (stopping) {
       await stopping;
-      if (afterStop) return stopRequested(afterStop, assertWritable);
+      if (afterStop) return stopRequested(afterStop, assertWritable, writer);
       return;
     }
     stopping = (async () => {
@@ -663,9 +668,11 @@ export function createLlamaCppService(
       cancel();
       await settled;
       await starting?.catch(() => {});
-      assertWritable?.();
-      await stopAndWait();
-      await afterStop?.();
+      await writer(async () => {
+        assertWritable?.();
+        await stopAndWait();
+        await afterStop?.();
+      });
     })();
     try {
       await stopping;

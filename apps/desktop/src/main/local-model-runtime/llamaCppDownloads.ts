@@ -2,7 +2,7 @@ import { mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
   cleanup as cleanupDownload,
-  createDownloader,
+  type createDownloader,
   DownloadError,
   type DownloadOptions,
   type ProgressEvent,
@@ -13,7 +13,7 @@ export * from './llamaCppAssetsCore.js';
 import { validLlamaCppRepo } from '../../shared/llamaCpp.js';
 
 const RELEASES = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10';
-export async function resolveLlamaCppRelease(signal: AbortSignal, ports = defaultPorts): Promise<LlamaCppRelease> {
+export async function resolveLlamaCppRelease(signal: AbortSignal, ports: LlamaCppDownloadPorts): Promise<LlamaCppRelease> {
   const res = await ports.fetch(RELEASES, {
     signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
     redirect: 'error',
@@ -33,10 +33,6 @@ export interface LlamaCppDownloadPorts {
   fetch: typeof fetch;
   transfer: ReturnType<typeof createDownloader>;
 }
-const defaultPorts: LlamaCppDownloadPorts = {
-  fetch: (input, init) => fetch(input, init),
-  transfer: createDownloader(),
-};
 const log = createLogger('llamacpp-download');
 
 function downloadFailure(error: unknown): unknown {
@@ -64,7 +60,7 @@ export async function downloadLlamaCppAsset(
   progress: (bytes: number, event?: ProgressEvent) => void,
   resume = false,
   events: LlamaCppTransferEvents = {},
-  ports = defaultPorts,
+  ports: LlamaCppDownloadPorts,
 ): Promise<void> {
   await mkdir(path.dirname(destination), { recursive: true });
   let savedPrefix = false;
@@ -118,7 +114,7 @@ export async function downloadLlamaCppAsset(
 export async function resolveHfRepository(
   repo: string,
   signal: AbortSignal,
-  ports = defaultPorts,
+  ports: LlamaCppDownloadPorts,
 ): Promise<HfRepository> {
   if (!validLlamaCppRepo(repo)) throw new Error('INVALID_MODEL');
   let url = `https://huggingface.co/api/models/${repo}?blobs=true`;

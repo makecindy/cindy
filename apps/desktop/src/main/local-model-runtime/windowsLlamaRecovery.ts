@@ -1,3 +1,4 @@
+import { createLogger } from '../logger.js';
 import { createConnection } from 'node:net';
 import { visitWindowsListener, type VisitWindowsListener, type WindowsListenerIdentity } from './windowsLlamaListener.js';
 
@@ -14,8 +15,11 @@ async function ownerSocketClosed(port: number): Promise<boolean> {
 export function createWindowsLlamaRecovery(visit: VisitWindowsListener = visitWindowsListener, closed = ownerSocketClosed) {
   return {
     async capture(port: number, pid: number | undefined, signal: AbortSignal) {
-      if (!pid) return undefined;
-      return visit(port, pid, signal).catch(() => undefined);
+      const identity = pid ? await visit(port, pid, signal).catch(() => undefined) : undefined;
+      if (!identity && !signal.aborted) {
+        createLogger('llamacpp-runtime').warn('Windows listener identity unavailable; automatic recovery disabled for this launch');
+      }
+      return identity;
     },
     async reclaim(port: number, record: {
       identity?: { version?: unknown; port?: number; token?: unknown };

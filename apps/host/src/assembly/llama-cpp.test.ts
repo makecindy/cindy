@@ -21,7 +21,7 @@ async function fixture(t: TestContext) {
   const profileDir = await mkdtemp(path.join(tmpdir(), 'llama-host-'));
   t.after(() => rm(profileDir, { recursive: true, force: true }));
   const owner = { dataOwnerId: 'a', ownerGeneration: 1 };
-  const state = { generation: 0, held: false, activeTurn: false, retired: false, starts: 0, stops: 0, cancels: 0 };
+  const state = { generation: 0, held: false, activeTurn: false, failDispose: false, retired: false, starts: 0, stops: 0, cancels: 0 };
   const disposed = Promise.withResolvers<void>();
   let validate = async () => {};
   const runtime = createHostLlamaCppRuntime({
@@ -34,8 +34,8 @@ async function fixture(t: TestContext) {
     createService: () => {
       const service = createLlamaCppService(profileDir);
       return { ...service,
-        start: async (_reload, check) => { await validate(); check?.(); state.starts++; },
-        dispose: async () => { state.stops++; state.cancels++; disposed.resolve(); },
+        start: async (_reload, check, writer) => writer!(async () => { await validate(); check?.(); state.starts++; }),
+        dispose: async () => { if (state.failDispose) throw Error('STOP_TIMEOUT'); state.stops++; state.cancels++; disposed.resolve(); },
       };
     },
     hasActiveTurn: () => state.activeTurn, isRetired: () => state.retired,
@@ -46,8 +46,9 @@ async function fixture(t: TestContext) {
   return { runtime, state, owner, ctx, profileDir, disposed: disposed.promise, validateWith(fn: () => Promise<void>) { validate = fn; } };
 }
 
-async function attachThroughBridge(t: TestContext, runtime: Awaited<ReturnType<typeof fixture>>['runtime'], id: string) {
-  const bridge = createPlatformClientBridge({ ownerId: id, assertCurrent() {}, onExecutorAttach: runtime.onExecutorAttach });
+async function attachThroughBridge(t: TestContext, runtime: Awaited<ReturnType<typeof fixture>>['runtime'], id: string, sharedBridge?: ReturnType<typeof createPlatformClientBridge>,
+  beforeAccept?: (socket: WebSocket) => void) {
+  const bridge = sharedBridge ?? createPlatformClientBridge({ ownerId: id, assertCurrent() {}, onExecutorAttach: runtime.onExecutorAttach });
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
   const accepted = once(server, 'connection');
@@ -56,6 +57,7 @@ async function attachThroughBridge(t: TestContext, runtime: Awaited<ReturnType<t
   const peer = (await accepted)[0] as WebSocket;
   const rpc = createHostPlatformRpc(client, { assertCurrent() {}, execute: async () => ({ protocol: 1, id, pid: process.pid }) });
   t.after(async () => { rpc.close(); bridge.close(); client.terminate(); await new Promise<void>(resolve => server.close(() => resolve())); });
+  beforeAccept?.(peer);
   await bridge.accept(peer);
   return async (reason?: 'account-switch' | 'logout') => {
     const closed = once(peer, 'close');
@@ -259,4 +261,41 @@ test('a delayed close from the replaced socket cannot retire its reattached exec
   current();
   await f.disposed;
   assert.equal(f.state.stops, 1);
+});
+
+test('a replacement socket that closes during retirement never becomes an attached executor', async t => {
+  const f = await fixture(t);
+  let count = 0;
+  const entered = Promise.withResolvers<void>();
+  const retired = Promise.withResolvers<boolean>();
+  const bridge = createPlatformClientBridge({ ownerId: 'a', assertCurrent() {},
+    isRetired: () => { entered.resolve(); return retired.promise; },
+    onExecutorAttach(id) { count++; return f.runtime.onExecutorAttach(id); },
+  });
+  const disconnect = await attachThroughBridge(t, f.runtime, 'old', bridge);
+  await disconnect();
+  const peer = Promise.withResolvers<WebSocket>();
+  const pending = attachThroughBridge(t, f.runtime, 'new', bridge, peer.resolve);
+  await entered.promise;
+  const socket = await peer.promise;
+  const closed = once(socket, 'close');
+  socket.terminate();
+  await closed;
+  retired.resolve(true);
+  await assert.rejects(pending, /PLATFORM_CLIENT_INVALID/);
+  assert.equal(count, 1);
+  await assert.rejects(f.runtime.preflight(route), /LOCAL_LLAMACPP_NOT_READY/);
+});
+
+test('status reads the snapshot after a failed drain without reconciling the provider', async t => {
+  const f = await fixture(t);
+  f.runtime.onExecutorAttach({ id: 'first', pid: process.pid });
+  await f.runtime.preflight(route);
+  f.state.failDispose = true;
+  await assert.rejects(f.runtime.prepareDesktopHold(), /STOP_TIMEOUT/);
+  const status = await f.runtime.family.bind()['maker:llamacpp:status']([], f.ctx);
+  assert.deepEqual(status.models, []);
+  f.state.failDispose = false;
+  await f.runtime.preflight(route);
+  assert.equal(f.state.starts, 2);
 });

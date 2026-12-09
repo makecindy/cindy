@@ -22,7 +22,7 @@ async function bind(server = createServer(), port = 0) {
     close: () => new Promise<void>((resolve, reject) => server.close(e => e ? reject(e) : resolve())) };
 }
 
-for (const scenario of ['legacy', 'live owner', 'owner port reused', 'different pid', 'pid reused', 'access denied', 'hold', 'match'] as const) {
+for (const scenario of ['legacy', 'live owner', 'owner port reused', 'different pid', 'pid reused', 'access denied', 'initial hold', 'hold', 'match'] as const) {
   test('a contested listener is reclaimed only with confirmed ownership: ' + scenario, async () => {
     let probes = 0, visits = 0, terminations = 0;
     const visit: VisitWindowsListener = async (port, pid, _signal, authorize) => {
@@ -41,12 +41,12 @@ for (const scenario of ['legacy', 'live owner', 'owner port reused', 'different 
       return scenario !== 'live owner' && !(scenario === 'owner port reused' && probes === 2);
     });
     const operation = windows.reclaim(2345, scenario === 'legacy' ? { identity: owner } : record, signal, () => {
-      if (scenario === 'hold' && visits) throw Error('HELD');
+      if (scenario === 'initial hold' || (scenario === 'hold' && visits)) throw Error('HELD');
     });
     if (scenario === 'match') await operation;
-    else await assert.rejects(operation, scenario === 'hold' ? /HELD/ : /PORT_CONFLICT/);
+    else await assert.rejects(operation, scenario.endsWith('hold') ? /HELD/ : /PORT_CONFLICT/);
     assert.equal(terminations, scenario === 'match' ? 1 : 0);
-    if (scenario === 'legacy' || scenario === 'live owner') assert.equal(visits, 0);
+    if (scenario === 'legacy' || scenario === 'live owner' || scenario === 'initial hold') assert.equal(visits, 0);
   });
 }
 
@@ -80,7 +80,12 @@ test('Host startup recovers under the startup lock and persists the identity of 
       await authorize(saved);
       await occupied.close();
       kills++;
-    } else capturedPid = pid;
+    } else {
+      const initial = JSON.parse(await readFile(path.join(root, 'server-owner.json'), 'utf8'));
+      assert.notDeepEqual(initial.identity, oldRecord.identity);
+      assert.equal(initial.windowsListener, undefined);
+      capturedPid = pid;
+    }
     return { pid, created: saved.created };
   });
   const service = createLlamaCppService(dir, undefined, undefined, occupied.port, windows);

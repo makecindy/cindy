@@ -15,6 +15,7 @@ export function createPlatformClientBridge(options: {
   assertCurrent(): void;
   ownerId: string;
   profileDir?: string;
+  isRetired?(identity: DesktopIdentity): Promise<boolean>;
   onExecutorAttach?(identity: DesktopIdentity): () => void;
   uploadRoots?(id: string): Promise<string[]>;
 }) {
@@ -40,7 +41,7 @@ export function createPlatformClientBridge(options: {
 
   let attaching = false;
   const gate = createPlatformClientHandoff({ assertCurrent: options.assertCurrent,
-    isRetired: async (identity: DesktopIdentity) => isRetiredDesktop(identity),
+    isRetired: options.isRetired ?? (async (identity: DesktopIdentity) => isRetiredDesktop(identity)),
   });
   return {
     call: gate.call,
@@ -114,6 +115,7 @@ export function createPlatformClientBridge(options: {
           gate.reconnect(executor, identity.frozen === true);
         } else {
           if (current) { await gate.retireLost(current); current = null; }
+          if (socket.readyState !== WebSocket.OPEN) throw Error('PLATFORM_CLIENT_INVALID');
           gate.attach(executor);
         }
         current = selected;

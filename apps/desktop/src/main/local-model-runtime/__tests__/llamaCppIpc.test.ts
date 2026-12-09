@@ -4,9 +4,11 @@ import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 const mocks = vi.hoisted(() => ({
   ensure: vi.fn(),
   resolve: vi.fn(),
+  outboundFetch: vi.fn(),
   exists: vi.fn(),
   catalog: vi.fn(),
 }));
+vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: mocks.outboundFetch }));
 vi.mock('../../lifecycle.js', () => ({ onQuit: vi.fn() }));
 vi.mock('../../maker-host/active-catalog.js', () => ({
   getActiveLocalModelCatalog: () => undefined,
@@ -255,4 +257,25 @@ describe('managed llama.cpp IPC boundary', () => {
     h.service.install.mockRejectedValue(new DOMException('cancelled', 'AbortError'));
     await expect(h.invoke(MAKER_INVOKE.LLAMACPP_INSTALL)).rejects.toThrow('OPERATION_CANCELLED');
   });
+});
+
+it('supplies Desktop outboundFetch for release, metadata and GGUF requests', async () => {
+  const h = harness();
+  const options = { repo: 'owner/repo', file: 'test.gguf' };
+  const fetchThrough = async (ports: { fetch: typeof fetch }, path: string) => {
+    expect(ports.fetch).toBe(mocks.outboundFetch);
+    return ports.fetch('http://127.0.0.1/' + path);
+  };
+  mocks.resolve.mockImplementationOnce(async (_repo, _signal, ports) => {
+    await fetchThrough(ports, 'metadata');
+    return { files: [] };
+  });
+  h.service.install.mockImplementationOnce(ports => fetchThrough(ports, 'release'));
+  h.service.download.mockImplementationOnce((_options, ports) => fetchThrough(ports, 'gguf'));
+  await h.invoke(MAKER_INVOKE.LLAMACPP_FILES, options.repo);
+  await h.invoke(MAKER_INVOKE.LLAMACPP_INSTALL);
+  await h.invoke(MAKER_INVOKE.LLAMACPP_DOWNLOAD, options);
+  expect(mocks.outboundFetch.mock.calls.map(([url]) => url)).toEqual(
+    ['metadata', 'release', 'gguf'].map(path => 'http://127.0.0.1/' + path),
+  );
 });
