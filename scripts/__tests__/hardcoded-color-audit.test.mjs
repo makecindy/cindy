@@ -397,8 +397,7 @@ test('old approved Toast, hljs, composer and asset values are narrow, not file b
   assert.deepEqual(objectPathAt(anonymous, anonymous.indexOf('"#fff"')), []);
   const css = fs.readFileSync(path.join(root,renderer,'styles/globals.css'),'utf8');
   const approvedSelectors = inspect(renderer+'styles/globals.css',css).filter(f=>f.rule==='bare-color' && f.disposition==='allowed');
-  assert.deepEqual(approvedSelectors.map(f=>f.value),['#2573ec','#c9d1d9']);
-  for (const file of ['components/ui/toast/Toast.tsx', 'components/settings/AgentIslandSection.tsx', 'components/settings/WorkLouderCodexKeyboardLayout.tsx']) {
+  assert.deepEqual(approvedSelectors.map(f=>f.value),['#2573ec','#c9d1d9']);  for (const file of ['components/ui/toast/Toast.tsx', 'components/settings/AgentIslandSection.tsx', 'components/settings/WorkLouderCodexKeyboardLayout.tsx']) {
     const source = fs.readFileSync(path.join(root, renderer + file), 'utf8');
     const hits = inspect(renderer + file, source).filter(f => f.rule === 'bare-color');
     assert.ok(hits.length > 0);
@@ -1006,4 +1005,41 @@ test('many unclosed Markdown destinations are scanned in bounded time', () => {
   assert.ok(performance.now() - started < 1500, '80 KiB of unclosed destinations should scan in under 1.5 seconds');
 });
 
+// Test value
+// - Production entry: JSX regex literals cannot end the surrounding expression early.
+// - Bug basis: PR #8543 review; a `}` inside `/[}]/` exposed executable call arguments to Markdown scanning.
+// - Existing gap: JSX expression regressions covered strings and nested tags, but not regex character classes.
+// - Minimal failure input: regex test followed by separated bracket arguments around a style assignment.
+// - Tier: unit; verifies matcher and added-line audit both retain the blocking HEX finding.
+test('a brace in a regex character class does not close a JSX expression', () => {
+  const source = `const view = <p>{/[}]/.test(value) ? render('[', node.style.color = '#fff', '](help.md)') : null}</p>;`;
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  const finding = inspect(`${renderer}components/Example.tsx`, source).find(hit => hit.rule === 'bare-color');
+  assert.equal(finding?.value, '#fff');
+  assert.equal(finding?.disposition, 'block');
+});
+
+// Test value
+// - Production entry: JSX child text nested in a JavaScript expression keeps Markdown PR-label exclusions.
+// - Bug basis: PR #8543 review; skipping the expression lost its nested JSX prose.
+// - Existing gap: labels were covered in direct children, not children under `&&`/conditional expressions.
+// - Minimal failure input: `<span>[#4022](pr.md)</span>` inside a JSX expression.
+// - Tier: unit; verifies matcher and added-line inspector.
+test('Markdown labels in JSX children inside expressions remain excluded', () => {
+  const source = 'const view = <p>{ok && <span>[#4022](pr.md)</span>}</p>;';
+  assert.deepEqual(matchBareColors(source), [], source);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), [], source);
+});
+
+// Test value
+// - Production entry: a malformed outer destination cannot hide a later valid PR link label.
+// - Bug basis: PR #8543 review; exhausting the shared scan budget returned before recording nested valid links.
+// - Existing gap: the long malformed-target test had no valid Markdown link after the malformed prefix.
+// - Minimal failure input: `[x](` immediately followed by a valid `[#4022](pr.md)`.
+// - Tier: unit; verifies matcher and added-line inspector.
+test('a valid link inside a malformed destination keeps its label exclusion', () => {
+  const source = 'const label = "[x]( [#4022](pr.md)";';
+  assert.deepEqual(matchBareColors(source), [], source);
+  assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), [], source);
+});
 
