@@ -803,13 +803,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     messageIds: string[];
     renderedMode: 'rich_markdown' | 'html_fallback' | 'plain_text';
   }> {
-    const api = this.requireApi();
-    const generation = this.configVersion;
-    const signal = this.outboundAbortSignal();
-    const assertLive = () => {
-      opts?.assertCurrent?.();
-      if (!this.isLiveConnection(api, generation, signal)) throw Object.assign(new Error('Telegram connection changed.'), { code: 'CALLER_CHANGED' });
-    };
+    const assertLive = this.captureOutboundGuard(opts?.assertCurrent);
     const target = this.targetOf(userId);
     const chunks =
       opts?.format === 'plain' ? chunkTelegramPlainText(markdown) : chunkTelegramSource(markdown);
@@ -917,10 +911,11 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     chatId: string,
     messageId: string,
     text: string,
-    opts?: { format?: 'auto' | 'plain' },
+    opts?: { format?: 'auto' | 'plain'; assertCurrent?: () => void },
   ): Promise<{ renderedMode: 'html_fallback' | 'plain_text' }> {
     const nativeId = nativeMessageIdForChat(chatId, messageId);
     if (!nativeId) throw new Error('INVALID_MESSAGE_ID');
+    const assertLive = this.captureOutboundGuard(opts?.assertCurrent);
     if (opts?.format === 'plain') {
       if (text.length > TELEGRAM_MESSAGE_LIMIT) {
         throw Object.assign(
@@ -934,7 +929,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           message_id: Number(nativeId),
           text: text || '…',
           link_preview_options: LINK_PREVIEW_OPTIONS,
-        });
+        }, assertLive);
       } catch (err) {
         if (!isTelegramMessageNotModified(err)) throw err;
       }
@@ -948,7 +943,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         text: html || '…',
         parse_mode: 'HTML',
         link_preview_options: LINK_PREVIEW_OPTIONS,
-      });
+      }, assertLive);
       return { renderedMode: 'html_fallback' };
     } catch (err) {
       if (isTelegramMessageNotModified(err)) return { renderedMode: 'html_fallback' };
@@ -959,7 +954,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           message_id: Number(nativeId),
           text: stripTelegramHtmlTags(html) || text || '…',
           link_preview_options: LINK_PREVIEW_OPTIONS,
-        });
+        }, assertLive);
       } catch (fallbackErr) {
         if (!isTelegramMessageNotModified(fallbackErr)) throw fallbackErr;
       }
@@ -967,19 +962,20 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
   }
 
-  async deleteOutboundMessage(chatId: string, messageId: string): Promise<void> {
+  async deleteOutboundMessage(chatId: string, messageId: string, assertCurrent?: () => void): Promise<void> {
     const nativeId = nativeMessageIdForChat(chatId, messageId);
     if (!nativeId) throw new Error('INVALID_MESSAGE_ID');
     await this.callSend('deleteMessage', {
       chat_id: chatId,
       message_id: Number(nativeId),
-    });
+    }, assertCurrent);
   }
 
   async setOutboundReaction(
     chatId: string,
     messageId: string,
     emoji: string | null,
+    assertCurrent?: () => void,
   ): Promise<void> {
     const nativeId = nativeMessageIdForChat(chatId, messageId);
     if (!nativeId) throw new Error('INVALID_MESSAGE_ID');
@@ -987,7 +983,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       chat_id: chatId,
       message_id: Number(nativeId),
       reaction: emoji ? [{ type: 'emoji', emoji }] : [],
-    });
+    }, assertCurrent);
   }
 
   async pinOutboundMessage(
@@ -995,6 +991,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     messageId: string,
     unpin = false,
     disableNotification = false,
+    assertCurrent?: () => void,
   ): Promise<void> {
     const nativeId = nativeMessageIdForChat(chatId, messageId);
     if (!nativeId) throw new Error('INVALID_MESSAGE_ID');
@@ -1002,14 +999,14 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       await this.callSend('unpinChatMessage', {
         chat_id: chatId,
         message_id: Number(nativeId),
-      });
+      }, assertCurrent);
       return;
     }
     await this.callSend('pinChatMessage', {
       chat_id: chatId,
       message_id: Number(nativeId),
       ...(disableNotification ? { disable_notification: true } : {}),
-    });
+    }, assertCurrent);
   }
 
   async sendOutboundPoll(
@@ -1021,8 +1018,10 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       isAnonymous?: boolean;
       disableNotification?: boolean;
       replyToMessageId?: string;
+      assertCurrent?: () => void;
     },
   ): Promise<{ messageId: string; pollId?: string }> {
+    const assertLive = this.captureOutboundGuard(opts.assertCurrent);
     const target = this.targetOf(userId);
     const replyNativeId = opts.replyToMessageId ? nativeMessageIdOf(opts.replyToMessageId) : null;
     const reply = replyNativeId ? replyParamsFor(replyNativeId) : {};
@@ -1036,7 +1035,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         ? { allows_multiple_answers: opts.allowsMultipleAnswers }
         : {}),
       ...(opts.isAnonymous !== undefined ? { is_anonymous: opts.isAnonymous } : {}),
-    });
+    }, assertLive);
+    assertLive();
     this.recordOwnEcho(userId, `[Poll] ${opts.question}`, sent);
     return {
       messageId: encodeMessageId(String(sent.chat.id), String(sent.message_id)),
@@ -2556,6 +2556,18 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private requireApi(): TelegramApiClient {
     if (!this.api) throw new Error('telegram api is not connected');
     return this.api;
+  }
+
+  private captureOutboundGuard(assertCurrent?: () => void): () => void {
+    const api = this.requireApi();
+    const generation = this.configVersion;
+    const signal = this.outboundAbortSignal();
+    return () => {
+      assertCurrent?.();
+      if (!this.isLiveConnection(api, generation, signal)) {
+        throw Object.assign(new Error('Telegram connection changed.'), { code: 'CALLER_CHANGED' });
+      }
+    };
   }
 
   private async callSend<T>(method: string, params: Record<string, unknown>, assertCurrent?: () => void): Promise<T> {

@@ -530,8 +530,10 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
   function resolvePersonalTelegramLane(
     target: ParsedImTargetId,
     threadId: string | null,
-  ): { ok: true; lane: string; assertBot: () => void } | { ok: false; errorCode: string; error: string } {
-    const assertBot = () => {
+    assertCurrent: () => void,
+  ): { ok: true; lane: string; assertTargetCurrent: () => void } | { ok: false; errorCode: string; error: string } {
+    const assertTargetCurrent = () => {
+      assertCurrent();
       if (telegramIm.getStatus().kind !== 'connected' || telegramIm.botContextId !== target.scopeId) {
         throw new Error('BOT_NOT_CONNECTED');
       }
@@ -553,12 +555,12 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
       if (threadId) {
         return { ok: false, errorCode: 'INVALID_ARGS', error: 'thread_id is only supported for Telegram group topics.' };
       }
-      return { ok: true, lane: ownerId, assertBot };
+      return { ok: true, lane: ownerId, assertTargetCurrent };
     }
     if (!target.chatId.startsWith('-')) {
       return { ok: false, errorCode: 'INVALID_ARGS', error: 'Telegram group chat_id must start with "-".' };
     }
-    return { ok: true, lane: encodeTelegramLaneUserId(target.chatId, threadId), assertBot };
+    return { ok: true, lane: encodeTelegramLaneUserId(target.chatId, threadId), assertTargetCurrent };
   }
 
   function resolvePersonalFeishuLane(
@@ -1156,10 +1158,10 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
       try {
         switch (target.channel) {
           case 'telegram': {
-            const resolved = resolvePersonalTelegramLane(target, params.threadId);
+            const resolved = resolvePersonalTelegramLane(target, params.threadId, assertCurrent);
             if (!resolved.ok) return resolved;
             const sent = await telegramIm.sendOutboundMarkdown(resolved.lane, params.text, {
-              assertCurrent: () => { assertCurrent(); resolved.assertBot(); },
+              assertCurrent: resolved.assertTargetCurrent,
               ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
               ...(params.silent !== undefined ? { disableNotification: params.silent } : {}),
               ...(params.format ? { format: params.format } : {}),
@@ -1374,16 +1376,13 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
       try {
         switch (target.channel) {
           case 'telegram': {
-            const resolved = resolvePersonalTelegramLane(target, params.threadId);
+            const resolved = resolvePersonalTelegramLane(target, params.threadId, assertCurrent);
             if (!resolved.ok) return resolved;
             const usePhoto = !params.asDocument && isSendPhotoMime(params.mimeType);
             const sent = await withTempFile(
               params.bytes,
               params.fileName,
-              () => {
-                assertCurrent();
-                resolved.assertBot();
-              },
+              resolved.assertTargetCurrent,
               async (tempPath) => {
                 if (usePhoto || params.caption || params.replyToMessageId || params.silent) {
                   return telegramIm.sendMedia(resolved.lane, {
@@ -1628,9 +1627,10 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
     try {
       switch (target.channel) {
         case 'telegram': {
-          const resolved = resolvePersonalTelegramLane(target, target.threadId);
+          const resolved = resolvePersonalTelegramLane(target, target.threadId, assertCurrent);
           if (!resolved.ok) return resolved;
           const res = await telegramIm.editOutboundMessage(target.chatId, params.messageId, params.text, {
+            assertCurrent: resolved.assertTargetCurrent,
             ...(params.format ? { format: params.format } : {}),
           });
           assertCurrent();
@@ -1717,13 +1717,12 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
     try {
       switch (target.channel) {
         case 'telegram': {
-          const resolved = resolvePersonalTelegramLane(target, target.threadId);
+          const resolved = resolvePersonalTelegramLane(target, target.threadId, assertCurrent);
           if (!resolved.ok) return resolved;
           const deletedIds: string[] = [];
           const failed: Array<{ messageId: string; code: string; message: string }> = [];
           for (const msgId of params.messageIds) {
-            assertCurrent();
-            resolved.assertBot();
+            resolved.assertTargetCurrent();
             const nativeId = extractTelegramNativeIdForChat(target.chatId, msgId);
             if (!nativeId) {
               failed.push({
@@ -1734,8 +1733,6 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
               continue;
             }
             const knownOwn = telegramIm.isKnownOwnMessage(target.chatId, nativeId);
-            assertCurrent();
-            resolved.assertBot();
             if (!knownOwn) {
               failed.push({
                 messageId: msgId,
@@ -1745,7 +1742,7 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
               continue;
             }
             try {
-              await telegramIm.deleteOutboundMessage(target.chatId, msgId);
+              await telegramIm.deleteOutboundMessage(target.chatId, msgId, resolved.assertTargetCurrent);
               deletedIds.push(msgId);
             } catch (err) {
               failed.push({
@@ -1879,9 +1876,9 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
     try {
       switch (target.channel) {
         case 'telegram': {
-          const resolved = resolvePersonalTelegramLane(target, target.threadId);
+          const resolved = resolvePersonalTelegramLane(target, target.threadId, assertCurrent);
           if (!resolved.ok) return resolved;
-          await telegramIm.setOutboundReaction(target.chatId, params.messageId, remove ? null : (params.emoji ?? null));
+          await telegramIm.setOutboundReaction(target.chatId, params.messageId, remove ? null : (params.emoji ?? null), resolved.assertTargetCurrent);
           assertCurrent();
           return {
             ok: true,
@@ -1981,9 +1978,9 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
     try {
       switch (target.channel) {
         case 'telegram': {
-          const resolved = resolvePersonalTelegramLane(target, target.threadId);
+          const resolved = resolvePersonalTelegramLane(target, target.threadId, assertCurrent);
           if (!resolved.ok) return resolved;
-          await telegramIm.pinOutboundMessage(target.chatId, params.messageId, unpin, params.silent === true);
+          await telegramIm.pinOutboundMessage(target.chatId, params.messageId, unpin, params.silent === true, resolved.assertTargetCurrent);
           assertCurrent();
           return { ok: true, pinned: !unpin, messageId: params.messageId, target_id: targetId, channel: 'telegram', transport: 'personal' };
         }
@@ -2028,7 +2025,7 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
     try {
       switch (target.channel) {
         case 'telegram': {
-          const resolved = resolvePersonalTelegramLane(target, params.threadId);
+          const resolved = resolvePersonalTelegramLane(target, params.threadId, assertCurrent);
           if (!resolved.ok) return resolved;
           if (target.kind !== 'group') {
             return {
@@ -2220,9 +2217,10 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
       try {
         switch (target.channel) {
           case 'telegram': {
-            const resolved = resolvePersonalTelegramLane(target, params.threadId);
+            const resolved = resolvePersonalTelegramLane(target, params.threadId, assertCurrent);
             if (!resolved.ok) return resolved;
             const sent = await telegramIm.sendOutboundPoll(resolved.lane, {
+              assertCurrent: resolved.assertTargetCurrent,
               question: params.question,
               options: params.options,
               ...(params.allowsMultipleAnswers !== undefined ? { allowsMultipleAnswers: params.allowsMultipleAnswers } : {}),
@@ -2271,7 +2269,7 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
             };
         }
       } catch (error) {
-        return { ok: false, errorCode: 'SEND_FAILED', error: safeErrorMessage(error, `Failed to send ${target.channel} poll.`) };
+        return { ok: false, errorCode: personalSendErrorCode(error), error: safeErrorMessage(error, `Failed to send ${target.channel} poll.`) };
       }
     });
   }

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { IMHost } from '../../types.js';
 import { TelegramApiError, type TelegramApiClient } from '../api.js';
@@ -132,6 +132,36 @@ describe('TelegramIM outbound v2', () => {
       },
     })).rejects.toMatchObject({ code: 'CALLER_CHANGED' });
     expect(sends()).toHaveLength(1);
+  });
+
+  it.each([
+    ['sendPoll', (im: TelegramIM, guard: () => void) => im.sendOutboundPoll('g/-1001', {
+      question: 'Ready?', options: ['Yes', 'No'], assertCurrent: guard,
+    })],
+    ['editMessageText', (im: TelegramIM, guard: () => void) => im.editOutboundMessage('-1001', '201', 'Updated', { assertCurrent: guard })],
+    ['deleteMessage', (im: TelegramIM, guard: () => void) => im.deleteOutboundMessage('-1001', '201', guard)],
+    ['setMessageReaction', (im: TelegramIM, guard: () => void) => im.setOutboundReaction('-1001', '201', '👍', guard)],
+    ['pinChatMessage', (im: TelegramIM, guard: () => void) => im.pinOutboundMessage('-1001', '201', false, false, guard)],
+    ['unpinChatMessage', (im: TelegramIM, guard: () => void) => im.pinOutboundMessage('-1001', '201', true, false, guard)],
+  ] as const)('never retries %s after caller revocation', async (method, send) => {
+    const { im, fake } = await setup();
+    vi.useFakeTimers();
+    try {
+      fake.queueFailure(method, new TelegramApiError(method, 429, 'Too Many Requests', 1));
+      let revoked = false;
+      const pending = send(im, () => {
+        if (revoked) throw Object.assign(new Error('Task stopped'), { code: 'CALLER_CHANGED' });
+      });
+      const rejected = expect(pending).rejects.toMatchObject({ code: 'CALLER_CHANGED' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fake.calls.filter(call => call.method === method)).toHaveLength(1);
+      revoked = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      await rejected;
+      expect(fake.calls.filter(call => call.method === method)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('prefers sendRichMessage for GFM tables, falls back to aligned HTML pre on 4xx, and latches on 404', async () => {
