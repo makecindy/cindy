@@ -46,6 +46,7 @@ describe('composerDraftSyncBridge', () => {
   let localMutate: ReturnType<typeof vi.fn>;
   let localList: ReturnType<typeof vi.fn>;
   let remoteInvoke: ReturnType<typeof vi.fn>;
+  let resolveRemoteDevice: (sessionId: string) => string | null;
 
   function observeHostConnection() {
     type State = import('@cindy/maker-shared/host-event-stream').HostConnectionState;
@@ -78,7 +79,7 @@ describe('composerDraftSyncBridge', () => {
       tagAttachmentMaterialized: (localKey, attachmentId, info) => {
         taggedCalls.push({ localKey, attachmentId, info });
       },
-      resolveRemoteSessionDeviceId: (sid) => (sid.startsWith('remote-sess') ? 'mac-mini' : null),
+      resolveRemoteSessionDeviceId: (sessionId) => resolveRemoteDevice(sessionId),
     });
   }
 
@@ -117,6 +118,7 @@ describe('composerDraftSyncBridge', () => {
       clearedBySessionKey: {},
     }));
     remoteInvoke = vi.fn();
+    resolveRemoteDevice = (sessionId) => sessionId.startsWith('remote-sess') ? 'mac-mini' : null;
 
     Object.assign(window, {
       electronAPI: {
@@ -327,6 +329,97 @@ describe('composerDraftSyncBridge', () => {
     await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
     expect(activeText.get(key)).toEqual(retyped);
     expect(localMutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: 'old', baseRevision: 2 }));
+    bridge.resetForTest();
+  });
+
+  async function prepareLocalReplay() {
+    const notify = observeHostConnection();
+    const key = 'local-session';
+    const original = { sessionKey: key, text: 'old', revision: 1, updatedAt: 1000, attachments: [] };
+    localList.mockResolvedValueOnce({ drafts: [original], revision: 1, clearedBySessionKey: {} });
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    notify({ status: 'disconnected', connection: 1, recovery: 0 });
+    const text = plainTextToComposerDocument('new');
+    activeText.set(key, text);
+    bridge.markLocalTextEdit(key);
+    localList.mockResolvedValue({ drafts: [], revision: 2, clearedBySessionKey: { [key]: 2000 } });
+    return { bridge, notify, key, text, original };
+  }
+
+  it('continues an unconfirmed replay when the current list completes before the old write', async () => {
+    const { bridge, notify, key, text, original } = await prepareLocalReplay();
+    const firstWrite = Promise.withResolvers<never>();
+    const written = { ...original, revision: 3, text: 'new', richDocText: 'new', richDoc: text };
+    localMutate.mockReturnValueOnce(firstWrite.promise);
+    localMutate.mockResolvedValue({ applied: true, revision: 3, draft: written });
+    notify({ status: 'connected', connection: 2, recovery: 1 });
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledOnce());
+    notify({ status: 'disconnected', connection: 2, recovery: 1 });
+    notify({ status: 'connected', connection: 3, recovery: 2 });
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(3));
+    expect(localMutate).toHaveBeenCalledOnce();
+    firstWrite.reject(new Error('write did not commit'));
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
+    expect(localList).toHaveBeenCalledTimes(4);
+    expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({ sessionKey: key, baseRevision: 2, text: 'new' }));
+    expect(activeText.get(key)).toEqual(text);
+    bridge.resetForTest();
+  });
+
+  it('recovers a retained local replay after the window is reopened', async () => {
+    const { bridge, notify, key, text, original } = await prepareLocalReplay();
+    localMutate.mockRejectedValueOnce(new Error('write did not commit'));
+    notify({ status: 'connected', connection: 2, recovery: 1 });
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledOnce());
+    bridge.resetForTest();
+    activeText.clear();
+
+    const written = { ...original, revision: 3, text: 'new', richDocText: 'new', richDoc: text };
+    localMutate.mockResolvedValueOnce({ applied: true, revision: 3, draft: written });
+    const reopened = createBridge();
+    await reopened.hydrateOwner(ownerId, currentOwnerPrefix());
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
+    expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({ sessionKey: key, baseRevision: 2, text: 'new' }));
+    expect(activeText.get(key)).toEqual(text);
+    reopened.resetForTest();
+  });
+
+  it('keeps queued local replay state out of the remote draft queue', async () => {
+    const { bridge, notify, key, text } = await prepareLocalReplay();
+    const firstWrite = Promise.withResolvers<never>();
+    localMutate.mockReturnValueOnce(firstWrite.promise);
+    const writing = bridge.pushText(key, text);
+    notify({ status: 'connected', connection: 2, recovery: 1 });
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    resolveRemoteDevice = () => 'mac-mini';
+    firstWrite.reject(new Error('write did not commit'));
+    await writing;
+    expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())).toEqual([]);
+    expect(localMutate).toHaveBeenCalledOnce();
+    expect(activeText.get(key)).toEqual(text);
+    bridge.resetForTest();
+  });
+
+  it('projects attachments with text confirmed by a list after a lost receipt', async () => {
+    const { bridge, notify, key, text, original } = await prepareLocalReplay();
+    const attachment = {
+      id: 'other-window', name: 'note.txt', mimeType: 'text/plain', ext: '.txt', size: 2,
+      category: 'text', mediaUrl: 'cindy-media://blobs/' + 'c'.repeat(64) + '.txt', addedAt: 3000,
+    };
+    const written = { ...original, revision: 3, text: 'new', richDocText: 'new', richDoc: text, attachments: [attachment] };
+    localMutate.mockImplementationOnce(async () => {
+      localList.mockResolvedValue({ drafts: [written], revision: 3, clearedBySessionKey: {} });
+      throw new Error('write receipt lost');
+    });
+    notify({ status: 'connected', connection: 2, recovery: 1 });
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledOnce());
+    notify({ status: 'disconnected', connection: 2, recovery: 1 });
+    notify({ status: 'connected', connection: 3, recovery: 2 });
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(3));
+    expect(activeAttachments.get(key)).toEqual([expect.objectContaining({ id: attachment.id })]);
+    expect(activeText.get(key)).toEqual(text);
+    expect(localMutate).toHaveBeenCalledOnce();
     bridge.resetForTest();
   });
 

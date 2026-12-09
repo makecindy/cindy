@@ -7,6 +7,7 @@ import {
 
 const STORAGE_PREFIX = 'cindy.composerDraft.v1:';
 const REMOTE_STORAGE_PREFIX = 'cindy.remoteComposerDraft.v1:';
+const LOCAL_REPLAY_STORAGE_PREFIX = 'cindy.localComposerDraftReplay.v1:';
 export const COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS = 400;
 export const COMPOSER_DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const COMPOSER_DRAFT_MAX_ENTRIES = 200;
@@ -175,6 +176,72 @@ export function clearMigratedPersistedComposerDrafts(
       store.removeItem(storageKeyFor(`${ownerPrefix}${sessionId}`));
     } catch {
     }
+  }
+}
+
+export interface PersistedLocalComposerDraftReplay extends StoredComposerDraft {
+  clearedAt: number;
+  revision: number;
+}
+
+function parseLocalReplay(raw: string, now: number): PersistedLocalComposerDraftReplay | null {
+  const draft = parseStored(raw) as PersistedLocalComposerDraftReplay | null;
+  return draft && Number.isSafeInteger(draft.revision) && draft.revision > 0 &&
+    Number.isFinite(draft.clearedAt) && draft.updatedAt >= draft.clearedAt &&
+    now - draft.updatedAt <= COMPOSER_DRAFT_TTL_MS ? draft : null;
+}
+
+export function readPersistedLocalComposerDraftReplay(key: string): PersistedLocalComposerDraftReplay | null {
+  try {
+    const raw = storage()?.getItem(LOCAL_REPLAY_STORAGE_PREFIX + key);
+    return raw ? parseLocalReplay(raw, Date.now()) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writePersistedLocalComposerDraftReplay(
+  ownerPrefix: string,
+  key: string,
+  replay: PersistedLocalComposerDraftReplay,
+): boolean {
+  try {
+    const store = storage();
+    if (!store) return false;
+    const raw = JSON.stringify(replay);
+    if (raw.length * 2 > COMPOSER_DRAFT_MAX_BYTES + 1024) return false;
+    const currentKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
+    const previousRaw = store.getItem(currentKey);
+    if (previousRaw === raw) return true;
+    const now = Date.now();
+    const previous = previousRaw ? parseLocalReplay(previousRaw, now) : null;
+    if (previous && previous.updatedAt > replay.updatedAt) return false;
+    store.setItem(currentKey, raw);
+    const prefix = LOCAL_REPLAY_STORAGE_PREFIX + ownerPrefix;
+    const entries: Array<{ key: string; updatedAt: number }> = [];
+    for (let index = 0; index < store.length; index += 1) {
+      const candidate = store.key(index);
+      if (!candidate?.startsWith(prefix) || candidate === currentKey) continue;
+      const stored = store.getItem(candidate);
+      entries.push({ key: candidate, updatedAt: stored ? parseLocalReplay(stored, now)?.updatedAt ?? 0 : 0 });
+    }
+    entries.sort((left, right) => right.updatedAt - left.updatedAt);
+    for (const [index, entry] of entries.entries()) {
+      if (!entry.updatedAt || index >= COMPOSER_DRAFT_MAX_ENTRIES - 1) store.removeItem(entry.key);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function removePersistedLocalComposerDraftReplay(key: string, replay: PersistedLocalComposerDraftReplay): void {
+  try {
+    const store = storage();
+    const storageKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
+    if (store?.getItem(storageKey) === JSON.stringify(replay)) store.removeItem(storageKey);
+  } catch {
+    return;
   }
 }
 
