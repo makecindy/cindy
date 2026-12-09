@@ -1,3 +1,5 @@
+import { extractPayloadToolResultMedia } from "./payloadSummary.js";
+
 export interface NativeToolMedia {
   kind: "image" | "video";
   data?: string;
@@ -72,6 +74,17 @@ export function readToolProcessMedia(
   } catch {
     return [];
   }
+}
+
+export const GENERATE_IMAGE_TOOL_NAME = "generate_image";
+
+export function generatedImageStepImages(
+  toolName: string | undefined,
+  result: string | undefined,
+): ProcessMediaRef[] {
+  if (toolName !== GENERATE_IMAGE_TOOL_NAME || !result) return [];
+  if (extractPayloadToolResultMedia(result).length > 0) return [];
+  return readToolProcessMedia(result).filter((media) => media.kind === "image");
 }
 
 export function readToolProcessText(text: string | undefined): string | undefined {

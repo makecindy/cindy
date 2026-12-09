@@ -81,11 +81,14 @@ export function RouteErrorFallback({
     const sessionUrl = session
       ? buildSessionDeepLink(session.sessionId, { deviceId: session.deviceId })
       : null;
-    prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t, sessionUrl, {
-      message: t('appError.title'),
-      details: `${stack ?? message}\n\npage: ${pathname}\ntime: ${crashedAt}`,
-    }));
-    navigate('/cc-agent/new');
+    const state = prefillErrorDiagnosisDraft(
+      buildErrorDiagnosisPrompt(t, sessionUrl, {
+        message: t('appError.title'),
+        details: `${stack ?? message}\n\npage: ${pathname}\ntime: ${crashedAt}`,
+      }),
+      session ? { deviceId: session.deviceId ?? null } : undefined,
+    );
+    navigate('/cc-agent/new', { state });
   };
 
   return (

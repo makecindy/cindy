@@ -67,6 +67,8 @@ vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: { allows: () => t
 vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => { state.settingsReads(); return { remoteControlEnabled: state.remoteControl, revokedControllers: state.revokedControllers }; } }));
 vi.mock('../providerShareApi.js', () => ({
   providerShareApi: {
+    preview: vi.fn(),
+    sendRequest: vi.fn(),
     listOwned: async () => {
       if (state.ownedError) throw new Error('offline');
       return state.ownedIncomplete ? Object.assign([...state.owned], { authorityIncomplete: true }) : state.owned;
@@ -148,6 +150,8 @@ import {
   resolveRemoteAgentTargetWhenReady,
   startProviderShareGuest,
   stopProviderShareGuest,
+  previewProviderShare,
+  sendProviderShareRequest,
   getReceivedSharesSnapshot,
   getReceivedShares,
   refreshReceivedShares,
@@ -1313,6 +1317,59 @@ describe('provider share guest routing', () => {
     shareId: 'share-1', memberId: 'm1', providerId: 'anthropic', providerLabel: 'Anthropic', hostDeviceId: 'owner-mac',
     deviceName: "Magi's Mac Mini", owner: { displayName: 'Magi', avatarUrl: null, region: 'global' }, status,
     hostOnline: true, hostCapable: true,
+  });
+
+  it.each(['preview', 'send'] as const)('reads the current membership after a same-region %s reports already joined', async (action) => {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    const oldList = Promise.withResolvers<ProviderShareReceived[]>();
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockReturnValueOnce(oldList.promise);
+    const pendingRead = refreshReceivedShares('poll');
+    const membershipError = Object.assign(new Error('Already joined'), { code: 'PROVIDER_SHARE_ALREADY_MEMBER' });
+    const reply = Promise.withResolvers<void>();
+    const rejectMembership = async () => {
+      reply.resolve();
+      throw membershipError;
+    };
+    const invitation = { invitation: 'a'.repeat(43), server: 'https://device-link.cindy.app' };
+    if (action === 'send') {
+      vi.mocked(providerShareApi.preview).mockResolvedValueOnce({
+        ...received('active'), state: 'unused', expiresAt: '2027-01-01T00:00:00Z',
+      });
+      vi.mocked(providerShareApi.sendRequest).mockImplementationOnce(rejectMembership);
+    } else vi.mocked(providerShareApi.preview).mockImplementationOnce(rejectMembership);
+    state.received = [received('active')];
+    const joining = action === 'preview' ? previewProviderShare(invitation) : sendProviderShareRequest(invitation);
+    const result = expect(joining).rejects.toBe(membershipError);
+    await reply.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    oldList.resolve([]);
+    await Promise.all([pendingRead, result]);
+    expect(getReceivedSharesSnapshot().received).toEqual(state.received);
+    expect(findReceivedShare('share-1')?.memberId).toBe('m1');
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a late membership reply scoped to the guest who opened the link', async () => {
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    const reply = Promise.withResolvers<never>();
+    const started = Promise.withResolvers<void>();
+    vi.mocked(providerShareApi.preview).mockImplementationOnce(() => {
+      started.resolve();
+      return reply.promise;
+    });
+    const result = previewProviderShare({ invitation: 'a'.repeat(43), server: 'https://device-link.cindy.app' });
+    await started.promise;
+    state.scope = 'cloud:other:2';
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('new-account');
+    const list = vi.spyOn(providerShareApi, 'listReceived');
+    const readsBeforeReply = list.mock.calls.length;
+    reply.reject(Object.assign(new Error('Already joined'), { code: 'PROVIDER_SHARE_ALREADY_MEMBER' }));
+    await expect(result).rejects.toMatchObject({ code: 'DEVICE_LINK_NOT_CONNECTED' });
+    expect(list).toHaveBeenCalledTimes(readsBeforeReply);
+    expect(getReceivedSharesSnapshot()).toMatchObject({ ownerStamp: { dataOwnerId: state.scope }, received: [] });
   });
 
   it.each(['success', 'denial'])('keeps guest routing after projection repair, discards a late %s and still applies a fresh pause', async outcome => {
