@@ -1,0 +1,91 @@
+const entries = [
+  ['maker:companion-cloud:caps', '设备协商交接版本与本机接收能力', 'apps/host/src/device-link.ts:447'],
+  ['maker:companion-cloud:targets', '当前主力按可选 botId 列出实际可接收的目标', 'apps/host/src/agent/companion-runtime.ts:932'],
+  ['maker:companion-cloud:hand-over', '当前主力按伙伴、目标及忙时策略执行交接', 'apps/host/src/agent/companion-runtime.ts:933'],
+  ['maker:companion-cloud:flush', '当前主力按 botId 刷写源伙伴副本', 'apps/host/src/agent/companion-runtime.ts:937'],
+  ['maker:composer-draft:get', '设备端按 sessionKey 读取当前账号的草稿和修订', 'apps/host/src/device-link.ts:727'],
+];
+
+export const deviceInvokeRules = entries.map(([key, description, location]) => ({
+  key, kind: 'invoke', owner: 'C', sub: 'device-link', channel: new RegExp(`^${key}$`),
+  reason: `${description}（${location}）`,
+}));
+
+export function checkDeviceInvokeOwnership(ts, rows, readSource, protocol, allowlist) {
+  function first(node, matches) {
+    if (!node) return undefined;
+    return matches(node) ? node : ts.forEachChild(node, child => first(child, matches));
+  }
+  function declaration(file, name) {
+    return first(readSource(file), node => ts.isFunctionDeclaration(node) && node.name?.text === name);
+  }
+  function argumentText(node) {
+    while (ts.isAsExpression(node) || ts.isParenthesizedExpression(node)) node = node.expression;
+    return node.getText();
+  }
+  function call(root, callee, args) {
+    return first(root, node => ts.isCallExpression(node) && node.expression.getText() === callee
+      && (!args || args.length === node.arguments.length && args.every((arg, i) => argumentText(node.arguments[i]) === arg)));
+  }
+  function prop(node, name) {
+    return node?.properties?.find(property => property.name?.text === name);
+  }
+  function variable(fn, name) {
+    for (const statement of fn?.body?.statements ?? []) {
+      if (!ts.isVariableStatement(statement)) continue;
+      const declaration = statement.declarationList.declarations.find(node => node.name.getText() === name);
+      if (declaration) return declaration.initializer;
+    }
+  }
+  function registration(root, name, key) {
+    return first(root, node => ts.isCallExpression(node) && node.expression.getText() === name
+      && node.arguments[0] && ts.isIdentifier(node.arguments[0]) && protocol[node.arguments[0].text] === key)?.arguments[1];
+  }
+
+  const main = declaration('apps/host/src/main.ts', 'startDeviceLink');
+  const device = declaration('apps/host/src/device-link.ts', 'createHostDeviceLink');
+  const options = call(main, 'createHostDeviceLink')?.arguments[0];
+  const dispatchPorts = variable(device, 'dispatchPorts')?.arguments?.[0];
+  const routed = options && prop(dispatchPorts, 'dispatchLocalInvoke')?.initializer?.text === 'invoke'
+    && call(variable(device, 'invoke'), 'registry.dispatch', ['channel', 'args'])
+    && call(device, 'createInboundDispatch', ['dispatchPorts']);
+  const companion = prop(options, 'companionControl')?.initializer;
+  const bind = call(device, 'registerCompanionCloudControl');
+  const forward = call(prop(bind?.arguments[0], 'handle'), 'registry.register');
+  const assembly = declaration('apps/host/src/agent/companion-assembly.ts', 'createHostCompanionAssembly');
+  const wired = routed && variable(device, 'companionControl')?.getText() === 'deps.companionControl'
+    && call(main, 'createHostCompanionAssembly') && call(assembly, 'startHostCompanionRuntime')
+    && forward?.arguments[0]?.text === 'channel'
+    && call(forward.arguments[1], 'handler', ['undefined', '...args']);
+  const shared = declaration('apps/desktop/src/main/companion-cloud/control.ts', 'registerCompanionCloudControl');
+  const runtime = declaration('apps/host/src/agent/companion-runtime.ts', 'startHostCompanionRuntime');
+  const control = first(runtime, node => ts.isMethodDeclaration(node) && node.name?.text === 'control');
+  const ports = first(control, node => ts.isReturnStatement(node) && node.expression && ts.isObjectLiteralExpression(node.expression))?.expression;
+  const active = call(prop(companion, 'active'), 'companionAssembly?.runtime()?.control', ['access'])
+    && call(prop(bind?.arguments[1], 'control'), 'companionControl.active', ['assertAccess']);
+  const connected = new Set();
+  const caps = protocol.COMPANION_CLOUD_CAPS_CHANNEL;
+  if (wired && call(registration(shared, 'registry.handle', caps), 'ports.caps', [])
+    && call(prop(bind.arguments[1], 'caps'), 'companionControl.receiveVersion', [])
+    && call(prop(companion, 'receiveVersion'), 'companionAssembly?.receiveVersion', [])) connected.add(caps);
+  for (const [key, method, sharedArgs, runtimeArgs] of [
+    [protocol.COMPANION_CLOUD_TARGETS_CHANNEL, 'transferTargets', ['botId'], ['botId']],
+    [protocol.COMPANION_CLOUD_HAND_OVER_CHANNEL, 'transfer', ['botId', 'targetDeviceId', 'companionSwitchOptions(options)'], ['botId', 'target', 'options']],
+    [protocol.COMPANION_CLOUD_FLUSH_CHANNEL, 'flushHere', ['botId'], ['botId']],
+  ]) {
+    if (wired && active && call(registration(shared, 'registry.handle', key), `ports.control()?.${method}`, sharedArgs)
+      && call(prop(ports, method), `active.${method}`, runtimeArgs)) connected.add(key);
+  }
+  const draft = protocol.COMPOSER_DRAFT_GET_CHANNEL;
+  const get = declaration('apps/host/src/agent/composer-drafts.ts', 'getHostComposerDraft');
+  if (routed && call(registration(device, 'registry.register', draft), 'getHostComposerDraft', ['sessionKey'])
+    && call(get, 'store.get', ['sessionKey'])) connected.add(draft);
+
+  const issues = [];
+  for (const { key, kind, owner, sub } of deviceInvokeRules) {
+    const row = rows.find(row => row.kind === kind && row.channel === key);
+    if (row?.category !== owner || row.sub !== sub) issues.push(`invoke:${key}: 覆盖表归属不符`);
+    if (!allowlist.has(key) || !connected.has(key)) issues.push(`invoke:${key}: 请复核设备白名单、实际装配和参数转交`);
+  }
+  return issues;
+}
