@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { GhostNetworkNeeds, InstalledGhost } from '../../../shared/ghost.js';
 import { GhostNetworkSlot, type NetworkSlotDeps } from '../networkSlot.js';
+import { ConnectionTokenError } from '../connectionTokenProvider.js';
 
 const URL = 'https://service-a.x.test/whoami';
 const INPUT = {
@@ -250,5 +251,157 @@ describe('networkSlot Connection identity', () => {
     expect(result.ok).toBe(false);
     expect(h.fetchImpl).not.toHaveBeenCalled();
     expect(JSON.stringify(result)).not.toContain('connection.jwt.value');
+  });
+});
+
+describe('networkSlot Cindy public and debug identity', () => {
+  const PUBLIC_INPUT = {
+    kind: 'public' as const,
+    releaseId: 'release-7',
+    membershipId: 'membership-1',
+    audience: 'cindy:public:plugin-a',
+    allowedHosts: ['service-a.x.test'],
+  };
+  const PUBLIC_TOKEN_INPUT = {
+    kind: 'public',
+    releaseId: 'release-7',
+    membershipId: 'membership-1',
+    audience: 'cindy:public:plugin-a',
+    hostname: 'service-a.x.test',
+  };
+
+  function publicSlot(overrides: Partial<NetworkSlotDeps> = {}) {
+    const h = makeSlot(overrides);
+    h.resolve.mockReturnValue(PUBLIC_INPUT as never);
+    return h;
+  }
+
+  it('requests the token with kind, release and the exact target host', async () => {
+    const h = publicSlot();
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(result.ok).toBe(true);
+    expect(h.getToken).toHaveBeenCalledWith(PUBLIC_TOKEN_INPUT);
+    expect(h.fetchImpl.mock.calls[0]?.[1].headers).toMatchObject({
+      Authorization: 'Bearer connection.jwt.value',
+    });
+  });
+
+  it('requests a debug token without a release id', async () => {
+    const h = makeSlot();
+    h.resolve.mockReturnValue({
+      kind: 'debug',
+      membershipId: 'membership-1',
+      audience: 'cindy:dev:plugin-a',
+      allowedHosts: ['service-a.x.test'],
+    } as never);
+    await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(h.getToken).toHaveBeenCalledWith({
+      kind: 'debug',
+      membershipId: 'membership-1',
+      audience: 'cindy:dev:plugin-a',
+      hostname: 'service-a.x.test',
+    });
+  });
+
+  it('injects only on the declared inject host and never requests a token for another declared network host', async () => {
+    const h = publicSlot({
+      getGhost: () => ghost(['service-a.x.test', 'plain.x.test'], ['service-a.x.test']),
+    });
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: 'https://plain.x.test/data' });
+    expect(result.ok).toBe(true);
+    expect(h.getToken).not.toHaveBeenCalled();
+    expect(h.fetchImpl.mock.calls[0]?.[1].headers).not.toHaveProperty('Authorization');
+  });
+
+  it('does not send a token to a redirect target outside the injected host', async () => {
+    const h = publicSlot({
+      getGhost: () => ghost(['service-a.x.test', 'plain.x.test'], ['service-a.x.test']),
+    });
+    h.fetchImpl.mockResolvedValueOnce(
+      new Response(null, { status: 302, headers: { location: 'https://plain.x.test/data' } }),
+    );
+    await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    for (const call of h.fetchImpl.mock.calls.slice(1)) {
+      expect(call[1].headers).not.toHaveProperty('Authorization');
+    }
+  });
+
+  it('invalidates with the full key and replays an idempotent request once after a 401', async () => {
+    const h = publicSlot();
+    h.fetchImpl.mockResolvedValueOnce(response(401)).mockResolvedValueOnce(response(200));
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(result.ok).toBe(true);
+    expect(h.fetchImpl).toHaveBeenCalledTimes(2);
+    expect(h.invalidate).toHaveBeenCalledWith(PUBLIC_TOKEN_INPUT);
+  });
+
+  it('does not replay a non-idempotent request after a 401', async () => {
+    const h = publicSlot();
+    h.fetchImpl.mockResolvedValue(response(401));
+    const result = await h.slot.handleFetchRequest('plugin-a', {
+      url: URL,
+      method: 'POST',
+      body: '{"action":"create"}',
+    });
+    expect(result).toMatchObject({ ok: true, status: 401 });
+    expect(h.fetchImpl).toHaveBeenCalledTimes(1);
+    expect(h.invalidate).toHaveBeenCalledWith(PUBLIC_TOKEN_INPUT);
+  });
+
+  it('cancels before fetch when the installed release changes after issuance', async () => {
+    const h = publicSlot();
+    h.resolve
+      .mockReturnValueOnce(PUBLIC_INPUT as never)
+      .mockReturnValueOnce({ ...PUBLIC_INPUT, releaseId: 'release-8' } as never);
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(result.ok).toBe(false);
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('cancels before fetch when the identity kind changes after issuance', async () => {
+    const h = publicSlot();
+    h.resolve
+      .mockReturnValueOnce(PUBLIC_INPUT as never)
+      .mockReturnValueOnce({ ...INPUT, kind: 'organization' } as never);
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(result.ok).toBe(false);
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['ORG_NOT_ADOPTED', '企业没有添加此插件，企业身份下不能使用 Cindy 身份'],
+    ['PLUGIN_NOT_LISTED', '此插件已下架'],
+    ['RELEASE_NOT_APPROVED', '插件版本未通过审核'],
+    ['MEMBER_NOT_IN_AUDIENCE', '企业没有把此插件添加给你'],
+    ['PLUGIN_IDENTITY_DEFAULT_INSTALL', '平台默认安装'],
+    ['HOST_NOT_DECLARED', '没有声明向该服务地址提供 Cindy 身份'],
+    ['DEBUG_AUDIENCE_FORBIDDEN', '调试身份只提供给插件作者本人'],
+    ['PERMISSION_DENIED', '没有使用 Cindy 身份的权限'],
+    ['MEMBERSHIP_DISABLED', '当前身份已停用'],
+  ])('explains a %s denial to the user and never fetches', async (code, text) => {
+    const h = publicSlot();
+    h.getToken.mockRejectedValue(new ConnectionTokenError('denied', code, 'public'));
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).toContain(text);
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('tells the user to retry later when the eligibility service is unavailable', async () => {
+    const h = publicSlot();
+    h.getToken.mockRejectedValue(
+      new ConnectionTokenError('unavailable', 'PLUGIN_IDENTITY_ELIGIBILITY_UNAVAILABLE', 'public'),
+    );
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).toContain('稍后重试');
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('keeps the organization failure message unchanged for the organization kind', async () => {
+    const h = makeSlot();
+    h.getToken.mockRejectedValue(new Error('network down'));
+    const result = await h.slot.handleFetchRequest('plugin-a', { url: URL });
+    expect(JSON.stringify(result)).toContain('暂时无法获取 Cindy 企业身份，请检查网络后重试');
   });
 });

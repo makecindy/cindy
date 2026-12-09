@@ -25,6 +25,7 @@ export type ConnectionAudienceKind = 'organization' | 'public' | 'debug';
 export interface ConnectionAudienceResolution {
   kind: ConnectionAudienceKind;
   releaseId?: string;
+  revision?: string;
   membershipId: string;
   audience: string;
   pluginSlug: string;
@@ -385,6 +386,7 @@ export function loadConnectionAudienceResolver(
           pluginSlug,
           allowedHosts,
           releaseId: installation.releaseId,
+          revision: verified.rawManifestSha256,
         };
       };
 
@@ -417,6 +419,7 @@ export function loadConnectionAudienceResolver(
           audience: `${DEBUG_AUDIENCE_PREFIX}${pluginSlug}`,
           pluginSlug,
           allowedHosts,
+          revision: verified.rawManifestSha256,
         };
       };
 

@@ -110,6 +110,7 @@ describe('public market branch of the Connection audience resolver', () => {
       pluginSlug: 'plugin-a',
       allowedHosts: ['service-a.x.test'],
       releaseId: 'release-7',
+      revision: ghostManifestDigest(manifest),
     });
   });
 
@@ -289,6 +290,7 @@ describe('debug branch of the Connection audience resolver', () => {
       audience: 'cindy:dev:plugin-a',
       pluginSlug: 'plugin-a',
       allowedHosts: ['service-a.x.test'],
+      revision: ghostManifestDigest(manifest),
     });
     expect(resolution).not.toHaveProperty('releaseId');
   });
