@@ -689,6 +689,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const { localKey, deviceId, sessionKey, plain, richKey, textDoc, updatedAt } = sent;
     const key = scopedKey(localKey);
     const revKey = hostRevisionKey(key, deviceId);
+    lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, response.revision));
     const observed = syncedTextByHostKey.get(revKey);
     const matchingObservedText = observed?.plain === plain && observed.richKey === richKey;
     const stale = response.revision < (observed?.revision ?? 0);
@@ -697,7 +698,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (!stale && !response.applied && !confirmedEmpty && !response.draft) return;
     if (!stale && !response.applied && response.draft && response.draft.revision < response.revision) return;
 
-    lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, response.revision));
     const latest = dirtyRemoteTextByKey.get(key);
     if (latest?.plain === plain && latest.richKey === richKey) dirtyRemoteTextByKey.delete(key);
 
