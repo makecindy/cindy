@@ -814,6 +814,35 @@ describe('composerDraftSyncBridge', () => {
     expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(nextText ?? '');
   });
 
+  it.each(['before', 'after'])('continues syncing when the clear push arrives %s the RPC timeout', async (timing) => {
+    const sessionKey = 'remote-sess-partner';
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    const push = (op: 'clear' | 'setText', revision: number, text?: string) => {
+      remotePushCb?.({
+        deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: {
+          sessionKey, op, revision, updatedAt: 2000,
+          draft: text ? { sessionKey, text, attachments: [], revision, updatedAt: 2000 } : null,
+        },
+      });
+    };
+
+    let rejectClear!: (error: Error) => void;
+    remoteInvoke.mockImplementationOnce(() => new Promise((_, reject) => { rejectClear = reject; }));
+    const clear = bridge.pushClear(sessionKey, 'sent');
+    push('setText', 1, 'already sent');
+    if (timing === 'before') push('clear', 2);
+    push('setText', 3, 'next draft');
+    rejectClear(new Error('timeout'));
+    await clear;
+    if (timing === 'after') push('clear', 2);
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('next draft');
+
+    push('setText', 4, 'later draft');
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe('later draft');
+  });
+
   it('preserves post-clear edits when the locally initiated clear push echoes before or after RPC completion, while honoring later remote clears', async () => {
     const key = remoteNewMakerDraftKey('mac-mini');
     const bridge = createBridge();
