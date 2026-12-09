@@ -82,6 +82,17 @@ describe('channel shared sessions', () => {
     expect(readFileSync(file, 'utf8')).toBe('{ not json');
   });
 
+  it('treats every task as shared after a restart when the saved file is damaged', async () => {
+    await noteSharedChannelSession('group-task');
+    await noteSessionStartAccountIndex('group-task', false, { shared: true });
+    writeFileSync(path.join(state.dir, 'channel-shared-sessions.json'), '{ not json', 'utf8');
+    forgetNotedChannelSessionsForTest();
+
+    expect(isSharedChannelSession('group-task')).toBe(true);
+    expect(isSharedChannelSession('owner-dm-task')).toBe(true);
+    expect(isNativeSessionCleanOfAccountIndex('group-task')).toBe(false);
+  });
+
   it('flags a running task that carries the account index once its conversation becomes shared', async () => {
     await noteSessionStartAccountIndex('desktop-task', true);
     expect(sharedSessionCarriesAccountIndex('desktop-task')).toBe(false);
