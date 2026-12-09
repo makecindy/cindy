@@ -16,12 +16,19 @@ export default {
     'group-attachments': { about: 'Thread + menu, image-only send and tray reset at narrow panel width' },
     'group-cache-pending': { about: 'Reopen a thread before its delayed image cache finishes; retain the image and newer text' },
     default: { about: 'Private topic opening with the same long source message' },
+    unavailable: { about: 'Client mode explains why private topics are unavailable without offering retry' },
     failed: { about: 'Private topic failure keeps the entire source and retry reachable' },
     'group-narrow': { about: '320px topic keeps wide tables, attachments and the read receipt usable', viewport: { width: 640, height: 800 } },
     'composer-attachments': { about: 'Review regression: multiline group draft and 分工 must not clip attachment removal', viewport: { width: 800, height: 650 } },
   },
   async ready(page) { await page.locator('textarea, aside [data-bot-group-message-id="root"], aside [data-dm-thread-root]').first().waitFor(); },
   async check(page, ui) {
+    if (ui.case === 'unavailable') {
+      await page.getByText(await ui.t('bots.dmThread.clientUnavailable'), { exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: await ui.t('bots.retry') }).count(), 0);
+      await ui.capture('unavailable');
+      return;
+    }
     if (ui.case === 'composer-attachments') {
       await page.locator('textarea').fill(Array(12).fill('Multiline draft with an attachment.').join('\n'));
       await page.getByRole('button', { name: await ui.t('bots.groupChat.composer.more'), exact: true }).click();

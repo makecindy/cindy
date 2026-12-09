@@ -2801,6 +2801,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const getReadRecoveryGeneration = useCallback((deviceId: string) => {
     const client = clientRef.current;
     if (!client || !canUsePeerData(client, deviceId) || revokedDevicesStore.has(deviceId)
+      || unresponsiveDevicesStore.has(deviceId)
       || client.isOutboundExplicitlyClosed(deviceId) || presenceAvailableByDeviceRef.current.get(deviceId) === false) return undefined;
     return JSON.stringify([connectionEpochFor(deviceId), getDevicePresenceEpoch(deviceId)]);
   }, [connectionEpochFor, getDevicePresenceEpoch]);

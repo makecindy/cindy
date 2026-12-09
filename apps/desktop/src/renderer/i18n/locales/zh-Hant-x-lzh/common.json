@@ -5973,7 +5973,11 @@
         "userScope": "關於君",
         "userScopeNote": "諸案皆用",
         "deleteConfirm": "此後 Cindy 不復參「{{title}}」。",
-        "changed": "Cindy 方更此記憶"
+        "changed": "Cindy 方更此記憶",
+        "openInSettings": "於憶錄頁覽之",
+        "missing": "此條記憶已刪或已不存。",
+        "remoteUnsupported": "此機上 Cindy 版本暫未支援遙覽所存記憶，更新後即可徑直閱修。",
+        "remoteScopeNote": "存諸他機"
       },
       "maker": {
         "label": "Cindy",
@@ -14657,6 +14661,8 @@
         "hide": "自我列表移除",
         "hiddenGroups": "已隱群聊",
         "hiddenGroupsEmpty": "並無已隱群聊",
+        "checkingRestore": "群聊或已復，正核其表。",
+        "restoreUnverified": "群聊復否未明，可再取其表。",
         "unhide": "復顯",
         "hideNote": "自君所有裝置之列表移除此群議。不改成員之屬，不刪舊訊、不止進行中之役，亦不涉他成員。",
         "leave": "退出群議",
@@ -15493,6 +15499,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "客端之下，同伴私談話題不可用。",
       "newReply": "有新答",
       "you": "君",
       "rootNotLoaded": "原訊不在已載之錄中",
@@ -18581,6 +18588,7 @@
       "failures": {
         "gone": "所復之分支已不存，不能於產品內復之",
         "noWorktree": "此差事無可復之 worktree",
+        "referencesUnverified": "未能查明他務是否仍用此 worktree",
         "gitError": "Git 不能重建此 worktree",
         "unknown": "未知之謬"
       },

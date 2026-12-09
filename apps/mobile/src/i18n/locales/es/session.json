@@ -1097,6 +1097,7 @@
     "failures": {
       "gone": "La rama de restauración ya no existe, por lo que no se puede restaurar desde la aplicación",
       "noWorktree": "Esta sesión no tiene un worktree que se pueda restaurar",
+      "referencesUnverified": "No se pudo comprobar si otra tarea sigue usando este worktree",
       "gitError": "Git no pudo volver a crear este worktree",
       "unknown": "Error desconocido"
     },
