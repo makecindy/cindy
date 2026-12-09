@@ -170,6 +170,15 @@ function personalSendErrorCode(error: unknown): string {
   return 'SEND_FAILED';
 }
 
+function assertPersonalWecomTarget(target: ParsedImTargetId): void {
+  if (wecomIm.getStatus().kind !== 'connected' || wecomIm.getConfigState().botId?.trim() !== target.scopeId) {
+    throw new Error('BOT_NOT_CONNECTED');
+  }
+  if (target.kind === 'dm' && wecomIm.getOwnerUserId().trim() !== target.chatId) {
+    throw new Error('PERMISSION_DENIED');
+  }
+}
+
 function matchesQuery(entry: ImOutboundTargetEntry, query: string | undefined): boolean {
   const q = query?.trim().toLowerCase();
   if (!q) return true;
@@ -1267,10 +1276,14 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             } else {
               lane = encodeWecomGroupLane(target.chatId);
             }
+            const assertDelivery = () => {
+              assertCurrent();
+              assertPersonalWecomTarget(target);
+            };
             const sent =
               params.format === 'plain'
-                ? await wecomIm.sendText(lane, params.text)
-                : await wecomIm.sendMarkdownText(lane, params.text);
+                ? await wecomIm.sendText(lane, params.text, { assertCurrent: assertDelivery })
+                : await wecomIm.sendMarkdownText(lane, params.text, { assertCurrent: assertDelivery });
             assertCurrent();
             return {
               ok: true,
@@ -1296,7 +1309,16 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             } else {
               lane = encodeDingTalkLaneUserId(target.chatId);
             }
-            const sent = await dingtalkIm.sendText(lane, params.text);
+            const assertDelivery = () => {
+              assertCurrent();
+              if (dingtalkIm.getStatus().kind !== 'connected' || dingtalkIm.getPublicState().appKey?.trim() !== target.scopeId) {
+                throw new Error('BOT_NOT_CONNECTED');
+              }
+              if (target.kind === 'dm' && dingtalkIm.getOwnerUserId().trim() !== target.chatId) {
+                throw new Error('PERMISSION_DENIED');
+              }
+            };
+            const sent = await dingtalkIm.sendText(lane, params.text, { assertCurrent: assertDelivery });
             assertCurrent();
             return {
               ok: true,
@@ -1317,7 +1339,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             if (target.kind !== 'dm' || !recentPeer || target.chatId !== recentPeer) {
               return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Personal WeChat bot can only DM the known active peer.' };
             }
-            const sent = await wechatIm.sendText(target.chatId, params.text);
+            const sent = await wechatIm.sendText(target.chatId, params.text, { assertCurrent });
             assertCurrent();
             return {
               ok: true,
@@ -1487,14 +1509,9 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             };
           }
           case 'wecom': {
-            const assertWecom = () => {
-              if (wecomIm.getStatus().kind !== 'connected' || wecomIm.getConfigState().botId?.trim() !== target.scopeId) {
-                throw new Error('BOT_NOT_CONNECTED');
-              }
-              if (target.kind === 'dm') {
-                const owner = wecomIm.getOwnerUserId().trim();
-                if (!owner || target.chatId !== owner) throw new Error('PERMISSION_DENIED');
-              }
+            const assertDelivery = () => {
+              assertCurrent();
+              assertPersonalWecomTarget(target);
             };
             if (wecomIm.getStatus().kind !== 'connected' || wecomIm.getConfigState().botId?.trim() !== target.scopeId) {
               return { ok: false, errorCode: 'BOT_NOT_CONNECTED', error: 'Personal WeCom bot is not connected or identity changed.' };
@@ -1512,13 +1529,19 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             const sent = await withTempFile(
               params.bytes,
               params.fileName,
-              () => {
-                assertCurrent();
-                assertWecom();
-              },
+              assertDelivery,
               async (tempPath) => {
-                const res = await wecomIm.sendFile(lane, tempPath, params.fileName, { usePendingFrame: false });
-                if (!res.ok) throw new Error(res.reason ?? 'SEND_FAIL');
+                const res = await wecomIm.sendFile(lane, tempPath, params.fileName, {
+                  usePendingFrame: false,
+                  deliveryCurrent: () => {
+                    assertDelivery();
+                    return true;
+                  },
+                });
+                if (!res.ok) {
+                  assertDelivery();
+                  throw new Error(res.reason ?? 'SEND_FAIL');
+                }
                 return res;
               },
             );
@@ -1526,9 +1549,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             let warning: string | undefined;
             if (params.caption) {
               try {
-                assertCurrent();
-                assertWecom();
-                await wecomIm.sendMarkdownText(lane, params.caption);
+                await wecomIm.sendMarkdownText(lane, params.caption, { assertCurrent: assertDelivery });
                 captionDelivered = true;
               } catch {
                 captionDelivered = false;
@@ -1554,7 +1575,8 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               error: 'Personal DingTalk bot currently supports text messages only.',
             };
           case 'wechat': {
-            const assertWechat = () => {
+            const assertDelivery = () => {
+              assertCurrent();
               if (wechatIm.getStatus().kind !== 'connected') {
                 throw new Error('BOT_NOT_CONNECTED');
               }
@@ -1570,19 +1592,18 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             const sent = await withTempFile(
               params.bytes,
               params.fileName,
-              () => {
-                assertCurrent();
-                assertWechat();
-              },
+              assertDelivery,
               async (tempPath) => {
                 const currentPeer = (await wechatIm.getMostRecentPeerId())?.trim() || '';
-                assertCurrent();
-                assertWechat();
+                assertDelivery();
                 if (!currentPeer || currentPeer !== target.chatId) {
                   throw new Error('PERMISSION_DENIED');
                 }
-                const res = await wechatIm.sendFile(target.chatId, tempPath, params.fileName);
-                if (!res.ok) throw new Error(res.reason ?? 'SEND_FAIL');
+                const res = await wechatIm.sendFile(target.chatId, tempPath, params.fileName, { assertCurrent: assertDelivery });
+                if (!res.ok) {
+                  assertDelivery();
+                  throw new Error(res.reason ?? 'SEND_FAIL');
+                }
                 return res;
               },
             );
@@ -1590,9 +1611,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             let warning: string | undefined;
             if (params.caption) {
               try {
-                assertCurrent();
-                assertWechat();
-                await wechatIm.sendText(target.chatId, params.caption);
+                await wechatIm.sendText(target.chatId, params.caption, { assertCurrent: assertDelivery });
                 captionDelivered = true;
               } catch {
                 captionDelivered = false;

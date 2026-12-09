@@ -86,6 +86,27 @@ function validCredentialFetcher() {
   );
 }
 
+it("stops DingTalk text after the caller is revoked between chunks", async () => {
+  const { host } = makeHost();
+  const postMessage = vi.fn(async () => {
+    revoked = true;
+    return new Response("{}");
+  });
+  let revoked = false;
+  const fetcher = vi.fn<typeof fetch>(async (url) => String(url).endsWith("/oToMessages/batchSend")
+    ? postMessage() : new Response(JSON.stringify({ accessToken: "test-token", expireIn: 7200 })));
+  const im = new DingTalkIM(host, { clientFactory: () => new FakeClient(), fetcher });
+  try {
+    await im.init();
+    await expect(im.sendText("owner", "line\n".repeat(2000), {
+      assertCurrent: () => { if (revoked) throw new Error("CALLER_CHANGED"); },
+    })).rejects.toThrow("CALLER_CHANGED");
+    expect(postMessage).toHaveBeenCalledOnce();
+  } finally {
+    await im.dispose();
+  }
+});
+
 describe('DingTalk connection recovery', () => {
   it('backs off repeated failures and cancels retries when credentials are cleared', async () => {
     vi.useFakeTimers();

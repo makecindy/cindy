@@ -236,6 +236,53 @@ describe("WecomIM routing and ownership", () => {
     });
   });
 
+  it.each(["sendText", "sendMarkdownText"] as const)("stops %s after the caller is revoked between chunks", async (send) => {
+    const { host } = createHost();
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    let revoked = false;
+    client.sendMessage.mockImplementationOnce(async () => {
+      revoked = true;
+      return {};
+    });
+    await im.init();
+    try {
+      await expect(im[send]("owner", "line\n".repeat(5000), {
+        assertCurrent: () => { if (revoked) throw new Error("CALLER_CHANGED"); },
+      })).rejects.toThrow("CALLER_CHANGED");
+      expect(client.sendMessage).toHaveBeenCalledOnce();
+    } finally {
+      await im.dispose();
+    }
+  });
+
+  it("blocks attachment delivery when the caller changes during upload", async () => {
+    const { host } = createHost();
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    const mediaDir = join(tmpdir(), randomUUID());
+    const file = join(mediaDir, "report.txt");
+    let revoked = false;
+    client.uploadMedia.mockImplementationOnce(async () => {
+      revoked = true;
+      return { media_id: "media-1" };
+    });
+    try {
+      await mkdir(mediaDir);
+      await writeFile(file, "attachment");
+      await im.init();
+      await expect(im.sendFile("owner", file, "report.txt", {
+        usePendingFrame: false,
+        deliveryCurrent: () => !revoked,
+      })).resolves.toEqual({ ok: false, reason: "SEND_FAIL" });
+      expect(client.uploadMedia).toHaveBeenCalledOnce();
+      expect(client.sendMediaMessage).not.toHaveBeenCalled();
+    } finally {
+      await im.dispose();
+      await rm(mediaDir, { recursive: true, force: true });
+    }
+  });
+
   it("starts a passive stream before the turn and finalizes the same stream", async () => {
     const { host, secrets } = createHost();
     secrets.set("wecom-owner-user-id", "owner");

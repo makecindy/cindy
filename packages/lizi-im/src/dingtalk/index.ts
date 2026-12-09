@@ -10,7 +10,7 @@ import {
 import { BaseIM } from "../BaseIM.js";
 import { ConnectionRetry } from "../connectionRetry.js";
 import { splitMarkdownForCards } from "../feishu/cardSplit.js";
-import type { ChannelIM, ImFinalOutput } from "../channelIM.js";
+import type { ChannelIM, ImFinalOutput, RichChannelIM } from "../channelIM.js";
 import type {
   IMCardActionEvent,
   IMHost,
@@ -248,12 +248,20 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     };
   }
 
-  async sendText(userId: string, text: string): Promise<{ messageId: string }> {
+  async sendText(
+    userId: string,
+    text: string,
+    opts?: NonNullable<Parameters<RichChannelIM["sendText"]>[2]> & { assertCurrent?: () => void },
+  ): Promise<{ messageId: string }> {
     const api = this.requireApi();
     const target = this.resolveTarget(userId);
     const chunks = chunkText(text);
+    const assertDelivery = () => {
+      opts?.assertCurrent?.();
+      if (this.api !== api) throw new Error("DINGTALK_NOT_CONNECTED");
+    };
     for (const chunk of chunks) {
-      await api.sendText(target, chunk);
+      await api.sendText(target, chunk, assertDelivery);
     }
     return { messageId: `out:${Date.now().toString(36)}` };
   }
@@ -261,8 +269,9 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   sendMarkdownText(
     userId: string,
     markdown: string,
+    opts?: Parameters<DingTalkIM["sendText"]>[2],
   ): Promise<{ messageId: string }> {
-    return this.sendText(userId, markdown);
+    return this.sendText(userId, markdown, opts);
   }
 
   async sendFile(
