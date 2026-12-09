@@ -41,7 +41,7 @@ vi.mock('@/device-link/revokedDevicesStore', () => ({ useRevokedDevices: () => n
 vi.mock('@/session/useRemoteResourceList', () => ({ useRemoteResourceList: () => h.legacy }));
 vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: String }));
 import { useBotGroupChat } from '@/session/useBotGroupChat';
-import { apiFetchRaw } from '@/api/client';
+import { ApiError, apiFetchRaw } from '@/api/client';
 import { useBotGroupRoster } from '@/session/useBotGroupRoster';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
@@ -2066,6 +2066,29 @@ describe('two-stage topic delivery boundaries', () => {
     await settleChatOutbox(restored, id, new Set([reply])); expect(restored.getSnapshot()).toHaveLength(1);
     await settleChatOutbox(restored, id, new Set([reply]), new Set([reply])); expect(restored.getSnapshot()).toHaveLength(0);
   });
+  it.each([
+    ['TOPIC_POST_FORBIDDEN', false], ['THREAD_SHARE_FORBIDDEN', false], ['CONVERSATION_NOT_FOUND', true],
+  ] as const)('treats a 403 %s as losing the room only when membership is gone (%s)', async (code, lost) => {
+    const { store, client, runner, accessLost } = await setup();
+    client.send.mockRejectedValueOnce(new ApiError(code, 403, 'refused'));
+    await runner.run();
+    expect(accessLost).toHaveBeenCalledTimes(lost ? 1 : 0);
+    expect(store.getSnapshot()[0]).toMatchObject({ state: 'failed' });
+    expect(Boolean(store.getSnapshot()[0].suspended)).toBe(lost);
+  });
+
+  it('marks a refused share to the main chat unavailable and keeps sending later messages', async () => {
+    const { store, client, runner, accessLost, account } = await setup();
+    client.shareToMain.mockRejectedValueOnce(new ApiError('THREAD_SHARE_FORBIDDEN', 403, 'refused'));
+    await runner.run(); await runner.run();
+    expect(client.shareToMain).toHaveBeenCalledOnce();
+    expect(accessLost).not.toHaveBeenCalled();
+    expect(store.getSnapshot()[0].chat?.shareToMain).toMatchObject({ state: 'unavailable', error: 'SHARE_UNAVAILABLE' });
+    await enqueueChatMessage(store, account, id, { clientId: 'next', text: 'next', mentions: { all: false, botIds: [] } }, 0);
+    await runner.run();
+    expect(client.send.mock.calls.map((call: unknown[]) => (call[1] as { clientId: string }).clientId)).toEqual(['both', 'next']);
+  });
+
   it('does not adopt a late share receipt into another account', async () => {
     const { store, client, runner } = await setup(); await runner.run();
     client.shareToMain.mockImplementationOnce(async (_room: string, _reply: string, _root: string, durable: any) => {

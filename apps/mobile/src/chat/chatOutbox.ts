@@ -134,6 +134,11 @@ function diagnosticErrorCode(error: unknown): string {
   return 'CHAT_SEND_FAILED';
 }
 
+function refusedOperation(error: unknown): string | undefined {
+  const code = (error as { code?: unknown })?.code ?? (error instanceof Error ? error.message : undefined);
+  return code === 'TOPIC_POST_FORBIDDEN' || code === 'THREAD_SHARE_FORBIDDEN' ? code : undefined;
+}
+
 export function createChatOutboxDelivery(deps: {
   store: DurableOutboxStore; client: ReturnType<typeof createChatServerClient>;
   signal?: AbortSignal; current(): boolean; canRun(): boolean; accessLost(roomId: string): Promise<void>;
@@ -163,7 +168,7 @@ export function createChatOutboxDelivery(deps: {
   ): Promise<{ stale?: boolean; refused?: boolean }> => {
     if (!current(row)) return { stale: true };
     if (revoking.has(room)) return {};
-    const lost = chatAccessLost(error);
+    const lost = chatAccessLost(error) && !refusedOperation(error);
     if (lost) revoking.add(room);
     const status = (error as { status?: number })?.status;
     const message = row.chat?.messageId && row.chat.shareToMain
@@ -259,9 +264,10 @@ export function createChatOutboxDelivery(deps: {
             if (result.messageId === null) newlyShared.add(row);
             void confirm(true).catch(() => undefined);
           } catch (error) {
-            if (error === ACCOUNT_COOLDOWN || !authority.current() || chatAccessLost(error)) throw error;
+            const refused = refusedOperation(error);
+            if (error === ACCOUNT_COOLDOWN || !authority.current() || (chatAccessLost(error) && !refused)) throw error;
             if (!current(row)) continue;
-            const unavailable = error instanceof Error && (error.message === 'SHARE_UNAVAILABLE' || error.message === 'THREAD_SHARE_FORBIDDEN');
+            const unavailable = !!refused || (error instanceof Error && error.message === 'SHARE_UNAVAILABLE');
             await store.update(row, { chat: { ...row.chat!, shareToMain: { ...row.chat!.shareToMain!,
               state: unavailable ? 'unavailable' : 'failed', error: unavailable ? 'SHARE_UNAVAILABLE' : 'THREAD_SHARE_FAILED' } } });
             continue;
