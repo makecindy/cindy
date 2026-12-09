@@ -39,21 +39,12 @@ const legacyInvokes = [
   ['maker:hook-control:bind-revoke',
     '云设置同名方法发送 set-enabled。管理服务撤销时直接调用 manager.bindRevoke，二者都不使用此 IPC。保留底层撤销。',
     'apps/desktop/src/renderer/features/cloud-settings/cloudImTarget.ts:141、apps/desktop/src/main/host-settings/managementBots.ts:159'],
-  ['maker:project-automation:revoke-consent',
-    '预载公开 revokeConsent，未见窗口发送。同名处理器同时删授权和排期；清理伙伴时直接删排期，是不同入口。保留授权及管理代码。',
-    'apps/desktop/src/main/maker-ipc/project-automation.ts:103、apps/host/src/agent/companion-removal.ts:44'],
   ['maker:remote-ssh:has-any-auto-connect-host',
     '预载的布尔查询无消费者。读取目录的 list 有真实设置页调用，不能把整个 SSH 家族一起改归属。',
     'apps/desktop/src/main/remote-ssh/ssh-host-prefs-store.ts:77、apps/desktop/src/renderer/components/new-chat/AddRemoteProjectDialog.tsx:162'],
   ['local-db:orca-workflows:update-worker-status',
     '未见窗口调 updateWorkerStatus 桥。编排服务和 MCP 直接用 store 写成员状态；保留其写路径。',
     'apps/desktop/src/main/maker-ipc/orcaTeamService.ts:1715、apps/host/src/agent/orca-mcp.ts:313'],
-  ['maker:mark-orca-role',
-    'markOrcaRole 桥无调用。建立会话、发首轮等路径直接调用 markOrcaRoleIfNeeded；这些行为保留。',
-    'apps/desktop/src/main/maker-ipc/sessionCreateHandler.ts:145'],
-  ['maker:input:set-interaction-lock',
-    '主窗口与侧栏保留锁桥，页面未消费 hook 导出的回调。队列的进程内锁另有直接写者。',
-    'apps/desktop/src/renderer/hooks/useCCAgentChat.ts:778、apps/host/src/agent/input-queue.mjs'],
 ];
 
 const deviceInvokes = [
@@ -72,30 +63,18 @@ const deviceInvokes = [
   ['local-db:orca-workflows:get-by-lead',
     '窗口预载和远端 transport 都有包装，未找到本机调用 getByLeadSession 的产品动作。Host 注册到当前编排 store。',
     'apps/host/src/agent/orca.ts:907、apps/host/src/device-link.ts:1065、apps/host/src/main.ts:5261'],
-  ['maker:orca:remote-worker:archive',
-    '按目标主机请求归档；Host 正式装配注入 remoteWorker 并校验同账号控制权限。',
-    'apps/host/src/device-link.ts:1144、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262'],
   ['maker:orca:remote-worker:bridge',
     '编排桥向控制设备发请求；Host 在同账号上下文将请求交给当前 orca 实例。',
-    'apps/host/src/device-link.ts:1082、apps/host/src/main.ts:5261'],
+    'apps/host/src/device-link.ts:1082、apps/host/src/main.ts:1430、apps/host/src/agent/orca.ts:951'],
   ['maker:orca:remote-worker:caps',
     '设备能力探测由目标设备处理，正式 Host 提供 receiver.caps。',
     'apps/host/src/device-link.ts:1141、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262'],
-  ['maker:orca:remote-worker:models',
-    '创建成员时向所选设备读取可用模型；Host 生产 receiver 处理 models。',
-    'apps/host/src/device-link.ts:1142、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262'],
-  ['maker:orca:remote-worker:open',
-    '编排服务在所选设备启动成员；Host 实例处理 open 并检查写权限。',
-    'apps/host/src/device-link.ts:1143、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262'],
   ['maker:orca:remote-worker:release',
     '结束运行时向成员设备释放；Host receiver 处理 release。',
     'apps/host/src/device-link.ts:1145、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262'],
   ['maker:worker:idle',
     'Desktop 唯一的 idleWorker 动作传 done，实际发 acknowledge-done。手机不传 done，实际发 idle。Host 装配共享控制处理器；main 与 MCP 还直接使用 idleWorker 服务。',
     'apps/desktop/src/renderer/features/cc-agent/hooks/useOrcaWorkerSelection.ts:271、apps/host/src/agent/orca.ts:892、apps/desktop/src/main/maker-ipc/orcaWorkerControlHandlers.ts:45、apps/host/src/device-link.ts:1065、apps/host/src/main.ts:5261'],
-  ['maker:input:update-text',
-    '队列编辑在远端拒绝新通道后回退为文本更新。设备接收器调用 Host 队列，保留旧参数。',
-    'apps/desktop/src/renderer/lib/makerChatStore.ts:13859、apps/host/src/device-link.ts:563、apps/host/src/service.mjs:484'],
 ];
 
 export const invokeOwnership = [
@@ -108,11 +87,8 @@ export const invokeOwnership = [
 const legacyKeys = new Set(legacyInvokes.map(([key]) => key));
 
 export function preloadOwnershipMethods(ts, preloads, constValues) {
-  const methods = new Map([
-    ['setQueueInteractionLock', 'maker:input:set-interaction-lock'],
-    ['updateQueueItem', 'maker:input:update-text'],
-  ]);
-  const guarded = new Set([...legacyKeys, 'maker:input:update-text', 'maker:worker:idle', 'maker:team:end',
+  const methods = new Map();
+  const guarded = new Set([...legacyKeys, 'maker:worker:idle', 'maker:team:end',
     'local-db:orca-workflows:get-by-lead']);
   function visit(node) {
     if (ts.isCallExpression(node) && node.expression.getText() === 'ipcRenderer.invoke') {
@@ -128,16 +104,6 @@ export function preloadOwnershipMethods(ts, preloads, constValues) {
 
 function ancestor(node, match) {
   for (let current = node.parent; current; current = current.parent) if (match(current)) return current;
-}
-
-function hasFallbackCondition(ts, expression) {
-  if (ts.isParenthesizedExpression(expression)) return hasFallbackCondition(ts, expression.expression);
-  if (!ts.isBinaryExpression(expression)) return false;
-  if (expression.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)
-    return hasFallbackCondition(ts, expression.left) || hasFallbackCondition(ts, expression.right);
-  return expression.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
-    && expression.left.getText() === 'extractIpcError(error)?.code'
-    && expression.right.text === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED';
 }
 
 export function localInvokeUses(ts, source, checker, constValues, methods) {
@@ -170,19 +136,11 @@ export function localInvokeUses(ts, source, checker, constValues, methods) {
     }
     if (key && member !== 'invoke' && member !== 'cancel') {
       const declarations = checker.getNonNullableType(checker.getTypeAtLocation(receiver)).getProperty(member)?.declarations ?? [];
-      if (declarations.length && !declarations.some(decl => /\/(?:vite-env\.d|botGroupChat|useCCAgentChat|makerChatStore)\.ts$/.test(decl.getSourceFile().fileName))
+      if (declarations.length && !declarations.some(decl => /\/(?:vite-env\.d|botGroupChat)\.ts$/.test(decl.getSourceFile().fileName))
         && !receiver.getText(source).includes('electronAPI')) key = undefined;
-    }
-    if (member === 'updateText' && source.fileName.endsWith('/lib/makerChatStore.ts')) {
-      if (ancestor(node, p => ts.isFunctionDeclaration(p) && p.name?.text === 'updateQueueItem')) key = undefined;
-      if (ancestor(node, p => ts.isIfStatement(p) && hasFallbackCondition(ts, p.expression))) key = undefined;
     }
     if (member === 'idleWorker' && ts.isCallExpression(node.parent) && ts.isStringLiteralLike(node.parent.arguments[2] ?? node)
       && node.parent.arguments[2].text === 'done') key = undefined;
-    if (member === 'setInteractionLock' && source.fileName.endsWith('/lib/makerChatStore.ts')
-      && ancestor(node, p => ts.isFunctionDeclaration(p) && p.name?.text === 'setQueueInteractionLock')) key = undefined;
-    if (member === 'setQueueInteractionLock' && source.fileName.endsWith('/hooks/useCCAgentChat.ts')
-      && ancestor(node, p => ts.isVariableDeclaration(p) && p.name.getText(source) === member)) key = undefined;
     if (key) issues.push(`${key}: 本机使用 ${source.fileName.split('/src/renderer/').pop()}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`);
     ts.forEachChild(node, visit);
   }
@@ -209,23 +167,31 @@ export function connectedDeviceInvokes(ts, file, constValues) {
   if (!options) return connected;
   const device = fn(file('apps/host/src/device-link.ts'), 'createHostDeviceLink');
   const service = file('apps/host/src/service.mjs');
-  for (const [key, endpoint, method] of [
-    ['maker:input:update-text', '/api/input/update-text', 'deps.input.updateText'],
-    ['model-groups:route-note', '/api/model-groups/route-note', 'deps.modelGroups.routeNote'],
-  ]) {
-    const handler = registered(device, 'registry.register', key);
-    const route = first(service, n => ts.isIfStatement(n) && ts.isBinaryExpression(n.expression)
-      && n.expression.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
-      && n.expression.left.getText() === 'url.pathname' && n.expression.right.text === endpoint);
-    add(key, call(handler, 'call', ([arg]) => arg.text === endpoint) && call(route?.thenStatement, method));
-  }
+  const routeNote = 'model-groups:route-note';
+  const endpoint = '/api/model-groups/route-note';
+  const noteHandler = registered(device, 'registry.register', routeNote);
+  const noteRoute = first(service, n => ts.isIfStatement(n) && ts.isBinaryExpression(n.expression)
+    && n.expression.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken
+    && n.expression.left.getText() === 'url.pathname' && n.expression.right.text === endpoint);
+  add(routeNote, call(noteHandler, 'call', ([arg]) => arg.text === endpoint)
+    && call(noteRoute?.thenStatement, 'deps.modelGroups.routeNote'));
   const status = 'local-db:sessions:delete-status:v1';
   add(status, call(registered(device, 'registry.register', status), 'readRemoteSessionDeletionStatus'));
 
   const orcaPort = property(options, 'getOrca')?.initializer;
   const hasOrca = orcaPort?.body?.getText() === 'orca';
   const bridge = 'maker:orca:remote-worker:bridge';
-  add(bridge, hasOrca && call(registered(device, 'registry.register', bridge), 'orca.handleRemoteWorkerBridge'));
+  const initialize = fn(file('apps/host/src/main.ts'), 'ensureRuntime');
+  const ownerBinding = call(initialize, 'ownerOrca.bindRemoteWorkerBridge');
+  const activeOwner = first(initialize, n => ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    && n.left.getText() === 'orca' && n.right.getText() === 'ownerOrca');
+  const orcaFactory = fn(file('apps/host/src/agent/orca.ts'), 'createHostOrca');
+  const methodBody = name => first(orcaFactory, n => ts.isMethodDeclaration(n) && n.name?.text === name)?.body;
+  add(bridge, hasOrca && activeOwner && call(variable(initialize, 'ownerOrca'), 'createHostOrca')
+    && call(ownerBinding?.arguments[0], 'orcaMcp.bridge.invokeTool')
+    && call(methodBody('bindRemoteWorkerBridge'), 'createOrcaRemoteWorkerBridge')
+    && call(methodBody('handleRemoteWorkerBridge'), 'remoteWorkerBridge.handle')
+    && call(registered(device, 'registry.register', bridge), 'orca.handleRemoteWorkerBridge'));
   const injectedWorker = property(options, 'remoteWorker')?.initializer;
   const handoff = first(device, n => ts.isIfStatement(n) && n.expression.getText() === 'handoff')?.thenStatement;
   const worker = first(handoff, n => ts.isIfStatement(n) && n.expression.getText() === 'bindWorker')?.thenStatement;
@@ -239,6 +205,7 @@ export function connectedDeviceInvokes(ts, file, constValues) {
     && call(variable(receiver, 'receiver'), 'bindWorker') && call(receiver, 'receiver[method]')) {
     for (const tuple of routes?.elements ?? []) {
       const [channel, method] = tuple.elements;
+      if (method.text !== 'caps' && method.text !== 'release') continue;
       const key = `maker:orca:remote-worker:${method.text}`;
       if (constValues(channel)?.includes(key) && (method.text !== 'caps' || call(receiver, 'receiver.caps'))) connected.add(key);
     }
@@ -270,13 +237,15 @@ export function connectedDeviceInvokes(ts, file, constValues) {
   return connected;
 }
 
-export function checkInvokeOwnership(ts, rows, file, renderer, checker, constValues) {
+export function checkInvokeOwnership(ts, rows, file, renderer, checker, constValues, remoteAllowlist) {
   const issues = [];
   const connected = connectedDeviceInvokes(ts, file, constValues);
   for (const { key, owner, sub } of invokeOwnership) {
     const row = rows.find(r => r.kind === 'invoke' && r.channel === key);
     if (row?.category !== owner || row?.sub !== sub) issues.push(`invoke:${key}: 归属登记与清单不符`);
-    if (sub === 'device-link' && !connected.has(key)) issues.push(`invoke:${key}: 缺少 Host 设备注册、实际处理器或生产装配`);
+    if (owner === 'legacy' && key !== 'maker:bot-delegation:cancel' && remoteAllowlist.has(key))
+      issues.push(`invoke:${key}: 设备白名单允许旧桥，须复核远端处理器`);
+    if (sub === 'device-link' && !(remoteAllowlist.has(key) && connected.has(key))) issues.push(`invoke:${key}: 缺少 Host 设备注册、实际处理器或生产装配`);
   }
   const preload = file('apps/desktop/src/preload/preload.ts');
   let acknowledgesDone = false;

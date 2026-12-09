@@ -58,24 +58,17 @@
 | legacy | 旧来宾任务已退役；处理器固定返回 UNSUPPORTED_CAPABILITY。白名单仍含通道，仅保留协议兼容。 见 apps/desktop/src/main/maker-ipc/register.ts:16439。 | `invoke:^maker:bot-delegation:cancel$` | — |
 | legacy | chatServer.refreshProfile 的预载存在；生产群界面调 thread、reply 等方法。刷新处理函数调用 chat.refreshProfile，未找到外部 IPC 发起点。 见 apps/desktop/src/main/maker-ipc/chatServer.ts:3007。 | `invoke:^maker:chat-server:refreshProfile$` | — |
 | legacy | 云设置同名方法发送 set-enabled。管理服务撤销时直接调用 manager.bindRevoke，二者都不使用此 IPC。保留底层撤销。 见 apps/desktop/src/renderer/features/cloud-settings/cloudImTarget.ts:141、apps/desktop/src/main/host-settings/managementBots.ts:159。 | `invoke:^maker:hook-control:bind-revoke$` | — |
-| legacy | 预载公开 revokeConsent，未见窗口发送。同名处理器同时删授权和排期；清理伙伴时直接删排期，是不同入口。保留授权及管理代码。 见 apps/desktop/src/main/maker-ipc/project-automation.ts:103、apps/host/src/agent/companion-removal.ts:44。 | `invoke:^maker:project-automation:revoke-consent$` | — |
 | legacy | 预载的布尔查询无消费者。读取目录的 list 有真实设置页调用，不能把整个 SSH 家族一起改归属。 见 apps/desktop/src/main/remote-ssh/ssh-host-prefs-store.ts:77、apps/desktop/src/renderer/components/new-chat/AddRemoteProjectDialog.tsx:162。 | `invoke:^maker:remote-ssh:has-any-auto-connect-host$` | — |
 | legacy | 未见窗口调 updateWorkerStatus 桥。编排服务和 MCP 直接用 store 写成员状态；保留其写路径。 见 apps/desktop/src/main/maker-ipc/orcaTeamService.ts:1715、apps/host/src/agent/orca-mcp.ts:313。 | `invoke:^local-db:orca-workflows:update-worker-status$` | — |
-| legacy | markOrcaRole 桥无调用。建立会话、发首轮等路径直接调用 markOrcaRoleIfNeeded；这些行为保留。 见 apps/desktop/src/main/maker-ipc/sessionCreateHandler.ts:145。 | `invoke:^maker:mark-orca-role$` | — |
-| legacy | 主窗口与侧栏保留锁桥，页面未消费 hook 导出的回调。队列的进程内锁另有直接写者。 见 apps/desktop/src/renderer/hooks/useCCAgentChat.ts:778、apps/host/src/agent/input-queue.mjs。 | `invoke:^maker:input:set-interaction-lock$` | — |
 | C-设备互联（两半已接通） | 轮询删除回执发给原设备，MCP 和窗口两端均有远端调用；接收器读对应删除回执。 见 apps/desktop/src/main/mcp-integrations/sessionStatusRemote.ts:181、apps/mobile/src/device-link/DeviceLinkContext.tsx:2703、apps/host/src/device-link.ts:1288、apps/host/src/main.ts:5181。 | `invoke:^local-db:sessions:delete-status:v1$` | — |
 | C-设备互联（两半已接通） | 设备端注册并转给 Host HTTP 处理器。手机有实际写入，桌面同名展示方法写本机 messages。 见 apps/desktop/src/renderer/features/model-groups/remoteModelGroups.ts:534、apps/mobile/src/session/hostModelGroups.ts:805、apps/host/src/device-link.ts:1417、apps/host/src/service.mjs:426。 | `invoke:^model-groups:route-note$` | — |
 | C-设备互联（两半已接通） | 远端 transport 有该方法；MCP 直接走 endTeam。共享处理器由 Host 编排注册器装入设备路由；本机停止协作走 disableOrca。 见 apps/host/src/agent/orca-mcp.ts:128、apps/host/src/device-link.ts:1065、apps/host/src/agent/orca.ts:857、apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts:350、apps/host/src/main.ts:5261。 | `invoke:^maker:team:end$` | — |
 | C-设备互联（两半已接通） | Host 已注册此名称，未找到产品端按此名称发起请求；手机 listWorkers 使用另一条 local-db 路由。底层成员查询有实际调用。 见 apps/host/src/device-link.ts:1065、apps/host/src/agent/orca.ts:857、apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts:323、apps/host/src/main.ts:5261。 | `invoke:^maker:worker:list$` | — |
 | C-设备互联（两半已接通） | 窗口预载和远端 transport 都有包装，未找到本机调用 getByLeadSession 的产品动作。Host 注册到当前编排 store。 见 apps/host/src/agent/orca.ts:907、apps/host/src/device-link.ts:1065、apps/host/src/main.ts:5261。 | `invoke:^local-db:orca-workflows:get-by-lead$` | — |
-| C-设备互联（两半已接通） | 按目标主机请求归档；Host 正式装配注入 remoteWorker 并校验同账号控制权限。 见 apps/host/src/device-link.ts:1144、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。 | `invoke:^maker:orca:remote-worker:archive$` | — |
-| C-设备互联（两半已接通） | 编排桥向控制设备发请求；Host 在同账号上下文将请求交给当前 orca 实例。 见 apps/host/src/device-link.ts:1082、apps/host/src/main.ts:5261。 | `invoke:^maker:orca:remote-worker:bridge$` | — |
+| C-设备互联（两半已接通） | 编排桥向控制设备发请求；Host 在同账号上下文将请求交给当前 orca 实例。 见 apps/host/src/device-link.ts:1082、apps/host/src/main.ts:1430、apps/host/src/agent/orca.ts:951。 | `invoke:^maker:orca:remote-worker:bridge$` | — |
 | C-设备互联（两半已接通） | 设备能力探测由目标设备处理，正式 Host 提供 receiver.caps。 见 apps/host/src/device-link.ts:1141、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。 | `invoke:^maker:orca:remote-worker:caps$` | — |
-| C-设备互联（两半已接通） | 创建成员时向所选设备读取可用模型；Host 生产 receiver 处理 models。 见 apps/host/src/device-link.ts:1142、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。 | `invoke:^maker:orca:remote-worker:models$` | — |
-| C-设备互联（两半已接通） | 编排服务在所选设备启动成员；Host 实例处理 open 并检查写权限。 见 apps/host/src/device-link.ts:1143、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。 | `invoke:^maker:orca:remote-worker:open$` | — |
 | C-设备互联（两半已接通） | 结束运行时向成员设备释放；Host receiver 处理 release。 见 apps/host/src/device-link.ts:1145、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。 | `invoke:^maker:orca:remote-worker:release$` | — |
 | C-设备互联（两半已接通） | Desktop 唯一的 idleWorker 动作传 done，实际发 acknowledge-done。手机不传 done，实际发 idle。Host 装配共享控制处理器；main 与 MCP 还直接使用 idleWorker 服务。 见 apps/desktop/src/renderer/features/cc-agent/hooks/useOrcaWorkerSelection.ts:271、apps/host/src/agent/orca.ts:892、apps/desktop/src/main/maker-ipc/orcaWorkerControlHandlers.ts:45、apps/host/src/device-link.ts:1065、apps/host/src/main.ts:5261。 | `invoke:^maker:worker:idle$` | — |
-| C-设备互联（两半已接通） | 队列编辑在远端拒绝新通道后回退为文本更新。设备接收器调用 Host 队列，保留旧参数。 见 apps/desktop/src/renderer/lib/makerChatStore.ts:13859、apps/host/src/device-link.ts:563、apps/host/src/service.mjs:484。 | `invoke:^maker:input:update-text$` | — |
 | W | 窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新 | `^maker:sync-new-maker-draft$` | — |
 | W | 可信窗口按账号和端点读写对话展示缓存 | `^maker:chat:display-cache$` | — |
 | C-两段式（窗口半段） | 窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道 | `^ghosts:take-pending-install$` | — |
@@ -1032,11 +1025,11 @@
 | `maker:input:set-edit-lock` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:set-expanded` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:set-hold` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
-| `maker:input:set-interaction-lock` | invoke | legacy（主窗口与侧栏保留锁桥，页面未消费 hook 导出的回调。队列的进程内锁另有直接写者。 见 apps/desktop/src/renderer/hooks/useCCAgentChat.ts:778、apps/host/src/agent/input-queue.mjs。） | — | 0 | `maker-ipc/register.ts` |
+| `maker:input:set-interaction-lock` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:steer` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:stop` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:update-content` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
-| `maker:input:update-text` | invoke | C-设备互联（两半已接通）（队列编辑在远端拒绝新通道后回退为文本更新。设备接收器调用 Host 队列，保留旧参数。 见 apps/desktop/src/renderer/lib/makerChatStore.ts:13859、apps/host/src/device-link.ts:563、apps/host/src/service.mjs:484。） | — | 0 | `maker-ipc/register.ts` |
+| `maker:input:update-text` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:issues:list-mine` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `maker-ipc/my-issues.ts` |
 | `maker:issues:snapshot-mine` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `maker-ipc/my-issues.ts` |
 | `maker:list-active` | invoke | contract | — | 1 | `maker-ipc/register.ts` |
@@ -1070,7 +1063,7 @@
 | `maker:machine:status` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:maker-memory:reset` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
 | `maker:maker-memory:set-enabled` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
-| `maker:mark-orca-role` | invoke | legacy（markOrcaRole 桥无调用。建立会话、发首轮等路径直接调用 markOrcaRoleIfNeeded；这些行为保留。 见 apps/desktop/src/main/maker-ipc/sessionCreateHandler.ts:145。） | — | 0 | `maker-ipc/register.ts` |
+| `maker:mark-orca-role` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
 | `maker:mcp-apps:v1` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、BrowserWindow.getFocusedWindow、shell；窗口做界面动作，数据那一半调 Host） | — | 0 | `mcp-apps/ipc.ts` |
 | `maker:mcp:custom:create` | invoke | contract | — | 0 | `maker-ipc/mcpHandlers.ts` 等 2 个文件 |
 | `maker:mcp:custom:delete` | invoke | contract | — | 0 | `maker-ipc/mcpHandlers.ts` 等 2 个文件 |
@@ -1114,11 +1107,11 @@
 | `maker:open-session-in-new-window` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `maker:open-session-in-new-window-if-dropped-outside` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `maker:orca:execution-devices` | invoke | A（Orca） | — | 0 | `maker-ipc/register.ts` |
-| `maker:orca:remote-worker:archive` | invoke | C-设备互联（两半已接通）（按目标主机请求归档；Host 正式装配注入 remoteWorker 并校验同账号控制权限。 见 apps/host/src/device-link.ts:1144、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
-| `maker:orca:remote-worker:bridge` | invoke | C-设备互联（两半已接通）（编排桥向控制设备发请求；Host 在同账号上下文将请求交给当前 orca 实例。 见 apps/host/src/device-link.ts:1082、apps/host/src/main.ts:5261。） | — | 0 | `maker-ipc/register.ts` |
+| `maker:orca:remote-worker:archive` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
+| `maker:orca:remote-worker:bridge` | invoke | C-设备互联（两半已接通）（编排桥向控制设备发请求；Host 在同账号上下文将请求交给当前 orca 实例。 见 apps/host/src/device-link.ts:1082、apps/host/src/main.ts:1430、apps/host/src/agent/orca.ts:951。） | — | 0 | `maker-ipc/register.ts` |
 | `maker:orca:remote-worker:caps` | invoke | C-设备互联（两半已接通）（设备能力探测由目标设备处理，正式 Host 提供 receiver.caps。 见 apps/host/src/device-link.ts:1141、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
-| `maker:orca:remote-worker:models` | invoke | C-设备互联（两半已接通）（创建成员时向所选设备读取可用模型；Host 生产 receiver 处理 models。 见 apps/host/src/device-link.ts:1142、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
-| `maker:orca:remote-worker:open` | invoke | C-设备互联（两半已接通）（编排服务在所选设备启动成员；Host 实例处理 open 并检查写权限。 见 apps/host/src/device-link.ts:1143、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
+| `maker:orca:remote-worker:models` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
+| `maker:orca:remote-worker:open` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
 | `maker:orca:remote-worker:release` | invoke | C-设备互联（两半已接通）（结束运行时向成员设备释放；Host receiver 处理 release。 见 apps/host/src/device-link.ts:1145、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。） | — | 0 | `maker-ipc/orcaRemoteWorkerHost.ts` |
 | `maker:persist-turn-error-deferred` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:pi-compaction:get-pct` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
@@ -1140,7 +1133,7 @@
 | `maker:project-automation:pending-imports` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `maker-ipc/project-automation.ts` |
 | `maker:project-automation:reconcile` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
 | `maker:project-automation:remove-schedule` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
-| `maker:project-automation:revoke-consent` | invoke | legacy（预载公开 revokeConsent，未见窗口发送。同名处理器同时删授权和排期；清理伙伴时直接删排期，是不同入口。保留授权及管理代码。 见 apps/desktop/src/main/maker-ipc/project-automation.ts:103、apps/host/src/agent/companion-removal.ts:44。） | — | 0 | `maker-ipc/project-automation.ts` |
+| `maker:project-automation:revoke-consent` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
 | `maker:project-automation:upsert-schedule` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/project-automation.ts` |
 | `maker:provider-share:received-catalogs` | invoke | A（供应商与模型） | — | 0 | `device-link/providerShareRuntime.ts` |
 | `maker:provider:account-usage` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/providerHandlers.ts` |

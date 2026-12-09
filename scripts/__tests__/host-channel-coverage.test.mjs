@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { connectedDeviceInvokes, deviceRouteFiles, invokeOwnership, localInvokeUses, preloadOwnershipMethods } from '../host-channel-ownership.mjs';
 
 import {
@@ -1023,29 +1024,74 @@ test('a renderer consuming an old invoke invalidates compatibility ownership, in
   assert.deepEqual(issues.map(issue => issue.split(': 本机')[0]), ['plugin-publisher:cancel', 'maker:bot-delegation:cancel', 'maker:bot-delegation:cancel']);
 });
 
-test('device ownership requires the production factory port, shared handler and matching HTTP implementation', () => {
+test('the device-callable legacy cancel handler returns the retirement result without invoking a writer', async () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, 'apps/desktop/src/main/maker-ipc/register.ts');
+  const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.ESNext, true);
+  function findCancel(node) {
+    if (ts.isCallExpression(node) && node.expression.getText(source) === 'ipcMain.handle'
+      && node.arguments[0]?.getText(source) === 'MAKER_INVOKE.BOT_DELEGATION_CANCEL') return node.arguments[1];
+    return ts.forEachChild(node, findCancel);
+  }
+  const callback = findCancel(source);
+  assert.ok(callback);
+  const { outputText } = ts.transpileModule(`(${callback.getText(source)})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+  const cancel = runInNewContext(outputText, { isDeviceLinkInvoke: () => true });
+  const reply = await cancel({}, 'delegation-id');
+  assert.equal(reply.ok, false);
+  assert.equal(reply.errorCode, 'UNSUPPORTED_CAPABILITY');
+});
+
+function readConnectedDeviceInvokes(editSource = (_file, text) => text) {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
   const options = { noResolve: true, noLib: true, types: [], allowJs: true,
     target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
   const host = ts.createCompilerHost(options, true);
-  const changes = new Map([
-    ['apps/host/src/main.ts', ['remoteWorker: request =>', 'unusedWorker: request =>']],
-    ['apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts', ['registry.handle(MAKER_INVOKE.TEAM_END', 'registry.handle("other-team-action"']],
-    ['apps/host/src/service.mjs', ['await deps.input.updateText(', 'await deps.input.otherAction(']],
-    ['apps/host/src/device-link.ts', ['registry.register(ORCA_REMOTE_WORKER_BRIDGE_CHANNEL', 'registry.register("other-bridge"']],
-  ]);
   const read = host.readFile;
   host.readFile = file => {
     const text = read(file);
-    const edit = changes.get(path.relative(root, file).split(path.sep).join('/'));
+    return text === undefined ? undefined : editSource(path.relative(root, file).split(path.sep).join('/'), text, ts);
+  };
+  const program = ts.createProgram(deviceRouteFiles.map(file => path.join(root, file)), options, host);
+  return connectedDeviceInvokes(ts, file => program.getSourceFile(path.join(root, file)),
+    createConstResolver(program.getTypeChecker()).constValues);
+}
+
+test('device ownership requires the production factory port, shared handler and matching HTTP implementation', () => {
+  const changes = new Map([
+    ['apps/host/src/main.ts', ['remoteWorker: request =>', 'unusedWorker: request =>']],
+    ['apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts', ['registry.handle(MAKER_INVOKE.TEAM_END', 'registry.handle("other-team-action"']],
+    ['apps/host/src/service.mjs', ['await deps.modelGroups.routeNote(', 'await deps.modelGroups.otherAction(']],
+    ['apps/host/src/device-link.ts', ['registry.register(ORCA_REMOTE_WORKER_BRIDGE_CHANNEL', 'registry.register("other-bridge"']],
+  ]);
+  const connected = readConnectedDeviceInvokes((file, text) => {
+    const edit = changes.get(file);
     if (!edit) return text;
     assert.ok(text.includes(edit[0]), edit[0]);
     return text.replace(edit[0], edit[1]);
-  };
-  const program = ts.createProgram(deviceRouteFiles.map(file => path.join(root, file)), options, host);
-  const connected = connectedDeviceInvokes(ts, file => program.getSourceFile(path.join(root, file)),
-    createConstResolver(program.getTypeChecker()).constValues);
+  });
   assert.deepEqual([...connected].sort(), ['local-db:orca-workflows:get-by-lead', 'local-db:sessions:delete-status:v1',
-    'maker:worker:idle', 'maker:worker:list', 'model-groups:route-note']);
+    'maker:worker:idle', 'maker:worker:list']);
+});
+
+test('removing only the production worker bridge binding invalidates its device ownership', () => {
+  const bridge = 'maker:orca:remote-worker:bridge';
+  const intact = readConnectedDeviceInvokes();
+  assert.ok(intact.has(bridge));
+  const remaining = readConnectedDeviceInvokes((file, text, ts) => {
+    if (file !== 'apps/host/src/main.ts') return text;
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true);
+    const binding = findBinding(source);
+    function findBinding(node) {
+      if (ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+        && node.expression.expression.getText(source) === 'ownerOrca.bindRemoteWorkerBridge') return node;
+      return ts.forEachChild(node, findBinding);
+    }
+    assert.ok(binding);
+    return text.slice(0, binding.getStart(source)) + text.slice(binding.end);
+  });
+  intact.delete(bridge);
+  assert.deepEqual(remaining, intact);
 });

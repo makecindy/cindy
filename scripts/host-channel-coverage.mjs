@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const desktopRoot = path.join(repoRoot, 'apps/desktop');
 const mainRoot = path.join(desktopRoot, 'src/main');
-const ts = createRequire(path.join(desktopRoot, 'package.json'))('typescript');
+const desktopRequire = createRequire(path.join(desktopRoot, 'package.json'));
+const ts = desktopRequire('typescript');
 
 export const DOC_REL_PATH = 'docs/host/channel-coverage.md';
 export const USAGE_REL_PATH = 'docs/host/evidence/channel-usage-mock-tour.json';
@@ -1937,8 +1938,9 @@ function verifyInvokeOwnership(rows) {
   });
   const checker = program.getTypeChecker();
   const { constValues } = createConstResolver(checker);
+  const { REMOTE_INVOKE_ALLOWLIST } = desktopRequire('tsx/cjs/api').require('../packages/device-link/src/allowlist.ts', import.meta.url);
   return checkInvokeOwnership(ts, rows, file => program.getSourceFile(path.join(repoRoot, file)),
-    rendererFiles.map(file => program.getSourceFile(file)), checker, constValues);
+    rendererFiles.map(file => program.getSourceFile(file)), checker, constValues, REMOTE_INVOKE_ALLOWLIST);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
