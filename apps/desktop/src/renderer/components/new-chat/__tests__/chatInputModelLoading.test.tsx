@@ -265,7 +265,11 @@ it.each(['untouched', 'new text', 'same text rewritten', 'duplicate revision aft
       expect(h.editor!.getText()).toBe(expected);
       expect(list).toHaveBeenCalledTimes(2);
       if (edit !== 'unsaved over live record') {
-        expect(mutate).not.toHaveBeenCalled();
+        if (edit === 'new text') {
+          expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: 'new', baseRevision: 1 }));
+        } else {
+          expect(mutate).not.toHaveBeenCalled();
+        }
         cleanup();
         await act(async () => { resetComposerDraftSyncForTest(); setComposerDraftOwner('local-draft-reconnect'); });
         render(<ChatInput {...props} sessionId={key} draftKey={key} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);

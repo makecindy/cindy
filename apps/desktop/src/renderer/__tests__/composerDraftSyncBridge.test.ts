@@ -22,6 +22,7 @@ import {
   writePersistedComposerDraft,
   readPersistedComposerDrafts,
   readPersistedRemoteComposerDrafts,
+  readPersistedLocalComposerDraftReplay,
   writePersistedLocalComposerDraftReplay,
 } from '@/lib/composerDraftPersistence';
 import { createComposerDraftStore } from '../../main/maker-host/composerDraftsCore';
@@ -330,18 +331,18 @@ describe('composerDraftSyncBridge', () => {
     const reopened = createBridge();
     await reopened.hydrateOwner(ownerId, currentOwnerPrefix());
     expect(activeText.get(key)).toEqual(text);
-    await reopened.pushText(key, text);
     expect(localMutate).not.toHaveBeenCalled();
     reopened.resetForTest();
   });
 
-  it.each(['change events', 'list recovery'])('keeps staged B without sending it after later A through %s', async delivery => {
+  it.each(['change events', 'list recovery'])('does not retry a rejected explicit B after later A through %s', async delivery => {
     const { bridge, notify, key, original, text } = await prepareLocalReplay();
     notify({ status: 'connected', connection: 2, recovery: 1 });
     await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
     const newer = plainTextToComposerDocument('B');
     activeText.set(key, newer);
     bridge.markLocalTextEdit(key);
+    localMutate.mockResolvedValueOnce({ applied: false, draft: null, revision: 2, clearedAt: 2000 });
     await bridge.pushText(key, newer);
     const later = { ...original, text: 'new', richDocText: 'new', richDoc: text, revision: 5 };
     if (delivery === 'change events') {
@@ -357,11 +358,11 @@ describe('composerDraftSyncBridge', () => {
     const reopened = createBridge();
     await reopened.hydrateOwner(ownerId, currentOwnerPrefix());
     expect(activeText.get(key)).toEqual(newer);
-    expect(localMutate).not.toHaveBeenCalled();
+    expect(localMutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'B', baseRevision: 1 }));
     reopened.resetForTest();
   });
 
-  it.each([null, 4, 5, 'unchanged'] as const)('only saves changed staged text against the captured live revision (%s)', async reconnectedRevision => {
+  it.each([null, 4, 5, 'unchanged'] as const)('uses the ordinary save path with staged text (%s)', async reconnectedRevision => {
     const key = 'local-staged-edit', notify = observeHostConnection(), now = Date.now();
     const staged = plainTextToComposerDocument('staged')!;
     expect(writePersistedLocalComposerDraftReplay(currentOwnerPrefix(), currentOwnerPrefix() + key, {
@@ -372,7 +373,6 @@ describe('composerDraftSyncBridge', () => {
     const bridge = createBridge();
     await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
     expect(activeText.get(key)).toEqual(staged);
-    await bridge.pushText(key, staged);
     expect(localMutate).not.toHaveBeenCalled();
     const explicit = plainTextToComposerDocument(reconnectedRevision === 'unchanged' ? host.text : 'explicit');
     bridge.markLocalTextEdit(key);
@@ -383,7 +383,7 @@ describe('composerDraftSyncBridge', () => {
       await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
     }
     await bridge.pushText(key, explicit);
-    if (reconnectedRevision === 5 || reconnectedRevision === 'unchanged') expect(localMutate).not.toHaveBeenCalled();
+    if (reconnectedRevision === 'unchanged') expect(localMutate).not.toHaveBeenCalled();
     else expect(localMutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'explicit', baseRevision: 4 }));
     bridge.resetForTest();
   });
@@ -474,6 +474,45 @@ describe('composerDraftSyncBridge', () => {
       setComposerDraftOwner(null);
       setComposerDraftRemoteSessionResolver(undefined);
       resetComposerDraftSyncForTest();
+    });
+    it('queues an edit back to Host text behind the in-flight save and confirms it on reopen', async () => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-drafts-in-flight-'));
+      const makeStore = () => createComposerDraftStore({ resolveOwnerScope: () => ownerId, resolveFilePath: () => path.join(dir, 'drafts.json') });
+      const store = makeStore();
+      const caller = { caller: 'local' } as const;
+      const release = Promise.withResolvers<void>();
+      try {
+        for (const text of ['one', 'two', 'three', 'A']) {
+          await store.mutate({ op: 'setText', sessionKey: key, text, richDoc: plainTextToComposerDocument(text) }, caller);
+        }
+        await recoverC(await store.list());
+        localList.mockImplementation(() => store.list());
+        localMutate.mockImplementation(async (request: ComposerDraftMutation) => {
+          if (request.op === 'setText' && request.text === 'W') await release.promise;
+          return store.mutate(request, caller);
+        });
+        edit('W');
+        await vi.waitFor(() => expect(localMutate).toHaveBeenCalledOnce());
+        edit('A');
+        await vi.waitFor(() => expect(readPersistedLocalComposerDraftReplay(ownerPrefix + key)?.text).toEqual(plainTextToComposerDocument('A')));
+        expect(localMutate).toHaveBeenCalledOnce();
+        release.resolve();
+        await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
+        await localMutate.mock.results[1].value;
+        expect(localMutate.mock.calls).toEqual([
+          [expect.objectContaining({ text: 'W', baseRevision: 4 })],
+          [expect.objectContaining({ text: 'A', baseRevision: 5 })],
+        ]);
+        expect((await makeStore().list()).drafts[0]).toMatchObject({ text: 'A', revision: 6 });
+        expect(readPersistedLocalComposerDraftReplay(ownerPrefix + key)).toBeNull();
+        resetComposerDraftSyncForTest();
+        setComposerDraftOwner(ownerId);
+        await vi.waitFor(() => expect(getDraft(key)?.text).toEqual(plainTextToComposerDocument('A')));
+      } finally {
+        release.resolve();
+        await Promise.allSettled(localMutate.mock.results.map(result => result.value));
+        await fs.rm(dir, { recursive: true, force: true });
+      }
     });
     it('writes the explicit clear made before a cancelled composition without restoring C', async () => {
       const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-drafts-core-ime-'));
