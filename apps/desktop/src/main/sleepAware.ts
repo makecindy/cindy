@@ -1,6 +1,6 @@
 export type SleepAwareMode = 'off' | 'shadow' | 'enforce';
 export type SleepState = 'awake' | 'asleep' | 'waking';
-type SleepEvent = 'suspend' | 'resume' | 'unlock-screen';
+type SleepEvent = 'suspend' | 'resume' | 'lock-screen' | 'unlock-screen';
 type TransitionReason = 'suspend' | 'resume' | 'unlock' | 'user-input' | 'stable' | 'clock-fallback' | 'false-wake-reverted';
 
 export const SLEEP_AWARE_MODE: Readonly<Record<'darwin' | 'other', SleepAwareMode>> = {
@@ -10,11 +10,13 @@ export const SLEEP_AWARE_MODE: Readonly<Record<'darwin' | 'other', SleepAwareMod
 export const SLEEP_WAKE_STABLE_MS = 20_000;
 export const SLEEP_CLOCK_FALLBACK_MS = 30 * 60_000;
 export const SLEEP_CANCEL_INPUT_GRACE_MS = 30_000;
+export const SLEEP_INPUT_CONFIRMATION_MS = 8_000;
 export const SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS = 120_000;
 export const SLEEP_FALSE_WAKE_WINDOW_MS = 60_000;
 export const SLEEP_SAMPLE_INTERVAL_MS = 1_000;
 const CLOCK_GAP_MS = 3 * SLEEP_SAMPLE_INTERVAL_MS;
 const IDLE_TIME_PRECISION_MS = 1000;
+const RECENT_INPUT_IDLE_SECONDS = 1;
 
 type SleepLogFields = Record<string, string | number | boolean>;
 export type SleepDecision =
@@ -58,6 +60,8 @@ export function createSleepAware(deps: SleepAwareDeps) {
   let continuousSince = 0;
   let resumedAt = 0;
   let observedSleepGap = false;
+  let screenLocked = false;
+  let recentInputSince: number | undefined;
   let observeWakeUntil: number | undefined;
   let confirmedWake: { at: number; reason: TransitionReason } | undefined;
   const listeners = new Set<(state: SleepState) => void>();
@@ -90,6 +94,7 @@ export function createSleepAware(deps: SleepAwareDeps) {
       log('interrupted wake segment', { durationMs: Math.max(0, deps.now() - resumedAt) });
     }
     observeWakeUntil = undefined;
+    recentInputSince = undefined;
     state = next;
     continuousSince = lastSampleAt = deps.now();
     log('state changed', {
@@ -111,6 +116,20 @@ export function createSleepAware(deps: SleepAwareDeps) {
     for (const listener of [...listeners]) {
       try { listener(state); } catch {}
     }
+  }
+
+  function hasWakeInput(now: number, idleSeconds: number): boolean {
+    const inputSince = state === 'asleep' && !observedSleepGap
+      ? continuousSince + SLEEP_CANCEL_INPUT_GRACE_MS
+      : continuousSince;
+    const inputAfterBoundary = idleSeconds >= 0 && idleSeconds * 1000 + IDLE_TIME_PRECISION_MS < now - inputSince;
+    if (state !== 'asleep' || mode !== 'enforce') return inputAfterBoundary;
+    if (!inputAfterBoundary || screenLocked || idleSeconds > RECENT_INPUT_IDLE_SECONDS) {
+      recentInputSince = undefined;
+      return false;
+    }
+    recentInputSince ??= now;
+    return now - recentInputSince >= SLEEP_INPUT_CONFIRMATION_MS;
   }
 
   function sample() {
@@ -135,6 +154,7 @@ export function createSleepAware(deps: SleepAwareDeps) {
     if (clockJump) {
       closeAsleepSample();
       continuousSince = now;
+      recentInputSince = undefined;
       if (state === 'asleep') observedSleepGap = true;
     }
     lastSampleAt = now;
@@ -143,10 +163,7 @@ export function createSleepAware(deps: SleepAwareDeps) {
     }
     let idleSeconds = Number.POSITIVE_INFINITY;
     try { idleSeconds = deps.getSystemIdleTime(); } catch {}
-    const inputSince = state === 'asleep' && !observedSleepGap
-      ? continuousSince + SLEEP_CANCEL_INPUT_GRACE_MS
-      : continuousSince;
-    if (idleSeconds >= 0 && idleSeconds * 1000 + IDLE_TIME_PRECISION_MS < now - inputSince) {
+    if (hasWakeInput(now, idleSeconds)) {
       transition('awake', 'user-input', idleSeconds);
     } else if (state === 'waking' && now - continuousSince >= SLEEP_WAKE_STABLE_MS) {
       transition('awake', 'stable');
@@ -158,6 +175,7 @@ export function createSleepAware(deps: SleepAwareDeps) {
   const stops = mode === 'off' ? [] : [
     deps.subscribe('suspend', () => {
       observedSleepGap = false;
+      recentInputSince = undefined;
       if (state === 'asleep') {
         closeAsleepSample();
         continuousSince = lastSampleAt = deps.now();
@@ -171,9 +189,16 @@ export function createSleepAware(deps: SleepAwareDeps) {
       transition('waking', 'resume');
     }),
     deps.subscribe('unlock-screen', () => {
+      screenLocked = false;
       if (state !== 'awake') transition('awake', 'unlock');
     }),
   ];
+  if (mode === 'enforce') {
+    stops.push(deps.subscribe('lock-screen', () => {
+      screenLocked = true;
+      recentInputSince = undefined;
+    }));
+  }
 
   const observe: ObserveSleepDecision = (decision, fields) => {
     if (state !== 'awake' && (mode === 'shadow' || (mode === 'enforce' && decision === 'would-keep-holding'))) {

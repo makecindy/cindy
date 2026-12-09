@@ -9,6 +9,7 @@ import {
   type SleepAwareMode,
   SLEEP_CLOCK_FALLBACK_MS,
   SLEEP_CANCEL_INPUT_GRACE_MS,
+  SLEEP_INPUT_CONFIRMATION_MS,
   SLEEP_UNCONFIRMED_WAKE_OBSERVE_MS,
   SLEEP_SAMPLE_INTERVAL_MS,
   SLEEP_WAKE_STABLE_MS,
@@ -220,7 +221,64 @@ describe('sleep-aware enforcement', () => {
     expect(h.log).toHaveBeenLastCalledWith('would-keep-holding', { state: 'asleep' });
   });
 
-  it('confirms missed resume on observed user input, not stale idle time or a gap', () => {
+  it.each([true, false])('keeps tasks held across the December 9 DarkWake input resets (screen locked: %s)', locked => {
+    const h = harness('darwin', 'enforce');
+    const listener = vi.fn();
+    h.tracker.subscribe(listener);
+    h.emit('suspend');
+    h.advance(1_000);
+    if (locked) h.emit('lock-screen');
+    h.jump(65_000);
+    h.setIdle(0);
+    for (const elapsed of [5_894, 6_166, 4_117]) {
+      h.advance(elapsed);
+      h.jump(4_000);
+      expect(h.tracker.isHeld()).toBe(true);
+    }
+    h.advance(2_000);
+    expect(h.tracker.isHeld()).toBe(true);
+    h.setIdle(2);
+    h.advance(11_000);
+    expect(listener.mock.calls).toEqual([['asleep']]);
+  });
+
+  it('keeps input from waking a locked screen, then releases immediately on resume and unlock', () => {
+    const h = harness('darwin', 'enforce');
+    h.emit('suspend');
+    h.emit('lock-screen');
+    h.jump(66_000);
+    h.setIdle(0);
+    h.advance(SLEEP_INPUT_CONFIRMATION_MS + 3_000);
+    expect(h.tracker.getState()).toBe('asleep');
+    h.emit('resume');
+    expect(h.tracker.getState()).toBe('waking');
+    h.emit('unlock-screen');
+    expect(h.tracker.isHeld()).toBe(false);
+  });
+
+  it('keeps enforce awake when only the screen locks and no suspend arrives', () => {
+    const h = harness('darwin', 'enforce');
+    h.emit('lock-screen');
+    h.jump(8 * 60 * 60_000);
+    expect(h.tracker.getState()).toBe('awake');
+    expect(h.tracker.hold('would-hold')).toBe(false);
+    h.emit('unlock-screen');
+    expect(h.log).not.toHaveBeenCalled();
+  });
+
+  it('preserves the default shadow behavior when the HID idle timer resets', () => {
+    const h = harness();
+    h.emit('suspend');
+    h.emit('lock-screen');
+    h.jump(66_000);
+    expect(h.tracker.hold('would-hold')).toBe(false);
+    expect(h.log).toHaveBeenLastCalledWith('would-hold', { state: 'asleep' });
+    h.setIdle(0);
+    h.advance(2_000);
+    expect(h.tracker.getState()).toBe('awake');
+  });
+
+  it('confirms missed resume after sustained user activity and rejects a single idle reset', () => {
     const h = harness('darwin', 'enforce');
     h.emit('suspend');
     h.jump(60_000);
@@ -228,6 +286,14 @@ describe('sleep-aware enforcement', () => {
     h.advance(5_000);
     expect(h.tracker.isHeld()).toBe(true);
     h.setIdle(0);
+    h.advance(1_000);
+    expect(h.tracker.isHeld()).toBe(true);
+    h.setIdle(2);
+    h.advance(SLEEP_INPUT_CONFIRMATION_MS);
+    expect(h.tracker.isHeld()).toBe(true);
+    h.setIdle(0);
+    h.advance(SLEEP_INPUT_CONFIRMATION_MS);
+    expect(h.tracker.isHeld()).toBe(true);
     h.advance(1_000);
     expect(h.tracker.isHeld()).toBe(false);
     expect(h.log).toHaveBeenLastCalledWith('state changed', {
@@ -274,7 +340,7 @@ describe('sleep-aware enforcement', () => {
       h.jump(60_000);
       h.advance(2_000);
       h.setIdle(0);
-      h.advance(1_000);
+      h.advance(1_000 + SLEEP_INPUT_CONFIRMATION_MS);
       expect(h.tracker.getState()).toBe('awake');
     },
   );
@@ -301,7 +367,7 @@ describe('sleep-aware enforcement', () => {
     h.advance(2_000);
     expect(h.tracker.isHeld()).toBe(true);
     h.setIdle(0);
-    h.advance(1_000);
+    h.advance(1_000 + SLEEP_INPUT_CONFIRMATION_MS);
     expect(h.tracker.getState()).toBe('awake');
   });
 
@@ -312,7 +378,7 @@ describe('sleep-aware enforcement', () => {
     h.emit('suspend');
     h.jump(60_000);
     if (reason === 'unlock') h.emit('unlock-screen');
-    if (reason === 'user-input') { h.advance(2_000); h.setIdle(0); h.advance(1_000); }
+    if (reason === 'user-input') { h.advance(2_000); h.setIdle(0); h.advance(1_000 + SLEEP_INPUT_CONFIRMATION_MS); }
     if (reason === 'clock-fallback') h.advance(SLEEP_CLOCK_FALLBACK_MS);
     expect(h.tracker.isHeld()).toBe(false);
     h.setIdle(300);
