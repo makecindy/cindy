@@ -929,6 +929,11 @@ function botsCreateChannelLane(db: Database.Database, args: BotsCreateChannelLan
         AND s.source = 'bot' AND s.status = 'active'
       LIMIT 1`).get(botId, role, routeKey) as { sessionId: string } | undefined;
     if (existing) return { sessionId: existing.sessionId, created: false };
+    db.prepare(`UPDATE bot_session_links
+      SET archived_at = ?
+      WHERE bot_id = ? AND role = ? AND route_key = ? AND archived_at IS NULL
+        AND session_id IN (SELECT id FROM sessions WHERE status != 'active')`)
+      .run(createdAt, botId, role, routeKey);
     insertBotSession(db, s);
     db.prepare(`INSERT INTO bot_session_links
       (id, bot_id, session_id, profile_version, role, route_key, created_at, archived_at)
@@ -2448,19 +2453,28 @@ function imRotateSession(
     ? null
     : asRecord(payload.detachBinding, 'im.rotateSession detachBinding');
   const now = expectNumber(payload.now, 'now');
+  const imBotContextId = nullableString(session.imBotContextId);
+  const imUserId = nullableString(session.imUserId);
+  const feishuBotAppId = nullableString(session.feishuBotAppId);
+  const feishuOpenId = nullableString(session.feishuOpenId);
+  if (!(imBotContextId && imUserId) && !(feishuBotAppId && feishuOpenId)) {
+    throw new Error('im.rotateSession requires routing markers');
+  }
   const readPrevious = db.prepare('SELECT status FROM sessions WHERE id = ? LIMIT 1');
   const insertCurrent = db.prepare(
     `INSERT INTO sessions (
       id, title, title_source, working_dir, workspace_kind, model, effort, permission_mode,
       fast_mode, status, agent_kind, provider_id, source, im_bot_context_id,
-      im_user_id, im_default_route, agent_device_id, created_at, updated_at, user_send_at
-    ) VALUES (?, ?, 'default', ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      im_user_id, feishu_bot_app_id, feishu_open_id, im_default_route, agent_device_id, created_at, updated_at, user_send_at
+    ) VALUES (?, ?, 'default', ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const retirePrevious = db.prepare(
     `UPDATE sessions
      SET status = CASE WHEN status = 'deleted' THEN 'deleted' ELSE 'archived' END,
          im_bot_context_id = NULL,
          im_user_id = NULL,
+         feishu_bot_app_id = NULL,
+         feishu_open_id = NULL,
          updated_at = ?
      WHERE id = ?`,
   );
@@ -2485,8 +2499,10 @@ function imRotateSession(
       expectString(session.agentKind, 'session.agentKind'),
       nullableString(session.providerId),
       expectString(session.source, 'session.source'),
-      expectString(session.imBotContextId, 'session.imBotContextId'),
-      expectString(session.imUserId, 'session.imUserId'),
+      imBotContextId,
+      imUserId,
+      feishuBotAppId,
+      feishuOpenId,
       nullableString(session.imDefaultRoute),
       nullableString(session.agentDeviceId),
       now,

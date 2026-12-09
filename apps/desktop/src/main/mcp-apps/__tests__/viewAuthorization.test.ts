@@ -34,7 +34,9 @@ it.each([true, false])('enforces plugin CSP subset and revokes opened Views (dec
   }] } });
   const owner = {};
   const disposeDocument = vi.fn();
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection, disposeDocument,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection, disposeDocument,
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form', tool, arguments: {}, result: { content: [] } }),
     writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},
   });
@@ -88,7 +90,9 @@ it('reuses prepared resources for a version and owner, then invalidates both bou
   const resource = vi.fn(async () => ({ result: { contents: [{ uri: 'ui://form', mimeType: 'text/html;profile=mcp-app', text: '<p>cached</p>' }] } }));
   const connection = { config, getClient: async () => ({ getServerCapabilities: () => ({}) }), tools: async () => [tool], resource,
     listen: () => () => {}, close: async () => {} } as unknown as AppConnection;
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => record(), writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {} });
   hosts.push(host);
   await host.open('renderer:cache', 'task', 'card-one', {});
@@ -158,6 +162,7 @@ const requests = [
 
 async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p>', options: {
   uninitialized?: boolean;
+  localPluginEnvironment?: McpAppsHostDeps['localPluginEnvironment'];
   pendingTool?: boolean;
   sendMessage?: McpAppsHostDeps['sendMessage'];
   attachments?: boolean;
@@ -251,6 +256,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     } : {}),
     composerDrag: options.composerDrag ? () => true : undefined,
     composerCaller: options.composerCaller,
+    localPluginEnvironment: caller => options.localPluginEnvironment?.(caller),
     hasComposerAttachment: options.hasComposerAttachment,
     ...(options.sendComposerAttachment ? { sendComposerAttachment: options.sendComposerAttachment } : {}),
     connection: () => connection,
@@ -308,6 +314,50 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
 }
 
 describe('MCP App upstream result authorization', () => {
+  it.each([
+    ['local plugin', 'renderer:1', true, true],
+    ['custom MCP', 'renderer:1', false, false],
+    ['remote plugin', 'device:peer', true, false],
+  ] as const)('exposes owning window facts only when supported: %s', async (_case, caller, plugin, supported) => {
+    let focused = false;
+    const listeners = new Set<() => void>();
+    const environment = vi.fn(() => ({
+      read: () => ({ region: 'global' as const, window: { visible: true, focused } }),
+      subscribe(changed: () => void) { listeners.add(changed); return () => { listeners.delete(changed); }; },
+    }));
+    const f = await fixture(caller, plugin, '<p>Window state</p>', {
+      uninitialized: true, localPluginEnvironment: environment,
+    });
+    focused = true;
+    for (const changed of listeners) changed();
+    const spoof = { cindy: { region: 'cn', window: { visible: false, focused: false } } };
+    f.host.context(caller, 'task', f.viewId, spoof);
+    await f.dispatch({ jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+      params: { protocolVersion: '2026-01-26', appInfo: { name: 'Probe', version: '1' }, appCapabilities: {} } });
+    const events = await f.poll(0);
+    const reply = events.find(e => e.message && 'id' in e.message && e.message.id === 1)?.message;
+    if (!reply || !('result' in reply)) throw new Error('Missing initialize result');
+    const initial = reply.result.hostContext as { cindy?: unknown };
+    if (!supported) {
+      expect(initial.cindy).toBeUndefined();
+      expect(environment).not.toHaveBeenCalled();
+      return;
+    }
+    expect(initial.cindy).toEqual({ region: 'global', window: { visible: true, focused: true } });
+    await f.dispatch({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+    for (const next of [false, true]) {
+      f.outgoing.length = 0;
+      focused = next;
+      for (const changed of listeners) changed();
+      await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining({
+        method: 'ui/notifications/host-context-changed',
+        params: expect.objectContaining({ cindy: { region: 'global', window: { visible: true, focused: next } } }),
+      })));
+    }
+    await f.host.releaseCaller(caller);
+    expect(listeners.size).toBe(0);
+  });
+
   it('advertises composer attachments only to a local App View', async () => {
     const sendComposerAttachment = vi.fn(async () => {});
     const local = await fixture('renderer:1', true, '<p>Composer</p>', {
@@ -1126,7 +1176,9 @@ it('approves a plugin page call before binding its card and task in Main', async
   } };
   const owner = {}, connection = new AppConnection(config), target = pluginAppTool('plugin', tools[0], ui);
   const authorize = vi.fn(async () => {});
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form', tool: target, arguments: {} }),
     writeCard: async () => {}, sendMessage: async () => {}, authorizeTool: authorize,
   }); hosts.push(host);
@@ -1165,7 +1217,9 @@ it.each(['initial', 'tool-result', 'standard', 'handoff'] as const)('degrades on
     createTransport: () => createPluginAppTransport({ instance: 'plugin', revision: 'approved', tools, ui, assertCurrent() {}, readHtml: () => '<p>Page</p>', call: async () => ({ content }) }),
   } };
   const owner = {}, connection = new AppConnection(config), target = pluginAppTool('plugin', tools[0], ui);
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form',
       tool: stage === 'handoff' ? { ...target, _meta: { ...target._meta, 'cindy/attachments': [handoff] } } : target,
       arguments: {}, ...(stage === 'initial' ? { result: { content } } : {}) }),
@@ -1223,7 +1277,9 @@ it.each(['complete', 'unmount'] as const)('keeps plugin page calls alive past 60
       } }),
   } };
   const owner = {}, connection = new AppConnection(config);
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, connection: () => connection,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, connection: () => connection,
     readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config), resourceUri: 'ui://form', tool: pluginAppTool('pick-lifetime', tools[0], ui), arguments: {} }),
     writeCard: async () => {}, sendMessage: async () => {}, authorizeTool: async () => {},
   }); hosts.push(host);

@@ -3,6 +3,8 @@ import { historyCompanionJson, parseHistoryCompanion } from './historyCompanion'
 import { normalizeTaskTags } from '@cindy/maker-shared';
 import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { DbClient } from './client/DbClient';
+import { isAutomationGeneratedSession } from '@cindy/maker-shared/session-list';
+import { DrizzleScheduleStorage } from '../scheduler-host/storage';
 import { imBindings, sessions } from './schema';
 import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
 import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
@@ -63,6 +65,7 @@ const LATEST_MSG_ROLE_SQL = sql<string | null>`(
 )`.as('latest_message_role');
 
 export interface SessionListRow {
+  archivedSchedule?: { id: string; name: string } | null;
   session: typeof sessions.$inferSelect;
   messageCount: number;
   latestMessageExtract: string | null;
@@ -100,7 +103,7 @@ function sessionReadSelection(includePluginSession: boolean) {
 }
 
 export function flattenSessionReadRow(row: SessionListRow): SessionRowWithCount {
-  return { ...row.session, pluginSessionJson: row.pluginSessionJson,
+  return { ...row.session, ...(row.archivedSchedule !== undefined ? { archivedSchedule: row.archivedSchedule } : {}), pluginSessionJson: row.pluginSessionJson,
     ...(row.imChannel ? { imChannel: row.imChannel } : {}),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     companion: parseHistoryCompanion(row.companionJson),
@@ -207,16 +210,24 @@ export async function selectOrdinarySessionListRows(
     query.ids ? inArray(sessions.id, [...query.ids]) : undefined,
   );
   const rows = await selectSessionListRows(db, where, query.cap, query.before, query.includePluginSession);
-  if (!query.includePinned) return rows;
-
-  const pinnedRows = await selectSessionListRows(db, and(where, isNotNull(sessions.pinnedAt)), null, undefined, query.includePluginSession);
-  const seen = new Set(rows.map(row => row.session.id));
-  for (const row of pinnedRows) {
-    if (seen.has(row.session.id)) continue;
-    seen.add(row.session.id);
-    rows.push(row);
+  if (query.includePinned) {
+    const pinnedRows = await selectSessionListRows(db, and(where, isNotNull(sessions.pinnedAt)), null, undefined, query.includePluginSession);
+    const seen = new Set(rows.map(row => row.session.id));
+    for (const row of pinnedRows) {
+      if (seen.has(row.session.id)) continue;
+      seen.add(row.session.id);
+      rows.push(row);
+    }
   }
+  if (query.statusFilter === 'archived') await attachArchivedScheduleBindings(db, rows);
   return rows;
+}
+
+async function attachArchivedScheduleBindings(db: DbClient['drizzle'], rows: SessionListRow[]) {
+  const candidates = rows.filter(row => isAutomationGeneratedSession(row.session));
+  if (!candidates.length) return;
+  const bindings = await DrizzleScheduleStorage.archivedPageBindings(db, candidates.map(row => row.session));
+  for (const row of candidates) row.archivedSchedule = bindings.get(row.session.id) ?? null;
 }
 
 export function selectSessionListRows(
