@@ -1,19 +1,20 @@
 // @vitest-environment jsdom
-import { cleanup, render, renderHook } from '@testing-library/react';
+import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentIslandCompanionChatRead, AgentIslandCompanionChatsInput } from '../../shared/agentIsland';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 
 const state = vi.hoisted(() => ({
-  sessions: ['a', 'b', 'c'].map((id) => ({ id, status: 'active' })) as { id: string; status: string; source?: string }[],
-  history: null as { id: string; status: string; source?: string }[] | null,
-  remoteSessions: [] as { id: string; status: string; source?: string; deviceLinkDeviceId?: string }[],
+  sessions: ['a', 'b', 'c'].map((id) => ({ id, status: 'active' })) as Record<string, unknown>[],
+  history: null as Record<string, unknown>[] | null,
+  remoteSessions: [] as Record<string, unknown>[],
   attention: new Map<string, string>([
     ['a', 'done'],
     ['b', 'done'],
     ['c', 'done'],
   ]),
   empty: new Map(),
+  localActivities: new Map<string, unknown>(),
   running: new Map<string, { isRunning: boolean }>(),
   starting: new Set<string>(),
   background: new Set<string>(),
@@ -45,7 +46,12 @@ vi.mock('@/features/bots/botReadState', () => ({
   getBotLastReadAtMap: () => ({}),
   markBotRead: botState.markRead,
 }));
-vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBotSync: () => {}, useRemoteBots: () => botState.remote, markRemoteBotRead: botState.markRemoteRead }));
+vi.mock('@/features/bots/useRemoteBots', () => ({
+  useRemoteBotSync: () => {},
+  useRemoteBots: () => botState.remote,
+  useRemoteCindyIds: () => new Set<string>(),
+  markRemoteBotRead: botState.markRemoteRead,
+}));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({}) }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => state.owner,
@@ -79,35 +85,66 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
     getVisibleMergedRemoteSessions: () => state.remoteSessions,
     getSessionDeviceId: () => undefined,
   },
+  useRemoteFailedScheduleRows: () => new Set<string>(),
 }));
 vi.mock('@/features/cc-agent/hooks/useAutomationScheduleSessionIndex', () => ({
   usePublishedAutomationScheduleSessionIndex: () => state.empty,
+  useLocalFailedScheduleSessionIds: () => new Set<string>(),
 }));
 vi.mock('@/features/device-link/remoteSessionActivityStore', () => ({
   getRemoteSessionActivity: () => undefined,
   getRemoteSessionActivityRevision: () => 0,
   subscribeRemoteSessionActivity: () => () => {},
+  remoteActionableActivityKey: (sessionId: string, deviceId: string) => `${deviceId}:${sessionId}`,
+  useActionableRemoteSessionActivities: () => new Map(),
 }));
+const emptySet = vi.hoisted(() => new Set<string>());
 vi.mock('@/lib/makerChatStore', () => ({
-  makerChatStore: { subscribeAll: () => () => {}, getRunningSnapshot: () => state.running },
+  makerChatStore: {
+    subscribeAll: () => () => {},
+    getRunningSnapshot: () => state.running,
+    subscribePendingIssueConfirmSessionIds: () => () => {},
+    getPendingIssueConfirmSessionIds: () => emptySet,
+  },
 }));
 vi.mock('@/lib/sessionAttentionStore', () => ({
   useSessionAttentionKinds: () => state.attention,
   getSessionAttentionKinds: () => state.attention,
   subscribeSessionAttention: () => () => undefined,
 }));
-vi.mock('@/state/agentIslandActivity', () => ({ useAgentIslandActivityMap: () => state.empty }));
+vi.mock('@/state/agentIslandActivity', () => ({
+  useAgentIslandActivityMap: () => state.localActivities,
+  useActionableAgentIslandActivities: () => state.localActivities,
+}));
 vi.mock('@/lib/orcaSessionIdentity', () => ({ isOrcaWorkerSession: () => false }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { resolvedLanguage: 'en' } }),
 }));
 
 import { AppBadgeAttentionSync } from '../components/layout/AppBadgeAttentionSync';
+import {
+  persistCreators,
+  persistHideIm,
+  persistHideTaskCreated,
+} from '../features/cc-agent/hooks/helpers/sidebarFilterCore';
 import { useSessionDisplayRunningState } from '../features/cc-agent/hooks/useSessionDisplayRunningState';
+import { useTaskListMode } from '../hooks/useTaskListMode';
 import { useNavigationAttention } from '../lib/navigationAttentionStore';
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
+  const modeHook = renderHook(useTaskListMode);
+  act(() => {
+    modeHook.result.current.setMode('tasks');
+  });
+  modeHook.unmount();
+  persistHideTaskCreated(false, 'tasks');
+  persistHideTaskCreated(false, 'inbox');
+  persistHideIm(false, 'tasks');
+  persistHideIm(false, 'inbox');
+  persistCreators('all', state.owner.dataOwnerId, 'tasks');
+  persistCreators('all', state.owner.dataOwnerId, 'inbox');
   botState.bots = []; botState.unread = {}; botState.groups = []; botState.unreadGroups = new Set(); botState.remote = [];
   vi.unstubAllGlobals();
   state.publish.mockClear();
@@ -118,6 +155,7 @@ afterEach(() => {
   state.sessions = ['a', 'b', 'c'].map((id) => ({ id, status: 'active' }));
   state.history = null;
   state.remoteSessions = [];
+  state.localActivities = new Map();
   state.running = new Map();
   state.starting = new Set();
   state.background = new Set();
@@ -493,3 +531,159 @@ it.each(['win32', 'linux'] as const)('requests a %s taskbar flash for a new unre
     windowsHasNewAttention: true,
   }));
 });
+
+it('excludes hidden task-created done sessions in inbox mode while preserving awaiting/error and mode isolation', () => {
+  vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
+  const childOrigin = { kind: 'session', sessionId: 'parent-1', title: 'Parent' };
+  state.sessions = [
+    { id: 'ordinary', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project' },
+    { id: 'pr-6896', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project', createdBySession: childOrigin },
+    { id: 'pr-7029', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project', createdBySession: childOrigin },
+    { id: 'child-awaiting', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project', createdBySession: childOrigin },
+    { id: 'child-error', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project', createdBySession: childOrigin },
+  ];
+  state.attention = new Map([
+    ['ordinary', 'done'],
+    ['pr-6896', 'done'],
+    ['pr-7029', 'done'],
+    ['child-awaiting', 'awaiting'],
+    ['child-error', 'error'],
+  ]);
+
+  const modeHook = renderHook(useTaskListMode);
+  act(() => {
+    modeHook.result.current.setMode('inbox');
+    persistHideTaskCreated(true, 'inbox');
+  });
+
+  render(<AppBadgeAttentionSync />);
+  const navigation = renderHook(useNavigationAttention);
+
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+    count: 3,
+    sessionIds: ['ordinary', 'pr-6896', 'pr-7029', 'child-awaiting', 'child-error'],
+  }));
+  expect(navigation.result.current).toEqual({ tasks: 3, teammates: 0 });
+
+  act(() => {
+    modeHook.result.current.setMode('tasks');
+  });
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 5 }));
+  expect(navigation.result.current).toEqual({ tasks: 5, teammates: 0 });
+
+  act(() => {
+    modeHook.result.current.setMode('inbox');
+  });
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
+
+  act(() => {
+    persistHideTaskCreated(false, 'inbox');
+  });
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 5 }));
+  expect(navigation.result.current).toEqual({ tasks: 5, teammates: 0 });
+});
+
+it('excludes hidden IM, teammate, and snoozed inbox tasks from the badge while keeping pinned sessions', () => {
+  vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
+  state.sessions = [
+    { id: 'ordinary', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project' },
+    { id: 'im-task', status: 'active', source: 'feishu', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project' },
+    { id: 'im-pinned', status: 'active', source: 'feishu', pinnedAt: '2026-12-09T09:00:00.000Z', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project' },
+    {
+      id: 'teammate-task',
+      status: 'active',
+      workingDir: '/repo',
+      projectDir: '/repo',
+      workspaceKind: 'project',
+      createdBySession: { kind: 'session', sessionId: 'bot-chat', botId: 'bot-1', title: 'Cindy' },
+    },
+    {
+      id: 'snoozed-task',
+      status: 'active',
+      workingDir: '/repo',
+      projectDir: '/repo',
+      workspaceKind: 'project',
+      snoozedUntil: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    },
+  ];
+  state.attention = new Map([
+    ['ordinary', 'done'],
+    ['im-task', 'done'],
+    ['im-pinned', 'done'],
+    ['teammate-task', 'done'],
+    ['snoozed-task', 'done'],
+  ]);
+
+  const modeHook = renderHook(useTaskListMode);
+  act(() => {
+    modeHook.result.current.setMode('inbox');
+    persistHideIm(true, 'inbox');
+    persistCreators('none', state.owner.dataOwnerId, 'inbox');
+  });
+
+  render(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 2 }));
+
+  act(() => {
+    persistHideIm(false, 'inbox');
+  });
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
+
+  act(() => {
+    persistCreators('all', state.owner.dataOwnerId, 'inbox');
+  });
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 4 }));
+
+  act(() => {
+    modeHook.result.current.setMode('tasks');
+  });
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 5 }));
+});
+
+it.each(['win32', 'linux'] as const)(
+  'avoids replaying %s taskbar flash when unhiding old unread tasks, but flashes when a hidden task escalates to error',
+  (platform) => {
+    vi.stubGlobal('electronAPI', { platform, notificationSetAppAttentionCount: state.publish });
+    const childOrigin = { kind: 'session', sessionId: 'parent-1', title: 'Parent' };
+    state.sessions = [
+      { id: 'ordinary', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project' },
+      { id: 'child-1', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project', createdBySession: childOrigin },
+      { id: 'child-2', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project', createdBySession: childOrigin },
+    ];
+    state.attention = new Map([
+      ['ordinary', 'done'],
+      ['child-1', 'done'],
+      ['child-2', 'done'],
+    ]);
+
+    const modeHook = renderHook(useTaskListMode);
+    act(() => {
+      modeHook.result.current.setMode('inbox');
+      persistHideTaskCreated(true, 'inbox');
+    });
+
+    const view = render(<AppBadgeAttentionSync />);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 1 }));
+
+    state.publish.mockClear();
+    state.attention = new Map([
+      ['ordinary', 'done'],
+      ['child-1', 'error'],
+      ['child-2', 'done'],
+    ]);
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+      count: 2,
+      windowsHasNewAttention: true,
+    }));
+
+    state.publish.mockClear();
+    act(() => {
+      persistHideTaskCreated(false, 'inbox');
+    });
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+      count: 3,
+      windowsHasNewAttention: false,
+    }));
+  },
+);
