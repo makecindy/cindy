@@ -1512,6 +1512,7 @@
     "openPermissionInNewWindow": "Buka di jendela baru"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "Pengaturan nonaktif dari versi lama belum tertaut ke akun. Putuskan koneksi ke layanan latar belakang Cindy, lalu pulihkan pengaturan bawaan dengan akun yang sama di aplikasi desktop yang memiliki akses eksklusif ke profil ini.",
     "TERMINAL_JOB_LIMIT": "Jumlah terminal yang berjalan telah mencapai batas. Tutup salah satu terminal yang sedang berjalan, lalu coba lagi.",
     "taskActionSourceControlOff": "Kontrol jarak jauh mati di komputer yang memulai aksi ini. Untuk melanjutkan, buka tugas tujuan dan lakukan aksi di sana.",
     "DEVICE_LINK_STANDBY": "Instans Cindy lain di komputer ini sedang memakai koneksi jarak jauh. Tutup instans itu, lalu instans ini mengambil alih otomatis.",
