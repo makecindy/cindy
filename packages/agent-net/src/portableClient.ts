@@ -397,6 +397,7 @@ class PortableUplink extends SocketEvents implements SocketUplink {
   delegations: Delegation[] = [];
   delegationRequests: DelegationRequest[] = [];
   notifications = false;
+  relayRttMs: number | null = null;
   private supportsRelayProbe = false;
   private probeTimer: ReturnType<typeof setTimeout> | null = null;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
@@ -505,7 +506,11 @@ class PortableUplink extends SocketEvents implements SocketUplink {
             if (utf8(event.data).length > MAX_CONTROL_BYTES) throw new Error('INVALID_CONTROL');
             const message = JSON.parse(event.data) as { type: string; deviceId: string; protocolVersion?: number; notifications?: boolean; relayProbe?: boolean; devices: DeviceView[]; delegations: Delegation[]; delegationRequests?: DelegationRequest[] };
             if (message.type === 'relay-pong' && receivedHello && uplink.supportsRelayProbe) {
-              uplink.lastInboundAt = performance.now();
+              const now = performance.now();
+              uplink.lastInboundAt = now;
+              if (uplink.probeTimer !== null) {
+                uplink.relayRttMs = Math.max(0, Math.round(now - uplink.lastProbeAt));
+              }
               uplink.clearProbe();
               return;
             }

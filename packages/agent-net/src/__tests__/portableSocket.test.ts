@@ -1004,7 +1004,7 @@ it('dials remembered UDP candidates before the relay finishes, suppresses false 
   });
   const keyOf = (identity: typeof livePeer) => Buffer.from(identity.transportKey, 'base64url').toString('hex');
   let rejectStaleUdp!: (error: Error) => void;
-  let rejectFailDial!: (error: Error) => void;
+  const failDialRejectors: Array<(error: Error) => void> = [];
   const liveClose = vi.fn();
   const connect = vi.fn((entry: RosterEntry): Promise<PeerChannel> => {
     const dial = entry.dial as { relayId?: string; udp?: { address: string; port: number }; preferUdp?: boolean; timeoutMs?: number };
@@ -1021,7 +1021,7 @@ it('dials remembered UDP candidates before the relay finishes, suppresses false 
       return Promise.resolve({ remoteId: entry.id, send() {}, onData() {}, onClose() {}, close() {}, path: () => 'relay' });
     }
     if (entry.id === keyOf(failPeer)) {
-      return new Promise((_, reject) => { rejectFailDial = reject; });
+      return new Promise((_, reject) => { failDialRejectors.push(reject); });
     }
     throw new Error('Unexpected dial: ' + entry.id);
   });
@@ -1072,7 +1072,14 @@ it('dials remembered UDP candidates before the relay finishes, suppresses false 
     expect(liveClose).not.toHaveBeenCalled();
     expect(offlineEvents).toEqual(['d-offline']);
 
-    rejectFailDial(new Error('NATIVE_CONNECT_TIMEOUT'));
+    await vi.waitFor(() => expect(failDialRejectors).toHaveLength(1));
+    failDialRejectors[0]!(new Error('NATIVE_CONNECT_TIMEOUT'));
+    await Promise.resolve();
+    expect(offlineEvents).toEqual(['d-offline']);
+
+    await vi.waitFor(() => expect(failDialRejectors).toHaveLength(2), { timeout: 3_000 });
+    expect(connect).toHaveBeenCalledWith({ id: keyOf(failPeer), dial: { relayId: 'e-fail', timeoutMs: 6_000 } });
+    failDialRejectors[1]!(new Error('NATIVE_CONNECT_TIMEOUT'));
     await vi.waitFor(() => expect(offlineEvents).toEqual(['d-offline', 'e-fail']));
   } finally {
     socket.close();
@@ -2079,3 +2086,207 @@ it('probes active uplink on networkChanged, adapts relayed dial timeout on retri
     vi.useRealTimers();
   }
 });
+
+it('widens initial relay dial timeout after a slow WebSocket relay connect and tracks uplink relayRttMs', async () => {
+  vi.useFakeTimers();
+  const local = generateIdentity('slow-ws-local');
+  const remote = generateIdentity('slow-ws-remote');
+  const { root, bootstrap } = createPrivateNetwork('Slow WS relay dial', local);
+  const remoteView: DeviceView = {
+    certificate: issueCertificate(root, {
+      networkId: bootstrap.networkId,
+      subject: bootstrap.ownerCertificate.subject,
+      identity: remote,
+      role: 'member',
+    }),
+    name: 'Studio',
+    online: true,
+    remoteControlEnabled: true,
+    capabilities: [],
+  };
+  const uplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const,
+    devices: [remoteView],
+    delegations: [],
+    relayRttMs: null as number | null,
+    send() {},
+    presence() {},
+    onDatagram() {},
+    close() {},
+  });
+  const dialCalls: Array<{ relayId?: string; timeoutMs?: number }> = [];
+  const openPromise = AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test',
+      rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate,
+      identity: local,
+      connect: () => new Promise((resolve) => { setTimeout(() => resolve(uplink), 1_200); }),
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'local',
+        dial: {},
+        connect: async (entry: RosterEntry) => {
+          dialCalls.push(entry.dial as { relayId?: string; timeoutMs?: number });
+          throw new Error('handshake timed out');
+        },
+        relayRoute: () => ({ via: 'websocket', rttMs: null }),
+        close: async () => undefined,
+      }),
+    },
+  });
+  await vi.advanceTimersByTimeAsync(1_200);
+  const socket = await openPromise;
+  try {
+    await expect(socket.dial(remote.deviceId)).rejects.toThrow('handshake timed out');
+    expect(dialCalls[0]).toEqual({ relayId: remote.deviceId, timeoutMs: 6_000 });
+
+    uplink.relayRttMs = 120;
+    await expect(socket.dial(remote.deviceId)).rejects.toThrow('handshake timed out');
+    expect(dialCalls[1]).toEqual({ relayId: remote.deviceId });
+
+    uplink.relayRttMs = 700;
+    await expect(socket.dial(remote.deviceId)).rejects.toThrow('handshake timed out');
+    expect(dialCalls[2]).toEqual({ relayId: remote.deviceId, timeoutMs: 6_000 });
+  } finally {
+    socket.close();
+    vi.useRealTimers();
+  }
+});
+
+it.each(['retry-succeeds', 'retry-fails'] as const)(
+  'preserves pending requests and defers offline presence on first initial dial timeout for a directory-online peer (%s)',
+  async (mode) => {
+    vi.useFakeTimers();
+    const local = generateIdentity(`m-phone-init-${mode}`);
+    const remote = generateIdentity(`a-studio-init-${mode}`);
+    const { root, bootstrap } = createPrivateNetwork(`Initial dial retry ${mode}`, local);
+    const remoteView: DeviceView = {
+      certificate: issueCertificate(root, {
+        networkId: bootstrap.networkId,
+        subject: bootstrap.ownerCertificate.subject,
+        identity: remote,
+        role: 'member',
+      }),
+      name: 'Mac Studio',
+      online: true,
+      remoteControlEnabled: true,
+      capabilities: [],
+    };
+    const uplink = Object.assign(new EventEmitter(), {
+      kind: 'agent-net' as const,
+      devices: [remoteView],
+      delegations: [],
+      send() {},
+      presence() {},
+      onDatagram() {},
+      close() {},
+    });
+    const dialCalls: Array<{ relayId?: string; timeoutMs?: number }> = [];
+    const pendingConnects: Array<{ resolve: (ch: PeerChannel) => void; reject: (err: Error) => void }> = [];
+    const sentFrames: Array<{ kind: string; id?: string }> = [];
+    const socket = await AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test',
+        rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate,
+        identity: local,
+        connect: async () => uplink,
+      },
+      userId: bootstrap.ownerCertificate.subject,
+      bindings: {
+        verifyCertificate,
+        createTransport: async () => ({
+          id: 'local',
+          dial: {},
+          connect: (entry: RosterEntry) => {
+            dialCalls.push(entry.dial as { relayId?: string; timeoutMs?: number });
+            return new Promise<PeerChannel>((resolve, reject) => {
+              pendingConnects.push({ resolve, reject });
+            });
+          },
+          relayRoute: () => ({ via: 'websocket', rttMs: null }),
+          close: async () => undefined,
+        }),
+      },
+    });
+    const delivered: Array<{ kind: string; id?: string; payload?: { deviceId?: string; online?: boolean; code?: string } }> = [];
+    socket.on('message', (raw) => {
+      delivered.push(JSON.parse(raw.toString()));
+    });
+    try {
+      socket.send(JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'hello',
+        payload: { deviceName: 'iPhone', platform: 'ios', appVersion: '1', remoteControlEnabled: false, busy: false },
+      }));
+      expect(pendingConnects).toHaveLength(1);
+      expect(dialCalls[0]).toEqual({ relayId: remote.deviceId });
+
+      socket.send(JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        id: 'req-initial-1',
+        dst: remote.deviceId,
+        payload: { channel: 'device-link:ping', args: [] },
+      }));
+
+      pendingConnects[0]!.reject(new Error('NATIVE_CONNECT_TIMEOUT'));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(delivered.filter((m) => m.kind === 'presence-changed' && m.payload?.online === false)).toEqual([]);
+      expect(delivered.filter((m) => m.kind === 'relay-error')).toEqual([]);
+
+      socket.send(JSON.stringify({
+        v: PROTOCOL_VERSION,
+        kind: 'invoke',
+        id: 'req-initial-2',
+        dst: remote.deviceId,
+        payload: { channel: 'device-link:ping', args: [] },
+      }));
+      expect(pendingConnects).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(1_300);
+      expect(pendingConnects).toHaveLength(2);
+      expect(dialCalls[1]).toEqual({ relayId: remote.deviceId, timeoutMs: 6_000 });
+
+      if (mode === 'retry-succeeds') {
+        const channel: PeerChannel = {
+          remoteId: Buffer.from(remote.transportKey, 'base64url').toString('hex'),
+          send(bytes) { sentFrames.push(JSON.parse(Buffer.from(bytes).subarray(4).toString('utf8'))); },
+          onData() {},
+          onClose() {},
+          close() {},
+          path: () => 'relay',
+        };
+        pendingConnects[1]!.resolve(channel);
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(sentFrames.filter((f) => f.kind === 'invoke').map((f) => f.id)).toEqual(['req-initial-1', 'req-initial-2']);
+        expect(delivered.filter((m) => m.kind === 'presence-changed' && m.payload?.online === false)).toEqual([]);
+        expect(delivered.filter((m) => m.kind === 'relay-error')).toEqual([]);
+      } else {
+        pendingConnects[1]!.reject(new Error('NATIVE_CONNECT_TIMEOUT'));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(delivered.filter((m) => m.kind === 'presence-changed' && m.payload?.online === false)).toHaveLength(1);
+        expect(delivered.filter((m) => m.kind === 'relay-error' && m.payload?.code === 'DEVICE_OFFLINE').map((m) => m.id)).toEqual([
+          'req-initial-1',
+          'req-initial-2',
+        ]);
+
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(pendingConnects.length).toBeGreaterThanOrEqual(3);
+        pendingConnects[2]!.reject(new Error('NATIVE_CONNECT_TIMEOUT'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(delivered.filter((m) => m.kind === 'presence-changed' && m.payload?.online === false)).toHaveLength(1);
+      }
+    } finally {
+      socket.close();
+      vi.useRealTimers();
+    }
+  },
+);

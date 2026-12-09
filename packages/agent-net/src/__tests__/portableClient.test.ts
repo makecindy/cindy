@@ -692,3 +692,62 @@ it('widens handshake timeout after consecutive timeouts, probes idle sockets per
     vi.useRealTimers();
   }
 });
+
+it('measures relayRttMs from relay-probe to relay-pong and ignores unsolicited pongs', async () => {
+  vi.useFakeTimers();
+  try {
+    const identity = generateIdentity('portable-rtt');
+    const { bootstrap } = createPrivateNetwork('Relay RTT client', identity);
+    let receive: BinarySocket['onmessage'] = null;
+    const send = vi.fn();
+    const ws: BinarySocket = {
+      readyState: 1,
+      bufferedAmount: 0,
+      binaryType: '',
+      onerror: null,
+      onclose: null,
+      get onmessage() { return receive; },
+      set onmessage(cb) { receive = cb; },
+      send,
+      close() {},
+    };
+    const api = new PortableAgentNetClient('https://relay.example.test', {
+      identity,
+      sign: async (text) => signature(identity.signingPrivateKey, text),
+      random: async () => Buffer.alloc(32, 29).toString('base64url'),
+    }, bootstrap.ownerCertificate, bootstrap.rootPublicKey, {
+      verifyCertificate,
+      assertCurrent() {},
+      sha256: (value) => createHash('sha256').update(value).digest('base64url'),
+      createWebSocket: () => ws,
+    });
+    const pending = api.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    ws.onmessage!({ data: JSON.stringify({
+      type: 'hello',
+      deviceId: identity.deviceId,
+      protocolVersion: 2,
+      relayProbe: true,
+      devices: [{ certificate: bootstrap.ownerCertificate, name: 'Phone', online: true, remoteControlEnabled: false, capabilities: [] }],
+      delegations: [],
+    }) });
+    const uplink = await pending;
+    try {
+      expect(uplink.relayRttMs).toBeNull();
+      ws.onmessage!({ data: '{"type":"relay-pong"}' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(uplink.relayRttMs).toBeNull();
+
+      uplink.probeRelay?.();
+      expect(send).toHaveBeenCalledExactlyOnceWith('{"type":"relay-probe"}');
+      await vi.advanceTimersByTimeAsync(750);
+      ws.onmessage!({ data: '{"type":"relay-pong"}' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(uplink.relayRttMs).toBe(750);
+    } finally {
+      uplink.close();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});

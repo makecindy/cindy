@@ -2857,4 +2857,31 @@ describe('Provider Agent-Net peer redial window', () => {
     expect((client.crossAccountOptions as { options?: { timing?: unknown } })?.options?.timing).toMatchObject(expectedTiming);
     expect((client.legacyOptions as { options?: { timing?: unknown } })?.options?.timing).toMatchObject(expectedTiming);
   });
+
+  it('tracks live presence snapshots via getPresenceSnapshots and clears them on account switch', async () => {
+    const client = transport.clients[0]!;
+    await act(async () => {
+      client.presenceChanged({
+        deviceId: 'studio',
+        deviceName: 'Dash的Mac Studio',
+        platform: 'darwin',
+        app: 'cindy',
+        appVersion: '0.1.300',
+        online: true,
+        remoteControlEnabled: true,
+        busy: false,
+        lastSeenAt: 1000,
+      });
+    });
+    expect(context.getPresenceSnapshots?.()).toContainEqual(expect.objectContaining({
+      deviceId: 'studio',
+      deviceName: 'Dash的Mac Studio',
+      online: true,
+      remoteControlEnabled: true,
+    }));
+
+    auth.accountGeneration += 1;
+    await act(async () => render());
+    expect(context.getPresenceSnapshots?.()).toEqual([]);
+  });
 });

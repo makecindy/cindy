@@ -145,7 +145,6 @@ export function useNewSessionWorkspacePreferences(
     routeDeviceId,
     routeDeviceName,
     routeDeviceExplicit,
-    deviceOptions,
     appliedDefaultDeviceKeyRef,
     preferredDefaultDevice,
     setSelectedDeviceId,
@@ -187,7 +186,7 @@ export function useNewSessionWorkspacePreferences(
       initialWorkingDir ?? "",
       routeDeviceExplicit ? "explicit" : "default",
       newSessionPreferences?.device?.deviceId ?? "",
-      deviceOptions.map((option) => option.deviceId).join(","),
+      preferredDefaultDevice?.deviceId ?? "",
     ].join("|");
     if (appliedDefaultDeviceKeyRef.current === key) return;
     appliedDefaultDeviceKeyRef.current = key;
@@ -198,7 +197,6 @@ export function useNewSessionWorkspacePreferences(
     setDevicePickerOpen(false);
   }, [
     deferDefaultDevice,
-    deviceOptions,
     initialWorkingDir,
     newSessionPreferences?.device?.deviceId,
     newSessionPreferencesLoaded,

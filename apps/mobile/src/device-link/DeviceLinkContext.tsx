@@ -346,6 +346,7 @@ export interface DeviceLinkContextValue {
   lastPresenceSnapshot: PresenceSnapshot | null;
   lastPresenceBatch?: readonly PresenceSnapshot[];
   getPresenceAvailability(deviceId: string): boolean | null;
+  getPresenceSnapshots?(): readonly PresenceSnapshot[];
   getDevicePresenceEpoch?(deviceId: string): number;
   readDeviceList(options?: { fresh?: boolean }): Promise<{ devices: DeviceView[]; stale?: boolean; partial?: boolean;
     accountDirectory?: true;
@@ -654,6 +655,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const presendRecoveryWaitersRef = useRef(new Map<string, Set<() => boolean>>());
   const explicitOpenLinksRef = useRef(new WeakSet<object>());
   const presenceAvailableByDeviceRef = useRef(new Map<string, boolean>());
+  const latestPresenceByDeviceRef = useRef(new Map<string, PresenceSnapshot>());
   const rosterConsumerRef = useRef<(() => (devices: DeviceView[]) => void) | null>(null);
   const rosterRequestRef = useRef<{ client: PeerLinks | null; epoch: number; route: number;
     promise: ReturnType<DeviceLinkContextValue['readDeviceList']> } | null>(null);
@@ -914,6 +916,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     pendingPresence.scheduled = false;
     setLastPresenceBatch([]);
     setLastPresenceSnapshot(null);
+    latestPresenceByDeviceRef.current.clear();
     setProviderShareCatalogVersions({});
     resetPresenceAvailabilityEpochs(deviceAvailabilityEpochsRef.current);
     reconnectingPeersRef.current.clear();
@@ -1456,6 +1459,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       clearAllPresenceWipeTimers(presenceWipeTimersRef.current);
       openLinkInFlightRef.current.clear();
       presenceAvailableByDeviceRef.current.clear();
+      latestPresenceByDeviceRef.current.clear();
       resetPresenceAvailabilityEpochs(presenceAvailabilityEpochsRef.current);
       resetPresenceAvailabilityEpochs(deviceAvailabilityEpochsRef.current);
       resetPresenceAvailabilityEpochs(remoteResponseEvidenceEpochs);
@@ -2032,6 +2036,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
       const reconnectingChanged = syncReconnectingPeer(snap.deviceId);
       const effectiveAvailabilityChanged = availabilityChanged || reconnectingChanged;
+      latestPresenceByDeviceRef.current.set(snap.deviceId, effectiveSnap);
       const previousDelivered = lastDeliveredPresenceByDevice.get(snap.deviceId);
       const shouldDeliverSnapshot = availabilityChanged || !previousDelivered || !presenceSnapshotMateriallyEqual(previousDelivered, effectiveSnap);
       if (shouldDeliverSnapshot) {
@@ -2101,6 +2106,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       const responseEpoch = remoteResponseEvidenceEpochs.next;
       return (devices) => {
         if (clientRef.current !== client || connectionEpochRef.current !== epoch || client.getStatus() === 'stopped') return;
+        let updatedLatestPresence = false;
         for (const device of devices) {
           if (device.isSelf
             || (presenceAvailabilityEpochsRef.current.byDevice.get(device.deviceId) ?? 0) > presenceEpoch) continue;
@@ -2111,11 +2117,28 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           const available = device.online && device.remoteControlEnabled;
           const disabled = device.online && !device.remoteControlEnabled;
           const wasDisabled = presenceUnavailableVerdictsRef.current.get(device.deviceId)?.kind === 'disabled';
+          const rosterSnap: PresenceSnapshot = {
+            ...device,
+            deviceName: device.name,
+            platform: device.platform ?? '',
+            appVersion: device.appVersion ?? '',
+            lastSeenAt: Date.parse(device.lastSeenAt ?? '') || 0,
+          };
           if ((presenceAvailableByDeviceRef.current.get(device.deviceId) === available && disabled === wasDisabled)
-            || (!device.online && (remoteResponseEvidenceEpochs.byDevice.get(device.deviceId) ?? 0) > responseEpoch)) continue;
-          applyPresence({ ...device, deviceName: device.name, platform: device.platform ?? '',
-            appVersion: device.appVersion ?? '', lastSeenAt: Date.parse(device.lastSeenAt ?? '') || 0 }, 'roster');
+            || (!device.online && (remoteResponseEvidenceEpochs.byDevice.get(device.deviceId) ?? 0) > responseEpoch)) {
+            const existing = latestPresenceByDeviceRef.current.get(device.deviceId);
+            if (!existing && (device.online || presenceAvailableByDeviceRef.current.get(device.deviceId) === false)) {
+              latestPresenceByDeviceRef.current.set(device.deviceId, rosterSnap);
+              updatedLatestPresence = true;
+            } else if (existing && rosterSnap.deviceName.trim() && existing.deviceName !== rosterSnap.deviceName) {
+              latestPresenceByDeviceRef.current.set(device.deviceId, { ...existing, deviceName: rosterSnap.deviceName });
+              updatedLatestPresence = true;
+            }
+            continue;
+          }
+          applyPresence(rosterSnap, 'roster');
         }
+        if (updatedLatestPresence) queuePresencePublish({ bumpPresence: true });
       };
     };
     const offFrame = client.onFrame((env) => routeFrameMeasured(env, {
@@ -2484,6 +2507,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       remoteSubscribedTopicsRef.current.clear();
       forcedPeerRecoveryIntentRef.current.clear();
       presenceAvailableByDeviceRef.current.clear();
+      latestPresenceByDeviceRef.current.clear();
       resetPresenceAvailabilityEpochs(presenceAvailabilityEpochsRef.current);
       resetPresenceAvailabilityEpochs(deviceAvailabilityEpochsRef.current);
       resetPresenceAvailabilityEpochs(remoteResponseEvidenceEpochs);
@@ -2766,6 +2790,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     return available;
   }, [isPeerReconnecting]);
 
+  const getPresenceSnapshots = useCallback((): readonly PresenceSnapshot[] => (
+    Array.from(latestPresenceByDeviceRef.current.values())
+  ), []);
+
   const getDevicePresenceEpoch = useCallback((deviceId: string): number => (
     capturePresenceAvailabilityEpoch(deviceAvailabilityEpochsRef.current, deviceId)
   ), []);
@@ -2811,6 +2839,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     getPeerLinkIdentity,
     getSubscriptionIdentity,
     getPresenceAvailability,
+    getPresenceSnapshots,
     getDevicePresenceEpoch,
     readDeviceList,
     openLink,
@@ -2832,6 +2861,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     getPeerLinkIdentity,
     getSubscriptionIdentity,
     getPresenceAvailability,
+    getPresenceSnapshots,
     getDevicePresenceEpoch,
     readDeviceList,
     openLink,

@@ -10,6 +10,7 @@ export type DeviceLinkActionsValue = Pick<
   | 'getPeerLinkIdentity'
   | 'getSubscriptionIdentity'
   | 'getPresenceAvailability'
+  | 'getPresenceSnapshots'
   | 'getDevicePresenceEpoch'
   | 'readDeviceList'
   | 'openLink'
