@@ -2261,6 +2261,7 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       },
     };
     const dispatcher = createOrcaInterAgentDispatcher({
+      planOrcaRosterNote: async () => null,
       createId: () => 'replacement-client',
       getSessionMeta: async () => ({ agentKind: 'codex' as const }),
       getSessionRowSnapshot: async () => ({
@@ -9184,6 +9185,7 @@ describe('AgentInputCoordinator send transaction', () => {
     const run = async (sid: string, members: Array<[string, string]>) => {
       const h = createHarness();
       const dispatcher = createOrcaInterAgentDispatcher({
+        planOrcaRosterNote: async () => null,
         createId: () => 'unused-client',
         getSessionMeta: async () => ({ agentKind: 'codex' as const }),
         getSessionRowSnapshot: async () => ({ title: 'Worker', status: 'active', userSendAt: null }),
@@ -16629,6 +16631,7 @@ describe('AgentInputCoordinator replaceQueuedMessage(Orca lead 排队消息修�
       send:vi.fn(async (_message,opts)=>{await opts?.onAccepted?.();return {accepted:true as const};}),
     };
     const transaction=createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
       getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
       statDirectory:async()=>({isDirectory:()=>true}),
       getSession:()=>session,closeSession:async()=>{},closeSessionIfCurrent:async()=>{},preflightBotRuntimeResources:async()=>{},
@@ -16976,6 +16979,7 @@ describe('Bot subscription startup admission', () => {
       return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
     });
     const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
       getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
       getSession: () => (rehydrate && !backup) || (quota && backup) ? session : undefined,
       readScheduledPermissions: async () => ({ permissionMode: 'ask', planModeEnabled: true }),
@@ -17460,6 +17464,7 @@ describe('Orca report durable recovery', () => {
 
   function failedBootstrap(failure: string) {
     const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
       getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
       getSession: () => undefined, closeSession: async () => {}, closeSessionIfCurrent: async () => {},
       preflightBotRuntimeResources: async () => {},
@@ -17931,6 +17936,7 @@ describe('Orca report durable recovery', () => {
       });
       const rollback = vi.fn();
       const dispatcher = createOrcaInterAgentDispatcher({
+        planOrcaRosterNote: async () => null,
         directWorkerRecovery: {
           getInputAbortSignal: (id: string) => h.coordinator.getInputAbortSignal(id),
           rememberDirectWorkerInput: h.coordinator.rememberDirectWorkerInput.bind(h.coordinator),
@@ -18123,6 +18129,7 @@ describe('Orca report durable recovery', () => {
     const commit = vi.fn();
     const queue = vi.fn();
     const dispatcher = createOrcaInterAgentDispatcher({
+      planOrcaRosterNote: async () => null,
       directWorkerRecovery: {
         getInputAbortSignal: id => h.coordinator.getInputAbortSignal(id),
         rememberDirectWorkerInput: h.coordinator.rememberDirectWorkerInput.bind(h.coordinator),
@@ -21727,6 +21734,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
       session, didInjectOrcaInstructions: false, didInjectProjectContext: false,
     })).mockRejectedValueOnce(quota);
     const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
       getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
       getSession: () => rehydrate ? session : undefined,
       closeSession: async () => {}, closeSessionIfCurrent: async () => {}, preflightBotRuntimeResources: async () => {},

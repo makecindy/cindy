@@ -6,7 +6,7 @@ interface OrcaRoleCreateOpts {
 }
 
 export const knownNonOrcaSessionIds = new Set<string>();
-const orcaMcpHydratedSessionIds = new Set<string>();
+const orcaMcpSessions = new Map<string, { role: OrcaRole | null; hydrated: boolean }>();
 
 export function readOrcaRoleFromVendorOptions(
   vendorOptions: Record<string, unknown> | undefined,
@@ -26,14 +26,24 @@ export function markKnownNonOrcaIfApplicable(sessionId: string, o: OrcaRoleCreat
 export function markOrcaMcpHydratedIfNeeded(sessionId: string, o: OrcaRoleCreateOpts): void {
   const role = readOrcaRoleFromVendorOptions(o.vendorOptions);
   if (role !== 'lead' && role !== 'worker' && o.vendorOptions?.orcaRemoteWorker !== true) return;
-  orcaMcpHydratedSessionIds.add(sessionId);
+  orcaMcpSessions.set(sessionId, { role: role ?? 'worker', hydrated: true });
   knownNonOrcaSessionIds.delete(sessionId);
 }
 
 export function isOrcaMcpHydrated(sessionId: string): boolean {
-  return orcaMcpHydratedSessionIds.has(sessionId);
+  return orcaMcpSessions.get(sessionId)?.hydrated === true;
+}
+
+export function readKnownOrcaSessionRole(sessionId: string): OrcaRole | null {
+  return orcaMcpSessions.get(sessionId)?.role ?? null;
+}
+
+export function rememberOrcaSessionRole(sessionId: string, role: OrcaRole | null): void {
+  const hydrated = isOrcaMcpHydrated(sessionId);
+  if (role || hydrated) orcaMcpSessions.set(sessionId, { role, hydrated });
+  else orcaMcpSessions.delete(sessionId);
 }
 
 export function clearOrcaMcpHydrated(sessionId: string): void {
-  orcaMcpHydratedSessionIds.delete(sessionId);
+  orcaMcpSessions.delete(sessionId);
 }

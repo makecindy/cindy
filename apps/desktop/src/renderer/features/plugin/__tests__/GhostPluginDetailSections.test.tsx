@@ -1906,8 +1906,9 @@ it('opens the instance handoff folder only once a copy exists', async () => {
   const { ConfirmDialogProvider } = await import('@/components/ui/confirm-dialog-provider');
   const { GhostHandoffFilesSection } = await import('../GhostHandoffFilesSection');
   const copy = { ref: 'handoff:00000000-0000-4000-8000-000000000003', name: 'sales.csv', mimeType: 'text/csv', size: 1, sha256: 'a'.repeat(64), createdAt: 1, expiresAt: 2 };
-  const handoffList = vi.fn().mockResolvedValueOnce([]).mockResolvedValue([copy]);
-  const handoffFolder = vi.fn(async () => '/data/ghost-handoff/art');
+  const handoffList = vi.fn().mockResolvedValueOnce({ files: [], source: 'empty' })
+    .mockResolvedValue({ files: [copy], source: 'current' });
+  const handoffFolder = vi.fn(async (..._args: unknown[]) => '/data/ghost-handoff/art');
   const openPath = vi.fn().mockResolvedValue({ success: true });
   Object.assign(window.electronAPI, { openPath, ghosts: { handoffList, handoffDelete: vi.fn(), handoffFolder } });
   render(<ConfirmDialogProvider><GhostHandoffFilesSection ghostId="art" declared /></ConfirmDialogProvider>);
@@ -1920,8 +1921,28 @@ it('opens the instance handoff folder only once a copy exists', async () => {
   await screen.findByText('sales.csv');
   expect(open).toHaveProperty('disabled', false);
   fireEvent.click(open);
-  expect(openPath).toHaveBeenCalledExactlyOnceWith('/data/ghost-handoff/art');
-  expect(handoffFolder).toHaveBeenCalledWith('art');
+  expect(openPath).not.toHaveBeenCalled();
+  expect(handoffFolder).toHaveBeenLastCalledWith('art', 'current', true);
+  let refuse!: (error: Error) => void;
+  handoffFolder.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+  handoffList.mockResolvedValueOnce({ files: [{ ...copy, name: 'new.csv' }], source: 'later' });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.handoff.refresh' }));
+  expect(open).toHaveProperty('disabled', true);
+  await waitFor(() => expect(refuse).toBeTypeOf('function'));
+  expect(screen.queryByText('new.csv')).not.toBeNull();
+  await act(async () => refuse(new Error('Host unavailable')));
+  expect(screen.getByText('new.csv')).toBeTruthy();
+  expect(open).toHaveProperty('disabled', true);
+  expect(handoffList).toHaveBeenCalledTimes(3);
+  let finishOlder!: (value: string) => void;
+  handoffFolder.mockImplementationOnce(() => new Promise(resolve => { finishOlder = resolve; }))
+    .mockRejectedValueOnce(new Error('Contract unavailable'));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.handoff.refresh' }));
+  await waitFor(() => expect(finishOlder).toBeTypeOf('function'));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.handoff.refresh' }));
+  await waitFor(() => expect(handoffFolder).toHaveBeenCalledTimes(6));
+  await act(async () => finishOlder('/data/ghost-handoff/art'));
+  expect(open).toHaveProperty('disabled', true);
 });
 
 it('ignores the refresh of a delete that finishes after switching plugins', async () => {
