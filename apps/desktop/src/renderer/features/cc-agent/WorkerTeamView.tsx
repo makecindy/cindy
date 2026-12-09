@@ -34,6 +34,15 @@ function preventCompositionEscape(event: KeyboardEvent) {
   if (isComposing(event)) event.preventDefault();
 }
 
+function voiceIsBusy(voice: WorkerTeamTaskVoice | null) {
+  const state = voice?.getState();
+  return state === 'listening' || state === 'submitting' || state === 'refining';
+}
+
+function fitsTeamSize(limits: WorkerTeamLimits | null, size: number) {
+  return limits !== null && limits.activeCount + size <= limits.hardLimit;
+}
+
 function updateStoppedTask(members: readonly WorkerMemberDraft[], stopped: StoppedTask | undefined) {
   return stopped ? members.map((member) => member.id === stopped.id && member.values.initialTask !== stopped.initialTask
     ? { ...member, values: { ...member.values, initialTask: stopped.initialTask } }
@@ -121,9 +130,9 @@ export function WorkerTeamView({
   const full = limits !== null && total >= limits.hardLimit;
   const invalidMember = cards.some((card) => !card.valid);
   const canSubmit = limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember;
-  const submitRef = useRef({ draft, canSubmit, open, onSubmit, validateMember });
-  submitRef.current = { draft, canSubmit, open, onSubmit, validateMember };
-  const canAdd = limits !== null && !full;
+  const latestView = useRef({ draft, limits, canSubmit, open, onSubmit, validateMember });
+  latestView.current = { draft, limits, canSubmit, open, onSubmit, validateMember };
+  const canAdd = fitsTeamSize(limits, count + 1);
   const selectedCompanionKeys = new Set(draft.members.map(({ values }) => values.selectedBotKey));
   const availableCompanions = companions.filter((companion) => {
     if (selectedCompanionKeys.has(companion.key) || !companion.supported) return false;
@@ -144,15 +153,10 @@ export function WorkerTeamView({
   const visibleDevices = [...devices.filter(({ deviceId }) => visibleIds.has(deviceId)), ...unavailableDevices];
   const remainingDevices = devices.filter(({ deviceId }) => !visibleIds.has(deviceId));
 
-  const voiceBusy = () => {
-    const state = voiceRef.current?.getState();
-    return state === 'listening' || state === 'submitting' || state === 'refining';
-  };
-
   const afterVoiceSettles = async (action: (stopped?: StoppedTask) => void) => {
     if (settlingVoiceRef.current) return;
     const voice = voiceRef.current;
-    if (!selectedId || !voice || !voiceBusy()) {
+    if (!selectedId || !voice || !voiceIsBusy(voice)) {
       action();
       return;
     }
@@ -160,7 +164,7 @@ export function WorkerTeamView({
     setSettlingVoice(true);
     try {
       const initialTask = await voice.stop();
-      if (initialTask === null || !submitRef.current.open || voiceRef.current !== voice) return;
+      if (initialTask === null || !latestView.current.open || voiceRef.current !== voice || voiceIsBusy(voice)) return;
       const stopped = { id: selectedId, initialTask };
       onDraftChange((current) => ({ ...current, members: updateStoppedTask(current.members, stopped) }));
       action(stopped);
@@ -176,7 +180,7 @@ export function WorkerTeamView({
 
   const close = () => {
     if (settlingVoiceRef.current) return;
-    if (voiceBusy()) void voiceRef.current?.cancel();
+    if (voiceIsBusy(voiceRef.current)) void voiceRef.current?.cancel();
     onClose();
   };
 
@@ -186,12 +190,13 @@ export function WorkerTeamView({
   });
 
   const addMember = (seed: WorkerTeamMemberSeed, customRole = false) => void afterVoiceSettles(() => {
-    if (!canAdd) return;
+    const latest = latestView.current;
+    if (!fitsTeamSize(latest.limits, latest.draft.members.length + 1)) return;
     const member = createMember(seed);
     setTemplateId(null);
     setSelectedId(member.id);
     onDraftChange((current) => {
-      if (limits === null || limits.activeCount + current.members.length >= limits.hardLimit) return current;
+      if (!fitsTeamSize(latestView.current.limits, current.members.length + 1)) return current;
       const botKey = member.values.selectedBotKey;
       if (botKey && current.members.some(({ values }) => values.selectedBotKey === botKey)) return current;
       return {
@@ -236,10 +241,9 @@ export function WorkerTeamView({
     }));
   });
 
-  const fitsTemplate = (size: number) => limits !== null && limits.activeCount + size <= limits.hardLimit;
   const applyTemplate = (id: string) => void afterVoiceSettles(() => {
     const template = WORKER_TEAM_TEMPLATES.find((item) => item.id === id);
-    if (!template || !fitsTemplate(template.roles.length)) return;
+    if (!template || !fitsTeamSize(latestView.current.limits, template.roles.length)) return;
     const members = template.roles.map((role) => {
       const member = createMember({ kind: 'worker', role, executionDeviceId: null });
       return { ...member, values: { ...member.values, initialTask: '' } };
@@ -267,7 +271,7 @@ export function WorkerTeamView({
       >
         <span className="flex min-w-0 items-center gap-1.5 pr-8 text-13 font-medium">
           <TeamMemberAvatar companion={card.companion} />
-          <span className="min-w-0 truncate">{card.name}</span>
+          <span title={card.companion ? card.name : undefined} className={cn('min-w-0', card.companion ? '[overflow-wrap:anywhere]' : 'truncate')}>{card.name}</span>
           {!card.valid && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
         </span>
         {card.model && <span className="truncate text-11 text-[var(--text-secondary)]">{card.model}</span>}
@@ -356,7 +360,7 @@ export function WorkerTeamView({
               if (openerRef.current?.isConnected) openerRef.current.focus({ preventScroll: true });
             }}
             onEscapeKeyDown={(event) => {
-              if (settlingVoiceRef.current || voiceBusy() || isComposing(event)) event.preventDefault();
+              if (settlingVoiceRef.current || voiceIsBusy(voiceRef.current) || isComposing(event)) event.preventDefault();
             }}
             onPointerDownOutside={(event) => event.preventDefault()}
             style={WINDOW_NO_DRAG_STYLE}
@@ -383,7 +387,7 @@ export function WorkerTeamView({
                       key={template.id}
                       type="button"
                       aria-pressed={template.id === templateId}
-                      disabled={!fitsTemplate(template.roles.length)}
+                      disabled={!fitsTeamSize(limits, template.roles.length)}
                       className={cn(
                         'flex min-w-0 items-center gap-2 rounded-lg px-2 py-2 text-left text-13 outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:text-[var(--text-disabled)]',
                         template.id === templateId ? 'bg-[var(--surface-chip)] font-medium' : 'hover:bg-[var(--surface-hover)]',
@@ -404,12 +408,12 @@ export function WorkerTeamView({
                   size="compact"
                   width="full"
                   options={WORKER_TEAM_TEMPLATES.map((template) => ({
-                    value: template.id, label: t(`orca.teamView.${template.id}`), disabled: !fitsTemplate(template.roles.length),
+                    value: template.id, label: t(`orca.teamView.${template.id}`), disabled: !fitsTeamSize(limits, template.roles.length),
                   }))}
                   onValueChange={applyTemplate}
                 />
               </div>
-              <div className="grid min-h-0 min-w-0 grid-cols-1 overflow-y-auto min-[720px]:grid-cols-[minmax(0,1fr)_minmax(265px,304px)] min-[720px]:overflow-hidden min-[1080px]:grid-cols-[minmax(0,1fr)_340px]">
+              <div className="grid min-h-0 min-w-0 grid-cols-1 grid-rows-[max-content_max-content] overflow-y-auto min-[720px]:grid-cols-[minmax(0,1fr)_minmax(265px,304px)] min-[720px]:grid-rows-[minmax(0,1fr)] min-[720px]:overflow-hidden min-[1080px]:grid-cols-[minmax(0,1fr)_340px]">
                 <div
                   data-testid="worker-team-canvas"
                   className="min-h-[280px] min-w-0 bg-[var(--surface)] p-4 min-[720px]:overflow-y-auto"
@@ -474,7 +478,7 @@ export function WorkerTeamView({
                     <>
                       <div className="mb-4 flex min-w-0 items-center gap-2">
                         <TeamMemberAvatar companion={selected.companion} />
-                        {selected.member.values.selectedBotKey ? <h2 className="min-w-0 flex-1 truncate text-14 font-medium">{selected.name}</h2> : (
+                        {selected.member.values.selectedBotKey ? <h2 className="min-w-0 flex-1 text-14 font-medium [overflow-wrap:anywhere]">{selected.name}</h2> : (
                           <TeamChangeRole
                             name={selected.name}
                             currentRole={selected.member.values.selectedRole}
@@ -519,7 +523,7 @@ export function WorkerTeamView({
               <Button size="md" variant="cta" palette="confirmation" disabled={!canSubmit || settlingVoice} onClick={() => {
                 if (!canSubmit) return;
                 void afterVoiceSettles((stopped) => {
-                  const latest = submitRef.current;
+                  const latest = latestView.current;
                   if (!latest.canSubmit) return;
                   const members = updateStoppedTask(latest.draft.members, stopped);
                   if (!stopped || members.some((member) => member.id === stopped.id && latest.validateMember(member.values))) {
@@ -604,7 +608,7 @@ function TeamChangeRole({ name, currentRole, roles, roleLabel, onChoose }: TeamR
           <span className="truncate">{name}</span><ChevronDown size={14} className="shrink-0" aria-hidden />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className={TEAM_POPOVER_CLASS} aria-label={t('orca.createWorker.roleLabel')} onEscapeKeyDown={preventCompositionEscape}>
+      <PopoverContent align="start" collisionPadding={8} className={TEAM_POPOVER_CLASS} aria-label={t('orca.createWorker.roleLabel')} onEscapeKeyDown={preventCompositionEscape}>
         <TeamRoleOptions roles={roles} roleLabel={roleLabel} currentRole={currentRole} onChoose={(role, customRole) => {
           setOpen(false);
           onChoose(role, customRole);
@@ -637,8 +641,8 @@ function TeamAddMember({
           <Plus size={14} aria-hidden />{label}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className={TEAM_POPOVER_CLASS} aria-label={label} data-team-action onEscapeKeyDown={preventCompositionEscape}>
-        <WorkerMemberField eligibleCompanions={companions} selectedCompanion={null} selectCompanion={(companion) => {
+      <PopoverContent align="start" collisionPadding={8} className={TEAM_POPOVER_CLASS} aria-label={label} data-team-action onEscapeKeyDown={preventCompositionEscape}>
+        <WorkerMemberField eligibleCompanions={companions} selectedCompanion={null} wrapCompanionNames selectCompanion={(companion) => {
           if (!companion) return;
           setOpen(false);
           onAddCompanion(companion);

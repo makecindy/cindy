@@ -140,7 +140,9 @@ export default {
       assert.equal(memberRows.length, 2);
       assert.equal(memberRows[0].x, memberRows[1].x);
       assert.ok(memberRows[0].bottom < memberRows[1].top);
-      await group.getByRole('button', { name: await ui.t('orca.teamView.removeMember', { name: (await role('developer')) + ' 1' }), exact: true }).click();
+      const developerName = (await role('developer')) + ' 1';
+      await local.getByRole('button', { name: developerName, exact: true }).hover();
+      await local.getByRole('button', { name: await ui.t('orca.teamView.removeMember', { name: developerName }), exact: true }).click();
       await add.waitFor();
       return;
     }
@@ -245,15 +247,20 @@ export default {
     if (ui.case === 'many-companions') {
       await add.click();
       const picker = page.getByRole('dialog', { name: addLabel, exact: true });
-      const last = picker.getByRole('radio', { name: 'Abteilungsübergreifende Planungsassistenz 14', exact: true });
+      const name = 'Abteilungsübergreifende Planungsassistenz 14';
+      const last = picker.getByRole('radio', { name, exact: true });
       const scrollable = await picker.evaluate((node) => node.scrollHeight > node.clientHeight);
       assert.equal(scrollable, true);
       await last.scrollIntoViewIfNeeded();
       const bounds = await last.boundingBox();
       assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 600);
+      const buddyName = last.getByText(name, { exact: true });
+      assert.equal(await buddyName.evaluate((node) => node.scrollWidth <= node.clientWidth), true);
+      assert.equal(await buddyName.getAttribute('title'), name);
       await ui.capture('last-buddy-in-viewport');
       await last.click();
-      await group.getByRole('button', { name: 'Abteilungsübergreifende Planungsassistenz 14', exact: true }).waitFor();
+      const buddyCard = group.getByRole('button', { name, exact: true });
+      assert.equal(await buddyCard.getByText(name, { exact: true }).getAttribute('title'), name);
       await (await start(2)).click();
       const members = await readSubmitted();
       assert.equal(members[1].values.selectedBotKey, 'local:department-14');
@@ -265,6 +272,9 @@ export default {
       await reviewer.focus();
       await page.keyboard.press('Enter');
       await task.focus();
+      const canvasGroup = await group.boundingBox();
+      const editor = await settings.boundingBox();
+      assert.ok(canvasGroup.y + canvasGroup.height <= editor.y, 'the canvas does not overlap the editor');
       await task.dispatchEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, isComposing: true });
       assert.equal(await task.isVisible(), true);
       await add.focus();
