@@ -518,6 +518,8 @@ async function cleanupBrokenManagedLinks(
       if (removed === true) {
         changed = true;
         realPathCache?.clear();
+      } else if (typeof removed === 'string') {
+        warnings.push('could not remove Skill projection during cleanup: write permission denied');
       } else {
         warnings.push(
           removed === undefined

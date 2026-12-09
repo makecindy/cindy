@@ -204,3 +204,39 @@ for (const destinationExists of [true, false]) {
     }
   });
 }
+
+for (const [destinationAdapter, sourceAdapter] of [['.agents', '.claude'], ['.claude', '.agents']]) {
+  test(`denied ${destinationAdapter} skill cleanup preserves both the stale link and readable project files`, {
+    skip: process.platform === 'win32' || process.getuid?.() === 0,
+  }, async t => {
+    const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-at-cleanup-readonly-')));
+    t.after(() => fs.rm(profile, { recursive: true, force: true }));
+    configureUserDataDir(profile);
+    configureAppDataDir(profile);
+    const root = path.join(profile, 'project');
+    const skills = path.join(root, destinationAdapter, 'skills');
+    const link = path.join(skills, 'example');
+    const target = path.relative(skills, path.join(root, sourceAdapter, 'skills', 'example'));
+    await fs.mkdir(skills, { recursive: true });
+    await fs.mkdir(path.join(root, sourceAdapter, 'skills'), { recursive: true });
+    await fs.symlink(target, link, 'dir');
+    await fs.writeFile(path.join(root, 'readme.txt'), 'project note');
+    const identity = await captureProjectRoot(root);
+    await fs.chmod(skills, 0o555);
+    try {
+      const warnings: string[] = [];
+      const result = await scanAtResourceCatalog('pi', { workingDir: root, query: 'readme' }, async () => [identity],
+        check, async (registered, assertCurrent) => {
+          const writes = await projectSkillLinkWrites(registered, assertCurrent);
+          const links = await prepareSharedProjectSkillLinks({ workingDir: registered.canonical, writes });
+          warnings.push(...links.warningsToReport);
+        });
+      assert.equal(result.success, true, result.error);
+      assert.deepEqual(result.items.map(item => item.relPath), ['readme.txt']);
+      assert.match(warnings.join('\n'), /could not remove Skill projection.*write permission denied/);
+      assert.equal(await fs.readlink(link), target);
+    } finally {
+      await fs.chmod(skills, 0o755);
+    }
+  });
+}

@@ -54,6 +54,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   isTrustedAppRendererWindow: (window: { trusted: boolean }) => window.trusted,
 }));
 vi.mock('../../appSessionState.js', () => ({
+  activeOwnerScopeKey: () => h.owner.dataOwnerId,
   getActiveDataOwnerPushStamp: () => ({ ...h.owner }),
   isAppSessionBoundaryPending: () => h.boundary,
 }));

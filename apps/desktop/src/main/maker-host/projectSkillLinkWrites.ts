@@ -2,9 +2,11 @@ import { constants, lstatSync, readlinkSync, symlinkSync, unlinkSync, promises a
 import path from 'node:path';
 import { assertProjectRoot, captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 
-function writePermissionWarning(error: unknown): string | undefined {
+async function verifyWriteDenial(error: unknown, verifyDirectory: () => Promise<void>): Promise<string> {
   const err = error as NodeJS.ErrnoException;
-  if (err.code === 'EACCES' || err.code === 'EPERM' || err.code === 'EROFS') return err.message;
+  if (err.code !== 'EACCES' && err.code !== 'EPERM' && err.code !== 'EROFS') throw error;
+  await verifyDirectory();
+  return err.message;
 }
 
 export async function projectSkillLinkWrites(root: ProjectRootIdentity, check: () => void) {
@@ -37,10 +39,7 @@ export async function projectSkillLinkWrites(root: ProjectRootIdentity, check: (
     try {
       await fs.mkdir(dir);
     } catch (error) {
-      const warning = writePermissionWarning(error);
-      if (warning === undefined) throw error;
-      await verify(parent);
-      return warning;
+      return verifyWriteDenial(error, () => verify(parent));
     }
     const created = await fs.lstat(dir, { bigint: true });
     await verify(parent);
@@ -78,9 +77,7 @@ export async function projectSkillLinkWrites(root: ProjectRootIdentity, check: (
         try {
           symlinkSync(target, name, process.platform === 'win32' ? 'junction' : 'dir');
         } catch (error) {
-          const warning = writePermissionWarning(error);
-          if (warning === undefined) throw error;
-          await verifyParent();
+          const warning = await verifyWriteDenial(error, verifyParent);
           assertSource();
           return warning;
         }
@@ -109,7 +106,11 @@ export async function projectSkillLinkWrites(root: ProjectRootIdentity, check: (
       await verify(path.dirname(file));
       return withParent(file, async (name, verifyParent) => {
         if (!stillManaged(name)) return false;
-        await fs.unlink(name);
+        try {
+          await fs.unlink(name);
+        } catch (error) {
+          return verifyWriteDenial(error, verifyParent);
+        }
         await verifyParent();
         return true;
       });

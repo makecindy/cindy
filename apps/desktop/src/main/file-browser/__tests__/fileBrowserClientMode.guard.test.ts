@@ -136,6 +136,7 @@ function runClientBranch(consoleError = vi.fn()): boolean {
     hostClientMode: true,
     ipcMain: fake.ipcMain,
     console: { error: consoleError },
+    registerAtContextListIpc: vi.fn(),
     registerClientDesktopCommands: vi.fn(),
     registerChatDisplayCacheIpc,
     registerComputerUseIpc: vi.fn(),
