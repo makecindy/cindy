@@ -105,7 +105,7 @@ function skipJsxExpression(source, start, end) {
   return end;
 }
 
-function markdownLinksInText(source, start, end) {
+function markdownLinksInText(source, start, end, { jsxExpressions = false } = {}) {
   const ranges = [];
   const opens = [];
   let cursor = start;
@@ -120,7 +120,7 @@ function markdownLinksInText(source, start, end) {
       cursor++;
       continue;
     }
-    if (ch === '{') {
+    if (ch === '{' && jsxExpressions) {
       // Text before a JSX expression is not contiguous with text after it for
       // Markdown label purposes. Never let a later `](url)` exempt executable
       // HEX inside the expression.
@@ -231,6 +231,7 @@ function markdownLinkLabels(source) {
   if (rawText) appendRanges(ranges, markdownLinksInText(source, 0, source.length));
   let i = 0;
   let previousToken = null;
+  let jsxDepth = 0;
 
   const setToken = (kind, text) => {
     previousToken = { kind, text };
@@ -248,6 +249,7 @@ function markdownLinkLabels(source) {
     if (ch === '<') {
       const tagEnd = skipJsxClosingTag(source, i);
       if (tagEnd >= 0) {
+        if (jsxDepth > 0) jsxDepth--;
         i = tagEnd;
         setToken('value');
         continue;
@@ -257,7 +259,8 @@ function markdownLinkLabels(source) {
         // `Array.of<string>(...)` resembles a JSX opening tag lexically, but
         // the parenthesized call immediately after `>` proves it is a type
         // argument list. Keep scanning as JavaScript so strings stay isolated.
-        const looksLikeGenericCall = previousToken?.kind === 'value'
+        const looksLikeGenericCall = jsxDepth === 0
+          && previousToken?.kind === 'value'
           && /^\s*\(/.test(source.slice(openingTagEnd));
         if (looksLikeGenericCall) {
           i++;
@@ -267,9 +270,10 @@ function markdownLinkLabels(source) {
         const selfClosing = source[openingTagEnd - 2] === '/';
         i = openingTagEnd;
         if (!selfClosing) {
+          jsxDepth++;
           let textEnd = source.indexOf('<', i);
           if (textEnd < 0) textEnd = source.length;
-          appendRanges(ranges, markdownLinksInText(source, i, textEnd));
+          appendRanges(ranges, markdownLinksInText(source, i, textEnd, { jsxExpressions: true }));
           i = textEnd;
         }
         setToken('value');
@@ -361,6 +365,14 @@ function markdownLinkLabels(source) {
     if ((ch === '+' || ch === '-') && source[i + 1] === ch) {
       setToken('value');
       i += 2;
+      continue;
+    }
+
+    // TypeScript's postfix non-null assertion keeps the preceding value
+    // context, so a following slash is division rather than a RegExp opener.
+    if (ch === '!' && previousToken?.kind === 'value') {
+      setToken('value');
+      i++;
       continue;
     }
 
