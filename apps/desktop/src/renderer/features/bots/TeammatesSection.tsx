@@ -1607,7 +1607,10 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
                     /></>
                   : cindyNestedSummary && cindyNestedSummary.inboxCount > 0 ? `${t('ccAgent.sidebar.inbox.inbox')} ${cindyNestedSummary.inboxCount}`
                   : botListSubtitleText(bot, t('bots.list.startChat'));
-                const cindyRowStatus = cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus;
+                const cindyRowStatus = mergeWithNestedStatus(
+                  cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus,
+                  cindyNestedSummary,
+                );
                 const cindySessionId = local ? canonicalBotSessionId(local) : ('deviceId' in bot ? bot.sessionId : null);
                 const cindyCatState = resolveCompanionCatState({
                   status: cindyRowStatus,
@@ -1636,7 +1639,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
                 return (
                   <Fragment key="cindy-devices">
                     <CindyDeviceRow current={currentCindy} options={cindyOptions}
-                      status={mergeWithNestedStatus(cindyRowStatus, cindyNestedSummary)}
+                      status={cindyRowStatus}
                       catState={cindyCatState}
                       selected={cindyRowActive} typing={Boolean(activity || remoteRunning || otherRunning)} subtitle={subtitleText}
                       timestamp={renderNestedWorkingBadge('cindy-devices', cindyTimestampText)}
@@ -1695,6 +1698,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
                   && Boolean(bot.generation || bot.teammateActivity?.phase === 'running');
                 const remoteKey = remoteBotKey(bot);
                 const remoteNestedSummary = nestedTasksByPartner.get(remoteKey);
+                const remoteRowStatus = mergeWithNestedStatus(status, remoteNestedSummary);
                 const remoteRowActive = selected && !hasActiveNestedTask(remoteKey, selected);
                 const remoteMutedClass = remoteRowActive ? 'opacity-70' : 'text-[var(--sidebar-list-muted)]';
                 const remoteTimestampText = formatBotListTimestamp(bot.activityAt, now, t);
@@ -1757,7 +1761,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
                             livePriority={selected ? 'high' : 'normal'}
                             sidebarPresenceKey={companionPresenceKey(bot.id, bot.deviceId)}
                             liveState={resolveCompanionCatState({
-                              status,
+                              status: remoteRowStatus,
                               activity: bot.teammateActivity,
                               workingPhase: bot.generation?.phase,
                               online: bot.online,
@@ -1780,7 +1784,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
                             {remoteSubtitleText}
                           </span>
                           <span className={cn('flex min-h-4 items-center justify-end gap-1', remoteHasNested && 'pr-5')}>
-                            <TeammateRowStatus status={mergeWithNestedStatus(status, remoteNestedSummary)} inline />
+                            <TeammateRowStatus status={remoteRowStatus} inline />
                           </span>
                         </span>
                       </button>
@@ -1805,6 +1809,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
               const showRunning = typing && status !== 'awaiting';
               const localRowKey = `local:${bot.id}`;
               const localNestedSummary = nestedTasksByPartner.get(localRowKey);
+              const localRowStatus = mergeWithNestedStatus(status, localNestedSummary);
               const localRowActive = selected && !hasActiveNestedTask(localRowKey, selected);
               const subtitleText = status === 'awaiting' ? t('bots.avatarStatus.awaiting') : typing
                 ? <BotGenerationLabel sessionId={activity?.sessionId} phase={activity?.workingPhase} startedAt={activity?.startedAtMs} />
@@ -1885,7 +1890,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
                         livePriority={selected ? 'high' : 'normal'}
                         sidebarPresenceKey={companionPresenceKey(bot.id)}
                         liveState={resolveCompanionCatState({
-                          status,
+                          status: localRowStatus,
                           activity,
                           voiceActive: isCompanionVoiceActive(voiceActiveIds, canonicalBotSessionId(bot), bot.id),
                           typingActive: isCompanionTypingActive(typingActiveIds, canonicalBotSessionId(bot)),
@@ -1927,7 +1932,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
                         {duplicatingBotId === bot.id ? (
                           <Spinner size={12} role="status" aria-label={t('bots.list.duplicating')} className={mutedClass} />
                         ) : null}
-                        <TeammateRowStatus status={mergeWithNestedStatus(status, localNestedSummary)} inline />
+                        <TeammateRowStatus status={localRowStatus} inline />
                       </span>
                     </span>
                   </button>

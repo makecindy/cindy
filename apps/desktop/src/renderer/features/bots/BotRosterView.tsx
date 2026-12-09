@@ -72,7 +72,9 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     if (deepLinkImport) setImporting(true);
   }, [deepLinkImport, deepLinkSourceId]);
   const [name, setName] = useState(restoredDraft?.name ?? '');
-  const [portrait, setPortrait] = useState<string | undefined>(restoredDraft?.portrait);
+  const [selectedPortrait, setPortrait] = useState<string | undefined>(restoredDraft?.portrait);
+  const [defaultPortrait, setDefaultPortrait] = useState<string>();
+  const portrait = target && isLiveBlackCatAvatar(selectedPortrait) ? defaultPortrait : selectedPortrait ?? defaultPortrait;
   const [initialPortrait] = useState(() => restoredDraft?.initialPortrait ?? Math.floor(Math.random() * BOT_PORTRAIT_COUNT));
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,7 +84,7 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     alive.current = true;
     let cancelled = false;
     void galleryPortrait(initialPortrait).then(value => {
-      if (!cancelled) setPortrait(current => current ?? value);
+      if (!cancelled) setDefaultPortrait(value);
     }).catch(() => { if (!cancelled) setError(t('bots.profile.avatarSelectionFailed')); });
     return () => { cancelled = true; alive.current = false; };
   }, [initialPortrait]);
@@ -97,8 +99,7 @@ function BotCreationForm({ onCreated, onClose, restoreFocus, inline = false }: B
     let sent = false;
     try {
       if (target) {
-        const effectivePortrait = isLiveBlackCatAvatar(portrait) ? await galleryPortrait(0) : portrait;
-        const base64 = effectivePortrait.split(',')[1];
+        const base64 = portrait.split(',')[1];
         const input = pending ?? {
           name: name.trim(), requestId: crypto.randomUUID(),
           avatarImageBase64: base64.length <= 60_000 ? base64 : await toRemoteAvatar(base64),

@@ -208,14 +208,18 @@ describe('CindyCatSdfPet, per-companion live avatar selection, and drag isolatio
     expect(event.defaultPrevented).toBe(false);
   });
 
-  it('does not request another loss when the browser already discarded the context', () => {
-    const { loseContext } = mockWebGL();
+  it('permanently falls back on browser loss without opting into restoration of the detached canvas', () => {
+    const { getContext, loseContext } = mockWebGL();
     const { container, unmount } = render(<CindyCatSdfPet still />);
-    act(() => {
-      container.querySelector('canvas')!.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
-    });
+    const canvas = container.querySelector('canvas')!;
+    const loss = new Event('webglcontextlost', { cancelable: true });
+    act(() => { canvas.dispatchEvent(loss); });
+    expect(loss.defaultPrevented).toBe(false);
+    expect(canvas.isConnected).toBe(false);
+    act(() => { canvas.dispatchEvent(new Event('webglcontextrestored')); });
     expect(container.querySelector('svg')).toBeTruthy();
     unmount();
+    expect(getContext).toHaveBeenCalledTimes(1);
     expect(loseContext).not.toHaveBeenCalled();
   });
 
@@ -242,6 +246,75 @@ describe('CindyCatSdfPet, per-companion live avatar selection, and drag isolatio
     rerender(<CindyCatSdfPet still companionState={next} />);
     expect(context.uniform1f).toHaveBeenCalledWith('u_pawShow', 0);
     expect(context.uniform1f).toHaveBeenCalledWith('u_happy', next === 'done' ? 1 : 0);
+  });
+
+  it.each([true, false])('keeps state poses after two taps with still mode initially %s', (initiallyStill) => {
+    const { context } = mockWebGL();
+    const avatar = (still: boolean, state: 'idle' | 'working' | 'error') =>
+      <CindyCatSdfPet still={still} interactive companionState={state} />;
+    const { container, rerender } = render(avatar(initiallyStill, 'idle'));
+    const canvas = container.querySelector('canvas')!;
+    for (let i = 0; i < 2; i++) {
+      for (const type of ['pointerdown', 'pointerup']) {
+        fireEvent(canvas, new MouseEvent(type, { bubbles: true, button: 0, clientX: 4, clientY: 4 }));
+      }
+    }
+    context.uniform1f.mockClear();
+    rerender(avatar(true, 'error'));
+    expect(context.uniform1f).toHaveBeenCalledWith('u_angry', 1);
+    context.uniform1f.mockClear();
+    rerender(avatar(true, 'working'));
+    expect(context.uniform1f).toHaveBeenCalledWith('u_pawShow', 1);
+  });
+
+  it('gives a freed slot to a visible waiter after an offscreen high-priority cat is evicted', () => {
+    mockWebGL();
+    const visibility = new Map<Element, (visible: boolean) => void>();
+    class Observer {
+      constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(element: Element) {
+        visibility.set(element, visible => this.callback([{ isIntersecting: visible }]));
+      }
+      disconnect() {}
+    }
+    vi.stubGlobal('IntersectionObserver', Observer);
+    try {
+      const ids = Array.from({ length: MAX_WEBGL_INSTANCES }, (_, i) => i);
+      const renderCats = (cats: number[]) => cats.map(id =>
+        <CindyCatSdfPet key={id} testId={String(id)} priority={id === 0 ? 'high' : 'normal'} still />);
+      const { getByTestId, rerender } = render(renderCats(ids));
+      act(() => visibility.get(getByTestId('0').parentElement!)!(false));
+      const newcomer = MAX_WEBGL_INSTANCES;
+      const waiter = newcomer + 1;
+      rerender(renderCats([...ids, newcomer]));
+      expect(getByTestId('0').querySelector('svg')).toBeTruthy();
+      rerender(renderCats([...ids, newcomer, waiter]));
+      expect(getByTestId(String(waiter)).querySelector('svg')).toBeTruthy();
+      rerender(renderCats([...ids, waiter]));
+      expect(getByTestId('0').querySelector('svg')).toBeTruthy();
+      expect(getByTestId(String(waiter)).tagName).toBe('CANVAS');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('queues a demoted visible cat at its current priority after eviction', () => {
+    mockWebGL();
+    const ids = Array.from({ length: MAX_WEBGL_INSTANCES + 1 }, (_, id) => id);
+    const cats = (demoted: boolean, extra: boolean) => <>
+      {ids.map(id => <CindyCatSdfPet key={id} testId={String(id)}
+        priority={id === 0 && !demoted ? 'high' : 'normal'} still />)}
+      {extra && <CindyCatSdfPet key="extra" priority="high" still />}
+    </>;
+    const { getByTestId, rerender } = render(cats(false, false));
+    const waiter = String(MAX_WEBGL_INSTANCES);
+    expect(getByTestId(waiter).querySelector('svg')).toBeTruthy();
+    rerender(cats(true, false));
+    rerender(cats(true, true));
+    expect(getByTestId('0').querySelector('svg')).toBeTruthy();
+    rerender(cats(true, false));
+    expect(getByTestId(waiter).tagName).toBe('CANVAS');
+    expect(getByTestId('0').querySelector('svg')).toBeTruthy();
   });
 
   it('reserves scarce WebGL slots for visible high-priority cats and restores a waiting avatar', () => {

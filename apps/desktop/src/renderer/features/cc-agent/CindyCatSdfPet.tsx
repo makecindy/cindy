@@ -21,7 +21,7 @@ interface WebglLease {
   id: number;
   priority: 'high' | 'normal';
   visible: boolean;
-  evict: () => void;
+  evict: (lease: WebglLease) => void;
 }
 
 interface WebglWaiter {
@@ -33,6 +33,7 @@ interface WebglWaiter {
 
 let nextLeaseId = 1;
 const activeLeases = new Map<number, WebglLease>();
+const discardedCanvases = new WeakSet<HTMLCanvasElement>();
 const waitingLeases = new Map<number, WebglWaiter>();
 
 function notifyNextWaitingLease(): void {
@@ -58,7 +59,7 @@ function tryAcquireWebglSlot(
   id: number,
   priority: 'high' | 'normal',
   visible: boolean,
-  evict: () => void,
+  evict: WebglLease['evict'],
 ): boolean {
   if (activeLeases.has(id)) return true;
   if (activeLeases.size < MAX_WEBGL_INSTANCES) {
@@ -83,7 +84,7 @@ function tryAcquireWebglSlot(
   }
   if (victim) {
     activeLeases.delete(victim.id);
-    victim.evict();
+    victim.evict(victim);
     activeLeases.set(id, { id, priority, visible, evict });
     waitingLeases.delete(id);
     return true;
@@ -921,7 +922,6 @@ export function CindyCatSdfPet({
   const still = stillProp || appHidden || sysReduced;
   const hostRef = useRef<HTMLSpanElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const discardedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [leaseId] = useState(() => nextLeaseId++);
   useEffect(() => () => { waitingLeases.delete(leaseId); }, [leaseId]);
   const [inViewport, setInViewport] = useState(true);
@@ -995,19 +995,17 @@ export function CindyCatSdfPet({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    if (discardedCanvasRef.current === canvas) {
+    if (discardedCanvases.has(canvas)) {
       setSlotEpoch((epoch) => epoch + 1);
       return;
     }
-    discardedCanvasRef.current = null;
     let disposed = false;
     let gl: WebGL2RenderingContext | null = null;
     let prog: WebGLProgram | null = null;
     let vao: WebGLVertexArrayObject | null = null;
     let rafId = 0;
 
-    const onContextLost = (event: Event) => {
-      event.preventDefault();
+    const onContextLost = () => {
       disposeInstance(true);
       setWebglFallback(true);
     };
@@ -1018,7 +1016,7 @@ export function CindyCatSdfPet({
       if (rafId) cancelAnimationFrame(rafId);
       canvas.removeEventListener('webglcontextlost', onContextLost);
       if (gl) {
-        discardedCanvasRef.current = canvas;
+        discardedCanvases.add(canvas);
         if (!alreadyLost && !gl.isContextLost?.()) {
           if (vao) gl.deleteVertexArray(vao);
           if (prog) gl.deleteProgram(prog);
@@ -1028,12 +1026,11 @@ export function CindyCatSdfPet({
       releaseWebglSlot(leaseId);
     };
 
-    const handleEvict = () => {
-      disposeInstance();
+    const waitForSlot = (slotPriority: WebglLease['priority'], visible: boolean) => {
       waitingLeases.set(leaseId, {
         id: leaseId,
-        priority,
-        visible: inViewport,
+        priority: slotPriority,
+        visible,
         wake: () => {
           setWebglFallback(false);
           setSlotEpoch((n) => n + 1);
@@ -1042,17 +1039,13 @@ export function CindyCatSdfPet({
       setWebglFallback(true);
     };
 
+    const handleEvict = (lease: WebglLease) => {
+      disposeInstance();
+      waitForSlot(lease.priority, lease.visible);
+    };
+
     if (!tryAcquireWebglSlot(leaseId, priority, inViewport, handleEvict)) {
-      waitingLeases.set(leaseId, {
-        id: leaseId,
-        priority,
-        visible: inViewport,
-        wake: () => {
-          setWebglFallback(false);
-          setSlotEpoch((n) => n + 1);
-        },
-      });
-      setWebglFallback(true);
+      waitForSlot(priority, inViewport);
       return;
     }
 
@@ -1248,6 +1241,7 @@ export function CindyCatSdfPet({
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (stillRef.current) return;
       const rect = canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const cx = rect.left + rect.width * 0.5;
@@ -1279,6 +1273,7 @@ export function CindyCatSdfPet({
       if (!interactive || e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
+      if (stillRef.current) return;
       try {
         canvas.setPointerCapture?.(e.pointerId);
       } catch {
@@ -1906,6 +1901,13 @@ export function CindyCatSdfPet({
           cancelAnimationFrame(rafId);
           rafId = 0;
         }
+        resetDrag();
+        ptrActive = false;
+        tapTimes = [];
+        pokeTimer = 0;
+        petRubEnergy = 0;
+        activeTrick = null;
+        hopStartMs = -9999;
         drawFrame(performance.now(), true);
         return;
       }
