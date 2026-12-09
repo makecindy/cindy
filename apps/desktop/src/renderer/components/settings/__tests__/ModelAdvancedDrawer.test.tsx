@@ -147,7 +147,13 @@ describe('model advanced editor', () => {
       return { ok: true };
     });
     const previous = window.electronAPI;
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const listProviders = vi.fn(async () => ({ providers: [buildUserProvider(
+      update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
+    )] }));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+      updateCustomProvider: update,
+      listProviders,
+    } } });
     const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
       pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{ id: 'private-image', name: 'Image' }] },
       codex: { baseUrl: 'https://images.example.invalid/v1', imageApi: 'openai-images', models: [{
@@ -164,7 +170,8 @@ describe('model advanced editor', () => {
         onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
       fireEvent.keyDown(screen.getByRole('button', { name: 'settings.providers.models.advanced.imageCapability.label' }), { key: 'ArrowDown' });
       fireEvent.click(await screen.findByRole('menuitemradio', { name: `settings.providers.models.advanced.imageCapability.${value}` }));
-      await waitFor(() => expect(update).toHaveBeenCalledOnce());
+      await waitFor(() => expect(listProviders).toHaveBeenCalledOnce());
+      expect(update).toHaveBeenCalledOnce();
       const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
       const saved = config.runtimes.codex!.models[0]!;
       expect(config.runtimes.pi!.models).toEqual([{ id: 'private-image', name: 'Image' }]);
@@ -191,7 +198,13 @@ describe('model advanced editor', () => {
       return { ok: true };
     });
     const previous = window.electronAPI;
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const listProviders = vi.fn(async () => ({ providers: [buildUserProvider(
+      update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
+    )] }));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+      updateCustomProvider: update,
+      listProviders,
+    } } });
     const source = { ...buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'apiKey' }, runtimes: {
       pi: { baseUrl: 'https://chat.example.invalid/v1', models: [{ id: 'private-video', name: 'Image' }] },
       codex: { baseUrl: 'https://images.example.invalid/v1', videoApi: 'xai-videos', models: [{
@@ -207,7 +220,8 @@ describe('model advanced editor', () => {
         onOpenChange={vi.fn()} pricePresentationOf={() => null} onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
       fireEvent.keyDown(screen.getByRole('button', { name: 'settings.providers.models.advanced.videoCapability.label' }), { key: 'ArrowDown' });
       fireEvent.click(await screen.findByRole('menuitemradio', { name: `settings.providers.models.advanced.videoCapability.${value}` }));
-      await waitFor(() => expect(update).toHaveBeenCalledOnce());
+      await waitFor(() => expect(listProviders).toHaveBeenCalledOnce());
+      expect(update).toHaveBeenCalledOnce();
       const config = update.mock.calls[0]![0] as Parameters<typeof buildUserProvider>[0];
       const saved = config.runtimes.codex!.models[0]!;
       expect(config.runtimes.pi!.models).toEqual([{ id: 'private-video', name: 'Image' }]);
@@ -294,7 +308,13 @@ describe('model advanced editor', () => {
       return { ok: true };
     });
     const previous = window.electronAPI;
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { updateCustomProvider: update } } });
+    const listProviders = vi.fn(async () => ({ providers: [buildUserProvider(
+      update.mock.calls.at(-1)![0] as Parameters<typeof buildUserProvider>[0],
+    )] }));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+      updateCustomProvider: update,
+      listProviders,
+    } } });
     const source = { ...buildUserProvider({ id: 'fixture', name: 'Fixture', runtimes: {
       codex: { baseUrl: 'https://supplier.example/v1', wireProtocol: 'openai-responses', requestPath: '/custom/chat',
         models: [{ id: 'gpt-6', name: 'GPT-6', route: { baseUrl: 'https://supplier.example/v1', wireProtocol: 'openai-responses', requestPath: '/custom/chat' } }, { id: 'other', name: 'Other' }] },
@@ -305,7 +325,8 @@ describe('model advanced editor', () => {
       await screen.findByRole('menuitemradio', { name: 'Chat Completions' });
       expect(screen.getAllByRole('menuitemradio').map(item => item.textContent)).toEqual(['Messages', 'Responses', 'Chat Completions', 'Google Gemini']);
       fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Chat Completions' }));
-      await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(listProviders).toHaveBeenCalledOnce());
+      expect(update).toHaveBeenCalledOnce();
       const config = update.mock.calls[0]![0] as unknown as { runtimes: { codex: { models: Array<Record<string, unknown>> } } };
       expect(config.runtimes.codex.models[0]).toEqual({ id: 'gpt-6', name: 'GPT-6', api: 'openai-completions',
         route: { baseUrl: 'https://supplier.example/v1', wireProtocol: 'openai-chat' } });
@@ -968,7 +989,7 @@ it('does not offer a three-state declaration for a synthetic media row without a
     avail: ['pi'], byAgent: { pi: synthetic } }} open onOpenChange={vi.fn()} pricePresentationOf={() => null}
     onDisable={vi.fn()} disabled={false} paymentRequired={false} />);
 
-  expect(screen.queryByRole('button', { name: 'settings.providers.custom.fields.modelSupportsImageInput' })).toBeNull();
+  expect(screen.queryByRole('combobox', { name: 'settings.providers.custom.fields.modelSupportsImageInput' })).toBeNull();
 });
 
 it('compensates the config write when provider reread fails before saving the image override', async () => {
