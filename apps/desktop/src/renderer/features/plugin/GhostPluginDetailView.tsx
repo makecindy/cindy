@@ -82,6 +82,7 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { ghostPluginSummary } from './lib/ghostPluginDetailModel';
 import { ghostPrimaryAction } from './lib/ghostPluginViewModel';
+import { PluginIdentityUseRow } from './PluginIdentityUseRow';
 import { PluginLimitedList, PluginPermissionList, usePluginPermissionFacts, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
 import {
   PluginDetailPermissionRow, PluginDetailRecord, PluginDetailRecordRow, PluginDetailSection,
@@ -709,6 +710,7 @@ export function GhostPluginDetailView({
 
         <PluginDetailRecord key={`record:${detail.id}`}>
           <PluginPermissionSummary items={permissionFacts} />
+          <PluginIdentityUseRow manifest={ghost?.manifest} origin={presentationOrigin} organizationAdopted={organizationAdopted} />
           {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} /> : null}
           <DetailsSection
             detail={remote ? { ...detail, installDir: null } : detail}

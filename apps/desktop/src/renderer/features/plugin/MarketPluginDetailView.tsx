@@ -7,6 +7,7 @@ import { PluginRecentUpdates } from './PluginRecentUpdates';
 import { PluginMoreDetails, type PluginRelatedCatalog } from './PluginMoreDetails';
 import { PluginDetailFactsSection, PluginDetailHeader, pluginPackageSizeFacts, PluginPermissionCount, ToolsSection } from './GhostPluginDetailView';
 import { PluginDetailArticle, PluginDetailPermissionRow, PluginDetailRecord, usePluginDetailLayout } from './PluginDetailRecord';
+import { PluginIdentityUseRow } from './PluginIdentityUseRow';
 import { PluginPermissionList, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ShieldCheck } from 'lucide-react';
@@ -277,6 +278,7 @@ const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, er
         </div>
         </>}
       </PluginDetailPermissionRow>
+      <PluginIdentityUseRow manifest={manifest} origin={pluginPresentationOrigin(detail)} organizationAdopted={isOrganizationAdoptedPlugin(detail)} />
       <PluginDetailFactsSection facts={[
         { key: 'version', label: t('settings.ghosts.detail.infoVersion'), value: `v${detail.version}` },
         ...pluginPackageSizeFacts(t, detail),
