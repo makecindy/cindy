@@ -63,6 +63,7 @@ import { PROVIDER_CUSTOM_IPC } from './hostIpcEntries/providerCustom.js';
 import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
 import { SESSION_ACTIONS_IPC } from './hostIpcEntries/sessionActions.js';
 import { SESSION_READS_IPC } from './hostIpcEntries/sessionReads.js';
+import { SESSION_TASK_SUMMARY_IPC } from './hostIpcEntries/sessionTaskSummary.js';
 import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 
 export { BOT_RESOURCES_IPC } from './hostIpcEntries/botResources.js';
@@ -130,6 +131,7 @@ export interface HostIpcEntry {
   readonly audience: readonly HostIpcAudience[];
   readonly access: HostIpcAccess;
   readonly ipcKind?: 'invoke' | 'event';
+  readonly readActionField?: 'type';
   readonly readActions?: readonly string[];
   readonly readWhenFalseAt?: number;
   readonly sender: HostIpcSenderKind;
@@ -137,7 +139,7 @@ export interface HostIpcEntry {
   readonly params: readonly HostIpcSchema[];
   readonly result: HostIpcSchema;
   readonly timeoutMs?: number;
-  readonly awaitsAcceptedWork?: true;
+  readonly awaitsAcceptedWork?: true | 'write';
 }
 
 export const HOST_IPC_PROTOCOL = 1;
@@ -268,6 +270,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'remote-ssh': REMOTE_SSH_IPC,
   'session-actions': SESSION_ACTIONS_IPC,
   'session-reads': SESSION_READS_IPC,
+  'session-task-summary': SESSION_TASK_SUMMARY_IPC,
   'skillhub': SKILLHUB_IPC,
   'worktree-lifecycle': WORKTREE_LIFECYCLE_IPC,
 };
@@ -317,7 +320,7 @@ export function hostIpcAccessForArgs(entry: HostIpcEntry, args: readonly unknown
   if (entry.access === 'write' && entry.readWhenFalseAt !== undefined && args[entry.readWhenFalseAt] === false) return 'read';
   if (entry.access === 'write' && entry.readActions?.length) {
     const action = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])
-      ? (args[0] as { action?: unknown }).action : undefined;
+      ? (args[0] as Record<string, unknown>)[entry.readActionField ?? 'action'] : undefined;
     if (typeof action === 'string' && entry.readActions.includes(action)) return 'read';
   }
   return entry.access;
