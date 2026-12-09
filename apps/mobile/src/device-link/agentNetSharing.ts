@@ -55,8 +55,37 @@ export function isMobileAgentNetPrivateOwnedTask(sharedTaskId: string): boolean 
   try { current?.guard(); return current?.ownedPrivateTasks.has(sharedTaskId) ?? false; }
   catch { return false; }
 }
+export type MobileAgentNetSharedTaskTransportBlocker =
+  | 'agent-net-disabled'
+  | 'agent-net-update-required'
+  | 'only-encrypted-blocks-legacy';
+
 export function mobileAgentNetSharingEnabled(): boolean {
   const p = getMobileAgentNetPreferences(); return p.ready && p.enabled && MobileAgentNetEngine.available();
+}
+export function mobileAgentNetSharedTaskTransportBlocker(
+  sharedTaskId: string,
+  options?: { isOwner?: boolean },
+): MobileAgentNetSharedTaskTransportBlocker | null {
+  const preferences = getMobileAgentNetPreferences();
+  let hasAgentNetRoute = false;
+  try {
+    current?.guard();
+    hasAgentNetRoute = !!current?.book.routes.some(
+      route => route.kind === 'shared-task' && route.resourceId === sharedTaskId && !route.retired,
+    );
+  } catch {
+    hasAgentNetRoute = false;
+  }
+  if (hasAgentNetRoute) {
+    if (!MobileAgentNetEngine.available()) return 'agent-net-update-required';
+    if (!preferences.ready || !preferences.enabled) return 'agent-net-disabled';
+    return null;
+  }
+  if (!options?.isOwner && preferences.ready && preferences.enabled && preferences.onlyEncrypted) {
+    return 'only-encrypted-blocks-legacy';
+  }
+  return null;
 }
 let sharingSessions: SessionConfig | null = null;
 export function useMobileAgentNetSharingSessions(config: SessionConfig | null): void {

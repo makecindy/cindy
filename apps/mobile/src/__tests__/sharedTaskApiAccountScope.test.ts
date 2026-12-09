@@ -18,9 +18,10 @@ const auth = vi.hoisted(() => ({ apiFetch: null as unknown as ApiFetch, accountG
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('react', async (importOriginal) => ({ ...(await importOriginal<typeof import('react')>()), useMemo: (factory: () => unknown) => factory() }));
 vi.mock('@/device-link/agentNetSharing', () => ({ isMobileAgentNetPrivateOwnedTask: () => false, joinMobileAgentNetSharedTask: async () => null,
-  requestMobileAgentNetSharedTask: async () => null }));
+  mobileAgentNetSharedTaskTransportBlocker: () => null, requestMobileAgentNetSharedTask: async () => null }));
 vi.mock('@/config/env', () => ({
   DEVICE_LINK_API_BASE_URL: 'https://relay.example.invalid',
+  MOBILE_VISUAL_MOCK_ENABLED: false,
   getOfficialDeviceLinkApiBaseUrl: () => 'https://official.example.invalid',
   setDeviceLinkApiBaseOverride: () => {},
 }));
