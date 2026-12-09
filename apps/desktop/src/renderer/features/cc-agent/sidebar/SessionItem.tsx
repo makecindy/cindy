@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStableCallback } from '@/hooks/useStableCallback';
-import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
+import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import { Archive, Check, ChevronRight, Crown, EllipsisVertical, MessageSquare, Play, Undo } from 'lucide-react';
 import { withSidebarNavigation, type SidebarNavigationProps } from './sidebarNavigation';
 import { useStableTranslation as useTranslation } from '@/hooks/useStableTranslation';
@@ -269,7 +269,7 @@ export interface SessionItemProps {
   hideInboxActions?: boolean;
   allowInboxActions?: boolean;
   navigationOnly?: boolean;
-  navigationAction?: ReactNode;
+  navigationActions?: readonly ReactElement[];
   registerPrInfo?: boolean;
   sharedTaskRole?: 'owned' | 'joined';
   session: Session;
@@ -336,7 +336,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   hideRemoteIcon = false,
   insideAutomationGroup = false,
   navigationOnly = false,
-  navigationAction,
+  navigationActions,
   registerPrInfo = true,
   sharedTaskRole,
 }: SessionItemProps & SidebarNavigationProps) {
@@ -810,7 +810,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const showSessionActions =
     (!navigationOnly || inboxActionsEnabled) &&
     (!inboxMode || canSnooze || showUnarchiveAction || showCompleteAction);
-  const hasHoverActions = navigationAction != null || showSessionActions;
+  const hasHoverActions = Boolean(navigationActions?.length) || showSessionActions;
   const actionsOpen = menuPos !== null || snoozeOpen;
   const showAutomationRunAction =
     !inboxMode &&
@@ -1173,7 +1173,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                       : 'hidden group-hover:flex group-focus-within/slot:flex',
                   )}
                 >
-                  {navigationAction != null ? <span className="size-5 shrink-0" /> : null}
+                  {navigationActions?.map(action => <span key={action.key} className="size-5 shrink-0" />)}
                   {showSessionActions ? (
                     <>
                       {showAutomationRunAction ? <span className="size-5 shrink-0" /> : null}
@@ -1192,7 +1192,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                       : 'pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100',
                   )}
                 >
-                  {navigationAction}
+                  {navigationActions}
                   {showSessionActions ? sessionActionButtons : null}
                 </div>
               </>
