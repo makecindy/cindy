@@ -524,3 +524,26 @@ test('window terminal replay returns the current PTY grid even for read-only rec
   assert.deepEqual(next.session, page.session);
   assert.equal(fs.existsSync(path.join(root, 'prefs.json')), false);
 });
+
+test('maintenance checks a window PTY at spawn, preserves existing PTYs and permits explicit close', async t => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'maintenance-terminal-'));
+  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const fake = fakeSpawn();
+  let closed = false;
+  const term = createHostWindowTerminal({
+    currentOwner: () => 'owner', currentRevision: () => '1', held: () => false,
+    assertNewWork() { if (closed) throw Error('maintenance'); },
+    defaultCwd: () => root, prefsFile: path.join(root, 'prefs'), publish() {}, spawn: fake.spawn,
+  });
+  const call = (route: string, id: string) => term.invoke('/api/terminal/' + route, { id, cwd: root, owner: stamp('owner') });
+  await call('create', 'old');
+  const pending = call('create', 'new');
+  closed = true;
+  await assert.rejects(pending, /maintenance/);
+  assert.equal(term.service.maintenanceActiveCount(), 1);
+  const [pty] = fake.sessions.values();
+  assert.equal(pty!.killed, false);
+  await call('stop', 'old');
+  assert.equal(term.service.maintenanceActiveCount(), 0);
+  await assert.rejects(call('restart', 'old'), /maintenance/);
+});

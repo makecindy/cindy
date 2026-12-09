@@ -44,6 +44,7 @@ import {
   type AttachedHostRemoteDaemonBridge,
 } from './remote-daemon-bridge.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
+import { createMaintenanceDrain, hostMaintenanceSources, type MaintenanceDrain } from './maintenance-drain.js';
 import { createHostRelaunchActivity } from './relaunch-activity.js';
 import { describeRelaunchTurns } from '../../desktop/src/main/relaunchTurnFacts.js';
 import {
@@ -1378,6 +1379,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const toolOwnerCurrent = () => activeOwnerScopeKey() === pluginOwner && !isAppSessionBoundaryPending();
   const i18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
   const ownerOrca = createHostOrca({
+    captureNewWork: maintenance.captureAdmission,
     profileDir: dataDir, ownerDir: ownerScopedPath(dataDir, ownerId), current: toolOwnerCurrent,
     getMaker: () => agentGraph?.maker, input: inputQueue, selection: runtimeSelection,
     modelGroups: hostModelGroups.sessionStart,
@@ -1456,6 +1458,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const readLocalHostLogs = (options?: Parameters<typeof readHostMainLogTail>[1]) =>
     readHostMainLogTail({ getLogDir }, options);
   hostTools = profileServices.tools({ profileDir: dataDir, ownerId,
+    assertNewWork: maintenance.assertAccepting,
     hasFeishuConnection: () => telegram?.hasFeishuConnection() === true,
     sessionControl: hostSessionControl,
     hostDiagnostics: {
@@ -1525,7 +1528,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     },
   });
   chromiumReadiness = await probeChromium();
-  plugins = await createHostPluginRuntime({ profileDir: dataDir, ownerId, manager: pluginManager, credentials,
+  plugins = await createHostPluginRuntime({ maintenance, profileDir: dataDir, ownerId, manager: pluginManager, credentials,
     chromium: chromiumReadiness, chromiumExecutable: chromiumExecutable ?? undefined,
     modelRouteSources: () => ({
       localViews: () => providerConfig?.publicViews(Boolean(currentGateway()?.credential)) ?? Promise.resolve([]),
@@ -2049,9 +2052,29 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   if (agentGraph && toolOwnerCurrent()) void ownerOrca.restoreReportQueues();
 }
 
+const maintenance: MaintenanceDrain = createMaintenanceDrain(hostMaintenanceSources({
+  turn: () => agentGraph ? inputQueue.maintenanceTurns(listHostInTurnSessionIds()) : null,
+  'queue-write': () => inputQueue.maintenanceWrites(),
+  interaction: () => interactions.pendingCount(),
+  scheduler: () => hostScheduler.maintenanceActiveCount(),
+  terminal: () => hostTools ? hostTools.terminal.maintenanceActiveCount() + windowTerminalAssembly.windowTerminal.service.maintenanceActiveCount() : null,
+  background: () => {
+    if (!agentGraph) return null;
+    const sessions = new Set(listActiveClaudeBackgroundActivitySessions());
+    for (const session of agentGraph.maker.listActiveSessions()) {
+      if (session.listBackgroundTasks().length) sessions.add(session.id);
+    }
+    return sessions.size;
+  },
+  pi: () => hasActivePiSubagentRunsSync(path.join(resolveHostDataDir(), 'pi-agent-home'), { hostPid: process.pid }) ? null : 0,
+  collaboration: () => orca?.maintenanceStarts() ?? null,
+  remote: () => deviceLink ? null : 0,
+}), () => inputQueue.wakeAfterMaintenance());
+
 const eventHub = createEventHub();
 const windowTerminalAssembly = assembleWindowTerminal({
   profileDir,
+  assertNewWork: maintenance.assertAccepting,
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
   isHeldForDesktop: () => inputQueue.isHeldForDesktop(),
@@ -2232,6 +2255,7 @@ const touchUserSend = createHostTouchUserSend({
   broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
 });
 const inputQueue = createInputQueue({
+  maintenance,
   memoryReceipts,
   beforeProfileReopen: () => {
     const ownerId = getActiveAppSession().dataOwnerId;
@@ -2376,6 +2400,7 @@ eventHub.subscribe((event: { type?: string; sessionId?: unknown }) => {
 });
 const scheduleAgentLocation = createHostScheduleAgentLocation(() => deviceLink);
 const hostScheduler = createHostScheduler({
+  maintenance,
   agentLocation: scheduleAgentLocation,
   profileHold: inputQueue.profileHoldReason,
   getGroupChatService: () => groupEntry?.agentTools,

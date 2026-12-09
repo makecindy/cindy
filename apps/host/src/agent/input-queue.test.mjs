@@ -1,3 +1,6 @@
+import { createMaintenanceDrain } from '../maintenance-drain.ts';
+import { idleMaintenanceSources } from '../test-support/maintenance-activity.ts';
+import { promises as maintenanceFs } from 'node:fs';
 import { bindHostProfileServices } from './profile-services.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { profileReleaseFixture } from '../test-support/profile-release-fixture.mjs';
@@ -1488,11 +1491,11 @@ test('delegated input cannot dispatch when authorization history is unavailable'
 
 test('a remote input keeps its source device and tells the model', async () => {
   const h = createHarness();
-  await runDeviceLinkInvokeContext({ controllerDeviceId: 'verified-phone', controllerPlatform: 'ios', channel: 'maker:input:enqueue' }, () =>
+  await runDeviceLinkInvokeContext({ controllerDeviceId: 'verified-phone', controllerName: 'Test phone', controllerPlatform: 'ios', channel: 'maker:input:enqueue' }, () =>
     h.queue.enqueue('remote-note', { clientId: 'remote-note-1', text: 'from phone' }));
   await waitFor(() => h.maker.getSession('remote-note')?.sent.length === 1);
   const row = h.persisted.find(message => message.clientId === 'remote-note-1' && message.role === 'user');
-  assert.deepEqual(row.agentMeta.sourceDevice, { deviceId: 'verified-phone', platform: 'mobile' });
+  assert.deepEqual(row.agentMeta.sourceDevice, { deviceId: 'verified-phone', platform: 'mobile', name: 'Test phone' });
   const sent = h.maker.getSession('remote-note').sent[0];
   assert.match(String(sent), /from phone/);
   assert.notEqual(String(sent), 'from phone', 'the device note precedes the text');
@@ -1501,6 +1504,13 @@ test('a remote input keeps its source device and tells the model', async () => {
   await h.queue.enqueue('local-note', { clientId: 'local-note-1', text: 'from here' });
   await waitFor(() => h.maker.getSession('local-note')?.sent.length === 1);
   assert.equal(h.maker.getSession('local-note').sent[0], 'from here');
+  await runDeviceLinkInvokeContext({ controllerDeviceId: 'verified-desktop', controllerName: 'Test desktop',
+    controllerPlatform: 'darwin', channel: 'maker:input:enqueue' }, () =>
+    h.queue.enqueue('other-window', { clientId: 'window-note', text: 'from another desktop' }));
+  await settleUntil(() => h.maker.getSession('other-window')?.sent.length === 1, 'desktop input claimed');
+  assert.deepEqual(h.queue.maintenanceTurns(['remote-note', 'remote-note']), {
+    count: 3, devices: [{ name: 'Test phone', count: 1 }, { name: 'Test desktop', count: 1 }],
+  });
 });
 
 test('a remote device note is deduplicated until the native context is compacted', async t => {
@@ -10004,4 +10014,69 @@ test('L342 controller bridge fixture', { timeout: 60_000, skip: process.env.CIND
     } catch (error) { write({ seq, error: String(error?.stack ?? error) }); }
   }
   lines.close();
+});
+
+test('maintenance holds the next claim until the admitted snapshot is durable and wakes the original work on release', { timeout: 10000 }, async t => {
+  const file = path.join(unitProfile, 'maintenance-queue-snapshot.json');
+  const writing = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const sent = Promise.withResolvers();
+  const job = 'maintenance-queue';
+  const sources = idleMaintenanceSources();
+  const gate = createMaintenanceDrain({ ...sources, turn: () => h.queue.maintenanceTurns([]),
+    'queue-write': () => h.queue.maintenanceWrites() }, () => h.queue.wakeAfterMaintenance());
+  const h = createHarness({ maintenance: gate, loadQueueSnapshot: async () => [],
+    async persistQueueSnapshot(id, items) {
+      if (items.some(item => item.clientId === 'original')) {
+        writing.resolve();
+        await release.promise;
+      }
+      await maintenanceFs.writeFile(file, JSON.stringify(items.map(item => item.clientId)));
+    },
+  });
+  t.after(() => h.queue.dispose());
+  t.after(h.maker.onSent(() => { if (h.maker.getSession(job)?.sent.includes('original')) sent.resolve(); }));
+  await enqueue(h, job, { clientId: 'active', text: 'active' });
+  const original = h.queue.enqueue(job, { clientId: 'original', text: 'original' });
+  await writing.promise;
+  const owner = new AbortController();
+  t.after(() => { release.resolve(); owner.abort(); });
+  const attempt = gate.prepare(owner.signal);
+  assert.throws(() => h.queue.orcaCoordinator().enqueue(job, { clientId: 'internal', text: 'internal' }), /MAINTENANCE_RETRY/);
+  assert.ok(attempt.blockers.some(b => b.category === 'queue-write' && b.count > 0));
+  const late = { clientId: 'late', text: 'unsent text', files: [{ name: 'report.txt' }] };
+  await assert.rejects(h.queue.enqueue(job, late), /MAINTENANCE_RETRY/);
+  assert.deepEqual(late.files, [{ name: 'report.txt' }]);
+  release.resolve();
+  await original;
+  await h.queue.enqueue(job, { clientId: 'original', text: 'duplicate' });
+  h.maker.getSession(job).emit({ type: 'done', data: {} });
+  assert.equal(await Promise.race([attempt.result, sent.promise.then(() => 'dispatched')]), 'drained');
+  assert.deepEqual(JSON.parse(await maintenanceFs.readFile(file, 'utf8')), ['original']);
+  assert.deepEqual(h.maker.getSession(job).sent, ['active']);
+  owner.abort();
+  await sent.promise;
+  assert.deepEqual(h.maker.getSession(job).sent, ['active', 'original']);
+});
+
+test('maintenance refuses an input prepared before the fence even if admission reopened during preparation', { timeout: 10000 }, async t => {
+  const reading = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const gate = createMaintenanceDrain(idleMaintenanceSources(), () => {});
+  const h = createHarness({ maintenance: gate, async readSession(id) {
+    reading.resolve();
+    await resume.promise;
+    return { id, status: 'active', agentKind: 'claude-code', workingDir: '/tmp' };
+  } });
+  t.after(() => h.queue.dispose());
+  const late = h.queue.enqueue('maintenance-preparing', { clientId: 'stale', text: 'draft' });
+  await reading.promise;
+  const scope = new AbortController();
+  const fence = gate.prepare(scope.signal);
+  assert.equal(await fence.result, 'drained');
+  scope.abort();
+  resume.resolve();
+  await assert.rejects(late, /MAINTENANCE_RETRY/);
+  assert.equal(h.persisted.length, 0);
+  assert.equal(h.queue.hasQueuedItems('maintenance-preparing'), false);
 });

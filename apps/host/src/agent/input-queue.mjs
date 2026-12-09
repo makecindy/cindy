@@ -1,3 +1,5 @@
+import { maintenanceRetryMessage } from '../maintenance-drain.js';
+import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import { assertSshInputFields, assertSshQueuedInput, currentSshEnqueue, runWithSshDispatch } from '../ssh/task-dispatch.ts';
 import { dispatchExclusiveTurn } from './exclusive-turn-dispatch.js';
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
@@ -208,6 +210,15 @@ export function createInputQueue(deps) {
       forgetGroupInput(id, run.clientId);
       void deps.onGroupTerminal?.({ ...terminal, activeInputClientId: run.clientId });
     }
+    const maintenanceWork = new Map();
+    function trackWork(id) {
+      maintenanceWork.set(id, (maintenanceWork.get(id) ?? 0) + 1);
+      return () => {
+        const remaining = maintenanceWork.get(id) - 1;
+        if (remaining) maintenanceWork.set(id, remaining);
+        else maintenanceWork.delete(id);
+      };
+    }
     let closing = false;
     let owner;
     const isCurrent = () => !deps.getOwner || (owner !== undefined && owner != null && deps.getOwner() === owner);
@@ -254,6 +265,7 @@ export function createInputQueue(deps) {
       assertCurrent();
       const exclusiveTurn = executor.pendingExclusiveSettlement(id);
       let settled = false;
+      const finished = trackWork(id);
       try {
         settled = (await deps.onSessionSettled?.(id)) !== false;
         if (settled && !closing && !profileHold && isCurrent()) {
@@ -261,6 +273,7 @@ export function createInputQueue(deps) {
           else if (terminal) deps.goalInputIdle?.(id);
         }
       } finally {
+        finished();
         if ((terminal || settled) && !closing && !profileHold && isCurrent()) {
           try {
             deps.afterTurnSettled?.(id);
@@ -358,7 +371,8 @@ export function createInputQueue(deps) {
             : deps.persistQueueSnapshot?.(id, snapshot);
       });
       state.writing = writing;
-      void writing.catch(error => persistenceFailed(id, error));
+      const finished = trackWork(id);
+      void writing.then(finished, error => { finished(); persistenceFailed(id, error); });
       return writing;
     }
     async function flushed(id) {
@@ -619,6 +633,8 @@ export function createInputQueue(deps) {
         if (state.admission !== admission) throw new Error('input cancelled before acceptance');
         return fn(state, admission);
       });
+      const finished = trackWork(id);
+      void result.then(finished, finished);
       state.commands = result;
       return result;
     }
@@ -767,6 +783,7 @@ export function createInputQueue(deps) {
       return projection;
     }
     function withExclusiveTurn(id, signal, assertAuthority, dispatch, kind) {
+      const checkNew = deps.maintenance?.captureAdmission();
       return commandWithRouteLock(id, async (state, admission, routeSignal) => {
         const check = () => {
           routeSignal.throwIfAborted();
@@ -804,7 +821,10 @@ export function createInputQueue(deps) {
         };
         const result = await dispatchExclusiveTurn({
           session, signal: routeSignal, check, dispatch,
-          begin: () => executor.beginHostTurn(id, check, assertMarkerCurrent, kind),
+          begin: () => {
+            checkNew?.();
+            return executor.beginHostTurn(id, check, assertMarkerCurrent, kind);
+          },
           startBaseline: () => executor.startGitBaseline(id, routeSignal),
           reserve: (generation, observe) => executor.reserveExclusiveTurn(id, session, generation, observe, kind),
           abort: reservation => executor.abort(id, reservation),
@@ -972,14 +992,16 @@ export function createInputQueue(deps) {
         return coordinator.rememberDirectWorkerInput(runtime, generation, item, signal);
       },
       enqueueOrca(id, item, onQueueOwned, assertAdmission) {
+        const checkNew = deps.maintenance?.captureAdmission();
         return command(id, async () => {
           api.assertOrcaDispatchAllowed();
           assertAdmission();
+          checkNew?.();
           await coordinator.enqueueDurably(id, item, () => {
             api.assertOrcaDispatchAllowed();
             assertAdmission();
             return true;
-          }, onQueueOwned);
+          }, onQueueOwned, checkNew);
         });
       },
       cancelUsageLimitWait: id => coordinator.cancelUsageLimitWait(id),
@@ -1081,6 +1103,7 @@ export function createInputQueue(deps) {
         }
       },
       async dispatchGroup(input, assertCurrentRun) {
+        const checkNew = deps.maintenance?.captureAdmission();
         const id = input.targetSessionId;
         const clientId = input.clientId;
         return runOutsideDeviceLinkInvokeContext(() => command(id, async (state, admission) => {
@@ -1119,7 +1142,9 @@ export function createInputQueue(deps) {
           let pausedBeforeWrite;
           try {
             assertLive();
+            checkNew?.();
             await input.onQueued?.(clientId);
+            checkNew?.();
             assertLive();
             pausedBeforeWrite = pauseForWrite(id);
             await coordinator.enqueueDurably(id, prepared.item, () => { assertLive(); return true; }, () => {
@@ -1180,6 +1205,9 @@ export function createInputQueue(deps) {
         forgetGroupInput(id, clientId);
       },
       async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
+        const checkNew = deps.maintenance?.closed && coordinator.hasKnownClientId(id, item?.clientId)
+          ? () => throwIpcError('PRECONDITION_FAILED', maintenanceRetryMessage)
+          : deps.maintenance?.captureAdmission();
         assertLearnRevisionAvailable(id);
         assertTaskNotBeingRemoved(id);
         assertTaskAcceptsInput(id);
@@ -1350,6 +1378,7 @@ export function createInputQueue(deps) {
               });
               check();
             }
+            checkNew?.();
             state.lastUserActionAt = Date.now();
             if (deps.isWorktreeProvisioningBlocked?.(id)) {
               coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true, { preserveOnStop: true });
@@ -1488,6 +1517,7 @@ export function createInputQueue(deps) {
         return project(coordinator.clearError(id, { expectedTailRecoveryId }));
       }),
       steer(id, item, control, options) {
+        const checkNew = deps.maintenance?.captureAdmission();
         assertLearnRevisionAvailable(id);
         const expectedClearBoundary = readExpectedClearBoundary(options);
         const steerOptions = {
@@ -1528,6 +1558,7 @@ export function createInputQueue(deps) {
           try {
             await control?.beforeMutation?.();
             if (steersStoredRow && !rowSteerable()) return storedRow() ? false : await missingRowDelivered();
+            checkNew?.();
             accepted = await coordinator.steer(id, prepared.item, control?.expectedTurn ? {
               expectedTurnSession: control.expectedTurn.session,
               expectedTurnGeneration: control.expectedTurn.turnGeneration,
@@ -1761,6 +1792,30 @@ export function createInputQueue(deps) {
         for (const id of states.keys()) holdTaskForProfile(coordinator, id);
         deps.holdTurnSettlements?.(states.keys());
       },
+      maintenanceTurns(liveIds) {
+        const ids = new Set(liveIds);
+        for (const id of states.keys()) {
+          if (executor.isRunning(id) || executor.isRecovering(id) || executor.pendingExclusiveSettlement(id)
+              || coordinator.hasClaimedWorkForMaintenance(id)) ids.add(id);
+        }
+        const names = new Map();
+        for (const id of ids) {
+          const name = sanitizeSourceName(coordinator.getActiveOwnerInputDevice(id)?.name);
+          if (name) names.set(name, (names.get(name) ?? 0) + 1);
+        }
+        return { count: ids.size, devices: [...names].map(([name, count]) => ({ name, count })) };
+      },
+      maintenanceWrites() {
+        for (const [id, state] of states) {
+          if (state.persistenceError || (coordinator.hasPendingQueuedWork(id)
+              && (!deps.persistQueueSnapshot || !deps.loadQueueSnapshot))) return null;
+        }
+        return maintenanceWork.size;
+      },
+      wakeAfterMaintenance() {
+        if (closing || profileHold || ownerStopping || !isCurrent()) return;
+        for (const id of states.keys()) coordinator.wakeSession(id, 'maintenance-deferred');
+      },
       hasRunningTurns: () => [...states.keys()].some(id => executor.isRunning(id) || executor.isRecovering(id)),
       listRunningTurnSessionIds: () => [...states.keys()].filter(id => executor.isRunning(id) || executor.isRecovering(id)),
       scanIdleRelease: async () => { await idleRelease?.scanNow(); },
@@ -1888,6 +1943,7 @@ export function createInputQueue(deps) {
   const api = Object.fromEntries(Object.keys(runtime).map(name => [name, (...args) => runtime[name](...args)]));
   api.beginStop = () => {
     ownerStopping = true;
+    deps.maintenance?.invalidate();
     deps.retireGoals?.();
     runtime.beginStop();
   };
@@ -1907,6 +1963,7 @@ export function createInputQueue(deps) {
   api.holdForDesktop = message => {
     const first = profileHold === null;
     profileHold = { reason: message };
+    deps.maintenance?.invalidate();
     if (first) {
       profileHoldGeneration++;
       deps.retireGoals?.();

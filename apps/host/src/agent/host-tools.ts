@@ -63,6 +63,7 @@ interface Options {
     pendingCallSessionIdsFor(ghostId: string): readonly string[];
   } | null;
   terminal?: HostTerminalService;
+  assertNewWork?: () => void;
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
@@ -77,7 +78,7 @@ interface Options {
 }
 
 export function createHostToolService(options: Options) {
-  const terminal = options.terminal ?? new HostTerminalService();
+  const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork });
   let closed = false;
   const current = () => !closed && options.current();
   const authorizeTaskCall = createTaskToolCallAuthorizer({
