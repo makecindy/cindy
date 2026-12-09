@@ -5973,7 +5973,11 @@
         "userScope": "あなたについて",
         "userScopeNote": "すべてのプロジェクトで使われます",
         "deleteConfirm": "Cindy は今後「{{title}}」を参照しません。",
-        "changed": "Cindy がこのメモリを更新しました"
+        "changed": "Cindy がこのメモリを更新しました",
+        "openInSettings": "保存した記憶で開く",
+        "missing": "この記憶は削除されたか、存在しません。",
+        "remoteUnsupported": "このコンピューターの Cindy は保存した記憶のリモート閲覧にまだ対応していません。アップデートするとここから閲覧・編集できます。",
+        "remoteScopeNote": "別のコンピューターに保存"
       },
       "maker": {
         "label": "Cindy",
