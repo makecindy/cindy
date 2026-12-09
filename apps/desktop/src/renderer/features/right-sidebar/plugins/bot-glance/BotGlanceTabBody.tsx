@@ -5,6 +5,7 @@ import { createRemoteBotSettingsTarget } from '@/features/bots/remoteBotSettings
 import { hostDeclaresBotSettings, readBotSettingsCaps } from '@/features/bots/remoteBotSettingsClient';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
+  Archive,
   ArrowUpRight,
   BookOpen,
   GitPullRequest,
@@ -12,6 +13,7 @@ import {
   Monitor,
   Radio,
   Settings2,
+  Undo,
 } from 'lucide-react';
 import { MemoryRouter, useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -68,6 +70,7 @@ import {
   BotPanelMemoryTab,
 } from './BotGlanceSubTabs';
 import { BotTaskDetailPane } from './BotTaskDetailPane';
+import { canToggleTaskArchive, useBotInboxArchive } from './useBotInboxArchive';
 
 const PREVIEW_LIMIT = 5;
 
@@ -80,14 +83,34 @@ function TaskRow({
   sourceLabel,
   onDrillIn,
   onOpenInMain,
+  onToggleArchive,
 }: {
   item: BotWorkspaceTaskItem;
   variant: SidebarMainViewMode;
   sourceLabel?: string;
   onDrillIn: () => void;
   onOpenInMain: () => void;
+  onToggleArchive: () => void;
 }) {
   const { t } = useTranslation();
+  const isArchived = item.session.status === 'archived';
+  const navigationActions = [
+    ...(canToggleTaskArchive(item.session) ? [
+      <SessionAction
+        key="archive"
+        label={t(isArchived ? 'ccAgent.sidebar.sessionMenu.unarchive' : 'ccAgent.sidebar.sessionMenu.archived')}
+        onClick={onToggleArchive}
+        isActive={false}
+      >
+        {isArchived ? <Undo size={13} aria-hidden /> : <Archive size={13} aria-hidden />}
+      </SessionAction>,
+    ] : []),
+    ...(!isSidebarWindow() ? [
+      <SessionAction key="open" label={t('bots.workspace.openInMain')} onClick={onOpenInMain} isActive={false}>
+        <ArrowUpRight size={13} aria-hidden />
+      </SessionAction>,
+    ] : []),
+  ];
   const rowProps = {
     session: item.session,
     inboxMode: true,
@@ -103,11 +126,7 @@ function TaskRow({
     onRename: ignoreTaskMutation,
     onTogglePin: ignoreTaskMutation,
     registerPrInfo: false,
-    navigationAction: !isSidebarWindow() ? (
-      <SessionAction label={t('bots.workspace.openInMain')} onClick={onOpenInMain} isActive={false}>
-        <ArrowUpRight size={13} aria-hidden />
-      </SessionAction>
-    ) : null,
+    navigationActions: navigationActions.length ? navigationActions : undefined,
   } satisfies SessionItemProps;
   return (
     <div data-testid="bot-glance-panel-task">
@@ -238,6 +257,7 @@ function BotGlanceTabBodyInner({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
+  const toggleArchive = useBotInboxArchive();
   const localProfiles = useBotProfiles();
   const remoteBots = useRemoteBots();
   const cloud = useCompanionCloud();
@@ -668,6 +688,7 @@ function BotGlanceTabBodyInner({
                   sourceLabel={sourceLabels.get(taskRowKey(item))}
                   onDrillIn={() => selectTask(item.session.id, item.session.deviceLinkDeviceId ?? null)}
                   onOpenInMain={() => void openTaskInMain(item)}
+                  onToggleArchive={() => void toggleArchive(item.session)}
                 />
               )}
               {...preview}
