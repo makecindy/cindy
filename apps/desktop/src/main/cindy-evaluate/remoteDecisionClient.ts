@@ -1,7 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { remoteAgentErrorCode, type RemoteAgentRequest } from '@cindy/device-link';
+import { REMOTE_AGENT_KINDS, remoteAgentErrorCode, type RemoteAgentKind, type RemoteAgentRequest } from '@cindy/device-link';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
-import type { RemoteDecisionOutcome } from './remoteDecisionJobs.js';
+import type { GuestUsageSample } from '../remote-agent/host/guestUsage.js';
+import type { RemoteDecisionOutcome, RemoteDecisionUsage } from './remoteDecisionJobs.js';
 
 type DecisionsRequest = Extract<RemoteAgentRequest, { op: 'decisions' }>;
 export type RemoteDecisionStart = Extract<DecisionsRequest, { action: 'start' }>;
@@ -17,6 +18,7 @@ export interface RemoteHostedDecisionModel {
 
 const POLL_INTERVAL_MS = 250;
 const MAX_REMOTE_MODELS = 200;
+const MAX_REMOTE_USAGE_SAMPLES = 64;
 const KNOWN_BEFORE_SEND_CODES = new Set([
   'REMOTE_AGENT_PROVIDER_NOT_ALLOWED',
   'REMOTE_AGENT_RESHARE_NOT_ALLOWED',
@@ -33,6 +35,43 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function cleanText(value: unknown, max: number): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function nonNegativeInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER)
+    : 0;
+}
+
+function nonNegativeNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function parseRemoteDecisionUsage(raw: unknown): RemoteDecisionUsage | undefined {
+  if (!isRecord(raw) || !Array.isArray(raw.samples)) return undefined;
+  const kindText = cleanText(raw.kind, 64);
+  if (!(REMOTE_AGENT_KINDS as readonly string[]).includes(kindText)) return undefined;
+  const kind = kindText as RemoteAgentKind;
+  const samples: GuestUsageSample[] = [];
+  for (const item of raw.samples) {
+    if (samples.length >= MAX_REMOTE_USAGE_SAMPLES) break;
+    if (!isRecord(item)) continue;
+    const model = cleanText(item.model, 512);
+    if (!model) continue;
+    const sample: GuestUsageSample = {
+      model,
+      turns: nonNegativeInt(item.turns),
+      inputTokens: nonNegativeInt(item.inputTokens),
+      outputTokens: nonNegativeInt(item.outputTokens),
+      cacheReadTokens: nonNegativeInt(item.cacheReadTokens),
+      cacheCreateTokens: nonNegativeInt(item.cacheCreateTokens),
+      sdkCostUsd: nonNegativeNumber(item.sdkCostUsd),
+    };
+    if (!sample.turns && !sample.inputTokens && !sample.outputTokens
+      && !sample.cacheReadTokens && !sample.cacheCreateTokens && !sample.sdkCostUsd) continue;
+    samples.push(sample);
+  }
+  return samples.length > 0 ? { kind, samples } : undefined;
 }
 
 export async function listRemoteHostedDecisions(
@@ -82,10 +121,22 @@ export async function runRemoteHostedDecision(
   invoke: Invoke,
   request: RemoteDecisionStart,
   signal: AbortSignal,
+  onUsage?: (usage: RemoteDecisionUsage) => void,
 ): Promise<RemoteDecisionOutcome> {
-  const { requestId } = request;
+  const { requestId, relay } = request;
+  const relayScope = relay ? { relay } : {};
   signal.throwIfAborted();
   let started = false;
+  let usageReported = false;
+  const emitUsage = (raw: unknown): RemoteDecisionUsage | undefined => {
+    const usage = parseRemoteDecisionUsage(raw);
+    if (!usage) return undefined;
+    if (!usageReported) {
+      usageReported = true;
+      onUsage?.(usage);
+    }
+    return usage;
+  };
   try {
     let start: unknown;
     try {
@@ -101,7 +152,7 @@ export async function runRemoteHostedDecision(
       signal.throwIfAborted();
       let reply: unknown;
       try {
-        reply = await invoke({ op: 'decisions', action: 'read', requestId });
+        reply = await invoke({ op: 'decisions', action: 'read', requestId, ...relayScope });
       } catch {
         return { ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', message: '远程模型的调用结果无法确认，请勿自动重提', retryable: false, outcomeKnown: false };
       }
@@ -116,21 +167,26 @@ export async function runRemoteHostedDecision(
       if (reply.state === 'complete' && isRecord(reply.answers)) {
         const model = cleanText(reply.model, 512) || request.model;
         const providerId = cleanText(reply.providerId, 512) || request.providerId;
-        return { ok: true, model, providerId, answers: reply.answers };
+        const usage = emitUsage(reply.usage);
+        return { ok: true, model, providerId, answers: reply.answers, ...(usage ? { usage } : {}) };
       }
       if (reply.state === 'failed') {
         const errorCode = cleanText(reply.errorCode, 64) || 'UPSTREAM_UNAVAILABLE';
         const message = cleanText(reply.message, 300) || '远程模型出错';
         const retryable = reply.retryable === true;
         const outcomeKnown = reply.outcomeKnown === true;
-        return { ok: false, errorCode, message, retryable, outcomeKnown };
+        const usage = emitUsage(reply.usage);
+        return { ok: false, errorCode, message, retryable, outcomeKnown, ...(usage ? { usage } : {}) };
       }
       return { ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', message: '远程模型的调用结果无法确认，请勿自动重提', retryable: false, outcomeKnown: false };
     }
   } finally {
     if (started) {
       void Promise.resolve()
-        .then(() => invoke({ op: 'decisions', action: 'release', requestId }))
+        .then(() => invoke({ op: 'decisions', action: 'release', requestId, ...relayScope }))
+        .then(reply => {
+          if (isRecord(reply)) emitUsage(reply.usage);
+        })
         .catch(() => undefined);
     }
   }

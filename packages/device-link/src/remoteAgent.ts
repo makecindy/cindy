@@ -152,8 +152,8 @@ export type RemoteAgentRequest =
   | { op: 'decisions'; action: 'list'; relay?: string; reshareKey?: string }
   | { op: 'decisions'; action: 'start'; requestId: string; providerId: string; model: string;
       questions: Record<string, unknown>; state: unknown; relay?: string; reshareKey?: string }
-  | { op: 'decisions'; action: 'read'; requestId: string }
-  | { op: 'decisions'; action: 'release'; requestId: string }
+  | { op: 'decisions'; action: 'read'; requestId: string; relay?: string }
+  | { op: 'decisions'; action: 'release'; requestId: string; relay?: string }
   | { op: 'images'; sessionId: string; relay?: string; action: 'list'; offset: number }
   | { op: 'images'; sessionId: string; relay?: string; action: 'read'; imageId: string; offset: number }
   | { op: 'images'; sessionId: string; relay?: string; action: 'release'; imageId: string }
@@ -649,7 +649,15 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
         return result;
       }
       const requestId = id(v.requestId);
-      if (action === 'read' || action === 'release') return { op: 'decisions', action, requestId };
+      if (action === 'read' || action === 'release') {
+        const result: Extract<RemoteAgentRequest, { op: 'decisions'; action: 'read' | 'release' }> = { op: 'decisions', action, requestId };
+        if (v.relay !== undefined) {
+          const key = text(v.relay, 64);
+          if (!REMOTE_AGENT_RELAY_KEY_PATTERN.test(key)) invalid();
+          result.relay = key;
+        }
+        return result;
+      }
       const questions = record(v.questions);
       const questionKeys = Object.keys(questions);
       if (!questionKeys.length || questionKeys.length > 40) invalid();

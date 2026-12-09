@@ -60,7 +60,13 @@ describe('remote decisions request', () => {
     expect(parseRemoteAgentRequest({ op: 'decisions', action: 'list' })).toEqual({ op: 'decisions', action: 'list' });
     expect(parseRemoteAgentRequest({ ...start, extraField: 'ignored' })).toEqual(start);
     expect(parseRemoteAgentRequest({ op: 'decisions', action: 'read', requestId: runId })).toEqual({ op: 'decisions', action: 'read', requestId: runId });
+    expect(parseRemoteAgentRequest({ op: 'decisions', action: 'read', requestId: runId, relay: 'a'.repeat(32) }))
+      .toEqual({ op: 'decisions', action: 'read', requestId: runId, relay: 'a'.repeat(32) });
     expect(parseRemoteAgentRequest({ op: 'decisions', action: 'release', requestId: runId })).toEqual({ op: 'decisions', action: 'release', requestId: runId });
+    expect(parseRemoteAgentRequest({ op: 'decisions', action: 'release', requestId: runId, relay: 'b'.repeat(32) }))
+      .toEqual({ op: 'decisions', action: 'release', requestId: runId, relay: 'b'.repeat(32) });
+    expect(() => parseRemoteAgentRequest({ op: 'decisions', action: 'read', requestId: runId, relay: '../bad' })).toThrow('REMOTE_AGENT_INVALID');
+    expect(() => parseRemoteAgentRequest({ op: 'decisions', action: 'release', requestId: runId, relay: 'short' })).toThrow('REMOTE_AGENT_INVALID');
     expect(() => parseRemoteAgentRequest({ ...start, questions: {} })).toThrow('REMOTE_AGENT_INVALID');
     expect(() => parseRemoteAgentRequest({ ...start, state: null })).toThrow('REMOTE_AGENT_INVALID');
     expect(() => parseRemoteAgentRequest({ ...start, state: 'x'.repeat(98_305) })).toThrow('REMOTE_AGENT_INVALID');

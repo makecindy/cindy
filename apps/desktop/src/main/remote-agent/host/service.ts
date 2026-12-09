@@ -1226,7 +1226,7 @@ export function installRemoteAgentHost(options: {
         }
         return merged;
       },
-      run: (request, assertAllowed, signal) => runHostedDecision({ ...request, assertAllowed, signal }),
+      run: (request, assertAllowed, signal, onUsage) => runHostedDecision({ ...request, assertAllowed, signal, onUsage }),
     },
     decisionMemberAllowed: (providerId, member, reshareKey) => {
       const current = readProviderGroup(providerId)?.members.find(candidate => candidate.key === member.memberKey);
