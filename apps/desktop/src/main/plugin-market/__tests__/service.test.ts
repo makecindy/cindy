@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createGhostBackgroundRefresh } from '../../cindy-brain/ghostBackgroundRefresh.js';
+import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
+import { readInitializedGhostUninstallRoster } from '../../cindy-brain/index.js';
 import { GhostManager } from '../../cindy-brain/GhostManager.js';
 import { RemotePluginManagement } from '../../cindy-brain/remotePluginManagement.js';
 import { createGhostInstallReceipt } from '../../cindy-brain/ghostInstallReceipt.js';
@@ -121,6 +123,7 @@ vi.mock('../../authManager.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({
   getActiveAppSession: vi.fn(() => ({ ...runtime.session })),
+  peekCommittedAppSession: () => ({ ...runtime.session }),
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: runtime.session.dataOwnerId, ownerGeneration: runtime.session.generation }),
   isAppSessionBoundaryPending: vi.fn(() => runtime.boundaryPending),
   ownerScopedUserDataPath: vi.fn((...parts: string[]) =>
@@ -134,6 +137,7 @@ vi.mock('../../logger.js', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
+  readInitializedGhostUninstallRoster: vi.fn(() => runtime.receiptManager ? runtime.receiptManager.readUninstallRoster() : runtime.ghosts),
   refreshPluginUsageBindings: vi.fn(async () => undefined),
   republishGhostRoster: vi.fn(),
   confirmLegacyLibraryReattach: (plugin: unknown) => runtime.confirmLegacyLibraryReattach(plugin),
@@ -5307,7 +5311,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       racingSnapshot = h.service.snapshot();
     });
 
-    vi.spyOn(GhostManager, 'readUninstallRoster').mockReturnValueOnce(runtime.ghosts as unknown as InstalledGhost[]);
     await expect(h.service.uninstall(item.id)).resolves.toEqual({ ok: true });
     await expect(racingSnapshot).resolves.toMatchObject({ unavailableReason: null });
 
@@ -5435,6 +5438,57 @@ describe('PluginMarketService migration and defaultInstall', () => {
       expect(h.ledger.installationForGhost(notice.ghostId)).toEqual(replacement);
       expect(h.service.consumeRemovalNotice()).toBeNull();
     });
+
+  it('rejects cold uninstall preflight with zero profile I/O, including after an owner switch', async () => {
+    const item = summary();
+    const h = harness([item]);
+    h.ledger.upsertInstallation(recordForTest(item));
+    let owner = 'first';
+    const root = vi.fn(() => h.root);
+    const manager = new GhostManager({ getRootDir: root, getOwnerContextKey: () => owner });
+    owner = 'second';
+    root.mockClear();
+    const production = createGhostProductionCallbacks<{ readInitializedGhostUninstallRoster(): InstalledGhost[] | null }>({
+      functions: ['readInitializedGhostUninstallRoster'],
+    });
+    const readLedger = vi.spyOn(h.ledger, 'read');
+    const io = (['existsSync', 'lstatSync', 'statSync', 'readdirSync', 'openSync', 'readFileSync',
+      'writeFileSync', 'mkdirSync', 'renameSync', 'rmSync', 'unlinkSync'] as const).map(name => vi.spyOn(fs, name));
+    try {
+      for (const managerSingleton of [null, manager]) {
+        const entry = production({ managerSingleton });
+        vi.mocked(readInitializedGhostUninstallRoster).mockImplementationOnce(entry.readInitializedGhostUninstallRoster);
+        await expect(h.service.uninstall(item.id)).rejects.toMatchObject({
+          code: 'PRECONDITION_FAILED', message: expect.stringContaining('roster is unavailable'),
+        });
+      }
+      expect(root).not.toHaveBeenCalled();
+      expect(readLedger).not.toHaveBeenCalled();
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+      expect(io.map(call => call.mock.calls.length)).toEqual(io.map(() => 0));
+    } finally {
+      for (const call of io) call.mockRestore();
+      readLedger.mockRestore();
+    }
+  });
+
+  it('reads the same uninstall snapshot bytes after manager initialization', async () => {
+    const item = summary();
+    const h = harness([item]);
+    const manager = new GhostManager({
+      getRootDir: () => path.join(h.root, 'plugins'),
+      mutateSnapshot: ({ parentDir, ...request }) => runGhostSnapshotWorkerRequest(request, parentDir),
+    });
+    const file = await writeTestCindyPackage(path.join(h.root, 'fixture.cindy'), manifest(item.ghostId));
+    const install = await manager.install(file, { initiallyEnabled: true });
+    if ('rejection' in install) throw new Error(install.rejection.reason);
+    const snapshot = manager.listReadOnly();
+    expect(snapshot).toMatchObject([{ enabled: true, approval: { state: 'approved' }, manifest: { id: item.ghostId } }]);
+    const { readInitializedGhostUninstallRoster: read } = createGhostProductionCallbacks<{
+      readInitializedGhostUninstallRoster(): InstalledGhost[] | null;
+    }>({ functions: ['readInitializedGhostUninstallRoster'] })({ managerSingleton: manager });
+    expect(Buffer.from(JSON.stringify(read()))).toEqual(Buffer.from(JSON.stringify(snapshot)));
+  });
 
   it('rejects an expired multi-candidate uninstall without changing any profile bytes', async () => {
     const item = summary();
@@ -6094,7 +6148,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       runtime.ghosts = [];
     });
 
-    vi.spyOn(GhostManager, 'readUninstallRoster').mockReturnValueOnce(runtime.ghosts as unknown as InstalledGhost[]);
     await expect(h.service.uninstall(item.id)).resolves.toEqual({ ok: true });
     expect(runtime.uninstall).toHaveBeenCalledWith(item.ghostId, {
       skipMarketLedger: true,
@@ -6123,7 +6176,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     );
     runtime.ghosts = [ghostEntry('helper')];
 
-    vi.spyOn(GhostManager, 'readUninstallRoster').mockReturnValueOnce(runtime.ghosts as unknown as InstalledGhost[]);
     await expect(h.service.uninstall(orgItem.id)).resolves.toEqual({ ok: true });
 
     expect(runtime.uninstall).not.toHaveBeenCalled();

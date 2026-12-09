@@ -654,8 +654,6 @@ function canTakeBareKey(
   return allowInactiveRootHolder && holders.every((record) => !record.active && record.namespace === null);
 }
 
-const rosterSnapshot = Symbol();
-
 export class GhostManager {
   private readonly notificationIndex = new GhostNotificationIndex({
     roots: () => this.managedRootDirs(),
@@ -755,14 +753,7 @@ export class GhostManager {
     }
   }
 
-  static readUninstallRoster(contentRoot: string, stateRoot: string): InstalledGhost[] {
-    const manager = new GhostManager({ getRootDir: () => contentRoot, getStateDir: () => stateRoot }, rosterSnapshot);
-    const { ghosts, registryBlocked } = manager.scanInstalled(true);
-    if (registryBlocked || !manager.isInstallationScanComplete()) throw new Error('Plugin installation scan is unavailable');
-    return ghosts;
-  }
-
-  constructor(private readonly options: GhostManagerOptions, snapshot?: typeof rosterSnapshot) {
+  constructor(private readonly options: GhostManagerOptions) {
     this.receiptStore = new GhostInstallReceiptStore(
       () => this.stateRootDir(),
       this.options.mutateSnapshot,
@@ -770,7 +761,7 @@ export class GhostManager {
     const { contentRoot, stateRoot } = this.resolvePhysicalRoots();
     this.assertDisjointRoots(contentRoot, stateRoot);
     this.ownerContextKey = this.ownerContextKeyForRoots(contentRoot, stateRoot);
-    if (snapshot !== rosterSnapshot) this.recoverInterruptedMutationsSync();
+    this.recoverInterruptedMutationsSync();
   }
 
   private resolveContentRoot(): string {
@@ -1387,7 +1378,10 @@ export class GhostManager {
     }
   }
 
+  private uninstallReadRoots: { contentRoot: string; stateRoot: string } | null = null;
+
   private ensureCurrentOwnerContextSync(): { contentRoot: string; stateRoot: string } {
+    if (this.uninstallReadRoots) return this.uninstallReadRoots;
     if (this.activeMutationContext) {
       return {
         contentRoot: this.activeMutationContext.contentRoot,
@@ -2660,6 +2654,22 @@ export class GhostManager {
 
   list(): InstalledGhost[] {
     return this.scanInstalled().ghosts;
+  }
+
+  readUninstallRoster(): InstalledGhost[] | null {
+    const cached = this.physicalRoots;
+    if (!cached || this.ownerContextKeyForRoots(cached.contentRoot, cached.stateRoot) !== this.ownerContextKey) return null;
+    if (this.activeMutationContext && this.activeMutationContext.ownerContextKey !== this.ownerContextKey) return null;
+    const roots = this.resolvePhysicalRoots(true);
+    if (this.ownerContextKeyForRoots(roots.contentRoot, roots.stateRoot) !== this.ownerContextKey) return null;
+    const previous = this.uninstallReadRoots;
+    this.uninstallReadRoots = roots;
+    try {
+      const { ghosts, registryBlocked } = this.scanInstalled(true);
+      return registryBlocked || !this.isInstallationScanComplete() ? null : ghosts;
+    } finally {
+      this.uninstallReadRoots = previous;
+    }
   }
 
   listReadOnly(locale?: string): InstalledGhost[] {

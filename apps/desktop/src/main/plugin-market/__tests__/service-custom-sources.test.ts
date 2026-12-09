@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { trackPluginEngineSession } from '../../cindy-brain/pluginHarnesses.js';
 import { createGhostBackgroundRefresh } from '../../cindy-brain/ghostBackgroundRefresh.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
-import { GhostManager } from '../../cindy-brain/GhostManager.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -71,6 +70,7 @@ vi.mock('../../authManager.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({
   getActiveAppSession: vi.fn(() => ({ ...runtime.session })),
+  peekCommittedAppSession: () => ({ ...runtime.session }),
   isAppSessionBoundaryPending: vi.fn(() => runtime.boundaryPending),
   ownerScopedUserDataPath: vi.fn((...parts: string[]) =>
     path.join(runtime.userDataRoot, 'owners', runtime.session.dataOwnerId ?? 'local', ...parts),
@@ -83,6 +83,7 @@ vi.mock('../../logger.js', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
+  readInitializedGhostUninstallRoster: vi.fn(() => runtime.ghosts),
   refreshPluginUsageBindings: vi.fn(async () => undefined),
   confirmLegacyLibraryReattach: async () => false,
   getGhostManager: () => ({
@@ -3485,7 +3486,6 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     });
 
     runtime.ghosts = [installedGhost(root, 'alpha')];
-    vi.spyOn(GhostManager, 'readUninstallRoster').mockReturnValueOnce(runtime.ghosts as unknown as InstalledGhost[]);
     await expect(h.service.uninstall(pluginId)).resolves.toEqual({ ok: true });
     expect(runtime.uninstall).toHaveBeenCalledWith('alpha', { skipMarketLedger: true });
     expect(h.ledger.installationForGhost('alpha')?.installed).toBe(false);
@@ -4268,7 +4268,6 @@ describe('installed operation attribution through remote management (V2.10)', ()
       expect(ghosts.find((ghost) => ghostIdOf(ghost) === 'server-plugin')?.manifest).toMatchObject({ version: '2.0.0' });
     }],
     ['an uninstall', async (m: Awaited<ReturnType<typeof officialPair>>) => {
-      vi.spyOn(GhostManager, 'readUninstallRoster').mockReturnValueOnce(runtime.ghosts as unknown as InstalledGhost[]);
       await m.h.service.uninstall(PLUGIN_ID);
     }, (item: Wire | undefined, ghosts: Wire[]) => {
       expect(item).toBeUndefined();

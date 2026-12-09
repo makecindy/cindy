@@ -2255,6 +2255,10 @@ function getNamespaceMigrationHost(): NamespaceMigrationHost {
   return namespaceMigrationHost;
 }
 
+export function readInitializedGhostUninstallRoster(): InstalledGhost[] | null {
+  return managerSingleton?.readUninstallRoster() ?? null;
+}
+
 export function getGhostManager(): GhostManager {
   if (!managerSingleton) {
     const trustedBundledIds = createTrustedBundledIdMatcher({

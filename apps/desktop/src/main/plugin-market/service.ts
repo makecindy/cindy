@@ -1,4 +1,3 @@
-import { GhostManager } from '../cindy-brain/GhostManager.js';
 import { retryLedgerAdmission } from './ledgerWriteLock.js';
 import { defaultInstallSubject } from './defaultInstallSubject.js';
 import { assertConfirmedGhostUninstallOwner } from '../cindy-brain/confirmedGhostUninstall.js';
@@ -91,6 +90,7 @@ import { getAccessToken, getAuthState, getCurrentUserId } from '../authManager.j
 import {
   confirmLegacyLibraryReattach,
   getGhostManager,
+  readInitializedGhostUninstallRoster,
   hasAdditionalGhostActivity,
   hasPendingGhostCalls,
   hasRunningGhostCindyWork,
@@ -120,6 +120,7 @@ import {
 } from '../cindy-brain/GhostManager.js';
 import {
   getActiveAppSession,
+  peekCommittedAppSession,
   isAppSessionBoundaryPending,
   ownerScopedUserDataPath,
   type ActiveAppSession,
@@ -251,8 +252,7 @@ const LOCAL_REFRESH_CONTEXT_TTL_MS = 10 * 60 * 1_000;
 const LOCAL_REFRESH_CONTEXT_LIMIT = 8;
 const MARKET_COUNT_DEDUCTION_MAX_BATCHES = 10;
 
-function captureMarketOwner(): ActiveAppSession {
-  const session = getActiveAppSession();
+function captureMarketOwner(session = getActiveAppSession()): ActiveAppSession {
   if (
     (session.mode !== 'cloud' && session.mode !== 'local') ||
     !session.dataOwnerId ||
@@ -3099,11 +3099,15 @@ export class PluginMarketService {
     if (!parseCustomMarketPluginId(pluginId) && !isValidPluginResourceId(pluginId)) {
       throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
     }
-    const owner = captureMarketOwner();
-    const ledger = this.ledgerForOwner(owner);
+    const session = peekCommittedAppSession();
+    if (!session) throwIpcError('PRECONDITION_FAILED', 'Plugin installation roster is unavailable');
+    const owner = captureMarketOwner(session);
     return this.withMutation(pluginId, async () => {
       requireSameMarketOwner(owner);
       if (confirmed) assertConfirmedGhostUninstallOwner(confirmed);
+      const roster = readInitializedGhostUninstallRoster();
+      if (!roster) throwIpcError('PRECONDITION_FAILED', 'Plugin installation roster is unavailable');
+      const ledger = this.ledgerForOwner(owner);
       const candidates = Object.values(ledger.read().installations).filter(
         candidate => candidate.pluginId === pluginId && candidate.installed && (!confirmed || candidate.version === confirmed.version),
       );
@@ -3111,10 +3115,6 @@ export class PluginMarketService {
       if (!candidates.length || (!confirmed && candidates.length > 1)) {
         throwIpcError('NOT_FOUND', 'The market Plugin is not installed');
       }
-      const root = ownerScopedUserDataPath('cindy-brain');
-      const legacy = ownerScopedUserDataPath('brain');
-      const roster = GhostManager.readUninstallRoster(!fs.existsSync(root) && fs.existsSync(legacy) ? legacy : root,
-        ownerScopedUserDataPath('ghost-install-state'));
       const matching = confirmed && candidates.length > 1 ? candidates.filter(candidate => {
         const installed = installedGhostMatchingMarketPlugin(candidate, roster);
         return installed && installedGhostPhysicalRelId(installed) === confirmed.physicalId;
