@@ -481,16 +481,20 @@ export function matchesEmbeddedImage(cell: unknown, uploadToken: string): boolea
 
 class CellFingerprintDepthExceeded extends Error {}
 
-function canonicalFingerprintCell(cell: unknown, depth = 0): unknown {
+function canonicalFingerprintCell(cell: unknown, cellNode = true, depth = 0): unknown {
   if (!cell || typeof cell !== 'object') return cell;
   if (depth > 4) throw new CellFingerprintDepthExceeded();
-  if (Array.isArray(cell)) return cell.map(entry => canonicalFingerprintCell(entry, depth + 1));
+  if (Array.isArray(cell)) return cell.map(entry => canonicalFingerprintCell(entry, cellNode, depth + 1));
   const record = cell as Record<string, unknown>;
-  const contentKeys = Object.keys(record).filter(key => !FINGERPRINT_METADATA_KEYS.has(key)).sort();
-  if (contentKeys.length === 1 && contentKeys[0] === 'value') {
-    return canonicalFingerprintCell(record.value, depth + 1);
+  const contentKeys = Object.keys(record).filter(key => !cellNode || !FINGERPRINT_METADATA_KEYS.has(key)).sort();
+  if (cellNode && contentKeys.length === 1 && contentKeys[0] === 'value') {
+    return canonicalFingerprintCell(record.value, true, depth + 1);
   }
-  return Object.fromEntries(contentKeys.map(key => [key, canonicalFingerprintCell(record[key], depth + 1)]));
+  return Object.fromEntries(contentKeys.map(key => {
+    const child = record[key];
+    const childIsCell = cellNode && isCellWrapper(key, child, CELL_VALUE_WRAPPERS);
+    return [key, canonicalFingerprintCell(child, childIsCell, depth + 1)];
+  }));
 }
 
 export function canonicalCellProjection(values: unknown[][]): unknown[][] | null {

@@ -393,6 +393,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     cwd: string,
     timeoutMs: number,
     assertBeforeLaunch?: () => void,
+    signal?: AbortSignal,
   ): Promise<FeishuLocalCliResult> {
     let child: FeishuLocalNodeLauncherChild;
     if (isWindowsCmdShim(binary)) {
@@ -429,7 +430,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       let errBytes = 0;
       let outputTruncated = false;
       let settled = false;
-      let timedOut = false;
+      let termination: 'timeout' | 'abort' | undefined;
       let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
       const pushBounded = (chunks: Buffer[], chunk: Buffer | string, used: number): number => {
         const buffer = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
@@ -446,15 +447,19 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         chunks.push(buffer);
         return used + buffer.byteLength;
       };
-      const timer = setTimeout(() => {
-        timedOut = true;
+      const terminate = (cause: 'timeout' | 'abort') => {
+        if (settled || termination) return;
+        termination = cause;
+        clearTimeout(timer);
         try { child.kill('SIGTERM'); } catch { }
         if (settled) return;
         forceKillTimer = setTimeout(() => {
           try { child.kill('SIGKILL'); } catch { }
           finish(-1);
         }, FEISHU_LOCAL_TERMINATION_GRACE_MS);
-      }, timeoutMs);
+      };
+      const onAbort = () => terminate('abort');
+      const timer = setTimeout(() => terminate('timeout'), timeoutMs);
       child.stdout.on('data', (chunk: Buffer | string) => {
         outBytes = pushBounded(stdout, chunk, outBytes);
       });
@@ -466,18 +471,21 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         settled = true;
         clearTimeout(timer);
         if (forceKillTimer) clearTimeout(forceKillTimer);
+        signal?.removeEventListener('abort', onAbort);
         resolve({
-          ok: exitCode === 0 && !timedOut && !outputTruncated,
+          ok: exitCode === 0 && !termination && !outputTruncated,
           stdout: Buffer.concat(stdout).toString('utf8'),
           stderr: Buffer.concat(stderr).toString('utf8'),
-          exitCode: timedOut ? -1 : exitCode,
-          ...(timedOut || outputTruncated ? { reasonCode: 'CLI_FAILED' as const } : {}),
-          ...(timedOut ? { timedOut: true as const } : {}),
+          exitCode: termination ? -1 : exitCode,
+          ...(termination || outputTruncated ? { reasonCode: 'CLI_FAILED' as const } : {}),
+          ...(termination === 'timeout' ? { timedOut: true as const } : {}),
           ...(outputTruncated ? { outputTruncated: true as const } : {}),
         });
       };
       child.on('error', () => finish(-1));
       child.on('close', code => finish(typeof code === 'number' ? code : -1));
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) onAbort();
     });
   }
 
@@ -534,21 +542,22 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     env: Record<string, string | undefined>,
     cwd: string,
     timeoutMs: number,
+    signal?: AbortSignal,
   ): Promise<FeishuLocalCliResult> {
     assertBound(bound);
-    const result = await spawnCli(binary, argv, env, cwd, timeoutMs, () => assertBound(bound));
+    const spawnResult = await spawnCli(binary, argv, env, cwd, timeoutMs, () => assertBound(bound), signal);
     assertBound(bound);
-    return result;
+    return spawnResult;
   }
 
-  async function probeVersion(binary: string, assertCurrent: () => void): Promise<string | null> {
-    const result = await spawnCli(binary, ['--version'], baseEnv(options.homeDir, platform), options.profileDir, 10_000, assertCurrent);
+  async function probeVersion(binary: string, assertCurrent: () => void, signal?: AbortSignal): Promise<string | null> {
+    const result = await spawnCli(binary, ['--version'], baseEnv(options.homeDir, platform), options.profileDir, 10_000, assertCurrent, signal);
     assertCurrent();
     return result.ok ? parseVersionOutput(result.stdout) : null;
   }
 
-  async function supportsCredentialProfile(bound: BoundCredentials, binary: string): Promise<boolean> {
-    return isVersionSupported(await probeVersion(binary, () => assertBound(bound)));
+  async function supportsCredentialProfile(bound: BoundCredentials, binary: string, signal?: AbortSignal): Promise<boolean> {
+    return isVersionSupported(await probeVersion(binary, () => assertBound(bound), signal));
   }
 
   async function probeBinary(operation?: FeishuLocalOperationBinding): Promise<FeishuLocalBinaryProbe> {
@@ -728,18 +737,22 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
 
     async connect(input: FeishuLocalConnectInput) {
       const mode = input.mode ?? 'login';
+      const { signal } = input;
       try {
         assertOperation(input.operation);
         const bound = currentCredentials();
         if (!bound) return { ok: false as const, reasonCode: 'SETUP_UNAVAILABLE' as const };
         const operationBound = withOperationAssertion(bound, input.operation);
-        const connectBound = withInputAssertion(operationBound, input.assertCurrent);
+        const connectBound = withInputAssertion(operationBound, () => {
+          signal?.throwIfAborted();
+          input.assertCurrent?.();
+        });
         assertBound(connectBound);
         const expected = await withCredentialQueue(queueKey, () => readBound(connectBound));
         const resolved = await resolveBoundBinary(connectBound);
         if (!resolved) return { ok: false as const, reasonCode: 'LOCAL_CLI_NOT_INSTALLED' as const };
         const binary = resolved.path;
-        if (!await supportsCredentialProfile(connectBound, binary)) {
+        if (!await supportsCredentialProfile(connectBound, binary, signal)) {
           return { ok: false as const, reasonCode: 'LOCAL_CLI_VERSION_UNSUPPORTED' as const };
         }
         const setupHome = await fs.mkdtemp(path.join(options.profileDir, 'feishu-local-login-'));
@@ -754,7 +767,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
           } else {
             const start = await spawnBoundCli(connectBound, binary,
               ['auth', 'login', '--domain', 'sheets,drive', '--no-wait', '--json'],
-              env, options.profileDir, 30_000);
+              env, options.profileDir, 30_000, signal);
             if (!start.ok) return cliFailure(start);
             const payload = parseJsonObject(start.stdout);
             const url = typeof payload?.verification_url === 'string' ? payload.verification_url : null;
@@ -770,11 +783,11 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
             assertBound(connectBound);
             const complete = await spawnBoundCli(connectBound, binary,
               ['auth', 'login', '--device-code', deviceCode, '--json'],
-              env, options.profileDir, 10 * 60_000);
+              env, options.profileDir, 10 * 60_000, signal);
             if (!complete.ok) return cliFailure(complete);
           }
           const status = await spawnBoundCli(connectBound, binary, ['auth', 'status', '--json'],
-            env, options.profileDir, 15_000);
+            env, options.profileDir, 15_000, signal);
           const auth = authStateFromStatus(status);
           if (!auth || auth.state !== 'ready') {
             return { ok: false as const, reasonCode: auth?.reason_code ?? (status.ok ? 'NOT_AUTHORIZED' : cliFailure(status).reasonCode) };

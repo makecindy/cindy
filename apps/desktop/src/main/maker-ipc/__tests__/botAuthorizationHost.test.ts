@@ -101,7 +101,7 @@ const feishuReadyAuth = { state: 'ready', identity_alias: 'Fixture User', scopes
 const fakeFeishuPort = () => ({
   probeBinary: async () => ({ installed: true, binary_source: 'fixed-path', version: '1.0.57', version_supported: true }),
   readAuth: async () => state.feishuAuth,
-  connect: (..._args: unknown[]) => state.feishuConnect(),
+  connect: (...args: unknown[]) => state.feishuConnect(...args),
 } as never);
 describe('authorization Host live plugin policy', () => {
   beforeEach(() => {
@@ -468,6 +468,25 @@ describe('authorization Host live plugin policy', () => {
     state.headless = true;
     await expect(state.deps.adapter('session', hostCapabilityTarget)).rejects.toThrow('buddy is unavailable');
     expect(state.feishuConnect).not.toHaveBeenCalled();
+  });
+
+  it('cancels Feishu setup during teardown and renews the next setup signal', async () => {
+    state.realService = true;
+    const service = initializeBotAuthorizationHost(state.continued, undefined, fakeFeishuPort);
+    const adapter = await state.deps.adapter('session', hostCapabilityTarget);
+    await adapter.execute({ id: 'connect-feishu-local-cli', kind: 'oauth_connect' }, undefined);
+    const input = state.feishuConnect.mock.calls[0]?.[0] as { signal?: AbortSignal } | undefined;
+    const before = input?.signal?.aborted;
+    await service.dispose();
+
+    expect(before).toBe(false);
+    expect(input?.signal?.aborted).toBe(true);
+    const nextAdapter = await state.deps.adapter('session', hostCapabilityTarget);
+    await nextAdapter.execute({ id: 'connect-feishu-local-cli', kind: 'oauth_connect' }, undefined);
+    const nextInput = state.feishuConnect.mock.calls[1]?.[0] as { signal?: AbortSignal } | undefined;
+    expect(nextInput?.signal?.aborted).toBe(false);
+    await service.dispose();
+    expect(nextInput?.signal?.aborted).toBe(true);
   });
 
   it('keeps reauthorize pending until the capability port completes a new login', async () => {

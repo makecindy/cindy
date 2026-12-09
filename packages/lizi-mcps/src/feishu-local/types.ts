@@ -70,6 +70,7 @@ export interface FeishuLocalCliInvocation {
 
 export interface FeishuLocalConnectInput {
   mode?: 'login' | 'import-terminal';
+  signal?: AbortSignal;
   onAuthorizationUrl?: (url: string) => void | Promise<void>;
   assertCurrent?: () => void;
   beforeCommit?: () => Promise<void>;

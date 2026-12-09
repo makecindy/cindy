@@ -59,6 +59,7 @@ export function initializeBotAuthorizationHost(
   },
 ) {
   const ownerScopes = new Map<string, ReturnType<typeof captureDataOwnerBroadcastScope>>();
+  let feishuLocalSetupAbort = new AbortController();
   let feishuLocalCredentialGeneration = 0;
   const isLocalDesktopHostCapabilitySession = async (sessionId: string): Promise<boolean> => {
     if (isHeadlessGhostSetupTurn(sessionId)) return false;
@@ -201,9 +202,11 @@ export function initializeBotAuthorizationHost(
           },
           subscribe: (wake) => bus.subscribe('host-capability:feishu-local-cli', wake),
           async execute(_action, _sender, _value, onAuthorizationUrl, assertCurrent, beforeCommit) {
+            const { signal } = feishuLocalSetupAbort;
             await assertSession(sessionId, target);
             assertCurrent?.();
             const result = await port.connect({
+              signal,
               ...(onAuthorizationUrl ? { onAuthorizationUrl } : {}),
               ...(assertCurrent ? { assertCurrent } : {}),
               ...(beforeCommit ? { beforeCommit } : {}),
@@ -430,7 +433,12 @@ export function initializeBotAuthorizationHost(
         await assertSession(card.sessionId, card.target);
       }, assertCurrent);
     },
-    onDisposing: () => cancelGrokOAuthLogin(),
+    onDisposing: () => {
+      const previousSetup = feishuLocalSetupAbort;
+      feishuLocalSetupAbort = new AbortController();
+      previousSetup.abort();
+      cancelGrokOAuthLogin();
+    },
     onDispose: () => ownerScopes.clear(),
     openExternal: (url) => shell.openExternal(url),
     warn: () => log.warn('Authorization card operation failed'),

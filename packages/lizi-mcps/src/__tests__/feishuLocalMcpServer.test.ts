@@ -1177,6 +1177,19 @@ describe('cindy_feishu_local MCP server', () => {
     expect(sameCanonicalCellValues(cellsWithMetadata, content)).toBe(true);
   });
 
+  it('preserves metadata-like names inside opaque cell payloads', () => {
+    const data = {
+      style: { bold: true },
+      nested: { value: 'opaque value', formula: 'opaque formula' },
+    };
+    const styled = [[{ value: { data, style: { italic: true } }, style: { wrap: true } }]];
+    const content = [[{ data }]];
+
+    expect(canonicalCellProjection(styled)).toEqual(content);
+    expect(rowHash(styled)).toBe(rowHash(content));
+    expect(sameCanonicalCellValues(styled, content)).toBe(true);
+  });
+
   it('uses the styled rich-text fingerprint for both write guards', async () => {
     const spreadsheet = 'fixture-token';
     const sheet = { sheet_id: 'sheet-fixture' };

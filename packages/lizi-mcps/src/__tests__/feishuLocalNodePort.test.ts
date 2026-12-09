@@ -705,6 +705,23 @@ describe('Feishu local CLI Node port', () => {
     expect((await fs.readdir(root)).filter(name => name.startsWith('feishu-local-login-'))).toHaveLength(0);
   });
 
+  it('terminates an in-flight setup subprocess on cancellation', async () => {
+    const launched = Promise.withResolvers<FakeChild>();
+    const spawnFn = fakeSpawn((_argv, _env, child) => launched.resolve(child));
+    const { port, root, credentials } = await createPort({ spawnFn });
+    const controller = new AbortController();
+    const running = port.connect({ signal: controller.signal });
+    const child = await launched.promise;
+    controller.abort();
+    child.emit('close', 0);
+
+    await expect(running).resolves.toMatchObject({ ok: false, reasonCode: 'SETUP_UNAVAILABLE' });
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
+    expect(spawnFn.mock.calls.map(([, argv]) => argv)).toEqual([['--version']]);
+    expect(credentials.writes).toEqual([]);
+    expect((await fs.readdir(root)).some(name => name.startsWith('feishu-local-login-'))).toBe(false);
+  });
+
   it('does not commit a login when a newer reauthorization wins', async () => {
     const spawnFn = loginSpawn('https://open.feishu.cn/verify?user_code=ABC');
     const { port, credentials } = await createPort({ spawnFn, initial: null });
