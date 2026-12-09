@@ -1033,6 +1033,8 @@
     "restore": "Pulihkan default"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Beralih ke {{label}} dan lanjutkan",
+    "pluginSwitchUnavailable": "Komputer ini tidak lagi tersedia. Coba lagi.",
     "title": "Lanjutkan di {{label}}?",
     "body": "Agar kuota setiap akun terpakai merata, sebaiknya pesan ini dikirim dari {{label}} ({{quota}}). Beberapa giliran obrolan terakhir dan ringkasannya ikut terbawa; detail yang lebih lama mungkin tidak tersimpan.",
     "quota": "Sisa {{left}}%",

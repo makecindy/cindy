@@ -1033,6 +1033,8 @@
     "restore": "Restore defaults"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Switch to {{label}} and continue",
+    "pluginSwitchUnavailable": "This computer is no longer available. Try again.",
     "title": "Continue on {{label}}?",
     "body": "To use every account’s quota evenly, send this message from {{label}} ({{quota}}). Context from this chat will carry over. Earlier messages may be condensed, and the full chat history will remain available.",
     "quota": "{{left}}% left",

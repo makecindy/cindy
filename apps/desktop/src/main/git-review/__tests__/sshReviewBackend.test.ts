@@ -361,6 +361,18 @@ describe('SSH git-review backend', () => {
       .rejects.toThrow('[SSH_AUTH_FAILED] SSH workspace review could not connect to the remote host');
   });
 
+  it('keeps a hold or an account change from the dial instead of reporting a connection failure', async () => {
+    const failWith = (message: string) => withSessionReviewExecution('s1', async () => null, remoteDeps(
+      { exec: vi.fn() }, { request: vi.fn() }, { ensureHostReady: vi.fn().mockRejectedValue(new Error(message)) },
+    ));
+    await expect(failWith('[PRECONDITION_FAILED] Profile is held at /Users/alice'))
+      .rejects.toThrow('[PRECONDITION_FAILED] SSH workspace review could not connect to the remote host');
+    await expect(failWith('[OWNER_CHANGED] account switched'))
+      .rejects.toThrow('[OWNER_CHANGED] SSH workspace review could not connect to the remote host');
+    await expect(failWith('[INTERNAL] socket closed'))
+      .rejects.toThrow('[SSH_CONNECT_FAILED] SSH workspace review could not connect to the remote host');
+  });
+
   it('rejects remote preview traversal before calling the file service', () => {
     expect(() =>
       __sshReviewBackendTesting.remoteRelativePath('/srv/project', '/srv/secret.txt'),

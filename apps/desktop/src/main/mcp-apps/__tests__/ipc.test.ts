@@ -35,6 +35,7 @@ const state = vi.hoisted(() => ({
   create: vi.fn(),
   trusted: vi.fn(),
   redeem: vi.fn(),
+  requestRetainedSlot: vi.fn(),
   handleDrop: undefined as undefined | ((event: unknown, payload: unknown) => Promise<void>),
   invoke: vi.fn(),
   open: vi.fn(),
@@ -72,6 +73,7 @@ vi.mock('../host.js', () => ({
     ({ category: mimeType.startsWith('image/') ? 'image' : mimeType === 'application/pdf' ? 'pdf' : 'text', mimeType }),
   McpAppsHost: class {
     redeemComposerAttachmentDrag = state.redeem;
+    requestRetainedViewSlot = state.requestRetainedSlot;
     open = state.open;
     openResource = state.openResource;
     localPackageAssets = () => undefined;
@@ -123,7 +125,7 @@ import { readAppServer } from '../runtime.js';
 import { pagePermissionGrants, pagePermissionSessionChanged } from '../pagePermissions.js';
 import { registerMcpAppsIpc } from '../ipc.js';
 import { nativePluginUi } from '../nativeRuntime.js';
-import { mountRemoteAppDocument } from '../sandboxProtocol.js';
+import { mountRemoteAppDocument, supplyMcpAppDocument } from '../sandboxProtocol.js';
 const { McpAppsHost: NativeHost } = await vi.importActual<typeof import('../host.js')>('../host.js');
 const record = {
   version: 1 as const,
@@ -631,6 +633,28 @@ describe('MCP App persistence and IPC wiring', () => {
     await expect(state.handle!({}, 'task', { deviceId: 'other-computer', op: 'open', clientId: 'card' }))
       .rejects.toThrow('MCP_APP_INVALID_REQUEST');
     expect(state.invoke).not.toHaveBeenCalled();
+  });
+  it('asks a retained plugin to yield only for a live foreground wait and grants the slot on document release', async () => {
+    const event = { sender: { id: 1 } };
+    const invoke = (input: Record<string, unknown>) => state.handle!(event, 'task', input);
+    state.open.mockResolvedValueOnce({ viewId: 'offscreen', prefersBorder: true });
+    await invoke({ op: 'open', clientId: 'old' });
+    const release = vi.mocked(supplyMcpAppDocument).mock.calls.at(-1)![3]!;
+    const wait = { op: 'wait-for-view-slot', openId: 'next', yieldRetainedPluginView: true };
+    await expect(invoke(wait)).resolves.toBe(false);
+    state.open.mockRejectedValueOnce(new Error('MCP_APP_VIEW_LIMIT'));
+    await expect(invoke({ op: 'open', clientId: 'next', openId: 'next' })).rejects.toThrow('MCP_APP_VIEW_LIMIT');
+    expect(state.requestRetainedSlot).not.toHaveBeenCalled();
+    const stop = vi.fn();
+    state.requestRetainedSlot.mockReturnValueOnce(stop);
+    const slot = invoke(wait);
+    expect(state.requestRetainedSlot).toHaveBeenCalledExactlyOnceWith('renderer:1');
+    expect(stop).not.toHaveBeenCalled();
+    release();
+    await expect(slot).resolves.toBe(true);
+    expect(stop).toHaveBeenCalledOnce();
+    await expect(invoke(wait)).resolves.toBe(true);
+    expect(state.requestRetainedSlot).toHaveBeenCalledTimes(1);
   });
   it('keeps remote RPCs in Main while preserving the incoming Mobile Host contract', async () => {
     const document = { viewId: 'remote-view', html: '<p>Private App</p>', csp: "default-src 'none'",

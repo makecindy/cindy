@@ -1033,6 +1033,8 @@
     "restore": "既定に戻す"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "{{label}} に切り替えて続ける",
+    "pluginSwitchUnavailable": "このコンピューターは利用できなくなりました。もう一度お試しください。",
     "title": "{{label}} に切り替えて続けますか？",
     "body": "各アカウントのクォータを均等に使い切るため、このメッセージは {{label}} から送ることをおすすめします（{{quota}}）。チャットのコンテキストは引き継がれます。以前のメッセージが圧縮される場合も、元のチャット履歴は残ります。",
     "quota": "残り {{left}}%",

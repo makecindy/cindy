@@ -148,6 +148,16 @@
         "details": "Quando a Cindy e a rede voltarem a funcionar, envie a mensagem novamente."
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Verifique nas definições do grupo em que computador é executado o assistente.",
+        "details": "Se enviou o pedido, verifique nas definições do grupo o computador escolhido para o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente num novo tópico."
+      },
+      "unknown": {
+        "advice": "Verifique que membro ia responder.",
+        "details": "Verifique que membro ia responder e se o respetivo modelo está disponível. Depois, volte a enviar a mensagem."
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}} não pode responder: o dispositivo do amigo atingiu o limite de tarefas remotas.",
@@ -207,15 +217,15 @@
     },
     "runtimeFailureSetupHint": "Para alterar o modelo ou as definições, utilize o computador onde este amigo é executado.",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não pôde executar a ferramenta: a autorização do grupo expirou ou não permite esta ação. O proprietário do amigo pode repetir o pedido neste grupo.",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "Não foi possível verificar a autorização de grupo de {{name}}, pelo que a ferramenta não foi executada. Tente novamente quando a ligação for restabelecida.",
-      "ATTACHMENTS_UNAVAILABLE": "Alguns anexos não foram entregues a {{name}} devido a uma falha na transferência ou ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "Alguns anexos não foram entregues a {{name}} devido a uma falha na transferência. Reenvie os anexos necessários para este pedido.",
-      "ATTACHMENTS_LIMIT_REACHED": "Alguns anexos não foram entregues a {{name}} devido ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alguns anexos não foram entregues a {{name}} devido a uma falha na transferência e ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, ligue o seu Cindy para que o Cindy possa trabalhar por si (nenhum Cindy seu está online neste momento).",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, escolha um computador para este grupo para continuar o pedido.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador que {{name}} escolheu para este grupo está offline.",
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não conseguiu executar esta ação porque a autorização do grupo expirou ou não está permitida.\nPeça à pessoa responsável pelo amigo para refazer o pedido neste grupo.",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "Não foi possível verificar a autorização do grupo para {{name}}, pelo que esta ação não foi executada.\nTente novamente quando a ligação voltar.",
+      "ATTACHMENTS_UNAVAILABLE": "Alguns anexos não foram entregues a {{name}} por falha na transferência ou pelo limite de anexos.\nReenvie os ficheiros necessários.",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "Alguns anexos falharam ao transferir e não foram entregues a {{name}}.\nReenvie os ficheiros necessários.",
+      "ATTACHMENTS_LIMIT_REACHED": "Foi atingido o limite de anexos nesta ronda e alguns não foram entregues a {{name}}.\nEnvie os restantes por partes.",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alguns anexos falharam ao transferir e outros ultrapassaram o limite para {{name}}.\nReenvie-os em lotes mais pequenos.",
+      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} não tem nenhum Cindy online num computador neste momento.\nAbra e ligue o Cindy no seu computador e tente novamente.",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} ainda não escolheu um computador para este grupo.\nEscolha um computador para continuar este pedido automaticamente.",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador escolhido por {{name}} para este grupo está offline.\nColoque o Cindy online nesse computador ou escolha outro.",
       "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite abrir o projeto apenas para leitura. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele."
     }
   },

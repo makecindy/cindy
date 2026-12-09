@@ -891,6 +891,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Mudar para {{label}} e continuar",
+    "pluginSwitchUnavailable": "Este computador não está mais disponível. Tente novamente.",
     "management": {
       "note": "Gerenciando o grupo de computadores em {{device}}. As alterações são salvas nesse computador; mantenha-o online.",
       "unsupported": "A versão do Cindy no computador com este grupo ainda não oferece gerenciamento remoto. Atualize o Cindy nesse computador primeiro."
@@ -3286,8 +3288,8 @@
       },
       "social": {
         "title": "Conecte-se com Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Participe da comunidade",
+        "officialGroupLabel": "Comunidade Cindy",
+        "officialGroupDescription": "Entre no grupo oficial no Cindy",
         "xLabel": "X",
         "xDescription": "Acompanhe as novidades",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -11137,6 +11139,9 @@
           "CONTRIBUTION_REVISION_STALE": "A versão de destino mudou. Atualize e confira-a, depois prepare novamente de forma explícita.",
           "RELEASE_VERSION_CONFLICT": "Esta versão não pode substituir seu conteúdo de execução existente. Atualize a versão do plugin antes de enviar.",
           "PLUGIN_GHOST_ID_CONFLICT": "Este identificador de plugin já está em uso. Escolha outro identificador para um novo plugin ou entre com a conta de publicação original para atualizar o plugin existente.",
+          "PLUGIN_GHOST_ID_RESERVED": "Este ID de plugin é reservado. Use um ID sem o prefixo cindy- em ghost.json e reinstale o pacote atualizado.",
+          "PUBLISH_GHOST_ID_INVALID": "O ID de um novo plugin deve começar com uma letra. Altere o ID em ghost.json e reinstale o pacote atualizado.",
+          "PLUGIN_AUTHOR_UNVERIFIED": "A autoria do plugin ainda não foi verificada. Fale com um administrador antes de enviar.",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "Esta conta não pode visualizar este envio.",
           "PRECONDITION_FAILED": "Este plugin não pode ser enviado para análise no momento.",
           "PERSONAL_CONTEXT_REQUIRED": "Entre para gerenciar os plugins que você envia ao marketplace público.",
@@ -11181,7 +11186,7 @@
         "releaseSha": "SHA-256 do pacote da versão",
         "uploadedSha": "SHA-256 do pacote carregado",
         "publishPlugin": "Publicar plugin",
-        "chooseLocal": "Escolha um plugin local que você desenvolveu, confira a versão e envie-o para análise.",
+        "chooseLocal": "Escolha um plugin desenvolvido neste dispositivo, confira a versão e envie para análise da comunidade.",
         "noLocalPlugins": "Nenhum plugin instalado ainda. Primeiro, instale e use um plugin que você desenvolveu.",
         "noPublishablePlugins": "Nenhum plugin instalado está disponível para publicação. Instale e use um plugin que você desenvolveu e confira a identidade da instalação e a aprovação das permissões nos detalhes.",
         "unavailable": {
@@ -11214,7 +11219,7 @@
         "loadMoreVersions": "Carregar mais versões",
         "notSubmitted": "Não enviado para análise",
         "publishingVersion": "Versão para análise · {{version}}",
-        "refreshSummary": "Atualizar resumo de publicação",
+        "refreshSummary": "Verificar de novo",
         "versionConsumedHint": "Após um envio ser aceito para análise, seu número de versão não poderá ser reutilizado, mesmo após cancelamento ou rejeição.",
         "cancelReview": "Cancelar esta análise",
         "cancelReviewTitle": "Cancelar a análise de {{name}} {{version}}?",
@@ -13068,7 +13073,11 @@
       "collapseAllAria": "Recolher todos os arquivos",
       "fileCount_many": "{{count}} arquivos",
       "unmodifiedLines_many": "{{count}} linhas não modificadas",
-      "touchCountAria_many": "Editado {{count}} vezes"
+      "touchCountAria_many": "Editado {{count}} vezes",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "A impressão digital deste servidor ainda não foi confirmada. Conecte-se uma vez em Conexão remota, nas Configurações, e confirme a impressão digital; depois volte aqui para revisar as alterações.",
+        "SSH_PASSPHRASE_REQUIRED": "A chave deste servidor precisa da frase secreta. Conecte-se uma vez em Conexão remota, nas Configurações, e digite a frase secreta; depois volte aqui para revisar as alterações."
+      }
     },
     "subagents": {
       "running": "Em execução",
@@ -13995,7 +14004,7 @@
         "hours": "Horário de resposta",
         "ownerOnly": "Só você pode ver e alterar estas configurações."
       },
-      "migrationPending": "Parte do histórico anterior ainda está sendo enviada. Uma nova tentativa será feita automaticamente; esta conversa continua disponível.",
+      "migrationPending": "Parte do histórico anterior ainda está sincronizando e tentará novamente automaticamente.\nVocê pode continuar conversando neste grupo.",
       "memberSeparator": ", ",
       "ownerOf": "Com {{name}}",
       "elapsed": {
@@ -14171,11 +14180,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} não começou a processar dentro do prazo de espera. Esta solicitação foi encerrada.\nPeça ao proprietário do amigo para verificar se a Cindy está funcionando e se o computador está conectado à rede."
         },
+        "modelUnavailableRecovery": {
+          "assistant": "Se você enviou a solicitação, confira nas configurações do grupo o computador escolhido para o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente em um novo tópico.",
+          "buddy": "Escolha um modelo conectado e disponível nas configurações do amigo e envie sua mensagem novamente.",
+          "unknown": "Verifique qual membro ia responder e se o modelo dele está disponível. Depois, reenvie a mensagem."
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} não pode responder: o dispositivo do amigo atingiu o limite de tarefas remotas.\nPeça ao proprietário do amigo para arquivar as tarefas não utilizadas ou ao proprietário do computador remoto para aumentar o limite em Acesso remoto e compartilhamento.",
           "REMOTE_TOTAL_LIMIT": "{{name}} não pode responder: o computador remoto atingiu o limite total de tarefas remotas.\nPeça ao proprietário desse computador para liberar as tarefas não utilizadas ou aumentar o limite em Acesso remoto e compartilhamento.",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}} não conseguiu responder: o modelo atual não aceita imagens.\nEscolha um modelo compatível com imagens.",
-          "MODEL_UNAVAILABLE": "{{name}} não conseguiu responder: nenhum modelo está disponível.\nEscolha um modelo conectado e disponível nas configurações do amigo e envie sua mensagem novamente.",
+          "MODEL_UNAVAILABLE": "{{name}} não conseguiu responder: nenhum modelo está disponível.",
           "AUTH_REQUIRED": "{{name}} não conseguiu responder: a conexão do modelo precisa de autenticação.\nReconecte o provedor do modelo em Configurações e envie sua mensagem novamente.",
           "RATE_LIMITED": "{{name}} não conseguiu responder: há solicitações demais ao modelo.\nEnvie sua mensagem novamente mais tarde ou escolha outro modelo disponível.",
           "UPSTREAM_OVERLOADED": "{{name}} não conseguiu responder: o serviço do modelo está temporariamente sobrecarregado.\nTente enviar novamente mais tarde ou escolha outro modelo disponível.",
@@ -14191,15 +14205,15 @@
           "copied": "Copiado"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não pôde executar a ferramenta: a autorização do grupo expirou ou não permite esta ação. O proprietário do amigo pode repetir o pedido neste grupo.",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "Não foi possível verificar a autorização de grupo de {{name}}, por isso a ferramenta não foi executada. Tente novamente quando a conexão for restabelecida.",
-          "ATTACHMENTS_UNAVAILABLE": "Alguns anexos não foram entregues a {{name}} devido a uma falha no download ou ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "Alguns anexos não foram entregues a {{name}} devido a uma falha no download. Reenvie os anexos necessários para este pedido.",
-          "ATTACHMENTS_LIMIT_REACHED": "Alguns anexos não foram entregues a {{name}} devido ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alguns anexos não foram entregues a {{name}} devido a uma falha no download e ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, conecte seu Cindy para que o Cindy possa trabalhar por você (nenhum Cindy seu está online agora).",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, escolha um computador para este grupo para continuar a solicitação.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador que {{name}} escolheu para este grupo está offline.",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não conseguiu executar esta ação porque a permissão do grupo expirou ou não está liberada.\nPeça a quem trouxe o amigo para refazer o pedido neste grupo.",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "Não foi possível verificar a permissão do grupo para {{name}}, então a ação não foi executada.\nTente novamente quando a conexão voltar.",
+          "ATTACHMENTS_UNAVAILABLE": "Alguns anexos não chegaram a {{name}} por falha no download ou pelo limite de anexos.\nEnvie novamente os arquivos necessários.",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "Alguns anexos falharam ao baixar e não chegaram a {{name}}.\nEnvie novamente os arquivos necessários.",
+          "ATTACHMENTS_LIMIT_REACHED": "Este turno atingiu o limite de anexos e parte deles não chegou a {{name}}.\nEnvie os arquivos restantes em etapas.",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alguns anexos falharam ao baixar e outros passaram do limite para {{name}}.\nEnvie novamente em lotes menores.",
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} não tem nenhum Cindy online em um computador agora.\nAbra e conecte o Cindy no seu computador e tente novamente.",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} ainda não escolheu um computador para este grupo.\nEscolha um computador para continuar este pedido automaticamente.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador escolhido por {{name}} para este grupo está offline.\nColoque o Cindy online nesse computador ou escolha outro.",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite abrir o projeto somente para leitura. O proprietário do amigo pode trocá-lo, neste grupo, por um modelo Codex, Claude Code ou Pi no computador dele."
         }
       },
@@ -15543,7 +15557,10 @@
         "send": "Esta mensagem não foi aceita. Seu texto foi mantido abaixo.",
         "speech": "Não foi possível ler a resposta em voz alta. A resposta em texto permanece na conversa.",
         "guideOutdated": "As configurações de voz do modelo mudaram. Abra as configurações de voz e tente novamente.",
-        "speechTimeout": "Tempo esgotado para a resposta de fala"
+        "speechTimeout": "Tempo esgotado para a resposta de fala",
+        "modelUnavailable": "Nenhum modelo de voz está configurado no computador remoto. Verifique Configurações → Voz nesse computador.",
+        "unsupportedHost": "O computador remoto não oferece suporte a chamadas de voz remotas. Atualize o app nesse computador e tente novamente.",
+        "hostOffline": "O computador remoto está offline ou desconectado. Reconecte e tente novamente."
       },
       "voiceIdHint": "Insira um ID de voz disponível para esta conta do provedor.",
       "speed": "Velocidade da fala",
@@ -19828,6 +19845,9 @@
       "licenseRequired": "A conta do Google desta tarefa não tem licença para este serviço. Se for uma conta de trabalho ou escola, peça ao administrador para atribuir uma licença. Se for uma conta pessoal, atualize o Antigravity para a versão mais recente, entre de novo e tente outra vez. Você também pode trocar para outra conta nas configurações do provedor de modelos.",
       "signingIn": "O login na conta de assinatura desta tarefa está em andamento. Tente de novo quando terminar.",
       "unavailable": "A conta de assinatura atribuída a esta tarefa não pode ser usada nesta solicitação. Verifique a conta nas configurações do provedor de modelos no computador que executa a tarefa ou escolha outra origem de modelos.",
+      "providerGroupMemberPaused": "O computador atribuído a esta tarefa está pausado no grupo de computadores e não há substituto disponível. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
+      "providerGroupMemberRemoved": "O computador atribuído a esta tarefa foi removido do grupo de computadores e não há substituto disponível. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
+      "providerGroupMemberUnavailable": "O computador atribuído a esta tarefa está pausado ou não está mais disponível no grupo de computadores. Verifique as configurações do grupo de computadores ou escolha outra origem de modelos.",
       "legacy": "A conta de assinatura atribuída a esta tarefa não está disponível. Verifique o login e o uso no computador que executa a tarefa ou escolha outra origem de modelos. A conta não muda automaticamente."
     },
     "forkRecovery": {

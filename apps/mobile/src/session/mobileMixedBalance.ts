@@ -1,3 +1,4 @@
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   accountRemainingPercent,
   accountResetSoon,
@@ -5,6 +6,7 @@ import {
   earliestExpiringPerAccount,
   type BalanceAccountUsage,
   type ExpiringQuota,
+  type PluginWindowMatchOptions,
 } from '@cindy/maker-shared/mixed-balance';
 import {
   computeWeightedQuotaPool,
@@ -14,7 +16,8 @@ import {
 } from '@cindy/maker-shared/quota-pool-math';
 import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 import { nextCodexBucketStaleAtMs } from '@cindy/maker-shared/codex-usage-buckets';
-import type { PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
+import { parsePluginQuotaWindowLabel, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
+import { modelBrand } from '@cindy/model-providers/model-brand';
 import {
   MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX,
   type HostExpandedRoute,
@@ -97,18 +100,74 @@ function filterSourcesForExpanded(
   return sources.filter((source) => expanded.candidates.some((candidate) => sameSource(source, candidate)));
 }
 
+function isGoogleGeminiModel(model: { id?: string | null; displayName?: string | null }): boolean {
+  const id = model.id?.trim() ?? '';
+  if (id) {
+    const brand = modelBrand({ id });
+    if (brand) return brand.key === 'google';
+    if (/^gemini(?:-|$)/i.test(id)) return true;
+  }
+  return /\bgemini\b/i.test(model.displayName ?? '');
+}
+
+function geminiModelsFromWindows(
+  windows: readonly { label?: string | null; models?: readonly string[] }[] | null | undefined,
+): PluginQuotaModelRef[] {
+  const seen = new Set<string>();
+  const models: PluginQuotaModelRef[] = [];
+  for (const window of windows ?? []) {
+    if (!Array.isArray(window.models)) continue;
+    const geminiGroup = /\bgemini\b/i.test(parsePluginQuotaWindowLabel(window.label ?? '').groupName ?? '');
+    for (const rawId of window.models) {
+      const id = rawId.trim();
+      if (!id || seen.has(id)) continue;
+      if (!geminiGroup && !isGoogleGeminiModel({ id })) continue;
+      seen.add(id);
+      models.push({ id, displayName: id });
+    }
+  }
+  return models.length > 0 ? models : [{ id: 'gemini', displayName: 'Gemini' }];
+}
+
+function isGeminiSourceRoute(route: HostSourceRoute): boolean {
+  if (route.id === 'auto:antigravity') return true;
+  const merged = route.sources.filter((source) => !source.off && !source.sameModelsOnly);
+  return merged.length > 0
+    && merged.some((source) => isAntigravityProviderId(source.providerId))
+    && merged.every((source) => isAntigravityProviderId(source.providerId) || source.providerId === 'google');
+}
+
 export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?: (atMs: number) => void): Map<string, MobileMixedBalance> {
   const { payload, nowMs, model: defaultModel = null } = input;
   const out = new Map<string, MobileMixedBalance>();
-  const leftOfAccount = (account: BalancePoolAccount, model: PluginQuotaModelRef | null): number | null =>
-    (account.left !== undefined ? account.left : accountRemainingPercent(account.usage, nowMs, model));
+  const leftOfAccount = (
+    account: BalancePoolAccount,
+    model: PluginQuotaModelRef | null,
+    matchOptions?: PluginWindowMatchOptions,
+  ): number | null =>
+    (account.left !== undefined ? account.left : accountRemainingPercent(account.usage, nowMs, model, matchOptions));
 
   const providerCell = (
     deviceId: string | null,
     providerId: string,
     picked?: ReadonlyMap<string, boolean>,
     model: PluginQuotaModelRef | null = defaultModel,
+    geminiFallback = false,
   ): Cell => {
+    const knownMultiPool = isAntigravityProviderId(providerId);
+    const matchOptions: PluginWindowMatchOptions | undefined = knownMultiPool
+      ? { strictModelMatch: true, knownMultiPool: true }
+      : undefined;
+    const resolveAccountModel = (account: BalancePoolAccount): { model: PluginQuotaModelRef | null; left: number | null } => {
+      const directLeft = leftOfAccount(account, model, matchOptions);
+      if (directLeft !== null || !geminiFallback) return { model, left: directLeft };
+      let tightest: { model: PluginQuotaModelRef; left: number } | null = null;
+      for (const fallbackModel of geminiModelsFromWindows(account.usage?.plugin?.windows)) {
+        const left = leftOfAccount(account, fallbackModel, matchOptions);
+        if (left !== null && (!tightest || left < tightest.left)) tightest = { model: fallbackModel, left };
+      }
+      return tightest ? { model: tightest.model, left: tightest.left } : { model, left: null };
+    };
     const fallback = (): number | null => {
       const modelId = model?.id ?? undefined;
       if (!picked) return input.routeLeftOf(deviceId, providerId, undefined, modelId);
@@ -160,8 +219,9 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
       const name = account.identity?.trim() || input.accountName(index + 1);
       const off = !single && (!!account.paused || picked?.get(account.id ?? '') === true);
       const key = account.accountKey ?? `${deviceId ?? ''}\u0000${providerId}\u0000${account.id ?? index}`;
-      const soon = off ? null : accountResetSoon(account.usage, nowMs, model, onRefreshAt);
-      const bucketKey = quotaUsageBucketKey(account.usage, model, nowMs);
+      const resolved = resolveAccountModel(account);
+      const soon = off ? null : accountResetSoon(account.usage, nowMs, resolved.model, onRefreshAt, matchOptions);
+      const bucketKey = quotaUsageBucketKey(account.usage, resolved.model, nowMs, matchOptions);
       const memberInput: QuotaPoolMemberInput = {
         id: `${deviceId ?? ''}\u0000${providerId}\u0000${account.id ?? index}`,
         dedupeKey: bucketKey ? JSON.stringify([key, bucketKey]) : key,
@@ -171,10 +231,10 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
         usage: account.usage ?? null,
         remainingPercent: account.left !== undefined ? account.left : undefined,
         capacity: account.capacity ?? null,
-        model,
+        model: resolved.model,
         off,
       };
-      return { key, name, off, left: leftOfAccount(account, model), soon, memberInput };
+      return { key, name, off, left: resolved.left, soon, memberInput };
     });
     const rowMembers = rows.map((row) => row.memberInput);
     const weighted = computeWeightedQuotaPool(rowMembers, nowMs);
@@ -192,6 +252,7 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
     model: PluginQuotaModelRef | null,
     expanded?: HostExpandedRoute,
     children: readonly HostExpandedRoute[] = [],
+    geminiProvider = false,
   ): { members: MixedBalanceMember[]; expiring: ExpiringQuota[]; poolMembers: QuotaPoolMemberInput[] } => {
     const cells = new Map<string, { deviceId: string | null; providerId: string; sources: HostSourceRoute['sources']; picked: Map<string, boolean> }>();
     for (const source of sources) {
@@ -209,8 +270,8 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
       const inCell = (candidate: HostExpandedRoute['candidates'][number]) => !candidate.off
         && (candidate.agentDeviceId ?? null) === cell.deviceId && candidate.providerId === cell.providerId
         && (cell.picked.size === 0 || (candidate.accountId && cell.picked.has(candidate.accountId)));
-      const readModel = (ref: PluginQuotaModelRef | null) => providerCell(
-        cell.deviceId, cell.providerId, cell.picked.size > 0 ? cell.picked : undefined, ref,
+      const readModel = (ref: PluginQuotaModelRef | null, geminiFallback = false) => providerCell(
+        cell.deviceId, cell.providerId, cell.picked.size > 0 ? cell.picked : undefined, ref, geminiFallback,
       );
       const name = input.memberName(cell.deviceId, cell.providerId);
       if (cell.sources[0]?.sameModelsOnly) {
@@ -224,6 +285,30 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
         let tightestMembers: QuotaPoolMemberInput[] = [];
         for (const ref of models.values()) {
           const read = readModel(ref);
+          if (read.left !== null && (left === null || read.left < left)) {
+            left = read.left;
+            tightestMembers = read.poolMembers;
+          }
+          if (!off) expiring.push(...read.expiring);
+        }
+        if (!off) {
+          if (tightestMembers.length > 0) poolMembers.push(...tightestMembers);
+          else if (left !== null) poolMembers.push({ id: key, dedupeKey: key, name, family: cell.providerId, remainingPercent: left });
+        }
+        return { key, name, left, off };
+      }
+      if (!expanded && !model && geminiProvider && isAntigravityProviderId(cell.providerId)) {
+        const models = new Map<string, PluginQuotaModelRef>();
+        for (const child of children) {
+          for (const candidate of child.candidates.filter((item) => inCell(item) && isGoogleGeminiModel({ id: item.model, displayName: child.name }))) {
+            models.set(candidate.model, { id: candidate.model, displayName: child.name });
+          }
+        }
+        if (models.size === 0) models.set('gemini', { id: 'gemini', displayName: 'Gemini' });
+        let left: number | null = null;
+        let tightestMembers: QuotaPoolMemberInput[] = [];
+        for (const ref of models.values()) {
+          const read = readModel(ref, true);
           if (read.left !== null && (left === null || read.left < left)) {
             left = read.left;
             tightestMembers = read.poolMembers;
@@ -273,7 +358,9 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
   for (const route of sourceRoutes) {
     const children = (payload?.expandedRoutes ?? []).filter((item) => item.parent.id === route.id);
     const expanded = children.find((item) => item.id === input.expandedRouteId);
-    const { members, expiring, poolMembers } = computeMembers(route.sources, defaultModel, expanded, children.filter((item) => !item.hidden));
+    const { members, expiring, poolMembers } = computeMembers(
+      route.sources, defaultModel, expanded, children.filter((item) => !item.hidden), isGeminiSourceRoute(route),
+    );
     const balance = settle(mixedBalanceKeyOfSourceRoute(route.id), route.name, members, expiring, poolMembers);
     if (balance) bySourceRoute.set(route.id, { balance, poolMembers });
   }
@@ -341,7 +428,10 @@ export function buildMobileMixedBalances(input: MixedBalanceInput, onRefreshAt?:
       ? accounts.filter((account) => !!account.id && picked.has(account.id)).length
       : accounts.length;
     if (matchedCount < 2) continue;
-    const read = providerCell(null, providerId, picked, defaultModel);
+    const geminiStandalone = !defaultModel && isAntigravityProviderId(providerId)
+      ? providerCell(null, providerId, picked, { id: 'gemini', displayName: 'Gemini' }, true)
+      : null;
+    const read = geminiStandalone ?? providerCell(null, providerId, picked, defaultModel);
     settle(mixedBalanceKeyOfProvider(providerId), input.memberName(null, providerId), read.accounts, read.expiring, read.poolMembers);
   }
   return out;
@@ -385,21 +475,40 @@ export function buildMobileMixedBalanceSnapshot(input: MixedBalanceInput) {
 export function routeQuotaProbes(
   payload: HostModelGroupsPayload | null | undefined,
   readable: (deviceId: string | null, providerId: string) => boolean,
+  expandedRouteId?: string,
 ): string[] {
   const probes = new Set<string>();
   const userRoutes = payload?.userRoutes ?? [];
   for (const route of (payload?.sourceRoutes ?? []).filter((item) => !item.hidden)) {
+    const geminiRoute = isGeminiSourceRoute(route);
     const unreadable = route.sources.filter((source) => !source.off && !readable(source.agentDeviceId ?? null, source.providerId));
-    const children = (payload?.expandedRoutes ?? []).filter((child) => !child.hidden && child.parent.id === route.id);
-    const needsOf = (child: HostExpandedRoute) => unreadable.flatMap((source) =>
-      child.candidates.filter((member) => !member.off && sameSource(source, member)).map((member) =>
-        routeQuotaReadingKey(source.agentDeviceId ?? null, source.providerId, source.accountId, source.sameModelsOnly ? member.model : undefined),
-      ));
+    const rawChildren = (payload?.expandedRoutes ?? []).filter((child) => !child.hidden && child.parent.id === route.id);
+    const children = geminiRoute
+      ? [
+          ...rawChildren.filter((child) => child.candidates.some((member) => isGoogleGeminiModel({ id: member.model, displayName: child.name }))),
+          ...rawChildren.filter((child) => !child.candidates.some((member) => isGoogleGeminiModel({ id: member.model, displayName: child.name }))),
+        ]
+      : rawChildren;
     const referenced = new Set(userRoutes.flatMap((userRoute) => userRoute.candidates.flatMap((candidate) => {
       if (candidate.off || candidate.mergedRouteId !== route.id) return [];
       const child = expandedForCandidate(children, candidate);
       return child ? [child] : [];
     })));
+    const needsOf = (child: HostExpandedRoute) => unreadable.flatMap((source) => {
+      const geminiScoped = geminiRoute && !source.sameModelsOnly && isAntigravityProviderId(source.providerId);
+      return child.candidates
+        .filter((member) => !member.off && sameSource(source, member)
+          && (!geminiScoped || child.id === expandedRouteId || referenced.has(child)
+            || isGoogleGeminiModel({ id: member.model, displayName: child.name })))
+        .map((member) =>
+          routeQuotaReadingKey(
+            source.agentDeviceId ?? null,
+            source.providerId,
+            source.accountId,
+            source.sameModelsOnly || geminiScoped ? member.model : undefined,
+          ),
+        );
+    });
     const needsByChild = new Map(children.map((child) => [child, needsOf(child)]));
     const wanted = new Set([...needsByChild.values()].flat());
     for (const child of [...referenced, ...children]) {

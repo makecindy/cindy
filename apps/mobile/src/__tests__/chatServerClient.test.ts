@@ -484,7 +484,7 @@ describe('group list activity', () => {
       expect(display).toMatchObject({
         timestamp: Date.parse(joined.createdAt), lastReplyAt: Date.parse(reply.createdAt),
       });
-      expect(resolveRemoteText(display.preview!, 'zh-CN')).toBe('Taylor加入了群聊');
+      expect(resolveRemoteText(display.preview!, 'zh-CN')).toBe('Taylor 加入了群聊');
     }
     const later = { ...message(22), createdAt: '2026-10-12T12:00:00Z' };
     const afterJoin = chatRoomRow(room(), { ...value, messages: [reply, joined, later] }).item.display;
@@ -723,7 +723,7 @@ describe('direct Chat Server client', () => {
       expect(view.messages[0]).toMatchObject({ kind: 'message', authorKind: 'user' });
       expect(view.messages[0].runtimeFailureCode).toBeUndefined();
     } else {
-      expect(view.messages[0]).toMatchObject({ kind: 'notice', authorKind: 'system', authorName: 'Bot', runtimeFailureCode: 'AUTH_REQUIRED', content: '' });
+      expect(view.messages[0]).toMatchObject({ kind: 'notice', authorKind: 'system', authorBotId: null, authorName: 'Bot', runtimeFailureCode: 'AUTH_REQUIRED', content: '' });
       expect(JSON.stringify(view.messages)).not.toContain('cindy-runtime-error:');
       expect(chatRoomRow(room(), { ...snapshot(), messages: [source] }, id(11)).item.display.preview).not.toContain('cindy-runtime-error:');
     }

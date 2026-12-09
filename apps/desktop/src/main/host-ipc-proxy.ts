@@ -90,6 +90,7 @@ const GROUP_SCHEDULE_CHANNELS = new Set([
 ]);
 
 const HOST_STOPPING = 'host_stopping';
+const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
 
 export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   const doFetch = deps.fetch ?? fetch;
@@ -356,7 +357,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     }
     const fingerprint = hostIpcFingerprint(entry);
     document?.signal.throwIfAborted();
-    if (offered.get(entry.channel) !== fingerprint || mismatched.has(entry.channel)) throw unsupported(entry);
+    if (offered.get(entry.channel) !== fingerprint || mismatched.has(entry.channel)) {
+      if (entry.channel === STARTUP_AUTO_RESUME_SUMMARY) return { mode: 'disabled', count: 0 };
+      throw unsupported(entry);
+    }
     let wireEnd = args.length;
     while (wireEnd > 0 && args[wireEnd - 1] === undefined) wireEnd -= 1;
     let trimmed = wireEnd === args.length ? args : args.slice(0, wireEnd);

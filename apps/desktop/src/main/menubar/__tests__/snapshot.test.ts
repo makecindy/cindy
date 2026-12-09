@@ -1640,6 +1640,51 @@ describe('buildMenubarView routing tree', () => {
     if (expected === null) expect(nodes[remoteId].cell.resetsAtMs).toBeUndefined();
   });
 
+  it('scopes manually created Antigravity smart providers and placeholder Gemini display names to Gemini', () => {
+    const providerId = 'acp-plugin:cindy-antigravity-acp:agy';
+    const parent = { id: 'custom:gemini-team', name: 'Team Gemini' };
+    const sources = [{ providerId }, { providerId, agentDeviceId: 'mini' }];
+    const placeholderGemini = 'MODEL_PLACEHOLDER_M37';
+    const routes = menubarRouteInputs({
+      sourceRoutes: [{ ...parent, sources, strategy: 'expiring' }],
+      routes: [
+        {
+          id: 'custom:gemini-team:gemini',
+          name: 'Gemini 3.1 Pro',
+          parent,
+          strategy: 'expiring',
+          candidates: sources.map((source) => ({ ...source, agentKind: 'acp', model: placeholderGemini })),
+        },
+        {
+          id: 'custom:gemini-team:claude',
+          name: 'Claude Opus 4.6',
+          parent,
+          strategy: 'expiring',
+          candidates: sources.map((source) => ({ ...source, agentKind: 'acp', model: fable.id })),
+        },
+      ],
+    }, {
+      providers: [],
+      pluginEngines: [],
+      modelName: (id) => (id === placeholderGemini ? 'Gemini 3.1 Pro' : null),
+    });
+    const accounts = sources.map(({ agentDeviceId }, index) => {
+      const account = pluginEngineSource({ key: 'cindy-antigravity-acp:agy', name: 'Google Gemini', providerId }, {
+        updatedAt: NOW,
+        windows: [
+          { label: 'Gemini Models · weekly', models: [placeholderGemini], remainingPercent: index ? 90 : 70, resetsAt: NOW + 4 * DAY, windowMinutes: 10080 },
+          { label: 'Claude and GPT models · weekly', models: [fable.id], remainingPercent: 0, resetsAt: NOW + 2 * DAY, windowMinutes: 10080 },
+        ],
+      }, NOW, agentDeviceId);
+      return agentDeviceId
+        ? { ...account, id: 'remote:mini:' + providerId, device: { id: agentDeviceId, name: 'Mac mini' } }
+        : account;
+    });
+    const nodes = routed(accounts, routes).routing!.nodes;
+    expect(nodes['m:custom:gemini-team'].cell.value).toBe('80');
+    expect(nodes['m:custom:gemini-team'].childIds.map((id) => nodes[id].cell.value)).toEqual(['70', '90']);
+  });
+
   it('counts an engine that lends same-named models for those models only, and leaves its own tube beside the provider', () => {
     const providerId = 'acp-plugin:antigravity:agy';
     const engine: MenubarSubscriptionInput = { ...codex(providerId, 0), providerId, family: 'plugin', brand: 'Google Gemini', windows: [

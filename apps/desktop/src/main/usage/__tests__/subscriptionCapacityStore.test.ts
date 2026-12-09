@@ -252,6 +252,25 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
       .toMatchObject([{ poolKey: CAPACITY_WEEKLY_POOL_KEY, status: 'ready', fullUsd: 75 }]);
   });
 
+  it('rejects cross-pool Antigravity capacity attribution when only a lone non-matching named pool is live', () => {
+    const store = new SubscriptionCapacityStore(() => path.join(tmpDir, 'lone-claude-agy-pool.json'), 0);
+    const now = Date.UTC(2026, 11, 2, 12);
+    const claudeWindow = { label: 'Claude Models · Weekly', remainingPercent: 100, resetsAt: now + 7 * 86_400_000 };
+    observePluginEngineCapacityQuota('antigravity:agy', 'default', { updatedAt: now, windows: [claudeWindow] }, now, store);
+    expect(recordSubscriptionCapacityTurn({
+      sessionId: 'capacity-agy-gemini', agentKind: 'acp', providerId: pluginEngineProviderId('antigravity:agy'),
+      model: 'gemini-flash', billingRoute: 'subscription', atMs: now + 1_000,
+      money: { amount: 15, currency: 'USD', kind: 'actual-cost', approximate: false },
+      tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    }, store)).toBe(false);
+    expect(recordSubscriptionCapacityTurn({
+      sessionId: 'capacity-agy-claude', agentKind: 'acp', providerId: pluginEngineProviderId('antigravity:agy'),
+      model: 'claude-opus-4-6', billingRoute: 'subscription', atMs: now + 1_500,
+      money: { amount: 15, currency: 'USD', kind: 'actual-cost', approximate: false },
+      tokens: { inputTokens: 90_000, outputTokens: 10_000, cacheReadTokens: 0, cacheCreateTokens: 0 },
+    }, store)).toBe(true);
+  });
+
   it('does not attribute a second engine or expose a legacy coding-plan pool keyed only by provider', () => {
     const fileFor = () => path.join(tmpDir, 'unverified-provider.json');
     const store = new SubscriptionCapacityStore(fileFor, 0);

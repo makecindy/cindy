@@ -81,7 +81,7 @@ export class McpAppViewSlots {
   }
 
   async control(owner: unknown, caller: string, peer: string, input: Record<string, unknown>,
-    send: (allocated?: (limit?: WindowLimit) => void) => Promise<unknown>, linkEpoch = 0, watchClose?: (closed: () => void) => () => void): Promise<unknown> {
+    send: (allocated?: (limit?: WindowLimit) => void) => Promise<unknown>, linkEpoch = 0, onWait?: (cancel: () => void) => () => void): Promise<unknown> {
     const { op, openId } = input;
     if (typeof openId !== 'string') return op === 'wait-for-view-slot' ? false : send();
     const id = JSON.stringify([caller, openId]);
@@ -94,7 +94,7 @@ export class McpAppViewSlots {
     }
     if (op === 'wait-for-view-slot') {
       if (previous?.refusedAt === undefined) return false;
-      const unwatch = watchClose?.(() => {
+      const unwatch = previous.granted ? undefined : onWait?.(() => {
         if (!previous.granted) this.cancel(id, previous);
       });
       try { return await previous.ready; }
