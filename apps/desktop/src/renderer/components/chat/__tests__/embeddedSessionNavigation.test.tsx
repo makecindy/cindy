@@ -174,7 +174,7 @@ describe('sidebar-embedded session navigation boundary', () => {
     } else {
       expect(mocks.pinSessionOrigin).not.toHaveBeenCalled();
     }
-    expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('task-a', remote ? { id: 'task-a' } : null, { remote });
+    expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('task-a', expect.objectContaining({ id: 'task-a' }), { remote });
   });
 
   it('keeps same-device qualified receipts local and preserves embedded navigation boundaries', async () => {
@@ -542,7 +542,11 @@ describe('sidebar-embedded session navigation boundary', () => {
     );
 
     fireEvent.click(screen.getByRole('button'));
-    expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('session-target', null, { remote: false });
+    await waitFor(() =>
+      expect(mocks.resolveSessionRoute).toHaveBeenCalledWith(
+        'session-target', expect.objectContaining({ id: 'session-target' }), { remote: false },
+      ),
+    );
     view.unmount();
 
     await act(async () => {
@@ -813,11 +817,14 @@ describe('sidebar-embedded session navigation boundary', () => {
     expect(source).toContain('[navigationMode, sessionId],');
   });
 
-  it('keeps route-owner session links interactive', async () => {
+  it('opens a local task in the current window using the validated session', async () => {
     render(<SessionLinkChip href="xdt-maker://session/session-d" label="Session D" />);
     fireEvent.click(screen.getByRole('button'));
 
-    await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('session-d', null, { remote: false }));
+    await waitFor(() => expect(mocks.resolveSessionRoute).toHaveBeenCalledWith(
+      'session-d', expect.objectContaining({ id: 'session-d' }), { remote: false },
+    ));
+    expect(mocks.getSession).toHaveBeenCalledExactlyOnceWith('session-d');
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-d', undefined);
   });
 
@@ -840,7 +847,9 @@ describe('sidebar-embedded session navigation boundary', () => {
 
     fireEvent.click(screen.getByRole('button'));
     await waitFor(() =>
-      expect(mocks.resolveSessionRoute).toHaveBeenCalledWith('session-message', null, { remote: false }),
+      expect(mocks.resolveSessionRoute).toHaveBeenCalledWith(
+        'session-message', expect.objectContaining({ id: 'session-message' }), { remote: false },
+      ),
     );
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/session-message', {
       state: {
@@ -954,4 +963,36 @@ it.each(['link', 'fallback'] as const)('opens the original task from an inert ca
   mocks.navigate.mockClear();
   fireEvent.click(element);
   expect(mocks.navigate).not.toHaveBeenCalled();
+});
+
+it.each(['deleted', 'not-found'] as const)('blocks navigating to a %s local task from card and chat links', async (reason) => {
+  mocks.navigate.mockClear();
+  mocks.openSessionInNewWindow.mockClear();
+  mocks.resolveSessionRoute.mockClear();
+  mocks.error.mockClear();
+  mocks.getSession.mockImplementation(async (id: string) => {
+    if (reason === 'deleted') return { id, title: '', status: 'deleted' };
+    throw new Error('[NOT_FOUND] Session 不存在');
+  });
+
+  const element = document.createElement('button');
+  element.dataset.ghostAction = 'pr:open-task';
+  element.dataset.ghostSessionLink = 'cindy://session/deleted-task';
+  const cardView = render(<GhostCardSessionLink element={element} />);
+  fireEvent.click(element);
+  await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('ccAgent.jumpSession.notFound'));
+  expect(mocks.error).toHaveBeenCalledTimes(1);
+  expect(mocks.navigate).not.toHaveBeenCalled();
+  expect(mocks.resolveSessionRoute).not.toHaveBeenCalled();
+  expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
+  cardView.unmount();
+
+  mocks.error.mockClear();
+  const chipView = render(<SessionLinkChip href="cindy://session/deleted-task" label="Deleted task" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Deleted task' }), { shiftKey: true });
+  await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('ccAgent.jumpSession.notFound'));
+  expect(mocks.error).toHaveBeenCalledTimes(1);
+  expect(mocks.navigate).not.toHaveBeenCalled();
+  expect(mocks.openSessionInNewWindow).not.toHaveBeenCalled();
+  chipView.unmount();
 });
