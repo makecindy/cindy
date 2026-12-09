@@ -164,7 +164,6 @@ import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
 import { readProviderGroup } from '../provider-group/store.js';
 import { readModelGroupSessionBinding } from '../model-groups/sessionBindings.js';
-import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { verifiedPluginGroupMember } from '../provider-group/pluginGroupSessionEligibility.js';
 import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import { createSubscriptionFastPolicy } from './subscription-fast-policy.js';
