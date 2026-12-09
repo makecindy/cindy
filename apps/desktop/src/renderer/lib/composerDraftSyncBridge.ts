@@ -371,6 +371,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
   }
 
+  function retireConfirmedRemoteText(key: string, plain: string, richKey: string, supersedesPending = false): boolean {
+    const dirty = dirtyRemoteTextByKey.get(key);
+    return (supersedesPending || (dirty?.plain === plain && dirty.richKey === richKey)) &&
+      dirtyRemoteTextByKey.delete(key);
+  }
+
   function targetRemoteDeviceId(target: DraftSyncTarget): string | undefined {
     return target.kind === 'remote' ? target.deviceId : undefined;
   }
@@ -469,7 +475,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         (plain !== (synced?.plain ?? '') ||
           richKey !== (synced?.richKey ?? 'null') ||
           inFlightTextByKey.has(key)));
-    return { plain, richKey, pending };
+    return { plain, richKey, pending, hasPendingLocalTextTimer };
   }
 
   function applyRecord(
@@ -510,12 +516,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       targetDeviceId: remoteDeviceId,
     };
 
+    let retiredRemoteText = false;
     if (syncText) {
       const nextDoc = docFromDraftRecord(record);
       const nextRichKey = JSON.stringify(nextDoc ?? null);
       rememberSyncedText(revKey, record.revision, record.text, nextRichKey);
-      if (!localText.pending || (localText.plain === record.text && localText.richKey === nextRichKey)) {
+      const matchesLocalText = localText.plain === record.text && localText.richKey === nextRichKey;
+      if (!localText.pending || matchesLocalText) {
         update.text = nextDoc;
+        if (remoteDeviceId && matchesLocalText) {
+          retiredRemoteText = retireConfirmedRemoteText(
+            key, record.text, nextRichKey, localText.hasPendingLocalTextTimer,
+          );
+        }
       } else {
         update.op = 'addAttachment';
       }
@@ -526,7 +539,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       remoteDeviceId &&
       update.text !== undefined &&
       !dirtyRemoteTextByKey.has(key) &&
-      (!attachmentEvent || localText.richKey !== JSON.stringify(update.text))
+      (retiredRemoteText || !attachmentEvent || localText.richKey !== JSON.stringify(update.text))
     ) {
       persistRemoteSnapshot(key, localKey, remoteDeviceId, record.sessionKey, update.text, record.updatedAt);
     }
@@ -757,8 +770,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (!confirmedEmpty && (!response.draft || response.draft.revision < response.revision)) return;
     }
 
-    const latest = dirtyRemoteTextByKey.get(key);
-    if (latest?.plain === plain && latest.richKey === richKey) dirtyRemoteTextByKey.delete(key);
+    retireConfirmedRemoteText(key, plain, richKey);
 
     if (!stale && !response.applied && response.draft) {
       applyRecord(response.draft, 'setText', deviceId);
@@ -1202,7 +1214,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (
           !cleared ||
           !isOwnerGenerationCurrent(ownerAtStart, generation) ||
-          !isClearEpochCurrent(key, clearEpochAtStart)
+          !isClearEpochCurrent(key, clearEpochAtStart) ||
+          !dirtyRemoteTextByKey.has(key)
         ) {
           return;
         }
@@ -1465,7 +1478,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const baseRevision = lastRevisionByKey.get(revKey);
     const clearedAt = Date.now();
     bumpClearEpoch(key);
-    if (target.kind === 'local') syncedTextByHostKey.delete(revKey);
+    syncedTextByHostKey.delete(revKey);
     syncedAttachmentIdsByKey.delete(key);
     dirtyRemoteTextByKey.delete(key);
     queuedLocalTextByKey.delete(key);
