@@ -77,6 +77,7 @@ vi.mock('@/theme', () => {
 });
 
 import { PiSubagentControlSheet } from '@/session/PiSubagentControlSheet';
+import { SubagentConversation } from '@/session/SubagentConversation';
 
 const run = {
   id: 'run-1', provider: 'pi', parentSessionId: 'parent', logicalAgentId: 'task-1',
@@ -100,6 +101,28 @@ beforeEach(() => {
     ? { supported: true, run } : { ok: true, controlled: 1 });
 });
 afterEach(() => { act(() => root.unmount()); vi.restoreAllMocks(); });
+
+it('keeps control requests collapsed and shows their contents on demand', async () => {
+  await act(async () => root.render(<SubagentConversation entries={[
+    { id: 'request', sequence: 1, role: 'parent', content: 'inspect again', occurredAt: 1, controlAction: 'steer', systemEvent: { kind: 'control-message-requested' } },
+    { id: 'user', sequence: 2, role: 'parent', content: 'inspect again', occurredAt: 2 },
+    { id: 'failure', sequence: 3, role: 'system', content: 'delivery failed', occurredAt: 3, systemEvent: { kind: 'control-error' } },
+    { id: 'retry', sequence: 4, role: 'parent', content: 'inspect again', occurredAt: 4, controlAction: 'follow_up', systemEvent: { kind: 'control-message-requested' } },
+    { id: 'refused', sequence: 5, role: 'system', content: 'PI rejected a child command.', occurredAt: 5, systemEvent: { kind: 'command-refused' } },
+    { id: 'resumed', sequence: 6, role: 'parent', content: 'resumed task', occurredAt: 6 },
+  ]} />));
+  expect(host.textContent?.match(/inspect again/g)).toHaveLength(1);
+  expect(host.textContent).toContain('delivery failed');
+  const body = host.textContent!;
+  expect(body.indexOf('requestRecorded')).toBeLessThan(body.indexOf('inspect again'));
+  expect(body.indexOf('inspect again')).toBeLessThan(body.indexOf('delivery failed'));
+  expect(body.indexOf('delivery failed')).toBeLessThan(body.lastIndexOf('requestRecorded'));
+  expect(body.lastIndexOf('requestRecorded')).toBeLessThan(body.indexOf('message.piSubagentControl.commandRefused'));
+  expect(body.indexOf('message.piSubagentControl.commandRefused')).toBeLessThan(body.indexOf('resumed task'));
+  expect(host.textContent).toContain('message.piSubagentControl.requestRecorded');
+  await act(async () => host.querySelector('button')!.click());
+  expect(host.textContent?.match(/inspect again/g)).toHaveLength(2);
+});
 
 it('shows Codex tool progress as read-only activity', async () => {
   state.invoke.mockResolvedValue({ supported: true, run: {

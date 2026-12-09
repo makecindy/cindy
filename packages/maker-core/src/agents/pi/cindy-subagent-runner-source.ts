@@ -552,6 +552,13 @@ function main() {
       state.lastControlSeq = control.seq;
     }
     const complete = function (outcome) {
+      if (!outcome.accepted && (control.action === 'steer' || control.action === 'follow_up')) {
+        safeAppendTranscript(state, {
+          type: 'cindy.subagent.control_error', at: Date.now(),
+          ...(typeof control.childId === 'string' ? { childId: control.childId } : {}),
+          message: 'Control request rejected: ' + String(outcome.reason || 'unknown'),
+        });
+      }
       if (requestId) {
         state.processedControlIds.set(requestId, outcome);
         while (state.processedControlIds.size > MAX_PROCESSED_CONTROL_IDS) {

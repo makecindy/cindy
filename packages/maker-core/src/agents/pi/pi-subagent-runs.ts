@@ -1288,10 +1288,11 @@ function transcriptEntry(
       : {};
     childId = typeof control.childId === 'string' ? control.childId : undefined;
     action = controlAction(control.action);
-    const message = typeof control.message === 'string' ? control.message.trim() : '';
-    if (message) {
+    const message = typeof control.message === 'string' ? control.message : '';
+    if (message.trim()) {
       role = 'parent';
       content = message;
+      systemEvent = { kind: 'control-message-requested' };
     } else {
       role = 'system';
       if (action === 'stop') {
@@ -1307,7 +1308,9 @@ function transcriptEntry(
   } else if (record.type === 'cindy.subagent.stdout') {
     content = typeof record.line === 'string' ? record.line : '';
   } else if (record.type === 'cindy.subagent.control_error') {
+    childId = typeof record.childId === 'string' ? record.childId : undefined;
     content = typeof record.message === 'string' ? record.message : '';
+    systemEvent = { kind: 'control-error' };
   } else if (record.type === 'cindy.subagent.transcript_truncated') {
     content = 'Transcript storage limit reached.';
     systemEvent = { kind: 'transcript-truncated' };
@@ -1349,6 +1352,7 @@ function transcriptEntry(
     } else if (event.type === 'response' && event.success === false) {
       if (typeof event.error === 'string' && event.error) {
         content = event.error;
+        systemEvent = { kind: 'control-error' };
       } else {
         content = 'PI rejected a child command.';
         systemEvent = { kind: 'command-refused' };

@@ -46,6 +46,19 @@ export function ConversationStream({
             />
           );
         }
+        if (item.kind === 'system-event') {
+          const entry = item.entry;
+          return entry.systemEvent?.kind === 'control-message-requested' ? (
+            <details key={item.id} className="text-12 text-[var(--text-secondary)]">
+              <summary className="cursor-pointer">{t('rightSidebar.subagents.systemEvents.control-requested')} {entry.controlAction ? t(`rightSidebar.subagents.controlBadges.${entry.controlAction}`) : null}</summary>
+              <p className="select-text whitespace-pre-wrap break-words">{entry.content}</p>
+            </details>
+          ) : (
+            <p key={item.id} className="select-text whitespace-pre-wrap break-words text-12 text-[var(--error-fg)]">
+              {entry.systemEvent?.kind === 'command-refused' ? t('rightSidebar.subagents.systemEvents.command-refused') : entry.content}
+            </p>
+          );
+        }
         if (item.kind === 'parent') {
           return (
             <div key={item.id}>

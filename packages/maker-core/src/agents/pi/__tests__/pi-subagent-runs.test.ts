@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildSubagentConversation } from '@cindy/maker-shared/subagent-conversation';
 
 import {
   canHostControlPiSubagentRun,
@@ -2845,6 +2846,7 @@ describe('PI durable subagent run store', () => {
       supported: true,
       entries: [expect.objectContaining({
         role: 'parent',
+        systemEvent: { kind: 'control-message-requested' },
         content: 'check b too',
         controlAction: 'steer',
       })],
@@ -2854,6 +2856,46 @@ describe('PI durable subagent run store', () => {
       supported: false,
       entries: [],
     });
+  });
+
+  it('preserves ambiguous historical controls and user events across byte-offset pages', async () => {
+    const root = await makeRoot();
+    const runId = '123e4567-e89b-42d3-a456-426614174004';
+    await writeStatus(root, status(runId));
+    const transcript = [
+      { type: 'cindy.subagent.child_event', at: 99, childId: 'child-1', event: {
+        type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: '初始任务' }] },
+      } },
+      { type: 'cindy.subagent.control', at: 100, control: { action: 'steer', childId: 'child-1', message: '再检查' } },
+      { type: 'cindy.subagent.control_error', at: 101, message: 'delivery failed' },
+      { type: 'cindy.subagent.control', at: 102, control: { action: 'steer', childId: 'child-1', message: '再检查' } },
+      { type: 'cindy.subagent.child_event', at: 103, childId: 'child-1', event: {
+        type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: '再检查' }] },
+      } },
+      { type: 'cindy.subagent.control', at: 104, control: { action: 'follow_up', childId: 'child-1', message: ' 继续\n' } },
+      { type: 'cindy.subagent.child_event', at: 105, childId: 'child-1', event: {
+        type: 'response', command: 'follow_up', success: false, error: 'not delivered',
+      } },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n';
+    await writeFile(path.join(root, runId, 'transcript.jsonl'), transcript);
+
+    const entries = [];
+    let cursor: string | undefined;
+    do {
+      const page = await readPiSubagentTranscriptPage(root, runId, { cursor, limit: 1 });
+      entries.push(...page.entries);
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(entries.map((entry) => [entry.role, entry.content, entry.controlAction])).toEqual([
+      ['parent', '初始任务', undefined],
+      ['parent', '再检查', 'steer'],
+      ['system', 'delivery failed', undefined],
+      ['parent', '再检查', 'steer'],
+      ['parent', '再检查', undefined],
+      ['parent', ' 继续\n', 'follow_up'],
+      ['system', 'not delivered', undefined],
+    ]);
+    expect(new Set(entries.map((entry) => entry.id)).size).toBe(7);
   });
 
   it('normalizes tool frames into paired card data instead of raw event JSON', async () => {
@@ -2934,6 +2976,7 @@ describe('PI durable subagent run store', () => {
       expect.objectContaining({ role: 'system', controlAction: 'stop' }),
       expect.objectContaining({
         role: 'parent',
+        systemEvent: { kind: 'control-message-requested' },
         controlAction: 'follow_up',
         content: 'also run tests',
       }),
@@ -2967,7 +3010,7 @@ describe('PI durable subagent run store', () => {
       'transcript-truncated',
       'turn-ended',
       'command-refused',
-      undefined,
+      'control-error',
       undefined,
     ]);
     for (const entry of page.entries) {
@@ -3033,6 +3076,46 @@ describe('PI durable subagent run store', () => {
     await appendFile(path.join(root, second, 'transcript.jsonl'), line(210, 'gen two more'));
     const tail = await readPiSubagentTranscriptPage(root, [first, second], { cursor: page.tailCursor });
     expect(tail.entries.map((entry) => entry.content)).toEqual(['gen two more']);
+  });
+
+  it('preserves independent user inputs in every resumed generation across pages', async () => {
+    const root = await makeRoot();
+    const generations = [
+      '123e4567-e89b-42d3-a456-426614174070',
+      '123e4567-e89b-42d3-a456-426614174071',
+      '123e4567-e89b-42d3-a456-426614174072',
+    ];
+    for (const [index, generation] of generations.entries()) {
+      await writeStatus(root, status(generation));
+      const lines = [
+        { type: 'cindy.subagent.child_event', at: 100, childId: 'child-1', event: {
+          type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: `任务 ${index}` }] },
+        } },
+        { type: 'cindy.subagent.control', at: 101, control: { action: 'steer', childId: 'child-1', message: '继续' } },
+        { type: 'cindy.subagent.child_event', at: 102, childId: 'child-1', event: {
+          type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: '继续' }] },
+        } },
+      ];
+      await writeFile(path.join(root, generation, 'transcript.jsonl'), lines.map(line => JSON.stringify(line)).join('\n') + '\n');
+    }
+    const entries = [];
+    let cursor: string | undefined;
+    do {
+      const page = await readPiSubagentTranscriptPage(root, generations, { cursor, limit: 1 });
+      entries.push(...page.entries);
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(entries.map(entry => [entry.role, entry.content, entry.controlAction])).toEqual(
+      generations.flatMap((_, index) => [
+        ['parent', `任务 ${index}`, undefined],
+        ['parent', '继续', 'steer'],
+        ['parent', '继续', undefined],
+      ]),
+    );
+    expect(new Set(entries.map(entry => entry.id)).size).toBe(9);
+    expect(buildSubagentConversation(entries).items.map(item => item.kind)).toEqual([
+      'parent', 'system-event', 'parent', 'parent', 'system-event', 'parent', 'parent', 'system-event', 'parent',
+    ]);
   });
 
   it('pages across a generation boundary and honours a cursor from an older generation', async () => {

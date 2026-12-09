@@ -128,6 +128,8 @@
     }
   },
   "piSubagentControl": {
+    "requestRecorded": "지시 요청됨",
+    "commandRefused": "PI가 하위 에이전트 명령을 거부했습니다.",
     "open": "하위 에이전트 제어",
     "title": "하위 에이전트",
     "loading": "하위 에이전트 불러오는 중…",

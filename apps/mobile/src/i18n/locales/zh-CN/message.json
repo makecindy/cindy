@@ -128,6 +128,8 @@
     }
   },
   "piSubagentControl": {
+    "requestRecorded": "已请求指令",
+    "commandRefused": "Pi 拒绝了一条子任务命令。",
     "open": "控制 Subagent",
     "title": "Subagent",
     "loading": "正在读取 Subagent…",

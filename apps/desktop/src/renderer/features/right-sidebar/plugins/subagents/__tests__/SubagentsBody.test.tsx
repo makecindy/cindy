@@ -1647,6 +1647,39 @@ describe('SubagentsBody', () => {
     expect(screen.getByText('raw runner noise')).toBeTruthy();
   });
 
+  it('shows control requests collapsed while preserving the consumed message and errors', async () => {
+    currentDetail = { ...detail('running'), capabilities: { ...detail('running').capabilities, viewFullTranscript: true } };
+    loadTranscript.mockResolvedValueOnce({ supported: true, entries: [
+      entry({ id: 'request', role: 'parent', content: 'inspect again', controlAction: 'steer', systemEvent: { kind: 'control-message-requested' } }),
+      entry({ id: 'echo', role: 'parent', content: 'inspect again' }),
+      entry({ id: 'error', role: 'system', content: 'delivery failed', systemEvent: { kind: 'control-error' } }),
+      entry({ id: 'retry', role: 'parent', content: 'inspect again', controlAction: 'follow_up', systemEvent: { kind: 'control-message-requested' } }),
+      entry({ id: 'refused', role: 'system', content: 'PI rejected a child command.', systemEvent: { kind: 'command-refused' } }),
+      entry({ id: 'resumed', role: 'parent', content: 'resumed task' }),
+    ] });
+    const { container } = render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'pi' }} ctx={{
+      tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+      deviceLinkDeviceId: null, patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: vi.fn(() => () => undefined),
+    }} />);
+    expect(await screen.findByText('delivery failed')).toBeTruthy();
+    const bubbles = container.querySelectorAll('[data-testid="session-user-message"]');
+    expect(bubbles).toHaveLength(2);
+    const requests = container.querySelectorAll('details');
+    expect(requests).toHaveLength(2);
+    const error = screen.getByText('delivery failed');
+    const refused = screen.getByText('rightSidebar.subagents.systemEvents.command-refused');
+    expect(requests[0]!.compareDocumentPosition(bubbles[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(bubbles[0]!.compareDocumentPosition(error) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(error.compareDocumentPosition(requests[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(requests[1]!.compareDocumentPosition(refused) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(refused.compareDocumentPosition(bubbles[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const request = requests[0]!;
+    expect(request.open).toBe(false);
+    expect(request.textContent).toContain('inspect again');
+    fireEvent.click(request.querySelector('summary')!);
+    expect(request.open).toBe(true);
+  });
+
   it('keeps an unfinished tool call in its running state', async () => {
     currentDetail = {
       ...detail('running'),

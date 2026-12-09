@@ -1415,6 +1415,28 @@ describe('Cindy durable PI Subagent runner', () => {
     await waitForClose(fixture.child, fixture.stderr);
   });
 
+  it('records a rejected instruction with its target and reason in the transcript', async () => {
+    const fixture = await makeFixture({ hang: true });
+    const running = await waitFor(async () => {
+      const [run] = await listPiSubagentRuns(fixture.root);
+      return run?.state === 'running' ? run : null;
+    });
+    await publishControlsAtomically(fixture.runDir, [
+      { seq: 1, requestedAt: 1, action: 'follow_up', childId: 'missing-child', message: 'try again' },
+    ]);
+    const records = await waitFor(async () => {
+      const data = await readFile(path.join(fixture.runDir, 'transcript.jsonl'), 'utf8');
+      const lines = data.trim().split('\n').map(line => JSON.parse(line));
+      return lines.some(line => line.type === 'cindy.subagent.control_error' && line.message === 'Control request rejected: target-terminal') ? lines : null;
+    });
+    expect(records).toContainEqual(expect.objectContaining({
+      type: 'cindy.subagent.control_error', childId: 'missing-child', message: 'Control request rejected: target-terminal',
+    }));
+    expect((await readCommandsIfPresent(fixture.commandsFile)) ?? []).not.toContainEqual(expect.objectContaining({ type: 'follow_up' }));
+    await expect(controlPiSubagentRuns(fixture.root, running.runId, 'stop')).resolves.toBe(1);
+    await waitForClose(fixture.child, fixture.stderr);
+  });
+
   it('honours a stop that shares a batch with an earlier approval', async () => {
     const fixture = await makeFixture({ approval: true });
     const pending = await waitFor(async () => {

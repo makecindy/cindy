@@ -128,6 +128,8 @@
     }
   },
   "piSubagentControl": {
+    "requestRecorded": "Anweisung angefordert",
+    "commandRefused": "PI hat einen Befehl für einen untergeordneten Subagent abgelehnt.",
     "open": "Subagent steuern",
     "title": "Subagent",
     "loading": "Subagents werden geladen…",

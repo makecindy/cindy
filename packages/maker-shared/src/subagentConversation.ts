@@ -24,7 +24,13 @@ export interface SubagentToolItem {
   occurredAt: number;
 }
 
-export type SubagentConversationItem = SubagentMessageItem | SubagentToolItem;
+export interface SubagentSystemItem {
+  kind: 'system-event';
+  id: string;
+  entry: SubagentTranscriptEntry;
+}
+
+export type SubagentConversationItem = SubagentMessageItem | SubagentToolItem | SubagentSystemItem;
 
 export function presentSubagentTool(item: Pick<SubagentToolItem, 'toolName' | 'summary' | 'inputJson'>) {
   const name = item.toolName?.toLowerCase();
@@ -63,8 +69,17 @@ export function buildSubagentConversation(
   const openAnonymous = new Map<string, SubagentToolItem[]>();
 
   for (const entry of entries) {
+    if (entry.systemEvent?.kind === 'control-message-requested') {
+      system.push(entry);
+      items.push({ kind: 'system-event', id: entry.id, entry });
+      continue;
+    }
     if (entry.role === 'system') {
       system.push(entry);
+      if (entry.systemEvent?.kind === 'control-error'
+        || entry.systemEvent?.kind === 'command-refused') {
+        items.push({ kind: 'system-event', id: entry.id, entry });
+      }
       continue;
     }
     if (entry.role !== 'tool') {

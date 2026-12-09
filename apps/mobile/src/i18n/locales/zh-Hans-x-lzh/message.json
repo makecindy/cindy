@@ -128,6 +128,8 @@
     }
   },
   "piSubagentControl": {
+    "requestRecorded": "已遣指令之请",
+    "commandRefused": "PI 拒一子差事命令。",
     "open": "操控 Subagent",
     "title": "Subagent",
     "loading": "方读 Subagent…",

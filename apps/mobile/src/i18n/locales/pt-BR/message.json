@@ -128,6 +128,8 @@
     }
   },
   "piSubagentControl": {
+    "requestRecorded": "Instrução solicitada",
+    "commandRefused": "PI rejeitou um comando para o Subagent filho.",
     "open": "Controlar Subagent",
     "title": "Subagent",
     "loading": "Carregando Subagents…",

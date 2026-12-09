@@ -128,6 +128,8 @@
     }
   },
   "piSubagentControl": {
+    "requestRecorded": "Instruksi diminta",
+    "commandRefused": "Pi menolak satu perintah sub-tugas.",
     "open": "Kendalikan Subagent",
     "title": "Subagent",
     "loading": "Memuat Subagent…",

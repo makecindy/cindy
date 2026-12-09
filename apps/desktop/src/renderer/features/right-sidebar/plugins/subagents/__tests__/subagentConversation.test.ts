@@ -32,6 +32,24 @@ describe('buildSubagentConversation', () => {
     expect(conversation.system.map((item) => item.id)).toEqual(['b']);
   });
 
+  it('keeps requests, failures and retries in transcript order across loaded generations and pages', () => {
+    const pages = [
+      [entry({ id: 'g1:0', role: 'parent', content: 'first task' }),
+        entry({ id: 'g1:1', role: 'parent', content: 'try', controlAction: 'steer', systemEvent: { kind: 'control-message-requested' } })],
+      [entry({ id: 'g1:2', role: 'system', content: 'failed', systemEvent: { kind: 'control-error' } }),
+        entry({ id: 'g1:3', role: 'parent', content: 'try', controlAction: 'steer', systemEvent: { kind: 'control-message-requested' } }),
+        entry({ id: 'g1:4', role: 'parent', content: 'try' })],
+      [entry({ id: 'g2:0', role: 'parent', content: 'resumed task' }),
+        entry({ id: 'g2:1', role: 'system', content: 'PI rejected a child command.', systemEvent: { kind: 'command-refused' } })],
+    ];
+    const { items, system } = buildSubagentConversation(pages.flat());
+    expect(items.map(item => [item.kind, item.id])).toEqual([
+      ['parent', 'g1:0'], ['system-event', 'g1:1'], ['system-event', 'g1:2'],
+      ['system-event', 'g1:3'], ['parent', 'g1:4'], ['parent', 'g2:0'], ['system-event', 'g2:1'],
+    ]);
+    expect(system.map(item => item.id)).toEqual(['g1:1', 'g1:2', 'g1:3', 'g2:1']);
+  });
+
   it('pairs tool results within the child that executed the call', () => {
     const tool = (id: string, childId: string, toolPhase: 'start' | 'end') =>
       entry({ id, childId, role: 'tool', toolPhase, toolCallId: '1', content: id });
