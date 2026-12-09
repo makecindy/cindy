@@ -3,7 +3,7 @@ import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpap
 import { companionWallpaperKey, isWallpaperActive, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { ScrollViewInstance } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { Stack, useIsFocused, useNavigation } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -38,6 +38,7 @@ import type { MessagePayload } from './messagePayload';
 import { isDirectPreviewableMediaUrl } from './remoteMedia';
 import { buildMessageContentLayout } from './messageContentLayout';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
+import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/appForegroundState';
 import { CHAT_HEADER_MARK_SIZE, ChatIdentityHeader, ChatIdentitySubtitle } from './ChatIdentityHeader';
 import { CompanionCardActions, CompanionCardButton } from './CompanionCardButton';
 import { CompanionSettingsRow } from './CompanionSettingsRow';
@@ -149,12 +150,13 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
       }
       timer = setTimeout(() => { void refresh(false); }, fresh && empty ? PICKER_DIRECTORY_RETRY_MS : PICKER_DIRECTORY_REFRESH_MS);
     };
-    if (AppState.currentState !== 'background' && AppState.currentState !== 'inactive') void refresh(true);
-    const subscription = AppState.addEventListener('change', state => {
+    const subscription = subscribeAppForegroundState(state => {
       request++;
       clearTimeout(timer);
       if (state === 'active') void refresh(true);
     });
+    const initialState = getEffectiveAppState();
+    if (initialState !== 'background' && initialState !== 'inactive') void refresh(true);
     return () => { request++; clearTimeout(timer); subscription.remove(); };
   }, [connectionEpoch, currentHome, deviceId, deviceName, eligibilityVersion, focused, picker, readDeviceList, revoked, rosterVersion]);
 

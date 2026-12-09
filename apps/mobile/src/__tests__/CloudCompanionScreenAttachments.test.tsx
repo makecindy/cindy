@@ -3,8 +3,11 @@ import { contrastRatio, compositeFill } from './wallpaperContrast';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { getEffectiveAppState, reconcileForegroundStateFromNative, resetAppForegroundStateForTests } from '@/platform/appForegroundState';
+import type { NativeForegroundState } from '@/notifications/backgroundWork';
 import type { AppStateStatus, ScrollViewProps } from 'react-native';
 import type { DeviceView } from '@cindy/device-link';
+import CloudCompanionRoute from '../../app/companions/cloud/[actorId]';
 
 const h = vi.hoisted(() => ({
   platform: 'ios' as 'ios' | 'android',
@@ -21,6 +24,7 @@ const h = vi.hoisted(() => ({
   focused: true,
   appState: 'active' as AppStateStatus,
   appStateListeners: new Set<(state: AppStateStatus) => void>(),
+  readNativeForegroundState: vi.fn<() => Promise<NativeForegroundState | null>>(),
   readDeviceList: vi.fn<(options?: { fresh?: boolean }) => Promise<{ devices: DeviceView[] }>>(),
   setHome: vi.fn(),
   availabilityVersion: 0,
@@ -47,8 +51,12 @@ vi.mock('react-native', async () => {
 vi.mock('expo-router', () => ({ Stack: {
   Screen: ({ options }: any) => createElement('i', { 'data-native-bar': options.headerShown, 'data-fill': options.headerStyle?.backgroundColor, 'data-material': options.headerBlurEffect }),
   Toolbar: Object.assign(({ children }: any) => children, { View: ({ children }: any) => children }),
-}, useRouter: () => ({}), useIsFocused: () => h.focused, useNavigation: () => ({ getState: () => h.navState }), useFocusEffect: () => {} }));
+}, useRouter: () => ({}), useIsFocused: () => h.focused, useNavigation: () => ({ getState: () => h.navState }), useFocusEffect: () => {},
+  useLocalSearchParams: () => ({ actorId: id(1), botId: 'mia', deviceId: 'mac', deviceName: 'Mac', title: 'Mia' }),
+}));
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
+vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: (name: string) => name === 'CindyBackgroundWork'
+  ? { getForegroundState: h.readNativeForegroundState } : null }));
 vi.mock('react-native-safe-area-context', async () => ({ SafeAreaView: (await import('react-native')).View }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key, language: 'en' } }));
@@ -131,10 +139,11 @@ beforeEach(() => {
   h.timeline = undefined; h.scrollToEnd.mockClear(); h.room.loadOlder.mockClear();
   h.roster = { items: [], online: false }; h.openTeammate.mockReset(); h.navState = undefined;
   h.focused = true; h.appState = 'active'; h.appStateListeners.clear();
+  h.readNativeForegroundState.mockReset().mockResolvedValue(null);
   h.availabilityVersion = 0; h.readDeviceList.mockReset().mockResolvedValue({ devices: [] }); h.setHome.mockReset();
   container = document.createElement('div'); root = createRoot(container);
 });
-afterEach(() => { act(() => root.unmount()); vi.useRealTimers(); });
+afterEach(() => { act(() => root.unmount()); resetAppForegroundStateForTests(); vi.useRealTimers(); });
 const render = () => act(async () => root.render(createElement(CloudCompanionScreen, { actorId: id(1), botId: 'mia', deviceId: 'mac', deviceName: 'Mac', title: 'Mia' })));
 const byTestId = (testId: string) => container.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
 const tap = (testId: string) => act(async () => { byTestId(testId)!.click(); });
@@ -226,6 +235,40 @@ it.each(['background', 'inactive', 'blur'] as const)('pauses picker polling on %
   await setScreenVisible(via, true);
   expect(h.readDeviceList).toHaveBeenCalledTimes(2);
   expect(h.readDeviceList).toHaveBeenLastCalledWith({ fresh: true });
+  expect(byTestId(pickerId)).toBe(panel);
+  expect(byTestId(macMiniRow)?.textContent).toBe('Mac mini');
+  expect(h.setHome).not.toHaveBeenCalled();
+});
+
+it.each(['before opening the picker', 'after opening the picker'] as const)('reads in the reconciled foreground %s even when raw state stays in background', async when => {
+  vi.useFakeTimers();
+  h.appState = 'background';
+  h.readNativeForegroundState.mockResolvedValue({
+    appState: 'active', windowSceneState: 'foregroundActive', hasVisibleWindow: true, hasKeyWindow: true,
+  });
+  h.readDeviceList.mockResolvedValue({ devices: [macMini] });
+  const reconcile = () => act(async () => {
+    expect(await reconcileForegroundStateFromNative('picker-test', { force: true })).toBe(true);
+  });
+
+  if (when === 'before opening the picker') {
+    await reconcile();
+    await act(async () => root.render(createElement(CloudCompanionRoute)));
+  } else {
+    await render();
+  }
+  await tap('cloudCompanion.switch');
+  const panel = byTestId(pickerId);
+  expect(panel).not.toBeNull();
+  if (when === 'after opening the picker') {
+    expect(h.readDeviceList).not.toHaveBeenCalled();
+    expect(byTestId(macMiniRow)).toBeNull();
+    await reconcile();
+  }
+
+  expect(h.appState).toBe('background');
+  expect(getEffectiveAppState()).toBe('active');
+  expect(h.readDeviceList).toHaveBeenCalledExactlyOnceWith({ fresh: true });
   expect(byTestId(pickerId)).toBe(panel);
   expect(byTestId(macMiniRow)?.textContent).toBe('Mac mini');
   expect(h.setHome).not.toHaveBeenCalled();
