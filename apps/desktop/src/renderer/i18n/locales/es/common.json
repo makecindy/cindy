@@ -14857,6 +14857,8 @@
         "hide": "Quitar de mi lista",
         "hiddenGroups": "Chats de grupo ocultos",
         "hiddenGroupsEmpty": "No hay chats de grupo ocultos",
+        "checkingRestore": "Es posible que el chat de grupo ya se haya restaurado. Comprobando la lista actual…",
+        "restoreUnverified": "No se pudo comprobar si el chat de grupo se restauró. Vuelve a intentarlo para actualizar la lista.",
         "unhide": "Mostrar",
         "hideNote": "Elimina este chat de tu lista en todos tus dispositivos. Esto no cambia la membresía, no elimina el historial, no detiene el trabajo en curso ni afecta a otros miembros.",
         "leave": "Dejar grupo",

@@ -14857,6 +14857,8 @@
         "hide": "Remover da minha lista",
         "hiddenGroups": "Conversas de grupo ocultas",
         "hiddenGroupsEmpty": "Sem conversas de grupo ocultas",
+        "checkingRestore": "A conversa de grupo pode já ter sido restaurada. A verificar a lista atual…",
+        "restoreUnverified": "Não foi possível verificar se a conversa de grupo foi restaurada. Tente novamente para atualizar a lista.",
         "unhide": "Mostrar",
         "hideNote": "Remover esta conversa da sua lista em todos os seus dispositivos. Esta ação não altera os membros, não elimina o histórico, não interrompe o trabalho em curso nem afeta os outros membros.",
         "leave": "Sair do grupo",

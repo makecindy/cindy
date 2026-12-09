@@ -14708,6 +14708,8 @@
         "hide": "Hapus dari daftarku",
         "hiddenGroups": "Chat grup tersembunyi",
         "hiddenGroupsEmpty": "Tidak ada chat grup tersembunyi",
+        "checkingRestore": "Obrolan grup mungkin sudah dipulihkan. Memeriksa daftar terbaru…",
+        "restoreUnverified": "Pemulihan obrolan grup belum dapat dikonfirmasi. Coba lagi untuk memuat ulang daftar.",
         "unhide": "Tampilkan",
         "hideNote": "Menghapus obrolan ini dari daftar di semua perangkatmu. Keanggotaan tidak berubah, riwayat tidak dihapus, pekerjaan yang berjalan tidak berhenti, dan anggota lain tidak terpengaruh.",
         "leave": "Keluar dari grup",

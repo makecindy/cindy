@@ -28,7 +28,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import { botGroupStopRunEpoch, readBotGroupThreadShareCard, type BotGroupDetail } from '@cindy/maker-shared/botGroupChat';
 import { botGroupListMessage } from '@cindy/maker-shared/botGroupPresentation';
-import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
+import { createConversationListState, InvalidConversationListReceipt } from '@cindy/maker-shared/chatConversationList';
 import { teammateChatActivity } from '@cindy/maker-shared/teammate-status';
 import { settleBounded, settledValues } from '../../../desktop/src/main/maker-ipc/chatTaskAttachments.js';
 import type WebSocket from 'ws';
@@ -631,6 +631,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     } catch (error) {
       if (isIpcError(error)) throw error;
       const retryAt = rateLimitDeadline(error, LIST_TTL_MS, now());
+      if (error instanceof InvalidConversationListReceipt) throwIpcError('RESULT_UNKNOWN', 'The group restore receipt could not be verified');
       const errorCode = retryAt === undefined ? missingGroupCode(chatErrorDiagnostic(error).code) : 'RATE_LIMITED';
       return { ok: false as const, errorCode, ...(retryAt !== undefined ? { retryAt } : {}) };
     }

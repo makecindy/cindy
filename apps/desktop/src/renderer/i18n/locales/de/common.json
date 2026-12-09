@@ -14724,6 +14724,8 @@
         "hide": "Aus meiner Liste entfernen",
         "hiddenGroups": "Ausgeblendete Gruppenchats",
         "hiddenGroupsEmpty": "Keine ausgeblendeten Gruppenchats",
+        "checkingRestore": "Der Gruppenchat wurde möglicherweise wiederhergestellt. Die aktuelle Liste wird geprüft.",
+        "restoreUnverified": "Ob der Gruppenchat wiederhergestellt wurde, ließ sich nicht prüfen. Versuche erneut, die Liste zu aktualisieren.",
         "unhide": "Einblenden",
         "hideNote": "Entferne diesen Chat auf allen deinen Geräten aus deiner Liste. Dies ändert weder die Mitgliedschaft noch löscht es den Verlauf, stoppt laufende Arbeiten oder wirkt sich auf andere Mitglieder aus.",
         "leave": "Gruppe verlassen",

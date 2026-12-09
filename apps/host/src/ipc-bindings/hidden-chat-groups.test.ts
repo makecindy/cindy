@@ -43,7 +43,7 @@ async function fixture(context: TestContext) {
     return 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   }
   const state = { hidden: true, revision: 3, supports: true, status: 200, pages: 0, refresh: 0, notifications: 0,
-    browserOrigin: false, lostUpstream: false, windowEpoch: 0, holdEpoch: 0, held: false, oldHost: false, badPage: false };
+    browserOrigin: false, lostUpstream: false, missingRevision: false, windowEpoch: 0, holdEpoch: 0, held: false, oldHost: false, badPage: false };
   const posts: { expectedRevision: number; operationId: string; hidden: boolean }[] = [];
   const hooks = { page: async () => {}, beforePost: async () => {}, afterCommit: () => {},
     receipt: async () => {}, transport: (_url: string) => {} };
@@ -75,6 +75,7 @@ async function fixture(context: TestContext) {
       state.revision++;
       hooks.afterCommit();
       if (state.lostUpstream) return res.destroy();
+      if (state.missingRevision) return send({ conversationId: target, hidden: false });
       return send({ conversationId: target, hidden: false, revision: state.revision });
     }
     send({}, 404);
@@ -242,4 +243,13 @@ test('switching away and back after the restore completes refuses the prior wind
   h.hooks.receipt = async () => {};
   assert.deepEqual(await h.list(), { ok: true, groups: [] });
   assert.equal(h.posts.length, 1);
+});
+
+test('a committed restore with a missing revision has an unknown result and is never resent', async t => {
+  const h = await fixture(t);
+  h.state.missingRevision = true;
+  const result = await h.restore().then(value => value, error => error.code);
+  assert.deepEqual(await h.list(), { ok: true, groups: [] });
+  assert.equal(h.posts.length, 1);
+  assert.equal(result, 'RESULT_UNKNOWN');
 });

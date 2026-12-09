@@ -14655,6 +14655,8 @@
         "hide": "從我的列表移除",
         "hiddenGroups": "已隱藏的群聊",
         "hiddenGroupsEmpty": "沒有已隱藏的群聊",
+        "checkingRestore": "群聊可能已恢復，正在核對最新清單。",
+        "restoreUnverified": "暫時無法確認群聊是否已恢復。請重試以重新整理清單。",
         "unhide": "取消隱藏",
         "hideNote": "從你所有裝置的列表中移除此群聊。不改變成員關係，不刪除歷史訊息、不停止進行中的工作，也不影響其他成員。",
         "leave": "退出群組",
