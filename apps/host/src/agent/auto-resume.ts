@@ -133,6 +133,7 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     scheduledQuotaInputs: undefined,
     observeSleepDecision: undefined,
     sleepGate: OFF_SLEEP_WORK_GATE,
+    isLocalSleepExecution: undefined,
     canSwitchAccountNow: undefined,
     saveTurnStartedAtForDeferred: sessionId => ports.history(sessionId).saveTurnStartedAtForDeferred(sessionId),
     beginSchedulerAutoResume: () => {},
