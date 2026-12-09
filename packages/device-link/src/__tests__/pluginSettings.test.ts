@@ -44,8 +44,6 @@ describe("sealed original settings commands", () => {
     );
     expect(parsePluginOauthRequest(request(command))).toEqual(request(command));
   });
-  // Bug: strict picker replies rejected agentDeviceId. A shared route must survive the
-  // existing remote-settings envelope; malformed locations must never turn local. Tier: unit.
   it('preserves an exact share selection and rejects invalid locations', () => {
     const route = { agentKind: 'codex', providerId: 'account', model: 'model', effort: '', fastMode: false,
       agentDeviceId: 'share:fixture' };
@@ -54,6 +52,23 @@ describe("sealed original settings commands", () => {
     for (const agentDeviceId of [null, '', 'x'.repeat(129)]) {
       expect(parsePluginSettingsRequest(request({ ...command, route: { ...route, agentDeviceId } }))).toBeNull();
     }
+  });
+  it('accepts plugin-engine (acp) model selections and rejects invalid acp provider or fastMode', () => {
+    const acpRoute = {
+      agentKind: 'acp',
+      providerId: 'acp-plugin:antigravity:agy',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      fastMode: false,
+    };
+    const command = { kind: 'answer-model-picker', requestId: 'picker-acp', route: acpRoute };
+    expect(parsePluginSettingsRequest(request(command))).toEqual(request(command));
+    expect(parsePluginSettingsRequest(request({
+      ...command, route: { ...acpRoute, providerId: 'openai' },
+    }))).toBeNull();
+    expect(parsePluginSettingsRequest(request({
+      ...command, route: { ...acpRoute, fastMode: true },
+    }))).toBeNull();
   });
   it("bounds UTF-8 request bodies and serialized channel data before dispatch", () => {
     const command = {

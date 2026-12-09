@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { createRef } from 'react';
+import { createRef, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
@@ -11,6 +11,7 @@ vi.mock('react-i18next', () => ({
 }));
 
 import { Input, Textarea } from '../input';
+import { Popover, PopoverContent, PopoverTrigger } from '../popover';
 import { SearchInput } from '../search-input';
 
 function inputClass(): string {
@@ -78,7 +79,6 @@ describe('Input', () => {
     const el = screen.getByRole('textbox') as HTMLInputElement;
     expect(el.style.textAlign).toBe('center');
     expect(el.style.width).toBe('120px');
-    // 组件内置的文本选择样式仍在，未被调用方清空。
     expect(el.style.userSelect).toBe('text');
   });
 
@@ -128,23 +128,11 @@ describe('Input 合同自证伪', () => {
   it('自证伪：断言机制能抓到 token 漂移', () => {
     render(<Input value="" onChange={() => {}} />);
     const cls = inputClass();
-    // 装作有人把 border 改回域 alias：下面这条必须为假。
     expect(cls.includes('border-[var(--settings-input-border)]')).toBe(false);
-    // 而现行绑定必须为真，证明检查不是恒假。
     expect(cls.includes('border-[var(--border-default)]')).toBe(true);
   });
 });
 
-/*
- * 测试价值
- * - 生产入口与可观察结果：SearchInput 组件；读屏看到的角色 / 名称 / 组合框关系，调用方的
- *   键盘处理收到的按键（含输入法组字中的回车）和默认行为是否被组件吞掉。
- * - 规则依据：主人裁决 #1 / #2（2026-11-23），盘点 PR-4 要求迁移时组合框 ARIA、输入法组字、
- *   Esc 行为原样保留（DESIGN.md §4 Inputs & Forms · Search fields）。
- * - 现有覆盖缺口：各调用点的测试只按占位符或名称取输入框，不覆盖组件对 ARIA 和按键的透传。
- * - 最小失败输入：role="combobox" + aria-activedescendant，按 Escape 后 defaultPrevented 应为假。
- * - tier：unit（jsdom 渲染真实组件）。
- */
 describe('SearchInput', () => {
   afterEach(cleanup);
 
@@ -198,5 +186,89 @@ describe('SearchInput', () => {
     expect(document.activeElement).toBe(box);
     const icon = container.querySelector('svg');
     expect(icon?.closest('[aria-hidden="true"]')).not.toBeNull();
+  });
+});
+
+describe('SearchInput clear button', () => {
+  afterEach(cleanup);
+
+  function Controlled({
+    initial,
+    onClear,
+    disabled,
+    readOnly,
+  }: { initial: string; onClear?: () => void; disabled?: boolean; readOnly?: boolean }) {
+    const [value, setValue] = useState(initial);
+    return (
+      <SearchInput value={value} onChange={setValue} onClear={onClear} disabled={disabled}
+        readOnly={readOnly} aria-label="Find" />
+    );
+  }
+
+  const clearButton = () => screen.queryByRole('button', { name: 'commonUi.clearSearch' });
+
+  it('appears only while there is text, and clicking it empties the field and refocuses it', () => {
+    const onClear = vi.fn();
+    render(<Controlled initial="" onClear={onClear} />);
+    const box = screen.getByRole('textbox', { name: 'Find' }) as HTMLInputElement;
+    expect(clearButton()).toBeNull();
+
+    fireEvent.change(box, { target: { value: 'ab' } });
+    const button = clearButton()!;
+    expect(button).not.toBeNull();
+    expect(button.getAttribute('type')).toBe('button');
+
+    expect(fireEvent.mouseDown(button)).toBe(false);
+    fireEvent.click(button);
+    expect(box.value).toBe('');
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(box);
+    expect(clearButton()).toBeNull();
+  });
+
+  it('is not offered on a disabled or read-only field', () => {
+    render(<Controlled initial="ab" disabled />);
+    expect(clearButton()).toBeNull();
+    cleanup();
+    render(<Controlled initial="ab" readOnly />);
+    expect(clearButton()).toBeNull();
+  });
+
+  it('keeps a surrounding popover open and does not reach outer click handlers', () => {
+    const outerClick = vi.fn();
+    function InPopover() {
+      const [value, setValue] = useState('ab');
+      const [open, setOpen] = useState(true);
+      return (
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger>open</PopoverTrigger>
+          <PopoverContent>
+            <div role="presentation" onClick={outerClick}>
+              <SearchInput surface="panel" autoFocus value={value} onChange={setValue} aria-label="Find" />
+            </div>
+          </PopoverContent>
+        </Popover>
+      );
+    }
+    render(<InPopover />);
+    const button = clearButton()!;
+    fireEvent.pointerDown(button);
+    fireEvent.mouseDown(button);
+    fireEvent.pointerUp(button);
+    fireEvent.mouseUp(button);
+    fireEvent.click(button);
+    const box = screen.getByRole('textbox', { name: 'Find' }) as HTMLInputElement;
+    expect(box.value).toBe('');
+    expect(document.activeElement).toBe(box);
+    expect(outerClick).not.toHaveBeenCalled();
+  });
+
+  it('sits beside caller trailing content instead of replacing it', () => {
+    render(
+      <SearchInput value="ab" onChange={() => {}} aria-label="Find"
+        trailing={<button type="button">Aa</button>} />,
+    );
+    expect(clearButton()).not.toBeNull();
+    expect(screen.getByRole('button', { name: 'Aa' })).not.toBeNull();
   });
 });

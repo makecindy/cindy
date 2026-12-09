@@ -1,5 +1,5 @@
 /**
- * Regression coverage for the Plugin catalog's conditional list/detail mount.
+ * Regression coverage for Plugin catalog row sizing and list/detail restoration.
  * Scroll-end work must finish before the jsdom window is torn down.
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  * @vitest-environment jsdom
@@ -62,9 +62,6 @@ afterEach(() => {
 });
 
 describe('usePluginListScrollRestoration', () => {
-  // Unit / return-to-market regression: the old tests use 150px rows, exactly
-  // matching the fallback estimate. A hidden grid must measure its real 88px
-  // rows when activated, instead of retaining estimated gaps until a resize.
   it('measures visible rows when a cached grid is activated again', () => {
     vi.useFakeTimers();
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -82,8 +79,27 @@ describe('usePluginListScrollRestoration', () => {
     act(() => { vi.runOnlyPendingTimers(); });
   });
 
-  // Unit / round-2 UX-01: removing the anchor and an earlier card must place
-  // its surviving successor in the old slot, rather than retaining wrong pixels.
+  it('uses the real height of rows appended during scrolling', () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.tagName === 'MAIN' ? 380 : 92;
+    });
+    const items = Array.from({ length: 16 }, (_, index) => `item-${index}`);
+    const view = render(<Harness listVisible virtualized items={items.slice(0, 10)} />);
+    const list = screen.getByTestId('plugin-list');
+    setScrollTop(list, 150);
+    fireEvent.scroll(list);
+    view.rerender(<Harness listVisible virtualized items={items} />);
+
+    expect(screen.getByTestId('plugin-item-12').closest<HTMLElement>('[data-index]')?.style.transform)
+      .toBe('translateY(552px)');
+    view.unmount();
+    act(() => { vi.runOnlyPendingTimers(); });
+  });
+
   it('uses the next surviving card when the saved anchor is removed', () => {
     let items = Array.from({ length: 12 }, (_, index) => `card-${index}`);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200);
@@ -104,8 +120,6 @@ describe('usePluginListScrollRestoration', () => {
     expect(document.activeElement).toBe(screen.getByTestId('plugin-card-7'));
   });
 
-  // Unit: a snapshot can insert rows above the saved viewport while details are
-  // open. Offset-only regressions cannot distinguish the same card from a new one.
   it('keeps the anchor card at the same viewport position when rows are inserted above it', () => {
     let items = Array.from({ length: 12 }, (_, index) => `card-${index}`);
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200);
@@ -123,11 +137,6 @@ describe('usePluginListScrollRestoration', () => {
     expect(screen.getByTestId('plugin-list').scrollTop).toBe(840);
     expect(screen.getByTestId('plugin-card-6').getBoundingClientRect().top).toBe(-40);
   });
-  // Unit, #9927: mount the real grid with the existing restoration hook. The
-  // offset-only tests below cannot detect a grid that stays on six fallback
-  // cards after its parent scroller is remounted with already-loaded items.
-  // Unit / audit-2 N1: start hidden on the same MAIN, then activate and scroll.
-  // Existing active-only mount could not detect a missing observer subscription.
   it.each([true, false])('restores a virtualized list and keeps later items reachable after returning from detail: initially active=%s', async initiallyActive => {
     vi.useFakeTimers();
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -136,20 +145,17 @@ describe('usePluginListScrollRestoration', () => {
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
       return this.dataset.testid === 'plugin-list' ? 300 : 150;
     });
-    // jsdom has no layout: content moves above the viewport when its parent scrolls.
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       const top = this.tagName === 'MAIN' ? 0 : -(this.closest('main')?.scrollTop ?? 0);
       return new DOMRect(0, top, 800, this.offsetHeight);
     });
     const items = Array.from({ length: 40 }, (_, index) => `item-${index}`);
     const view = render(<Harness listVisible virtualized active={initiallyActive} items={[]} />);
-    // The first load happens after the scroller mounts, as in the plugin page.
     view.rerender(<Harness listVisible virtualized active={initiallyActive} items={items} />);
     if (!initiallyActive) view.rerender(<Harness listVisible virtualized items={items} />);
     const list = screen.getByTestId('plugin-list');
     setScrollTop(list, 600);
     fireEvent.scroll(list);
-    // The virtualizer debounces scroll end; settle it before removing this grid.
     act(() => { vi.runOnlyPendingTimers(); });
     expect(screen.getByTestId('plugin-item-8')).toBeTruthy();
     expect(vi.getTimerCount()).toBe(0);
@@ -195,13 +201,11 @@ describe('usePluginListScrollRestoration', () => {
     setScrollTop(list, 640);
     fireEvent.scroll(list);
 
-    // Enter detail: the catalog list is unmounted while its data can still refresh.
     act(() => {
       restoration.capture();
       restoration.requestRestore();
     });
     view.rerender(<Harness listVisible={false} items={['plugin-a', 'plugin-b', 'plugin-c']} />);
-    // Simulate a market refresh that inserts an item before the previous viewport.
     view.rerender(
       <Harness listVisible={false} items={['plugin-new', 'plugin-a', 'plugin-b', 'plugin-c']} />,
     );

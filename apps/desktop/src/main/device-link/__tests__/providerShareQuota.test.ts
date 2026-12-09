@@ -7,10 +7,12 @@ const state = vi.hoisted(() => ({
   snapshot: null as unknown,
   personal: false,
   pool: undefined as unknown,
+  pluginPool: undefined as unknown,
+  pluginPrefs: {} as Record<string, { suspended?: true }>,
   endpoint: 'region-a',
 }));
 const remote = vi.hoisted(() => vi.fn());
-const readers = vi.hoisted(() => ({ claude: vi.fn(), xai: vi.fn(), codex: vi.fn() }));
+const readers = vi.hoisted(() => ({ claude: vi.fn(), xai: vi.fn(), codex: vi.fn(), plugin: vi.fn() }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => String(state.owner),
   isAppSessionBoundaryPending: () => false,
@@ -24,6 +26,12 @@ vi.mock('../../authManager.js', () => ({
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => state.endpoint }));
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopProviderService: () => ({ listProviders: async () => state.providers }),
+}));
+vi.mock('../../maker-host/plugin-engine-prefs-store.js', () => ({
+  readPluginEnginePrefs: (key: string) => state.pluginPrefs[key] ?? {},
+}));
+vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
+  readPluginEnginePoolAccountUsages: (...args: unknown[]) => readers.plugin(...args),
 }));
 vi.mock('../../maker-ipc/usage.js', () => ({
   readClaudeSubscriptionUsageSnapshotForDeviceLink: readers.claude,
@@ -48,9 +56,6 @@ import {
   readProviderShareQuotaAccount,
   readProviderShareQuotaAccountResult,
 } from '../providerShareQuota';
-/* 测试价值：通过真实额度读入口验证组来源边界、展示白名单、0/缺失区分与共享缓存。
- * 旧订阅读取测试未覆盖跨账号投影；最小输入含自有+借来账号、远端多余字段、在途改组。
- * tier: unit；宿主依赖mock，无外网/Agent。单文件耗时见执行报告。 */
 const ready = {
   state: 'ready',
   updatedAt: 1,
@@ -64,14 +69,14 @@ beforeEach(() => {
   state.providers = [{ id: 'xd', connected: true, auth: { method: 'apiKey' } }];
   state.snapshot = null;
   state.pool = undefined;
+  state.pluginPool = undefined;
+  state.pluginPrefs = {};
   state.endpoint = 'region-a';
+  readers.plugin.mockReset().mockImplementation(async () => state.pluginPool);
   remote.mockReset().mockResolvedValue(ready);
 });
 afterEach(() => vi.useRealTimers());
 describe('share quota projection', () => {
-  // Unit, server-channel-review: a read longer than the 30s cache age used to
-  // start another native quota RPC; the same owner/provider in another region
-  // also reused its result. The production account reader is the tested entry.
   it('joins a slow quota read beyond cache expiry without extending its freshness', async () => {
     vi.useFakeTimers();
     state.providers = [{ id: 'anthropic', connected: true, source: 'builtin', auth: { method: 'oauth', native: 'claude' } }];
@@ -173,10 +178,6 @@ describe('share quota projection', () => {
     });
     expect(JSON.stringify(result)).not.toContain('secret');
   });
-  // Regression: a shared multi-account subscription showed only its default account's quota.
-  // Unit tier: merged subscription aliases now resolve their pinned serving account through
-  // readSubscriptionPoolAccountUsages, so an empty pool (paused/signed-out/disconnected) must
-  // return unavailable rather than falling back to the legacy single-account reader.
   it.each([false, true])('does not borrow old quota from an empty target pool (compatibility alias: %s)', async alias => {
     state.providers = [{ id: 'legacy', connected: true, auth: { method: 'oauth', native: 'claude' },
       ...(alias ? { subscriptionPoolAlias: true } : { subscriptionAccountPool: 'anthropic' }) }];
@@ -188,10 +189,6 @@ describe('share quota projection', () => {
     expect(readers.claude).not.toHaveBeenCalled();
   });
 
-  // Regression (unit): shared created Claude subscriptions (`anthropic-sub-*`) previously
-  // misrouted into codexSource whenever providerWeeklyQuotaSource could not classify the
-  // provider view. Use the authoritative pool `kind` returned with each pooled usage entry,
-  // and classify opencode-go as unsupported instead of falling into Codex.
   it('uses the authoritative pool kind for created subscriptions and marks opencode-go unsupported', async () => {
     const resetsAt = Date.now() / 1000 + 3600;
     state.providers = [{
@@ -230,8 +227,6 @@ describe('share quota projection', () => {
     expect(readers.codex).not.toHaveBeenCalled();
   });
 
-  // #10405 unit: a named target must expand its accounts too, selecting the quota family
-  // from its native auth rather than treating every non-builtin id as Codex.
   it.each(['claude', 'codex'])('expands the accounts of a named %s target without borrowing its old login', async native => {
     const providerId = `${native}-target`;
     state.providers = [{ id: providerId, connected: true, auth: { method: 'oauth', native } }];
@@ -279,7 +274,6 @@ describe('share quota projection', () => {
       ],
     ]);
     expect(JSON.stringify(result)).not.toContain('secret');
-    // Older group owners read the top-level account; newer ones read the full list.
     const member = await readProviderShareQuotaAccountResult('anthropic');
     expect(member).toMatchObject({ windows: [{ kind: 'week' }], accounts: result.accounts });
     state.owner++;
@@ -303,14 +297,11 @@ describe('share quota projection', () => {
     const result = await readProviderShareQuota('anthropic');
     expect(result.accounts).toEqual([ready, second, ready]);
     expect(JSON.stringify(result)).not.toContain('private');
-    // A member pool may hold 32 accounts; none of them may be dropped.
     state.owner++;
     state.group = { members: [{ kind: 'device', agentDeviceId: 'new-device', providerId: 'anthropic' }] };
     remote.mockResolvedValue({ ...ready, accounts: Array.from({ length: 33 }, () => second) });
     expect((await readProviderShareQuota('anthropic')).accounts).toHaveLength(32);
   });
-  // Unit regression: existing tests cover one member's pool, not the v1 wire limit.
-  // Sixteen full pools fit; a seventeenth used to invalidate the entire insights response.
   it.each([16, 17])('keeps %i full member pools readable within the existing wire contract', async (members) => {
     state.group = {
       members: Array.from({ length: members }, (_, index) => ({
@@ -371,10 +362,256 @@ describe('share quota projection', () => {
   });
 });
 
-// Unit: adding a Kimi family must not fall through to the Codex account reader.
 it('keeps Kimi account quota outside the provider-sharing projection', async () => {
   state.providers = [{ id: 'kimi-coding', connected: true, auth: { method: 'apiKey' }, routing: { pi: { upstream: 'https://api.kimi.com/coding/v1' } } }];
   readers.codex.mockClear();
   expect(await readProviderShareQuotaAccount('kimi-coding')).toMatchObject({ state: 'unsupported', windows: [], balance: null });
   expect(readers.codex).not.toHaveBeenCalled();
+});
+
+describe('shared plugin engine quota & Claude cold/unavailable recovery', () => {
+  it('limits routing metadata to disclosed quota models, current admission and cooldown scopes', async () => {
+    const now = Date.now();
+    const gemini = 'gemini-4-neon';
+    const opus = 'claude-opus-4-6-thinking';
+    const window = (models: string[], remainingPercent: number) => ({
+      label: 'Weekly', remainingPercent, resetsAt: now + 86_400_000, windowMinutes: 10_080, models,
+    });
+    state.pluginPool = [
+      {
+        usage: { updatedAt: now, windows: [window([gemini], 90), window([opus], 0)] },
+        routing: { admissible: true, supportedModels: [gemini, opus, 'private-model'], coolingScopes: {} },
+      },
+      {
+        usage: { updatedAt: now, windows: [window([gemini], 0), window([opus], 90)] },
+        routing: { admissible: true, supportedModels: [opus, 'private-model'], coolingScopes: {
+          '': now + 60_000, 'claude:opus': now + 120_000, 'model:private-model': now + 120_000,
+        } },
+      },
+      {
+        usage: { updatedAt: now, windows: [window([gemini], 90)] },
+        routing: { admissible: false, supportedModels: [gemini], coolingScopes: {} },
+      },
+    ];
+    const quota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    expect(quota.accounts.map(account => account.routing)).toEqual([
+      { models: [gemini, opus], coolingScopes: {} },
+      { models: [opus], coolingScopes: { '': now + 60_000, 'claude:opus': now + 120_000 } },
+      { models: [], coolingScopes: {} },
+    ]);
+    expect(JSON.stringify(quota)).not.toContain('private-model');
+    const envelope = {
+      version: 1 as const, capabilities: { quota: true, usage: false },
+      status: { quota: 'ready' as const, usage: 'disabled' as const }, quota, usage: null,
+    };
+    expect(parseProviderShareInsights(envelope)).toEqual(envelope);
+    const malformed = { ...envelope, quota: { ...quota, accounts: [{ ...quota.accounts[0], routing: { models: [42] } }] } };
+    expect(parseProviderShareInsights(malformed)?.quota?.accounts[0]).toMatchObject({
+      state: 'ready', windows: quota.accounts[0]?.windows,
+    });
+    expect(parseProviderShareInsights(malformed)?.quota?.accounts[0]?.routing).toBeUndefined();
+  });
+
+  it('projects Antigravity multi-window and pooled plugin engine quotas within the v1 insights contract', async () => {
+    const now = Date.now();
+    state.pluginPool = [
+      {
+        usage: {
+          updatedAt: now,
+          windows: [
+            { label: 'Gemini Models · weekly', remainingPercent: 89.2, resetsAt: now + 86_400_000, windowMinutes: 10_080 },
+            { label: 'Gemini Models · 5h', remainingPercent: 56.5, resetsAt: now + 3_600_000, windowMinutes: 300 },
+            { label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: now + 86_400_000, windowMinutes: 10_080 },
+            { label: 'Expired · 5h', remainingPercent: 0, resetsAt: now - 1_000, windowMinutes: 300 },
+          ],
+        },
+      },
+      {
+        usage: {
+          updatedAt: now,
+          balances: [{ currency: 'CNY', amount: '12.50' }],
+        },
+      },
+    ];
+    const quota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    expect(quota).toMatchObject({
+      group: true,
+      partial: false,
+      accounts: [
+        {
+          state: 'ready',
+          updatedAt: now,
+          balance: null,
+          windows: [
+            { kind: 'week', label: 'Gemini Models · weekly', remainingPercent: 89.2, windowMinutes: 10_080 },
+            { kind: 'session', label: 'Gemini Models · 5h', remainingPercent: 56.5, windowMinutes: 300 },
+            { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 84, windowMinutes: 10_080 },
+          ],
+        },
+        {
+          state: 'ready',
+          updatedAt: now,
+          windows: [],
+          balance: { remaining: 12.5, total: null, currency: 'CNY', resetsAt: null, pools: [] },
+        },
+      ],
+    });
+    const envelope = {
+      version: 1 as const,
+      capabilities: { quota: true, usage: false },
+      status: { quota: 'ready' as const, usage: 'disabled' as const },
+      quota,
+      usage: null,
+    };
+    expect(parseProviderShareInsights(envelope)).toEqual(envelope);
+  });
+
+  it('preserves sanitized plugin window models and classifies Chinese cycle labels across v1 insights and group reads', async () => {
+    const now = Date.now();
+    state.pluginPool = [
+      {
+        usage: {
+          updatedAt: now,
+          windows: [
+            {
+              label: 'Gemini Models · 周限',
+              remainingPercent: 95,
+              resetsAt: now + 86_400_000,
+              models: [' gemini-3.1-pro ', 'gemini-3.1-pro', '', 'MODEL_PLACEHOLDER_M37'],
+            },
+            {
+              label: 'Claude and GPT models · 5 小时',
+              remainingPercent: 0,
+              resetsAt: now + 3_600_000,
+              models: ['claude-sonnet-4-6'],
+            },
+            {
+              label: 'Unused · weekly',
+              remainingPercent: 0,
+              resetsAt: now + 86_400_000,
+              windowMinutes: 10_080,
+              models: [],
+            },
+          ],
+        },
+      },
+    ];
+    const quota = await readProviderShareQuota('acp-plugin:antigravity:agy');
+    expect(quota.accounts[0]?.windows).toEqual([
+      {
+        kind: 'week',
+        label: 'Gemini Models · 周限',
+        remainingPercent: 95,
+        resetsAt: now + 86_400_000,
+        windowMinutes: null,
+        models: ['gemini-3.1-pro', 'MODEL_PLACEHOLDER_M37'],
+      },
+      {
+        kind: 'session',
+        label: 'Claude and GPT models · 5 小时',
+        remainingPercent: 0,
+        resetsAt: now + 3_600_000,
+        windowMinutes: null,
+        models: ['claude-sonnet-4-6'],
+      },
+      {
+        kind: 'week',
+        label: 'Unused · weekly',
+        remainingPercent: 0,
+        resetsAt: now + 86_400_000,
+        windowMinutes: 10_080,
+        models: [],
+      },
+    ]);
+    const envelope = {
+      version: 1 as const,
+      capabilities: { quota: true, usage: false },
+      status: { quota: 'ready' as const, usage: 'disabled' as const },
+      quota,
+      usage: null,
+    };
+    expect(parseProviderShareInsights(envelope)).toEqual(envelope);
+
+    state.owner++;
+    state.group = { members: [{ kind: 'device', agentDeviceId: 'peer-1', providerId: 'acp-plugin:antigravity:agy' }] };
+    expect(await readProviderShareQuota('acp-plugin:antigravity:agy')).toEqual(quota);
+    expect(remote).not.toHaveBeenCalled();
+
+    state.owner++;
+    state.group = { members: [{ kind: 'device', agentDeviceId: 'peer-1', providerId: 'xd' }] };
+    remote.mockResolvedValue({
+      state: 'ready',
+      updatedAt: now,
+      balance: null,
+      windows: [
+        {
+          kind: 'week',
+          label: 'Gemini Models · weekly',
+          remainingPercent: 90,
+          resetsAt: now + 86_400_000,
+          windowMinutes: 10_080,
+          models: ['gemini-3.1-pro', 'gemini-3.1-pro'],
+          secret: 'strip-me',
+        },
+      ],
+    });
+    const groupQuota = await readProviderShareQuota('xd');
+    expect(groupQuota.accounts[0]?.windows).toEqual([
+      {
+        kind: 'week',
+        label: 'Gemini Models · weekly',
+        remainingPercent: 90,
+        resetsAt: now + 86_400_000,
+        windowMinutes: 10_080,
+        models: ['gemini-3.1-pro'],
+      },
+    ]);
+    expect(JSON.stringify(groupQuota)).not.toContain('strip-me');
+  });
+
+  it('marks non-usage plugin engines unsupported and suspended engines unavailable without reading plugin usage', async () => {
+    state.pluginPool = 'unsupported';
+    expect(await readProviderShareQuota('acp-plugin:plain:agent')).toMatchObject({
+      group: false,
+      accounts: [{ state: 'unsupported', windows: [], balance: null }],
+    });
+
+    state.owner++;
+    readers.plugin.mockClear();
+    state.pluginPrefs['antigravity:agy'] = { suspended: true };
+    expect(await readProviderShareQuota('acp-plugin:antigravity:agy~abcd1234')).toMatchObject({
+      group: false,
+      accounts: [{ state: 'unavailable', windows: [], balance: null }],
+    });
+    expect(readers.plugin).not.toHaveBeenCalled();
+  });
+
+  it('awaits a fresh Claude read when the cached snapshot is empty/expired and does not stall unavailable for 15-30s', async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    state.providers = [{ id: 'anthropic', connected: true, source: 'builtin', auth: { method: 'oauth', native: 'claude' } }];
+    readers.claude.mockReset()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ updatedAt: now, fiveHour: { utilization: 25, resetsAt: now / 1000 + 3_600 } });
+    const first = await readProviderShareQuotaAccount('anthropic');
+    expect(first).toMatchObject({
+      state: 'ready',
+      updatedAt: now,
+      windows: [{ kind: 'session', remainingPercent: 75 }],
+    });
+    expect(readers.claude).toHaveBeenNthCalledWith(1, 'anthropic');
+    expect(readers.claude).toHaveBeenNthCalledWith(2, 'anthropic', { fresh: true });
+
+    state.owner++;
+    readers.claude.mockReset()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ updatedAt: now + 4_000, sevenDay: { utilization: 40, resetsAt: (now + 4_000) / 1000 + 86_400 } });
+    expect((await readProviderShareQuota('anthropic')).accounts[0].state).toBe('unavailable');
+    await vi.advanceTimersByTimeAsync(3_001);
+    expect((await readProviderShareQuota('anthropic')).accounts[0]).toMatchObject({
+      state: 'ready',
+      windows: [{ kind: 'week', remainingPercent: 60 }],
+    });
+  });
 });

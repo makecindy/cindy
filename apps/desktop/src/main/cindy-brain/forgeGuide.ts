@@ -1,6 +1,3 @@
-/** Compatibility view for ghost_forge_guide. Authoring docs live only in the built-in Skill.
- * Raw imports embed the same shipped Markdown in dev, tests and packaged builds.
- */
 import overview from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-overview.md?raw';
 import sourceVerification from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-source-verification.md?raw';
 import routineEvents from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-routine-events.md?raw';
@@ -22,6 +19,7 @@ import messageHooks from '../../../resources/system-skills/cindy-plugin-creator/
 import controlPoints from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-control-points.md?raw';
 import pluginModels from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-models.md?raw';
 import pluginHarnesses from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-harnesses.md?raw';
+import forgeSimulation from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-forge-simulation.md?raw';
 import network from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-network.md?raw';
 import settings from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-settings.md?raw';
 import notifications from '../../../resources/system-skills/cindy-plugin-creator/references/plugin-notifications.md?raw';
@@ -76,6 +74,7 @@ export const FORGE_GUIDE = [
   controlPoints,
   pluginModels,
   pluginHarnesses,
+  forgeSimulation,
   network,
   settings,
   notifications,
@@ -108,5 +107,4 @@ export const FORGE_GUIDE = [
   compatibility,
 ].join('\n');
 
-/** ghost_forge_guide section "pages": the same PAGE-GENERATION.md the MCP Apps manual header hashes. */
 export const FORGE_PAGE_MANUAL = pageGeneration;

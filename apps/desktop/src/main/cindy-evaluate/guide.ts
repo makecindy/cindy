@@ -1,5 +1,3 @@
-// Returned by list_models so field meanings arrive only when the Agent is about to call.
-// State facts only: whether and how to use a result stays the Agent's decision.
 export const EVALUATION_GUIDE: Record<'decisions' | 'rerank', readonly string[]> = {
   decisions: [
     'answers 以问题 ID 为键，一次调用的多道问题共用同一份 state。noul：noul 是「成立」的概率（0–1）。choice：choice 是概率最高的选项 ID，probabilities 是各选项的概率。',

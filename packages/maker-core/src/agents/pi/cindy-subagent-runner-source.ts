@@ -1,27 +1,4 @@
-/*
- * Cindy-owned durable PI Subagent runner.
- *
- * The generated CommonJS file runs outside the parent PI process. It owns every
- * child process handle, writes bounded durable status/transcript artifacts, and
- * accepts stop/steer control requests through an atomic file protocol.
- *
- * **PID signalling rule.** The host does not signal a PID read from disk: only
- * this runner terminates the *children* it actually spawned, because a recycled
- * pid would otherwise let a stale record kill an unrelated process.
- *
- * **Account-boundary exception (deliberate).** Logout and account switch are a
- * credential-safety boundary: a durable child inherits direct BYOM credentials
- * through its spawn env, and those cannot be revoked the way a proxy token can.
- * A runner that stops consuming its stop mailbox therefore has to be killable
- * from the host. That is allowed for *this runner's own pid* only, and only
- * after strong identity verification: `runnerScript` below records the absolute
- * path of this generated file, which lives inside the run's UUID directory, and
- * the host must confirm the live process's command line still contains it
- * before signalling. Identity mismatch, or any inability to read the command
- * line, means the host does not signal (fail conservative). See
- * `verifyPiSubagentRunnerIdentity` in `pi-subagent-runs.ts`.
- */
-
+import { PI_SUBAGENT_THINKING_LEVELS } from '@cindy/maker-shared/agent-task';
 import { createPiCacheInputTracker } from './cache-input.js';
 
 export const CINDY_SUBAGENT_RUNNER_FILENAME = 'cindy-subagent-runner.cjs';
@@ -34,6 +11,7 @@ const createPiCacheInputTracker = ${createPiCacheInputTracker.toString()};
 const fs = require('node:fs');
 const path = require('node:path');
 
+const thinkingLevels = new Set(${JSON.stringify(PI_SUBAGENT_THINKING_LEVELS)});
 const STATUS_VERSION = 1;
 // Absolute path of this generated runner file, as the OS sees it in argv.
 const runnerScriptPath = typeof process.argv[1] === 'string' ? process.argv[1] : '';
@@ -64,6 +42,9 @@ const SESSION_TOKEN_ENV = 'CINDY_PI_SESSION_TOKEN';
 const RENAME_RETRY_ATTEMPTS = 10;
 const RENAME_RETRY_STEP_MS = 25;
 const RENAME_RETRY_MAX_MS = 100;
+const READ_RETRY_ATTEMPTS = 5;
+const READ_RETRY_STEP_MS = 10;
+const READ_RETRY_MAX_MS = 50;
 // Terminal status has no next tick to fall back on, so it gets its own, wider
 // budget (~5s of sleeps on top of each write's own rename retries).
 const TERMINAL_STATUS_ATTEMPTS = 20;
@@ -82,15 +63,29 @@ function sleepSync(ms) {
   try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch (_) {}
 }
 
+function isTransientFileShareError(error) {
+  const code = error && error.code;
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+}
+
+function readJsonWithRetry(file) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return readJson(file);
+    } catch (error) {
+      if (!isTransientFileShareError(error) || attempt >= READ_RETRY_ATTEMPTS - 1) throw error;
+      sleepSync(Math.min(READ_RETRY_STEP_MS * (attempt + 1), READ_RETRY_MAX_MS));
+    }
+  }
+}
+
 function renameWithRetry(tmp, file) {
   for (let attempt = 0; ; attempt += 1) {
     try {
       fs.renameSync(tmp, file);
       return;
     } catch (error) {
-      const code = error && error.code;
-      const transient = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
-      if (!transient || attempt >= RENAME_RETRY_ATTEMPTS - 1) {
+      if (!isTransientFileShareError(error) || attempt >= RENAME_RETRY_ATTEMPTS - 1) {
         // Do not leave the staged copy behind: a caller that swallows this
         // error retries on its next tick and would accumulate one file per try.
         try { fs.unlinkSync(tmp); } catch (_) {}
@@ -101,11 +96,36 @@ function renameWithRetry(tmp, file) {
   }
 }
 
+function fsyncTempFd(fd) {
+  try {
+    fs.fsyncSync(fd);
+  } catch (error) {
+    const code = error && error.code;
+    if (code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EROFS') throw error;
+  }
+}
+
 function atomicWriteJson(file, value) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = file + '.tmp-' + process.pid + '-' + randomUUID();
-  fs.writeFileSync(tmp, JSON.stringify(value) + '\n', { mode: 0o600 });
+  const payload = JSON.stringify(value) + '\n';
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'w', 0o600);
+    fs.writeFileSync(fd, payload, 'utf8');
+    // Flush file data before rename so a sudden OS crash/power loss cannot
+    // journal the new size/entry while leaving zero-filled data extents.
+    fsyncTempFd(fd);
+    fs.closeSync(fd);
+    fd = null;
+  } catch (error) {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    throw error;
+  }
   renameWithRetry(tmp, file);
   try { fs.chmodSync(file, 0o600); } catch (_) {}
 }
@@ -375,6 +395,7 @@ function main() {
           status: task.status,
           model: task.displayModel || task.model,
           thinking: task.thinking,
+          observedThinking: task.observedThinking,
           toolUses: task.toolUses,
           usage: task.usage,
           usageSegments: task.usageSegments,
@@ -509,7 +530,7 @@ function main() {
     }
     for (const file of files) {
       let control;
-      try { control = readJson(path.join(controlDir, file)); } catch (_) { continue; }
+      try { control = readJsonWithRetry(path.join(controlDir, file)); } catch (_) { continue; }
       if (!control || control.action !== 'stop' || control.version !== CONTROL_VERSION) continue;
       const requestId = typeof control.requestId === 'string' ? control.requestId : '';
       if (requestId && state.processedControlIds.has(requestId)) continue;
@@ -688,11 +709,17 @@ function main() {
       }).flatMap(function (file) {
         const filePath = path.join(controlDir, file);
         try {
-          const control = readJson(filePath);
+          const control = readJsonWithRetry(filePath);
           let modifiedAt = 0;
           try { modifiedAt = fs.statSync(filePath).mtimeMs; } catch (_) {}
           return [{ file: file, filePath: filePath, control: control, modifiedAt: modifiedAt }];
         } catch (error) {
+          if (error && error.code === 'ENOENT') return [];
+          // A transient Windows sharing lock (e.g. AV scanner or concurrent
+          // chmod) can outlast one retry burst. Keep the file for the next
+          // poll rather than treating a valid stop/approval as corrupt and
+          // deleting it.
+          if (isTransientFileShareError(error)) return [];
           safeAppendTranscript(state, {
             type: 'cindy.subagent.control_error',
             at: Date.now(),
@@ -910,12 +937,24 @@ function main() {
         resolve();
       }
 
+      const stateRequestId = 'thinking-' + randomUUID();
       function handleLine(line) {
         if (!line.trim()) return;
         let event;
         try { event = JSON.parse(line); } catch (_) {
           safeAppendTranscript(state, { type: 'cindy.subagent.stdout', at: Date.now(), childId: task.childId, line: line });
           return;
+        }
+        if (event.type === 'response' && event.id === stateRequestId) {
+          const level = event.success && event.command === 'get_state' && event.data && event.data.thinkingLevel;
+          if (thinkingLevels.has(level)) task.observedThinking = level;
+          scheduleStatus();
+          return;
+        }
+        if (event.type === 'thinking_level_changed') {
+          const level = event.thinkingLevel ?? event.level;
+          task.observedThinking = thinkingLevels.has(level) ? level : undefined;
+          scheduleStatus();
         }
         cacheInputTracker.observe(event);
         if (event.type === 'extension_ui_request' && event.method === 'input' && event.title === 'cindy:cache-input') {
@@ -1031,6 +1070,7 @@ function main() {
       });
       child.on('error', function (error) { settle(null, null, error); });
       child.on('close', function (code, signal) { settle(code, signal); });
+      send(task, { id: stateRequestId, type: 'get_state' });
       send(task, { id: 'prompt-' + randomUUID(), type: 'prompt', message: task.task });
       for (const command of task.pendingControls.splice(0)) send(task, command);
     });
@@ -1308,8 +1348,32 @@ function main() {
     writeResultArtifact(terminalResultPayload('failed', { error: String(error) }));
     flushTerminalStatus();
     fail(String(error));
+  }).then(exitRunner, function (error) {
+    fail('terminal publication failed: ' + String(error));
+    exitRunner();
   });
 }
 
-try { main(); } catch (error) { fail(error && error.stack ? error.stack : String(error)); }
+// The terminal status is the handover, and nothing of this run is left to do
+// once it is published. Exit explicitly instead of waiting for the event loop
+// to drain: Desktop runs this file in an Electron utilityProcess, which does
+// not end when its loop goes idle, so every finished run used to stay resident
+// (~50 MB each) until Cindy quit. A Node fork (Host) would exit either way.
+function exitRunner() {
+  const exit = function () { process.exit(); };
+  let pendingStderr = 0;
+  try { pendingStderr = process.stderr.writableLength || 0; } catch (_) {}
+  if (pendingStderr > 0) {
+    // Let the last diagnostic line reach a piped stderr, bounded.
+    process.stderr.once('drain', exit);
+    setTimeout(exit, 1000);
+    return;
+  }
+  exit();
+}
+
+try { main(); } catch (error) {
+  fail(error && error.stack ? error.stack : String(error));
+  exitRunner();
+}
 `;

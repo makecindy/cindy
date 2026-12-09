@@ -1,10 +1,3 @@
-/**
- * Serializable git-review IPC DTOs shared by main, preload, and renderer.
- *
- * Keep process-local dependencies and callbacks out of this file; main-only
- * service deps live in main/git-review/types.ts.
- */
-
 export type ReviewSource = 'unstaged' | 'staged' | 'commit' | 'branch' | 'last-turn';
 
 export type ReviewDisableReason =
@@ -13,6 +6,7 @@ export type ReviewDisableReason =
   | 'no-workdir'
   | 'non-git'
   | 'git-unavailable'
+  | 'svn-unavailable'
   | 'invalid-worktree'
   | 'unknown';
 
@@ -24,6 +18,7 @@ export interface AheadBehind {
 }
 
 export interface ReviewScope {
+  vcs?: 'svn' | 'git';
   sessionId: string;
   workdir: string | null;
   worktreePath: string | null;
@@ -258,12 +253,6 @@ export interface ReviewBranchBaseCandidate {
   remote: string | null;
   oid: string;
   isStaleRisk?: boolean;
-  /**
-   * This ref is the repository's default branch — the remote's published HEAD,
-   * a conventional `main`/`master`, or whatever `init.defaultBranch` names.
-   * Only the branch reader can see that config, so consumers must not try to
-   * recognize a default by its name alone.
-   */
   isDefaultBranch?: boolean;
 }
 
@@ -419,6 +408,7 @@ export interface ReviewPushPushedResult {
   stdout: string;
   stderr: string;
   aheadBehind: AheadBehind;
+  syncedBeforePush?: boolean;
 }
 
 export interface ReviewPushNeedsForceResult {
@@ -431,6 +421,10 @@ export interface ReviewPushNeedsForceResult {
   behind: number;
   upstream: string | null;
   stderr: string;
+  branch?: string;
+  canSyncCleanly?: boolean;
+  conflictFiles?: string[];
+  dirty?: boolean;
 }
 
 export type ReviewPushResult = ReviewPushPushedResult | ReviewPushNeedsForceResult;

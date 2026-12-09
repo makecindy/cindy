@@ -2,8 +2,6 @@ import Intents
 import UIKit
 import UserNotifications
 
-/// Native communication notifications for teammate replies and group messages.
-/// No network or access to the app's account storage.
 final class NotificationService: UNNotificationServiceExtension {
   private let completionLock = NSLock()
   private var handler: ((UNNotificationContent) -> Void)?
@@ -62,6 +60,11 @@ final class NotificationService: UNNotificationServiceExtension {
       sender: sender,
       attachments: nil
     )
+    if isGroup, let count = content.userInfo["recipientCount"] as? Int, count > 0 {
+      let metadata = INSendMessageIntentDonationMetadata()
+      metadata.recipientCount = count
+      intent.donationMetadata = metadata
+    }
     let interaction = INInteraction(intent: intent, response: nil)
     interaction.direction = .incoming
     interaction.donate { [weak self] error in
@@ -82,7 +85,6 @@ final class NotificationService: UNNotificationServiceExtension {
     if let fallback { finish(fallback) }
   }
 
-  /// Donation can finish concurrently with expiry. Deliver exactly once in either case.
   private func finish(_ content: UNNotificationContent) {
     completionLock.lock()
     let callback = handler

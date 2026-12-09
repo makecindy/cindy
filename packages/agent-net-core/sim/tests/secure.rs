@@ -1,21 +1,3 @@
-//! 测试价值
-//! - 生产入口与可观察结果：`agent_net_core::SecureConnection` / `Incoming` / `Endpoint` 的公开接口和底层的 `noise::Handshake`。
-//!   断言线上抓到的字节里没有明文和身份，篡改、重放的包被拒绝且不改变状态，私钥泄露后录下的通信仍解不开，
-//!   握手的每个字节和 Noise 官方测试向量一致，加密以后各种网络下的数据仍然完整有序；
-//!   不知道公钥的请求不做 DH、不回包，伪造来源的洪水做的 DH 不超过准入额度，同时真的发起方照样连得上；
-//!   一端关闭时对端收到关闭包马上停，伪造的关闭包不起作用。
-//! - Bug／规则依据：`docs/agent-net-plan.md` 第 4 步过关标准（抓包无明文，防篡改、防重放，有前向保密），
-//!   `docs/product-rules/agent-net.md` 硬性规则 1（端到端加密，不允许明文降级）和“准入分两道门”（2026-11-06）：
-//!   对公网开放监听之前，伪造的握手请求不能把 CPU 拖垮；对端走了要马上知道，不能等 15–30 秒判死。
-//! - 现有覆盖缺口：`reliability.rs`、`streams.rs`、`sharing.rs` 只测明文的 `Connection`。
-//! - 最小失败输入：随机矩阵打印种子，用 `AGENT_NET_REPLAY=<种子>` 重放；其余用例的输入都是固定的。
-//! - tier：Rust integration，虚拟时间，无真实网络。加密算法是测试用的 ring 和 x25519-dalek（`sim/src/crypto.rs`），
-//!   一次性密钥按种子生成，不能用于真实通信；产品里由各平台传入系统实现。
-//! - 实测耗时：2026-11-03，本机默认 200 个种子共 0.7 秒；`AGENT_NET_SEEDS=10000` 的记录见 `sim/results/2026-11-03-encryption/`。
-//!   2026-11-06 加了两个准入用例和两个关闭用例，整个文件 1.7 秒，其中洪水用例 1.1 秒（2.5 秒虚拟时间里 5 万个请求）。
-//!   2026-11-07 加了 7 个连接号用例，整个文件 2.44 秒；只跑连接号用例 0.03 秒（不含编译）。
-//! - 测试本身的有效性由 `sim/mutants.py` 验证：注入已知 bug，这里必须变红。
-
 use std::collections::{BTreeSet, VecDeque};
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -33,8 +15,6 @@ fn key(text: &str) -> [u8; 32] {
     hex(text).try_into().expect("32 bytes")
 }
 
-/// Noise 官方测试向量，摘自 cacophony（带握手哈希）和 snow 的向量文件。
-/// 消息依次是：握手请求、握手回复，之后发起方和响应方轮流各发一条，每个方向的 nonce 从 0 开始。
 struct Vector {
     source: &'static str,
     prologue: &'static str,
@@ -152,7 +132,6 @@ fn check_vector<S: Suite>(vector: &Vector) {
     if let Some(hash) = vector.handshake_hash {
         assert_eq!(initiator_keys.handshake_hash.to_vec(), hex(hash), "{name}: 握手哈希");
     }
-    // 之后的消息两端轮流发，各自方向的 nonce 从 0 数起。Noise 的传输消息没有附加数据。
     for (index, &(payload, expected)) in vector.messages[2..].iter().enumerate() {
         let nonce = (index / 2) as u64;
         let (crypto, send, peer, recv) = if index % 2 == 0 {
@@ -170,7 +149,6 @@ fn check_vector<S: Suite>(vector: &Vector) {
     }
 }
 
-/// 握手按 Noise 规范逐字节实现：和两个独立实现的官方向量完全一致，两种认证加密算法都覆盖。
 #[test]
 fn handshake_matches_the_noise_test_vectors() {
     for vector in AESGCM_VECTORS {
@@ -191,9 +169,6 @@ fn seed_start() -> u64 {
     std::env::var("AGENT_NET_SEED_START").ok().and_then(|value| value.parse().ok()).unwrap_or(0)
 }
 
-/// 加了握手和加密以后，明文矩阵里的每一种网络照样传完、数据完整有序、端点不空转。
-/// 两成种子的包号从 2^32 前几十个开始，正好跨过换密钥的边界，乱序的种子还会用到上一个密钥。
-/// 测试用的加密实现会在 nonce 重复时直接 panic。
 #[test]
 fn encrypted_seeds_deliver_intact_streams() {
     let seeds: Vec<u64> = match std::env::var("AGENT_NET_REPLAY") {
@@ -206,7 +181,6 @@ fn encrypted_seeds_deliver_intact_streams() {
     let mut failures = Vec::new();
     for seed in seeds {
         let mut case = random_case(seed);
-        // 64 字节放不下握手（请求至少 135 字节）。
         case.config.max_packet_size = case.config.max_packet_size.max(160);
         let outcome = if seed % 3 == 0 {
             let (a, b) = SecurePeer::<ChaChaPoly>::pair(case.config.clone(), seed);
@@ -228,7 +202,6 @@ fn encrypted_seeds_deliver_intact_streams() {
     assert!(failures.is_empty(), "{} failing seeds:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// 握手和换密钥也只能依赖时间差：整体平移时钟以后，加密连接的每一步都要和从 0 开始一样。
 #[test]
 fn shifting_the_clock_changes_nothing() {
     for seed in HARD_SEEDS.into_iter().chain(0..seed_count().min(300)) {
@@ -248,26 +221,20 @@ fn shifting_the_clock_changes_nothing() {
 
 const ONE_WAY_US: u64 = 10_000;
 
-/// 决定每个到达的包：参数是（发往响应方，内容），返回 `None` 丢掉，否则投递返回的内容。
 type Intercept<'a> = dyn FnMut(bool, &[u8]) -> Option<Vec<u8>> + 'a;
 
-/// 两个加密端点直连：单程 10 毫秒，不丢包，记下线上每个包。用例可以在投递前拦下、改掉或扣住包。
 struct Pair {
     now: u64,
     config: Config,
     initiator: SecureConnection<TestCrypto>,
     responder: Option<SecureConnection<TestCrypto>>,
     listener: Option<TestCrypto>,
-    /// （到达时间，发往响应方，内容）
     in_flight: VecDeque<(u64, bool, Vec<u8>)>,
-    /// （来自发起方，内容）
     wire: Vec<(bool, Vec<u8>)>,
     outbox: [Vec<u8>; 2],
     received: [Vec<u8>; 2],
     errors: Vec<PacketError>,
-    /// 两端加密实现的计数：发起方、响应方。
     probes: [Rc<Probe>; 2],
-    /// 大于 0 时，每个方向每这么多个数据包扣住一个，等下一个包到了再送，造成固定的乱序。
     reorder_every: usize,
     held: [Option<Vec<u8>>; 2],
     arrivals: [usize; 2],
@@ -317,7 +284,6 @@ impl Pair {
         }
     }
 
-    /// 往前走一步。`intercept` 决定每个到达的包：返回 `None` 丢掉，否则投递返回的内容。
     fn step(&mut self, intercept: &mut Intercept) {
         let mut buffer = vec![0; self.config.max_packet_size];
         for side in 0..2 {
@@ -407,8 +373,6 @@ fn marked(size: usize, mark: &[u8]) -> Vec<u8> {
     mark.iter().copied().cycle().take(size).collect()
 }
 
-/// 抓包看不到明文：双向的数据、握手附带的数据都不出现在线上，两端的长期公钥也不出现，
-/// 被动监听分不出是谁在和谁连接。
 #[test]
 fn nothing_readable_on_the_wire() {
     let mark = b"<agent-net plaintext marker>";
@@ -434,8 +398,6 @@ fn nothing_readable_on_the_wire() {
     assert!(pair.wire.len() > 200, "only {} packets captured", pair.wire.len());
 }
 
-/// 防篡改：数据包第一次送达之前，先把改动任意一位、截短、加长的版本喂给对端，全部被认证拒绝，
-/// 而且不留下任何影响：可靠层没收到，防重放窗口没前移，随后送达的原包照常被接受，数据完整传完。
 #[test]
 fn tampered_packets_are_rejected_without_side_effects() {
     let mut pair = Pair::new(2, Config::default(), &[]);
@@ -485,7 +447,6 @@ fn tampered_packets_are_rejected_without_side_effects() {
     assert_eq!(pair.received[0], data);
     assert!(checked > 20, "only {checked} packets checked");
     assert!(forgeries > 10_000);
-    // 改到包号的版本会先被当成重放挡掉，其余的由认证挡掉。
     assert!(pair.responder().security_stats().unauthenticated_packets > 0);
 }
 
@@ -493,14 +454,12 @@ fn pair_is_response(to_responder: bool, packet: &[u8]) -> bool {
     !to_responder && packet[0] == 0x82
 }
 
-/// 握手消息被篡改也一样：改过的请求解不开；改过的回复被发起方丢弃，它重发请求，响应方重发回复，握手照常完成。
 #[test]
 fn tampered_handshakes_are_rejected_and_recover() {
     let mut pair = Pair::new(3, Config::default(), &[]);
     let (mut initiation_tampered, mut response_tampered) = (false, false);
     let mut intercept = |to_responder: bool, packet: &[u8]| {
         let mut packet = packet.to_vec();
-        // 第一个请求改加密的长期公钥，第一个回复改密文。
         if to_responder && is_initiation(&packet) && !initiation_tampered {
             packet[40] ^= 0x20;
             initiation_tampered = true;
@@ -519,13 +478,11 @@ fn tampered_handshakes_are_rejected_and_recover() {
     assert_eq!(pair.received[1], b"after recovery");
 }
 
-/// 防重放：传完以后把录下的每个包原样再发一遍，全部被拒，不多交付一个字节；之后的新数据照常收发。
 #[test]
 fn replayed_packets_are_rejected() {
     let mut pair = Pair::new(4, Config::default(), &[]);
     let data = marked(100_000, b"once ");
     pair.transfer(&data, &data);
-    // 等路上的确认都送到，录下的包才全是对端已经收过的。
     let settled = pair.run_until(pair.now + 1_000_000, &mut pass, &|pair| pair.in_flight.is_empty() && pair.now > 0);
     assert!(settled);
     let recorded = pair.wire.clone();
@@ -547,15 +504,12 @@ fn replayed_packets_are_rejected() {
     assert_eq!(&pair.received[0][data.len()..], b"fresh reply");
 }
 
-/// 录下的握手请求重放给响应方（伪造来源地址时，回复会打到受害者那里）：每份请求最多换来一个同样大的回复，
-/// 应用写了多少数据都不发，连接永远确认不了，到期放弃。
 #[test]
 fn replayed_initiations_do_not_amplify() {
     let mut pair = Pair::new(5, Config::default(), &[]);
     pair.transfer(b"genuine", b"");
     let initiation = pair.wire.iter().find(|(_, packet)| is_initiation(packet)).map(|(_, packet)| packet.clone()).expect("initiation");
 
-    // 响应方重启后（或另一台持有同一密钥的机器）收到录下的请求，请求本身认证得过去。
     let listener = TestCrypto::<AesGcm>::from_seed(5 * 2 + 2);
     let incoming = Incoming::read(&listener, PROLOGUE, &initiation).expect("a recorded initiation still authenticates");
     let config = Config::default();
@@ -593,7 +547,6 @@ fn replayed_initiations_do_not_amplify() {
     assert!(sent <= received);
 }
 
-/// 回复不比请求大，即使响应方允许更大的包；伪造的数据包也不能让响应方以为对方在线、开始发数据。
 #[test]
 fn responses_never_outgrow_requests() {
     let listener = TestCrypto::<AesGcm>::from_seed(52);
@@ -616,15 +569,11 @@ fn responses_never_outgrow_requests() {
     assert_eq!(responder.poll_transmit(1_000, &mut buffer), None, "a forged packet unlocked sending");
 }
 
-/// 两端的发包上限不同也要互通：收包上限 `max_packet_size` 两端一致，各自按 `send_packet_size` 发。2026-11-16 起 Desktop 发得比 1400 短
-/// （经 VPN 时 1400 字节的包会被拆片，见 `Config::send_packet_size`），旧版和别的端仍发 1400。谁发起都一样：握手回复不长过请求、
-/// 也不长过回复方自己的上限；丢包后的校验恢复和两个方向的大数据都要完整（收到的包被拒收时 `SecurePeer` 直接报错）。
 #[test]
 fn peers_with_different_send_sizes_interoperate() {
     use agent_net_sim::{LinkProfile, Workload};
     let old = Config::default();
     let new = Config { send_packet_size: 1317, ..Config::default() };
-    // 往返 120 毫秒、默认 128 个分片的窗口：速度卡在窗口上，会发校验包，丢掉的满长度分片要靠它在对端算回来。
     let link = LinkProfile { bits_per_second: 20_000_000, delay_us: 60_000, loss: 0.02, queue_us: 50_000, ..LinkProfile::default() };
     let workload = Workload { a_to_b_bytes: 2 << 20, b_to_a_bytes: 2 << 20, ..Workload::default() };
     for (initiator, responder, new_side) in [(new.clone(), old.clone(), 0), (old, new, 1)] {
@@ -640,8 +589,6 @@ fn peers_with_different_send_sizes_interoperate() {
     }
 }
 
-/// 前向保密：握手一结束两端的一次性私钥就被销毁；事后拿到两端的长期私钥和完整抓包，也解不开录下的数据。
-/// 第一条消息只受长期密钥保护，偷到响应方私钥的人能看出发起方是谁，这是 IK 模式的已知性质。
 #[test]
 fn stolen_static_keys_do_not_decrypt_recorded_traffic() {
     let mut pair = Pair::new(6, Config::default(), &[]);
@@ -657,14 +604,12 @@ fn stolen_static_keys_do_not_decrypt_recorded_traffic() {
     let recorded: Vec<(bool, Vec<u8>)> = pair.wire.iter().filter(|(_, packet)| packet[0] & 0xE0 == 0xA0).cloned().collect();
     assert!(recorded.len() > 50);
 
-    // 偷到响应方私钥：能解开请求，但新算出的会话密钥和当时的不同。
     let stolen_responder = TestCrypto::<AesGcm>::from_secret(TestCrypto::<AesGcm>::from_seed(6 * 2 + 2).secret_bytes(), 99);
     let incoming = Incoming::read(&stolen_responder, PROLOGUE, &initiation).expect("IK's first message is readable with the responder's key");
     let mut attacker = incoming.accept(stolen_responder, Config::default(), &[], 0).expect("accept");
     for (from_initiator, packet) in recorded.iter().filter(|(from_initiator, _)| *from_initiator) {
         assert_eq!(attacker.on_packet(0, packet), Err(PacketError::Unauthenticated), "decrypted a recorded packet (from initiator {from_initiator})");
     }
-    // 偷到发起方私钥：重新发起时一次性密钥不同，录下的回复解不开。
     let stolen_initiator = TestCrypto::<AesGcm>::from_secret(TestCrypto::<AesGcm>::from_seed(6 * 2 + 1).secret_bytes(), 99);
     let remote = TestCrypto::<AesGcm>::from_seed(6 * 2 + 2).public();
     let mut attacker = SecureConnection::connect(stolen_initiator, Config::default(), PROLOGUE, &remote, &[], 0).expect("connect");
@@ -674,11 +619,8 @@ fn stolen_static_keys_do_not_decrypt_recorded_traffic() {
     }
 }
 
-/// 换密钥：包号跨过 2^20 的边界时两个方向各换一次，数据不断、不重复。边界前后的包有乱序，
-/// 旧密钥的包晚到也要解得开。传的包比防重放窗口多，窗口前移时让出的位置要清空，否则晚到的新包会被当成重放。
 #[test]
 fn keys_rotate_across_the_packet_number_boundary() {
-    // 每个方向第 1 个到达的是握手消息，之后包号连续：起点取 2^20 - 41，旧密钥的最后一个包正好是第 42 个，被扣到新密钥的第一个包之后。
     let config = Config { initial_packet_number: (1 << 20) - 41, ..Config::default() };
     let mut pair = Pair::new(7, config, &[]);
     pair.reorder_every = 7;
@@ -686,14 +628,12 @@ fn keys_rotate_across_the_packet_number_boundary() {
     pair.transfer(&up, &down);
     assert_eq!(pair.received[1], up);
     assert_eq!(pair.received[0], down);
-    // 每端发送方向换一次、接收方向换一次。
     assert_eq!(pair.initiator.security_stats().rekeys, 2);
     assert_eq!(pair.responder().security_stats().rekeys, 2);
     assert!(pair.errors.is_empty(), "genuine packets rejected: {:?}", pair.errors);
     assert!(pair.initiator.stats().packets_sent > 4096, "only {} packets", pair.initiator.stats().packets_sent);
 }
 
-/// 响应方先说话：发起方没有数据要发，也要马上发探测包让响应方确认，响应方的数据只多等一个往返。
 #[test]
 fn responder_can_talk_first() {
     let mut pair = Pair::new(8, Config::default(), &[]);
@@ -701,12 +641,10 @@ fn responder_can_talk_first() {
     let start = pair.now;
     let done = pair.run_until(5_000_000, &mut pass, &|pair| pair.received[0] == b"server greeting");
     assert!(done, "responder data never arrived: {:?}", pair.errors);
-    // 请求、回复、探测、数据：两个往返。
     assert!(pair.now - start <= 4 * ONE_WAY_US + 2_000, "took {}us", pair.now - start);
     assert!(pair.responder().is_established());
 }
 
-/// 对端不在：握手按退避重发，到期放弃，不会无限重试。
 #[test]
 fn handshake_gives_up_when_nobody_answers() {
     let mut pair = Pair::new(9, Config::default(), &[]);
@@ -717,7 +655,6 @@ fn handshake_gives_up_when_nobody_answers() {
     assert!((5..=25).contains(&sent), "{sent} handshake packets in 30 s");
 }
 
-/// 公钥不对、前言不同：都在第一条消息就失败，不会建立连接。
 #[test]
 fn wrong_key_or_prologue_is_rejected() {
     let config = Config::default();
@@ -735,8 +672,6 @@ fn wrong_key_or_prologue_is_rejected() {
     assert_eq!(Incoming::read(&responder, PROLOGUE, &buffer[..size]).err(), Some(PacketError::Unauthenticated));
 }
 
-/// 两端同时向对方发起：公钥小的一方改当响应方，只完成一次握手，两边各自先写的数据都送到；
-/// 被忽略的那个请求迟到时也不会被当成新连接。
 #[test]
 fn simultaneous_open_settles_on_one_handshake() {
     let config = Config::default();
@@ -790,7 +725,6 @@ fn simultaneous_open_settles_on_one_handshake() {
 }
 
 
-/// 无效公钥（全零之类的低阶点）算出的共享密钥是固定值，等于没有加密：发起时、收到请求时都必须拒绝。
 #[test]
 fn low_order_public_keys_are_rejected() {
     let config = Config::default();
@@ -810,7 +744,6 @@ fn low_order_public_keys_are_rejected() {
     for key in low_order {
         let mut forged = buffer[..size].to_vec();
         forged[1..33].copy_from_slice(&key);
-        // 攻击者知道响应方公钥，能把 mac1 算对，这样才走到 DH 那一步的检查。
         remac(&responder.public(), &mut forged);
         let probe = responder.probe();
         let before = probe.dh_operations.get();
@@ -819,13 +752,10 @@ fn low_order_public_keys_are_rejected() {
     }
 }
 
-// ---------- 握手准入：在 DH 之前挡掉伪造请求 ----------
-
 type Node = Endpoint<TestCrypto<AesGcm>>;
 
 const LISTENER_SEED: u64 = 70;
 
-/// 改过的请求重新算 mac1（`admission.rs` 的线上格式）：知道响应方公钥的人做得到。
 fn remac(responder: &[u8; 32], packet: &mut [u8]) {
     let crypto = TestCrypto::<AesGcm>::from_seed(0);
     let key = crypto.hash(&[b"mac1----", responder]);
@@ -838,7 +768,6 @@ fn listener_public() -> [u8; 32] {
     TestCrypto::<AesGcm>::from_seed(LISTENER_SEED).public()
 }
 
-/// 接受所有人的端点，长期密钥固定；`probe` 记它做过多少次 DH。
 fn listener(probe: &Rc<Probe>) -> Node {
     listener_with_config(probe, Config::default())
 }
@@ -867,12 +796,10 @@ fn dialer(seed: u64) -> Node {
     Node::new(move || rng.next_u64() as u32)
 }
 
-/// 第 `index` 个伪造的来源地址。
 fn spoofed(index: u64) -> SocketAddr {
     SocketAddr::from(([10, (index >> 16) as u8, (index >> 8) as u8, index as u8], 40_000 + (index % 20_000) as u16))
 }
 
-/// 一个发往 `responder` 的真请求，原样取出来。
 fn initiation_to(responder: &[u8; 32], seed: u64) -> Vec<u8> {
     let config = Config::default();
     let mut initiator = SecureConnection::connect(TestCrypto::<AesGcm>::from_seed(seed), config.clone(), PROLOGUE, responder, &[], 0).expect("connect");
@@ -891,7 +818,6 @@ fn drain(node: &mut Node, now: u64) -> Vec<(Vec<u8>, SocketAddr)> {
     out
 }
 
-/// 不知道这一端公钥的人发来的请求（乱码，或者发给别的公钥的真请求）：一次 DH 都不做，一个字节都不回，扫描的人看不出这里有服务。
 #[test]
 fn initiations_without_our_key_cost_no_dh_and_get_no_reply() {
     let probe = Rc::new(Probe::default());
@@ -912,9 +838,6 @@ fn initiations_without_our_key_cost_no_dh_and_get_no_reply() {
     assert_eq!(node.ids().count(), 0);
 }
 
-/// 知道公钥的人伪造来源地址，每秒 2 万个请求（录下的真请求重放），连续 2.5 秒：
-/// 做 DH 的请求不超过准入额度，回给伪造地址的字节远少于收到的；同时一个正常的发起方先拿 cookie 再重发，1 毫秒内连上；
-/// 另一个真地址上每毫秒新建一条连接，也只按这个地址的额度处理。
 #[test]
 fn a_flood_is_capped_and_a_real_client_still_connects() {
     const FLOOD_US: u64 = 2_500_000;
@@ -979,9 +902,7 @@ fn a_flood_is_capped_and_a_real_client_still_connects() {
         client_stats.cookies_received,
         client_connected_at.map(|at| at - CLIENT_AT)
     );
-    // 结果记录见 `sim/results/2026-11-06-hardening/`：`--nocapture` 时打印这一行。
     eprintln!("{report}");
-    // 每个处理过的请求是 4 次 DH（解开 2 次，回复 2 次）。不忙时的额度由伪造的和那个真地址共用，忙时证明过地址的按地址限流，正常的发起方另算一个。
     let unproven_cap = admission.handshake_burst as f64 + admission.handshakes_per_second as f64 * seconds;
     let address_cap = admission.per_address_burst as f64 + admission.per_address_per_second as f64 * seconds;
     let dh_cap = 4.0 * (unproven_cap + address_cap + 1.0);
@@ -994,8 +915,6 @@ fn a_flood_is_capped_and_a_real_client_still_connects() {
     assert!(stats.throttled_initiations > 0, "{report}");
 }
 
-/// 关闭通知：一端关掉，发出两个关闭包就停；第一个在路上丢了，第二个照样让对端马上停，并且知道是对端关的，不用等 15–30 秒判死。
-/// 改过的关闭包认证不过，对端照常工作；握手还没完成时关闭不发任何包。
 #[test]
 fn closing_tells_the_peer_at_once() {
     let mut pair = Pair::new(60, Config::default(), &[]);
@@ -1029,7 +948,6 @@ fn closing_tells_the_peer_at_once() {
     assert!(early.initiator.is_dead());
 }
 
-/// `Endpoint::close` 是驱动关连接的入口：关闭包排进 `poll_transmit`，发往对端现在的地址，对端的连接随即停下。
 #[test]
 fn endpoint_close_tells_the_peer() {
     let probe = Rc::new(Probe::default());
@@ -1060,14 +978,6 @@ fn endpoint_close_tells_the_peer() {
     let connection = client.connection(id).expect("client connection");
     assert!(connection.is_dead() && connection.closed_by_peer());
 }
-
-// 测试价值（连接号轮换，2026-11-07）
-// - 入口与可观察结果：Endpoint 的公开收发／换网／关闭入口；抓取线上目的号，检查换地址时换号、
-//   作废的号不再路由、有效号不能被篡改、缺号不阻塞数据，多连接共享一个端口仍各收各的。
-// - 规则依据：用户确认的备用 7 号、每路径独立用号、可靠作废和补号方案；agent-net-plan §0 的公网防护。
-// - 缺口：原有 migration 用例直接用 SecureConnection、没有备用号，原有 Endpoint 用例不换号。
-// - 最小输入：下面的固定包丢失／乱序／8 次连续通知／64 条连接，135 字节 MTU 也必须能完成交号。
-// - tier：Rust integration，虚拟时间，使用真实加密和生产分发入口，无真实 socket 或等待。
 
 struct RoutingPair {
     nodes: [Node; 2],
@@ -1203,7 +1113,6 @@ fn connection_ids_rotate_and_retired_routes_disappear() {
 fn connection_id_loss_reordering_and_exhaustion_do_not_stop_data() {
     let mut pair = RoutingPair::new(135, false);
     let mut delayed = Vec::new();
-    // 初次满池快照长 98，确认长 32（加密后的 wire contract）。全部扣下，握手与可靠层仍照常走。
     pair.pump(800_000, &mut |side, packet| {
         if packet.len() == 98 || packet.len() == 32 {
             delayed.push((side, packet.to_vec()));
@@ -1228,7 +1137,6 @@ fn connection_id_loss_reordering_and_exhaustion_do_not_stop_data() {
         assert_eq!(&buffer[..size], data);
     }
     let retransmissions = pair.connection(0).security_stats().connection_id_retransmissions;
-    // 交号放行、确认全丢：收到交号还不等于发出方知道对端收到了，仍须重发。
     pair.pump(600_000, &mut |side, packet| {
         if packet.len() == 32 {
             delayed.push((side, packet.to_vec()));
@@ -1243,7 +1151,6 @@ fn connection_id_loss_reordering_and_exhaustion_do_not_stop_data() {
 
     let before = wire_ids(&pair.wire, 0);
     pair.wire.clear();
-    // 不给补号包送达的机会，连续 8 次换网络，把 7 个备用号用完。
     for index in 0..8 {
         pair.addresses[0] = SocketAddr::from(([203, 0, 113, index + 1], 6_000));
         pair.nodes[0].on_local_address_change(pair.now);
@@ -1254,7 +1161,6 @@ fn connection_id_loss_reordering_and_exhaustion_do_not_stop_data() {
     assert!(pair.connection(0).security_stats().connection_id_exhaustions >= 2);
     assert!(pair.connection(1).security_stats().connection_ids_retired >= 7, "retired ids were not replaced");
     let ids_before = pair.connection(1).local_connection_ids().collect::<Vec<_>>();
-    // 最早的交号包和确认现在才到；不得把已经作废的号复活，也不能停止新代次的重发。
     for (side, packet) in delayed.into_iter().rev() {
         pair.nodes[1 - side].on_datagram(pair.now, pair.addresses[side], &packet);
     }
@@ -1271,7 +1177,6 @@ fn connection_id_loss_reordering_and_exhaustion_do_not_stop_data() {
 fn connection_id_aliases_remain_unique_among_many_connections() {
     let mut pair = RoutingPair::new(1_200, true);
     let mut serial = 0u32;
-    // 刻意重复随机结果，还会返回 0 和当前句柄／别名，分配器必须跳过。
     pair.nodes[0] = Node::new(move || { serial += 1; serial / 2 });
     let mut handles = Vec::new();
     for index in 0..64 {
@@ -1302,7 +1207,6 @@ fn connection_id_aliases_remain_unique_among_many_connections() {
     assert_eq!(received, handles.into_iter().collect());
 }
 
-/// 老交号快照第一次到达时包号仍在重放窗口内，且目的号仍有效：必须按快照代次判断，不能倒退回小池子。
 #[test]
 fn connection_id_snapshots_do_not_roll_back_when_reordered() {
     let mut pair = Pair::new(1_009, Config::default(), &[]);
@@ -1325,7 +1229,6 @@ fn connection_id_snapshots_do_not_roll_back_when_reordered() {
     assert_eq!(responder.security_stats().connection_id_exhaustions, 0);
 }
 
-/// 缺号时临时给验证路径借用了数据路径的号，验证失败只能移除该路径，不能作废仍在用的那个号。
 #[test]
 fn connection_id_shared_fallback_keeps_the_active_id() {
     let mut pair = Pair::new(1_010, Config::default(), &[]);
@@ -1349,7 +1252,6 @@ fn connection_id_shared_fallback_keeps_the_active_id() {
     assert_eq!(&received[..size], b"active route survives");
 }
 
-/// 一端刚跟随对端换过路径，自己随即悄悄换网：拥塞估计的「刚换过」窗口不能抑制第二次换号。
 #[test]
 fn connection_ids_change_when_both_peers_move_in_quick_succession() {
     let mut pair = RoutingPair::new(1_200, true);
@@ -1369,7 +1271,6 @@ fn connection_ids_change_when_both_peers_move_in_quick_succession() {
     pair.assert_live();
 }
 
-/// 系统通知过一次，验证回复却一直收不到；此后又发生未通知的换网，第一次收到的验证也必须再换号。
 #[test]
 fn connection_ids_change_again_when_the_first_validation_was_lost() {
     let mut pair = RoutingPair::new(1_200, true);
@@ -1387,13 +1288,6 @@ fn connection_ids_change_again_when_the_first_validation_was_lost() {
     pair.assert_live();
 }
 
-/// 测试价值（备用路径测速的连接号保留）
-/// - 生产入口与可观察结果：`Endpoint::measure` + `Endpoint::poll_probe_rtt` + `Endpoint::stats().unknown_destination`。
-/// - Bug／规则依据：直连（1 ms）比中转（20 ms 单程）快时，对端回复 `PathFrame::Response` 后在同一轮 `flush` 立刻作废
-///   该回复所用的目的连接号，作废通知经直连抢先到达本机，导致仍在途的中转 `Response` 因查不到连接号被丢弃，UI 永远「测速中…」。
-/// - 现有覆盖缺口：此前无测试在“活跃直连明显快于备用路径且同时收发业务数据”下验证 `measure` / `poll_probe_rtt` 与连接号延迟作废。
-/// - 最小失败输入：已建立直连（单程 1 ms）且满 8 号池的一对 `Endpoint`，单侧对单程 20 ms 的备用路径发起 `measure`。
-/// - tier：Rust integration，虚拟时钟与真实加密，无真实 socket。
 #[test]
 fn standby_measure_response_survives_faster_active_path() {
     let mut pair = RoutingPair::new(1_200, true);
@@ -1401,7 +1295,6 @@ fn standby_measure_response_survives_faster_active_path() {
     let direct_delay_us = 1_000;
     let standby_delay_us = 20_000;
 
-    // 模拟忙碌中的双向收发，同时单侧发起备用路径测速。
     let busy_payload = vec![0x5Au8; 16_384];
     for side in 0..2 {
         assert_eq!(pair.nodes[side].connection_mut(pair.handles[side]).expect("connection").send(pair.now, &busy_payload), busy_payload.len());
@@ -1459,7 +1352,6 @@ fn standby_measure_response_survives_faster_active_path() {
         }
     };
 
-    // 1 秒内必须测出备用路径往返，且不丢回复、不切离直连、不丢业务数据。
     step(&mut pair, &mut in_flight, &mut measured, &mut received, 1_000_000);
     let (addr, rtt_us) = measured.expect("standby measure response must not be dropped by premature id retirement");
     assert_eq!(addr, standby[1]);
@@ -1470,7 +1362,6 @@ fn standby_measure_response_survives_faster_active_path() {
     assert_eq!(received[0], busy_payload);
     assert_eq!(received[1], busy_payload);
 
-    // 保留窗口（3 秒）过后，对端应自动作废并补齐该临时连接号，且不产生虚假唤醒。
     step(&mut pair, &mut in_flight, &mut measured, &mut received, 3_500_000);
     assert!(
         pair.connection(0).security_stats().connection_ids_retired > retired_before,

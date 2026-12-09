@@ -15,14 +15,14 @@ export default {
     'quota-pool': { about: 'Pool exhausted; earliest usable account recovery' },
     'quota-partial': { about: 'Partially exhausted pool stays quiet' },
     'legacy-remote': { about: '#10561: a remote single-account mirror retains its reset countdown without pool support' },
-    'full-panel': { about: 'Full production ModelSelector popup with pooled accounts and red reset time' },
-    'full-panel-warning': { about: 'Full production ModelSelector popup with pooled accounts and yellow reset time' },
+    'full-panel': { about: 'Full production ModelSelector popup with pooled accounts, 5 hours to the weekly reset (use-freely teal, never red)' },
+    'full-panel-warning': { about: 'Full production ModelSelector popup with pooled accounts, 12 hours to the weekly reset (use-freely teal)' },
     default: { about: 'Paused first account; unique eligible second account' },
     bound: { about: 'Existing task remains bound to the paused first account' },
     'session-bound': { about: 'Executing host resolves the native session to the second account, overriding the picker preview' },
     ambiguous: { about: 'Two accounts; average once in provider heading and separate details' },
-    'reset-soon': { about: 'One account retains 80% with 12 hours until weekly reset; time is yellow' },
-    'reset-urgent': { about: 'One account retains 80% with 5 hours until weekly reset; time is red' },
+    'reset-soon': { about: 'One account retains 80% with 12 hours until weekly reset; time is the use-freely teal' },
+    'reset-urgent': { about: 'One account retains 80% with 5 hours until weekly reset; time stays the same teal, never red' },
     unknown: { about: 'Unknown account prevents a misleading average but not a known reset reminder' },
   },
   async check(page, ui) {
@@ -42,8 +42,11 @@ export default {
       const tooltip = page.getByRole('tooltip');
       await tooltip.waitFor();
       await ui.capture('remote-reset');
-      const reset = await ui.t('quotaCard.resetIn', { duration: `1${await ui.t('todaySpend.unit.hour')}` });
-      if (!(await tooltip.textContent()).includes(reset)) throw new Error('Remote rail lost the single-account reset countdown');
+      const hour = `1${await ui.t('todaySpend.unit.hour')}`;
+      const [resetBefore, resetAfter = ''] = (await ui.t('quotaCard.resetIn', { duration: '{time}' })).split('{time}');
+      const tooltipText = (await tooltip.textContent()) ?? '';
+      if (!tooltipText.includes(hour) || !tooltipText.includes(resetBefore.trim()) || !tooltipText.includes(resetAfter.trim()))
+        throw new Error('Remote rail lost the single-account reset countdown');
       return;
     }
     if (ui.case.startsWith('quota-')) {
@@ -62,9 +65,8 @@ export default {
       await page.locator('[data-full-picker-trigger] button').first().click();
       await page.locator('[data-morph-side][data-state="open"]').waitFor();
       await page.locator('[data-rail-item="provider:anthropic"]').click();
-      await page.locator('[data-pool-quota-summary]').filter({hasText:'57%'}).waitFor();
-      await page.locator('[data-pool-reset-soon]').waitFor();
-      // Settle the production MorphPopover width animation before measuring or capturing.
+      await page.locator('[data-pool-quota-summary]').filter({hasText:'42%'}).waitFor();
+      await page.locator('[data-pool-reset-soon]').first().waitFor();
       await page.waitForTimeout(350);
       const heading = page.locator('[data-group-provider="anthropic"]');
       const title = heading.locator(':scope > span').first();
@@ -95,11 +97,11 @@ export default {
     if (!pool)
       await page.locator(`[data-weekly-remaining="${ui.case === 'bound' ? 34 : 80}"]`).waitFor();
     else {
-      const label = ui.case === 'unknown' ? await ui.t('subscriptionAccounts.quotaUpdating') : '57%';
+      const label = ui.case === 'unknown' ? await ui.t('subscriptionAccounts.quotaUpdating') : '42%';
       await page.locator('[data-pool-quota-summary]').filter({hasText:label}).waitFor();
-      if (ui.case !== 'unknown') await page.locator('[data-weekly-remaining="57"]').waitFor();
-      if (ui.case === 'reset-soon' || ui.case === 'reset-urgent' || ui.case === 'unknown') await page.locator('[data-pool-reset-soon]').waitFor();
-      if (ui.case !== 'ambiguous') await page.locator(`[data-pool-reset-time][class*="quota-bar-${ui.case === 'reset-urgent' ? 'crit' : 'warn'}"]`).waitFor();
+      if (ui.case !== 'unknown') await page.locator('[data-weekly-remaining="42"]').waitFor();
+      if (ui.case === 'reset-soon' || ui.case === 'reset-urgent' || ui.case === 'unknown') await page.locator('[data-pool-reset-soon]').first().waitFor();
+      if (ui.case !== 'ambiguous') await page.locator('[data-pool-reset-time][class*="quota-bar-spare"]').waitFor();
       await ui.capture('overview');
       await page.locator('[data-pool-quota-summary]').click();
       await page.getByRole('tooltip').filter({hasText:'second@example.test'}).waitFor();

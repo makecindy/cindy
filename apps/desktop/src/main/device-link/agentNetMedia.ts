@@ -53,10 +53,10 @@ function apiFor(key: AgentNetMediaKey) {
   if (!api || (api.delegation && api.delegation.id !== key.grantId)) throw new Error('AGENT_NET_MEDIA_SOURCE_UNAVAILABLE');
   return { api, ...(scoped ? { binding: agentNetMediaBinding(key.slot) } : {}) };
 }
-export async function openAgentNetMedia(key: string, range?: string, signal?: AbortSignal): Promise<Response> {
+export async function openAgentNetMedia(key: string, range?: string, signal?: AbortSignal, onByteProgress?: (bytes: number) => void): Promise<Response> {
   const parsed = parseAgentNetMediaKey(key); if (!parsed) throw new Error('INVALID_MEDIA_KEY');
   const { api, binding } = apiFor(parsed);
-  return openEncryptedMedia(api, parsed.id, parsed.headerSha256, range, parsed.contentType, { signal, assertCurrent: currentGuard(), binding });
+  return openEncryptedMedia(api, parsed.id, parsed.headerSha256, range, parsed.contentType, { signal, assertCurrent: currentGuard(), binding, onByteProgress });
 }
 export async function removeAgentNetMedia(key: string): Promise<void> {
   const parsed = parseAgentNetMediaKey(key); if (!parsed) throw new Error('INVALID_MEDIA_KEY');

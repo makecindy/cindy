@@ -61,6 +61,119 @@ async function collect(queue: ReturnType<typeof createAsyncQueue<AgentEvent>>): 
   return events;
 }
 
+describe('Claude Code request context at settlement', () => {
+  it.each([
+    { name: 'missing read', fields: {}, expected: 498069 },
+    { name: 'null read', fields: { cache_read_input_tokens: null }, expected: 498069 },
+    { name: 'known zero', fields: { cache_read_input_tokens: 0 }, expected: 277 },
+    { name: 'known read', fields: { cache_read_input_tokens: 100 }, expected: 377 },
+    { name: 'missing creation', fields: { cache_read_input_tokens: 100 }, creation: 200, expected: 577 },
+    { name: 'known creation zero', fields: { cache_creation_input_tokens: 0 }, creation: 200, expected: 498069 },
+    { name: 'known creation', fields: { cache_creation_input_tokens: 100 }, expected: 498169 },
+    { name: 'earlier explicit zero', fields: {}, earlierZero: true, expected: 277 },
+    { name: 'missing identity', fields: {}, missingId: true, expected: 277 },
+    { name: 'unknown request count', fields: {}, turns: undefined, expected: 277 },
+    { name: 'multiple SDK turns', fields: {}, turns: 2, expected: 277 },
+    { name: 'different input', fields: {}, input: 278, expected: 277 },
+    { name: 'different output', fields: {}, output: 2, expected: 277 },
+    { name: 'different main IDs', fields: {}, anotherId: true, expected: 277 },
+    { name: 'child activity', fields: {}, child: true, expected: 277 },
+    { name: 'compaction', fields: {}, compact: true, expected: 120000 },
+  ])('completes only missing cache buckets for one identified assistant request: $name', async (test) => {
+    const ctx = createCtx();
+    ctx.tracker.setContextWindow(1000000);
+    const queue = createAsyncQueue<AgentEvent>();
+    const send = (msg: unknown) => translateSdkMessage(msg, queue, ctx);
+    const assistant = (id: string | undefined, fields: object, parent: string | null = null) => send({
+      type: 'assistant', parent_tool_use_id: parent,
+      message: { id, model: 'claude-opus-4-6', usage: { input_tokens: 277, output_tokens: 1, ...fields },
+        content: [{ type: 'text', text: 'ok' }] },
+    });
+    if (test.earlierZero) assistant('main', { cache_read_input_tokens: 0 });
+    if (test.anotherId) assistant('other', {});
+    assistant(test.missingId ? undefined : 'main', test.fields);
+    if (test.child) assistant('child', {}, 'task-child');
+    if (test.compact) send({ type: 'system', subtype: 'compact_boundary',
+      compact_metadata: { trigger: 'auto', pre_tokens: 277, post_tokens: 120000 } });
+    const requests = test.child || test.anotherId ? 2 : 1;
+    const metering = { epoch: ctx.tracker.getRequestMetering().epoch, models: [{
+      model: 'claude-opus-4-6', inputTokens: 277 * requests, outputTokens: requests,
+      cacheReadTokens: test.fields.cache_read_input_tokens ?? 0,
+      cacheCreateTokens: test.fields.cache_creation_input_tokens ?? 0,
+    }] };
+    const usage = { input_tokens: test.input ?? 277, output_tokens: test.output ?? 1,
+      cache_read_input_tokens: 497792, cache_creation_input_tokens: test.creation ?? 0 };
+    send({ type: 'result', num_turns: 'turns' in test ? test.turns : 1, result: 'ok', usage });
+    const events = await collect(queue);
+    expect(events.findLast(event => event.type === 'status')?.data).toMatchObject({ contextTokens: test.expected });
+    expect(events.find(event => event.type === 'done')?.data).toMatchObject({ usage, requestUsage: metering });
+  });
+
+  it.each([
+    { finalInput: 277, finalCacheRead: 497792, expected: 498069 },
+    { finalInput: 0, finalCacheRead: 500, expected: 500 },
+  ])('uses the single request result cache after an earlier result without mixing input ($finalInput)', async ({ finalInput, finalCacheRead, expected }) => {
+    const ctx = createCtx();
+    const queue = createAsyncQueue<AgentEvent>();
+    const send = (msg: unknown) => translateSdkMessage(msg, queue, ctx);
+    for (const [input, cacheRead] of [[100, 1], [finalInput, finalCacheRead]]) {
+      send({ type: 'assistant', parent_tool_use_id: null, message: {
+        id: 'main', model: 'claude-opus-4-6',
+        usage: { input_tokens: input, output_tokens: 1,
+          ...(input === 100 ? { cache_read_input_tokens: cacheRead } : {}) },
+        content: [{ type: 'text', text: 'ok' }],
+      } });
+      send({ type: 'result', num_turns: 1, result: 'ok', usage: {
+        input_tokens: input, output_tokens: 1, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: 0,
+      } });
+    }
+    const events = await collect(queue);
+    expect(events.findLast(event => event.type === 'status')?.data).toMatchObject({ contextTokens: expected });
+    expect(events.findLast(event => event.type === 'done')?.data).toMatchObject({
+      usage: { input_tokens: finalInput, output_tokens: 1, cache_read_input_tokens: finalCacheRead, cache_creation_input_tokens: 0 },
+    });
+  });
+
+  it.each([
+    { streamFirst: false, missingInputs: false, childLast: false, expected: 498069 },
+    { streamFirst: true, missingInputs: true, childLast: false, expected: 0 },
+    { streamFirst: true, missingInputs: false, childLast: true, expected: 429872 },
+  ])('keeps the last parent prompt through result ($streamFirst/$missingInputs/$childLast)', async ({
+    streamFirst, missingInputs, childLast, expected,
+  }) => {
+    const ctx = createCtx();
+    const queue = createAsyncQueue<AgentEvent>();
+    const send = (msg: unknown) => translateSdkMessage(msg, queue, ctx);
+    for (const [index, input] of [425000, 429872, 277].entries()) {
+      const last = index === 2;
+      const parent = last && childLast ? 'tool-1' : null;
+      const usage = missingInputs ? { output_tokens: 1 } : {
+        input_tokens: input, output_tokens: 1, cache_read_input_tokens: last ? 497792 : 0,
+      };
+      const content = last ? [{ type: 'text', text: 'ok' }]
+        : [{ type: 'tool_use', id: `tool-${index}`, name: 'lookup', input: {} }];
+      const message = { id: `msg-${index}`, model: 'claude-opus-4-6', usage, content };
+      if (streamFirst || last) {
+        send({ type: 'stream_event', parent_tool_use_id: parent, event: { type: 'message_start', message } });
+      }
+      send({ type: 'assistant', parent_tool_use_id: parent, message });
+      if (streamFirst || last) {
+        send({ type: 'stream_event', parent_tool_use_id: parent, event: { type: 'message_delta', usage } });
+        send({ type: 'stream_event', parent_tool_use_id: parent, event: { type: 'message_stop' } });
+      }
+      if (!last) send({ type: 'user', message: { content: [
+        { type: 'tool_result', tool_use_id: `tool-${index}`, content: 'ok' },
+      ] } });
+    }
+    expect(ctx.tracker.snapshot().contextTokens).toBe(expected);
+    const usage = { input_tokens: 855149, output_tokens: 3, cache_read_input_tokens: 497792 };
+    send({ type: 'result', result: 'ok', usage });
+    const events = await collect(queue);
+    expect(events.find(event => event.type === 'done')?.data).toMatchObject({ usage });
+    expect(events.findLast(event => event.type === 'status')?.data).toMatchObject({ contextTokens: expected });
+  });
+});
+
 describe('Claude Code assistant text streaming contract', () => {
   it.each([
     ['envelope', ''], ['stream', ''],
@@ -697,8 +810,6 @@ describe('Claude Code translator subagent model attribution', () => {
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx();
 
-    // 即使 partial message_start 已先写入 stream map，完整 assistant 仍必须把模型
-    // 提升成 task update；stream map 本身不是「已经对 UI 发布」的证据。
     translateSdkMessage(
       {
         type: 'stream_event',
@@ -928,7 +1039,6 @@ describe('Claude Code translator subagent model attribution', () => {
       );
     }
 
-    // 父 agent 的 assistant 事件插进两个 child stream 之间，模拟真实并发交错。
     translateSdkMessage(
       {
         type: 'assistant',
@@ -1013,8 +1123,6 @@ describe('Claude Code translator subagent model attribution', () => {
   });
 
   it('does not downgrade a terminal task when the async launch receipt arrives late', async () => {
-    // 事件乱序（P1-3）：task_notification: completed 先到，async_launched 回执后到。
-    // 修复前事件序列会变成 completed → running，Renderer 永久转圈。
     const queue = createAsyncQueue<AgentEvent>();
     const onSubagentTaskLaunched = vi.fn();
     const ctx = createCtx({ onSubagentTaskLaunched });
@@ -1058,7 +1166,6 @@ describe('Claude Code translator subagent model attribution', () => {
     const taskUpdates = (await collect(queue)).filter(
       (event) => event.type === 'agent_task_update',
     );
-    // 迟到的 launch 回执保留终态、只补模型元数据；也不重放 onSubagentTaskLaunched。
     expect(taskUpdates.at(-1)?.data).toMatchObject({
       taskId: 'agent-a',
       parentToolUseId: 'toolu_agent_a',
@@ -1069,9 +1176,6 @@ describe('Claude Code translator subagent model attribution', () => {
   });
 
   it('keeps the internal terminal latch when task_started/task_progress arrive late (projection unchanged)', async () => {
-    // 迟到的 task_started/task_progress 事件仍按 running 投影下发（下游
-    // terminalBackgroundTaskIds 按 taskId 丢弃，两道闸口径一致）；但内部终态登记
-    // 不得被降级——迟到的 child assistant 读 Map 时必须仍看到终态。
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx();
 
@@ -1096,8 +1200,6 @@ describe('Claude Code translator subagent model attribution', () => {
       queue,
       ctx,
     );
-    // 迟到的 child assistant：读内部 Map 投影状态。若上面的 task_progress 把 Map
-    // 降级回 running，这里会推 running 帧；终态闩保住时应为 failed。
     translateSdkMessage(
       {
         type: 'assistant',
@@ -1116,9 +1218,7 @@ describe('Claude Code translator subagent model attribution', () => {
       (event) => event.data.subagentObservation?.kind === 'progress'
         && event.data.taskId === 'agent-a',
     );
-    // 迟到的 task_progress 投影保持 running（交给下游终态闩丢弃，translator 不改写）。
     expect(progressFrame?.data.status).toBe('running');
-    // 最后一帧（child assistant）读内部闩，终态未被降级。
     expect(taskUpdates.at(-1)?.data).toMatchObject({
       status: 'failed',
       model: 'codex/gpt-5.6-sol',
@@ -1483,7 +1583,6 @@ describe('Claude Code translator subagent model attribution', () => {
       queue,
       ctx,
     );
-    // notification 缺 tool_use_id 时也应通过 task id 别名找回 parent/model。
     translateSdkMessage(
       {
         type: 'system',
@@ -1504,6 +1603,111 @@ describe('Claude Code translator subagent model attribution', () => {
       parentToolUseId: 'toolu_agent_a',
       model: 'codex/gpt-5.6-terra',
       usage: { totalTokens: 42 },
+    });
+  });
+
+  it('captures non-streamed child assistant usage without overwriting parent context or double-counting streamed requests', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx();
+
+    translateSdkMessage(
+      {
+        type: 'stream_event',
+        parent_tool_use_id: null,
+        event: {
+          type: 'message_start',
+          message: {
+            id: 'msg_root_1',
+            model: 'claude-opus-4-6',
+            usage: { input_tokens: 1_000, cache_read_input_tokens: 50_000, cache_creation_input_tokens: 200 },
+          },
+        },
+      },
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'stream_event',
+        parent_tool_use_id: null,
+        event: {
+          type: 'message_delta',
+          usage: { input_tokens: 1_000, output_tokens: 80, cache_read_input_tokens: 50_000, cache_creation_input_tokens: 200 },
+        },
+      },
+      queue,
+      ctx,
+    );
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        parent_tool_use_id: null,
+        message: {
+          id: 'msg_root_1',
+          model: 'claude-opus-4-6',
+          content: [{ type: 'text', text: 'delegating' }],
+          usage: { input_tokens: 1_000, output_tokens: 80, cache_read_input_tokens: 50_000, cache_creation_input_tokens: 200 },
+        },
+      },
+      queue,
+      ctx,
+    );
+
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        parent_tool_use_id: 'toolu_agent_sub',
+        message: {
+          id: 'msg_sub_1',
+          model: 'claude-haiku-4-5',
+          content: [{ type: 'text', text: 'subagent answer' }],
+          usage: { input_tokens: 400, output_tokens: 120, cache_read_input_tokens: 600, cache_creation_input_tokens: 50 },
+        },
+      },
+      queue,
+      ctx,
+    );
+
+    expect(ctx.tracker.snapshot().contextTokens).toBe(51_200);
+
+    translateSdkMessage(
+      {
+        type: 'result',
+        subtype: 'success',
+        is_error: false,
+        result: 'done',
+        usage: { input_tokens: 1_400, output_tokens: 200, cache_read_input_tokens: 50_600, cache_creation_input_tokens: 250 },
+        modelUsage: {
+          'claude-opus-4-6': { inputTokens: 1_000, outputTokens: 80, cacheReadInputTokens: 50_000, cacheCreationInputTokens: 200 },
+          'claude-haiku-4-5': { inputTokens: 400, outputTokens: 120, cacheReadInputTokens: 600, cacheCreationInputTokens: 50 },
+        },
+      },
+      queue,
+      ctx,
+    );
+
+    const events = await collect(queue);
+    const done = events.find((event) => event.type === 'done');
+    expect(done?.data).toMatchObject({
+      usageSegmentsComplete: true,
+      usageSegments: [
+        expect.objectContaining({
+          model: 'claude-opus-4-6',
+          inputTokens: 1_000,
+          outputTokens: 80,
+          cacheReadTokens: 50_000,
+          cacheCreateTokens: 200,
+          complete: true,
+        }),
+        expect.objectContaining({
+          model: 'claude-haiku-4-5',
+          inputTokens: 400,
+          outputTokens: 120,
+          cacheReadTokens: 600,
+          cacheCreateTokens: 50,
+          complete: true,
+        }),
+      ],
     });
   });
 });

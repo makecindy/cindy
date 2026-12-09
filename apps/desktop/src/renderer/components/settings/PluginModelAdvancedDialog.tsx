@@ -32,10 +32,7 @@ export function PluginModelAdvancedDialog({
   const imageInput = reported?.imageInput;
   const isHydrogen = antigravity && model.id === 'gemini-4-hydrogen';
   const isNeon = antigravity && model.id === 'gemini-4-neon';
-  // The Antigravity model guide declares 512K for Neon, not for Hydrogen.
-  // https://antigravity.google/docs/models#gemini-4-neon
   const brand = isHydrogen || isNeon ? modelBrand(model) : undefined;
-  // Antigravity's model guide publishes "up to 512K" for Neon only. Keep its unit.
   const officialContextWindow = isNeon ? '512K' : undefined;
   const [saving, setSaving] = useState(false);
   const offered = model.efforts ?? [];
@@ -76,8 +73,6 @@ export function PluginModelAdvancedDialog({
                       display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', borderRadius: 'var(--radius-xl)',
                     } : undefined}
                     optionClassName={offered.length > 4 ? '!min-w-0 px-1' : undefined}
-                    height={32}
-                    optionHeight={24}
                     aria-label={t('settings.providers.models.advanced.defaultEffort')}
                     options={offered.map(effort => ({ value: effort, label: t(`effortLevels.${effort}`) }))}
                     value={value}

@@ -13,7 +13,6 @@ export function viewStateError(code: string): McpError {
   return new McpError(code === 'MCP_APP_CARD_UNAVAILABLE' ? -32000 : temporary ? -32603 : -32602,
     code, { code, ...(code === 'CINDY_VIEW_STATE_BUSY' ? { retryAfterMs: 500 } : {}) });
 }
-/** Validate before stringify: do not silently drop non-JSON fields or invoke accessors. */
 export function viewStateSnapshot(state: unknown): ViewStateSnapshot {
   const invalid = () => { throw viewStateError('CINDY_VIEW_STATE_INVALID'); };
   if (state === null) return { json: null, bytes: 0 };
@@ -56,7 +55,6 @@ interface Batch {
   resolve(): void;
   reject(error: unknown): void;
 }
-/** A pending batch's callers receive the same commit outcome, never an enqueue acknowledgement. */
 export class ViewStateWriter {
   private inFlight?: Batch;
   private pending?: Batch;
@@ -64,7 +62,6 @@ export class ViewStateWriter {
   constructor(private readonly save: ViewStateStorage['save']) {}
   get hasRequests(): boolean { return this.requests > 0; }
   barrier(): Promise<void> {
-    // A failed write does not imply that the last committed snapshot cannot be read.
     return Promise.allSettled([this.inFlight?.done, this.pending?.done]).then(() => {});
   }
   async set(state: unknown): Promise<void> {

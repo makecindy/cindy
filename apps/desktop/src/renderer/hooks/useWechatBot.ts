@@ -28,22 +28,16 @@ export interface UseWechatBotReturn {
   unbind: () => Promise<boolean>;
   chooseWorkingDirectory: () => Promise<void>;
   resetWorkingDirectory: () => Promise<void>;
-  setCompanion: (botId: string | null) => Promise<boolean>;
+  setCompanion: (botId: string | null, options?: { allowReassign?: boolean }) => Promise<boolean>;
   isUpdatingCompanion: boolean;
 }
 
 type WechatBotApi = Window['electronAPI']['wechatBot'];
 
-/**
- * `override` serves personal WeChat of another computer (a teammate's settings on a remote Desktop). Its
- * state is that computer's, so it neither reads nor writes the module caches of this window's own.
- */
 export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
   const { t } = useTranslation();
-  // Resolved at use, as before: a window API object is not a render-stable identity.
   const api = () => override ?? window.electronAPI.wechatBot;
   const [owner] = useState(getDataOwnerGeneration);
-  // ProtectedRoute remounts on owner changes; module caches survive that remount.
   if (cacheOwnerId !== getDataOwnerGeneration().dataOwnerId) {
     cacheOwnerId = getDataOwnerGeneration().dataOwnerId;
     cachedState = null;
@@ -83,7 +77,6 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
       api().getChannelSettings(),
     ])
       .then(([nextState, nextChannelSettings]) => {
-        // Same-owner repair keeps this page mounted and these read-only settings valid.
         if (cancelled || !isDataOwnerIdCurrent(requestOwner)) return;
         if (pushVersionRef.current === initialPushVersion) {
           if (!override) cachedState = nextState;
@@ -181,13 +174,15 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
     }
   }, [override, isUpdatingWorkingDir, owner, t]);
 
-  const setCompanion = useCallback(async (botId: string | null): Promise<boolean> => {
+  const setCompanion = useCallback(async (botId: string | null, options?: { allowReassign?: boolean }): Promise<boolean> => {
     if (companionBusyRef.current || !channelSettings || !isDataOwnerIdCurrent(owner)) return false;
     const requestOwner = getDataOwnerGeneration();
     companionBusyRef.current = true;
     setIsUpdatingCompanion(true);
     try {
-      const next = await api().setCompanion(botId);
+      const next = options?.allowReassign
+        ? await api().setCompanion(botId, options)
+        : await api().setCompanion(botId);
       if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
       settingsVersionRef.current += 1;
       if (!override) cachedChannelSettings = next;

@@ -74,15 +74,15 @@ test('real integration transforms compile, preserve native files, and render the
     assert.equal(fs.readFileSync(filename, 'utf8'), original);
     assert.throws(() => transformCloudWindowSource(transformed, target), /twice/);
     if (target.endsWith('bootstrap-electron.ts')) {
-      // The minimize IPC is untouched; on Xfce it is a native minimize.
       assert.match(transformed, /const window = BrowserWindow\.fromWebContents\(event\.sender\) \?\? mainWindowRef;\n\s+if \(window\) minimizeWindow\(window\);/);
+      assert.match(transformed, /const win = BrowserWindow\.fromWebContents\(event\.sender\);\n\s+if \(cloudMainWindowControls\.blocksAction\(win\)\) return;\n\s+if \(once !== undefined\) \{/);
     }
     if (!target.endsWith('WindowControls.tsx')) continue;
     const api = { platform: 'linux', windowMaximize() {}, windowMinimize() {}, windowClose() {} };
     const context = { module: { exports: {} }, window: { electronAPI: api }, require: (id) => {
       if (id === 'react-i18next') return { useTranslation: () => ({ t: value => value }) };
       if (id === '@/lib/utils') return { cn: (...parts) => parts.join(' ') };
-      if (id.startsWith('@/lib/')) return new Proxy({}, { get: () => () => false });
+      if (id.startsWith('@/lib/') || id.startsWith('@/utils/')) return new Proxy({}, { get: () => () => false });
       if (id.startsWith('@/components/')) return new Proxy({}, { get: () => () => null });
       return require(id);
     } };
@@ -92,7 +92,7 @@ test('real integration transforms compile, preserve native files, and render the
       const html = renderToStaticMarkup(React.createElement(context.module.exports.WindowControls));
       assert.equal(html.includes('aria-label="titleBar.minimize"'), true);
       assert.equal(html.includes('aria-label="titleBar.close"'), hint !== true);
-      assert.equal(html.includes('aria-label="titleBar.maximizeOrRestore"'), true);
+      assert.equal(html.includes('aria-label="titleBar.maximize"'), true);
     }
   }
 });

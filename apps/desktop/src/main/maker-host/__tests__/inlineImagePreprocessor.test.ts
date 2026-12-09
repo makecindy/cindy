@@ -2,14 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { controlRequestSize } from '@cindy/anthropic-compat-proxy';
 import { compressImageBuffer } from '@cindy/maker-core/image-compressor';
 import { ImageResizer } from '../../../../../../packages/maker-core/src/agents/shared/image-resizer.js';
 import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import { createInlineImagePreprocessor } from '../inlineImagePreprocessor.js';
 
-// Unit: PR 2's public proxy callback. Existing resizer tests do not cover the
-// learned MIME denial, runtime switch, abort, or cached callback behavior.
 describe('inline image preprocessor', () => {
   const source = () => sharp({ create: { width: 128, height: 128, channels: 3, background: 'white' } }).png({ compressionLevel: 0 }).toBuffer();
   it('caches stable output and honors learned WebP denial on the same input', async () => {
@@ -45,7 +44,6 @@ describe('inline image preprocessor', () => {
   });
 });
 
-// PR 2 performance contract: abort must not release a still-running encoder slot.
 it('caps encoding at two jobs even when a running caller aborts', async () => {
   const releases: Array<() => void> = [];
   const encode = vi.fn(async request => {
@@ -66,8 +64,33 @@ it('caps encoding at two jobs even when a running caller aborts', async () => {
   await Promise.all(jobs);
 });
 
-// Unit regression: resizer and proxy used separate provenance registries, causing
-// two lossy JPEG encodes. Real resizer output must bypass the proxy encoder.
+it('falls back within five seconds and shares the still-running preview', async () => {
+  const bytes = Buffer.alloc(300_001);
+  bytes.set([0xff, 0xd8, 0xff]);
+  const preview = { bytes: bytes.subarray(0, 3), mimeType: 'image/jpeg', width: 1, height: 1, changed: true, cacheKey: 'test' };
+  let finish!: () => void;
+  const encode = vi.fn(async () => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    return preview;
+  });
+  const processor = createInlineImagePreprocessor(() => true, encode);
+  const input = { bytes, mimeType: 'image/jpeg', route: {}, signal: new AbortController().signal };
+  vi.useFakeTimers();
+  try {
+    const first = processor.prepare(input);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await first).toBeNull();
+
+    const second = processor.prepare(input);
+    expect(encode).toHaveBeenCalledOnce();
+    finish();
+    expect(await second).toBe(preview);
+    expect(await processor.prepare(input)).toBe(preview);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('does not encode a JPEG again after the user-attachment resizer', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'image-resizer-proxy-'));
   try {
@@ -125,8 +148,6 @@ it('bypasses encoding while disabled and reuses the result after reenabling', as
   expect(encode).toHaveBeenCalledOnce();
 });
 
-// Unit: user decision to keep JPEG byte-for-byte in prepare. Existing provenance
-// coverage only checked resizer outputs, not untouched q95/q85 or EXIF sources.
 it.each([{ quality: 95 }, { quality: 85 }, { quality: 95, orientation: 6 }])(
   'preserves JPEG $quality / $orientation before encoding, but still tightens originals',
   async ({ quality, orientation }) => {
@@ -151,3 +172,86 @@ it.each([{ quality: 95 }, { quality: 85 }, { quality: 95, orientation: 6 }])(
     }
   },
 );
+
+it('hits the raw-base64 cache on repeat controlRequestSize calls without re-encoding or bypassing denial/disable', async () => {
+  let enabled = true;
+  const encode = vi.fn(compressImageBuffer);
+  const processor = createInlineImagePreprocessor(() => enabled, encode);
+  const prepareSpy = vi.spyOn(processor, 'prepare');
+  const png = await sharp({ create: { width: 128, height: 96, channels: 3, background: '#2468ac' } })
+    .png({ compressionLevel: 0 }).toBuffer();
+  const raw = Buffer.from(JSON.stringify({
+    messages: [{ role: 'user', content: [
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } },
+    ] }],
+  }));
+  const route = { providerId: 'openai', modelId: 'gpt-6-astra' };
+  const preserve = async () => '/tmp/unused.png';
+
+  const first = await controlRequestSize(raw, 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  expect(first).not.toBeNull();
+  expect(encode).toHaveBeenCalledTimes(1);
+
+  const bufferFromSpy = vi.spyOn(Buffer, 'from');
+  const second = await controlRequestSize(raw, 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  const base64DecodeCalls = bufferFromSpy.mock.calls.filter((args: readonly unknown[]) => args[1] === 'base64');
+  bufferFromSpy.mockRestore();
+  expect(base64DecodeCalls).toHaveLength(0);
+  expect(second!.body.equals(first!.body)).toBe(true);
+  expect(encode).toHaveBeenCalledTimes(1);
+  expect(prepareSpy).toHaveBeenCalledTimes(2);
+
+  enabled = false;
+  expect(await controlRequestSize(raw, 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve)).toBeNull();
+  enabled = true;
+
+  const denied = await controlRequestSize(raw, 'anthropic', {
+    allowRemoval: false,
+    preprocessor: processor,
+    route: { ...route, deniedMimeTypes: ['image/webp'] },
+  }, preserve);
+  expect(denied?.body.toString()).toContain('"media_type":"image/png"');
+  expect(encode).toHaveBeenCalledTimes(2);
+});
+
+it('cascades primary 64 MiB cache evictions to base64Cache without retaining evicted buffers', async () => {
+  const mkBody = (bytes: Buffer) => Buffer.from(JSON.stringify({
+    messages: [{ role: 'user', content: [
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: bytes.toString('base64') } },
+    ] }],
+  }));
+  const pngA = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#112233' } }).png().toBuffer();
+  const pngB = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#445566' } }).png().toBuffer();
+  const pngTooLarge = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#778899' } }).png().toBuffer();
+
+  let seq = 0;
+  const encode = vi.fn(async ({ bytes }: Parameters<typeof compressImageBuffer>[0]) => {
+    seq++;
+    const size = bytes.equals(pngTooLarge) ? 28 * 1024 * 1024 : 15 * 1024 * 1024;
+    return {
+      bytes: Buffer.alloc(size, seq),
+      mimeType: 'image/webp' as const,
+      width: 8,
+      height: 8,
+      changed: true,
+      cacheKey: `evict-${seq}`,
+    };
+  });
+  const processor = createInlineImagePreprocessor(() => true, encode);
+  const route = { providerId: 'openai', modelId: 'gpt-6-astra' };
+  const preserve = async () => '/tmp/unused-evict.png';
+
+  await controlRequestSize(mkBody(pngA), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  await controlRequestSize(mkBody(pngA), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  expect(encode).toHaveBeenCalledTimes(1);
+
+  await controlRequestSize(mkBody(pngB), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  expect(encode).toHaveBeenCalledTimes(2);
+
+  await controlRequestSize(mkBody(pngA), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  expect(encode).toHaveBeenCalledTimes(3);
+
+  await controlRequestSize(mkBody(pngTooLarge), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  await controlRequestSize(mkBody(pngTooLarge), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  expect(encode).toHaveBeenCalledTimes(5);
+});

@@ -7,9 +7,6 @@ import {
   shouldBumpSendFollowCancelOnScroll, shouldUnpinOnScrollbarDrag, shouldUnpinOnUpIntent,
 } from '../components/chat/autoFollowIntent';
 
-// Execute the actual scroll coordinator, including the order of follow-state
-// updates and window changes. Geometry-only scrolls occur when Ctrl+F / Ctrl+A
-// replace estimated placeholders with full text at an already-followed tail.
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

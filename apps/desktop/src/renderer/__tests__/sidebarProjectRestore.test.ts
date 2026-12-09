@@ -42,8 +42,6 @@ function projectSession(overrides: Partial<Session> = {}): Session {
 }
 
 describe('collectRestorableProjectKeys', () => {
-  // PR #6956: project restore must use the same provisional identity as the
-  // sidebar, even when its only row has not been sent yet (unit).
   it('includes the current draft project without including unrelated empty drafts', () => {
     const keys = collectRestorableProjectKeys({
       sessions: [
@@ -340,8 +338,6 @@ describe('restoreHiddenProjectIfPresent', () => {
   });
 
   it('reads the latest project catalogue after awaiting the main-process update', async () => {
-    // #7469, unit: lazy restore must not evaluate an old catalogue before IPC
-    // finishes. Exercise actual grouping as the task moves during the await.
     let sessions = [projectSession()];
     const getCurrentProjectKeys = vi.fn(() => collectRestorableProjectKeys({
       sessions, lastActivityCutoff: null, pinnedProjectKeys: new Set(), vendorPredicate: null,

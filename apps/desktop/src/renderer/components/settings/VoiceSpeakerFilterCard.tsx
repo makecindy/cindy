@@ -34,11 +34,6 @@ interface VoiceSpeakerFilterCardProps {
   onStrictnessReset: () => Promise<boolean>;
 }
 
-/**
- * "Recognize my voice": the switch, the one-time model download, the voiceprint
- * and the strictness. The filter only takes effect when it is on, the models
- * are downloaded and a voiceprint is enrolled; the card says what is missing.
- */
 export function VoiceSpeakerFilterCard({
   enabled,
   strictness,
@@ -67,7 +62,6 @@ export function VoiceSpeakerFilterCard({
 
   const toggle = (next: boolean): void => {
     onEnabledChange(next);
-    // The models are fetched the first time the user turns the filter on.
     if (next && status && (status.modelState === 'missing' || status.modelState === 'failed')) {
       downloadModels();
     }
@@ -96,7 +90,6 @@ export function VoiceSpeakerFilterCard({
 
   const showDetails = supported && status !== null && (enabled || status.enrolled);
   const modelsReady = status?.modelState === 'ready';
-  if (window.electronAPI.platform !== 'darwin' && window.electronAPI.platform !== 'win32') return null;
 
   return (
     <SettingsSection

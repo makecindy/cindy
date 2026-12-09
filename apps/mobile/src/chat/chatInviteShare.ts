@@ -5,6 +5,7 @@ export interface ChatInviteShares {
   create(groupId: string, token: string, actorId: string): Promise<string>;
   resolve(id: string): Promise<string>;
   revoked(id: string): Promise<void>;
+  publicAddress(address: string): string;
 }
 
 function shareBase(value: () => string): string {
@@ -16,7 +17,6 @@ function shareBase(value: () => string): string {
   } catch { throw new Error('CHAT_ENDPOINT_UNAVAILABLE'); }
 }
 
-/** Reuse mobile auth refresh; the captured account/realm fences every request. */
 export function createChatInviteShares(deps: {
   baseUrl(): string;
   region: 'cn' | 'global';
@@ -36,6 +36,10 @@ export function createChatInviteShares(deps: {
     return { base, value };
   };
   return {
+    publicAddress(address) {
+      if (!/^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/.test(address)) throw new Error('CHAT_RESPONSE_INVALID');
+      return `${shareBase(deps.baseUrl)}/g/${address}`;
+    },
     async create(groupId, token, actorId) {
       const { base, value } = await request('/api/shares', {
         kind: 'chat-invite', reference: groupId, token, actorId, region: deps.region,
@@ -57,20 +61,17 @@ export function createChatInviteShares(deps: {
       } finally { clearTimeout(timer); }
     },
     async revoked(id) {
-      // The Chat Server revocation is authoritative; a failed public-page update
-      // must not turn a successfully revoked invitation into an apparent failure.
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const { value } = await request(`/api/chat-invites/${id}/revoked`);
           if (value?.revoked === true) return;
-        } catch { /* A later read still checks the authoritative invite. */ }
+        } catch { }
         if (!deps.current()) return;
       }
     },
   };
 }
 
-/** The incoming host is never a request target. Use the caller's original abort window. */
 export async function resolveChatInviteShare(id: string, signal: AbortSignal,
   baseUrl?: string): Promise<string> {
   if (!/^[A-Za-z0-9_-]{32}$/.test(id)) throw new Error('INVALID_INVITATION_LINK');

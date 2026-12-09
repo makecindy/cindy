@@ -10,10 +10,6 @@ import { personalizationDetailsSettings } from '../PersonalizationDetails.settin
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
-// Production hooks, observable DOM/scroll results (unit tier). The old single-frame
-// lookup lost targets that mounted after IPC, and a detached target could still be
-// highlighted after navigation. Fake timers/DOM insertion are the minimum inputs.
-// Standalone local run: 2.84s wall time; no real waits or IPC.
 const scrollTo = vi.fn();
 let targetTop = 100;
 let resized: ResizeObserverCallback;
@@ -76,8 +72,6 @@ afterEach(() => {
 
 describe('settings definition and navigation', () => {
   it('gives the two link preferences distinct targets while retaining their selected defaults', () => {
-    // The migration replaces a shared section anchor with row targets. Mount the
-    // production section: a duplicated ID would send both results to the first row.
     render(<LinkOpenSection />);
     const web = document.getElementById(personalizationDetailsSettings.linkOpenWebLabel.targetId)!;
     const local = document.getElementById(personalizationDetailsSettings.linkOpenLocalLabel.targetId)!;
@@ -87,7 +81,6 @@ describe('settings definition and navigation', () => {
     expect(web.querySelector('[aria-checked="true"]')?.textContent).toBe('settings.linkOpen.options.external');
     expect(local.querySelector('[aria-checked="true"]')?.textContent).toBe('settings.linkOpen.options.sidebar');
   });
-  // A real settings page can grow above an already mounted target after IPC.
   it('follows late layout growth but yields immediately to user scrolling', () => {
     const view = render(<Page ready />);
     act(() => { vi.advanceTimersByTime(0); });
@@ -137,9 +130,6 @@ describe('settings definition and navigation', () => {
     ).toBe(false);
   });
 
-  // 生产入口：useSettingsSectionTarget；规则：隐藏控件不能接收搜索定位/高亮。
-  // 设置分区关闭后明细仍挂载但 hidden；旧逻辑只按 id 存在选择目标，旧用例只覆盖未挂载→挂载。
-  // 最小失败输入：exact 已挂载但 hidden，fallback 可见；tier：unit（真实 hook + fake timers/DOM）。
   it('uses the visible fallback while the exact target is hidden and follows it when revealed', async () => {
     const view = render(<Page ready hidden />);
     act(() => { vi.advanceTimersByTime(0); });
@@ -181,4 +171,36 @@ describe('settings definition and navigation', () => {
       expect(scrollTo).not.toHaveBeenCalled();
     },
   );
+
+  it('reserves sticky header height when scrolling a searched target into view', () => {
+    function StickyPage() {
+      const ref = useRef<HTMLDivElement>(null);
+      const setting = useSettingDefinition(additionalSettings.browserTarget);
+      useSettingsSectionTarget(setting.anchorProps.id, ref, 'sticky');
+      return (
+        <div ref={ref}>
+          <div data-settings-sticky-header="true" id="sticky-toolbar">
+            Toolbar
+          </div>
+          <div {...setting.anchorProps}>
+            <label>{setting.title}</label>
+          </div>
+        </div>
+      );
+    }
+
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.id === 'sticky-toolbar') return { top: 0, height: 92 } as DOMRect;
+      if (this.id === 'settings-browser-target') return { top: 500, height: 40 } as DOMRect;
+      return { top: 0, height: 0 } as DOMRect;
+    });
+
+    render(<StickyPage />);
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 400, behavior: 'auto' });
+  });
 });

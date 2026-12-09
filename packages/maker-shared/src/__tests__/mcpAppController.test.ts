@@ -34,9 +34,63 @@ function linkFixture(authorize: () => Promise<unknown>) {
     input.op === 'authorize-link' ? authorize() : invoke(session, input));
   return f;
 }
+it('does not mark an unspecified Session page ready before its delayed handshake fails', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn(), error = vi.fn(), onReady = vi.fn();
+  const controller = new McpAppController(async (_id, input) =>
+    input.op === 'open-session' ? { viewId: 'session-view', transport: 'sandbox', prefersBorder: true } : {},
+  'task', 'session-page', vi.fn(), state, error, undefined, 'session', onReady);
+  await controller.open({});
+  const receive = (method: string) => controller.receive({ jsonrpc: '2.0', method });
+  receive('ui/notifications/sandbox-resource-loaded');
+  await vi.advanceTimersByTimeAsync(370);
+  receive('ui/notifications/sandbox-handshake-started');
+  receive('ui/notifications/sandbox-failed');
+  await controller.close();
+  expect(error).toHaveBeenCalledWith(new Error('MCP_APP_SANDBOX_FAILED'));
+  expect(state.mock.calls.map(([message]) => message.method)).toEqual(['ui/notifications/sandbox-handshake-started']);
+  expect(onReady).not.toHaveBeenCalled();
+});
+
+it('keeps document readiness isolated across release and a new Session View', async () => {
+  vi.useFakeTimers();
+  const open = async (viewId: string, readyWhen?: 'document-load', source?: 'session') => {
+    const onReady = vi.fn();
+    const invoke = vi.fn(async (_id, input) =>
+      input.op === 'open-session' || input.op === 'open'
+        ? { viewId, transport: 'sandbox', prefersBorder: true, readyWhen } : {});
+    const controller = new McpAppController(invoke, 'task', viewId, vi.fn(), vi.fn(), vi.fn(), undefined, source, onReady);
+    await controller.open({});
+    const receive = (method: string) => controller.receive({ jsonrpc: '2.0', method });
+    return { controller, invoke, onReady, receive };
+  };
+  const doc = await open('static', 'document-load', 'session');
+  doc.receive('ui/notifications/initialized');
+  expect(doc.onReady).not.toHaveBeenCalled();
+  doc.receive('ui/notifications/sandbox-resource-loaded');
+  expect(doc.onReady).toHaveBeenCalledExactlyOnceWith(true);
+
+  const release = doc.controller.close();
+  const replacement = await open('interactive', undefined, 'session');
+  doc.receive('ui/notifications/sandbox-resource-loaded');
+  replacement.receive('ui/notifications/sandbox-resource-loaded');
+  await vi.advanceTimersByTimeAsync(370);
+  expect(doc.onReady.mock.calls).toEqual([[true], [false]]);
+  expect(replacement.onReady).not.toHaveBeenCalled();
+  replacement.receive('ui/notifications/sandbox-handshake-started');
+  replacement.receive('ui/notifications/initialized');
+  expect(replacement.onReady).toHaveBeenCalledExactlyOnceWith(true);
+  await release;
+  expect(doc.invoke).toHaveBeenLastCalledWith('task', expect.objectContaining({ op: 'teardown', viewId: 'static' }));
+
+  const ordinary = await open('ordinary', 'document-load');
+  ordinary.receive('ui/notifications/sandbox-resource-loaded');
+  ordinary.receive('ui/notifications/initialized');
+  expect(ordinary.onReady).not.toHaveBeenCalled();
+  await Promise.all([ordinary.controller.close(), replacement.controller.close()]);
+});
+
 describe('MCP App transport lifecycle', () => {
-  // Unit: a card can scroll away between the grant and its next open. Exercise the controller
-  // transport so one real release still reaches the second card without an extra executor call.
   it('passes an unused slot to the next visible card when the granted card leaves before reopening', async () => {
     const slots = new McpAppViewSlots();
     const attempts: { card: string; context: unknown }[] = [];
@@ -52,7 +106,7 @@ describe('MCP App transport lifecycle', () => {
       }), 'task', card, vi.fn(), vi.fn(), vi.fn());
     const first = create('first');
     const next = create('next');
-    const nextOpen = next.open({}, () => true); // Starts first, but receives its refusal second.
+    const nextOpen = next.open({}, () => true);
     const firstOpen = first.open({}, waiting => waiting);
     await flush();
     await next.context({ theme: 'dark' });
@@ -68,8 +122,6 @@ describe('MCP App transport lifecycle', () => {
     await Promise.all([first.close(), next.close()]);
   });
 
-  // PR #11917, unit: observe real queued open results and executor calls. A grant
-  // that did not create a View may serve only cards refused before that release.
   it.each(['MCP_APP_SERVER_CHANGED', 'MCP_APP_TOOL_UNAVAILABLE', 'MCP_APP_RESOURCE_MISSING'])('returns a grant after definitive open failure %s', async reason => {
     const slots = new McpAppViewSlots();
     let full = true;
@@ -131,6 +183,7 @@ describe('MCP App transport lifecycle', () => {
     ['MCP_APP_INVALID_RESOURCE', true],
     ['MCP_APP_INVALID_PAGINATION', true],
     ['MCP_APP_FILES_LOCAL_ONLY', true],
+    ['MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', true],
     ['MCP_APP_CONNECTION_CLOSED', true],
     ['MCP_APP_CONNECTION_LIMIT', true],
     ['MCP_PLUGIN_UNAVAILABLE', true],
@@ -164,7 +217,6 @@ describe('MCP App transport lifecycle', () => {
     await expect(second).resolves.toBe(document);
   });
 
-  // Unit: window capacity is shared by its peers, and executor capacity by its windows.
   it.each([
     { name: 'executor is full before mounting the document', first: ['window', 'peer1'], second: ['window', 'peer2'],
       firstError: new McpAppWindowLimitError('document'), secondError: new McpAppWindowLimitError('document'),
@@ -211,7 +263,6 @@ describe('MCP App transport lifecycle', () => {
     expect(resumed).toHaveBeenCalledWith(true);
   });
 
-  // Regression: a slot can close after refusal but before the controller registers its wait.
   it('rechecks a slot released during the refusal-to-wait gap', async () => {
     const slots = new McpAppViewSlots();
     let openAttempts = 0;
@@ -235,7 +286,6 @@ describe('MCP App transport lifecycle', () => {
     expect(openAttempts).toBe(2);
   });
 
-  // Unit: a wait can outlive an explicit device close. A subsequent slot release must not reconnect it.
   it.each([false, true])('ends the wait on explicit device close without reconnecting (already granted: %s)', async granted => {
     const slots = new McpAppViewSlots();
     let epoch = 1;
@@ -275,8 +325,6 @@ describe('MCP App transport lifecycle', () => {
     await f.controller.close();
     expect(f.invoke).toHaveBeenLastCalledWith('task', { op: 'teardown', viewId: 'view', alreadyNotified: false });
   });
-  // PR-E, unit: only an explicitly suspended Desktop sandbox uses local controls.
-  // Observe invoke order and context suppression through the public controller.
   it('serializes local suspension and resume without polling or reopening', async () => {
     const f = fixture();
     f.invoke.mockImplementation(async (_session, input) => input.op === 'open'
@@ -656,7 +704,6 @@ describe('MCP App transport lifecycle', () => {
   });
 });
 
-// Greptile 4427568732: the phone controller must discard a response already in transit.
 it('ignores an old poll reply reusing the new document initialize ID', async () => {
   let reply!: (value: unknown) => void;
   const f = fixture(vi.fn().mockImplementationOnce(() => new Promise(resolve => { reply = resolve; })).mockImplementation(never));
@@ -673,7 +720,6 @@ it('ignores an old poll reply reusing the new document initialize ID', async () 
   expect(f.post).toHaveBeenCalledWith(current);
   await f.controller.close();
 });
-// A new viewer can poll an execution computer released before document generations.
 it('delivers a legacy Host reply to a replacement document', async () => {
   let reply!: (value: unknown) => void;
   const f = fixture(vi.fn().mockImplementationOnce(() => new Promise(resolve => { reply = resolve; })).mockImplementation(never));
@@ -688,7 +734,6 @@ it('delivers a legacy Host reply to a replacement document', async () => {
   await f.controller.close();
 });
 
-// Codex 4427748540: replacement initialization needs the same bounded failure as the first page.
 it('times out a replacement document without extending its deadline for a retry', async () => {
   vi.useFakeTimers();
   const f = fixture();
@@ -718,9 +763,6 @@ it('ignores a cleared document timer that runs after a new initialization starts
   await f.controller.close();
 });
 
-// Codex 4429338500: a delayed initialized delivery must precede the next initialize.
-// Unit: exercise Controller.receive/poll with a reordered transport; prior fixtures
-// acknowledged every message immediately and could not catch this lost response.
 it('orders replacement handshakes without waiting for a pending tool call', async () => {
   let acknowledge!: () => void;
   let reply!: (value: unknown) => void;
@@ -753,8 +795,6 @@ it('orders replacement handshakes without waiting for a pending tool call', asyn
   await f.controller.close();
 });
 
-// A rejected handshake must stop its queued followers and report/close just once;
-// Vitest also rejects any unhandled promise rejection from those followers.
 it('closes once when a handshake and its queued deliveries reject', async () => {
   let reject!: (error: Error) => void;
   const f = fixture();
@@ -774,8 +814,6 @@ it('closes once when a handshake and its queued deliveries reject', async () => 
   await f.controller.close();
 });
 
-// 4429356002: authorizing a link can straddle replacement in the same View.
-// Unit: real Controller entry, deferred Host authorization, observable open/result.
 it('discards a link authorization that arrives after document replacement', async () => {
   let authorize!: (value: unknown) => void;
   const poll = vi.fn().mockResolvedValueOnce([{

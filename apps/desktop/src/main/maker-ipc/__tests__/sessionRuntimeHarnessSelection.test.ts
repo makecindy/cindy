@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import {
   applyPendingAgentSwitchIfIdle,
   createPendingAgentSwitchRegistry,
@@ -9,9 +10,11 @@ import {
   pendingHarnessRuntimeMutation,
   setSessionRuntimeHarness,
   userStagedSelectionProjection,
+  workerModelGroupRouteAxes,
   type HarnessRuntimeSelectionDeps,
 } from '../sessionRuntimeHarnessSelection';
-import type { SessionRuntimeProfile } from '../sessionRuntimeControl';
+import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
+import { clearAllSessionRuntimeControlStates, type SessionRuntimeProfile } from '../sessionRuntimeControl';
 
 function setup(running = false) {
   let generation = 4;
@@ -90,9 +93,6 @@ const request = {
 };
 
 describe('runtime harness selection', () => {
-  // The plugin task API now stages remote selections through this same production
-  // controller. Previously its projection lost the source, hiding location-only changes.
-  // Minimal pending relocation, including an explicit return to local; tier: unit.
   it.each(['other-computer', 'share:provider', null])('preserves location %s through staging and pending projection', async agentDeviceId => {
     const h = setup(true);
     if (agentDeviceId === null) {
@@ -199,10 +199,6 @@ describe('runtime harness selection', () => {
     },
   );
 
-  // 2026-11-17: after staging a Worker's new source, the Lead's follow-up without harness hit
-  // CONFLICT although its generation matched, because the turn-end path yields to any staged
-  // selection. Without harness the patch now revises the staged selection, as choosing again in
-  // the picker does; omitted fields keep the staged values. Tier: unit (real staging transaction).
   it('revises a staged selection when harness is omitted, keeping its other fields', async () => {
     const h = setup();
     await setSessionRuntimeHarness(h.deps, {
@@ -223,9 +219,36 @@ describe('runtime harness selection', () => {
     expect(h.persist).not.toHaveBeenCalled();
   });
 
-  // PR #11071: axes-only Agent revisions lost picker provenance. Existing tests only
-  // revised Agent choices. Minimal input: reselect the current model, then enable Fast.
-  // Unit tier: real staging + send application must retain the IM manual-route marker.
+  it.each([
+    { targetAgentKind: 'pi', targetAgentDeviceId: null },
+    { targetAgentKind: 'claude-code', targetAgentDeviceId: 'other-computer' },
+  ] as const)('keeps model-group admission on the resolved live axes with $targetAgentKind on $targetAgentDeviceId pending', async (staged) => {
+    const h = setup();
+    await h.pending.set('s1', { ...staged, model: 'staged', providerId: 'staged-provider' });
+    h.switchDeps.selectSameAgentModel = async (id, intent) => {
+      await h.pending.set(id, intent);
+      h.bump();
+      return { deferred: true };
+    };
+    const target = { agentKind: h.effective.agentKind, agentDeviceId: null };
+    expect(workerModelGroupRouteAxes(target, h.effective, false)).toEqual({});
+    const result = await setSessionRuntimeHarness(h.deps, {
+      targetSessionId: 's1', expectedGeneration: 4,
+      patch: {
+        ...workerModelGroupRouteAxes(target, h.effective, Boolean(h.pending.get('s1'))),
+        model: h.effective.model, providerId: 'group-provider',
+      },
+    });
+    expect(h.deps.resolve).toHaveBeenCalledWith(
+      expect.objectContaining({ ...target, providerId: 'group-provider' }),
+      { effort: false, fast: false },
+    );
+    expect(result).toMatchObject({ ok: true, pendingMutation: { profile: {
+      agentKind: target.agentKind, providerId: 'group-provider',
+    } } });
+    expect(h.pending.get('s1')).not.toMatchObject(staged);
+  });
+
   it('keeps a user-staged choice manual after an Agent revises its axes and sends', async () => {
     const h = setup();
     h.pending.set('s1', {
@@ -249,9 +272,6 @@ describe('runtime harness selection', () => {
     expect(h.pending.get('s1')).toBeUndefined();
   });
 
-  // Agent runtime reads showed pending=null for a picker choice, so a Lead could overwrite a
-  // choice it never saw. Picker choices project as source=user; system follow-ups and the
-  // agent's own staging (already projected) do not. Tier: unit (the projection Host reads use).
   it.each([
     [{ targetAgentKind: 'codex' as const, model: 'gpt-6-astra', providerId: 'openai', sameAgentSelection: true }, 'user'],
     [{ targetAgentKind: 'codex' as const, model: 'gpt-6-astra', providerId: 'openai', runtimeSource: 'agent' as const }, null],
@@ -367,5 +387,383 @@ describe('runtime harness selection', () => {
         4,
       ),
     ).toBeNull();
+  });
+
+  it('supports location-only provider_device_id switches without harness or model and drops old device providerId', async () => {
+    const h = setup();
+    Object.assign(h.switchDeps, { assertAgentDeviceRouteUsable: vi.fn(async () => {}) });
+
+    const moved = await setSessionRuntimeHarness(h.deps, {
+      targetSessionId: 's1',
+      expectedGeneration: 4,
+      patch: { agentDeviceId: 'mac-studio' },
+    });
+    expect(moved).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      pendingMutation: {
+        source: 'agent',
+        profile: {
+          agentDeviceId: 'mac-studio',
+          agentKind: 'claude-code',
+          model: 'claude-fable-5',
+          providerId: 'openai',
+        },
+      },
+    });
+    expect(h.deps.resolve).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentDeviceId: 'mac-studio',
+        agentKind: 'claude-code',
+        model: 'claude-fable-5',
+        providerId: null,
+      }),
+      { effort: false, fast: false },
+    );
+
+    const movedAgain = await setSessionRuntimeHarness(h.deps, {
+      targetSessionId: 's1',
+      expectedGeneration: 5,
+      patch: { agentDeviceId: 'share:team-1', providerId: 'gateway' },
+    });
+    expect(movedAgain).toMatchObject({
+      ok: true,
+      pendingMutation: {
+        profile: {
+          agentDeviceId: 'share:team-1',
+          agentKind: 'claude-code',
+          model: 'claude-fable-5',
+          providerId: 'gateway',
+        },
+      },
+    });
+  });
+
+  it.each([
+    'REMOTE_AGENT_DEVICE_UNREACHABLE',
+    'REMOTE_AGENT_MODEL_UNAVAILABLE',
+    'REMOTE_AGENT_SHARE_PAUSED',
+    'REMOTE_AGENT_SHARE_REMOVED',
+    'PRECONDITION_FAILED',
+    'MODEL_SELECTION_UNAVAILABLE',
+  ])('maps %s to ROUTE_UNAVAILABLE instead of throwing INTERNAL', async (code) => {
+    const h = setup();
+    h.deps.resolve = async () => {
+      throw Object.assign(new Error(`failed with ${code}`), { code });
+    };
+    expect(await setSessionRuntimeHarness(h.deps, {
+      targetSessionId: 's1',
+      expectedGeneration: 4,
+      patch: { agentDeviceId: 'mac-studio' },
+    })).toMatchObject({
+      ok: false,
+      errorCode: 'ROUTE_UNAVAILABLE',
+      message: `failed with ${code}`,
+    });
+  });
+
+  it('normalizes selfDeviceId to local and notifies onExplicitRouteSelected only on accepted route changes', async () => {
+    clearAllSessionRuntimeControlStates();
+    const store = testModelChoiceStore(() => 'owner');
+    const oldRoute = await store.write('writer-s1', { kind: 'route', selection: { type: 'route', id: 'old' }, options: {} });
+    const originalClear = store.clear;
+    const clearChoice = vi.spyOn(store, 'clear');
+    const pending = createPendingAgentSwitchRegistry(store);
+    const onExplicitRouteSelected = vi.fn();
+    const updateScheduledPreference = vi.fn(async () => true);
+    const acceptTaskChoice = vi.fn(async () => {});
+    const keepSessionTaskChoice = createKeepSessionTaskChoice({
+      reconcileBotModelRoute: { acceptTaskChoice }, updateScheduledPreference, onExplicitRouteSelected,
+    });
+    const effective: SessionRuntimeProfile = {
+      agentDeviceId: 'mac-studio',
+      agentKind: 'codex',
+      model: 'gpt-6-astra',
+      providerId: 'remote-prov',
+      effort: 'high',
+      fastMode: false,
+    };
+    const switchDeps = {
+      getSessionRow: vi.fn(async () => ({
+        id: 'writer-s1',
+        agentKind: 'codex',
+        agentDeviceId: 'mac-studio',
+        model: effective.model,
+        providerId: 'remote-prov',
+        status: 'active',
+        remoteHostId: null,
+        orcaRole: null,
+        sdkSessionId: 'native-1',
+      })),
+      getLiveSession: () => ({ isTurnRunning: () => false }),
+      pendingSwitches: pending,
+      onPendingSwitchChanged: vi.fn(),
+      closeSession: vi.fn(),
+      applyAgentSwitchToDb: vi.fn(),
+      supersedePendingCredentialSwitch: vi.fn(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const providerView = {
+      id: 'openai',
+      name: 'OpenAI',
+      source: 'builtin',
+      connected: true,
+      agents: ['codex'],
+      auth: { method: 'none' },
+      routing: { codex: { wireProtocol: 'openai-responses' } },
+      models: {
+        codex: [{ id: 'gpt-6-astra', name: 'GPT-6', contextWindow: 128_000, efforts: ['low', 'high'], defaultEffort: 'high', supportsFastMode: true }],
+      },
+    };
+    const writer = createSessionControlRuntimeWriter({
+      agentSwitchPending: pending,
+      agentSwitchDeps: switchDeps,
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      getDesktopProviderService: () => ({ listProviders: vi.fn(async () => [providerView] as never) }),
+      keepSessionTaskChoice,
+      readSessionRuntimeProfiles: vi.fn(async () => ({
+        baseline: effective,
+        effective,
+        control: { generation: 0, effectiveOverride: null, pending: null, fallbackHop: 0, visitedRoutes: [], coolingRoutes: [], lastRouteChange: null },
+        pendingMutation: null,
+      })),
+      readUsableAgentDeviceProviders: vi.fn(async () => [providerView] as never),
+      shouldApplyExclusiveProviderRerouteLive: () => false,
+      applySessionRuntimeSelection: vi.fn(async () => ({ deferred: false, superseded: false, generation: 1 })),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      isSelfDeviceId: (id) => id === 'self-mac',
+    });
+
+    expect(await writer({
+      targetSessionId: 'writer-s1',
+      expectedGeneration: 99,
+      patch: { agentDeviceId: 'self-mac' },
+    })).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+    expect(onExplicitRouteSelected).not.toHaveBeenCalled();
+    expect(updateScheduledPreference).not.toHaveBeenCalled();
+
+    expect(await writer({
+      targetSessionId: 'writer-s1',
+      expectedGeneration: 0,
+      patch: { effort: 'low' },
+    })).toMatchObject({ ok: true, status: 'applied' });
+    expect(onExplicitRouteSelected).not.toHaveBeenCalled();
+
+    expect((await store.read('writer-s1'))?.raw).toBe(oldRoute);
+    const readChoice = store.read;
+    let writeAllowed = true;
+    vi.spyOn(store, 'read').mockImplementationOnce(async id => {
+      const choice = await readChoice(id);
+      writeAllowed = false;
+      return choice;
+    });
+    const denied = new Error('write no longer admitted');
+    await expect(writer({
+      targetSessionId: 'writer-s1', expectedGeneration: 0, patch: { agentDeviceId: 'self-mac' },
+      beforeMutation: async () => { if (!writeAllowed) throw denied; },
+    })).rejects.toBe(denied);
+    expect((await store.read('writer-s1'))?.raw).toBe(oldRoute);
+    expect(pending.get('writer-s1')).toBeUndefined();
+    clearChoice.mockImplementationOnce(async (id, expected) => {
+      await store.write(id, { kind: 'route', selection: { type: 'route', id: 'newer' }, options: {} }, expected);
+      return originalClear(id, expected);
+    });
+    const conflicted = await writer({ targetSessionId: 'writer-s1', expectedGeneration: 0, patch: { agentDeviceId: 'self-mac' } });
+    expect(conflicted.ok).toBe(false);
+    expect(pending.get('writer-s1')).toBeUndefined();
+    expect((await store.read('writer-s1'))?.choice).toMatchObject({ selection: { id: 'newer' } });
+    const movedLocal = await writer({
+      targetSessionId: 'writer-s1',
+      expectedGeneration: 0,
+      patch: { agentDeviceId: 'self-mac' },
+    });
+    expect(movedLocal).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      pendingMutation: { profile: { agentDeviceId: null, agentKind: 'codex', model: 'gpt-6-astra', providerId: 'openai' } },
+    });
+    const pendingLocal = pending.get('writer-s1');
+    expect(await writer({
+      targetSessionId: 'writer-s1',
+      expectedGeneration: movedLocal.ok ? movedLocal.generation : 0,
+      patch: { providerId: 'unregistered-fixture-provider' },
+    })).toMatchObject({ ok: false, errorCode: 'ROUTE_UNAVAILABLE' });
+    expect(pending.get('writer-s1')).toBe(pendingLocal);
+    expect(onExplicitRouteSelected).toHaveBeenCalledTimes(1);
+    expect(await store.read('writer-s1')).toBeNull();
+    expect(onExplicitRouteSelected).toHaveBeenCalledWith('writer-s1');
+    expect(updateScheduledPreference).toHaveBeenLastCalledWith('writer-s1', null);
+    expect(acceptTaskChoice).toHaveBeenLastCalledWith('writer-s1');
+
+    const applySelection = vi.fn(async () => ({ deferred: false, superseded: false, generation: 2 }));
+    const writerForPreserve = createSessionControlRuntimeWriter({
+      agentSwitchPending: pending,
+      agentSwitchDeps: switchDeps,
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      getDesktopProviderService: () => ({ listProviders: vi.fn(async () => [providerView] as never) }),
+      keepSessionTaskChoice,
+      readSessionRuntimeProfiles: vi.fn(async () => ({
+        baseline: effective,
+        effective,
+        control: { generation: 1, effectiveOverride: null, pending: null, fallbackHop: 0, visitedRoutes: [], coolingRoutes: [], lastRouteChange: null },
+        pendingMutation: null,
+      })),
+      readUsableAgentDeviceProviders: vi.fn(async () => [providerView] as never),
+      shouldApplyExclusiveProviderRerouteLive: () => false,
+      applySessionRuntimeSelection: applySelection,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      isSelfDeviceId: (id) => id === 'self-mac',
+    });
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1',
+      expectedGeneration: 0,
+      patch: { effort: 'low' },
+    })).toMatchObject({ ok: true, status: 'deferred' });
+    expect(pending.get('writer-s1')?.preserveModelGroupBinding).toBe(true);
+
+    const staged = pending.get('writer-s1')!;
+    await pending.set('writer-s1', { ...staged, runtimeSource: undefined, preserveModelGroupBinding: undefined });
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1', expectedGeneration: 0, patch: { fastMode: true },
+    })).toMatchObject({ ok: true, status: 'deferred' });
+    expect(pending.get('writer-s1')).toMatchObject({ fastMode: true });
+    expect(pending.get('writer-s1')?.preserveModelGroupBinding).toBeUndefined();
+
+    pending.markModelGroupPick('writer-s1', 'picked-candidate');
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1', expectedGeneration: 0, patch: { effort: 'high' },
+    })).toMatchObject({ ok: true, status: 'deferred' });
+    expect(pending.get('writer-s1')).toMatchObject({
+      preserveModelGroupBinding: true, modelGroupPickedKey: 'picked-candidate',
+    });
+
+    await pending.clear('writer-s1');
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1',
+      patch: { effort: 'low' },
+    })).toMatchObject({ ok: true, status: 'applied' });
+    expect(applySelection).toHaveBeenLastCalledWith(
+      'writer-s1',
+      'gpt-6-astra',
+      'remote-prov',
+      expect.anything(),
+      expect.objectContaining({ preserveModelGroupBinding: true, routeExplicit: false }),
+    );
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1',
+      preserveModelGroupBinding: true,
+      patch: { model: 'gpt-6-astra', providerId: 'openai' },
+    })).toMatchObject({ ok: true, status: 'applied' });
+    expect(applySelection).toHaveBeenLastCalledWith(
+      'writer-s1',
+      'gpt-6-astra',
+      'openai',
+      expect.anything(),
+      expect.objectContaining({ preserveModelGroupBinding: true, routeExplicit: true }),
+    );
+    clearAllSessionRuntimeControlStates();
+  });
+
+  it('switches a plugin-engine (acp) task onto a built-in harness via readAcpSessionRuntimeProfiles and rejects device-only patches', async () => {
+    clearAllSessionRuntimeControlStates();
+    const pending = createPendingAgentSwitchRegistry();
+    const acpEffective = {
+      agentKind: 'acp' as const,
+      agentDeviceId: 'offline-mini',
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      effort: 'xhigh' as const,
+      fastMode: false,
+    };
+    const switchDeps = {
+      getSessionRow: vi.fn(async () => ({
+        id: 'acp-s1',
+        source: 'desktop',
+        agentKind: 'acp',
+        agentDeviceId: 'offline-mini',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        status: 'active',
+        remoteHostId: null,
+        orcaRole: null,
+        sdkSessionId: 'native-acp-1',
+      })),
+      getLiveSession: () => ({ isTurnRunning: () => false }),
+      pendingSwitches: pending,
+      onPendingSwitchChanged: vi.fn(),
+      closeSession: vi.fn(),
+      applyAgentSwitchToDb: vi.fn(),
+      supersedePendingCredentialSwitch: vi.fn(),
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const providerView = {
+      id: 'openai',
+      name: 'OpenAI',
+      type: 'openai',
+      source: 'builtin',
+      connected: true,
+      agents: ['codex'],
+      auth: { method: 'none' },
+      routing: { codex: { wireProtocol: 'openai-responses' } },
+      models: {
+        codex: [{ id: 'gpt-6-astra', name: 'GPT-6', contextWindow: 128_000, efforts: ['low', 'high'], defaultEffort: 'high', supportsFastMode: true }],
+      },
+    };
+    const writer = createSessionControlRuntimeWriter({
+      agentSwitchPending: pending,
+      agentSwitchDeps: switchDeps,
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      getDesktopProviderService: () => ({ listProviders: vi.fn(async () => [providerView] as never) }),
+      keepSessionTaskChoice: createKeepSessionTaskChoice({
+        reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => undefined) },
+        updateScheduledPreference: vi.fn(async () => true),
+      }),
+      readSessionRuntimeProfiles: vi.fn(async () => null),
+      readAcpSessionRuntimeProfiles: vi.fn(async () => ({ effective: acpEffective })),
+      readUsableAgentDeviceProviders: vi.fn(async () => [providerView] as never),
+      shouldApplyExclusiveProviderRerouteLive: () => false,
+      applySessionRuntimeSelection: vi.fn(async () => ({ deferred: false, superseded: false, generation: 1 })),
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      isSelfDeviceId: (id) => id === 'self-mac',
+    });
+
+    expect(await writer({
+      targetSessionId: 'acp-s1',
+      expectedGeneration: 0,
+      patch: { agentDeviceId: 'self-mac' },
+    })).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+
+    expect(await writer({
+      targetSessionId: 'acp-s1',
+      expectedGeneration: 0,
+      builtinSourceOnly: true,
+      patch: { harness: 'codex', model: 'gpt-6-astra', agentDeviceId: null },
+    })).toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+    expect(pending.get('acp-s1')).toBeUndefined();
+
+    const switched = await writer({
+      targetSessionId: 'acp-s1',
+      expectedGeneration: 0,
+      patch: { harness: 'codex', model: 'gpt-6-astra', agentDeviceId: null },
+    });
+    expect(switched).toMatchObject({
+      ok: true,
+      status: 'deferred',
+      effectiveBoundary: 'next_send',
+      effectiveProfile: acpEffective,
+      pendingMutation: {
+        profile: {
+          agentDeviceId: null,
+          agentKind: 'codex',
+          model: 'gpt-6-astra',
+          providerId: 'openai',
+          effort: 'high',
+          fastMode: false,
+        },
+      },
+    });
+    clearAllSessionRuntimeControlStates();
   });
 });

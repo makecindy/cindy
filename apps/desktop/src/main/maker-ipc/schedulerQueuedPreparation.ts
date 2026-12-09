@@ -1,17 +1,13 @@
-/** Host-only dispatch guidance; never replaces the queued/persisted user input. */
-export type SchedulerQueuedPreparationResult = {
-  getAppendText: () => string | undefined | Promise<string | undefined>;
-} | void;
+import { appendNoteToWireUserMessage, type HandoffWireMessage } from './agentHandoff.js';
 
-/** One-shot pre-send preparation for queued scheduler prompts. */
+type ResolveScheduledDispatchNote = () => string | undefined | Promise<string | undefined>;
+
 export interface SchedulerQueuedPreparation {
-  onPreparing: () => Promise<SchedulerQueuedPreparationResult>;
+  onPreparing: () => Promise<ResolveScheduledDispatchNote | void>;
   onPreparationFailed?: (error: unknown) => void;
-  /** Retained through pre-persistence retries; accepted/discard hooks release it. */
-  preparing?: Promise<SchedulerQueuedPreparationResult>;
+  preparing?: Promise<ResolveScheduledDispatchNote | void>;
 }
 
-/** This scheduled run has already failed; its unpersisted prompt must not retry. */
 export class SchedulerQueuedPreparationError extends Error {
   constructor(cause: unknown) {
     super('Scheduled prompt preparation failed', { cause });
@@ -19,43 +15,54 @@ export class SchedulerQueuedPreparationError extends Error {
   }
 }
 
-export async function runSchedulerQueuedPreparation<Message>(
+export function runSchedulerQueuedPreparation(
   clientId: string | undefined,
   preparations: Map<string, SchedulerQueuedPreparation>,
   onFailure: () => void,
-  message: Message,
-): Promise<Message | string> {
-  const preparation = clientId ? preparations.get(clientId) : undefined;
+  message: HandoffWireMessage,
+): Promise<HandoffWireMessage>;
+export function runSchedulerQueuedPreparation(
+  clientId: string | undefined,
+  preparations: Map<string, SchedulerQueuedPreparation>,
+  onFailure: () => void,
+  message: unknown,
+): Promise<unknown>;
+export async function runSchedulerQueuedPreparation(
+  clientId: string | undefined,
+  preparations: Map<string, SchedulerQueuedPreparation>,
+  onFailure: () => void,
+  message: unknown,
+): Promise<unknown> {
+  if (!clientId) return message;
+  const preparation = preparations.get(clientId);
   if (!preparation) return message;
   try {
-    // Defer invocation until this promise is stored, including synchronous re-entry.
-    // A fulfilled void result is still prepared; never repeat preparation on retry.
-    const result = await (preparation.preparing ??= Promise.resolve().then(() => preparation.onPreparing()));
-    const appendText = await result?.getAppendText();
-    if (appendText) {
-      // Each retry gets a fresh copy of the original queued text. Resolve guidance
-      // against its final route, preserving Continue/attachments and same-message
-      // re-entry without ever changing the queue or persisted user input.
-      // This boundary precedes normal message validation, so retain raw strings.
-      if (typeof message === 'string') return message.endsWith(appendText) ? message : message + appendText;
-      if (message && typeof message === 'object' && 'content' in message) {
-        const content = message.content;
-        if (typeof content === 'string' && !content.endsWith(appendText)) message.content = content + appendText;
-        else if (Array.isArray(content)) {
-          const last = content.at(-1);
-          if (last?.type !== 'text' || last.text !== appendText) {
-            message.content = [...content, { type: 'text', text: appendText }];
-          }
-        }
-      }
+    const guidance = await (preparation.preparing ??= Promise.resolve().then(preparation.onPreparing));
+    const note = await guidance?.();
+    if (!note) return message;
+    if (typeof message === 'string') return appendNoteToWireUserMessage(message, note);
+    if (message && typeof message === 'object' && 'type' in message && message.type === 'user'
+        && 'content' in message && (typeof message.content === 'string' || Array.isArray(message.content))) {
+      return appendNoteToWireUserMessage(message as HandoffWireMessage, note);
     }
     return message;
   } catch (error) {
-    if (preparations.get(clientId!) === preparation) {
-      preparations.delete(clientId!);
+    if (preparations.get(clientId) === preparation) {
+      preparations.delete(clientId);
       onFailure();
-      try { preparation.onPreparationFailed?.(error); } catch { /* Preserve the preparation error. */ }
+      try { preparation.onPreparationFailed?.(error); } catch { }
     }
     throw new SchedulerQueuedPreparationError(error);
   }
+}
+export interface TaskMoveBlock {
+  state: 'moving' | 'moved';
+  message: string;
+}
+
+export function taskMoveBlockFromRejection(message: string): TaskMoveBlock | undefined {
+  const prefix = '[PRECONDITION_FAILED] ';
+  const detail = message.startsWith(prefix) ? message.slice(prefix.length) : message;
+  if (detail.startsWith('TASK_MOVING:')) return { state: 'moving', message: detail };
+  if (detail.startsWith('TASK_MOVED:')) return { state: 'moved', message: detail };
 }

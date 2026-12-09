@@ -232,6 +232,24 @@ describe('Pi extension compatibility parser', () => {
     });
   });
 
+  it('inspects bundled extensions up to the raised byte budget', async () => {
+    const pkg = await makePackage({
+      'index.ts': `
+        export default function setup(pi: any) {
+          pi.on('session_start', (_event, ctx: any) => ctx.ui.setStatus('key', 'ready'));
+        }
+        /* ${'x'.repeat(3 * 1024 * 1024)} */
+      `,
+    });
+
+    await expect(analyzePiExtensionCompatibility(pkg.entry, pkg.root)).resolves.toMatchObject({
+      compatibility: 'partial',
+      compatibilityIssues: ['status-display'],
+      detectedApis: ['setStatus'],
+      scannedFiles: 1,
+    });
+  });
+
   it('reports an incomplete analysis instead of claiming compatibility after a parse failure', async () => {
     const pkg = await makePackage({ 'index.ts': 'export default function broken( {' });
 

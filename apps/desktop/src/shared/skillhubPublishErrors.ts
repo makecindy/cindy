@@ -1,4 +1,3 @@
-/** Publish failures shared by the main process, IPC fallback and renderer. */
 export const SKILLHUB_PUBLISH_ERROR_CODES = [
   'NAME_TAKEN', 'SKILL_DELETED', 'SKILL_UNPUBLISHED', 'INVALID_DEPT', 'INVALID_NAME',
   'CATEGORY_REQUIRED', 'MANIFEST_INVALID', 'INVALID_PARAMS', 'SKILL_FILE_TOO_LARGE',
@@ -15,7 +14,6 @@ export function isSkillhubPublishErrorCode(code: unknown): code is SkillhubPubli
   return typeof code === 'string' && (SKILLHUB_PUBLISH_ERROR_CODES as readonly string[]).includes(code);
 }
 
-/** Older servers used FORBIDDEN for deletion; keep their explicit reason actionable. */
 export function serverPublishErrorCode(code: string, message = '', statusCode?: number): SkillhubPublishErrorCode {
   if (code === 'FORBIDDEN' && message === '已删除的 Skill 不能继续发布') return 'SKILL_DELETED';
   if (isSkillhubPublishErrorCode(code)) return code;
@@ -42,7 +40,6 @@ const PUBLIC_BUSINESS_ERROR_CODES: readonly SkillhubPublishErrorCode[] = [
   'INVALID_VISIBILITY', 'REQUEST_REJECTED',
 ];
 
-/** Only deliberate business messages are user-facing; service/auth diagnostics use recovery copy. */
 export function publishErrorDetail(code: SkillhubPublishErrorCode, message: unknown): string {
   if (!PUBLIC_BUSINESS_ERROR_CODES.includes(code)) return '';
   return typeof message === 'string' ? message.trim() : '';

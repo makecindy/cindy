@@ -1,30 +1,38 @@
 import WebSocket from 'ws';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import type { ClientRequest, IncomingMessage } from 'node:http';
-import { StopSoundActivity, type AsrEvent, type AsrProvider, type AsrSegment, type AudioTrace } from '@cindy/voice-input-core';
+import {
+  StopSoundActivity,
+  buildVolcengineSaucCorpusContext,
+  type AsrEvent,
+  type AsrProvider,
+  type AsrRecognitionHints,
+  type AsrSegment,
+  type AudioTrace,
+} from '@cindy/voice-input-core';
 import { createLogger } from '../logger.js';
 import { createOutboundHttpAgent } from '../maker-host/outbound-fetch.desktop.js';
+import type { CindyVoiceAsrConnection } from './CindyVoiceSessionClient.js';
 import { resamplePcm16 } from './RealtimeAsrWebSocketProvider.js';
 import { volcengineSaucLanguageCode } from './language.js';
 import { mergeRecoveredTranscript } from './transcriptMerge.js';
 import { describeAsrHandshakeTraceId, describeAsrWebSocketTarget } from './voiceInputAsrConfig.js';
+import { isVoiceInputStartRateLimited } from './voiceInputStartError.js';
 import { createWebSocketHandshakeTiming } from './webSocketHandshakeTiming.js';
 
 type VolcengineSaucAsrProviderOptions = {
   proxyApiKey?: string;
   baseUrl?: string;
   endpointPath?: string;
-  connectionProvider?: () => Promise<{ websocketUrl: string; authorizationToken: string }>;
+  connectionProvider?: () => Promise<CindyVoiceAsrConnection>;
+  proxyHintUrl?: string;
   resourceId: string;
   sourceLanguage?: string;
+  recognitionHints?: AsrRecognitionHints;
   pcmSampleRate?: number;
   connectTimeoutMs?: number;
   missingCredentialMessage?: string;
   errorFallbackMessage?: string;
-  /**
-   * Called with proxyApiKey when the WebSocket handshake is rejected with HTTP 401 on the
-   * gateway proxy path. The connectionProvider path (Cindy voice tokens) never calls it.
-   */
   onAuthorizationRejected?: (token: string) => void;
 };
 
@@ -72,21 +80,15 @@ type ReplayAudioChunk = {
   sent: boolean;
 };
 
-/**
- * Volcengine SAUC streaming ASR provider routed through XD LiteLLM.
- *
- * This is intentionally separate from RealtimeAsrWebSocketProvider: the
- * endpoint is provider-native (`/volcengine/api/v3/sauc/bigmodel_async`), has
- * no model id, and uses Volcengine's compressed binary websocket protocol
- * instead of OpenAI-compatible realtime JSON events.
- */
 export class VolcengineSaucAsrProvider implements AsrProvider {
   private readonly proxyApiKey?: string;
   private readonly baseUrl?: string;
   private readonly endpointPath?: string;
-  private readonly connectionProvider?: () => Promise<{ websocketUrl: string; authorizationToken: string }>;
+  private readonly connectionProvider?: () => Promise<CindyVoiceAsrConnection>;
+  private readonly proxyHintUrl?: string;
   private readonly resourceId: string;
   private readonly sourceLanguage: string;
+  private readonly recognitionHints?: AsrRecognitionHints;
   private readonly pcmSampleRate: number;
   private readonly connectTimeoutMs: number;
   private readonly missingCredentialMessage: string;
@@ -121,8 +123,10 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
     this.baseUrl = options.baseUrl;
     this.endpointPath = options.endpointPath;
     this.connectionProvider = options.connectionProvider;
+    this.proxyHintUrl = options.proxyHintUrl;
     this.resourceId = options.resourceId;
     this.sourceLanguage = options.sourceLanguage ?? 'auto';
+    this.recognitionHints = options.recognitionHints;
     this.pcmSampleRate = options.pcmSampleRate ?? DEFAULT_PCM_SAMPLE_RATE;
     this.soundActivity = new StopSoundActivity(this.pcmSampleRate);
     this.connectTimeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
@@ -152,9 +156,17 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
     await this.openSocket();
   }
 
-  private async openSocket(): Promise<void> {
-    const openStartedAt = performance.now();
-    const connection = this.connectionProvider
+  private async resolveConnectionAndAgent(): Promise<{
+    connection: CindyVoiceAsrConnection;
+    agent: Awaited<ReturnType<typeof createOutboundHttpAgent>>;
+    connectionResolvedAt: number;
+    dialStartedAt: number;
+  }> {
+    const hintedOrigin = this.proxyHintUrl ? urlOrigin(this.proxyHintUrl) : null;
+    const hintedAgentPromise = this.connectionProvider && this.proxyHintUrl
+      ? createOutboundHttpAgent(this.proxyHintUrl).catch(() => undefined)
+      : null;
+    const connection: CindyVoiceAsrConnection = this.connectionProvider
       ? await this.connectionProvider()
       : {
           websocketUrl: toWebSocketUrl(this.baseUrl!, this.endpointPath!),
@@ -162,15 +174,29 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
         };
     if (this.stopRequested) throw new Error('Volcengine SAUC ASR connection stopped.');
     const connectionResolvedAt = performance.now();
-    // `ws` 不吃系统代理;直连时为 undefined,行为与不传一致。
-    const agent = await createOutboundHttpAgent(connection.websocketUrl);
-    // 解析代理是一次异步往返,期间可能已停录 —— 复查后再建连,不留孤儿 socket。
+    const canReuseHint = hintedAgentPromise !== null
+      && hintedOrigin !== null
+      && urlOrigin(connection.websocketUrl) === hintedOrigin;
+    const agent = canReuseHint
+      ? await hintedAgentPromise
+      : await createOutboundHttpAgent(connection.websocketUrl);
     if (this.stopRequested) throw new Error('Volcengine SAUC ASR connection stopped.');
-    const dialStartedAt = performance.now();
+    return {
+      connection,
+      agent,
+      connectionResolvedAt,
+      dialStartedAt: performance.now(),
+    };
+  }
+
+  private async openSocket(): Promise<void> {
+    const openStartedAt = performance.now();
+    const { connection, agent, connectionResolvedAt, dialStartedAt } = await this.resolveConnectionAndAgent();
     const handshakeTiming = createWebSocketHandshakeTiming();
     let socketOpenedAt = 0;
     const socket = new WebSocket(connection.websocketUrl, {
       headers: {
+        ...connection.headers,
         Authorization: `Bearer ${connection.authorizationToken}`,
         'X-Api-Resource-Id': this.resourceId,
         'X-Api-Connect-Id': buildConnectId(),
@@ -178,6 +204,11 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
       agent,
       finishRequest: handshakeTiming.finishRequest,
     });
+    if (connection.onUpgradeResponse) {
+      socket.once('upgrade', (response) => {
+        connection.onUpgradeResponse?.(response.headers);
+      });
+    }
     this.socket = socket;
     this.attachSocketHandlers(socket);
     await new Promise<void>((resolve, reject) => {
@@ -205,10 +236,6 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
         }
         reject(error);
       };
-      // Do not let provider-native WebSocket startup hang forever. Renderer
-      // waits for voice-input:start before it can stop normally; a bounded
-      // connect failure keeps the UI from falling back to its generic
-      // "did not finish starting" watchdog.
       const connectTimer = setTimeout(() => {
         log.warn('volcengine sauc connection timed out before ready', {
           timeoutMs: this.connectTimeoutMs,
@@ -225,7 +252,7 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
         socketOpenedAt = performance.now();
         log.debug('websocket transport opened', { viaProxy: Boolean(agent), ...handshakeTiming.snapshot() });
         this.startKeepAlive();
-        this.sendInitialRequest();
+        this.sendInitialRequest(socket);
       };
       const onError = (error: Error): void => {
         fail(error, false);
@@ -240,9 +267,6 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
           this.onAuthorizationRejected?.(this.proxyApiKey);
         }
         const statusMessage = response.statusMessage ? ` ${response.statusMessage}` : '';
-        // Include the dialed host/path + gateway trace id: a handshake 404
-        // against a gateway missing the ASR passthrough route is otherwise
-        // indistinguishable from an upstream failure (issue #220).
         const traceId = describeAsrHandshakeTraceId(response.headers);
         const target = describeAsrWebSocketTarget(connection.websocketUrl);
         fail(new Error(
@@ -256,14 +280,23 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
         this.connected = true;
         this.started = true;
         const readyAt = performance.now();
-        log.debug('connected', {
+        const totalMs = Math.round(readyAt - openStartedAt);
+        const timingSummary = {
           connectionMs: Math.round(connectionResolvedAt - openStartedAt),
           proxyResolveMs: Math.round(dialStartedAt - connectionResolvedAt),
           socketOpenMs: socketOpenedAt ? Math.round(socketOpenedAt - dialStartedAt) : undefined,
           firstResponseMs: socketOpenedAt ? Math.round(readyAt - socketOpenedAt) : undefined,
-          totalMs: Math.round(readyAt - openStartedAt),
-          transport: { viaProxy: Boolean(agent), ...handshakeTiming.snapshot() },
-        });
+          totalMs,
+          viaProxy: Boolean(agent),
+        };
+        if (totalMs >= 1_000) {
+          log.info('volcengine sauc slow connect breakdown', timingSummary);
+        } else {
+          log.debug('connected', {
+            ...timingSummary,
+            transport: { viaProxy: Boolean(agent), ...handshakeTiming.snapshot() },
+          });
+        }
         this.callback({ type: 'connected', at: Date.now() });
         resolve();
       };
@@ -277,20 +310,105 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
     });
   }
 
+  private async openStandbySocket(): Promise<WebSocket> {
+    const { connection, agent } = await this.resolveConnectionAndAgent();
+    const socket = new WebSocket(connection.websocketUrl, {
+      headers: {
+        ...connection.headers,
+        Authorization: `Bearer ${connection.authorizationToken}`,
+        'X-Api-Resource-Id': this.resourceId,
+        'X-Api-Connect-Id': buildConnectId(),
+      },
+      agent,
+    });
+    if (connection.onUpgradeResponse) {
+      socket.once('upgrade', (response) => {
+        connection.onUpgradeResponse?.(response.headers);
+      });
+    }
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const cleanup = (): void => {
+        clearTimeout(connectTimer);
+        socket.off('open', onOpen);
+        socket.off('message', onMessage);
+        socket.off('error', onError);
+        socket.off('close', onClose);
+        socket.off('unexpected-response', onUnexpectedResponse);
+      };
+      const fail = (error: Error, terminateSocket: boolean): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (terminateSocket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+          if (socket.readyState === WebSocket.CONNECTING) socket.on('error', () => undefined);
+          socket.terminate();
+        }
+        reject(error);
+      };
+      const connectTimer = setTimeout(() => {
+        fail(new Error(`Volcengine SAUC standby connection timed out after ${this.connectTimeoutMs}ms`), true);
+      }, this.connectTimeoutMs);
+      const onOpen = (): void => {
+        if (settled) return;
+        if (this.stopRequested) {
+          fail(new Error('Volcengine SAUC standby connection opened after stop.'), true);
+          return;
+        }
+        this.sendInitialRequest(socket);
+      };
+      const onMessage = (data: WebSocket.RawData): void => {
+        if (settled) return;
+        let parsed: ParsedVolcengineMessage;
+        try {
+          parsed = decodeVolcengineMessage(rawDataToBuffer(data));
+        } catch {
+          fail(new Error(this.errorFallbackMessage), true);
+          return;
+        }
+        if (parsed.messageType === MESSAGE_TYPE_SERVER_ERROR) {
+          const message = extractErrorMessage(parsed.payload) ?? parsed.payloadText ?? this.errorFallbackMessage;
+          fail(new Error(message), true);
+          return;
+        }
+        if (parsed.messageType !== MESSAGE_TYPE_FULL_SERVER_RESPONSE && parsed.messageType !== MESSAGE_TYPE_SERVER_ACK) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve();
+      };
+      const onError = (error: Error): void => fail(error, false);
+      const onClose = (): void => fail(new Error('Volcengine SAUC standby connection closed before ready.'), false);
+      const onUnexpectedResponse = (_request: ClientRequest, response: IncomingMessage): void => {
+        response.resume();
+        const statusCode = response.statusCode ?? 'unknown';
+        const traceId = describeAsrHandshakeTraceId(response.headers);
+        const target = describeAsrWebSocketTarget(connection.websocketUrl);
+        fail(new Error(
+          `Volcengine SAUC standby handshake failed: HTTP ${statusCode} (${target}${traceId ? `, ${traceId}` : ''})`,
+        ), true);
+      };
+      socket.once('open', onOpen);
+      socket.on('message', onMessage);
+      socket.once('error', onError);
+      socket.once('close', onClose);
+      socket.once('unexpected-response', onUnexpectedResponse);
+    });
+    return socket;
+  }
+
   appendAudio(chunk: ArrayBuffer, trace?: AudioTrace): void {
     if (!this.started) return;
     const inputRate = trace?.sampleRate ?? DEFAULT_PCM_SAMPLE_RATE;
     const pcm = resamplePcm16(Buffer.from(chunk), inputRate, this.pcmSampleRate);
     if (pcm.length === 0) return;
-    // Use the actual wire PCM clock, matching utterance end_time (milliseconds).
     const durationMs = estimatePcmDurationMs(pcm.length, this.pcmSampleRate);
     this.sentAudioMs += durationMs;
     this.soundActivity.append(pcm);
     const entry = this.addUnconfirmedAudio(pcm, durationMs);
     const socket = this.socket;
     if (!this.connected || !socket || socket.readyState !== WebSocket.OPEN) return;
-    // flushAudio sends a dedicated final silence packet. No need to hold a
-    // real audio packet back until the next append (40 ms in live capture).
     this.sendAudioEntry(entry, socket);
   }
 
@@ -306,10 +424,6 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     if (this.sentAudioMs <= 0) return;
     this.finalRequested = true;
-    // SAUC's two-pass mode finalizes utterances through VAD. Send a short
-    // silence packet as the protocol-level final audio packet so the last
-    // spoken word has a chance to enter the definite result instead of being
-    // cut off by an empty final marker.
     const finalChunk = silencePcm16(this.pcmSampleRate, NONSTREAM_END_WINDOW_MS);
     socket.send(encodeAudioOnlyRequest(finalChunk, -this.nextSequence()));
     const silenceMs = this.sentAudioMs - this.lastSoundEndMs;
@@ -321,9 +435,6 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
     if (this.confirmedEndMs < this.lastSoundEndMs) missedReasons.push('sound_after_confirmed_audio');
     if (this.confirmedEndMs > this.sentAudioMs) missedReasons.push('confirmed_position_beyond_sent_audio');
     if (silenceMs < 2_000) missedReasons.push('silence_under_2000ms');
-    // Capture before awaiting the final response: that response can change the
-    // confirmation state and must not obscure why the original decision waited.
-    // Positions are milliseconds on the transmitted PCM clock, not wall time.
     const stopDecision = {
       lastSoundEndMs: this.lastSoundEndMs,
       confirmedEndMs: this.confirmedEndMs,
@@ -357,9 +468,6 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
         resolve();
       });
     });
-    // Stop-to-submit latency is dominated by this wait for the server's last
-    // response; log it so a slow final pass is distinguishable from the
-    // controller's own stable wait.
     log.debug('flush settled', {
       waitMs: Math.round(performance.now() - flushStartedAt),
       timedOut: flushTimedOut,
@@ -380,6 +488,75 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
       this.recoveryPromise = undefined;
     });
     return this.recoveryPromise;
+  }
+
+  async rotateSession(): Promise<void> {
+    if (this.stopRequested || !this.started) return;
+    if (this.recoveryPromise) return this.recoveryPromise;
+    this.recoveryPromise = this.performRotateSession().finally(() => {
+      this.recoveryPromise = undefined;
+    });
+    return this.recoveryPromise;
+  }
+
+  private async performRotateSession(): Promise<void> {
+    const startedAt = Date.now();
+    let standbySocket: WebSocket;
+    try {
+      standbySocket = await this.openStandbySocket();
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error ?? '');
+      if (isVoiceInputStartRateLimited(error) || /\b429\b|too many|rate.?limit|concurrency|concurrent/i.test(errorMessage)) {
+        log.info('rotateSession: standby hit concurrency rate limit, falling back to break-before-make');
+        await this.closeCurrentSocketAndWait(500);
+        await this.performRecover().catch((recoverError: unknown) => {
+          this.callback({ type: 'disconnected', at: Date.now() });
+          throw recoverError;
+        });
+        return;
+      }
+      throw error;
+    }
+
+    if (this.stopRequested || !this.started) {
+      if (standbySocket.readyState === WebSocket.OPEN) standbySocket.close();
+      else if (standbySocket.readyState === WebSocket.CONNECTING) standbySocket.terminate();
+      return;
+    }
+
+    const oldSocket = this.socket;
+    const prefix = this.lastTranscript;
+    const replay = [...this.unconfirmedAudio];
+    const replayMs = replay.reduce((sum, item) => sum + item.durationMs, 0);
+
+    this.recovered = true;
+    this.confirmedEndMs = 0;
+    this.sequence = 1;
+    this.finalRequested = false;
+    this.stableEmitted = false;
+    this.sessionTranscriptPrefix = prefix;
+    this.socket = standbySocket;
+    this.connected = true;
+    this.attachSocketHandlers(standbySocket);
+    this.startKeepAlive();
+
+    for (const entry of replay) {
+      if (standbySocket.readyState !== WebSocket.OPEN) break;
+      standbySocket.send(encodeAudioOnlyRequest(entry.pcm, this.nextSequence()));
+      entry.sent = true;
+    }
+
+    if (oldSocket && oldSocket !== standbySocket) {
+      if (oldSocket.readyState === WebSocket.OPEN) oldSocket.close();
+      else if (oldSocket.readyState === WebSocket.CONNECTING) oldSocket.terminate();
+    }
+
+    log.info('rotateSession: Volcengine SAUC make-before-break cutover complete', {
+      prefixChars: prefix.length,
+      replayChunks: replay.length,
+      replayMs: Math.round(replayMs),
+      elapsedMs: Date.now() - startedAt,
+    });
   }
 
   async stop(): Promise<void> {
@@ -407,8 +584,6 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
   private resetState(): void {
     this.stopRequested = false;
     this.stopKeepAlive();
-    // The initial full client request is auto-assigned sequence 1 by
-    // Volcengine SAUC, so the first audio-only request must start at 2.
     this.sequence = 1;
     this.sentAudioMs = 0;
     this.confirmedEndMs = 0;
@@ -426,9 +601,31 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
     this.resolveFlushWaiters();
   }
 
+  private async closeCurrentSocketAndWait(timeoutMs: number): Promise<void> {
+    const oldSocket = this.socket;
+    this.socket = undefined;
+    this.connected = false;
+    this.stopKeepAlive();
+    if (!oldSocket || oldSocket.readyState === WebSocket.CLOSED) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        oldSocket.off('close', done);
+        resolve();
+      }, timeoutMs);
+      const done = (): void => {
+        clearTimeout(timer);
+        resolve();
+      };
+      oldSocket.once('close', done);
+      if (oldSocket.readyState === WebSocket.OPEN) oldSocket.close();
+      else {
+        oldSocket.on('error', () => undefined);
+        oldSocket.terminate();
+      }
+    });
+  }
+
   private async performRecover(): Promise<void> {
-    // A replay uses a different audio origin. Do not compare its timestamps
-    // with the original capture clock, even when the transcript prefix is empty.
     this.recovered = true;
     this.confirmedEndMs = 0;
     const prefix = this.lastTranscript;
@@ -442,19 +639,11 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
     });
 
     this.teardownSocketForReconnect();
-    // A recovered SAUC websocket is a new provider-native session, but its
-    // transcript must visually continue the old one. Preserve the delivered
-    // prefix and replay audio that has not yet been confirmed, plus a tiny
-    // recently-confirmed tail so network recovery cannot drop words that were
-    // sent just before the partial transcript arrived.
     this.sequence = 1;
     this.finalRequested = false;
     this.stableEmitted = false;
     this.sessionTranscriptPrefix = prefix;
 
-    // openSocket() owns the provider startup boundary, including connect
-    // timeout and handshake failure. Reusing that single boundary here keeps
-    // recovery failure logs consistent with first-start failures.
     await this.openSocket();
     if (this.stopRequested) {
       this.teardownSocketForReconnect();
@@ -522,10 +711,11 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
     });
   }
 
-  private sendInitialRequest(): void {
-    const socket = this.socket;
+  private sendInitialRequest(targetSocket = this.socket): void {
+    const socket = targetSocket;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     const language = volcengineSaucLanguageCode(this.sourceLanguage);
+    const corpusContext = buildVolcengineSaucCorpusContext(this.recognitionHints);
     socket.send(encodeFullClientRequest({
       user: {
         uid: 'xdt-maker',
@@ -546,6 +736,7 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
         enable_punc: true,
         enable_itn: true,
         ...(language ? { language } : {}),
+        ...(corpusContext ? { corpus: { context: corpusContext } } : {}),
       },
     }));
   }
@@ -601,8 +792,6 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
   private publishConversationSnapshot(payload: unknown): void {
     if (!this.segmentCallback || !isRecord(payload)) return;
     const results = Array.isArray(payload.result) ? payload.result : [payload.result];
-    // We request result_type=full. Only a well-formed utterance snapshot can
-    // replace its provisional tail; ACKs/missing fields are not deletions.
     const authoritative = results.length > 0 && !results.some((result) => !isRecord(result)
       || !Array.isArray(result.utterances)
       || result.utterances.some((item) => !isRecord(item) || typeof item.text !== 'string'
@@ -613,10 +802,6 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
     let replacedPartials = 0;
     for (const [key, previous] of this.conversationSegments) {
       if (!authoritative || previous.final || keys.has(key)) continue;
-      // Until definite=true, SAUC may revise timestamps or split/merge a
-      // sentence. Retire the superseded draft instead of waiting for a final
-      // that no longer exists. Empty final removes text through the existing
-      // segment contract; it never promotes provisional words into a message.
       this.segmentCallback({ ...previous, text: '', final: true, audioEndMs: undefined });
       this.conversationSegments.delete(key);
       replacedPartials++;
@@ -626,8 +811,6 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
       if (previous?.final) continue;
       const projected = {
         ...segment,
-        // A timestamp can reappear after a provisional revision. Never reuse
-        // its retired ID, which the continuous consumer may already consume.
         id: previous?.id ?? `sauc:${++this.conversationSequence}`,
         audioEndMs: this.recovered ? undefined : segment.audioEndMs,
       };
@@ -846,8 +1029,6 @@ export function extractTranscript(payload: unknown): string {
         name === 'text' || name === 'transcript' || name === 'sentence' || name === 'asr_text'
       )) {
         const text = child.trim();
-        // Match the previous stable descending sort: the first longest field
-        // wins ties. Avoid collecting and sorting every candidate on each partial.
         if (text.length > best.length) best = text;
       }
       visit(child);
@@ -866,7 +1047,6 @@ export function getTranscriptConfirmation(payload: unknown, transcript: string):
   const unknown = { confirmed: false, endMs: 0 };
   if (!transcript || !isRecord(payload)) return unknown;
   const results = Array.isArray(payload.result) ? payload.result : [payload.result];
-  // Only accept a matching aggregate, not an arbitrary nested definite flag.
   const result = results.find((item) => isRecord(item) && item.text === transcript);
   if (!isRecord(result) || !Array.isArray(result.utterances) || !result.utterances.length) return unknown;
   const utterances = result.utterances;
@@ -896,6 +1076,14 @@ function collectStringFields(value: unknown, keys: Set<string>): string[] {
     result.push(...collectStringFields(child, keys));
   }
   return result;
+}
+
+function urlOrigin(value: string): string | null {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
 }
 
 function toWebSocketUrl(baseUrl: string, endpointPath: string): string {
@@ -939,7 +1127,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Snapshot coordinates only; provisional timestamps are not durable segment IDs. */
 export function extractConversationSegments(payload: unknown): AsrSegment[] {
   if (!isRecord(payload)) return [];
   const results = Array.isArray(payload.result) ? payload.result : [payload.result];
@@ -951,7 +1138,6 @@ export function extractConversationSegments(payload: unknown): AsrSegment[] {
       const audioEndMs = typeof utterance.end_time === 'number'
         && Number.isFinite(utterance.end_time) && utterance.end_time >= Math.max(0, utterance.start_time)
         ? utterance.end_time : undefined;
-      // `definite` locks this segment's text; it is not a semantic end-of-turn.
       return [{
         id: String(utterance.start_time), order: utterance.start_time,
         text: utterance.text, final: utterance.definite === true,
