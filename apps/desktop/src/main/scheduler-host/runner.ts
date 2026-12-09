@@ -1,5 +1,5 @@
 import { isSilencedTurnEvent } from '../maker-ipc/turnNotificationState.js';
-import { hasScheduledModelOverride } from '../../shared/scheduledCompanionModel';
+import { effectiveScheduledTargetModel, hasScheduledModelOverride } from '../../shared/scheduledCompanionModel';
 import { scheduledBillingHold, rejectScheduledBilling, claimScheduledBillingNotice } from './billingHolds.js';
 import { isGrokBillingRejection } from '../../shared/usageLimitRecovery.js';
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
@@ -541,6 +541,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (previous && routeKeys.every(key => schedule[key] === previous[key]) && !axesChanged) return;
     const groupId = schedule.modelGroup?.trim();
     if (groupId && this.deps.modelGroupStart) {
+      if (!await this.startsNewTask(schedule) && await this.deps.modelGroupStart.exists(groupId).catch(() => false)) return;
       const usable = await this.deps.modelGroupStart.canRoute(groupId, { localOnly: !!schedule.primaryHostKey?.trim() })
         .catch(() => false);
       if (usable) return;
@@ -969,8 +970,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       && !!this.deps.modelGroupStart;
     const startsNewTask = groupApplies && await this.startsNewTask(schedule);
     if (groupApplies && !startsNewTask && await this.deps.modelGroupStart!.exists(groupId!).catch(() => false)) {
-      schedule = { ...schedule, model: undefined, providerId: undefined, effort: undefined,
-        fastMode: undefined, modelAgentKind: undefined, modelAgentDeviceId: undefined };
+      schedule = effectiveScheduledTargetModel(schedule, true);
     }
     if (groupApplies && startsNewTask) {
       const routeContext = schedule.effort || schedule.fastMode

@@ -47,6 +47,7 @@ function memoryStorage() {
 
 async function fixture() {
   const memory = memoryStorage();
+  const groups = new Set<string>();
   const row = { source: 'bot', agentKind: 'acp' as 'acp' | 'codex', status: 'active',
     providerId: 'acp-plugin:fixture:engine', agentDeviceId: null, remoteHostId: null };
   const applyModel = vi.fn(async () => {});
@@ -69,6 +70,7 @@ async function fixture() {
       scriptRunner: { fire, attachScheduler: () => {} } }),
     isPassive: () => true, dialogueWorkspaceRoots: () => [], onStarted: () => {},
     projectAutomations: false, beforeReset: async () => {},
+    modelGroupExists: (id: string) => groups.has(id),
   } as unknown as SchedulerHostRuntime<SchedulerHostStartDeps>;
   const host = createSchedulerHost(runtime);
   const getDb = () => ({ select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) });
@@ -84,13 +86,41 @@ async function fixture() {
     return JSON.parse((result.content as { text: string }[])[0].text);
   };
   const close = async () => { await client.close(); await server.close(); await host.resetScheduler(); };
-  return { ...memory, row, fire, applyModel, call, close };
+  return { ...memory, groups, row, fire, applyModel, call, close };
 }
 
 const base = { name: 'Fixture automation', prompt: 'Fixture only', cronExpr: '0 9 * * *', timezone: 'UTC',
   manual: true, recurring: true, agentKind: 'codex', bindToCurrentSession: true };
 
 describe('Desktop target admission through scheduler MCP', () => {
+  it('ignores inactive grouped fallbacks until the group is removed', async () => {
+    const h = await fixture();
+    try {
+      h.groups.add('daily');
+      const created = await h.call('schedule_create', { ...base, modelGroup: 'daily',
+        modelAgentKind: 'codex', model: 'fallback', providerId: 'fallback-provider',
+        modelAgentDeviceId: 'fallback-device', fastMode: 'ultrafast' });
+      expect(created.ok).toBe(true);
+      const id = created.data.id;
+      expect((await h.call('schedule_update', { id, name: 'Renamed grouped task' })).ok).toBe(true);
+      h.fire.mockResolvedValueOnce({ sessionId: 'companion' });
+      await h.call('schedule_run_now', { id });
+      expect([...h.runs.values()].at(-1)).toMatchObject({ status: 'success' });
+      h.fire.mockClear();
+      h.groups.delete('daily');
+      const saved = structuredClone(h.definitions.get(id));
+      expect(await h.call('schedule_update', { id, name: 'Rejected rename' })).toMatchObject({
+        ok: false, code: 'UNSUPPORTED_CAPABILITY',
+      });
+      expect(h.definitions.get(id)).toEqual(saved);
+      await h.call('schedule_run_now', { id });
+      expect([...h.runs.values()].at(-1)).toMatchObject({ status: 'failed' });
+      expect(h.fire).not.toHaveBeenCalled();
+      h.groups.add('daily');
+      expect((await h.call('schedule_update', { id, name: 'Restored group' })).ok).toBe(true);
+    } finally { await h.close(); }
+  });
+
   it.each([true, 'ultrafast'])('rejects a standalone speed override (%s) before saving or dispatching', async fastMode => {
     const h = await fixture();
     try {

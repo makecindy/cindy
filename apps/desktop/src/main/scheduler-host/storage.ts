@@ -433,6 +433,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     readonly withReplanRequestLimit?: ScheduleStorage['withReplanRequestLimit'],
     private readonly assertWrite?: () => void,
     private readonly replyOrigins?: ScheduleReplyOriginPersistence,
+    private readonly modelGroupExists?: (groupId: string) => boolean,
   ) {}
 
   protected admitWrite(): void {
@@ -553,7 +554,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   }): Schedule {
     const schedule = scheduleToCamel(row);
     const warning = scheduledCompanionModelWarning({ agentKind: row.targetAgentKind,
-      source: row.targetSource, status: row.targetStatus }, schedule);
+      source: row.targetSource, status: row.targetStatus }, schedule,
+    !!schedule.modelGroup?.trim() && (this.modelGroupExists?.(schedule.modelGroup.trim()) ?? false));
     return warning ? { ...schedule, modelSelectionWarning: warning } : schedule;
   }
 

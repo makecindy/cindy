@@ -438,6 +438,7 @@ function createRunnerHarness(
     bootstrapSession?: MakerScheduleRunnerDeps['bootstrapSession'];
     applyPiModelSelectionUnderLock?: MakerScheduleRunnerDeps['applyPiModelSelectionUnderLock'];
     admitPluginEngine?: MakerScheduleRunnerDeps['admitPluginEngine'];
+    modelGroupStart?: MakerScheduleRunnerDeps['modelGroupStart'];
   } = {},
 ) {
   const logger = createLogger();
@@ -484,6 +485,7 @@ function createRunnerHarness(
     }),
     resolveModelSelection: opts.resolveModelSelection,
     admitPluginEngine: opts.admitPluginEngine,
+    modelGroupStart: opts.modelGroupStart,
   });
   return {
     runner,
@@ -523,17 +525,23 @@ beforeEach(() => {
 });
 
 describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
-  it.each([false, true])('inherits an ACP companion model with stored standard speed without a temporary override (busy=%s)', async busy => {
+  it.each([{ busy: false, grouped: false }, { busy: true, grouped: false },
+    { busy: false, grouped: true }, { busy: true, grouped: true }])(
+    'inherits an ACP companion model without a temporary override (busy=$busy, grouped=$grouped)', async ({ busy, grouped }) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'acp', model: 'companion-model' });
     mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', source: 'bot', agentKind: 'acp',
       model: 'companion-model', providerId: 'acp-plugin:fixture:engine', agentDeviceId: null, remoteHostId: null });
     const queue = createQueueHarness({ busy });
     const prepareModelPreferences = vi.fn(async () => {});
+    const modelGroupStart = { prepare: vi.fn(async () => null), canRoute: async () => false, exists: async () => true };
     const { runner } = createRunnerHarness(h.session, queue.deps, { metaModel: 'companion-model',
+      ...(grouped ? { modelGroupStart } : {}),
       prepareModelPreferences, admitPluginEngine: async () => ({ model: 'companion-model', effort: '' }) });
     const fire = runner.fire(heartbeatSchedule({ model: undefined, modelAgentKind: undefined,
-      providerId: undefined, effort: undefined, fastMode: false }), createFireContext());
+      providerId: undefined, effort: undefined, fastMode: false,
+      ...(grouped ? { modelGroup: 'daily', model: 'inactive-fallback', modelAgentKind: 'codex',
+        providerId: 'fallback-provider', modelAgentDeviceId: 'fallback-device', fastMode: 'ultrafast' } as const : {}) }), createFireContext());
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
     await queue.accept();
     await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
@@ -542,6 +550,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(prepareModelPreferences).toHaveBeenCalledWith(SESSION_ID, false);
     expect(prepareModelPreferences).not.toHaveBeenCalledWith(SESSION_ID, true);
     expect(h.setModel).not.toHaveBeenCalled();
+    expect(modelGroupStart.prepare).not.toHaveBeenCalled();
   });
 
   it('defers a queue rejection from the move fence even when the move has already failed', async () => {
