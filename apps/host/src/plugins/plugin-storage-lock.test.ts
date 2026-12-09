@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { GhostManager } from '../../../desktop/src/main/cindy-brain/GhostManager.ts';
+import { ghostUserDataRelocationPaths } from '../../../desktop/src/main/cindy-brain/ghostUserDataRelocation.ts';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -240,4 +242,37 @@ test('two first applicants released together grant exactly one exclusive lock', 
   const replies = children.map(child => Promise.race([once(child, 'message'), once(child, 'exit')]));
   for (const child of children) child.send('go');
   assert.deepEqual((await Promise.all(replies)).map(reply => reply[0]).sort(), ['busy', 'held']);
+});
+
+test('legacy installation cleanup and source archival preserve a live lock directory', async t => {
+  const f = fixture(t);
+  const contentRoot = path.join(f.writer.contentRoot, 'cindy-brain');
+  fs.mkdirSync(contentRoot);
+  const writer = { ...f.writer, contentRoot };
+  const holder = await childHolder(t, writer, install('alpha'));
+  const file = path.join(contentRoot, '.cindy-install-locks', 'install-alpha.db');
+  const before = fs.lstatSync(file, { bigint: true });
+  const bytes = fs.readFileSync(file);
+  const stale = path.join(contentRoot, '.cindy-installing-abandoned');
+  const backup = path.join(contentRoot, '.cindy-updating-alpha-1234abcd');
+  for (const dir of [stale, backup, path.join(contentRoot, 'alpha')]) fs.mkdirSync(dir);
+
+  const manager = new GhostManager({ getRootDir: () => contentRoot });
+  t.after(() => manager.disposeNotificationIndex());
+  assert.equal(fs.existsSync(stale), false);
+  assert.equal(fs.existsSync(backup), false);
+  for (const [from, to] of [['alpha', archived], [archived, 'alpha']] as const) {
+    const moves = ghostUserDataRelocationPaths(from, to, (...parts) => path.join(f.writer.contentRoot, ...parts));
+    assert.ok(moves.length > 0);
+    for (const move of moves) for (const target of [move.from, move.to]) {
+      assert.ok(path.relative(contentRoot, target).startsWith('..' + path.sep), target);
+    }
+  }
+  const after = fs.lstatSync(file, { bigint: true });
+  assert.deepEqual([after.dev, after.ino, fs.readFileSync(file)], [before.dev, before.ino, bytes]);
+  assert.equal(tryAcquirePluginStorageLock(writer, () => writer, install('alpha')), null);
+  await holder.stop();
+  using next = tryAcquirePluginStorageLock(writer, () => writer, install('alpha'));
+  assert.ok(next);
+  assert.deepEqual(Reflect.ownKeys(next), ['assertCovers', 'release', Symbol.dispose]);
 });
