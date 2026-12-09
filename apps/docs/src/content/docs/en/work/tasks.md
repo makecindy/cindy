@@ -5,6 +5,8 @@ sidebar:
   order: 1
 sources:
   - "apps/mobile/app/sessions/new.tsx"
+  - "apps/mobile/src/session/prepareNewSessionCreation.ts"
+  - "apps/mobile/src/session/durableOutboxDelivery.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/hooks/useSidebarHierarchy.ts"
   - "apps/desktop/src/renderer/features/cc-agent/CCAgentSidebarUpper.tsx"
@@ -42,6 +44,8 @@ verifiedRevision: 8367696cf1ec4a5e201ae22d92f4a1fbd35c9362
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
 
 For independent pieces of work, ask Cindy to create Workers and give each a scope. Open a Worker's task to see progress or add a request. With the GitHub or GitLab plugin connected, you can also ask Cindy to follow a particular PR or MR.
+
+If your phone says the selected computer has no available engine, install an engine on that computer, restart Cindy there, and tap **Retry** in the task. If you already returned to the home screen, reopen **New session**, check the saved message and computer, and tap Send.
 
 ## Make projects and tasks easier to tell apart
 

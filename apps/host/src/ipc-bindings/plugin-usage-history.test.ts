@@ -13,7 +13,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { runPluginUsageTransaction } from '../../../desktop/src/main/localDb/worker/opHandlers/pluginUsageTx.js';
-import { deliverPluginUsageHistory } from '../../../desktop/src/main/plugin-usage/historyDelivery.js';
+import { deliverPluginRead } from '../../../desktop/src/main/plugin-usage/historyDelivery.js';
 import type { PluginUsageSummary } from '../../../desktop/src/shared/pluginUsage.js';
 import { ghostsFamily } from '../assembly/ghosts.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
@@ -102,7 +102,7 @@ test('window history uses one WAL snapshot across a clear and rejects a previous
   await assert.rejects(summary(), /OWNER_CHANGED/);
   beforeReply = undefined;
   const arrived = Promise.withResolvers<void>(), deliver = Promise.withResolvers<void>();
-  const old = deliverPluginUsageHistory(new AbortController().signal, readOwner, async () => {
+  const old = deliverPluginRead(new AbortController().signal, readOwner, async () => {
     const value = await summary();
     arrived.resolve();
     await deliver.promise;

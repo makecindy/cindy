@@ -119,7 +119,7 @@ export function InlineQueueSection({
     { providerId, providerName },
   );
   const projectionErrorKey = projection.error
-    ? inputProjectionErrorI18nKey(projection.error)
+    ? inputProjectionErrorI18nKey(projection.error, projection)
     : null;
   const usageLimitResumeAt = projection.error && projection.usageLimitWait
     ? formatUsageLimitResumeAt(projection.usageLimitWait.resumeAt, i18n.resolvedLanguage || i18n.language)

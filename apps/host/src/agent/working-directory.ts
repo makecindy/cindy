@@ -27,6 +27,7 @@ export function createHostWorkingDirectory(deps: {
   stat?: Stat;
   readBoundWorkingDir(sessionId: string): Promise<readonly (string | null)[]>;
   listActiveSessions(): { id: string; workDir: string; remoteHostId?: string | null }[];
+  restoreManagedWorktree(sessionId: string, workingDir: string): Promise<'ready' | 'gone' | 'retry'>;
   log: Pick<Logger, 'debug' | 'info' | 'warn'>;
 }) {
   const stat = deps.stat ?? statWorkingDirectory;
@@ -53,15 +54,20 @@ export function createHostWorkingDirectory(deps: {
       if (!baseRepo) return 'retry';
       const [container, name] = path.relative(baseRepo, normalized).split(path.sep);
       try {
-        if (!(await fs.stat(workingDir)).isDirectory()) return 'retry';
+        const dirExists = await fs.stat(workingDir).then((entry) => entry.isDirectory(), () => false);
         const { current, record } = await runBoundedWorkdirOperation(workingDir, Symbol('worktree-send-journal'), 5000, async () => {
           const profile = await fs.realpath(getUserDataDir());
           const key = await physicalWorktreeKey(path.join(baseRepo, container, name));
           return readHostWorktreeRecycleRecords(profile, key, sessionId);
         });
-        if (current?.phase === 'removing' || current?.phase === 'restoring'
-          || (record?.phase === 'removed' && hasRecordedRecovery(record))) return 'retry';
-        return 'ready';
+        const currentTransitioning = current?.phase === 'removing' || current?.phase === 'restoring';
+        if (currentTransitioning) {
+          const isOwnRecoverable = Boolean(record && current && record.id === current.id
+            && record.meta.sessionId === sessionId && hasRecordedRecovery(record));
+          return isOwnRecoverable ? await deps.restoreManagedWorktree(sessionId, workingDir) : 'retry';
+        }
+        if (dirExists && !(record?.phase === 'removed' && hasRecordedRecovery(record))) return 'ready';
+        return await deps.restoreManagedWorktree(sessionId, workingDir);
       } catch {
         return 'retry';
       }
