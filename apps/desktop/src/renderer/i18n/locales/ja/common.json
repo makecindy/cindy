@@ -13977,7 +13977,15 @@
         "placeholderQueueRunning": "送った内容は発言中の {{name}} に届きます…",
         "tooManyAttachments": "添付ファイルが多すぎます。1 件のメッセージにつき最大 {{max}} 個です",
         "attachmentsFailed": "添付ファイルを送信できませんでした。ファイルが残っているか確認するか、削除してから再試行してください",
-        "folderNotSupported": "フォルダーは添付できません。中のファイルを選んでください"
+        "folderNotSupported": "フォルダーは添付できません。中のファイルを選んでください",
+        "topicPlaceholder": "新しいトピックを投稿…",
+        "topicTitlePlaceholder": "トピックタイトル（任意）",
+        "topicTitleLabel": "トピックタイトル",
+        "addTopicTitle": "トピックタイトルを追加",
+        "removeTopicTitle": "トピックタイトルを削除",
+        "topicPostManagersOnly": "新しいトピックを投稿できるのはグループオーナーと管理者のみです。既存のトピックを開いて返信できます。",
+        "newTopic": "新しいトピック",
+        "closeNewTopic": "作成欄を閉じる"
       },
       "outbox": {
         "sending": "送信中…",
@@ -14015,7 +14023,11 @@
         "planDone_one": "{{count}} ステップすべて完了しました",
         "planDone_other": "{{count}} ステップすべて完了しました",
         "planDoneGeneric": "役割分担が完了しました",
-        "endTalk": "終了"
+        "endTalk": "終了",
+        "deleteMessage": "削除",
+        "deleteMessageTitle": "このメッセージを削除しますか？",
+        "deleteMessageHint": "グループ内の全員からこのメッセージが削除されます。",
+        "deleteMessageFailed": "メッセージを削除できませんでした。"
       },
       "notice": {
         "memberJoined": "{{name}}さんがグループに参加しました",
@@ -14145,7 +14157,11 @@
         "lastOwner": "退出する前にオーナーを譲渡するか、グループを解散してください。",
         "allBotsMentionDisabled": "グループ所有者がすべての仲間への @ を有効にしていません。",
         "allHumansMentionForbidden": "@全員 を使用できるのはグループ所有者と管理者のみです。",
-        "turnAlreadyStarted": "この仲間はすでに実行を開始しているため、スキップできません"
+        "turnAlreadyStarted": "この仲間はすでに実行を開始しているため、スキップできません",
+        "topicPostForbidden": "新しいトピックを作成できるのはグループオーナーと管理者のみです。",
+        "threadShareForbidden": "トピックモードでは返信をメインタイムラインに共有できません。",
+        "topicRootDeleted": "元のトピックは削除されました。新しく返信できません。",
+        "messageDeleteForbidden": "このメッセージを削除する権限がありません。"
       },
       "organizer": "まとめ役",
       "plan": {
@@ -14618,7 +14634,19 @@
               "pausedNotice": "{{count}} 回連続返信したためメンバーへの返信を一時停止中です。",
               "resume": "再開"
             }
-          }
+          },
+          "topicModeSection": "トピックモード",
+          "topicMode": "トピックモード",
+          "topicModeHint": "メインタイムラインの各投稿がトピックとなり、返信はそのトピック内にまとまります。グループオーナーと管理者はいつでも切り替えられます。",
+          "topicModeSwitchTitle": "トピックモードに切り替えますか？",
+          "topicModeSwitchHint": "大規模グループでの過剰な自動返信を防ぐため、メンションなしの応答は「メンション時のみ」に切り替わります。後でいつでも変更できます。",
+          "topicModeSwitchConfirm": "トピックモードに切り替え",
+          "topicPostPermission": "新しいトピックの投稿権限",
+          "topicPostPermissionAll": "すべてのメンバー",
+          "topicPostPermissionManagers": "オーナーと管理者のみ",
+          "topicPostPermissionAllHint": "すべてのメンバーが新しいトピックを投稿できます。",
+          "topicPostPermissionManagersHint": "新しいトピックを投稿できるのはオーナーと管理者のみです。他のメンバーも既存トピックに返信できます。",
+          "replyModeTopicAllNote": "トピックモードでは、メンションなしの自動返信は新しいトピックの初回投稿にのみ適用されます。トピック内の返信には @メンションまたは引用が必要です。"
         }
       },
       "lifecycle": {
@@ -14657,6 +14685,11 @@
         "many_other": "{{count}} 件の返信に失敗",
         "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした",
         "dismissAll": "すべてクリア"
+      },
+      "topicCard": {
+        "replyTopic": "トピックに返信",
+        "expand": "展開",
+        "collapse": "折りたたむ"
       }
     },
     "joined": {

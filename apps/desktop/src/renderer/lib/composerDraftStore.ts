@@ -55,6 +55,7 @@ export interface ComposerDraft {
   focusAtEnd?: boolean;
   quotes?: ChatQuote[];
   botGroupQuote?: BotGroupQuoteView;
+  botGroupTopicTitle?: string;
   botGroupMentions?: BotGroupTrackedMention[];
   browserComments?: BrowserCommentDraftItem[];
 }
@@ -568,7 +569,7 @@ export function draftHasContent(draft: ComposerDraft | undefined): boolean {
   if (!draft) return false;
   if (draft.attachments.length > 0) return true;
   if (draft.quotes && draft.quotes.length > 0) return true;
-  if (draft.botGroupQuote) return true;
+  if (draft.botGroupQuote || draft.botGroupTopicTitle?.trim()) return true;
   if (draft.browserComments && draft.browserComments.length > 0) return true;
   return tiptapDocHasContent(draft.text);
 }

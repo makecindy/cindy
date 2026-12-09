@@ -5,6 +5,7 @@ import { useSidebarNavigate } from '../sidebar/sidebarNavigation';
 import {
   focusAnnotationPreviewBeforeSessionRemoval,
   isSessionRemovalRouteCurrent,
+  useCanRedirectAfterDelete,
 } from '../lib/sessionRemovalNavigation';
 import { makeGenericNewMakerRouteState } from '../lib/genericNewMakerRouteState';
 import { queueOfflineArchiveForSession } from '../lib/offlineSessionArchive';
@@ -79,6 +80,7 @@ export interface RunSessionActionOptions {
 
 export function useSessionLifecycleActions(options?: { includeArchived?: ListStatusFilter }) {
   const navigate = useSidebarNavigate();
+  const canRedirectAfterDelete = useCanRedirectAfterDelete();
   const { t } = useTranslation();
   const { refreshSessions, patchLocal } = useCCSessions(options);
   const listFilter: ListStatusFilter = options?.includeArchived ?? 'active';
@@ -291,7 +293,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         });
       }
 
-      if (action === 'delete' && sessionId === activeSessionId) {
+      if (action === 'delete' && sessionId === activeSessionId && canRedirectAfterDelete()) {
         const route = deleteRedirectRoute ?? '/cc-agent';
         if (route === '/cc-agent/new') {
           navigate(route, { state: makeGenericNewMakerRouteState('/cc-agent/new') });
@@ -301,7 +303,7 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       }
       return true;
     },
-    [navigate, patchLocal, listFilter, beginRemoteArchive, archiveBlockedByRunning, t],
+    [navigate, canRedirectAfterDelete, patchLocal, listFilter, beginRemoteArchive, archiveBlockedByRunning, t],
   );
 
   const unarchiveSession = useCallback(

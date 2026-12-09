@@ -328,6 +328,7 @@ import { RemoteSessionBanner } from './RemoteSessionBanner';
 import { AuxiliaryModelHealthBanner } from './AuxiliaryModelHealthBanner';
 import { WorkingDirectoryTip } from './WorkingDirectoryTip';
 import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
+import { useClearSessionRouteIntent, useDeletedSessionExit } from './lib/sessionRemovalNavigation';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
 import {
   commandsForHelpCard,
@@ -1076,26 +1077,14 @@ function CCAgentSessionContent({
       requestId: (current?.requestId ?? 0) + 1,
     }));
   }, []);
+  const clearRouteIntent = useClearSessionRouteIntent();
   const clearSearchJumpState = useCallback(() => {
     if (searchJumpProp !== undefined) {
       onSearchJumpConsumed?.();
       return;
     }
-    navigate(`${location.pathname}${location.search}`, {
-      replace: true,
-      state: {
-        ...((location.state as Record<string, unknown> | null) ?? {}),
-        searchJump: undefined,
-      },
-    });
-  }, [
-    location.pathname,
-    location.search,
-    location.state,
-    navigate,
-    onSearchJumpConsumed,
-    searchJumpProp,
-  ]);
+    clearRouteIntent(location.search, { searchJump: undefined });
+  }, [clearRouteIntent, location.search, onSearchJumpConsumed, searchJumpProp]);
   const [handoffPillDismissed, setHandoffPillDismissed] = useState(false);
   useEffect(() => {
     setHandoffPillDismissed(false);
@@ -1376,6 +1365,7 @@ function CCAgentSessionContent({
     });
   }, [remoteDeviceId, remoteModelMemoryScopeKey]);
 
+  const exitDeletedSession = useDeletedSessionExit();
   useRemoteSessionExit({
     sessionId,
     storeRemoteDeviceId,
@@ -1383,6 +1373,7 @@ function CCAgentSessionContent({
     mirroredSession: sessionFromList,
     remoteConn,
     ownsWindowRoute,
+    onDeleted: exitDeletedSession,
     onToastEnded: () => {
       toast.warning(t('settings.devices.toast.remoteSessionEnded'));
     },
@@ -1430,9 +1421,9 @@ function CCAgentSessionContent({
         log.info('deleted session navigation ignored by embedded sidebar view', { sessionId });
         return;
       }
-      navigate('/cc-agent', { replace: true });
+      exitDeletedSession();
     }
-  }, [session?.status, sessionId, navigate, ownsWindowRoute]);
+  }, [session?.status, sessionId, exitDeletedSession, ownsWindowRoute]);
   const vendorAuthGate = useVendorAuthGate();
   const { confirm: confirmRebalance } = useConfirmDialog();
   const [workerRouteChecked, setWorkerRouteChecked] = useState<string | null>(null);
@@ -3370,14 +3361,9 @@ function CCAgentSessionContent({
       const params = new URLSearchParams(location.search);
       params.delete('worker');
       params.delete('workerAgent');
-      const nextSearch = params.toString();
-      navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, {
-        replace: true,
-        state: {
-          ...((location.state as Record<string, unknown> | null) ?? {}),
-          orcaWorkersReveal: undefined,
-          ...(workerSearchJump ? { searchJump: undefined } : {}),
-        },
+      clearRouteIntent(params.toString(), {
+        orcaWorkersReveal: undefined,
+        ...(workerSearchJump ? { searchJump: undefined } : {}),
       });
     };
     const runAction = async (attempt = 0): Promise<void> => {
@@ -3413,13 +3399,11 @@ function CCAgentSessionContent({
       if (retryTimer !== null) window.clearTimeout(retryTimer);
     };
   }, [
+    clearRouteIntent,
     collabEnabled,
     hasExplicitOrcaWorkersReveal,
     isCompactRail,
-    location.pathname,
     location.search,
-    location.state,
-    navigate,
     ownsRoute,
     rightSidebarCollapsedRecord,
     routeWorkerIntent,

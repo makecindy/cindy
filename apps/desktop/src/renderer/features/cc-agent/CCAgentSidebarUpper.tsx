@@ -239,6 +239,7 @@ import {
   getVisibleSidebarSessionIds,
   isSessionRemovalRouteCurrent,
   pickSessionIdAfterRemoval,
+  useCanRedirectAfterDelete,
 } from './lib/sessionRemovalNavigation';
 import { onRequestSessionSwitch, pickAdjacentSessionId } from './lib/sessionSwitchCommands';
 import {
@@ -3383,6 +3384,7 @@ function ExpandedView({
     setConfirm(CONFIRM_INITIAL);
   });
 
+  const canRedirectAfterDelete = useCanRedirectAfterDelete();
   const handleBulkDelete = useStableCallback(async () => {
     if (bulkActionPending !== null) return;
     if (selectedSessions.some(isRemoteSessionWriteBlocked)) {
@@ -3473,7 +3475,7 @@ function ExpandedView({
           viewedSessionId,
           orderedSessionIdsBeforeDelete,
         );
-        guardedNavigate(redirectRoute ?? '/cc-agent');
+        if (canRedirectAfterDelete()) guardedNavigate(redirectRoute ?? '/cc-agent');
       }
 
       setSelectedSessionIds((prev) => {
