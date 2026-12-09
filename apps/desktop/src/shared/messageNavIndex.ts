@@ -308,6 +308,12 @@ function parseStoredUserContent(parsed: unknown): ParsedUserRowContent {
       ...(pastedTextRanges && pastedTextRanges.length > 0 ? { pastedTextRanges } : {}),
     };
   }
+  if (obj) {
+    return { text: JSON.stringify(obj), attachmentNames: [], attachmentCount: 0 };
+  }
+  if (parsed !== null && parsed !== undefined) {
+    return { text: String(parsed), attachmentNames: [], attachmentCount: 0 };
+  }
   return { text: '', attachmentNames: [], attachmentCount: 0 };
 }
 

@@ -2431,6 +2431,24 @@ describe('local-db:messages:nav-index', () => {
       2800,
       null,
     );
+    insert.run(
+      'm10',
+      'u-orca',
+      'user',
+      JSON.stringify({ orcaSource: 'worker', content: '桌面端检查完成' }),
+      null,
+      2900,
+      null,
+    );
+    insert.run(
+      'm11',
+      'u-json-obj',
+      'user',
+      JSON.stringify({ foo: 'bar' }),
+      null,
+      3000,
+      null,
+    );
 
     registerMessageIpc();
     const handler = h.handlers.get('local-db:messages:nav-index')!;
@@ -2460,6 +2478,19 @@ describe('local-db:messages:nav-index', () => {
         preview: '',
         attachmentsOnly: 1,
         sender: { createdAt: new Date(2800).toISOString() },
+        isOwn: true,
+      },
+      {
+        id: 'u-orca',
+        preview: '桌面端检查完成',
+        orcaSource: 'worker',
+        sender: { createdAt: new Date(2900).toISOString() },
+        isOwn: false,
+      },
+      {
+        id: 'u-json-obj',
+        preview: '{"foo":"bar"}',
+        sender: { createdAt: new Date(3000).toISOString() },
         isOwn: true,
       },
     ]);

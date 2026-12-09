@@ -625,12 +625,14 @@ interface LegacyHistoryPage {
   hasMore?: boolean;
 }
 
-async function readLegacyRemoteNavIndex(
+async function readLegacyRemoteHistoryRoleRows(
   deviceId: string,
   sessionId: string,
   clearedAtMs: number | null,
-): Promise<NavRailEntry[]> {
-  const rows: NavIndexDbRow[] = [];
+  role: 'user' | 'assistant',
+  contentCharLimit: number | null,
+): Promise<{ rows: Array<NavIndexDbRow & { seq: number }>; rawCount: number }> {
+  const rows: Array<NavIndexDbRow & { seq: number }> = [];
   let cursor: LegacyHistoryCursor | null = null;
   let rawCount = 0;
   for (let pageIndex = 0; pageIndex < LEGACY_REMOTE_NAV_INDEX_MAX_PAGES; pageIndex++) {
@@ -641,35 +643,58 @@ async function readLegacyRemoteNavIndex(
         fromMs: clearedAtMs !== null && Number.isFinite(clearedAtMs) ? clearedAtMs + 1 : null,
         toMs: null,
         agentKind: null,
-        roles: ['user', 'assistant'],
+        roles: [role],
         includeRewound: false,
         limit: LEGACY_REMOTE_NAV_INDEX_PAGE_SIZE,
         cursor,
         order: 'asc',
-        contentCharLimit: LEGACY_REMOTE_NAV_INDEX_CONTENT_CHAR_LIMIT,
+        contentCharLimit,
       },
     ])) as LegacyHistoryPage | null;
     const items = Array.isArray(page?.items) ? page.items : [];
     for (const item of items) {
       rawCount += 1;
       if (typeof item.clientId !== 'string' || !item.clientId) continue;
-      if (item.role !== 'user' && item.role !== 'assistant') continue;
+      if (item.role !== role) continue;
       rows.push({
         clientId: item.clientId,
         role: item.role,
-        content: typeof item.content === 'string' ? item.content : JSON.stringify(item.content ?? ''),
+        content: JSON.stringify(item.content ?? ''),
         agentMeta: item.agentMeta == null ? null : JSON.stringify(item.agentMeta),
         sessionId: typeof item.sessionId === 'string' && item.sessionId ? item.sessionId : sessionId,
         createdAt: typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : 0,
+        seq: rows.length,
       });
     }
     if (!page?.hasMore || !page.nextCursor) break;
     cursor = page.nextCursor;
   }
-  if (rawCount > 0 && rows.length === 0) {
+  return { rows, rawCount };
+}
+
+async function readLegacyRemoteNavIndex(
+  deviceId: string,
+  sessionId: string,
+  clearedAtMs: number | null,
+): Promise<NavRailEntry[]> {
+  const users = await readLegacyRemoteHistoryRoleRows(deviceId, sessionId, clearedAtMs, 'user', null);
+  if (users.rawCount > 0 && users.rows.length === 0) {
     throw new Error('LEGACY_REMOTE_HISTORY_MISSING_CLIENT_ID');
   }
-  return deriveNavRailEntriesFromDbRows(rows);
+  if (users.rows.length === 0) return [];
+  const assistants = await readLegacyRemoteHistoryRoleRows(
+    deviceId,
+    sessionId,
+    clearedAtMs,
+    'assistant',
+    LEGACY_REMOTE_NAV_INDEX_CONTENT_CHAR_LIMIT,
+  );
+  const merged = [...users.rows, ...assistants.rows].sort(
+    (a, b) =>
+      a.createdAt - b.createdAt ||
+      (a.role === b.role ? a.seq - b.seq : a.role === 'user' ? -1 : 1),
+  );
+  return deriveNavRailEntriesFromDbRows(merged);
 }
 
 export async function navIndexFor(

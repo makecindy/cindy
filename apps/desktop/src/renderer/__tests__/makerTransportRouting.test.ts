@@ -693,14 +693,41 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
         {
           clientId: 'after-clear',
           role: 'user',
-          content: JSON.stringify('清空后提问'),
+          content: '清空后提问',
           agentMeta: null,
           createdAt: 2000,
         },
         {
+          clientId: 'num-prompt',
+          role: 'user',
+          content: '123',
+          agentMeta: null,
+          createdAt: 2600,
+        },
+        {
+          clientId: 'json-prompt',
+          role: 'user',
+          content: '{"foo":"bar"}',
+          agentMeta: null,
+          createdAt: 2700,
+        },
+        {
+          clientId: 'img-only',
+          role: 'user',
+          content: { text: '', images: [{ url: 'xdt-image://1', mimeType: 'image/png' }] },
+          agentMeta: null,
+          createdAt: 2800,
+        },
+      ],
+      hasMore: false,
+      nextCursor: null,
+    });
+    invoke.mockResolvedValueOnce({
+      items: [
+        {
           clientId: 'after-answer',
           role: 'assistant',
-          content: JSON.stringify('清空后回答'),
+          content: '清空后回答',
           agentMeta: { turnCompleted: true },
           createdAt: 2500,
         },
@@ -717,14 +744,44 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
         isOwn: true,
         answerExcerpt: '清空后回答',
       },
+      {
+        id: 'num-prompt',
+        preview: '123',
+        sender: { createdAt: new Date(2600).toISOString() },
+        isOwn: true,
+      },
+      {
+        id: 'json-prompt',
+        preview: '{"foo":"bar"}',
+        sender: { createdAt: new Date(2700).toISOString() },
+        isOwn: true,
+      },
+      {
+        id: 'img-only',
+        preview: '',
+        attachmentsOnly: 1,
+        sender: { createdAt: new Date(2800).toISOString() },
+        isOwn: true,
+      },
     ]);
-    expect(invoke).toHaveBeenLastCalledWith('dev-old', 'local-db:history:messages', [
+    expect(invoke).toHaveBeenNthCalledWith(3, 'dev-old', 'local-db:history:messages', [
       expect.objectContaining({
         sessionId: 'remote-old',
         fromMs: 1501,
-        roles: ['user', 'assistant'],
+        roles: ['user'],
         includeRewound: false,
         order: 'asc',
+        contentCharLimit: null,
+      }),
+    ]);
+    expect(invoke).toHaveBeenNthCalledWith(4, 'dev-old', 'local-db:history:messages', [
+      expect.objectContaining({
+        sessionId: 'remote-old',
+        fromMs: 1501,
+        roles: ['assistant'],
+        includeRewound: false,
+        order: 'asc',
+        contentCharLimit: 1200,
       }),
     ]);
 
@@ -735,7 +792,7 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     expect(invoke).toHaveBeenCalledWith(
       'dev-old',
       'local-db:history:messages',
-      expect.any(Array),
+      [expect.objectContaining({ roles: ['user'], contentCharLimit: null })],
     );
   });
 });

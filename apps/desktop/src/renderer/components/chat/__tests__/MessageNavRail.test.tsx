@@ -2,13 +2,15 @@
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import type { ReactNode } from 'react';
+import { createContext, useContext, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string, values?: { name?: string; count?: number }) => values?.name ? `${key} ${values.name}` : values?.count !== undefined ? `${key} ${values.count}` : key }),
 }));
+
+const TooltipOpenContext = createContext<boolean | undefined>(undefined);
 
 vi.mock('@/components/ui/tooltip', () => ({
   Tooltip: {
@@ -18,9 +20,18 @@ vi.mock('@/components/ui/tooltip', () => ({
         {children}
       </>
     ),
-    Root: ({ children }: { children: ReactNode }) => <>{children}</>,
+    Root: ({ children, open }: { children: ReactNode; open?: boolean }) => (
+      <TooltipOpenContext.Provider value={open}>{children}</TooltipOpenContext.Provider>
+    ),
     Trigger: ({ children }: { children: ReactNode }) => <>{children}</>,
-    Content: ({ children }: { children: ReactNode }) => <div role="tooltip">{children}</div>,
+    Content: ({ children }: { children: ReactNode }) => {
+      const open = useContext(TooltipOpenContext);
+      return (
+        <div role="tooltip" data-open={open === undefined ? undefined : String(open)}>
+          {children}
+        </div>
+      );
+    },
   },
 }));
 
@@ -416,7 +427,7 @@ describe('MessageNavRail', () => {
     longRender.unmount();
   });
 
-  it('拖动经过未加载历史条目时不在途中触发跳转，松手后再跳转一次', async () => {
+  it('拖动经过未加载历史条目时不在途中触发跳转，松手后再跳转一次且不锁死后续悬停预览', async () => {
     const onJump = vi.fn();
     const root = buildScrollContainer(1000, [{ id: 'u5', top: 200 }]);
     render(
@@ -438,6 +449,11 @@ describe('MessageNavRail', () => {
     fireEvent.pointerUp(buttons[4], { pointerId: 9, clientY: 25 });
     expect(onJump).toHaveBeenCalledTimes(1);
     expect(onJump).toHaveBeenCalledWith('u2');
+    expect(screen.getByText('第二问').closest('[role="tooltip"]')?.getAttribute('data-open')).toBe('false');
+
+    fireEvent.mouseEnter(buttons[3]);
+    expect(screen.getByText('第四问').closest('[role="tooltip"]')?.getAttribute('data-open')).toBe('true');
+    expect(screen.getByText('第二问').closest('[role="tooltip"]')?.getAttribute('data-open')).toBe('false');
   });
 
   it('整条导轨只挂一个 TooltipProvider(而不是每根刻度一个)', async () => {

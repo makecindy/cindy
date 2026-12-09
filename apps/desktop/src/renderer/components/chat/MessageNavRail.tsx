@@ -503,6 +503,19 @@ export const MessageNavRail = memo(function MessageNavRail({
     [entries, filtered],
   );
 
+  const commitJump = useCallback(
+    (entryId: string) => {
+      setPendingId(entryId);
+      if (pendingTimerRef.current !== null) window.clearTimeout(pendingTimerRef.current);
+      pendingTimerRef.current = window.setTimeout(() => {
+        pendingTimerRef.current = null;
+        setPendingId(null);
+      }, PENDING_SAFETY_MS);
+      onJump(entryId);
+    },
+    [onJump],
+  );
+
   const jumpToScrubIndex = useCallback(
     (index: number) => {
       const targetIndex = resolveTargetIndex(index);
@@ -512,15 +525,9 @@ export const MessageNavRail = memo(function MessageNavRail({
       const scrub = scrubRef.current;
       if (scrub?.lastJumpedIndex === targetIndex) return;
       if (scrub) scrub.lastJumpedIndex = targetIndex;
-      setPendingId(entry.id);
-      if (pendingTimerRef.current !== null) window.clearTimeout(pendingTimerRef.current);
-      pendingTimerRef.current = window.setTimeout(() => {
-        pendingTimerRef.current = null;
-        setPendingId(null);
-      }, PENDING_SAFETY_MS);
-      onJump(entry.id);
+      commitJump(entry.id);
     },
-    [entries, onJump, resolveTargetIndex],
+    [commitJump, entries, resolveTargetIndex],
   );
 
   const endScrub = useCallback(
@@ -536,10 +543,12 @@ export const MessageNavRail = memo(function MessageNavRail({
       scrubRef.current = null;
       setScrubId(null);
       if (deferredIndex !== null) {
-        jumpToScrubIndex(deferredIndex);
+        const targetIndex = resolveTargetIndex(deferredIndex);
+        const entry = entries[targetIndex];
+        if (entry) commitJump(entry.id);
       }
     },
-    [jumpToScrubIndex],
+    [commitJump, entries, resolveTargetIndex],
   );
   const endScrubRef = useRef(endScrub);
   endScrubRef.current = endScrub;

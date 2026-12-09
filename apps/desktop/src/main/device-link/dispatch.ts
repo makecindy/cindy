@@ -193,6 +193,7 @@ import { ORCA_WORKER_PERMISSION_PREFERENCE } from '@cindy/device-link';
 import {
   redactInputProjectionForSharedGuest,
   redactMessageRowForSharedGuest,
+  redactNavRailEntryForSharedGuest,
   redactSessionRowForSharedGuest,
   redactSharedGuestPush,
 } from './sharedTaskMessageOrigin';
@@ -4296,6 +4297,20 @@ function sanitizeMessageInvokeResult(
   if (sharedTaskGuest && result.ok && channel === 'maker:input:get-projection') {
     const projection = redactInputProjectionForSharedGuest(result.result);
     return projection === result.result ? result : { ok: true, result: projection };
+  }
+  if (
+    sharedTaskGuest &&
+    result.ok &&
+    channel === 'local-db:messages:nav-index' &&
+    Array.isArray(result.result)
+  ) {
+    let changed = false;
+    const sanitized = result.result.map((entry: unknown) => {
+      const out = redactNavRailEntryForSharedGuest(entry);
+      if (out !== entry) changed = true;
+      return out;
+    });
+    return changed ? { ok: true, result: sanitized } : result;
   }
   if (result.ok && (channel === 'local-db:messages:view' || channel === 'local-db:messages:work-details')) {
     const page = result.result as { items?: Array<{ type: string; messages?: unknown[] }>; messages?: unknown[] };
