@@ -4,8 +4,9 @@ import { sessionRowKey } from '../sidebar/sessionRowKey';
 import { useSidebarNavigate } from '../sidebar/sidebarNavigation';
 import { isSessionRemovalRouteCurrent, useCanRedirectAfterDelete } from '../lib/sessionRemovalNavigation';
 import { makeGenericNewMakerRouteState } from '../lib/genericNewMakerRouteState';
-import { queueOfflineArchiveForSession } from '../lib/offlineSessionArchive';
-import { removeOfflineInboxIntent } from '@/features/device-link/offlineInboxIntentsStore';
+import { getPendingOfflineArchiveUndo, queueOfflineArchiveForSession, undoQueuedOfflineArchive } from '../lib/offlineSessionArchive';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { useTranslation } from 'react-i18next';
 
 import { toast } from '@/lib/toast';
@@ -118,10 +119,16 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       { activeSessionId, deleteRedirectRoute, prepareArchive, deleteTarget, statusWriteTarget: rowTarget }: RunSessionActionOptions,
     ) => {
       const actionStartedAt = performance.now();
+      const owner = getDataOwnerGeneration();
       const targetStatus: SessionStatus = action === 'delete' ? 'deleted' : 'archived';
       const statusWriteTarget = rowTarget ?? await sessionService.resolveStatusWriteTarget(sessionId);
       const isDeviceLinkSession = statusWriteTarget.kind === 'device-link';
       const deviceId = statusWriteTarget.kind === 'device-link' ? statusWriteTarget.deviceId : undefined;
+      if (action === 'archive' && deviceId) {
+        const pendingUndo = getPendingOfflineArchiveUndo(deviceId, sessionId);
+        if (pendingUndo) await pendingUndo.catch(() => {});
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+      }
       if (action === 'archive' && archiveBlockedByRunning(sessionId, deviceId)) return;
       let statusTransition: SessionStatusTransitionToken | null = null;
       let remoteStatus: RemotePendingStatusToken | null = null;
@@ -162,7 +169,11 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       } else if (action === 'archive') {
         const archivedRowStaysInList = listFilter === 'all';
         const leaveArchivedSession = () => {
-          if (sessionId === activeSessionId && isSessionRemovalRouteCurrent(sessionId)) {
+          if (
+            sessionId === activeSessionId &&
+            isSessionRemovalRouteCurrent(sessionId) &&
+            (!rowTarget || getStickySessionDeviceId(sessionId) === undefined)
+          ) {
             navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
           }
         };
@@ -244,7 +255,9 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
         }
       }
 
-      if (!rowTarget || !isDeviceLinkSession) makerChatStore.purgeSession(sessionId);
+      const isOtherDeviceChat = action === 'archive' && rowTarget?.kind === 'local' &&
+        getStickySessionDeviceId(sessionId) !== undefined;
+      if ((!rowTarget || !isDeviceLinkSession) && !isOtherDeviceChat) makerChatStore.purgeSession(sessionId);
       if (action === 'archive') {
         invalidateSessionScrollBookmark(sessionId, deviceId);
       } else {
@@ -336,8 +349,13 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       session: Session,
       activeSessionId: string | null | undefined,
     ): Promise<boolean> => {
-      if (archiveBlockedByRunning(session.id, session.deviceLinkDeviceId)) return false;
+      const owner = getDataOwnerGeneration();
+      const deviceId = session.deviceLinkDeviceId;
+      const pendingUndo = deviceId ? getPendingOfflineArchiveUndo(deviceId, session.id) : undefined;
+      if (pendingUndo) await pendingUndo.catch(() => {});
+      if (!isDataOwnerGenerationCurrent(owner) || archiveBlockedByRunning(session.id, deviceId)) return false;
       const result = await queueOfflineArchiveForSession(session);
+      if (!isDataOwnerGenerationCurrent(owner)) return false;
       if (result === 'automation') {
         toast.warning(t('ccAgent.sidebar.offlineArchive.automationNeedsOnline'));
         return false;
@@ -349,22 +367,30 @@ export function useSessionLifecycleActions(options?: { includeArchived?: ListSta
       if (session.id === activeSessionId && isSessionRemovalRouteCurrent(session.id)) {
         navigate('/cc-agent/new', { state: makeGenericNewMakerRouteState('/cc-agent/new') });
       }
-      const deviceId = session.deviceLinkDeviceId;
       toast.info(t('ccAgent.sidebar.offlineArchive.queued'), {
         duration: 5000,
         action: {
           label: t('shortcuts.toast.undo'),
           onClick: () => {
-            if (!deviceId) return;
-            void removeOfflineInboxIntent(deviceId, session.id).catch(() => {
-              toast.error(t('ccAgent.sidebar.unarchiveFailed'));
-            });
+            if (!deviceId || !isDataOwnerGenerationCurrent(owner)) return;
+            void undoQueuedOfflineArchive(deviceId, session.id, unarchiveSession)
+              .then((handled) => {
+                if (handled || !isDataOwnerGenerationCurrent(owner)) return;
+                const replayed = remoteProjectsStore.getDeviceSessions(deviceId)
+                  .some((row) => row.id === session.id && row.status === 'archived');
+                if (replayed) {
+                  return unarchiveSession(session.id, { kind: 'device-link', deviceId });
+                }
+              })
+              .catch(() => {
+                if (isDataOwnerGenerationCurrent(owner)) toast.error(t('ccAgent.sidebar.unarchiveFailed'));
+              });
           },
         },
       });
       return true;
     },
-    [archiveBlockedByRunning, navigate, t],
+    [archiveBlockedByRunning, navigate, t, unarchiveSession],
   );
 
   return { runSessionAction, unarchiveSession, archiveBlockedByRunning, queueOfflineArchive };

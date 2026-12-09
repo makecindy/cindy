@@ -1,11 +1,10 @@
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { removeOfflineInboxIntent } from '@/features/device-link/offlineInboxIntentsStore';
 import type { Session } from '@/lib/ccAgent.types';
 import type { SessionStatusWriteTarget } from '@/lib/sessionService';
 import { toast } from '@/lib/toast';
-import { canQueueOfflineSessionArchive, hasQueuedOfflineArchive } from '../lib/offlineSessionArchive';
+import { canQueueOfflineSessionArchive, undoQueuedOfflineArchive } from '../lib/offlineSessionArchive';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
 import { readBindingActionState } from '../lib/sessionBindingAction';
 import { prepareSessionArchive, useConfirmTaskArchive } from './useConfirmTaskArchive';
@@ -49,13 +48,14 @@ export const createInboxArchiveAction = ({
   const owner = getDataOwnerGeneration();
   const ownerCurrent = () => isDataOwnerGenerationCurrent(owner);
   const offline = canQueueOfflineSessionArchive(session);
-  if (action === 'unarchive' && deviceId && hasQueuedOfflineArchive(session)) {
+  if (action === 'unarchive' && deviceId) {
     try {
-      await removeOfflineInboxIntent(deviceId, sessionId);
+      if (await undoQueuedOfflineArchive(deviceId, sessionId, unarchiveSession)) return;
     } catch {
       if (ownerCurrent()) toast.error(t('ccAgent.sidebar.unarchiveFailed'));
+      return;
     }
-    return;
+    if (!ownerCurrent()) return;
   }
   if (isRemoteSessionWriteBlocked(session) && !(offline && action !== 'unarchive')) {
     toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));

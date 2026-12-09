@@ -32,7 +32,8 @@ export function useBotInboxArchive() {
     const statusWriteTarget: SessionStatusWriteTarget =
       deviceLinkDeviceId ? { kind: 'device-link', deviceId: deviceLinkDeviceId } : { kind: 'local' };
     const action = session.status === 'archived' ? 'unarchive' : 'archive';
-    const input = { sessionId, session, statusWriteTarget, activeSessionId: null };
+    const activeSessionId = deviceLinkDeviceId ? null : sessionId;
+    const input = { sessionId, session, statusWriteTarget, activeSessionId };
     const result = await applyArchive({ ...input, action });
     if (result === 'handled' && !canQueueOfflineSessionArchive(session) && isDataOwnerGenerationCurrent(owner)) {
       toast.info(t('shortcuts.toast.taskArchived'), {

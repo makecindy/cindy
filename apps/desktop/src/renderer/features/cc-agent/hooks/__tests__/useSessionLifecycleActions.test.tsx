@@ -7,6 +7,7 @@ import { clearSessionScroll, readSessionScroll, saveSessionScroll, sessionScroll
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
+  getStickySessionDeviceId: vi.fn(),
   setStatus: vi.fn(),
   resolveStatusWriteTarget: vi.fn(),
   refreshSessions: vi.fn(),
@@ -64,6 +65,10 @@ vi.mock('@/lib/makerChatStore', () => ({
   },
 }));
 
+vi.mock('@/features/device-link/stickySessionOrigin', () => ({
+  getStickySessionDeviceId: mocks.getStickySessionDeviceId,
+}));
+
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: {
     beginPendingStatus: mocks.beginPendingStatus,
@@ -107,12 +112,15 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { useSessionLifecycleActions } from '../useSessionLifecycleActions';
+import { beginOfflineArchiveReplayWrite } from '@/features/device-link/offlineInboxIntentsStore';
+import { undoQueuedOfflineArchive } from '../../lib/offlineSessionArchive';
 import { isSessionRemovalRouteCurrent } from '../../lib/sessionRemovalNavigation';
 import { clearRemoteSessionActivity, applyRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.getStickySessionDeviceId.mockReset();
   window.history.replaceState(null, '', '#/cc-agent/session-1');
   mocks.getRunningSnapshot.mockReturnValue(new Map());
   clearRemoteSessionActivity();
@@ -157,6 +165,56 @@ beforeEach(() => {
   });
   discardDraft('session-1');
   mocks.cleanupStagedChatAttachments.mockClear();
+});
+
+it('preserves the newest Archive when it follows an in-flight offline Undo of the same task', async () => {
+  const target = { kind: 'device-link', deviceId: 'device-1' } as const;
+  const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'all' }));
+  const finishReplay = beginOfflineArchiveReplayWrite(target.deviceId, 'session-1');
+  let undo!: Promise<boolean>;
+  let archive!: Promise<unknown>;
+  await act(async () => {
+    undo = undoQueuedOfflineArchive(target.deviceId, 'session-1', result.current.unarchiveSession);
+    archive = result.current.runSessionAction('session-1', 'archive', {
+      activeSessionId: null, statusWriteTarget: target,
+    });
+    await result.current.runSessionAction('session-1', 'archive', {
+      activeSessionId: null, statusWriteTarget: { kind: 'device-link', deviceId: 'other-device' },
+    });
+  });
+  expect(mocks.setStatus).toHaveBeenCalledExactlyOnceWith('session-1', 'archived', {
+    kind: 'device-link', deviceId: 'other-device',
+  });
+  await act(async () => {
+    finishReplay();
+    await undo;
+    await archive;
+  });
+  expect(mocks.setStatus).toHaveBeenNthCalledWith(2, 'session-1', 'active', target);
+  expect(mocks.setStatus).toHaveBeenNthCalledWith(3, 'session-1', 'archived', target);
+});
+
+describe('explicit local archive in the all-tasks view', () => {
+  it.each([
+    { route: 'session-1', remoteDevice: undefined, leaves: true },
+    { route: 'another-session', remoteDevice: undefined, leaves: false },
+    { route: 'session-1', remoteDevice: 'same-id-remote', leaves: false },
+  ])('keeps navigation scoped to the exact archived task ($route, $remoteDevice)', async ({ route, remoteDevice, leaves }) => {
+    window.history.replaceState(null, '', `#/cc-agent/${route}`);
+    mocks.getStickySessionDeviceId.mockReturnValue(remoteDevice);
+    const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'all' }));
+    await act(async () => {
+      await result.current.runSessionAction('session-1', 'archive', {
+        activeSessionId: 'session-1', statusWriteTarget: { kind: 'local' },
+      });
+    });
+    expect(mocks.navigate).toHaveBeenCalledTimes(leaves ? 1 : 0);
+    expect(mocks.purgeSession).toHaveBeenCalledTimes(remoteDevice ? 0 : 1);
+    if (leaves) {
+      expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new', expect.anything());
+      expect(mocks.navigate.mock.invocationCallOrder[0]).toBeLessThan(mocks.purgeSession.mock.invocationCallOrder[0]);
+    }
+  });
 });
 
 describe('unsent composer draft across archive / restore / delete', () => {

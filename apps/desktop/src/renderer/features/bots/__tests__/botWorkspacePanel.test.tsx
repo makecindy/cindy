@@ -659,7 +659,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     const archive = within(initialRow).getByRole('button', { name: 'ccAgent.sidebar.sessionMenu.archived' });
     await act(async () => fireEvent.click(archive));
     expect(h.runSessionAction).toHaveBeenCalledExactlyOnceWith(session.id, 'archive', expect.objectContaining({
-      activeSessionId: null,
+      activeSessionId: session.id,
       statusWriteTarget: { kind: 'local' },
     }));
     expect(h.preflight).toHaveBeenCalledExactlyOnceWith(session.id, undefined);
