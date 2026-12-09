@@ -205,11 +205,13 @@ function buildForkRecoveryMarker(opts: {
   sessionId: string;
   now: number;
   chatHistoryOnly?: boolean;
+  replayBeforeIndex?: number;
 }) {
   const label = opts.agentKind === 'codex' ? 'Codex' : opts.agentKind === 'pi' ? 'Pi'
     : opts.agentKind === 'acp' ? 'plugin' : 'Claude Code';
   const nativeCodexRecovery = !opts.chatHistoryOnly && opts.agentKind === 'codex' && opts.reason === 'native-session-recovery';
-  const handoffRows = opts.rows.filter((row) => nativeCodexRecovery
+  const replayPrefix = opts.replayBeforeIndex === undefined ? opts.rows : opts.rows.slice(0, opts.replayBeforeIndex);
+  const handoffRows = replayPrefix.filter((row) => nativeCodexRecovery
     || (row.role !== 'context_rebuild' && row.role !== 'agent_switch'));
   const replayRows = handoffRows.map((row) => ({
     clientId: row.clientId,
@@ -238,7 +240,7 @@ function buildForkRecoveryMarker(opts: {
       sourceModel: opts.source.model,
       sourceProviderId: opts.source.providerId,
       ...(nativeCodexRecovery ? { sourceSdkSessionId: opts.source.sdkSessionId } : {}),
-      sourceUserClientId: opts.newMessageIds[opts.rows.findLastIndex((row) => row.role === 'user')]?.clientId ?? null,
+      sourceUserClientId: opts.newMessageIds[replayPrefix.findLastIndex((row) => row.role === 'user')]?.clientId ?? null,
       ...replay,
       handoffPreview: handoffPreviewText(replay.handoff),
     }),
@@ -660,8 +662,8 @@ function findFirstUserAfterSwitchBoundary(
   rows: ForkTimelineMessage[],
   targetRole: string,
   targetAgentKind: ForkEngineKind,
-  allowFreshLocalCodexRecovery: boolean,
-): { clientId: string; handoffCompacted: boolean; freshLocalCodexRecovery: boolean } | null {
+  freshLocalCodexSource: { sdkSessionId: string | null } | null,
+): { clientId: string; handoffCompacted: boolean; freshLocalCodexRecovery: boolean; nativeCodexReplayBeforeIndex?: number } | null {
   if (targetRole !== 'user' || targetAgentKind === 'acp') return null;
   let boundaryIndex = -1;
   for (let i = rows.length - 1; i >= 0; i -= 1) {
@@ -675,15 +677,25 @@ function findFirstUserAfterSwitchBoundary(
   if (boundary?.toAgentKind !== targetAgentKind || !boundary.handoff) return null;
 
   const interveningRows = rows.slice(boundaryIndex + 1);
-  const freshLocalCodexRecovery = allowFreshLocalCodexRecovery
+  const eligibleFreshCodexSwitch = freshLocalCodexSource !== null
     && targetAgentKind === 'codex'
     && boundary.fromAgentKind !== 'codex'
     && !boundary.fromAgentDeviceId
     && boundary.resumed === false
     && interveningRows.every((row) => row.role !== 'context_rebuild'
       && (row.role !== 'user' || isPlainCodexCompact(row.content)));
-  if (!freshLocalCodexRecovery && interveningRows.some((row) => row.role === 'user')) return null;
-  return { clientId: rows[boundaryIndex].clientId, handoffCompacted: boundary.handoffCompacted, freshLocalCodexRecovery };
+  const hasNativeCodexTurn = eligibleFreshCodexSwitch && interveningRows.some((row) => {
+    if (row.role !== 'assistant' || isSyntheticCodexAssistantRow(row)) return false;
+    const anchor = parseCodexNativeForkAnchor(row.agentMeta);
+    return anchor?.sdkSessionId === freshLocalCodexSource.sdkSessionId;
+  });
+  if (!eligibleFreshCodexSwitch && interveningRows.some((row) => row.role === 'user')) return null;
+  return {
+    clientId: rows[boundaryIndex].clientId,
+    handoffCompacted: boundary.handoffCompacted,
+    freshLocalCodexRecovery: eligibleFreshCodexSwitch && !hasNativeCodexTurn,
+    ...(hasNativeCodexTurn ? { nativeCodexReplayBeforeIndex: boundaryIndex } : {}),
+  };
 }
 
 function resolveClaudeAssistantAnchor(
@@ -1121,7 +1133,7 @@ async function forkSessionAtMessage(
     sourceMessages,
     target.role,
     forkSource.agentKind,
-    !selectedTarget && !source.remoteHostId && !forkSource.agentDeviceId,
+    !selectedTarget && !source.remoteHostId && !forkSource.agentDeviceId ? forkSource : null,
   );
   const rebuildFreshCodexHandoff = firstUserSwitchBoundary?.freshLocalCodexRecovery === true;
   if (!usesTailTurnFork && forkSource.sdkSessionId) {
@@ -1253,13 +1265,15 @@ async function forkSessionAtMessage(
     : copyBoundary;
   const forkContextTokens = normalizePositiveInt(initialContextTokens);
   const pluginEngineFork = forkSource.agentKind === 'acp';
+  const nativeCodexReplayBeforeIndex = newSdkSessionId ? firstUserSwitchBoundary?.nativeCodexReplayBeforeIndex : undefined;
   const rebuildSwitchHandoff = rebuildFreshCodexHandoff
-    || (!newSdkSessionId && firstUserSwitchBoundary?.handoffCompacted === true);
+    || (firstUserSwitchBoundary?.handoffCompacted === true
+      && (!newSdkSessionId || nativeCodexReplayBeforeIndex !== undefined));
   const handoffReason = needsHistoryRecovery || claudeHistoryHandoff || rebuildSwitchHandoff
     ? 'native-session-recovery' as const
     : !forkSource.reuseVendorSession ? forkSource.rebuildReason : undefined;
   const needsHandoff = handoffReason && (!pluginEngineFork || sourceMessages.length > 0);
-  const forkContextWindow = needsHandoff || selectedTarget ? 0 : normalizePositiveInt(source.contextWindow);
+  const forkContextWindow = (needsHandoff && !newSdkSessionId) || selectedTarget ? 0 : normalizePositiveInt(source.contextWindow);
   const sameContextRoute = forkSource.agentKind === forkEngineKind(source.agentKind) &&
     forkSource.model === source.model && forkSource.providerId === source.providerId;
 
@@ -1270,6 +1284,7 @@ async function forkSessionAtMessage(
     source: forkSource, rows: sourceMessages, newMessageIds, sessionId: newSessionId, now,
     agentKind: forkSource.agentKind,
     chatHistoryOnly: Boolean(selectedTarget) || rebuildSwitchHandoff,
+    replayBeforeIndex: nativeCodexReplayBeforeIndex,
     reason: handoffReason,
     targetContextWindow: pluginEngineFork
       ? (selectedTarget ? null : source.contextWindow && source.contextWindow > 0 ? source.contextWindow : null)

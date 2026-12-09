@@ -3029,6 +3029,64 @@ describe('forkSessionAtMessage', () => {
     expect(recovery.handoff).not.toContain('Stored handoff preview');
   });
 
+  it.each([false, true])('keeps the native compact turn and restores the pre-switch handoff (compacted=%s)', async (compacted) => {
+    const sdkSessionId = 'fresh-codex-thread';
+    const prior = makeMessageRow({
+      id: 'prior', clientId: 'prior-client', role: 'user', createdAt: 500, rowid: 1,
+      content: 'Retain the earlier Claude context.',
+    });
+    const boundary = makeMessageRow({
+      id: 'switch', clientId: 'switch-client', role: 'agent_switch', createdAt: 1000, rowid: 2,
+      content: JSON.stringify({
+        fromAgentKind: 'cc', toAgentKind: 'codex', fromSdkSessionId: 'claude-source', resumed: false,
+        handoff: 'Previous discussion', consumed: true, ...(compacted ? { handoffChars: 5000 } : {}),
+      }),
+    });
+    const compactUser = makeMessageRow({
+      id: 'compact', clientId: 'compact-client', role: 'user', agentKind: 'codex', createdAt: 2000, rowid: 3,
+      content: JSON.stringify({ text: '/compact', images: [], files: [], slashCommandRanges: [{ start: 0, end: 8 }] }),
+    });
+    const compactReply = makeMessageRow({
+      id: 'compact-reply', clientId: 'compact-reply-client', role: 'assistant', agentKind: 'codex', createdAt: 2500, rowid: 4,
+      content: 'Compact skill result',
+      agentMeta: JSON.stringify({
+        turnCompleted: true,
+        nativeForkAnchor: { agentKind: 'codex', kind: 'turn', sdkSessionId, id: 'compact-skill-turn' },
+      }),
+    });
+    const target = makeMessageRow({
+      id: 'question', clientId: 'question-client', role: 'user', agentKind: 'codex', createdAt: 3000, rowid: 5,
+    });
+    const source = makeSourceRow({ agentKind: 'codex', model: 'gpt-5.4', sdkSessionId });
+    selectQueue.push([source], [target], [prior, boundary, compactUser, compactReply], [
+      makeSourceRow({ agentKind: 'codex', sdkSessionId: 'child-codex-thread', parentSessionId: 'src-session' }),
+    ]);
+    forkSdkSessionMock.mockResolvedValueOnce({
+      newSdkSessionId: 'child-codex-thread', uuidMap: new Map(), usedNativeForkAnchor: true,
+    });
+
+    await forkSessionAtMessage('src-session', target.clientId);
+
+    expect(forkSdkSessionMock).toHaveBeenCalledExactlyOnceWith('codex', expect.objectContaining({
+      sourceSdkSessionId: sdkSessionId, lastTurnId: 'compact-skill-turn',
+    }));
+    const transaction = txCalls.find(call => call.name === 'fork.session')!.args;
+    expect(transaction).toMatchObject({
+      targetRowid: target.rowid, newSession: { sdkSessionId: 'child-codex-thread' },
+      resetHandoffBoundaryClientId: compacted ? null : 'switch-client',
+    });
+    if (compacted) {
+      const recovery = forkRecoveryContentFromTx();
+      expect(recovery).toMatchObject({ consumed: false });
+      expect(recovery).not.toHaveProperty('sourceSdkSessionId');
+      expect(recovery.handoff).toContain(prior.content);
+      expect(recovery.handoff).not.toContain(compactReply.content);
+      expect(recovery.handoff).not.toContain('Previous discussion');
+    } else {
+      expect(transaction).toHaveProperty('recoveryMarker', undefined);
+    }
+  });
+
   it('counts rollback turns only from the parked Codex thread across later resumes', async () => {
     const target = makeMessageRow({
       id: 'historical-codex-assistant',
