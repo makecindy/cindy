@@ -37,7 +37,10 @@ test('local move persists the order, checks authorization at mutation, and leave
   const queue = createInputQueue({
     readSession: async () => { afterRead(); return { source }; },
     loadQueueSnapshot: loadAgentInputQueueSnapshotState,
-    persistQueueSnapshot: saveAgentInputQueueSnapshot,
+    persistQueueSnapshot: async (...args: Parameters<typeof saveAgentInputQueueSnapshot>) => {
+      if (process.env.F03_SLOW_FS === '1') await new Promise(resolve => setTimeout(resolve, 8));
+      await saveAgentInputQueueSnapshot(...args);
+    },
     getMaker: () => null,
   });
   const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
@@ -52,7 +55,9 @@ test('local move persists the order, checks authorization at mutation, and leave
     assertCallerAuthorized() { if (!authorized) throw new Error('authorization changed'); } };
   const move = (key: string, opts?: object) => Promise.resolve(invoke(['task', key, 0, opts], request));
   const order = async () => (await loadAgentInputQueueSnapshotState('task')).items.map(it => it.clientId);
-  await move('b', { expectedClearBoundaryMs: null });
+  await queue.setInteractionLock('task', 'drag', true);
+  const receipt = await move('b', { expectedClearBoundaryMs: null }) as { queueInteractionLocks: string[] };
+  assert.deepEqual(receipt.queueInteractionLocks, ['drag']);
   assert.deepEqual(await order(), ['b', 'a']);
   await assert.rejects(move('a', { expectedClearBoundaryMs: 2 }), /CLEARED/);
   source = 'review';

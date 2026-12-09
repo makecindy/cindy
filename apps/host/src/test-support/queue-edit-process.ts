@@ -49,7 +49,7 @@ const queue = createInputQueue({
     if (fail === 'after') throw new Error('injected lost receipt');
   },
 });
-const ids = ['save', 'cancel', 'plain', 'fault'];
+const ids = ['save', 'cancel', 'plain', 'fault', 'multi-restart'];
 const sent = (id: string) => maker.getSession(id)?.sent ?? [];
 function row(id: string) {
   const independent = new Database(path.join(dir, 'queue.sqlite'), { readonly: true });
@@ -70,6 +70,7 @@ process.on('message', (command: Command) => {
   void run(command).then(value => process.send!(value), error => process.send!({ error: String(error.stack ?? error) }));
 });
 async function run({ holder, handles, draft }: Command) {
+  const second = { ...holder, document: 'second-document', acquisition: 'second-acquisition' };
   if (phase === 'acquire') {
     const acquired: Record<string, QueueEditHandle> = {};
     for (const id of ['save', 'cancel', 'fault']) {
@@ -86,6 +87,23 @@ async function run({ holder, handles, draft }: Command) {
       assert.ok(row(id).some(r => r.type === 'queue-edit-pending'));
     }
     assert.deepEqual(injected, ['before', 'after']);
+    for (const id of ['multi-live', 'multi-restart']) {
+      await queue.ensureQueueRestored(id);
+      const writer = await queue.acquirePendingEdit(id, 'head', holder);
+      const other = await queue.acquirePendingEdit(id, 'head', second);
+      await queue.confirmPendingEdit(id, 'head', writer, draft);
+      assert.equal(sent(id).length, 0);
+      await assert.rejects(queue.confirmPendingEdit(id, 'head', other, 'stale draft'), /stale/);
+      if (id === 'multi-live') {
+        await queue.resumeRestoredQueueForStartup(id);
+        await queue.confirmPendingEdit(id, 'head', other, undefined);
+        await settled(() => sent(id).length === 1);
+        await queue.flushQueueSnapshots(id);
+        assert.deepEqual(sent(id), [draft]);
+      } else {
+        acquired[id] = other;
+      }
+    }
     return { handles: acquired };
   }
   const dispatched = new Set<string>();
@@ -123,6 +141,17 @@ async function run({ holder, handles, draft }: Command) {
     assert.ok(!row(id).some(r => r.type === 'queue-edit-pending'));
   }
   assert.deepEqual(injected, ['before', 'after']);
+  const id = 'multi-restart';
+  assert.ok(queue.projection(id).queueEditLocks.includes('head'));
+  assert.equal(sent(id).length, 0);
+  const old = handles![id];
+  await assert.rejects(queue.confirmPendingEdit(id, 'head', old, undefined), /stale/);
+  const fresh = await queue.acquirePendingEdit(id, 'head', second, { itemInstance: old.itemInstance, revision: second.revision });
+  await assert.rejects(queue.confirmPendingEdit(id, 'head', fresh, 'stale draft'), /stale/);
+  await queue.confirmPendingEdit(id, 'head', fresh, undefined);
+  await settled(() => sent(id).length === 1);
+  await queue.resume(id);
+  assert.deepEqual(sent(id), [draft]);
   runner.cancel();
   return { sent: ids.map(sent) };
 }

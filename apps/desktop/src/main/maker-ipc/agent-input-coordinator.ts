@@ -4537,10 +4537,10 @@ export class AgentInputCoordinator {
     }
     const entry = state.pendingEdits.get(clientId) ?? {};
     const current = entry.snapshot;
-    if (expected && (expected.itemInstance !== current?.itemInstance || expected.revision !== current?.revision)) {
+    const previous = current?.holders.find(h => sameEditDocument(h, holder));
+    if (expected && (expected.itemInstance !== current?.itemInstance || expected.revision !== (previous?.revision ?? current?.revision))) {
       throw new Error('Queue edit is stale');
     }
-    const previous = current?.holders.find(h => sameEditDocument(h, holder));
     if (previous && entry.restored && !expected) throw new Error('Reconfirm the original queue item');
     if (previous && (previous.acquisition !== holder.acquisition || previous.revision !== holder.revision)) {
       throw new Error('Queue edit holder changed');
@@ -4551,7 +4551,7 @@ export class AgentInputCoordinator {
       revision: current?.revision ?? 1,
       holders: previous ? current!.holders : [...(current?.holders ?? []), acceptedHolder],
     };
-    if (edit.revision !== holder.revision || !isQueueEditConfirmation(edit)) throw new Error('Invalid queue edit');
+    if ((!previous && edit.revision !== holder.revision) || !isQueueEditConfirmation(edit)) throw new Error('Invalid queue edit');
     entry.snapshot = edit;
     state.pendingEdits.set(clientId, entry);
     this.emitProjection(sessionId);

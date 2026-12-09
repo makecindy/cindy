@@ -666,7 +666,7 @@ export function createInputQueue(deps) {
       return command(id, (state, admission) =>
         withSessionRouteLock(id, () => fn(state, admission, signal), signal));
     }
-    async function mutate(id, fn, boundary) {
+    async function mutate(id, fn, boundary, readAfterUnlock = false) {
       return command(id, async (state, admission) => {
         refuseWhileHeld();
         if (boundary) assertControlBoundary(id, boundary);
@@ -674,10 +674,11 @@ export function createInputQueue(deps) {
         try {
           const result = await fn(state, admission);
           await flushed(id);
-          return project(result);
+          if (!readAfterUnlock) return project(result);
         } finally {
           releaseWritePause(id, pausedBeforeWrite);
         }
+        return project(coordinator.getProjection(id));
       });
     }
     async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority) {
@@ -1681,7 +1682,7 @@ export function createInputQueue(deps) {
           await prepareLocalQueueMove(id, deps.readSession, recheck);
           recheck();
           return coordinator.move(id, clientId, index);
-        }, boundary);
+        }, boundary, true);
       },
       move: (id, clientId, index) => mutate(id, () => coordinator.move(id, clientId, index)),
       async setHold(id, clientId, options) {
