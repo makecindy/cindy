@@ -12,6 +12,7 @@ import {
 } from '@cindy/device-link';
 import {
   createComposerDraftSyncBridge,
+  IME_COMMIT_SETTLE_MS,
   type DraftSyncAdapter,
 } from '@/lib/composerDraftSyncBridge';
 import {
@@ -29,7 +30,15 @@ import {
   isRemoteMaterializationValid,
   serializeAttachedFiles,
 } from '@/lib/messageAttachmentPayload';
-import { mergeIncomingAttachments } from '@/lib/composerDraftStore';
+import {
+  flushComposerDraftPersistence,
+  mergeIncomingAttachments,
+  registerDraftFlush,
+  resetComposerDraftSyncForTest,
+  saveDraft,
+  setComposerDraftImeComposing,
+  setComposerDraftOwner,
+} from '@/lib/composerDraftStore';
 import { isRemoteMediaUrl, parseRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 
 describe('composerDraftSyncBridge', () => {
@@ -61,7 +70,7 @@ describe('composerDraftSyncBridge', () => {
     return (state: State) => notify?.(state);
   }
 
-  function createBridge() {
+  function createBridge(overrides: Partial<DraftSyncAdapter> = {}) {
     return createComposerDraftSyncBridge({
       getActiveOwnerId: () => ownerId,
       getOwnerPrefix: currentOwnerPrefix,
@@ -80,6 +89,7 @@ describe('composerDraftSyncBridge', () => {
         taggedCalls.push({ localKey, attachmentId, info });
       },
       resolveRemoteSessionDeviceId: (sessionId) => resolveRemoteDevice(sessionId),
+      ...overrides,
     });
   }
 
@@ -566,6 +576,218 @@ describe('composerDraftSyncBridge', () => {
     bridge.setImeComposing(false);
     expect(appliedCalls).toHaveLength(1);
     expect(appliedCalls[0].localKey).toBe(NEW_MAKER_DRAFT_KEY);
+  });
+
+  describe('text typed through an IME', () => {
+    const sessionKey = 'remote-sess-ime';
+    const typedText = '仓库的管理应该去';
+    const composingText = "仓库的管理应该去ge'ren'hua";
+    const committedText = '仓库的管理应该去个人化';
+    const doc = plainTextToComposerDocument;
+    let editorText = new Map<string, JSONContent | null>();
+    let sentTexts: string[] = [];
+    let hostRevision = 0;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      editorText = new Map();
+      sentTexts = [];
+      hostRevision = 0;
+      remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+        const mutation = args[0] as ComposerDraftMutation;
+        if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL && mutation.op === 'setText') {
+          sentTexts.push(mutation.text);
+        }
+        hostRevision += 1;
+        return { applied: true, draft: null, revision: hostRevision };
+      });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function type(text: string) {
+      editorText.set(sessionKey, doc(text));
+    }
+
+    async function persistTimerFires(bridge: ReturnType<typeof createBridge>) {
+      pendingLocalTimerKeys.delete(sessionKey);
+      await bridge.pushText(sessionKey, activeText.get(sessionKey) ?? null);
+    }
+
+    function createEditorBridge() {
+      return createBridge({
+        flushEditor: (localKey) => {
+          const latest = editorText.get(localKey) ?? null;
+          if (JSON.stringify(latest) === JSON.stringify(activeText.get(localKey) ?? null)) return;
+          activeText.set(localKey, latest);
+          pendingLocalTimerKeys.add(localKey);
+        },
+      });
+    }
+
+    async function startComposing() {
+      const bridge = createEditorBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+      type(typedText);
+      bridge.setImeComposing(true, sessionKey);
+      type(composingText);
+      activeText.set(sessionKey, doc(composingText));
+      return bridge;
+    }
+
+    it('syncs the text committed before the composition while the pinyin is still being typed', async () => {
+      const bridge = await startComposing();
+      await persistTimerFires(bridge);
+
+      expect(sentTexts).toEqual([typedText]);
+    });
+
+    it('syncs only the committed text after the composition ends, even when a save from the composition lands late', async () => {
+      const bridge = await startComposing();
+      type(committedText);
+      bridge.setImeComposing(false);
+      await persistTimerFires(bridge);
+      await vi.advanceTimersByTimeAsync(IME_COMMIT_SETTLE_MS);
+      expect(pendingLocalTimerKeys.has(sessionKey)).toBe(true);
+      await persistTimerFires(bridge);
+
+      expect(sentTexts).toEqual([typedText, committedText]);
+    });
+
+    it('syncs a commit that keeps the composed text as is without waiting for another save', async () => {
+      const bridge = await startComposing();
+      await persistTimerFires(bridge);
+      type(composingText);
+      bridge.setImeComposing(false);
+      await vi.advanceTimersByTimeAsync(IME_COMMIT_SETTLE_MS);
+
+      expect(sentTexts).toEqual([typedText, composingText]);
+    });
+
+    it('restores the last acknowledged local text when the IME commit supersedes a pending write', async () => {
+      const draftKey = 'local-ime-draft';
+      const bridge = createEditorBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+      const finalDoc = doc(committedText);
+      await bridge.pushText(draftKey, finalDoc);
+
+      let acknowledgeWrite!: (value: unknown) => void;
+      localMutate.mockImplementationOnce(() => new Promise(resolve => { acknowledgeWrite = resolve; }));
+      const earlierDoc = doc(typedText);
+      const earlierWrite = bridge.pushText(draftKey, earlierDoc);
+
+      activeText.set(draftKey, earlierDoc);
+      editorText.set(draftKey, earlierDoc);
+      bridge.setImeComposing(true, draftKey);
+      activeText.set(draftKey, finalDoc);
+      editorText.set(draftKey, finalDoc);
+      bridge.setImeComposing(false);
+      await bridge.pushText(draftKey, finalDoc);
+      await vi.advanceTimersByTimeAsync(IME_COMMIT_SETTLE_MS);
+
+      expect(localMutate).toHaveBeenCalledTimes(2);
+      acknowledgeWrite({ applied: true, draft: null, revision: 2 });
+      await earlierWrite;
+
+      expect(localMutate.mock.calls.map(([mutation]) => mutation.text)).toEqual([
+        committedText, typedText, committedText,
+      ]);
+    });
+
+    it('keeps syncing committed words, never pinyin, while the user keeps typing through the IME', async () => {
+      const bridge = await startComposing();
+      type(committedText);
+      bridge.setImeComposing(false);
+      bridge.setImeComposing(true, sessionKey);
+      type(`${committedText}gai'zao`);
+      activeText.set(sessionKey, doc(`${committedText}gai'zao`));
+      await persistTimerFires(bridge);
+      type(`${committedText}改造`);
+      bridge.setImeComposing(false);
+      await vi.advanceTimersByTimeAsync(IME_COMMIT_SETTLE_MS);
+      await persistTimerFires(bridge);
+
+      expect(sentTexts).toEqual([committedText, `${committedText}改造`]);
+    });
+
+    it('keeps the text being composed when another device edits the same draft meanwhile', async () => {
+      const bridge = await startComposing();
+      remotePushCb?.({
+        deviceId: 'mac-mini',
+        channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+        payload: {
+          sessionKey, op: 'setText', revision: 5, updatedAt: 2000,
+          draft: { sessionKey, text: 'typed on phone', attachments: [], revision: 5, updatedAt: 2000 },
+        },
+      });
+
+      type(committedText);
+      activeText.set(sessionKey, doc(committedText));
+      bridge.setImeComposing(false);
+
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(committedText);
+    });
+
+    it('keeps the text being composed when a refresh finds the draft cleared elsewhere', async () => {
+      const bridge = await startComposing();
+      await persistTimerFires(bridge);
+      remoteInvoke.mockImplementationOnce(async () => ({
+        sessionKey, revision: 9, draft: null, clearedAt: 3000,
+      }));
+      await bridge.syncRemoteDraft('mac-mini', sessionKey);
+
+      expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(composingText);
+    });
+
+    it('does not bring back a draft the user sent before the composition settled', async () => {
+      const bridge = await startComposing();
+      bridge.setImeComposing(false);
+      editorText.delete(sessionKey);
+      activeText.delete(sessionKey);
+      await bridge.pushClear(sessionKey, 'sent');
+      await bridge.pushText(sessionKey, doc(composingText));
+      await vi.advanceTimersByTimeAsync(IME_COMMIT_SETTLE_MS);
+
+      expect(sentTexts).toEqual([]);
+    });
+
+    it('saves the word just committed when the page closes before the composition settles', async () => {
+      const draftKey = 'ime-page-close';
+      let editorDoc = doc(typedText);
+      const saveEditor = () => saveDraft(draftKey, { text: editorDoc, attachments: [] }, { silent: true });
+      setComposerDraftOwner('ime-page-close-owner');
+      await vi.advanceTimersByTimeAsync(0);
+      const unregister = registerDraftFlush(draftKey, saveEditor);
+      try {
+        saveEditor();
+        setComposerDraftImeComposing(true, draftKey);
+        editorDoc = doc(composingText);
+        saveEditor();
+        editorDoc = doc(committedText);
+        setComposerDraftImeComposing(false);
+        localMutate.mockClear();
+        flushComposerDraftPersistence();
+
+        const sent = localMutate.mock.calls
+          .map(([mutation]) => mutation as ComposerDraftMutation)
+          .flatMap((mutation) => (mutation.op === 'setText' ? [mutation.text] : []));
+        expect(sent).toEqual([committedText]);
+      } finally {
+        unregister();
+        resetComposerDraftSyncForTest();
+        setComposerDraftOwner(null);
+      }
+    });
+
+    it('saves the text being composed when the page is closing', async () => {
+      const bridge = await startComposing();
+      bridge.flushImeDeferredText();
+
+      expect(sentTexts).toEqual([composingText]);
+    });
   });
 
   it('notifies provisional draft cleanup when a remote peer clears local __new__', async () => {

@@ -6035,7 +6035,11 @@
         "userScope": "Über dich",
         "userScopeNote": "Gilt in jedem Projekt",
         "deleteConfirm": "Cindy wird sich nicht mehr auf „{{title}}“ beziehen.",
-        "changed": "Cindy hat diese Erinnerung gerade aktualisiert"
+        "changed": "Cindy hat diese Erinnerung gerade aktualisiert",
+        "openInSettings": "In Gespeicherte Erinnerungen öffnen",
+        "missing": "Diese Erinnerung wurde gelöscht oder existiert nicht mehr.",
+        "remoteUnsupported": "Cindy auf diesem Computer unterstützt das Anzeigen gespeicherter Erinnerungen aus der Ferne noch nicht. Aktualisiere Cindy dort, um sie hier anzuzeigen und zu bearbeiten.",
+        "remoteScopeNote": "Auf einem anderen Computer gespeichert"
       },
       "maker": {
         "label": "Cindy",
@@ -15564,6 +15568,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Themen in privaten Chats mit Freunden sind im Clientmodus nicht verfügbar.",
       "newReply": "Neue Antwort",
       "you": "Du",
       "rootNotLoaded": "Die ursprüngliche Nachricht ist nicht im geladenen Verlauf",

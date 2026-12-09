@@ -49,6 +49,8 @@ import { rewriteToRemoteMedia } from '../../shared/remoteMediaUrl';
 
 const log = createLogger('composerDraftSyncBridge');
 
+export const IME_COMMIT_SETTLE_MS = 50;
+
 export type DraftSyncTarget =
   | { kind: 'local'; sessionKey: string }
   | { kind: 'remote'; deviceId: string; sessionKey: string };
@@ -319,6 +321,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   let localPushUnsub: (() => void) | null = null;
   let remotePushUnsub: (() => void) | null = null;
   let imeComposing = false;
+  const imeDeferredTextKeys = new Map<string, string>();
+  const imeCommittedTextByKey = new Map<string, JSONContent | null>();
+  let imeSettleTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconcileLocalAfterIme = false;
   let deferredIncomingEvents: Array<{
     event: ComposerDraftChangedEvent;
     remoteDeviceId?: string;
@@ -498,6 +504,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       dirtyRemoteTextByKey.has(key) ||
       queuedLocalTextByKey.has(key) ||
       (!remoteDeviceId && pendingLocalTextReplayByKey.has(key)) ||
+      imeDeferredTextKeys.has(key) ||
       (snapshot.hasPendingLocalTextTimer &&
         (currentPlain !== prevSyncedPlain ||
           currentRichKey !== prevSyncedRichKey ||
@@ -628,6 +635,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     lastSyncedRichByKey.delete(key);
     syncedAttachmentIdsByKey.delete(key);
     dirtyRemoteTextByKey.delete(key);
+    imeDeferredTextKeys.delete(key);
+    imeCommittedTextByKey.delete(key);
     pendingRemoteClearsByKey.delete(key);
     pendingRemoteRemovedByKey.delete(key);
     inFlightAddIdsByKey.delete(key);
@@ -1113,6 +1122,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     try {
       const listed = await window.electronAPI!.composerDraft!.list();
       if (ticket !== listTicket || window.document !== documentAtRequest || !isOwnerGenerationCurrent(ownerId, generation)) return;
+      if (recovering && (imeComposing || imeSettleTimer !== null)) {
+        reconcileLocalAfterIme = true;
+        return;
+      }
       pruneLocalTextReplays();
       const live = new Set(listed.drafts.map(draft => draft.sessionKey));
       for (const draft of listed.drafts) {
@@ -1147,7 +1160,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             localTextEditedAt.set(key, replaySnapshot.updatedAt);
             applyRecord(draft, 'hydrate', undefined, replaySnapshot.text);
             if (!pending.blockedByLiveRecord && !inFlightTextByKey.has(key)) {
-              void pushText(localKey, replaySnapshot.text, pending.sessionKey);
+              void pushText(localKey, replaySnapshot.text, { expectedLocalSessionKey: pending.sessionKey });
             }
             continue;
           } else if (replay && replaySnapshot.confirmedRevision !== draft.revision) {
@@ -1237,7 +1250,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         adapter.applySyncedState(localKey, { op: 'removeAttachment', attachments });
       }
       if (inFlightTextByKey.has(key)) replay.reconcileAfterWrite = true;
-      else void pushText(localKey, replayText, target.sessionKey);
+      else void pushText(localKey, replayText, { expectedLocalSessionKey: target.sessionKey });
       return;
     }
     lastRevisionByKey.set(revKey, snapshotRevision);
@@ -1344,7 +1357,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (
           parsed.clearedAt !== undefined &&
           lastRevisionByKey.has(revKey) &&
-          !dirtyRemoteTextByKey.has(key)
+          !dirtyRemoteTextByKey.has(key) &&
+          !imeDeferredTextKeys.has(key)
         ) {
           applyClearEvent(sessionKey, parsed.revision, deviceId);
         } else {
@@ -1362,8 +1376,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   async function pushText(
     localKey: string,
-    textDoc: JSONContent | null,
-    expectedLocalSessionKey?: string,
+    latestTextDoc: JSONContent | null,
+    { allowDuringIme = false, expectedLocalSessionKey }: { allowDuringIme?: boolean; expectedLocalSessionKey?: string } = {},
   ): Promise<void> {
     pruneLocalTextReplays();
     const target = resolveTarget(localKey);
@@ -1373,9 +1387,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         (target.kind !== 'local' || target.sessionKey !== expectedLocalSessionKey)) return;
     const generation = ownerGeneration;
     const key = scopedKey(localKey);
+    const pendingReplay = pendingLocalTextReplayByKey.get(key);
+    if (pendingReplay && target.kind !== 'local') return;
+    let textDoc = latestTextDoc;
+    if (!allowDuringIme && (imeComposing || imeSettleTimer !== null)) {
+      imeDeferredTextKeys.set(key, localKey);
+      if (pendingReplay || !imeCommittedTextByKey.has(key)) return;
+      textDoc = imeCommittedTextByKey.get(key) ?? null;
+      if (isTextSynced(key, textDoc)) return;
+    } else {
+      imeDeferredTextKeys.delete(key);
+    }
     const plain = composerDocumentToPlainText(textDoc);
     const richKey = JSON.stringify(textDoc ?? null);
-    const pendingReplay = target.kind === 'local' ? pendingLocalTextReplayByKey.get(key) : undefined;
     const updatedAt = pendingReplay ? localTextEditedAt.get(key) ?? pendingReplay.snapshot.updatedAt : Date.now();
 
     if (target.kind === 'remote') {
@@ -1512,7 +1536,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           const nextPlain = composerDocumentToPlainText(nextLocal);
           const nextRichKey = JSON.stringify(nextLocal ?? null);
           if (nextPlain !== plain || nextRichKey !== richKey || !isClearEpochCurrent(key, clearEpochAtStart)) {
-            void pushText(localKey, nextLocal, target.sessionKey);
+            void pushText(localKey, nextLocal, { expectedLocalSessionKey: target.sessionKey });
           }
         }
       }
@@ -1751,6 +1775,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     syncedAttachmentIdsByKey.delete(key);
     dirtyRemoteTextByKey.delete(key);
     queuedLocalTextByKey.delete(key);
+    imeDeferredTextKeys.delete(key);
+    imeCommittedTextByKey.delete(key);
     pendingRemoteRemovedByKey.delete(key);
     inFlightAddIdsByKey.delete(key);
     cancelledAddIdsByKey.delete(key);
@@ -1805,14 +1831,74 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
   }
 
-  function setImeComposing(active: boolean): void {
-    imeComposing = active;
-    if (!active && deferredIncomingEvents.length > 0) {
+  function setImeComposing(active: boolean, localKey?: string | null): void {
+    if (active) {
+      if (imeSettleTimer !== null) releaseImeHold({ leaveToPendingTimer: true });
+      imeComposing = true;
+      if (localKey && adapter.getActiveOwnerId()) {
+        const key = scopedKey(localKey);
+        adapter.flushEditor(localKey);
+        imeCommittedTextByKey.set(key, adapter.getDraftSnapshot(localKey).text);
+        imeDeferredTextKeys.set(key, localKey);
+      }
+      return;
+    }
+    imeComposing = false;
+    if (deferredIncomingEvents.length > 0) {
       const pending = deferredIncomingEvents;
       deferredIncomingEvents = [];
       for (const item of pending) {
         handleIncomingEvent(item.event, item.remoteDeviceId, item.ownerStamp);
       }
+    }
+    startImeSettle();
+  }
+
+  function isTextSynced(key: string, textDoc: JSONContent | null): boolean {
+    return (
+      !inFlightTextByKey.has(key) &&
+      !queuedLocalTextByKey.has(key) &&
+      !dirtyRemoteTextByKey.has(key) &&
+      (lastSyncedTextByKey.get(key) ?? '') === composerDocumentToPlainText(textDoc) &&
+      (lastSyncedRichByKey.get(key) ?? 'null') === JSON.stringify(textDoc ?? null)
+    );
+  }
+
+  function cancelImeSettle(): void {
+    if (imeSettleTimer === null) return;
+    clearTimeout(imeSettleTimer);
+    imeSettleTimer = null;
+  }
+
+  function startImeSettle(): void {
+    cancelImeSettle();
+    const generation = ownerGeneration;
+    imeSettleTimer = setTimeout(() => {
+      imeSettleTimer = null;
+      if (generation === ownerGeneration) releaseImeHold({ leaveToPendingTimer: true });
+    }, IME_COMMIT_SETTLE_MS);
+  }
+
+  function flushImeDeferredText(): void {
+    releaseImeHold({ leaveToPendingTimer: false });
+  }
+
+  function releaseImeHold({ leaveToPendingTimer }: { leaveToPendingTimer: boolean }): void {
+    cancelImeSettle();
+    imeCommittedTextByKey.clear();
+    const pending = [...imeDeferredTextKeys.entries()];
+    imeDeferredTextKeys.clear();
+    for (const [key, localKey] of pending) {
+      adapter.flushEditor(localKey);
+      const snapshot = adapter.getDraftSnapshot(localKey);
+      if (leaveToPendingTimer && snapshot.hasPendingLocalTextTimer) continue;
+      if (isTextSynced(key, snapshot.text)) continue;
+      void pushText(localKey, snapshot.text, { allowDuringIme: true });
+    }
+    const ownerId = adapter.getActiveOwnerId();
+    if (reconcileLocalAfterIme && !imeComposing && ownerId) {
+      reconcileLocalAfterIme = false;
+      void reconcileLocalList(ownerId, adapter.getOwnerPrefix(), ownerGeneration, true);
     }
   }
 
@@ -1977,6 +2063,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     initializedOwner = undefined;
     listStatus = 'initializing';
     deferredIncomingEvents = [];
+    reconcileLocalAfterIme = false;
+    imeDeferredTextKeys.clear();
+    imeCommittedTextByKey.clear();
+    cancelImeSettle();
   }
 
   function resetForTest(): void {
@@ -1998,6 +2088,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     pushClear,
     handleIncomingEvent,
     setImeComposing,
+    flushImeDeferredText,
     onRemoteNewSessionDraftCleared,
     observeRemoteDevicePresence,
     recheckLocalReplayRoutes,
