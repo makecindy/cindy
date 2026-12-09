@@ -697,6 +697,20 @@ describe('plugin engine account pool', () => {
     await expect(agent.startSession({ ...options, resumeSessionId: 'native-late' })).resolves.toBeTruthy();
   });
 
+  it('reports a task binding only for the provider it was made on', async () => {
+    const S = `${PROVIDER}~ab12cd34`;
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool, providers: { ab12cd34: { strategy: 'order' } }, placement: { [B]: 'ab12cd34' },
+    }));
+    await writePluginEngineBindings(ENGINE, ['task:split-task'], B, S);
+    expect(readSessionBoundPluginEngineAccount('split-task', S)).toBe(B);
+    expect(readSessionBoundPluginEngineAccount('split-task', PROVIDER)).toBeUndefined();
+
+    await writePluginEngineBindings(ENGINE, ['task:base-task'], A, PROVIDER);
+    expect(readSessionBoundPluginEngineAccount('base-task', PROVIDER)).toBe(A);
+    expect(readSessionBoundPluginEngineAccount('base-task', S)).toBeUndefined();
+  });
+
   it('re-reads an idle task account before sending once its last answer is old, and moves the task when it signed out', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
