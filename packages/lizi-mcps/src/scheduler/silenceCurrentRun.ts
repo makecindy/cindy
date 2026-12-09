@@ -22,17 +22,23 @@ export function registerScheduleSilenceCurrentRunTool(
         .describe(
           '可选,通常不传。仅当工具无法从会话上下文识别本轮 run 时,才回退使用此显式 runId。',
         ),
+      completed: z.boolean().optional().describe(
+        '仅在本轮工作全部完成、无需报告且有意不输出最终正文时设为 true。Pi 用调用任务当前运行的成功回执区分主动静默完成与空响应；省略或 false 仍只控制通知。',
+      ),
     },
-    handler: async ({ runId }) =>
+    handler: async ({ runId, completed }) =>
       withScheduler(deps, async (scheduler) => {
         const { sessionId, runIds } = resolveSchedulerRunIdCandidates(
           scheduler,
           getSessionContext?.(),
           runId,
         );
+        if (completed === true && !sessionId) {
+          throw new Error('current session not found — silent completion requires the calling session’s in-flight run');
+        }
         for (const targetRunId of runIds) {
           if (scheduler.silenceRun(targetRunId)) {
-            return { silenced: true, runId: targetRunId };
+            return { silenced: true, runId: targetRunId, ...(completed === true ? { completed: true } : {}) };
           }
         }
         if (sessionId) {

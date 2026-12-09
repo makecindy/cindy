@@ -9,6 +9,7 @@ import type { SilentStopTurnLeaseGate } from './sessionTurnLease.js';
 import type { SessionListActivityTracker } from './sessionTurnActivityTracker.js';
 import type { ProductTurnWallClockTracker } from './turnWallClock.js';
 import type { SilentStopFailureCause } from './silentStopFailure.js';
+import type { SilentStopSettleReason } from './silentStopSettle.js';
 
 type SilentStopSession = NonNullable<ReturnType<Maker['getSession']>>;
 
@@ -25,7 +26,7 @@ export interface SilentStopTurnEndPorts {
   createDbMessage: typeof createDbMessageType;
   settleSilentStopDone(
     sessionId: string,
-    outcome: 'skip' | 'exhausted',
+    outcome: SilentStopSettleReason,
     turnLeaseId: string,
     session: SilentStopSession,
     generation: number,
@@ -136,7 +137,7 @@ export async function handleSilentStopTurnEndWithPorts(
           reason: outcome.reason,
         });
         await surfaceSilentStopExhaustedBanner(session.id, 'dispatch-not-accepted');
-        await settleSilentStopDone(session.id, 'exhausted', turnLeaseId, session, generation);
+        await settleSilentStopDone(session.id, 'send-failed', turnLeaseId, session, generation);
       } else {
         discardEndedActivity();
         log.info('silent-stop auto-resume dispatched', { sessionId: session.id });
@@ -150,7 +151,7 @@ export async function handleSilentStopTurnEndWithPorts(
         error: err instanceof Error ? err.message : String(err),
       });
       await surfaceSilentStopExhaustedBanner(session.id, 'dispatch-error');
-      await settleSilentStopDone(session.id, 'exhausted', turnLeaseId, session, generation);
+      await settleSilentStopDone(session.id, 'send-failed', turnLeaseId, session, generation);
     }
     return;
   }

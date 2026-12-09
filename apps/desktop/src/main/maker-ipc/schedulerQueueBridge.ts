@@ -34,7 +34,7 @@ export interface SchedulerQueuedPromptRequest {
   persistedContent: string;
   origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId?: string; replyRequest?: { sessionId: string; clientId: string } };
   signal?: AbortSignal;
-  onPreparing?: () => Promise<void>;
+  onPreparing?: SchedulerQueuedPreparation['onPreparing'];
   onPreparationFailed?: (error: unknown) => void;
   onPersistedFailure?: (message: string, recovering: boolean) => void;
   onAccepted: (queuedPermissions?: { permissionMode?: string; planMode?: boolean }) => void | Promise<void>;

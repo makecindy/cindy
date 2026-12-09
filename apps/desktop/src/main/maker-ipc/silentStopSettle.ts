@@ -69,7 +69,15 @@ export async function settleSilentStopDoneWithPorts(
   productTurnUsageTargetTracker.clear(sessionId);
   sessionTurnActivityTracker.scheduleIdleAfterTerminalBroadcast(sessionId);
   noteClaudeSessionTurnState(sessionId, false);
-  agentInputCoordinatorHolder?.onTurnEvent(sessionId, 'done');
+  if (reason === 'skip') {
+    agentInputCoordinatorHolder?.onTurnEvent(sessionId, 'done');
+  } else {
+    agentInputCoordinatorHolder?.onTurnEvent(
+      sessionId, 'error',
+      reason === 'send-failed' ? 'silent-stop continuation dispatch failed' : 'silent-stop auto-resume exhausted',
+      { reason: 'silent-stop-exhausted' },
+    );
+  }
   settlePendingCredentialSwitch(sessionId, `silent-stop:${reason}`);
   settlePendingSessionRuntimeControlHolder?.(sessionId, `silent-stop:${reason}`);
   deferredCodexRestartHolder?.onSessionSettled();

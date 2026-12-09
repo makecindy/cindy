@@ -5,7 +5,7 @@ import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
-import { runSchedulerQueuedPreparation } from '../../../desktop/src/main/maker-ipc/schedulerQueuedPreparation.ts';
+import { runSchedulerQueuedPreparation, type SchedulerQueuedPreparation } from '../../../desktop/src/main/maker-ipc/schedulerQueuedPreparation.ts';
 import type { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
 import type { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { prepareQueuedPromptSnapshot, type createSchedulerQueueBridge, type SchedulerQueuedPromptObserver } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
@@ -103,7 +103,7 @@ export interface HostCoordinatorContext {
   afterSnapshot(sessionId: string, action: () => unknown): void;
   attachmentOwnership: QueuedAttachmentOwnershipRegistry;
   acceptedCallbacks: ReturnType<typeof createQueuedAcceptedCallbacks>;
-  schedulePreparations: Parameters<typeof runSchedulerQueuedPreparation>[1];
+  schedulePreparations: Map<string, SchedulerQueuedPreparation>;
   scheduleDiscardWatchers: Map<string, SchedulerQueuedPromptObserver>;
   autoResume: HostAutoResume;
   rollover(): { cancelRecovery(sessionId: string): void } | null | undefined;
@@ -131,8 +131,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     sendToAgent: async (id, message, createOpts, sendOpts) => {
       const clientId = sendOpts.persistUserMessage?.clientId;
       try {
-        await runSchedulerQueuedPreparation(clientId, ctx.schedulePreparations,
-          () => { ctx.scheduleDiscardWatchers.delete(clientId as string); ctx.acceptedCallbacks.discard(clientId as string); });
+        const preparedMessage = await runSchedulerQueuedPreparation(clientId, ctx.schedulePreparations,
+          () => { ctx.scheduleDiscardWatchers.delete(clientId as string); ctx.acceptedCallbacks.discard(clientId as string); }, message);
         ctx.assertCurrent();
         if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
         let scheduledRemoteDeviceId: string | null = null;
@@ -152,7 +152,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
             ctx.markModelGroupInput?.(createOpts, mode);
           }
         }
-        const dispatch = () => executor.send(id, message, createOpts, sendOpts);
+        const dispatch = () => executor.send(id, preparedMessage, createOpts, sendOpts);
         const send = () => ctx.withSshDispatch ? ctx.withSshDispatch(createOpts, dispatch) : dispatch();
         let result = await (ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send());
         if (

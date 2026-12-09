@@ -3502,3 +3502,64 @@ describe('#10651 DSML output', () => {
     },
   );
 });
+
+describe('Pi scheduled silent completion', () => {
+  it.each([
+    'completed', 'notification-only', 'wrong-server', 'wrong-result-id', 'wrong-result-tool',
+    'failed-tool', 'pending-tool', 'unpaired-result', 'malformed-receipt', 'missing-receipt',
+    'later-tool', 'steered', 'provider-error', 'output-limit', 'cancelled', 'missing-final-message',
+  ] as const)('settles the actual Pi turn with %s evidence', scenario => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const emit = (frame: Record<string, unknown>) => translatePiEvent(ev(frame), queue, ctx);
+    try {
+      emit({ type: 'agent_start' });
+      emit({ type: 'tool_execution_start', toolCallId: 'check', toolName: 'read' });
+      if (scenario !== 'pending-tool') {
+        emit({ type: 'tool_execution_end', toolCallId: 'check', toolName: 'read', isError: scenario === 'failed-tool' });
+      }
+      if (scenario === 'unpaired-result') {
+        emit({ type: 'tool_execution_end', toolCallId: 'unknown', toolName: 'read', isError: false });
+      }
+      emit({ type: 'tool_execution_start', toolCallId: 'finish', toolName: 'cindy_mcp_call_tool',
+        args: { server: scenario === 'wrong-server' ? 'external' : 'cindy_scheduler', tool: 'call_tool',
+          args: { name: 'schedule_silence_current_run', args: scenario === 'notification-only' ? {} : { completed: true } } } });
+      if (scenario !== 'missing-receipt') {
+        emit({ type: 'tool_execution_end', toolCallId: scenario === 'wrong-result-id' ? 'other' : 'finish',
+          toolName: scenario === 'wrong-result-tool' ? 'read' : 'cindy_mcp_call_tool', isError: false,
+          result: { content: [{ type: 'text', text: scenario === 'malformed-receipt'
+            ? 'unknown' : '{"ok":true,"data":{"runId":"run-1","silenced":true,"completed":true}}' }] } });
+      }
+      if (scenario === 'later-tool') {
+        emit({ type: 'tool_execution_start', toolCallId: 'later', toolName: 'read' });
+        emit({ type: 'tool_execution_end', toolCallId: 'later', toolName: 'read', isError: false });
+      }
+      if (scenario === 'steered') emit({ type: 'message_start', message: { role: 'user', content: 'New question' } });
+      if (scenario !== 'missing-final-message') {
+        emit({ type: 'message_end', message: { role: 'assistant', content: [],
+          stopReason: scenario === 'output-limit' ? 'length' : scenario === 'cancelled' ? 'aborted'
+            : scenario === 'provider-error' ? 'error' : 'stop',
+          ...(scenario === 'provider-error' ? { errorMessage: 'Request failed' } : {}),
+          usage: { input: 20, output: 0 } } });
+      }
+      emit({ type: 'agent_settled' });
+      const done = events.find(event => event.type === 'done')!;
+      if (scenario === 'completed') {
+        expect(done.data).toMatchObject({ result: '', status: 'completed', usage: { inputTokens: 20 } });
+        expect(done.data).not.toHaveProperty('silentStop');
+        events.length = 0;
+        emit({ type: 'agent_start' });
+        emit({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'stop' } });
+        emit({ type: 'agent_settled' });
+        expect(events.find(event => event.type === 'done')?.data).toHaveProperty('silentStop', true);
+      } else if (scenario === 'provider-error' || scenario === 'output-limit' || scenario === 'cancelled') {
+        expect(done.data).toMatchObject({ status: scenario === 'cancelled' ? 'cancelled' : 'failed' });
+        expect(done.data).not.toHaveProperty('silentStop');
+      } else {
+        expect(done.data).toMatchObject({ result: '', status: 'completed', silentStop: true });
+      }
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+});

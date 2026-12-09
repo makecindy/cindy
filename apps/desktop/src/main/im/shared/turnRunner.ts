@@ -3776,7 +3776,8 @@ export function createTurnRunner(
             if (state.scheduledTranspond !== t) return;
             void finalizeTranspond(
               state,
-              reason === 'exhausted' ? terminalErrorText({ reason: 'silent-stop-exhausted' }) : null,
+              reason === 'exhausted' || reason === 'send-failed'
+                ? terminalErrorText({ reason: 'silent-stop-exhausted' }) : null,
             );
           });
           return;
