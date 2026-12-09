@@ -879,7 +879,7 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
         }
         return withPendingVoiceShortcutCandidate(nextShortcut, async (replaceCandidate) => {
           if (process.platform === 'linux' && !supportsGlobalVoiceShortcut(process.platform, process.env)) {
-            if (nextShortcut && !supportsFocusedVoiceInputShortcut(nextShortcut)) {
+            if (nextShortcut && (isReservedGlobalShortcut(nextShortcut) || !supportsFocusedVoiceInputShortcut(nextShortcut))) {
               return { ok: false, error: 'Choose a key combination or a function key for dictation in a Cindy input field.' };
             }
             return { ok: true, settings: voiceInputDataStore.updateSettings({ shortcut: nextShortcut }) };

@@ -2532,6 +2532,10 @@ describe('voice input global shortcut registration', () => {
     it.each([
       { ...ctrlShiftSpace, trigger: 'modifier' as const, code: 'AltRight', key: 'Alt' },
       { ...ctrlShiftSpace, modifiers: { ...ctrlShiftSpace.modifiers, fn: true } },
+      ...['Tab', 'F4', 'Escape', 'Delete'].map(code => ({
+        ...ctrlShiftSpace, code, key: code,
+        modifiers: { ...ctrlShiftSpace.modifiers, ctrl: code === 'Delete', shift: false, alt: true },
+      })),
     ])('preserves the Wayland shortcut when the input field cannot match $code', async (shortcut) => {
       setPlatform('linux');
       process.env.XDG_SESSION_TYPE = 'wayland';
