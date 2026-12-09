@@ -8625,6 +8625,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             expect(turn2.notice).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
             expect(turn2.notice).not.toContain('REMOTE_AGENT_OFFLINE');
           }
+          mocks.persistDispatchError.mockClear();
           await fixedCompanionRunner.runAgentTurn({
             botContextId: 'bot-comp-fixed',
             userId: 'ou_comp_fixed',
@@ -8635,6 +8636,47 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           const sent = String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1] ?? '');
           expect(sent).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
           expect(sent).not.toContain('未连接或连接已失效');
+          expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith(
+            fixedCompanionRow.id,
+            expect.objectContaining({
+              source: 'session.remote-auth',
+              reason: 'remote_agent_offline',
+              message: expect.stringContaining('离线'),
+            }),
+          );
+
+          const topicRecordSpy = vi.spyOn(readImRuntimePorts(), 'recordStartupError').mockImplementation(() => {});
+          try {
+            mocks.persistDispatchError.mockClear();
+            await fixedCompanionRunner.runAgentTurn({
+              botContextId: 'bot-comp-fixed',
+              userId: 'g/oc_chat/omt_comp_offline',
+              text: '话题固定伙伴离线',
+              attachments: [],
+              userMessageId: 'msg-comp-fixed-topic',
+            });
+            expect(topicRecordSpy).toHaveBeenCalledExactlyOnceWith(
+              fixedCompanionRow.id,
+              expect.stringContaining('离线'),
+              expect.stringMatching(/^feishu-start:/),
+              { source: 'session.remote-auth', reason: 'remote_agent_offline' },
+            );
+
+            topicRecordSpy.mockClear();
+            mocks.persistDispatchError.mockClear();
+            await fixedCompanionRunner.runAgentTurn({
+              botContextId: 'bot-comp-fixed',
+              userId: 'g/oc_chat/omt_comp_offline',
+              text: '受保护话题固定伙伴离线',
+              attachments: [],
+              userMessageId: 'msg-comp-fixed-topic-protected',
+              protectedContent: true,
+            });
+            expect(topicRecordSpy).not.toHaveBeenCalled();
+            expect(mocks.persistDispatchError).not.toHaveBeenCalled();
+          } finally {
+            topicRecordSpy.mockRestore();
+          }
         } finally {
           await fixedCompanionRunner.disposeAllSessions();
         }
@@ -8683,6 +8725,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           },
         });
         try {
+          mocks.persistDispatchError.mockClear();
           const dispatch = await preWireSyncRunner.dispatchAgentTurn({
             botContextId: 'bot-prewire-sync',
             userId: 'ou_prewire_sync',
@@ -8698,17 +8741,36 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             expect(dispatch.notice).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
             expect(dispatch.notice).not.toContain('REMOTE_AGENT_OFFLINE');
           }
-          preWireSyncRow = { ...preWireSyncRow, agentDeviceId: null, providerId: 'xd', model: 'claude-opus-4-6' };
-          await preWireSyncRunner.runAgentTurn({
-            botContextId: 'bot-prewire-sync',
-            userId: 'ou_prewire_sync',
-            text: '同步后远端离线内部队列',
-            attachments: [],
-            userMessageId: 'msg-prewire-sync-internal',
-          });
-          const sent = String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1] ?? '');
-          expect(sent).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
-          expect(sent).not.toContain('未连接或连接已失效');
+          expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith(
+            preWireSyncRow.id,
+            expect.objectContaining({
+              source: 'session.remote-auth',
+              reason: 'remote_agent_offline',
+              message: expect.stringContaining('离线'),
+            }),
+          );
+          const syncTopicRecordSpy = vi.spyOn(readImRuntimePorts(), 'recordStartupError').mockImplementation(() => {});
+          try {
+            preWireSyncRow = { ...preWireSyncRow, agentDeviceId: null, providerId: 'xd', model: 'claude-opus-4-6' };
+            await preWireSyncRunner.runAgentTurn({
+              botContextId: 'bot-prewire-sync',
+              userId: 'g/oc_chat/omt_sync_offline',
+              text: '同步后远端离线内部队列',
+              attachments: [],
+              userMessageId: 'msg-prewire-sync-internal',
+            });
+            const sent = String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1] ?? '');
+            expect(sent).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
+            expect(sent).not.toContain('未连接或连接已失效');
+            expect(syncTopicRecordSpy).toHaveBeenCalledExactlyOnceWith(
+              preWireSyncRow.id,
+              expect.stringContaining('离线'),
+              expect.stringMatching(/^feishu-start:/),
+              { source: 'session.remote-auth', reason: 'remote_agent_offline' },
+            );
+          } finally {
+            syncTopicRecordSpy.mockRestore();
+          }
         } finally {
           await preWireSyncRunner.disposeAllSessions();
         }

@@ -1438,6 +1438,8 @@ export function createTurnRunner(
               agentDeviceId: refreshed.agentDeviceId,
             });
             if (remoteRejection) {
+              const source = 'session.remote-auth';
+              if (!args.protectedContent) await recordDispatchError(row.id, source, remoteRejection.reason, auth.remoteError, args.recordTopicError);
               if (args.queueMode === 'internal') {
                 const consumed = (await args.onEarlyReject?.(remoteRejection.reason, remoteRejection.notice)) ?? false;
                 if (!consumed) await sendTextClaimingOpener(userId, remoteRejection.notice, scopeKey);
@@ -2056,9 +2058,11 @@ export function createTurnRunner(
               if (remoteRejection) {
                 await handleSendPreDispatchFailure(state, userId, {
                   turn: item.turn,
-                  source: `${channel}-runner`,
+                  source: 'session.remote-auth',
                   reason: remoteRejection.reason,
                   context: buildSendContext(rowId),
+                  rawError: auth.remoteError,
+                  recordFailure: !item.protectedContent && !item.turn.stopRequested && !state.disposalIntent,
                   directMessage: remoteRejection.notice,
                   onEarlyReject: item.onEarlyReject,
                 });
