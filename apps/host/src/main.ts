@@ -349,6 +349,8 @@ import {
 } from './profile-settings.mjs';
 import { applyAppShortcutChange } from './app-shortcuts-change.js';
 import { applySidebarSettingsChange } from './sidebar-settings-change.js';
+import { createByokProjection } from './agent/byok-projection.js';
+import { isExternalOrganizationByokUser } from '../../desktop/src/main/model-access/organizationManaged.js';
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostSshRuntime } from './ssh/runtime.js';
@@ -846,6 +848,7 @@ function adoptAuthenticatedAccount(
     const shown = profile ?? (previous?.id === user.id ? previous : user);
     accountUser = { ...user, name: shown.name, avatar: shown.avatar };
     account = { authenticated: true, realm };
+    refreshByokOwner();
   }, source);
 }
 
@@ -1198,6 +1201,14 @@ let remoteProviderAccessStore: ReturnType<typeof createRemoteProviderAccessStore
 let hostUsageService: HostUsageService | null = null;
 let disposeHostUsageRuntime: (() => void) | null = null;
 let offClaudeSessionRouteChange: (() => void) | null = null;
+let byokProjection: ReturnType<typeof createByokProjection> | null = null;
+function refreshByokOwner() {
+  const user = account.authenticated ? accountUser : null;
+  const owner = getActiveDataOwnerPushStamp();
+  if (user && user.id === owner.dataOwnerId && isExternalOrganizationByokUser(user)) {
+    byokProjection?.setOwner(user.id, account.realm, user.orgId, owner.ownerGeneration);
+  } else byokProjection?.setOwner(null, null, null, owner.ownerGeneration);
+}
 let modelAccess: ReturnType<typeof createHostModelAccess> | null = null;
 const currentGateway = () => modelAccess?.gateway.credential && modelAccess.gateway.endpoint ? modelAccess.gateway : null;
 
@@ -1341,6 +1352,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         return work();
       }),
   });
+  byokProjection = createByokProjection(ownerId, credentials);
+  refreshByokOwner();
   const providerSecrets = providerConfig.builtinStore;
   modelAccess = createHostModelAccess({ ownerId, region: (account.realm ?? resolveHostRegion()) as 'cn' | 'global',
     readKey: () => providerSecrets.get('xd'),
@@ -3198,6 +3211,7 @@ const hostAssemblyContext = createHostAssemblyContext({
       return JSON.stringify([activeOwnerScopeKey(), account.realm ?? resolveHostRegion(), user.id, user.orgId]);
     },
   },
+  byok: () => { refreshByokOwner(); return byokProjection; },
   providerCatalog: {
     listPresets: () => getActiveCatalog().presets ?? [],
     getModelRegistry: () => getActiveCatalog().modelRegistry,
@@ -4236,6 +4250,8 @@ async function disposeOwnerRuntime(): Promise<void> {
     providerConfig = null;
     agentAuth = null;
     modelAccess = null;
+    byokProjection?.setOwner(null, null, null, 0);
+    byokProjection = null;
     availabilityPolicy = null;
     remoteProviderAccessStore = null;
     hostUsageService = null;

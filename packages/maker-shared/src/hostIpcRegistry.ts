@@ -57,6 +57,7 @@ import { OWNER_LOCATION_RESETS_IPC } from './hostIpcEntries/ownerLocationResets.
 import { PLUGIN_AUTHOR_IPC } from './hostIpcEntries/pluginAuthor.js';
 import { PLUGIN_MARKET_IPC } from './hostIpcEntries/pluginMarket.js';
 import { PROFILE_IPC } from './hostIpcEntries/profile.js';
+import { MODEL_ACCESS_BYOK_IPC } from './hostIpcEntries/modelAccessByok.js';
 import { PROVIDER_CATALOG_IPC } from './hostIpcEntries/providerCatalog.js';
 import { PROVIDER_CUSTOM_IPC } from './hostIpcEntries/providerCustom.js';
 import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
@@ -260,6 +261,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'plugin-author': PLUGIN_AUTHOR_IPC,
   'plugin-market': PLUGIN_MARKET_IPC,
   'profile': PROFILE_IPC,
+  'model-access-byok': MODEL_ACCESS_BYOK_IPC,
   'provider-catalog': PROVIDER_CATALOG_IPC,
   'provider-custom': PROVIDER_CUSTOM_IPC,
   'remote-ssh': REMOTE_SSH_IPC,

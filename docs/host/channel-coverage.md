@@ -1349,8 +1349,8 @@
 | `menubar:get-state` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 2 | `menubar/ipc.ts` |
 | `menubar:set-device-icon-prefs` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `menubar/deviceIconsIpc.ts` |
 | `menubar:set-enabled` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `menubar/ipc.ts` |
-| `model-access:byok-retry` | invoke | A（供应商与模型） | — | 0 | `model-access/byokIpc.ts` |
-| `model-access:byok-status` | invoke | A（供应商与模型） | — | 0 | `model-access/byokIpc.ts` |
+| `model-access:byok-retry` | invoke | contract | — | 0 | `model-access/byokIpc.ts` 等 2 个文件 |
+| `model-access:byok-status` | invoke | contract | — | 0 | `model-access/byokIpc.ts` 等 2 个文件 |
 | `model-access:get-status` | invoke | contract | — | 10 | `model-access/index.ts` |
 | `model-access:retry` | invoke | contract | — | 0 | `model-access/index.ts` |
 | `model-access:rotate` | invoke | A（供应商与模型） | — | 0 | `model-access/index.ts` |
