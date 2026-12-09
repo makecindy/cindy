@@ -59,7 +59,8 @@
   // panel.systemButtons(可选):历史字段,保留兼容、当前不生效(右侧栏页签的
   // 关闭 / 最大化 / 弹出按钮由主机统一提供);position:"tab" 时声明本字段拒装
   // 一级主视图是独立能力，见 §4.20。使用时直接声明：
-  // "mainView": { "title": "工作台", "icon": "puzzle", "navIcon": "assets/nav.svg", "html": "main-view.html" }
+  // "mainView": { "title": "工作台", "icon": "puzzle", "html": "main-view.html" }
+  // 自定义导航图标时，可在 mainView 中另加 "navIcon": "assets/nav.svg"，并保留 icon 作为后备。SVG 规范见 §4.20。
   // 跟对话的任务页(§4.22):页签存在每个任务自己的右侧栏里,随任务切换
   // "taskView": { "title": "模拟器", "html": "task.html" }
   // 可选 "open": "page"(缺省,撑满内容区)/ "sidebar"(作为页签进聊天区某一边,配 "side":
