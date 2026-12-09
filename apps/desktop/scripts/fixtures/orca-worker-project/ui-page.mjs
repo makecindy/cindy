@@ -97,7 +97,7 @@ export default {
         name: await ui.t('newChat.branchChip.label'),
         exact: true,
       });
-      assert.equal(await sourceBranch.textContent(), 'main');
+      assert.equal(await sourceBranch.getByTestId('create-agent-branch-name').textContent(), 'main');
       await ui.capture('same-repo-source-branch');
       await page.getByRole('button', { name: 'cindy', exact: true }).click();
       await page.getByRole('button', { name: 'cindy /projects/cindy', exact: true }).click();
@@ -170,7 +170,7 @@ export default {
           name: await ui.t('newChat.branchChip.label'),
           exact: true,
         });
-        assert.equal(await branchButton.textContent(), 'main');
+        assert.equal(await branchButton.getByTestId('create-agent-branch-name').textContent(), 'main');
         await ui.capture('detached-pick-branch');
       } else await page.keyboard.press('Escape');
     }
@@ -207,7 +207,7 @@ export default {
       name: await ui.t('newChat.branchChip.label'),
       exact: true,
     });
-    assert.equal(await rememberedBranch.textContent(), 'release/v2');
+    assert.equal(await rememberedBranch.getByTestId('create-agent-branch-name').textContent(), 'release/v2');
     await ui.capture('remembered-source-branch');
   },
 };
