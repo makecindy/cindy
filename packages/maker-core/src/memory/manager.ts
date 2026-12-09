@@ -69,7 +69,7 @@ interface PooledEntry {
 
 const MEMORY_SUBDIR = 'maker-memory';
 const USER_MEMORY_SUBDIR = 'user-memory';
-const SUBSCOPE_MERGE_RECEIPT = '.cindy-memory-merged-v1.json';
+export const SUBSCOPE_MERGE_RECEIPT = '.cindy-memory-merged-v1.json';
 const FTS_DB_FILENAME = 'fts.db';
 export const MEMORY_STORAGE_MIGRATION_RECEIPT = '.cindy-memory-migration-v1.json';
 const STORAGE_MIGRATION_RECEIPT = MEMORY_STORAGE_MIGRATION_RECEIPT;

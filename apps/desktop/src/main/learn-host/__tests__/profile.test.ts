@@ -88,24 +88,46 @@ describe('collectUserProfile', () => {
   it('uses current preferences and only the originating project context after edits and deletions', async () => {
     const owner = path.join(TEST_ROOT, 'userData', 'owners', 'test-owner');
     const project = path.join(TEST_ROOT, 'project');
-    const { memoryScopeDirName, resolveMemoryScopeKey } = await import('@cindy/maker-core');
+    const { memoryScopeDirName, resolveMemoryScopeKey, SUBSCOPE_MERGE_RECEIPT, buildMemoryScopeKey } = await import('@cindy/maker-core');
     const projectRoot = path.join(owner, 'maker-memory', memoryScopeDirName(await resolveMemoryScopeKey(project)));
     const account = path.join(owner, 'user-memory');
     await fs.promises.mkdir(projectRoot, { recursive: true });
     await fs.promises.mkdir(account, { recursive: true });
-    await fs.promises.writeFile(path.join(projectRoot, 'user_tone.md'), 'stale preference');
+    await fs.promises.writeFile(path.join(projectRoot, 'user_tone.md'), 'project-only preference');
     await fs.promises.writeFile(path.join(projectRoot, 'project_rule.md'), 'origin rule');
     const pref = path.join(account, 'feedback_tone.md');
     await fs.promises.writeFile(pref, 'updated preference');
     const current = await collectUserProfile(project);
     expect(current.block).toContain('origin rule');
     expect(current.block).toContain('updated preference');
-    expect(current.block).not.toContain('stale preference');
+    expect(current.block).toContain('project-only preference');
     await fs.promises.unlink(pref);
     const after = await collectUserProfile(project);
     expect(after.block).toContain('origin rule');
-    expect(after.block).not.toContain('preference');
+    expect(after.block).not.toContain('updated preference');
+    expect(after.block).toContain('project-only preference');
+    expect((await collectUserProfile(buildMemoryScopeKey(project, 'remote'))).used).toBe(false);
+    await fs.promises.writeFile(path.join(projectRoot, SUBSCOPE_MERGE_RECEIPT), '{}');
+    expect((await collectUserProfile(project)).used).toBe(false);
     expect((await collectUserProfile(null)).used).toBe(false);
+  });
+
+  it('ignores linked account entries while reading neighboring regular entries', async () => {
+    const owner = path.join(TEST_ROOT, 'userData', 'owners', 'test-owner');
+    const account = path.join(owner, 'user-memory');
+    await fs.promises.mkdir(account, { recursive: true });
+    const fixture = path.join(owner, 'fixture.md');
+    await fs.promises.writeFile(fixture, 'linked fixture');
+    try {
+      await fs.promises.symlink(fixture, path.join(account, 'user_link.md'), 'file');
+    } catch (error) {
+      if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+      await fs.promises.symlink(owner, path.join(account, 'user_link.md'), 'junction');
+    }
+    await fs.promises.writeFile(path.join(account, 'user_regular.md'), 'regular fixture');
+    const profile = await collectUserProfile(null);
+    expect(profile.block).toContain('regular fixture');
+    expect(profile.block).not.toContain('linked fixture');
   });
 
   it('redacts shard frontmatter titles before building the prompt block', async () => {

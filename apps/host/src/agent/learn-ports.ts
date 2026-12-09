@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { Effort, Maker } from '@cindy/maker-core';
+import { buildMemoryScopeKey, type Effort, type Maker } from '@cindy/maker-core';
 import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import type { LearnControllerDeps } from '../../../desktop/src/main/learn-host/controllerCore.js';
 import {
@@ -151,7 +151,8 @@ export function createLearnPorts(
     }),
     async getSessionWorkdir(id) {
       scope.assertRead();
-      return (await maker.getSessionMeta(id))?.workDir ?? null;
+      const meta = await maker.getSessionMeta(id);
+      return meta?.workDir ? buildMemoryScopeKey(meta.workDir, meta.remoteHostId) : null;
     },
     async getConversationBlock(id) {
       scope.assertRead();
