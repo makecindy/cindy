@@ -186,10 +186,6 @@ describe('project aliases follow the Provider sessions subscription lifetime', (
   });
 });
 
-// Unit: the Provider's AppState listener is what tells the plugin-engine catalogue that the app
-// really left. iOS resumes report `background → inactive → active`; comparing only the previous
-// event dropped the departure at `inactive`, so the catalogue kept trusting its pre-gap list
-// and a recovered engine still read as unavailable.
 it('asks the plugin-engine catalogue for a re-read after an iOS background → inactive → active resume', async () => {
   act(() => { setCachedPluginEngines('resume-device', [], true); });
   expect(hasSettledPluginEngineCatalogue('resume-device')).toBe(true);
@@ -201,7 +197,6 @@ it('asks the plugin-engine catalogue for a re-read after an iOS background → i
   expect(hasSettledPluginEngineCatalogue('resume-device')).toBe(false);
 });
 
-// Settled reads matter: the existing in-flight test hides redundant requests behind coalescing.
 it('does not reread settled aliases when 20 conversation owners reuse an acknowledged sessions stream', async () => {
   await act(async () => context.subscribe('home', 'host', ['sessions']));
   await act(async () => aliasReads[0]('Current project'));
