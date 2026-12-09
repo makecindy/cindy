@@ -785,6 +785,11 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     expect(paused).toContain('fill="#3b82f6"');
     expect(manager.list()[0].navIconStaticDataUrl).toBe(animated.navIconStaticDataUrl);
     expect(fs.readFileSync(svgFile, 'utf8')).toBe(motion);
+    const dynamic = motion.replace('pulse 1s', 'pulse var(--d)').replace('@keyframes pulse', ':root{--d:1s}@keyframes pulse');
+    fs.writeFileSync(svgFile, dynamic);
+    const variableMotion = manager.list()[0];
+    expect(decode(variableMotion.navIconStaticDataUrl!)).not.toContain('@keyframes');
+    expect(decode(variableMotion.navIconDataUrl!)).toContain('@keyframes pulse');
     fs.writeFileSync(svgFile, '<svg/>');
     expect(manager.list()[0]).not.toHaveProperty('navIconDataUrl');
     expect(manager.list()[0]).not.toHaveProperty('navIconStaticDataUrl');

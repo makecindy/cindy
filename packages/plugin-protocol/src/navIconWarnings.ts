@@ -135,7 +135,7 @@ function measure(value: string, scheme: Scheme) {
   return ratio < 3 && Number.isFinite(ratio) ? ratio : undefined;
 }
 
-export function navIconWarnings(elements: Element[], file: string, changes: Set<string>) {
+export function navIconWarnings(elements: Element[], file: string, changes: Set<string>, mayMaterializeStopPaint: boolean) {
   const { hasDark, rules } = readRules(elements);
   const findings = new Map<string, Finding>();
   for (const scheme of ['light', 'dark'] as const) {
@@ -177,7 +177,7 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
       inherited.set(el, computed);
       const skip = !!hidden.get(parent) || unpainted.has(el.tagName.toLowerCase()) || isZero(computed.get('opacity')?.value);
       hidden.set(el, skip);
-      if (el.tagName === 'stop' && scheme === 'light' && defaultStopPaint && !style) {
+      if (mayMaterializeStopPaint && el.tagName === 'stop' && scheme === 'light' && defaultStopPaint && !style) {
         const paint = computed.get('stop-color')!.value;
         if (el.getAttribute('stop-color') !== paint) {
           el.setAttribute('stop-color', paint);

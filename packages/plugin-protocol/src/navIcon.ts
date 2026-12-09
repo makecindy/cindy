@@ -197,12 +197,15 @@ export function sanitizeNavIcon(input: string, file = 'mainView.navIcon'): NavIc
         ? '检测到嵌入的位图（<image>）。导航图标只支持矢量图形，请在设计软件中把图标导出为矢量 SVG，不要嵌入 PNG 或 JPG'
         : '清洗后没有图形，请添加路径或形状' };
     }
-    const hasStylesheet = elements.some(el => el.tagName === 'style');
-    for (const el of elements) if (el.tagName === 'stop') moveStopStyle(el, changes, hasStylesheet);
+    const stylesheets = elements.filter(el => el.tagName === 'style');
+    const mayMaterializeStopPaint = !stylesheets.some(el => (el.textContent ?? '').includes('['));
+    if (mayMaterializeStopPaint) {
+      for (const el of elements) if (el.tagName === 'stop') moveStopStyle(el, changes, stylesheets.length > 0);
+    }
     const serializer = new XMLSerializer();
     const oversize = { ok: false, code: 'NAV_ICON_TOO_LARGE', reason: '清洗后的 SVG 仍超过 6144 字节，请精简路径' } as const;
     if (Buffer.byteLength(serializer.serializeToString(root)) > 6144) return oversize;
-    const warnings = navIconWarnings(elements, file, changes);
+    const warnings = navIconWarnings(elements, file, changes, mayMaterializeStopPaint);
     const svg = serializer.serializeToString(root);
     if (Buffer.byteLength(svg) > 6144) return oversize;
     return { ok: true, svg, changes: [...changes], warnings };

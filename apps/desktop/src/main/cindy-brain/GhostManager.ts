@@ -3650,9 +3650,8 @@ export class GhostManager {
       const dataUrl = (svg: string) => 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
       if (result.ok) {
         icons.navIconDataUrl = dataUrl(result.svg);
-        if (result.warnings.some(warning => warning.code === 'NAV_ICON_ANIMATION')) {
-          icons.navIconStaticDataUrl = dataUrl(staticNavIconSvg(result.svg));
-        }
+        const paused = staticNavIconSvg(result.svg, result.warnings.some(warning => warning.code === 'NAV_ICON_ANIMATION'));
+        if (paused) icons.navIconStaticDataUrl = dataUrl(paused);
       }
       if (!result.ok) this.options.log?.warn('ghost navigation icon skipped', { id: manifest.id, code: result.code });
       this.navIcons.delete(target);
