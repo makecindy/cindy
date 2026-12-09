@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -16,6 +16,8 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { ownerScopedUserDataPath, commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
+import { configureSidebarSettingsPlatform, loadSidebarSettingsSnapshot } from '../../../desktop/src/main/sidebarSettingsStoreCore.js';
 import { createUserSession } from '../../../desktop/src/main/localDb/ipc/createUserSession.js';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.js';
 import { buildDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
@@ -80,7 +82,7 @@ async function fixture(t: TestContext) {
   const create = (extra = {}) => bindings['maker:create-session']([{ ...input, ...extra }], caller);
   const read = (instance?: string) => bindings['maker:persist-turn-error-deferred'](['task', { errorInstanceId: instance }]);
   const resolveKind = (directory: string) => bindings['maker:resolve-session-workspace-kind']([directory]);
-  return { state, controller, live, receipts, owner, ports, input, db, create, read, resolveKind };
+  return { profile, state, controller, live, receipts, owner, ports, input, db, create, read, resolveKind };
 }
 
 test('Host create retries the committed row after engine failure and reply loss', async t => {
@@ -250,4 +252,43 @@ test('Host deferred error reads only the matching producer after the durable wri
   assert.equal(writes, 2);
   f.live.delete('task');
   assert.equal(f.read(second), null);
+});
+
+test('Host workspace classification preserves the sidebar files for Desktop legacy migration', async t => {
+  const f = await fixture(t);
+  const root = path.join(f.profile, 'project');
+  mkdirSync(root);
+  await f.db.drizzle.insert(recentWorkdirs).values({ path: root, lastUsedAt: Date.now() });
+  const key = `local:${root.split(path.sep).join('/')}`;
+  const contents = Buffer.from(JSON.stringify({ hiddenProjectKeys: [key] }, null, 2) + '\n');
+  const legacy = path.join(f.profile, 'sidebar-settings.json');
+  const scoped = ownerScopedUserDataPath('sidebar-settings.json');
+  writeFileSync(legacy, contents);
+  assert.equal(await f.resolveKind(path.join(f.profile, 'unregistered')), 'dialogue');
+  const error = await f.resolveKind(root).then(() => null, (reason: Error & { code?: string }) => reason);
+  assert.equal(existsSync(scoped), false);
+  assert.deepEqual(readFileSync(legacy), contents);
+  assert.equal(error?.code, 'PRECONDITION_FAILED');
+  let desktop = true;
+  configureSidebarSettingsPlatform({
+    legacyRoot: () => desktop ? f.profile : null, hasExclusiveSharedLegacyUserDataAccess: () => desktop,
+    isLegacyOwnerNamespaceClaimOwnedBy: owner => desktop && owner === f.owner.dataOwnerId,
+    isLegacyOwnerNamespaceClaimedByOtherOwner: () => false, broadcast() {}, refreshInputDeviceTaskSlots: async () => {},
+  });
+  t.after(() => { desktop = false; });
+  assert.deepEqual(loadSidebarSettingsSnapshot().hiddenProjectKeys, [key]);
+  desktop = false;
+  assert.equal(await f.resolveKind(root), 'dialogue');
+  assert.deepEqual(readFileSync(scoped), contents);
+  assert.deepEqual(readFileSync(legacy), contents);
+});
+
+test('Host workspace classification uses empty local sidebar state without creating a file', async t => {
+  const f = await fixture(t);
+  const local = commitVolatileAppSession('local');
+  setCurrentDbClient(f.db, local.dataOwnerId!);
+  await f.db.drizzle.insert(recentWorkdirs).values({ path: f.profile, lastUsedAt: Date.now() });
+  const scoped = ownerScopedUserDataPath('sidebar-settings.json');
+  assert.equal(await f.resolveKind(f.profile), 'project');
+  assert.equal(existsSync(scoped), false);
 });

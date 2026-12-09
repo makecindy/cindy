@@ -3,7 +3,7 @@ import { eq, or } from 'drizzle-orm';
 import { sessions as sessionTable } from '../../../desktop/src/main/localDb/schema.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { expandLocalHomeWorkingDir } from '../../../desktop/src/main/device-link/remote-workdir-guard.js';
-import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
+import { readNewTaskWorkspaceKind } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createHostRuntimeSession, type HostRuntimeSessionCreatePorts } from '../agent/create-runtime-session.js';
@@ -74,7 +74,7 @@ export const makerSessionLifecycleFamily = {
     },
     'maker:resolve-session-workspace-kind': async ([directory]) => {
       const workingDir = normalizeWorkingDirForStorage(expandLocalHomeWorkingDir(directory as string));
-      return (await projectForNewTask(workingDir ?? undefined)).workspaceKind;
+      return readNewTaskWorkspaceKind(workingDir ?? '');
     },
     'maker:persist-turn-error-deferred': ([id, error]) =>
       ctx.readHostErrorBinding(id as string, (error as { errorInstanceId?: unknown } | null)?.errorInstanceId) ?? null,
