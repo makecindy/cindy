@@ -194,12 +194,19 @@ async function runDesktopTest() {
         throw error;
       }
     }, undefined, { timeout: 60_000, polling: 200 });
-    const configured = await page.evaluate(({ model, origin, provider }) => window.electronAPI.maker.createCustomProvider({
-      id: provider, name: 'Companion UI Fixture', auth: { method: 'apiKey' },
-      runtimes: { codex: { baseUrl: origin + '/v1', wireProtocol: 'openai-responses',
-        models: [{ id: 'companion-fixture-model', name: model, contextWindow: 32768, maxOutput: 1024, defaultEnabled: true }] } },
-    }, { codex: 'fixture-only' }), { model, origin, provider });
-    assert.equal(configured.ok, true);
+    const configured = await page.waitForFunction(async ({ model, origin, provider }) => {
+      try {
+        return await window.electronAPI.maker.createCustomProvider({
+          id: provider, name: 'Companion UI Fixture', auth: { method: 'apiKey' },
+          runtimes: { codex: { baseUrl: origin + '/v1', wireProtocol: 'openai-responses',
+            models: [{ id: 'companion-fixture-model', name: model, contextWindow: 32768, maxOutput: 1024, defaultEnabled: true }] } },
+        }, { codex: 'fixture-only' });
+      } catch (error) {
+        if (String(error).includes("No handler registered for 'maker:provider:custom:create'")) return false;
+        throw error;
+      }
+    }, { model, origin, provider }, { timeout: 30_000, polling: 250 });
+    assert.equal((await configured.jsonValue()).ok, true);
     console.log('PASS: Desktop uses the same authorized owner and loopback model');
 
     stage = 'choose model';
