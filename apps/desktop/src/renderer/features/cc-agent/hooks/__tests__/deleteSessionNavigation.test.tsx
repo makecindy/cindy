@@ -1,16 +1,25 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, Outlet, RouterProvider } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MenuButton } from '@/components/title-bar/MenuButton';
 import { useSessionLifecycleActions } from '../useSessionLifecycleActions';
+import { CCAgentIndexRedirect } from '../../CCAgentIndexRedirect';
+import { useDeletedSessionExit } from '../../lib/sessionRemovalNavigation';
 import { setStatus } from '@/lib/sessionService';
 import type { Session } from '@/lib/ccAgent.types';
 
-const { patchLocal } = vi.hoisted(() => ({ patchLocal: vi.fn() }));
+const { patchLocal, sessions } = vi.hoisted(() => ({
+  patchLocal: vi.fn(),
+  sessions: [
+    { id: 'first', status: 'active' },
+    { id: 'second', status: 'active' },
+    { id: 'neighbor', status: 'active' },
+  ],
+}));
 vi.mock('@/lib/sessionService', () => ({ setStatus: vi.fn() }));
-vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ patchLocal }) }));
+vi.mock('@/hooks/useCCSessions', () => ({ useCCSessions: () => ({ patchLocal, sessions }) }));
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: { closeSessionQuery: vi.fn(), purgeSession: vi.fn() },
 }));
@@ -24,6 +33,99 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
+});
+
+it.each([
+  ['index loading', '/cc-agent/neighbor'],
+  ['index destination loading', '/cc-agent/neighbor'],
+  ['index destination open', '/cc-agent/neighbor'],
+  ['a second deletion push', '/cc-agent/neighbor'],
+  ['Settings loading', '/settings'],
+  ['Settings open', '/settings'],
+  ['Back from Settings', '/cc-agent/first'],
+] as const)('deletion push before the receipt, with %s', async (visit, expectedRoute) => {
+  const write = Promise.withResolvers<Session>();
+  const page = Promise.withResolvers<void>();
+  const previousSessions = [...sessions];
+  vi.mocked(setStatus).mockReturnValueOnce(write.promise);
+  vi.stubGlobal('electronAPI', { cleanupSessionImages: vi.fn(async () => {}) });
+
+  function Task() {
+    const { runSessionAction } = useSessionLifecycleActions();
+    const exitDeletedSession = useDeletedSessionExit();
+    return (
+      <>
+        <button onClick={() => void runSessionAction('active', 'delete', {
+          activeSessionId: 'active',
+          statusWriteTarget: { kind: 'local' },
+          deleteRedirectRoute: '/cc-agent/neighbor',
+        })}>Delete active</button>
+        <button onClick={exitDeletedSession}>Deliver deletion push</button>
+      </>
+    );
+  }
+
+  function FirstTask() {
+    const exitDeletedSession = useDeletedSessionExit();
+    return <button onClick={() => {
+      sessions.shift();
+      exitDeletedSession();
+    }}>Deliver next deletion push</button>;
+  }
+
+  const router = createMemoryRouter([
+    { path: '/cc-agent/active', element: <Task /> },
+    { path: '/cc-agent', lazy: async () => {
+      if (visit === 'index loading') await page.promise;
+      return { Component: CCAgentIndexRedirect };
+    } },
+    { path: '/cc-agent/first', lazy: async () => {
+      if (visit === 'index destination loading') await page.promise;
+      return { Component: FirstTask };
+    } },
+    { path: '/cc-agent/second', element: <p>Second task</p> },
+    { path: '/cc-agent/neighbor', element: <p>Neighbor</p> },
+    { path: '/settings', lazy: async () => {
+      if (visit === 'Settings loading') await page.promise;
+      return { Component: () => <h1>Settings</h1> };
+    } },
+  ], { initialEntries: ['/cc-agent/active'] });
+
+  try {
+    render(<RouterProvider router={router} />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Delete active' }));
+    await user.click(screen.getByRole('button', { name: 'Deliver deletion push' }));
+    if (visit === 'index loading' || visit === 'index destination loading') {
+      await waitFor(() => expect(router.state.navigation.location?.pathname).toBe(
+        visit === 'index loading' ? '/cc-agent' : '/cc-agent/first',
+      ));
+    } else {
+      await screen.findByRole('button', { name: 'Deliver next deletion push' });
+      expect(router.state.location.pathname).toBe('/cc-agent/first');
+    }
+
+    if (visit === 'a second deletion push') {
+      await user.click(screen.getByRole('button', { name: 'Deliver next deletion push' }));
+      await screen.findByText('Second task');
+      expect(router.state.location.pathname).toBe('/cc-agent/second');
+    } else if (visit === 'Settings loading') {
+      await act(async () => { void router.navigate('/settings'); });
+      expect(router.state.navigation.location?.pathname).toBe('/settings');
+    } else if (visit === 'Settings open' || visit === 'Back from Settings') {
+      await act(() => router.navigate('/settings'));
+      if (visit === 'Back from Settings') await act(() => router.navigate(-1));
+    }
+
+    const deleted = { id: 'active', status: 'deleted' } as Session;
+    await act(async () => write.resolve(deleted));
+    expect(patchLocal).toHaveBeenCalledExactlyOnceWith('active', deleted);
+    await act(async () => page.resolve());
+    await waitFor(() => expect(router.state.location.pathname).toBe(expectedRoute));
+  } finally {
+    sessions.splice(0, sessions.length, ...previousSessions);
+    router.dispose();
+  }
 });
 
 it.each(['loading', 'open'] as const)(

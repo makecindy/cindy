@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { StrictMode } from 'react';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render as renderView, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { CCAgentIndexRedirect } from '../CCAgentIndexRedirect';
@@ -16,7 +17,10 @@ const state = vi.hoisted(() => ({
 vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: () => ({ sessions: state.sessions, isLoading: state.isLoading }),
 }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => state.navigate }));
+vi.mock('react-router-dom', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-router-dom')>(),
+  useNavigate: () => state.navigate,
+}));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/lib/makerTransport', () => ({
   getSessionFor: vi.fn(),
@@ -40,6 +44,10 @@ beforeEach(() => {
 
 function task(id: string, extra: Partial<Session> = {}): Session {
   return { id, status: 'active', source: 'desktop', ...extra } as Session;
+}
+
+function render(element: React.ReactElement) {
+  return renderView(element, { wrapper: MemoryRouter });
 }
 
 function deferred<T>() {

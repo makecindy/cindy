@@ -1,14 +1,40 @@
 import { useCallback, useContext } from 'react';
-import { matchPath, UNSAFE_DataRouterContext, UNSAFE_LocationContext } from 'react-router-dom';
+import {
+  matchPath, UNSAFE_DataRouterContext, UNSAFE_LocationContext, useLocation, useNavigate,
+} from 'react-router-dom';
+
+export function useSessionRemovalOriginKey(): string | undefined {
+  const visit = useContext(UNSAFE_LocationContext);
+  const key = visit?.navigationType === 'REPLACE' ? visit.location.state?.sessionRemovalOriginKey : undefined;
+  return typeof key === 'string' ? key : undefined;
+}
+
+export function useDeletedSessionExit() {
+  const navigate = useNavigate();
+  const { key } = useLocation();
+  const origin = useSessionRemovalOriginKey() ?? key;
+  const canRedirect = useCanRedirectAfterDelete();
+  return useCallback(() => {
+    if (canRedirect()) {
+      navigate('/cc-agent', { replace: true, state: { sessionRemovalOriginKey: origin } });
+    }
+  }, [canRedirect, origin, navigate]);
+}
 
 export function useCanRedirectAfterDelete() {
   const router = useContext(UNSAFE_DataRouterContext)?.router;
   const originKey = useContext(UNSAFE_LocationContext)?.location.key;
   const origin = router ? originKey : window.location.hash;
+  const removalOrigin = useSessionRemovalOriginKey() ?? origin;
   return useCallback(() => {
     if (!router) return window.location.hash === origin;
-    return router.state.location.key === origin && router.state.navigation.state === 'idle';
-  }, [router, origin]);
+    const { location, navigation, historyAction } = router.state;
+    const atOrigin = location.key === origin ||
+      (historyAction === 'REPLACE' && location.state?.sessionRemovalOriginKey === removalOrigin);
+    return atOrigin && (
+      navigation.state === 'idle' || navigation.location?.state?.sessionRemovalOriginKey === removalOrigin
+    );
+  }, [router, origin, removalOrigin]);
 }
 
 export function isSessionRemovalRouteCurrent(sessionId: string): boolean {

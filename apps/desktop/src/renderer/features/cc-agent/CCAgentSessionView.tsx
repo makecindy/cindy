@@ -326,6 +326,7 @@ import { RemoteSessionBanner } from './RemoteSessionBanner';
 import { AuxiliaryModelHealthBanner } from './AuxiliaryModelHealthBanner';
 import { WorkingDirectoryTip } from './WorkingDirectoryTip';
 import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
+import { useDeletedSessionExit } from './lib/sessionRemovalNavigation';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
 import {
   commandsForHelpCard,
@@ -1441,6 +1442,7 @@ function CCAgentSessionContent({
     return unsub;
   }, [sessionId]);
 
+  const exitDeletedSession = useDeletedSessionExit();
   useEffect(() => {
     if (!sessionId) return;
     if (session?.status === 'deleted') {
@@ -1450,9 +1452,9 @@ function CCAgentSessionContent({
         log.info('deleted session navigation ignored by embedded sidebar view', { sessionId });
         return;
       }
-      navigate('/cc-agent', { replace: true });
+      exitDeletedSession();
     }
-  }, [session?.status, sessionId, navigate, ownsWindowRoute]);
+  }, [session?.status, sessionId, exitDeletedSession, ownsWindowRoute]);
   const vendorAuthGate = useVendorAuthGate();
   const { confirm: confirmRebalance } = useConfirmDialog();
   const [workerRouteChecked, setWorkerRouteChecked] = useState<string | null>(null);
