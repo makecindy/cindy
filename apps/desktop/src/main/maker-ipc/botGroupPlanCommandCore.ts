@@ -124,12 +124,12 @@ export function createPlanCommandGate(expected: Readonly<Record<Channel, string>
   let connection: Connection | undefined;
   const unknown = (operationId: string): Outcome => ({ operationId, status: 'RESULT_UNKNOWN' });
 
-  async function execute(c: Connection, command: Command, scope: PlanCommandScope): Promise<Outcome> {
+  async function execute(
+    command: Command, admitted: () => boolean, cleanup: ReturnType<typeof capturePlanSource>,
+  ): Promise<Outcome> {
     const { groupId, planId, operationId, expectedRevision } = command;
-    const admitted = () => connection === c && c.ready && c.current() && scope.writable();
     const check = () => { if (!admitted()) throw new Error('PRECONDITION_FAILED'); };
     check();
-    const cleanup = capturePlanSource(ports.cleanup(groupId), admitted, planId);
     const plan = await ports.read(groupId, planId);
     check();
     if (!plan || plan.id !== planId) throw new Error('PLAN_CLOSED');
@@ -197,7 +197,9 @@ export function createPlanCommandGate(expected: Readonly<Record<Channel, string>
         return deliver(known);
       }
       if (c.attempts.size >= MAX_ATTACHMENT_ATTEMPTS) throw new Error('Plan command attachment requires renewal');
-      const result = Promise.resolve().then(() => execute(c, command, scope));
+      const admitted = () => connection === c && c.ready && c.current() && scope.writable();
+      const cleanup = capturePlanSource(ports.cleanup(command.groupId), admitted, command.planId);
+      const result = Promise.resolve().then(() => execute(command, admitted, cleanup));
       const attempt = { key: signature, scope, result };
       c.attempts.set(command.operationId, attempt);
       return deliver(attempt);

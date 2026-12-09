@@ -220,6 +220,36 @@ test('only the confirmed source is cleaned, without consuming a later cancellati
   }
 });
 
+test('first admission pins the planner before a queued same-id rebuild', async () => {
+  for (const replace of [false, true]) {
+    const f = fixture();
+    f.enable();
+    const room = f.state.planning;
+    const next = source(), entry = {};
+    const command = f.click({ action: 'remove', position: 0 });
+    const queued = Promise.resolve().then(() => {
+      if (replace) {
+        room.active = next;
+        room.cancellations.set(sourceId, entry);
+      }
+    });
+    const receipt = f.gate.invoke(planChannels.edit, command);
+    assert.equal(room.active, f.original);
+    assert.equal(f.state.reads, 0);
+    await queued;
+    const duplicate = f.gate.invoke(planChannels.edit, command);
+    const expected = { operationId: command.operationId, status: 'committed' };
+    assert.deepEqual(await Promise.all([receipt, duplicate]), [expected, expected]);
+    assert.deepEqual(f.state.accepted, [command.operationId]);
+    assert.equal(f.state.sent.length, 1);
+    assert.deepEqual(f.state.cancelled, replace ? [] : [sourceId]);
+    assert.equal(f.original.controller.signal.aborted, !replace);
+    assert.equal(next.controller.signal.aborted, false);
+    assert.equal(room.active, replace ? next : undefined);
+    assert.equal(room.cancellations.get(sourceId), replace ? entry : undefined);
+  }
+});
+
 test('an edit cleans only the planner and entry observed before the read and authorization', { timeout: 5000 }, async () => {
   for (const boundary of ['authorize', 'read'] as const) {
     for (const change of ['none', 'rebuild', 'controller', 'entry']) {
