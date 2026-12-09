@@ -3458,7 +3458,8 @@ async function handleFrame(client: PeerLinks, env: Envelope): Promise<void> {
       if (!src || !env.id) return;
       wakePeerPushStages(src);
       const payload = env.payload as InvokePayload | undefined;
-      if (payload && isViewPackageBlockRequest(payload.channel, payload.args))
+      if (payload && (isViewPackageBlockRequest(payload.channel, payload.args) ||
+        (isMcpAppPackageInvoke(payload.channel, payload.args) && !canAcknowledgeViewPackage(client, src))))
         await handleViewPackageBlock(client, src, env.id, payload);
       else await handleInvoke(client, src, env.id, payload);
       return;
@@ -3690,21 +3691,23 @@ function packageSendPressured(client: PeerLinks, src: string): boolean {
   return false;
 }
 
+function canAcknowledgeViewPackage(client: PeerLinks, src: string): boolean {
+  return !!client.hasPendingInvokeResult && client.hasReliableSendProgress(src);
+}
+
 async function handleViewPackageBlock(client: PeerLinks, src: string, id: string, payload: InvokePayload): Promise<void> {
   const epoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const canReply = () => activeClient === client && (remoteInvokeLinkEpoch.get(src) ?? 0) === epoch &&
     isSameAccountController(src) && readDeviceLinkSettings().remoteControlEnabled && !isControllerRevoked(src);
-  const isCurrent = () => canReply() && viewPackagesEnabled();
+  const isCurrent = () => canReply() && viewPackagesEnabled() && canAcknowledgeViewPackage(client, src);
   if (!canReply()) return;
-  if (!viewPackagesEnabled()) {
+  if (!isCurrent()) {
     sendInvokeResultSafe(client, src, id, { ok: false,
       error: { code: 'IPC_ERROR', message: 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY' } }, payload.channel, payload.args);
     return;
   }
   const key = `${src}\u0000${id}`;
   try {
-    if (!client.hasPendingInvokeResult || !client.hasReliableSendProgress(src))
-      throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'view package requires reliable transport');
     await viewPackageBlocks.enqueue({
       peer: src, requestId: id, isCurrent, isPressured: () => packageSendPressured(client, src),
       run: async signal => {
@@ -3719,10 +3722,11 @@ async function handleViewPackageBlock(client: PeerLinks, src: string, id: string
     });
   } catch (error) {
     if (!canReply()) return;
-    const code = error instanceof DeviceLinkError ? error.code : 'BACKPRESSURE';
+    const errorReply = !canAcknowledgeViewPackage(client, src)
+      ? { code: 'IPC_ERROR' as const, message: 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY' }
+      : { code: error instanceof DeviceLinkError ? error.code : 'BACKPRESSURE' as const, message: 'view package block deferred' };
     if (!client.hasPendingInvokeResult?.(src, id))
-      sendInvokeResultSafe(client, src, id, { ok: false, error: { code, message: 'view package block deferred' } },
-        payload.channel, payload.args);
+      sendInvokeResultSafe(client, src, id, { ok: false, error: errorReply }, payload.channel, payload.args);
   }
 }
 
@@ -4576,9 +4580,11 @@ function trySendInvokeResult(
     const linkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
     const isAuthorized = () => (remoteInvokeLinkEpoch.get(src) ?? 0) === linkEpoch &&
       isSameAccountController(src) && readDeviceLinkSettings().remoteControlEnabled &&
-      !isControllerRevoked(src) && !blockSignal?.aborted && packageGuard?.() === true;
+      !isControllerRevoked(src) && !blockSignal?.aborted && packageGuard?.() === true &&
+      canAcknowledgeViewPackage(client, src);
     const denied: InvokeResultPayload = { ok: false, error: {
-      code: 'IPC_ERROR', message: 'MCP_APP_VIEW_UNAVAILABLE',
+      code: 'IPC_ERROR', message: canAcknowledgeViewPackage(client, src)
+        ? 'MCP_APP_VIEW_UNAVAILABLE' : 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY',
     } };
     if (isAuthorized()) {
       if (blockSignal && packageSendPressured(client, src)) return { sent: false, result: candidate };

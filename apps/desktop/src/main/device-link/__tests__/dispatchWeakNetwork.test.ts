@@ -2627,7 +2627,7 @@ it('fences a delayed code package reply and never keeps its bytes in the complet
   const channel = 'maker:mcp-apps:v1';
   const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
   const sendInvokeResult = vi.fn<DeviceLinkClient['sendInvokeResult']>();
-  const client = { sendInvokeResult } as unknown as DeviceLinkClient;
+  const client = { sendInvokeResult, hasReliableSendProgress: () => true, hasPendingInvokeResult: () => false } as unknown as DeviceLinkClient;
   let active = true;
   const result = { ok: true as const, result: guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => active) };
   expect(__testing.sendInvokeResultSafe(client, 'phone', 'read', result, channel, args, 'read-fingerprint')).toBe(true);
@@ -2640,6 +2640,37 @@ it('fences a delayed code package reply and never keeps its bytes in the complet
   expect(guard?.revokedPayload).toMatchObject({ ok: false, error: { message: 'MCP_APP_VIEW_UNAVAILABLE' } });
   expect(__testing.sendInvokeResultSafe(client, 'phone', 'retry', result, channel, args)).toBe(true);
   expect(sendInvokeResult.mock.calls[1]?.[2]).toMatchObject({ ok: false, error: { message: 'MCP_APP_VIEW_UNAVAILABLE' } });
+});
+
+it('returns the local-only hint for reads and mount checks on a route that cannot acknowledge blocks', async () => {
+  const channel = 'maker:mcp-apps:v1';
+  const client = Object.assign(mkClient(), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: () => false,
+    hasReliableSendProgress: () => false,
+  });
+  const packageOperation = vi.fn();
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, packageOperation);
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    const frame = client.onFrame.mock.calls[0][0];
+    for (const op of ['package-read', 'package-ready']) {
+      const args = ['task', { op, viewId: 'view', ticket: 'ticket', offset: 0 }];
+      frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone', id: op, payload: { channel, args } });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(packageOperation).not.toHaveBeenCalled();
+    const rejected = { ok: false, error: { code: 'IPC_ERROR', message: 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY' } };
+    expect(client.sendInvokeResult.mock.calls).toEqual([
+      ['phone', 'package-read', rejected],
+      ['phone', 'package-ready', rejected],
+    ]);
+  } finally {
+    unwire();
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
 });
 
 it('holds the next device’s package read until the current reply is acknowledged while serving foreground calls', async () => {
