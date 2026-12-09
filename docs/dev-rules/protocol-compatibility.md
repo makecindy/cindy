@@ -136,6 +136,7 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 同账号 Device Link 开放 `maker:composer-draft:get`、`maker:composer-draft:list`、`maker:composer-draft:mutate`（超时覆盖 30s），推送事件 `maker:composer-draft:changed` 归属 `sessions` 主题；严格拒绝跨账号 scoped peer 与共享任务访客。
 - 写操作采用细粒度语义（`setText` / `addAttachment` / `removeAttachment` / `clear` / `importLegacy`）与宿主单调 `revision`：图片与 ≤ 20 MiB 非图片文件可在草稿阶段以 `remoteRef`（`oss-attachment://` 或 `peer-attachment://`）预上传并在目标电脑落盘为 `cindy-media://blobs/` 或受控 `chat-attachments/drafts/`；> 20 MiB 非图片文件留在本地直到发送。
 - 真实发送时若附件已落盘于目标电脑（Desktop 侧标记仅本地使用的 `remoteMaterializedOnTarget` 并在出站剥离，Mobile 侧直接携带目标 `cindy-media://` 或 `stagedPath`），出站跳过二次上传。旧宿主返回 `CHANNEL_NOT_ALLOWED` 时控制端静默降级为纯本地草稿持久化，不影响发送与既有协议；无新 relay frame 或数据库迁移。
+- Desktop 输入框在输入法组字期间及组字结束后的短暂落定窗口内不外传未选字的拼音等中间态：这段时间到了草稿同步时机只发组字开始前已落定的文字，正在组字的正文也不被其他设备的回包或清空覆盖；落定后按原有的保存节奏同步最终文字（选定后文字未变且无待发保存时立即补发一次），不增加 `setText` 次数；页面关闭时先于其他待发保存把组字中的正文强制落盘，避免丢稿。
 
 ## 同账号 Harness 只读状态
 

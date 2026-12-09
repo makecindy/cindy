@@ -387,6 +387,7 @@
     "networkRecoveryAutoContinue": "네트워크 복구 후 자동으로 계속",
     "networkRecoveryRemoteDeviceAutoContinue": "기기 재연결 후 자동으로 계속",
     "noRetryContent": "다시 보낼 내용이 없습니다. 오류를 지운 후 다시 입력해 주세요.",
+    "piRestoreTimeoutQueued": "Pi에서 작업을 재개하는 시간이 초과되었습니다. 메시지는 아직 전송되지 않았으며 대기열에 남아 있습니다.",
     "piImageInputUnsupported": "현재 Pi 모델에는 이미지 입력이 활성화되어 있지 않습니다. 이미지를 지원하는 모델로 전환하세요. 사용자 지정 모델이라면 제공자 설정에서 ‘이미지 입력 지원’을 켠 다음 새 Pi 작업을 시작하세요.",
     "codexResumeNotReady": "Codex에서 현재 이 작업을 재개할 수 없습니다. 잠시 후 다시 시도해 주세요.",
     "credentialSwitchWait": "다른 Codex 작업이 끝나기를 기다리는 중입니다. 끝나면 자동으로 전송합니다",

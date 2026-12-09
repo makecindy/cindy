@@ -659,3 +659,27 @@ it('shows certificate guidance on mobile for remote history and live errors', as
   expect(host.textContent).toContain(i18n.t('session.tail.certificateError'));
   expect(normalizeRemoteMessages([row(error)])[0].body).toBe(i18n.t('session.tail.certificateError'));
 });
+
+it('shows an unsent Pi restore timeout only for the recovered queue head', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const timeout = 'LAZY_CREATE_FAILED: pi rpc timeout after 60000ms: switch_session';
+  const pendingQueue = [{ clientId: 'first' }, { clientId: 'second' }];
+  const recovery = { kind: 'queue-head', clientId: 'first' };
+  const render = async (error: string, owner: unknown, queue = pendingQueue) => {
+    await act(async () => root.render(<InlineQueueSection
+      projection={{ error, recovery: owner, pendingQueue: queue, errorRetryText: 'original' } as InputProjection}
+      onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
+  };
+  await render(timeout, recovery);
+  expect(host.textContent).toContain('Pi 恢复任务超时。消息未发送，仍在队列。');
+  await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
+  expect(host.textContent).toContain(timeout);
+  for (const owner of [undefined, { kind: 'active-turn', item: pendingQueue[0] }, { ...recovery, clientId: 'second' }]) {
+    await render(timeout, owner);
+    expect(host.textContent).toContain('回复未完成');
+  }
+  await render(timeout, recovery, []);
+  expect(host.textContent).toContain('回复未完成');
+  await render(timeout.replace('switch_session', 'get_state'), recovery);
+  expect(host.textContent).toContain('回复未完成');
+});

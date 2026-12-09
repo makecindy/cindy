@@ -472,6 +472,7 @@ interface MessageStreamProps {
   focusMessageRequestId?: number;
   onJumpToMessage?: (clientId: string) => void;
   pendingQueueClientIds?: readonly string[];
+  pendingAskUserRequestIds?: ReadonlySet<string>;
   forkOrigin?: {
     parentSessionId: string;
     forkedAtMessageId: string;
@@ -1420,6 +1421,7 @@ export function buildRenderItems(
     cindyMakeSessionId?: string;
     cindyMakeCompletionInComposer?: boolean;
     subagentRunStatuses?: SubagentRunStatusIndex;
+    pendingAskUserRequestIds?: ReadonlySet<string>;
   },
 ): {
   items: RenderItem[];
@@ -1852,7 +1854,14 @@ export function buildRenderItems(
       turnStartIdx = i;
     }
 
-    if (msg.role === 'ask_user' && msg.askUserStatus !== 'answered' && msg.askUserStatus !== 'expired') {
+    if (
+      msg.role === 'ask_user' &&
+      ((msg.askUserStatus !== 'answered' && msg.askUserStatus !== 'expired') ||
+        (msg.askUserStatus === 'expired' &&
+          !msg.askUserWithdrawalReason &&
+          Boolean(msg.askUserRequestId) &&
+          opts?.pendingAskUserRequestIds?.has(msg.askUserRequestId!)))
+    ) {
       i++;
       continue;
     }
@@ -2229,6 +2238,7 @@ export function buildCachedRenderItems(
     opts?.historyArtifacts,
     opts?.cindyMakeSessionId,
     opts?.cindyMakeCompletionInComposer,
+    opts?.pendingAskUserRequestIds,
   ];
   const index = recentRenderProjections.findIndex((entry) =>
     entry.dependencies.every((value, i) => Object.is(value, dependencies[i])),
@@ -2286,6 +2296,14 @@ export function buildMessageStreamRenderProjection({
     const buildHistory = (): RenderProjection => {
       const results = new Map<string, string>();
       let orderedOverlayTail: HistoryChatMessage | undefined;
+      const liveAnsweredAskByClientId = new Map<string, HistoryChatMessage>();
+      const liveAnsweredAskByRequestId = new Map<string, HistoryChatMessage>();
+      for (const row of historyLiveMessages) {
+        if (row.role === 'ask_user' && row.askUserStatus === 'answered') {
+          liveAnsweredAskByClientId.set(row.clientId, row);
+          if (row.askUserRequestId) liveAnsweredAskByRequestId.set(row.askUserRequestId, row);
+        }
+      }
       const items = renderHistoryView<HistoryChatMessage, RenderItem>({
         view: historyView,
         snapshot: historySnapshot,
@@ -2303,7 +2321,25 @@ export function buildMessageStreamRenderProjection({
             !!row.blockedByGhost ||
             !!row.localSendPrecedingClientIds),
         build: (rows, _streaming, historyArtifacts) => {
-          const chunk = buildRenderItems([...rows], taskUpdates, ghostCardSnapshot, {
+          const overlaidRows = liveAnsweredAskByClientId.size > 0
+            ? rows.map((row) => {
+                if (row.role !== 'ask_user' || row.askUserStatus !== 'expired') return row;
+                const answered =
+                  liveAnsweredAskByClientId.get(row.clientId) ??
+                  (row.askUserRequestId ? liveAnsweredAskByRequestId.get(row.askUserRequestId) : undefined);
+                if (!answered) return row;
+                return {
+                  ...row,
+                  askUserStatus: 'answered' as const,
+                  askUserReply: answered.askUserReply,
+                  askUserAnswers: answered.askUserAnswers,
+                  askUserSkippedKeys: answered.askUserSkippedKeys,
+                  askUserAnsweredBy: answered.askUserAnsweredBy,
+                  ...(answered.askUserImages ? { askUserImages: answered.askUserImages } : {}),
+                };
+              })
+            : [...rows];
+          const chunk = buildRenderItems(overlaidRows, taskUpdates, ghostCardSnapshot, {
             ...renderOptions,
             historyWindowIncomplete: true,
             historyArtifacts,
@@ -2371,6 +2407,7 @@ export function buildMessageStreamRenderProjection({
         renderOptions?.subagentRunStatuses,
         renderOptions?.cindyMakeSessionId,
         renderOptions?.cindyMakeCompletionInComposer,
+        renderOptions?.pendingAskUserRequestIds,
         handoff?.pending.size,
         ...(handoff?.pending ?? []),
         handoff?.tail.size,
@@ -2844,6 +2881,7 @@ export function MessageStream({
   focusMessageRequestId,
   onJumpToMessage,
   pendingQueueClientIds,
+  pendingAskUserRequestIds,
   forkOrigin,
   onOpenForkOrigin,
   isLocalUserSend,
@@ -3099,6 +3137,7 @@ export function MessageStream({
       activeVoiceCallId,
       markdownImageTargetCache,
       cindyMakeSessionId, cindyMakeCompletionInComposer, subagentRunStatuses,
+      pendingAskUserRequestIds,
     },
     buildRaw: () => streamProjection(
       displayMessages,
@@ -3119,6 +3158,7 @@ export function MessageStream({
         cindyMakeSessionId,
         cindyMakeCompletionInComposer,
         subagentRunStatuses,
+        pendingAskUserRequestIds,
         historyView,
       ],
       () =>
@@ -3135,6 +3175,7 @@ export function MessageStream({
           cindyMakeSessionId,
           cindyMakeCompletionInComposer,
           subagentRunStatuses,
+          pendingAskUserRequestIds,
         }),
       !simplifiedBotConversation && !historyView,
     ),
@@ -3150,6 +3191,7 @@ export function MessageStream({
     isSessionStreaming,
     taskUpdates,
     subagentRunStatuses,
+    pendingAskUserRequestIds,
     ghostCardSnapshot,
     historyLoaded,
     hasMoreMessages,

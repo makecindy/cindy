@@ -120,14 +120,20 @@ try {
   const pinnedProxy = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, fetch: recording,
     readOwner: () => currentOwner, applyAuthState: () => undefined, log: message => logs.push(message) });
   for (const entry of HOST_IPC_ENTRIES) {
-    const args = sessionActionArgs.get(entry.channel);
+    const sessionArgs = sessionActionArgs.get(entry.channel);
+    const hiddenGroups = entry.channel === 'maker:chat-server:hiddenGroups';
+    const args = hiddenGroups ? [{ type: 'list' }] : sessionArgs ? [...sessionArgs, desktopOwner] : undefined;
     if (args) {
       const requestsBefore = sent.length;
-      await assert.rejects(pinnedProxy.invoke(entry, [...args, desktopOwner]), { code: 'OWNER_CHANGED' }, entry.channel);
+      await assert.rejects(pinnedProxy.invoke(entry, args), { code: 'OWNER_CHANGED' }, entry.channel);
+      if (hiddenGroups) {
+        await assert.rejects(pinnedProxy.invoke(entry, [{ type: 'restore', id: 'fixture-room', revision: 1 }]),
+          { code: 'OWNER_CHANGED' }, entry.channel);
+      }
       assert.equal(sent.length, requestsBefore, entry.channel);
       currentOwner = desktopOwner;
       try {
-        await assert.rejects(pinnedProxy.invoke(entry, [...args, desktopOwner]), { code: 'PRECONDITION_FAILED' }, entry.channel);
+        await assert.rejects(pinnedProxy.invoke(entry, args), { code: 'PRECONDITION_FAILED' }, entry.channel);
       } finally {
         currentOwner = signedOut();
       }
