@@ -1,6 +1,7 @@
 package app.cindy.agentactivity
 
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -28,6 +29,10 @@ object AgentActivityDelivery {
   const val CHANNEL_ID = "cindy-agent-live-updates"
   const val NOTIFICATION_ID = 7042
   const val ACTION_DISMISSED = "app.cindy.agentactivity.DISMISSED"
+  const val ACTION_EXPIRED = "app.cindy.agentactivity.EXPIRED"
+  const val STALE_DISMISS_GRACE_MS = 20_000L
+
+  private const val EXPIRY_REQUEST_CODE = NOTIFICATION_ID + 2
 
   private const val STORE = "cindy-agent-activity"
   private const val KEY_ACCOUNT_SCOPE = "accountScope"
@@ -41,6 +46,7 @@ object AgentActivityDelivery {
   private const val KEY_IS_STALE = "isStale"
   private const val KEY_CONFIRMED_AT = "confirmedAt"
   private const val KEY_STALE_AT = "staleAt"
+  private const val KEY_CANCEL_AT_MS = "cancelAtMs"
   private const val KEY_LAST_CONTENT = "lastContent"
   private const val ACTION_PROMOTION_SETTINGS = "android.settings.APP_NOTIFICATION_PROMOTION_SETTINGS"
   private const val EXPO_ICON_META_KEY = "expo.modules.notifications.default_notification_icon"
@@ -120,18 +126,28 @@ object AgentActivityDelivery {
     if (accountScope != envelope.accountId) return
     if (!prefs.getBoolean(KEY_PREFERENCE_ENABLED, true)) return
     if (prefs.getString(KEY_DISMISSED_ACCOUNT, null) == envelope.accountId) return
-    val nowSec = System.currentTimeMillis() / 1000.0
+    val nowMs = System.currentTimeMillis()
+    val nowSec = nowMs / 1000.0
+    val remainingMs = envelope.state.freshnessSeconds * 1000L
     val staleAtSec = nowSec + envelope.state.freshnessSeconds.toDouble()
     val wasActive = prefs.getBoolean(KEY_ACTIVE, false)
-    val posted = postNotification(context, prefs, envelope.state, stale = false)
+    val posted = postNotification(
+      context,
+      prefs,
+      envelope.state,
+      stale = false,
+      timeoutAfterMs = remainingMs + STALE_DISMISS_GRACE_MS,
+    )
     if (!posted) return
     prefs.edit()
       .putBoolean(KEY_ACTIVE, true)
       .putBoolean(KEY_IS_STALE, false)
       .putString(KEY_CONFIRMED_AT, nowSec.toString())
       .putString(KEY_STALE_AT, staleAtSec.toString())
+      .remove(KEY_CANCEL_AT_MS)
       .putString(KEY_LAST_CONTENT, serializeContent(envelope.state))
       .apply()
+    scheduleExpiryAlarm(context, nowMs + remainingMs)
     if (!wasActive) registrationChanged?.invoke()
   }
 
@@ -159,18 +175,32 @@ object AgentActivityDelivery {
       return
     }
     if (prefs.getString(KEY_DISMISSED_ACCOUNT, null) == accountScope) return
+    val nowMs = System.currentTimeMillis()
     val confirmedSec = observedMs / 1000.0
     val staleAtSec = confirmedSec + state.freshnessSeconds.toDouble()
+    val remainingMs = AgentActivityStateModel.computeRemainingFreshnessMs(nowMs, staleAtSec)
+    if (remainingMs == null) {
+      expireAndCancel(context, prefs)
+      return
+    }
     val wasActive = prefs.getBoolean(KEY_ACTIVE, false)
-    val posted = postNotification(context, prefs, state, stale = false)
+    val posted = postNotification(
+      context,
+      prefs,
+      state,
+      stale = false,
+      timeoutAfterMs = remainingMs + STALE_DISMISS_GRACE_MS,
+    )
     if (!posted) return
     prefs.edit()
       .putBoolean(KEY_ACTIVE, true)
       .putBoolean(KEY_IS_STALE, false)
       .putString(KEY_CONFIRMED_AT, confirmedSec.toString())
       .putString(KEY_STALE_AT, staleAtSec.toString())
+      .remove(KEY_CANCEL_AT_MS)
       .putString(KEY_LAST_CONTENT, serializeContent(state))
       .apply()
+    scheduleExpiryAlarm(context, nowMs + remainingMs)
     if (!wasActive) registrationChanged?.invoke()
   }
 
@@ -178,14 +208,32 @@ object AgentActivityDelivery {
     if (!isSupported()) return
     val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
     if (!prefs.getBoolean(KEY_ACTIVE, false)) return
-    val raw = prefs.getString(KEY_LAST_CONTENT, null) ?: return
-    val state = AgentActivityStateModel.parseForegroundState(raw) ?: return
-    postNotification(context, prefs, state, stale = true)
-    prefs.edit()
-      .putBoolean(KEY_IS_STALE, true)
-      .putString(KEY_STALE_AT, "0")
-      .apply()
-    registrationChanged?.invoke()
+    transitionToStale(context, prefs, System.currentTimeMillis())
+  }
+
+  @Synchronized fun onExpiryAlarm(context: Context) {
+    if (!isSupported()) return
+    val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+    if (!prefs.getBoolean(KEY_ACTIVE, false)) {
+      cancelExpiryAlarm(context)
+      return
+    }
+    if (!isNotificationCurrentlyPosted(context, prefs)) {
+      expireAndCancel(context, prefs)
+      return
+    }
+    val nowMs = System.currentTimeMillis()
+    val staleAtSec = readNullableDouble(prefs, KEY_STALE_AT)
+    val alreadyStale = prefs.getBoolean(KEY_IS_STALE, false)
+    val cancelAtMs = readNullableLong(prefs, KEY_CANCEL_AT_MS)
+    when (AgentActivityStateModel.evaluateExpiry(nowMs, staleAtSec, alreadyStale, cancelAtMs, STALE_DISMISS_GRACE_MS)) {
+      ExpiryAction.FRESH -> {
+        val nextAtMs = if (alreadyStale) cancelAtMs else staleAtSec?.let { (it * 1000.0).toLong() }
+        if (nextAtMs != null && nextAtMs > nowMs) scheduleExpiryAlarm(context, nextAtMs)
+      }
+      ExpiryAction.MARK_STALE -> transitionToStale(context, prefs, nowMs)
+      ExpiryAction.EXPIRE_CANCEL -> expireAndCancel(context, prefs)
+    }
   }
 
   @JvmStatic @Synchronized fun applyRemote(context: Context, payloadJson: String): Boolean {
@@ -235,12 +283,35 @@ object AgentActivityDelivery {
         .apply()
       return false
     }
-    val previousContent = prefs.getString(KEY_LAST_CONTENT, null)
-    val serialized = serializeContent(envelope.state)
-    val posted = postNotification(context, prefs, envelope.state, stale = false)
-    if (!posted) return false
+    val nowMs = System.currentTimeMillis()
     val confirmedSec = envelope.timestampSec.toDouble()
     val staleAtSec = (envelope.staleAtSec ?: (envelope.timestampSec + envelope.state.freshnessSeconds)).toDouble()
+    val remainingMs = AgentActivityStateModel.computeRemainingFreshnessMs(nowMs, staleAtSec)
+    if (remainingMs == null) {
+      val existingConfirmedAt = readNullableDouble(prefs, KEY_CONFIRMED_AT)
+      val editor = prefs.edit()
+        .putString(KEY_REMOTE_VERSION, envelope.version)
+        .putLong(KEY_REMOTE_TIMESTAMP, envelope.timestampSec)
+      if ((wasActive || prefs.getBoolean(KEY_ACTIVE, false)) && (existingConfirmedAt == null || confirmedSec >= existingConfirmedAt)) {
+        clearActiveFields(editor, clearDismissed = false, clearVersion = false)
+        editor.apply()
+        cancelNotification(context)
+        registrationChanged?.invoke()
+      } else {
+        editor.apply()
+      }
+      return false
+    }
+    val previousContent = prefs.getString(KEY_LAST_CONTENT, null)
+    val serialized = serializeContent(envelope.state)
+    val posted = postNotification(
+      context,
+      prefs,
+      envelope.state,
+      stale = false,
+      timeoutAfterMs = remainingMs + STALE_DISMISS_GRACE_MS,
+    )
+    if (!posted) return false
     prefs.edit()
       .putString(KEY_REMOTE_VERSION, envelope.version)
       .putLong(KEY_REMOTE_TIMESTAMP, envelope.timestampSec)
@@ -248,8 +319,10 @@ object AgentActivityDelivery {
       .putBoolean(KEY_IS_STALE, false)
       .putString(KEY_CONFIRMED_AT, confirmedSec.toString())
       .putString(KEY_STALE_AT, staleAtSec.toString())
+      .remove(KEY_CANCEL_AT_MS)
       .putString(KEY_LAST_CONTENT, serialized)
       .apply()
+    scheduleExpiryAlarm(context, nowMs + remainingMs)
     if (foregroundActive && foregroundObservedAtMs > 0L && previousContent != null && previousContent != serialized) {
       foregroundConflict?.invoke()
     }
@@ -264,6 +337,7 @@ object AgentActivityDelivery {
       .putString(KEY_DISMISSED_ACCOUNT, accountScope)
     clearActiveFields(editor, clearDismissed = false, clearVersion = false)
     editor.apply()
+    cancelExpiryAlarm(context)
     registrationChanged?.invoke()
   }
 
@@ -287,9 +361,35 @@ object AgentActivityDelivery {
       editor.apply()
       active = false
     }
+    val nowMs = System.currentTimeMillis()
+    if (active && canPost) {
+      val currentStaleAt = readNullableDouble(prefs, KEY_STALE_AT)
+      val currentIsStale = prefs.getBoolean(KEY_IS_STALE, false)
+      val currentCancelAt = readNullableLong(prefs, KEY_CANCEL_AT_MS)
+      when (AgentActivityStateModel.evaluateExpiry(nowMs, currentStaleAt, currentIsStale, currentCancelAt, STALE_DISMISS_GRACE_MS)) {
+        ExpiryAction.EXPIRE_CANCEL -> {
+          val editor = prefs.edit()
+          clearActiveFields(editor, clearDismissed = false, clearVersion = false)
+          editor.apply()
+          cancelNotification(context)
+          active = false
+        }
+        ExpiryAction.MARK_STALE -> {
+          if (!applyStaleVisual(context, prefs, nowMs)) {
+            val editor = prefs.edit()
+            clearActiveFields(editor, clearDismissed = false, clearVersion = false)
+            editor.apply()
+            cancelNotification(context)
+            active = false
+          }
+        }
+        ExpiryAction.FRESH -> {
+        }
+      }
+    }
     val confirmedAt = readNullableDouble(prefs, KEY_CONFIRMED_AT)
     val staleAt = readNullableDouble(prefs, KEY_STALE_AT)
-    val nowSec = System.currentTimeMillis() / 1000.0
+    val nowSec = nowMs / 1000.0
     val isStale = active && (prefs.getBoolean(KEY_IS_STALE, false) || (staleAt != null && staleAt <= nowSec))
     val dismissed = accountScope != null && prefs.getString(KEY_DISMISSED_ACCOUNT, null) == accountScope
     return mapOf(
@@ -349,6 +449,41 @@ object AgentActivityDelivery {
     registrationChanged?.invoke()
   }
 
+  private fun expireAndCancel(context: Context, prefs: android.content.SharedPreferences) {
+    val editor = prefs.edit()
+    clearActiveFields(editor, clearDismissed = false, clearVersion = false)
+    editor.apply()
+    cancelNotification(context)
+    registrationChanged?.invoke()
+  }
+
+  private fun transitionToStale(context: Context, prefs: android.content.SharedPreferences, nowMs: Long) {
+    if (!applyStaleVisual(context, prefs, nowMs)) {
+      expireAndCancel(context, prefs)
+      return
+    }
+    registrationChanged?.invoke()
+  }
+
+  private fun applyStaleVisual(
+    context: Context,
+    prefs: android.content.SharedPreferences,
+    nowMs: Long,
+  ): Boolean {
+    val raw = prefs.getString(KEY_LAST_CONTENT, null) ?: return false
+    val state = AgentActivityStateModel.parseForegroundState(raw) ?: return false
+    val posted = postNotification(context, prefs, state, stale = true, timeoutAfterMs = STALE_DISMISS_GRACE_MS)
+    if (!posted) return false
+    val cancelAtMs = nowMs + STALE_DISMISS_GRACE_MS
+    prefs.edit()
+      .putBoolean(KEY_IS_STALE, true)
+      .putString(KEY_STALE_AT, "0")
+      .putLong(KEY_CANCEL_AT_MS, cancelAtMs)
+      .apply()
+    scheduleExpiryAlarm(context, cancelAtMs)
+    return true
+  }
+
   private fun clearActiveFields(
     editor: android.content.SharedPreferences.Editor,
     clearDismissed: Boolean,
@@ -359,6 +494,7 @@ object AgentActivityDelivery {
       .putBoolean(KEY_IS_STALE, false)
       .remove(KEY_CONFIRMED_AT)
       .remove(KEY_STALE_AT)
+      .remove(KEY_CANCEL_AT_MS)
       .remove(KEY_LAST_CONTENT)
     if (clearDismissed) editor.remove(KEY_DISMISSED_ACCOUNT)
     if (clearVersion) {
@@ -398,6 +534,7 @@ object AgentActivityDelivery {
     prefs: android.content.SharedPreferences,
     state: AgentActivityContent,
     stale: Boolean,
+    timeoutAfterMs: Long,
   ): Boolean {
     val manager = NotificationManagerCompat.from(context)
     if (!manager.areNotificationsEnabled() || !manager.canPostPromotedNotifications()) {
@@ -417,6 +554,7 @@ object AgentActivityDelivery {
       .setOnlyAlertOnce(true)
       .setSilent(true)
       .setAutoCancel(false)
+      .setTimeoutAfter(timeoutAfterMs.coerceAtLeast(1_000L))
       .setCategory(NotificationCompat.CATEGORY_STATUS)
       .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
       .setDeleteIntent(buildDismissIntent(context))
@@ -438,10 +576,37 @@ object AgentActivityDelivery {
   }
 
   private fun cancelNotification(context: Context) {
+    cancelExpiryAlarm(context)
     try {
       NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID)
     } catch (_: Exception) {
     }
+  }
+
+  private fun scheduleExpiryAlarm(context: Context, triggerAtMs: Long) {
+    try {
+      val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+      alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, buildExpiryIntent(context))
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun cancelExpiryAlarm(context: Context) {
+    try {
+      val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+      alarmManager.cancel(buildExpiryIntent(context))
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun buildExpiryIntent(context: Context): PendingIntent {
+    val intent = Intent(context, AgentActivityExpiryReceiver::class.java).setAction(ACTION_EXPIRED)
+    return PendingIntent.getBroadcast(
+      context,
+      EXPIRY_REQUEST_CODE,
+      intent,
+      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
   }
 
   private fun buildContentIntent(context: Context, deepLinkUrl: String?): PendingIntent? {
@@ -566,5 +731,11 @@ object AgentActivityDelivery {
   private fun readNullableDouble(prefs: android.content.SharedPreferences, key: String): Double? {
     val raw = prefs.getString(key, null) ?: return null
     return raw.toDoubleOrNull()?.takeIf { it.isFinite() }
+  }
+
+  private fun readNullableLong(prefs: android.content.SharedPreferences, key: String): Long? {
+    if (!prefs.contains(key)) return null
+    val value = prefs.getLong(key, -1L)
+    return value.takeIf { it >= 0L }
   }
 }

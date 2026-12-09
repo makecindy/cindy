@@ -53,6 +53,12 @@ data class RemoteActivityEnvelope(
   val state: AgentActivityContent?,
 )
 
+enum class ExpiryAction {
+  FRESH,
+  MARK_STALE,
+  EXPIRE_CANCEL,
+}
+
 data class LiveUpdatePresentation(
   val title: String,
   val text: String,
@@ -81,6 +87,29 @@ object AgentActivityStateModel {
     if (previousVersion.isEmpty()) return false
     if (isRemoteVersionOlder(candidateVersion, previousVersion)) return true
     return candidateVersion == previousVersion && candidateTimestampSec <= previousTimestampSec
+  }
+
+  fun computeRemainingFreshnessMs(nowMs: Long, staleAtSec: Double): Long? {
+    if (!staleAtSec.isFinite() || staleAtSec <= 0.0) return null
+    val remaining = (staleAtSec * 1000.0).toLong() - nowMs
+    return remaining.takeIf { it > 0L }
+  }
+
+  fun evaluateExpiry(
+    nowMs: Long,
+    staleAtSec: Double?,
+    alreadyStale: Boolean,
+    cancelAtMs: Long?,
+    graceMs: Long,
+  ): ExpiryAction {
+    if (alreadyStale) {
+      return if (cancelAtMs != null && nowMs < cancelAtMs) ExpiryAction.FRESH else ExpiryAction.EXPIRE_CANCEL
+    }
+    if (staleAtSec == null || !staleAtSec.isFinite()) return ExpiryAction.FRESH
+    val staleAtMs = (staleAtSec * 1000.0).toLong()
+    if (nowMs < staleAtMs) return ExpiryAction.FRESH
+    if (nowMs >= staleAtMs + graceMs.coerceAtLeast(0L)) return ExpiryAction.EXPIRE_CANCEL
+    return ExpiryAction.MARK_STALE
   }
 
   fun sanitizeDeepLinkUrl(url: String?): String? {

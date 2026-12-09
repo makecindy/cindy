@@ -316,12 +316,43 @@ describe('Android 16 Live Updates', () => {
         schemaVersion: 1,
         revision: 3,
         waitingCount: 0,
+        unreadCount: 1,
+        runningCount: 2,
+        selected: { sessionId: 'done-1', title: 'Finished', status: 'completed' },
+        ongoingSelected: { sessionId: '', title: 'Invalid', status: 'completed' },
+      });
+      await vi.advanceTimersByTimeAsync(FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS);
+      expect(writes).toHaveLength(2);
+
+      receiveHostTaskActivity('mac-1', {
+        schemaVersion: 1,
+        revision: 4,
+        waitingCount: 0,
+        unreadCount: 1,
+        runningCount: 3,
+        selected: { sessionId: 'done-1', title: 'Finished', status: 'completed' },
+        ongoingSelected: { sessionId: 'run-bad', title: 'x'.repeat(101), status: 'running' },
+      });
+      await vi.advanceTimersByTimeAsync(FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS);
+      expect(writes).toHaveLength(3);
+      expect(writes[2]).toMatchObject({
+        status: 'running',
+        title: 'Working',
+        count: 3,
+        runningCount: 3,
+        url: 'cindy:///',
+      });
+
+      receiveHostTaskActivity('mac-1', {
+        schemaVersion: 1,
+        revision: 5,
+        waitingCount: 0,
         unreadCount: 3,
         runningCount: 0,
         selected: { sessionId: 'done-1', title: 'Finished', status: 'completed' },
       });
-      expect(writes).toHaveLength(3);
-      expect(writes[2]).toBeNull();
+      expect(writes).toHaveLength(4);
+      expect(writes[3]).toBeNull();
     } finally {
       controller.dispose();
       vi.useRealTimers();

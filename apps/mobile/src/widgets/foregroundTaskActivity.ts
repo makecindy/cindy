@@ -47,7 +47,7 @@ function parseReport(value: unknown): ForegroundHostTaskActivity | null {
     || !Object.hasOwn(rank, selected.status)
     || rank[selected.status] !== (waitingCount ? 0 : unreadCount ? 1 : 2)) return null;
   const ongoingSelected = parseOngoingSelected(report.ongoingSelected, waitingCount, runningCount);
-  return ongoingSelected ? { ...report, ongoingSelected } : report;
+  return { ...report, ongoingSelected };
 }
 
 function parseCompanion(value: unknown, status: Status): HostTaskActivityCompanion | undefined {

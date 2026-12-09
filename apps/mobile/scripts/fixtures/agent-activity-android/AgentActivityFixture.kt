@@ -15,6 +15,15 @@ fun main() {
   check(!AgentActivityStateModel.isRemoteUpdateStale("42", 1001L, "42", 1000L))
   check(!AgentActivityStateModel.isRemoteUpdateStale("43", 500L, "42", 1000L))
 
+  check(AgentActivityStateModel.computeRemainingFreshnessMs(1_000_000L, 1_000.0) == null)
+  check(AgentActivityStateModel.computeRemainingFreshnessMs(1_000_000L, 999.0) == null)
+  check(AgentActivityStateModel.computeRemainingFreshnessMs(1_000_000L, 1_060.0) == 60_000L)
+  check(AgentActivityStateModel.evaluateExpiry(1_000_000L, 1_060.0, alreadyStale = false, cancelAtMs = null, graceMs = 20_000L) == ExpiryAction.FRESH)
+  check(AgentActivityStateModel.evaluateExpiry(1_060_000L, 1_060.0, alreadyStale = false, cancelAtMs = null, graceMs = 20_000L) == ExpiryAction.MARK_STALE)
+  check(AgentActivityStateModel.evaluateExpiry(1_065_000L, 0.0, alreadyStale = true, cancelAtMs = 1_080_000L, graceMs = 20_000L) == ExpiryAction.FRESH)
+  check(AgentActivityStateModel.evaluateExpiry(1_080_000L, 0.0, alreadyStale = true, cancelAtMs = 1_080_000L, graceMs = 20_000L) == ExpiryAction.EXPIRE_CANCEL)
+  check(AgentActivityStateModel.evaluateExpiry(1_080_000L, 1_060.0, alreadyStale = false, cancelAtMs = null, graceMs = 20_000L) == ExpiryAction.EXPIRE_CANCEL)
+
   check(AgentActivityStateModel.sanitizeDeepLinkUrl("cindy:///sessions/abc?deviceId=mac") == "cindy:///sessions/abc?deviceId=mac")
   check(AgentActivityStateModel.sanitizeDeepLinkUrl("cindycn:///") == "cindycn:///")
   check(AgentActivityStateModel.sanitizeDeepLinkUrl("https://evil.example/sessions/abc") == null)
