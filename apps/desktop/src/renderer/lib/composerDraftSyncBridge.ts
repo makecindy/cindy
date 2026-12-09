@@ -759,20 +759,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const { localKey, deviceId, sessionKey, plain, richKey, textDoc, updatedAt } = sent;
     const key = scopedKey(localKey);
     const revKey = hostRevisionKey(key, deviceId);
-    lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, response.revision));
-    const observed = syncedTextByHostKey.get(revKey);
-    const matchingObservedText = observed?.plain === plain && observed.richKey === richKey;
-    const stale = response.revision < (observed?.revision ?? 0);
+    if (!isDraftSnapshotCurrent(revKey, response.revision)) return;
+    lastRevisionByKey.set(revKey, response.revision);
     const confirmedEmpty = !response.draft && plain.trim().length === 0;
-    if (stale && !matchingObservedText) return;
-    if (!stale && !response.applied) {
-      if (!isDraftSnapshotCurrent(revKey, response.revision)) return;
-      if (!confirmedEmpty && (!response.draft || response.draft.revision < response.revision)) return;
+    if (!response.applied && !confirmedEmpty &&
+        (!response.draft || response.draft.revision < response.revision)) {
+      return;
     }
 
     retireConfirmedRemoteText(key, plain, richKey);
 
-    if (!stale && !response.applied && response.draft) {
+    if (!response.applied && response.draft) {
       applyRecord(response.draft, 'setText', deviceId);
       return;
     }
