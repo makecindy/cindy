@@ -2595,7 +2595,7 @@ const startupResume = createStartupResumeCore(hostStartupResumePorts({
     networkWaits: () => startupNetworkWaits,
     usageLimitWaits: () => startupUsageLimitWaits,
     isSharedTaskActive: isSessionSharedTaskActive,
-    goalOwnsProbe: async () => false,
+    goalOwnsProbe: id => hostGoal.ownsAutomaticRecovery(id),
     companionShadow: hostCompanionShadow,
     readCompanion: readCompanionFailoverSnapshot,
     readQueue: async id => (await loadAgentInputQueueSnapshotState(id, { repair: false })).items,

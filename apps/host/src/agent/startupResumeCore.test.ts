@@ -18,6 +18,7 @@ import {
   createStartupResumeCore, hostStartupResumePorts, listHostInterruptedCandidates, STARTUP_RESUME_SUMMARY_WAIT_MS,
   type StartupResumeDispatcher, type StartupResumeOutcome, type StartupResumeReceipt,
 } from './startupResumeCore.js';
+import { goalOwnsAutomaticRecovery } from './goal-runtime.js';
 
 const quiet = { info() {} };
 
@@ -130,6 +131,7 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
     released: true,
     abandons: new Map<string, () => void>(),
     ineligible: new Set<string>(),
+    goalOwns: async (_sessionId: string) => false,
     onReceipt: (_sessionId: string) => {},
     receiptGates: new Map<string, { reached: PromiseWithResolvers<void>; release: Promise<void> }>(),
     outcomes: new Map<string, StartupResumeOutcome | 'lost-reply'>(),
@@ -159,7 +161,7 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
       control.onReceipt(sessionId);
       return store.get(sessionId) ?? null;
     },
-    async isEligible(sessionId) { return !control.ineligible.has(sessionId); },
+    async isEligible(sessionId) { return !control.ineligible.has(sessionId) && !(await control.goalOwns(sessionId)); },
     async isStopped() { return false; },
     async probeConnectivity() {
       calls.probe += 1;
@@ -617,29 +619,26 @@ test('a continuation the scheduler took but could not queue returns to the manua
   assert.deepEqual(h.patches.map(event => event.sessionId), ['abandoned-task']);
 });
 
-test('an interrupted task with an active goal is continued once as an ordinary task and counted once', async (t) => {
+test('a task whose goal is active or waiting on a usage limit is left to the user, and other goal states continue once as ordinary tasks', async (t) => {
   const { root, open } = await fixture(t);
   const client = await open('owner-a');
-  seed(client, 'goal-task', 1_000);
-  client.drizzle.insert(sessionGoals).values({
-    sessionId: 'goal-task', objective: 'finish the report', status: 'active', agentKind: 'claude-code', startedAt: 500, updatedAt: 900,
-  }).run();
+  const goals = [['active-goal', 'active'], ['usage-goal', 'usageLimited'], ['paused-goal', 'paused']] as const;
+  goals.forEach(([sessionId, status], index) => {
+    seed(client, sessionId, 1_000 + index);
+    client.drizzle.insert(sessionGoals).values({
+      sessionId, objective: 'finish the report', status, agentKind: 'claude-code', startedAt: 500, updatedAt: 900,
+    }).run();
+  });
   const store = new Map<string, StartupResumeReceipt>();
   const h = harness(root, store);
+  h.control.goalOwns = sessionId => goalOwnsAutomaticRecovery(() => client.drizzle, sessionId);
   const first = h.create();
   first.start();
   assert.deepEqual(await first.summary(), { mode: 'resumed', count: 1 });
   h.timers.flushStagger();
   await first.settled();
-  assert.deepEqual(await first.candidates(), []);
-  first.cancel();
-
-  await open('owner-a');
-  const restarted = h.create();
-  restarted.start();
-  assert.deepEqual(await restarted.summary(), { mode: 'resumed', count: 1 });
-  assert.deepEqual(await restarted.candidates(), []);
-  assert.deepEqual(h.calls.resume.map(call => call.split(':')[0]), ['goal-task']);
+  assert.deepEqual((await first.candidates()).map(row => row.sessionId).sort(), ['active-goal', 'usage-goal']);
+  assert.deepEqual(h.calls.resume.map(call => call.split(':')[0]), ['paused-goal']);
   assert.equal(h.calls.models, 1);
 });
 
