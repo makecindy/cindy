@@ -6,6 +6,7 @@ import {
   isUnsafeMcpServerId,
   validateCustomMcpConfig,
 } from '../maker-host/custom-mcp-store.js';
+import type { CustomMcpConfig } from '../maker-host/custom-mcp-store.js';
 import { CustomMcpProvider } from './custom-mcp-provider.js';
 
 export function createCustomMcpRegistry(ports: {
@@ -23,6 +24,7 @@ let readyOwner: ReturnType<typeof getCurrentDbClientSnapshot> = null;
 let pendingRefresh: Promise<void> | null = null;
 const serverGenerations = new Map<string, number>();
 const removedServerIds = new Set<string>();
+const liveConfigs = new Map<string, CustomMcpConfig>();
 let lastPresentServerIds = new Set<string>();
 
 function noteCustomMcpRemoval(id: string, callEpoch?: number): void {
@@ -53,6 +55,7 @@ function resetCustomMcpRegistry(): void {
   lastPresentServerIds = new Set();
   serverGenerations.clear();
   removedServerIds.clear();
+  liveConfigs.clear();
   resetAppServers();
 }
 
@@ -115,6 +118,8 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
       if (!serverGenerations.has(id)) serverGenerations.set(id, 1);
     }
     lastPresentServerIds = presentIds;
+    liveConfigs.clear();
+    for (const config of configs) liveConfigs.set(config.id, config);
     const reservedIds = getBuiltinMcpServerNames();
     providers = configs.flatMap((config) => {
       const validation = validateCustomMcpConfig(config, reservedIds);
@@ -129,7 +134,13 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
         skippedNames.add(serverName);
         return [];
       }
-      const provider = new CustomMcpProvider(config, readCustomMcpToken, createAppServerProxy, serverGenerations.get(config.id));
+      const provider = new CustomMcpProvider(
+        config,
+        readCustomMcpToken,
+        createAppServerProxy,
+        serverGenerations.get(config.id),
+        (id) => liveConfigs.get(id) ?? null,
+      );
       return [provider];
     });
   } catch (err) {

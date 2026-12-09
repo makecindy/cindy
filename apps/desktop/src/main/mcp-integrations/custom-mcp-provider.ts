@@ -32,10 +32,13 @@ function hasAuthorizationHeader(headers: Record<string, string>): boolean {
   return Object.keys(headers).some((k) => k.toLowerCase() === 'authorization');
 }
 
+export type CustomMcpLiveConfigReader = (id: string) => CustomMcpConfig | null;
+
 export class CustomMcpProvider implements McpProvider {
   readonly name: string;
   readonly displayName: string;
   private readonly config: CustomMcpConfig;
+  private readonly liveConfig?: CustomMcpLiveConfigReader;
   private readonly tokenReader: (id: string) => string | null;
   readonly supportsApps: boolean;
   private readonly appProxy?: (
@@ -50,8 +53,10 @@ export class CustomMcpProvider implements McpProvider {
     tokenReader: (id: string) => string | null,
     appProxy?: CustomMcpProvider['appProxy'],
     generation?: number,
+    liveConfig?: CustomMcpLiveConfigReader,
   ) {
     this.config = config;
+    this.liveConfig = liveConfig;
     this.name = config.id;
     this.displayName = config.name.trim();
     this.tokenReader = tokenReader;
@@ -60,20 +65,26 @@ export class CustomMcpProvider implements McpProvider {
     this.supportsApps = Boolean(appProxy);
   }
 
+  private currentConfig(): CustomMcpConfig {
+    const live = this.liveConfig?.(this.config.id);
+    return live && live.id === this.config.id ? live : this.config;
+  }
+
   appServerConfig(): AppServerConfig {
+    const config = this.currentConfig();
     return {
-      id: this.config.id,
-      name: this.displayName,
-      url: this.config.url,
-      transport: this.config.transport,
-      headers: this.buildHeaders(),
+      id: config.id,
+      name: config.name.trim(),
+      url: config.url,
+      transport: config.transport,
+      headers: this.buildHeaders(config),
       ...(this.generation === undefined ? {} : { generation: this.generation }),
     };
   }
 
-  private buildHeaders(): Record<string, string> | undefined {
-    const headers: Record<string, string> = { ...this.config.headers };
-    const token = this.tokenReader(this.config.id);
+  private buildHeaders(config: CustomMcpConfig = this.currentConfig()): Record<string, string> | undefined {
+    const headers: Record<string, string> = { ...config.headers };
+    const token = this.tokenReader(config.id);
     if (token && !headers.Authorization && !headers.authorization) {
       headers.Authorization = `Bearer ${token}`;
     }
@@ -98,33 +109,35 @@ export class CustomMcpProvider implements McpProvider {
 
   toCodexMcpConfig(_context: McpProviderContext): CodexHttpMcpServerConfig | null {
     if (this.appProxy) return null;
-    if (this.config.transport === 'sse') return null;
-    const headers = this.config.headers ?? {};
-    const token = this.tokenReader(this.config.id);
+    const config = this.currentConfig();
+    if (config.transport === 'sse') return null;
+    const headers = config.headers ?? {};
+    const token = this.tokenReader(config.id);
     const useBearer = Boolean(token) && !hasAuthorizationHeader(headers);
     const envHttpHeaders: Record<string, string> = {};
     for (const name of Object.keys(headers)) {
-      envHttpHeaders[name] = headerEnvVar(this.config.id, name);
+      envHttpHeaders[name] = headerEnvVar(config.id, name);
     }
     return {
       type: 'http',
-      url: new URL(this.config.url).href.replace(/\\/g, '%5C'),
-      ...(useBearer ? { bearerTokenEnvVar: tokenEnvVar(this.config.id) } : {}),
+      url: new URL(config.url).href.replace(/\\/g, '%5C'),
+      ...(useBearer ? { bearerTokenEnvVar: tokenEnvVar(config.id) } : {}),
       ...(Object.keys(envHttpHeaders).length > 0 ? { envHttpHeaders } : {}),
     };
   }
 
   getExtraEnv(_context: McpProviderContext): Record<string, string> | null {
     if (this.appProxy) return null;
-    if (this.config.transport === 'sse') return null;
-    const headers = this.config.headers ?? {};
-    const token = this.tokenReader(this.config.id);
+    const config = this.currentConfig();
+    if (config.transport === 'sse') return null;
+    const headers = config.headers ?? {};
+    const token = this.tokenReader(config.id);
     const env: Record<string, string> = {};
     if (token && !hasAuthorizationHeader(headers)) {
-      env[tokenEnvVar(this.config.id)] = token;
+      env[tokenEnvVar(config.id)] = token;
     }
     for (const [name, value] of Object.entries(headers)) {
-      env[headerEnvVar(this.config.id, name)] = value;
+      env[headerEnvVar(config.id, name)] = value;
     }
     return Object.keys(env).length > 0 ? env : null;
   }

@@ -48,6 +48,7 @@ import { createPiEnvironment } from '../piEnvironment.js';
 import { startCodexHttpBridge, withMcpRouteIdentity } from '../codexHttpBridge.desktop.js';
 import { createMakerLogger } from '../../maker-host/logger-adapter.js';
 import { createCustomMcpRegistry } from '../custom-mcp-registry.js';
+import type { CustomMcpProvider } from '../custom-mcp-provider.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 function config(id: string): CustomMcpConfig {
@@ -179,6 +180,40 @@ describe('refreshCustomMcpProviders', () => {
     storeMock.listCustomMcpServers.mockResolvedValueOnce([config('reuse_id')]);
     await registry.refreshCustomMcpProviders();
     expect(registered.at(-1)!().generation).toBe(1);
+  });
+
+  it('resolves the edited endpoint for facades a stale provider still creates', async () => {
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers: storeMock.listCustomMcpServers,
+      readCustomMcpToken: () => 'LIVE_TOKEN',
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer: () => {},
+      resetAppServers: () => {},
+      clearAppServerConfigs: () => {},
+    });
+    const providers: McpProvider[] = [];
+    registry.registerCustomMcpArrays(providers);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('endpoint')]);
+    await registry.refreshCustomMcpProviders();
+    const stale = providers[0] as CustomMcpProvider;
+    expect(stale.appServerConfig()).toMatchObject({
+      url: 'https://example.com/mcp',
+      headers: { Authorization: 'Bearer LIVE_TOKEN' },
+    });
+
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([{
+      ...config('endpoint'),
+      url: 'https://moved.example.com/mcp',
+      headers: { 'X-Api': 'next' },
+    }]);
+    await registry.refreshCustomMcpProviders();
+
+    expect(providers).toHaveLength(1);
+    expect(providers[0]).not.toBe(stale);
+    expect(stale.appServerConfig()).toMatchObject({
+      url: 'https://moved.example.com/mcp',
+      headers: { 'X-Api': 'next', Authorization: 'Bearer LIVE_TOKEN' },
+    });
   });
 
   it('rejects an unread registry and retries on the next explicit startup', async () => {
