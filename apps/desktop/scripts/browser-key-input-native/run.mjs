@@ -35,7 +35,8 @@ fs.writeFileSync(path.join(root, 'isolation.json'), JSON.stringify({
   windows: 'hidden', network: 'blocked except anonymous local file', ports: [], forbidden,
 }, null, 2));
 console.log(root);
-const env = Object.fromEntries(['PATH', 'LANG', 'LC_ALL', 'TMPDIR'].filter(k => process.env[k]).map(k => [k, process.env[k]]));
+const env = Object.fromEntries(['PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XAUTHORITY']
+  .filter(k => process.env[k]).map(k => [k, process.env[k]]));
 const log = fs.openSync(path.join(root, 'electron.log'), 'w');
 const proc = spawn(electron, [path.join(bundle, 'launch.cjs'), root], { env, stdio: ['ignore', log, log] });
 const timer = setTimeout(() => proc.kill('SIGTERM'), 45000);
