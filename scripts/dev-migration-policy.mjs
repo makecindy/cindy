@@ -97,7 +97,6 @@ function matchesReviewedMigrationPrefix(repoRoot, baseRef) {
     requiredSql.add(sql);
     allowedAdds.add(sql);
     allowedAdds.add(DRIZZLE_PATH + '/scripts/' + entry.tag + '.ts');
-    allowedAdds.add(DRIZZLE_PATH + '/meta/' + number + '_snapshot.json');
   }
 
   const changes = run(

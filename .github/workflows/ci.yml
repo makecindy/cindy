@@ -194,7 +194,9 @@ jobs:
         if: needs.changes.outputs.db_validate == 'true'
         env:
           XDT_MIGRATION_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || 'origin/main' }}
-        run: pnpm --filter desktop db:validate
+        run: |
+          pnpm --filter desktop db:validate
+          pnpm --filter desktop exec node --import tsx --test scripts/migration-schema.test.mts
 
       - name: Run scheduler architecture guard
         run: pnpm ci:scheduler-guard

@@ -159,7 +159,6 @@ test('personal startup follows upstream additions while protecting the reviewed 
     appended.entries.push({ idx, tag, when: idx + 1 });
     write(tag + '.sql', 'SELECT 1;');
     write('scripts/' + tag + '.ts', 'export {};');
-    write('meta/' + number + '_snapshot.json', '{}');
     write(journalFile, JSON.stringify(appended));
     git(repo, 'update-ref', 'refs/remotes/origin/main', commit('append ' + number));
   }
@@ -176,7 +175,8 @@ test('personal startup follows upstream additions while protecting the reviewed 
     }))],
     ['old SQL', () => write('0000_init.sql', 'SELECT 2;')],
     ['old companion', () => write('scripts/0000_init.ts', 'throw Error();')],
-    ['deleted snapshot', () => fs.unlinkSync(path.join(drizzleDir, 'meta/0000_snapshot.json'))],
+    ['deleted legacy snapshot', () => fs.unlinkSync(path.join(drizzleDir, 'meta/0000_snapshot.json'))],
+    ['new snapshot', () => write('meta/0001_snapshot.json', '{}')],
     ['edited journal history', () => write(journalFile, JSON.stringify({
       ...appended, entries: [{ ...initial.entries[0], when: 99 }, ...appended.entries.slice(1)],
     }))],
