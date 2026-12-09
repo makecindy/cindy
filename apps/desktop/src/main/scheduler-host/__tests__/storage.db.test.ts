@@ -1,3 +1,5 @@
+import { createBetterSqliteDatabase } from '../../localDb/betterSqliteFactory';
+import { runMigrationReplay } from '../../localDb/migrationRunner';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy';
 import type { DbTransport, WorkerMessage } from '../../localDb/client/DbTransport';
 
@@ -3320,6 +3322,110 @@ it('round-trips schedule groupDelivery through SQLite and clears it on update', 
     h.close();
   }
 });
+
+it('keeps distinct skipped runs when a retained row moves across the pruning cursor', async () => {
+  const h = createStorageHarness();
+  try {
+    await h.storage.insert(baseSchedule());
+    h.sqlite.exec(`
+      WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 320)
+      INSERT INTO schedule_runs (id, schedule_id, fired_at, status)
+      SELECT printf('run-%03d', i), 'sch-1', i, 'skipped' FROM n
+    `);
+    let pageReads = 0;
+    const db = drizzle(h.sqlite, { schema, logger: { logQuery(query) {
+      if (query.startsWith('select') && query.includes('schedule_runs.rowid') && ++pageReads === 2) {
+        h.sqlite.exec("UPDATE schedule_runs SET fired_at = 64 WHERE id = 'run-320'");
+        h.sqlite.exec("UPDATE schedule_runs SET fired_at = 63 WHERE id = 'run-319'");
+      }
+    } } });
+    const storage = new DrizzleScheduleStorage(() => db);
+    expect(await storage.pruneOldSkippedRuns(321, 2)).toBe(318);
+    expect(h.sqlite.prepare('SELECT id FROM schedule_runs ORDER BY id').pluck().all()).toEqual(['run-064', 'run-320']);
+  } finally { h.close(); }
+});
+
+it('serves foreground session reads and writes between startup pruning batches on the migrated worker database', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'scheduler-prune-'));
+  const dbPath = join(dir, 'history.db');
+  const desktopRoot = join(__dirname, '../../../..');
+  const drizzleDir = join(desktopRoot, 'drizzle');
+  const sqliteVecExtPath = join(desktopRoot, 'native/sqlite-vec', `${process.platform}-${process.arch}`,
+    process.platform === 'win32' ? 'vec0.dll' : process.platform === 'linux' ? 'vec0.so' : 'vec0.dylib');
+  const now = Date.now();
+  const cutoff = now - 8 * 24 * 3_600_000;
+  let worker: WorkerThreadTransport | undefined;
+  let scheduler: Scheduler | undefined;
+  try {
+    const seed = createBetterSqliteDatabase(dbPath);
+    try {
+      seed.loadExtension(sqliteVecExtPath);
+      runMigrationReplay(seed, { drizzleDir });
+      const storage = new DrizzleScheduleStorage(() => drizzle(seed, { schema }));
+      for (const id of ['a', 'b']) await storage.insert(baseSchedule({ id, status: 'paused' }));
+      seed.prepare('INSERT INTO sessions (id, created_at, updated_at) VALUES (?, ?, ?)').run('existing', now, now);
+      const insert = seed.prepare('INSERT INTO schedule_runs (id, schedule_id, fired_at, status, pre_run_hook_result) VALUES (?, ?, ?, ?, ?)');
+      seed.transaction(() => {
+        for (const scheduleId of ['a', 'b']) {
+          for (let i = 4095; i >= 0; i--) {
+            const hook = scheduleId === 'a' && (i === 2 || i === 3) ? '{"checkSucceeded":true}' : '{invalid';
+            insert.run(`${scheduleId}-${String(i).padStart(4, '0')}`, scheduleId, cutoff - 2, 'skipped', hook);
+          }
+          insert.run(`${scheduleId}-recent`, scheduleId, cutoff, 'skipped', null);
+          insert.run(`${scheduleId}-success`, scheduleId, cutoff - 3, 'success', null);
+        }
+      })();
+    } finally { seed.close(); }
+    const workerScriptPath = await buildDbWorkerBundle(join(dir, 'bundle'));
+    const transport = new WorkerThreadTransport({
+      dbPath, drizzleDir, sqliteVecExtPath, workerScriptPath, betterSqliteModulePath: require.resolve('better-sqlite3'),
+    });
+    worker = transport;
+    const firstDelete = Promise.withResolvers<{ sql: string; params: unknown[] }>();
+    const db = createDrizzleProxy({
+      send<R>(op: string, args?: unknown) {
+        const reply = transport.send<R>(op, args);
+        const statement = args as { sql: string; params: unknown[] };
+        if (op === 'run' && /^delete from "schedule_runs"/i.test(statement.sql)) firstDelete.resolve(statement);
+        return reply;
+      },
+    });
+    const storage = new DrizzleScheduleStorage(() => db);
+    const prune = vi.spyOn(storage, 'pruneOldSkippedRuns');
+    scheduler = new Scheduler({ storage, runner: { fire: vi.fn() }, clock: { now: () => now }, tickIntervalMs: 3_600_000 });
+    await scheduler.start();
+    await scheduler.tick();
+    const pruning = prune.mock.results[0].value as Promise<number>;
+    const statement = await Promise.race([firstDelete.promise, pruning.then(() => { throw new Error('Expected a pruning batch'); })]);
+    const started = performance.now();
+    const [existing, receipt] = await Promise.all([
+      db.select({ id: schema.sessions.id }).from(schema.sessions).where(eq(schema.sessions.id, 'existing')),
+      db.insert(schema.sessions).values({ id: 'created', createdAt: now, updatedAt: now }).run(),
+    ]);
+    expect(existing).toEqual([{ id: 'existing' }]);
+    expect(receipt.changes).toBe(1);
+    expect(await db.select({ id: schema.sessions.id }).from(schema.sessions).where(eq(schema.sessions.id, 'created')))
+      .toEqual([{ id: 'created' }]);
+    expect(performance.now() - started).toBeLessThan(3000);
+    const remaining = await db.select({ n: sql<number>`count(*)` }).from(schema.scheduleRuns);
+    expect(remaining[0].n).toBeGreaterThan(103);
+    expect(await pruning).toBe(2 * 4098 - 103);
+    const plan = await transport.send<{ detail: string }[]>('query', { sql: 'EXPLAIN QUERY PLAN ' + statement.sql, params: statement.params });
+    expect(plan.map(row => row.detail).join('\n')).not.toMatch(/CORRELATED|SCAN (?:schedule_runs|r)\b/);
+    for (const scheduleId of ['a', 'b']) {
+      const kept = await db.select({ id: schema.scheduleRuns.id }).from(schema.scheduleRuns)
+        .where(eq(schema.scheduleRuns.scheduleId, scheduleId)).orderBy(schema.scheduleRuns.id);
+      const expected = Array.from({ length: 49 }, (_, i) => `${scheduleId}-${4047 + i}`);
+      if (scheduleId === 'a') expected.unshift('a-0003');
+      expect(kept.map(row => row.id)).toEqual([...expected, `${scheduleId}-recent`, `${scheduleId}-success`]);
+    }
+    expect(await storage.pruneOldSkippedRuns(cutoff)).toBe(0);
+  } finally {
+    await scheduler?.stop();
+    await worker?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
 
 it('pruneOldSkippedRuns preserves all skipped runs within the retention window and trims older rows beyond keepPerSchedule', async () => {
   const h = createStorageHarness();

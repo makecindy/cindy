@@ -61,6 +61,7 @@ import { PROFILE_IPC } from './hostIpcEntries/profile.js';
 import { PROVIDER_CATALOG_IPC } from './hostIpcEntries/providerCatalog.js';
 import { PROVIDER_CUSTOM_IPC } from './hostIpcEntries/providerCustom.js';
 import { REMOTE_SSH_IPC } from './hostIpcEntries/remoteSsh.js';
+import { SESSION_ACTIONS_IPC } from './hostIpcEntries/sessionActions.js';
 import { SESSION_READS_IPC } from './hostIpcEntries/sessionReads.js';
 import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 
@@ -265,6 +266,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'provider-catalog': PROVIDER_CATALOG_IPC,
   'provider-custom': PROVIDER_CUSTOM_IPC,
   'remote-ssh': REMOTE_SSH_IPC,
+  'session-actions': SESSION_ACTIONS_IPC,
   'session-reads': SESSION_READS_IPC,
   'skillhub': SKILLHUB_IPC,
   'worktree-lifecycle': WORKTREE_LIFECYCLE_IPC,

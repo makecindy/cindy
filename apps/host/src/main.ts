@@ -3116,6 +3116,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   localDbAdmission: taskWriteAdmission,
   runtimeCreatePorts,
   readHostErrorBinding: (id, instance) => inputQueue.readErrorBinding(id, instance),
+  waitForSessionError: (sid, cid) => inputQueue.whenTurnErrorPersisted(sid, cid),
   canPublishSkillhub,
   companionCloudReads: () => companionCloudReads,
   learn: {
