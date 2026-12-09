@@ -1,3 +1,5 @@
+import { watchSessionPermissionChanges } from '../../maker-ipc/sessionPermissionChange';
+import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,11 +16,13 @@ import {
   toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle,
 } from '@cindy/maker-core';
 import type { GhostAgentTurnRunnerDeps } from '../../maker-ipc/ghostAgentTurnRunner';
+import { prependHandoffToUserMessage } from '../../maker-ipc/agentHandoff';
 import { restoreAutoReviewUserIntent } from '../../maker-ipc/autoReviewUserIntent';
-import { channelTurnReservation, hostWakeRouteFor, stampHostWakeInput } from '../../maker-ipc/channelTurnSignal';
+import { channelReplyRequestFor, channelTurnReservation, hostWakeRouteFor, stampHostWakeInput } from '../../maker-ipc/channelTurnSignal';
 import { expect, vi } from 'vitest';
 import {
   createMakerSendTransaction,
+  liveSharedClaudeNativeId,
   type MakerSendTransactionDeps,
 } from '../../maker-ipc/makerSendTransaction';
 
@@ -35,7 +39,7 @@ import { dbToMakerEngineKind } from '../../../shared/agentKindConversion.js';
 import { applySessionRuntimeOverrideForStart } from '../../maker-ipc/sessionRuntimeControl.js';
 import type { ContextOverflowRolloverDeps } from '../../maker-ipc/contextOverflowRollover.js';
 import { RemoteConnectionPool } from '../controller/connectionPool';
-import { hostRewritesResumeId, startRemoteAgentSession, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture, type StartRemoteAgentDeps } from '../controller/startRemote';
+import { hostRewritesResumeId, probeSharedReconnectQuota, startRemoteAgentSession, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture, type StartRemoteAgentDeps } from '../controller/startRemote';
 import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost';
 import type { RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
 
@@ -43,7 +47,8 @@ export function sharedAccountSendTransaction(ports: Pick<MakerSendTransactionDep
   'getSession' | 'captureSharedReconnectRecovery' | 'bootstrapSession' | 'peekPendingHandoff'
   | 'consumePendingHandoff' | 'createDbMessage' | 'reconcileCreateOptsWithDb' | 'readScheduledPermissions'>
   & Partial<Pick<MakerSendTransactionDeps, 'readAutoReviewHistory' | 'onSharedReconnectClaimed'
-    | 'onSharedReconnectFailed' | 'onSharedReconnectFinished' | 'prepareUnhealthySession' | 'applyPendingAgentSwitch'>>) {
+    | 'onSharedReconnectFailed' | 'onSharedReconnectFinished' | 'prepareUnhealthySession' | 'applyPendingAgentSwitch'
+    | 'prepareSendUserMessage'>>) {
   const noop = () => {};
   return createMakerSendTransaction({
     getResolvedMainLocale: () => null,
@@ -85,15 +90,17 @@ function compileRegisterPart(startAt: string, endAt: string, wrap: (source: stri
 const compiledBootstrap = compileRegisterPart('  async function bootstrapSession(', '  installLocalAgentVisibleSessionHost(', source =>
   `${source}
 return (opts, assertCurrent, reconnect) => bootstrapSession(opts, assertCurrent, false, reconnect);`);
-const compiledCapture = compileRegisterPart('    captureSharedReconnectRecovery: (session)', '    markOrcaRoleIfNeeded,', source =>
-  `return ({${source}}).captureSharedReconnectRecovery;`);
+const compiledCapture = compileRegisterPart('  const captureSharedReconnectRecovery:', '  async function sendUserMessageWithAwaitedGitBaseline(', source =>
+  `${source}
+return captureSharedReconnectRecovery;`);
+const compiledAutomaticEnqueue = compileRegisterPart('    onAutomaticEnqueue: (', '    onRejectedUserTurn:', source =>
+  `return ({${source}}).onAutomaticEnqueue;`);
 const compiledStopAll = compileRegisterPart('  registerStopSessionBackgroundTasksHandler(createElectronIpcHandlerRegistry(), {',
   '  const piSubagentControl = createPiSubagentControl({', source => source);
 const compiledAccountHandoff = compileRegisterPart('    needsNativeSessionHandoff:', '    classifyCodexHistory:',
   source => `return ({${source}}).needsNativeSessionHandoff;`);
 
-const compiledSendToSessionInternal = compileRegisterPart('  async function sendToSessionInternal(', '\n    return trackSendToSessionLockRun(targetSessionId, run, () => lockStage);', source =>
-  source + '\n    return trackSendToSessionLockRun(targetSessionId, run, () => lockStage);\n  }');
+const compiledSendToSessionInternal = compileRegisterPart('  async function sendToSessionInternal(', '\n  const welcomeDispatchReceipts', source => source);
 const compiledDirectSend = compileRegisterPart('  async function sendUserMessageWithAwaitedGitBaseline(', '\n  async function readSenderIdentity(', source => source);
 const compiledEnqueueSessionMessage = compileRegisterPart('  async function enqueueSendToSessionMessage(', '  const workerInputs =', source => source);
 const compiledCollabSendToSession = compileRegisterPart('    sendToSession: async (params', ',\n    enableOrca:', source =>
@@ -125,8 +132,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     modelChoiceStore: { read: async () => null },
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
     handoffProvisioningHolder: null,
-    sendToSessionLocks: new Map(), waitForSendToSessionLock: none,
-    trackSendToSessionLockRun: (_id: string, run: Promise<unknown>) => run,
+    withSendToSessionLock,
     scheduledModelScope: { restoreBeforeSend: none }, agentSwitchPending: new Map(), BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
     prepareUnhealthySessionForSend: none, notifyAgentIslandUserPrompt: noop, dispatchAgentIslandUserPrompt: noop,
     rollbackAgentIslandUserPrompt: noop, commitAgentIslandUserPrompt: noop, runAcceptedCallback: none,
@@ -138,10 +144,11 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     toSessionDispatchOutcome, readSessionSource: none, assertCindyMakeSessionAvailable: noop, prepareUpstreamMergeTurn: noop,
     app: { getPath: () => '/fixture' }, isCindyMakeWorktreePath: () => false, withCindyMakeProjectUse: (_dir: string, _work: string, run: () => unknown) => run(),
     shouldPrependMobileClientPromptNote: () => false, noteChannelTurnSource: () => noop, channelTurnSourceFor: noop,
-    channelTurnReservation, hostWakeRouteFor, stampHostWakeInput,
+    channelReplyRequestFor, channelTurnReservation, hostWakeRouteFor, stampHostWakeInput, prependHandoffToUserMessage,
     beginTurnChangeSetAtDispatch: none, clearPendingTurnChangeSets: noop, gitSnapshotCoordinator: null,
     deferredProductTurnFailureGate: { clearSession: noop }, touchSessionActivityInDb: none, ackSessionTurnEndedDurable: none,
     tagDirectSessionModelGroupInput: none, tagDirectSessionBotFallbackInput: none,
+    isProviderShareAgentDeviceId,
     ...ports,
   };
   const directSend = 'sendUserMessageWithAwaitedGitBaseline' in ports ? '' : compiledDirectSend;
@@ -182,14 +189,21 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
   getSessionRowSnapshotStrict(): Promise<{ id: string; sdkSessionId?: string | null; clearedAt: number | null }>;
   setSdkSessionId(id: string | null): void;
 }): Pick<MakerSendTransactionDeps,
-  'bootstrapSession' | 'captureSharedReconnectRecovery'> {
+  'bootstrapSession' | 'captureSharedReconnectRecovery'> & {
+  onAutomaticEnqueue: NonNullable<import('../../maker-ipc/agent-input-coordinator').AgentInputCoordinatorDeps['onAutomaticEnqueue']>;
+} {
   const noop = () => {};
   const none = async () => null;
   const readRow = { from: () => readRow, where: () => readRow, limit: async () => [] };
   type Row = Awaited<ReturnType<typeof ports.getSessionRowSnapshotStrict>>;
   const same = (field: keyof Row, value: unknown) => (row: Row) => row[field] === value;
   const bindings = {
+    permissionModeOrAsk: (mode: string) => mode,
     getInstanceConfig: () => null,
+    contextOverflowRolloverHolder: undefined,
+    autoResumeBookkeeping: { supersedeUnclaimedErrorForUserIntervention: noop },
+    failPendingSchedulerAutoResume: noop,
+    publishUiSessionIntervention: noop,
     currentSessionCreationSignal: noop,
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,
@@ -257,9 +271,10 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     logSessionStartTiming: noop,
     RuntimePluginControlError, SessionCreationCleanupPendingError,
     withSharedSessionResumeRecovery, withSharedReconnectHandoff, isProviderShareAgentDeviceId,
+    watchSessionPermissionChanges, liveSharedClaudeNativeId,
     createAgentSwitchBoundaryInsert, relocateForFreshStart,
     parseProviderShareAgentDeviceId: providerShareIdOfAgentDeviceId,
-    takeStoppedSharedReconnectOffer, withSharedReconnectOfferCapture,
+    probeSharedReconnectQuota, takeStoppedSharedReconnectOffer, withSharedReconnectOfferCapture,
     readAgentHandoffHistoryPage: async (
       id: string,
       opts?: { limit?: number | null; after?: unknown; role?: string },
@@ -273,9 +288,13 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     ...ports,
   };
   const load = (body: string) => new Function(...Object.keys(bindings), body)(...Object.values(bindings));
+  const bootstrapSession = load(compiledBootstrap);
+  const captureSharedReconnectRecovery = load(compiledCapture);
   return {
-    bootstrapSession: load(compiledBootstrap),
-    captureSharedReconnectRecovery: load(compiledCapture),
+    bootstrapSession,
+    captureSharedReconnectRecovery,
+    onAutomaticEnqueue: load(compiledAutomaticEnqueue),
+
   };
 }
 

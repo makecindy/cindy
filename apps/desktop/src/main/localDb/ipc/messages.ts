@@ -1223,6 +1223,7 @@ export async function createMessage(
   opts?: {
     shouldBroadcast?: () => boolean;
     beforePublish?: () => Promise<void>;
+    onPublished?: () => void;
     deferMediaRefs?: boolean;
     expectedClearBoundaryMs?: number | null;
     requireNoUserMessage?: boolean;

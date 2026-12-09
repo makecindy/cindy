@@ -1463,7 +1463,7 @@ describe('maker SEND transaction', () => {
     const consumedAtOpen: Array<string | undefined> = [];
     vi.mocked(deps.bootstrapSession).mockImplementation(async (_opts, assertCurrent, opening) => {
       assertCurrent?.();
-      opening?.offer();
+      opening?.offer?.();
       expect(service.claimGuestStartSwitch(session.id)).toBe(true);
       consumedAtOpen.push(guestSwitch.takeForOpen(session.id));
       guestSwitch.release(session.id);

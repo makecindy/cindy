@@ -1,3 +1,6 @@
+import type { SharedLiveQuotaRejection } from '../remote-agent/controller/proxyHandle.js';
+import { handOffSendToSessionLock } from './sendToSessionLock.js';
+import type { CapturedLiveQuotaRecovery } from './makerSendTransaction.js';
 import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
@@ -239,8 +242,11 @@ export interface AgentInputSendOpts {
   readonly [HOST_WAKE_ROUTE]?: HostWakeRoute;
   onUndispatchedRetry?: () => void;
   reconnectRecovery?: {
+    liveQuota?: CapturedLiveQuotaRecovery;
+    retryLiveQuota?<T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>): Promise<T>;
     canCapture?(session: object): boolean;
     onUndispatchedFailure?(): void;
+    liveQuotaOnly?: true;
     signal: AbortSignal;
     schedulerRunSignal?: AbortSignal;
     isCurrent(): boolean;
@@ -524,7 +530,7 @@ export interface AgentInputCoordinatorDeps {
   onUserEnqueue?: (sessionId: string) => void;
   onOwnerMessage?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   previewQueuedUserTurn?: (sessionId: string, item: AgentInputQueuedMessage) => void;
-  onAutomaticEnqueue?: (sessionId: string, item?: AgentInputQueuedMessage) => void;
+  onAutomaticEnqueue?: (sessionId: string, item?: AgentInputQueuedMessage, preserveLiveQuota?: boolean) => void;
   onQueueEmptied?: (sessionId: string) => void;
   hasPendingCredentialSwitch?: (sessionId: string) => boolean;
   persistQueueSnapshot?: (
@@ -576,6 +582,7 @@ interface ActiveTurn {
   preContinuationVendorTurnGeneration?: number | null;
   providerGroupReconnect?: AutoResumeInfo;
   reconnectRecovery?: AbortController;
+  liveQuotaSendPending?: boolean;
   schedulerAccepted?: boolean;
   stopped?: boolean;
 }
@@ -1245,7 +1252,7 @@ export class AgentInputCoordinator {
     waiting: boolean;
     timer: ReturnType<typeof setTimeout> | null;
   }>();
-  private readonly sharedReconnectClaims = new Map<string, { clientId: string; runId: string }>();
+  private readonly sharedReconnectClaims = new Map<string, { clientId: string; runId?: string }>();
   private usageLimitWaitSeq = 0;
   private networkRecoveryWaitSeq = 0;
   private providerGroupSwitchHoldSeq = 0;
@@ -1289,7 +1296,10 @@ export class AgentInputCoordinator {
   private readonly byokManualRetryRecoveries = new WeakMap<AgentInputQueuedMessage, Extract<AgentInputRecovery, { kind: 'active-turn' }>>();
   private readonly autoResumeDispatchAttempts = new Map<string, number>();
 
-  constructor(private readonly deps: AgentInputCoordinatorDeps) {}
+  constructor(
+    private readonly deps: AgentInputCoordinatorDeps,
+    private readonly captureLiveQuotaRecovery?: (sessionId: string) => CapturedLiveQuotaRecovery | undefined,
+  ) {}
 
   collectQueuedPayloadTexts(): string[] {
     const texts: string[] = [];
@@ -2113,7 +2123,11 @@ export class AgentInputCoordinator {
     }
     this.rememberEnqueuedClientId(state, item.clientId);
     const schedulerOrigin = isSchedulerOriginItem(item) && !isManualSchedulerContinuation(item);
-    const automaticOrigin = isAutomaticOriginItem(item);
+    const liveQuotaSendPending = state.activeTurn?.liveQuotaSendPending === true;
+    const automaticOrigin = isAutomaticOriginItem(item)
+      || (liveQuotaSendPending && !!item.sourcePlugin && !isManualSchedulerContinuation(item));
+    const preservesSharedReconnect = liveQuotaSendPending && automaticOrigin;
+    const uiContinuation = isUiContinuationItem(item) && !preservesSharedReconnect;
     if (!automaticOrigin) state.orcaReportsStopped = false;
     const recoveringReport = state.pendingQueue[0];
     const preservesReportRecovery = item.origin?.kind === 'orca' && Boolean(item.orcaReportDelivery)
@@ -2129,17 +2143,19 @@ export class AgentInputCoordinator {
       && state.recovery?.kind === 'queue-head'
       && state.remoteStartupLease !== null
       && state.pendingQueue[0]?.clientId === state.remoteStartupLease.clientId;
-    const preservesAutoResume =
+    const preservesExistingRecovery =
       schedulerOrigin || preservesReportRecovery || preservesStartupAdmissionRecovery || preservesRemoteStartupRecovery;
+    const preservesAutoResume = preservesSharedReconnect || preservesExistingRecovery;
     if (!preservesAutoResume) {
       this.cancelPreparedAutoResume(sessionId, state);
     }
-    if (isUiContinuationItem(item)) {
+    if (uiContinuation) {
       if (state.recovery?.kind !== 'queue-head') {
         this.deps.onUiRetry?.(sessionId, item.clientId, opts?.[startupInterruptedContinuation] ? 'auto' : 'manual');
       }
-    } else if ((automaticOrigin || item.silent === true) && !preservesAutoResume) {
-      this.deps.onAutomaticEnqueue?.(sessionId, item);
+    } else if ((automaticOrigin || item.silent === true) && !preservesExistingRecovery) {
+      if (preservesSharedReconnect) this.deps.onAutomaticEnqueue?.(sessionId, item, true);
+      else this.deps.onAutomaticEnqueue?.(sessionId, item);
     } else if (!automaticOrigin && item.silent !== true) {
       this.deps.onUserEnqueue?.(sessionId);
       if (!item.autoResume && isOwnerOwnMessage({ ...item, appMessageGuard: queuedAppMessageGuard(item) }) && !getDeviceLinkInvokeContext()?.sharedTask) {
@@ -2157,9 +2173,9 @@ export class AgentInputCoordinator {
     if (!preservesAutoResume) this.clearTurnRecoveryForNewInput(state, this.isOwnerTakeoverInput(item));
     const queueHeadRecovery = state.recovery;
     if (queueHeadRecovery?.kind === 'queue-head' && !automaticOrigin &&
-      (!this.queueHeadWaits.has(queueHeadRecovery) || isUiContinuationItem(item))) {
+      (!this.queueHeadWaits.has(queueHeadRecovery) || uiContinuation)) {
       const abandonedClientId = queueHeadRecovery.clientId;
-      if (isUiContinuationItem(item)) {
+      if (uiContinuation) {
         state.error = null;
         clearErrorProjectionSignals(state);
         state.stickyError = null;
@@ -2175,7 +2191,7 @@ export class AgentInputCoordinator {
       }
       this.retireFailedQueueHead(sessionId, state, abandonedClientId);
     }
-    if (isUiContinuationItem(item)) {
+    if (uiContinuation) {
       if (opts?.[startupInterruptedContinuation] && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
       this.prependQueueHeadIfMissing(state, item);
       if (
@@ -2188,12 +2204,12 @@ export class AgentInputCoordinator {
       state.pendingQueue.push(item);
     }
     if (!automaticOrigin && item.silent !== true) {
-      if (isUiContinuationItem(item)) {
+      if (uiContinuation) {
         if (!opts?.[startupInterruptedContinuation]) this.noteUserAction(sessionId);
       } else this.touchUserSend(sessionId, opts?.sendAtMs);
     }
     if (this.getDrainableHead(sessionId, state) === item) {
-      if (!automaticOrigin && !isUiContinuationItem(item) && item.silent !== true) {
+      if (!automaticOrigin && !uiContinuation && item.silent !== true) {
         this.deps.previewQueuedUserTurn?.(sessionId, item);
       }
       void this.drain(sessionId, 'enqueue-immediate');
@@ -3264,6 +3280,7 @@ export class AgentInputCoordinator {
     if (isStartupTakeoverReason(state.autoResumePending?.reason)) state.autoResumePending = null;
     this.cancelPreparedAutoResume(sessionId, state);
     if (state.activeTurn?.reconnectRecovery) state.activeTurn.stopped = true;
+    this.cancelLiveQuotaRecovery(sessionId);
     const activeWorkerSteer = state.activeTurn?.workerRecoverySource && state.activeTurn.item;
     if (activeWorkerSteer) this.deps.workerInputs?.delete(activeWorkerSteer.createOpts);
     this.abortInputBoundary(sessionId);
@@ -5962,8 +5979,9 @@ export class AgentInputCoordinator {
   }
 
   private async drain(sessionId: string, reason: string): Promise<void> {
-    if (this.deps.mayStartQueuedDispatch?.(sessionId) === false) return;
+    if (this.isSharedReconnectPending(sessionId) || this.deps.mayStartQueuedDispatch?.(sessionId) === false) return;
     const state = this.getState(sessionId);
+    if (state.activeTurn?.liveQuotaSendPending) return;
     const compact = this.getDrainableCompact(sessionId, state);
     if (compact) {
       state.staleLiveIdleSinceMs = null;
@@ -6068,6 +6086,11 @@ export class AgentInputCoordinator {
       return true;
     };
     let sharedSessionReconnectUndispatched = false;
+    const liveQuotaRecovery = !this.localSessionReconnectTargets.has(head) && !head.autoResume && !head.originalSyntheticTrigger
+      ? this.captureLiveQuotaRecovery?.(sessionId) : undefined;
+    const liveQuotaController = liveQuotaRecovery ? new AbortController() : undefined;
+    active.reconnectRecovery = liveQuotaController;
+    active.liveQuotaSendPending = !!liveQuotaRecovery;
     try {
       for (const item of [...items]) {
         const guard = taskActionInputGuard(sessionId, item);
@@ -6225,8 +6248,9 @@ export class AgentInputCoordinator {
       const taskActionGuards = items.map(item => ({ item, guard: taskActionInputGuard(sessionId, item) }));
       const orcaGuard = head.origin?.kind === 'orca' ? this.deps.assertQueuedOrcaAuthority : undefined;
       const reconnectTarget = this.localSessionReconnectTargets.get(head);
-      const reconnectRecovery = this.manualUiInputs.has(head) || reconnectTarget ? new AbortController() : undefined;
-      let sessionInputAccepted = false;
+      const existingReconnect = this.manualUiInputs.has(head) || !!reconnectTarget;
+      const reconnectRecovery = liveQuotaController ?? (existingReconnect ? new AbortController() : undefined);
+      const acceptedClientIds = reconnectRecovery ? new Set<string>() : undefined;
       active.reconnectRecovery = reconnectRecovery;
       const schedulerRunSignal = reconnectRecovery && head.origin?.kind === 'scheduler'
         ? this.deps.getSchedulerRunSignal?.(sessionId, head)
@@ -6262,7 +6286,7 @@ export class AgentInputCoordinator {
             }
           },
           onPersisted: async (signal) => {
-            const firstAcceptance = !reconnectTarget || !sessionInputAccepted;
+            const firstAcceptance = !acceptedClientIds?.has(item.clientId);
             if (firstAcceptance) this.notifyUserMessagePersisted(sessionId, item);
             if (this.isTurnGenerationCurrent(sessionId, active)) {
               active.batchPersistedClientIds?.add(item.clientId);
@@ -6294,7 +6318,7 @@ export class AgentInputCoordinator {
               } else {
                 await this.deps.onAcceptedQueuedMessage?.(sessionId, item);
               }
-              sessionInputAccepted = true;
+              acceptedClientIds?.add(item.clientId);
             }
             if (item.origin?.kind === 'scheduler') active.schedulerAccepted = true;
             if (!this.isActiveTurnCurrent(sessionId, active)) {
@@ -6401,6 +6425,12 @@ export class AgentInputCoordinator {
           this.captureReservedVendorGeneration(sessionId, active, generation),
         ...(reconnectRecovery ? { reconnectRecovery: {
           signal: reconnectRecovery.signal,
+          ...(!existingReconnect ? { liveQuotaOnly: true as const } : {}),
+          ...(liveQuotaRecovery ? {
+            liveQuota: liveQuotaRecovery,
+            retryLiveQuota: <T>(rejection: SharedLiveQuotaRejection, signal: AbortSignal, retry: () => Promise<T>) =>
+              this.runLiveQuotaRetry(sessionId, head.clientId, rejection, signal, retry),
+          } : {}),
           ...(reconnectTarget ? {
             canCapture: (session: object) => session === reconnectTarget && reconnectTarget.hasReclaimedSharedRun(),
             onUndispatchedFailure: () => { sharedSessionReconnectUndispatched = true; },
@@ -6431,6 +6461,7 @@ export class AgentInputCoordinator {
         persistUserMessage: persistRow(head),
         ...(items.length > 1 ? { [QUEUED_TURN_BATCH]: items.slice(1).map(persistRow), [QUEUED_TURN_BATCH_ATTEMPT]: batchAttempt } : {}),
       });
+      active.liveQuotaSendPending = false;
       clearAttachedStartupRemainingMs();
       if (this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result))) return;
       active.persisting = false;
@@ -6496,6 +6527,7 @@ export class AgentInputCoordinator {
       }
       this.emit(sessionId);
     } catch (err) {
+      active.liveQuotaSendPending = false;
       if (head.createOpts && typeof head.createOpts === 'object') {
         clearStartupRecoveryRemainingMs(head.createOpts);
       }
@@ -6705,6 +6737,8 @@ export class AgentInputCoordinator {
       else if (schedulerOrigin && !recovering) this.scheduleDrain(sessionId, 'scheduler-prompt-cancelled');
       this.deps.onQueueEmptied?.(sessionId);
     } finally {
+      active.liveQuotaSendPending = false;
+      liveQuotaRecovery?.recovery.dispose();
       if (!active.persisted && !head.autoResume) delete head.autoResumeInfo;
     }
   }
@@ -8612,19 +8646,22 @@ export class AgentInputCoordinator {
 
   markSharedReconnectPending(sessionId: string, clientId: string): void {
     const item = this.states.get(sessionId)?.activeTurn?.item;
-    if (item?.clientId === clientId && item.origin?.kind === 'scheduler' && item.origin.runId) {
-      this.sharedReconnectClaims.set(sessionId, { clientId, runId: item.origin.runId });
-    }
+    this.sharedReconnectClaims.set(sessionId, {
+      clientId,
+      ...(item?.clientId === clientId && item.origin?.kind === 'scheduler' ? { runId: item.origin.runId } : {}),
+    });
   }
 
   clearSharedReconnectPending(sessionId: string, clientId: string): void {
     if (this.sharedReconnectClaims.get(sessionId)?.clientId === clientId) {
       this.sharedReconnectClaims.delete(sessionId);
+      this.scheduleDrain(sessionId, 'shared-reconnect-finished');
     }
   }
 
-  isSharedReconnectPending(sessionId: string, runId: string): boolean {
-    return this.sharedReconnectClaims.get(sessionId)?.runId === runId;
+  isSharedReconnectPending(sessionId: string, runId?: string): boolean {
+    const claim = this.sharedReconnectClaims.get(sessionId);
+    return claim !== undefined && (runId === undefined || claim.runId === runId);
   }
 
   getAutoResumeAttemptToken(sessionId: string): number | null {
@@ -9402,7 +9439,37 @@ export class AgentInputCoordinator {
     return result;
   }
 
+  private readonly consumedLiveQuotaRejections = new WeakSet<SharedLiveQuotaRejection>();
+
+  async runLiveQuotaRetry<T>(
+    sessionId: string,
+    clientId: string,
+    rejection: SharedLiveQuotaRejection,
+    signal: AbortSignal,
+    retry: () => Promise<T>,
+  ): Promise<T> {
+    const active = this.states.get(sessionId)?.activeTurn;
+    const ownsInput = active?.item?.clientId === clientId && active.liveQuotaSendPending;
+    if (!ownsInput || this.isSharedReconnectPending(sessionId) || this.consumedLiveQuotaRejections.has(rejection)) {
+      throw rejection.error;
+    }
+    signal.throwIfAborted();
+    this.consumedLiveQuotaRejections.add(rejection);
+    this.markSharedReconnectPending(sessionId, clientId);
+    try {
+      return await handOffSendToSessionLock(sessionId, retry, signal);
+    } finally {
+      this.clearSharedReconnectPending(sessionId, clientId);
+    }
+  }
+
+  cancelLiveQuotaRecovery(sessionId: string): void {
+    const active = this.states.get(sessionId)?.activeTurn;
+    if (active?.liveQuotaSendPending) active.reconnectRecovery?.abort();
+  }
+
   cancelProviderGroupRecovery(sessionId: string): AgentInputProjection {
+    this.cancelLiveQuotaRecovery(sessionId);
     this.cancelUsageLimitWait(sessionId);
     const state = this.getState(sessionId);
     const restore = (item: AgentInputQueuedMessage | null | undefined): boolean => {

@@ -66,12 +66,14 @@ export function createAgentSwitchDbApply(
 }
 
 export function createAgentSwitchBoundaryInsert(
-  createDbMessage: (sessionId: string, body: { clientId: string; role: 'agent_switch'; content: Parameters<SwitchDeps['insertBoundaryMessage']>[1] }) => Promise<unknown>,
+  createDbMessage: (sessionId: string, body: { clientId: string; role: 'agent_switch'; content: Parameters<SwitchDeps['insertBoundaryMessage']>[1] }, onPublished?: () => void) => Promise<unknown>,
 ): SwitchDeps['insertBoundaryMessage'] {
-  return async (sessionId, content) => {
-      const clientId = `agent-switch:${createId()}`;
-      await createDbMessage(sessionId, { clientId, role: 'agent_switch', content });
-      return clientId;
+  return async (sessionId, content, onPublished) => {
+    const clientId = `agent-switch:${createId()}`;
+    const body = { clientId, role: 'agent_switch' as const, content };
+    if (onPublished) await createDbMessage(sessionId, body, onPublished);
+    else await createDbMessage(sessionId, body);
+    return clientId;
   };
 }
 

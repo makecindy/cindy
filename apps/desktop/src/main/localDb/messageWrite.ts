@@ -18,6 +18,7 @@ export interface MessageWriteBody {
 export interface MessageWriteOptions {
   expectedClearBoundaryMs?: number | null;
   beforePublish?: () => Promise<void>;
+  onPublished?: () => void;
   requireNoUserMessage?: boolean;
   assertCommit?: () => void;
 }
@@ -112,11 +113,15 @@ export async function writeMessageRow(
         )
           throw error;
       }
-      try {
-        await opts.beforePublish();
-      } catch (error) {
-        await dbClient.tx('message.insert', { ...insertArgs, publication: 'rollback' });
-        throw error;
+      if (opts.onPublished) {
+        opts.onPublished();
+      } else {
+        try {
+          await opts.beforePublish();
+        } catch (error) {
+          await dbClient.tx('message.insert', { ...insertArgs, publication: 'rollback' });
+          throw error;
+        }
       }
     }
     if (guarded && inserted.changes === 0) {
