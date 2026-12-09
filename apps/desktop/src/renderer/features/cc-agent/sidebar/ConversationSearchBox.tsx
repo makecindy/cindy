@@ -1,3 +1,5 @@
+import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
+import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import { conversationSearchPluginSource } from '@cindy/maker-shared/conversation-search';
 import type { PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import { PluginSessionIcon } from './PluginSessionIcon';
@@ -152,39 +154,39 @@ type Option<T extends string> = {
 export function useConversationSearchLockRelease() {
   const catalogs = useRemoteRecentWorkdirs();
   const previouslyCatalogBacked = useRef<string | null>(null);
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
   return useCallback((args: {
     lockedProjectKey: string;
     visibleProjects: readonly ProjectNodeData[];
     machineSelection: MachineSelection;
   }) => {
-    const localPlatform = window.electronAPI.platform;
-    const lockKey = projectKeyComparisonKey(args.lockedProjectKey, localPlatform);
+    const lockKey = projectKeyComparisonKey(args.lockedProjectKey, projectKeyScope);
     const match = args.visibleProjects.find(
-      project => projectKeyComparisonKey(project.projectKey, localPlatform) === lockKey,
+      project => projectKeyComparisonKey(project.projectKey, projectKeyScope) === lockKey,
     );
     const tracked = lockKey !== null && previouslyCatalogBacked.current === lockKey;
     previouslyCatalogBacked.current = (tracked || match?.isPersistentRemote) ? lockKey : null;
     return shouldReleaseConversationSearchLock({
-      ...args, localPlatform, authoritativeRemoteCatalogs: tracked ? catalogs : undefined,
+      ...args, localPlatform: projectKeyScope, authoritativeRemoteCatalogs: tracked ? catalogs : undefined,
     });
-  }, [catalogs]);
+  }, [catalogs, projectKeyScope]);
 }
 
 export function reconcileProjectSelectionWithVisibleProjects(
   selection: readonly string[],
   visibleProjects: readonly Pick<ProjectNodeData, 'projectKey'>[],
-  localPlatform: string,
+  projectKeyScope: ProjectKeyComparisonScope,
 ): string[] {
   const currentProjectKeyByComparison = new Map<string, string>();
   for (const project of visibleProjects) {
-    const comparisonKey = projectKeyComparisonKey(project.projectKey, localPlatform);
+    const comparisonKey = projectKeyComparisonKey(project.projectKey, projectKeyScope);
     if (comparisonKey != null) currentProjectKeyByComparison.set(comparisonKey, project.projectKey);
   }
 
   const next: string[] = [];
   const seen = new Set<string>();
   for (const selectedProjectKey of selection) {
-    const comparisonKey = projectKeyComparisonKey(selectedProjectKey, localPlatform);
+    const comparisonKey = projectKeyComparisonKey(selectedProjectKey, projectKeyScope);
     const currentProjectKey = comparisonKey == null
       ? null
       : currentProjectKeyByComparison.get(comparisonKey) ?? null;
@@ -251,7 +253,7 @@ export function useConversationSearch({
   onResultChosen,
 }: UseConversationSearchParams) {
   const { t } = useTranslation();
-  const localPlatform = window.electronAPI.platform;
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
   const pluginSource = useMemo(() => conversationSearchPluginSource(pluginSources), [pluginSources]);
   const unnamedLabel = t('ccAgent.common.unnamedSession');
   const query = useSyncExternalStore(subscribeSearchDraft, getSearchDraft);
@@ -314,15 +316,15 @@ export function useConversationSearch({
   const selectedProjectSessionIds = useMemo(() => {
     if (lockedSessionGroup) return lockedSessionGroup.sessionIds;
     if (!Array.isArray(projectSelection)) return null;
-    const selected = buildProjectKeyComparisonSet(projectSelection, localPlatform);
+    const selected = buildProjectKeyComparisonSet(projectSelection, projectKeyScope);
     const selectedProjects = allKnownProjects.filter((project) => {
-      const comparisonKey = projectKeyComparisonKey(project.projectKey, localPlatform);
+      const comparisonKey = projectKeyComparisonKey(project.projectKey, projectKeyScope);
       return comparisonKey != null && selected.has(comparisonKey);
     });
     let indexedSessionIds = selectedProjects
       .filter((project) => project.deviceLinkDeviceId == null)
       .flatMap((project) => project.sessions.map((session) => session.id));
-    const lockedProjectComparisonKey = projectKeyComparisonKey(lockedProjectKey, localPlatform);
+    const lockedProjectComparisonKey = projectKeyComparisonKey(lockedProjectKey, projectKeyScope);
     const lockedMatchesSelection =
       lockedProjectComparisonKey != null &&
       selected.size === 1 &&
@@ -345,17 +347,17 @@ export function useConversationSearch({
     lockedProjectDeviceId,
     lockedProjectKey,
     lockedProjectSessionIds,
-    localPlatform,
+    projectKeyScope,
     projectSelection,
     lockedSessionGroup,
   ]);
   const selectedProjectTargets = useMemo(() => {
     if (lockedSessionGroup) return null;
     if (!Array.isArray(projectSelection)) return null;
-    const selected = buildProjectKeyComparisonSet(projectSelection, localPlatform);
+    const selected = buildProjectKeyComparisonSet(projectSelection, projectKeyScope);
     const fromVisible = allKnownProjects
       .filter((project) => {
-        const comparisonKey = projectKeyComparisonKey(project.projectKey, localPlatform);
+        const comparisonKey = projectKeyComparisonKey(project.projectKey, projectKeyScope);
         return comparisonKey != null && selected.has(comparisonKey);
       })
       .flatMap((project) => {
@@ -365,7 +367,7 @@ export function useConversationSearch({
         return [{ deviceId, workingDir }];
       });
     if (fromVisible.length > 0) return fromVisible;
-    const lockedComparison = projectKeyComparisonKey(lockedProjectKey, localPlatform);
+    const lockedComparison = projectKeyComparisonKey(lockedProjectKey, projectKeyScope);
     if (
       lockedProjectDeviceId &&
       lockedProjectWorkingDir &&
@@ -381,7 +383,7 @@ export function useConversationSearch({
     return null;
   }, [
     allKnownProjects,
-    localPlatform,
+    projectKeyScope,
     lockedProjectDeviceId,
     lockedProjectKey,
     lockedProjectWorkingDir,
@@ -1006,6 +1008,7 @@ export function ConversationSearchBox({
   });
   searchDismissRef.current = search.dismiss;
   const shouldReleaseLock = useConversationSearchLockRelease();
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
   useEffect(() => {
     if (!open) return;
     const lockedProjectKey = search.lockedProjectKey;
@@ -1014,7 +1017,7 @@ export function ConversationSearchBox({
         isProjectHidden(
           lockedProjectKey,
           hiddenProjectKeys,
-          window.electronAPI.platform,
+          projectKeyScope,
         ) ||
         shouldReleaseLock({
           lockedProjectKey,
@@ -1031,7 +1034,7 @@ export function ConversationSearchBox({
     const next = reconcileProjectSelectionWithVisibleProjects(
       search.projectSelection,
       allKnownProjects,
-      window.electronAPI.platform,
+      projectKeyScope,
     );
     if (
       next.length === search.projectSelection.length &&
@@ -1044,6 +1047,7 @@ export function ConversationSearchBox({
     hiddenProjectKeys,
     machineSelection,
     shouldReleaseLock,
+    projectKeyScope,
     search.clearLock,
     search.lockedProjectKey,
     search.projectSelection,
@@ -1308,16 +1312,16 @@ export function SearchFilterMenu({
   onOpenChange?: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const localPlatform = window.electronAPI.platform;
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
   const statusValue = optionLabel(STATUS_OPTIONS, status, t);
   const agentValue = optionLabel(AGENT_OPTIONS, agentKind, t);
   const lastActivityValue = optionLabel(LAST_ACTIVITY_OPTIONS, lastActivity, t);
   const sortValue = optionLabel(SORT_OPTIONS, sortBy, t);
-  const lockedProjectComparisonKey = projectKeyComparisonKey(lockedProjectKey, localPlatform);
+  const lockedProjectComparisonKey = projectKeyComparisonKey(lockedProjectKey, projectKeyScope);
   const lockedProject = lockedProjectComparisonKey
     ? allKnownProjects.find(
         (project) =>
-          projectKeyComparisonKey(project.projectKey, localPlatform) ===
+          projectKeyComparisonKey(project.projectKey, projectKeyScope) ===
           lockedProjectComparisonKey,
       ) ?? null
     : null;
@@ -1337,7 +1341,7 @@ export function SearchFilterMenu({
             : t('ccAgent.sidebar.filterSelectedProjects', { count: projects.length })
     );
   const selectedProjects =
-    Array.isArray(projects) ? buildProjectKeyComparisonSet(projects, localPlatform) : null;
+    Array.isArray(projects) ? buildProjectKeyComparisonSet(projects, projectKeyScope) : null;
   const projectsLocked = lockedProjectKey !== null || lockedSessionGroupName != null;
   const allProjects = projects === 'all' && !projectsLocked;
 
@@ -1464,7 +1468,7 @@ export function SearchFilterMenu({
           {choosableProjects.length > 0 && <DropdownMenuSeparator />}
           <div className="max-h-[280px] overflow-y-auto">
             {choosableProjects.map((project) => {
-              const comparisonKey = projectKeyComparisonKey(project.projectKey, localPlatform);
+              const comparisonKey = projectKeyComparisonKey(project.projectKey, projectKeyScope);
               const selected = comparisonKey != null && (selectedProjects?.has(comparisonKey) ?? false);
               const remoteIdentity = getRemoteProjectMachineIdentity(project);
               return (
@@ -1474,7 +1478,7 @@ export function SearchFilterMenu({
                   onSelect={(event) => event.preventDefault()}
                   onCheckedChange={() => {
                     onProjectsChange(
-                      nextProjectSelection(projects, project.projectKey, localPlatform),
+                      nextProjectSelection(projects, project.projectKey, projectKeyScope),
                     );
                   }}
                   disabled={projectsLocked}
@@ -1585,14 +1589,14 @@ function optionLabel<T extends string>(
 function nextProjectSelection(
   prev: ProjectSelection,
   projectKey: string,
-  localPlatform: string,
+  projectKeyScope: ProjectKeyComparisonScope,
 ): ProjectSelection {
   if (!Array.isArray(prev)) return [projectKey];
-  const comparisonKey = projectKeyComparisonKey(projectKey, localPlatform);
+  const comparisonKey = projectKeyComparisonKey(projectKey, projectKeyScope);
   if (comparisonKey == null) return prev;
-  if (prev.some((key) => projectKeyComparisonKey(key, localPlatform) === comparisonKey)) {
+  if (prev.some((key) => projectKeyComparisonKey(key, projectKeyScope) === comparisonKey)) {
     const next = prev.filter(
-      (key) => projectKeyComparisonKey(key, localPlatform) !== comparisonKey,
+      (key) => projectKeyComparisonKey(key, projectKeyScope) !== comparisonKey,
     );
     return next.length > 0 ? next : 'all';
   }

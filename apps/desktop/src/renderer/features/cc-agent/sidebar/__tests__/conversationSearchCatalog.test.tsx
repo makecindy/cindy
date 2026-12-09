@@ -2,6 +2,9 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { remoteProjectAliases } from '@/features/device-link/remoteProjectAliases';
+import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { ConversationSearchProvider, useConversationSearchContext } from '../conversationSearchContext';
 
@@ -9,8 +12,8 @@ const fixture = vi.hoisted(() => ({
   catalogKey: 'device:cloud:/repo/empty',
   peerSelection: 'all' as 'all' | string[],
   search: {
-    lockedProjectKey: 'device:cloud:/repo/empty',
-    projectSelection: 'all',
+    lockedProjectKey: 'device:cloud:/repo/empty' as string | null,
+    projectSelection: 'all' as string[] | 'all',
     dismiss: vi.fn(),
     clearLock: vi.fn(),
     setProjectSelection: vi.fn(),
@@ -46,6 +49,8 @@ vi.mock('../ConversationSearchBox', async (original) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   fixture.peerSelection = 'all';
+  fixture.search.lockedProjectKey = fixture.catalogKey;
+  fixture.search.projectSelection = 'all';
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { platform: 'linux' } });
   remoteProjectsStore.setDeviceSessions('cloud', 'Cloud', []);
   remoteProjectsStore.setDeviceSessions('other', 'Other', []);
@@ -53,6 +58,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   remoteProjectsStore.clear();
+  remoteProjectAliases.clear();
+  setDataOwnerGeneration(null);
 });
 
 const wrapper = ({ children }: { children: ReactNode }) =>
@@ -94,4 +101,38 @@ it.each(['remove', 'hide'])('clears a lock when the only catalog-backed project 
   act(() => remoteProjectsStore.setRecentWorkdirs('cloud', next));
   expect(view.result.current.allKnownProjects).toEqual([]);
   expect(fixture.search.clearLock).toHaveBeenCalledTimes(1);
+});
+
+it.each(['lock', 'selection'] as const)('retains the Windows UNC search %s after the first task changes its representative spelling', mode => {
+  const originalDir = '//server/share/Repo';
+  const taskDir = '//SERVER/Share/Repo';
+  const originalKey = 'device:cloud:' + originalDir;
+  const taskKey = 'device:cloud:' + taskDir;
+  setDataOwnerGeneration('search-owner', 1);
+  remoteProjectAliases.hydrate('cloud', { platform: 'win32', aliases: [] });
+  fixture.search.lockedProjectKey = mode === 'lock' ? originalKey : null;
+  fixture.search.projectSelection = [originalKey];
+  remoteProjectsStore.setRecentWorkdirs('cloud', [row(originalDir)]);
+  remoteProjectsStore.setRecentWorkdirs('other', [row(originalDir)]);
+  const view = renderHook(useConversationSearchContext, { wrapper });
+  expect(view.result.current.allKnownProjects.map(p => p.projectKey)).toContain(originalKey);
+
+  const task = {
+    id: 'first-unc-task', workingDir: taskDir, status: 'active',
+    workspaceKind: 'project', createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z', userSendAt: '2026-01-01T00:00:00Z',
+  } as Session;
+  act(() => remoteProjectsStore.setDeviceSessions('cloud', 'Cloud', [task]));
+  expect(view.result.current.allKnownProjects.map(p => p.projectKey)).toContain(taskKey);
+  expect(view.result.current.allKnownProjects.map(p => p.projectKey)).not.toContain(originalKey);
+  expect(fixture.search.clearLock).not.toHaveBeenCalled();
+  if (mode === 'selection') expect(fixture.search.setProjectSelection).toHaveBeenLastCalledWith([taskKey]);
+
+  if (mode === 'lock') {
+    act(() => {
+      remoteProjectsStore.setDeviceSessions('cloud', 'Cloud', []);
+      remoteProjectsStore.setRecentWorkdirs('cloud', []);
+    });
+    expect(fixture.search.clearLock).toHaveBeenCalledTimes(1);
+  }
 });

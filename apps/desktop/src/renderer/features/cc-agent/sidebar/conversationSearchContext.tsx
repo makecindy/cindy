@@ -1,3 +1,4 @@
+import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import {
   createContext,
   useCallback,
@@ -74,6 +75,7 @@ export function ConversationSearchProvider({
   const sessions = useCCSessionsAllStatuses();
   const remoteProjectSessions = useRemoteProjectSessions();
   const selectedMachineId = useEffectiveSelectedMachineId();
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
   const persistentRemoteProjects = usePersistentRemoteProjects(selectedMachineId);
   const switcherDevices = useSwitcherDevices();
   const searchDevices = useMemo(
@@ -119,17 +121,17 @@ export function ConversationSearchProvider({
     persistentRemoteProjects,
   );
   const visibleProjects = useMemo(
-    () => visibleSidebarProjects(projects, hiddenProjectKeys, window.electronAPI.platform),
-    [projects, hiddenProjectKeys],
+    () => visibleSidebarProjects(projects, hiddenProjectKeys, projectKeyScope),
+    [projects, hiddenProjectKeys, projectKeyScope],
   );
   const allowedSessionIds = useMemo(
     () =>
       sidebarSessionsWithHiddenProjectsAsDialogues(
         searchSessions,
         hiddenProjectKeys,
-        window.electronAPI.platform,
+        projectKeyScope,
       ).map((session) => session.id),
-    [searchSessions, hiddenProjectKeys],
+    [searchSessions, hiddenProjectKeys, projectKeyScope],
   );
 
   const handleProgrammaticOpen = useCallback(() => setOpenSignal((n) => n + 1), []);
@@ -151,7 +153,7 @@ export function ConversationSearchProvider({
     if (isRail) return;
     if (
       search.lockedProjectKey &&
-      (isProjectHidden(search.lockedProjectKey, hiddenProjectKeys, window.electronAPI.platform) ||
+      (isProjectHidden(search.lockedProjectKey, hiddenProjectKeys, projectKeyScope) ||
         shouldReleaseLock({
           lockedProjectKey: search.lockedProjectKey,
           visibleProjects,
@@ -167,7 +169,7 @@ export function ConversationSearchProvider({
     const next = reconcileProjectSelectionWithVisibleProjects(
       search.projectSelection,
       visibleProjects,
-      window.electronAPI.platform,
+      projectKeyScope,
     );
     if (
       next.length === search.projectSelection.length &&
@@ -181,6 +183,7 @@ export function ConversationSearchProvider({
     selectedMachineId,
     visibleProjects,
     shouldReleaseLock,
+    projectKeyScope,
     search.clearLock,
     search.lockedProjectKey,
     search.projectSelection,

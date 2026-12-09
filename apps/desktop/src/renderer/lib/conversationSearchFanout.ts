@@ -27,6 +27,7 @@ import {
   deviceLinkProjectKey,
   normalizeProjectKey,
   projectKeyComparisonKey,
+  type ProjectKeyComparisonScope,
 } from '../../shared/projectKeys';
 import { normalizeWorkingDirForComparison, normalizeWorkingDirForGrouping } from '../../shared/workingDir';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
@@ -451,7 +452,7 @@ export function filterResultsByRequestFilters(
 export function shouldReleaseConversationSearchLock(args: {
   lockedProjectKey: string | null;
   visibleProjects: readonly { projectKey: string }[];
-  localPlatform: string;
+  localPlatform: ProjectKeyComparisonScope;
   machineSelection?: MachineSelection;
   authoritativeRemoteCatalogs?: RemoteProjectCatalogs;
 }): boolean {
