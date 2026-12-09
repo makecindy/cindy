@@ -172,13 +172,18 @@ export async function callEvaluate(request: CindyEvaluateToolRequest, context: E
         if (typeof plan === 'string') throw new EvaluationError('INVALID_INPUT', plan);
         assertCurrent();
         let answers = null as Record<string, unknown> | null;
+        let blocked = false;
         submitted = true;
         const result = await requestUtilityText(getMaker(), plan.prompt, {
           source: 'decisions', sessionId: context.sessionId, providerId: own.provider_id, agentKind: own.agentKind,
           model: own.id, maxTokens: plan.maxTokens, timeoutMs: OWN_MODEL_TIMEOUT_MS, disableReasoning: true,
           ...(context.signal ? { signal: context.signal } : {}),
           validateResponse: text => (answers = readTextDecisionAnswers(text, plan)) !== null,
+          beforeDispatch: async () => {
+            try { assertCurrent(); return true; } catch { blocked = true; return false; }
+          },
         });
+        if (blocked) submitted = false;
         assertCurrent();
         if (!result.ok) return ownModelFailure(result);
         answers ??= readTextDecisionAnswers(result.text, plan);

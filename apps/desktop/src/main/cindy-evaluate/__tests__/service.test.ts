@@ -34,6 +34,7 @@ vi.mock('../../usage/gatewayMediaBilling.js', () => ({ prepareGatewayMediaBillin
 import * as evaluationService from '../service.js';
 import { listEvaluationModels } from '../models.js';
 import { callEvaluate, installEvaluationRuntime } from '../runtime.js';
+import { EvaluationError } from '../errors.js';
 const context = { assertCurrent: () => {}, readImage: vi.fn() };
 beforeEach(() => {
   setModelVisibilityMirror({});
@@ -78,6 +79,20 @@ describe('decisions with the user\'s own models', () => {
     expect(mocks.utility.mock.calls[0][1]).toContain('Please send the report');
     expect(mocks.utility.mock.calls[0][2]).toMatchObject({ source: 'decisions', providerId: 'example-subscription', agentKind: 'codex', model: 'example-chat', disableReasoning: true });
     expect(mocks.fetch).not.toHaveBeenCalled(); expect(mocks.pricing).not.toHaveBeenCalled(); expect(mocks.billing).not.toHaveBeenCalled();
+  });
+  it('checks plugin authorization again right before the own model is called', async () => {
+    mocks.own = [subscription];
+    let revoked = false;
+    const dispatched: boolean[] = [];
+    mocks.utility.mockImplementation(async (_maker: unknown, _prompt: string, opts: { beforeDispatch(route: object): Promise<boolean> }) => {
+      revoked = true;
+      dispatched.push(await opts.beforeDispatch({ providerId: subscription.provider_id, agentKind: 'codex', model: subscription.id }));
+      return { ok: false, reason: 'all_candidates_failed', attempts: [] };
+    });
+    const guarded = { ...context, assertCurrent: () => { if (revoked) throw new EvaluationError('PERMISSION_DENIED', 'revoked'); } };
+    expect(await callEvaluate({ action: 'decisions', model_id: 'example-chat', provider_id: 'example-subscription', questions: { ask: questions.ask }, state: 's' }, guarded))
+      .toEqual({ ok: false, errorCode: 'PERMISSION_DENIED', message: 'revoked', retryable: false, outcomeKnown: true });
+    expect(dispatched).toEqual([false]);
   });
   it('finds a uniquely named own model without a provider id', async () => {
     mocks.own = [subscription];
