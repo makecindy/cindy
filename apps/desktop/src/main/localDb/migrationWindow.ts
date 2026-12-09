@@ -4,27 +4,28 @@ import { DB_MIGRATION_STARTUP_PROGRESS_CHANGED_CHANNEL as changed } from '../../
 import { createIpcError } from '../../shared/ipc-errors.js';
 import { delegatedHostAuth } from '../delegatedHostAuth.js';
 import { onAppSessionInvalidated } from '../appSessionState.js';
-import { observeHostMigration, readHostMigration, type MigrationScope, type MigrationConfig } from './hostMigrationProgress.js';
+import { observeHostMigration, readHostMigration, type MigrationScope, type MigrationConfig, type MigrationScopeCheck } from './hostMigrationProgress.js';
 
 export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: MigrationConfig,
-  window: () => BrowserWindow | null, current: (scope: MigrationScope) => boolean,
+  window: () => BrowserWindow | null, current: MigrationScopeCheck,
   trusted: (event: IpcMainInvokeEvent) => void) {
   let active: { id: string; abort: AbortController } | undefined;
+  const openingDeadlines = new WeakMap<Electron.WebFrameMain, number>();
   ipc.handle(route.desktopChannel, async (event, id?: string, stop?: boolean) => {
     trusted(event);
     const { sender, senderFrame: frame } = event;
     const original = () => !!frame && !frame.detached && !sender.isDestroyed()
       && sender === window()?.webContents && sender.mainFrame === frame;
     if (!original()) throw createIpcError('PERMISSION_DENIED', 'Startup progress requires the main window');
-    let bound: MigrationScope | undefined;
-    const valid = (scope: MigrationScope) => { bound = scope; return original() && current(scope); };
     if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id))) throw createIpcError('INVALID_PARAMS', 'Invalid subscription');
     if (stop) {
       if (active && active.id === id) active.abort.abort();
       return;
     }
     const abort = new AbortController();
+    const deadline = openingDeadlines.get(frame!) ?? performance.now() + 5000;
     if (id !== undefined) {
+      openingDeadlines.set(frame!, deadline);
       active?.abort.abort();
       active = { id, abort };
     }
@@ -37,10 +38,35 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
       revoke();
       if (id && original()) frame!.send(changed, { progress: null, done: false, unavailable: true, seq: Number.MAX_SAFE_INTEGER }, id);
     };
+    let openingTimer: ReturnType<typeof setTimeout> | undefined;
+    let openingAttachment: AbortSignal | undefined;
+    const stopOpening = () => {
+      clearTimeout(openingTimer);
+      openingTimer = undefined;
+      openingAttachment?.removeEventListener('abort', invalidate);
+      openingAttachment = undefined;
+    };
+    let bound: [MigrationScope, string] | undefined;
+    const valid: MigrationScopeCheck = (scope, instanceId) => {
+      bound = [scope, instanceId];
+      const status = current(scope, instanceId);
+      if (status !== 'opening') {
+        stopOpening();
+        return original() && status;
+      }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) { invalidate(); return false; }
+      if (id && !openingTimer) {
+        openingAttachment = config.attachmentSignal?.();
+        openingAttachment?.addEventListener('abort', invalidate, { once: true });
+        openingTimer = setTimeout(invalidate, Math.ceil(remaining));
+      }
+      return original();
+    };
     const unsubscribe = delegatedHostAuth.subscribe(() => {
-      if (!delegatedHostAuth.state || (bound && !current(bound))) invalidate();
+      if (!delegatedHostAuth.state || (bound && !valid(...bound))) invalidate();
     });
-    const offBoundary = onAppSessionInvalidated(() => { if (bound && !current(bound)) invalidate(); });
+    const offBoundary = onAppSessionInvalidated(() => { if (bound && !valid(...bound)) invalidate(); });
     sender.once('destroyed', revoke);
     sender.once('render-process-gone', revoke);
     sender.on('did-start-navigation', navigate);
@@ -50,6 +76,7 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
         if (!abort.signal.aborted && original()) frame!.send(changed, packet, id);
       });
     } finally {
+      stopOpening();
       unsubscribe();
       offBoundary();
       if (active?.abort === abort) active = undefined;

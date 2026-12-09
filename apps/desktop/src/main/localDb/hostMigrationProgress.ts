@@ -10,6 +10,7 @@ export type MigrationConfig = HostDelegationConfig & { confirmedInstance?: () =>
 class UnsupportedMigrationProgress extends Error {}
 
 export interface MigrationScope { owner: string; generation: number; realm: string }
+export type MigrationScopeCheck = (scope: MigrationScope, instanceId: string) => boolean | 'opening';
 
 function validProgress(p: MigrationFrame['progress']) {
   return p === null || (p != null && ['backing-up', 'migrating', 'finalizing'].includes(p.phase)
@@ -20,7 +21,7 @@ function validProgress(p: MigrationFrame['progress']) {
 }
 
 export async function readHostMigration(config: MigrationConfig, signal: AbortSignal,
-  current: (scope: MigrationScope) => boolean, receive?: (frame: MigrationFrame) => void) {
+  current: MigrationScopeCheck, receive?: (frame: MigrationFrame) => void) {
   const instance = () => config.instanceId ?? config.confirmedInstance?.();
   if (!receive) signal = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
   for (;;) {
@@ -56,7 +57,7 @@ export async function readHostMigration(config: MigrationConfig, signal: AbortSi
 }
 
 async function readBoundMigration(config: MigrationConfig, instanceId: string, signal: AbortSignal,
-  checkAttachment: () => void, current: (scope: MigrationScope) => boolean, receive?: (frame: MigrationFrame) => void) {
+  checkAttachment: () => void, current: MigrationScopeCheck, receive?: (frame: MigrationFrame) => void) {
   const headers: Record<string, string> = { authorization: 'Bearer ' + config.token,
     'x-cindy-host-instance': instanceId, [route.challenge]: randomUUID() };
   if (!config.instanceId) headers.connection = 'close';
@@ -80,7 +81,7 @@ async function readBoundMigration(config: MigrationConfig, instanceId: string, s
     || typeof binding.realm !== 'string' || !Number.isSafeInteger(binding.generation)) throw new Error('Invalid migration binding');
   const check = () => {
     checkAttachment();
-    if (binding.challenge !== headers[route.challenge] || !current(binding)) throw new Error('Migration scope changed');
+    if (binding.challenge !== headers[route.challenge] || !current(binding, instanceId)) throw new Error('Migration scope changed');
   };
   check();
   headers[route.header] = binding.handle;
@@ -117,7 +118,7 @@ async function readBoundMigration(config: MigrationConfig, instanceId: string, s
 }
 
 export async function observeHostMigration(config: MigrationConfig, signal: AbortSignal,
-  current: (scope: MigrationScope) => boolean, send: (frame: MigrationFrame) => void) {
+  current: MigrationScopeCheck, send: (frame: MigrationFrame) => void) {
   let seq = 0;
   let waiting = false;
   const release = () => {
@@ -137,7 +138,7 @@ export async function observeHostMigration(config: MigrationConfig, signal: Abor
   } finally { clearTimeout(deadline); }
 }
 
-async function observeFrames(config: MigrationConfig, signal: AbortSignal, current: (scope: MigrationScope) => boolean,
+async function observeFrames(config: MigrationConfig, signal: AbortSignal, current: MigrationScopeCheck,
   send: (frame: MigrationFrame) => void) {
   for (let attempt = 1; !signal.aborted; attempt++) {
     try {

@@ -1562,7 +1562,7 @@ import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
 import { createLogger as createSchedulerLogger } from './logger.js';
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
 import { EventEmitter, once } from 'node:events';
-import { readDelegatedMigrationScope } from './delegatedHostAuth.js';
+import { readDelegatedMigrationScope, recordDelegatedMigrationRefresh } from './delegatedHostAuth.js';
 import { registerMigrationWindow } from './localDb/migrationWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
 import { createWindowImTaskDefaults } from '../shared/imTaskDefaultsCore.js';
@@ -2084,7 +2084,7 @@ function installHostClientMode(): boolean {
     ipcMain,
   });
   authManager.setAuthRefreshOverride(async () =>
-    await hostClient.request('/api/auth/refresh', {}) as authManager.AuthState,
+    recordDelegatedMigrationRefresh(await hostClient.request('/api/auth/refresh', {}) as authManager.AuthState, hostClient.instanceId),
   );
   const sendToAllWindows = (channel: string, ...args: unknown[]) => {
     for (const win of BrowserWindow.getAllWindows()) {
