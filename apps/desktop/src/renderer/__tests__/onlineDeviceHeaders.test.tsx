@@ -195,7 +195,6 @@ beforeEach(() => {
   mockOrderState.sortableProps = [];
   remoteProjectsStore.clear();
   localStorage.clear();
-  localStorage.setItem('sidebar.collapse.projectSessionLimit', '1');
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: { platform: 'darwin' } as unknown as Window['electronAPI'],
