@@ -486,6 +486,33 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
 });
 
 describe('BotSidebarNestedTasks', () => {
+  it.each(['list', 'avatar'] as const)('mounts the %s task menu outside the sidebar', (mode) => {
+    const task = makeSession({ id: 'pending-menu', title: 'Pending report', userSendAt: '2026-12-06T09:40:00Z' });
+    const summary = classifyBotWorkspaceTasks([task], new Set(), new Map([[task.id, 'done']]), new Map(), () => null);
+    const props = { expanded: true, activeTaskId: null, now: Date.now() };
+    const { container } = render(mode === 'list' ? (
+      <BotSidebarNestedTasks {...props} partnerRoute={null} partnerSelected={false} cloudHome={false} summary={summary} />
+    ) : (
+      <BotIconStripActiveTasks {...props} onToggleExpand={() => {}} entries={summary.sidebarTasks.map(item => ({
+        partnerKey: 'local:bot-1', partnerRoute: null, partnerSelected: false, cloudHome: false, item,
+      }))} />
+    ));
+
+    const taskButton = screen.getByRole('button', { name: /Pending report/ });
+    fireEvent.contextMenu(taskButton, { clientX: 140, clientY: 90 });
+    const menu = screen.getByRole('menu');
+    expect(document.body.contains(menu)).toBe(true);
+    expect(container.contains(menu)).toBe(false);
+    expect(menu.classList.contains('z-dropdown')).toBe(true);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    fireEvent.contextMenu(taskButton, { clientX: 140, clientY: 90 });
+    fireEvent.pointerDown(taskButton);
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
   it.each(['list', 'avatar'] as const)('restores inbox actions in %s mode without opening the task or affecting working rows', (mode) => {
     const pending = makeSession({ id: 'pending', title: 'Pending report', userSendAt: '2026-12-06T09:40:00Z', deviceLinkDeviceId: 'other-device', deviceLinkConnectionStatus: 'disconnected' });
     const running = makeSession({ id: 'running', title: 'Working report', userSendAt: '2026-12-06T09:40:00Z' });
