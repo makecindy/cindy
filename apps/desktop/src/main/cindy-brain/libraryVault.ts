@@ -38,6 +38,7 @@ export type LibraryFailure = {
   message: string;
   retryable?: boolean;
   reason?: GhostLibraryErrorReason;
+  rootUnavailable?: true;
 };
 export type LibrarySuccess<T> = { ok: true } & T;
 export type LibraryResult<T> = LibrarySuccess<T> | LibraryFailure;
@@ -1103,8 +1104,8 @@ export class LibraryVault {
       if (!o.ok) return o;
     }
     if (this.effectiveState() !== 'unavailable') {
-      const root = await this.resolveLibraryRoot();
-      if (typeof root !== 'string') return root;
+      const failure = await this.probeRoot();
+      if (failure) return failure;
     }
     let diskFree: number | null = null;
     if (this.deps.getDiskFreeBytes) {
@@ -1160,12 +1161,35 @@ export class LibraryVault {
   private async resolveLibraryRoot(): Promise<string | LibraryFailure> {
     try {
       if (!(await fs.promises.lstat(this.root, { bigint: true })).isDirectory()) {
-        return fail('LIBRARY_UNAVAILABLE', 'Library 根目录不是普通目录');
+        return this.rootUnavailable('Library 根目录不是普通目录');
       }
       return await fs.promises.realpath(this.root);
     } catch {
-      return fail('LIBRARY_UNAVAILABLE', 'Library 根目录不可访问');
+      return this.rootUnavailable();
     }
+  }
+
+  async probeRoot(requireOpenedIdentity = false): Promise<LibraryFailure | null> {
+    const root = await this.resolveLibraryRoot();
+    if (typeof root !== 'string') return root;
+    try {
+      await fs.promises.access(root, fs.constants.R_OK | fs.constants.X_OK);
+      if (requireOpenedIdentity && !(await this.isUsageDirectoryCurrent())) {
+        return this.rootUnavailable('Library 根目录身份已变更');
+      }
+      return null;
+    } catch {
+      return this.rootUnavailable();
+    }
+  }
+
+  private rootUnavailable(message = 'Library 根目录不可访问'): LibraryFailure {
+    return { ...fail('LIBRARY_UNAVAILABLE', message), rootUnavailable: true };
+  }
+
+  invalidateRootAvailability(): void {
+    this.state = 'unavailable';
+    this.unavailableReason ??= 'io';
   }
 
   private async resolveTarget(relPath: string): Promise<{ target: string; realBase: string; usageTarget: string } | LibraryFailure> {
@@ -2051,7 +2075,7 @@ export class LibraryVault {
       try {
         target = await fs.promises.realpath(this.root);
       } catch {
-        return fail('LIBRARY_UNAVAILABLE', 'Library 根目录不可访问');
+        return this.rootUnavailable();
       }
     } else {
       const reason = validateLibraryRelPath(rel, this.limits);
@@ -2225,7 +2249,7 @@ export class LibraryVault {
             dirents = await fs.promises.readdir(dir, { withFileTypes: true });
           } catch {
             if (dir === listRoot) {
-              if (dir === base) return fail('LIBRARY_UNAVAILABLE', 'Library 根目录不可访问');
+              if (dir === base) return this.rootUnavailable();
               const root = await this.resolveLibraryRoot();
               if (typeof root !== 'string') return root;
             }
@@ -2262,7 +2286,7 @@ export class LibraryVault {
         }
       }
     } catch (err) {
-      if (listRoot === base) return fail('LIBRARY_UNAVAILABLE', 'Library 根目录不可访问');
+      if (listRoot === base) return this.rootUnavailable();
       const root = await this.resolveLibraryRoot();
       if (typeof root !== 'string') return root;
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
