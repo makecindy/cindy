@@ -5,6 +5,7 @@ sidebar:
   order: 1
 sources:
   - "apps/mobile/app/sessions/new.tsx"
+  - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
@@ -18,7 +19,7 @@ sources:
   - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
 verified: 2026-12-09
-verifiedRevision: 512ff269a0a8da10188a3f98faf8e661854f3ebf
+verifiedRevision: 464695ff3cb8799334fcc8fec28f7b03f62918ef
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -32,6 +33,10 @@ For independent pieces of work, ask Cindy to create Workers and give each a scop
 Focus the message field in a new or existing task. Press **Option+Space** on macOS or **Ctrl+Shift+Space** on Windows, Linux X11, or a phone or tablet with an external keyboard. Hold for at least 450 ms while speaking, then release any key in the combination to finish. To record hands-free, tap once to start and again to finish. Review the transcript in the message field before sending.
 
 On desktop, you can choose a different shortcut in **Settings > Voice Input**. On Wayland, choose a shortcut there first and use it with a Cindy input field focused.
+
+## Return to an earlier question
+
+In a desktop task or a private conversation with a buddy, tick marks appear to the left of the messages when at least four questions are loaded and there is room in the margin. Hover over a tick to preview the turn, or click it to jump to the original message. To hide the ticks in both places, search Settings for **Show question navigation rail** and turn it off.
 
 ## See where a message came from
 

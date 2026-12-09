@@ -5,6 +5,7 @@ sidebar:
   order: 1
 sources:
   - "apps/mobile/app/sessions/new.tsx"
+  - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
@@ -18,7 +19,7 @@ sources:
   - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
 verified: 2026-12-09
-verifiedRevision: 512ff269a0a8da10188a3f98faf8e661854f3ebf
+verifiedRevision: 464695ff3cb8799334fcc8fec28f7b03f62918ef
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -32,6 +33,10 @@ verifiedRevision: 512ff269a0a8da10188a3f98faf8e661854f3ebf
 在新任务或已有任务中，点一下消息输入框。macOS 默认使用 **Option+空格**，Windows、Linux X11 和接有外接键盘的手机或平板使用 **Ctrl+Shift+空格**。按住快捷键说话，满 450 毫秒后，松开组合中的任意一个键就会结束录音。想免提录音时，轻点一次开始，再轻点一次结束。转写会填入输入框，你可以先修改，再发送。
 
 桌面端可以在**设置 → 语音输入**中更换快捷键。使用 Wayland 时，请先在那里设置快捷键，再将光标放入 Cindy 输入框中使用。
+
+## 回到之前的一轮提问
+
+在桌面端的任务或伙伴私聊中，当已加载至少四轮提问且左侧空间足够时，消息区左边会显示一列刻度。悬停可预览该轮内容，点击可跳到原消息。要对两类对话一起关闭刻度，请在设置中搜索「显示提问导航条」并关闭开关。
 
 ## 查看消息从哪里发出
 
