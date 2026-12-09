@@ -46,6 +46,8 @@ export function useWorkerProjectSelection(
   const owner = getDataOwnerGeneration();
   const baseScope = JSON.stringify([open, leadSessionId, deviceId, owner]);
   const scope = JSON.stringify([baseScope, active]);
+  const latestSelectionScope = useRef(scope);
+  latestSelectionScope.current = scope;
   const [localDraft, setLocalDraft] = useState(EMPTY_WORKER_PROJECT_DRAFT);
   const draft = options.draft?.value ?? localDraft;
   const setDraft = options.draft?.onChange ?? setLocalDraft;
@@ -199,6 +201,7 @@ export function useWorkerProjectSelection(
     ready: dialogueSelected || (!!context?.selected.exists && (!checked || (canWorktree && !!branch)))
       || (!!deviceId && failed === true && !explicitSelection),
     select: (value: string, source: FolderPickerSelectSource = 'project') => {
+      if (latestSelectionScope.current !== scope || !isDataOwnerGenerationCurrent(owner)) return;
       const current = context?.inherited.baseRepo ?? context?.recordedDirectory;
       const target = source === 'dialogue'
         ? { dialogue: true } as const

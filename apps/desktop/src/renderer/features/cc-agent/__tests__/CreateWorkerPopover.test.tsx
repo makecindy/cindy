@@ -3811,6 +3811,41 @@ describe('local Worker project selection', () => {
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('workingDir');
     expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('projectPath');
   });
+
+  it('keeps the current project when the native directory picker returns after an account generation change', async () => {
+    setDataOwnerGeneration('project-owner');
+    onTestFinished(() => setDataOwnerGeneration(null));
+    localStorage.clear();
+    mocks.modelsByAgent.codex = [model('codex/gpt-5.5')];
+    mocks.capabilitiesByAgent.codex = { availableModels: [{ id: 'codex/gpt-5.5' }] };
+    mocks.localProviders = [];
+    const folder = Promise.withResolvers<{ canceled: false; path: string }>();
+    const dialog = vi.fn(() => folder.promise);
+    window.electronAPI.showOpenDirectoryDialog = dialog;
+    const onCreate = vi.fn();
+    const props = { open: true, leadSessionId: 'lead', onClose: vi.fn(), onCreate };
+    const view = render(<CreateWorkerPopover {...props} />);
+    await openMoreSettings();
+    fireEvent.click(await screen.findByRole('button', { name: 'orca.workerProject.current' }));
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.browseProjectFolder' }));
+    expect(dialog).toHaveBeenCalledOnce();
+
+    const currentProject = { ...project, directory: '/current-checkout', baseRepo: '/current-checkout' };
+    projectContext.mockResolvedValueOnce({ ...context, inherited: currentProject, selected: currentProject });
+    act(() => {
+      setDataOwnerGeneration('project-owner');
+      view.rerender(<CreateWorkerPopover {...props} />);
+    });
+    await screen.findByText(/current-checkout/);
+    await act(async () => folder.resolve({ canceled: false, path: '/old-selection' }));
+
+    expect(projectContext.mock.calls).toEqual([['lead'], ['lead']]);
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({ workingDir: '/current-checkout' });
+    expect(onCreate.mock.calls[0]![0]).not.toHaveProperty('projectPath');
+  });
+
   function ProjectForm({ onCreate }: { onCreate: (fields: unknown) => void }) {
     const selection = useWorkerProjectSelection(true, 'lead', true);
     return <>
