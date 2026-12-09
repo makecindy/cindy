@@ -89,7 +89,12 @@ test('Markdown expressions are skipped only in JSX text and TypeScript value con
 });
 
 test('unquoted Markdown and JSX text links remain excluded', () => {
-  for (const source of ['See [#4022](pr.md)', 'const view = <p>[#4022](pr.md)</p>;']) {
+  for (const source of [
+    'See [#4022](pr.md)',
+    'const view = <p>[#4022](pr.md)</p>;',
+    'const view = [#4022](pr.md);',
+    'const view = {ok && [#4022](pr.md) };',
+  ]) {
     assert.deepEqual(matchBareColors(source), [], source);
     assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), [], source);
   }
