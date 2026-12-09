@@ -4417,7 +4417,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               assertResultRoute = assertRoute;
               const forwardedRequestId = relayDecisionRequestIdFor(controller, request.requestId);
               const forwardedRelay = relayKeyFor(controller);
-              return await runRemoteHostedDecision(command => {
+              const outcome = await runRemoteHostedDecision(command => {
                 if (command.action === 'release') {
                   if (!deps.isOwnerCurrent(owner)) failProviderNotAllowed();
                 } else if (command.action === 'read') {
@@ -4436,6 +4436,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                 recordDecisionUsage(plan.memberKey, usage);
                 reportUsage(usage);
               });
+              return outcome.ok ? { ...outcome, providerId: request.providerId } : outcome;
             } finally {
               plan?.load?.release();
             }

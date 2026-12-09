@@ -315,7 +315,7 @@ describe('remote decisions authorization and relay', () => {
     });
     try {
       await expect(host.handle(GUEST, start)).resolves.toEqual({ accepted: true });
-      await vi.waitFor(async () => expect(await host.handle(GUEST, read)).toMatchObject({ state: 'complete', providerId: 'member-openai' }));
+      await vi.waitFor(async () => expect(await host.handle(GUEST, read)).toMatchObject({ state: 'complete', providerId: 'openai' }));
       expect(invoke).toHaveBeenCalledWith([expect.objectContaining({ op: 'decisions', action: 'start', providerId: 'member-openai', model: 'gpt-6-luna' })]);
       expect(run).not.toHaveBeenCalled();
       memberAllowed = false;

@@ -685,12 +685,12 @@ describe('end-to-end client to remote agent host decisions', () => {
       });
       const resultB = await pollGuest(guestB, sharedRequestId);
       await groupHost.handle(guestB, { op: 'decisions', action: 'release', requestId: sharedRequestId });
-      expect(resultB).toMatchObject({ state: 'complete', answers: { kind: { choice: 'chat' } } });
+      expect(resultB).toMatchObject({ state: 'complete', providerId: 'group-provider', answers: { kind: { choice: 'chat' } } });
 
       releaseGuestA();
       const resultA = await pollGuest(guestA, sharedRequestId);
       await groupHost.handle(guestA, { op: 'decisions', action: 'release', requestId: sharedRequestId });
-      expect(resultA).toMatchObject({ state: 'complete', answers: { kind: { choice: 'task' } } });
+      expect(resultA).toMatchObject({ state: 'complete', providerId: 'group-provider', answers: { kind: { choice: 'task' } } });
 
       const failedRequestId = '22222222-3333-4444-8555-666666666666';
       await groupHost.handle(guestB, {
