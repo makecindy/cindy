@@ -24,6 +24,7 @@ import {
   projectLiteralUserText,
   readAgentInputReferences,
   type AgentInputReference,
+  type AgentInputTailRecovery,
   type AgentSendToSessionHint,
   type AgentSessionReadHint,
   type ModelRecoveryAction,
@@ -381,6 +382,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   recovery: AgentInputRecovery;
   errorRetryText: string | null;
   errorCanContinue?: boolean;
+  tailRecovery?: AgentInputTailRecovery;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   autoResumePending?: AutoResumeInfo;
   usageLimitWait?: AgentInputUsageLimitWait | null;

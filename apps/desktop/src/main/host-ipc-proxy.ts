@@ -17,6 +17,7 @@ import {
   HOST_IPC_PROTOCOL,
   PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES,
   HOST_IPC_REJECTION,
+  checkHostIpcArgs,
   checkHostIpcValue,
   findHostIpcEntry,
   hostIpcAccessForArgs,
@@ -27,8 +28,10 @@ import {
   type HostIpcEntry,
   type HostIpcSchema,
   type HostIpcSenderKind,
+  HOST_STARTUP_RESUME_CAPABILITY,
 } from '@cindy/maker-shared/host-ipc-registry';
 
+import { isDataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 
 export interface HostIpcOwnerView {
@@ -43,6 +46,7 @@ export interface HostIpcProxyDeps {
   readonly instanceId?: string;
   readonly fetch?: typeof fetch;
   readonly readOwner: () => HostIpcOwnerView;
+  readonly isOwnerBoundaryPending?: () => boolean;
   readonly readUiLocale?: () => SupportedLocale;
   readonly preconditionMessage?: () => string;
   readonly applyAuthState: (state: unknown) => void;
@@ -99,6 +103,23 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   let connectionGeneration = 0;
   let manifest: { instanceId: string; load: Promise<NegotiatedHost> } | null = null;
   const mismatched = new Set<string>();
+  let startupResume: { instance: string; confirmed: boolean } | null = null;
+  const STARTUP_RESUME_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY] };
+  const noteStartupResume = (instance: string, capabilities: unknown) => {
+    startupResume = { instance, confirmed: Array.isArray(capabilities) && capabilities.includes(HOST_STARTUP_RESUME_CAPABILITY) };
+  };
+  async function startupResumeConfirmed(instance: string): Promise<boolean> {
+    if (startupResume?.instance === instance) return startupResume.confirmed;
+    try {
+      const reply = await post('/control/attachment', STARTUP_RESUME_DECLARATION, { timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS, instance });
+      const body = reply.body as { instanceId?: unknown; capabilities?: unknown } | null;
+      if (reply.status !== 200 || body?.instanceId !== instance) return false;
+      noteStartupResume(instance, body.capabilities);
+      return startupResume!.confirmed;
+    } catch {
+      return false;
+    }
+  }
   let attaching: Promise<string | null> | null = null;
   let reattaching: Promise<string | null> | null = null;
   let refreshing: Promise<void> | null = null;
@@ -107,7 +128,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   async function post(path: string, body: unknown, options: {
     timeoutMs: number; instance?: string | null; contract?: string; document?: CallerScope;
     uiLocale?: SupportedLocale; focusHeader?: string;
-    acceptedWork?: boolean;
+    acceptedWork?: boolean | 'write';
   }): Promise<Reply> {
     const controller = new AbortController();
     const document = options.document;
@@ -140,7 +161,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       return { status: response.status, body: parsed };
     } catch (error) {
       if (document?.signal.aborted) {
-        if (options.acceptedWork && error === document.signal.reason) {
+        if (options.acceptedWork && (error === document.signal.reason || (options.acceptedWork === 'write' && !neverOpened(error)))) {
           throw createIpcError('RESULT_UNKNOWN', 'The page changed after the Host received the request');
         }
         document.signal.throwIfAborted();
@@ -171,8 +192,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   function attach(): Promise<string | null> {
     attaching ??= (async () => {
       try {
-        const reply = await post('/control/attachment', null, { timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS });
-        const body = reply.body as { protocol?: unknown; instanceId?: unknown; ready?: unknown } | null;
+        const reply = await post('/control/attachment', STARTUP_RESUME_DECLARATION, { timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS });
+        const body = reply.body as { protocol?: unknown; instanceId?: unknown; ready?: unknown; capabilities?: unknown } | null;
         if (reply.status !== 200 || body?.protocol !== 1 || typeof body.instanceId !== 'string') {
           deps.log?.('Host attachment unavailable', { status: reply.status });
           return null;
@@ -187,6 +208,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
         if (body.instanceId !== instanceId) { manifest = null; mismatched.clear(); }
         instanceId = body.instanceId;
+        noteStartupResume(body.instanceId, body.capabilities);
         return body.instanceId;
       } catch (error) {
         if (error instanceof ReattachNeeded || (error as { code?: unknown }).code === 'CONNECTION_TIMEOUT') return null;
@@ -254,10 +276,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     return reattaching;
   }
 
-  function interpret(entry: HostIpcEntry, reply: Reply, instance: string): unknown {
+  function interpret(entry: HostIpcEntry, reply: Reply, instance: string, acceptedWork: boolean): unknown {
     const body = reply.body as { ok?: unknown; result?: unknown; error?: unknown } | null;
     if (reply.status === 200 && body?.ok === true) {
-      if (entry.awaitsAcceptedWork && checkHostIpcValue(entry.result, body.result)) {
+      if (acceptedWork && checkHostIpcValue(entry.result, body.result)) {
         throw createIpcError('RESULT_UNKNOWN', `The Host accepted ${entry.channel} but its answer could not be verified`);
       }
       return body.result;
@@ -298,7 +320,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           throw createIpcError(error.code, safe);
         }
         if (isIpcErrorCode(code)) throw createIpcError(code, message);
-        if (entry.awaitsAcceptedWork) {
+        if (acceptedWork) {
           throw createIpcError('RESULT_UNKNOWN', `The Host accepted ${entry.channel} but its answer could not be verified`);
         }
         throw createIpcError('INTERNAL', `Host ${entry.channel} failed`);
@@ -358,7 +380,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const fingerprint = hostIpcFingerprint(entry);
     document?.signal.throwIfAborted();
     if (offered.get(entry.channel) !== fingerprint || mismatched.has(entry.channel)) {
-      if (entry.channel === STARTUP_AUTO_RESUME_SUMMARY) return { mode: 'disabled', count: 0 };
+      if (entry.channel === STARTUP_AUTO_RESUME_SUMMARY) return { mode: (await startupResumeConfirmed(instance)) ? 'none' : 'disabled', count: 0 };
       throw unsupported(entry);
     }
     let wireEnd = args.length;
@@ -378,13 +400,15 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const schema = entry.params[index];
       return schema ? encodeNullableUndefined(schema, value) : value;
     });
+    const acceptedWork = entry.awaitsAcceptedWork === true ||
+      (entry.awaitsAcceptedWork === 'write' && hostIpcAccessForArgs(entry, wireArgs) === 'write');
     const send = async (caller: CallerScope | undefined, focusHeader?: string) => {
       if (isCurrent && !isCurrent(instance)) return;
       const reply = await post(hostIpcPath(entry.channel), {
         args: wireArgs, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
       }, {
         timeoutMs: entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS,
-        acceptedWork: entry.awaitsAcceptedWork === true,
+        acceptedWork: acceptedWork && entry.awaitsAcceptedWork,
         instance,
         contract: fingerprint,
         document: caller,
@@ -392,12 +416,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         uiLocale: usesGhostDisplayLocale(entry.channel) ? readGhostDisplayLocale(deps.readUiLocale?.()) : undefined,
       });
       if (caller?.signal.aborted) {
-        if (entry.awaitsAcceptedWork) {
+        if (acceptedWork) {
           throw createIpcError('RESULT_UNKNOWN', 'The page changed while waiting; the run record is the source of truth');
         }
         caller.signal.throwIfAborted();
       }
-      return interpret(entry, reply, instance);
+      return interpret(entry, reply, instance, acceptedWork);
     };
     if (document?.focusRelease !== undefined) {
       return focusConfirmation ? send(document, String(document.focusRelease)) : undefined;
@@ -429,9 +453,32 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     async invoke(entry, args, document) {
       document?.signal.throwIfAborted();
       const before = { instanceId, owner: deps.readOwner() };
+      const sessionAction = entry.channel === 'local-db:sessions:touchUserSend' || entry.channel === 'local-db:sessions:dismiss-pending-alerts';
+      if (sessionAction) {
+        const origin = args.at(-1);
+        if (deps.isOwnerBoundaryPending?.() || !isDataOwnerPushStamp(origin) || !origin.dataOwnerId || !before.owner.canEnterApp ||
+          !matchesHostIpcOwnerStamp(origin, before.owner)) throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        args = args.slice(0, -1);
+      }
       const access = hostIpcAccessForArgs(entry, args);
+      const checkDelivery = () => {
+        if (entry.channel === 'maker:chat-server:hiddenGroups' &&
+          (deps.isOwnerBoundaryPending?.() || !before.owner.dataOwnerId || !matchesHostIpcOwnerStamp(before.owner, deps.readOwner()))) {
+          throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
+        }
+      };
+      checkDelivery();
+      if (entry.awaitsAcceptedWork === 'write') {
+        const problem = checkHostIpcArgs(entry, args);
+        if (problem) throw createIpcError('INVALID_PARAMS', problem);
+      }
       try {
-        return await attempt(entry, args, before.owner, document);
+        const result = await attempt(entry, args, before.owner, document);
+        if (sessionAction) {
+          const current = deps.readOwner();
+          if (deps.isOwnerBoundaryPending?.() || !current.canEnterApp || !matchesHostIpcOwnerStamp(before.owner, current)) throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        }
+        return result;
       } catch (error) {
         if (!(error instanceof ReattachNeeded)) throw error;
         if (access !== 'read') {
@@ -446,6 +493,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         const previousInstance = error.instance ?? before.instanceId;
         const sameAccount = after.canEnterApp && after.dataOwnerId === before.owner.dataOwnerId
           && (attached !== previousInstance || after.ownerGeneration === before.owner.ownerGeneration);
+        checkDelivery();
         if (!sameAccount) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
         try {
           return await attempt(entry, args, after, document, attached);
@@ -455,6 +503,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           }
           throw retryError;
         }
+      } finally {
+        checkDelivery();
       }
     },
     captureEvent(entry, args, document) {

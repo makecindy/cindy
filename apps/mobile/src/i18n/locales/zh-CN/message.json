@@ -387,6 +387,7 @@
     "networkRecoveryAutoContinue": "网络恢复后自动继续",
     "networkRecoveryRemoteDeviceAutoContinue": "设备重新连上后自动继续",
     "noRetryContent": "没有可重发的内容，请清除错误后重新输入。",
+    "piRestoreTimeoutQueued": "Pi 恢复任务超时。消息未发送，仍在队列。",
     "piImageInputUnsupported": "当前 Pi 模型未启用图片输入。请切换到支持图片的模型；如果这是自定义模型，请在供应商设置中开启「支持图片输入」，然后新建 Pi 任务。",
     "codexResumeNotReady": "Codex 暂时无法恢复这个任务，请稍后重试。",
     "credentialSwitchWait": "正在等待其它 Codex 任务结束，结束后自动发送",
@@ -604,7 +605,15 @@
     "memoryReads_other": "读取了 {{count}} 条记忆",
     "memoryScopeUser": "关于你",
     "memoryScopeProject": "项目",
-    "memoryReads_one": "读取了 {{count}} 条记忆"
+    "memoryReads_one": "读取了 {{count}} 条记忆",
+    "memoryHostUnsupported": "这台电脑上的 Cindy 版本暂不支持远程查看已存记忆，更新电脑端后即可直接查看与编辑。",
+    "memoryDeleteTitle": "删除这条记忆？",
+    "memoryDeleteConfirm": "Cindy 之后不会再参考「{{title}}」。",
+    "memoryTitleLabel": "标题",
+    "memoryBodyLabel": "内容",
+    "memoryTypeFeedback": "你的要求",
+    "memoryTypeProject": "项目",
+    "memoryTypeReference": "参考"
   },
   "richAnswer": {
     "send": "发送消息",
@@ -813,9 +822,9 @@
     "orcaHandedTo": "已交给",
     "orcaSeparator": "、",
     "orcaAnd": " 和 ",
-    "orcaUnnamed_one": "{{count}}\u00a0位未命名 Worker",
-    "orcaUnnamed_other": "{{count}}\u00a0位未命名 Worker",
-    "orcaMore": "等 {{count}}\u00a0位 Worker",
+    "orcaUnnamed_one": "{{count}} 位未命名 Worker",
+    "orcaUnnamed_other": "{{count}} 位未命名 Worker",
+    "orcaMore": "等 {{count}} 位 Worker",
     "orcaCollapse": "收起",
     "status": {
       "running": "运行中",

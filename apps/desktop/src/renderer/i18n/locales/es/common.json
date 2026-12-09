@@ -114,6 +114,9 @@
     },
     "openDashboard": "Abrir el panel de uso de DeepSeek",
     "deepSeek": {
+      "refresh": "Actualizar saldo",
+      "lastSuccessfulRead": "Última consulta correcta: {{time}}",
+      "refreshFailed": "No se pudo actualizar. Se muestra el saldo anterior.",
       "balanceLine": "Saldo {{total}} (recargado {{toppedUp}} / otorgado {{granted}})",
       "chipBalance": "Saldo {{balance}}",
       "unavailable": "Esta cuenta de DeepSeek no está disponible para gastar en este momento. Abre el panel de uso para comprobar la cuenta."
@@ -450,7 +453,7 @@
     "title": "Compartir tarea",
     "hostLimit": "Has alcanzado el límite actual de tareas compartidas alojadas. Cierra las tareas compartidas hasta que estés por debajo del límite y vuelve a intentarlo.",
     "joinLimit": "Has alcanzado el límite actual de tareas compartidas a las que te has unido. Sal de algunas tareas compartidas hasta estar por debajo del límite y vuelve a intentarlo.",
-    "guestLimit": "Esta tarea compartida ya tiene 2 invitados. Todavía no puedes unirte a ella.",
+    "guestLimit": "Esta tarea compartida ha alcanzado el límite actual de invitados. Todavía no puedes unirte a ella.",
     "invitationUnavailable": "Este enlace de invitación no es válido o ha caducado. Pídele al anfitrión un nuevo enlace.",
     "invitationRenew": "Este enlace de invitación no se puede utilizar para volver a unirse. Pídele al anfitrión un nuevo enlace.",
     "unavailable": "El uso compartido ha finalizado o ya no tienes acceso. Pídele al anfitrión un nuevo enlace de invitación.",
@@ -471,7 +474,7 @@
     "offlineAutoClose": "El uso compartido finaliza automáticamente si la computadora host permanece desconectada.",
     "inviteBoxHint": "Envía el enlace a tu compañero de equipo. Puede abrirlo para unirse o pegarlo en “Unirse a una tarea compartida” en Cindy.",
     "invitationMessage": "Estás invitado a unirte a “{{title}}”\n{{link}}\nAbre el enlace para unirte. Si Cindy no se abre, elige “Unirse a una tarea compartida” en Cindy y pega este enlace.",
-    "membersWithLimit": "Miembros · {{count}} (hasta 2 invitados)",
+    "members": "Miembros · {{count}}",
     "me": "Yo",
     "thisDevice": "Este dispositivo",
     "roleHost": "Anfitrión",
@@ -1528,6 +1531,7 @@
     "openPermissionInNewWindow": "Abrir en otra ventana"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "La preferencia anterior de desactivación no está vinculada a ninguna cuenta. Desconéctate del servicio en segundo plano de Cindy y restaura el valor predeterminado con la misma cuenta en la aplicación de escritorio que tenga acceso exclusivo a este perfil.",
     "TERMINAL_JOB_LIMIT": "Se ha alcanzado el límite de terminales en ejecución. Cierra uno y vuelve a intentarlo.",
     "taskActionSourceControlOff": "El control remoto está desactivado en el ordenador que inició esta acción. Abre la tarea de destino y realiza la acción allí.",
     "DEVICE_LINK_STANDBY": "Otra instancia de Cindy en esta computadora está usando la conexión remota. Ciérrala y esta instancia tomará el control automáticamente.",
@@ -2870,10 +2874,10 @@
       "macRestartNote": "En macOS, reinicia la aplicación para que los cambios surtan efecto.",
       "awayGuard": {
         "label": "Usar pantalla de privacidad en lugar de bloquear",
-        "hint": "Mientras está activada, esta computadora no apaga la pantalla ni se bloquea automáticamente. Una pantalla de privacidad la cubre cuando no estás para que la IA pueda trabajar detrás en cualquier momento. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con Touch ID o tu contraseña. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
+        "hint": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
         "permission": "Permite a Cindy en Ajustes del Sistema > Privacidad y seguridad > Accesibilidad para que pueda bloquear la pantalla en cuanto alguien toque esta Mac. Hasta entonces, la pantalla se apaga y se bloquea como siempre.",
         "preview": "Probar ahora",
-        "previewStarting": "Preparando la pantalla de privacidad. Suelta el ratón y el teclado. Cuando la pantalla quede cubierta, pulsa una tecla para probar el bloqueo.",
+        "previewStarting": "Abriendo la pantalla de privacidad. Cuando cubra la pantalla, pulsa cualquier tecla para probar el bloqueo.",
         "previewUnavailable": "No se pudo activar la pantalla de privacidad. Es posible que la pantalla de la computadora siga visible.",
         "delay": {
           "30": "30 s",
@@ -2882,13 +2886,22 @@
           "300": "5 min",
           "label": "Mostrar pantalla de privacidad después de",
           "hint": "Tiempo sin tocar el teclado ni el mouse antes de mostrar la pantalla de privacidad. De forma predeterminada, el tiempo en que el sistema apaga la pantalla.",
-          "system": "Sistema"
+          "system": "Tiempo de apagado"
         },
-        "hintWindows": "Mientras está activada, esta computadora no apaga la pantalla ni se bloquea automáticamente. Una pantalla de privacidad la cubre cuando no estás para que la IA pueda trabajar detrás en cualquier momento. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con Windows Hello o tu contraseña. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
-        "hintLinux": "Mientras está activada, esta computadora no apaga la pantalla ni se bloquea automáticamente. Una pantalla de privacidad la cubre cuando no estás para que la IA pueda trabajar detrás en cualquier momento. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con tu contraseña. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
+        "hintWindows": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
+        "hintLinux": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
         "permissionMissing": "La pantalla de privacidad está desactivada. Cindy necesita permiso para bloquear el Mac cuando alguien haga clic o pulse una tecla.",
         "checkFailed": "Cindy no pudo comprobar los permisos de la pantalla de privacidad en este equipo.",
-        "saveFailed": "No se pudo guardar el ajuste de la pantalla de privacidad."
+        "saveFailed": "No se pudo guardar el ajuste de la pantalla de privacidad.",
+        "shortcut": {
+          "label": "Atajo de la pantalla de privacidad",
+          "hint": "El botón Touch ID y ⌃⌘Q también abren primero la pantalla de privacidad. Vuelve a pulsar para bloquear.",
+          "change": "Cambiar",
+          "set": "Configurar atajo",
+          "permissionMissing": "La pantalla de privacidad necesita permiso de accesibilidad.",
+          "grant": "Dar acceso",
+          "inactive": "Funciona mientras «Usar pantalla de privacidad en lugar de bloquear» esté activado."
+        }
       }
     },
     "agentIsland": {
@@ -3501,7 +3514,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "Usa la hora local ({{timeZone}}). Solo se aplica en esta ventana cuando el equipo esté inactivo y sin tareas en ejecución.",
       "autoUpdateWindowAnytime": "En cualquier momento inactivo",
       "autoUpdateWindowDailyRange": "Diario {{range}}",
-      "autoUpdateWindowSavedToast": "Ventana de actualización automática guardada"
+      "autoUpdateWindowSavedToast": "Ventana de actualización automática guardada",
+      "scheduledRelaunchConfirm": "Activar",
+      "scheduledRelaunchLabel": "Forzar la instalación programada de actualizaciones",
+      "scheduledRelaunchDescription": "A la hora fijada, si hay una actualización descargada, {{appName}} se reinicia para instalarla tras avisar con 1 minuto de antelación, sin esperar a que el equipo esté inactivo ni a que terminen las tareas.",
+      "scheduledRelaunchEnabledToast": "Instalación forzada programada activada",
+      "scheduledRelaunchDisabledToast": "Instalación forzada programada desactivada",
+      "scheduledRelaunchConfirmTitle": "¿Forzar la instalación programada de actualizaciones?",
+      "scheduledRelaunchConfirmDescription": "A la hora fijada (cada día a las {{time}} por defecto; se puede cambiar), si hay una actualización descargada, {{appName}} se reiniciará para instalarla tras avisar con 1 minuto de antelación, aunque estés usando el equipo o haya tareas en curso. Desde el aviso puedes omitir ese día. Las tareas en curso continúan automáticamente tras el reinicio, pero los comandos en segundo plano y el contenido que se esté generando se interrumpirán. Esta opción solo se puede desactivar en los ajustes de este equipo.",
+      "scheduledRelaunchTimeLabel": "Hora de instalación",
+      "scheduledRelaunchTimeSavedToast": "Hora de instalación guardada",
+      "scheduledRelaunchDaysLabel": "Repetir",
+      "scheduledRelaunchDaysDescription": "Elige al menos un día.",
+      "scheduledRelaunchDaysSavedToast": "Días de repetición guardados",
+      "scheduledRelaunchTimeDescription": "Usa la hora local. Elige al menos un día. Si se pasa la hora (por ejemplo, con el equipo en reposo), la actualización espera al siguiente día elegido.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Usa la hora local ({{timeZone}}). Elige al menos un día. Si se pasa la hora (por ejemplo, con el equipo en reposo), la actualización espera al siguiente día elegido."
     },
     "apiKey": {
       "showKey": "Mostrar clave",
@@ -6086,7 +6113,11 @@
         "userScope": "Sobre ti",
         "userScopeNote": "Se aplica en todos los proyectos",
         "deleteConfirm": "Cindy ya no usará “{{title}}” como referencia.",
-        "changed": "Cindy acaba de actualizar esta memoria"
+        "changed": "Cindy acaba de actualizar esta memoria",
+        "openInSettings": "Ver en Recuerdos guardados",
+        "missing": "Este recuerdo se eliminó o ya no existe.",
+        "remoteUnsupported": "Cindy en este equipo aún no admite ver recuerdos guardados de forma remota. Actualízalo para verlos y editarlos aquí.",
+        "remoteScopeNote": "Guardado en otro equipo"
       },
       "maker": {
         "label": "Cindy",
@@ -6489,6 +6520,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "La indexación semántica de los chats no está disponible en este modo. Se conserva tu preferencia.",
         "label": "Habilitar la indexación semántica del chat",
         "description": "Los mensajes nuevos y las consultas de búsqueda semántica se envían al modelo vectorial (voyage-4) para crear vectores. Los vectores de mensajes se almacenan en un índice local. Solo se indexan los mensajes creados después de activar esta opción; el historial de chat existente no se indexa retroactivamente."
       },
@@ -8281,7 +8313,6 @@
       "allowControl": "Permitir que los dispositivos de la misma cuenta controlen esta computadora",
       "allowControlHint": "Cuando está activado, otros dispositivos con la misma cuenta pueden controlar esta computadora sin aprobación por conexión. Se muestra un indicador visible mientras se controla y puedes desconectarla en cualquier momento.",
       "keepAwake": "Mantener la computadora activa",
-      "keepAwakeHint": "Cuando está activado, esta computadora no entra en suspensión. Los Agents en segundo plano y las tareas programadas siguen ejecutándose. Puedes apagar la pantalla o bloquearla.",
       "linkStatus": {
         "stopped": "No conectado",
         "connecting": "Conectando…",
@@ -8370,7 +8401,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Incluido en la pantalla de privacidad: esta computadora no entrará en reposo.",
       "localNetwork": {
         "label": "Red local",
         "deniedHint": "Sin este permiso, los ordenadores y teléfonos de la misma red no pueden conectarse directamente a este ordenador. Pasan por el relé, que es más lento.",
@@ -8457,7 +8487,7 @@
         }
       },
       "remotePowerControl": "Permitir suspensión y reinicio remotos",
-      "remotePowerControlHint": "Desactivado de forma predeterminada para evitar cortes de energía accidentales. Si lo activas, otros dispositivos de tu cuenta podrán solicitar que este equipo entre en suspensión o se reinicie tras confirmar. Wake-on-LAN funciona sin activar esta opción.",
+      "remotePowerControlHint": "Otros dispositivos de tu cuenta pueden suspender o reiniciar este equipo tras confirmar. Wake-on-LAN no necesita esta opción.",
       "wol": {
         "wakeButton": "Activar",
         "wakeAria": "Activar {{name}} por LAN",
@@ -9174,7 +9204,7 @@
       "items": {
         "away-guard": {
           "label": "Abrir pantalla de privacidad",
-          "description": "Cubre las pantallas tras 3 segundos para seguir trabajando en tu ausencia. La entrada local bloquea el Mac. Requiere macOS 14 o posterior."
+          "description": "Cubre al instante todas las pantallas. La IA sigue trabajando; pulsar una tecla o hacer clic bloquea el Mac."
         },
         "region-screenshot": {
           "label": "Captura de pantalla",
@@ -11594,7 +11624,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "Cuando no estás"
+      "title": "Cuando no estás",
+      "mode": {
+        "system": {
+          "label": "Según el sistema",
+          "hint": "La pantalla se apaga, se bloquea y el equipo entra en suspensión según la configuración del sistema. Las tareas de IA se pausan durante la suspensión."
+        },
+        "awake": {
+          "label": "Pantalla apagada, sin suspender",
+          "hint": "El equipo no entra en suspensión, así que la IA sigue en segundo plano. La pantalla se apaga y se bloquea igual, y la IA no puede usarla mientras está bloqueada."
+        }
+      }
     },
     "navigation": {
       "unavailable": "No se pudo abrir la configuración del equipo de destino. Comprueba que esté conectado y permita el control remoto; actualiza Cindy si usa una versión antigua."
@@ -11622,6 +11662,8 @@
       "cleanedToast": "Se limpiaron {{count}} worktree(s), liberados ~{{size}}",
       "nothingCleanedToast": "No hay worktrees seguros para limpiar",
       "cleanFailed": "No se pudieron limpiar los worktrees",
+      "cleanFailedFileLocked": "No se pudo limpiar el worktree: otra aplicación está usando archivos de esta carpeta. Ciérrala e inténtalo de nuevo.",
+      "cleanFailedBusy": "Este worktree ya se está limpiando en segundo plano. Inténtalo de nuevo en un momento.",
       "policySaveFailed": "No se pudo guardar la política de limpieza automática"
     }
   },
@@ -12488,6 +12530,7 @@
         "hook-generation": "Scripts de automatización",
         "automation-verification": "Verificación de importación",
         "plugin-text": "Texto de complementos",
+        "decisions": "Modelos de decisión",
         "voice-dialogue": "Conversaciones de voz",
         "voice-exit": "Decisiones de salida de voz",
         "voice-refinement": "Mejora de texto de voz",
@@ -13400,6 +13443,12 @@
       "enableDescription": "Cuando termine de descargarse una actualización, {{appName}} se reiniciará para instalarla una vez que esta computadora lleve 10 minutos inactiva y no haya tareas en ejecución.",
       "disableDescription": "Las actualizaciones descargadas esperarán hasta que reinicies manualmente.",
       "settingsHint": "Puedes cambiar esto en cualquier momento en Configuración → Acerca de."
+    },
+    "scheduledRelaunch": {
+      "title": "Reiniciando para instalar la actualización",
+      "message": "{{appName}} se reiniciará en 1 minuto para instalar una actualización. Las tareas en curso continúan automáticamente tras el reinicio.",
+      "restartNow": "Reiniciar ahora",
+      "skipToday": "Omitir hoy"
     }
   },
   "sidebar": {
@@ -14127,7 +14176,15 @@
         "placeholderQueueRunning": "Lo que digas se enviará a {{name}}, que está hablando…",
         "tooManyAttachments": "Demasiados archivos adjuntos. El límite es de {{max}} por mensaje.",
         "attachmentsFailed": "No se enviaron los archivos adjuntos. Comprueba que los archivos aún existan o quítalos e inténtalo de nuevo.",
-        "folderNotSupported": "No se pueden adjuntar carpetas. Elige los archivos que contienen."
+        "folderNotSupported": "No se pueden adjuntar carpetas. Elige los archivos que contienen.",
+        "topicPlaceholder": "Publicar un nuevo tema…",
+        "topicTitlePlaceholder": "Título del tema (opcional)",
+        "topicTitleLabel": "Título del tema",
+        "addTopicTitle": "Añadir título de tema",
+        "removeTopicTitle": "Quitar título de tema",
+        "topicPostManagersOnly": "Solo el propietario y los administradores pueden crear nuevos temas. Abre un tema existente para participar.",
+        "newTopic": "Nuevo tema",
+        "closeNewTopic": "Cerrar cuadro de tema"
       },
       "outbox": {
         "sending": "Enviando…",
@@ -14166,7 +14223,11 @@
         "planDone_other": "Los {{count}} pasos están completos",
         "planDoneGeneric": "División del trabajo terminada",
         "endTalk": "Finalizar",
-        "planDone_many": "Todos los pasos de {{count}} están realizados."
+        "planDone_many": "Todos los pasos de {{count}} están realizados.",
+        "deleteMessage": "Eliminar",
+        "deleteMessageTitle": "¿Eliminar este mensaje?",
+        "deleteMessageHint": "Este mensaje se eliminará para todos los miembros del grupo.",
+        "deleteMessageFailed": "No se pudo eliminar el mensaje."
       },
       "notice": {
         "memberJoined": "{{name}} se unió al grupo",
@@ -14296,7 +14357,11 @@
         "lastOwner": "Transfiere la propiedad o disuelve este grupo antes de salir.",
         "allBotsMentionDisabled": "El propietario del grupo aún no ha habilitado @Todos los amigos.",
         "allHumansMentionForbidden": "Solo el dueño del grupo y los administradores pueden usar @todos.",
-        "turnAlreadyStarted": "Este amigo ya ha empezado y no se puede omitir"
+        "turnAlreadyStarted": "Este amigo ya ha empezado y no se puede omitir",
+        "topicPostForbidden": "Solo el propietario y los administradores pueden crear nuevos temas.",
+        "threadShareForbidden": "En modo temas no se pueden compartir respuestas al canal principal.",
+        "topicRootDeleted": "Este tema fue eliminado. No se admiten nuevas respuestas.",
+        "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje."
       },
       "organizer": "Organizador",
       "plan": {
@@ -14775,7 +14840,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Modo temas",
+          "topicMode": "Modo temas",
+          "topicModeHint": "Cada publicación principal abre un tema y las respuestas se mantienen dentro. El propietario y los administradores pueden cambiarlo en cualquier momento.",
+          "topicModeSwitchTitle": "¿Cambiar a modo temas?",
+          "topicModeSwitchHint": "Para evitar respuestas automáticas excesivas en grupos grandes, las respuestas sin @mención cambiarán a solo cuando se mencione. Puedes cambiarlo después.",
+          "topicModeSwitchConfirm": "Cambiar a modo temas",
+          "topicPostPermission": "Quién puede crear nuevos temas",
+          "topicPostPermissionAll": "Todos los miembros",
+          "topicPostPermissionManagers": "Solo propietario y administradores",
+          "topicPostPermissionAllHint": "Todos los miembros del grupo pueden crear nuevos temas.",
+          "topicPostPermissionManagersHint": "Solo el propietario y los administradores pueden crear nuevos temas; los demás miembros pueden responder en los temas existentes.",
+          "replyModeTopicAllNote": "En modo temas, las respuestas automáticas sin @mención solo se aplican al abrir un tema; dentro del tema sigue siendo necesaria una @mención o cita."
         },
         "replyCount_many": "{{count}} responde",
         "reactorsUnavailable_many": "Nombres no disponibles para {{count}} miembros más",
@@ -14787,6 +14864,8 @@
         "hide": "Quitar de mi lista",
         "hiddenGroups": "Chats de grupo ocultos",
         "hiddenGroupsEmpty": "No hay chats de grupo ocultos",
+        "checkingRestore": "Es posible que el chat de grupo ya se haya restaurado. Comprobando la lista actual…",
+        "restoreUnverified": "No se pudo comprobar si el chat de grupo se restauró. Vuelve a intentarlo para actualizar la lista.",
         "unhide": "Mostrar",
         "hideNote": "Elimina este chat de tu lista en todos tus dispositivos. Esto no cambia la membresía, no elimina el historial, no detiene el trabajo en curso ni afecta a otros miembros.",
         "leave": "Dejar grupo",
@@ -14819,6 +14898,11 @@
         "many_other": "{{count}} respuestas fallidas",
         "inlineMany": "{{names}} y {{count}} amigos no pudieron responder",
         "dismissAll": "Borrar todo"
+      },
+      "topicCard": {
+        "replyTopic": "Responder al tema",
+        "expand": "Expandir",
+        "collapse": "Contraer"
       }
     },
     "joined": {
@@ -15624,6 +15708,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Los hilos de los chats privados con amigos no están disponibles en el modo cliente.",
       "newReply": "Nueva respuesta",
       "you": "Tú",
       "rootNotLoaded": "El mensaje original no está en el historial cargado",
@@ -16234,6 +16319,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 Una tarea de un chat grupal necesita tu aprobación. La tarjeta de aprobación no se publica en el grupo: confírmala aquí.",
+          "dispatchFailed": "No se pudo iniciar el agente ({{reason}}). Envía el mensaje de nuevo. Si vuelve a fallar, abre la tarea en Cindy para ver el error.",
           "agentStartFailed": "❌ No se pudo iniciar el Agent: {{reason}}",
           "personalBotLabel": "bot personal de {{channel}}",
           "error": "❌ Error: {{message}}"
@@ -16301,7 +16387,9 @@
           "telegramOfficialBot": "bot oficial de Telegram"
         },
         "dispatch": {
-          "dirUnmapped": "El directorio de esta tarea ya no pertenece a ningún proyecto, así que este mensaje no se ejecutó. Añade su directorio como proyecto en la barra lateral y vuelve a enviarlo."
+          "dirUnmapped": "El directorio de esta tarea ya no pertenece a ningún proyecto, así que este mensaje no se ejecutó. Añade su directorio como proyecto en la barra lateral y vuelve a enviarlo.",
+          "preparingWorktree": "Preparando worktree…",
+          "preparingWorktreeProgress": "Preparando worktree ({{percent}}%)…"
         }
       },
       "wecom": {
@@ -18770,6 +18858,7 @@
       "failures": {
         "gone": "La rama de restauración ya no existe, por lo que no se puede restaurar desde la aplicación",
         "noWorktree": "Esta sesión no tiene un worktree que se pueda restaurar",
+        "referencesUnverified": "No se pudo comprobar si otra tarea sigue usando este worktree",
         "gitError": "Git no pudo volver a crear este worktree",
         "unknown": "Error desconocido"
       },
@@ -20749,15 +20838,15 @@
         "removedArchived": "Tareas que se moverán a Archivadas: {{count}}.",
         "removeAndArchive": "Quitar proyecto y archivar tareas",
         "removeKeepFiles": "Se borrarán el anclaje, el nombre personalizado y el icono del proyecto. Los archivos y carpetas se conservarán.",
-        "showFiles": "Ver los archivos de la tarea en la barra lateral",
+        "showFiles": "Ver archivos de la tarea",
         "archivedAll": "Archivar todas las tareas",
         "unarchiveAll": "Restaurar todas las tareas",
-        "openInFinder": "Abrir la carpeta del proyecto en Finder",
-        "openInExplorer": "Abrir la carpeta del proyecto en el Explorador de archivos",
-        "openInFileManager": "Abrir la carpeta del proyecto en el gestor de archivos",
+        "openInFinder": "Abrir en Finder",
+        "openInExplorer": "Abrir en el Explorador de archivos",
+        "openInFileManager": "Abrir en el gestor de archivos",
         "newInDirectory": "Nueva sesión en este directorio",
         "copyDeepLink": "Copiar enlace del proyecto",
-        "search": "Buscar sesiones en este proyecto"
+        "search": "Buscar sesiones"
       },
       "deepLink": {
         "copied": "Enlace copiado",
@@ -21498,6 +21587,102 @@
         "help": "Elige todas las palabras clave y sepáralas con espacios para exigirlas en un mismo mensaje. Usa “frase exacta” para texto consecutivo. Los títulos se comparan por separado.",
         "partial": "Los resultados pueden estar incompletos. Usa palabras más específicas o limita la búsqueda a un proyecto."
       }
+    },
+    "worktreeStorage": {
+      "triggerAria": "Ver espacio usado por worktrees",
+      "currentSummary": "Actual {{name}} ocupa {{size}}",
+      "repoCountSummary": "{{count}} worktrees en total",
+      "openDir": "Abrir carpeta",
+      "tabInUse": "En uso ({{count}})",
+      "tabReclaimable": "Limpiables ({{count}})",
+      "currentBadge": "Actual",
+      "cleanOne": "Limpiar",
+      "emptyReclaimable": "No hay worktrees inactivos por limpiar",
+      "emptyInUse": "No hay worktrees en uso",
+      "archiveRelease": "Archivar y limpiar worktree",
+      "cleanedDone": "{{count}} worktree(s) limpiado(s), {{size}} liberados",
+      "archivedDone": "Archivado y liberación de {{size}} programada (chat conservado)",
+      "reasonMerged": "Fusionado",
+      "reasonPushed": "Enviado",
+      "reasonClean": "Archivado",
+      "reasonResidual": "Limpieza pendiente",
+      "daysAgo": "hace {{days}} d",
+      "inactiveDays": "{{days}} d inactivo",
+      "activeRecently": "Hoy",
+      "statusRunning": "En ejecución",
+      "lockRunning": "Protegido mientras la tarea está en ejecución",
+      "lockDirty": "Protegido: {{count}} cambios sin guardar",
+      "lockUnpushed": "Protegido: {{count}} commits locales sin subir",
+      "lockLocked": "Worktree bloqueado, omitido en limpieza",
+      "lockKeep": "Marcado para conservar, omitido en limpieza",
+      "lockUnmanaged": "Worktree externo, protegido",
+      "lockUnavailable": "Estado ilegible, protegido",
+      "autoCleanPrefix": "Limpiar tras",
+      "autoCleanSuffix": "inactivo",
+      "infoAria": "Detalles de espacio y limpieza",
+      "infoMultibox": "Compatible con git multibox (usa multibox remove). Las cachés compartidas son estimaciones; solo se limpian worktrees inactivos fusionados o enviados sin cambios.",
+      "infoGit": "Solo elimina worktrees inactivos fusionados o enviados sin cambios locales. Las tareas activas siguen protegidas.",
+      "infoMacOsNote": "En macOS APFS los tamaños son estimaciones máximas por bloques compartidos.",
+      "loadingTip": "Comprobando espacio de worktrees…",
+      "diskLowSummary": "Disco libre: {{free}} ({{percent}} %)",
+      "shortDirty": "{{count}} cambios sin guardar",
+      "shortUnpushed": "{{count}} commits locales sin subir",
+      "shortLocked": "Bloqueado",
+      "shortKeep": "Conservado",
+      "shortUnmanaged": "Worktree externo",
+      "shortUnavailable": "Estado ilegible",
+      "confirmUnpushedSingle": "{{name}} tiene commits locales sin subir (si ya se fusionó el código, puedes borrarlo sin problema). Se guarda una copia de respaldo antes de eliminarlo.",
+      "confirmUnpushedBatch": "Estas {{count}} copias antiguas no tienen tareas en ejecución ni cambios sin guardar, solo commits locales sin subir (habitual tras fusionar código). Se guarda un respaldo automático antes de liberar {{size}}.",
+      "confirmUnpushedAction": "Limpiar igualmente",
+      "tipCurrent": "Worktree actual: {{size}}",
+      "tipProjectTotal": "Worktrees en uso: {{size}} ({{count}})",
+      "tipReclaimable": "Limpiable: {{size}} ({{count}})",
+      "tipDiskLow": "Disco libre: {{free}} ({{percent}} %)",
+      "riskLinkedTask": "Vinculado a la tarea {{title}}",
+      "lockClickForceHint": "Haz clic para forzar la eliminación",
+      "forceConfirmTitle": "Forzar eliminación · {{name}}",
+      "forceConfirmSnapshotNote": "{{reasons}}. La eliminación forzada borrará esta carpeta (se intentará guardar un respaldo antes y las ramas locales se conservan).",
+      "forceConfirmWarningNote": "{{reasons}}. La eliminación forzada borrará esta carpeta y no se puede deshacer.",
+      "forceDeleteAction": "Forzar eliminación",
+      "runningBlockedNotice": "{{name}} está en ejecución. Detén la tarea antes de eliminar el directorio.",
+      "cleanUnpushedTip": "Limpiar (con confirmación)",
+      "confirmUnpushedTitleSingle": "Limpiar worktree · {{name}}",
+      "confirmUnpushedTitleBatch": "Limpiar {{count}} copias antiguas",
+      "runningBlockedTitle": "La tarea está en ejecución",
+      "jumpSessionTip": "Haz clic para ir a esta tarea",
+      "jumpSessionTitle": "Ir a la tarea · {{title}}",
+      "jumpSessionDesc": "¿Cambiar a la tarea {{title}} que usa este worktree?",
+      "jumpSessionAction": "Ir a la tarea",
+      "batchSafeSummary": "Limpiar todo · {{size}}",
+      "cleanAllTip": "Limpiar todas las copias inactivas",
+      "confirmSafeBatchTitle": "Limpiar {{count}} worktrees inactivos",
+      "confirmSafeBatchDesc": "¿Eliminar estas {{count}} copias antiguas sin uso y liberar {{size}}?",
+      "confirmMixedBatchDesc": "¿Eliminar estas {{count}} copias sin uso y liberar {{size}}? ({{unpushedCount}} tienen commits locales sin subir y se guardará una copia de respaldo automática antes de eliminarlas.)",
+      "cleaning": "Limpiando…",
+      "archiveCurrentTip": "Archivar tarea actual y limpiar worktree",
+      "archiveReleaseConfirmDesc": "La tarea se quitará de la lista y su worktree se limpiará automáticamente (se liberan {{size}}).",
+      "archiveReleaseConfirmDescPlain": "La tarea se quitará de la lista y su worktree se limpiará automáticamente.",
+      "openMultiboxUiTip": "Abrir ventana de Multibox",
+      "openMultiboxUiMissing": "La ventana de Multibox aún no está instalada. Actualiza Multibox e inténtalo de nuevo.",
+      "openMultiboxUiFailed": "No se pudo abrir la ventana de Multibox",
+      "mainBranchSummary": "Carpeta principal en {{branch}}",
+      "cleanResidualTip": "Limpiar copia residual (requiere confirmación)",
+      "confirmResidualTitleSingle": "Limpiar copia residual · {{name}}",
+      "confirmResidualSingle": "{{name}} es una carpeta residual de un archivado anterior (tiene copia de respaldo y se intentará otra antes de eliminar). Confirma para borrarla por completo.",
+      "confirmResidualBatchDesc": "Estas {{count}} carpetas quedaron de archivados anteriores (se intentará respaldo antes de borrar). ¿Confirmas eliminarlas y liberar {{size}}?",
+      "confirmMixedResidualBatchDesc": "¿Eliminar estas {{count}} copias inactivas (incluye {{residualCount}} residual(es) de archivado; se intentará respaldo) y liberar {{size}}?",
+      "archiveMainBranchTip": "Archivar tarea actual y volver a {{branch}}",
+      "archiveMainAutoDesc": "La tarea se quitará de la lista y la carpeta principal cambiará automáticamente de {{current}} a {{branch}}.",
+      "archiveMainOptionalCarryDesc": "La carpeta principal tiene {{count}} cambio(s) sin confirmar. Por defecto se mantiene la rama actual y solo se archiva la tarea.",
+      "archiveMainCarrySwitchCheckbox": "Conservar cambios y volver a {{branch}}",
+      "archiveMainCarrySwitchDesc": "Conservar los {{count}} cambio(s) sin confirmar, cambiar la carpeta principal a {{branch}} y archivar esta tarea.",
+      "archiveMainBlockedSessionsDesc": "Otra tarea sin archivar usa la carpeta principal. Se mantendrá la rama actual y solo se archivará esta tarea.",
+      "archiveMainBlockedOccupiedDesc": "La rama {{branch}} está en uso en otro worktree y no se puede cambiar automáticamente. Solo se archivará esta tarea.",
+      "archiveMainBlockedDirtyDesc": "La carpeta principal tiene {{count}} cambio(s) sin confirmar en conflicto con {{branch}}. Se mantendrá la rama actual y solo se archivará esta tarea.",
+      "archiveMainBlockedOtherDesc": "No es posible volver automáticamente a {{branch}} ahora. Se mantendrá la rama actual y solo se archivará esta tarea.",
+      "archiveMainConfirmSwitch": "Archivar y volver a {{branch}}",
+      "archiveMainConfirmOnly": "Solo archivar tarea",
+      "archiveMainSwitchFallback": "Tarea archivada, pero la carpeta principal no pudo volver a {{branch}}"
     }
   },
   "effortLevels": {

@@ -4,7 +4,7 @@ import { assertTaskActionCurrent } from './taskActionAuthorization.js';
 import { ipcMain } from 'electron';
 
 import { createLogger } from '../logger.js';
-import { previewRewindAtMessage, commitRewindAtMessage, type RewindCommitOptions } from '../maker-orchestration/rewind.js';
+import { previewRewindAtMessage, commitRewindAtMessage, type RewindCommitOptions } from '../maker-orchestration/rewind.desktop.js';
 import { drainPersistQueue } from '../messagePersistBroadcaster.desktop.js';
 import { getGoalController } from '../goal-host/index.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';

@@ -1,4 +1,4 @@
-import { ipcMain, shell } from 'electron';
+import { ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
@@ -107,10 +107,12 @@ export const panelReadDeps: GitReviewDeps = {
     ? readSvnDiffs(scope, status, options) : readDiffs(scope, status, options),
 };
 
-type GitReviewIpcOptions = Pick<GitReviewDeps, 'isSessionRunning'> & { hostClientMode?: boolean };
+type GitReviewIpcOptions = Pick<GitReviewDeps, 'isSessionRunning'> & {
+  hostClientMode?: boolean;
+  hostOpenFile?: (event: IpcMainInvokeEvent, payload: unknown) => Promise<void>;
+};
 
 export const GIT_REVIEW_HOST_CLIENT_UNSUPPORTED = [
-  GIT_REVIEW_INVOKE.OPEN_FILE,
   GIT_REVIEW_INVOKE.STAGE_FILE,
   GIT_REVIEW_INVOKE.UNSTAGE_FILE,
   GIT_REVIEW_INVOKE.DISCARD_FILE,
@@ -494,6 +496,12 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
   });
 
   if (options.hostClientMode) {
+    const hostOpenFile = options.hostOpenFile;
+    ipcMain.handle(GIT_REVIEW_INVOKE.OPEN_FILE, (event, payload: unknown) => {
+      if (hostOpenFile) return hostOpenFile(event, payload);
+      assertTrustedAppRendererEvent(event);
+      throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${GIT_REVIEW_INVOKE.OPEN_FILE} is not supported in host client mode`);
+    });
     for (const channel of GIT_REVIEW_HOST_CLIENT_UNSUPPORTED) {
       ipcMain.handle(channel, (event) => {
         assertTrustedAppRendererEvent(event);

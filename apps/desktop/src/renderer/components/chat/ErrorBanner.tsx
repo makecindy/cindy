@@ -475,12 +475,14 @@ export function ErrorBanner({
   const handleRecoverySwitch = async () => {
     if (!recoverySwitch || switchingRecoverySource || retryInFlight.current) return;
     const capturedRecoveryClientId = getRecoveryClientId ? getRecoveryClientId() : undefined;
+    retryInFlight.current = true;
     setSwitchingRecoverySource(true);
     let switched = false;
     try {
       switched = await recoverySwitch.onSwitch();
     } catch {
     } finally {
+      retryInFlight.current = false;
       setSwitchingRecoverySource(false);
     }
     if (switched && !providerGroupSwitch) await handleRetry(capturedRecoveryClientId);
@@ -733,7 +735,10 @@ export function ErrorBanner({
     } else {
       if (canRetryQueueHead && agentKind === 'codex' && isLocalAuthSession
         && !localizedReasonError && preconditionMessage === undefined) {
-        displayError = t('newChat.pendingQueue.queued');
+        const hasInvalidMcpTransport = /\binvalid configuration:\s*invalid transport\s+in `mcp_servers\.[^`\r\n]+`/i.test(error)
+          || /\bfailed to load configuration:[^\r\n]+[/\\]\.codex[/\\]config\.toml:\d+:\d+:\s*invalid transport\b/i.test(error);
+        displayError = t(hasInvalidMcpTransport
+          ? 'chat.errorBanner.messageNotSent' : 'newChat.pendingQueue.queued');
         showQueuedSendRecovery = true;
       } else {
         displayError = localizedReasonError ?? t(inputNotDispatched && !isRecoverable
@@ -1096,7 +1101,7 @@ export function ErrorBanner({
             <Button
               size="sm"
               compact
-              disabled={forkStripEncryptedRunning}
+              disabled={forkStripEncryptedRunning || switchingRecoverySource}
               loading={retrying}
               onClick={() => void handleRetry()}
               title={t(isReconnectStalled ? 'chat.errorBanner.silentStopContinueTitle' : 'chat.errorBanner.retryTitle')}

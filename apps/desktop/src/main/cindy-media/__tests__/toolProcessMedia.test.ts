@@ -26,6 +26,21 @@ describe('native tool media materialization', () => {
       db,
     );
   });
+  it('reports only media stored from bytes the tool handed over, not addresses it only names', async () => {
+    const stored: string[] = [];
+    const remember = (url: string) => stored.push(url);
+    const image = { kind: 'image' as const, data: png.toString('base64'), mimeType: 'image/png' };
+    const dataUrl = { kind: 'image' as const, url: 'data:image/png;base64,' + png.toString('base64') };
+    const named = { kind: 'image' as const, url: 'cindy-media://blobs/' + 'b'.repeat(64) + '.png' };
+    const web = { kind: 'image' as const, url: 'https://example.com/a.png' };
+    await materializeToolProcessMedia([named, web], db, () => {}, undefined, remember);
+    expect(stored).toEqual([]);
+    await materializeToolProcessMedia([image, dataUrl, named], db, () => {}, undefined, remember);
+    expect(stored).toEqual([
+      'cindy-media://blobs/' + 'a'.repeat(64) + '.png',
+      'cindy-media://blobs/' + 'a'.repeat(64) + '.png',
+    ]);
+  });
   it('rejects false media types without importing them', async () => {
     vi.mocked(ingestMedia).mockClear();
     expect(

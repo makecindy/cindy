@@ -667,6 +667,7 @@ const fanOutUpdateChannelSettings = createIpcFanOut('update-channel-settings');
 const fanOutWindowBackdropMaterialChanged = createIpcFanOut(
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
 );
+const fanOutHostOrcaMembers = createIpcFanOut('host-client:orca-members-changed');
 const fanOutOrcaWorkerChanged = createIpcFanOut('maker:orca:worker-changed');
 const fanOutRsbWindowStateChanged = createIpcFanOut(RSB_WINDOW_STATE_CHANGED_CHANNEL);
 const fanOutRsbWindowContextChanged = createIpcFanOut(RSB_WINDOW_CONTEXT_CHANGED_CHANNEL);
@@ -1481,8 +1482,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getStateSync: (): { layout: unknown } => ipcRenderer.sendSync('layout:get'),
     set: (layout: unknown): Promise<{ layout: unknown; persisted: boolean }> =>
       ipcRenderer.invoke('layout:set', layout),
-    reset: (): Promise<{ layout: unknown; persisted: boolean }> =>
-      ipcRenderer.invoke('layout:reset'),
+    reset: (tabGroupResetToken?: string): Promise<{ layout: unknown; persisted: boolean }> =>
+      ipcRenderer.invoke('layout:reset', tabGroupResetToken),
     onChanged: fanOutLayoutChanged,
   },
 
@@ -1490,7 +1491,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     commit: (decisionId: string): Promise<boolean> => ipcRenderer.invoke('model-groups:commit', decisionId),
     get: (options?: import('../shared/modelGroups').ModelGroupGetOptions): Promise<import('../shared/modelGroups').ModelGroupsConfig> =>
       options ? ipcRenderer.invoke('model-groups:get', options) : ipcRenderer.invoke('model-groups:get'),
-    set: (config: import('../shared/modelGroups').ModelGroupsConfig): Promise<import('../shared/modelGroups').ModelGroupsConfig> =>
+    set: (config: import('../shared/modelGroups').ModelGroupsSettingsUpdate): Promise<import('../shared/modelGroups').ModelGroupsConfig> =>
       ipcRenderer.invoke('model-groups:set', config),
     resolve: (request: import('../shared/modelGroups').ModelGroupResolveRequest): Promise<import('../shared/modelGroups').ModelGroupResolveResult> =>
       ipcRenderer.invoke('model-groups:resolve', request),
@@ -3301,18 +3302,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
     defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
+    scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
     unattendedInstallSupported?: boolean;
     timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-get'),
   setAutoUpdateSettings: (settings: {
     autoRelaunchOnIdle?: boolean;
     autoUpdateWindow?: { startHour: number; durationHours: number } | null;
+    scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
   }): Promise<{
     autoRelaunchOnIdle: boolean;
     autoUpdateWindow?: { startHour: number; durationHours: number } | null;
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
     defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
+    scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
     unattendedInstallSupported?: boolean;
     timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-set', settings),
@@ -3322,6 +3326,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
     defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
+    scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
     unattendedInstallSupported?: boolean;
     timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-reset'),
@@ -3657,6 +3662,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   search: {
     start: (params: {
+      sessionId?: string | null;
+      clientSearchId?: string;
       remoteHostId?: string | null;
       workdir: string;
       query: string;
@@ -5774,6 +5781,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   worktreeSyncBranch: (req: import('../shared/worktreeBranchSync').BranchSyncRequest): Promise<import('../shared/worktreeBranchSync').BranchSyncReply> => ipcRenderer.invoke('worktree:sync-branch', req),
   worktreeWorkspaceClutterSummary: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary> => ipcRenderer.invoke('worktree:workspace-clutter-summary', req),
   worktreeCleanupCandidates: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse> => ipcRenderer.invoke('worktree:cleanup-candidates', req),
+  worktreeOpenMultiboxUi: (req: import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiResult> => ipcRenderer.invoke('worktree:open-multibox-ui', req),
   worktreeCleanupIdle: (req: import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupRequest): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupResult> => ipcRenderer.invoke('worktree:cleanup-idle', req),
   worktreeGetAutoCleanupPolicy: (): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy> => ipcRenderer.invoke('worktree:get-auto-cleanup-policy'),
   worktreeSetAutoCleanupPolicy: (patch: import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch): Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy> => ipcRenderer.invoke('worktree:set-auto-cleanup-policy', patch),
@@ -6346,8 +6354,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:sessions:update', id, patch),
       archiveLinkedSideChat: (id: string, parentId: string): Promise<unknown> =>
         ipcRenderer.invoke('local-db:sessions:patch-meta', id, { status: 'archived', archiveSideChatParentId: parentId }),
-      touchUserSend: (id: string, atMs?: number): Promise<void> =>
-        ipcRenderer.invoke('local-db:sessions:touchUserSend', id, atMs),
+      touchUserSend: (id: string, atMs: number | undefined, owner: DataOwnerPushStamp): Promise<void> =>
+        ipcRenderer.invoke('local-db:sessions:touchUserSend', id, Number.isFinite(atMs) ? atMs : undefined, owner),
       setPinnedCardSummaries: (enabled: boolean): Promise<void> =>
         ipcRenderer.invoke('local-db:sessions:set-pinned-card-summaries', enabled),
       interruptedPending: (): Promise<string[]> =>
@@ -6362,9 +6370,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       errorTailPending: (): Promise<string[]> =>
         ipcRenderer.invoke('local-db:sessions:error-tail-pending'),
       dismissPendingAlerts: (
-        sessionIds: string[],
+        sessionIds: string[], owner: DataOwnerPushStamp,
       ): Promise<{ dismissed: number; processed: string[]; failed: string[] }> =>
-        ipcRenderer.invoke('local-db:sessions:dismiss-pending-alerts', sessionIds),
+        ipcRenderer.invoke('local-db:sessions:dismiss-pending-alerts', sessionIds, owner),
       ackInterrupted: (id: string): Promise<void> =>
         ipcRenderer.invoke('local-db:sessions:ack-interrupted', id),
     },
@@ -6635,6 +6643,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:orca-workflows:list-workers-by-leads', leadSessionIds),
       updateWorkerStatus: (workerId: string, status: string): Promise<void> =>
         ipcRenderer.invoke('local-db:orca-workflows:update-worker-status', workerId, status),
+      ...(process.argv.includes(HOST_CLIENT_MODE_ARGUMENT) && {
+        onHostMembersChanged: (cb: IpcCallback) => fanOutHostOrcaMembers(cb),
+      }),
       onOrcaWorkerChanged: (cb: (payload: unknown) => void) =>
         fanOutOrcaWorkerChanged(cb as IpcCallback),
       createWorker: (input: Record<string, unknown>): Promise<unknown> =>
@@ -8242,12 +8253,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       enabled: boolean;
       isCustomized?: boolean;
       defaultEnabled?: boolean;
+      available?: boolean;
+      configuredEnabled?: boolean;
     }> => ipcRenderer.invoke('maker:chat-embedding:get'),
     onChatEmbeddingChanged: fanOutMakerChatEmbeddingChanged,
     chatEmbeddingSet: (
       enabled: boolean,
       owner: { dataOwnerId: string | null; ownerGeneration: number },
-    ): Promise<{ enabled: boolean; isCustomized: boolean; defaultEnabled: boolean }> =>
+    ): Promise<{ enabled: boolean; isCustomized: boolean; defaultEnabled: boolean; available?: boolean; configuredEnabled?: boolean }> =>
       ipcRenderer.invoke('maker:chat-embedding:set', enabled, owner),
     chatEmbeddingReset: (owner: {
       dataOwnerId: string | null;
@@ -8256,6 +8269,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       enabled: boolean;
       isCustomized: boolean;
       defaultEnabled: boolean;
+      available?: boolean;
+      configuredEnabled?: boolean;
     }> => ipcRenderer.invoke('maker:chat-embedding:reset', owner),
 
     gitSafetyGet: (): Promise<{
@@ -8535,6 +8550,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         }
     > => ipcRenderer.invoke('maker:issues:list-mine', options ?? {}),
     writePlanFile: (params: {
+      sessionId?: string;
       requestId: string;
       planFilePath: string;
       content: string;

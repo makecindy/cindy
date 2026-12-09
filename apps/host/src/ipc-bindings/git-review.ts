@@ -10,6 +10,7 @@ import {
   parseFileDiffPayload,
   parseImagePreviewPayload,
   parseMarkdownPreviewPayload,
+  parseOpenFilePayload,
   parseReviewDataPayload,
   parseSessionId,
   readReviewBranchDiff,
@@ -20,6 +21,7 @@ import {
   readReviewImagePreview,
   readReviewMarkdownPreview,
   readReviewSummary,
+  resolveReviewOpenTarget,
 } from '../../../desktop/src/main/git-review/readCore.js';
 import {
   resolveReviewScope,
@@ -207,6 +209,7 @@ export const GIT_REVIEW_RESULT_FIELDS = {
       reason: 'required', error: 'required',
     } satisfies ResultFields<ReviewMarkdownPreviewData>,
   },
+  'git-review:open-target': { result: { targetReal: 'required' } satisfies ResultFields<{ targetReal: string }> },
   'git-review:summary': { result: SUMMARY },
 };
 
@@ -236,7 +239,7 @@ async function readSessionRow(admission: GitReadAdmission, sessionId: string): P
   return rows[0] ?? null;
 }
 
-export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, HostIpcBinding> {
+export function createGitReviewReadOperation(deps: GitReviewReadDeps, sources: 'local-only' | 'local-and-ssh') {
   const admit = createGitReadAdmission(deps);
 
   async function resolveScope(
@@ -294,6 +297,7 @@ export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, Ho
     supportedVcs: 'git' | 'git-and-svn',
     parse: () => P,
     task: (input: P, deps: GitReviewDeps) => Promise<T>,
+    remoteRefusal?: string,
   ): Promise<T> {
     return admit(ctx, async (admission) => {
       const deadlineAtMs = performance.now() + READ_ONLY_GIT_TIMEOUT_MS;
@@ -309,7 +313,9 @@ export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, Ho
           readDiffs: (scope, status, options) => scope.vcs === 'svn'
             ? readSvnDiffs(scope, status, options) : readDiffs(scope, status, options),
         };
+        if (row?.remoteHostId && remoteRefusal) throwIpcError('PRECONDITION_FAILED', remoteRefusal);
         if (row?.remoteHostId) {
+          if (sources === 'local-only') throwIpcError('PRECONDITION_FAILED', 'Review evidence requires a local source');
           const remote = createHostSshReviewDeps({
             pool: deps.getSshPool?.() ?? null, row, admission, signal: ctx.signal, deadlineAtMs,
           });
@@ -330,6 +336,11 @@ export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, Ho
     });
   }
 
+  return review;
+}
+
+export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, HostIpcBinding> {
+  const review = createGitReviewReadOperation(deps, 'local-and-ssh');
   const remotePreview = { createRemotePreviewDeps: createSshPreviewReaderDeps };
 
   return {
@@ -347,6 +358,9 @@ export function gitReviewIpcBindings(deps: GitReviewReadDeps): Record<string, Ho
       ({ sessionId, request }, reviewDeps) => readReviewImagePreview(sessionId, request, { ...reviewDeps, ...remotePreview })),
     'git-review:markdown-preview': (args, ctx) => review(ctx, 'git', () => parseMarkdownPreviewPayload(args[0]),
       ({ sessionId, request }, reviewDeps) => readReviewMarkdownPreview(sessionId, request, { ...reviewDeps, ...remotePreview })),
+    'git-review:open-target': (args, ctx) => review(ctx, 'git', () => parseOpenFilePayload(args[0]),
+      async ({ sessionId, path }, reviewDeps) => ({ targetReal: await resolveReviewOpenTarget(sessionId, path, reviewDeps) }),
+      'Opening files is unavailable for SSH workspace review'),
     'git-review:summary': (args, ctx) => review(ctx, 'git-and-svn', () => ({ sessionId: parseSessionId(args[0]) }),
       ({ sessionId }, reviewDeps) => readReviewSummary(sessionId, reviewDeps)),
   };

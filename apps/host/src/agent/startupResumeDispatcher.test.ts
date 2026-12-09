@@ -12,15 +12,18 @@ import {
 } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { readCompanionFailoverSnapshot } from '../../../desktop/src/main/localDb/companionFailoverSnapshot.js';
 import { getSessionRowSnapshot } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
-import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { botProfiles, botSessionLinks, sessionGoals, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { AgentInputCoordinator, markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.js';
 import { createNetworkRecoveryStore, type SavedNetworkRecoveryWait } from '../../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
+import { STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS } from '../../../desktop/src/main/maker-ipc/startupAutoContinuePending.js';
 import { startupContinueQueuedItem } from '../../../desktop/src/main/maker-ipc/startupResumeRules.js';
 import { createUsageLimitRecoveryStore } from '../../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { goalOwnsAutomaticRecovery } from './goal-runtime.js';
+import { createStartupResumeCore, hostStartupResumePorts } from './startupResumeCore.js';
 import { createStartupResumeDispatcher, type StartupResumeDispatcherPorts } from './startupResumeDispatcher.js';
 
 const quiet = { info() {}, warn() {} };
@@ -48,7 +51,7 @@ function queuedItem(clientId: string, text = 'follow-up input'): AgentInputQueue
   };
 }
 
-function coordinatorFor(sent: string[] = []) {
+function coordinatorFor(sent: string[] = [], sentSessions: string[] = []) {
   return new AgentInputCoordinator({
     emitProjection: () => {},
     isTurnRunning: () => false,
@@ -57,7 +60,8 @@ function coordinatorFor(sent: string[] = []) {
     getSdkSessionId: async () => undefined,
     createUserMessage: async () => ({}) as never,
     touchUserSend: async () => undefined,
-    sendToAgent: async (_sid, wire) => {
+    sendToAgent: async (sessionId, wire) => {
+      sentSessions.push(sessionId);
       sent.push(JSON.stringify(wire));
       return new Promise(() => {});
     },
@@ -99,7 +103,8 @@ async function fixture(t: TestContext) {
   const networkWaits = createNetworkRecoveryStore({ filePath: () => path.join(root, 'network-waits.json'), scopeKey: () => 'owner', log: quiet });
   const usageLimitWaits = createUsageLimitRecoveryStore({ filePath: () => path.join(root, 'usage-waits.json'), scopeKey: () => 'owner', log: quiet });
   const sent: string[] = [];
-  const coordinator = coordinatorFor(sent);
+  const sentSessions: string[] = [];
+  const coordinator = coordinatorFor(sent, sentSessions);
   const state = {
     coordinator: coordinator as AgentInputCoordinator | null,
     generationOffset: 0,
@@ -112,6 +117,7 @@ async function fixture(t: TestContext) {
     boundaryPending: false,
     beforeEnqueue: (): void => {},
     onRestore: async (_id: string): Promise<void> => {},
+    onGoalProbe: async (_id: string): Promise<void> => {},
     scheduled: null as null | ((item: AgentInputQueuedMessage, isCurrent: () => boolean,
       enqueue: (item: AgentInputQueuedMessage) => Promise<void>) => Promise<{ completion: Promise<unknown> } | null>),
     probeUrl: 'https://auth.example.test' as string | null,
@@ -133,7 +139,10 @@ async function fixture(t: TestContext) {
     networkWaits: () => networkWaits,
     usageLimitWaits: () => usageLimitWaits,
     isSharedTaskActive: id => state.shared.has(id),
-    goalOwnsProbe: async id => state.goal.has(id),
+    goalOwnsProbe: async id => {
+      await state.onGoalProbe(id);
+      return state.goal.has(id) || await goalOwnsAutomaticRecovery(() => client.drizzle, id);
+    },
     companionShadow: () => (state.companionReady ? (botId: string) => state.shadowed.has(botId) : null),
     readCompanion: (id, isShadowed) => readCompanionFailoverSnapshot(id, isShadowed),
     readQueue: async id => (await loadAgentInputQueueSnapshotState(id, { repair: false })).items,
@@ -144,6 +153,7 @@ async function fixture(t: TestContext) {
       state.beforeEnqueue();
       return isCurrent() && state.coordinator!.enqueueStartupInterruptedContinuation(id, item);
     },
+    releaseRestored: async id => state.coordinator!.resumeRestoredQueueForStartup(id),
     probeUrl: () => state.probeUrl,
     fetch: async url => {
       state.fetched.push(url);
@@ -157,7 +167,7 @@ async function fixture(t: TestContext) {
     reason: 'network', firstFailedAt: 1, expiresAt: 2, onlineAttempts: 0, savedAt: 1, route: 'route',
     startupInterruptedAt, autoResumeStoppedAt: 3,
   });
-  return { root, client, seed, seedBot, networkWaits, usageLimitWaits, coordinator, sent, state, dispatcher, stoppedWait };
+  return { root, client, seed, seedBot, networkWaits, usageLimitWaits, coordinator, sent, sentSessions, state, dispatcher, stoppedWait };
 }
 
 test('the eligibility gate blocks exactly the sessions each Desktop startup rule blocks', async t => {
@@ -351,6 +361,145 @@ test('a scheduled task continuation goes through the scheduler with the same fre
   assert.equal(seen!.clientId, 'item-scheduled');
   await eventually(() => continuations(f.sent) === 1, 'the scheduled continuation to be sent');
 });
+
+test('a scheduled continuation the scheduler took but could not queue is reported back as abandoned', async t => {
+  const f = await fixture(t);
+  f.seed('scheduled-refused');
+  f.seed('scheduled-ok');
+  const abandoned: string[] = [];
+  f.state.scheduled = async (item, _isCurrent, enqueue) => {
+    f.state.generationOffset = 1;
+    return { completion: enqueue(item) };
+  };
+  assert.equal(await f.dispatcher.resume('scheduled-refused', 'item-refused', () => true, () => abandoned.push('scheduled-refused')), 'accepted');
+  await eventually(() => abandoned.length === 1, 'the refused scheduled continuation to be reported');
+  f.state.generationOffset = 0;
+  f.state.scheduled = async (item, _isCurrent, enqueue) => ({ completion: enqueue(item) });
+  assert.equal(await f.dispatcher.resume('scheduled-ok', 'item-ok', () => true, () => abandoned.push('scheduled-ok')), 'accepted');
+  await eventually(() => continuations(f.sent) === 1, 'the accepted scheduled continuation to be sent');
+  await quiesce();
+  assert.deepEqual(abandoned, ['scheduled-refused']);
+  assert.equal(f.coordinator.getProjection('scheduled-refused').pendingQueue.length, 0);
+});
+
+test('a scheduler completion that defers without enqueueing abandons the startup continuation', async t => {
+  const f = await fixture(t);
+  f.seed('scheduled-deferred');
+  const abandoned: string[] = [];
+  f.state.scheduled = async () => ({ completion: Promise.resolve({ deferred: true }) });
+  assert.equal(await f.dispatcher.resume('scheduled-deferred', 'item-deferred', () => true,
+    () => abandoned.push('scheduled-deferred')), 'accepted');
+  await eventually(() => abandoned.length === 1, 'the deferred continuation to be reported');
+  assert.deepEqual(abandoned, ['scheduled-deferred']);
+  assert.equal(f.coordinator.getProjection('scheduled-deferred').pendingQueue.length, 0);
+  assert.equal(continuations(f.sent), 0);
+});
+
+test('a persisted startup continuation restores its queue before release and refuses a retired batch', async t => {
+  const f = await fixture(t);
+  for (const id of ['cold-start', 'retired-batch', 'retired-during-eligibility']) {
+    f.seed(id);
+    const row = (await getSessionRowSnapshot(id))!;
+    await saveAgentInputQueueSnapshot(id, [{ ...startupContinueQueuedItem(row, `item-${id}`), hostAcceptedAtMs: Date.now() }]);
+    assert.equal(f.coordinator.isQueueRestored(id), false);
+    assert.deepEqual(await f.dispatcher.receipt(id), { kind: 'queued', id: `item-${id}` });
+  }
+  assert.equal(await f.dispatcher.releaseRestored('cold-start', () => true), 'released');
+  await eventually(() => continuations(f.sent) === 1, 'the restored continuation to be sent');
+  let current = true;
+  f.state.onRestore = async () => { current = false; };
+  assert.equal(await f.dispatcher.releaseRestored('retired-batch', () => current), 'superseded');
+  f.state.onRestore = async () => {};
+  current = true;
+  const goalProbe = Promise.withResolvers<void>();
+  const resumeGoalProbe = Promise.withResolvers<void>();
+  f.state.onGoalProbe = async () => {
+    goalProbe.resolve();
+    await resumeGoalProbe.promise;
+  };
+  const pending = f.dispatcher.releaseRestored('retired-during-eligibility', () => current);
+  await goalProbe.promise;
+  current = false;
+  resumeGoalProbe.resolve();
+  assert.equal(await pending, 'superseded');
+  await quiesce();
+  assert.equal(continuations(f.sent), 1);
+  assert.equal(f.coordinator.getProjection('retired-batch').queuePaused, true);
+  assert.equal(f.coordinator.getProjection('retired-during-eligibility').queuePaused, true);
+});
+
+for (const timing of ['reconciliation', 'receipt recheck'] as const) {
+  test('persisted startup eligibility keeps goal and worker queues paused during ' + timing, async t => {
+    const f = await fixture(t);
+    const protectedIds = ['active-goal', 'usage-goal', 'worker'];
+    const sessionIds = [...protectedIds, 'ordinary'];
+    for (const sessionId of sessionIds) {
+      f.seed(sessionId, sessionId === 'worker' ? { orcaRole: 'worker' } : {});
+      if (sessionId.endsWith('-goal')) {
+        f.client.drizzle.insert(sessionGoals).values({
+          sessionId, objective: 'finish the report', status: sessionId === 'active-goal' ? 'active' : 'usageLimited',
+          agentKind: 'codex', startedAt: 1, updatedAt: 1,
+        }).run();
+      }
+      const row = (await getSessionRowSnapshot(sessionId))!;
+      await saveAgentInputQueueSnapshot(sessionId, [{
+        ...startupContinueQueuedItem(row, 'saved-' + sessionId), hostAcceptedAtMs: Date.now(),
+      }]);
+      assert.equal(f.coordinator.isQueueRestored(sessionId), false);
+    }
+    const missing = new Set(timing === 'receipt recheck' ? sessionIds : []);
+    const timers = new Map<() => void, number>();
+    const releaseFinished = Promise.withResolvers<void>();
+    let releaseAttempts = 0;
+    const dispatcher = {
+      ...f.dispatcher,
+      receipt(sessionId: string) {
+        if (missing.has(sessionId)) throw new Error('receipt temporarily unavailable');
+        return f.dispatcher.receipt(sessionId);
+      },
+      async releaseRestored(sessionId: string, isCurrent: () => boolean) {
+        const outcome = await f.dispatcher.releaseRestored(sessionId, isCurrent);
+        releaseAttempts += 1;
+        if (releaseAttempts === sessionIds.length) releaseFinished.resolve();
+        return outcome;
+      },
+    };
+    const core = createStartupResumeCore({
+      ...hostStartupResumePorts({
+        dispatcher, profileDir: f.root, isHeld: () => false, holdGeneration: () => 0,
+        isDeclared: () => true, canStart: () => true, companionShadow: () => null,
+        waitForCompanionShadow: async () => null, publish: () => {}, log: quiet,
+      }),
+      setTimer(callback, delayMs) { timers.set(callback, delayMs); return callback; },
+      clearTimer(handle) { timers.delete(handle as () => void); },
+    });
+    t.after(() => core.cancel());
+    assert.deepEqual((await core.candidates()).map(row => row.sessionId).sort(), sessionIds.toSorted());
+    core.start();
+    const summary = await core.summary();
+    if (timing === 'receipt recheck') {
+      assert.deepEqual(f.sentSessions, []);
+      missing.clear();
+      for (const [callback, delayMs] of [...timers]) {
+        if (delayMs !== STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS) continue;
+        timers.delete(callback);
+        callback();
+      }
+    }
+    await releaseFinished.promise;
+    await eventually(() => f.sentSessions.includes('ordinary'), 'the ordinary continuation to be sent');
+    for (const sessionId of protectedIds) {
+      const projection = f.coordinator.getProjection(sessionId);
+      assert.equal(projection.queuePaused, true, sessionId);
+      assert.deepEqual(projection.pendingQueue.map(item => item.clientId), ['saved-' + sessionId]);
+    }
+    assert.deepEqual(f.sentSessions, ['ordinary']);
+    assert.deepEqual((await core.candidates()).map(row => row.sessionId).sort(), protectedIds.toSorted());
+    assert.equal(core.receiptId('ordinary'), 'saved-ordinary');
+    for (const sessionId of protectedIds) assert.equal(core.receiptId(sessionId), null);
+    if (timing === 'reconciliation') assert.deepEqual(summary, { mode: 'resumed', count: 1 });
+  });
+}
 
 test('any continuation already in the saved queue counts as queued, whoever wrote it and however old it is', async t => {
   const f = await fixture(t);

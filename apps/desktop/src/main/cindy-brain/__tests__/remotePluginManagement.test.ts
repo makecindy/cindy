@@ -587,6 +587,22 @@ it('keeps the published package size in peer snapshots, pages, recommendations, 
   expect(await f.invoke('market-detail', { pluginId: item.pluginId })).toEqual({ ...peerItem, manifest: f.ghosts[0].manifest });
 });
 
+it('keeps the team mark on installed plugins in a peer snapshot when the market cannot be read', async () => {
+  const f = fixture();
+  f.ghosts[0] = { ...f.ghosts[0], organizationAdopted: true, publishingSource: { kind: 'public-market', pluginId: 'weather-market' } };
+  f.deps.market.snapshot = async () => ({
+    items: [], unavailableReason: 'NETWORK_ERROR', customSourceNames: [], unavailableCustomSourceNames: [],
+  });
+  const snapshot = (await f.invoke('snapshot', {})) as unknown as {
+    ghosts: InstalledGhost[]; market: { items: unknown[]; unavailableReason: string | null };
+  };
+  expect(snapshot.market).toMatchObject({ items: [], unavailableReason: 'NETWORK_ERROR' });
+  const [adopted, organization] = snapshot.ghosts;
+  expect(adopted).toMatchObject({ instanceKey: 'weather', organizationAdopted: true });
+  expect(adopted).not.toHaveProperty('publishingSource');
+  expect(organization).not.toHaveProperty('organizationAdopted');
+});
+
 const flush = async () => {
   await Promise.resolve();
   await Promise.resolve();

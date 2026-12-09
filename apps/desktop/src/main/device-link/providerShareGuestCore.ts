@@ -92,6 +92,7 @@ export interface ProviderShareGuestSession {
   readonly pending: Map<string, ProviderShareGuestPendingRequest>;
   current(): boolean;
   active(): boolean;
+  refreshMembership(): Promise<void>;
   settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
   shareOfMember(memberId: string): string | null;
   noteLeft(shareId: string | null, memberId: string): void;
@@ -541,6 +542,10 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       pending: rt.pending,
       current: () => current(rt),
       active: () => runtime === rt && !rt.stopped,
+      async refreshMembership() {
+        if (rt.refreshing) await rt.refreshing;
+        if (current(rt)) await refreshReceivedShares('already-member');
+      },
       settled: (state, preview) => rt.events.settled(state, preview),
       shareOfMember: memberId => [...rt.knownMembers].find(([, member]) => member === memberId)?.[0] ?? null,
       noteLeft(shareId, memberId) {
