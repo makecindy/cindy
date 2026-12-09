@@ -20402,15 +20402,15 @@
         "removedArchived": "{{count}} 個任務將移至「已封存」。",
         "removeAndArchive": "移除專案並封存任務",
         "removeKeepFiles": "專案的釘選、自訂名稱和圖示會清除。電腦上的檔案和資料夾會保留。",
-        "showFiles": "在側邊欄檢視任務檔案",
+        "showFiles": "檢視任務檔案",
         "archivedAll": "封存所有任務",
         "unarchiveAll": "還原所有任務",
-        "openInFinder": "在 Finder 中開啟專案資料夾",
-        "openInExplorer": "在檔案總管中開啟專案資料夾",
-        "openInFileManager": "在檔案管理員中開啟專案資料夾",
+        "openInFinder": "在 Finder 中開啟",
+        "openInExplorer": "在檔案總管中開啟",
+        "openInFileManager": "在檔案管理員中開啟",
         "newInDirectory": "在此目錄新建任務",
         "copyDeepLink": "複製專案連結",
-        "search": "在專案內搜尋任務"
+        "search": "搜尋任務"
       },
       "deepLink": {
         "copied": "連結已複製",

@@ -20402,15 +20402,15 @@
         "removedArchived": "差事 {{count}} 將入歸檔。",
         "removeAndArchive": "移案並歸檔差事",
         "removeKeepFiles": "案之置頂、別名、圖記皆除。機中卷冊與卷夾俱留。",
-        "showFiles": "於側欄覽差事之卷",
+        "showFiles": "覽差事之卷",
         "archivedAll": "盡歸檔諸差事",
         "unarchiveAll": "盡復諸差事",
-        "openInFinder": "於 Finder 中啟案之卷夾",
-        "openInExplorer": "於檔案總管中啟案之卷夾",
-        "openInFileManager": "於卷管理器中啟案之卷夾",
+        "openInFinder": "於 Finder 中啟之",
+        "openInExplorer": "於檔案總管中啟之",
+        "openInFileManager": "於卷管理器中啟之",
         "newInDirectory": "於此目錄新開差事",
         "copyDeepLink": "錄案之連結",
-        "search": "於案內尋差事"
+        "search": "尋差事"
       },
       "deepLink": {
         "copied": "連結已錄",

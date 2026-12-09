@@ -20402,15 +20402,15 @@
         "removedArchived": "{{count}} 件のタスクをアーカイブに移動します。",
         "removeAndArchive": "プロジェクトを削除してタスクをアーカイブ",
         "removeKeepFiles": "プロジェクトのピン留め、カスタム名、アイコンは解除されます。ファイルとフォルダーは保持されます。",
-        "showFiles": "サイドバーでタスクのファイルを表示",
+        "showFiles": "タスクのファイルを表示",
         "archivedAll": "すべてのタスクをアーカイブ",
         "unarchiveAll": "すべてのタスクのアーカイブを解除",
-        "openInFinder": "Finder でプロジェクトフォルダを開く",
-        "openInExplorer": "エクスプローラーでプロジェクトフォルダーを開く",
-        "openInFileManager": "ファイルマネージャーでプロジェクトフォルダーを開く",
+        "openInFinder": "Finder で開く",
+        "openInExplorer": "エクスプローラーで開く",
+        "openInFileManager": "ファイルマネージャーで開く",
         "newInDirectory": "このディレクトリで新規セッション",
         "copyDeepLink": "プロジェクトリンクをコピー",
-        "search": "このプロジェクト内のセッションを検索"
+        "search": "セッションを検索"
       },
       "deepLink": {
         "copied": "リンクをコピーしました",

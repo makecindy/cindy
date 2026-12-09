@@ -20402,15 +20402,15 @@
         "removedArchived": "差事 {{count}} 将入归档。",
         "removeAndArchive": "移案并归档差事",
         "removeKeepFiles": "案之置顶、别名、图记皆除。机中卷册与卷夹俱留。",
-        "showFiles": "于侧栏览差事之卷",
+        "showFiles": "览差事之卷",
         "archivedAll": "尽归档诸差事",
         "unarchiveAll": "尽复诸差事",
-        "openInFinder": "于访达中启案之卷夹",
-        "openInExplorer": "于文件资源管理器中启案之卷夹",
-        "openInFileManager": "于卷管理器中启案之卷夹",
+        "openInFinder": "于访达中启之",
+        "openInExplorer": "于资源管理器中启之",
+        "openInFileManager": "于卷管理器中启之",
         "newInDirectory": "于此目录新开差事",
         "copyDeepLink": "录案之链接",
-        "search": "于案内寻差事"
+        "search": "寻差事"
       },
       "deepLink": {
         "copied": "链接已录",
