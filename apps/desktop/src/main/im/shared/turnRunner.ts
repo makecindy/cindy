@@ -292,6 +292,7 @@ interface TurnState {
 }
 
 interface QueuedSend {
+  queuedFor?: MakerSession;
   checkNew?: () => void;
   contextSnapshot?: ImContextSnapshot;
   wecomDirectReply?: ImMessageSource['wecomDirectReply'];
@@ -568,6 +569,7 @@ export function createTurnRunner(
   const startSessionRuntimeFallbackTurn =
     deps.startSessionRuntimeFallbackTurn ?? runtime.sessionControl.startSessionRuntimeFallbackTurn;
   const pendingOwner = Symbol('im-runner-pending');
+  const pendingQueueNotices = new Set<Promise<void>>();
   const cardExpirations = new Set<{ done: Promise<void>; cancel(): void }>();
   const richIm = output.kind === 'rich-card' ? output.im : null;
 
@@ -1614,6 +1616,7 @@ export function createTurnRunner(
           await completeTurnCallbackAfterAck(turn);
         }
       }
+      if (runtime.claimQueuedInput) item.queuedFor = state.makerSession;
       state.sendQueue.push(item);
       preWire.finish();
       log.info(`queued message for session=${row.id.slice(-8)} position=${state.sendQueue.length}`);
@@ -2362,6 +2365,12 @@ export function createTurnRunner(
       return { kind: 'accepted', acceptedAt: acceptedAt || Date.now() };
     } catch (err) {
       if (turnChangeSetStarted) clearPendingTurnChangeSets(rowId);
+      if (!acceptedAt && item.queuedFor && (sessionStates.get(rowId) !== state || item.queuedFor !== state.makerSession)) {
+        const index = state.queue.indexOf(item.turn);
+        if (index >= 0) state.queue.splice(index, 1);
+        await rejectRetiredInput(item);
+        return { kind: 'rejected', reason: 'SESSION_CLOSED' };
+      }
       if (isImAccountScopeClosedError(err)) {
         const index = state.queue.indexOf(item.turn);
         if (index >= 0) state.queue.splice(index, 1);
@@ -2397,7 +2406,8 @@ export function createTurnRunner(
       }
       const normalized = normalizeSendError(err, failureSource);
       if (err instanceof DeferredImQueueClaim || normalized.reason === 'SESSION_RUNNING') {
-        releaseTurnInteractionRoute(item.turn, 'session_running_race');
+        const deferredByMaintenance = err instanceof DeferredImQueueClaim;
+        releaseTurnInteractionRoute(item.turn, deferredByMaintenance ? 'maintenance_claim_expired' : 'session_running_race');
         const i = state.queue.indexOf(item.turn);
         if (i >= 0) state.queue.splice(i, 1);
         if (state.detachDrainPromise) {
@@ -2425,9 +2435,10 @@ export function createTurnRunner(
           await completeTurnCallbackAfterAck(item.turn);
           return { kind: 'busy', reason: 'session_running' };
         }
+        if (runtime.claimQueuedInput) item.queuedFor ??= state.makerSession;
         state.sendQueue.unshift(item);
         log.info(
-          `SESSION_RUNNING race for session=${rowId.slice(-8)} — requeued at head (pendingSends=${state.sendQueue.length})`,
+          `${deferredByMaintenance ? 'maintenance claim expired' : 'SESSION_RUNNING race'} for session=${rowId.slice(-8)} — requeued at head (pendingSends=${state.sendQueue.length})`,
         );
         await notifyQueuedPosition(userId, item, 1);
         armDispatchRetry(state, userId);
@@ -2817,7 +2828,9 @@ export function createTurnRunner(
     if (runtime.claimQueuedInput) {
       const current = runtime.claimQueuedInput();
       if (!current) { armDispatchRetry(state, userId); return; }
-      next.checkNew = () => { if (!current()) throw new DeferredImQueueClaim(); };
+      next.checkNew = () => {
+        if (next.queuedFor !== state.makerSession || sessionStates.get(next.rowId) !== state || !current()) throw new DeferredImQueueClaim();
+      };
     }
     state.sendQueue.shift();
     void dispatchQueuedSend(state, userId, next).catch((err) => {
@@ -5513,7 +5526,26 @@ export function createTurnRunner(
     }
   }
 
-  function clearPendingSends(state: SessionState): void {
+  function rejectRetiredInput(item: QueuedSend): Promise<void> {
+    const { turn } = item;
+    turn.terminalKind = 'error';
+    turn.terminalErrorCode = 'SESSION_CLOSED';
+    settleTurnTerminal(turn);
+    const notify = async () => {
+      const text = ui.agent.sendInternalError('SESSION_CLOSED');
+      if (!await item.onEarlyReject?.('SESSION_CLOSED', text)) {
+        await im.sendText(turn.userId, text, { threadTs: turn.scopeKey, replyToMessageId: turn.userMessageId ?? undefined });
+      }
+    };
+    const done = Promise.all([notify(), completeTurnCallbackAfterAck(turn)]).then(() => {}, () => {
+      log.warn('IM queued input rejection could not be delivered');
+    });
+    pendingQueueNotices.add(done);
+    void done.then(() => pendingQueueNotices.delete(done));
+    return done;
+  }
+
+  function clearPendingSends(state: SessionState, retiring = false): void {
     if (state.dispatchRetryTimer) {
       clearTimeout(state.dispatchRetryTimer);
       state.dispatchRetryTimer = null;
@@ -5522,6 +5554,7 @@ export function createTurnRunner(
     const dropped = state.sendQueue.splice(0, state.sendQueue.length);
     log.warn(`dropping ${dropped.length} queued message(s) on cleanup/detach`);
     for (const item of dropped) {
+      if (retiring && item.queuedFor) { void rejectRetiredInput(item); continue; }
       endOutboundTurnFor(item.turn);
       releaseAttachedImTurnHeadless(item.turn);
       void cancelAckReaction(item.turn);
@@ -5548,7 +5581,7 @@ export function createTurnRunner(
     const state = sessionStates.get(sessionId);
     if (!state?.attached) return;
     if (state.queue.length > 0) {
-      clearPendingSends(state);
+      clearPendingSends(state, true);
       if (!state.detachDrainPromise) {
         state.detachDrainPromise = new Promise<DetachDrainOutcome>((resolve) => {
           state.resolveDetachDrain = resolve;
@@ -5607,7 +5640,7 @@ export function createTurnRunner(
     for (const card of rejectAllPending('session_disposed', pendingOwner)) {
       expireInteractionCard(card.requestId, card.messageId);
     }
-    return Promise.all([...aborts, drainCardExpirations()]).then(() => undefined);
+    return Promise.all([...aborts, ...pendingQueueNotices, drainCardExpirations()]).then(() => undefined);
   }
 
   function getMakerSessionById(sessionId: string): MakerSession | null {
@@ -5788,7 +5821,7 @@ export function createTurnRunner(
   }
 
   function cleanupSessionState(state: SessionState): void {
-    clearPendingSends(state);
+    clearPendingSends(state, true);
     clearQueuedTurnTimers(state);
     if (state.scheduledTranspond) {
       clearSilentStopSettleWait(state.scheduledTranspond);

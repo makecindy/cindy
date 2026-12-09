@@ -4715,7 +4715,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     );
   });
 
-  it.each(['between turns', 'during preparation'])('keeps the queued IM input through maintenance %s', async timing => {
+  it.each(['between turns', 'during preparation', 'runtime drain', 'session close'])('keeps the queued IM input through maintenance %s', async timing => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maintenance-im-'));
     const receipt = path.join(dir, 'accepted');
@@ -4747,13 +4747,37 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     try {
       const expected = [['original-1', 'first'], ['original-2', 'second']];
       if (timing === 'during preparation') expected.push(['original-3', 'third']);
-      for (const [userMessageId, text] of expected) await runDefaultTurn(vi.fn(), { userMessageId, text });
+      const reject = vi.fn((_reason: string, _notice: string) => false);
+      const complete = vi.fn();
+      for (const [userMessageId, text] of expected) {
+        const second = userMessageId === 'original-2';
+        await runDefaultTurn(second ? complete : vi.fn(), { userMessageId, text, onEarlyReject: second ? reject : undefined });
+      }
       expect(accepted()).toEqual([['original-1', 'first']]);
+      const retiring = timing === 'runtime drain' || timing === 'session close';
+      if (retiring) fence();
       if (timing === 'between turns') { fence(); closed = false; fence(); }
       h.emit({ type: 'done', data: {} });
       if (timing === 'during preparation') { await entered.promise; fence(); resume.resolve(); }
       await vi.advanceTimersByTimeAsync(1_500);
       expect(accepted()).toEqual([['original-1', 'first']]);
+      if (retiring) {
+        mocks.feishuIm.sendText.mockClear();
+        if (timing === 'runtime drain') await getRunner().disposeAllSessions();
+        else emitMakerEvent({ type: 'session:closed', sessionId: h.session.id, session: h.session, reason: 'requested' });
+        const replacement = setupSession(async () => ({ accepted: true }));
+        closed = false;
+        await vi.advanceTimersByTimeAsync(3_000);
+        await getRunner().disposeAllSessions();
+        expect(accepted()).toEqual([expected[0]]);
+        expect(replacement.send).not.toHaveBeenCalled();
+        expect(reject).toHaveBeenCalledTimes(1);
+        expect(reject).toHaveBeenCalledWith('SESSION_CLOSED', expect.any(String));
+        expect(complete).toHaveBeenCalledTimes(1);
+        expect(mocks.feishuIm.sendText).toHaveBeenCalledTimes(1);
+        expect(mocks.feishuIm.sendText).toHaveBeenCalledWith('ou_user', reject.mock.calls[0][1], expect.objectContaining({ replyToMessageId: 'original-2' }));
+        return;
+      }
       closed = false;
       await vi.advanceTimersByTimeAsync(1_500);
       h.emit({ type: 'done', data: {} });
