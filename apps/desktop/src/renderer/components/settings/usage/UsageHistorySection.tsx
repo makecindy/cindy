@@ -1,24 +1,5 @@
 import { usageHistorySettings } from './UsageHistorySection.settings-search';
 import { ErrorNotice } from '@/components/ui/error-notice';
-/**
- * UsageHistorySection — 设置 → 用量历史 (issue #2785)。
- *
- * 职责边界 (维护者裁决): Billing 管 Cindy AI 的账单与账户信息; 本页只统计
- * **Cindy App 内产生的 token 消耗**及其订阅参考估值，不承载实际费用、账户额度、预算或限额窗口，
- * 也不纳入外部 Claude Code / Codex CLI / 网页版的用量 (那是 #2618)。
- *
- * 设备范围: 默认合并同账号所有电脑 (本机库 + 经 device-link 读到并缓存的其它电脑原始行),
- * 也可切到单台设备。页面上每个数字仍来自 useUsageHistory → maker:usage:history, 不读任何
- * 账号快照。「最耗 token 的任务」只有本机任务数据, 选中其它电脑时隐藏。
- *
- * 两个窗口不同, 标题里分别写明:
- *   - 热力图走完整 days[]，固定显示近一年，方格按卡片宽度自适应；连续活跃天数也走同一份历史
- *   - 按模型 / 按 agent 走按筛选范围重聚合的 models[] 与 modelDaily
- *   - 每日柱图固定展示近 30 天, 与筛选范围无关
- *
- * 首页的 HomeUsageDashboard 是金额口径的姊妹实现, 本页不复用它的外壳组件
- * (见 UsageTokenBars 的注释), 但共享同一条聚合链路。配色仅在用量历史页内统一。
- */
 
 import './usageCharts.css';
 
@@ -159,12 +140,12 @@ export function UsageHistorySection(): React.JSX.Element {
     () => filterUsageHistoryPayload(history, range),
     [history, range],
   );
+  const subscriptionValues = useMemo(() => buildSubscriptionValues(filteredHistory), [filteredHistory]);
   const chartHistory = useMemo(() => chartUsageHistoryPayload(history), [history]);
   const summary = useMemo(() => buildSummary(filteredHistory), [filteredHistory]);
   const modelRows = useMemo(() => buildModelRows(filteredHistory), [filteredHistory]);
   const auxiliaryRows = useMemo(() => buildAuxiliaryRows(filteredHistory), [filteredHistory]);
   const agentRows = useMemo(() => buildAgentRows(filteredHistory), [filteredHistory]);
-  const subscriptionValues = useMemo(() => buildSubscriptionValues(filteredHistory), [filteredHistory]);
   // 完整历史按 token 排序建立所有模型的配色，不截断前五名，也不随日期筛选重排。
   // 表格与柱图共用此顺序；history.models 的金额排序不适用于这里。
   const colorOrder = useMemo(

@@ -296,8 +296,6 @@ describe('filterUsageHistoryPayload', () => {
     ...over,
   });
 
-  // #16264 (unit): same-day API charges, unpriced usage and same-name models must not
-  // inflate or erase the selected range's subscription value.
   it('sums quotes once by engine and currency and distinguishes missing from zero', () => {
     const priced = (amount: number, currency: 'USD' | 'CNY' = 'USD') =>
       ({ amount, currency, approximate: true, kind: 'value-estimate' as const });

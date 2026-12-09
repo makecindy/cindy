@@ -51,12 +51,26 @@ export interface AgentTokenRow extends UsagePluginEngine {
   modelCount: number;
 }
 
+/**
+ * 缓存命中率 —— 与 `shared/turnUsageDetails.ts` 的 `buildTurnUsageDetails` 同一公式,
+ * 只是把窗口从一轮扩到统计区间。聚合时必须分子分母各自加总后再除,
+ * 不能对各模型的命中率取平均 (那会让小用量模型获得与大用量模型相同的权重)。
+ */
+export function cacheHitRate(input: {
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheCreateTokens: number;
+}): number | null {
+  const denominator = input.inputTokens + input.cacheReadTokens + input.cacheCreateTokens;
+  if (denominator <= 0) return null;
+  return input.cacheReadTokens / denominator;
+}
+
 export interface UsageSubscriptionValue {
   amounts: Partial<Record<MoneyCurrency, number>>;
   missing: boolean;
 }
 
-/** Use the selected device/range's daily rows, never actual costs or precomputed period totals. */
 export function buildSubscriptionValues(payload: UsageHistoryPayload | null) {
   if (!payload) return;
   const total: UsageSubscriptionValue = { amounts: {}, missing: false };
@@ -87,21 +101,6 @@ export function buildSubscriptionValues(payload: UsageHistoryPayload | null) {
     }
   }
   if (byEngine.size > 0) return { total, byEngine };
-}
-
-/**
- * 缓存命中率 —— 与 `shared/turnUsageDetails.ts` 的 `buildTurnUsageDetails` 同一公式,
- * 只是把窗口从一轮扩到统计区间。聚合时必须分子分母各自加总后再除,
- * 不能对各模型的命中率取平均 (那会让小用量模型获得与大用量模型相同的权重)。
- */
-export function cacheHitRate(input: {
-  inputTokens: number;
-  cacheReadTokens: number;
-  cacheCreateTokens: number;
-}): number | null {
-  const denominator = input.inputTokens + input.cacheReadTokens + input.cacheCreateTokens;
-  if (denominator <= 0) return null;
-  return input.cacheReadTokens / denominator;
 }
 
 export function modelTokenTotal(model: {
