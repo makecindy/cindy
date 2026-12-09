@@ -10,6 +10,8 @@ import { registerPluginPage, updatePluginPage } from './pluginPageRegistration.j
 import { runTaskTagsTransaction } from './taskTagsTx.js';
 import { botsPruneEmptyLegacyRoutineHistory } from './botLegacyRoutineHistoryTx.js';
 import { recordMediaSpend } from './mediaSpendTx.js';
+import { planGatewayVideoSettlementWrite } from '../../../usage/gatewayVideoSettlementRecord.js';
+import { writeVideoSettlement, updateVideoSettlementTurn, videoSettlementFromRow, type VideoSettlementWriteArgs } from './videoSettlementTx.js';
 import { writeModelUsage, type ModelUsageWrite } from './modelUsageTx.js';
 import { recordPiUsage } from './piUsageTx.js';
 import { batchAutoReviewProjection, readAutoReviewProjectionTransaction } from '../../autoReviewProjection.js';
@@ -87,6 +89,8 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return recordPiUsage(db, txArgs as import('./piUsageTx.js').PiUsageWrite[]);
     case 'chatCache.execute':
       return runChatCacheTransaction(db, txArgs as ChatCacheTransaction);
+    case 'usage.writeVideoSettlement':
+      return writeVideoSettlement(db, txArgs as VideoSettlementWriteArgs, { plan: planGatewayVideoSettlementWrite, fromRow: videoSettlementFromRow, updateTurn: updateVideoSettlementTurn, recordSpend: recordMediaSpend });
     case 'usage.recordMediaSpend':
       return recordMediaSpend(db, txArgs as import('../../client/tx/types.js').MediaSpendArgs);
     case 'authorization.readProjection':

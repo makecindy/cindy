@@ -5,6 +5,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { MediaAsyncPollGuide, ResolvedMediaInvocationGuide } from '../../../shared/mediaInvocation.js';
 import { createPluginMediaRequester } from '../pluginMediaRequest.js';
+import type { VideoSettlementObserver } from '../../usage/gatewayVideoSettlementObservation.js';
+import type { prepareGatewayMediaBilling } from '../../usage/gatewayMediaBilling.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
 
 const model = 'vendor/media-model';
 const key = 'test-only-gateway-key';
@@ -14,7 +17,7 @@ const poll: MediaAsyncPollGuide = {
   recommendedIntervalMs: 1000, timeoutMs: 1000, maxResponseBytes: 4096, media: [],
 };
 
-function setup() {
+function setup(settlementObserver?: VideoSettlementObserver) {
   const operation = {
     request: {
       method: 'POST' as const, path: '/media/{model}', bodyModelPath: ['model'],
@@ -35,12 +38,12 @@ function setup() {
   const send = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
   const allowsModel = vi.fn(() => true);
   const onUnauthorized = vi.fn();
-  const recordBilling = vi.fn(async (_response: Response) => {});
+  const recordBilling = vi.fn<(response: Response) => Promise<void>>(async () => {});
   const finishBilling = vi.fn();
-  const prepareBilling = vi.fn(async () => Object.assign(recordBilling, { finish: finishBilling }));
+  const prepareBilling = vi.fn<(input: Parameters<typeof prepareGatewayMediaBilling>[0]) => Promise<typeof recordBilling & { finish: typeof finishBilling }>>(async () => Object.assign(recordBilling, { finish: finishBilling }));
   const dispatch = createPluginMediaRequester({
     getConnection: () => ({ baseUrl: 'https://gateway.test', apiKey: key, onUnauthorized }),
-    getGuide, allowsModel, send, prepareBilling,
+    getGuide, allowsModel, send, prepareBilling, settlementObserver,
   });
   const context = {
     owner: 'owner', instance: 'plugin',
@@ -114,6 +117,38 @@ describe('plugin media gateway dispatch', () => {
     expect(getGuide).toHaveBeenCalledOnce();
     expect(prepareBilling).toHaveBeenCalledOnce();
     expect(recordBilling).toHaveBeenCalledOnce();
+  });
+
+  it('observes video billing on the submitting owner’s task even for expired content without returning settlement headers', async () => {
+    const observer = { register: vi.fn(async () => undefined), observe: vi.fn(async () => undefined) };
+    const { context, dispatch, prepareBilling, send } = setup(observer);
+    const pending = { mode: 'final', settlement: { ref: 'test-ref', state: 'pending', currency: 'USD' } } as const;
+    prepareBilling.mockImplementationOnce(async input => {
+      const recorder = vi.fn<(response: Response) => Promise<void>>(async () => {
+        await input.onVideoFinal?.(pending, { db: {} as DbClient, dbOwnerId: 'stable-owner', model, createdAt: 123 });
+      });
+      return Object.assign(recorder, { finish: vi.fn() });
+    });
+    send.mockResolvedValueOnce(Response.json({ task: { id: 'task-42' } }, { status: 202 }));
+    const created = await dispatch({ operation: 'video.generate', model, body: {} }, context);
+    if (!created.ok) throw new Error('expected video receipt');
+    const task = { owner: 'stable-owner', taskId: 'task-42', gatewayOrigin: 'https://gateway.test', pollPath: '/video/tasks/task-42' };
+    expect(observer.register).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...task, model, createdAt: 123 }), pending);
+    const query = { operation: 'video.content', model, jobRef: created.jobRef };
+    await dispatch(query, { ...context, owner: 'another' });
+    expect(observer.observe).not.toHaveBeenCalled();
+    send.mockResolvedValueOnce(Response.json({ error: 'expired' }, { status: 410, headers: {
+      'X-Xindong-Billing-Mode': 'final', 'X-Xindong-Settlement-Ref': 'test-ref', 'X-Xindong-Settlement-State': 'complete',
+      'X-Xindong-Currency': 'USD', 'X-Xindong-Charged-Amount': '0.00000000001', 'X-Xindong-Settlement-Id': 'test-id',
+      'X-Xindong-Settlement-Outcome': 'succeeded',
+    } }));
+    const content = await dispatch(query, context);
+    expect(content).toMatchObject({ ok: true, status: 410, body: '{"error":"expired"}' });
+    expect(JSON.stringify(content)).not.toContain('test-ref');
+    expect(observer.observe).toHaveBeenCalledExactlyOnceWith(task, { mode: 'final', settlement: {
+      ref: 'test-ref', currency: 'USD', state: 'complete', chargedAmount: '0.00000000001', settlementId: 'test-id', outcome: 'succeeded',
+    } });
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   it('transcribes only a resolved audio file and returns synthesis bytes intact', async ({ onTestFinished }) => {

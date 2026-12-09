@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { MediaDownloadError } from './mediaDownload.js';
+import { readGatewayVideoBilling, type GatewayVideoBillingProjection } from '../usage/gatewayVideoSettlementHeader.js';
 import { isMediaUrlWithinBase, type ProviderVideoConnection } from './providerMediaRuntime.js';
 
 const DISK_RESERVE_BYTES = 256n * 1024n * 1024n;
@@ -43,6 +44,7 @@ export async function fetchVideoTaskContent(
   taskId: string,
   signal?: AbortSignal,
   contentPath?: string,
+  observeBilling?: (projection: GatewayVideoBillingProjection) => Promise<void>,
 ): Promise<{ filePath: string; headerMime: string | null; dispose(): Promise<void> }> {
   const url = videoTaskContentUrl(taskId, connection.baseUrl, contentPath);
   const started = Date.now();
@@ -66,6 +68,7 @@ export async function fetchVideoTaskContent(
         signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
       });
       connection.assertCurrent();
+      if (observeBilling) await observeBilling(readGatewayVideoBilling(response));
       if (response.status >= 300 && response.status < 400) throw new MediaDownloadError('MEDIA_DOWNLOAD_UNAVAILABLE', '原视频任务的内容接口发生重定向，已停止读取');
       if (!response.ok) throw new MediaDownloadError(response.status >= 500 || [408, 425, 429].includes(response.status) ? 'MEDIA_DOWNLOAD_FAILED' : 'MEDIA_DOWNLOAD_UNAVAILABLE', `原视频任务的内容接口返回 HTTP ${response.status}，生成结果已保留`);
       if (!response.body) throw new MediaDownloadError('MEDIA_RESULT_INVALID', '视频内容为空');

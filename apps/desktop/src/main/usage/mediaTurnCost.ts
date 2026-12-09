@@ -68,14 +68,12 @@ export async function refreshMediaUserTurnCost(
       : null);
   const current = raw && meta.turnCostIsEstimate === true ? asValueEstimateMoney(raw) : raw;
   const round = userRoundCostProjection(prior, current, meta.turnUsageDetails);
-  if (!round) return null;
-  const { money, isEstimate, userTurnAmounts } = round;
+  if (!round && !prior.videoSettlements?.length) return null;
+  const { money, isEstimate, userTurnAmounts } = round ?? { money: null, isEstimate: false, userTurnAmounts: undefined };
   const patch = {
     turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(meta.turnUsageDetails),
-      additionalCosts: prior.additionalCosts, userTurnAmounts }),
-    userTurnCost: money,
-    userTurnCostIsEstimate: isEstimate,
-    userTurnCostUsd: money.currency === 'USD' ? money.amount : null,
+      additionalCosts: prior.additionalCosts, userTurnAmounts, videoSettlements: prior.videoSettlements }),
+    ...(money ? { userTurnCost: money, userTurnCostIsEstimate: isEstimate, userTurnCostUsd: money.currency === 'USD' ? money.amount : null } : {}),
   };
   await db.exec(
     `UPDATE messages SET agent_meta = json_patch(
@@ -87,8 +85,6 @@ export async function refreshMediaUserTurnCost(
     sessionId,
     clientId: row.clientId,
     ...(patch.turnUsageDetails ? { turnUsageDetails: patch.turnUsageDetails } : {}),
-    userTurnMoney: money,
-    userTurnCostIsEstimate: isEstimate,
-    ...(money.currency === 'USD' ? { userTurnCostUsd: money.amount } : {}),
+    ...(money ? { userTurnMoney: money, userTurnCostIsEstimate: isEstimate, ...(money.currency === 'USD' ? { userTurnCostUsd: money.amount } : {}) } : {}),
   };
 }

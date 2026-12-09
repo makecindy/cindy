@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Check,
   Copy,
@@ -531,7 +531,18 @@ export function MessageActionBar({
         );
       })();
 
-    return [costText, tokensText];
+    const videoSettlements = turnUsageDetails?.videoSettlements;
+    if (!videoSettlements?.length) return [costText, tokensText];
+    const videoLines = videoSettlements.map(item => item.state === 'pending'
+      ? t('chat.messageActionBar.videoSettlementPending')
+      : t('chat.messageActionBar.videoSettlementCharged', { cost: `${item.currency === 'CNY' ? '¥' : '$'}${item.chargedAmount}` }));
+    const videoLabel = videoLines.length === 1 ? videoLines[0]
+      : videoSettlements.some(item => item.state === 'pending') ? t('chat.messageActionBar.videoSettlementPending')
+      : t('chat.messageActionBar.videoSettlementComplete');
+    return [<Fragment key="video-settlement-cost">{costText || tokensText}<Tooltip.Root key="video-settlement">
+      <Tooltip.Trigger asChild><span className={metaTextClassName}>{videoLabel}</span></Tooltip.Trigger>
+      <Tooltip.Content><span className="whitespace-pre-line">{videoSettlements.map((item, index) => `${item.model}: ${videoLines[index]}`).join('\n')}</span></Tooltip.Content>
+    </Tooltip.Root></Fragment>, null];
   })();
 
   const editBtn = (onEdit || editDisabledReason) && !editInMenu && (
