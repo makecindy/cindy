@@ -396,6 +396,84 @@ test('overlapping invitations preserve each other’s unassigned-home check and 
   assert.equal(invalidations, 0);
 });
 
+for (const outcome of ['same home', 'moved home', 'profile held']) test(
+  'an invitation follows notification replacement reads: ' + outcome, { timeout: 5_000 }, async t => {
+  const actor = { id: 'invited-actor', externalId: 'invited-bot', kind: 'bot', name: 'Fixture', homeDeviceId: null };
+  const firstRead = Promise.withResolvers();
+  const replacement = Promise.withResolvers();
+  const verifyStarted = Promise.withResolvers();
+  const verify = Promise.withResolvers();
+  let nextRead;
+  let verifications = 0;
+  let patches = 0;
+  let held = false;
+  const s = stream(t, 0.5, undefined, {
+    async readRegistryImpl(_count, startedAt) {
+      const barrier = nextRead;
+      nextRead = undefined;
+      await barrier?.();
+      const record = { ...actor };
+      return { enabled: true, humanActorId: 'human', registeredActors: [record],
+        actors: new Map(record.homeDeviceId === 'fixture' ? [[record.externalId, record]] : []),
+        assertCurrent() {}, ageMs: () => Date.now() - startedAt, isFresh: () => true };
+    },
+    readProfiles: async () => [{ id: actor.externalId, status: 'active' }],
+    async request(route, _signal, method, body, _actorId, assertCurrent) {
+      assert.equal(route, '/actors/' + actor.id);
+      assert.equal(method, 'PATCH');
+      assertCurrent();
+      patches++;
+      actor.homeDeviceId = body.homeDeviceId;
+      nextRead = () => {
+        firstRead.resolve();
+        return new Promise(() => {});
+      };
+    },
+    async verifyLocalHome() {
+      if (++verifications === 1) {
+        verifyStarted.resolve();
+        await verify.promise;
+        throw new Error('Fixture read invalidated');
+      }
+      return { actorId: actor.id, humanActorId: 'human', deviceId: 'fixture', assertCurrent() {}, isFresh: () => true };
+    },
+  });
+  await s.runtime.refresh();
+  const ws = await s.ackReady();
+  const notify = cursor => ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:human', cursor,
+    changes: [{ type: 'actor.changed', entityId: actor.id }] }));
+  const invitation = s.runtime.captureInvitationHome(actor.externalId, () => {
+    if (held) throw new Error('Fixture profile held');
+  });
+  let settled = false;
+  void invitation.then(() => { settled = true; }, () => { settled = true; });
+  await firstRead.promise;
+  nextRead = () => replacement.promise;
+  notify('1');
+  await setImmediate();
+  const settledBeforeReplacement = settled;
+  replacement.resolve();
+  assert.equal(settledBeforeReplacement, false, 'an aborted read is not the completion of the invitation');
+  await verifyStarted.promise;
+
+  if (outcome === 'moved home') actor.homeDeviceId = 'another-device';
+  if (outcome === 'profile held') held = true;
+  notify('2');
+  verify.resolve();
+  if (outcome === 'profile held') {
+    await assert.rejects(invitation, /Fixture profile held/);
+  } else {
+    const proof = await invitation;
+    if (outcome === 'moved home') assert.equal(proof, null);
+    else {
+      assert.equal(proof?.actorId, actor.id);
+      proof.assertCurrent();
+    }
+  }
+  assert.equal(patches, 1, 'observing a replacement never replays the home write');
+  assert.equal(verifications, outcome === 'same home' ? 2 : 1);
+});
+
 test('actor.changed detaches a stalled refresh and restores readiness', async t => {
   let hangNext = false;
   const s = stream(t, 0.5, undefined, {

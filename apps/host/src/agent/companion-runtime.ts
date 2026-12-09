@@ -300,7 +300,7 @@ export function startHostCompanionRuntime(ports: {
       && !!actor && !!runtime?.installConfirmed(botId) && !runtime.isShadowed(botId);
   }
 
-  async function captureHome(botId: string) {
+  async function captureHome(botId: string, { refreshOnMismatch = true } = {}) {
     if (!current() || identityBlocked) return null;
     if (!registryFresh()) await refreshAndConnect();
     if (current() && !identityBlocked && !registryFresh() && refreshFlight) await refreshAndConnect();
@@ -315,7 +315,7 @@ export function startHostCompanionRuntime(ports: {
     });
     if (!home || home.actorId !== actor?.id || home.deviceId !== ports.selfDeviceId
         || home.humanActorId !== registry?.humanActorId) {
-      if (current() && version === revision) {
+      if (refreshOnMismatch && current() && version === revision) {
         invalidate();
         void refreshAndConnect();
       }
@@ -336,14 +336,20 @@ export function startHostCompanionRuntime(ports: {
   async function captureInvitationHome(botId: string, assertCurrent: () => void) {
     const signal = AbortSignal.any([shutdown.signal, AbortSignal.timeout(REFRESH_TIMEOUT_MS)]);
     const assertAccess = () => { signal.throwIfAborted(); check(); assertCurrent(); };
+    const awaitRegistryWork = async (flight = refreshFlight) => {
+      while (flight) {
+        await raceWithAbort(flight, signal);
+        assertAccess();
+        flight = refreshFlight;
+      }
+    };
     const refreshFromServer = async () => {
       assertAccess();
-      if (refreshFlight) await raceWithAbort(refreshFlight, signal);
+      await awaitRegistryWork();
       assertAccess();
       const previous = registry;
-      await raceWithAbort(refreshAndConnect(0), signal);
-      assertAccess();
-      if (registry === previous) throw new Error('COMPANION_AUTHORITY_UNAVAILABLE');
+      await awaitRegistryWork(refreshAndConnect(0));
+      if (!registryFresh() || registry === previous) throw new Error('COMPANION_AUTHORITY_UNAVAILABLE');
     };
     const readEligibleActor = () => {
       if (!registry?.isFresh() || !runtime || runtime.isShadowed(botId)
@@ -368,11 +374,23 @@ export function startHostCompanionRuntime(ports: {
       );
       await refreshFromServer();
     }
-    if (registry?.actors.get(botId)?.id !== actor.id || !runtime) return null;
-    await raceWithAbort(runtime.waitForInstallCheck(botId, actor.id), signal);
-    assertAccess();
-    const home = await raceWithAbort(captureHome(botId), signal);
-    return home?.actorId === actor.id && runtime?.installConfirmed(botId, actor.id) ? home : null;
+    while (true) {
+      await awaitRegistryWork();
+      assertAccess();
+      if (registry?.actors.get(botId)?.id !== actor.id || !runtime) return null;
+      const version = revision;
+      try {
+        await raceWithAbort(runtime.waitForInstallCheck(botId, actor.id), signal);
+        assertAccess();
+        if (version !== revision) continue;
+        const home = await raceWithAbort(captureHome(botId, { refreshOnMismatch: false }), signal);
+        assertAccess();
+        if (version === revision) return home?.actorId === actor.id && runtime?.installConfirmed(botId, actor.id) ? home : null;
+      } catch (error) {
+        assertAccess();
+        if (version === revision) throw error;
+      }
+    }
   }
 
   async function captureScheduleHome(botId: string) {
