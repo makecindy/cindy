@@ -143,6 +143,16 @@ export function useForkAtMessage({
       let outcome: ForkOutcome | undefined;
       let completedRequest: ForkRequest | undefined;
       let selectedTarget: ForkTarget | undefined;
+      const confirmRecovery = async (pending: boolean, options: Parameters<typeof confirm>[0]) => {
+        if (choice === 'confirm') {
+          const accepted = await confirm({
+            title: t(pending ? 'chat.forkRecovery.pendingTitle' : 'chat.userMessage.forkErrors.generic'),
+            confirmText: options.confirmText, cancelText: options.cancelText,
+          });
+          return accepted ? 'confirm' : 'cancel';
+        }
+        return confirmThree({ ...options, tertiaryText: t(capabilities.historyHandoff ? 'chat.forkRecovery.choose' : 'chat.forkRecovery.update') });
+      };
       const chooseTarget = async () => {
         let target: ForkTarget | undefined;
         const accepted = await confirm({
@@ -190,10 +200,9 @@ export function useForkAtMessage({
               forget(attempt);
               if (receipt.failure) throw receipt.failure;
             }
-            const choice = await confirmThree({ title: t(failed ? 'chat.forkRecovery.choose' : 'chat.forkRecovery.pendingTitle'),
+            const choice = await confirmRecovery(!failed, { title: t(failed ? 'chat.forkRecovery.choose' : 'chat.forkRecovery.pendingTitle'),
               description: t(failed ? 'chat.userMessage.forkErrors.generic' : 'chat.forkRecovery.pendingDescription'),
               confirmText: t(failed ? 'chat.forkRecovery.retry' : 'chat.forkRecovery.check'),
-              tertiaryText: capabilities.historyHandoff ? t('chat.forkRecovery.choose') : t('chat.forkRecovery.update'),
               cancelText: t('chat.messageActionBar.forkCancel') });
             if (!current() || choice === 'cancel') return;
             if (choice === 'tertiary') {
@@ -208,7 +217,7 @@ export function useForkAtMessage({
             const limitKey = remoteAgentLimitErrorKey(formatted);
             const targetFailure = confirmedFailure && Boolean(attempt.target);
             if (!targetFailure && !recoveryKey && !remoteAgentErrorCode(formatted)) throw error;
-            const choice = await confirmThree({
+            const choice = await confirmRecovery(false, {
               title: t(targetFailure ? 'chat.forkRecovery.choose' : 'chat.forkRecovery.unavailableTitle'),
               description: t(
                 targetFailure
@@ -216,7 +225,6 @@ export function useForkAtMessage({
                   : (recoveryKey ?? limitKey ?? 'chat.forkRecovery.unavailableDescription'),
               ),
               confirmText: t('chat.forkRecovery.retry'),
-              tertiaryText: capabilities.historyHandoff ? t('chat.forkRecovery.choose') : t('chat.forkRecovery.update'),
               cancelText: t('chat.messageActionBar.forkCancel'),
             });
             if (!current() || choice === 'cancel') return;

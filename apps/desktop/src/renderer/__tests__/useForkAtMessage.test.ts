@@ -95,12 +95,15 @@ describe('useForkAtMessage', () => {
 
   it('starts an ordinary request while a team receipt is pending', async () => {
     getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, forkTeamContext: true, handoffMembers: ['Review'] });
-    confirmThree.mockResolvedValueOnce('confirm').mockResolvedValueOnce('cancel').mockResolvedValueOnce('tertiary');
+    confirm.mockResolvedValueOnce(false);
+    confirmThree.mockResolvedValueOnce('confirm').mockResolvedValueOnce('tertiary');
     requestFork.mockResolvedValueOnce({ state: 'pending' }).mockResolvedValueOnce({ state: 'complete', session: { id: 'old-team' } });
     const { result } = renderHook(() => useForkAtMessage({ sessionId: 'lead', messageClientId: 'anchor' }));
     await act(async () => { await result.current(); });
     await act(async () => { await result.current(); });
     const [first, next] = requestFork.mock.calls.map(([request]) => request);
+    expect(confirmThree).toHaveBeenCalledTimes(2);
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ confirmText: 'chat.forkRecovery.check' }));
     expect(next.action).toBe('create');
     expect(next.requestId).not.toBe(first.requestId);
     expect(next.forkTeamContext).toBeUndefined();
@@ -110,7 +113,8 @@ describe('useForkAtMessage', () => {
 
   it('retries only the last confirmed ordinary choice', async () => {
     getForkCapabilities.mockResolvedValue({ forkRequestVersion: 1, forkTeamContext: true, handoffMembers: ['Review'] });
-    confirmThree.mockResolvedValueOnce('confirm').mockResolvedValueOnce('cancel').mockResolvedValueOnce('tertiary').mockResolvedValueOnce('confirm');
+    confirm.mockResolvedValueOnce(false);
+    confirmThree.mockResolvedValueOnce('confirm').mockResolvedValueOnce('tertiary').mockResolvedValueOnce('confirm');
     requestFork.mockResolvedValueOnce({ state: 'pending' }).mockResolvedValueOnce({state:'failed'}).mockResolvedValueOnce({state:'complete',session:{id:'another-team'}});
     const { result } = renderHook(() => useForkAtMessage({ sessionId: 'lead', messageClientId: 'anchor' }));
     await act(async () => { await result.current(); });

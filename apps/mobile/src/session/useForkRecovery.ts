@@ -66,13 +66,13 @@ export function useForkRecovery(input: {
       const recover = (pending: boolean, supported: boolean, failedTarget?: ForkTarget, historyUnavailable = true) => {
         if (!isCurrent()) return;
         const unconfirmed = request.current?.scope === captured.scope;
-        Alert.alert(translate(pending ? 'session.forkRecovery.pendingTitle' : failedTarget || !historyUnavailable ? 'session.forkRecovery.choose' : 'session.forkRecovery.unavailableTitle'),
-          translate(pending ? 'session.forkRecovery.pendingDescription' : failedTarget ? 'session.forkRecovery.handoffDescription' : historyUnavailable ? 'session.forkRecovery.unavailableDescription' : 'session.screen.createFailedDefault'), [
+        Alert.alert(translate(pending ? 'session.forkRecovery.pendingTitle' : forkTeamContext ? 'session.menu.forkFailed' : failedTarget || !historyUnavailable ? 'session.forkRecovery.choose' : 'session.forkRecovery.unavailableTitle'),
+          forkTeamContext ? (pending ? translate('session.menu.forkPending') : undefined) : translate(pending ? 'session.forkRecovery.pendingDescription' : failedTarget ? 'session.forkRecovery.handoffDescription' : historyUnavailable ? 'session.forkRecovery.unavailableDescription' : 'session.screen.createFailedDefault'), [
             { text: translate('session.screen.forkCancel'), style: 'cancel' },
             { text: translate(pending ? 'session.forkRecovery.check' : 'session.forkRecovery.retry'),
               onPress: () => { if (isCurrent()) void run(clientId, draft, unconfirmed ? undefined : failedTarget, pending || unconfirmed, forkTeamContext); } },
-            { text: translate(supported ? 'session.forkRecovery.choose' : 'session.forkRecovery.update'),
-              onPress: supported ? choose : () => captured.onError(translate('session.forkRecovery.update')) },
+            ...(forkTeamContext ? [] : [{ text: translate(supported ? 'session.forkRecovery.choose' : 'session.forkRecovery.update'),
+              onPress: supported ? choose : () => captured.onError(translate('session.forkRecovery.update')) }]),
           ]);
       };
       try {

@@ -45,6 +45,9 @@ describe('phone fork recovery', () => {
     const { result } = renderHook(() => useForkRecovery(input()));
     for (const mode of ['handoff', true, undefined, 'handoff'] as const) {
       await act(async () => result.current.run('anchor', undefined, undefined, false, mode));
+      if (mode) expect(alert.mock.lastCall?.[2].map((button: { text: string }) => button.text)).toEqual([
+        'session.screen.forkCancel', 'session.forkRecovery.check',
+      ]);
     }
     const requests = requestFork.mock.calls.map(([value]) => value);
     expect(new Set(requests.map(value => value.requestId)).size).toBe(3);

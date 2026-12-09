@@ -194,6 +194,7 @@ it.each([false, true])(
       db.prepare(
         "UPDATE messages SET agent_meta=json_set(agent_meta,'$.turnCompleted',json('true')) WHERE client_id=?",
       ).run(together);
+      db.prepare("UPDATE messages SET agent_meta=json_set(agent_meta,'$.turnCostUsd',0.5,'$.turnUsageDetails',json_object('totalTokens',42)) WHERE client_id=?").run(together);
       const piDir = path.join(root, 'pi-agent-home', 'sessions');
       fs.mkdirSync(piDir, { recursive: true });
       const piSource = path.join(piDir, 'original.jsonl');
@@ -388,8 +389,11 @@ it.each([false, true])(
         }),
         codexReply,
       );
+      db.prepare("UPDATE messages SET agent_meta=json_set(agent_meta,'$.turnUsageDetails',json_object('totalTokens',42),'$.turnCostUsd',0.5) WHERE id=?").run(codexReply);
       const copiedLead = await forkCodexLead('sealed-lead');
       expect(copiedLead).toMatchObject({ id: 'sealed-lead', agentKind: 'codex', forkOutcome: 'native' });
+      db.prepare("UPDATE messages SET agent_meta=json_set(agent_meta,'$.nativeForkAnchor.id',?,'$.turnCostUsd',1) WHERE id=?").run(randomUUID(), codexReply);
+      await expect(forkCodexLead('changed-native-anchor')).rejects.toThrow('NO_CHECKPOINT');
     } finally {
       await thread?.dispose();
       db.close();
