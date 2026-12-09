@@ -202,13 +202,15 @@ export function createRemoteSessionHandoff(deps: {
     let mutationStarted = false;
     let actionExpiredBeforeSend = false;
     let requestWritten = false;
+    let continuedAfterWrite = false;
     const assertActionSync = captureTaskActionSyncGuard();
     const releaseReceipt = () => {
       if (taskActionReceipt) releaseRemoteTaskActionReceipt(taskActionReceipt);
     };
     const finishTransportFailure = (code: string, message: string, responseReceived = false) => {
       const actual = code === 'IPC_ERROR' ? encodedIpcCode(message) : code;
-      const result = transportFailure(requestWritten || (responseReceived && actual === 'BACKPRESSURE') ? 'UNKNOWN' : code, message);
+      const deliveryUncertain = requestWritten && (!responseReceived || continuedAfterWrite);
+      const result = transportFailure(deliveryUncertain || (responseReceived && actual === 'BACKPRESSURE') ? 'UNKNOWN' : code, message);
       if (result.errorCode !== 'DELIVERY_UNKNOWN') releaseReceipt();
       return result;
     };
@@ -280,6 +282,7 @@ export function createRemoteSessionHandoff(deps: {
       response = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL, [wire], {
         onRequestWritten: () => { requestWritten = true; },
         preSend: () => {
+          if (requestWritten) continuedAfterWrite = true;
           assertCurrent();
           try {
             assertActionSync?.();

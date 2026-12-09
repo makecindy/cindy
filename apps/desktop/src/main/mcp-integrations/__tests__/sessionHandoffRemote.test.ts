@@ -43,7 +43,7 @@ function setup(outcome: unknown = { ok: true, result: accepted }) {
 }
 
 describe('cross-device send_to_session sender', () => {
-  it.each(['normal', 'resume', 'revoked-after-write', 'revoked-before-write'] as const)(
+  it.each(['normal', 'resume', 'revoked-after-write', 'revoked-before-write', 'refused', 'resume-refused'] as const)(
     'tracks actual Agent-Net continuation delivery and receipts (%s)', async mode => {
       let approved = true;
       let writes = 0;
@@ -66,11 +66,14 @@ describe('cross-device send_to_session sender', () => {
           if (!issued.includes(wire.taskActionReceipt)) issued.push(wire.taskActionReceipt);
           requests.push(options);
           writes += 1;
-          if (writes === 1 && (mode === 'resume' || mode === 'revoked-after-write')) {
+          if (writes === 1 && (mode === 'resume' || mode === 'revoked-after-write' || mode === 'resume-refused')) {
             if (mode === 'revoked-after-write') approved = false;
             session = makeSession();
             await links.openLink('mbp', {});
             return { ok: false, error: { code: 'SESSION_REPLACED', message: 'fixture replacement after write' } };
+          }
+          if (mode === 'refused' || mode === 'resume-refused') {
+            return { ok: true, result: { ok: false, error: { code: 'REMOTE_DISABLED', message: 'remote control disabled' } } };
           }
           return { ok: true, result: { ok: true, result: accepted } };
         },
@@ -104,15 +107,16 @@ describe('cross-device send_to_session sender', () => {
         const result = await admission.run(() => send({ deviceId: 'mbp', sessionId: 's9' }, {
           message: 'hi', sender: async () => ({ kind: 'plugin', pluginId: 'fixture' }),
         }));
-        expect(result).toMatchObject(mode === 'revoked-after-write' ? { ok: false, errorCode: 'DELIVERY_UNKNOWN' }
+        expect(result).toMatchObject(mode === 'revoked-after-write' || mode === 'resume-refused' ? { ok: false, errorCode: 'DELIVERY_UNKNOWN' }
+          : mode === 'refused' ? { ok: false, errorCode: 'REMOTE_DISABLED' }
           : mode === 'revoked-before-write' ? { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' } : accepted);
-        expect(writes).toBe(mode === 'resume' ? 2 : mode === 'revoked-before-write' ? 0 : 1);
-        if (mode === 'resume') {
+        expect(writes).toBe(mode === 'resume' || mode === 'resume-refused' ? 2 : mode === 'revoked-before-write' ? 0 : 1);
+        if (mode === 'resume' || mode === 'resume-refused') {
           expect(requests[1]?.id).toBe(requests[0]?.id);
           expect(requests[1]?.extra).toMatchObject({ agentNetResumeOnly: true });
         }
         approved = true;
-        if (mode === 'revoked-before-write') {
+        if (mode === 'revoked-before-write' || mode === 'refused') {
           await expect(assertRemoteTaskActionReceiptCurrent(issued.at(-1)!)).rejects.toThrow('TASK_ACTION_AUTHORIZATION_EXPIRED');
         } else {
           await expect(assertRemoteTaskActionReceiptCurrent(issued.at(-1)!)).resolves.toBeUndefined();
