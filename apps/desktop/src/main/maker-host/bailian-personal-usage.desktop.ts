@@ -53,11 +53,16 @@ async function installedCli(): Promise<string | undefined> {
   return undefined;
 }
 
-export function createBailianPersonalUsageAdapter(currentOwner: () => string, plan: 'token-plan' | 'coding-plan' = 'token-plan') {
+type BailianPlan = 'token-plan' | 'coding-plan';
+
+function createBailianUsageSession(
+  currentOwner: () => string,
+  plan: BailianPlan,
+  sessionPrefix: string,
+  prepare: () => Promise<string | undefined>,
+) {
   let active: Session | undefined;
   let starting: Promise<Result> | undefined;
-  const instanceTag = createHash('sha256').update(app.getPath('userData')).digest('hex').slice(0, 16);
-  const sessionPrefix = plan === 'coding-plan' ? `cindy-bailian-coding-${instanceTag}-` : `cindy-bailian-${instanceTag}-`;
   let clearing: Promise<boolean> | undefined;
   async function clear(session = active): Promise<boolean> {
     if (!session) return clearing ?? true;
@@ -83,27 +88,6 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string, pl
     if (clearing === cleanup) clearing = undefined;
     return removed;
   }
-  onQuit(plan === 'coding-plan' ? 'bailian-coding-usage' : 'bailian-personal-usage', async () => { await clear(); }, 'async');
-
-  async function clearAbandonedSessions(): Promise<void> {
-    const entries = await readdir(tmpdir(), { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !entry.name.startsWith(sessionPrefix)) continue;
-      const pid = /^(\d+)-[a-zA-Z0-9]{6}$/.exec(entry.name.slice(sessionPrefix.length))?.[1];
-      if (!pid) continue;
-      try { process.kill(Number(pid), 0); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-          try {
-            await rm(join(tmpdir(), entry.name), { recursive: true, force: true });
-          } catch { }
-        }
-      }
-    }
-  }
-
-  const startupSweep = clearAbandonedSessions().catch(() => {});
-
   function command(session: Session, args: string[], timeout: number) {
     const env: NodeJS.ProcessEnv = {
       BAILIAN_CONFIG_DIR: session.dir,
@@ -135,7 +119,7 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string, pl
       return unavailable('no-credentials');
     }
     if (!session.connected) {
-      if (session.cleanupFailed && session.last?.result.status === 'ready') {
+      if (plan === 'coding-plan' && session.cleanupFailed && session.last?.result.status === 'ready') {
         return { ...session.last.result, stale: true };
       }
       return unavailable('updating');
@@ -147,7 +131,7 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string, pl
     }
     session.pending = (async (): Promise<Result> => {
       let authFailed = false;
-      const bindingRevision = () => active === session && owner === currentOwner() ? session.dir : undefined;
+      const bindingRevision = () => active === session && session.connected && owner === currentOwner() ? session.dir : undefined;
       const readOfficialCli = async () => {
         try {
           const { stdout } = await command(session, ['usage', plan, '--output', 'json', '--timeout', '10'], 12_000);
@@ -182,7 +166,7 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string, pl
       if (response.status === 'unbound') return unavailable('no-credentials');
       if (authFailed) {
         await clear(session);
-        return unavailable('auth');
+        return owner !== currentOwner() ? unavailable('no-credentials') : unavailable('auth');
       }
       const fetchedAt = Date.now();
       const result: Result = response.status === 'ready'
@@ -205,10 +189,9 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string, pl
     if (active?.owner === owner && active.connected) return read(owner, true);
     starting = (async (): Promise<Result> => {
       if (!(await clear())) return unavailable('unknown');
-      await startupSweep;
-      const executable = await installedCli();
+      const executable = await prepare();
+      if (owner !== currentOwner()) return unavailable('no-credentials');
       if (!executable) return unavailable('official-cli-missing');
-      await clearAbandonedSessions();
       const dir = await mkdtemp(join(tmpdir(), `${sessionPrefix}${process.pid}-`));
       const session: Session = { owner, dir, executable, abort: new AbortController(), connected: false };
       active = session;
@@ -219,7 +202,7 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string, pl
         session.connected = true;
         return await read(owner, true);
       } catch {
-        return unavailable('auth');
+        return unavailable(owner === currentOwner() ? 'auth' : 'no-credentials');
       } finally {
         if (!session.connected) await clear(session);
       }
@@ -227,8 +210,125 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string, pl
     return starting;
   }
 
-  return { read, connect, clear, async disconnect(owner: string): Promise<Result> {
+  async function retire(): Promise<boolean> {
+    const first = await clear();
+    if (!starting) return first;
+    await starting;
+    return clear();
+  }
+
+  return { read, connect, clear, retire, async disconnect(owner: string): Promise<Result> {
     if (owner === currentOwner() && active?.owner === owner && !(await clear())) return unavailable('unknown');
     return unavailable('no-credentials');
   } };
+}
+
+export function createBailianPersonalUsageAdapter(
+  currentOwner: () => string,
+  plan: BailianPlan = 'token-plan',
+  connectionStamp?: (providerId: string) => string | undefined,
+) {
+  const instanceTag = createHash('sha256').update(app.getPath('userData')).digest('hex').slice(0, 16);
+  const sessionPrefix = plan === 'coding-plan' ? `cindy-bailian-coding-${instanceTag}-` : `cindy-bailian-${instanceTag}-`;
+  async function clearAbandonedSessions(): Promise<void> {
+    const entries = await readdir(tmpdir(), { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith(sessionPrefix)) continue;
+      const pid = /^(\d+)-[a-zA-Z0-9]{6}$/.exec(entry.name.slice(sessionPrefix.length))?.[1];
+      if (!pid) continue;
+      try { process.kill(Number(pid), 0); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+          try {
+            await rm(join(tmpdir(), entry.name), { recursive: true, force: true });
+          } catch { }
+        }
+      }
+    }
+  }
+
+  const startupSweep = clearAbandonedSessions().catch(() => {});
+
+  const create = (scopeOwner: () => string) => createBailianUsageSession(scopeOwner, plan, sessionPrefix, async () => {
+    await startupSweep;
+    const executable = await installedCli();
+    if (executable) await clearAbandonedSessions();
+    return executable;
+  });
+  const coding = plan === 'coding-plan' ? create(currentOwner) : undefined;
+
+  interface Binding {
+    owner: string;
+    stamp: string;
+    retired: boolean;
+    retirement?: Promise<boolean>;
+    session: ReturnType<typeof create>;
+  }
+  const bindings = new Map<string, Binding>();
+  const isCurrent = (id: string, binding: Binding) => !binding.retired
+    && binding.owner === currentOwner() && connectionStamp?.(id) === binding.stamp;
+
+  function retire(id: string, binding: Binding): Promise<boolean> {
+    if (binding.retirement) return binding.retirement;
+    binding.retired = true;
+    binding.retirement = binding.session.retire().then(removed => {
+      if (removed && bindings.get(id) === binding) bindings.delete(id);
+      return removed;
+    }).finally(() => { binding.retirement = undefined; });
+    return binding.retirement;
+  }
+
+  async function clear(): Promise<boolean> {
+    if (coding) return coding.clear();
+    const results = await Promise.all(Array.from(bindings, ([id, binding]) => retire(id, binding)));
+    return results.every(Boolean);
+  }
+
+  async function clearIneligible(onInvalidated?: () => void): Promise<void> {
+    const pending = Array.from(bindings).filter(([id, binding]) => !isCurrent(id, binding));
+    const retired = pending.map(([id, binding]) => retire(id, binding));
+    if (retired.length) onInvalidated?.();
+    await Promise.all(retired);
+  }
+
+  onQuit(coding ? 'bailian-coding-usage' : 'bailian-personal-usage', async () => { await clear(); }, 'async');
+
+  return {
+    clear,
+    clearIneligible,
+    async read(owner: string, force: boolean, providerId?: string): Promise<Result> {
+      if (coding) return coding.read(owner, force);
+      if (providerId === undefined || owner !== currentOwner()) return unavailable('no-credentials');
+      const binding = bindings.get(providerId);
+      if (binding && isCurrent(providerId, binding)) return binding.session.read(owner, force);
+      if (binding && !binding.retired) await retire(providerId, binding);
+      return unavailable('no-credentials');
+    },
+    async connect(owner: string, providerId?: string): Promise<Result> {
+      if (coding) return coding.connect(owner);
+      if (providerId === undefined || owner !== currentOwner()) return unavailable('no-credentials');
+      const stamp = connectionStamp?.(providerId);
+      if (!stamp) return unavailable('no-credentials');
+      const previous = bindings.get(providerId);
+      if (previous) {
+        if (isCurrent(providerId, previous)) return previous.session.connect(owner);
+        if (!(await retire(providerId, previous))) return unavailable('unknown');
+        if (bindings.has(providerId)) return unavailable('updating');
+      }
+      if (owner !== currentOwner() || connectionStamp?.(providerId) !== stamp) return unavailable('no-credentials');
+      const binding: Binding = {
+        owner, stamp, retired: false,
+        session: create(() => isCurrent(providerId, binding) ? owner : ''),
+      };
+      bindings.set(providerId, binding);
+      return binding.session.connect(owner);
+    },
+    async disconnect(owner: string, providerId?: string): Promise<Result> {
+      if (coding) return coding.disconnect(owner);
+      if (providerId === undefined || owner !== currentOwner()) return unavailable('no-credentials');
+      const binding = bindings.get(providerId);
+      if (binding?.owner === owner && !(await retire(providerId, binding))) return unavailable('unknown');
+      return unavailable('no-credentials');
+    },
+  };
 }

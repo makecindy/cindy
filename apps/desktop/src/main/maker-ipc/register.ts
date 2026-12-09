@@ -9,7 +9,7 @@ import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { createBailianPersonalUsageAdapter } from '../maker-host/bailian-personal-usage.desktop.js';
 import { createQianfanPersonalUsageAdapter } from '../maker-host/qianfan-personal-usage.desktop.js';
-import { isQianfanPersonalUsageProviderId, readQianfanPersonalUsage, setQianfanPersonalUsageAdapter, invalidateBailianCodingSession, invalidateChangedBailianCodingBinding, mutateBailianPersonalUsage, setBailianCodingUsageAdapter, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
+import { bailianPersonalConnectionStamp, isQianfanPersonalUsageProviderId, readQianfanPersonalUsage, setQianfanPersonalUsageAdapter, invalidateBailianCodingSession, invalidateChangedBailianCodingBinding, mutateBailianPersonalUsage, setBailianCodingUsageAdapter, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoice, type SessionModelChoiceCommit, type StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
 import { companionFailureCode, companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
@@ -8703,7 +8703,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const session = getActiveAppSession();
     return JSON.stringify({ dataOwnerId: session.dataOwnerId, generation: session.generation });
   };
-  const bailianUsage = createBailianPersonalUsageAdapter(bailianOwner);
+  const bailianUsage = createBailianPersonalUsageAdapter(bailianOwner, 'token-plan', bailianPersonalConnectionStamp);
   const bailianCodingUsage = createBailianPersonalUsageAdapter(bailianOwner, 'coding-plan');
   setBailianPersonalUsageAdapter(bailianUsage);
   const qianfanUsage = createQianfanPersonalUsageAdapter(() => {
@@ -8745,7 +8745,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     finalizeCodexCustomProviderHostChange: finalizeCodexAfterAuthModeChange,
     cancelCodexCustomProviderHostChange: cancelCodexAuthModeChange,
     beginRouteMutation: (providerId) => beginProviderRouteMutation(providerId),
-    broadcastChanged: () => { invalidateKimiAccountUsage(); invalidateChangedBailianCodingBinding(); void qianfanUsage.clearIneligible(); broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {}); },
+    broadcastChanged: () => { invalidateKimiAccountUsage(); invalidateChangedBailianCodingBinding(); void bailianUsage.clearIneligible(() => getQuotaOverviewService().rebuildLocalQuotaView()); void qianfanUsage.clearIneligible(); broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {}); },
     kickProviderGroupReshare: (reason) => providerGroupReshare.kick(reason),
     listProviderIds: () => orderableProviderIds(getDesktopSelectableCatalog().providers),
     setProviderOrder: (providerIds) => setProviderOrder(providerIds),
@@ -8757,11 +8757,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     detectProvider: detectProviderDeployment,
     bailianQuotaConnection: async (providerId, action, confirmationId) => {
       const scope = captureDataOwnerBroadcastScope();
-      const result = await mutateBailianPersonalUsage(providerId, action, confirmationId);
-      if (result.status !== 'unsupported') {
-        broadcastToAllWindows('maker:provider:bailian-quota-changed', {}, scope);
+      const mutation = mutateBailianPersonalUsage(providerId, action, confirmationId);
+      const invalidate = () => {
+        broadcastToAllWindows('maker:provider:bailian-quota-changed', { providerId }, scope);
         getQuotaOverviewService().rebuildLocalQuotaView();
-      }
+      };
+      const invalidateEarly = action === 'disconnect' && bailianPersonalConnectionStamp(providerId) !== undefined;
+      if (invalidateEarly) invalidate();
+      const result = await mutation;
+      if (!invalidateEarly && result.status !== 'unsupported') invalidate();
       return result;
     },
     qianfanQuotaConnection: async (providerId, action) => {

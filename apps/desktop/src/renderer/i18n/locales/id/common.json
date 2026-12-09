@@ -79,7 +79,7 @@
       "connect": "Hubungkan Bailian",
       "disconnect": "Putuskan Bailian",
       "cliMissing": "Instal CLI Bailian resmi (bl) untuk menghubungkan akun.",
-      "note": "Menampilkan kuota akun Bailian yang masuk. Kecocokan dengan kunci model tidak diperiksa. Otorisasi hanya berlaku untuk sesi aplikasi ini.",
+      "note": "Menampilkan kuota akun Bailian yang diotorisasi untuk koneksi ini. Kepemilikan kunci model tidak diverifikasi. Lakukan otorisasi lagi setelah menutup aplikasi.",
       "error": {
         "no-credentials": "Hubungkan akun Bailian untuk melihat kuotanya.",
         "auth": "Bailian tidak dapat mengotorisasi sesi CLI resmi. Hubungkan kembali akun.",

@@ -79,7 +79,7 @@
       "connect": "Connecter Bailian",
       "disconnect": "Déconnecter Bailian",
       "cliMissing": "Installez la CLI officielle Bailian (bl) pour vous connecter.",
-      "note": "Affiche le quota du compte Bailian connecté. La correspondance avec la clé du modèle n’est pas vérifiée. L’autorisation ne vaut que pour cette session.",
+      "note": "Affiche le quota du compte Bailian autorisé pour cette connexion. La correspondance avec la clé du modèle n’est pas vérifiée. Une nouvelle autorisation est nécessaire après avoir quitté l’application.",
       "error": {
         "no-credentials": "Connectez un compte Bailian pour afficher son quota.",
         "auth": "Bailian n’a pas pu autoriser la session de la CLI officielle. Reconnectez le compte.",

@@ -79,7 +79,7 @@
       "connect": "Conectar Bailian",
       "disconnect": "Desconectar Bailian",
       "cliMissing": "Instala la CLI oficial de Bailian (bl) para conectarte.",
-      "note": "Muestra la cuota de la cuenta de Bailian con sesión iniciada. No se comprueba la correspondencia con la clave del modelo. La autorización solo se aplica a esta sesión.",
+      "note": "Muestra la cuota de la cuenta de Bailian autorizada para esta conexión. No se comprueba la correspondencia con la clave del modelo. Vuelve a autorizarla después de cerrar la aplicación.",
       "error": {
         "no-credentials": "Conecta una cuenta de Bailian para ver su cuota.",
         "auth": "Bailian no pudo autorizar la sesión de la CLI oficial. Vuelve a conectar la cuenta.",

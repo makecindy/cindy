@@ -349,6 +349,42 @@ it.each(['personal', 'coding'] as const)('marks retained Bailian %s quota as sta
   expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.disconnect' })).toBeTruthy();
 });
 
+it('updates only the personal connection named by the Bailian change event', async () => {
+  const listeners = new Set<(event: { providerId: string }) => void>();
+  const ready = new Set(['personal-a', 'personal-b']);
+  const fetchProviderAccountUsage = vi.fn(async ({ providerId }: ProviderAccountUsageRequest) => ready.has(providerId)
+    ? { status: 'ready', stale: false, snapshot: { kind: 'bailian-personal-quota',
+        usedPercent: providerId === 'personal-a' ? 20 : 65, resetsAt: null, fetchedAt: Date.now() } }
+    : { status: 'unavailable', error: 'no-credentials' });
+  (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
+    maker: {
+      fetchProviderAccountUsage,
+      onBailianQuotaChanged: (listener: (event: { providerId: string }) => void) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    },
+  } as unknown as typeof window.electronAPI;
+  const provider = (id: string) => ({
+    id, source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: 'aliyun-bailian-token-plan-cn', authStrategy: 'api-key-header' } },
+  }) as ProviderView;
+  render(<><section data-testid="connection-a"><ProviderAccountUsageModule provider={provider('personal-a')} /></section>
+    <section data-testid="connection-b"><ProviderAccountUsageModule provider={provider('personal-b')} /></section></>);
+  const a = within(screen.getByTestId('connection-a'));
+  const b = within(screen.getByTestId('connection-b'));
+  expect((await a.findByTestId('quota-window')).textContent).toContain('80%');
+  expect((await b.findByTestId('quota-window')).textContent).toContain('35%');
+  fetchProviderAccountUsage.mockClear();
+  ready.delete('personal-a');
+  act(() => { for (const listener of listeners) listener({ providerId: 'personal-a' }); });
+  await a.findByText('providerAccountUsage.bailian.error.no-credentials');
+  expect(a.queryByTestId('quota-window')).toBeNull();
+  expect(b.getByTestId('quota-window').textContent).toContain('35%');
+  expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.providerId)).toEqual(['personal-a']);
+});
+
 it('explains that Bailian must be connected without blaming the model API key', async () => {
   (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
     maker: {
