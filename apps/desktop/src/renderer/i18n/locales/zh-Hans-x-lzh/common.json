@@ -16075,6 +16075,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 群议中之差事待君授权。授权之卡不发于群，于此确认即可。",
+          "dispatchFailed": "启 Agent 未成（{{reason}}）。请重发，若仍未成，可于 Cindy 启原务查错。",
           "agentStartFailed": "❌ 启 Agent 未成：{{reason}}",
           "personalBotLabel": "{{channel}} 个人 bot",
           "error": "❌ 谬误：{{message}}"

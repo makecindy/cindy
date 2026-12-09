@@ -1611,38 +1611,64 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   async pruneOldSkippedRuns(olderThanMs: number, keepPerSchedule = 50): Promise<number> {
     const db = this.getDb();
     const keep = Math.max(0, Math.floor(keepPerSchedule));
-    this.admitWrite();
-    const result = await db
-      .delete(scheduleRuns)
-      .where(
-        and(
-          eq(scheduleRuns.status, 'skipped'),
-          lt(scheduleRuns.firedAt, olderThanMs),
-          sql`${scheduleRuns.id} IS NOT (
-            SELECT healthy.id FROM schedule_runs AS healthy
-            WHERE healthy.schedule_id = ${scheduleRuns.scheduleId}
-              AND healthy.status = 'skipped'
-              AND CASE WHEN json_valid(healthy.pre_run_hook_result)
-                THEN json_extract(healthy.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END
-            ORDER BY healthy.fired_at DESC, healthy.id DESC LIMIT 1
-          )`,
-          sql`${scheduleRuns.id} NOT IN (
+    const batchSize = 256;
+    const rowId = sql<number>`schedule_runs.rowid`;
+    let removed = 0;
+    const scheduleIds = await db.select({ id: schedules.id }).from(schedules).where(sql`EXISTS (
+      SELECT 1 FROM schedule_runs WHERE schedule_id = ${schedules.id} AND fired_at < ${olderThanMs}
+    )`);
+    for (const { id: scheduleId } of scheduleIds) {
+      const readPage = (range: SQL | undefined, limit: number) => db
+        .select({ id: scheduleRuns.id, firedAt: scheduleRuns.firedAt, rowId, status: scheduleRuns.status })
+        .from(scheduleRuns)
+        .where(and(eq(scheduleRuns.scheduleId, scheduleId), range))
+        .orderBy(desc(scheduleRuns.firedAt), desc(rowId))
+        .limit(limit);
+      type Page = Awaited<ReturnType<typeof readPage>>;
+      let cursor: Page[number] | undefined;
+      let retained: string[] = [];
+      for (;;) {
+        const tied: Page = cursor ? await readPage(and(
+          eq(scheduleRuns.firedAt, cursor.firedAt), sql`${rowId} < ${cursor.rowId}`,
+        ), batchSize) : [];
+        const page: Page = tied.length === batchSize ? tied : tied.concat(await readPage(
+          cursor && lt(scheduleRuns.firedAt, cursor.firedAt), batchSize - tied.length,
+        ));
+        if (!page.length) break;
+        cursor = page[page.length - 1];
+        const skipped = page.filter(row => row.status === 'skipped');
+        if (skipped.length) {
+          const batchIds = JSON.stringify([...new Set([...retained, ...skipped.map(row => row.id)])]);
+          const batch = sql`
+            WITH batch AS MATERIALIZED (
+              SELECT r.id, r.fired_at, CASE WHEN json_valid(r.pre_run_hook_result)
+                THEN json_extract(r.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END AS healthy
+              FROM json_each(${batchIds}) AS ids
+              CROSS JOIN schedule_runs AS r ON r.id = ids.value
+              WHERE r.schedule_id = ${scheduleId} AND r.status = 'skipped'
+            )`;
+          const protectedIds = sql`
+            SELECT id FROM (SELECT id FROM batch ORDER BY fired_at DESC, id DESC LIMIT ${keep})
+            UNION
             SELECT id FROM (
-              SELECT ${scheduleRuns.id} AS id,
-                ROW_NUMBER() OVER (
-                  PARTITION BY ${scheduleRuns.scheduleId}
-                  ORDER BY ${scheduleRuns.firedAt} DESC, ${scheduleRuns.id} DESC
-                ) AS rn
-              FROM ${scheduleRuns}
-              WHERE ${scheduleRuns.status} = 'skipped'
-            ) WHERE rn <= ${keep}
-          )`,
-        ),
-      )
-      .run();
-    const changes = (result as unknown as { changes?: number }).changes;
-    const removed = typeof changes === 'number' ? changes : 0;
-    if (removed > 0) this.bumpSidebarIndexCache();
+              SELECT id FROM batch WHERE healthy ORDER BY fired_at DESC, id DESC LIMIT 1
+            )`;
+          if (skipped.some(row => row.firedAt < olderThanMs)) {
+            this.admitWrite();
+            const result = await db.delete(scheduleRuns).where(sql`${scheduleRuns.id} IN (
+              ${batch} SELECT id FROM batch WHERE fired_at < ${olderThanMs} AND id NOT IN (${protectedIds})
+            )`).run();
+            if (result.changes) {
+              removed += result.changes;
+              this.bumpSidebarIndexCache();
+            }
+          }
+          retained = (await db.select({ id: scheduleRuns.id }).from(scheduleRuns)
+            .where(sql`${scheduleRuns.id} IN (${batch} ${protectedIds})`)).map(row => row.id);
+        }
+        if (page.length < batchSize) break;
+      }
+    }
     return removed;
   }
 
