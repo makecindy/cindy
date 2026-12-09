@@ -19,7 +19,7 @@ export const forkRequest: ForkRequest = {
   sourceSessionId: 'source', messageClientId: 'reply',
 };
 
-export async function openForkFixture(root: string, atSharedAuthorization?: () => void) {
+export function openForkDatabase(root: string) {
   const raw = new Database(path.join(root, 'sessions.db'));
   const db = drizzle(raw, { schema });
   for (const table of [sessions, messages]) {
@@ -42,9 +42,19 @@ export async function openForkFixture(root: string, atSharedAuthorization?: () =
   configureOwnerContext({ read: () => ({ dataOwnerId: owner, generation: 1, boundaryPending: false }), fallbackBaseDir: () => root });
   const client = createDbClientForHandle({ db: raw, drizzle: db });
   setCurrentDbClient(client, owner);
+  return { client, db, raw, owner, async close() {
+    clearCurrentDbClient(client);
+    await client.dispose();
+    raw.close();
+  } };
+}
+
+export async function openForkFixture(root: string, atSharedAuthorization?: () => void, ownerDirectory = root) {
+  const database = openForkDatabase(root);
+  const { client, owner, raw, db } = database;
   const isolation = new HistoryWriteIsolation(path.join(root, 'targets.db'));
   const target = physicalHistoryDirectory(root);
-  const scope = { owner, ownerDirectory: root, isolation, assertOwner() {}, assertEmbeddedWriterQuiesced() {} };
+  const scope = { owner, ownerDirectory, isolation, assertOwner() {}, assertEmbeddedWriterQuiesced() {} };
   const requests = await openHostForkRequests(scope);
   const calls = path.join(root, 'native-calls');
   const unsupported = async (): Promise<never> => { throw new Error('unexpected shared fork'); };
@@ -70,9 +80,7 @@ export async function openForkFixture(root: string, atSharedAuthorization?: () =
     async close() {
       await requests.close();
       isolation.close();
-      clearCurrentDbClient(client);
-      await client.dispose();
-      raw.close();
+      await database.close();
     },
   };
 }

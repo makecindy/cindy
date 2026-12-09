@@ -12,7 +12,7 @@ export interface ForkRequestRecord {
   snapshot?: string;
   nativeSessionId?: string;
   outcome?: ForkOutcome;
-  reservation?: { version: 1; execution: string; state: 'reserved' | 'effect' };
+  reservation?: { version: 1 | 2; execution: string; state: 'reserved' | 'effect' };
 }
 
 export function forkDigest(value: unknown): string {
@@ -27,20 +27,22 @@ export function forkRequestIdentity(owner: string, caller: string, request: Fork
 }
 
 export async function readForkRequestRecord(file: string, fingerprint?: string): Promise<ForkRequestRecord | null> {
+  const read = () => readBoundedFileNoFollow(file, 32_768, { nonBlocking: true, rejectHardLinks: true });
   let bytes: Buffer | null;
   try {
-    bytes = await readBoundedFileNoFollow(file, 32_768, { nonBlocking: true, rejectHardLinks: true });
+    bytes = await read();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    bytes = null;
-  }
-  if (!bytes) {
-    try { await fs.lstat(file); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw error;
+    try {
+      const entry = await fs.lstat(file);
+      if (!entry.isFile()) throwIpcError('PRECONDITION_FAILED', 'The fork receipt cannot be read safely');
+    } catch (lookupError) {
+      if ((lookupError as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw lookupError;
     }
-    throwIpcError('PRECONDITION_FAILED', 'The fork receipt cannot be read safely');
+    bytes = await read();
   }
+  if (!bytes) throwIpcError('PRECONDITION_FAILED', 'The fork receipt cannot be read safely');
   const record = JSON.parse(bytes.toString('utf8')) as ForkRequestRecord;
   if (!record || record.version !== 1 || typeof record.fingerprint !== 'string'
     || (fingerprint !== undefined && record.fingerprint !== fingerprint)

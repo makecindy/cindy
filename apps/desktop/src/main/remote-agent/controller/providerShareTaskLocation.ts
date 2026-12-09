@@ -163,7 +163,7 @@ export async function releaseSharedTaskAuthorization(ownerRoute: string, session
 
 export async function authorizeSharedTaskExecutor(
   ownerRoute: string, sessionId: string, agentKind: RemoteAgentKind, model: string,
-  deviceId: string, releaseOnFailure = false, signal?: AbortSignal,
+  deviceId: string, releaseOnFailure: boolean | (() => void) = false, signal?: AbortSignal,
   retainedHistory?: SharedTaskAuthorization,
   deadlineAt?: number,
 ): Promise<SharedTaskAuthorization> {
@@ -293,6 +293,7 @@ export async function authorizeSharedTaskExecutor(
     rememberSharedTaskAuthorization(ownerRoute, sessionId, agentKind, model, grant);
     return grant;
   } catch (error) {
+    if (typeof releaseOnFailure === 'function') releaseOnFailure();
     if (signal?.aborted) {
       void releaseSharedTaskAuthorization(ownerRoute, sessionId, generation).catch(() => undefined);
       signal.throwIfAborted();

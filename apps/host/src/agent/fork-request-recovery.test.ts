@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createForkOrchestration, type ForkOrchestrationPorts } from '../../../desktop/src/main/maker-orchestration/fork.js';
+import { providerShareHostPeer } from '@cindy/device-link';
 import { forkRequestIdentity } from '../../../desktop/src/main/maker-orchestration/forkRequestRecord.js';
 import { forkRequest, openForkFixture } from '../test-support/fork-receipt-fixture.js';
 import { ForkReceiptPublication } from './fork-receipt-publication.js';
@@ -22,15 +24,15 @@ function receiptFile(root: string) {
 }
 const status = { ...forkRequest, action: 'status' as const };
 
-async function interrupt(root: string, point: string) {
-  const script = fileURLToPath(new URL('../test-support/fork-receipt-interrupt.ts', import.meta.url));
-  const child = spawn(process.execPath, ['--import', 'tsx', '--import', './src/loaders/test-slow-fs.ts', '--import', './src/loaders/register-raw.mjs', script, root, point],
+async function interrupt(root: string, point: string, fixture = 'fork-receipt-interrupt.ts', exitCode = 73) {
+  const script = fileURLToPath(new URL('../test-support/' + fixture, import.meta.url));
+  const child = spawn(process.execPath, [...(fixture === 'fork-receipt-handoff.ts' ? ['--experimental-test-module-mocks'] : []), '--import', 'tsx', '--import', './src/loaders/test-slow-fs.ts', '--import', './src/loaders/register-raw.mjs', script, root, point],
     { cwd: fileURLToPath(new URL('../../', import.meta.url)), stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
   await new Promise<void>((resolve, reject) => {
     child.once('error', reject);
-    child.once('exit', code => code === 73 ? resolve() : reject(new Error(point + ': ' + code + ' ' + stderr)));
+    child.once('exit', code => code === exitCode ? resolve() : reject(new Error(point + ': ' + code + ' ' + stderr)));
   });
 }
 
@@ -282,4 +284,88 @@ test('durable publication redoes an interrupted rename on a volume without direc
     assert.throws(() => publication.assertReadable(file), /reconciliation/);
     assert.equal(fs.readFileSync(file, 'utf8'), '{');
   } finally { publication.close(); }
+});
+
+test('legacy Desktop handoff never redispatches the SDK or target grant in the succeeding Host', async t => {
+  const root = temp(t);
+  for (const stage of ['reserve', 'desktop', 'reopen']) {
+    await interrupt(root, stage, 'fork-receipt-handoff.ts', 0);
+  }
+});
+
+test('status racing first publication observes either side of the rename', async t => {
+  const root = temp(t);
+  const f = await openForkFixture(root);
+  const file = receiptFile(root);
+  const absent = Promise.withResolvers<void>();
+  const deliver = Promise.withResolvers<void>();
+  const queued = Promise.withResolvers<void>();
+  const execute = Promise.withResolvers<void>();
+  const open = fs.promises.open;
+  let intercept = true;
+  const read = t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+    if (args[0] !== file || !intercept) return open(...args);
+    intercept = false;
+    try { return await open(...args); }
+    catch (error) {
+      assert.equal((error as NodeJS.ErrnoException).code, 'ENOENT');
+      absent.resolve();
+      await deliver.promise;
+      throw error;
+    }
+  });
+  f.ports.enqueue = async work => { queued.resolve(); await execute.promise; return work(); };
+  const reading = f.requests.run(status, f.ports);
+  await absent.promise;
+  const creating = f.requests.run(forkRequest, f.ports);
+  try {
+    await queued.promise;
+    deliver.resolve();
+    assert.ok(['not-sent', 'pending'].includes((await reading).state));
+  } finally {
+    read.mock.restore();
+    deliver.resolve();
+    execute.resolve();
+    await creating;
+    await f.close();
+  }
+});
+
+test('shared fork releases its child grant only while the original writer is current', async t => {
+  for (const revoke of [true, false]) {
+    const f = await openForkFixture(temp(t));
+    try {
+      f.raw.exec("UPDATE sessions SET agent_device_id = 'device-b'");
+      let current = true;
+      let queries = 0;
+      const released: unknown[][] = [];
+      const peer = providerShareHostPeer('share', 'device-b');
+      const unexpected = async (): Promise<never> => { throw new Error('unexpected local SDK'); };
+      const sharedTask: ForkOrchestrationPorts['sharedTask'] = {
+        authorizeHistory: async () => ({ target: peer, direct: true }),
+        authorizeExecutor: async (_owner, _child, _kind, _model, _device, checkRelease) => {
+          assert.equal(typeof checkRelease, 'function');
+          return { target: peer, direct: true, generation: 'child-grant' };
+        },
+        invoke: async () => { queries++; current = !revoke; throw new Error('capabilities unavailable'); },
+        release: async (...args) => { released.push(args); },
+      };
+      const fork = createForkOrchestration({
+        getMaker: () => ({ forkSdkSession: unexpected }), resolveHandoffWindow: async () => null, sharedTask,
+      });
+      let childId = '';
+      const bind = f.ports.bindExecution;
+      const receipt = await f.requests.run(forkRequest, {
+        ...f.ports,
+        assertWrite: () => assert.ok(current, 'retired admission'),
+        bindExecution(child, execution) {
+          childId = child;
+          return { ...bind(child, execution), fork: fork.forkSessionAtMessage };
+        },
+      });
+      assert.equal(receipt.state, 'unknown');
+      assert.equal(queries, 1);
+      assert.deepEqual(released, revoke ? [] : [['device-b', childId, 'child-grant']]);
+    } finally { await f.close(); }
+  }
 });

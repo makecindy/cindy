@@ -43,11 +43,11 @@ type RecoveryScope = {
 function reserved(record: ForkRequestRecord): boolean {
   const slot = record.reservation;
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-  return slot?.version === 1 && slot.state === 'reserved' && typeof slot.execution === 'string'
+  return slot?.version === 2 && slot.state === 'reserved' && typeof slot.execution === 'string'
     && uuid.test(slot.execution) && uuid.test(record.childId) && /^[0-9a-f]{64}$/.test(record.fingerprint)
     && (record.snapshot === undefined || /^[0-9a-f]{64}$/.test(record.snapshot))
     && record.outcome === undefined && record.nativeSessionId === undefined
-    && (record.phase === 'preparing' || record.phase === 'failed');
+    && record.phase === 'preparing';
 }
 
 export async function openHostForkRequests(scope: RecoveryScope) {
@@ -68,8 +68,13 @@ export async function openHostForkRequests(scope: RecoveryScope) {
     }
   }
   const running = new Map<string, { fingerprint: string; published: Promise<void>; done: Promise<Receipt> }>();
+  const retryable = new Set<string>();
   let closing = false;
   let publication: ForkReceiptPublication;
+  function allowRetryWhileOwned(file: string, record: ForkRequestRecord) {
+    publication.save(file, { ...record, phase: 'failed', reservation: undefined }, checkOwner);
+    retryable.add(file);
+  }
   try {
     publication = new ForkReceiptPublication(directory);
     await publication.recover(checkOwner);
@@ -86,7 +91,7 @@ export async function openHostForkRequests(scope: RecoveryScope) {
         return readForkRequestRecord(file);
       })().catch(() => null);
       if (record && reserved(record) && !scope.isolation.hasExecution(record.reservation!.execution)) {
-        if (record.phase !== 'failed') publication.save(file, { ...record, phase: 'failed' }, checkOwner);
+        allowRetryWhileOwned(file, record);
       } else if (record?.phase === 'failed') {
         publication.save(file, { ...record, phase: 'unknown' }, checkOwner);
       }
@@ -105,14 +110,15 @@ export async function openHostForkRequests(scope: RecoveryScope) {
     const { key, fingerprint } = forkRequestIdentity(scope.owner, ports.caller, request);
     const file = path.join(directory, key + '.json');
     publication.assertReadable(file);
-    const active = running.get(key);
-    if (active) {
+    async function pending(active: { fingerprint: string; published: Promise<void> }): Promise<Receipt> {
       if (active.fingerprint !== fingerprint) throwIpcError('INVALID_PARAMS', 'Fork request does not match');
       await active.published;
       checkOwner();
       ports.assertReply();
       return { state: 'pending' };
     }
+    const active = running.get(key);
+    if (active) return pending(active);
     async function project(record: ForkRequestRecord): Promise<Receipt> {
       const session = await readForkRequestSession(ports.db, request, record.childId, ports.assertReply);
       checkOwner();
@@ -124,12 +130,14 @@ export async function openHostForkRequests(scope: RecoveryScope) {
         return { state: 'complete', session, outcome: record.outcome ?? (session.sdkSessionId ? 'native' : 'history-handoff') };
       }
       if (record.phase === 'complete') throwIpcError('NOT_FOUND', 'Fork result is unavailable');
-      return { state: record.phase === 'failed' && reserved(record) ? 'failed' : 'unknown' };
+      return { state: record.phase === 'failed' && retryable.has(file) ? 'failed' : 'unknown' };
     }
     if (request.action === 'status') {
       const record = await readForkRequestRecord(file, fingerprint);
       checkOwner();
       ports.assertReply();
+      const publishing = running.get(key);
+      if (publishing) return pending(publishing);
       return record ? project(record) : { state: 'not-sent' };
     }
     const checkWrite = () => { checkOwner(); ports.assertWrite(); };
@@ -146,9 +154,10 @@ export async function openHostForkRequests(scope: RecoveryScope) {
       const execution = randomUUID();
       const record: ForkRequestRecord = {
         version: 1, phase: 'preparing', fingerprint, childId: existing?.childId ?? randomUUID(),
-        snapshot: existing?.snapshot, reservation: { version: 1, execution, state: 'reserved' },
+        snapshot: existing?.snapshot, reservation: { version: 2, execution, state: 'reserved' },
       };
       publication.save(file, record, checkWrite);
+      retryable.delete(file);
       published();
       let claimed = false;
       let bound: ReturnType<ForkExecution['bindExecution']>;
@@ -195,8 +204,7 @@ export async function openHostForkRequests(scope: RecoveryScope) {
       } catch (error) {
         checkOwner();
         if (!reserved(record)) return project(record);
-        record.phase = 'failed';
-        publication.save(file, record, checkOwner);
+        allowRetryWhileOwned(file, record);
         ports.assertReply();
         throw error;
       } finally {

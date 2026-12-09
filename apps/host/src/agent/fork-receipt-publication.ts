@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { stageExclusiveFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
 import { readBoundedFileNoFollow } from '../../../desktop/src/main/utils/readBoundedFile.js';
-import type { ForkRequestRecord } from '../../../desktop/src/main/maker-orchestration/forkRequestRecord.js';
+import { readForkRequestRecord, type ForkRequestRecord } from '../../../desktop/src/main/maker-orchestration/forkRequestRecord.js';
 
 function syncDirectory(directory: string) {
   const fd = fs.openSync(directory, 'r');
@@ -61,6 +61,12 @@ export class ForkReceiptPublication {
       check();
       if (content?.toString() === row.body) continue;
       if (content !== undefined && (content === null || content.toString() !== row.previous)) {
+        const last = JSON.parse(row.body) as ForkRequestRecord;
+        if (content && last.phase === 'failed' && !last.reservation) {
+          const successor = await readForkRequestRecord(file, last.fingerprint).catch(() => null);
+          check();
+          if (successor && !successor.reservation && successor.childId === last.childId) continue;
+        }
         this.blocked.add(file);
         continue;
       }

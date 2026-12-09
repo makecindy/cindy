@@ -108,6 +108,14 @@ test('only one recovery owner verifies the claim before releasing its targets', 
     assert.equal(await second.reconcile('old', { terminated: async () => true, consistent: async () => true }), false);
     assert.equal(second.pending('target'), 'old');
     second.claim('other', { resources: ['other'], executor: 'other', baseline: 'independent' });
+    const evidence: string[] = [];
+    assert.equal(await second.reconcile('other', {
+      terminated: async claim => { evidence.push('terminated:' + claim.execution); return true; },
+      consistent: async claim => { evidence.push('consistent:' + claim.execution); return true; },
+    }), true);
+    assert.deepEqual(evidence, ['terminated:other', 'consistent:other']);
+    assert.equal(second.pending('other'), undefined);
+    assert.equal(first.pending('target'), 'old');
   } finally { resume.resolve(); }
   assert.equal(await verification, true);
   assert.equal(second.pending('target'), undefined);

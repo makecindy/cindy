@@ -5939,6 +5939,20 @@ describe('shared startup lease budget', () => {
     await expect(authorizeSharedTaskExecutor(f.owner, 'history', 'codex', 'm', 'executor-m')).rejects.toThrow('[SHARED_TASK_RECOVERY_history]');
   });
 
+  it('checks fork write admission before releasing an executor grant after a failed link', async () => {
+    const f = fixture();
+    let current = true;
+    historyOpenLink.mockImplementationOnce(async () => {
+      current = false;
+      throw Object.assign(new Error('failed link'), { code: 'ACCESS_REVOKED' });
+    });
+    const checkRelease = () => { if (!current) throw new Error('fork writer retired'); };
+    await expect(authorizeSharedTaskExecutor(f.owner, 'child', 'codex', 'm', 'executor-m', checkRelease))
+      .rejects.toThrow('fork writer retired');
+    expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
+    expect(f.calls.filter(call => call.op === 'direct-release')).toEqual([]);
+  });
+
   it.each(['TIMEOUT', 'ACCESS_REVOKED'] as const)('bounds pinned history handshake recovery for %s', async code => {
     const f = fixture();
     historyOpenLink.mockRejectedValueOnce(Object.assign(new Error(code === 'ACCESS_REVOKED'

@@ -1178,7 +1178,7 @@ async function forkSessionAtMessage(
         const deviceId = parseProviderSharePeer(location.target)?.deviceId;
         if (!deviceId) throw new Error('[REMOTE_AGENT_INVALID] invalid shared history executor');
         options.beforeEffect?.();
-        const child = await ports.sharedTask.authorizeExecutor(ownerRoute, newSessionId, agentKind, forkSource.model, deviceId, true);
+        const child = await ports.sharedTask.authorizeExecutor(ownerRoute, newSessionId, agentKind, forkSource.model, deviceId, options.beforeEffect ?? true);
         childGeneration = child.generation;
       }
       try {
@@ -1195,7 +1195,10 @@ async function forkSessionAtMessage(
           providerId: forkSource.providerId,
         }, options.beforeNativeWrite ? () => options.beforeNativeWrite!('remote') : undefined);
       } catch (error) {
-        if (location.direct) await ports.sharedTask.release(ownerRoute, newSessionId, childGeneration).catch(() => undefined);
+        if (location.direct) {
+          options.beforeEffect?.();
+          await ports.sharedTask.release(ownerRoute, newSessionId, childGeneration).catch(() => undefined);
+        }
         throw error;
       }
     };

@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { createSqliteExclusiveFileLock } from '@cindy/maker-core/runtime-owner-lock';
-import { statSync } from 'node:fs';
+import { rmSync, statSync } from 'node:fs';
 
 export interface HistoryWriteTarget {
   resources: readonly string[];
@@ -83,16 +83,23 @@ export class HistoryWriteIsolation {
   }
 
   async reconcile(execution: string, verify: HistoryWriteVerifier): Promise<boolean> {
-    const lease = createSqliteExclusiveFileLock(this.file + '.reconcile.db', file => new Database(file, { timeout: 0 }));
+    const operation = this.inspect(execution);
+    if (!operation) return true;
+    const lockFile = this.file + '.' + operation.claimId + '.reconcile.db';
+    const lease = createSqliteExclusiveFileLock(lockFile, file => new Database(file, { timeout: 0 }));
     if (!lease.tryAcquire()) return false;
     try {
-      const operation = this.inspect(execution);
-      if (!operation) return true;
+      const current = this.inspect(execution);
+      if (!current) return true;
+      if (current.claimId !== operation.claimId) return false;
       if (!await verify.terminated(operation)) return false;
       if (!await verify.consistent(operation)) return false;
       this.db.prepare('DELETE FROM history_write WHERE execution = ? AND claim_id = ?').run(execution, operation.claimId);
       return !this.hasExecution(execution);
-    } finally { lease.release(); }
+    } finally {
+      lease.release();
+      if (this.inspect(execution)?.claimId !== operation.claimId) rmSync(lockFile, { force: true });
+    }
   }
 
   close(): void {
