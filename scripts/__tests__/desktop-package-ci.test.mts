@@ -5,12 +5,59 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { VitePlugin } from '@electron-forge/plugin-vite';
+import { serializeCiVitePackaging } from '../../apps/desktop/forge-ci-vite.ts';
 import {
   artifactRelDir, assertCiArtifactEnvironment, fillArtifactDir, packagedDesktopLayout, parsePackageArgs, resetArtifactDir,
 } from '../../apps/desktop/scripts/ci/package-lib.mjs';
 import {
-  archiveDesktopPackage, DESKTOP_PACKAGE_INDEX, desktopPackageName, expectedPayloads, sha256, verifyDesktopPackage,
+  archiveDesktopPackage, DESKTOP_PACKAGE_INDEX, desktopPackageName, expectedPayloads, runWithPackageWatchdog, sha256, verifyDesktopPackage,
 } from '../../apps/desktop/scripts/desktop-package-ci.mts';
+
+test('CI Vite packaging serializes the actual Forge prePackage groups and preserves other modes', async () => {
+  const directory = await mkdtemp(path.join(await realpath(os.tmpdir()), 'desktop vite groups '));
+  try {
+    for (const enabled of [false, true]) {
+      const plugin = new VitePlugin({ concurrent: !enabled, build: [], renderer: [] });
+      plugin.setDirectories(directory);
+      await mkdir(path.join(directory, '.vite'));
+      const original = plugin.getHooks().prePackage;
+      assert.ok(Array.isArray(original));
+      const configured = serializeCiVitePackaging(plugin, enabled).getHooks().prePackage;
+      assert.ok(Array.isArray(configured));
+      assert.equal(Reflect.get(configured[0], '__hookName'), Reflect.get(original[0], '__hookName'));
+      const taskWrapper = {
+        newListr: (tasks: { title: string }[], options: { concurrent: boolean }) => ({ tasks, options }),
+      };
+      const result = await Reflect.apply(configured[0], taskWrapper, []);
+      assert.equal(result.options.concurrent, !enabled);
+      assert.deepEqual(result.tasks.map((task: { title: string }) => task.title), [
+        'Building main and preload targets...', 'Building renderer targets...',
+      ]);
+      for (const task of result.tasks) {
+        const nested = await task.task(null, taskWrapper);
+        assert.equal(nested.options.concurrent, !enabled);
+      }
+      assert.equal(await readFile(path.join(directory, '.vite')).catch(error => error.code), 'ENOENT');
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('package watchdog resets on stdout and stderr activity and propagates failure', { skip: process.platform === 'win32' }, async () => {
+  const diagnose = () => assert.fail('Active packaging must not run diagnostics');
+  const run = (source: string) => runWithPackageWatchdog(process.execPath, ['-e', source], process.cwd(), process.env, 1000, diagnose);
+  await run('let count = 0; const timer = setInterval(() => { (count % 2 ? process.stderr : process.stdout).write("progress\\n"); if (++count === 6) clearInterval(timer); }, 250)');
+  await assert.rejects(run('process.exit(7)'), /failed: 7/);
+});
+
+test('package watchdog reports silence once and terminates the stalled process group', { skip: process.platform === 'win32' }, async () => {
+  const sampled: number[] = [];
+  await assert.rejects(runWithPackageWatchdog(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], process.cwd(), process.env, 500,
+    pid => sampled.push(pid)), /stalled: no output/);
+  assert.equal(sampled.length, 1);
+});
 
 const commit = 'a'.repeat(40);
 const version = '1.2.3';

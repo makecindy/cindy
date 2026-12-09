@@ -156,6 +156,7 @@ function runForgeMake({
     APP_VERSION: version,
     CINDY_WEBAUTHN_APPLE_TEAM_ID: webAuthnAppleTeamId ?? '',
     CINDY_FORGE_DEFER_MAC_SIGNING: deferMacSigning ? '1' : '',
+    CINDY_FORGE_CI_ARTIFACT: ciArtifact ? '1' : '',
   };
   for (const key of Object.keys(forgeEnv)) {
     if (key.toLowerCase() === 'nodefaultcurrentdirectoryinexepath') delete forgeEnv[key];

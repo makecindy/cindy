@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, realpathSync } from 'node:fs';
 import { appendFile, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
@@ -37,6 +37,66 @@ const desktopRoot = fileURLToPath(new URL('..', import.meta.url));
 const readJson = async <T,>(file: string): Promise<T> => JSON.parse(await readFile(file, 'utf8'));
 const run = (cmd: string, args: string[], cwd: string, env = process.env) =>
   execFileSync(cmd, args, { cwd, env, stdio: 'inherit', windowsHide: true });
+
+function diagnoseMacPackage(pid: number) {
+  const diagnose = (command: string, args: string[]) => {
+    const result = spawnSync(command, args, { encoding: 'utf8', timeout: 15_000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
+    console.error(command, ...args, '\n', result.stdout, result.stderr, result.error?.message ?? '');
+    return result.stdout ?? '';
+  };
+  const processes = diagnose('ps', ['-axo', 'pid,ppid,etime,stat,command']).split('\n').flatMap(line => {
+    const match = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+\S+\s+(.*)$/);
+    if (!match) return [];
+    const elapsed = match[3].replace('-', ':').split(':').map(Number);
+    const seconds = elapsed.reverse().reduce((sum, value, index) => sum + value * [1, 60, 3600, 86400][index], 0);
+    return [{ pid: Number(match[1]), parent: Number(match[2]), seconds, command: match[4] }];
+  });
+  const descendants = new Set([pid]);
+  for (let previous = 0; previous !== descendants.size;) {
+    previous = descendants.size;
+    for (const entry of processes) if (descendants.has(entry.parent)) descendants.add(entry.pid);
+  }
+  const candidates = processes.filter(entry => descendants.has(entry.pid) && /(?:^|\/)(?:node|electron)(?:\s|$)/i.test(entry.command))
+    .sort((left, right) => right.seconds - left.seconds);
+  const longest = candidates.find(entry => entry.pid !== pid && !entry.command.includes('forge-cli.mjs')) ?? candidates[0];
+  if (longest) diagnose('sample', [String(longest.pid), '5', '-file', '/dev/stdout']);
+  diagnose('vm_stat', []);
+  diagnose('df', ['-h']);
+}
+
+export async function runWithPackageWatchdog(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv,
+  silenceMs = 15 * 60_000, diagnose = diagnoseMacPackage): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(command, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let timedOut = false;
+    const timeout = () => {
+      timedOut = true;
+      console.error('Desktop packaging produced no output for', silenceMs / 60_000, 'minutes; collecting diagnostics');
+      try {
+        if (child.pid) diagnose(child.pid);
+      } catch (error) {
+        console.error(error);
+      } finally {
+        if (child.pid) {
+          try { process.kill(-child.pid, 'SIGKILL'); } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') console.error(error);
+          }
+        }
+        reject(new Error('Desktop packaging stalled: no output for ' + silenceMs / 60_000 + ' minutes'));
+      }
+    };
+    const timer = setTimeout(timeout, silenceMs);
+    child.stdout.on('data', chunk => { if (!timedOut) timer.refresh(); process.stdout.write(chunk); });
+    child.stderr.on('data', chunk => { if (!timedOut) timer.refresh(); process.stderr.write(chunk); });
+    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('close', (code, signal) => {
+      clearTimeout(timer);
+      if (timedOut) return;
+      if (code === 0) resolve();
+      else reject(new Error('Desktop packaging failed: ' + (signal ?? code)));
+    });
+  });
+}
 const byRole = (payloads: Payload[]) => [...payloads].sort((a, b) => a.role.localeCompare(b.role));
 const within = (root: string, relative: string) => path.join(root, ...relative.split('/'));
 
@@ -168,8 +228,10 @@ export async function verifyDesktopPackage(output: string, temporary: string, ex
 async function buildDesktopPackage(output: string, spec: DesktopPackageBuild) {
   const env = { ...process.env };
   delete env.CINDY_WIN_SIGN_CMD;
-  run(process.execPath, ['scripts/package-desktop.mjs', '--platform', spec.platform, '--arch', spec.arch, '--region', spec.region,
-    '--version', spec.version, '--vendors', 'pinned', '--skip-smoke', '--no-sign', '--ci-artifact'], desktopRoot, env);
+  const args = ['scripts/package-desktop.mjs', '--platform', spec.platform, '--arch', spec.arch, '--region', spec.region,
+    '--version', spec.version, '--vendors', 'pinned', '--skip-smoke', '--no-sign', '--ci-artifact'];
+  if (spec.platform === 'darwin') await runWithPackageWatchdog(process.execPath, args, desktopRoot, env);
+  else run(process.execPath, args, desktopRoot, env);
   const { RELEASE_DIR, packagedAppName } = await import('./ci/lib.mjs');
   const target = `${spec.platform}-${spec.arch}`;
   const appName = packagedAppName(spec.region);

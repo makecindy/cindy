@@ -42,7 +42,7 @@ jobs:
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(inputs.target == 'linux-x64' && '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04","timeout":60}]}' || (inputs.target == 'darwin-arm64' && '{"include":[{"target":"darwin-arm64","runner":"macos-15","timeout":120}]}') || (inputs.target == 'win32-x64' && '{"include":[{"target":"win32-x64","runner":"windows-2025","timeout":90}]}') || '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04","timeout":60},{"target":"darwin-arm64","runner":"macos-15","timeout":120},{"target":"win32-x64","runner":"windows-2025","timeout":90}]}') }}
+      matrix: ${{ fromJSON(inputs.target == 'linux-x64' && '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04","timeout":60}]}' || (inputs.target == 'darwin-arm64' && '{"include":[{"target":"darwin-arm64","runner":"macos-15","timeout":75}]}') || (inputs.target == 'win32-x64' && '{"include":[{"target":"win32-x64","runner":"windows-2025","timeout":90}]}') || '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04","timeout":60},{"target":"darwin-arm64","runner":"macos-15","timeout":75},{"target":"win32-x64","runner":"windows-2025","timeout":90}]}') }}
     env:
       XDT_SKIP_AGENT_BIN_INSTALL: '1'
       DESKTOP_TARGET: ${{ matrix.target }}
