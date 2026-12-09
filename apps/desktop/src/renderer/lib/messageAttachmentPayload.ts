@@ -162,7 +162,7 @@ export function buildUserMessageAttachmentPayload(
     if (file.category !== 'image') return [];
     const url = isRemoteMaterializationValid(file, targetRemoteDeviceId)
       ? (file.remoteMediaUrl ?? file.url)
-      : file.url ?? remoteInlineImageKey(file, targetRemoteDeviceId);
+      : file.url || remoteInlineImageKey(file, targetRemoteDeviceId);
     if (!url) return [];
     return [{
       url,

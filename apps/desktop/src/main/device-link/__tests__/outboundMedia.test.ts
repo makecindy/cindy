@@ -315,6 +315,7 @@ describe('rewriteQueued — persistedContent 同批改写 + 去重单上传', ()
       const attachments = buildUserMessageAttachmentPayload(pngs.map((base64, i) => ({
         id: `paste-${i}`, name: 'clipboard.png', path: 'clipboard://paste-1',
         category: 'image', ext: '.png', mimeType: 'image/png', size: Buffer.byteLength(base64, 'base64'), base64,
+        ...(i === 1 ? { url: '' } : {}),
       })), 'remote-device');
       const [target, sent] = await rewriteOutboundMedia(channel, [task, {
         clientId: `message-${task}`, files: attachments.serializedFiles,
