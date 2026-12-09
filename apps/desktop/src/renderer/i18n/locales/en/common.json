@@ -14729,6 +14729,8 @@
         "hide": "Remove from my list",
         "hiddenGroups": "Hidden group chats",
         "hiddenGroupsEmpty": "No hidden group chats",
+        "checkingRestore": "The group chat may already be restored. Checking the latest list…",
+        "restoreUnverified": "Couldn’t verify whether the group chat was restored. Retry to refresh the list.",
         "unhide": "Unhide",
         "hideNote": "Remove this chat from your list on all your devices. This does not change membership, delete history, stop ongoing work, or affect other members.",
         "leave": "Leave group",
