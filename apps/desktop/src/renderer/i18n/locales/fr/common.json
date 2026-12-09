@@ -16311,6 +16311,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 Une tâche dans une discussion de groupe nécessite votre autorisation. La carte d'autorisation n'est pas publiée dans le groupe : confirmez ici.",
+          "dispatchFailed": "Impossible de démarrer l’Agent ({{reason}}). Renvoyez le message. Si le problème persiste, ouvrez la tâche dans Cindy pour consulter l’erreur.",
           "agentStartFailed": "❌ Impossible de démarrer l'Agent : {{reason}}",
           "personalBotLabel": "bot personnel {{channel}}",
           "error": "❌ Erreur : {{message}}"

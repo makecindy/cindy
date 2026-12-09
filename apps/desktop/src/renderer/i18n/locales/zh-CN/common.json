@@ -16075,6 +16075,7 @@
         },
         "turn": {
           "groupApprovalOwnerDm": "🔐 群聊里的任务需要你授权。授权卡不会发到群里，在这里确认即可。",
+          "dispatchFailed": "启动 Agent 失败（{{reason}}）。请重新发送。若仍然失败，请在 Cindy 打开原任务查看错误。",
           "agentStartFailed": "❌ 启动 Agent 失败：{{reason}}",
           "personalBotLabel": "{{channel}} 个人 bot",
           "error": "❌ 错误：{{message}}"
