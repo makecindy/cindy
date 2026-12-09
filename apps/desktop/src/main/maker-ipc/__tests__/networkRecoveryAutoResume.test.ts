@@ -401,6 +401,7 @@ describe('NetworkRecoveryAutoResume', () => {
       })).toBe(true);
     } else {
       expect(await h.service.onRecoverableError('shared', { code: 'REMOTE_AGENT_DEVICE_UNREACHABLE' }, token)).toBe(true);
+      expect(h.deps.isEligible).toHaveBeenNthCalledWith(1, 'shared');
     }
     h.service.notifyRemoteDeviceOnline('previous-peer');
     await h.advanceBy(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
@@ -408,6 +409,7 @@ describe('NetworkRecoveryAutoResume', () => {
     peer = 'current-peer';
     h.service.notifyRemoteDeviceOnline('current-peer');
     await h.advanceBy(500);
+    expect(h.deps.isEligible).toHaveBeenLastCalledWith('shared', token);
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
     expect(h.deps.probeConnectivity).not.toHaveBeenCalled();
   });

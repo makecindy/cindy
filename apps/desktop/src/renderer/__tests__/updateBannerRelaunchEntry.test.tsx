@@ -2,6 +2,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import en from '../i18n/locales/en/common.json';
 
 const {
   anyActivityBlockingRelaunch, relaunchToUpdate, openExternal, updateStatus, dismissState,
@@ -24,8 +25,8 @@ vi.mock('react-i18next', () => ({
     t: (key: string, vars?: Record<string, unknown>) => {
       const templates: Record<string, string> = {
         'update.banner.confirmBusyActivities': 'Restarting will stop {{activities}}.',
-        'update.banner.confirmBusyResumable': 'After restarting, {{activities}} will continue automatically.',
-        'update.banner.confirmBusyMixed': 'After restarting, {{resumable}} will continue automatically, while {{nonResumable}} will be stopped.',
+        'update.banner.confirmBusyResumable': en.update.banner.confirmBusyResumable,
+        'update.banner.confirmBusyMixed': en.update.banner.confirmBusyMixed,
         'update.banner.activityJoiner': ', ',
         'update.banner.activityJoinerPair': ' and ',
         'update.banner.activityJoinerLast': ', and ',
@@ -390,7 +391,7 @@ describe('UpdateBanner relaunch activity summary', () => {
     return (value) => settle(value);
   }
 
-  const namedHint = "After restarting, Cindy and Mika's replies will continue automatically, while a background command will be stopped.";
+  const namedHint = "After restarting, eligible work resumes automatically: Cindy and Mika's replies. Restarting stops a background command.";
 
   it('names every interrupting activity and can still be cancelled', async () => {
     withDescribe(async () => ({
@@ -418,7 +419,7 @@ describe('UpdateBanner relaunch activity summary', () => {
     }));
     render(<UpdateBanner isCollapsed={false} />);
     fireEvent.click(screen.getByRole('button', { name: 'update.banner.ariaExpanded' }));
-    const hint = "After restarting, a teammate's reply will continue automatically.";
+    const hint = "After restarting, eligible work resumes automatically: a teammate's reply.";
     expect(await screen.findByText(hint)).toBeTruthy();
     expect(screen.queryByText('3c4c962a-1111-4111-8111-111111111111')).toBeNull();
     expect(relaunchToUpdate).not.toHaveBeenCalled();
@@ -504,8 +505,8 @@ describe('formatRelaunchActivityHint builds a complete sentence', () => {
     const t = translate({
       ...shared,
       'update.banner.confirmBusyActivities': 'Restarting will stop {{activities}}.',
-      'update.banner.confirmBusyResumable': 'After restarting, {{activities}} will continue automatically.',
-      'update.banner.confirmBusyMixed': 'After restarting, {{resumable}} will continue automatically, while {{nonResumable}} will be stopped.',
+      'update.banner.confirmBusyResumable': en.update.banner.confirmBusyResumable,
+      'update.banner.confirmBusyMixed': en.update.banner.confirmBusyMixed,
       'update.banner.activity.companion': "a teammate's reply",
       'update.banner.activity.companionOne': "{{names}}'s reply",
       'update.banner.activity.companionOther': "{{names}}'s replies",
@@ -519,19 +520,19 @@ describe('formatRelaunchActivityHint builds a complete sentence', () => {
     expect(formatRelaunchActivityHint(t, {
       categories: ['companion'],
       companionNames: ['Cindy'],
-    })).toBe("After restarting, Cindy's reply will continue automatically.");
+    })).toBe("After restarting, eligible work resumes automatically: Cindy's reply.");
     expect(formatRelaunchActivityHint(t, {
       categories: ['companion', 'background-command'],
       companionNames: ['Cindy', 'Mika'],
-    })).toBe("After restarting, Cindy and Mika's replies will continue automatically, while a background command will be stopped.");
+    })).toBe("After restarting, eligible work resumes automatically: Cindy and Mika's replies. Restarting stops a background command.");
     expect(formatRelaunchActivityHint(t, {
       categories: ['companion', 'conversation', 'background-command'],
       companionNames: [],
-    })).toBe("After restarting, a teammate's reply and a chat in progress will continue automatically, while a background command will be stopped.");
+    })).toBe("After restarting, eligible work resumes automatically: a teammate's reply and a chat in progress. Restarting stops a background command.");
     expect(formatRelaunchActivityHint(t, {
       categories: ['companion'],
       companionNames: ['Ada', 'Bea', 'Cleo', 'Dora'],
-    })).toBe("After restarting, a teammate's reply will continue automatically.");
+    })).toBe("After restarting, eligible work resumes automatically: a teammate's reply.");
   });
 
   it('builds Japanese sentences for resumable and non-resumable activities', () => {

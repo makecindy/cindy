@@ -2556,8 +2556,12 @@ const savedNetworkRecoveryWaits = new Map<string, { token: number; record: Saved
 const pendingNetworkRecoveryQuitSnapshots = new Set<Promise<unknown>>();
 let networkRecoverySuspended = false;
 
-async function isNetworkRecoveryAutoResumeEligible(sessionId: string): Promise<boolean> {
-  if (!isStartupInterruptedAutoResumeEnabled()) return false;
+async function isNetworkRecoveryAutoResumeEligible(sessionId: string, waitToken?: number): Promise<boolean> {
+  if (!readInterruptedTurnAutoResumeSettings().enabled) {
+    const pending = waitToken === undefined ? undefined : savedNetworkRecoveryWaits.get(sessionId);
+    if (!pending || pending.token !== waitToken || pending.record.startupInterruptedAt === undefined
+      || !latchStartupInterruptedResumeMarker(app.getPath('userData'))) return false;
+  }
   const owner = activeOwnerScopeKey();
   if (agentInputCoordinatorHolder?.isExecutionPaused(sessionId)) return false;
   const row = await getSessionRowSnapshot(sessionId);
@@ -2755,7 +2759,7 @@ async function restoreSavedNetworkRecoveryWait(sessionId: string): Promise<void>
   }
   pending.token = token;
   if (
-    !(await isNetworkRecoveryAutoResumeEligible(sessionId)) ||
+    !(await isNetworkRecoveryAutoResumeEligible(sessionId, token)) ||
     scope !== activeOwnerScopeKey() ||
     networkRecoverySuspended ||
     savedNetworkRecoveryWaits.get(sessionId) !== pending

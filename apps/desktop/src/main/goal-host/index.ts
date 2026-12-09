@@ -82,8 +82,7 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
       if (isSessionSharedTaskActive(sessionId)) return false;
       const row = await getSessionRowSnapshot(sessionId);
       if (!row || row.status !== 'active' || row.hiddenAt != null || !row.workingDir) return false;
-      if (isGoalInputBlocked(sessionId)) return false;
-      return true;
+      return await ensureGoalInputReady(sessionId) && !isSessionSharedTaskActive(sessionId);
     },
     stopActiveGoalTurn: stopActiveGoalTurnForClear,
     beforeDispatchUserTurn: deps.beforeDispatchUserTurn,
