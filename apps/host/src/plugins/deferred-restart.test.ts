@@ -53,7 +53,7 @@ const manifest = (version: string, extra: Record<string, unknown>) => ({
 });
 
 function installBrowserSubstitute(t: TestContext, beforeToolAnswer?: () => Promise<void>) {
-  const pages: Array<{ isClosed(): boolean }> = [];
+  const pages: Array<{ isClosed(): boolean; send(payload: unknown): Promise<unknown> }> = [];
   t.mock.method(chromium, 'launch', async () => {
     const browser = {
       once() {}, isConnected: () => true, async close() {},
@@ -66,6 +66,7 @@ function installBrowserSubstitute(t: TestContext, beforeToolAnswer?: () => Promi
             let loadUrl: string | undefined;
             const frame = { url: () => loadUrl };
             const page = {
+              send: (payload: unknown) => binding({ page, frame }, 'send', payload),
               on() {}, isClosed: () => closed, mainFrame: () => frame, route() {},
               async close() { closed = true; },
               async exposeBinding(_name: string, handler: typeof binding) { binding = handler; },
@@ -92,7 +93,8 @@ function installBrowserSubstitute(t: TestContext, beforeToolAnswer?: () => Promi
   return pages;
 }
 
-async function fixture(t: TestContext, extra: Record<string, unknown> = {}) {
+async function fixture(t: TestContext, extra: Record<string, unknown> = {},
+  hostToolRequest?: Parameters<typeof createHostPluginRuntime>[0]['hostToolRequest']) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-defer-'));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
@@ -124,7 +126,7 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {}) {
     getLoginEmail: () => null, getSession: () => undefined, requestFileConfirmation: async () => false,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
-    publish: () => {},
+    publish: () => {}, hostToolRequest,
     scheduleDeferredRestartCheck: (check: () => void) => { checks.push(check); return () => { cancelled++; }; },
   } as never);
   runtime = created;
@@ -319,4 +321,126 @@ test('a pending dispatcher call makes the plugin busy', bounded, async t => {
   assert.deepEqual(await call, { ok: true, result: true });
   assert.equal(busyDuringCall, true);
   assert.equal(f.runtime.isPluginBusy(f.id), false);
+});
+
+test('restoring the running revision cancels periodic scans and coalesces queued checks', bounded, async t => {
+  const f = await fixture(t);
+  const v1 = await f.started();
+  const release = f.engineTurn();
+  await f.update('2.0.0');
+  await f.runtime.reconcile();
+  assert.equal(f.checks.length, 1);
+  t.mock.method(f.manager, 'findInstalledInstance', () => v1);
+  const scans = t.mock.method(f.manager, 'listAsync', async () => [v1]);
+  release();
+  f.checks[0]!();
+  f.checks[0]!();
+  await f.runtime.reconcile();
+  assert.equal(scans.mock.callCount(), 2);
+  assert.equal(f.cancelled(), 1);
+  assert.equal(f.runtime.node.isRunningInstall(v1), true);
+  f.checks[0]!();
+  await f.runtime.reconcile();
+  assert.equal(scans.mock.callCount(), 3);
+});
+
+for (const change of ['approval revoked', 'installation removed'] as const) {
+  test(`a deferred worker stops when its record changes: ${change}`, bounded, async t => {
+    const f = await fixture(t);
+    const v1 = await f.started();
+    f.engineTurn();
+    const v2 = await f.update('2.0.0', { node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio' } });
+    await f.runtime.reconcile();
+    assert.equal(f.checks.length, 1);
+    const record: InstalledGhost | null = change === 'approval revoked'
+      ? { ...v2, approval: { state: 'invalid' } } : null;
+    const records = record ? [record] : [];
+    t.mock.method(f.manager, 'listAsync', async () => records);
+    t.mock.method(f.manager, 'list', () => records);
+    t.mock.method(f.manager, 'findInstalledInstance', () => record);
+    await f.runtime.reconcile();
+    assert.equal(f.runtime.node.isRunningInstall(v1), false);
+    assert.equal(f.cancelled(), 1);
+  });
+}
+
+test('file operations and handoff holds each keep their plugin busy until completion', bounded, async t => {
+  const f = await fixture(t, { fs: true });
+  const busy = () => f.runtime.isPluginBusy(f.id);
+  assert.equal(busy(), false);
+  const list = f.runtime.fsSlot.handleFsRequest(f.id, { root: 'data', op: 'list', path: '' });
+  assert.equal(busy(), true);
+  assert.equal((await list).ok, true);
+  assert.equal(busy(), false);
+  const release = f.runtime.handoff.hold(f.id);
+  assert.ok(release);
+  assert.equal(busy(), true);
+  release();
+  assert.equal(busy(), false);
+});
+
+test('a fetch keeps the plugin busy until the network response settles', bounded, async t => {
+  const f = await fixture(t);
+  const response = Promise.withResolvers<Response>();
+  const entered = Promise.withResolvers<void>();
+  const fetch = () => { entered.resolve(); return response.promise; };
+  t.mock.method(hostOutbound, 'guardedOutboundFetch', fetch);
+  t.mock.method(hostOutbound, 'outboundFetch', fetch);
+  const request = f.runtime.network.handleFetchRequest(f.id, { url: 'https://example.invalid/data' });
+  await entered.promise;
+  try {
+    assert.equal(f.runtime.isPluginBusy(f.id), true);
+  } finally { response.resolve(new Response('ok')); }
+  assert.equal((await request).ok, true);
+  assert.equal(f.runtime.isPluginBusy(f.id), false);
+});
+
+test('concurrent page Host tools keep the plugin busy through success and rejection', bounded, async t => {
+  const pages = installBrowserSubstitute(t);
+  const first = Promise.withResolvers<unknown>();
+  const second = Promise.withResolvers<unknown>();
+  const calls = [first, second];
+  const f = await fixture(t, {}, () => calls.shift()!.promise);
+  await f.runtime.reload(f.id);
+  const send = () => pages[0]!.send({ type: 'host-tool-request' });
+  const a = send();
+  const b = send();
+  try {
+    assert.equal(f.runtime.isPluginBusy(f.id), true);
+    first.resolve('done');
+    assert.equal(await a, 'done');
+    assert.equal(f.runtime.isPluginBusy(f.id), true);
+    second.reject(new Error('fixture refusal'));
+    await assert.rejects(b, /fixture refusal/);
+    assert.equal(f.runtime.isPluginBusy(f.id), false);
+  } finally {
+    first.resolve(null);
+    second.resolve(null);
+    await Promise.allSettled([a, b]);
+  }
+});
+
+test('closing the Host cancels the pending restart check', bounded, async t => {
+  const f = await fixture(t);
+  await f.started();
+  const release = f.engineTurn();
+  await f.update('2.0.0');
+  await f.runtime.reconcile();
+  assert.equal(f.checks.length, 1);
+  release();
+  await f.runtime.close();
+  assert.equal(f.cancelled(), 1);
+});
+
+test('an idle Node runtime with a busy engine turn starts the new resident revision', bounded, async t => {
+  const f = await fixture(t, { node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio' } });
+  await f.runtime.reconcile();
+  f.engineTurn();
+  const v2 = await f.update('2.0.0', { node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' } });
+  const starts = t.mock.method(f.runtime.node, 'startResident');
+  await f.runtime.reconcile();
+  assert.equal(starts.mock.callCount(), 1);
+  assert.equal(f.checks.length, 0);
+  await starts.mock.calls[0]!.result;
+  assert.equal(f.runtime.node.isRunningInstall(v2), true);
 });

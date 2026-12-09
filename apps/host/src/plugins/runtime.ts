@@ -863,7 +863,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     reconcilePluginHarnesses(effectiveGhosts);
     for (const [id, previous] of known) {
       if (desktopPause) return;
-      if (previous === revision(getGhost(id))) continue;
+      if (previous === revision(getGhost(id))) {
+        deferredRestarts.delete(id);
+        continue;
+      }
       if (shouldDeferRestart(id)) {
         if (!deferredRestarts.has(id)) log.info('plugin restart deferred while busy', { id });
         deferredRestarts.add(id);
