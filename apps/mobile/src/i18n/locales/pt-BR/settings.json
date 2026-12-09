@@ -690,5 +690,10 @@
   },
   "sharing": {
     "title": "Compartilhamento e vales-presente"
+  },
+  "community": {
+    "sectionTitle": "Comunidade",
+    "officialGroupLabel": "Comunidade Cindy",
+    "officialGroupHint": "Entre no grupo oficial no Cindy para compartilhar feedback e dicas com a equipe e outros usuários."
   }
 }

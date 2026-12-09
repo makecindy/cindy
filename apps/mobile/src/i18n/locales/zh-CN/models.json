@@ -1,5 +1,6 @@
 {
   "picker": {
+    "windowUnverified": "上下文窗口未核实",
     "nativePermissions": "本机应用 · 完全访问",
     "clientPermissions": "本机应用 · 仅应用工具",
     "adjust": "调节",

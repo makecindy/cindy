@@ -445,6 +445,8 @@ describe('mobileRealtimeAudio', () => {
       expect(logMobileVoice).toHaveBeenLastCalledWith('warn', 'voice call system interruption', expect.objectContaining({
         receivedAudio: true, interruptionReason: 0, outcome: 'resume_denied',
       }));
+      listeners.get('onAudioError')!({ message: 'Realtime audio playback failed.', playbackFailed: true });
+      expect(onError).toHaveBeenLastCalledWith(expect.any(Error), { canRetry: true, playbackFailed: true });
     } finally {
       await audio.stop();
     }

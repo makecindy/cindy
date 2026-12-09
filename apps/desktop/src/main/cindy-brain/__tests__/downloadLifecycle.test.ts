@@ -23,7 +23,7 @@ import { createDesktopGhostPackageInstaller } from '../ghostPackageInstall.deskt
 import { createDesktopGhostUninstallDataCleanup } from '../ghostUninstallData.desktop.js';
 import { createGhostUninstallDataCleanup } from '../ghostUninstallDataCore.js';
 import { GhostHandoffStore } from '../handoffStore.js';
-import { projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginPublishingSource } from '../pluginPublishingSource.js';
+import { projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginOrganizationAdopted, projectPluginPublishingSource } from '../pluginPublishingSource.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 
@@ -220,7 +220,7 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
       listBuiltinSeedIds: () => [], builtinSeedRootDirs: () => [], readBuiltinSeededIds: () => [],
       getPluginMarketLedger: () => marketLedger, getActiveAppSession,
       resolveDefaultInstallSubject: (session: { dataOwnerId: string | null }) => session.dataOwnerId,
-      projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginPublishingSource,
+      projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginOrganizationAdopted, projectPluginPublishingSource,
       getGhostSetupManifestTracker: () => ({ seed: noop }), log,
       pluginDownloads: download, getGhostHandoffStore: () => handoff,
       captureGhostMutationOwner: activeOwnerScopeKey, isSameGhostMutationOwner: (ownerScope: string) => ownerScope === scope,

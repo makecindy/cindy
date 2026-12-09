@@ -793,6 +793,7 @@
     "taskAlreadyCreated": "电脑上已创建这个任务，已保存的消息会在原任务中继续发送。"
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "请选择窗口大小已核实的型号，或在运行任务的电脑上设置该型号的窗口大小，再重新选择该型号并发送原消息。",
     "REMOTE_AGENT_GROUP_FULL": "能运行这个任务的账号或电脑都已达到并发上限。等正在运行的任务结束，或在供应商设置里调高上限。",
     "SUBSCRIPTION_ACCOUNTS_FULL": "能运行这个任务的账号或电脑都已达到并发上限。等正在运行的任务结束，或在供应商设置里调高上限。",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 任务暂不支持切换 Harness。请选择当前 Harness 下的模型，或使用所需 Harness 新建 SSH 任务。",
@@ -1033,6 +1034,8 @@
     "restore": "恢复默认"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "切到组里的 {{label}} 继续",
+    "pluginSwitchUnavailable": "这台电脑暂不可用，请重试。",
     "title": "换到 {{label}} 继续？",
     "body": "为了均匀用完各账号的配额，建议这条消息换到 {{label}} 发送（{{quota}}）。换过去时会带上这段对话的上下文，较早的内容可能会压缩，原记录仍保留。",
     "quota": "还剩 {{left}}%",
@@ -1085,6 +1088,7 @@
     "failures": {
       "gone": "恢复分支已不存在，无法在应用内恢复",
       "noWorktree": "该任务没有可恢复的 worktree",
+      "referencesUnverified": "无法核实其他任务是否仍在使用此 worktree",
       "gitError": "Git 无法重建该 worktree",
       "unknown": "未知错误"
     },

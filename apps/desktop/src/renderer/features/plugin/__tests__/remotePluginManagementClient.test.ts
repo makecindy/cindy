@@ -63,6 +63,11 @@ describe('paged Host reads', () => {
       expect(() => parsePluginManagementMarketPage({ ...page, counts: { ...counts, ...change } })).toThrow('INVALID_RESPONSE');
     expect(() => parsePluginManagementMarketPage({ ...page, customSourceCounts: [{ name: 'other', count: 1 }] })).toThrow('INVALID_RESPONSE');
     expect(() => parsePluginManagementMarketPage({ ...page, counts: { ...page.counts, all: 12 } })).toThrow('INVALID_RESPONSE');
+    const publicCounts = { all: 3, public: 2, organization: 0, personal: 0, custom: 1 };
+    expect(parsePluginManagementMarketPage({ ...page, counts: { ...publicCounts, organizationAdopted: 2 } }).counts)
+      .toEqual({ ...publicCounts, organizationAdopted: 2 });
+    for (const organizationAdopted of [-1, 1.5, 3])
+      expect(() => parsePluginManagementMarketPage({ ...page, counts: { ...publicCounts, organizationAdopted } })).toThrow('INVALID_RESPONSE');
   });
 });
 describe('remote project response boundaries', () => {

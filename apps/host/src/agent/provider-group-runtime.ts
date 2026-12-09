@@ -10,10 +10,12 @@ import {
 } from '../../../desktop/src/main/provider-group/runtimeCore.js';
 import type { createProviderGroupStore } from '../../../desktop/src/main/provider-group/storeCore.js';
 import { createProviderGroupStoreView } from '../../../desktop/src/main/provider-group/storeViewCore.js';
+import { parseProviderShareAgentDeviceId } from '../../../desktop/src/main/device-link/providerShareGuestCore.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { createHostDeviceLink, RemotePushChannelListener } from '../device-link.js';
 import { createHostProviderGroupContinuity, type HostContinuityRead } from './provider-group-continuity.js';
+import { SHARE_DIRECTORY_CHANNEL, type HostShareDirectory } from './provider-share-directory.js';
 import type { HostReceivedShareState } from './provider-share-received.js';
 
 type HostGroupDeviceLink = Pick<ReturnType<typeof createHostDeviceLink>,
@@ -26,6 +28,7 @@ export interface HostProviderGroupRuntimeDeps {
   isBoundaryPending(): boolean;
   deviceLink(): HostGroupDeviceLink | null;
   listLocalProviders(): Promise<ProviderView[]>;
+  pluginGroups: ProviderGroupRuntimePorts['pluginGroups'];
   localDeviceName(): string;
   localAppVersion(): string;
   deviceLinkEndpoint(): string | undefined;
@@ -43,10 +46,12 @@ export interface HostProviderGroupRuntimeDeps {
     accessEpoch(shareId: string): number;
     state(): HostReceivedShareState;
   };
+  shareDirectory?: Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
 }
 
 export interface HostProviderGroupRuntime extends ProviderGroupRuntime {
   receivedShareState(): 'absent' | HostReceivedShareState;
+  readsSharedComputers: boolean;
   attachDeviceLink(link: HostGroupLinkEvents): () => void;
   captureRemoteAccess(deviceId: string): () => boolean;
   readonly replySources: readonly [() => unknown, ...(() => unknown)[]];
@@ -83,7 +88,16 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
     };
     assertCurrent();
     options?.preSend?.();
-    if (isProviderShareAgentDeviceId(agentDeviceId)) throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot reach shared computers yet');
+    if (isProviderShareAgentDeviceId(agentDeviceId)) {
+      const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+      if (!deps.shareDirectory || !shareId || channel !== SHARE_DIRECTORY_CHANNEL || options?.liveProviderMetadata === true) {
+        throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot reach shared computers yet');
+      }
+      return deps.shareDirectory.readCatalog(shareId, args, {
+        signal: new AbortController().signal,
+        assertCurrent: () => { assertCurrent(); options?.preSend?.(); },
+      });
+    }
     const link = deps.deviceLink();
     if (!link) throw new DeviceLinkError('NOT_CONNECTED', 'device link unavailable');
     const invoke = () => link.invokeRemoteWorker(agentDeviceId, channel, args, () => {
@@ -117,7 +131,12 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
     readSubscriptionPoolModelAvailability: async () => null,
     getReceivedShares: options => deps.receivedShares?.list(options) ?? [],
     providerShareAccessEpoch: shareId => deps.receivedShares?.accessEpoch(shareId) ?? 0,
+    captureCatalogAccess: deps.shareDirectory ? agentDeviceId => {
+      const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+      return shareId ? deps.shareDirectory!.captureShareGuestAccess(shareId).assertCurrent : undefined;
+    } : null,
     listLocalProviders: deps.listLocalProviders,
+    pluginGroups: deps.pluginGroups,
     localDeviceName: deps.localDeviceName,
     localAppVersion: deps.localAppVersion,
     listDevices: async () => {
@@ -139,6 +158,7 @@ export function createHostProviderGroupRuntime(deps: HostProviderGroupRuntimeDep
 
   return Object.assign(runtime, {
     receivedShareState: () => deps.receivedShares?.state() ?? 'absent',
+    readsSharedComputers: deps.shareDirectory !== undefined,
     attachDeviceLink: (link: HostGroupLinkEvents) => {
       const offClose = link.onRemoteLinkClosed(deviceId => {
         if (deps.deviceLink() !== link) return;

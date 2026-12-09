@@ -6,6 +6,9 @@ import { hydrateQueuedAgentReferences } from '../agentInputReferences.js';
 import { buildMakerUserMessage } from '../../../shared/agentInputQueue.js';
 import { buildBotReferenceHref } from '@cindy/maker-shared/agent-input-projection';
 import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
+import { createLiziMcpProviders, type XdtHelperMcpDeps } from '@cindy/mcps';
+import { readAcpSendToSessionHint } from '../../maker-host/acpSendToSessionHint.js';
+import { QUEUED_MESSAGE_PROJECTION } from '../queuedMessageProjection.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
@@ -576,10 +579,13 @@ function createDeps(overrides: Partial<MakerSendTransactionDeps> = {}, session =
   return { deps, session };
 }
 
-it.each(['pi', 'codex', 'claude-code', 'unavailable', 'disabled'])('projects queued buddy references after lazy startup (%s)', async kind => {
+it.each(['pi', 'codex', 'claude-code', 'acp', 'unavailable', 'disabled', 'acp-disabled', 'acp-restricted'])('projects queued buddy references after lazy startup (%s)', async kind => {
   const { deps, session } = createDeps();
   const hint = kind === 'unavailable' ? undefined : { agentKind: kind === 'disabled' ? 'pi' as const : kind as 'pi' | 'codex' | 'claude-code', supportsRemote: false };
   Object.assign(session, { agentKind: hint?.agentKind ?? 'codex', sendToSessionHint: hint });
+  const readHint = vi.fn(async () => kind === 'acp-restricted' ? undefined : { agentKind: 'acp' as const, supportsRemote: false });
+  if (kind.startsWith('acp')) Object.assign(session, { agentKind: 'acp',
+    sendToSessionHint: kind === 'acp-restricted' ? { agentKind: 'acp', supportsRemote: false } : undefined, readSendToSessionHint: readHint });
   let started = false;
   deps.getSession = vi.fn(() => started ? session : undefined);
   deps.bootstrapSession = vi.fn(async () => {
@@ -602,7 +608,7 @@ it.each(['pi', 'codex', 'claude-code', 'unavailable', 'disabled'])('projects que
   const persistedContent = JSON.stringify({ text });
   queue.enqueue(session.id, {
     clientId: 'cold-buddy', text, persistedContent, workingDir: session.workDir, model: 'model', effort: 'medium', permissionMode: 'default',
-    toolsDisabled: kind === 'disabled',
+    toolsDisabled: kind === 'disabled' || kind === 'acp-disabled',
     chatMessage: { clientId: 'cold-buddy', content: persistedContent, role: 'user', createdAt: new Date(0).toISOString() },
     createOpts: { agentKind: session.agentKind, model: 'model', workingDir: session.workDir },
     agentReferences: [{ kind: 'bot', start: 0, end: chip.length, href, botId: 'fixture-buddy', name: 'Buddy',
@@ -615,7 +621,7 @@ it.each(['pi', 'codex', 'claude-code', 'unavailable', 'disabled'])('projects que
   expect(persisted.content).toBe(persistedContent);
   expect(persisted.agentMeta?.agentFacingWireContent).toEqual(vi.mocked(session.send).mock.calls[0]![0]);
   const wire = JSON.stringify(vi.mocked(session.send).mock.calls[0]![0]);
-  if (kind === 'unavailable' || kind === 'disabled') {
+  if (kind === 'unavailable' || kind === 'disabled' || kind === 'acp-disabled' || kind === 'acp-restricted') {
     expect(wire).toContain('delivery is unavailable in this task');
     expect(wire).not.toContain('target_session_id');
   } else {
@@ -624,9 +630,80 @@ it.each(['pi', 'codex', 'claude-code', 'unavailable', 'disabled'])('projects que
     expect(wire).not.toContain('delivery is unavailable in this task');
     expect(wire.includes('cindy_mcp_call_tool')).toBe(kind === 'pi');
   }
+  if (kind.startsWith('acp')) expect(readHint).toHaveBeenCalledTimes(kind === 'acp-disabled' ? 0 : 1);
 });
 
-it.each([1, 2, 0])('persists hydrated buddy reference delivery through helper and the send transaction (%s recipients)', async recipients => {
+it('does not dispatch a buddy projection after capability discovery outlives its runtime', async () => {
+  const { deps, session } = createDeps();
+  let current = session;
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  const read = vi.fn(async () => {
+    await ready;
+    return { agentKind: 'acp' as const, supportsRemote: false };
+  });
+  Object.assign(session, { agentKind: 'acp', readSendToSessionHint: read });
+  deps.getSession = () => current;
+  const project = vi.fn(() => ({ message: 'stale projection', agentFacingWireContent: 'stale projection' }));
+  const sending = createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'input', undefined, {
+    [QUEUED_MESSAGE_PROJECTION]: project,
+  });
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  current = createSession({ instanceId: 'replacement-runtime' });
+  const rejected = expect(sending).rejects.toThrow('Task runtime changed');
+  release();
+  await rejected;
+  expect(project).not.toHaveBeenCalled();
+  expect(deps.createDbMessage).not.toHaveBeenCalled();
+  expect(session.send).not.toHaveBeenCalled();
+  expect(current.send).not.toHaveBeenCalled();
+});
+
+it('uses dynamic readSendToSessionHint with initiatorSessionId for ACP direct sends with source origin', async () => {
+  const { deps, session } = createDeps();
+  let helperEnabled = true;
+  const readHint = vi.fn(async () => (helperEnabled ? { agentKind: 'acp' as const, supportsRemote: false } : undefined));
+  Object.assign(session, {
+    agentKind: 'acp',
+    sendToSessionInitiatorId: 'initiator-1',
+    sendToSessionHint: undefined,
+    readSendToSessionHint: readHint,
+  });
+  const transaction = createMakerSendTransaction(deps);
+
+  await transaction.sendToAgentAccepted(session.id, 'Please inspect logs', undefined, {
+    persistUserMessage: {
+      clientId: 'c-1',
+      content: 'Please inspect logs',
+      origin: { kind: 'session', senderSessionId: 'initiator-1', senderLabel: 'Lead' },
+    },
+  });
+  expect(readHint).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(vi.mocked(session.send).mock.calls[0]![0])).toContain(
+    '发起方能在派出任务一览里看到你的状态，进度不用发回。',
+  );
+
+  helperEnabled = false;
+  await transaction.sendToAgentAccepted(session.id, 'Second check', undefined, {
+    persistUserMessage: {
+      clientId: 'c-2',
+      content: 'Second check',
+      origin: { kind: 'session', senderSessionId: 'initiator-1', senderLabel: 'Lead' },
+    },
+  });
+  expect(readHint).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(vi.mocked(session.send).mock.calls[1]![0])).not.toContain(
+    '发起方能在派出任务一览里看到你的状态，进度不用发回。',
+  );
+});
+
+it.each([
+  { kind: 'pi', recipients: 1 }, { kind: 'pi', recipients: 2 }, { kind: 'pi', recipients: 0 },
+  { kind: 'acp', recipients: 1 }, { kind: 'acp', recipients: 2 }, { kind: 'acp', recipients: 0 },
+  { kind: 'acp', recipients: 2, denied: true },
+] as const)('persists hydrated buddy reference delivery through helper and the send transaction (%j)', async scenario => {
+  const { recipients, kind } = scenario;
+  const denied = 'denied' in scenario && scenario.denied;
   const client = await createDbClient({ transport: 'worker-thread', useInlineWorker: true });
   const targets = ['fixture-buddy-a', 'fixture-buddy-b'];
   const peer = new McpClient({ name: 'buddy-reference-fixture', version: '1.0.0' });
@@ -636,7 +713,7 @@ it.each([1, 2, 0])('persists hydrated buddy reference delivery through helper an
     createDbMessage: async (id, body) => { await writeMessageRow(client, id, body); },
   });
   const transaction = createMakerSendTransaction(deps);
-  const helper = createXdtHelperMcpServer({ sendToSession: async input => {
+  const sendToSession = vi.fn<NonNullable<XdtHelperMcpDeps['sendToSession']>>(async input => {
     const id = input.targetSessionId!;
     if (!runtime.has(id)) throw new Error('Unexpected fixture recipient');
     const result = await transaction.sendToAgentAccepted(id, input.message, undefined, {
@@ -645,7 +722,12 @@ it.each([1, 2, 0])('persists hydrated buddy reference delivery through helper an
     if (!result.accepted) throw new Error('Fixture send transaction rejected delivery');
     return { ok: true, targetSessionId: id, agentKind: 'codex', wakeKind: 'resumed',
       targetTitle: null, targetLastUserSendAt: null };
-  } }, { agentKind: 'pi', workingDir: '/fixture', sessionId: 'ordinary-fixture-task' });
+  });
+  const authorizeCall = vi.fn<NonNullable<XdtHelperMcpDeps['authorizeCall']>>(async () => denied
+    ? { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Isolated denied action' } : { ok: true });
+  const helperDeps = { sendToSession, authorizeCall };
+  const helperContext = { agentKind: 'pi' as const, workingDir: '/fixture', sessionId: 'ordinary-fixture-task' };
+  const helper = createXdtHelperMcpServer(helperDeps, helperContext);
   try {
     for (const table of [sessions, messages, botProfiles, botRuntimeSnapshots, botSessionLinks]) {
       const { name, columns } = getTableConfig(table);
@@ -671,7 +753,11 @@ it.each([1, 2, 0])('persists hydrated buddy reference delivery through helper an
       chatMessage: { clientId: 'fixture-input', role: 'user', content: persistedContent, createdAt: new Date(0).toISOString() },
       agentReferences: references } as AgentInputQueuedMessage;
     const hydrated = await hydrateQueuedAgentReferences(queued);
-    const wire = buildMakerUserMessage(hydrated, [], { sendToSession: { agentKind: 'pi', supportsRemote: false } });
+    const providers = createLiziMcpProviders({ xdtHelper: helperDeps }).map(provider => ({ ...provider,
+      capability: { title: provider.name, description: '', source: 'builtin' as const } }));
+    const hint = kind === 'acp' ? await readAcpSendToSessionHint({ agentKind: 'acp', providers,
+      context: helperContext, hasAcceptedHelper: () => true, isCurrent: () => true }) : { agentKind: 'pi' as const, supportsRemote: false };
+    const wire = buildMakerUserMessage(hydrated, [], { sendToSession: hint });
     const wireText = typeof wire === 'string' ? wire : typeof wire.content === 'string' ? wire.content
       : wire.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
     expect(wireText).not.toContain('Stale display name');
@@ -681,17 +767,21 @@ it.each([1, 2, 0])('persists hydrated buddy reference delivery through helper an
     await peer.connect(localTransport);
     const listed = await peer.callTool({ name: 'list_tools', arguments: { name: 'send_to_session' } });
     expect(JSON.stringify(listed)).toContain('target_session_id');
-    const calls = [...wireText.matchAll(/server="cindy_helper", tool="call_tool", and args=(\{[^\n]+\}\}) once/g)];
+    const calls = kind === 'pi'
+      ? [...wireText.matchAll(/server="cindy_helper", tool="call_tool", and args=(\{[^\n]+\}\}) once/g)].map(call => JSON.parse(call[1]))
+      : [...wireText.matchAll(/call cindy_helper's call_tool with name="send_to_session" and args containing target_session_id="([^"]+)"/g)]
+        .map(call => ({ name: 'send_to_session', args: { target_session_id: call[1] } }));
     expect(calls).toHaveLength(chips.length);
     if (recipients) for (const call of calls) {
-      const projected = JSON.parse(call[1]);
       const result = await peer.callTool({ name: 'call_tool', arguments: {
-        ...projected, args: { ...projected.args, message: 'Isolated fixture greeting' },
+        ...call, args: { ...call.args, message: 'Isolated fixture greeting' },
       } });
-      expect(JSON.stringify(result)).toContain('resumed');
+      expect(JSON.stringify(result)).toContain(denied ? 'PERMISSION_DENIED' : 'resumed');
     }
+    expect(sendToSession).toHaveBeenCalledTimes(denied ? 0 : recipients);
+    expect(authorizeCall).toHaveBeenCalledTimes(recipients ? chips.length : 0);
     expect(await client.query('SELECT session_id, content FROM messages ORDER BY session_id')).toEqual(
-      targets.slice(0, recipients).map(id => ({ session_id: id, content: 'Isolated fixture greeting' })),
+      targets.slice(0, denied ? 0 : recipients).map(id => ({ session_id: id, content: 'Isolated fixture greeting' })),
     );
   } finally {
     await peer.close();
@@ -6410,7 +6500,8 @@ describe('session-agent-switch handoff injection', () => {
     },
   );
 
-  it('recovers the original failed input by picking its source and dispatches a verified target once', async () => {
+  it.each(['local', 'owner'] as const)('recovers the original failed input after selection from %s and dispatches a verified target once', async origin => {
+    const { runDeviceLinkInvokeContext } = await import('../../device-link/invoke-context');
     const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
     const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
     const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
@@ -6454,6 +6545,7 @@ describe('session-agent-switch handoff injection', () => {
         closeSession: vi.fn(async () => { live = undefined; }),
       },
       agentSwitchPending: pending, agentSwitchDeps: {}, log,
+      markRemoteSettingPersistedInsideHandler: vi.fn(),
       assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
       captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
       getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false, getCodexProxyAuthInjectionState: () => null,
@@ -6473,9 +6565,14 @@ describe('session-agent-switch handoff injection', () => {
       selectSameAgentModel: createSelectSameAgentModel({ applySessionRuntimeSelection: (id, model, provider, selection, options) =>
         selector(id, model, provider, undefined, selection, options) }),
     } as unknown as MakerSessionAgentSwitchHandlerDeps;
-    const pick = (model: string, providerId: string) => performSessionAgentSwitch(switchDeps, {
-      sessionId: id, model, providerId, targetAgentKind: 'pi', effort: 'high', fastMode: false,
-    });
+    const pick = (model: string, providerId: string) => {
+      const select = () => performSessionAgentSwitch(switchDeps, {
+        sessionId: id, model, providerId, targetAgentKind: 'pi', effort: 'high', fastMode: false,
+      });
+      return origin === 'owner'
+        ? runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: 'maker:switch-agent' }, select)
+        : select();
+    };
     const { deps } = createDeps({
       getSession: () => live,
       bootstrapSession: vi.fn(async () => {
@@ -6493,6 +6590,7 @@ describe('session-agent-switch handoff injection', () => {
     setSessionProvider(id, row.providerId);
     try {
       await pick('next', 'target');
+      expect(pending.get(id)?.deviceLinkModelSelectionOrigin).toBe(origin === 'owner' ? 'owner' : undefined);
       await expect(send('failed input')).rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
       const previewsAfterFirstFailure = runtime.previewModelSwitch.mock.calls.length;
       await expect(send('failed input')).rejects.toHaveProperty('code', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');

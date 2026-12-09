@@ -242,8 +242,8 @@ vi.mock('react-i18next', async (importOriginal) => {
 });
 vi.mock('expo-crypto', () => ({ randomUUID: () => `uuid-${++h.uuid}` }));
 vi.mock('lucide-react-native', () => Object.fromEntries(
-  ['Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Sparkles', 'Folder', 'Camera', 'Image',
-    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff']
+  ['Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Info', 'Sparkles', 'Folder', 'Camera', 'Image',
+    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2']
     .map((name) => [name, () => null]),
 ));
 vi.mock('@/theme', async () => {
@@ -1250,18 +1250,36 @@ describe('group timeline', () => {
       authorName: 'Bot', noticeCode: 'member-failed', runtimeFailureCode })] }));
     const text = all('botGroup.notice')[0]?.textContent;
     expect(text).toContain(`groupChat.notice.runtimeFailure.${runtimeFailureCode}.summary(name=Bot)`);
-    expect(text).toContain(`groupChat.notice.runtimeFailure.${runtimeFailureCode}.advice`);
-    expect(text).not.toContain(`groupChat.notice.runtimeFailure.${runtimeFailureCode}.details`);
+    const guidanceKey = runtimeFailureCode === 'MODEL_UNAVAILABLE'
+      ? 'groupChat.notice.modelUnavailableRecovery.unknown' : `groupChat.notice.runtimeFailure.${runtimeFailureCode}`;
+    expect(text).toContain(`${guidanceKey}.advice`);
+    expect(text).not.toContain(`${guidanceKey}.details`);
     expect(text).not.toContain('groupChat.notice.runtimeFailureSetupHint');
     expect(text).not.toContain('groupChat.notice.memberFailed');
     const toggle = [...all('botGroup.notice')[0]!.querySelectorAll('button')]
       .find(button => button.textContent === 'session.tail.showErrorDetails')!;
     expect(toggle).toBeTruthy();
     await act(async () => toggle.click());
-    expect(all('botGroup.notice')[0]?.textContent).toContain(`groupChat.notice.runtimeFailure.${runtimeFailureCode}.details`);
+    expect(all('botGroup.notice')[0]?.textContent).toContain(`${guidanceKey}.details`);
     expect(h.chat.act).not.toHaveBeenCalled();
     await act(async () => toggle.click());
-    expect(all('botGroup.notice')[0]?.textContent).not.toContain(`groupChat.notice.runtimeFailure.${runtimeFailureCode}.details`);
+    expect(all('botGroup.notice')[0]?.textContent).not.toContain(`${guidanceKey}.details`);
+  });
+
+  it.each(['en', 'zh-CN', 'zh-TW'])('shows distinct localized details for a generic failure in %s', async lng => {
+    const translate = i18n.getFixedT(lng);
+    h.translate = (key, options) => translate(key, options);
+    await render(group({ messages: [message('failure', 1, { kind: 'notice', authorKind: 'system',
+      authorName: 'Bot', noticeCode: 'member-failed', runtimeFailureCode: 'RUNTIME_ERROR' })] }));
+    const notice = all('botGroup.notice')[0]!;
+    const advice = translate('groupChat.notice.runtimeFailure.RUNTIME_ERROR.advice');
+    const details = translate('groupChat.notice.runtimeFailure.RUNTIME_ERROR.details');
+    expect(notice.textContent).toContain(advice);
+    expect(notice.textContent).not.toContain(details);
+    const showDetails = translate('session.tail.showErrorDetails');
+    const toggle = [...notice.querySelectorAll('button')].find(button => button.textContent === showDetails)!;
+    await act(async () => toggle.click());
+    expect(notice.textContent).toContain(details);
   });
 
   it.each([false, true])('shows unclaimed timeout guidance in main and thread without model setup advice (thread=%s)', async thread => {
@@ -5820,15 +5838,20 @@ it('enforces >= 44pt touch targets across reaction pills, quick reactions, and t
   expect(effectiveTarget('botGroup.messageMenu.react.more')).toEqual({ height: 44, width: 44 });
 });
 
-it('draws a teammate live task card with who asked, its state and its pull request link', async () => {
-  const data = group();
+it.each([false, true])('draws teammate task cards with their state and pull request link (topic mode: %s)', async topicMode => {
+  h.chat.server = topicMode;
+  const data = topicMode ? group({ serverBacked: true, supportsTopicMode: true, chatMode: 'topic', topicPostPermission: 'all' }) : group();
   const liveTask = { taskId: 't1', deviceId: null, title: '修登录', state: 'waiting' as const, requesterName: '小满', botName: '阿布',
     summary: '等你确认改法', prUrl: 'https://github.com/makecindy/cindy/pull/14252' };
-  await render({ ...data, messages: [...data.messages, message('m10', 10, { authorBotId: 'abu', authorName: '阿布', content: '', liveTask })] });
+  const liveTasks = [liveTask, { ...liveTask, taskId: 't2', title: '补回归用例', prUrl: undefined }];
+  await render({ ...data, messages: [...data.messages, message('m10', 10, { authorBotId: 'abu', authorName: '阿布', content: '', liveTasks })] });
   const card = byId('botGroup.liveTask')!;
   expect(card.textContent).toContain('修登录');
   expect(card.textContent).toContain('等你确认改法');
   expect(card.textContent).not.toContain('[');
+  expect(all('botGroup.liveTask').map(task => task.textContent)).toEqual([
+    expect.stringContaining('修登录'), expect.stringContaining('补回归用例'),
+  ]);
   await act(async () => (byId('botGroup.liveTask.pr') as HTMLElement).click());
   expect(h.linkingOpenURL).toHaveBeenCalledWith('https://github.com/makecindy/cindy/pull/14252');
 });
@@ -6097,6 +6120,35 @@ it('renders Scheme C inline failure note on the thread summary row for own failu
   expect(byId('botGroup.failureHint')).toBeNull();
 });
 
+it('opens role-specific model recovery for same-name responders and neutral advice for historical notices', async () => {
+  h.chat.server = true;
+  const members = [
+    { botId: 'group-cindy', assistant: true },
+    { botId: 'invited-cindy', isOwned: true },
+  ].map(member => ({ ...member, name: 'Cindy', actorKind: 'bot' as const, avatar: '', avatarColor: '', status: 'active' as const }));
+  await render(group({
+    serverBacked: true, members,
+    messages: [
+      message('ask', 1, { authorKind: 'user', isSelf: true, content: '@Cindy' }),
+      message('history', 2, { kind: 'notice', authorKind: 'system', authorBotId: null, authorName: 'Cindy',
+        noticeCode: 'member-failed', runtimeFailureCode: 'MODEL_UNAVAILABLE' }),
+    ],
+    executionFailures: members.map(member => ({ executionId: member.botId, epoch: 1, sourceMessageId: 'ask',
+      botId: member.botId, botName: member.name, code: 'MODEL_UNAVAILABLE', planId: null })),
+  }), 'ready', undefined, '');
+  expect(byId('botGroup.notice')?.textContent).toContain('modelUnavailableRecovery.unknown');
+  await act(async () => { (byId('botGroup.inlineFailure') as HTMLButtonElement).click(); });
+  const notices = byId('botGroup.inlineFailureSheet')!.querySelectorAll('[data-testid="botGroup.notice"]');
+  expect(Array.from(notices, notice => notice.textContent)).toEqual([
+    expect.stringContaining('modelUnavailableRecovery.assistant'), expect.stringContaining('runtimeFailure.MODEL_UNAVAILABLE.advice'),
+  ]);
+  const toggle = (notice: Element) => Array.from(notice.querySelectorAll('button')).find(button => button.textContent === 'session.tail.showErrorDetails')!;
+  await act(async () => { toggle(notices[0]!).click(); toggle(notices[1]!).click(); });
+  expect(notices[0]?.textContent).toContain('modelUnavailableRecovery.assistant.details');
+  expect(notices[0]?.textContent).not.toContain('runtimeFailureSetupHint');
+  expect(notices[1]?.textContent).toContain('runtimeFailureSetupHint');
+});
+
 it('opens the multi-failure sheet from the failure locate pill and supports dismiss all', async () => {
   h.chat.server = true;
   await render(group({
@@ -6346,4 +6398,152 @@ it('pauses visible pill dismissal and visit-seen recording while settings cover 
 
   await act(async () => { root.unmount(); });
   expect(h.dismissAllFailures).not.toHaveBeenCalled();
+});
+
+describe('Topic Mode interactive UI flows', () => {
+  it('renders optional topic titles and sends normalized title from composer', async () => {
+    h.chat.server = true;
+    await render(group({
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+      supportsMessageDelete: true,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-ada', actorId: 'u-ada', actorKind: 'human', role: 'owner', name: 'Ada', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('tm-1', 1, { authorKind: 'user', authorBotId: 'u-ada', authorName: 'Ada', title: 'v1.8 发版清单', content: '请汇总阻塞项' }),
+        message('tm-2', 2, { authorKind: 'user', isSelf: true, authorBotId: 'u-self', authorName: '我', title: '我的测试议题', content: '附带对比截图' }),
+      ],
+    }), 'ready', undefined, '');
+
+    const titles = all('botGroup.message.title').map(el => el.textContent);
+    expect(titles).toEqual(['v1.8 发版清单', '我的测试议题']);
+    expect(all('botGroup.topicCard')).toHaveLength(2);
+    expect(all('botGroup.topicCard.replyBar')).toHaveLength(2);
+
+    expect(byId('botGroup.composer.newTopic')).not.toBeNull();
+    expect(byId('botGroup.composer.titleInput')).toBeNull();
+    await click('botGroup.composer.newTopic');
+    expect(byId('botGroup.composer.titleInput')).not.toBeNull();
+    await act(async () => {
+      h.inputs['botGroup.composer.titleInput'].onChangeText('  v1.8\n回归  ');
+      h.row.onChangeText('建议加指数退避');
+    });
+    await click('botGroup.composer.titleClear');
+    expect(byId('botGroup.composer.titleInput')).toBeNull();
+    await click('botGroup.composer.newTopic');
+    const editable = h.chat.state.group;
+    await render({ ...editable, topicPostPermission: 'managers' }, 'ready', undefined, '');
+    expect(byId('botGroup.topicManagersOnly')).not.toBeNull();
+    expect(byId('botGroup.composer.send')).toBeNull();
+    await render(editable, 'ready', undefined, '');
+    await click('botGroup.composer.send');
+
+    expect(h.chat.act).toHaveBeenCalledWith('send', expect.objectContaining({
+      title: 'v1.8 回归',
+      text: '建议加指数退避',
+    }));
+    expect(byId('botGroup.composer.titleInput')).toBeNull();
+    expect(byId('botGroup.composer.newTopic')).not.toBeNull();
+  });
+
+  it('shows read-only managers-only notice to ordinary members in topic mode', async () => {
+    h.chat.server = true;
+    await render(group({
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'managers',
+      supportsTopicMode: true,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-ada', actorId: 'u-ada', actorKind: 'human', role: 'owner', name: 'Ada', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('tm-1', 1, { authorKind: 'user', authorBotId: 'u-ada', authorName: 'Ada', title: '公告话题', content: '仅管理员可发新话题' }),
+      ],
+    }), 'ready', undefined, '');
+
+    expect(byId('botGroup.topicManagersOnly')).not.toBeNull();
+    expect(byId('botGroup.composer')).toBeNull();
+    expect(byId('botGroup.composer.newTopic')).toBeNull();
+  });
+
+  it('hides alsoSend and share in topic threads, supports confirmed delete, and locks deleted roots', async () => {
+    h.chat.server = true;
+    const baseData = group({
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+      supportsMessageDelete: true,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'admin', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-member', actorId: 'u-member', actorKind: 'human', role: 'member', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('root-1', 1, { authorKind: 'user', isSelf: true, authorBotId: 'u-self', authorName: '我', title: '话题根', content: '根内容', canDelete: true }),
+        message('reply-1', 2, { authorKind: 'user', authorBotId: 'u-member', authorName: 'Leo', threadRootId: 'root-1', content: '成员回复', canDelete: true }),
+      ],
+    });
+    await render({ ...baseData, messages: [message('root-1', 1, { deleted: true, replyCount: 1 })] }, 'ready', undefined, '');
+    await click('botGroup.topicCard.deleted');
+    expect(h.push).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ threadRootId: 'root-1' }) }));
+    await render(baseData, 'ready', 'root-1', '');
+
+    expect(byId('botGroup.thread.alsoSend')).toBeNull();
+    await openTopicMenu('reply-1');
+    expect(byId('botGroup.thread.context.reply-1.action.share')).toBeNull();
+    expect(byId('botGroup.thread.context.reply-1.action.delete')).not.toBeNull();
+    await click('botGroup.thread.context.reply-1.action.delete');
+    expect(h.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      destructive: true,
+      title: 'groupChat.thread.deleteMessageTitle',
+    }));
+    expect(h.chat.act).toHaveBeenCalledWith('deleteMessage', { messageId: 'reply-1' });
+
+    await render({
+      ...baseData,
+      messages: [
+        message('root-1', 1, { authorKind: 'user', isSelf: true, authorBotId: 'u-self', authorName: '我', content: '', deleted: true }),
+        baseData.messages[1],
+      ],
+    }, 'ready', 'root-1', '');
+    expect(byId('botGroup.topicRootDeleted')).not.toBeNull();
+    expect(byId('botGroup.composer')).toBeNull();
+  });
+
+  it('confirms atomic replyMode downgrade when enabling topic mode from settings and shows post permission in topic mode', async () => {
+    h.chat.server = true;
+    const act = vi.fn(async () => ({ ok: true }));
+    const standardGroup = group({
+      serverBacked: true,
+      chatMode: 'standard',
+      replyMode: 'all',
+      supportsTopicMode: true,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'admin', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+      ],
+    });
+    h.management = { group: standardGroup, editable: true, loading: false, reason: 'editable', act, refresh: vi.fn() };
+    await render(standardGroup, 'ready', undefined, '');
+    await click('botGroup.settingsButton');
+    expect(byId('botGroup.settings')).not.toBeNull();
+    await click('botGroup.settings.manage');
+
+    expect(byId('botGroup.settings.topicPostPermission')).toBeNull();
+    await click('botGroup.settings.topicMode');
+    expect(h.confirm).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'groupChat.settings.topicModeSwitchTitle',
+      confirmLabel: 'groupChat.settings.topicModeSwitchConfirm',
+    }));
+    expect(act).toHaveBeenCalledWith('update', { chatMode: 'topic', replyMode: 'mentioned' });
+
+    const topicGroup = { ...standardGroup, chatMode: 'topic' as const, replyMode: 'mentioned' as const, topicPostPermission: 'managers' as const };
+    h.management = { group: topicGroup, editable: true, loading: false, reason: 'editable', act, refresh: vi.fn() };
+    await render(topicGroup, 'ready', undefined, '');
+    expect(byId('botGroup.settings.topicPostPermission')).not.toBeNull();
+  });
 });

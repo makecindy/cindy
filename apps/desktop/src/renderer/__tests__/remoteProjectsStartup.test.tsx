@@ -9,7 +9,10 @@ const state = vi.hoisted(() => ({
   navigate: vi.fn(),
   localSessions: [{ id: 'local-B', status: 'active', source: 'desktop' }] as import('@/lib/ccAgent.types').Session[],
 }));
-vi.mock('react-router-dom', () => ({ useNavigate: () => state.navigate }));
+vi.mock('react-router-dom', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-router-dom')>(),
+  useNavigate: () => state.navigate,
+}));
 vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: () => ({ sessions: state.localSessions, isLoading: false }),
 }));

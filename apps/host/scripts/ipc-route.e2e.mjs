@@ -111,10 +111,29 @@ try {
       contract: init.headers[HOST_IPC_CONTRACT_HEADER] });
     return fetch(url, init);
   };
+  const sessionActionArgs = new Map([
+    ['local-db:sessions:dismiss-pending-alerts', [['e2e-session']]],
+    ['local-db:sessions:touchUserSend', ['e2e-session']],
+  ]);
+  const desktopOwner = { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1, canEnterApp: true };
+  let currentOwner = signedOut();
   const pinnedProxy = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, fetch: recording,
-    readOwner: signedOut, applyAuthState: () => undefined, log: message => logs.push(message) });
+    readOwner: () => currentOwner, applyAuthState: () => undefined, log: message => logs.push(message) });
   for (const entry of HOST_IPC_ENTRIES) {
-    await assert.rejects(pinnedProxy.invoke(entry, ['e2e-session']), { code: 'PRECONDITION_FAILED' }, entry.channel);
+    const args = sessionActionArgs.get(entry.channel);
+    if (args) {
+      const requestsBefore = sent.length;
+      await assert.rejects(pinnedProxy.invoke(entry, [...args, desktopOwner]), { code: 'OWNER_CHANGED' }, entry.channel);
+      assert.equal(sent.length, requestsBefore, entry.channel);
+      currentOwner = desktopOwner;
+      try {
+        await assert.rejects(pinnedProxy.invoke(entry, [...args, desktopOwner]), { code: 'PRECONDITION_FAILED' }, entry.channel);
+      } finally {
+        currentOwner = signedOut();
+      }
+    } else {
+      await assert.rejects(pinnedProxy.invoke(entry, ['e2e-session']), { code: 'PRECONDITION_FAILED' }, entry.channel);
+    }
   }
   const upgradedScheduleChannels = new Set([
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',

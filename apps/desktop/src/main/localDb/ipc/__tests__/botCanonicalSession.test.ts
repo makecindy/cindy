@@ -166,7 +166,7 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../client/current', () => ({
   getCurrentDbClientSnapshot: (() => {
-    let current: { key: string; client: {
+    let current: { key: string; userId: string; client: {
       readonly drizzle: typeof h.db;
       tx: (name: string, args: unknown) => Promise<unknown>;
       query: (sql: string, params: unknown[]) => Promise<unknown[]>;
@@ -174,6 +174,7 @@ vi.mock('../../client/current', () => ({
     return () => {
       if (!current || current.key !== h.ownerScopeKey) current = {
         key: h.ownerScopeKey,
+        userId: h.ownerScopeKey.replace(/:\d+$/, ''),
         client: {
           get drizzle() { return h.db; },
           tx: (name, args) => h.tx!(name, args),
@@ -254,6 +255,10 @@ vi.mock('../../../appSessionState.js', async (importOriginal) => {
   return {
     ...actual,
     activeOwnerScopeKey: () => h.ownerScopeKey,
+    getActiveDataOwnerPushStamp: () => ({
+      dataOwnerId: h.ownerScopeKey.replace(/:\d+$/, ''),
+      ownerGeneration: Number(/:(\d+)$/.exec(h.ownerScopeKey)?.[1] ?? 0),
+    }),
     isAppSessionBoundaryPending: () => h.ownerBoundaryPending,
     ownerScopedUserDataPath: (...parts: string[]) => join(h.userDataDir, createHash('sha256').update(h.ownerScopeKey).digest('hex'), ...parts),
   };
@@ -2922,8 +2927,9 @@ describe('Bot canonical Session lifecycle', () => {
         limit: 12,
         filters: expect.objectContaining({ sessionIds: expect.arrayContaining([created.session.id, group.sessionId, thread.sessionId, digest.sessionId]) }),
       }),
-      { sessionSources: null },
+      { sessionSources: null, readClient: expect.any(Function) },
     );
+    expect(h.searchConversations.mock.lastCall?.[1].readClient().drizzle).toBe(h.db);
     expect(h.searchConversations.mock.lastCall?.[0].filters.sessionIds).toHaveLength(4);
   });
 
@@ -2979,15 +2985,17 @@ describe('Bot canonical Session lifecycle', () => {
       CREATE TABLE IF NOT EXISTS session_task_tags(session_id TEXT,tag_id TEXT);
       CREATE TABLE IF NOT EXISTS plugin_task_requests(id TEXT PRIMARY KEY, plugin_id TEXT, operation TEXT, payload TEXT);`);
     h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(first.sessionId);
-    await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
-      .resolves.toEqual({ ok: true, sessionId: first.sessionId, created: false });
-    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ status: 'active' });
-    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', orca_role = 'worker' WHERE id = ?").run(first.sessionId);
-    await expect(ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: 'ignored' }))
-      .rejects.toThrow(/Restore the managed task/);
-    h.sqlite!.prepare("UPDATE sessions SET status = 'active', orca_role = NULL WHERE id = ?").run(first.sessionId);
-    expect(emitSessionCreated).toHaveBeenCalledExactlyOnceWith(first.sessionId);
-    await expect(findBotChannelLaneSession('bot-1', routeKey)).resolves.toBe(first.sessionId);
+    const second = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: '[TG·群] 100123' });
+    expect(second).toMatchObject({ ok: true, created: true });
+    if (!second.ok) throw new Error(second.message);
+    expect(second.sessionId).not.toBe(first.sessionId);
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ status: 'archived' });
+    expect(h.sqlite!.prepare('SELECT archived_at AS archivedAt FROM bot_session_links WHERE session_id = ?').get(first.sessionId))
+      .toEqual({ archivedAt: expect.any(Number) });
+    expect(emitSessionCreated).toHaveBeenCalledTimes(2);
+    expect(emitSessionCreated).toHaveBeenNthCalledWith(1, first.sessionId);
+    expect(emitSessionCreated).toHaveBeenNthCalledWith(2, second.sessionId);
+    await expect(findBotChannelLaneSession('bot-1', routeKey)).resolves.toBe(second.sessionId);
     const canonical = h.sqlite!.prepare(
       'SELECT working_dir AS workingDir, model, permission_mode AS permissionMode FROM sessions WHERE id = ?',
     ).get(created.session.id);
@@ -2995,7 +3003,7 @@ describe('Bot canonical Session lifecycle', () => {
       `SELECT s.source, s.status, s.title, s.workspace_kind AS workspaceKind, s.working_dir AS workingDir,
               s.model, s.permission_mode AS permissionMode, l.role, l.route_key AS routeKey
        FROM sessions s JOIN bot_session_links l ON l.session_id = s.id WHERE s.id = ?`,
-    ).get(first.sessionId)).toEqual({
+    ).get(second.sessionId)).toEqual({
       source: 'bot',
       status: 'active',
       title: '[TG·群] 100123',
@@ -3016,11 +3024,11 @@ describe('Bot canonical Session lifecycle', () => {
     await invoke('local-db:bots:search-history', { botId: 'bot-1', query: 'release', limit: 5 });
     expect(h.searchConversations).toHaveBeenLastCalledWith(
       expect.objectContaining({ filters: expect.objectContaining({ sessionIds: [created.session.id] }) }),
-      { sessionSources: null },
+      { sessionSources: null, readClient: expect.any(Function) },
     );
 
     await expect(archiveBotChannelLanes({ routeKeyPrefix: 'im:telegram:777:' }))
-      .resolves.toEqual([first.sessionId]);
+      .resolves.toEqual([second.sessionId]);
     await expect(findBotChannelLaneSession('bot-1', routeKey)).resolves.toBeNull();
     const fresh = await ensureBotChannelLaneSession({ botId: 'bot-1', routeKey, title: '[TG·群] 100123' });
     expect(fresh).toMatchObject({ ok: true, created: true });

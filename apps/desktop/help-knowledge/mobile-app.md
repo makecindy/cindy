@@ -45,5 +45,5 @@ Your computer then shows up on the phone automatically. If the phone says the co
 
 **Notes:**
 
-- The phone has no agent of its own: if the computer is asleep, offline, or signed out, its tasks can't run. Turn on **Keep computer awake** in **Settings > General > App Behavior** to keep it reachable.
+- The phone has no agent of its own: if the computer is asleep, offline, or signed out, its tasks can't run. Choose **Screen off, stay awake** in **Settings > General > When You're Away** (or **Use privacy screen instead of locking**, which also keeps it awake) to keep it reachable.
 - The Mainland China edition is a separate app with its own accounts (it signs in with a phone number). Use the same edition and the same account on the phone and the computer.
