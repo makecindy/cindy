@@ -99,7 +99,7 @@ export function describeModelWindowGateFailure(input: {
   if (!input.verifiedCurrentWindow) {
     missingChecks.push({ category: 'current-window-unverified', detail: 'the current context window could not be verified' });
   }
-  const canReadFinalWindow = input.allowRuntimeTargetWindow && !input.rebuildLiveOrcaWorker &&
+  const canReadFinalWindow = missingChecks.length === 0 && input.allowRuntimeTargetWindow && !input.rebuildLiveOrcaWorker &&
     (input.piPreview?.action === 'hot' || input.piPreview?.action === 'refresh');
   if (!input.targetContextWindow && !canReadFinalWindow) {
     missingChecks.push({ category: 'target-window-unverified', detail: `target model ${route} has no verified context window` });

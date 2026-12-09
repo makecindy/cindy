@@ -1036,8 +1036,6 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       let ownerPiFinalWindow = false;
       const modelSelectionOrigin = internalOptions.deviceLinkModelSelectionOrigin;
       const ownerWindowRebuild = modelSelectionOrigin === 'owner' && !runtimeStatus.remoteHostId;
-      // A native hot switch can expose its window only after the model is selected.
-      // Keep the stricter catalog requirement for actual remote and Orca runtimes.
       const allowRuntimeTargetWindow = ownerWindowRebuild && !runtimeStatus.orcaRole &&
         !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead);
       const localWindowRebuild = modelSelectionOrigin === undefined &&
