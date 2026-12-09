@@ -4747,7 +4747,6 @@ export class AgentInputCoordinator {
       });
       return;
     }
-    if (type === 'error') this.tailFailureEpochs.set(state, (this.tailFailureEpochs.get(state) ?? 0) + 1);
     const active = state.activeTurn;
     let directItem: AgentInputQueuedMessage | undefined;
     let directGroupOnlyItem: AgentInputQueuedMessage | undefined;
@@ -4802,19 +4801,6 @@ export class AgentInputCoordinator {
     state.abortBoundaryToken = null;
     if (type === 'error') {
       state.providerContinuationCandidate = undefined;
-      if (directGroupOnlyItem) {
-        state.error = message ?? state.error;
-        setErrorProjectionSignals(state, signals);
-        this.setActiveTurnRecovery(state, directGroupOnlyItem);
-        this.holdForProviderGroupSwitch(sessionId, state, directGroupOnlyItem, message, signals);
-        if (state.providerGroupSwitchHold) {
-          this.markPendingExternalTerminalDone(sessionId, state);
-          this.emit(sessionId);
-          this.notifyUsageLimitedTurnError(sessionId, directGroupOnlyItem, message, signals);
-          return;
-        }
-        state.recovery = null;
-      }
       if (
         active &&
         state.recovery?.kind === 'queue-head' &&
@@ -4835,6 +4821,32 @@ export class AgentInputCoordinator {
           ? steerRecovery.item : undefined;
       const activePastDispatchHooks =
         Boolean(active?.persisted) && active?.dispatchLifecycle !== 'awaiting-dispatch-hooks';
+      const activeDispatched = active && isActiveTurnDispatched(active);
+      if (active && !activePastDispatchHooks && !pendingSteerWorkerItem && !active.persisting && !activeDispatched) {
+        log.warn('stray turn-error ignored for pre-dispatch active turn', {
+          sessionId,
+          clientId: active.item?.clientId,
+          controlKind: active.controlKind,
+          dispatchLifecycle: active.dispatchLifecycle,
+          persisted: active.persisted,
+        });
+        this.emit(sessionId);
+        return;
+      }
+      this.tailFailureEpochs.set(state, (this.tailFailureEpochs.get(state) ?? 0) + 1);
+      if (directGroupOnlyItem) {
+        state.error = message ?? state.error;
+        setErrorProjectionSignals(state, signals);
+        this.setActiveTurnRecovery(state, directGroupOnlyItem);
+        this.holdForProviderGroupSwitch(sessionId, state, directGroupOnlyItem, message, signals);
+        if (state.providerGroupSwitchHold) {
+          this.markPendingExternalTerminalDone(sessionId, state);
+          this.emit(sessionId);
+          this.notifyUsageLimitedTurnError(sessionId, directGroupOnlyItem, message, signals);
+          return;
+        }
+        state.recovery = null;
+      }
       if (activePastDispatchHooks || directItem || pendingSteerWorkerItem) {
         const item = pendingSteerWorkerItem ?? active?.item ?? directItem ?? null;
         const steerPersistenceError = active?.workerSteerPersistenceError;
@@ -4939,7 +4951,7 @@ export class AgentInputCoordinator {
         this.emit(sessionId);
         return;
       }
-      if (active && isActiveTurnDispatched(active)) {
+      if (activeDispatched) {
         state.activeTurn = null;
         const stickyError = state.stickyError;
         state.error = stickyError ?? message ?? state.error;
@@ -4949,17 +4961,6 @@ export class AgentInputCoordinator {
         state.recovery = null;
         this.emit(sessionId);
         this.scheduleDrain(sessionId, 'terminal-error-after-unpersisted-dispatch');
-        return;
-      }
-      if (active) {
-        log.warn('stray turn-error ignored for pre-dispatch active turn', {
-          sessionId,
-          clientId: active.item?.clientId,
-          controlKind: active.controlKind,
-          dispatchLifecycle: active.dispatchLifecycle,
-          persisted: active.persisted,
-        });
-        this.emit(sessionId);
         return;
       }
       state.error = message ?? state.error;

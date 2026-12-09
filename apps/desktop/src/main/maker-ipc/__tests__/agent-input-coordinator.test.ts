@@ -21665,7 +21665,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
   });
 
-  it('restores the error instance and persisted row when a scheduled quota continuation is rolled back', async () => {
+  it.each([false, true])('restores the error instance and persisted row on quota rollback (ignored terminal: %s)', async ignoredTerminal => {
     const h = createHarness();
     const sid = 'quota-rollback-error-identity';
     h.setHasAssistantProgressAfter(async () => false);
@@ -21682,16 +21682,27 @@ describe('usage-limit wait (ordinary tasks)', () => {
     const token = h.onUsageLimitedTurnError.mock.calls.at(-1)?.[3] as number;
     h.coordinator.armUsageLimitWait(sid, token, 9_000_000);
     const preparation = deferred<{ action: 'allow' }>();
-    h.setScreenUserMessage(() => preparation.promise);
+    const screen = vi.fn(() => preparation.promise);
+    h.setScreenUserMessage(screen);
     await h.coordinator.continueAfterUsageLimitReset(sid, token, INFO);
     await flush();
     const clientId = h.onUiRetry.mock.calls.at(-1)?.[1] as string;
-    h.coordinator.releaseScheduledUsageLimitRecovery(sid, 'run', clientId);
-    expect(h.coordinator.getProjection(sid)).toMatchObject({
-      error: 'weekly limit', errorInstanceId: 'instance-a', errorPersistId: 'row-a',
-    });
-    preparation.resolve({ action: 'allow' });
-    await flush();
+    try {
+      expect(screen).toHaveBeenCalledOnce();
+      if (ignoredTerminal) {
+        const before = h.coordinator.getProjection(sid);
+        h.coordinator.onTurnEvent(sid, 'error', 'late runtime error', { errorInstanceId: 'ignored-instance' });
+        const after = h.coordinator.getProjection(sid);
+        expect([after.error, after.errorInstanceId, after.tailRecovery]).toEqual([before.error, before.errorInstanceId, before.tailRecovery]);
+      }
+      h.coordinator.releaseScheduledUsageLimitRecovery(sid, 'run', clientId);
+      expect(h.coordinator.getProjection(sid)).toMatchObject({
+        error: 'weekly limit', errorInstanceId: 'instance-a', errorPersistId: 'row-a',
+      });
+    } finally {
+      preparation.resolve({ action: 'allow' });
+      await flush();
+    }
   });
 
   it('keeps the newer Host error receipt when cancelling an older queued quota continuation', async () => {

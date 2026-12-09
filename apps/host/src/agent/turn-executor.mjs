@@ -599,16 +599,19 @@ export function createTurnExecutor(deps) {
         const opusPlanErrorData = claudeOpusPlanTerminalErrorData({ log }, session, event);
         if (opusPlanErrorData) event = { ...event, data: opusPlanErrorData };
       }
-      const currentGeneration = event.sessionTurnGeneration === undefined ||
-        event.sessionTurnGeneration === session.getTurnGeneration();
-      if (prepared && currentGeneration && event.turnScope !== 'background' && isTerminalTurnErrorEvent(event)) {
+      const sessionGeneration = session.getTurnGeneration?.();
+      const currentGeneration = event.sessionTurnGeneration === undefined || event.sessionTurnGeneration === sessionGeneration;
+      const foregroundTerminalError = prepared && currentGeneration && event.turnScope !== 'background' && isTerminalTurnErrorEvent(event);
+      const settledTerminalError = foregroundTerminalError && learnTurn?.session === session && learnTurn.terminal
+        && (learnTurn.generation === undefined || learnTurn.generation === sessionGeneration);
+      if (foregroundTerminalError && !settledTerminalError) {
         const data = typeof event.data === 'object' && event.data ? event.data : { message: event.message ?? event.data };
         event = { ...event, data: { ...data, errorInstanceId: errorReceipts.observe(session), hostProjectionVersion: nextHostProjectionVersion() } };
       } else if (prepared && currentGeneration && event.type === 'status' && isForegroundRunningStatus(event.data, event)) {
         errorReceipts.clear(session);
       }
       if (prepared) noteAutoResumeEventBeforeTerminal(session, event);
-      const handedOver = prepared && handTerminalToCoordinator(sessionId, event, session);
+      const handedOver = prepared && !settledTerminalError && handTerminalToCoordinator(sessionId, event, session);
       if (prepared) {
         if (handleInteractionDismissedEvent(dismissedPorts, session, event)) return;
         if (event.type === 'image' && event.source === 'codex' && deps.deliverCodexGeneratedImage) {

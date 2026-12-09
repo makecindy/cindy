@@ -6257,6 +6257,57 @@ for (const { source, change } of [
   });
 }
 
+test('a repeated terminal error cannot replace the receipt before or after it commits', { timeout: 30_000 }, async t => {
+  const writing = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const committed = Promise.withResolvers();
+  const { db, h } = await undispatchedFixture(t, false, async () => {
+    writing.resolve();
+    await release.promise;
+  });
+  const id = 'duplicate-terminal-receipt';
+  t.after(h.onHubEvent(event => {
+    if (event.type === 'error_persisted' && event.sessionId === id) committed.resolve(event);
+  }));
+  await db.createTask(id);
+  await enqueue(h, id, { clientId: 'first', text: 'hello' });
+  const session = h.maker.getSession(id);
+  const emitError = message => session.emit({ type: 'error', data: { isTerminal: true, message },
+    sessionTurnGeneration: session.generation, sessionInstanceId: session.instanceId });
+  emitError('first error');
+  let instance;
+  try {
+    await writing.promise;
+    instance = h.queue.projection(id).errorInstanceId;
+    assert.equal(typeof instance, 'string');
+    assert.deepEqual(db.errorRows(id), []);
+    emitError('duplicate before commit');
+    assert.equal(h.queue.projection(id).errorInstanceId, instance);
+  } finally {
+    release.resolve();
+  }
+  const receipt = await committed.promise;
+  assert.equal(receipt.errorInstanceId, instance);
+  emitError('duplicate after commit');
+  assert.equal(h.queue.projection(id).errorInstanceId, instance);
+  assert.equal(h.queue.readErrorBinding(id, instance), receipt.persistId);
+  assert.equal(db.errorRows(id).length, 1);
+  const { tailRecovery } = h.queue.projection(id);
+  assert.ok(tailRecovery?.id);
+  await h.queue.clearError(id, { expectedTailRecoveryId: tailRecovery.id });
+  const row = db.db.prepare("SELECT content FROM messages WHERE session_id = ? AND role = 'error'").get(id);
+  assert.equal(JSON.parse(row.content).dismissed, true);
+
+  await enqueueUntilSent(h, id, { clientId: 'second', text: 'new turn' }, 2);
+  emitError('a new turn failed');
+  const nextInstance = h.queue.projection(id).errorInstanceId;
+  assert.equal(typeof nextInstance, 'string');
+  assert.notEqual(nextInstance, instance);
+  await waitFor(() => Boolean(h.queue.readErrorBinding(id, nextInstance)));
+  assert.notEqual(h.queue.readErrorBinding(id, nextInstance), receipt.persistId);
+  assert.equal(db.errorRows(id).length, 2);
+});
+
 test('a stored user turn that fails to dispatch exposes only a committed error receipt in Host projections', { timeout: 30_000 }, async t => {
   const writing = Promise.withResolvers();
   const release = Promise.withResolvers();
