@@ -1,3 +1,4 @@
+import { readUsageHistory, readUsageHistorySummary } from './historyReadCore.js';
 import { randomUUID } from 'node:crypto';
 import type { PluginUsageSource } from '@cindy/plugin-protocol';
 import type { DbClient } from '../localDb/client/DbClient.js';
@@ -273,54 +274,16 @@ export class PluginUsageService {
   async summary(subjectId: string): Promise<PluginUsageSummary | null> {
     await this.tail;
     this.assertCurrent();
-    const until = this.now();
-    return runAsBackgroundDbRpc(async () => {
-      this.assertCurrent();
-      const row = await this.deps.client.queryOne<
-        Pick<
-          PluginUsageSummary,
-          'recordingStartedAt' | 'lastUsedAt' | 'callsLast7Days' | 'totalCalls'
-        >
-      >(
-        `
-        SELECT s.recording_started_at AS recordingStartedAt,MAX(e.occurred_at) AS lastUsedAt,
-          COUNT(e.call_id) AS totalCalls,
-          COALESCE(SUM(CASE WHEN e.occurred_at>=? AND e.occurred_at<? THEN 1 ELSE 0 END),0) AS callsLast7Days
-        FROM plugin_usage_subjects s LEFT JOIN plugin_usage_events e
-          ON e.subject_id=s.id AND e.entry_kind IN ('tool','execution')
-        WHERE s.id=? GROUP BY s.id`,
-        [until - 168 * 60 * 60 * 1000, until, subjectId],
-      );
-      this.assertCurrent();
-      if (!row) return null;
-      const recentTasks = await this.deps.client.query<PluginUsageSummary['recentTasks'][number]>(
-        `
-        SELECT t.id AS sessionId,t.title,MAX(e.occurred_at) AS lastUsedAt
-        FROM plugin_usage_events e JOIN sessions t ON t.id=e.session_id
-        WHERE e.subject_id=? AND e.entry_kind IN ('tool','execution') AND t.status<>'deleted'
-        GROUP BY t.id ORDER BY lastUsedAt DESC,t.id LIMIT 3`,
-        [subjectId],
-      );
-      this.assertCurrent();
-      return { ...row, subjectId, until, deviceName: this.deps.deviceName, recentTasks };
-    });
+    const summary = await runAsBackgroundDbRpc(() =>
+      readUsageHistorySummary(this.deps.client, subjectId, this.deps.deviceName, this.now()));
+    this.assertCurrent();
+    return summary;
   }
 
-  async history(): Promise<
-    { subjectId: string; ghostId: string; displayName: string; sourceKind: string }[]
-  > {
+  async history() {
     await this.tail;
     this.assertCurrent();
-    const rows = await runAsBackgroundDbRpc(() =>
-      this.deps.client.query<{
-        subjectId: string;
-        ghostId: string;
-        displayName: string;
-        sourceKind: string;
-      }>(
-        'SELECT id AS subjectId,ghost_id AS ghostId,display_name AS displayName,source_kind AS sourceKind FROM plugin_usage_subjects ORDER BY recording_started_at DESC,id',
-      ),
-    );
+    const rows = await runAsBackgroundDbRpc(() => readUsageHistory(this.deps.client));
     this.assertCurrent();
     return rows;
   }

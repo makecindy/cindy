@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   balanceEndpoint: 'https://credits.example.test',
   authListeners: new Set<(state: { isAuthenticated: boolean }) => void>(),
   usageListeners: new Set<() => void>(),
-  sharedRead: vi.fn(), sharedChanged: null as null | (() => void), sharedAccessEpoch: 0,
+  sharedRead: vi.fn(), sharedChanged: null as null | (() => void), sharedAccessEpoch: 0, sharedProviderId: 'anthropic',
   balanceFetch: vi.fn(),
   revision: 0, listeners: new Set<() => void>(), refresh: vi.fn(), collect: vi.fn(),
   quota: null as null | { spend: number; maxBudget: number; currency: string; fetchedAt: number; todaySpend: null },
@@ -62,7 +62,7 @@ vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => moc
 vi.mock('../../deepLink.js', () => ({ openMainWindowDeviceManagement: mocks.openDeviceManagement, openMainWindowSession: mocks.openLocalSession }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
   providerShareAccessEpoch: () => mocks.sharedAccessEpoch,
-  getReceivedShares: () => [{ shareId: 'share-one', memberId: 'member', providerId: 'anthropic', providerLabel: 'Claude', owner: { displayName: 'Private sharer' }, status: 'active', hostOnline: true, hostCapable: true }],
+  getReceivedShares: () => [{ shareId: 'share-one', memberId: 'member', providerId: mocks.sharedProviderId, providerLabel: mocks.sharedProviderId === 'anthropic' ? 'Claude' : 'Google Gemini', owner: { displayName: 'Private sharer' }, status: 'active', hostOnline: true, hostCapable: true }],
   onProviderShareReceivedChanged: (callback: () => void) => { mocks.sharedChanged = callback; return () => { mocks.sharedChanged = null; }; },
 }));
 vi.mock('../../device-link/providerShareRuntime.js', () => ({ readReceivedProviderShareQuota: (...args: unknown[]) => mocks.sharedRead(...args) }));
@@ -143,7 +143,7 @@ beforeEach(() => {
   overview = new QuotaOverviewService();
   mocks.app.isPackaged = true;
   vi.useFakeTimers(); mocks.revision = 0; mocks.listeners.clear(); mocks.refresh.mockReset(); mocks.collect.mockReset();
-  mocks.sharedRead.mockReset(); mocks.sharedChanged = null; mocks.sharedAccessEpoch = 0;
+  mocks.sharedRead.mockReset(); mocks.sharedChanged = null; mocks.sharedAccessEpoch = 0; mocks.sharedProviderId = 'anthropic';
   mocks.balanceFetch.mockReset(); mocks.auth.user.membershipKind = 'org';
   mocks.authRealm = 'global'; mocks.balanceEndpoint = 'https://credits.example.test';
   mocks.authListeners.clear(); mocks.usageListeners.clear();
@@ -1351,4 +1351,49 @@ it('does not carry a read that settles after collection stops into the next coll
     await vi.advanceTimersByTimeAsync(61_000);
     expect(peerCatalogReads()).toBe(7);
   } finally { release(); registerMenubarRouteCatalogRefresh(async () => undefined); randomSpy.mockRestore(); }
+});
+
+it('keeps all readable Antigravity share account windows in routing across republish, expiry and access refusal', async () => {
+  const now = Date.now();
+  const providerId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const gemini = 'gemini-4-neon';
+  const opus = 'claude-opus-4-6-thinking';
+  mocks.sharedProviderId = providerId;
+  const account = (geminiLeft: number, opusLeft: number, opusReset: number) => ({
+    state: 'ready', updatedAt: now, balance: null, routing: { models: [gemini, opus], coolingScopes: { '': now + 500 } }, windows: [
+      { kind: 'week', label: 'Gemini Models · weekly', models: [gemini], remainingPercent: geminiLeft, resetsAt: now + 60_000, windowMinutes: 10_080 },
+      { kind: 'week', label: 'Claude and GPT models · weekly', models: [opus], remainingPercent: opusLeft, resetsAt: opusReset, windowMinutes: 10_080 },
+    ],
+  });
+  mocks.sharedRead.mockResolvedValue({ version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+    quota: { group: true, partial: true, accounts: [account(90, 0, now + 60_000), account(0, 90, now + 1_000), { ...account(100, 100, now + 60_000), state: 'offline' }] },
+  });
+  const ownPool = { providerId: 'anthropic', accounts: [] };
+  mocks.collect.mockResolvedValue({ ...emptyMenubarInputs(now, 'Fixture'), routing: { subscriptions: [], pools: [ownPool] } });
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const snapshot = () => overview.latest()?.routing;
+    const sharePool = () => snapshot()?.pools.find(pool => pool.deviceId === 'share:share-one');
+    expect(snapshot()?.pools).toHaveLength(2);
+    expect(sharePool()).toMatchObject({ providerId, accounts: [
+      { windows: [{ models: [gemini], usedPercent: 10 }, { models: [opus], usedPercent: 100 }] },
+      { windows: [{ models: [gemini], usedPercent: 100 }, { models: [opus], usedPercent: 10 }] },
+    ] });
+    expect(overview.latest()?.input.sources).toMatchObject([{ id: 'share:share-one', windows: [{ usedPercent: 10 }, { usedPercent: 100 }] }]);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
+    expect(sharePool()?.accounts[0]?.coolingScopes).toEqual({ '': now + 500 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sharePool()?.accounts[0]?.coolingScopes).toEqual({});
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(snapshot()?.pools).toHaveLength(2);
+    expect(sharePool()?.accounts[1]?.windows).toMatchObject([{ models: [gemini], usedPercent: 100 }]);
+    expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
+    mocks.sharedRead.mockRejectedValueOnce(new Error('access denied'));
+    mocks.sharedAccessEpoch++;
+    mocks.sharedChanged?.();
+    expect(snapshot()?.pools).toEqual([ownPool]);
+    expect(snapshot()?.subscriptions.some(source => source.id === 'share:share-one')).toBe(false);
+  } finally { release(); }
 });

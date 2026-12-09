@@ -1,6 +1,6 @@
 import {
-  assertRevocationCurrent, captureRevocation, type DeviceLinkCommittedSettings, type DeviceLinkReadTarget,
-  type DeviceLinkRevocationCapture, type DeviceLinkRevocationScope,
+  assertRevocationCurrent, captureRevocation, type DeviceLinkCloseEpochs, type DeviceLinkCommittedSettings, type DeviceLinkReadTarget,
+  type DeviceLinkRevocationCapture, type DeviceLinkRevocationEvidence, type DeviceLinkRevocationScope,
 } from '@cindy/maker-shared/device-link-revocation';
 import type { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -22,7 +22,12 @@ function profileKey(profileDir: string): string | null {
   return `${identity.physicalPath}\0${dev}:${ino}:${birthtimeNs}`;
 }
 
-export function createDesktopOwnedSettings(store: DeviceLinkSettingsStore, ports: { profileDir: string; ownerId: () => string | null }) {
+export function createDesktopOwnedSettings(store: DeviceLinkSettingsStore, ports: {
+  profileDir: string;
+  ownerId: () => string | null;
+  evidence?: () => DeviceLinkRevocationEvidence | undefined;
+  closeEpochs?: () => DeviceLinkCloseEpochs;
+}) {
   const scope: DeviceLinkRevocationScope | null = (() => {
     const ownerId = ports.ownerId();
     const key = profileKey(ports.profileDir);
@@ -35,7 +40,8 @@ export function createDesktopOwnedSettings(store: DeviceLinkSettingsStore, ports
     if (!ownerId || !key || inspected.status !== 'ready' || Object.values(inspected.sources).every(source => source === 'default')) {
       return { status: 'unavailable' };
     }
-    return { status: 'ready', ownerId, profileKey: key, disabledControlDeviceIds: inspected.value.disabledControlDeviceIds };
+    const evidence = ports.evidence?.();
+    return { status: 'ready', ownerId, profileKey: key, disabledControlDeviceIds: inspected.value.disabledControlDeviceIds, ...(evidence ? { evidence } : {}) };
   }
   return {
     store: {
@@ -49,10 +55,10 @@ export function createDesktopOwnedSettings(store: DeviceLinkSettingsStore, ports
       forgetLastKnownDeviceName: refuseDesktopOwnedSetting,
     } satisfies DeviceLinkSettingsStore,
     capture(target: DeviceLinkReadTarget): DeviceLinkRevocationCapture {
-      return captureRevocation(target, scope ? committed() : { status: 'unavailable' }, scope ?? UNBOUND);
+      return captureRevocation(target, scope ? committed() : { status: 'unavailable' }, scope ?? UNBOUND, ports.closeEpochs?.());
     },
     assertCurrent(capture: DeviceLinkRevocationCapture): void {
-      assertRevocationCurrent(capture, scope ? committed() : { status: 'unavailable' }, scope ?? UNBOUND);
+      assertRevocationCurrent(capture, scope ? committed() : { status: 'unavailable' }, scope ?? UNBOUND, ports.closeEpochs?.());
     },
   };
 }

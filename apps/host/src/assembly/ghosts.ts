@@ -6,6 +6,6 @@ export const ghostsFamily: HostFamilyAssembly = {
   family: 'ghosts',
   resultFields: GHOSTS_RESULT_FIELDS,
   bind: ctx => ghostsIpcBindings(ctx),
-  replyChannels: ['ghosts:session-focused', 'ghosts:ui-prompts', 'ghosts:models:list'],
+  replyChannels: ['ghosts:session-focused', 'ghosts:ui-prompts', 'ghosts:models:list', 'ghosts:usage-history', 'ghosts:usage-history-summary'],
   replyScope: () => captureReplyIdentity(),
 };

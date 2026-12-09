@@ -24,7 +24,7 @@ import {
 } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import { createModelGroupRuntime } from '../runtimeCore.js';
-import { readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from '../store.js';
+import { hasModelGroup, readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from '../store.js';
 
 const ROUTE = { id: 'r1', name: 'R', strategy: 'order' as const, candidates: [{ agentKind: 'codex' as const, providerId: 'a', model: 'gpt' }] };
 
@@ -58,6 +58,15 @@ afterEach(() => {
 });
 
 describe('model groups store', () => {
+  it('distinguishes an existing group from a deleted group without resolving its fallback model', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    writeModelGroupsConfig({ routes: [ROUTE] });
+    expect(hasModelGroup('r1')).toBe(true);
+    expect(hasModelGroup('missing')).toBe(false);
+    writeModelGroupsConfig({ routes: [] });
+    expect(hasModelGroup('r1')).toBe(false);
+  });
+
   it('reloads newly discovered local models after model catalog invalidation', async () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     let modelId = 'gpt-old';
@@ -155,6 +164,22 @@ describe('model groups store', () => {
     editRoute(({ autoSwitch: _was, ...rest }) => rest);
     expect(readModelGroupsConfig().routes.map(modelGroupAutoSwitchOn)).toEqual([true, true]);
     expect(JSON.stringify(JSON.parse(fs.readFileSync(paths.file, 'utf8')))).not.toContain('autoSwitch');
+  });
+
+  it('applies explicit settings member edits, creates and removals by id while keeping unedited routes', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const route = { id: 'edit', name: 'Pool', strategy: 'order' as const, sources: [{ providerId: 'fixture' }] };
+    const pinned = { ...route, sources: [{ providerId: 'fixture', accountId: 'slot-a' }] };
+    const removed = { ...route, id: 'remove' };
+    const added = { ...pinned, id: 'new' };
+    const elsewhere = { ...route, id: 'added-in-another-window' };
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [route, removed, elsewhere] });
+    const saved = writeModelGroupsConfig({ routes: [], sourceRoutes: [added, pinned] }, [], [
+      { id: removed.id, change: 'remove' },
+      { id: pinned.id, change: 'members' },
+      { id: added.id, change: 'members' },
+    ]);
+    expect(saved.sourceRoutes).toEqual([pinned, elsewhere, added]);
   });
 
   it('keeps the exceptions of an automatic provider route on disk', () => {
@@ -457,5 +482,27 @@ describe('model groups store', () => {
     await expect(runtime.refreshAutoModelGroupRoutes({ requireLocalCatalog: true })).rejects.toThrow('MODEL_GROUP_LOCAL_CATALOG_UNAVAILABLE');
     await settle();
     expect(remoteViews).toHaveBeenCalledTimes(3);
+  });
+
+  it('persists, preserves via keep, normalizes, and clears autoName overrides', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-model-groups-autoname-'));
+    paths.file = path.join(dir, 'model-groups.json');
+    try {
+      const saved = writeModelGroupsConfig(normalizeModelGroupsConfig({
+        routes: [ROUTE],
+        autoName: { 'auto:openai': '  主力 OpenAI  ', 'manual:bad': 'ignored', 'auto:empty': '   ' },
+      }));
+      expect(saved.autoName).toEqual({ 'auto:openai': '主力 OpenAI' });
+      expect(readModelGroupsConfig().autoName).toEqual({ 'auto:openai': '主力 OpenAI' });
+
+      const kept = writeModelGroupsConfig({ routes: [ROUTE] }, ['autoName']);
+      expect(kept.autoName).toEqual({ 'auto:openai': '主力 OpenAI' });
+
+      const cleared = writeModelGroupsConfig({ routes: [ROUTE], autoName: {} });
+      expect(cleared.autoName).toBeUndefined();
+      expect(readModelGroupsConfig().autoName).toBeUndefined();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -51,6 +51,7 @@ import { optionalNullableString, requireString, throwIpcError } from '../utils/i
 import { createRepoAccountResolver } from './repoAccountResolver.js';
 import { registerGithubSetupIpc } from './githubSetupIpc.js';
 import { GitContextService } from './GitContextService.js';
+import { createGitWatchHandlers } from './watchIpc.js';
 import {
   findLiveLinkedWorktreeLive,
   getSessionGitTelemetryCandidateLive,
@@ -74,6 +75,7 @@ import {
   listPrRefs,
   managePrRefs,
   setPrRefsChangedListener,
+  type SessionPrRef,
 } from './prRefsStore.js';
 import {
   createPrStatusBroadcastGate,
@@ -620,15 +622,9 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     }
   });
 
-  ipcMain.handle(GIT_CONTEXT_INVOKE.WATCH, async (_e, workdir: unknown) => {
-    const dir = requireString(workdir, 'workdir');
-    await gitContextService!.watch(dir);
-  });
-
-  ipcMain.handle(GIT_CONTEXT_INVOKE.UNWATCH, async (_e, workdir: unknown) => {
-    const dir = requireString(workdir, 'workdir');
-    await gitContextService!.unwatch(dir);
-  });
+  const watchHandlers = createGitWatchHandlers(gitContextService);
+  ipcMain.handle(GIT_CONTEXT_INVOKE.WATCH, watchHandlers.watch);
+  ipcMain.handle(GIT_CONTEXT_INVOKE.UNWATCH, watchHandlers.unwatch);
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.PR_REFS_LIST, async (_e, sessionId: unknown) => {
     const sid = requireString(sessionId, 'sessionId');
@@ -775,6 +771,21 @@ export async function readSessionPrStatuses(
   const refs = (await listPrRefs(sessionId)).slice(0, limit);
   if (refs.length === 0) return [];
   return prStatusService.getStatuses(refs);
+}
+
+export async function readCachedSessionPrStatuses(
+  sessionId: string,
+  limit = 2,
+): Promise<Array<{ ref: SessionPrRef; status?: PrStatusResult }>> {
+  const refs = (await listPrRefs(sessionId)).slice(0, limit);
+  if (refs.length === 0) return [];
+  if (!prStatusService) return refs.map((ref) => ({ ref }));
+  const entries = await prStatusService.getCachedOrWarmStatuses(refs);
+  return refs.map((ref, index) => {
+    const entry = entries[index];
+    void entry?.warmed?.catch(() => undefined);
+    return entry?.status ? { ref, status: entry.status } : { ref };
+  });
 }
 
 export async function readSessionPrStatus(

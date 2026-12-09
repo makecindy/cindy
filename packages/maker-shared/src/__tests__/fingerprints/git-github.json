@@ -13,5 +13,8 @@
   "git-context:github-star:add": "843bfa68cc9a4c6c",
   "git-context:github-star:check": "10f2212162627cd3",
   "git-context:mr-status": "e34a00f1c40e2c7f",
-  "git-context:pr-status": "d5861f9cc379bfea"
+  "git-context:pr-refs:manage": "b3220e88639e55e7",
+  "git-context:pr-status": "d5861f9cc379bfea",
+  "git-context:unwatch": "c93ffaaaca0f8626",
+  "git-context:watch": "4a02c2545a924edd"
 }

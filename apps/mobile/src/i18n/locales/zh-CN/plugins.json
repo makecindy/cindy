@@ -325,6 +325,9 @@
       "routineEvents": "自动化事件",
       "mcpUi": "可在对话中显示交互页面",
       "mcpUiDomains": "页面可连接域名：{{domains}}",
+      "pageBrowserFeatures": "{{page}}：{{features}}",
+      "pageWorker": "后台线程",
+      "pageWasm": "WASM",
       "uiPageAccess": "页面：{{pages}}\n页面可连接域名：{{domains}}\n页面可调用工具：{{tools}}",
       "nodeSecretCount": "本机 Node 程序可获得 {{count}} 个已保存凭证",
       "nodeSecretOne": "本机 Node 程序可获得 1 个已保存凭证"

@@ -566,6 +566,19 @@ describe('GhostInstallConsentHost', () => {
     expect(details?.open).toBe(true);
   });
 
+  it('keeps retained page addresses inside the expanded permissions on update', () => {
+    const view = render(<GhostInstallConsentContent facts={{ kind: 'update', ghostId: 'board', name: 'Board',
+      version: '2', previousVersion: '1', added: [], removed: [], unchangedCount: 1, builtinOauthClientChanged: false,
+      unchangedPageBrowserFeatures: [{ uri: 'ui://filter', features: ['worker'] }, { uri: 'ui://report', features: ['worker', 'wasm'] }],
+    }} />);
+    expect(view.container.textContent).toContain('settings.ghosts.perm.pageBrowserFeatureSummary');
+    expect(view.container.textContent).not.toContain('ui://');
+    openFullPermissions();
+    expect(view.container.textContent).toContain('ui://filter');
+    expect(view.container.textContent).toContain('ui://report');
+    expect(screen.getByText('settings.ghosts.perm.pageBrowserFeatureDetail').closest('details')?.open).toBe(false);
+  });
+
   it.each(['install', 'update'] as const)('keeps every permission available for %s consent', (kind) => {
     const permissions = (group: string) => Array.from({ length: 6 }, (_, index) => ({
       key: `${group}-${index}`,

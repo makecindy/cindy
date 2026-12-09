@@ -174,8 +174,9 @@ export interface AgentFacingTextSource {
 }
 
 export interface AgentSendToSessionHint {
-  agentKind: 'claude-code' | 'codex' | 'pi';
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   supportsRemote: boolean;
+  initiatorSessionId?: string;
 }
 
 export interface AgentSessionReadHint {
@@ -190,10 +191,14 @@ export function resolveAgentSendToSessionHint(options: {
   remoteHostId?: string | null;
   reviewMode?: boolean;
   supportsRemote?: boolean;
+  hasHelperMcp?: boolean;
+  hasSendToSession?: boolean;
 }): AgentSendToSessionHint | undefined {
   if (options.reviewMode === true) return undefined;
   const agentKind = options.agentKind === 'cc' ? 'claude-code' : options.agentKind;
-  if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi') {
+  if (agentKind === 'acp') {
+    if (options.hasHelperMcp !== true || options.hasSendToSession !== true) return undefined;
+  } else if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi') {
     return undefined;
   }
   if (options.remoteHostId && agentKind !== 'pi') return undefined;
@@ -1193,4 +1198,36 @@ export function insertUnsentInputs<T>(
     else result.splice(nextTurn, 0, row);
   }
   return result;
+}
+
+export type AgentInputTailRecoveryAction = 'retry' | 'continue' | 'dismiss';
+
+export interface AgentInputTailRecovery {
+  id: string;
+  action: AgentInputTailRecoveryAction;
+  targetClientId?: string;
+}
+
+const TAIL_RECOVERY_ID_MAX_CHARS = 128;
+
+function readTailRecoveryId(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 && value.length <= TAIL_RECOVERY_ID_MAX_CHARS && value.trim() === value
+    ? value : undefined;
+}
+
+export function readAgentInputTailRecovery(value: unknown): AgentInputTailRecovery | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  const id = readTailRecoveryId(record.id);
+  const action = record.action;
+  if (!id || (action !== 'retry' && action !== 'continue' && action !== 'dismiss')) return null;
+  const targetClientId = typeof record.targetClientId === 'string' && record.targetClientId.length > 0
+    ? record.targetClientId : undefined;
+  if (action === 'retry' && !targetClientId) return null;
+  return { id, action, ...(action === 'retry' ? { targetClientId } : {}) };
+}
+
+export function readExpectedTailRecoveryId(opts: unknown): string | null | undefined {
+  if (!opts || typeof opts !== 'object' || !Object.hasOwn(opts, 'expectedTailRecoveryId')) return undefined;
+  return readTailRecoveryId((opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId) ?? null;
 }

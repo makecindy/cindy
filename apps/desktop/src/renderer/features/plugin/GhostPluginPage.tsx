@@ -65,6 +65,7 @@ import {
 } from '@/features/cc-agent/pendingPluginSuggestion';
 import { readPluginRecommendationSnapshot } from '@/features/cc-agent/pluginHomeSuggestions';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { openNewTaskLocalDialogue } from '@/features/cc-agent/lib/newTaskEntry';
 import { CINDY_PLUGIN_CREATOR_NAME } from '../../../shared/cindyBuiltInSkills';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../shared/agentKindConversion';
 import { isSlashCommandUnavailable, loadAllCommands } from '@/lib/slashCommands';
@@ -74,7 +75,7 @@ import {
   saveDraft as saveComposerDraft,
   clearComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
-import { getDraft as getWorkspaceDraft, resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
+import { getDraft as getWorkspaceDraft } from '@/state/newMakerDraft';
 import { ghostInstallErrorKey } from '@/cindy-brain/installErrorKey';
 import { pickAndUpdateGhost } from '@/cindy-brain/installFlow';
 import { importCindyFile } from '@/cindy-brain/importCindyFile';
@@ -183,6 +184,7 @@ import {
   publicPublisherFilter,
   marketReviewTargetsInstalledGhost,
   pluginPresentationAuthor,
+  isOrganizationAdoptedPlugin,
   pluginPresentationOrigin,
   pluginUpdateForInstalledVersion,
   type PluginPresentationOrigin,
@@ -885,6 +887,7 @@ function LocalPluginCatalogSource({
           return {
             ...listItem,
             origin: marketItem ? pluginPresentationOrigin(marketItem) : listItem.origin,
+            organizationAdopted: marketItem ? isOrganizationAdoptedPlugin(marketItem) : listItem.organizationAdopted === true,
             publisherKind: recordedPublisher ?? listItem.publisherKind,
             marketItem,
             author: presentation
@@ -1371,8 +1374,7 @@ function LocalPluginCatalogSource({
       attachments: [],
       focusAtEnd: true,
     });
-    resetDraftWorkspaceTargets();
-    navigate('/cc-agent/new');
+    openNewTaskLocalDialogue(navigate);
   }, [navigate, t]);
 
   const openGhostConfiguration = useCallback((id: string) => {
@@ -1426,8 +1428,7 @@ function LocalPluginCatalogSource({
         ...(ghost.manifest.command ? { pendingGhostId: installedGhostStoragePart(ghost) } : {}),
         focusAtEnd: existing?.focusAtEnd === true,
       });
-      resetDraftWorkspaceTargets();
-      navigate('/cc-agent/new');
+      openNewTaskLocalDialogue(navigate);
     },
     [confirm, ghosts, navigate, openGhostConfiguration, t],
   );
@@ -2555,7 +2556,7 @@ function MarketRecommendationFace({
       {layer ? <div className="plugin-recommendation-content min-w-0 flex-1">
         <div className="plugin-catalog-name-group flex min-w-0 items-center gap-2">
           <p className={cn('plugin-catalog-name font-medium text-[var(--text-primary)]', featured ? 'text-20' : 'text-15')} title={item.name}>{item.name}</p>
-          <PluginPublisherBadge origin={origin} kind={item.publisherKind}
+          <PluginPublisherBadge origin={origin} kind={item.publisherKind} organizationAdopted={isOrganizationAdoptedPlugin(item)}
             sourceLabel={origin === 'public' && publisherFilter === null ? t('mcpApps.source.market') : undefined} />
         </div>
         {layer === 'current' ? <div className="sr-only">{metadata}</div> : null}
@@ -2642,7 +2643,7 @@ export function MarketPluginCard({
   };
   const publisherFilter = publicPublisherFilter(item);
   const showOrigin = publisherFilter === null;
-  const sourceMark = <PluginPublisherBadge origin={origin} kind={item.publisherKind}
+  const sourceMark = <PluginPublisherBadge origin={origin} kind={item.publisherKind} organizationAdopted={isOrganizationAdoptedPlugin(item)}
     sourceLabel={origin === 'public' && showOrigin ? t('mcpApps.source.market') : undefined} />;
   const metadata = <>
     {showOrigin && origin !== 'public' ? <span className="shrink-0">{t(`settings.ghosts.page.origin.${origin}`)}</span> : null}
@@ -3015,7 +3016,8 @@ export function GhostPluginCard({
             ) : null}
           </span>
           <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2">
-            <PluginPublisherBadge origin={origin} kind={publisherKind} sourceLabel={sourceMarkLabel} />
+            <PluginPublisherBadge origin={origin} kind={publisherKind} sourceLabel={sourceMarkLabel}
+              organizationAdopted={marketItem ? isOrganizationAdoptedPlugin(marketItem) : item.organizationAdopted === true} />
             {marketItem ? (
               <span className="plugin-installed-narrow-metrics hidden text-12 text-[var(--text-tertiary)]">
                 <PluginSharedUsage detail={marketItem} variant="list" leadingSeparator={false} />

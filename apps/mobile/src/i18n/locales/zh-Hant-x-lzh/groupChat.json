@@ -93,7 +93,14 @@
     "placeholderPlanProposed": "欲易人或改步驟，直言之…",
     "placeholderPlanWaiting": "欲令{{name}}改之，直言之…",
     "placeholderPlanRunning": "所言將轉告方行事之{{name}}…",
-    "send": "遣"
+    "send": "遣",
+    "topicPlaceholder": "開新題…",
+    "titlePlaceholder": "擬題名（可省）",
+    "addTitle": "加題名",
+    "removeTitle": "去題名",
+    "managersOnlyTopicNotice": "今唯群主與管事可開新題，君可入舊題共議。",
+    "newTopic": "新啟一題",
+    "closeNewTopic": "斂此撰框"
   },
   "timeline": {
     "newMessages_one": "新訊 {{count}} 則",
@@ -142,6 +149,16 @@
         "summary": "{{name}}逾候未始處理，此請已終。",
         "advice": "請帶入該同伴之成員察其機上 Cindy 是否運行、網路是否連線。",
         "details": "待 Cindy 與網路復常，請重遣訊。"
+      }
+    },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "請發此訊者於群設中察己所擇之機。",
+        "details": "請發此訊者於群設中察己所擇之機，於其「新建任務」擇可用模型或智能路由，另啟話題再試。"
+      },
+      "unknown": {
+        "advice": "請察應答者為何人。",
+        "details": "請察應答者為何人，俟其模型可用，再遣此訊。"
       }
     },
     "runtimeFailure": {
@@ -203,15 +220,15 @@
     },
     "runtimeFailureSetupHint": "如須調模型或設定，請於同伴所屬之機上為之。",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具呼叫未執行：群內授權已失效或不允許此操作。請由該夥伴的所屬成員在目前群組重新發起。",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "暫時無法核驗 {{name}} 的群聊授權，這次工具呼叫未執行。請在連線恢復後重試。",
-      "ATTACHMENTS_UNAVAILABLE": "部分附件未交給 {{name}}（下載失敗或數量限制）。請重新傳送這次需要的附件。",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下載失敗，未能交給 {{name}}。請重新傳送需要的附件。",
-      "ATTACHMENTS_LIMIT_REACHED": "本輪附件數量超過上限，部分附件未能交給 {{name}}。請分批傳送需要的附件。",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下載失敗，另一些超出本輪數量上限，未能交給 {{name}}。請分批重新傳送需要的附件。",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，連君之 Cindy，而後 Cindy 可代君行事（君之電腦今無在線之 Cindy）。",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，請擇本群執行之機，既擇即續此事。",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 於本群所擇之機已離線。",
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 未能行此舉，群中授權已逾或未許。\n請由攜該同伴之成員於群中重發。",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "暫未能核驗 {{name}} 之群議授權，此舉未行。\n俟連線復常後再試。",
+      "ATTACHMENTS_UNAVAILABLE": "部分附件未能遞予 {{name}}，或因取之未成，或因逾額。\n請重發此番所需之附件。",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件取之未成，未能遞予 {{name}}。\n請重發所需之附件。",
+      "ATTACHMENTS_LIMIT_REACHED": "本輪附件逾限，部分未能遞予 {{name}}。\n請分批遣之。",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件取之未成，餘者逾限，未能遞予 {{name}}。\n請分批重發所需之附件。",
+      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 之機今無在線之 Cindy，暫未能代君行事。\n請啟機上 Cindy 並連之，而後重試。",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 尚未擇定本群執行之機。\n先擇一機，既擇即自續此事。",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 為本群所擇之機已離線。\n請先確其機上 Cindy 已在線，或改擇他機。",
       "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以唯讀觀專案，此番無以回應。請其所屬之人於本群改用其機上之 Codex、Claude Code 或 Pi 模型。"
     }
   },
@@ -360,7 +377,17 @@
       "noneHint": "止本群一切系統告知，未讀之訊仍存。",
       "saving": "方存…",
       "saveFailed": "告知之設未能存，請再試。"
-    }
+    },
+    "topicModeSection": "話題之制",
+    "topicMode": "話題之制",
+    "topicModeHint": "既啟，群首以新題陳列，諸議各歸其題，不復同步至群首。",
+    "topicModeSwitchTitle": "欲啟話題之制乎？",
+    "topicModeSwitchMessage": "今同伴自答設於「諸同伴皆答」。為免喧擾，啟話題之制時將並改作「唯被 @ 者答」。",
+    "topicModeSwitchConfirm": "啟話題之制",
+    "topicPostPermission": "孰可開新題",
+    "topicPostPermissionAll": "諸成員皆可",
+    "topicPostPermissionManagers": "唯群主與管事",
+    "replyModeTopicAllNote": "話題之制下，自答唯行於群首新題；題內對答須 @ 或引述該同伴。"
   },
   "errors": {
     "memberLimit": "一群議須同伴 2–6 位",
@@ -390,7 +417,11 @@
     "allHumansMentionForbidden": "惟群主與管事可 @所有人。",
     "turnAlreadyStarted": "此同伴已啟，不可略過",
     "stopOwnershipUnknown": "部分工作未能停止：無從確認由誰發起",
-    "nothingToStop": "目前無可停止之工作"
+    "nothingToStop": "目前無可停止之工作",
+    "topicPostForbidden": "今唯群主與管事可開新題。",
+    "threadShareForbidden": "話題之制下不可同步回覆至群首。",
+    "topicRootDeleted": "原題已刪，不可續議。",
+    "messageDeleteForbidden": "君無權刪此言。"
   },
   "followUp": {
     "next": "分職 · 次步",
@@ -512,7 +543,14 @@
       "card": "箋卡"
     },
     "selectText": "擇文",
-    "repliedToTopic": "復話題"
+    "repliedToTopic": "復話題",
+    "rootDeletedReadOnly": "原題已刪，今唯可閱舊議。",
+    "deleteMessage": "刪此言",
+    "deleteMessageTitle": "欲刪此言乎？",
+    "deleteMessageBody": "既刪不可復，群中諸人皆不復見。",
+    "deleteTopicTitle": "欲刪此題乎？",
+    "deleteTopicMessage": "原題既刪不可復，舊議唯留唯讀。",
+    "deleteMessageConfirm": "刪除"
   },
   "mask": {
     "toolAccess": "工具之權柄",
@@ -769,5 +807,10 @@
     "many_other": "{{count}} 語未復",
     "inlineMany": "{{names}} 等 {{count}} 伴未克作復",
     "dismissAll": "盡釋"
+  },
+  "topicCard": {
+    "replyTopic": "續議此題",
+    "expand": "展閱",
+    "collapse": "收卷"
   }
 }

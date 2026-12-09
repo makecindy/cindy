@@ -15,7 +15,7 @@ import {
 } from '@/session/newSession';
 
 import { createInitialNewSessionDraft, patchNewSessionDraft, restoreNewSessionDraft } from '@/session/newSessionForm';
-import { INITIAL_WORKSPACE_WAIT_MS, useNewSessionStashedDraft, useNewSessionWorkspacePreferences, useNewSessionWorkspaceActions, useNewSessionInitialWorkspace, useRegisteredProjects } from '@/session/useNewSessionWorkspace';
+import { INITIAL_WORKSPACE_WAIT_MS, useNewSessionStashedDraft, useStableNewSessionDefaultDeviceOptions, useNewSessionWorkspacePreferences, useNewSessionWorkspaceActions, useNewSessionInitialWorkspace, useRegisteredProjects } from '@/session/useNewSessionWorkspace';
 import { readNewSessionPreferences, saveNewSessionPreferences } from '@/session/newSessionPreferenceStore';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import type { RemoteSerializedAttachment, RemoteSession } from '@/session/types';
@@ -63,7 +63,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
       attachments: [], deviceId: 'a', deviceName: 'A', notice: null, collabDraft: options.collabDraft ?? null,
     } : null),
     onRestoreCollab: vi.fn(),
-    loadBrowsePath: vi.fn(async () => {}), setDevicePickerOpen: vi.fn(),
+    loadBrowsePath: vi.fn(async () => {}), devicePickerOpen: false,
     setAttachments: vi.fn(), setAttachmentError: vi.fn(), setBrowseOpen: vi.fn(),
     setBrowseError: vi.fn(), setShowHiddenDirectories: vi.fn(), setWorkspacePickerOpen: vi.fn(),
   };
@@ -804,5 +804,188 @@ describe('new task page reads the host project catalog', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([
+    { entry: 'with route options', hasRoute: true, choosesDevice: false, expectedAfterClose: 'mbp' },
+    { entry: 'without route options', hasRoute: false, choosesDevice: false, expectedAfterClose: 'mbp' },
+    { entry: 'without route options and with a manual choice', hasRoute: false, choosesDevice: true, expectedAfterClose: 'other' },
+  ])('keeps the device picker and selection stable as devices appear $entry', async ({ hasRoute, choosesDevice, expectedAfterClose }) => {
+    vi.mocked(readNewSessionPreferences).mockResolvedValue({
+      workspaceKind: 'project',
+      device: { deviceId: 'studio', name: 'Mac Studio' },
+      agentKind: null,
+      permissionModeByAgent: {},
+      workingDirByDevice: {},
+      workspaceKindByDevice: {},
+      remoteAgentByDevice: {},
+    });
+    const initialOptions = [{ deviceId: 'mbp', name: 'MBP' }, { deviceId: 'other', name: 'Other' }];
+    const routeOptions = hasRoute ? initialOptions : [];
+    const routeDevice = routeOptions[0];
+    let current!: { selectedDeviceId: string; devicePickerOpen: boolean; openPicker(): void; closePicker(deviceId?: string): void };
+
+    function Harness({ options }: { options: Array<{ deviceId: string; name: string }> }) {
+      const [selectedDeviceId, setSelectedDeviceId] = useState(routeDevice?.deviceId ?? '');
+      const [, setSelectedDeviceName] = useState(routeDevice?.name ?? '');
+      const [devicePickerOpen, setDevicePickerOpen] = useState(false);
+      const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(null);
+      const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(false);
+      const [, setDraft] = useState(DEFAULT_NEW_SESSION_DRAFT);
+      const appliedDefaultDeviceKeyRef = useRef<string | null>(null);
+      const userTouchedDeviceRef = useRef(false);
+      const userTouchedWorkspaceRef = useRef(false);
+      const workingDirPreferenceOverridesRef = useRef<Record<string, string>>({});
+      const workspaceKindPreferenceOverridesRef = useRef<Record<string, NewSessionWorkspaceKind>>({});
+      const defaultDeviceOptions = useStableNewSessionDefaultDeviceOptions({
+        routeDeviceOptions: routeOptions,
+        deviceOptions: options,
+        newSessionPreferencesLoaded,
+        scopeKey: `self|${routeDevice?.deviceId ?? ''}`,
+      });
+      const preferredDefaultDevice = useMemo(() => pickNewSessionDefaultDevice({
+        deviceOptions: defaultDeviceOptions,
+        preferredDeviceId: newSessionPreferences?.device?.deviceId,
+        routeDevice,
+        routeDeviceExplicit: false,
+      }), [defaultDeviceOptions, newSessionPreferences?.device?.deviceId]);
+      useNewSessionWorkspacePreferences({
+        selectedDeviceId,
+        newSessionPreferences,
+        setNewSessionPreferences,
+        newSessionPreferencesLoaded,
+        setNewSessionPreferencesLoaded,
+        workingDirPreferenceOverridesRef,
+        workspaceKindPreferenceOverridesRef,
+        initialWorkingDir: null,
+        userTouchedWorkspaceRef,
+        setDraft,
+        userTouchedDeviceRef,
+        routeDeviceId: routeDevice?.deviceId ?? '',
+        routeDeviceName: routeDevice?.name ?? '',
+        routeDeviceExplicit: false,
+        appliedDefaultDeviceKeyRef,
+        preferredDefaultDevice,
+        setSelectedDeviceId,
+        setSelectedDeviceName,
+        devicePickerOpen,
+      });
+      current = {
+        selectedDeviceId,
+        devicePickerOpen,
+        openPicker: () => setDevicePickerOpen(true),
+        closePicker: (deviceId) => {
+          if (deviceId) {
+            userTouchedDeviceRef.current = true;
+            setSelectedDeviceId(deviceId);
+          }
+          setDevicePickerOpen(false);
+        },
+      };
+      return null;
+    }
+
+    root = createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(Harness, { options: initialOptions })); });
+    expect(current.selectedDeviceId).toBe('mbp');
+    act(() => current.openPicker());
+    expect(current.devicePickerOpen).toBe(true);
+
+    const liveOptions = [...initialOptions, { deviceId: 'studio', name: 'Mac Studio' }];
+    await act(async () => { root!.render(createElement(Harness, { options: liveOptions })); });
+    expect(current.devicePickerOpen).toBe(true);
+    expect(current.selectedDeviceId).toBe('mbp');
+
+    act(() => current.closePicker(choosesDevice ? 'other' : undefined));
+    expect(current.devicePickerOpen).toBe(false);
+    expect(current.selectedDeviceId).toBe(expectedAfterClose);
+  });
+
+  it('defers first live default while picker is open from an empty list and freezes after first non-empty arrival', async () => {
+    vi.mocked(readNewSessionPreferences).mockResolvedValue({
+      workspaceKind: 'project',
+      device: { deviceId: 'studio', name: 'Mac Studio' },
+      agentKind: null,
+      permissionModeByAgent: {},
+      workingDirByDevice: {},
+      workspaceKindByDevice: {},
+      remoteAgentByDevice: {},
+    });
+    let current!: { selectedDeviceId: string; devicePickerOpen: boolean; openPicker(): void; closePicker(): void };
+
+    function Harness({ options }: { options: Array<{ deviceId: string; name: string }> }) {
+      const [selectedDeviceId, setSelectedDeviceId] = useState('');
+      const [, setSelectedDeviceName] = useState('');
+      const [devicePickerOpen, setDevicePickerOpen] = useState(false);
+      const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(null);
+      const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(false);
+      const [, setDraft] = useState(DEFAULT_NEW_SESSION_DRAFT);
+      const appliedDefaultDeviceKeyRef = useRef<string | null>(null);
+      const userTouchedDeviceRef = useRef(false);
+      const userTouchedWorkspaceRef = useRef(false);
+      const workingDirPreferenceOverridesRef = useRef<Record<string, string>>({});
+      const workspaceKindPreferenceOverridesRef = useRef<Record<string, NewSessionWorkspaceKind>>({});
+      const defaultDeviceOptions = useStableNewSessionDefaultDeviceOptions({
+        routeDeviceOptions: [],
+        deviceOptions: options,
+        newSessionPreferencesLoaded,
+        scopeKey: 'self|',
+      });
+      const preferredDefaultDevice = useMemo(() => pickNewSessionDefaultDevice({
+        deviceOptions: defaultDeviceOptions,
+        preferredDeviceId: newSessionPreferences?.device?.deviceId,
+        routeDevice: null,
+        routeDeviceExplicit: false,
+      }), [defaultDeviceOptions, newSessionPreferences?.device?.deviceId]);
+      useNewSessionWorkspacePreferences({
+        selectedDeviceId,
+        newSessionPreferences,
+        setNewSessionPreferences,
+        newSessionPreferencesLoaded,
+        setNewSessionPreferencesLoaded,
+        workingDirPreferenceOverridesRef,
+        workspaceKindPreferenceOverridesRef,
+        initialWorkingDir: null,
+        userTouchedWorkspaceRef,
+        setDraft,
+        userTouchedDeviceRef,
+        routeDeviceId: '',
+        routeDeviceName: '',
+        routeDeviceExplicit: false,
+        appliedDefaultDeviceKeyRef,
+        preferredDefaultDevice,
+        setSelectedDeviceId,
+        setSelectedDeviceName,
+        devicePickerOpen,
+      });
+      current = {
+        selectedDeviceId,
+        devicePickerOpen,
+        openPicker: () => setDevicePickerOpen(true),
+        closePicker: () => setDevicePickerOpen(false),
+      };
+      return null;
+    }
+
+    root = createRoot(document.createElement('div'));
+    await act(async () => { root!.render(createElement(Harness, { options: [] })); });
+    expect(current.selectedDeviceId).toBe('');
+    act(() => current.openPicker());
+    expect(current.devicePickerOpen).toBe(true);
+
+    await act(async () => { root!.render(createElement(Harness, { options: [{ deviceId: 'mbp', name: 'MBP' }] })); });
+    expect(current.devicePickerOpen).toBe(true);
+    expect(current.selectedDeviceId).toBe('');
+
+    act(() => current.closePicker());
+    expect(current.devicePickerOpen).toBe(false);
+    expect(current.selectedDeviceId).toBe('mbp');
+
+    await act(async () => {
+      root!.render(createElement(Harness, {
+        options: [{ deviceId: 'mbp', name: 'MBP' }, { deviceId: 'studio', name: 'Mac Studio' }],
+      }));
+    });
+    expect(current.selectedDeviceId).toBe('mbp');
   });
 });

@@ -1,3 +1,6 @@
+import { readImTaskDefaultsSnapshot } from '../../../desktop/src/shared/imTaskDefaultsCore.js';
+import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { IM_BINDING_CHANGED, IM_BINDING_LIST, IM_BINDING_RESOLVE, IM_BINDING_REVOKE } from '../../../desktop/src/shared/imClientControl.js';
 import { createHostImBindingReads, IM_BINDINGS_RESULT_FIELDS, imBindingsIpcBindings, type ImBindingsDeps } from '../ipc-bindings/im-bindings.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
@@ -17,6 +20,39 @@ function imBindingReadsFor(ctx: HostAssemblyContext): HostImBindingReads | undef
     reads.set(ctx, existing);
   }
   return existing;
+}
+
+export function createImTaskDefaultsReader(ports: {
+  owner(): HostIpcOwnerStamp | null;
+  holdGeneration(): number;
+  assertCurrent(): void;
+  read(signal: AbortSignal, register: (check: () => void) => void): Promise<unknown> | undefined;
+}) {
+  return async (register?: (check: () => void) => void) => {
+    ports.assertCurrent();
+    const owner = ports.owner();
+    const hold = ports.holdGeneration();
+    if (!owner?.dataOwnerId) return;
+    const check = () => {
+      ports.assertCurrent();
+      if (!matchesHostIpcOwnerStamp(ports.owner(), owner) || hold !== ports.holdGeneration())
+        throwIpcError('PRECONDITION_FAILED', 'IM task defaults changed');
+    };
+    register?.(check);
+    const timeout = AbortSignal.timeout(2500);
+    const timedOut = Promise.withResolvers<never>();
+    const expire = () => timedOut.reject(timeout.reason);
+    timeout.addEventListener('abort', expire, { once: true });
+    try {
+      const snapshot = await Promise.race([ports.read(timeout, guard => register?.(guard)), timedOut.promise]);
+      check();
+      if (snapshot == null) return;
+      return readImTaskDefaultsSnapshot(snapshot, owner)?.prefs
+        ?? throwIpcError('PRECONDITION_FAILED', 'IM task defaults are no longer current');
+    } finally {
+      timeout.removeEventListener('abort', expire);
+    }
+  };
 }
 
 declare module './family-ports.js' {

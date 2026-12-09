@@ -1,4 +1,5 @@
 import type { HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { isPluginGroupProviderId } from '../../../desktop/src/shared/pluginGroupIdentity.js';
 import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
 import {
@@ -12,7 +13,7 @@ import {
   readProviderGroupSessionGroup,
   remoteGroupMemberKey,
   type ProviderGroupMemberLocator,
-  type ProviderGroupSessionRow,
+  type ProviderGroupSessionRouteRow,
 } from '../../../desktop/src/main/provider-group/sessionGroupCore.js';
 import type { ProviderGroupConfig, ProviderGroupLocalCommand, ProviderGroupView } from '../../../desktop/src/shared/providerGroup.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -49,11 +50,11 @@ export const PROVIDER_GROUP_REPLY_SCOPE: HostReplyScopeClaim = {
 export interface ProviderGroupHostReadDeps {
   groups: HostProviderGroupStore;
   readProviderGroupBinding(sessionId: string): { providerId: string; memberKey: string; groupDeviceId?: string | null } | null;
-  readSessionRow(sessionId: string): Promise<ProviderGroupSessionRow | null>;
+  readSessionRow(sessionId: string): Promise<ProviderGroupSessionRouteRow | null>;
   listProviderViews(): Promise<ProviderView[]>;
   localDeviceId(): string | null;
   ownerKey(): string;
-  runtime: Pick<HostProviderGroupRuntime, 'router' | 'directory' | 'remoteClient' | 'receivedShareState' | 'captureRemoteAccess'>;
+  runtime: Pick<HostProviderGroupRuntime, 'router' | 'directory' | 'remoteClient' | 'receivedShareState' | 'readsSharedComputers' | 'captureRemoteAccess'>;
 }
 
 function unsupported(): never {
@@ -79,6 +80,7 @@ export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps)
     if (hasShareMember(view.config)) refuseShareMembers(runtime.receivedShareState());
     return view;
   };
+  const refuseUnreachableShares = (view: ProviderGroupView) => runtime.readsSharedComputers ? view : refuseShares(view);
   const locator: ProviderGroupMemberLocator = {
     async resolveImplicitProvider(agentKind: AgentKind, model: string, agentDeviceId?: string) {
       if (agentDeviceId) return null;
@@ -94,13 +96,13 @@ export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps)
     router: {
       ...runtime.router,
       view: async (providerId, options) => {
-        if (hasShareMember(groups.readProviderGroup(providerId))) refuseShareMembers(runtime.receivedShareState());
-        return refuseShares(await runtime.router.view(providerId, options));
+        if (!runtime.readsSharedComputers && hasShareMember(groups.readProviderGroup(providerId))) refuseShareMembers(runtime.receivedShareState());
+        return refuseUnreachableShares(await runtime.router.view(providerId, options));
       },
     },
     directory: {
       ...runtime.directory,
-      listCandidates: () => refuseShareMembers(runtime.receivedShareState()),
+      listCandidates: runtime.readsSharedComputers ? runtime.directory.listCandidates : () => refuseShareMembers(runtime.receivedShareState()),
     },
     readGroup: groups.readProviderGroup,
     writeGroup: unsupported,
@@ -117,7 +119,10 @@ export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps)
         ? { memberKeyOf: (providerId, row) => remoteGroupMemberKey(locator, groupDeviceId, providerId, row) }
         : { memberKeyOf: (providerId, row) => localGroupMemberKey(locator, providerId, row) },
     }, sessionId),
-    rebalanceSuggestion: async () => null,
+    rebalanceSuggestion: async sessionId => {
+      if (isPluginGroupProviderId(deps.readProviderGroupBinding(sessionId)?.providerId)) return unsupported();
+      return null;
+    },
     rebalanceDecision: unsupported,
     rebalancePreference: unsupported,
     changed: unsupported,
