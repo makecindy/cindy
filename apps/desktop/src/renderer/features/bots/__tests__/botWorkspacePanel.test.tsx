@@ -782,6 +782,13 @@ describe('BotSidebarNestedTasks', () => {
     const rows = screen.getAllByTestId('bot-nested-task-row');
     expect(rows.map((el) => el.getAttribute('data-task-status'))).toEqual(['pending', 'pending', 'running']);
 
+    fireEvent.contextMenu(rows[0], { clientX: 160, clientY: 120 });
+    const menu = screen.getByRole('menu');
+    expect(document.body.contains(menu)).toBe(true);
+    expect(container.contains(menu)).toBe(false);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+
     fireEvent.click(screen.getByText('Continue reviewing the draft'));
     expect(h.navigate).not.toHaveBeenCalled();
     expect(h.openBotGlanceTab).toHaveBeenCalledWith(

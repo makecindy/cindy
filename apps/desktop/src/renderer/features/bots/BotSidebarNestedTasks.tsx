@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type MouseEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, Users } from 'lucide-react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -171,7 +172,7 @@ function NestedTaskContextMenu({
   const itemClass =
     'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-12 text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:bg-[var(--surface-hover)] focus-visible:outline-none disabled:opacity-40';
 
-  return (
+  return createPortal(
     <div
       role="menu"
       data-testid="bot-nested-task-context-menu"
@@ -205,7 +206,8 @@ function NestedTaskContextMenu({
       >
         {t('ccAgent.sidebar.sessionMenu.delete')}
       </button>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
