@@ -9,6 +9,8 @@ import { createGhostBackgroundRefresh } from '../../cindy-brain/ghostBackgroundR
 import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
 import { readInitializedGhostUninstallRoster, uninstallGhostAndCleanup } from '../../cindy-brain/index.js';
 import { GhostManager } from '../../cindy-brain/GhostManager.js';
+import { assertConfirmedGhostUninstallOwner } from '../../cindy-brain/confirmedGhostUninstall.js';
+import { throwIpcError } from '../../utils/ipcValidate.js';
 import { RemotePluginManagement } from '../../cindy-brain/remotePluginManagement.js';
 import { createGhostInstallReceipt } from '../../cindy-brain/ghostInstallReceipt.js';
 import { runGhostSnapshotWorkerRequest } from '../../cindy-brain/ghostSnapshotWorkerProcess.js';
@@ -5420,6 +5422,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
 
       expect(runtime.uninstall).toHaveBeenCalledWith(notice.ghostId, {
         skipMarketLedger: true,
+        confirmed: { owner: { dataOwnerId: 'user-1', ownerGeneration: 1 }, physicalId: notice.ghostId,
+          approval: 'legacy-unapproved', version: '1.0.0' },
+        assertCurrent: expect.any(Function),
       });
       expect(h.ledger.installationForGhost(notice.ghostId)?.installed).toBe(false);
       expect(h.ledger.isDefaultInstallSuppressed('user-1', notice.pluginId)).toBe(false);
@@ -5502,6 +5507,88 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.service.consumeRemovalNotice()).toBeNull();
   });
 
+  it('rejects an organization removal when a replacement wins the installation lock', async () => {
+    const notice = removal();
+    const h = harness([], [notice]);
+    const dir = installRuntimeGhost(manifest(notice.ghostId), {
+      approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
+    });
+    const manifestFile = path.join(dir, 'ghost.json');
+    h.ledger.upsertInstallation(removalRecord());
+    const replacement = manifest(notice.ghostId, '2.0.0');
+    const waited = deferred();
+    const replace = deferred();
+    const replacing = withGhostInstallLock(notice.ghostId, async () => {
+      await replace.promise;
+      fs.writeFileSync(manifestFile, JSON.stringify(replacement));
+      runtime.ghosts = [{ ...runtime.ghosts[0]!, manifest: replacement,
+        approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000002' } }];
+    });
+    runtime.uninstall.mockImplementation(async () => { fs.unlinkSync(manifestFile); });
+    const entry = createGhostProductionCallbacks<{ uninstallGhostAndCleanup: typeof uninstallGhostAndCleanup }>({
+      functions: ['uninstallGhostAndCleanup'],
+    })({
+      parsePluginInstanceId, assertConfirmedGhostUninstallOwner, throwIpcError, findInstalledGhostByInstanceId,
+      readInitializedGhostUninstallRoster,
+      getGhostManager: () => ({}), availableGhostsIn: (_manager: unknown, options: { roster: InstalledGhost[] }) => options.roster,
+      withGhostInstallLock: (id: string, run: () => Promise<void>) => {
+        waited.resolve();
+        return withGhostInstallLock(id, run);
+      },
+      beginGhostMutation: () => () => {},
+      uninstallGhostAndCleanupLocked: (id: string, options: unknown, withLedger: (remove: (publish: () => void) => Promise<void>) => Promise<void>) =>
+        withLedger(async publish => { await runtime.uninstall(id, options); publish(); }),
+    });
+    const removing = vi.mocked(uninstallGhostAndCleanup).mockImplementationOnce(entry.uninstallGhostAndCleanup);
+    const snapshot = h.service.snapshot();
+    try {
+      await Promise.race([waited.promise, snapshot.then(() => { throw new Error('Removal did not reach the installation lock'); })]);
+    } finally {
+      replace.resolve();
+      await replacing;
+    }
+    await expect(snapshot).resolves.toMatchObject({ unavailableReason: null });
+    expect(runtime.uninstall).not.toHaveBeenCalled();
+    await expect(removing.mock.results.at(-1)!.value).rejects.toThrow(/PRECONDITION_FAILED.*installation changed/i);
+    expect(fs.readFileSync(manifestFile, 'utf8')).toBe(JSON.stringify(replacement));
+    expect(h.ledger.installationForGhost(notice.ghostId)?.installed).toBe(true);
+    expect(h.service.consumeRemovalNotice()).toBeNull();
+  });
+
+  it('delivers a replayed organization removal once across service rebuilds before and after consumption', async () => {
+    const notice = removal();
+    const h = harness([], [notice]);
+    const dir = installRuntimeGhost(manifest(notice.ghostId));
+    const manifestFile = path.join(dir, 'ghost.json');
+    const file = path.join(h.root, 'ledger.json');
+    h.ledger.upsertInstallation(removalRecord());
+    runtime.uninstall.mockImplementation(async () => {
+      fs.unlinkSync(manifestFile);
+      runtime.ghosts = [];
+    });
+    const rename = fs.renameSync;
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === file) throw new Error('synthetic market ledger publication failure');
+      rename(from, to);
+    });
+    try { await h.service.snapshot(); }
+    finally { spy.mockRestore(); }
+    expect(fs.existsSync(manifestFile)).toBe(false);
+    expect(fs.existsSync(path.join(h.root, 'ledger.v1.pending.json'))).toBe(true);
+    const reconstruct = () => new PluginMarketService(h.api as unknown as PluginMarketApi, new PluginMarketLedger(file));
+    const restarted = reconstruct();
+    await restarted.snapshot();
+    expect(h.ledger.installationForGhost(notice.ghostId)?.installed).toBe(false);
+    expect(runtime.uninstall).toHaveBeenCalledOnce();
+    expect(restarted.hasPendingRemovalNotice()).toBe(true);
+    expect(restarted.consumeRemovalNotice()).toEqual({ count: 1, name: 'Test Plugin' });
+    const afterConsumption = reconstruct();
+    await afterConsumption.snapshot();
+    expect(runtime.uninstall).toHaveBeenCalledOnce();
+    expect(afterConsumption.hasPendingRemovalNotice()).toBe(false);
+    expect(afterConsumption.consumeRemovalNotice()).toBeNull();
+  });
+
   it('preserves the entire manager state for an unregistered organization installation when the ledger is busy', async () => {
     const notice = removal({ namespace: 'acme' });
     const h = harness([], [notice]);
@@ -5523,7 +5610,8 @@ describe('PluginMarketService migration and defaultInstall', () => {
     }>({ functions: ['uninstallGhostAndCleanup', 'uninstallGhostAndCleanupLocked', 'readInitializedGhostUninstallRoster',
       'findGhostForInstanceId', 'isGhostAvailableForActiveSession', 'availableGhosts', 'requireGhostAvailableForActiveSession'] })({
       managerSingleton: manager, getGhostManager: () => manager, parsePluginInstanceId, withGhostInstallLock,
-      beginGhostMutation: () => () => {}, findInstalledGhostByInstanceId, getGhostRuntime: () => ({ stop }),
+      beginGhostMutation: () => () => {}, findInstalledGhostByInstanceId, assertConfirmedGhostUninstallOwner,
+      getGhostRuntime: () => ({ stop }),
     });
     vi.mocked(uninstallGhostAndCleanup).mockImplementationOnce(entry.uninstallGhostAndCleanup);
     runtime.reconcilePendingRootNamespaces.mockImplementationOnce(async () => {
@@ -5650,7 +5738,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
     h.ledger.upsertInstallation(removalRecord({ ghostId: 'helper', namespace: 'acme', manifestDigest: ghostManifestDigest(manifest('helper')) }));
     h.ledger.upsertInstallation(removalRecord({ ghostId: 'helper', namespace: null, pluginId: 'other-plugin', scope: 'public', organizationId: null }));
     await h.service.snapshot();
-    expect(runtime.uninstall).toHaveBeenCalledWith('_ns/acme/helper', { skipMarketLedger: true });
+    expect(runtime.uninstall).toHaveBeenCalledWith('_ns/acme/helper', expect.objectContaining({
+      skipMarketLedger: true, confirmed: expect.objectContaining({ physicalId: '_ns/acme/helper' }),
+    }));
     expect(h.ledger.installationForPlugin({ ghostId: 'helper', namespace: 'acme' })?.installed).toBe(false);
     expect(h.ledger.installationForPlugin({ ghostId: 'helper', namespace: null })?.installed).toBe(true);
   });
@@ -5670,7 +5760,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
     h.ledger.upsertInstallation(removalRecord({ ghostId: 'helper', namespace: 'acme', manifestDigest: ghostManifestDigest(manifest('helper')) }));
     h.ledger.upsertInstallation(removalRecord({ ghostId: 'helper', namespace: null, pluginId: 'c' + 'd'.repeat(24), scope: 'public', organizationId: null }));
     await h.service.snapshot();
-    expect(runtime.uninstall).toHaveBeenCalledWith('_ns/acme/helper', { skipMarketLedger: true });
+    expect(runtime.uninstall).toHaveBeenCalledWith('_ns/acme/helper', expect.objectContaining({
+      skipMarketLedger: true, confirmed: expect.objectContaining({ physicalId: '_ns/acme/helper' }),
+    }));
     expect(runtime.uninstall).not.toHaveBeenCalledWith('helper', expect.anything());
     expect(h.ledger.installationForPlugin({ ghostId: 'helper', namespace: 'acme' })?.installed).toBe(false);
     expect(h.ledger.installationForPlugin({ ghostId: 'helper', namespace: null })?.installed).toBe(true);
@@ -5714,9 +5806,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
       unavailableReason: null,
     });
 
-    expect(runtime.uninstall).toHaveBeenCalledWith(notice.ghostId, {
-      skipMarketLedger: true,
-    });
+    expect(runtime.uninstall).toHaveBeenCalledWith(notice.ghostId, expect.objectContaining({
+      skipMarketLedger: true, confirmed: expect.objectContaining({ physicalId: notice.ghostId }),
+    }));
     expect(h.ledger.installationForGhost(notice.ghostId)?.installed).toBe(false);
     expect(h.service.consumeRemovalNotice()).toEqual({
       count: 1,

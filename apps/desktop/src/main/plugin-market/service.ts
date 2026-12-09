@@ -1314,7 +1314,6 @@ export class PluginMarketService {
   private readonly mutations = new Map<string, Promise<unknown>>();
   private readonly customGitRefreshRetries = new Map<string, { failures: number; retryAfter: number }>();
   private ledgerMutation: Promise<void> = Promise.resolve();
-  private readonly pendingRemovalNotices = new Map<string, PluginRemovalUserNotice>();
   private readonly automaticUpgradeRetries = new Map<
     string,
     { releaseKey: string; failures: number; retryAfter: number }
@@ -2640,16 +2639,14 @@ export class PluginMarketService {
   }
 
   consumeRemovalNotice(): PluginRemovalUserNotice | null {
-    const key = removalNoticeKey(captureMarketOwner());
-    const notice = this.pendingRemovalNotices.get(key) ?? null;
-    if (notice) this.pendingRemovalNotices.delete(key);
-    return notice;
+    const owner = captureMarketOwner();
+    return this.ledgerForOwner(owner).consumeRemovalNotice(removalNoticeKey(owner));
   }
 
   hasPendingRemovalNotice(): boolean {
-    if (this.pendingRemovalNotices.size === 0) return false;
     try {
-      return this.pendingRemovalNotices.has(removalNoticeKey(captureMarketOwner()));
+      const owner = captureMarketOwner();
+      return this.ledgerForOwner(owner).hasPendingRemovalNotice(removalNoticeKey(owner));
     } catch {
       return false;
     }
@@ -3150,7 +3147,7 @@ export class PluginMarketService {
 
   private trackMarketRemoval(
     ledger: PluginMarketLedger, record: PluginMarketInstallationRecord, subject: string | null,
-    owner: ActiveAppSession, onRemoved?: () => void,
+    owner: ActiveAppSession, notice?: { ownerKey: string; name: string | null },
   ): (remove: (publish: () => void) => Promise<void>) => Promise<void> {
     const ownerKey = marketOwnerKey(owner);
     return async remove => {
@@ -3159,14 +3156,13 @@ export class PluginMarketService {
       try {
         await ledger.removeWithInstallation(record, subject, () => requireSameMarketOwner(owner), remove, () => {
           removalTargetValidated = true;
-        });
+        }, notice);
       } catch (error) {
         removalFailed = true;
         throw error;
       } finally {
         if (removalTargetValidated) {
           try {
-            onRemoved?.();
             this.clearRemovedPluginUpgrades(record.pluginId, ownerKey);
           } catch (error) {
             if (!removalFailed) throw error;
@@ -5061,7 +5057,6 @@ export class PluginMarketService {
     };
     const snapshot = ledger.read().installations;
     let removalGhosts: InstalledGhost[] | null = null;
-    const removedNames: Array<string | null> = [];
     for (const removal of removals) {
       if (removal.action !== 'purge') {
         skip(removal, 'unsupported-action');
@@ -5106,13 +5101,25 @@ export class PluginMarketService {
             return skip(removal, 'manifest-digest-mismatch');
           }
 
-          await uninstallGhostAndCleanup(
-            installedGhostPhysicalRelId(installed),
-            { skipMarketLedger: true },
-            this.trackMarketRemoval(ledger, record, null, owner, () => {
-              removedNames.push(stripDirectionalControls(installed.manifest.name) || null);
-            }),
-          );
+          const physicalId = installedGhostPhysicalRelId(installed);
+          const confirmed: ConfirmedGhostUninstall = {
+            owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
+            physicalId,
+            approval: ghostInstallApprovalToken(installed.approval),
+            version: installed.manifest.version,
+          };
+          const assertCurrent = () => {
+            requireSameMarketOwner(owner);
+            const current = readInstalledMarketManifestIdentity(installed.dir);
+            if (current?.rawManifestSha256 !== identity.rawManifestSha256) {
+              throwIpcError('PRECONDITION_FAILED', 'The confirmed plugin installation changed');
+            }
+          };
+          await uninstallGhostAndCleanup(physicalId, { skipMarketLedger: true, confirmed, assertCurrent },
+            this.trackMarketRemoval(ledger, record, null, owner, {
+              ownerKey: removalNoticeKey(owner),
+              name: stripDirectionalControls(installed.manifest.name) || null,
+            }));
           log.info('server plugin removal applied', {
             pluginId: removal.pluginId,
             ghostId: removal.ghostId,
@@ -5126,13 +5133,6 @@ export class PluginMarketService {
         });
       }
     }
-    if (removedNames.length === 0) return;
-    const key = removalNoticeKey(owner);
-    const count = (this.pendingRemovalNotices.get(key)?.count ?? 0) + removedNames.length;
-    this.pendingRemovalNotices.set(key, {
-      count,
-      name: count === 1 ? (removedNames[0] ?? null) : null,
-    });
   }
 
   private async applyDefaultInstalls(

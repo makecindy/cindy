@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { isValidPluginNamespace, type PluginScope } from '@cindy/plugin-protocol';
 import { ghostManifestToLegacyV2DigestFormat } from '../../shared/ghost.js';
+import type { PluginRemovalUserNotice } from '../../shared/pluginMarket.js';
 import {
   hasDeliveryNamespace,
   parsePluginInstallRelId,
@@ -124,6 +125,22 @@ interface PluginMarketLedgerData {
   schemaVersion: typeof LEDGER_SCHEMA_VERSION;
   installations: Record<string, PluginMarketInstallationRecord>;
   defaultInstallOptOuts: Record<string, string[]>;
+  pendingRemovalNotices?: Record<string, PluginRemovalUserNotice>;
+}
+
+type RemovalNoticeInput = { ownerKey: string; name: string | null };
+
+function parseRemovalNotices(value: unknown): Record<string, PluginRemovalUserNotice> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const notices: Array<[string, PluginRemovalUserNotice]> = [];
+  for (const [ownerKey, entry] of Object.entries(value)) {
+    if (!/^(cloud|local):.+$/.test(ownerKey) || !entry || typeof entry !== 'object') return null;
+    const { count, name } = entry as Partial<PluginRemovalUserNotice>;
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1 ||
+        (name !== null && (count !== 1 || typeof name !== 'string'))) return null;
+    notices.push([ownerKey, { count, name }]);
+  }
+  return Object.fromEntries(notices);
 }
 
 interface LedgerWriteJournal {
@@ -166,6 +183,8 @@ function parsePendingLedgerWrite(text: string): LedgerWriteJournal['targets'] | 
     const optOuts = file.raw?.defaultInstallOptOuts;
     if (optOuts !== undefined && (!optOuts || typeof optOuts !== 'object' || Array.isArray(optOuts) ||
         Object.values(optOuts).some(ids => !Array.isArray(ids) || ids.some(id => typeof id !== 'string')))) return null;
+    const notices = file.raw?.pendingRemovalNotices;
+    if (notices !== undefined && (part !== 'main' || !parseRemovalNotices(notices))) return null;
   }
   return { namespaced: snapshot.namespaced as string, custom: snapshot.custom as string, main: snapshot.main as string };
 }
@@ -536,7 +555,9 @@ export class PluginMarketLedger {
         ];
       }
     }
-    return { schemaVersion: LEDGER_SCHEMA_VERSION, installations, defaultInstallOptOuts };
+    const pendingRemovalNotices = parseRemovalNotices(main.raw?.pendingRemovalNotices);
+    return { schemaVersion: LEDGER_SCHEMA_VERSION, installations, defaultInstallOptOuts,
+      ...(pendingRemovalNotices ? { pendingRemovalNotices } : {}) };
   }
 
   read(): PluginMarketLedgerData {
@@ -545,6 +566,22 @@ export class PluginMarketLedger {
       throw new Error('Plugin market ledger is unreadable');
     }
     return this.mergeInstallations(main, custom, namespaced);
+  }
+
+  hasPendingRemovalNotice(ownerKey: string): boolean {
+    const { main } = this.readFiles();
+    return Boolean(parseRemovalNotices(main.raw?.pendingRemovalNotices)?.[ownerKey]);
+  }
+
+  consumeRemovalNotice(ownerKey: string): PluginRemovalUserNotice | null {
+    if (!this.hasPendingRemovalNotice(ownerKey)) return null;
+    using lock = this.beginWrite();
+    const data = this.read();
+    const notice = data.pendingRemovalNotices?.[ownerKey];
+    if (!data.pendingRemovalNotices || !notice) return null;
+    delete data.pendingRemovalNotices[ownerKey];
+    this.write(data);
+    return notice;
   }
 
   installationForGhost(ghostId: string): PluginMarketInstallationRecord | null {
@@ -636,6 +673,7 @@ export class PluginMarketLedger {
     record: PluginMarketInstallationRecord, userId: string | null,
     check: () => void, remove: (commit: () => void) => Promise<void>,
     onRemovalTargetValidated?: () => void,
+    notice?: RemovalNoticeInput,
   ): Promise<void> {
     const requireTarget = () => {
       const current = this.unchangedRemovalTarget(record);
@@ -656,7 +694,7 @@ export class PluginMarketLedger {
         try {
           const target = requireTarget();
           onRemovalTargetValidated?.();
-          this.publishRemoval(target, userId);
+          this.publishRemoval(target, userId, notice);
           published = true;
         } catch (error) {
           publicationFailure = { error };
@@ -1013,7 +1051,7 @@ export class PluginMarketLedger {
     this.publishRemoval(record, userId);
   }
 
-  private publishRemoval(record: PluginMarketInstallationRecord, userId: string | null): void {
+  private publishRemoval(record: PluginMarketInstallationRecord, userId: string | null, notice?: RemovalNoticeInput): void {
     const data = this.read();
     const current = data.installations[pluginLedgerRecordKey(record)];
     if (!current) return;
@@ -1026,6 +1064,11 @@ export class PluginMarketLedger {
       data.defaultInstallOptOuts[userId] = [
         ...new Set([...(data.defaultInstallOptOuts[userId] ?? []), current.pluginId]),
       ];
+    }
+    if (notice) {
+      const pending = data.pendingRemovalNotices ??= {};
+      const count = (pending[notice.ownerKey]?.count ?? 0) + 1;
+      pending[notice.ownerKey] = { count, name: count === 1 ? notice.name : null };
     }
     this.write(data);
   }
@@ -1132,6 +1175,8 @@ export class PluginMarketLedger {
           schemaVersion: LEDGER_SCHEMA_VERSION,
           installations: server,
           defaultInstallOptOuts: data.defaultInstallOptOuts,
+          ...(data.pendingRemovalNotices && Object.keys(data.pendingRemovalNotices).length > 0
+            ? { pendingRemovalNotices: data.pendingRemovalNotices } : {}),
         },
         null,
         2,
