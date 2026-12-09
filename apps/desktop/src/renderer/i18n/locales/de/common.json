@@ -11847,7 +11847,7 @@
     "preparing": "Anmeldung wird vorbereitet",
     "preparingSubtitle": "Verfügbare Methoden für diese Region werden geladen",
     "recoveringTitle": "Anmeldung wird wiederhergestellt",
-    "recoveringSubtitle": "Deine gespeicherte Anmeldung bleibt erhalten und wird bei Verbindung automatisch fortgesetzt",
+    "recoveringSubtitle": "Deine gespeicherte Anmeldung bleibt erhalten. Prüfe die Verbindung und versuche es erneut.",
     "signInAnotherWay": "Anderes Konto verwenden",
     "unavailable": "Anmeldung derzeit nicht möglich",
     "hostUnavailable": {

@@ -11949,7 +11949,7 @@
     "preparing": "Préparation de la connexion",
     "preparingSubtitle": "Chargement des méthodes disponibles pour cette région",
     "recoveringTitle": "Restauration de la connexion",
-    "recoveringSubtitle": "Votre connexion enregistrée est conservée et reprendra automatiquement dès le retour du réseau",
+    "recoveringSubtitle": "Votre connexion enregistrée est conservée. Vérifiez le réseau, puis réessayez.",
     "signInAnotherWay": "Utiliser un autre compte",
     "unavailable": "Connexion indisponible pour l'instant",
     "hostUnavailable": {

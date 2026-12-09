@@ -11949,7 +11949,7 @@
     "preparing": "Preparando el inicio de sesión",
     "preparingSubtitle": "Cargando los métodos disponibles para esta región",
     "recoveringTitle": "Restaurando el inicio de sesión",
-    "recoveringSubtitle": "Tu inicio de sesión guardado se mantiene y se reanudará automáticamente al reconectar",
+    "recoveringSubtitle": "Tu inicio de sesión guardado se mantiene. Comprueba la conexión y vuelve a intentarlo.",
     "signInAnotherWay": "Usar otra cuenta",
     "unavailable": "Inicio de sesión no disponible ahora",
     "hostUnavailable": {

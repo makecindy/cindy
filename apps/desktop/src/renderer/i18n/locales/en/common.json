@@ -11846,7 +11846,7 @@
     "preparing": "Connecting to sign-in",
     "preparingSubtitle": "Loading the methods available for this region",
     "recoveringTitle": "Restoring sign-in",
-    "recoveringSubtitle": "Your saved sign-in is kept and will resume automatically once connected",
+    "recoveringSubtitle": "Your saved sign-in is kept. Check your connection, then retry.",
     "signInAnotherWay": "Use another account",
     "unavailable": "Sign-in is temporarily unavailable",
     "hostUnavailable": {

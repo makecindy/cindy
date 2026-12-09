@@ -11831,7 +11831,7 @@
     "preparing": "Menghubungkan ke layanan login",
     "preparingSubtitle": "Memuat cara login yang tersedia untuk wilayah ini",
     "recoveringTitle": "Memulihkan status masuk",
-    "recoveringSubtitle": "Status masuk tersimpan tetap dijaga dan akan dilanjutkan otomatis saat terhubung",
+    "recoveringSubtitle": "Status masuk tersimpan tetap dijaga. Periksa koneksi, lalu coba lagi.",
     "signInAnotherWay": "Gunakan akun lain",
     "unavailable": "Login sementara tidak tersedia",
     "hostUnavailable": {

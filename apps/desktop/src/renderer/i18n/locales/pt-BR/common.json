@@ -11949,7 +11949,7 @@
     "preparing": "Conectando ao login",
     "preparingSubtitle": "Carregando os métodos disponíveis para esta região",
     "recoveringTitle": "Restaurando seu acesso",
-    "recoveringSubtitle": "Seu acesso salvo foi mantido e será retomado automaticamente assim que reconectar",
+    "recoveringSubtitle": "Seu acesso salvo foi mantido. Verifique a conexão e tente novamente.",
     "signInAnotherWay": "Usar outra conta",
     "unavailable": "Login indisponível no momento",
     "hostUnavailable": {
