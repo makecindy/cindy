@@ -62,6 +62,7 @@ import type { AgentEvent, SendOrigin } from '@cindy/maker-core';
 import type { ChannelTurnSource } from '../maker-ipc/channelTurnSignal.js';
 import type { AutoReviewQuotedMessage } from '@cindy/maker-shared/auto-review-intent';
 
+import type { WorktreeProvisioningProgress } from '../../shared/worktreeProvisioning.js';
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../shared/hookControlIpc.js';
 import { officialCompanionLane } from './officialCompanionLane.js';
 import { captureImContext, type ImContextSnapshot } from '../../shared/imMessageSource.js';
@@ -213,9 +214,14 @@ export interface HookDispatcherDeps {
   runner: HookSessionRunner;
   prepareWorktree?: (
     workingDir: string,
-    options?: { signal?: AbortSignal },
+    options?: {
+      sessionId?: string;
+      signal?: AbortSignal;
+      onProgress?: (progress: WorktreeProvisioningProgress) => void;
+    },
   ) => Promise<PrepareWorktreeResult>;
   prepareWorktreeTimeoutMs?: number;
+  prepareWorktreeAckWaitMs?: number;
   buildContextPrefix?: (payload: TaskDispatchPayload) => Promise<{
     prefix: string;
     messageCount?: number;
@@ -420,6 +426,13 @@ type ContextCursorCommit = (
   guard?: () => boolean | Promise<boolean>,
 ) => void | ContextCursorReceipt | Promise<void | ContextCursorReceipt>;
 
+interface PendingWorktreeHandle {
+  promise: Promise<PrepareWorktreeResult>;
+  rebindSignal(nextSignal?: AbortSignal): void;
+  setProgressListener(listener: ((progress: WorktreeProvisioningProgress) => void) | null): void;
+  abort(reason?: unknown): void;
+}
+
 interface PendingTask {
   connectionId: string;
   requestId: string;
@@ -430,6 +443,10 @@ interface PendingTask {
   commitContextCursor?: ContextCursorCommit;
   reopenCapable: boolean;
   cleanupWorktree?: () => Promise<void>;
+  pendingWorktree?: {
+    baseDir: string;
+    handle: PendingWorktreeHandle;
+  };
 }
 
 interface PendingTurnEnd {
@@ -492,22 +509,46 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   } = deps;
 
   const DEFAULT_PREPARE_WORKTREE_TIMEOUT_MS = 120_000;
-  let worktreeChain: Promise<void> = Promise.resolve();
+  const DEFAULT_PREPARE_WORKTREE_MAX_TIMEOUT_MS = 600_000;
+  const DEFAULT_PREPARE_WORKTREE_ACK_WAIT_MS = 3_000;
+  const WORKTREE_PROGRESS_THROTTLE_MS = 4_000;
+  const worktreeChains = new Map<string, Promise<void>>();
+  function worktreeChainKey(workingDir: string): string {
+    const resolved = path.resolve(workingDir);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
   function prepareWorktreeSerial(
     workingDir: string,
-    signal?: AbortSignal,
+    options?: {
+      sessionId?: string;
+      signal?: AbortSignal;
+      onProgress?: (progress: WorktreeProvisioningProgress) => void;
+    },
   ): Promise<PrepareWorktreeResult> {
     const fn = prepareWorktree;
     if (!fn) return Promise.resolve({ ok: false, message: 'prepareWorktree not configured' });
+    const signal = options?.signal;
     if (signal?.aborted) {
       return Promise.resolve({ ok: false, message: 'Worktree creation aborted' });
     }
     const timeoutMs = deps.prepareWorktreeTimeoutMs ?? DEFAULT_PREPARE_WORKTREE_TIMEOUT_MS;
-    const prev = worktreeChain;
+    const maxTimeoutMs =
+      deps.prepareWorktreeTimeoutMs !== undefined
+        ? Math.max(timeoutMs, timeoutMs * 5)
+        : Math.max(timeoutMs, DEFAULT_PREPARE_WORKTREE_MAX_TIMEOUT_MS);
+    const chainKey = worktreeChainKey(workingDir);
+    const prev = worktreeChains.get(chainKey) ?? Promise.resolve();
     let release!: () => void;
-    worktreeChain = new Promise<void>((resolve) => {
+    const next = new Promise<void>((resolve) => {
       release = resolve;
     });
+    worktreeChains.set(chainKey, next);
+    const releaseChain = () => {
+      release();
+      if (worktreeChains.get(chainKey) === next) {
+        worktreeChains.delete(chainKey);
+      }
+    };
 
     return new Promise<PrepareWorktreeResult>((resolveOuter) => {
       let outerSettled = false;
@@ -530,14 +571,15 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       const runSlot = () => {
         signal?.removeEventListener('abort', onQueuedAbort);
         if (signal?.aborted) {
-          release();
+          releaseChain();
           resolveOnce({ ok: false, message: 'Worktree creation aborted' });
           return;
         }
         started = true;
         const attemptController = new AbortController();
-        let timedOut = false;
+        let timedOutMessage: string | null = null;
         let timer: ReturnType<typeof setTimeout> | undefined;
+        let hardCapTimer: ReturnType<typeof setTimeout> | undefined;
         let detachTimer: ReturnType<typeof setTimeout> | undefined;
         let slotSettled = false;
 
@@ -548,9 +590,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           }
           slotSettled = true;
           if (timer !== undefined) clearTimeout(timer);
+          if (hardCapTimer !== undefined) clearTimeout(hardCapTimer);
           if (detachTimer !== undefined) clearTimeout(detachTimer);
           signal?.removeEventListener('abort', onActiveAbort);
-          release();
+          releaseChain();
           resolveOnce(result);
         };
 
@@ -571,34 +614,60 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         };
         signal?.addEventListener('abort', onActiveAbort, { once: true });
 
-        if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+        const triggerTimeout = (ms: number) => {
+          if (slotSettled || timedOutMessage !== null) return;
+          timedOutMessage = `Worktree creation timed out after ${ms}ms`;
+          attemptController.abort(new Error(timedOutMessage));
+          armDetachGrace(timedOutMessage);
+        };
+
+        const armStallTimer = () => {
+          if (!(timeoutMs > 0 && Number.isFinite(timeoutMs)) || slotSettled) return;
+          if (timer !== undefined) clearTimeout(timer);
           timer = setTimeout(() => {
-            timedOut = true;
-            const msg = `Worktree creation timed out after ${timeoutMs}ms`;
-            attemptController.abort(new Error(msg));
-            armDetachGrace(msg);
+            triggerTimeout(timeoutMs);
           }, timeoutMs);
           timer.unref?.();
+        };
+
+        if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+          armStallTimer();
+          if (maxTimeoutMs > timeoutMs && Number.isFinite(maxTimeoutMs)) {
+            hardCapTimer = setTimeout(() => {
+              triggerTimeout(maxTimeoutMs);
+            }, maxTimeoutMs);
+            hardCapTimer.unref?.();
+          }
         }
+
+        const handleProgress = (progress: WorktreeProvisioningProgress) => {
+          if (slotSettled || timedOutMessage !== null) return;
+          armStallTimer();
+          options?.onProgress?.(progress);
+        };
 
         let callPromise: Promise<PrepareWorktreeResult>;
         try {
-          callPromise = fn(workingDir, { signal: attemptController.signal });
+          callPromise = fn(workingDir, {
+            ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
+            signal: attemptController.signal,
+            onProgress: handleProgress,
+          });
         } catch (err) {
           finishSlot({ ok: false, message: err instanceof Error ? err.message : String(err) });
           return;
         }
         callPromise.then(
           (res) => {
-            if (timedOut && !res.ok) {
-              finishSlot({ ok: false, message: `Worktree creation timed out after ${timeoutMs}ms` });
+            if (timedOutMessage !== null && !res.ok) {
+              finishSlot({ ok: false, message: timedOutMessage });
               return;
             }
             finishSlot(res);
           },
           (err) => {
-            if (timedOut) {
-              finishSlot({ ok: false, message: `Worktree creation timed out after ${timeoutMs}ms` });
+            if (timedOutMessage !== null) {
+              finishSlot({ ok: false, message: timedOutMessage });
               return;
             }
             finishSlot({ ok: false, message: err instanceof Error ? err.message : String(err) });
@@ -608,6 +677,89 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
 
       prev.then(runSlot, runSlot);
     });
+  }
+
+  function startWorktreePreparation(
+    workingDir: string,
+    sessionId: string,
+    initialSignal?: AbortSignal,
+  ): PendingWorktreeHandle {
+    const controller = new AbortController();
+    let boundSignal: AbortSignal | undefined;
+    let progressListener: ((progress: WorktreeProvisioningProgress) => void) | null = null;
+    const onBoundAbort = () => {
+      controller.abort(boundSignal?.reason ?? new Error('Worktree creation aborted'));
+    };
+    const rebindSignal = (nextSignal?: AbortSignal) => {
+      if (boundSignal) {
+        boundSignal.removeEventListener('abort', onBoundAbort);
+      }
+      boundSignal = nextSignal;
+      if (!boundSignal) return;
+      if (boundSignal.aborted) {
+        onBoundAbort();
+        return;
+      }
+      boundSignal.addEventListener('abort', onBoundAbort, { once: true });
+    };
+    rebindSignal(initialSignal);
+    const promise = prepareWorktreeSerial(workingDir, {
+      sessionId,
+      signal: controller.signal,
+      onProgress: (progress) => {
+        progressListener?.(progress);
+      },
+    });
+    void promise.then(
+      () => {
+        rebindSignal(undefined);
+        progressListener = null;
+      },
+      () => {
+        rebindSignal(undefined);
+        progressListener = null;
+      },
+    );
+    return {
+      promise,
+      rebindSignal,
+      setProgressListener(listener) {
+        progressListener = listener;
+      },
+      abort(reason?: unknown) {
+        rebindSignal(undefined);
+        controller.abort(reason ?? new Error('Worktree creation aborted'));
+      },
+    };
+  }
+
+  function awaitWorktreeAckWindow(
+    promise: Promise<PrepareWorktreeResult>,
+    ackWaitMs: number,
+  ): Promise<{ settled: true; prep: PrepareWorktreeResult } | { settled: false }> {
+    return new Promise((resolve) => {
+      let done = false;
+      const waitTimer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        resolve({ settled: false });
+      }, ackWaitMs);
+      waitTimer.unref?.();
+      promise.then((prep) => {
+        if (done) return;
+        done = true;
+        clearTimeout(waitTimer);
+        resolve({ settled: true, prep });
+      });
+    });
+  }
+
+  function formatWorktreeProgressNotice(progress?: WorktreeProvisioningProgress): string {
+    if (progress && typeof progress.percent === 'number' && Number.isFinite(progress.percent)) {
+      const percent = Math.max(0, Math.min(100, Math.round(progress.percent)));
+      return imText('imBot.text.hook.dispatch.preparingWorktreeProgress', { percent });
+    }
+    return imText('imBot.text.hook.dispatch.preparingWorktree');
   }
 
   const ackHistory = new Map<string, TaskAckPayload | null>();
@@ -1554,8 +1706,70 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
 
     let outcome: HookRunOutcome;
     let runnerThrew = false;
+    let sessionPersisted = !task.run.isNew;
+    let cancelledBeforeRun = false;
+    if (task.pendingWorktree) {
+      const { baseDir, handle } = task.pendingWorktree;
+      handle.rebindSignal(runningEntry.cancelAbort.signal);
+      let lastNotice = formatWorktreeProgressNotice();
+      let lastNoticeAt = Date.now();
+      onProgress(lastNotice);
+      handle.setProgressListener((progress) => {
+        const notice = formatWorktreeProgressNotice(progress);
+        const now = Date.now();
+        if (
+          notice !== lastNotice &&
+          (now - lastNoticeAt >= WORKTREE_PROGRESS_THROTTLE_MS || progress.percent === 100)
+        ) {
+          lastNotice = notice;
+          lastNoticeAt = now;
+          onProgress(notice);
+        }
+      });
+      const prep = await handle.promise;
+      handle.setProgressListener(null);
+      if (!isCurrentGeneration(task.accountGeneration)) {
+        if (prep.ok) void prep.cleanup().catch(() => undefined);
+        runningByRequest.delete(requestKey);
+        pendingGroupAdmissions.delete(requestKey);
+        turnCarrier?.close();
+        cancelRequested.delete(requestKey);
+        running.delete(sessionId);
+        return;
+      }
+      if (cancelRequested.has(requestKey)) {
+        if (prep.ok) void prep.cleanup().catch(() => undefined);
+        cancelledBeforeRun = true;
+      } else if (prep.ok && prep.sessionId === sessionId && isPathWithin(baseDir, prep.path)) {
+        task.run.workingDir = prep.path;
+        task.cleanupWorktree = prep.cleanup;
+        awaitingPersist.set(sessionId, prep.path);
+        const queuedForSession = queues.get(sessionId);
+        if (queuedForSession) {
+          for (const queuedTask of queuedForSession) {
+            queuedTask.run.workingDir = prep.path;
+          }
+        }
+        log.info(`hook session ${sessionId} gets dedicated worktree: ${prep.path}`);
+      } else {
+        const why = prep.ok
+          ? prep.sessionId !== sessionId
+            ? `worktree session mismatch (${prep.sessionId} !== ${sessionId})`
+            : `worktree ${prep.path} escapes workspace dir ${baseDir} (alias maps to a repo subdirectory?)`
+          : prep.message;
+        log.warn(`worktree unavailable, falling back to shared workspace dir: ${why}`);
+        if (prep.ok) void prep.cleanup().catch(() => undefined);
+      }
+    }
     const guardDir = task.run.workingDir || null;
-    if (guardDir !== null && !dirStillAllowed(task.connectionId, guardDir, task.run.sessionId)) {
+    if (cancelledBeforeRun) {
+      outcome = {
+        status: 'error',
+        finalText: '',
+        errorMessage: null,
+        durationMs: 0,
+      };
+    } else if (guardDir !== null && !dirStillAllowed(task.connectionId, guardDir, task.run.sessionId)) {
       log.info(
         `hook task ${task.requestId} aborted before execution: its directory is no longer authorized`,
       );
@@ -1567,6 +1781,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         durationMs: 0,
       };
     } else {
+      sessionPersisted = true;
       try {
         outcome = await runner.run({
           ...task.run,
@@ -1766,13 +1981,48 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         task.reopenCapable,
       );
     }
-    awaitingPersist.delete(sessionId);
     const queue = queues.get(sessionId);
     const next = queue?.shift();
     if (!queue || queue.length === 0) queues.delete(sessionId);
     if (next) {
+      if (task.run.isNew && !sessionPersisted) {
+        const baseDir = task.pendingWorktree?.baseDir ?? task.run.workingDir;
+        next.run = {
+          ...next.run,
+          isNew: true,
+          workingDir: baseDir,
+          title: next.run.title ?? task.run.title,
+          ...(next.run.topicNaming || task.run.topicNaming
+            ? { topicNaming: next.run.topicNaming ?? task.run.topicNaming }
+            : {}),
+          ...(next.run.workspaceKind || task.run.workspaceKind
+            ? { workspaceKind: next.run.workspaceKind ?? task.run.workspaceKind }
+            : {}),
+          ...(next.run.workspaceAlias || task.run.workspaceAlias
+            ? { workspaceAlias: next.run.workspaceAlias ?? task.run.workspaceAlias }
+            : {}),
+        };
+        if (prepareWorktree && task.pendingWorktree && baseDir) {
+          next.pendingWorktree = {
+            baseDir,
+            handle: startWorktreePreparation(baseDir, sessionId),
+          };
+        }
+        awaitingPersist.set(sessionId, baseDir);
+      } else {
+        awaitingPersist.delete(sessionId);
+      }
       running.add(sessionId);
       startExecution(next);
+    } else {
+      if (
+        task.run.isNew &&
+        !sessionPersisted &&
+        bindings.get(task.connectionId, task.externalKey) === sessionId
+      ) {
+        bindings.remove(task.connectionId, task.externalKey);
+      }
+      awaitingPersist.delete(sessionId);
     }
   }
 
@@ -1812,6 +2062,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
 
   function finishTaskAsCancelled(task: PendingTask): void {
+    if (task.pendingWorktree) {
+      task.pendingWorktree.handle.abort(new Error('hook task cancelled'));
+      void task.pendingWorktree.handle.promise.then((late) => {
+        if (late.ok) void late.cleanup().catch(() => undefined);
+      });
+    }
     const turnEnd: TurnEndPayload = {
       requestId: task.requestId,
       externalKey: task.externalKey,
@@ -1840,8 +2096,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     payload: TaskDispatchPayload,
     generation: number,
     signal?: AbortSignal,
+    allowDeferredWorktree = false,
   ): Promise<
-    | { run: HookRunRequest; cleanupWorktree?: () => Promise<void> }
+    | {
+        run: HookRunRequest;
+        cleanupWorktree?: () => Promise<void>;
+        pendingWorktree?: PendingTask['pendingWorktree'];
+      }
     | { reject: TaskRejectReason }
     | { cancelled: true }
   > {
@@ -2161,27 +2422,75 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       runDir = dir as string;
     }
     let cleanupWorktree: (() => Promise<void>) | undefined;
+    let pendingWorktree: PendingTask['pendingWorktree'];
     if (prepareWorktree && !isChat && dir !== undefined) {
-      const prep = await prepareWorktreeSerial(dir, signal);
-      if (!isCurrentGeneration(generation)) {
-        if (prep.ok) await prep.cleanup().catch(() => undefined);
-        return { reject: 'disabled' };
-      }
-      if (signal?.aborted) {
-        if (prep.ok) await prep.cleanup().catch(() => undefined);
-        return { cancelled: true };
-      }
-      if (prep.ok && isPathWithin(dir, prep.path)) {
-        sessionId = prep.sessionId;
-        runDir = prep.path;
-        cleanupWorktree = () => prep.cleanup();
-        log.info(`hook session ${sessionId} gets dedicated worktree: ${prep.path}`);
+      const ackWaitMs = deps.prepareWorktreeAckWaitMs ?? DEFAULT_PREPARE_WORKTREE_ACK_WAIT_MS;
+      const canDefer = allowDeferredWorktree && ackWaitMs > 0 && Number.isFinite(ackWaitMs);
+      if (canDefer) {
+        const handle = startWorktreePreparation(dir, sessionId, signal);
+        const raced = await awaitWorktreeAckWindow(handle.promise, ackWaitMs);
+        if (!isCurrentGeneration(generation)) {
+          if (raced.settled) {
+            if (raced.prep.ok) await raced.prep.cleanup().catch(() => undefined);
+          } else {
+            handle.abort(new Error('hook account deactivated'));
+            void handle.promise.then((late) => {
+              if (late.ok) void late.cleanup().catch(() => undefined);
+            });
+          }
+          return { reject: 'disabled' };
+        }
+        if (signal?.aborted) {
+          if (raced.settled) {
+            if (raced.prep.ok) await raced.prep.cleanup().catch(() => undefined);
+          } else {
+            handle.abort(signal.reason ?? new Error('Worktree creation aborted'));
+            void handle.promise.then((late) => {
+              if (late.ok) void late.cleanup().catch(() => undefined);
+            });
+          }
+          return { cancelled: true };
+        }
+        if (raced.settled) {
+          const { prep } = raced;
+          if (prep.ok && isPathWithin(dir, prep.path)) {
+            sessionId = prep.sessionId;
+            runDir = prep.path;
+            cleanupWorktree = () => prep.cleanup();
+            log.info(`hook session ${sessionId} gets dedicated worktree: ${prep.path}`);
+          } else {
+            const why = prep.ok
+              ? `worktree ${prep.path} escapes workspace dir ${dir} (alias maps to a repo subdirectory?)`
+              : prep.message;
+            log.warn(`worktree unavailable, falling back to shared workspace dir: ${why}`);
+            if (prep.ok) void prep.cleanup().catch(() => undefined);
+          }
+        } else {
+          pendingWorktree = { baseDir: dir, handle };
+          log.info(`hook session ${sessionId} deferred worktree preparation past ${ackWaitMs}ms ack wait`);
+        }
       } else {
-        const why = prep.ok
-          ? `worktree ${prep.path} escapes workspace dir ${dir} (alias maps to a repo subdirectory?)`
-          : prep.message;
-        log.warn(`worktree unavailable, falling back to shared workspace dir: ${why}`);
-        if (prep.ok) void prep.cleanup().catch(() => undefined);
+        const prep = await prepareWorktreeSerial(dir, { sessionId, signal });
+        if (!isCurrentGeneration(generation)) {
+          if (prep.ok) await prep.cleanup().catch(() => undefined);
+          return { reject: 'disabled' };
+        }
+        if (signal?.aborted) {
+          if (prep.ok) await prep.cleanup().catch(() => undefined);
+          return { cancelled: true };
+        }
+        if (prep.ok && isPathWithin(dir, prep.path)) {
+          sessionId = prep.sessionId;
+          runDir = prep.path;
+          cleanupWorktree = () => prep.cleanup();
+          log.info(`hook session ${sessionId} gets dedicated worktree: ${prep.path}`);
+        } else {
+          const why = prep.ok
+            ? `worktree ${prep.path} escapes workspace dir ${dir} (alias maps to a repo subdirectory?)`
+            : prep.message;
+          log.warn(`worktree unavailable, falling back to shared workspace dir: ${why}`);
+          if (prep.ok) void prep.cleanup().catch(() => undefined);
+        }
       }
     }
     bindings.set(connectionId, payload.externalKey, sessionId);
@@ -2232,6 +2541,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         origin,
       },
       ...(cleanupWorktree ? { cleanupWorktree } : {}),
+      ...(pendingWorktree ? { pendingWorktree } : {}),
     };
   }
 
@@ -2328,6 +2638,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         sessionId: string;
         isNew: boolean;
         cleanupWorktree?: () => Promise<void>;
+        pendingWorktree?: PendingTask['pendingWorktree'];
       } | null = null;
       const cleanupCancelledNewTarget = async () => {
         const target = resolvedToClean;
@@ -2338,6 +2649,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             bindings.remove(connectionId, payload.externalKey);
           }
           awaitingPersist.delete(target.sessionId);
+        }
+        if (target.pendingWorktree) {
+          target.pendingWorktree.handle.abort(new Error('hook task cancelled'));
+          const late = await target.pendingWorktree.handle.promise.catch(() => null);
+          if (late?.ok) await late.cleanup().catch(() => undefined);
         }
         await target.cleanupWorktree?.().catch(() => undefined);
       };
@@ -2396,10 +2712,18 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           dispatchPayload,
           admittedGeneration,
           admission.controller.signal,
+          true,
         );
         if (!isCurrentGeneration(admittedGeneration)) {
-          if ('run' in resolved && resolved.cleanupWorktree) {
-            await resolved.cleanupWorktree().catch(() => undefined);
+          if ('run' in resolved) {
+            if (resolved.pendingWorktree) {
+              resolved.pendingWorktree.handle.abort(new Error('hook account deactivated'));
+              const late = await resolved.pendingWorktree.handle.promise.catch(() => null);
+              if (late?.ok) await late.cleanup().catch(() => undefined);
+            }
+            if (resolved.cleanupWorktree) {
+              await resolved.cleanupWorktree().catch(() => undefined);
+            }
           }
           return;
         }
@@ -2417,6 +2741,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           sessionId: resolved.run.sessionId,
           isNew: resolved.run.isNew,
           cleanupWorktree: resolved.cleanupWorktree,
+          pendingWorktree: resolved.pendingWorktree,
         };
         if (admission.cancelled) {
           await cleanupCancelledNewTarget();
@@ -2450,6 +2775,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             ? { commitContextCursor }
             : {}),
           ...(resolved.cleanupWorktree ? { cleanupWorktree: resolved.cleanupWorktree } : {}),
+          ...(resolved.pendingWorktree ? { pendingWorktree: resolved.pendingWorktree } : {}),
         };
         const sessionId = resolved.run.sessionId;
         await serializeSessionAdmission(sessionId, async () => {
@@ -2600,6 +2926,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
       for (const queue of queues.values()) {
         for (const task of queue) {
+          if (task.pendingWorktree) {
+            task.pendingWorktree.handle.abort(new Error('hook account deactivated'));
+            void task.pendingWorktree.handle.promise.then((late) => {
+              if (late.ok) void late.cleanup().catch(() => undefined);
+            });
+          }
           if (task.commitContextCursor) finishTaskAsCancelled(task);
         }
       }
