@@ -400,7 +400,8 @@ describe('MakerScheduleRunner model selection', () => {
         },
       });
       await fireToCompletion(harness, h, baseSchedule({
-        agentKind: 'codex', modelAgentKind: 'codex', model: 'gpt-fallback', modelGroup: 'daily', targetSessionId: h.session.id,
+        agentKind: 'codex', modelAgentKind: 'codex', model: 'gpt-fallback', modelGroup: 'daily',
+        ...(exists ? { fastMode: 'ultrafast' as const, modelAgentDeviceId: 'fallback-device' } : {}), targetSessionId: h.session.id,
       }));
       return { modelGroupStart, selections };
     }
@@ -517,6 +518,21 @@ describe('MakerScheduleRunner model selection', () => {
       ).rejects.toThrow('ACP fallback unavailable');
       expect(canRoute).toHaveBeenLastCalledWith('src:auto:antigravity:other-model', { localOnly: false });
       expect(admitPluginEngine).toHaveBeenCalledTimes(1);
+    });
+
+    it('validates a bound grouped schedule without resolving its inactive fallback, including when the group is temporarily unavailable', async () => {
+      const h = createSessionHarness();
+      const exists = vi.fn(async () => true);
+      const resolveModelSelection = vi.fn(async () => { throw new Error('Inactive fallback unavailable'); });
+      const harness = createRunnerHarness(h, { agentKind: 'acp', model: 'current', workDir: '/work' }, {
+        sessionAlive: true, modelGroupStart: { ...picked(), canRoute: async () => false, exists }, resolveModelSelection,
+      });
+      const schedule = baseSchedule({ targetSessionId: h.session.id, modelGroup: 'daily',
+        modelAgentKind: 'codex', model: 'fallback' });
+      await expect(harness.runner.validateModelSelection(schedule)).resolves.toBeUndefined();
+      expect(resolveModelSelection).not.toHaveBeenCalled();
+      exists.mockResolvedValue(false);
+      await expect(harness.runner.validateModelSelection(schedule)).rejects.toThrow('Inactive fallback unavailable');
     });
   });
 
