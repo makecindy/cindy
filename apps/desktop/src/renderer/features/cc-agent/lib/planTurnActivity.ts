@@ -1,35 +1,43 @@
-import type { SessionChatLightState } from '@/lib/makerChatStore';
+import { isInputHandoffAwaitingOwner } from '@/features/input-handoff/inputHandoffModel';
+import { hasPendingPluginSetupInteraction, type SessionChatLightState } from '@/lib/makerChatStore';
 
-type PlanTurnState = Pick<SessionChatLightState,
-  | 'agentStatus'
-  | 'isStreaming'
-  | 'turnStoppedByUser'
+type ComposerPlanPromptState = Pick<SessionChatLightState,
   | 'pendingAskUser'
   | 'pendingPermission'
   | 'pendingPlanReview'
-  | 'pendingPluginSetup'
   | 'pendingIssueConfirm'
   | 'pendingRenameSessionsConfirm'
   | 'pendingGhostGrantConfirm'
   | 'pendingRemoteDesktopConfirmation'
+>;
+
+type PlanTurnState = ComposerPlanPromptState & Pick<SessionChatLightState,
+  | 'agentStatus'
+  | 'isStreaming'
+  | 'turnStoppedByUser'
+  | 'pendingPluginSetup'
+  | 'pendingPluginSetupQueue'
   | 'pendingInputHandoff'
 >;
 
-export function isPlanTurnWorking(state: PlanTurnState): boolean {
-  if (!state.isStreaming || state.turnStoppedByUser || state.agentStatus.sideTaskRunning) {
-    return false;
-  }
-
+export function hasComposerPlanObscuringPrompt(state: ComposerPlanPromptState): boolean {
   const question = state.pendingAskUser;
-  return !(
+  return Boolean(
     (question && question.delivery !== 'async' && question.isBlocking !== false) ||
     state.pendingPermission ||
     state.pendingPlanReview ||
-    state.pendingPluginSetup ||
     state.pendingIssueConfirm ||
     state.pendingRenameSessionsConfirm ||
     state.pendingGhostGrantConfirm ||
-    state.pendingRemoteDesktopConfirmation ||
-    state.pendingInputHandoff
+    state.pendingRemoteDesktopConfirmation
   );
+}
+
+export function isPlanTurnWorking(state: PlanTurnState): boolean {
+  return state.isStreaming &&
+    !state.turnStoppedByUser &&
+    !state.agentStatus.sideTaskRunning &&
+    !hasComposerPlanObscuringPrompt(state) &&
+    !hasPendingPluginSetupInteraction(state.pendingPluginSetup, state.pendingPluginSetupQueue) &&
+    !isInputHandoffAwaitingOwner(state.pendingInputHandoff);
 }
