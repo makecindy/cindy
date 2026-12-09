@@ -15,7 +15,7 @@ import { opencodeGoUsageWindowMinutes } from '../../shared/opencodeGoUsage.js';
 import { parseGhostHarnessUsage, type GhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
-import { isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { GENERIC_BUCKET_KEYS_BY_PRIORITY, isCodexBucketStale, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import type {
   ClaudeSubscriptionUsageSnapshot,
   XaiSubscriptionUsageSnapshot,
@@ -270,6 +270,7 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
         displayEngine,
         pool, deps.nowMs, 'local',
         accountId => deps.readLocalPluginAccountQuotaModels?.(engine.accountProviderOf ?? engine.key, accountId, deps.nowMs) ?? [],
+        staleProviderIds,
       );
     }
     const usage = await safe(`plugin:${engine.key}`, async () => deps.readPluginEngineUsage?.(engine.key, engine.providerId), null);
@@ -576,6 +577,10 @@ export function codexSource(
     : !credits.hasCredits
       ? 0
       : Number.isFinite(balance) ? balance : null;
+  const onlyExpired = !windows.length && creditAmount === null && !credits?.unlimited
+    && [bucket, ...GENERIC_BUCKET_KEYS_BY_PRIORITY.map(key => appBuckets?.[key])].some(candidate =>
+      [candidate?.primary, candidate?.secondary].some(window =>
+        Number.isFinite(window?.usedPercent) && liveResetMs(window?.resetsAt, nowMs) === undefined));
   const customName = customSubscriptionProviderName(provider);
   return {
     kind: 'subscription',
@@ -589,6 +594,7 @@ export function codexSource(
     plan: formatCodexPlanLabel(bucket?.planType ?? full?.planType),
     windows,
     ...(codexBuckets ? { codexBuckets } : {}),
+    ...(onlyExpired ? { quotaReadStatus: 'stale' as const } : {}),
     credits: creditAmount,
     creditsUnlimited: credits?.unlimited === true,
     prepaidUsd: null,
@@ -730,10 +736,14 @@ export function claudeSource(
   nowMs: number,
 ): MenubarSubscriptionInput {
   const windows: MenubarWindowInput[] = [];
+  let expired = false;
   const add = (kind: MenubarWindowInput['kind'], minutes: number, utilization: unknown, resetsAt: unknown, label?: string) => {
     if (typeof utilization !== 'number' || !Number.isFinite(utilization)) return;
     const resetsAtMs = liveResetMs(resetsAt as number | null | undefined, nowMs);
-    if (resetsAtMs === undefined) return;
+    if (resetsAtMs === undefined) {
+      expired = true;
+      return;
+    }
     windows.push({ kind, label: label ?? null, usedPercent: clampPercent(utilization), resetsAtMs, windowMinutes: minutes });
   };
   add('session', FIVE_HOUR_MINUTES, snapshot?.fiveHour?.utilization, snapshot?.fiveHour?.resetsAt);
@@ -757,6 +767,7 @@ export function claudeSource(
     credits: null,
     creditsUnlimited: false,
     prepaidUsd: null,
+    ...(!windows.length && expired ? { quotaReadStatus: 'stale' as const } : {}),
     updatedAtMs: snapshot?.updatedAt ?? null,
     accountKeys: identityKeys('claude', provider, ['fp', snapshot?.accountFingerprint]),
   };
@@ -1356,6 +1367,7 @@ export function pluginEnginePoolRoutingAccounts(
 export function pluginEnginePoolSources(
   engine: PluginEngineView, pool: SubscriptionPoolView, nowMs: number, scopeKey = 'local',
   readLocalModels?: (accountId: string) => readonly string[],
+  staleProviderIds?: Set<string>,
 ): MenubarSubscriptionInput[] {
   if (pool.providerId !== engine.providerId) return [];
   const baseKey = engine.accountProviderOf ?? engine.key;
@@ -1365,7 +1377,10 @@ export function pluginEnginePoolSources(
     const usage = parseGhostHarnessUsage(account.usage?.plugin);
     if (!usage) return [];
     const source = pluginEngineSource(engine, usage, nowMs, scopeKey);
-    if (!source.windows.length && !source.balances?.length) return [];
+    if (!source.windows.length && !source.balances?.length) {
+      if (source.quotaReadStatus === 'stale') staleProviderIds?.add(engine.providerId);
+      return [];
+    }
     const focusModels = readLocalModels?.(account.id);
     return [{
       ...source,

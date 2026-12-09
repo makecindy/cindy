@@ -122,6 +122,23 @@ describe('source mapping', () => {
     expect(source.windows).toEqual([]);
   });
 
+  it('marks a native account stale only when a measured window expired and no current quota remains', () => {
+    const codex = provider({ id: 'openai' });
+    const claude = provider({ id: 'anthropic' });
+    const expired = { usedPercent: 19, windowMinutes: 300, resetsAt: nowSec - 2 * 86_400 };
+    const scoped = { modelDisplayName: 'Sonnet', utilization: 33, resetsAt: nowSec };
+    const status = (source: MenubarSubscriptionInput) => projectProviderAccountUsage([source], source.providerId, NOW).accounts[0];
+    expect(status(codexSource(codex, { appServerBuckets: { codex: { primary: expired } } } as never, NOW)))
+      .toMatchObject({ status: 'stale', windows: [] });
+    expect(status(claudeSource(claude, { scoped: [scoped] }, NOW))).toMatchObject({ status: 'stale', windows: [] });
+    expect(status(claudeSource(claude, { scoped: [scoped], sevenDay: { utilization: 0 } }, NOW)))
+      .toMatchObject({ status: 'available', windows: [{ kind: 'week', usedPercent: 0 }] });
+    expect(status(codexSource(codex, { primary: expired, credits: { hasCredits: true, unlimited: false, balance: '7' } } as never, NOW)))
+      .toMatchObject({ status: 'available', windows: [], credits: 7 });
+    expect(status(codexSource(codex, { primary: { ...expired, usedPercent: NaN } } as never, NOW)).status).toBe('unavailable');
+    expect(status(claudeSource(claude, { scoped: [{ ...scoped, utilization: NaN }] }, NOW)).status).toBe('unavailable');
+  });
+
   it('maps Claude session, week and per-model windows', () => {
     const source = claudeSource(
       provider({ id: 'anthropic' }),
@@ -336,6 +353,31 @@ describe('collectMenubarInputs', () => {
     expect(engines.slices.slice(3).map((slice, i) => [slice.name, today[i + 3]])).toEqual([
       ['DSH', 8192], ['Antigravity', 7229], [plugin, 514], ['Old Engine', 384], ['Gone', 64],
     ]);
+  });
+
+  it('retains only the stale provider status when expired plugin pool rows are hidden from the menu', async () => {
+    const engine = {
+      key: 'fixture:cli', providerId: 'acp-plugin:fixture:cli', ghostId: 'fixture', harnessId: 'cli',
+      name: 'Fixture', reportsUsage: true as const, availability: { state: 'available' as const },
+      models: [], permissionModes: [], defaultPermissionMode: 'ask' as const,
+      accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+    };
+    const expired = { id: 'default', identity: 'private@example.test', paused: false, running: 0,
+      status: 'ready' as const, limit: 1, weight: 1, directory: '',
+      usage: { plugin: { updatedAt: NOW, windows: [{ label: '5h', remainingPercent: 70, resetsAt: NOW }] } },
+    };
+    const read = async (accounts: SubscriptionPoolView['accounts']) => {
+      const collected = await collectMenubarInputs(deps({ listProviders: async () => [], listPluginEngines: () => [engine],
+        readPluginEnginePool: async () => ({ providerId: engine.providerId, configured: true, strategy: 'rotate', accounts }),
+      }));
+      return projectProviderAccountUsage(collected.sources, engine.providerId, NOW, false, collected.staleProviderIds);
+    };
+    expect(await read([expired])).toEqual({ status: 'stale', accounts: [] });
+    expect(await read([{ ...expired, paused: true }, { ...expired, id: 'missing', usage: undefined }]))
+      .toEqual({ status: 'unavailable', accounts: [] });
+    expect(await read([expired, { ...expired, id: 'with-balance', usage: { plugin: {
+      ...expired.usage.plugin, balances: [{ currency: 'USD', amount: '2' }],
+    } } }])).toMatchObject({ status: 'available', accounts: [{ status: 'available', windows: [], balances: [{ currency: 'USD', amount: 2 }] }] });
   });
 
   it('projects eligible Antigravity accounts once across panel, widget and remote overview', async () => {

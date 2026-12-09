@@ -802,7 +802,7 @@ it('rebuilds when finite quota arrives after invalidation cached a temporary nul
   service.stop();
 });
 
-it('serves local provider quota from the displayed snapshot without a second provider read', async () => {
+it.each([true, false])('reuses local provider quota and drops invalidated readings (panel open: %s)', async panelOpen => {
   const now = Date.now(), reset = now + 86_400_000;
   const providerId = 'kimi-coding';
   const { buildUserProvider } = await import('@cindy/model-providers');
@@ -814,18 +814,34 @@ it('serves local provider quota from the displayed snapshot without a second pro
     status: 'ready' as const, stale: false, snapshot: { kind: 'kimi-coding-quota' as const, fetchedAt: now,
       windows: [{ id: 'limit_7d' as const, usedPercent: 35, resetsAt: reset }] },
   }));
+  let connected = true;
   mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps, readKimi,
-    listProviders: async () => [{ ...provider, connected: true }], readUsage: async () => null, activities: () => [],
+    listProviders: async () => [{ ...provider, connected }], readUsage: async () => null, activities: () => [],
   }));
   const service = getQuotaOverviewService();
-  const release = service.acquire();
+  const release = panelOpen ? service.acquire() : undefined;
+  const read = async (id?: string) => {
+    const pending = readLocalProviderAccountUsage(id);
+    await vi.advanceTimersByTimeAsync(0);
+    return pending;
+  };
   try {
     await vi.advanceTimersByTimeAsync(0);
-    expect(service.latest()?.view.sources.find(s => s.id === providerId)).toMatchObject({ value: '65', resetsAtMs: reset });
-    expect(await readLocalProviderAccountUsage(providerId)).toMatchObject({ accounts: [{ providerId, status: 'available',
+    if (panelOpen) expect(service.latest()?.view.sources.find(s => s.id === providerId)).toMatchObject({ value: '65', resetsAtMs: reset });
+    const all = await read();
+    expect(all).toMatchObject({ accounts: [{ providerId, status: 'available',
       windows: [{ usedPercent: 35, resetsAtMs: reset, windowMinutes: 10080 }], updatedAtMs: now }] });
+    expect(await read(providerId)).toEqual(all);
     expect(readKimi).toHaveBeenCalledOnce();
-  } finally { release(); }
+    connected = false;
+    if (panelOpen) mocks.auth.ownerGeneration++;
+    else for (const changed of mocks.presentationListeners) changed();
+    expect(await read(providerId)).toMatchObject({ status: 'unavailable', accounts: [] });
+  } finally {
+    release?.();
+    await vi.advanceTimersByTimeAsync(60_000);
+  }
+  expect(service.latest()).toBeNull();
 });
 
 it('answers a widget request with no panel running and stops collecting when the lease ends', async () => {
