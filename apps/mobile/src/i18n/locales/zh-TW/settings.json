@@ -243,7 +243,10 @@
     "liveActivityHint": "在鎖定畫面和動態島上顯示進行中的任務。它和訊息通知分開設定，互不影響。",
     "liveActivitySystemOff": "iOS 設定裡關閉了 {{appName}} 的「即時動態」，需要在系統設定中開啟後才會顯示。",
     "liveActivityOpenSystem": "打開系統設定",
-    "liveActivitySaveFailed": "設定已在本次使用中生效，但未能儲存。"
+    "liveActivitySaveFailed": "設定已在本次使用中生效，但未能儲存。",
+    "liveUpdates": "即時更新",
+    "liveUpdatesHint": "在鎖定畫面和狀態列顯示進行中的任務。它和訊息通知分開設定，互不影響。",
+    "liveUpdatesSystemOff": "Android 設定裡關閉了 {{appName}} 的「即時更新」，需要在系統設定中開啟後才會顯示。"
   },
   "about": {
     "sectionTitle": "關於這臺手機",

@@ -1940,7 +1940,7 @@ export function ChatInput({
           return false;
         },
         compositionstart: () => {
-          setComposerDraftImeComposing(true);
+          setComposerDraftImeComposing(true, storageKeyForDraftRef.current);
           return false;
         },
         compositionend: (view) => {

@@ -243,7 +243,10 @@
     "liveActivityHint": "於鎖屏及動態島示方行之差事。與訊告分設，兩不相涉。",
     "liveActivitySystemOff": "iOS 設定已闔 {{appName}} 之「即時動態」，須於系統設定啟之，方得顯示。",
     "liveActivityOpenSystem": "啟系統設定",
-    "liveActivitySaveFailed": "此番已生效，然未能存之。"
+    "liveActivitySaveFailed": "此番已生效，然未能存之。",
+    "liveUpdates": "即時更新",
+    "liveUpdatesHint": "於鎖屏及狀態列示方行之差事。與訊告分設，兩不相涉。",
+    "liveUpdatesSystemOff": "Android 設定已闔 {{appName}} 之「即時更新」，須於系統設定啟之，方得顯示。"
   },
   "about": {
     "sectionTitle": "關於此手機",
