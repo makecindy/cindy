@@ -8,11 +8,6 @@ import { i18n, i18nReady } from '@/i18n';
 import { FilePathHeader } from '../FilePathHeader';
 import { useFileContent } from '../hooks/useFileContent';
 
-// Test value (#10763 discussion_r4581911149, engineering §8.3): the real header,
-// reader, transport and shared cache must keep a file visible without another
-// host read after src/a.ts -> root AGENTS.md -> src/a.ts. Existing fileMeta/state
-// tests never mount the header or exercise this cleanup. Unit tier: only the host
-// boundary is faked; SSH and device-link use their production renderer routes.
 interface ReadRequest {
   workdir: string;
   relPath: string;
@@ -29,11 +24,10 @@ interface FileViewProps {
   deviceId?: string | null;
 }
 
-// Mirrors the production route's body reader alongside its path header.
 function FileView(props: FileViewProps) {
   const { content } = useFileContent(props.workdir, props.relPath, props.remoteHostId, props.deviceId);
   return <>
-    <FilePathHeader {...props} />
+    <FilePathHeader {...props} showTemplateProvenance />
     <output>{content.kind === 'text' ? content.content : content.kind}</output>
   </>;
 }
@@ -92,11 +86,10 @@ const endpoints = [
 
 describe('FilePathHeader metadata lifetime', () => {
   it.each(endpoints)('keeps body content cached across rule selection on $name', async endpoint => {
-    // A logical workdir shared by the host fakes, not a native filesystem path.
     const props = { workdir: '/repo', relPath: 'src/a.ts', remoteHostId: endpoint.remoteHostId, deviceId: endpoint.deviceId };
     const view = render(<FileView {...props} />);
     await screen.findByText(`${endpoint.owner}: src/a.ts`);
-    expect(readPaths()).toEqual(['src/a.ts']); // The non-rule header must not read metadata.
+    expect(readPaths()).toEqual(['src/a.ts']);
 
     view.rerender(<FileView {...props} relPath="AGENTS.md" />);
     await screen.findByText(`${endpoint.owner}: AGENTS.md`);
@@ -120,7 +113,6 @@ describe('FilePathHeader metadata lifetime', () => {
     const props = { workdir: '/repo', relPath: 'AGENTS.md' };
     const view = render(<FileView {...props} {...endpoint.from} />);
     await screen.findByText(i18n.t('ccAgent.workdirBrowse.fileBody.templateRules'));
-    // Endpoint B deliberately has no template record for AGENTS.md.
     if ('deviceId' in endpoint.to) {
       invoke.mockImplementation(async (id, channel, [request]) => {
         await deviceRead(id, channel, [request]);

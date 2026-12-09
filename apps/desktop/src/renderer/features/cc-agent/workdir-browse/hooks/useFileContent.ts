@@ -514,8 +514,6 @@ export function useFileContent(
     return () => { disposed = true; silentRead.current = null; off(); offAlias(); };
   }, [workdir, remoteHostId, deviceId, contentCacheScope, fetchRemotePreview]);
 
-  // A body reader and a template badge can share this cache. Only the last
-  // reader leaving an unwatched scope should evict its contents.
   useEffect(() => {
     if (!workdir) return;
     readersByScope.set(contentCacheScope, (readersByScope.get(contentCacheScope) ?? 0) + 1);

@@ -1,12 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { fileDirectoryLabel, fileDisplayPath, hasCindyTemplateRule } from '../fileMeta';
+import { fileDirectoryLabel, fileDisplayPath, filePathBasename, hasCindyTemplateRule } from '../fileMeta';
 
-/**
- * #10679: public display helpers consumed by the tab, list and open-file header.
- * Existing file tree tests cover hierarchy/selection, not ambiguous labels or provenance.
- * Minimal failures: two src/AGENTS.md files, a Windows logical path and an ordinary namesake.
- * Tier: unit, pure logical-path/provenance data, no filesystem or host-platform assumptions.
- */
 describe('file identity presentation', () => {
   it('expands matching parent names until same-basename tabs are distinguishable', () => {
     const paths = ['AGENTS.md', 'apps/one/src/AGENTS.md', 'apps/two/src/AGENTS.md'];
@@ -19,6 +13,7 @@ describe('file identity presentation', () => {
     const paths = ['C:\\one\\src\\AGENTS.md', 'D:\\one\\src\\AGENTS.md'];
     expect(paths.map(path => fileDirectoryLabel(path, paths))).toEqual(['C:/one/src', 'D:/one/src']);
     expect(fileDisplayPath('C:\\projects\\one', 'docs/AGENTS.md')).toBe('C:\\projects\\one\\docs\\AGENTS.md');
+    expect(fileDisplayPath('C:/projects/one', 'docs/AGENTS.md')).toBe('C:\\projects\\one\\docs\\AGENTS.md');
     expect(fileDisplayPath('/local', '\\\\server\\share\\AGENTS.md')).toBe('\\\\server\\share\\AGENTS.md');
   });
 
@@ -27,6 +22,15 @@ describe('file identity presentation', () => {
     expect(fileDisplayPath('/other', '/external/AGENTS.md')).toBe('/external/AGENTS.md');
     expect(fileDisplayPath('/', 'AGENTS.md')).toBe('/AGENTS.md');
     expect(fileDirectoryLabel('/AGENTS.md')).toBe('/');
+  });
+
+  it('preserves literal backslashes on POSIX in the path and both labels', () => {
+    const name = '\\notes.md';
+    const path = `data\\logs/${name}`;
+    expect(fileDisplayPath('/remote/project\\', path)).toBe(`/remote/project\\/${path}`);
+    expect(fileDisplayPath('/remote/project', name)).toBe(`/remote/project/${name}`);
+    expect(fileDirectoryLabel(path)).toBe('data\\logs');
+    expect(filePathBasename(path)).toBe(name);
   });
 
   it('identifies only exact template-record entries, never a rule-looking filename or body', () => {

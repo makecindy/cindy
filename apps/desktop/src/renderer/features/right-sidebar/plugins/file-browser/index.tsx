@@ -24,7 +24,7 @@ import type { TFunction } from 'i18next';
 
 import { registerTabKind } from '../../registry';
 import type { TabKindPlugin } from '../../types';
-import { basename, fileDirectoryLabel } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { fileDirectoryLabel, filePathBasename } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 
 const FileBrowserBody = lazy(() =>
   import('./FileBrowserBody').then((module) => ({ default: module.FileBrowserBody })),
@@ -66,8 +66,7 @@ const DEFAULT_STATE: FileBrowserState = {
   selectedFilePath: null,
 };
 
-/** Show enough parent context to distinguish namesakes without unbounded tab widths. */
-export function FileBrowserTabPillTitle({
+function FileBrowserTabPillTitle({
   state,
   peerStates,
   t,
@@ -83,7 +82,7 @@ export function FileBrowserTabPillTitle({
   const peers = peerStates?.flatMap(peer => peer.selectedFilePath ? [peer.selectedFilePath] : []);
   return (
     <span className="inline-flex max-w-full items-baseline gap-1.5 align-bottom" title={path}>
-      <span className="max-w-[120px] shrink-0 truncate">{basename(path)}</span>
+      <span className="max-w-[120px] shrink-0 truncate">{filePathBasename(path)}</span>
       <span className="min-w-0 truncate text-[var(--text-secondary)]" data-file-tab-directory>{fileDirectoryLabel(path, peers)}</span>
     </span>
   );

@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
 
-// #10679: real tabs, list, header and CodeMirror. Existing file-body fixtures
-// cover rendering/error geometry, not same-basename identity or template provenance.
-// Tier: opt-in UI integration; minimal collision is one/src and two/src/AGENTS.md.
 export default {
   name: 'file-context',
   entry: './fixture.tsx',
@@ -15,12 +12,22 @@ export default {
     'windows-narrow': { about: 'Logical Windows workdir and narrow embedded view preserve path context', data: { template: true }, viewport: { width: 360, height: 480 } },
     loading: { about: 'File location remains visible while its content loads', data: { template: true, contentKind: 'loading' } },
     'read-error': { about: 'File location remains visible when reading fails', data: { template: true, contentKind: 'error' } },
+    'cached-preview': { about: 'A remote CSV cache copy never replaces the original path in the header', data: { cached: true } },
+    'path-only': { about: 'An external file has a path without a project metadata read', data: { pathOnly: true } },
+    'hidden': { about: 'A retained project view does not read metadata while hidden', data: { hidden: true } },
     'long-parent': { about: 'Long shared directory prefixes wrap instead of hiding the distinguishing directory', data: { template: true, prefix: 'projects/a-very-long-shared-directory-name/' } },
   },
   async ready(page) {
     await page.locator('[data-file-display-path]').waitFor();
   },
   async check(page, ui) {
+    if (ui.data.cached) {
+      await page.getByText('Cached value').waitFor();
+      assert.equal(await page.locator('[data-file-display-path]').count(), 1);
+      assert.equal(await page.locator('[data-file-display-path]').textContent(), '/projects/example/docs/report.csv');
+      assert.equal(await page.locator('[data-file-rule-source]').count(), 0);
+      return;
+    }
     if (!ui.data.contentKind) await page.locator('.cm-editor').waitFor();
     const workdir = ui.case === 'windows-narrow' ? 'C:\\projects\\example' : '/projects/example';
     const separator = ui.case === 'windows-narrow' ? '\\' : '/';
@@ -38,7 +45,6 @@ export default {
     const tabs = page.locator('[data-file-tabs]');
     assert.match(await tabs.textContent(), /one\/src/);
     assert.match(await tabs.textContent(), /two\/src/);
-    // Both title and close control must fit even when directory ancestors are long.
     const sidebar = page.locator('[data-sidebar-file-tabs]');
     const pill = sidebar.locator('[data-tab-pill="1"]');
     assert.equal(await pill.locator('[data-file-tab-directory]').textContent(), 'one/src');
@@ -72,7 +78,6 @@ export default {
     const nestedPath = `${workdir}${separator}${one.replaceAll('/', separator)}`;
     await page.waitForFunction(expected => document.querySelector('[data-file-display-path]')?.textContent === expected, nestedPath);
     assert.equal(await header.locator('[data-file-rule-source]').count(), 0, 'Nested namesakes are not template rules');
-    // Removing one collision refreshes the surviving tab label without reopening the file.
     await tabs.locator(`div[title="${two}"] button`).click();
     assert.doesNotMatch(await tabs.textContent(), /one\/src/);
     assert.match(await tabs.textContent(), /src/);

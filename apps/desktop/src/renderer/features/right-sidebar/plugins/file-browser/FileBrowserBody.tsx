@@ -683,6 +683,7 @@ function FileBrowserBodyWithWorkdir({
               // 外部文件(externalFile)不属于会话,图片"发送到对话/标注"不适用。
               sessionId={externalFile ? undefined : ctx.sessionId}
               relPath={activeRelPath}
+              fileIdentity={externalFile ? 'path' : 'project'}
               content={activeContent}
               allowEdit={!externalFile}
               onSaved={externalFile ? undefined : fileContent.setLocal}

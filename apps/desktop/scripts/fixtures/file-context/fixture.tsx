@@ -13,6 +13,15 @@ const workdir = ctx.case === 'windows-narrow' ? 'C:\\projects\\example' : '/proj
 for (const path of paths) addTab(workdir, path);
 
 function Fixture() {
+  if (ctx.data.cached) return <div className="h-screen">
+    <FileBodyView workdir={workdir} relPath="docs/report.csv" remoteHostId="fixture-host" fileIdentity="project"
+      content={{ kind: 'cached', stat: { relPath: 'docs/report.csv', type: 'file', mtimeMs: 1, size: 25 },
+        cachePath: '/fixture-cache/copy.csv', stale: true }} />
+  </div>;
+  return <FileContext />;
+}
+
+function FileContext() {
   const [selected, setSelected] = useState(paths[0]);
   const [sidebarTabs, setSidebarTabs] = useState(() => paths.map((path, index) => ({
     id: String(index), kind: 'file-browser' as const, state: { selectedFilePath: path },
@@ -38,6 +47,7 @@ function Fixture() {
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div data-file-tabs><FileTabsBar workdir={workdir} activePath={selected} onActivate={setSelected} onClear={() => setSelected('')} /></div>
         <div className="min-h-0 flex-1"><FileBodyView workdir={workdir} relPath={selected} allowEdit={false}
+          fileIdentity={ctx.data.pathOnly ? 'path' : 'project'} visible={!ctx.data.hidden}
           content={ctx.data.contentKind === 'loading' ? { kind: 'loading' }
             : ctx.data.contentKind === 'error' ? { kind: 'error', message: 'Example read failure' }
             : { kind: 'text', relPath: selected, content: source, size: source.length, mtimeMs: 0, truncated: false }} />
@@ -52,9 +62,14 @@ mountPage({
     appShortcuts: { getState: () => ({ platform: current.platform, overrides: {}, globalFailures: [] }), onChanged: subscription('shortcuts') },
     fileBrowser: {
       onEvent: subscription('files'),
-      readFile: async ({ relPath }: { relPath: string }) => current.data.template ? ({ ok: true, data: {
-        relPath, content: JSON.stringify({ version: 5, files: { 'AGENTS.md': 'a'.repeat(64) } }), size: 120, mtimeMs: 0, truncated: false,
-      } }) : ({ ok: false, code: 'NOT_FOUND', message: 'No template record' }),
+      readFile: current.data.pathOnly || current.data.hidden || current.data.cached ? forbid('fileBrowser.readFile') :
+        async ({ relPath }: { relPath: string }) => current.data.template ? ({ ok: true, data: {
+          relPath, content: JSON.stringify({ version: 5, files: { 'AGENTS.md': 'a'.repeat(64) } }), size: 120, mtimeMs: 0, truncated: false,
+        } }) : ({ ok: false, code: 'NOT_FOUND', message: 'No template record' }),
+      readCached: async ({ cachePath }: { cachePath: string }) => {
+        if (cachePath !== '/fixture-cache/copy.csv') throw new Error('Unexpected cache path');
+        return { ok: true, kind: 'text', content: 'Heading\nCached value\n' };
+      },
       writeFile: forbid('fileBrowser.writeFile'),
     },
   }),

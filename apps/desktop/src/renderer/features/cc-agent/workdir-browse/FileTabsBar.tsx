@@ -35,7 +35,7 @@ import { pickFileIcon } from './lib/fileIcon';
 import { useOpenTabs } from './hooks/useOpenTabs';
 import { getTabs as storeGetTabs } from './lib/openTabsStore';
 import { clearFileScroll } from './lib/fileScrollStore';
-import { basename, fileDirectoryLabel, toOsAbsolutePath } from './lib/fileMeta';
+import { fileDirectoryLabel, filePathBasename, toOsAbsolutePath } from './lib/fileMeta';
 
 const log = createLogger('cc-agent.workdir-browse.file-tabs-bar');
 
@@ -442,7 +442,7 @@ export function FileTabsBar({
         onWheel={handleWheel}
       >
         {tabs.map((relPath, idx) => {
-        const name = basename(relPath);
+        const name = filePathBasename(relPath);
         const directory = fileDirectoryLabel(relPath, tabs);
         const Icon = pickFileIcon(name);
         const isActive = relPath === activePath;
@@ -681,7 +681,7 @@ export function FileTabsBar({
       {dragGhost &&
         createPortal(
           (() => {
-            const name = basename(dragGhost.relPath);
+            const name = filePathBasename(dragGhost.relPath);
             const Icon = pickFileIcon(name);
             return (
               <div

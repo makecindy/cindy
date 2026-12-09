@@ -14,7 +14,7 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { FILTER_RESULT_LIMIT } from './lib/filterFiles';
-import { basename, fileDirectoryLabel } from './lib/fileMeta';
+import { fileDirectoryLabel, filePathBasename } from './lib/fileMeta';
 
 export interface FilterResultListProps {
   files: readonly string[];
@@ -69,7 +69,7 @@ export function FilterResultList({
     <div className="rsb-fbody-tree-scroll min-h-0 flex-1">
       <div className="flex h-full w-full flex-col gap-px overflow-y-auto py-2">
         {files.map((relPath) => {
-          const name = basename(relPath);
+          const name = filePathBasename(relPath);
           const directory = fileDirectoryLabel(relPath);
           const selected = relPath === selectedPath;
           return (

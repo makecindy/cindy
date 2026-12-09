@@ -362,7 +362,6 @@ export function TabStrip({
   const closeDropdown = useCallback(() => setDropdownOpen(false), []);
   const tabsScrollRef = useRef<HTMLDivElement | null>(null);
   const addButtonWrapperRef = useRef<HTMLDivElement | null>(null);
-  const existingKinds = useMemo(() => new Set<TabKindId>(tabs.map((t) => t.kind)), [tabs]);
   const peerStatesByKind = useMemo(() => {
     const groups = new Map<TabKindId, unknown[]>();
     for (const collection of [pinnedTabs, tabs]) {
@@ -374,6 +373,7 @@ export function TabStrip({
     }
     return groups;
   }, [pinnedTabs, tabs]);
+  const existingKinds = useMemo(() => new Set<TabKindId>(tabs.map((t) => t.kind)), [tabs]);
   // 右键菜单状态:虚拟 trigger 在 rect 位置弹 DropdownMenu(跟 FileTreeView 同款做法,
   // 同时间只可能一个右键菜单打开,统一在 TabStrip 顶层管理避免每 pill 一份实例)。
   const [contextMenu, setContextMenu] = useState<{
@@ -799,7 +799,7 @@ function TabPill({
       <button
         type="button"
         onClick={onActivate}
-        className={cn('flex min-w-0 items-center gap-1.5', tab.kind === 'file-browser' ? 'max-w-[240px]' : 'max-w-[160px]')}
+        className={cn('flex items-center gap-1.5', tab.kind === 'file-browser' ? 'min-w-0 max-w-[240px]' : 'max-w-[160px]')}
       >
         {pinned && (
           <Pin

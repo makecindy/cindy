@@ -172,6 +172,7 @@ export interface FileBodyViewProps {
   /** the currently selected file's relPath, or null when nothing is open */
   relPath: string | null;
   content: FileContent;
+  fileIdentity?: 'project' | 'path';
   /** false = 只读预览,用于侧边栏拖入工程外文件等不应隐式写盘的入口。 */
   allowEdit?: boolean;
   /**
@@ -211,7 +212,11 @@ export interface FileBodyHandle {
   save(): Promise<boolean>;
 }
 
-export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(function FileBodyView(props, ref) {
+export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(function FileBodyView(
+  { fileIdentity, ...props },
+  ref,
+) {
+  if (!fileIdentity) return <FileBodyContent {...props} ref={ref} />;
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
       {props.relPath && (
@@ -220,6 +225,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           relPath={props.relPath}
           remoteHostId={props.remoteHostId}
           deviceId={props.deviceId}
+          showTemplateProvenance={fileIdentity === 'project' && props.visible !== false}
         />
       )}
       <div className="min-h-0 min-w-0 flex-1" data-file-body-content>
@@ -1637,7 +1643,7 @@ function CachedFileBody({
   if (text !== null && (isCachedSvg || isCachedCsv)) {
     const previewPath = isCachedCsv ? stat.relPath : cacheBase;
     return (
-      <FileBodyContent
+      <FileBodyView
         workdir={cacheDir}
         relPath={previewPath}
         visible={visible}
