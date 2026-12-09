@@ -268,13 +268,12 @@ function chatShownSnapshot(snapshot: ChatSnapshot, selfId: string): ChatSnapshot
 }
 
 function chatRowPreview(last: ChatMessage, room: ChatRoom, members: ChatMember[], ownerMembers: ChatMember[],
-  joinedName: string | undefined, selfId?: string): string | { fallback: string; translations: Record<string, string> } {
+  selfId?: string): string | { fallback: string; translations: Record<string, string> } {
   const member = members.find(candidate => candidate.id === last.authorId);
-  const name = joinedName ?? (member ? memberName(member, ownerMembers, selfId) : last.author.name).trim();
+  const name = (member ? memberName(member, ownerMembers, selfId) : last.author.name).trim();
   const taskTitle = !contentText(last).trim() ? botGroupListTaskTitle(last) : undefined;
   const body = mobileMarkdownPreviewText(taskTitle ?? (botGroupMessageSummaryText({ content: contentText(last), deleted: last.deleted }) || mediaNames(last))).slice(0, 160);
   const line = (lng?: string) => {
-    if (joinedName !== undefined) return i18next.t('groupChat.notice.memberJoined', { name: joinedName, lng });
     if (readBotGroupThreadShareCard(last)) {
       return i18next.t(last.authorId === selfId ? 'groupChat.thread.sidebarOwn' : 'groupChat.thread.sidebarOther', { name, lng });
     }
@@ -294,10 +293,9 @@ export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfI
   const members = snapshot?.members.filter(member => member.state === 'joined') ?? [];
   const last = botGroupListMessage(snapshot?.messages ?? [])
     ?? (snapshot && mainChat ? botGroupListMessage(selfId ? chatShownMessages(mainChat, snapshot.members, selfId) : mainChat) : undefined);
-  const joinedName = last && joinedMemberName(last);
   const ownerMembers = room.kind === 'direct' ? [] : members;
   const subtitle = members.map(member => memberName(member, ownerMembers, selfId)).join(' · ');
-  const preview = last ? chatRowPreview(last, room, members, ownerMembers, joinedName, selfId) : '';
+  const preview = last ? chatRowPreview(last, room, members, ownerMembers, selfId) : '';
   const externalBadge = room.kind !== 'direct' && room.external === true ? (i18next.isInitialized ? {
     fallback: i18next.t('groupChat.externalBadge', { lng: DEFAULT_LOCALE }),
     translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng, i18next.t('groupChat.externalBadge', { lng })])),

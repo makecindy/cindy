@@ -332,6 +332,7 @@ const hasWords = (value: unknown) => typeof value === 'string' && value.trim() !
 
 export function isBotGroupListMessage(message: BotGroupListCandidate): boolean {
   if (message.deleted === true || (message.threadRootId !== null && message.threadRootId !== undefined)) return false;
+  if (message.origin === 'system' || message.author?.kind === 'system') return false;
   if (message.content.some(block => block.namespace === 'cindy.group-notice')) return false;
   if (readImportedBotGroupRuntimeFailureCode(message)) return false;
   if (readBotGroupAssistantNotice(message) || readBotGroupCapabilityNotice(message)) return false;
@@ -343,7 +344,6 @@ export function isBotGroupListMessage(message: BotGroupListCandidate): boolean {
     if (block.type === 'media') return true;
     if (block.type === 'text') return hasWords(block.text);
     if (block.namespace === 'cindy.local-history') return (block.data as { activity?: unknown } | undefined)?.activity === true && hasWords(block.fallback);
-    if (block.namespace === 'cindy.membership') return (block.data as { type?: unknown } | undefined)?.type === 'member.joined';
     return hasWords(block.fallback);
   });
 }

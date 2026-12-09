@@ -586,11 +586,12 @@ describe('TeammatesSection group chats', () => {
   });
 });
 
-it('localizes the join preview without presenting its subject as a chat author', async () => {
+it('omits member-joined notices from the sidebar preview', async () => {
   mocks.groups = [group({ lastMessage: { authorKind: 'system', authorName: 'Taylor',
     noticeCode: 'member-joined', preview: 'Fallback text', createdAt: 30 } })];
   await renderSidebar();
-  expect(screen.getByText('bots.groupChat.notice.memberJoined:{"name":"Taylor"}')).toBeTruthy();
+  expect(screen.getByText('bots.groupChat.sidebar.empty')).toBeTruthy();
+  expect(screen.queryByText(/memberJoined/)).toBeNull();
   expect(screen.queryByText(/Fallback text/)).toBeNull();
 });
 

@@ -1411,7 +1411,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                 if (change.type === 'reaction.changed' && typeof change.entityId === 'string') bumpMessageReactions(roomId, change.entityId);
               }
               const createdIds = new Set((event.changes ?? []).flatMap((change: { type?: string; entityId?: string }) =>
-                change.type === 'message.created' && change.entityId ? [change.entityId] : []));
+                (change.type === 'message.created' || change.type === 'message.system.created') && change.entityId ? [change.entityId] : []));
               const committed = history()?.committedSnapshot<Snapshot>(roomId);
               if (committed) void publishMessages(roomId, committed.messages.filter(message => createdIds.has(message.id)))
                 .catch(error => deps.log?.warn('Chat message presentation failed', chatErrorDiagnostic(error)));

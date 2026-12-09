@@ -149,10 +149,11 @@ describe('group list activity', () => {
     const task = at(7, { content: [{ type: 'card', namespace: 'cindy.task', schemaRevision: 2, fallback: '[任务] 修登录 · 进行中 · English progress',
       data: { taskId: 'task-1', deviceId: null, title: '修登录', state: 'running', requesterName: '小满', botName: '阿布' } }] });
     const joined = at(8, { origin: 'system', author: { kind: 'system' }, content: [{ type: 'card', namespace: 'cindy.membership', schemaRevision: 1,
-      fallback: '', data: { type: 'member.joined', actorId: 'a', displayName: 'Taylor' } }] });
+      fallback: 'Taylor joined the group', data: { type: 'member.joined', actorId: 'a', displayName: 'Taylor' } }] });
     expect(botGroupListMessage([human, task, notSaid.topicReply])).toBe(task);
     expect(botGroupListTaskTitle(task)).toBe('修登录');
-    expect(botGroupListMessage([task, joined, notSaid.replyFailed])).toBe(joined);
+    expect(botGroupListMessage([task, joined, notSaid.replyFailed])).toBe(task);
+    expect(botGroupListMessage([joined])).toBeUndefined();
     expect(botGroupListMessage(Object.values(notSaid))).toBeUndefined();
     expect(botGroupListMessage([])).toBeUndefined();
   });

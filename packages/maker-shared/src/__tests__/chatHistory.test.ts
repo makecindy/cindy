@@ -41,6 +41,85 @@ it('retains an open topic across a verified peer join and drops it on a reader m
   expect(cache.committedSnapshot('room')).toBeUndefined();
 });
 
+it('inserts message.system.created into cached main pages on a peer join while retaining open topics', async () => {
+  const f = fixture();
+  const cache = f.open('self');
+  const reader = { id: 'self', state: 'joined', accessRevision: 1 };
+  const initialMain = f.message('9');
+  const joinedMessage = { id: '11', seq: '11', revision: 1, deleted: false, origin: 'system', threadRootId: null };
+  const snapshot = { room: { id: 'room' }, messages: [initialMain], members: [reader], cursor: '10' };
+  const mainPage = new URLSearchParams('limit=100');
+  const topicPage = new URLSearchParams('threadRootId=root&before=5');
+  f.api.mockImplementation(async route => {
+    if (route.endsWith('/snapshot')) return snapshot;
+    if (route.includes('threadRootId=root')) return [f.message('2'), f.message('1')];
+    return [initialMain];
+  });
+  const initial = await cache.snapshot('room');
+  expect(await cache.page('room', mainPage)).toEqual([initialMain]);
+  const replies = await cache.page('room', topicPage);
+  const members = [reader, { id: 'peer', state: 'joined' }];
+  f.api.mockResolvedValueOnce({ ...snapshot, members, messages: [joinedMessage, initialMain], cursor: '11' });
+  await cache.receive('room', {
+    cursor: '11',
+    changes: [
+      { type: 'membership.changed', entityId: 'peer' },
+      { type: 'message.system.created', entityId: joinedMessage.id, data: { message: joinedMessage, threadRootId: null } },
+    ],
+  }, '10');
+  expect(cache.committedSnapshot('room')).toMatchObject({ members, cacheGeneration: initial.cacheGeneration });
+  f.api.mockClear();
+  expect((await cache.page('room', mainPage)).map(message => message.id)).toEqual([joinedMessage.id, initialMain.id]);
+  expect(await cache.page('room', topicPage)).toEqual(replies);
+  expect(f.api).not.toHaveBeenCalled();
+});
+
+it('appends a standalone message.system.created batch to both snapshot and cached pages', async () => {
+  const f = fixture();
+  const cache = f.open('self');
+  const initialMain = f.message('9');
+  const joinedMessage = { id: '11', seq: '11', revision: 1, deleted: false, origin: 'system', threadRootId: null };
+  const mainPage = new URLSearchParams('limit=100');
+  f.api.mockImplementation(async route => {
+    if (route.endsWith('/snapshot')) return { room: { id: 'room', kind: 'group' }, messages: [initialMain], cursor: '10' };
+    return [initialMain];
+  });
+  await cache.snapshot('room');
+  await cache.page('room', mainPage);
+  await cache.receive('room', {
+    cursor: '11',
+    changes: [{ type: 'message.system.created', entityId: joinedMessage.id, data: { message: joinedMessage, threadRootId: null } }],
+  }, '10');
+  expect(cache.committedSnapshot('room')?.messages.map(message => message.id)).toEqual([joinedMessage.id, initialMain.id]);
+  f.api.mockClear();
+  expect((await cache.page('room', mainPage)).map(message => message.id)).toEqual([joinedMessage.id, initialMain.id]);
+  expect(f.api).not.toHaveBeenCalled();
+});
+
+it('drops a persisted main page missing a snapshot system message so the room self-heals on reopen', async () => {
+  const f = fixture();
+  const initialMain = f.message('9');
+  const joinedMessage = { id: '11', seq: '11', revision: 1, deleted: false, origin: 'system', threadRootId: null };
+  f.disk.set('room', {
+    generation: 'gen-1',
+    cursor: '11',
+    snapshot: { room: { id: 'room', kind: 'group' }, cursor: '11', messages: [joinedMessage, initialMain] },
+    messages: { [initialMain.id]: initialMain, [joinedMessage.id]: joinedMessage },
+    pages: { 'limit=100': [initialMain.id] },
+    metadataDirty: false,
+  });
+  f.setBatch({ cursor: '11', changes: [] });
+  f.api.mockImplementation(async route => {
+    if (route.startsWith('/changes?')) return { cursor: '11', changes: [] };
+    if (route.includes('/messages?limit=100')) return [joinedMessage, initialMain];
+    return { room: { id: 'room', kind: 'group' }, cursor: '11', messages: [joinedMessage, initialMain] };
+  });
+  const cache = f.open('self');
+  const rows = await cache.page('room', new URLSearchParams('limit=100'));
+  expect(rows.map(message => message.id)).toEqual([joinedMessage.id, initialMain.id]);
+  expect(f.api).toHaveBeenCalledWith('/conversations/room/messages?limit=100');
+});
+
 it('invalidates only the unverified room when its join snapshot is throttled', async () => {
   const f = fixture();
   const cache = f.open('self');
