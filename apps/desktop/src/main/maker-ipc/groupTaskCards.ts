@@ -62,15 +62,24 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   }
 
   const isRecent = (record: { createdAt: number }) => Date.now() - record.createdAt <= FOLLOW_MS;
-  const pendingCards = () => Object.fromEntries(Object.entries(deps.store().readPendingCards()).filter(([, card]) => isRecent(card)));
+  type PendingExecution = Pick<NonNullable<ChatPendingTaskCardRecord['reply']>, 'executionId' | 'epoch'>;
+  const pendingKey = (taskId: string, openerTaskId: string, execution?: PendingExecution) =>
+    JSON.stringify([taskId, openerTaskId, execution?.executionId, execution?.epoch]);
+  function pendingCards() {
+    return Object.fromEntries(Object.entries(deps.store().readPendingCards()).filter(([, card]) => isRecent(card)).map(([key, card]) => {
+      const taskId = card.taskId ?? card.reply?.taskId ?? key;
+      return [pendingKey(taskId, card.openerTaskId, card.reply), { ...card, taskId }] as const;
+    }));
+  }
 
   function trackPending(taskId: string, openerTaskId: string, deviceId: string | null, target: GroupTaskReturnTarget | null,
     reply?: ChatPendingTaskCardRecord['reply']) {
     if (!deps.current()) return;
     try {
       const pending = pendingCards();
-      if (pending[taskId]) return;
-      pending[taskId] = { openerTaskId, deviceId, target, createdAt: Date.now(), ...(reply ? { reply } : {}), turns: [], answers: [] };
+      const key = pendingKey(taskId, openerTaskId, reply);
+      if (pending[key]) return;
+      pending[key] = { taskId, openerTaskId, deviceId, target, createdAt: Date.now(), ...(reply ? { reply } : {}), turns: [], answers: [] };
       deps.store().savePendingCards(pending);
     } catch (error) {
       deps.log?.warn('Pending group task card could not be saved', chatErrorDiagnostic(error));
@@ -89,10 +98,10 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     }
   }
 
-  function discardPending(taskId: string, openerTaskId: string) {
+  function discardPending(key: string) {
     const pending = pendingCards();
-    if (pending[taskId]?.openerTaskId !== openerTaskId) return;
-    delete pending[taskId];
+    if (!pending[key]) return;
+    delete pending[key];
     deps.store().savePendingCards(pending);
   }
 
@@ -103,6 +112,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     botId: string;
     threadRootId: string | null;
     openerTaskId: string;
+    execution?: PendingExecution;
     requesterId: string | null;
     quote?: BotGroupQuoteView;
     tasks: readonly BotGroupLiveTaskView[];
@@ -111,19 +121,19 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     const cards = deps.store().read();
     const now = Date.now();
     const pending = pendingCards();
-    const pendingByTask = new Map<string, ChatPendingTaskCardRecord>();
+    const pendingByTask = new Map<string, { key: string; entry: ChatPendingTaskCardRecord }>();
     let added = false;
     for (const view of params.tasks) {
       const key = embeddedKey(params.messageId, view.taskId);
-      const entry = pending[view.taskId];
-      const ownsPending = entry?.openerTaskId === params.openerTaskId;
-      if (ownsPending) pendingByTask.set(view.taskId, entry);
+      const pendingId = pendingKey(view.taskId, params.openerTaskId, params.execution);
+      const entry = pending[pendingId];
+      if (entry) pendingByTask.set(view.taskId, { key: pendingId, entry });
       if (cards[key]) continue;
       cards[key] = {
         ...view,
         messageId: params.messageId,
         embedded: true,
-        allowsTaskReturn: ownsPending && entry.target !== null,
+        allowsTaskReturn: !!entry?.target,
         roomId: params.roomId,
         botId: params.botId,
         threadRootId: params.threadRootId,
@@ -139,12 +149,12 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       deps.store().save(cards);
       deps.changed(params.roomId);
     }
-    for (const [taskId, entry] of pendingByTask) {
+    for (const [taskId, { key, entry }] of pendingByTask) {
       const keys = [embeddedKey(params.messageId, taskId)];
       for (const [terminal, fromThread] of entry.turns) await deliverTurn(keys, terminal, fromThread);
       for (const terminal of entry.answers) await deliverAnswer(keys, terminal);
       if (!deps.current()) return;
-      discardPending(taskId, params.openerTaskId);
+      discardPending(key);
     }
     if (pendingByTask.size) void sync(true);
   }
@@ -159,11 +169,13 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   const opOf = (kind: 'task-reply' | 'task-result', scopeKey: string, turn: string) =>
     `${kind}:${scopeKey}:${createHash('sha256').update(turn).digest('hex').slice(0, 32)}`.slice(0, 160);
 
-  function bufferPending(taskId: string, change: (card: ChatPendingTaskCardRecord) => boolean) {
+  function bufferPending(taskId: string, openerTaskId: string | null, change: (card: ChatPendingTaskCardRecord) => void) {
     try {
       const pending = pendingCards();
-      const card = pending[taskId];
-      if (card && change(card)) deps.store().savePendingCards(pending);
+      const matching = Object.values(pending).filter(card => card.taskId === taskId
+        && (openerTaskId === null || card.openerTaskId === openerTaskId));
+      for (const card of matching) change(card);
+      if (matching.length) deps.store().savePendingCards(pending);
     } catch (error) {
       deps.log?.warn('Pending group task result could not be saved', chatErrorDiagnostic(error));
     }
@@ -188,11 +200,9 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     await noteAnswer(terminal).catch(error => deps.log?.warn('Group task answer could not be noted', chatErrorDiagnostic(error)));
     if (!deps.current()) return;
     const cards = Object.entries(deps.store().read()).filter(([, card]) => card.taskId === terminal.sessionId && mine(card));
-    bufferPending(terminal.sessionId, waiting => {
-      if (cards.some(([, card]) => card.openerTaskId === waiting.openerTaskId)) return false;
+    bufferPending(terminal.sessionId, null, waiting => {
       waiting.turns.push([{ ...terminal, resultText: terminal.resultText.slice(0, MESSAGE_CHARS) }, fromThread]);
       waiting.turns = waiting.turns.slice(-TURNS_KEPT);
-      return true;
     });
     if (!cards.length) return;
     await deliverTurn(cards.map(([key]) => key), terminal, fromThread);
@@ -218,15 +228,11 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     const sender = await deps.inputSender(terminal.sessionId, terminal.activeInputClientId).catch(() => null);
     if (!sender || !deps.current()) return;
     const answered = forOpener().filter(([, card]) => card.taskId === sender);
-    if (!answered.length) {
-      bufferPending(sender, waiting => {
-        if (waiting.openerTaskId !== terminal.sessionId) return false;
-        waiting.answers.push({ ...terminal, resultText: terminal.resultText.slice(0, MESSAGE_CHARS) });
-        waiting.answers = waiting.answers.slice(-TURNS_KEPT);
-        return true;
-      });
-      return;
-    }
+    bufferPending(sender, terminal.sessionId, waiting => {
+      waiting.answers.push({ ...terminal, resultText: terminal.resultText.slice(0, MESSAGE_CHARS) });
+      waiting.answers = waiting.answers.slice(-TURNS_KEPT);
+    });
+    if (!answered.length) return;
     await deliverAnswer(answered.map(([key]) => key), terminal);
     void sync(true);
   }
@@ -409,8 +415,9 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   function taskReturnTarget(taskId: string, openerTaskId: string): GroupTaskReturnTarget | null {
     if (!deps.current()) return null;
     const local = (deviceId: string | null) => deviceId === null || deviceId === deps.deviceId();
-    const pending = pendingCards()[taskId];
-    if (pending?.openerTaskId === openerTaskId && pending.target && local(pending.deviceId)) return pending.target;
+    const pending = Object.values(pendingCards()).find(card =>
+      card.taskId === taskId && card.openerTaskId === openerTaskId && card.target && local(card.deviceId));
+    if (pending?.target) return pending.target;
     const store = deps.store();
     const card = Object.values(store.read()).find(card => card.taskId === taskId && card.openerTaskId === openerTaskId
       && local(card.deviceId) && isRecent(card) && (card.allowsTaskReturn === true || !card.embedded));
@@ -425,7 +432,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   }
 
   return {
-    attach, pendingCards, trackPending, trackPrivateOpener, discardPending, cardBlock, noteTurn, sync, update,
+    attach, pendingCards, trackPending, trackPrivateOpener, cardBlock, noteTurn, sync, update,
     hasFollowedCards(): boolean {
       return deps.current() && (Object.values(deps.store().read()).some(card => mine(card) && isRecent(card))
         || Object.values(pendingCards()).some(card => card.reply));

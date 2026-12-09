@@ -78,7 +78,7 @@ const pendingTaskTerminal = z.object({
   resultText: z.string(), resultMessageClientId: z.string().nullable().optional(),
 });
 const pendingTaskCards = z.record(z.string(), z.object({
-  openerTaskId: z.string(), deviceId: z.string().nullable(), createdAt: z.number(),
+  taskId: z.string().optional(), openerTaskId: z.string(), deviceId: z.string().nullable(), createdAt: z.number(),
   target: privateTaskReturns.valueType.shape.target.nullable(),
   reply: liveTaskCard.pick({ taskId: true, title: true, deviceId: true, requesterName: true, botName: true, state: true,
     roomId: true, botId: true, requesterId: true, threadRootId: true }).extend({

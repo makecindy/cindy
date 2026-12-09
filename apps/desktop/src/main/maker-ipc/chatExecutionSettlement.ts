@@ -246,7 +246,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
       : await postTaskCards(roomId, botId, executionId, epoch, threadRootId, views));
     if (message) tasks.message = message;
     if (!message || !current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
-    await taskCards.attach({ ...message, roomId, botId, threadRootId, openerTaskId: run.sessionId, requesterId,
+    await taskCards.attach({ ...message, roomId, botId, threadRootId, openerTaskId: run.sessionId, requesterId, execution: { executionId, epoch },
       ...(quote ? { quote } : {}), tasks: views });
   }
 
@@ -294,7 +294,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
             if (!message && (row.epoch > epoch || row.status !== 'succeeded'))
               message = await postTaskCards(roomId, botId, executionId, epoch, threadRootId, views);
             if (message && current() && !running.has(executionId))
-              await taskCards.attach({ ...message, roomId, botId, threadRootId, requesterId, openerTaskId, tasks: views });
+              await taskCards.attach({ ...message, roomId, botId, threadRootId, requesterId, openerTaskId, execution: { executionId, epoch }, tasks: views });
           } catch (error) { warnRecovery(error); }
         }
       }

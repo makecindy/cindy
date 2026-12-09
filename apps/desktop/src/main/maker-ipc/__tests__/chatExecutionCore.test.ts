@@ -81,12 +81,25 @@ describe('group task card refresh', () => {
     const target = { roomId: 'room', botId: 'bot', requesterId: 'user' };
     const original = {
       ...target, openerTaskId: 'opener', messageId: 'original', revision: 1, threadRootId: null,
+      execution: { executionId: 'opening-turn', epoch: 1 },
       tasks: [{ taskId: 'child', deviceId: 'desktop', title: 'Fix', state: 'running' as const, requesterName: 'User', botName: 'Buddy' }],
     };
-    cards.trackPending('child', 'opener', 'desktop', target);
-    cards.trackPending('child', 'resumer', 'desktop', null);
-    cards.discardPending('child', 'resumer');
-    await cards.attach({ ...original, openerTaskId: 'resumer', messageId: 'resumed' });
+    const resumer = { ...original, roomId: 'resume-room', openerTaskId: 'resumer', messageId: 'resumed',
+      execution: { executionId: 'resume-turn', epoch: 1 } };
+    const track = (attachment: typeof original, returnTarget: typeof target | null) => {
+      cards.trackPending('child', attachment.openerTaskId, 'desktop', returnTarget, {
+        ...attachment.tasks[0]!, ...attachment.execution, roomId: attachment.roomId, botId: attachment.botId,
+        requesterId: attachment.requesterId, threadRootId: attachment.threadRootId,
+      });
+    };
+    track(original, target);
+    track(resumer, null);
+    await cards.noteTurn({ sessionId: 'child', activeInputClientId: 'early', outcome: 'done', resultText: 'Early result' }, false);
+    expect(Object.values(journal.readPendingCards()).map(card => card.turns.length)).toEqual([1, 1]);
+    await cards.attach(resumer);
+    expect(Object.values(journal.readPendingCards()).map(card => card.openerTaskId)).toEqual(['opener']);
+    expect(stored['resumed:child']).toMatchObject({ allowsTaskReturn: false, lastLine: 'Early result',
+      outbox: [expect.objectContaining({ text: 'Early result' })] });
     expect(cards.taskReturnTarget('child', 'resumer')).toBeNull();
     expect(cards.taskReturnTarget('child', 'opener')).toEqual(target);
 
@@ -99,31 +112,37 @@ describe('group task card refresh', () => {
     cards.update('original:child', card => ({ ...card, revision: 4, state: 'idle' }));
     const delivered = structuredClone(stored['original:child']);
     expect(delivered).toMatchObject({
-      lastLine: 'Work complete', turns: ['work'], answers: [expect.any(String)],
-      outbox: [expect.objectContaining({ kind: 'reply' }), expect.objectContaining({ kind: 'result' })],
+      lastLine: 'Work complete', turns: ['early', 'work'], answers: [expect.any(String)],
+      outbox: [expect.objectContaining({ kind: 'reply', text: 'Early result' }), expect.objectContaining({ kind: 'reply', text: 'Work complete' }),
+        expect.objectContaining({ kind: 'result' })],
     });
 
     await cards.attach(original);
     expect(stored['original:child']).toEqual(delivered);
 
-    const otherRoom = { ...original, roomId: 'other-room', openerTaskId: 'other-opener', messageId: 'other-reply' };
-    cards.trackPending('child', otherRoom.openerTaskId, 'desktop', null);
+    const otherRoom = { ...original, roomId: 'other-room', openerTaskId: 'other-opener', messageId: 'other-reply',
+      execution: { executionId: 'other-turn', epoch: 1 } };
+    const retried = { ...otherRoom, messageId: 'other-retry', execution: { ...otherRoom.execution, epoch: 2 } };
+    track(otherRoom, null);
+    track(retried, null);
     const resumedReply = { ...reply, activeInputClientId: 'resume-work', resultText: 'Updated draft' };
     await cards.noteTurn(resumedReply, false);
     expect(stored['original:child']).toMatchObject({
       lastLine: 'Updated draft', outbox: expect.arrayContaining([expect.objectContaining({ kind: 'reply', text: 'Updated draft' })]),
     });
-    expect(journal.readPendingCards().child?.turns).toEqual([[resumedReply, false]]);
+    expect(Object.values(journal.readPendingCards()).map(card => card.turns)).toEqual([[[resumedReply, false]], [[resumedReply, false]]]);
 
     cards.update('original:child', card => ({ ...card, turns: [], outbox: [], lastLine: 'Latest summary' }));
     const afterDelivery = structuredClone(stored['original:child']);
     await cards.attach(otherRoom);
     await cards.attach(otherRoom);
+    expect(Object.values(journal.readPendingCards()).map(card => card.reply?.epoch)).toEqual([2]);
+    await cards.attach(retried);
     expect(stored['original:child']).toEqual(afterDelivery);
-    expect(stored['other-reply:child']).toMatchObject({
-      lastLine: 'Updated draft', allowsTaskReturn: false,
-      outbox: [expect.objectContaining({ kind: 'reply', text: 'Updated draft' })],
-    });
+    for (const key of ['other-reply:child', 'other-retry:child']) {
+      expect(stored[key]).toMatchObject({ lastLine: 'Updated draft', allowsTaskReturn: false,
+        outbox: [expect.objectContaining({ kind: 'reply', text: 'Updated draft' })] });
+    }
     expect(journal.readPendingCards()).toEqual({});
   });
 

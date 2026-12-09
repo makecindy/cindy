@@ -123,15 +123,19 @@ it('moves a restarted public task and its queued turn from pending storage to th
     changed() {},
   });
   const original = create();
+  const execution = { executionId: 'opening-turn', epoch: 1 };
   original.trackPending('child', 'opener', 'desktop', target, {
-    ...target, ...view, executionId: 'opening-turn', epoch: 1, threadRootId: null,
+    ...target, ...view, ...execution, threadRootId: null,
   });
   await original.noteTurn({ sessionId: 'child', activeInputClientId: 'work', outcome: 'done', resultText: 'Draft ready' }, false);
+  const store = chatServerTaskCards(endpoint, 'alice', () => true);
+  const { taskId: _taskId, ...legacy } = Object.values(store.readPendingCards())[0]!;
+  store.savePendingCards({ child: legacy });
   const restored = create();
   expect(restored.taskReturnTarget('child', 'opener')).toEqual(target);
   expect(create('bob').taskReturnTarget('child', 'opener')).toBeNull();
   expect(restored.hasRecentCard(target.roomId, 'child')).toBe(false);
-  await restored.attach({ ...target, openerTaskId: 'opener', messageId, revision: 1, threadRootId: null, tasks: [view] });
+  await restored.attach({ ...target, openerTaskId: 'opener', execution, messageId, revision: 1, threadRootId: null, tasks: [view] });
   expect(restored.pendingCards()).toEqual({});
   expect(create().taskReturnTarget('child', 'opener')).toMatchObject({
     messageId, outbox: [expect.objectContaining({ kind: 'reply', text: 'Draft ready' })],
