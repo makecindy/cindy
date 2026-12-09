@@ -83,6 +83,8 @@ import {
 } from '@/components/new-chat/PluginEnginesSection';
 import { useTranslation } from 'react-i18next';
 import { buildSessionDeepLink } from '@/lib/deepLink';
+import { makeEntryNewMakerRouteState } from './lib/newMakerRouteState';
+import { NEW_TASK_ROUTE } from './lib/newTaskEntry';
 import {
   buildErrorDiagnosisPrompt,
   prefillErrorDiagnosisDraft,
@@ -938,7 +940,7 @@ export function CCAgentSessionView(props: CCAgentSessionViewProps) {
   const location = useLocation();
   const jump = props.searchJumpProp !== undefined ? props.searchJumpProp : parseSearchJumpState(location.state);
   if (!props.sessionIdProp && sessionId && sessionId === provisionalDraftId && !hasLocalCreationPreview) {
-    return <Navigate to="/cc-agent/new" replace />;
+    return <Navigate to={NEW_TASK_ROUTE} state={makeEntryNewMakerRouteState()} replace />;
   }
   return (
     <SessionRouteOriginGate sessionId={props.sessionIdProp ?? sessionId}
@@ -2540,10 +2542,13 @@ function CCAgentSessionContent({
       const sessionUrl = buildSessionDeepLink(sessionId, {
         deviceId: rightSidebarDeviceLinkDeviceId,
       });
-      prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t, sessionUrl, source));
-      navigate('/cc-agent/new');
+      const state = prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t, sessionUrl, source), {
+        deviceId: rightSidebarDeviceLinkDeviceId ?? null,
+        deviceName: rightSidebarDeviceLinkDeviceId ? (session?.deviceLinkDeviceName ?? null) : null,
+      });
+      navigate(NEW_TASK_ROUTE, { state });
     },
-    [navigate, rightSidebarDeviceLinkDeviceId, sessionId, t],
+    [navigate, rightSidebarDeviceLinkDeviceId, session?.deviceLinkDeviceName, sessionId, t],
   );
   const liveErrorSourceProviderId = useLiveErrorSourceProvider(
     error,

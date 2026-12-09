@@ -3718,7 +3718,7 @@ export function ChatInput({
   useEffect(() => {
     if (!editor || !storageKey) return;
     const dataOwnerAtSubscription = editorDataOwnerRef.current;
-    return subscribeComposerDraft(storageKey, () => {
+    return subscribeComposerDraft(storageKey, (source) => {
       if (!isDataOwnerIdCurrent(dataOwnerAtSubscription)) return;
       const draft = getComposerDraft(storageKey);
       if (!draft) return;
@@ -3732,14 +3732,14 @@ export function ChatInput({
         JSON.stringify(normalizedDraftText) ===
         JSON.stringify(composerDocIsEmpty(editor.state.doc) ? null : editor.getJSON());
       if (textUnchanged) {
-        if (!editor.isFocused) editor.commands.focus();
+        if (source !== 'host-sync' && !editor.isFocused) editor.commands.focus();
         return;
       }
       isRestoringRef.current = true;
       try {
         if (normalizedDraftText) {
           editor.commands.setContent(normalizedDraftText);
-          editor.commands.focus('end');
+          if (source !== 'host-sync') editor.commands.focus('end');
         } else {
           editor.commands.clearContent();
         }
