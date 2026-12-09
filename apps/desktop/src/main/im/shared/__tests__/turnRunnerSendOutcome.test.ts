@@ -8004,7 +8004,10 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       }
     });
 
-    it.each(['remote-auth', 'wiring', 'cold-prep', 'replacement-rejected', 'replacement-switched'] as const)('reports only the accepted pre-wire Smart Routing source (%s)', async (stage) => {
+    it.each([
+      'remote-auth', 'wiring', 'cold-prep', 'replacement-rejected', 'replacement-switched',
+      'error-before-acceptance', 'done-before-acceptance', 'recovery-before-acceptance',
+    ] as const)('reports the accepted pre-wire Smart Routing source only while the turn is active (%s)', async (stage) => {
       const restoreBinding = bindImRuntimeFixture({
         maker: getMaker,
         createSession: options => getMaker().createSession(options),
@@ -8037,6 +8040,10 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         const remoteAuthFails = stage !== 'wiring' && stage !== 'cold-prep';
         const replacementSwitched = stage === 'replacement-switched';
         const replacementRejected = stage === 'replacement-rejected';
+        const terminalBeforeAcceptance = stage === 'error-before-acceptance' || stage === 'done-before-acceptance';
+        const recoveryBeforeAcceptance = stage === 'recovery-before-acceptance';
+        const runtimeRecoveryEligibility = deferred<boolean>();
+        const onTurnComplete = vi.fn();
         const streamHandle = {
           messageId: `stream-${stage}`,
           append: vi.fn(),
@@ -8047,12 +8054,21 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         mocks.feishuIm.startStreamingText.mockResolvedValue(streamHandle);
         let currentRow: ImSessionRow = { ...baseOfflineRow, id: `sess-prewire-notice-${stage}` };
         const switchedHarness = createSessionHarness(async () => ({ accepted: true }), currentRow.id);
-        if (replacementRejected) {
+        if (replacementRejected || terminalBeforeAcceptance || recoveryBeforeAcceptance) {
           switchedHarness.send.mockImplementationOnce(async (_message, opts) => {
             await opts?.afterTurnReserved?.();
             await opts?.beforeProviderStart?.();
             await opts?.onAccepted?.();
-            return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+            if (replacementRejected) return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+            if (recoveryBeforeAcceptance) {
+              switchedHarness.emit({ type: 'error', data: { message: offlineErr.message, isTerminal: true } });
+              return { accepted: true };
+            }
+            switchedHarness.emit(stage === 'error-before-acceptance'
+              ? { type: 'error', data: { code: 'SESSION_ERROR', message: 'replacement terminal failure', isTerminal: true } }
+              : { type: 'done', data: null });
+            await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledOnce());
+            return { accepted: true };
           });
         }
         let coldAttempt = 0;
@@ -8088,7 +8104,9 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             if (replacementSwitched && coldAttempt === 3) throw offlineErr;
             return () => {};
           }),
-          canUseModelGroupOverloadFallback: vi.fn(async () => true),
+          canUseModelGroupOverloadFallback: vi.fn(async () =>
+            recoveryBeforeAcceptance && switches.length > 0 ? runtimeRecoveryEligibility.promise : true,
+          ),
           tryModelGroupOverloadFallback: vi.fn(async () => {
             const from = currentRow.agentDeviceId === 'peer-mac-mini' ? 'Mac mini' : 'Mac Studio';
             const to = from === 'Mac mini' ? 'Mac Studio' : 'Mac Pro';
@@ -8107,6 +8125,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
             text: `测试 ${stage}`,
             attachments: [],
             userMessageId: `msg-${stage}`,
+            onTurnComplete,
             queueMode: 'external',
             beforeProviderStart: async () => undefined,
           });
@@ -8120,14 +8139,32 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           expect(dispatch.kind).toBe('accepted');
           expect(switches).toEqual(replacementSwitched ? ['Mac Studio', 'Mac Pro'] : ['Mac Studio']);
           expect(switchedHarness.send).toHaveBeenCalledOnce();
+          if (terminalBeforeAcceptance && dispatch.kind === 'accepted') {
+            expect((await dispatch.terminal).kind).toBe(stage === 'error-before-acceptance' ? 'error' : 'done');
+            expect(mocks.feishuIm.startStreamingText).not.toHaveBeenCalled();
+            expect(streamHandle.replace).not.toHaveBeenCalled();
+            if (stage === 'error-before-acceptance') {
+              expect(mocks.feishuIm.sendText).toHaveBeenCalledExactlyOnceWith(
+                `ou_${stage}`, expect.stringContaining('replacement terminal failure'), expect.anything(),
+              );
+            }
+            return;
+          }
+          if (recoveryBeforeAcceptance) {
+            expect(mocks.feishuIm.startStreamingText).not.toHaveBeenCalled();
+            runtimeRecoveryEligibility.resolve(true);
+            await vi.waitFor(() => expect(switchedHarness.send).toHaveBeenCalledTimes(2));
+            expect(switches).toEqual(['Mac Studio', 'Mac Pro']);
+          }
           expect(mocks.feishuIm.startStreamingText).toHaveBeenCalledOnce();
-          await vi.waitFor(() => expect(streamHandle.replace).toHaveBeenCalled());
-          const notices = streamHandle.replace.mock.calls.map(([text]) => String(text));
-          expect(notices[0]).toContain(replacementSwitched
+          const switchedAgain = replacementSwitched || recoveryBeforeAcceptance;
+          const expectedNotice = switchedAgain
             ? 'Claude · Mac Studio 连不上，已换到 Claude · Mac Pro 继续'
-            : 'Claude · Mac mini 连不上，已换到 Claude · Mac Studio 继续',
-          );
-          if (replacementSwitched) expect(notices.join('\n')).not.toContain('已换到 Claude · Mac Studio');
+            : 'Claude · Mac mini 连不上，已换到 Claude · Mac Studio 继续';
+          await vi.waitFor(() => expect(streamHandle.replace).toHaveBeenCalledWith(expect.stringContaining(expectedNotice)));
+          const notices = streamHandle.replace.mock.calls.map(([text]) => String(text));
+          if (!recoveryBeforeAcceptance) expect(notices[0]).toContain(expectedNotice);
+          if (switchedAgain) expect(notices.join('\n')).not.toContain('已换到 Claude · Mac Studio');
           switchedHarness.emit({ type: 'text', data: { text: `完成 ${stage}`, isFinal: true } });
           switchedHarness.emit({ type: 'done', data: null });
           if (dispatch.kind === 'accepted') await dispatch.terminal;
@@ -8135,6 +8172,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           expect(String(streamHandle.finalize.mock.calls[0]?.[0] ?? '')).toContain(`完成 ${stage}`);
         } finally {
           await stageRunner.disposeAllSessions();
+          runtimeRecoveryEligibility.resolve(false);
         }
       } finally {
         restoreBinding();

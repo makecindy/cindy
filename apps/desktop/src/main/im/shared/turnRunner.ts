@@ -2216,7 +2216,7 @@ export function createTurnRunner(
         },
       }));
       if (sendResult.accepted) {
-        flushPreWireSourceSwitchNotice(item.turn);
+        flushPreWireSourceSwitchNotice(state, item);
         autoReviewSend.markSeededIfAccepted?.();
       }
       if (pendingHandoff && sendResult.accepted) {
@@ -3562,11 +3562,11 @@ export function createTurnRunner(
     void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
   }
 
-  function showRecoveryNotice(turn: TurnState, notice: string): void {
-    if (!setActivityNotice(turn.presenter.activity, notice)) return;
+  function showRecoveryNotice(turn: TurnState, notice: string, isCurrent?: () => boolean): void {
+    if (isCurrent?.() === false || !setActivityNotice(turn.presenter.activity, notice)) return;
     ensureActivityTicker(turn);
     void ensureStreamingHandle(turn).then((h) => {
-      if (!turn.done) h?.replace(composeStreamingView(turn));
+      if (!turn.done && isCurrent?.() !== false) h?.replace(composeStreamingView(turn));
     });
   }
 
@@ -3578,11 +3578,15 @@ export function createTurnRunner(
     }
   }
 
-  function flushPreWireSourceSwitchNotice(turn: TurnState): void {
+  function flushPreWireSourceSwitchNotice(state: SessionState, { rowId, turn }: QueuedSend): void {
     const notice = turn.preWireSourceSwitchNotice;
-    if (!notice || turn.done) return;
+    if (!notice) return;
     turn.preWireSourceSwitchNotice = null;
-    showRecoveryNotice(turn, notice);
+    const recoveryGeneration = turn.overloadRetryGeneration;
+    const isCurrent = () => sessionStates.get(rowId) === state && !state.disposalIntent
+      && state.queue[0] === turn && !turn.done && !turn.stopRequested
+      && turn.overloadRetryGeneration === recoveryGeneration;
+    showRecoveryNotice(turn, notice, isCurrent);
   }
 
   function handleRetryNoticeEvent(turn: TurnState, event: AgentEvent): void {
@@ -4504,6 +4508,7 @@ export function createTurnRunner(
     fromStartupFailure = false,
   ): Promise<void> {
     const rowId = state.makerSession.id;
+    turn.preWireSourceSwitchNotice = null;
     turn.overloadRetryPending = true;
     turn.overloadRetryGeneration += 1;
     const generation = turn.overloadRetryGeneration;
