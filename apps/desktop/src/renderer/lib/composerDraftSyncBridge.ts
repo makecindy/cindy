@@ -388,6 +388,20 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     return { kind: 'local', sessionKey: localKey };
   }
 
+  function readLocalDraftText(localKey: string, key: string, revKey: string) {
+    const { text, hasPendingLocalTextTimer } = adapter.getDraftSnapshot(localKey);
+    const plain = composerDocumentToPlainText(text);
+    const richKey = JSON.stringify(text ?? null);
+    const synced = syncedTextByHostKey.get(revKey);
+    const pending = dirtyRemoteTextByKey.has(key) ||
+      queuedLocalTextByKey.has(key) ||
+      (hasPendingLocalTextTimer &&
+        (plain !== (synced?.plain ?? '') ||
+          richKey !== (synced?.richKey ?? 'null') ||
+          inFlightTextByKey.has(key)));
+    return { plain, richKey, pending };
+  }
+
   function applyRecord(
     record: ComposerDraftRecord,
     op: 'hydrate' | 'setText' | 'addAttachment' | 'removeAttachment',
@@ -414,18 +428,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (syncAttachments) lastRevisionByKey.set(revKey, record.revision);
 
     if (op !== 'hydrate') adapter.flushEditor(localKey);
-    const snapshot = adapter.getDraftSnapshot(localKey);
-    const currentPlain = composerDocumentToPlainText(snapshot.text);
-    const currentRichKey = JSON.stringify(snapshot.text ?? null);
-    const prevSyncedPlain = previousText?.plain ?? '';
-    const prevSyncedRichKey = previousText?.richKey ?? 'null';
-    const hasUnsyncedLocalText =
-      dirtyRemoteTextByKey.has(key) ||
-      queuedLocalTextByKey.has(key) ||
-      (snapshot.hasPendingLocalTextTimer &&
-        (currentPlain !== prevSyncedPlain ||
-          currentRichKey !== prevSyncedRichKey ||
-          inFlightTextByKey.has(key)));
+    const localText = readLocalDraftText(localKey, key, revKey);
 
     const update: Parameters<DraftSyncAdapter['applySyncedState']>[1] = {
       op: syncText ? op : 'addAttachment',
@@ -447,7 +450,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const nextDoc = docFromDraftRecord(record);
       const nextRichKey = JSON.stringify(nextDoc ?? null);
       rememberSyncedText(revKey, record.revision, record.text, nextRichKey);
-      if (!hasUnsyncedLocalText || (currentPlain === record.text && currentRichKey === nextRichKey)) {
+      if (!localText.pending || (localText.plain === record.text && localText.richKey === nextRichKey)) {
         update.text = nextDoc;
       } else {
         update.op = 'addAttachment';
@@ -461,7 +464,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       remoteDeviceId &&
       update.text !== undefined &&
       !dirtyRemoteTextByKey.has(key) &&
-      (!attachmentEvent || currentRichKey !== JSON.stringify(update.text))
+      (!attachmentEvent || localText.richKey !== JSON.stringify(update.text))
     ) {
       persistRemoteSnapshot(key, localKey, remoteDeviceId, record.sessionKey, update.text, record.updatedAt);
     }
@@ -1041,16 +1044,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         applyRecord(parsed.draft, retryAttachments ? 'setText' : 'hydrate', deviceId);
       } else {
         const revKey = hostRevisionKey(key, deviceId);
-        const prevRev = lastRevisionByKey.get(revKey) ?? 0;
-        if (parsed.revision < prevRev) return;
-        if (
-          parsed.clearedAt !== undefined &&
-          lastRevisionByKey.has(revKey) &&
-          !dirtyRemoteTextByKey.has(key)
-        ) {
+        const prevRev = lastRevisionByKey.get(revKey);
+        if (parsed.revision < (prevRev ?? 0)) return;
+        const knownClear = parsed.clearedAt !== undefined && prevRev !== undefined;
+        if (knownClear) adapter.flushEditor(localKey);
+        if (knownClear && !readLocalDraftText(localKey, key, revKey).pending) {
           applyClearEvent(sessionKey, parsed.revision, deviceId);
         } else {
-          lastRevisionByKey.set(revKey, Math.max(prevRev, parsed.revision));
+          lastRevisionByKey.set(revKey, parsed.revision);
           rememberSyncedText(revKey, parsed.revision, '', 'null');
         }
       }

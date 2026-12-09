@@ -12,8 +12,10 @@ import { remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useAttachments } from '@/hooks/useAttachments';
 import {
+  getDraft,
   markRemoteDraftDeviceReconnected,
   plainTextToTiptapDoc,
+  registerDraftFlush,
   resetComposerDraftSyncForTest,
   saveDraft,
   setComposerDraftOwner,
@@ -285,4 +287,57 @@ describe('remote draft sync loop regression with useAttachments', () => {
     unsubscribe();
     stopWatching();
   });
+
+  it.each(['unchanged', 'store', 'editor'] as const)(
+    'reconciles a host clear with local text when reconnecting (%s)',
+    async (localEdit) => {
+      const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+      const oldText = plainTextToTiptapDoc('old draft');
+      const newText = plainTextToTiptapDoc('new typing');
+      const cleared = { sessionKey, draft: null, revision: 2, clearedAt: 2000 };
+      let finishRead!: (value: typeof cleared) => void;
+      const reconnectRead = new Promise<typeof cleared>((resolve) => { finishRead = resolve; });
+      const invoke = vi.fn()
+        .mockResolvedValueOnce({
+          sessionKey,
+          draft: { sessionKey, text: 'old draft', attachments: [], revision: 1, updatedAt: 1000 },
+          revision: 1,
+        })
+        .mockReturnValueOnce(reconnectRead)
+        .mockResolvedValue({ applied: true, draft: null, revision: 3 });
+      window.electronAPI = {
+        composerDraft: { list: vi.fn(async () => ({ drafts: [], revision: 0, clearedBySessionKey: {} })) },
+        deviceLink: { invoke },
+      } as unknown as typeof window.electronAPI;
+      setComposerDraftOwner('loop-owner');
+      const stopWatching = watchRemoteComposerDraft(deviceId, sessionKey);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getDraft(draftKey)?.text).toEqual(oldText);
+
+      markRemoteDraftDeviceReconnected(deviceId);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(invoke.mock.calls).toEqual([
+        [deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]],
+        [deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]],
+      ]);
+      const save = (text: typeof newText) => saveDraft(draftKey, { text, attachments: [] }, { silent: true });
+      const unregisterFlush = localEdit === 'editor'
+        ? registerDraftFlush(draftKey, vi.fn().mockImplementationOnce(() => save(newText)))
+        : undefined;
+      if (localEdit !== 'editor') save(localEdit === 'store' ? newText : oldText);
+      finishRead(cleared);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getDraft(draftKey)?.text ?? null).toEqual(localEdit === 'unchanged' ? null : newText);
+
+      await vi.advanceTimersByTimeAsync(450);
+      const writes = invoke.mock.calls.filter(([, channel]) => channel === COMPOSER_DRAFT_MUTATE_CHANNEL);
+      expect(writes).toEqual(localEdit === 'unchanged' ? [] : [
+        [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [
+          expect.objectContaining({ op: 'setText', sessionKey, text: 'new typing', baseRevision: 2 }),
+        ]],
+      ]);
+      unregisterFlush?.();
+      stopWatching();
+    },
+  );
 });
