@@ -84,7 +84,8 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
         try {
           await ports.writeArchive(id, { beforeWrite, archivedAt });
         } catch (error) {
-          if (error !== superseded) throw error;
+          if (error === superseded || (error as { code?: unknown } | null)?.code === 'PRECONDITION_FAILED') return;
+          throw error;
         }
       });
     },

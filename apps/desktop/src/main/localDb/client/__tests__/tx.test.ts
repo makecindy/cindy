@@ -11,6 +11,8 @@ import { parseToolResultCompactionMarker } from '@cindy/maker-shared/tool-result
 import { SESSION_SOURCES } from '../../../../shared/sessionSource.js';
 import { buildDbWorkerBundle } from '../../__tests__/dbWorkerTestUtils.js';
 import { computeForkSourceMessagesDigest, type ForkSourceMessage } from '../../forkRecoverySnapshot.js';
+import { createQuietRunArchive } from '../../../scheduler-host/quietRunArchiveCore.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../current.js';
 import type { DbClient } from '../DbClient.js';
 import { createDbClient } from '../DbClient.js';
 import type { SkillUsageApplyMutationArgs } from '../tx/types.js';
@@ -468,6 +470,51 @@ describe('db worker tx handlers', () => {
       expect(quietNew.archivedAt).toBeNull();
       expect(await client.queryOne("SELECT archived_at AS archivedAt FROM sessions WHERE id = 'manual'"))
         .toEqual({ archivedAt: null });
+    }, { useInlineWorker });
+  });
+
+  it.each([false, true])('skips quiet archive when a pin commits after candidate selection (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
+      await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
+      await client.exec('ALTER TABLE sessions ADD COLUMN worktree_path TEXT');
+      await client.exec('ALTER TABLE sessions ADD COLUMN orca_remote_lead TEXT');
+      await client.exec('CREATE TABLE schedules (target_session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE session_goals (session_id TEXT, status TEXT)');
+      await client.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT)');
+      await seedSession(client, 'quiet-race');
+      await seedSession(client, 'quiet-untouched');
+      const rowFor = (id: string) => client.queryOne('SELECT status, pinned_at AS pinnedAt, summary, archived_at AS archivedAt FROM sessions WHERE id = ?', [id]);
+      const published: Array<{ id: string; archivedAt: number | null }> = [];
+      const archive = createQuietRunArchive({
+        lastUserActionAt: () => null,
+        isBusy: () => false,
+        hasPendingInput: () => false,
+        async shouldKeepOpen(row) {
+          if (row.id === 'quiet-race') {
+            expect(row.pinnedAt).toBeNull();
+            await client.exec('UPDATE sessions SET pinned_at = ?, summary = ? WHERE id = ?', [950, 'new summary', row.id]);
+            expect(await rowFor(row.id)).toMatchObject({ status: 'active', pinnedAt: 950, summary: 'new summary' });
+          }
+          return false;
+        },
+        async writeArchive(id, { beforeWrite, archivedAt }) {
+          beforeWrite();
+          const result = await client.tx('sessions.setTerminalStatus', { sessionId: id, status: 'archived', archivedAt });
+          published.push({ id, archivedAt: result.archivedAt });
+        },
+      });
+      setCurrentDbClient(client, 'test-user');
+      try {
+        await archive.archiveIfUntouched('quiet-race', 1000);
+        expect(await rowFor('quiet-race')).toEqual({ status: 'active', pinnedAt: 950, summary: 'new summary', archivedAt: null });
+        expect(published).toEqual([]);
+        await archive.archiveIfUntouched('quiet-untouched', 1000, 500);
+        expect(await rowFor('quiet-untouched')).toMatchObject({ status: 'archived', pinnedAt: null, archivedAt: 500 });
+        expect(published).toEqual([{ id: 'quiet-untouched', archivedAt: 500 }]);
+      } finally {
+        clearCurrentDbClient(client);
+      }
     }, { useInlineWorker });
   });
 

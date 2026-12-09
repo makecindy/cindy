@@ -2020,6 +2020,9 @@ export async function patchSessionMetaInDb(
     let deletedSideChats: SessionsSetTerminalStatusResult['deletedSideChats'] | undefined;
     if (options.unusedOnly && (patch.status !== 'deleted' || typeof dbClient.tx !== 'function'))
       throwIpcError('PRECONDITION_FAILED', 'Atomic unused cleanup unavailable');
+    const quietArchive = patch.status === 'archived' && options.archivedAt !== undefined;
+    if (quietArchive && typeof dbClient.tx !== 'function')
+      throwIpcError('PRECONDITION_FAILED', 'Atomic quiet archive unavailable');
     if (!options.unusedOnly) await cancelValidatedCreation(dbClient, sessionId, patch.status, () => {
       if (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted) {
         throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
@@ -2111,7 +2114,7 @@ export async function patchSessionMetaInDb(
         await closeSharedTaskForTask(sessionId, dbClient);
       }
       return updated;
-    }, options.routeLockHeld, beforeWrite, options.idleArchiveCutoff !== undefined, options.unusedOnly, discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive));
+    }, options.routeLockHeld, beforeWrite, options.idleArchiveCutoff !== undefined, options.unusedOnly || quietArchive, discardWorktreeChanges, options.preserveFiles, deleteTarget, Boolean(options.linkedArchive));
     if (options.linkedArchive) await options.linkedArchive.finish();
     const updated = written ?? await readUpdated();
     if (pinOnly && !pinChanged) return updated;
