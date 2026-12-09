@@ -160,6 +160,11 @@ export class DesktopLibraryWindows {
     readonlyRevoked: boolean;
   }>();
 
+  ownsTicket(ticket: LibraryWindowTicket): boolean {
+    const entry = this.pending.get(ticket.requestId);
+    return entry !== undefined && isDeepStrictEqual(entry.document, ticket.document);
+  }
+
   async request<T>(document: LibraryDocument, request: { op?: unknown; path?: unknown; content?: unknown },
     ports: LibraryWindowPorts, send: (ticket: LibraryWindowTicket) => Promise<T>): Promise<T> {
     ports.assertCurrent();
@@ -288,6 +293,7 @@ export function authorizeLibraryWindow(ticket: LibraryWindowTicket, assertCurren
     return reference;
   };
   return {
+    isIssuedBy: (windows: DesktopLibraryWindows) => windows.ownsTicket(captured),
     assertTarget(target: LibraryWindowTarget) {
       const doc = captured.document;
       assertCurrent(doc);

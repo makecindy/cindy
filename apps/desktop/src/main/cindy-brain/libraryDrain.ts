@@ -16,16 +16,18 @@ function untilAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps, isCurrent: (generation: number) => boolean,
+export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps & { windowManager?: DesktopLibraryWindows },
+  isCurrent: (generation: number) => boolean,
   windows?: DesktopLibraryWindows) {
+  const issuer = windows ?? deps.windowManager;
   const held = new Map<string, symbol>();
   const pending = new Map<string, Set<Promise<unknown>>>();
   const assertAdmitted = (id: string) => {
     if (held.has(id)) throw new Error('Library is held for maintenance');
   };
   const slot = new GhostLibrarySlot({ ...deps, assertAdmitted, routedWindows: true,
-    invalidateLibraryReadonly: windows ? sessionId => {
-      try { windows.invalidateLibraryReadonly(sessionId); }
+    invalidateLibraryReadonly: issuer ? sessionId => {
+      try { issuer.invalidateLibraryReadonly(sessionId); }
       finally { deps.invalidateLibraryReadonly?.(sessionId); }
     } : deps.invalidateLibraryReadonly });
   function run<T>(id: string, work: () => Promise<T>): Promise<T> {
@@ -49,7 +51,7 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps, isCurrent
   return {
     async library(id: string, payload: unknown, window?: AuthorizedLibraryWindow) {
       if (held.has(id)) return { ok: false as const, errorCode: 'LIBRARY_UNAVAILABLE' as const, message: '资料库正在维护' };
-      return run(id, () => slot.handleLibraryRequest(id, payload, window));
+      return run(id, () => slot.handleLibraryRequest(id, payload, issuer && window?.isIssuedBy(issuer) ? window : undefined));
     },
     async importStream(id: string, input: Parameters<GhostLibrarySlot['importStream']>[1]) {
       return run(id, () => slot.importStream(id, input));

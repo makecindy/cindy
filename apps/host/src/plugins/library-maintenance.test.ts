@@ -104,12 +104,9 @@ async function routed(t: TestContext, customParent?: string, assembly: 'desktop'
   const readonlySessions: string[] = [];
   const deps: GhostLibrarySlotDeps = { ...f.deps };
   if (assembly === 'split' || assembly === 'combined') {
-    deps.invalidateLibraryReadonly = sessionId => {
-      revokedSessions.push(sessionId);
-      if (assembly === 'split') desktop.invalidateLibraryReadonly(sessionId);
-    };
+    deps.invalidateLibraryReadonly = sessionId => { revokedSessions.push(sessionId); };
   }
-  const endpoint = createLibraryDrainEndpoint(deps, atGeneration,
+  const endpoint = createLibraryDrainEndpoint({ ...deps, ...(assembly === 'split' ? { windowManager: desktop } : {}) }, atGeneration,
     assembly === 'desktop' || assembly === 'combined' ? desktop : undefined);
   const destination = path.join(f.root, 'export.bin');
   const state = { current: true, focused: true, grant: '', clipboard: Buffer.alloc(0), revealed: [] as string[],
@@ -570,6 +567,60 @@ test('a stale library session revokes the routed window grant before returning u
   assert.equal(status.reason, 'disk-missing');
   assert.equal(status.authorizedReadonly, false);
   assert.equal(f.state.grant, '');
+});
+
+test('a plain read revokes readonly access when the root is unavailable but not when one file is missing', async t => {
+  const customParent = path.join(profile(t), 'custom');
+  const f = await routed(t, customParent);
+  assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+  const root = path.dirname(f.source);
+  const missing = await f.endpoint.library(f.id, { op: 'read', path: 'missing.bin' });
+  assert.ok(!missing.ok && missing.errorCode === 'NOT_FOUND');
+  assert.equal(f.state.grant, root);
+
+  fs.renameSync(root, path.join(customParent, 'offline'));
+  const unavailable = await f.endpoint.library(f.id, { op: 'read', path: 'work.bin' });
+  assert.ok(!unavailable.ok && unavailable.errorCode === 'LIBRARY_UNAVAILABLE');
+  assert.equal(f.state.grant, '', 'read must revoke before returning root unavailability');
+});
+
+test('panel file resolution revokes readonly access only when the library root is unavailable', async t => {
+  const customParent = path.join(profile(t), 'custom');
+  const f = await routed(t, customParent);
+  assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+  const root = path.dirname(f.source);
+  assert.equal(await f.endpoint.resolvePanelFilePath(f.id, 'missing.bin'), null);
+  assert.equal(f.state.grant, root);
+
+  fs.renameSync(root, path.join(customParent, 'offline'));
+  assert.equal(await f.endpoint.resolvePanelFilePath(f.id, 'work.bin'), null);
+  assert.equal(f.state.grant, '');
+});
+
+test('only the registered window manager can issue a readonly grant and strict close revokes it', async t => {
+  const f = await routed(t);
+  assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+  const root = path.dirname(f.source);
+  assert.equal(f.state.grant, root);
+
+  const other = new DesktopLibraryWindows();
+  const doc = { ...f.doc, connection: 'replacement-connection', document: 'replacement-document' };
+  let otherRoot = '';
+  const request = { op: 'open' };
+  const result = await other.request(doc, request, { ...f.ports, async grantReadonly(target, check) {
+    check();
+    otherRoot = target;
+    return { isGranted: () => otherRoot === target, revoke: () => { otherRoot = ''; } };
+  } }, ticket => f.endpoint.library(f.id, request,
+    authorizeLibraryWindow(ticket, () => {}, (target, action) => other.deliver(target, action))));
+  assert.ok(result.ok && 'op' in result && result.op === 'open');
+
+  const hold = f.endpoint.hold({ ...operation, ids: [f.id] });
+  await hold.drain(AbortSignal.timeout(5000));
+  hold.release();
+  assert.equal(f.state.grant, '');
+  assert.equal(otherRoot, '', 'no grant from an unregistered manager may survive strict close');
+  assert.equal(result.authorizedReadonly, false);
 });
 
 test('strict close issues a fresh readonly identity for the same library and approval', async t => {

@@ -19,6 +19,7 @@ import {
   LibraryVault,
   validateLibraryRelPath,
   DEFAULT_LIBRARY_LIMITS,
+  type LibraryFailure,
   type LibraryOverviewSnapshot,
   type LibraryVaultDeps,
 } from './libraryVault.js';
@@ -215,12 +216,7 @@ const fail = (
   ...(retryable !== undefined ? { retryable } : {}),
 });
 
-const vaultFail = (r: {
-  errorCode: string;
-  message: string;
-  reason?: GhostLibraryErrorReason;
-  retryable?: boolean;
-}): GhostPipeLibraryResult => {
+const vaultFail = (r: LibraryFailure): GhostPipeLibraryResult => {
   const reason = r.reason ?? (r.errorCode === 'LIBRARY_UNAVAILABLE' ? 'LIBRARY_UNAVAILABLE' : undefined);
   return fail(r.errorCode, r.message, reason, r.retryable);
 };
@@ -548,7 +544,7 @@ export class GhostLibrarySlot {
       if (!this.checkEligibility(this.deps.getGhost(ghostId))) return null;
       const session = await this.getOrCreateSession(ghostId, this.deps.captureOwnerScope());
       if (session.drift !== null) return null;
-      const resolved = await session.vault.resolveExistingFile(relPath);
+      const resolved = await this.resolveSessionFile(session, relPath);
       this.assertRequestCurrent(ghostId, session.requestTarget, session);
       return resolved;
     } catch {
@@ -577,7 +573,7 @@ export class GhostLibrarySlot {
         this.assertRequestCurrent(ghostId, target, session);
       };
       assertCurrent();
-      const result = await session.vault.importStream({ ...input, assertCurrent });
+      const result = this.observeLibraryAvailability(session, await session.vault.importStream({ ...input, assertCurrent }));
       assertCurrent();
       if (!result.ok) return result;
       return { ...result, ref: `library:${result.path}`,
@@ -747,6 +743,14 @@ export class GhostLibrarySlot {
 
   private async openSessionVault(session: GhostLibrarySession) {
     return this.observeLibraryAvailability(session, await session.vault.open());
+  }
+
+  private resolveSessionFile(session: GhostLibrarySession, relative: string) {
+    return session.vault.resolveExistingFile(relative, failure => this.observeLibraryAvailability(session, failure));
+  }
+
+  private vaultFailure(session: GhostLibrarySession, failure: LibraryFailure) {
+    return vaultFail(this.observeLibraryAvailability(session, failure));
   }
 
   private async grantRoutedReadonly(session: GhostLibrarySession, sessionId: string,
@@ -1129,6 +1133,7 @@ export class GhostLibrarySlot {
     if (this.sessions.get(ghostId) !== session || !this.isRequestCurrent(ghostId, session.requestTarget)) {
       return null;
     }
+    if (snapshot) this.observeLibraryAvailability(session, { ok: true, state: snapshot.state });
     return snapshot;
   }
 
@@ -1168,10 +1173,10 @@ export class GhostLibrarySlot {
   ): Promise<{ abs: string } | GhostPipeLibraryResult> {
     const reason = validateLibraryRelPath(dbPath);
     if (reason) return fail('PATH_INVALID', `dbPath 非法:${reason}`, 'INVALID_REQUEST');
-    const abs = await session.vault.resolveDbTarget(dbPath as string);
+    const abs = await session.vault.resolveDbTarget(dbPath as string, failure => this.observeLibraryAvailability(session, failure));
     if (abs === null) return fail('PATH_INVALID', 'dbPath 越界或目标不可用作数据库', 'INVALID_REQUEST');
     const gate = await session.vault.prepareExternalMutation(abs, assertCurrent, dbPath as string);
-    if (gate) return vaultFail(gate);
+    if (gate) return this.vaultFailure(session, gate);
     return { abs };
   }
 
@@ -1295,7 +1300,7 @@ export class GhostLibrarySlot {
       }
       case 'read': {
         const r = await vault.read({ path: req.path, encoding: req.encoding, offset: req.offset, length: req.length });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, r);
         return { ok: true, op: 'read', path: r.path, content: r.content, encoding: r.encoding, bytes: r.bytes, sha256: r.sha256 };
       }
       case 'write': {
@@ -1307,19 +1312,19 @@ export class GhostLibrarySlot {
           ifNotExists: req.ifNotExists,
           assertCurrent,
         });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, r);
         return { ok: true, op: 'write', path: r.path, bytes: r.bytes, sha256: r.sha256, ...epoch };
       }
       case 'writeBegin': {
         const epoch = this.epochFields(session);
         const r = await vault.writeBegin({ path: req.path, totalBytes: req.totalBytes, sha256: req.sha256 });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, r);
         this.writeEpochByStream.set(r.streamId, { ghostId, ...epoch });
         return { ok: true, op: 'writeBegin', streamId: r.streamId };
       }
       case 'writeChunk': {
         const r = await vault.writeChunk({ streamId: req.streamId, seq: req.seq, content: req.content, encoding: req.encoding });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, r);
         return { ok: true, op: 'writeChunk', accepted: r.accepted };
       }
       case 'writeCommit': {
@@ -1334,45 +1339,45 @@ export class GhostLibrarySlot {
         };
         const r = await vault.writeCommit({ streamId: req.streamId, assertCurrent });
         if (r.ok || r.retryable !== true) this.writeEpochByStream.delete(streamId);
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, r);
         return { ok: true, op: 'writeCommit', path: r.path, bytes: r.bytes, sha256: r.sha256, ...epoch };
       }
       case 'writeAbort': {
         if (typeof req.streamId === 'string') this.writeEpochByStream.delete(req.streamId);
         const r = await vault.writeAbort({ streamId: req.streamId });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, r);
         return { ok: true, op: 'writeAbort', aborted: r.aborted };
       }
       case 'list': {
         const r = await vault.list({ path: req.path, recursive: req.recursive, cursor: req.cursor, limit: req.limit });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, r);
         return { ok: true, op: 'list', entries: r.entries, hasMore: r.hasMore, nextCursor: r.nextCursor };
       }
       case 'stat': {
         const r = await vault.stat({ path: req.path });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, r);
         return { ok: true, op: 'stat', path: r.path, kind: r.kind, bytes: r.bytes, mtime: r.mtime };
       }
       case 'mkdir': {
         const r = await vault.mkdir({ path: req.path, assertCurrent });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, r);
         return { ok: true, op: 'mkdir', path: r.path, existed: r.existed };
       }
       case 'delete': {
         const r = await vault.delete({ path: req.path, recursive: req.recursiveDelete, assertCurrent });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, r);
         return { ok: true, op: 'delete', path: r.path, existed: r.existed };
       }
       case 'rename': {
         const r = await vault.rename({ from: req.from, to: req.to, overwrite: req.overwrite, assertCurrent });
-        if (!r.ok) return vaultFail(r);
+        if (!r.ok) return this.vaultFailure(session, r);
         return { ok: true, op: 'rename', from: r.from, to: r.to };
       }
       case 'reveal': {
         if (typeof req.path !== 'string' || !req.path) {
           return fail('PATH_INVALID', 'reveal 需要库内相对路径', 'INVALID_REQUEST');
         }
-        const abs = await vault.resolveExistingFile(req.path);
+        const abs = await this.resolveSessionFile(session, req.path);
         if (!abs) return fail('NOT_FOUND', `库内没有这个文件:${req.path}`);
         if (this.deps.routedWindows ? !window : !this.deps.showItemInFolder) {
           return fail('UNSUPPORTED', '当前宿主不能在文件夹中显示', 'IMPLEMENTATION_UNSUPPORTED');
@@ -1399,7 +1404,7 @@ export class GhostLibrarySlot {
           return fail('PATH_INVALID', 'saveAs 需要库内相对路径', 'INVALID_REQUEST');
         }
         const relPath = req.path;
-        const abs = await vault.resolveExistingFile(relPath);
+        const abs = await this.resolveSessionFile(session, relPath);
         if (!abs) return fail('NOT_FOUND', `库内没有这个文件:${relPath}`);
         if (this.deps.routedWindows ? !window : !this.deps.showSaveDialog) {
           return fail('UNSUPPORTED', '当前宿主不能弹出另存为', 'IMPLEMENTATION_UNSUPPORTED');
@@ -1454,7 +1459,7 @@ export class GhostLibrarySlot {
         if (afterDialog) return afterDialog;
         const live = this.sessions.get(ghostId);
         if (!live) return fail('LIBRARY_UNAVAILABLE', '账号已切换,另存为已取消', 'CANCELLED');
-        const freshAbs = await live.vault.resolveExistingFile(relPath);
+        const freshAbs = await this.resolveSessionFile(live, relPath);
         if (!freshAbs) return fail('NOT_FOUND', `库内没有这个文件:${relPath}`);
         const dest = picked.filePath;
         const tmpDest = path.join(
