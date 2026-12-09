@@ -310,6 +310,7 @@ interface TurnAccumulator {
   continuationTokens: number;
   finalized: boolean;
   generation: number;
+  rejectionRetryEpoch: number;
   cancelled: boolean;
   pendingPersistence: Promise<void> | null;
   pendingCompletion: Promise<void> | null;
@@ -329,6 +330,7 @@ function freshTurn(
     continuationTokens: 0,
     finalized: false,
     generation: 0,
+    rejectionRetryEpoch: 0,
     cancelled,
     pendingPersistence,
     pendingCompletion,
@@ -765,8 +767,7 @@ export class GoalController {
           );
         }
         if (rejectionRetry) {
-          operationBoundary.generation += 1;
-          entryGeneration = operationBoundary.generation;
+          operationBoundary.rejectionRetryEpoch += 1;
           rejectionFence = true;
         }
       }
@@ -775,12 +776,11 @@ export class GoalController {
       try {
         committed = await this.commitEdit(operationBoundary, state, normalized, noteCommitted, deadline);
       } catch (error) {
-        if (
-          rejectionFence &&
-          this.dispatchRejectionRetries.has(sessionId) &&
-          !this.timers.has(sessionId)
-        ) {
-          this.scheduleContinuation(sessionId);
+        if (rejectionFence && this.dispatchRejectionRetries.has(sessionId) && !this.timers.has(sessionId)) {
+          const current = await this.deps.storage.get(sessionId).catch(() => null);
+          if (current?.status === 'active' && this.turns.get(sessionId) === operationBoundary && !this.timers.has(sessionId)) {
+            this.scheduleContinuation(sessionId);
+          }
         }
         throw error;
       }
@@ -2437,6 +2437,7 @@ export class GoalController {
     const lifecycleBoundary = this.turns.get(sessionId);
     if (!lifecycleBoundary || lifecycleBoundary.cancelled) return;
     const lifecycleGeneration = lifecycleBoundary.generation;
+    const lifecycleRejectionRetryEpoch = lifecycleBoundary.rejectionRetryEpoch;
     const isCurrentLifecycle = (): boolean =>
       this.turns.get(sessionId) === lifecycleBoundary &&
       lifecycleBoundary.generation === lifecycleGeneration;
@@ -2508,7 +2509,10 @@ export class GoalController {
       if (opts?.throwOnRestoreFailure || (!persisted && opts?.throwOnUnpersistedRestoreFailure)) throw error;
       return;
     }
-    if (!isCurrentLifecycle()) return;
+    if (
+      !isCurrentLifecycle() ||
+      lifecycleBoundary.rejectionRetryEpoch !== lifecycleRejectionRetryEpoch
+    ) return;
     const kind: 'first' | 'continuation' = state.turnsUsed === 0 ? 'first' : 'continuation';
     if (this.isBusy(sessionId)) {
       this.deps.logger.info('[goal] session busy, retry fire soon', { sessionId, kind });
