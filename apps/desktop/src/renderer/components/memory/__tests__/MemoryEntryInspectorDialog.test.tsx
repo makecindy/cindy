@@ -287,6 +287,57 @@ describe('MemoryEntryInspectorDialog', () => {
     await act(async () => root.unmount());
   });
 
+  it.each(['project', 'user'] as const)('opens the resolved %s scope in settings for a legacy write receipt', async (kind) => {
+    const task = { workingDir: '/repo/cindy/apps/desktop', remoteHostId: 'ssh-host' };
+    const userScope = { scopeKey: 'user:account', kind: 'user', count: 1 };
+    const projectScope = { scopeKey: 'ssh:repo/cindy', kind: 'project', count: 1, name: 'cindy' };
+    const filename = 'feedback_build.md';
+    const read = vi.fn(async (scopeKey: string) => {
+      if (kind === 'user' && scopeKey === projectScope.scopeKey) throw createIpcError('NOT_FOUND', 'Entry not found');
+      return {
+        filename,
+        type: 'feedback',
+        title: 'Build Command',
+        body: 'Use pnpm for builds.',
+        updatedAt: '2026-12-09T11:00:00.000Z',
+      };
+    });
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      maker: { memoryEntries: {
+        scopes: vi.fn(async () => ({ scopes: [userScope, projectScope], taskScopeKey: projectScope.scopeKey })),
+        read,
+      } },
+    };
+    const root = createRoot(host);
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={['/session/local-1']}>
+        <MemoryEntryInspectorProvider>
+          <BotLearningFooter
+            receipts={[{ kind: 'memory', key: filename, title: 'Build Command', action: 'created' }]}
+            surface="task"
+            task={task}
+          />
+        </MemoryEntryInspectorProvider>
+        <RouteProbe />
+      </MemoryRouter>,
+    ));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-bot-learning-footer] button')!.click());
+    await flush();
+    expect(read).toHaveBeenLastCalledWith(kind === 'project' ? projectScope.scopeKey : userScope.scopeKey, filename);
+    const dialog = document.querySelector('[data-memory-entry-inspector]')!;
+    const openSettings = [...dialog.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('settings.memory.entries.openInSettings'),
+    )!;
+    await act(async () => openSettings.click());
+    const route = host.querySelector('[data-testid="route-probe"]')!.textContent!;
+    await act(async () => root.unmount());
+    const location = new URL(route, 'https://cindy.test');
+    expect(location.pathname).toBe('/settings');
+    expect(location.searchParams.get('memoryEntry')).toBe(filename);
+    expect(location.searchParams.get('memoryTask')).toBe(kind === 'project' ? task.workingDir : null);
+    expect(location.searchParams.get('memoryHost')).toBe(kind === 'project' ? task.remoteHostId : null);
+  });
+
   it('shows an upgrade hint when the remote host does not expose maker-memory yet', async () => {
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       deviceLink: {

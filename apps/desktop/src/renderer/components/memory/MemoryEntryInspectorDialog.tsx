@@ -64,11 +64,11 @@ function scopeSubtitle(scope: MakerMemoryScopeSummary | null): string | null {
 }
 
 function OpenInSettingsButton({
-  request,
+  task,
   filename,
   onBeforeNavigate,
 }: {
-  request: MakerMemoryEntryRequest;
+  task: MakerMemoryEntryRequest['task'];
   filename: string | null;
   onBeforeNavigate: () => Promise<boolean>;
 }) {
@@ -83,12 +83,7 @@ function OpenInSettingsButton({
       onClick={() => {
         void onBeforeNavigate().then((allowed) => {
           if (!allowed) return;
-          navigate(
-            memoryEntriesRoute(
-              request.scope === 'project' ? request.task : null,
-              filename,
-            ),
-          );
+          navigate(memoryEntriesRoute(task, filename));
         });
       }}
     >
@@ -167,6 +162,7 @@ export function MemoryEntryInspectorDialog({
   );
 
   const loaded = state.status === 'ready' ? state.entry : null;
+  const settingsScope = loaded ? (loaded.scope?.kind ?? 'project') : request.scope;
   const heading = loaded?.scope
     ? loaded.scope.kind === 'user'
       ? t('settings.memory.entries.userScope')
@@ -217,7 +213,7 @@ export function MemoryEntryInspectorDialog({
             <div className="flex shrink-0 items-center gap-1.5">
               {inRouter && !request.deviceId ? (
                 <OpenInSettingsButton
-                  request={request}
+                  task={settingsScope === 'project' ? request.task : null}
                   filename={loaded ? loaded.detail.filename : null}
                   onBeforeNavigate={confirmAndClose}
                 />
