@@ -219,7 +219,7 @@ import {
   saveDraft as saveComposerDraft,
   setDraftPermissionOverride,
   subscribeDraftContent,
-  syncRemoteComposerDraft,
+  watchRemoteComposerDraft,
   clearComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
 import { useProvisionalDraftEmptyCleanup } from './hooks/useProvisionalDraftEmptyCleanup';
@@ -1047,8 +1047,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const effectiveDeviceLinkDeviceId = draft.deviceLinkDeviceId ?? undefined;
   useEffect(() => {
     if (!effectiveDeviceLinkDeviceId || NEW_MAKER_DRAFT_KEY.startsWith('remote-create-draft-')) return;
-    void syncRemoteComposerDraft(effectiveDeviceLinkDeviceId, COMPOSER_DRAFT_NEW_SESSION_KEY);
-  }, [effectiveDeviceLinkDeviceId, NEW_MAKER_DRAFT_KEY]);
+    return watchRemoteComposerDraft(effectiveDeviceLinkDeviceId, COMPOSER_DRAFT_NEW_SESSION_KEY);
+  }, [effectiveDeviceLinkDeviceId, NEW_MAKER_DRAFT_KEY, dataOwnerGeneration]);
   const composerBotMentions = useTaskBotMentions(
     effectiveDeviceLinkDeviceId ?? null,
     effectiveRemoteHostId,

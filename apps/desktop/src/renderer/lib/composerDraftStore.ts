@@ -412,8 +412,8 @@ export function setComposerDraftRemoteSessionResolver(
   remoteSessionDeviceResolver = resolver;
 }
 
-export function syncRemoteComposerDraft(deviceId: string, sessionKey: string): Promise<void> {
-  return syncBridge.syncRemoteDraft(deviceId, sessionKey);
+export function watchRemoteComposerDraft(deviceId: string, sessionKey: string): () => void {
+  return syncBridge.watchRemoteDraft(deviceId, sessionKey);
 }
 
 export function setComposerDraftImeComposing(active: boolean): void {

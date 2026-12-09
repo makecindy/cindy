@@ -460,7 +460,7 @@ import {
   getDraftPresence as getComposerDraftPresence,
   plainTextToTiptapDoc,
   restoreRemoteOptimisticDraft,
-  syncRemoteComposerDraft,
+  watchRemoteComposerDraft,
   type BuiltInSkillDraftIntent,
   clearComposerVoiceDictation,
   hasComposerVoiceDictation,
@@ -1594,10 +1594,11 @@ function CCAgentSessionContent({
     files: readonly AttachedFile[];
   } | null>(null);
   const composerDraftKey = activeQueueComposerEdit?.draftKey ?? draftKeyProp ?? sessionId;
+  const { mode: authMode, user: authUser, dataOwnerId, dataOwnerGeneration, deviceId: selfDeviceId } = useAuth();
   useEffect(() => {
-    if (!remoteDeviceId || !sessionId || activeQueueComposerEdit || draftKeyProp) return;
-    void syncRemoteComposerDraft(remoteDeviceId, sessionId);
-  }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp]);
+    if (!viewVisible || !remoteDeviceId || !sessionId || activeQueueComposerEdit || draftKeyProp) return;
+    return watchRemoteComposerDraft(remoteDeviceId, sessionId);
+  }, [remoteDeviceId, sessionId, activeQueueComposerEdit, draftKeyProp, viewVisible, dataOwnerGeneration]);
   const attachmentState = useAttachments(confirmedSessionId ?? sidebarTargetSessionId ?? sessionId, composerDraftKey);
   const queueComposerEditAttachmentsRef = useRef<readonly AttachedFile[]>([]);
   queueComposerEditAttachmentsRef.current = attachmentState.attachments;
@@ -2185,7 +2186,6 @@ function CCAgentSessionContent({
   isRunningRef.current = agentStatus.isRunning;
   useSessionRebalancePrefetch(sessionId, remoteDeviceId, !pluginEngineTask && !awaitingCreation && !agentStatus.isRunning && !readOnly);
   const { providers: localProviders, loading: localProvidersLoading, error: localProvidersError } = useProviders();
-  const { mode: authMode, user: authUser, dataOwnerId, dataOwnerGeneration, deviceId: selfDeviceId } = useAuth();
   const {
     begin: beginHistoryRecovery,
     invalidate: invalidateHistoryRecoveryNavigation,

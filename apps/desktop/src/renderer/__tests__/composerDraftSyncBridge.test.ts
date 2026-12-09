@@ -207,6 +207,40 @@ describe('composerDraftSyncBridge', () => {
     expect(clearedSpy).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, localKey: remoteNewMakerDraftKey('mac-mini') },
+    { sessionKey: 'remote-sess-1', localKey: 'remote-sess-1' },
+  ])('refreshes an open clean draft on reconnect and stops after closing ($sessionKey)', async ({ sessionKey, localKey }) => {
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, ownerPrefix);
+    const oldDraft = { sessionKey, text: 'old draft', attachments: [], revision: 1, updatedAt: 1000 };
+    remoteInvoke.mockResolvedValueOnce({ sessionKey, draft: oldDraft, revision: 1 });
+    await bridge.syncRemoteDraft('mac-mini', sessionKey);
+    expect(activeText.get(localKey)).toEqual(plainTextToComposerDocument('old draft'));
+
+    remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+    const stopWatching = bridge.watchRemoteDraft('mac-mini', sessionKey);
+    await bridge.pushText(localKey, plainTextToComposerDocument('old draft'));
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+
+    remoteInvoke.mockClear();
+    const newDraft = { ...oldDraft, text: 'edited on host', revision: 2, updatedAt: 2000 };
+    remoteInvoke.mockResolvedValue({ sessionKey, draft: newDraft, revision: 2 });
+    bridge.markRemoteDeviceReconnected('other-device');
+    bridge.markRemoteDeviceReconnected('mac-mini');
+    bridge.markRemoteDeviceReconnected('mac-mini');
+    await vi.waitFor(() => {
+      expect(activeText.get(localKey)).toEqual(plainTextToComposerDocument('edited on host'));
+    });
+    expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith('mac-mini', COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]);
+    stopWatching();
+    remoteInvoke.mockClear();
+    bridge.markRemoteDeviceReconnected('mac-mini');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(remoteInvoke).not.toHaveBeenCalled();
+  });
+
   it('queues offline remote clear and flushes it when the remote device reconnects', async () => {
     const bridge = createBridge();
     await bridge.hydrateOwner(ownerId, ownerPrefix);

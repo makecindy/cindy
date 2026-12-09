@@ -173,7 +173,9 @@ export function useComposerDraftHost(): void {
       },
     });
 
+    const onlineDraftDevices = new Set<string>();
     const syncOwnerOutbox = () => {
+      onlineDraftDevices.clear();
       const owner = getDataOwnerGeneration();
       clearDesktopRemoteOutboxRuntimeState();
       void hydrateDesktopRemoteOutbox(owner.dataOwnerId);
@@ -186,8 +188,16 @@ export function useComposerDraftHost(): void {
     });
     const deviceLink = window.electronAPI?.deviceLink;
     const offPresence = deviceLink?.onPresenceChanged?.((snap) => {
-      if (snap.online && snap.deviceId) {
-        markRemoteDraftDeviceReconnected(snap.deviceId);
+      if (!snap.deviceId) return;
+      if (snap.online && snap.remoteControlEnabled !== false) {
+        if (!onlineDraftDevices.has(snap.deviceId)) {
+          onlineDraftDevices.add(snap.deviceId);
+          markRemoteDraftDeviceReconnected(snap.deviceId);
+        }
+      } else {
+        onlineDraftDevices.delete(snap.deviceId);
+      }
+      if (snap.online) {
         notifyRemoteOutboxReconnect(snap.deviceId);
         makerChatStore.resumeRemoteOptimisticSends();
       }
@@ -203,6 +213,8 @@ export function useComposerDraftHost(): void {
       if (payload.status === 'online') {
         notifyRemoteOutboxReconnect();
         makerChatStore.resumeRemoteOptimisticSends();
+      } else {
+        onlineDraftDevices.clear();
       }
     });
     const onBrowserOnline = () => {

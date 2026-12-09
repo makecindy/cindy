@@ -18,7 +18,7 @@ import {
   saveDraft,
   setComposerDraftOwner,
   subscribeDraft,
-  syncRemoteComposerDraft,
+  watchRemoteComposerDraft,
 } from '@/lib/composerDraftStore';
 
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -197,8 +197,9 @@ describe('remote draft sync loop regression with useAttachments', () => {
 
     setDataOwnerGeneration('loop-owner');
     setComposerDraftOwner('loop-owner');
+    let stopWatching!: () => void;
     await act(async () => {
-      await syncRemoteComposerDraft(deviceId, COMPOSER_DRAFT_NEW_SESSION_KEY);
+      stopWatching = watchRemoteComposerDraft(deviceId, COMPOSER_DRAFT_NEW_SESSION_KEY);
     });
 
     let renderCount = 0;
@@ -282,5 +283,6 @@ describe('remote draft sync loop regression with useAttachments', () => {
     expect(renderCount).toBe(rendersAfterImage);
 
     unsubscribe();
+    stopWatching();
   });
 });
