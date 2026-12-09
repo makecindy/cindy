@@ -11,6 +11,10 @@ import { commitVolatileAppSession } from '../../desktop/src/main/appSessionState
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { createHostSessionReader } from './agent/companion-assembly.js';
+import { listAtResourceProjectRoots } from '../../desktop/src/main/maker-ipc/atResourceProjectRoots.js';
+import { upsertRecentWorkdir } from '../../desktop/src/main/localDb/ipc/recentWorkdirsCore.js';
+import { sessions } from '../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { clearOrcaManualInterruptTestingState, getManualInterrupt, markKnownOrcaWorkerSession }
   from '../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
@@ -103,8 +107,9 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
   await once(wss, 'listening');
   const url = `ws://127.0.0.1:${(wss.address() as { port: number }).port}`;
   const catalog = createHostAtContext({
-    registeredRoots: async () => [profile],
-    readSession: async id => id === 'worker' ? { id, agentKind: 'claude-code' } : null,
+    registeredRoots: listAtResourceProjectRoots,
+    readSession: async (id, options) => id === 'worker' ? { id, agentKind: 'claude-code', status: 'active' }
+      : createHostSessionReader(() => false)(id, options),
     liveSession: id => id === 'worker' ? contextSession : undefined,
     restoreSession: async () => assert.fail('Unexpected session restore'),
   });
@@ -148,7 +153,7 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     await until(() => maker.getSession(id)?.isTurnRunning() === true);
     return maker.getSession(id);
   };
-  return { host, maker, queue, goalStops, client, abort, startWorker, desktop, profile };
+  return { host, maker, queue, goalStops, client, abort, startWorker, desktop, profile, drizzle };
 }
 
 test('an authorized same-account controller aborts a Host turn like Desktop main and keeps the queue running', async t => {
@@ -247,14 +252,27 @@ test('a goal pause failure still aborts the turn and then fails the reply, as De
 
 test('same-account @ resources and context usage retain their wire shapes and shared-task scope', async t => {
   const h = await harness(t);
+  assert.equal(await upsertRecentWorkdir(h.profile), true);
   await fs.promises.writeFile(path.join(h.profile, 'fixture.txt'), '');
   const args = ['pi', { workingDir: h.profile, cap: 1, query: 'fixture.txt' }];
   const scan = await h.desktop.invoke('host', { channel: 'maker:scan-at-resources', args });
   assert.deepEqual(scan, { ok: true, result: {
     success: true, truncated: true, items: [{ type: 'file', name: 'fixture.txt', relPath: 'fixture.txt' }],
   } });
+  const unlisted = path.join(h.profile, 'unlisted', path.basename(h.profile));
+  const workingDir = path.join(unlisted, '.worktrees', 'task');
+  await fs.promises.mkdir(workingDir, { recursive: true });
+  await h.drizzle.insert(sessions).values({ id: 'active-worktree', workingDir, createdAt: 1, updatedAt: 1 });
+  const unlistedScan = await h.desktop.invoke('host', { channel: 'maker:scan-at-resources',
+    args: ['pi', { workingDir: unlisted }] });
+  assert.equal(unlistedScan.ok, true);
+  assert.deepEqual(unlistedScan.result, { success: false, error: 'Register this project directory to scan resources',
+    items: [], truncated: false });
   const invoke = (id: string, via = h.desktop, peer = 'host') =>
     via.invoke(peer, { channel: 'maker:get-context-usage', args: [id] });
+  const missing = await invoke('missing');
+  assert.equal(missing.ok, false);
+  assert.match(missing.error.message, /^\[NOT_FOUND\]/);
   const usage = await invoke('worker');
   assert.equal(usage.ok, true, JSON.stringify(usage));
   assert.ok(usage.result && typeof usage.result === 'object' && 'totalTokens' in usage.result);

@@ -20,6 +20,7 @@ export function registerAtContextListIpc(readOwner: () => DataOwnerPushStamp | n
   ipcMain.handle(MAKER_INVOKE.AT_CONTEXT_LIST, async (event, payload: unknown) => {
     assertTrustedAppRendererEvent(event);
     const owner = readOwner();
+    const frame = event.sender.mainFrame;
     const rendererUrl = event.sender.getURL();
     if (!owner) throwIpcError('PRECONDITION_FAILED', 'Account is changing');
     const request = parseAtContextCatalogRequest(payload);
@@ -60,7 +61,7 @@ export function registerAtContextListIpc(readOwner: () => DataOwnerPushStamp | n
     }
 
     assertTrustedAppRendererEvent(event);
-    if (event.sender.getURL() !== rendererUrl) throwIpcError('PRECONDITION_FAILED', 'Window navigated');
+    if (event.sender.mainFrame !== frame || event.sender.getURL() !== rendererUrl) throwIpcError('PRECONDITION_FAILED', 'Window navigated');
     const current = readOwner();
     if (!current || current.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration) {
       throwIpcError('PRECONDITION_FAILED', 'Account changed');

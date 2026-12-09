@@ -1,10 +1,13 @@
+import { captureProjectRoot } from '@cindy/maker-core/at-resources';
+import { recordProjectRoot } from '../../projectDirectoryStore.js';
 import { stat } from 'node:fs/promises';
 
 import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
 import type { DbClient } from '../client/DbClient.js';
 import { drizzleForWrite } from '../client/drizzleProxy.js';
-import { getDbClient } from '../client/current';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../appSessionState.js';
+import { getDbClient, getCurrentDbClientSnapshot } from '../client/current';
 import { recentWorkdirs, sessions } from '../schema';
 import { createLogger } from '../../logger';
 import { getManagedWorktreeBasePath } from '../../../shared/managedWorktreePaths';
@@ -63,6 +66,7 @@ export async function upsertRecentWorkdir(
   if (!normalized) return false;
   try {
     const targetClient = client ?? getDbClient();
+    const identity = await captureProjectRoot(normalized).catch(() => null);
     if (isCaseInsensitiveWindowsPath(normalized, localPlatform)) {
       const input = {
         path: normalized,
@@ -70,18 +74,24 @@ export async function upsertRecentWorkdir(
       };
       if (preSend) await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', input, undefined, preSend);
       else await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', input);
-      emitProjectCatalogChanged();
-      return true;
+    } else {
+      const db = drizzleForWrite(targetClient, preSend);
+      await db
+        .insert(recentWorkdirs)
+        .values({ path: normalized, lastUsedAt: atMs })
+        .onConflictDoUpdate({
+          target: recentWorkdirs.path,
+          set: { lastUsedAt: sql`MAX(${recentWorkdirs.lastUsedAt}, ${atMs})` },
+        });
     }
-
-    const db = drizzleForWrite(targetClient, preSend);
-    await db
-      .insert(recentWorkdirs)
-      .values({ path: normalized, lastUsedAt: atMs })
-      .onConflictDoUpdate({
-        target: recentWorkdirs.path,
-        set: { lastUsedAt: sql`MAX(${recentWorkdirs.lastUsedAt}, ${atMs})` },
-      });
+    if (identity) {
+      await recordProjectRoot(identity, () => {
+        preSend?.();
+        const db = getCurrentDbClientSnapshot();
+        if (db?.client !== targetClient || isAppSessionBoundaryPending()
+          || getActiveDataOwnerPushStamp().dataOwnerId !== db.userId) throw new Error('Account database changed');
+      }).catch(() => log.warn('Project registered without a new resource scan identity'));
+    }
     emitProjectCatalogChanged();
     return true;
   } catch (err) {

@@ -32,3 +32,18 @@ describe('window-owned @ context', () => {
     expect(mocks.windows).toHaveBeenCalledTimes(1);
   });
 });
+
+it.each(['url', 'frame'])('rejects window results when the trusted renderer changes %s during enumeration', async change => {
+  registerAtContextListIpc(() => ({ dataOwnerId: 'fixture', ownerGeneration: 1 }));
+  const [, list] = mocks.handle.mock.calls.at(-1)!;
+  let url = 'cindy://app/#/cc-agent/task';
+  const event = { sender: { mainFrame: {}, getURL: () => url } };
+  mocks.enabled.mockReturnValue(true);
+  const pending = Promise.withResolvers<{ windows: never[] }>();
+  mocks.windows.mockReturnValue(pending.promise);
+  const reply = list(event, { sessionId: 'task', query: 'window' });
+  if (change === 'url') url = 'cindy://app/#/cc-agent/other';
+  else event.sender.mainFrame = {};
+  pending.resolve({ windows: [] });
+  await expect(reply).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+});

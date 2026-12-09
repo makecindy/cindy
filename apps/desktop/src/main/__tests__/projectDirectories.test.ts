@@ -22,7 +22,8 @@ vi.mock('../localDb/client/current.js', () => ({
     },
   }),
 }));
-import { readProjectDirectories, setProjectDirectories } from '../projectDirectoryStore';
+import { captureProjectRoot } from '@cindy/maker-core/at-resources';
+import { readAtResourceRootIdentities, readProjectDirectories, recordProjectRoot, setProjectDirectories } from '../projectDirectoryStore';
 import { configureProjectDirectoryProbe, validateProjectDirectories } from '../projectDirectoryValidation';
 import { applyProjectDirectoriesForTurn, createTaskWritableDirsUpdater } from '../projectDirectoryRuntime';
 import { applyRemoteDirectoryGrantUpdate } from '../maker-ipc/remoteDirectoryGrantUpdate.js';
@@ -295,4 +296,19 @@ it('resolves SSH selections on their host and checks the saved physical path at 
   setWritableDirs.mockClear();
   await expect(applyProjectDirectoriesForTurn(session)).rejects.toThrow('TARGET_CHANGED');
   expect(setWritableDirs).not.toHaveBeenCalled();
+});
+
+it('admits explicit owner registrations and their listed directories only', async () => {
+  const registered = await captureProjectRoot(main);
+  await recordProjectRoot(registered, () => {});
+  await setProjectDirectories(`local:${main}`, [{ path: reference, access: 'read' }], () => {});
+  const unregistered = path.join(h.root, 'other', path.basename(main));
+  await mkdir(unregistered, { recursive: true });
+  const entries = readAtResourceRootIdentities([main]);
+  expect(entries.map(entry => entry.path)).toEqual([main, reference]);
+  expect(entries.some(entry => entry.path === unregistered)).toBe(false);
+  expect(readAtResourceRootIdentities([path.join(main, '.worktrees', 'task')])).toEqual([]);
+  expect(readAtResourceRootIdentities([])).toEqual([]);
+  h.owner = 'b';
+  expect(readAtResourceRootIdentities([main])).toEqual([]);
 });

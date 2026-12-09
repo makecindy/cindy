@@ -1,10 +1,10 @@
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { AgentKind, ContextUsageData, ScanAtResourcesOptions } from '@cindy/maker-core';
-import { scanProjectAtResources } from '@cindy/maker-core/at-resources';
+import { assertProjectRoot, scanProjectAtResources, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
-export async function scanAtResourceCatalog(kind: unknown, input: unknown, registeredRoots: () => Promise<string[]>,
+export async function scanAtResourceCatalog(kind: unknown, input: unknown, registeredRoots: () => Promise<ProjectRootIdentity[]>,
   check: () => void, prepareSkillLinks?: (dir: string) => Promise<unknown>) {
   check();
   try {
@@ -14,11 +14,13 @@ export async function scanAtResourceCatalog(kind: unknown, input: unknown, regis
       || !Number.isSafeInteger(cap) || (query !== undefined && typeof query !== 'string')) throw new Error('Invalid resource scan');
     const roots = await registeredRoots();
     check();
-    const root = roots.find(candidate => path.isAbsolute(candidate) && path.relative(candidate, workingDir) === '');
-    if (!root) throw new Error('Project directory is not registered');
-    if (prepareSkillLinks && await hasLocalSkillDirectories(root)) {
+    const root = roots.find(candidate => path.relative(candidate.path, workingDir) === '');
+    if (!root) throw new Error('Register this project directory to scan resources');
+    await assertProjectRoot(root);
+    if (prepareSkillLinks && await hasLocalSkillDirectories(root.canonical)) {
+      await assertProjectRoot(root);
       check();
-      await prepareSkillLinks(root);
+      await prepareSkillLinks(root.canonical);
     }
     const result = await scanProjectAtResources(root, kind === 'claude-code', Math.min(2000, Math.max(0, cap)), query, check);
     check();

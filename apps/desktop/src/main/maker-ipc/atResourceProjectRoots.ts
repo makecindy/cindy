@@ -1,7 +1,6 @@
 import { listRegisteredProjectPaths } from '../localDb/ipc/recentWorkdirsCore.js';
-import { listAllowedSkillhubProjectRoots } from '../skillhub/allowedProjectRoots.js';
+import { readAtResourceRootIdentities } from '../projectDirectoryStore.js';
 
-export async function listAtResourceProjectRoots(): Promise<string[]> {
-  const [projects, worktrees] = await Promise.all([listRegisteredProjectPaths(), listAllowedSkillhubProjectRoots()]);
-  return [...projects, ...worktrees];
+export async function listAtResourceProjectRoots() {
+  return readAtResourceRootIdentities(await listRegisteredProjectPaths());
 }

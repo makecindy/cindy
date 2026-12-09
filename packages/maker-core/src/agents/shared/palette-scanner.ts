@@ -9,6 +9,9 @@ import type {
 } from '../../types/palette.js';
 import { shouldPruneSkillScanDirectory } from './skill-scan-limits.js';
 
+import { assertProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
+export { assertProjectRoot, captureProjectRoot, type ProjectRootIdentity } from './project-root-identity.js';
+
 const MAX_SCAN_ITEMS = 2_000;
 const IGNORE_DIRS = new Set([
   '.git',
@@ -77,7 +80,7 @@ function stripYamlQuotes(value: string): string {
   return trimmed;
 }
 
-function extractDescriptionFromFrontmatter(raw: string): string | undefined {
+function extractDescriptionFromFrontmatter(raw: string, maxLength = 200): string | undefined {
   if (!raw.startsWith('---')) return undefined;
   const lines = raw.split(/\r?\n/);
   if (lines[0]?.trim() !== '---') return undefined;
@@ -98,11 +101,11 @@ function extractDescriptionFromFrontmatter(raw: string): string | undefined {
         if (line.trim()) block.push(line.trim());
       }
       const desc = block.join(value.startsWith('>') ? ' ' : '\n').trim();
-      return desc ? desc.slice(0, 200) : undefined;
+      return desc ? desc.slice(0, maxLength) : undefined;
     }
 
     const desc = stripYamlQuotes(value);
-    return desc ? desc.slice(0, 200) : undefined;
+    return desc ? desc.slice(0, maxLength) : undefined;
   }
   return undefined;
 }
@@ -320,7 +323,8 @@ async function readProjectAgentDescription(file: string, checkDirectory: () => P
       const buffer = Buffer.alloc(64 * 1024);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
       await checkDirectory();
-      return extractDescription(buffer.toString('utf8', 0, bytesRead));
+      const raw = buffer.toString('utf8', 0, bytesRead);
+      return extractDescriptionFromFrontmatter(raw, 500)?.replace(/\s+/g, ' ').trim() ?? extractDescription(raw);
     } finally {
       await handle.close();
     }
@@ -330,15 +334,13 @@ async function readProjectAgentDescription(file: string, checkDirectory: () => P
 }
 
 export async function scanProjectAtResources(
-  root: string, includeAgents: boolean, cap: number, query: string | undefined, assertCurrent: () => void,
+  root: ProjectRootIdentity, includeAgents: boolean, cap: number, query: string | undefined, assertCurrent: () => void,
 ): Promise<ScanAtResourcesResult> {
-  const physicalRoot = await fs.realpath(root);
-  const rootStat = await fs.lstat(physicalRoot, { bigint: true });
+  const physicalRoot = root.canonical;
   const checkRoot = async () => {
     assertCurrent();
-    const current = await fs.lstat(root, { bigint: true });
-    if (!current.isDirectory() || current.dev !== rootStat.dev || current.ino !== rootStat.ino
-      || await fs.realpath(root) !== physicalRoot) throw new Error('Project root changed');
+    await assertProjectRoot(root);
+    assertCurrent();
   };
   const checkDirectory = async (dir: string) => {
     await checkRoot();

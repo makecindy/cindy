@@ -3,6 +3,8 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { scanAtResourceCatalog } from '../../../desktop/src/main/maker-ipc/atResourcesCore.js';
+import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import type { ContextUsageData } from '@cindy/maker-core';
 import { createHostAtContext, type AtContextPorts } from './maker-at-context.js';
 
@@ -11,7 +13,7 @@ const usage: ContextUsageData = {
   gridRows: [], model: 'fixture', memoryFiles: [], mcpTools: [], agents: [], isAutoCompactEnabled: false, apiUsage: null,
 };
 const check = () => {};
-const session = { id: 'task', agentKind: 'claude-code' as const, getContextUsage: async () => usage };
+const session = { id: 'task', status: 'active', agentKind: 'claude-code' as const, getContextUsage: async () => usage };
 const ports: AtContextPorts = {
   registeredRoots: async () => [], readSession: async id => id === session.id ? session : null,
   liveSession: () => session, restoreSession: async () => assert.fail('unexpected restore'),
@@ -26,12 +28,13 @@ test('scans one registered project, limits the merged response and admits only p
   await fs.mkdir(agents, { recursive: true });
   await fs.mkdir(other);
   await fs.writeFile(path.join(other, 'outside.md'), 'outside');
-  await fs.writeFile(path.join(agents, 'review.md'), '---\ndescription: reviews snapshots\n---');
+  await fs.writeFile(path.join(agents, 'review.md'), `---\ndescription: ${'a'.repeat(240)} reviews snapshots\n---`);
   await fs.writeFile(path.join(root, 'readme'), 'hello');
   await fs.symlink(other, path.join(root, 'linked'), 'dir');
   await fs.symlink(path.join(other, 'outside.md'), path.join(agents, 'linked.md'), 'file');
+  const identity = await captureProjectRoot(root);
   let lookups = 0;
-  const api = createHostAtContext({ ...ports, registeredRoots: async () => { lookups++; return [root]; } });
+  const api = createHostAtContext({ ...ports, registeredRoots: async () => { lookups++; return [identity]; } });
   const scan = (kind: string, cap: number, query?: string, workingDir = root) => api.scan(kind, { workingDir, cap, query }, check);
   const all = await scan('claude-code', 5000);
   assert.equal(all.success, true);
@@ -55,7 +58,8 @@ test('hard cap applies to oversized requests', async t => {
   for (let first = 0; first < 2001; first += 100) {
     await Promise.all(Array.from({ length: Math.min(100, 2001 - first) }, (_, i) => fs.writeFile(path.join(root, String(first + i)), '')));
   }
-  const api = createHostAtContext({ ...ports, registeredRoots: async () => [root] });
+  const identity = await captureProjectRoot(root);
+  const api = createHostAtContext({ ...ports, registeredRoots: async () => [identity] });
   const result = await api.scan('pi', { workingDir: root, cap: 3000 }, check);
   assert.equal(result.items.length, 2000);
   assert.equal(result.truncated, true);
@@ -68,7 +72,7 @@ test('usage checks the owner database before looking up runtime and restores by 
     ...ports, liveSession: () => live ? session : undefined,
     async restoreSession(id, recheck) { recheck(); assert.equal(id, session.id); live = true; restores++; return session; },
   });
-  await assert.rejects(api.usage('other', true, check), /Session not found/);
+  await assert.rejects(api.usage('other', true, check), { code: 'NOT_FOUND' });
   await assert.rejects(api.usage('task', false, check), /not running/);
   assert.equal(await api.usage('task', true, check), usage);
   assert.equal(await api.usage('task', true, check), usage);
@@ -83,5 +87,32 @@ test('drops pending context replies after a runtime substitution or owner change
     await assert.rejects(api.usage('task', false, () => {
       if (change === 'owner' && !current) throw new Error('owner changed');
     }), change === 'owner' ? /owner changed/ : /Session changed/);
+  }
+});
+
+test('rejects an ancestor replacement before listing resources or preparing skills', async t => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-at-registration-'));
+  t.after(() => fs.rm(tmp, { force: true, recursive: true }));
+  const parent = path.join(tmp, 'parent');
+  const original = path.join(tmp, 'original');
+  const root = path.join(parent, 'repo');
+  await fs.mkdir(root, { recursive: true });
+  const registered = await captureProjectRoot(root);
+  await fs.rename(parent, original);
+  await fs.symlink(original, parent, process.platform === 'win32' ? 'junction' : 'dir');
+  const readdir = t.mock.method(fs, 'readdir');
+  const prepare = t.mock.fn(async () => {});
+  const scan = () => scanAtResourceCatalog('pi', { workingDir: root }, async () => [registered], check, prepare);
+  for (const replacement of ['link', 'directory']) {
+    if (replacement === 'directory') {
+      await fs.unlink(parent);
+      await fs.mkdir(parent);
+      await fs.rename(path.join(original, 'repo'), root);
+    }
+    const result = await scan();
+    assert.equal(result.success, false);
+    assert.deepEqual(result.items, []);
+    assert.equal(readdir.mock.callCount(), 0);
+    assert.equal(prepare.mock.callCount(), 0);
   }
 });
