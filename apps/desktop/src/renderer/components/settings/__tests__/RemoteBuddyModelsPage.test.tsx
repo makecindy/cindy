@@ -202,31 +202,36 @@ it('refreshes existing buddy profiles on Activity reentry even when the roster i
 
 it.each(['success', 'version conflict'] as const)('settles a buddy save across Activity reentry after %s', async (result) => {
   const write = Promise.withResolvers<unknown>();
-  const reentryRead = Promise.withResolvers<unknown>();
-  const settledModel = result === 'success' ? 'B-saved' : 'B-changed-on-host';
-  const settledProfile = { ...profile('B', route(settledModel)), currentVersion: 2 };
+  const reentryDefaults = Promise.withResolvers<unknown>();
+  const postSaveProfile = Promise.withResolvers<unknown>();
+  const savedProfile = { ...profile('B', route('B-saved')), currentVersion: 2 };
+  const latestProfile = { ...profile('B', route('B-changed-on-host')), currentVersion: result === 'success' ? 3 : 2 };
+  const buddyOnB = { device: 'B', resourceRef: { id: 'buddy-1' } };
   let defaultReads = 0;
-  let hostProfile = profile('B');
+  let profileReads = 0;
   connect((device, op) => {
-    if (op === 'models.default') return ++defaultReads === 1 ? ok(defaults(device)) : reentryRead.promise;
+    if (op === 'models.default') return ++defaultReads === 1 ? ok(defaults(device)) : reentryDefaults.promise;
     return write.promise;
-  }, () => ok({ profile: hostProfile }));
+  }, (device) => ++profileReads === 1 ? ok({ profile: profile(device) }) : postSaveProfile.promise);
   const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Buddy on B / B only' });
   const page = <RemoteBuddyModelsPage deviceId="B" onBack={vi.fn()} />;
   const view = render(<Activity mode="visible">{page}</Activity>);
   fireEvent.click(await screen.findByRole('button', { name: 'Buddy on B / B only' }));
-  await waitFor(() => expect(settingsCalls('profile.update')).toMatchObject([{ device: 'B', resourceRef: { id: 'buddy-1' } }]));
+  await waitFor(() => expect(settingsCalls('profile.update')).toMatchObject([buddyOnB]));
 
   view.rerender(<Activity mode="hidden">{page}</Activity>);
   view.rerender(<Activity mode="visible">{page}</Activity>);
   await waitFor(() => expect(settingsCalls('models.default')).toHaveLength(2));
-  await act(async () => reentryRead.resolve(ok(defaults('B'))));
+  await act(async () => reentryDefaults.resolve(ok(defaults('B'))));
   expect(button().disabled).toBe(true);
+  expect(settingsCalls('profile.get')).toMatchObject([buddyOnB]);
 
-  hostProfile = settledProfile;
   await act(async () => write.resolve(result === 'success'
-    ? ok({ profile: settledProfile })
+    ? ok({ profile: savedProfile })
     : { result: { ok: false, code: 'PRECONDITION_FAILED', message: 'Buddy profile changed' }, effects: [] }));
+  await waitFor(() => expect(settingsCalls('profile.get')).toMatchObject([buddyOnB, buddyOnB]));
+  await act(async () => postSaveProfile.resolve(ok({ profile: latestProfile })));
+
   expect(button().disabled).toBe(false);
-  expect(screen.getByLabelText('Buddy on B').textContent).toBe(settledModel);
+  expect(screen.getByLabelText('Buddy on B').textContent).toBe('B-changed-on-host');
 });

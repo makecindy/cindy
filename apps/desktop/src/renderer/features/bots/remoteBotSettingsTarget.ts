@@ -31,6 +31,8 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
   let writeGeneration = 0;
   let readGeneration = 0;
   let writing = 0;
+  let deferredRefresh: PromiseWithResolvers<BotProfile | undefined> | undefined;
+  let drainingRefresh = false;
   const emit = () => listeners.forEach((listener) => listener());
   const adopt = (raw: unknown): BotProfile => {
     const next = normalizeDbProfile((raw as { profile?: unknown } | null)?.profile);
@@ -40,19 +42,48 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
     emit();
     return next;
   };
+  const isCurrentRead = (read: number, writes: number) =>
+    read === readGeneration && writing === 0 && writes === writeGeneration;
+  const readProfile = async (read: number, writes: number) => {
+    const raw = await invokeBotSettings(deviceId, 'profile.get', botId);
+    if (isCurrentRead(read, writes)) return adopt(raw);
+  };
+  const drainRefresh = async () => {
+    if (drainingRefresh) return;
+    drainingRefresh = true;
+    try {
+      while (deferredRefresh && writing === 0) {
+        const pending = deferredRefresh;
+        const read = readGeneration;
+        const writes = writeGeneration;
+        try {
+          const refreshed = await readProfile(read, writes);
+          if (!isCurrentRead(read, writes)) continue;
+          deferredRefresh = undefined;
+          pending.resolve(refreshed);
+        } catch (error) {
+          if (!isCurrentRead(read, writes)) continue;
+          deferredRefresh = undefined;
+          pending.reject(error);
+        }
+      }
+    } finally {
+      drainingRefresh = false;
+    }
+  };
   return {
     get: () => profile,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    async refresh() {
-      if (writing > 0) return;
-      const generation = ++readGeneration;
-      const writes = writeGeneration;
-      const raw = await invokeBotSettings(deviceId, 'profile.get', botId);
-      if (generation !== readGeneration || writing > 0 || writes !== writeGeneration) return;
-      return adopt(raw);
+    refresh() {
+      const read = ++readGeneration;
+      if (writing > 0 || deferredRefresh) {
+        deferredRefresh ??= Promise.withResolvers<BotProfile | undefined>();
+        return deferredRefresh.promise;
+      }
+      return readProfile(read, writeGeneration);
     },
     async load() {
       const raw = await invokeBotSettings(deviceId, 'profile.get', botId);
@@ -110,6 +141,7 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
         throw error;
       } finally {
         writing -= 1;
+        if (writing === 0 && deferredRefresh) void drainRefresh();
       }
     },
     adopt,
