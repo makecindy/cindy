@@ -23,6 +23,7 @@ interface FakeWindow {
     id: number;
     on: ReturnType<typeof vi.fn>;
     setBackgroundThrottling: ReturnType<typeof vi.fn>;
+    send: ReturnType<typeof vi.fn>;
     isDestroyed: () => boolean;
   };
   emitClosed: () => void;
@@ -73,6 +74,7 @@ function fakeWindow(id = 1): FakeWindow {
       id,
       on: webContentsOn,
       setBackgroundThrottling: vi.fn(),
+      send: vi.fn(),
       isDestroyed: () => destroyed,
     },
     emitClosed: () => {
@@ -311,11 +313,14 @@ describe('open / close (hide-reuse)', () => {
     const win = h.windows[0];
     markReady(h.controller, win);
     h.controller.open();
+    expect(win.webContents.send).toHaveBeenLastCalledWith('window-hidden-change', false);
     h.controller.close();
+    expect(win.webContents.send).toHaveBeenLastCalledWith('window-hidden-change', true);
 
     win.show.mockClear();
     win.focus.mockClear();
     h.controller.open();
+    expect(win.webContents.send).toHaveBeenLastCalledWith('window-hidden-change', false);
     expect(h.windows).toHaveLength(1);
     expect(h.windows[0]).toBe(win);
     expect(win.show).toHaveBeenCalled();
