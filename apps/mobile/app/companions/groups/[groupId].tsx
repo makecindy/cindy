@@ -12,6 +12,6 @@ export default function BotGroupChatRoute() {
   const { accountGeneration } = useAuth();
   const groupId = firstParam(params.groupId);
   const deviceId = firstParam(params.deviceId);
-  return <BotGroupPaneLayout><BotGroupChatScreen key={`${accountGeneration}:${deviceId}:${groupId}:${firstParam(params.threadRootId)}`} groupId={groupId} deviceId={deviceId}
-    threadRootId={firstParam(params.threadRootId) || undefined} deviceName={firstParam(params.deviceName)} messageId={firstParam(params.messageId)} notificationResponse={firstParam(params.notificationResponse)} /></BotGroupPaneLayout>;
+  return <BotGroupPaneLayout>{drawerCoveringChat => <BotGroupChatScreen drawerCoveringChat={drawerCoveringChat} key={`${accountGeneration}:${deviceId}:${groupId}:${firstParam(params.threadRootId)}`} groupId={groupId} deviceId={deviceId}
+    threadRootId={firstParam(params.threadRootId) || undefined} deviceName={firstParam(params.deviceName)} messageId={firstParam(params.messageId)} notificationResponse={firstParam(params.notificationResponse)} />}</BotGroupPaneLayout>;
 }

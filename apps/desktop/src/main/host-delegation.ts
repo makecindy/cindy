@@ -1,10 +1,12 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import type { IpcMainInvokeEvent } from 'electron';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
+import { HOST_GIT_WATCH_STREAM_HEADER, HOST_STARTUP_RESUME_CAPABILITY, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
@@ -71,7 +73,7 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       });
       const text = await response.text();
       if (!response.ok) {
-        if (path === '/api/auth/state' && response.status === 401) {
+        if ((path === '/api/auth/state' || path === '/control/attachment') && response.status === 401) {
           throw new HostEventAuthorizationError('Host authorization is required');
         }
         if (path.startsWith('/control/im-client/')) {
@@ -86,7 +88,7 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
             throw createIpcError('PERMISSION_DENIED', 'The Host refused the IM settings request');
           throw createIpcError(isIpcErrorCode(code) ? code : 'CONNECTION_FAILED', 'The Host rejected the IM settings request');
         }
-        if (path === '/api/sessions/get' && response.status === 409 &&
+        if (['/api/sessions/get', '/api/sessions/create', '/api/input/enqueue'].includes(path) && response.status === 409 &&
           text && JSON.parse(text)?.error === 'owner_scope_changed') {
           throw createIpcError('OWNER_CHANGED', 'Active account changed');
         }
@@ -125,9 +127,11 @@ export const HOST_CLIENT_CAPABILITIES = {
   ghostComposerList: 'ghosts-composer-list',
 } as const;
 
+export const HOST_ATTACHMENT_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY] } as const;
+
 export async function readHostCapabilities(client: HostClient): Promise<ReadonlySet<string>> {
   try {
-    const body = await client.request('/control/attachment', null) as { capabilities?: unknown } | null;
+    const body = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION) as { capabilities?: unknown } | null;
     const offered = Array.isArray(body?.capabilities) ? body.capabilities : [];
     return new Set(offered.filter((item): item is string => typeof item === 'string'));
   } catch {
@@ -642,11 +646,26 @@ export interface HostEventBridgeInput {
   readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
-  readonly beforeEvents?: (signal: AbortSignal) => Promise<void>;
+  readonly onGitWatchStream?: (stream?: { id: string; owner: HostIpcOwnerStamp; signal: AbortSignal }) => void;
+  readonly beforeEvents?: (signal: AbortSignal, instanceId?: string) => Promise<void>;
 }
 
 export function startHostEventBridge(input: HostEventBridgeInput) {
+  const client = createHostClient(input);
+  async function eventInstance(signal: AbortSignal): Promise<string | undefined> {
+    if (input.instanceId || !input.owner) return input.instanceId;
+    const reply = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION, signal) as {
+      protocol?: unknown; instanceId?: unknown;
+    } | null;
+    if (reply?.protocol !== 1 || typeof reply.instanceId !== 'string'
+      || !/^[a-zA-Z0-9-]{1,128}$/.test(reply.instanceId)) {
+      throw new Error('Host attachment did not identify the event instance');
+    }
+    return reply.instanceId;
+  }
+  let subscribedInstance: string | undefined;
   let subscribedOwner: ReturnType<NonNullable<HostEventBridgeInput['owner']>> | undefined;
+  let gitWatchStream: Parameters<NonNullable<HostEventBridgeInput['onGitWatchStream']>>[0];
   const refreshOwner = () => {
     const owner = input.owner?.();
     if (subscribedOwner && owner && (owner.dataOwnerId !== subscribedOwner.dataOwnerId
@@ -660,13 +679,17 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     nativeSkillProgress: true,
     open: async (query, signal) => {
       subscribedOwner = undefined;
-      if (input.owner) await input.beforeEvents?.(signal);
+      const instance = await eventInstance(signal);
+      subscribedInstance = instance;
+      if (input.owner) await input.beforeEvents?.(signal, instance);
       signal.throwIfAborted();
       const owner = input.owner?.();
       subscribedOwner = owner;
+      gitWatchStream = owner?.dataOwnerId && input.onGitWatchStream ? { id: randomUUID(), owner, signal } : undefined;
       return fetch(`${input.baseUrl}/events${query}`, {
         headers: { authorization: 'Bearer ' + input.token,
-          ...(input.instanceId ? { 'x-cindy-host-instance': input.instanceId } : {}),
+          ...(instance ? { 'x-cindy-host-instance': instance } : {}),
+          ...(gitWatchStream ? { [HOST_GIT_WATCH_STREAM_HEADER]: gitWatchStream.id } : {}),
           ...(owner ? {
             'x-cindy-host-owner': owner.dataOwnerId ?? '',
             'x-cindy-host-owner-generation': String(owner.ownerGeneration),
@@ -675,10 +698,13 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       });
     },
     beforeEvents: async (signal) => {
-      await input.beforeEvents?.(signal);
+      await input.beforeEvents?.(signal, subscribedInstance);
       if (!signal.aborted) refreshOwner();
     },
-    onState: state => input.onConnectionState?.(state),
+    onState: state => {
+      input.onGitWatchStream?.(state.status === 'connected' ? gitWatchStream : undefined);
+      input.onConnectionState?.(state);
+    },
     onError: input.onError,
     onEvent: payload => {
       if (payload?.type === 'input_projection') {

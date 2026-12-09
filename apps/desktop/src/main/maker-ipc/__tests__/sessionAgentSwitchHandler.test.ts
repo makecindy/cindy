@@ -705,16 +705,16 @@ describe('same-harness native relocation', () => {
     expect(next.content).toContain('screen.png · cindy-media://blobs/guest-hash.png');
   });
 
-  it.each([false, true])('sends only visible progress and the new input when switching engines (parked=%s)', async parked => {
+  it.each([false, true])('preserves engineering work ledger while stripping thinking and internal host rows (parked=%s)', async parked => {
     const history = [
       { role: 'user', content: 'Sort the fruit names.', createdAt: 1 },
       { role: 'assistant', content: 'Collected names: pear, apple', createdAt: 2 },
-      { role: 'thinking', content: { text: 'private reasoning fixture' }, createdAt: 3 },
-      { role: 'tool_use', content: { toolName: 'Edit', input: { file_path: '/private/example' } }, createdAt: 4 },
-      { role: 'tool_result', content: 'private receipt fixture', createdAt: 5 },
+      { role: 'thinking', content: { text: 'internal reasoning fixture' }, createdAt: 3 },
+      { role: 'tool_use', content: { toolName: 'Edit', input: { file_path: '/repo/fruits.ts' } }, createdAt: 4 },
+      { role: 'tool_result', content: 'edit ok', createdAt: 5 },
       { role: 'user', agentMeta: { autoResume: true }, content: 'hidden continuation fixture', createdAt: 6 },
-      { role: 'assistant', agentMeta: { parent_tool_use_id: 'nested-call' }, content: 'private subagent text', createdAt: 7 },
-      { role: 'user', clientId: 'remote-exec-bg:job', content: 'private wakeup fixture', createdAt: 8 },
+      { role: 'assistant', agentMeta: { parent_tool_use_id: 'nested-call' }, content: 'hidden subagent text', createdAt: 7 },
+      { role: 'user', clientId: 'remote-exec-bg:job', content: 'hidden wakeup fixture', createdAt: 8 },
     ];
     const { deps } = makeDeps({
       listMessagesForHandoff: vi.fn(async () => history),
@@ -726,8 +726,11 @@ describe('same-harness native relocation', () => {
     const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]![1];
     expect(handoff).toContain('Sort the fruit names.');
     expect(handoff).toContain('Collected names: pear, apple');
+    expect(handoff).toContain('== Work ledger (auto-extracted) ==');
+    expect(handoff).toContain('/repo/fruits.ts');
+    expect(handoff).toContain('search_chat_history');
     expect(handoff).toContain(parked ? 'switching back to you' : 'previously driven by the Claude Code engine');
-    for (const internal of ['private', 'hidden continuation fixture', 'Work ledger', 'context window']) {
+    for (const internal of ['internal reasoning fixture', 'hidden continuation fixture', 'hidden subagent text', 'hidden wakeup fixture']) {
       expect(handoff).not.toContain(internal);
     }
     const wire = prependHandoffToUserMessage('Print the names alphabetically.', handoff);
@@ -2055,15 +2058,95 @@ describe('Phase 2:切回停泊引擎(resume + 增量交接)', () => {
       sdkSessionId: 'sdk-parked-codex',
     });
     expect(deps.listMessagesForHandoff).toHaveBeenCalledTimes(1);
-    expect(deps.listMessagesForHandoff).toHaveBeenCalledWith('s1', undefined, true);
+    expect(deps.listMessagesForHandoff).toHaveBeenCalledWith('s1');
     const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
     expect(boundary.resumed).toBe(true);
     expect(boundary.fromAgentDeviceId).toBeNull();
     expect(boundary).not.toHaveProperty('toAgentDeviceId');
     expect(boundary.handoff).toContain('now it is switching back to you');
-    expect(boundary.handoff).not.toContain('/repo/a.ts');
+    expect(boundary.handoff).toContain('/repo/a.ts');
     expect(boundary.handoff).not.toContain('最早的问题');
     expect(boundary.handoff).toContain('离开期间的问题');
+  });
+
+  it.each([
+    { overflowRowid: 8, coverage: 'condensed' },
+    { overflowRowid: 7, coverage: 'complete' },
+  ])('compares the newest omitted row to the parked watermark ($coverage)', async ({ overflowRowid, coverage }) => {
+    const { deps } = makeResumeDeps({
+      listMessagesForHandoff: vi.fn(async () => ({
+        messages: [
+          { role: 'plan_review', content: { status: 'approved', plan: 'Older decision' }, createdAt: 1, rowid: 1 },
+          { role: 'user', content: 'Request in the contiguous page', createdAt: 101, rowid: 10 },
+        ],
+        truncated: true,
+        overflowCursor: { createdAt: 100, rowid: overflowRowid },
+      })),
+    });
+    await performSessionAgentSwitch(deps, validParams);
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary).toMatchObject({ resumed: true, handoffCoverage: coverage });
+    expect(boundary.handoff).toContain('Request in the contiguous page');
+    expect(boundary.handoff?.includes('Some records omitted or abbreviated')).toBe(coverage === 'condensed');
+  });
+
+  it('downgrades an overfull parked session to fresh full handoff', async () => {
+    const { deps } = makeResumeDeps({
+      findParkedEngineSession: vi.fn(async () => ({
+        sdkSessionId: 'sdk-parked-full',
+        watermarkCreatedAt: 100,
+        watermarkRowid: 7,
+        parkedContextTokens: 170_000,
+      })),
+      resolveHandoffWindow: vi.fn(async () => 200_000),
+    });
+    const result = await performSessionAgentSwitch(deps, validParams);
+    expect(result).toMatchObject({ switched: true, engineReady: true });
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      sdkSessionId: null,
+    }));
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary.resumed).toBe(false);
+    expect(boundary.parkedDowngradedToFresh).toBe(true);
+    expect(boundary.handoff).toContain('最早的问题');
+    expect(boundary.handoff).toContain('离开期间的问题');
+  });
+
+  it('downgrades a parked session when providerId changed', async () => {
+    const { deps } = makeResumeDeps({
+      findParkedEngineSession: vi.fn(async () => ({
+        sdkSessionId: 'sdk-parked-other-provider',
+        watermarkCreatedAt: 100,
+        watermarkRowid: 7,
+        parkedProviderId: 'provider-old',
+      })),
+    });
+    await performSessionAgentSwitch(deps, { ...validParams, providerId: 'provider-new' });
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+      sdkSessionId: null,
+    }));
+    const boundary = vi.mocked(deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(boundary.resumed).toBe(false);
+    expect(boundary.parkedDowngradedToFresh).toBe(true);
+  });
+
+  it('writes empty handoff as consumed when switching an empty session and honors sqlTruncated', async () => {
+    const empty = makeDeps({ listMessagesForHandoff: vi.fn(async () => []) });
+    await performSessionAgentSwitch(empty.deps, validParams);
+    const emptyBoundary = vi.mocked(empty.deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(emptyBoundary.handoff).toBe('');
+    expect(emptyBoundary.consumed).toBe(true);
+
+    const truncated = makeDeps({
+      listMessagesForHandoff: vi.fn(async () => ({
+        messages: [{ role: 'user', content: 'Recent ask', createdAt: 1 }],
+        truncated: true,
+      })),
+    });
+    await performSessionAgentSwitch(truncated.deps, validParams);
+    const truncBoundary = vi.mocked(truncated.deps.insertBoundaryMessage).mock.calls[0][1];
+    expect(truncBoundary.handoffCoverage).toBe('condensed');
+    expect(truncBoundary.handoff).toContain('Some records omitted');
   });
 
   it('uses rowid to place a delivered answer in the departure millisecond', async () => {
@@ -3109,6 +3192,111 @@ describe('换到供应商组那一项：由组选一台能用的电脑(provider-
       sdkSessionId: null,
     }));
   });
+
+  it('clears stale provider-group binding after DB commit and before bootstrap when switching to a standalone builtin route', async () => {
+    const order: string[] = [];
+    const pending = createPendingAgentSwitchRegistry();
+    let row = makeRow({ agentKind: 'cc', model: 'claude-opus-5-5', providerId: 'anthropic', agentDeviceId: 'mac-mini' });
+    const clearProviderGroupBinding = vi.fn(async () => { order.push('clear'); });
+    const { deps } = makeDeps({
+      pendingSwitches: pending,
+      getSessionRow: vi.fn(async () => ({ ...row })),
+      resolveProviderGroupTarget: vi.fn(async () => null),
+      clearProviderGroupBinding,
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => {
+        order.push('db');
+        row = { ...row, ...patch, providerId: patch.providerId ?? null, agentDeviceId: patch.agentDeviceId ?? null };
+      }),
+      bootstrapSwitchedSession: vi.fn(async () => { order.push('bootstrap'); }),
+    });
+
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null,
+    });
+    expect(clearProviderGroupBinding).not.toHaveBeenCalled();
+
+    await applyPendingAgentSwitchIfIdle(deps, 's1', { bootstrapAfterSwitch: true });
+    expect(clearProviderGroupBinding).toHaveBeenCalledTimes(1);
+    expect(clearProviderGroupBinding).toHaveBeenCalledWith('s1');
+    expect(order).toEqual(['db', 'clear', 'bootstrap']);
+  });
+
+  it('clears stale provider-group binding for internal Smart Routing switches off a remote group, while preserving DB rollback on failure', async () => {
+    const clearProviderGroupBinding = vi.fn(async () => undefined);
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ agentKind: 'cc', model: 'claude-opus-5-5', providerId: 'anthropic', agentDeviceId: 'mac-mini' })),
+      resolveProviderGroupTarget: vi.fn(async () => null),
+      clearProviderGroupBinding,
+    });
+
+    vi.mocked(deps.applyAgentSwitchToDb).mockRejectedValueOnce(new Error('db write failed'));
+    await expect(performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null, applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+    })).rejects.toThrow('db write failed');
+    expect(clearProviderGroupBinding).not.toHaveBeenCalled();
+
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null, applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+    });
+    expect(clearProviderGroupBinding).toHaveBeenCalledTimes(1);
+    expect(clearProviderGroupBinding).toHaveBeenCalledWith('s1');
+  });
+
+  it('preserves provider-group binding on internal group relocation, group-resolved target, and same-device same-provider engine switch', async () => {
+    const clearProviderGroupBinding = vi.fn(async () => undefined);
+    const makeSwitchDeps = (rowOverride: Partial<AgentSwitchSessionRow>, resolved?: { agentDeviceId: string | null; providerId: string | null }) => makeDeps({
+      getSessionRow: vi.fn(async () => makeRow(rowOverride)),
+      assertAgentDeviceRouteUsable: vi.fn(async () => undefined),
+      resolveProviderGroupTarget: vi.fn(async () => resolved ?? null),
+      clearProviderGroupBinding,
+    }).deps;
+
+    await performSessionAgentSwitch(makeSwitchDeps({ agentDeviceId: 'mac-mini', providerId: 'anthropic' }), {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null, applyNow: true, providerGroupRelocation: true,
+    });
+    await performSessionAgentSwitch(makeSwitchDeps({ agentDeviceId: 'mac-mini', providerId: 'anthropic' }, { agentDeviceId: 'office-pc', providerId: 'anthropic' }), {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: 'group-host', applyNow: true,
+    });
+    await performSessionAgentSwitch(makeSwitchDeps({ agentKind: 'cc', agentDeviceId: 'mac-mini', providerId: 'anthropic' }), {
+      sessionId: 's1', targetAgentKind: 'pi', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: 'mac-mini', applyNow: true,
+    });
+    expect(clearProviderGroupBinding).not.toHaveBeenCalled();
+  });
+
+  it('passes keepLocalBinding when an implicit same-device provider becomes explicit and clears on same-engine provider switch', async () => {
+    const clearProviderGroupBinding = vi.fn(async () => undefined);
+    const { deps: implicitDeps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ agentKind: 'cc', agentDeviceId: null, providerId: null })),
+      resolveProviderGroupTarget: vi.fn(async () => null),
+      clearProviderGroupBinding,
+    });
+    await performSessionAgentSwitch(implicitDeps, {
+      sessionId: 's1', targetAgentKind: 'pi', model: 'claude-opus-5-5',
+      providerId: 'anthropic', agentDeviceId: null, applyNow: true,
+    });
+    expect(clearProviderGroupBinding).toHaveBeenCalledWith('s1', {
+      keepLocalBinding: { agentDeviceId: null, providerId: 'anthropic' },
+    });
+
+    clearProviderGroupBinding.mockClear();
+    const { deps: sameEngineDeps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({ agentKind: 'cc', agentDeviceId: null, providerId: 'anthropic' })),
+      selectSameAgentModel: vi.fn(async () => ({ deferred: false })),
+      clearProviderGroupBinding,
+    });
+    await performSessionAgentSwitch(sameEngineDeps, {
+      sessionId: 's1', targetAgentKind: 'claude-code', model: 'claude-opus-5-5',
+      providerId: 'anthropic-2', agentDeviceId: null,
+    });
+    expect(clearProviderGroupBinding).toHaveBeenCalledTimes(1);
+    expect(clearProviderGroupBinding).toHaveBeenCalledWith('s1');
+  });
 });
 
 describe('relocateForFreshStart (opening a task elsewhere when its own computer failed to start)', () => {
@@ -3311,4 +3499,41 @@ describe('relocateForFreshStart (opening a task elsewhere when its own computer 
     expect((await store.read('s2'))?.choice.kind).toBe('manual');
     expect(onDeferredRouteCleared).toHaveBeenCalledWith('s2');
   });
+});
+
+it.each([true, false])('switches a plugin engine to another computer with an explicit handoff (keeps group: %s)', async group => {
+  const clearProviderGroupBinding = vi.fn(async () => {});
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => makeRow({
+      source: 'desktop', agentKind: 'acp', providerId: 'acp-plugin:example:ag', model: 'test',
+      agentDeviceId: null, sdkSessionId: 'native-local',
+    })),
+    admitRemotePluginEngineTarget: vi.fn(async () => ({
+      model: 'test', effort: '', permissionMode: 'default', engineName: 'Example',
+    })),
+    listMessagesForHandoff: vi.fn(async () => [
+      { role: 'user', content: 'Sort the fruit names.', createdAt: 1 },
+      { role: 'assistant', content: 'Collected names: pear, apple', createdAt: 2 },
+      { role: 'tool_use', content: { toolName: 'Edit', input: { file_path: '/repo/fruits.ts' } }, createdAt: 3 },
+      { role: 'tool_result', content: 'edit ok', createdAt: 4 },
+    ]),
+    clearProviderGroupBinding,
+    hasCindyHelper: () => true,
+  });
+  const result = await performSessionAgentSwitch(deps, {
+    sessionId: 's1', targetAgentKind: 'acp', model: 'test', providerId: 'acp-plugin:_root__example:ag',
+    agentDeviceId: 'mini', applyNow: true, providerGroupRelocation: group, skipBootstrap: true,
+  });
+  expect(result).toMatchObject({ switched: true, engineReady: true });
+  expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith('s1', expect.objectContaining({
+    agentKind: 'acp', providerId: 'acp-plugin:_root__example:ag', agentDeviceId: 'mini', sdkSessionId: null,
+  }));
+  const handoff = vi.mocked(deps.setPendingHandoff).mock.calls[0]![1];
+  expect(handoff).toContain('Sort the fruit names.');
+  expect(handoff).toContain('Collected names: pear, apple');
+  expect(handoff).toContain('/repo/fruits.ts');
+  expect(handoff).toContain('search_chat_history');
+  expect(handoff).toContain('"session_ids":["s1"]');
+  expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+  expect(clearProviderGroupBinding).toHaveBeenCalledTimes(group ? 0 : 1);
 });

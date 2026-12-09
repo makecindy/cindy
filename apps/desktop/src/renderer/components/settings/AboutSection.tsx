@@ -2,7 +2,11 @@ import { aboutSettings } from './AboutSection.settings-search';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ExternalLink } from 'lucide-react';
+import { ChevronRight, ExternalLink, Users } from 'lucide-react';
+import {
+  officialCommunityGroupAddress,
+  officialCommunityGroupShareUrl,
+} from '@cindy/maker-shared/official-community-group';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
@@ -14,7 +18,14 @@ import {
   deserializeAutoUpdateWindow,
   serializeAutoUpdateWindow,
 } from '@/features/device-link/autoUpdateWindowOptions';
-import { SettingsBlock, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import {
+  SETTINGS_HINT,
+  SettingsBlock,
+  SettingsCard,
+  SettingsField,
+  SettingsRow,
+  SettingsSection,
+} from '@/components/ui/settings-rows';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { useExperimentalFlag } from '@/hooks/useExperimentalFeatures';
@@ -22,6 +33,9 @@ import { useAutoUpdateSettings } from '@/hooks/useAutoUpdateSettings';
 import { useAnalyticsSettings } from '@/hooks/useAnalyticsSettings';
 import { useLogUploadSettings } from '@/hooks/useLogUploadSettings';
 import { OpenLogsRow, UploadLogsRow } from '@/components/log-support/LogSupportActions';
+import { useOptionalAuthUser } from '@/contexts/AuthContext';
+import { requestPublicGroup } from '@/features/bots/chatInviteQueue';
+import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { PiKernelVersionRow } from './PiKernelVersionRow';
 import {
   HARNESS_MENU_ITEM_CLASS,
@@ -36,6 +50,12 @@ import {
 } from './DefaultOverrideControls';
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { LEGAL_LINKS } from '../../../shared/legalLinks';
+import {
+  DEFAULT_SCHEDULED_RELAUNCH,
+  formatScheduledRelaunchHour,
+  SCHEDULED_RELAUNCH_WEEKDAY_ORDER,
+  type ScheduledRelaunchSetting,
+} from '../../../shared/scheduledRelaunch';
 
 type AgentKind = 'claude-code' | 'codex' | 'pi';
 
@@ -61,12 +81,6 @@ const INITIAL: AgentVersionState = {
 };
 
 const DESKTOP_SOCIAL_LINKS = [
-  {
-    id: 'discord',
-    labelKey: 'settings.about.social.discordLabel',
-    descriptionKey: 'settings.about.social.discordDescription',
-    url: 'https://discord.gg/V4yKguac7K',
-  },
   {
     id: 'x',
     labelKey: 'settings.about.social.xLabel',
@@ -357,7 +371,7 @@ export function AboutSection() {
             title={window.electronAPI.appDisplayVersionDetail}
           />
         )}
-        <AutoUpdateToggleRow />
+        <AutoUpdateToggleRow showScheduledRelaunch />
         <AnalyticsToggleRow />
         <AgentVersionsRows />
         <DebugLogToggleRow />
@@ -451,6 +465,10 @@ function LegalLinkRow({ label, url }: { label: string; url: string }) {
 
 function SocialLinksPanel() {
   const { t } = useTranslation();
+  const authUser = useOptionalAuthUser();
+  const canOpenInApp = Boolean(authUser) && !isSecondaryWindow();
+  const officialGroupAddress = officialCommunityGroupAddress(CURRENT_CINDY_REGION);
+  const officialGroupShareUrl = officialCommunityGroupShareUrl(CURRENT_CINDY_REGION);
 
   const handleSocialLinkClick = async (url: string) => {
     try {
@@ -463,6 +481,22 @@ function SocialLinksPanel() {
     }
   };
 
+  const handleOfficialGroupClick = () => {
+    if (canOpenInApp) {
+      requestPublicGroup(officialGroupAddress);
+      return;
+    }
+    void handleSocialLinkClick(officialGroupShareUrl);
+  };
+
+  const cardClassName = cn(
+    'group flex min-h-[68px] min-w-0 select-none items-center gap-3 rounded-full px-6 py-2.5 text-left',
+    'border border-[var(--settings-theme-card-border)]',
+    'bg-[var(--settings-theme-card-bg)]',
+    'transition-colors hover:bg-[var(--surface-hover)] active:scale-[0.98] active:bg-[var(--settings-social-card-pressed-bg)]',
+    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)]',
+  );
+
   return (
     <div className="flex flex-col gap-2.5">
       <h3 className="text-13 font-medium text-[var(--settings-section-title)]">
@@ -470,15 +504,47 @@ function SocialLinksPanel() {
       </h3>
 
       <div className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-2.5">
+        <button
+          id={aboutSettings.officialGroup.targetId}
+          data-settings-search-action="Open the selected help link or legal document"
+          className={cardClassName}
+          onClick={handleOfficialGroupClick}
+          title={officialGroupShareUrl}
+          type="button"
+        >
+          <Users
+            aria-hidden
+            className="h-[20px] w-[20px] shrink-0 text-[var(--settings-section-sublabel)]"
+            strokeWidth={1.75}
+          />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-13 font-medium text-[var(--settings-section-title)]">
+              {t('settings.about.social.officialGroupLabel')}
+            </span>
+            <span className="truncate text-12 text-[var(--settings-section-sublabel)]">
+              {t('settings.about.social.officialGroupDescription')}
+            </span>
+          </span>
+          {canOpenInApp ? (
+            <ChevronRight
+              aria-hidden
+              className="shrink-0 text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast,150ms)] group-hover:text-[var(--settings-section-sublabel)]"
+              size={14}
+              strokeWidth={1.7}
+            />
+          ) : (
+            <ExternalLink
+              aria-hidden
+              className="shrink-0 text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast,150ms)] group-hover:text-[var(--settings-section-sublabel)]"
+              size={13}
+              strokeWidth={1.7}
+            />
+          )}
+        </button>
+
         {DESKTOP_SOCIAL_LINKS.map((link) => (
           <button data-settings-search-action="Open the selected help link or legal document"
-            className={cn(
-              'group flex min-h-[68px] min-w-0 select-none items-center gap-3 rounded-full px-6 py-2.5 text-left',
-              'border border-[var(--settings-theme-card-border)]',
-              'bg-[var(--settings-theme-card-bg)]',
-              'transition-colors hover:bg-[var(--surface-hover)] active:scale-[0.98] active:bg-[var(--settings-social-card-pressed-bg)]',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)]',
-            )}
+            className={cardClassName}
             key={link.id}
             onClick={() => void handleSocialLinkClick(link.url)}
             title={link.url}
@@ -509,14 +575,6 @@ function SocialLinksPanel() {
 function SocialPlatformIcon({ id }: { id: (typeof DESKTOP_SOCIAL_LINKS)[number]['id'] }) {
   const iconClassName = 'h-[20px] w-[20px] shrink-0 text-[var(--settings-section-sublabel)]';
 
-  if (id === 'discord') {
-    return (
-      <svg aria-hidden className={iconClassName} fill="currentColor" viewBox="0 0 24 24">
-        <path d="M19.6361 4.42782C18.212 3.76079 16.6893 3.27603 15.0973 3C14.9018 3.35386 14.6734 3.82981 14.5159 4.20842C12.8236 3.95365 11.1469 3.95365 9.48573 4.20842C9.32828 3.82981 9.09468 3.35386 8.89741 3C7.30374 3.27603 5.77928 3.76257 4.35518 4.43135C1.48276 8.77666 0.70409 13.014 1.09342 17.1912C2.99856 18.6155 4.84487 19.4807 6.66003 20.0468C7.1082 19.4294 7.50791 18.773 7.85225 18.0812C7.19644 17.8317 6.56832 17.5239 5.97482 17.1665C6.13227 17.0497 6.28628 16.9276 6.43508 16.802C10.055 18.497 13.9882 18.497 17.5648 16.802C17.7154 16.9276 17.8694 17.0497 18.0251 17.1665C17.4299 17.5256 16.8 17.8335 16.1442 18.083C16.4886 18.773 16.8865 19.4311 17.3364 20.0486C19.1533 19.4824 21.0014 18.6173 22.9065 17.1912C23.3633 12.3488 22.1261 8.15033 19.6361 4.42782ZM8.34541 14.6223C7.25874 14.6223 6.36759 13.6067 6.36759 12.37C6.36759 11.1333 7.23972 10.116 8.34541 10.116C9.45114 10.116 10.3423 11.1315 10.3232 12.37C10.325 13.6067 9.45114 14.6223 8.34541 14.6223ZM15.6545 14.6223C14.5678 14.6223 13.6767 13.6067 13.6767 12.37C13.6767 11.1333 14.5488 10.116 15.6545 10.116C16.7602 10.116 17.6514 11.1315 17.6323 12.37C17.6323 13.6067 16.7602 14.6223 15.6545 14.6223Z" />
-      </svg>
-    );
-  }
-
   if (id === 'xiaohongshu') {
     return (
       <svg aria-hidden className={iconClassName} fill="currentColor" viewBox="0 0 24 24">
@@ -543,10 +601,165 @@ function SocialPlatformIcon({ id }: { id: (typeof DESKTOP_SOCIAL_LINKS)[number][
   );
 }
 
-export function AutoUpdateToggleRow() {
+const SCHEDULED_RELAUNCH_HOURS = Array.from({ length: 24 }, (_, hour) => hour);
+
+function ScheduledRelaunchWeekdays({
+  weekdays,
+  disabled,
+  onChange,
+}: {
+  weekdays: readonly number[];
+  disabled: boolean;
+  onChange: (weekdays: number[]) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div
+      id={aboutSettings.scheduledRelaunchDaysLabel.targetId}
+      role="group"
+      aria-label={t(aboutSettings.scheduledRelaunchDaysLabel.titleKey)}
+      className="flex flex-wrap items-center gap-1"
+    >
+      {SCHEDULED_RELAUNCH_WEEKDAY_ORDER.map((day) => {
+        const active = weekdays.includes(day);
+        const lastSelected = active && weekdays.length === 1;
+        return (
+          <button
+            key={day}
+            type="button"
+            data-setting-id={aboutSettings.scheduledRelaunchDaysLabel.id}
+            aria-pressed={active}
+            aria-label={t(`scheduler.presentation.weekday.full.${day}`)}
+            disabled={disabled || lastSelected}
+            onClick={() =>
+              onChange(active ? weekdays.filter((item) => item !== day) : [...weekdays, day].sort((a, b) => a - b))
+            }
+            className={cn(
+              'flex h-7 min-w-8 items-center justify-center rounded-full border px-1.5 text-12 transition-colors',
+              'disabled:cursor-default',
+              active
+                ? 'border-transparent bg-[var(--accent-cta-bg)] font-medium text-[var(--surface-on-card)]'
+                : 'border-[var(--border-default)] text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)]',
+            )}
+          >
+            {t(`scheduler.presentation.weekday.short.${day}`)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function ScheduledRelaunchRows({
+  setting,
+  timeZone,
+  disabled,
+  onSave,
+}: {
+  setting: ScheduledRelaunchSetting | null;
+  timeZone: string | null;
+  disabled: boolean;
+  onSave: (setting: ScheduledRelaunchSetting | null, successKey: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const { confirm } = useConfirmDialog();
+
+  const handleToggle = async (next: boolean) => {
+    if (!next) {
+      await onSave(null, 'settings.about.scheduledRelaunchDisabledToast');
+      return;
+    }
+    const confirmed = await confirm({
+      title: t('settings.about.scheduledRelaunchConfirmTitle'),
+      description: t('settings.about.scheduledRelaunchConfirmDescription', {
+        time: formatScheduledRelaunchHour(DEFAULT_SCHEDULED_RELAUNCH.hour),
+      }),
+      confirmText: t('settings.about.scheduledRelaunchConfirm'),
+      confirmVariant: 'destructive',
+    });
+    if (!confirmed) return;
+    await onSave(
+      { hour: DEFAULT_SCHEDULED_RELAUNCH.hour, weekdays: [...DEFAULT_SCHEDULED_RELAUNCH.weekdays] },
+      'settings.about.scheduledRelaunchEnabledToast',
+    );
+  };
+
+  const handleHourChange = async (value: string) => {
+    const hour = Number(value);
+    if (!setting || !Number.isInteger(hour) || hour < 0 || hour > 23) return;
+    await onSave({ ...setting, hour }, 'settings.about.scheduledRelaunchTimeSavedToast');
+  };
+
+  const handleWeekdaysChange = async (weekdays: number[]) => {
+    if (!setting || weekdays.length === 0) return;
+    await onSave({ ...setting, weekdays }, 'settings.about.scheduledRelaunchDaysSavedToast');
+  };
+
+  const hourOptions = SCHEDULED_RELAUNCH_HOURS.map((option) => ({
+    value: String(option),
+    label: formatScheduledRelaunchHour(option),
+  }));
+
+  return (
+    <SettingsField
+      title={
+        <span id={aboutSettings.scheduledRelaunchLabel.targetId}>
+          {t(aboutSettings.scheduledRelaunchLabel.titleKey)}
+        </span>
+      }
+      hint={t(aboutSettings.scheduledRelaunchLabel.descriptionKey)}
+      action={
+        <Switch
+          data-setting-id={aboutSettings.scheduledRelaunchLabel.id}
+          checked={setting !== null}
+          disabled={disabled}
+          onCheckedChange={handleToggle}
+          aria-label={t(aboutSettings.scheduledRelaunchLabel.titleKey)}
+        />
+      }
+    >
+      {setting !== null && (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+            <ScheduledRelaunchWeekdays
+              weekdays={setting.weekdays}
+              disabled={disabled}
+              onChange={handleWeekdaysChange}
+            />
+            <div id={aboutSettings.scheduledRelaunchTimeLabel.targetId} className="shrink-0">
+              <Select
+                data-setting-id={aboutSettings.scheduledRelaunchTimeLabel.id}
+                label={t(aboutSettings.scheduledRelaunchTimeLabel.titleKey)}
+                value={String(setting.hour)}
+                options={hourOptions}
+                onValueChange={handleHourChange}
+                disabled={disabled}
+                size="compact"
+                width="sm"
+              />
+            </div>
+          </div>
+          <p className={SETTINGS_HINT}>
+            {timeZone
+              ? t('settings.about.scheduledRelaunchTimeDescriptionWithTimezone', { timeZone })
+              : t(aboutSettings.scheduledRelaunchTimeLabel.descriptionKey)}
+          </p>
+        </div>
+      )}
+    </SettingsField>
+  );
+}
+
+export function AutoUpdateToggleRow({ showScheduledRelaunch = false }: { showScheduledRelaunch?: boolean } = {}) {
   const { t } = useTranslation();
   const isLinux = window.electronAPI?.platform === 'linux';
-  const { state, setAutoRelaunchOnIdle, setAutoUpdateWindow, reset } = useAutoUpdateSettings();
+  const {
+    state,
+    setAutoRelaunchOnIdle,
+    setAutoUpdateWindow,
+    setScheduledRelaunch,
+    reset,
+  } = useAutoUpdateSettings();
   const [saving, setSaving] = useState(false);
 
   if (isLinux && state.unattendedInstallSupported !== true) {
@@ -594,6 +807,18 @@ export function AutoUpdateToggleRow() {
       toast.success(t('settings.defaults.restored'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('settings.defaults.restoreFailed'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveScheduledRelaunch = async (setting: ScheduledRelaunchSetting | null, successKey: string) => {
+    setSaving(true);
+    try {
+      await setScheduledRelaunch(setting);
+      toast.success(t(successKey));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('settings.about.autoUpdateSaveFailed'));
     } finally {
       setSaving(false);
     }
@@ -647,6 +872,14 @@ export function AutoUpdateToggleRow() {
               width="sm"
             />
           }
+        />
+      )}
+      {showScheduledRelaunch && (
+        <ScheduledRelaunchRows
+          setting={state.scheduledRelaunch ?? null}
+          timeZone={state.timeZone}
+          disabled={disabled}
+          onSave={saveScheduledRelaunch}
         />
       )}
     </>

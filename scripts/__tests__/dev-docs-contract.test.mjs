@@ -875,7 +875,7 @@ test("cross-app relative references stay covered by ci-changes and Desktop Vites
 
 	const rootPkg = readJson("package.json");
 	const parseNodeTestFiles = (script) =>
-		script.split("&&")[0].replace(/^node\s+--test\s+/, "").trim().split(/\s+/).filter(Boolean);
+		script.split("&&")[0].replace(/^node\s+(?:--experimental-strip-types\s+)?--test\s+/, "").trim().split(/\s+/).filter(Boolean);
 	const allRunnerFiles = parseNodeTestFiles(rootPkg.scripts["test:runner"]);
 	const contractRunnerSet = new Set(parseNodeTestFiles(rootPkg.scripts["test:runner:contracts"]));
 	const RUNNER_META_TESTS = new Set([

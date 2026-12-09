@@ -1,5 +1,6 @@
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
+import { hasModelGroup } from '../model-groups/store.js';
 import { app } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
@@ -46,6 +47,7 @@ import {
   removeQueuedSchedulerPrompt,
 } from '../maker-ipc/register.js';
 import { DrizzleScheduleStorage } from './storage.desktop';
+import { scheduledReplyRequest, shouldSendScheduleOwnerNotification } from './replyOrigin.desktop';
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
@@ -71,12 +73,13 @@ import {
   readScheduledTargetStatus,
 } from './quietRunArchive.desktop.js';
 import { createLogger } from '../logger';
-import type { ScheduleRunner } from '@cindy/maker-scheduler';
+import { isGithubPrTriggerUrl, schedulePrTriggers, type Schedule, type ScheduleRunner } from '@cindy/maker-scheduler';
 import { pluginAutomationAccount } from '../device-link/pluginAutomationHost.desktop.js';
 import { companionHomes } from '../companion-cloud/homes.js';
-import { startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
+import { getScheduleWebhookHost, startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
+import { observeSleepDecision } from '../sleepAware.js';
 
 export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   getMainWindow: () => BrowserWindow | null;
@@ -85,10 +88,20 @@ export interface StartSchedulerDeps extends SchedulerHostStartDeps {
 
 const quietRunLog = createLogger('scheduler-host');
 
+function isSchedulePrWebhookHealthy(schedule: Schedule): boolean {
+  const triggers = schedulePrTriggers(schedule).filter((rule) => isGithubPrTriggerUrl(rule.url));
+  if (triggers.length === 0) return false;
+  const webhookHost = getScheduleWebhookHost();
+  if (!webhookHost) return false;
+  return triggers.every((rule) => webhookHost.githubEventsHealthy(rule.url));
+}
+
 const desktop = createSchedulerHost<StartSchedulerDeps>({
+  modelGroupExists: groupId => hasModelGroup(groupId),
   createStorage: getDb => new DrizzleScheduleStorage(getDb),
   createRunners(deps, storage) {
     const notifier = new DesktopNotifier({
+      shouldSendFeishuOwnerNotification: shouldSendScheduleOwnerNotification,
       hasUnrecoveredMatchingFailure: (run) => storage.hasUnrecoveredMatchingFailure(run),
       sendFeishuSessionNotification: async (sessionId, text) => {
         await sendFeishuSessionNotification(deps.feishuIm, sessionId, text);
@@ -102,6 +115,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       wecomGroupPublisher: wecomGroupNotificationService,
     });
     const promptRunner = new MakerScheduleRunner({
+      replyRequest: scheduledReplyRequest,
       projectForNewTask,
       modelGroupStart: modelGroupSessionStart,
       recoverBoundModelGroup: (...args) => recoverScheduledBoundModelGroup(...args),
@@ -112,6 +126,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       logger: deps.logger,
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
       resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
+      isPrWebhookHealthy: isSchedulePrWebhookHealthy,
       beforeDispatchUserTurn: deps.beforeDispatchUserTurn,
       readAutoReviewHistory: async (sessionId) => {
         await drainPersistQueue();
@@ -187,6 +202,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       getDb: deps.getDb,
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
       resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
+      isPrWebhookHealthy: isSchedulePrWebhookHealthy,
     });
     return { notifier, promptRunner, scriptRunner };
   },
@@ -206,6 +222,10 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   ),
   getTeammateProjectState: ownTeammateProjectState,
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
+  canTick: (due) => {
+    if (due) observeSleepDecision('would-hold', due);
+    return true;
+  },
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
   beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),

@@ -1,3 +1,4 @@
+import { CHROME_ACTIONS_MAC_RIGHT_EDGE } from './chromeActionsGeometry';
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
@@ -71,6 +72,7 @@ import {
 } from '@/features/remote-desktop/TaskLiveScreenButtons';
 import { useTaskLiveScreens } from '@/features/remote-desktop/useTaskLiveScreens';
 import { installLiveScreenRelay } from '@/features/remote-desktop/liveScreenRelay';
+import { AgentNetCredentialsBanner } from '@/components/layout/AgentNetCredentialsBanner';
 import { CredentialStoreBanner } from '@/components/layout/CredentialStoreBanner';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { useAgentIslandRemoteSessionsSync } from '@/features/device-link/agentIslandRemoteSessions';
@@ -106,6 +108,7 @@ import {
   resetCachesForHostTransition,
   setActiveTab,
 } from '@/features/right-sidebar/store';
+import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import {
   findGlobalTab,
@@ -173,7 +176,7 @@ import { useSchemaDriftWarningToast } from '@/hooks/useSchemaDriftWarningToast';
 import { useVoiceInputShortcutRecoveryToast } from '@/hooks/useVoiceInputShortcutRecoveryToast';
 import { usePluginRemovalNoticeToast } from '@/hooks/usePluginRemovalNoticeToast';
 import { requestProjectFocus } from '@/state/pendingProjectFocus';
-import { patchDraft } from '@/state/newMakerDraft';
+import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
 import { cn } from '@/lib/utils';
 import { FloatingUpdateBanner } from '@/components/sidebar/UpdateBanner';
 import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
@@ -290,7 +293,7 @@ function SidebarPinSpacer({ width }: { width: number }) {
     <div
       aria-hidden
       className="h-full shrink-0 transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:duration-0"
-      style={{ width: animatedWidth }}
+      style={{ width: animatedWidth, maxWidth: 'var(--docked-sidebar-max-width)' }}
     />
   );
 }
@@ -881,8 +884,7 @@ export function MainLayout() {
         return;
       }
       if (payload.type === 'new-session') {
-        patchDraft({ workingDir: payload.workingDir, extraDirs: [], writableDirs: [] });
-        navigate('/cc-agent/new');
+        openNewTaskInProject(navigate, { deviceId: null, workingDir: payload.workingDir });
         return;
       }
       if (payload.type === 'share-import') {
@@ -1006,6 +1008,12 @@ export function MainLayout() {
     onUserCollapseRightSidebar();
     rightSidebarRef.current?.requestAnimateNextChange();
     writeCollapsedFor(rightSidebarSessionId, true);
+    setIsRightSidebarCollapsed(true);
+  });
+
+  const handleAutoCollapseRightSidebar = useStableCallback(() => {
+    if (rsbDetached || isRightSidebarCollapsed || isRightSidebarMaximized) return;
+    rightSidebarRef.current?.requestAnimateNextChange();
     setIsRightSidebarCollapsed(true);
   });
 
@@ -1291,6 +1299,7 @@ export function MainLayout() {
     };
     const globalTab = findGlobalTab(tabId);
     if (globalTab) {
+      if (!isTabKindDetachable(globalTab.kind)) return;
       const instanceId = (globalTab.state as PluginViewTabState | null)?.instanceId;
       void api
         .open({ tabId, sessionId: null, context, handoff: null, ...target })
@@ -1305,7 +1314,7 @@ export function MainLayout() {
     const sessionId = rightSidebarSessionIdRef.current;
     if (!sessionId) return;
     const tab = getBucket(sessionId).tabs.find((candidate) => candidate.id === tabId);
-    if (!tab) return;
+    if (!tab || !isTabKindDetachable(tab.kind)) return;
     const topicKey = topicKeyForTab(tab, sessionId);
     void api
       .open({
@@ -1963,6 +1972,7 @@ export function MainLayout() {
   const rightSidebarHostBridge = useMemo<RightSidebarHostBridge>(
     () => ({
       isCollapsed: () => rsbDetachedRef.current || isRightSidebarCollapsedRef.current,
+      isDetached: () => rsbDetachedRef.current,
       subscribeCollapsed: (listener) => {
         rightSidebarCollapsedListenersRef.current.add(listener);
         return () => {
@@ -2025,6 +2035,12 @@ export function MainLayout() {
       <div
         ref={rowRef}
         data-plugin-ui-element="workspace"
+        style={isMac && !isSettingsRoute ? {
+          '--docked-sidebar-max-width': 'max(40vw, calc(100vw - 320px))',
+          '--docked-sidebar-chrome-overlap': !isFullscreen && !isSidebarCollapsed && !isRailMode
+            ? `max(0px, calc(${CHROME_ACTIONS_MAC_RIGHT_EDGE}px - min(${sidebarWidth}px, var(--docked-sidebar-max-width))))`
+            : '0px',
+        } as React.CSSProperties : undefined}
         className={cn(
           'relative flex h-screen bg-content-area text-foreground',
           isDragging && 'select-none cursor-col-resize',
@@ -2048,6 +2064,7 @@ export function MainLayout() {
               onOpenStorage={() => navigate('/settings?tab=storage')}
               peekState={sidebarPeek.isPeekVisible ? sidebarPeek.peekState : null}
               peekDrawerProps={sidebarPeek.drawerProps}
+              contentErrorResetKey={location.pathname}
             />
           </div>
         )}
@@ -2125,6 +2142,7 @@ export function MainLayout() {
                   }
                 >
                   <CredentialStoreBanner />
+                  <AgentNetCredentialsBanner />
                   {!isSecondaryWindow() && <div ref={setPerformanceTraceStatusHost} className="shrink-0" />}
                   {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId) && (
                     <div
@@ -2225,6 +2243,7 @@ export function MainLayout() {
               rightTabsCollapsed={
                 !rightSidebarMounted || isRightSidebarCollapsed || rightSidebarForceCollapsed
               }
+              onRightTabsAutoCollapse={handleAutoCollapseRightSidebar}
             />
           </TabGroupHostProvider>
         </BuiltinPanelBridgeProvider>

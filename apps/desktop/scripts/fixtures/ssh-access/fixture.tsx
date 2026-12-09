@@ -194,6 +194,7 @@ void mountPage({
       setDeviceControlEnabled: forbid('deviceLink.setDeviceControlEnabled'),
       disconnectAll: forbid('deviceLink.disconnectAll'),
       rejoin: forbid('deviceLink.rejoin'),
+      setRemotePowerControlEnabled: forbid('deviceLink.setRemotePowerControlEnabled'),
     },
     cloudSettings: { instanceAccess: async () => ({ schemaVersion: 1, allowed: false }) },
     remoteDesktop: { state: async () => ({ enabled: false }) },

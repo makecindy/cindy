@@ -546,7 +546,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private isSelfPeer(deviceId: string): boolean {
     if (deviceId !== this.deviceId) return false;
     const grant = this.ownDelegation;
-    if (!this.options.client.delegation || grant?.kind !== 'provider-share' || !grant.scope || !this.delegationValid(grant)) return true;
+    if (!this.options.client.delegation || !grant?.scope || !this.delegationValid(grant)) return true;
 
     const endpoint = delegationEndpointCertificate(grant, deviceId);
     const identity = this.options.client.identity;

@@ -170,7 +170,7 @@ export function BotSettings({
   onWallpaperPageChange,
   initialPage = 'home',
 }: {
-  initialPage?: 'home' | 'memory' | 'capabilities' | 'model' | 'voice' | 'channels' | 'wallpaper';
+  initialPage?: 'home' | 'memory' | 'capabilities' | 'model' | 'voice' | 'channels' | 'automations' | 'wallpaper';
   bot: BotProfile;
   beforeCloseRef?: { current: (() => Promise<boolean>) | null };
   onWallpaperPageChange?: (active: boolean) => void;
@@ -600,7 +600,7 @@ export function BotSettings({
             </div>
             {!isRemote ? (
               <>
-                <BotHomeComputerSetting bot={bot} />
+                <BotHomeComputerSetting bot={bot} cloudSync />
                 <CindyMergeSetting bot={bot} />
               </>
             ) : cloudCompanionAt(cloud, target.deviceId!, bot.id) ? (

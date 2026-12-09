@@ -32,7 +32,7 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(topNavSource).toContain('<SidebarInlineSearch');
   });
 
-  it('顶部导航分两段:新建固定,其余行进任务列表滚动区', () => {
+  it('顶部导航分两段：新建固定，搜索在任务列表滚动区吸顶', () => {
     const featureContextSource = read('features', 'feature-context.tsx');
     const sidebarShellSource = read('components', 'sidebar', 'Sidebar.tsx');
 
@@ -58,10 +58,6 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     const scrollableRowsIdx = sidebarUpperSource.indexOf('<SidebarTopNav section="scrollable" />');
     expect(scrollRefIdx).toBeGreaterThanOrEqual(0);
     expect(scrollableRowsIdx).toBeGreaterThan(scrollRefIdx);
-    expect(topNavSource).toContain(
-      "const pinSearch = section === 'scrollable' && search.query.trim().length > 0",
-    );
-    expect(topNavSource).toContain("pinSearch && 'sticky top-0 z-page-overlay'");
     expect(topNavSource).toContain("if (section === 'scrollable')");
     expect(sidebarUpperSource).toContain('lastListScrollTopRef.current = el.scrollTop');
     expect(sidebarUpperSource).toContain(
@@ -117,11 +113,9 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(sidebarUpperSource).toContain('const next = el.scrollTop > 1;');
     expect(sidebarUpperSource).toContain('...(topFade');
     expect(sidebarUpperSource).toContain(
-      "WebkitMaskImage: 'linear-gradient(to bottom, transparent 0, black 24px)'",
-    );
-    expect(sidebarUpperSource).toContain(
       "maskImage: 'linear-gradient(to bottom, transparent 0, black 24px)'",
     );
+    expect(sidebarUpperSource).toContain("maskPosition: '0 var(--sidebar-scroll-fade-start, 0px)'");
     expect(sidebarUpperSource).toContain("typeof ResizeObserver !== 'undefined'");
   });
 
@@ -281,7 +275,7 @@ describe('远程机器切换入口并入 SidebarTopNav(置顶段上方,固定不
     expect(filterSource).toContain('Icon={Filter}');
     expect(filterSource).toContain('toggleProject(DIALOGUE_FILTER_KEY)');
     expect(filterSource).toContain("t('ccAgent.sidebar.dialogues')");
-    expect(filterSource).toContain('Icon={ListChecks}');
+    expect(filterSource).toContain('Icon={Archive}');
     expect(filterSource).toContain('Icon={Folder}');
     expect(filterSource).toContain('Icon={Bot}');
     expect(filterSource).toContain('Icon={Info}');

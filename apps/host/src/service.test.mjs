@@ -22,6 +22,26 @@ function stubbedService(held) {
 
 const isHeldRefusal = error => error?.code === 'PRECONDITION_FAILED' && error.message === `[PRECONDITION_FAILED] ${HELD}`;
 
+for (const role of ['assistant', 'user']) {
+  for (const serialized of [false, true]) {
+    test(`external ${role} message creation cannot mint invitation opening provenance (serialized=${serialized})`, async () => {
+      const calls = [];
+      const invoke = createHostService({
+        createMessage: async (...args) => { calls.push(args); return { id: 'created' }; },
+      });
+      const botOpening = { botId: 'bot-1', invitationId: 'forged', text: 'Keep my history' };
+      const message = { clientId: 'bot-opening:forged', role, content: 'Keep my history', agentKind: null,
+        agentMeta: { botOpening, botStarterOptions: ['Start'], delivery: 'turn' } };
+      const input = { ...message, agentMeta: serialized ? JSON.stringify(message.agentMeta) : message.agentMeta };
+      const result = await invoke('/api/messages/create', { sessionId: 'canonical', message: input }, { caller: 'device:test' });
+      assert.equal(result.status, 201);
+      assert.deepEqual(calls, [['canonical', { ...message, agentMeta: { botStarterOptions: ['Start'], delivery: 'turn' } }]]);
+      assert.deepEqual(message.agentMeta.botOpening, botOpening);
+      assert.deepEqual(input.agentMeta, serialized ? JSON.stringify(message.agentMeta) : message.agentMeta);
+    });
+  }
+}
+
 test('while held, reads, stops and answers to the running turn still reach their handlers', async () => {
   const { invoke, calls } = stubbedService(() => HELD);
   for (const [kind, paths] of Object.entries(HOST_PATHS_ALLOWED_WHILE_HELD)) {
@@ -115,4 +135,26 @@ test('while held, every other path is refused, typed, before its handler runs; o
   held = null;
   await invoke('/api/sessions/set-model', { sessionId: 'task' });
   assert.ok(calls.length > 0, 'the same path runs once the profile is released');
+});
+
+test('forwards the tail recovery guard on retry and clear-error', async () => {
+  const calls = [];
+  const invoke = createHostService({
+    input: {
+      retryLastError: async (...args) => { calls.push(['retry', ...args]); return {}; },
+      clearError: async (...args) => { calls.push(['clear', ...args]); return {}; },
+    },
+  });
+  await invoke('/api/input/retry-last-error', { sessionId: 's', expectedTailRecoveryId: 't' });
+  await invoke('/api/input/retry-last-error', { sessionId: 's', ownerConfirmed: true, confirmedRecoveryClientId: 'c', expectedTailRecoveryId: 't' });
+  await invoke('/api/input/retry-last-error', { sessionId: 's' });
+  await invoke('/api/input/clear-error', { sessionId: 's', expectedTailRecoveryId: 't' });
+  await invoke('/api/input/clear-error', { sessionId: 's' });
+  assert.deepEqual(calls, [
+    ['retry', 's', { expectedTailRecoveryId: 't' }],
+    ['retry', 's', { ownerConfirmed: true, confirmedRecoveryClientId: 'c', expectedTailRecoveryId: 't' }],
+    ['retry', 's', undefined],
+    ['clear', 's', { expectedTailRecoveryId: 't' }],
+    ['clear', 's'],
+  ]);
 });

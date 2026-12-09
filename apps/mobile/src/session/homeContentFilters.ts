@@ -1,4 +1,5 @@
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
+import { isSessionRightStatusWaitingOrError } from '@cindy/maker-shared/session-activity';
 import { groupAutomationListItems, isAutomationHiddenSidebarSession, isImSidebarSession } from '@cindy/maker-shared/session-list';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import {
@@ -18,17 +19,32 @@ import {
   localizeRemoteSessionListItem,
   type RemoteSessionListItem,
 } from './sessionList';
+import { resolveMobileSessionRightStatus } from './sessionRightStatus';
 
-type HomeTaskFilterRow = Pick<RemoteSessionListItem, 'session' | 'lastActivityAt'>;
+type HomeTaskFilterRow = Pick<RemoteSessionListItem, 'session' | 'lastActivityAt'>
+  & Partial<Pick<RemoteSessionListItem, 'liveActivity' | 'pendingInteractionCount' | 'scheduleInfo'>>;
+
+function isTaskCreatedRowWaitingOrError(row: HomeTaskFilterRow): boolean {
+  return isSessionRightStatusWaitingOrError(resolveMobileSessionRightStatus({
+    interruption: row.session,
+    livePhase: row.liveActivity?.phase,
+    liveAttention: row.liveActivity?.attention === true,
+    pendingInteractionCount: row.pendingInteractionCount ?? 0,
+    running: row.liveActivity?.phase === 'running' || row.scheduleInfo?.running === true,
+    scheduleUnreadCount: row.scheduleInfo?.unreadCount ?? 0,
+    scheduleHasUnreadFailedRun: row.scheduleInfo?.hasUnreadFailedRun,
+  }));
+}
 
 export function createHomeTaskContentPredicate(filters: HomeContentFilters, nowMs: number) {
   const cutoff = filters.lastActivity === 'all'
     ? null
     : nowMs - LAST_ACTIVITY_DAYS[filters.lastActivity] * DAY_MS;
-  return ({ session, lastActivityAt }: HomeTaskFilterRow, teammateKey: () => string | undefined) => {
+  return (row: HomeTaskFilterRow, teammateKey: () => string | undefined) => {
+    const { session, lastActivityAt } = row;
     if (filters.hideAutomations && isAutomationHiddenSidebarSession(session)) return false;
     if (filters.hideIm && isImSidebarSession(session)) return false;
-    if (filters.hideTaskCreated && isTaskCreatedSession(session)) return false;
+    if (filters.hideTaskCreated && isTaskCreatedSession(session) && !isTaskCreatedRowWaitingOrError(row)) return false;
     if (filters.teammates === 'none') {
       if (teammateKey()) return false;
     } else if (filters.teammates && filters.teammates !== 'all'

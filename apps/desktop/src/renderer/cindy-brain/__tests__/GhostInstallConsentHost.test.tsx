@@ -154,6 +154,40 @@ describe('GhostInstallConsentHost', () => {
     expect(unsubscribeDismiss).toHaveBeenCalledOnce();
   });
 
+  it('renders custom host confirm title, multiline body spacing, and destructive button variant', async () => {
+    let request: Parameters<typeof window.electronAPI.ghosts.onConfirmRequest>[0] | undefined;
+    const resolveConfirm = vi.fn(async () => ({ handled: true }));
+    Object.assign(window.electronAPI.ghosts, {
+      onConfirmRequest: (callback: typeof request) => { request = callback; return () => {}; },
+      onConfirmDismissed: () => () => {},
+      resolveConfirm,
+    });
+    mocks.confirm.mockResolvedValueOnce(true);
+    render(<GhostConfirmDialogHost />);
+    await act(async () => request?.({
+      requestId: 'library-reattach',
+      ghostId: 'xd-feishu',
+      ghostName: 'XD Feishu',
+      title: '接回以前的作品数据？',
+      body: '第一段说明\n\n未知来源提醒',
+      confirmText: '接回',
+      cancelText: '取消',
+      danger: true,
+    }));
+    expect(mocks.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '接回以前的作品数据？',
+        description: '第一段说明\n\n未知来源提醒',
+        textClassName: 'whitespace-pre-line',
+        confirmText: '接回',
+        cancelText: '取消',
+        confirmVariant: 'destructive',
+      }),
+      expect.any(AbortSignal),
+    );
+    await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('library-reattach', true));
+  });
+
   it.each(['operation', 'permission'] as const)('cancels browser %s dialogs on disconnect without retaining idle observers', async kind => {
     type ConnectionListener = Parameters<NonNullable<typeof window.electronAPI.hostConnection>['onStateChanged']>[0];
     let connection: ConnectionListener | undefined;
@@ -530,6 +564,19 @@ describe('GhostInstallConsentHost', () => {
     expect(details?.open).toBe(false);
     fireEvent.click(details!.querySelector('summary')!);
     expect(details?.open).toBe(true);
+  });
+
+  it('keeps retained page addresses inside the expanded permissions on update', () => {
+    const view = render(<GhostInstallConsentContent facts={{ kind: 'update', ghostId: 'board', name: 'Board',
+      version: '2', previousVersion: '1', added: [], removed: [], unchangedCount: 1, builtinOauthClientChanged: false,
+      unchangedPageBrowserFeatures: [{ uri: 'ui://filter', features: ['worker'] }, { uri: 'ui://report', features: ['worker', 'wasm'] }],
+    }} />);
+    expect(view.container.textContent).toContain('settings.ghosts.perm.pageBrowserFeatureSummary');
+    expect(view.container.textContent).not.toContain('ui://');
+    openFullPermissions();
+    expect(view.container.textContent).toContain('ui://filter');
+    expect(view.container.textContent).toContain('ui://report');
+    expect(screen.getByText('settings.ghosts.perm.pageBrowserFeatureDetail').closest('details')?.open).toBe(false);
   });
 
   it.each(['install', 'update'] as const)('keeps every permission available for %s consent', (kind) => {

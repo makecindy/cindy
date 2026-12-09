@@ -1,19 +1,28 @@
 import type { TFunction } from 'i18next';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
-import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import {
+  resolveContextualDialogueTarget,
+  type ContextualDialogueTargetOptions,
+} from '@/features/cc-agent/lib/newTaskEntry';
+import type { NewMakerRouteState } from '@/features/cc-agent/lib/newMakerRouteState';
 import {
   draftHasContent,
   getDraft,
   plainTextToTiptapDoc,
   saveDraft,
+  clearComposerVoiceDictation,
 } from '@/lib/composerDraftStore';
-import { resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 
 export interface ErrorDiagnosisSource {
   message: string;
   details: string;
   reason?: string | null;
 }
+
+export type ErrorDiagnosisTarget = Pick<
+  ContextualDialogueTargetOptions,
+  'deviceId' | 'deviceName' | 'ownerId'
+>;
 
 export function buildErrorDiagnosisPrompt(
   t: TFunction,
@@ -30,17 +39,29 @@ export function buildErrorDiagnosisPrompt(
   });
 }
 
-export function prefillErrorDiagnosisDraft(prompt: string): void {
-  const existing = getDraft(NEW_MAKER_DRAFT_KEY);
+export function resolveErrorDiagnosisTarget(target?: ErrorDiagnosisTarget) {
+  return resolveContextualDialogueTarget(target);
+}
+
+export function prefillErrorDiagnosisDraft(
+  prompt: string,
+  target?: ErrorDiagnosisTarget,
+): NewMakerRouteState {
+  const resolved = resolveContextualDialogueTarget(target);
+  const existing = getDraft(resolved.draftKey);
   const added = plainTextToTiptapDoc(prompt);
   const existingContent = existing?.text?.content ?? [];
   if (existing && draftHasContent(existing)) {
-    saveDraft(NEW_MAKER_DRAFT_KEY, {
+    saveDraft(resolved.draftKey, {
       ...existing,
       text: { ...added, content: [...existingContent, ...(added.content ?? [])] },
     });
-    return;
+    return resolveContextualDialogueTarget({
+      ...target,
+      preserveWorkspaceIfSameDevice: true,
+    }).routeState;
   }
-  saveDraft(NEW_MAKER_DRAFT_KEY, { text: added, attachments: [] });
-  resetDraftWorkspaceTargets();
+  clearComposerVoiceDictation(resolved.draftKey);
+  saveDraft(resolved.draftKey, { text: added, attachments: [] });
+  return resolved.routeState;
 }

@@ -353,7 +353,6 @@ describe('ingestMedia(崩溃语义:先字节后记账)', () => {
   });
 
   it('作用域断言在记账后失效时停止挂引用', async () => {
-    let checks = 0;
     await expect(
       ingest.ingestMedia(
         {
@@ -361,8 +360,7 @@ describe('ingestMedia(崩溃语义:先字节后记账)', () => {
           mimeType: 'image/png',
           refs: [{ refKind: 'ghost-gallery', refId: 'art' }],
           assertStillValid: () => {
-            checks += 1;
-            if (checks === 3) throw new Error('owner scope changed');
+            if (db.select().from(schema.mediaBlobs).all().length > 0) throw new Error('owner scope changed');
           },
           refCompensationScope: compensationScope(),
         },
@@ -375,7 +373,6 @@ describe('ingestMedia(崩溃语义:先字节后记账)', () => {
   });
 
   it('作用域在 addRef 返回后失效时精确回滚本次引用', async () => {
-    let checks = 0;
     await expect(
       ingest.ingestMedia(
         {
@@ -383,8 +380,7 @@ describe('ingestMedia(崩溃语义:先字节后记账)', () => {
           mimeType: 'image/png',
           refs: [{ refKind: 'session-attachment', refId: 'deleted-session' }],
           assertStillValid: () => {
-            checks += 1;
-            if (checks === 4) throw new Error('session was deleted');
+            if (db.select().from(schema.mediaRefs).all().length > 0) throw new Error('session was deleted');
           },
           refCompensationScope: compensationScope(),
         },

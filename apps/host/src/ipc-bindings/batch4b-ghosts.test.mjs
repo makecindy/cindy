@@ -728,28 +728,29 @@ test('session focus can retry discovery for the same session without double disp
 
 test('session focus queued before a profile hold cannot publish after resume', async (t) => {
   const discovery = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  t.after(() => discovery.resolve());
   let discoveries = 0;
   const fx = createFixture(t, {
     prepareSessionPublish: () => {
       discoveries += 1;
-      return discoveries === 1 ? discovery.promise : undefined;
+      if (discoveries === 1) { entered.resolve(); return discovery.promise; }
     },
   });
   installFocusSessionReader(t);
 
-  assert.equal((await fx.invoke('ghosts:session-focused', ['session-a'])).status, 200);
-  await flushFocus();
+  const pending = fx.invoke('ghosts:session-focused', ['session-a']);
+  await entered.promise;
   assert.equal(discoveries, 1);
   fx.setHeld(true);
   const held = await fx.invoke('ghosts:session-focused', ['session-b']);
   assert.equal(held.body.error.code, 'PRECONDITION_FAILED');
   fx.setHeld(false);
   discovery.resolve();
-  await flushFocus();
+  await pending;
   assert.deepEqual(fx.publishedEvents, []);
 
   assert.equal((await fx.invoke('ghosts:session-focused', ['session-a'])).status, 200);
-  await flushFocus();
   assert.deepEqual(fx.publishedEvents, [
     { group: 'session', name: 'did-session-switched', payload: { sessionId: 'session-a', workdir: '/work/session-a' } },
   ]);

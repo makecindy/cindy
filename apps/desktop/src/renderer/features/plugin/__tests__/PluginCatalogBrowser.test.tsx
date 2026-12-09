@@ -88,6 +88,28 @@ it('uses the existing bounded browsing batch for all sources while keeping searc
   await waitFor(() => expect(load).toHaveBeenCalledWith(expect.objectContaining({ query: 'Tool', cursor: null, limit: 10, counts: false })));
 });
 
+it('lists plugins the organization added in the team tab and counts them with the organization\'s own', async () => {
+  const own: PluginMarketItem = { ...item(0), name: 'Team Tool', scope: 'organization', organizationId: 'org-1', publisherKind: null };
+  const added: PluginMarketItem = { ...item(1), name: 'Added Tool', organizationAdopted: true };
+  const counts = { all: 5, public: 4, organization: 1, personal: 0, custom: 0, official: 4, community: 0 };
+  const load = vi.fn(async (input: PluginMarketQuery): Promise<PluginMarketPage> => ({ ...page(0, 5),
+    items: input.counts ? [] : input.scope === 'organization' ? [own, added] : [],
+    counts: input.counts === false ? null : { ...counts, organizationAdopted: 1 }, nextCursor: null }));
+  const { view } = fixture(load);
+  const mounted = render(view('', true, 'organization'));
+  await screen.findByText('Added Tool');
+  screen.getByText('Team Tool');
+  await waitFor(() => expect(sourceChoice(/origin\.organization/).textContent).toMatch(/2$/));
+  expect(sourceChoice(/filterAll/).textContent).toMatch(/5$/);
+  mounted.unmount();
+
+  const older = vi.fn(async (input: PluginMarketQuery): Promise<PluginMarketPage> => ({ ...page(0, 5),
+    items: input.counts ? [] : input.scope === 'organization' ? [own] : [], counts: input.counts === false ? null : counts, nextCursor: null }));
+  render(fixture(older).view('', true, 'organization'));
+  await screen.findByText('Team Tool');
+  await waitFor(() => expect(sourceChoice(/origin\.organization/).textContent).toMatch(/1$/));
+});
+
 it('combines category and publisher across cursor pages and keeps unclassified plugins accessible', async () => {
   const load = vi.fn(async (input: PluginMarketQuery) => ({
     ...page(0, 3),

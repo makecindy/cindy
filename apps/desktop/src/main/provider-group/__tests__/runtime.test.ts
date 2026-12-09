@@ -11,6 +11,9 @@ import type { GroupContinuityGrant } from '../../../shared/providerGroupContinui
 import { createProviderGroupService, type ProviderGroupServiceDeps } from '../service.js';
 import type { ProviderGroupBinding } from '../bindings.desktop.js';
 import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc.js';
+import { PLUGIN_ENGINES_INVOKE, PLUGIN_ENGINES_PUSH, type PluginEngineView } from '../../../shared/pluginEngines.js';
+import { REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import { createProviderGroupRuntime, type ProviderGroupRuntimePorts } from '../runtimeCore.js';
 
 vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOverrides: () => ({}) }));
 
@@ -107,6 +110,51 @@ afterEach(() => {
 });
 
 describe('provider group runtime', () => {
+  it('invalidates plugin group catalog and caps without evicting the ordinary provider directory on an engine push', async () => {
+    const providerId = 'acp-plugin:example:engine';
+    const engine: PluginEngineView = { key: 'example:engine', providerId, ghostId: 'example', harnessId: 'engine',
+      name: 'Example', availability: { state: 'available' }, models: [], defaultPermissionMode: 'ask', permissionModes: [],
+      remoteUse: { enabled: true, supported: true } };
+    let onPush: Parameters<ProviderGroupRuntimePorts['onRemotePushChannel']>[0] | undefined;
+    let offered = true;
+    const invoke = vi.fn<ProviderGroupRuntimePorts['remoteBackgroundInvoke']>(async (_device, channel) => {
+      if (channel === PLUGIN_ENGINES_INVOKE.LIST) return { ok: true, result: offered ? [engine] : [] };
+      if (channel === REMOTE_AGENT_CHANNEL) return { ok: true, result: { version: 1, agents: [], maxRuns: 8,
+        uploadChunkBytes: 1024, maxPayloadBytes: 1024, virtualWorkspace: true, pluginEngines: true, pluginEngineGroupAssigned: true } };
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'not offered' } };
+    });
+    const ordinary = [{ id: 'anthropic', connected: true } as ProviderView];
+    io.catalogState.mockClear();
+    io.catalogState.mockResolvedValueOnce({ views: ordinary, stale: false });
+    const runtime = createProviderGroupRuntime({
+      ownerKey: () => 'plugin-push-owner', isBoundaryPending: () => false,
+      onSubscriptionAccountsChanged: () => () => {},
+      onRemotePushChannel: listener => { onPush = listener; return () => {}; },
+      remoteBackgroundInvoke: invoke, getRemoteLinkCloseEpoch: () => 0,
+      readSubscriptionPoolUsage: async () => undefined,
+      readSubscriptionPoolScheduling: async () => null, readSubscriptionPoolModelAvailability: async () => null,
+      getReceivedShares: () => [], providerShareAccessEpoch: () => 0,
+      captureCatalogAccess: null,
+      listLocalProviders: async () => ordinary, localDeviceName: () => 'This computer', localAppVersion: () => '1.0.0',
+      pluginGroups: { listEngines: async () => [engine], readQuota: async () => null },
+      listDevices: async () => [{ deviceId: 'mini', name: 'Mini', platform: 'darwin', appVersion: '1.0.0',
+        lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false }],
+      deviceLinkEndpoint: () => 'https://device-link.invalid', prepareGroup: async () => {},
+      readGroup: () => null, listBindings: () => ({}), readCooling: () => ({}), writeCooling: () => {},
+    });
+    const { directory } = runtime;
+    expect(await directory.readDeviceCatalog('mini')).toEqual(ordinary);
+    expect(await directory.listCandidates(providerId, null)).toMatchObject([{ agentDeviceId: 'mini', providerId }]);
+    expect(await directory.listCandidates(providerId, null)).toHaveLength(1);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    offered = false;
+    onPush!('mini', PLUGIN_ENGINES_PUSH.CHANGED, undefined);
+    expect(await directory.readDeviceCatalog('mini')).toEqual(ordinary);
+    expect(io.catalogState).toHaveBeenCalledTimes(1);
+    expect(await directory.listCandidates(providerId, null)).toEqual([]);
+    expect(invoke).toHaveBeenCalledTimes(4);
+  });
+
   it('counts local application bindings in the owning group only', () => {
     owner = 'local-app-group-owner';
     const load = getProviderGroupApplicationLoad();

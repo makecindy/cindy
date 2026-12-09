@@ -112,15 +112,6 @@ describe('resolveNewMakerDefaultTuple', () => {
       },
     },
     {
-      name: 'xAI 订阅',
-      source: provider({
-        id: 'xai',
-        access: 'subscription',
-        models: { pi: [model('grok-4.6')] },
-      }),
-      expected: { vendor: 'pi', providerId: 'xai', model: 'grok-4.6', effort: 'high' },
-    },
-    {
       name: 'Cindy Gateway（CN / Global）',
       source: provider({
         id: 'xd',
@@ -220,21 +211,19 @@ describe('resolveNewMakerDefaultTuple', () => {
     });
   });
 
-  it('首选 Harness 未安装时留在同一订阅来源并降级 Harness', () => {
+  it('xAI 订阅不作为自动默认组合，无论哪种 Harness 可用都交回回退逻辑', () => {
     const xai = provider({
       id: 'xai',
       access: 'subscription',
       models: {
         pi: [model('grok-4.6')],
         codex: [model('xai/grok-4.6')],
+        'claude-code': [model('grok-4.6')],
       },
     });
-    expect(resolve([xai], new Set(['cc', 'codex']))).toEqual({
-      vendor: 'codex',
-      providerId: 'xai',
-      model: 'xai/grok-4.6',
-      effort: 'high',
-    });
+    expect(resolve([xai])).toBeNull();
+    expect(resolve([xai], new Set(['cc', 'codex']))).toBeNull();
+    expect(resolve([xai], new Set(['cc']))).toBeNull();
   });
 
   it('does not put Opus or Sol on another harness when their native harness is absent', () => {
@@ -476,7 +465,7 @@ describe('resolveNewMakerDefaultTuple', () => {
         access: 'subscription',
         models: { pi: [model('grok-4.6')] },
       });
-      expect(resolve([gateway, byok, xai])).toMatchObject({ providerId: 'xai', model: 'grok-4.6' });
+      expect(resolve([gateway, byok, xai])).toBeNull();
     });
 
     it('个人订阅仍然优先', () => {
@@ -501,5 +490,8 @@ describe('resolveNewMakerDefaultTuple', () => {
     expect(isKnownProductDefaultTupleIdentity({ vendor: 'codex', providerId: 'openai', model: 'gpt-6-astra' })).toBe(true);
     expect(isKnownProductDefaultTupleIdentity({ vendor: 'pi', providerId: 'xd', model: 'z-ai/glm-5.3-flash' })).toBe(true);
     expect(isKnownProductDefaultTupleIdentity({ vendor: 'pi', providerId: 'xd', model: 'auto' })).toBe(true);
+    expect(isKnownProductDefaultTupleIdentity({ vendor: 'pi', providerId: 'xai', model: 'grok-4.6' })).toBe(true);
+    expect(isKnownProductDefaultTupleIdentity({ vendor: 'cc', providerId: 'xai', model: 'xai/grok-4.6' })).toBe(true);
+    expect(isKnownProductDefaultTupleIdentity({ vendor: 'codex', providerId: 'xai', model: 'grok-4.6' })).toBe(true);
   });
 });
