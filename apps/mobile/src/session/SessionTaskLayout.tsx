@@ -38,15 +38,12 @@ export interface SessionTaskChrome {
   beforeSessionSwitchRef: RefObject<(() => void) | null>;
   deferSendNavigationRef: RefObject<((leave: () => void) => boolean) | null>;
   newSessionActionRef: RefObject<(() => void) | null>;
-  /** Snapshot sidebar order before removing the current task; commit switches in-place in dual-pane mode, cancel releases pending coordination. */
   prepareSessionRemovalAdvance: (
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
   ) => SessionRemovalAdvanceHandle | null;
 }
 
-/** Keep sidebar chrome outside the task lifetime. The keyed detail owns all
- * task-local state and pending completions, including when switching computers. */
 export function SessionTaskLayout({ children }: {
   children(chrome: SessionTaskChrome): ReactNode;
 }) {
@@ -122,10 +119,11 @@ export function SessionTaskLayout({ children }: {
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
   ): SessionRemovalAdvanceHandle | null => {
-    if (!persistentRef.current) return null;
+    if (!persistentRef.current && !options?.returnToParent) return null;
     const isCurrent = () => focusedRef.current && isSameSessionRemovalTarget(currentSessionIdentityRef.current, target);
     if (!isCurrent()) return null;
-    const before = sessionRemovalBridgeRef.current.readSnapshot?.({ includeArchived: options?.includeArchived });
+    const before = options?.returnToParent ? undefined
+      : sessionRemovalBridgeRef.current.readSnapshot?.({ includeArchived: options?.includeArchived });
     const targetKey = sessionRemovalIdentityKey(target);
     const token = {};
     let activeTokens = pendingLocalRemovalsRef.current.get(targetKey);
@@ -152,6 +150,10 @@ export function SessionTaskLayout({ children }: {
         settled = true;
         releasePendingRemoval();
         if (!isCurrent()) return false;
+        if (options?.returnToParent) {
+          options.returnToParent();
+          return true;
+        }
         const live = persistentRef.current ? sessionRemovalBridgeRef.current.readSnapshot?.({
           includeArchived: options?.includeArchived,
           excludedTarget: target,
@@ -203,7 +205,6 @@ export function SessionTaskLayout({ children }: {
     if (!deferSendNavigationRef.current?.(performSwitch)) performSwitch();
     return true;
   }, [navigation, deviceId, sessionId, params.resourceId]);
-  // In-place navigation has no native transitionEnd. Release after the new identity commits.
   const committedIdentity = useRef(JSON.stringify([deviceId, sessionId]));
   useEffect(() => {
     const identity = JSON.stringify([deviceId, sessionId]);

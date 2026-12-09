@@ -44,7 +44,6 @@ interface RemoteView extends Opening {
   localId: string; remoteId: string; links: Map<string, string>; linkEpoch: number; closing?: Promise<void>;
 }
 
-/** Main binds a remote View to its local owner/window/frame; Renderer IDs never grant App RPC access. */
 export class RemoteMcpAppViews {
   private readonly sdkCache = new McpAppSdkCache(text => createHash('sha256').update(text).digest('hex'));
   private readonly opening = new Set<Opening>();
@@ -86,7 +85,6 @@ export class RemoteMcpAppViews {
         failedAt ??= Date.now();
         if (view.closing || /MCP_APP_|MCP_PLUGIN_UNAVAILABLE|CHANNEL_NOT_ALLOWED|NOT_FOUND|ACCESS_REVOKED|PERMISSION_DENIED/.test(String(error)) ||
             Date.now() - failedAt >= 30_000) throw error;
-        // Only this View's read is retried. Never reset a peer/relay or replay App writes.
         await new Promise((resolve) => setTimeout(resolve, delay));
         delay = Math.min(5_000, delay * 2);
       }
@@ -162,12 +160,10 @@ export class RemoteMcpAppViews {
           throw new Error('MCP_APP_DOCUMENT_TOO_LARGE');
         return parsed;
       }, assertCurrent, () => {
-        // A rejected document which already allocated a replacement is closed below.
         releasedRemote = !remoteId;
       });
       assertCurrent();
       remoteId = document.viewId;
-      // Only Main's remote result is supplied. There is no Renderer-controlled HTML/RPC rebinding.
       const view: RemoteView = { ...entry, localId: '', remoteId, links: new Map(), linkEpoch: 0 };
       const readyWhen = input.op === 'open-session' ? document.readyWhen : undefined;
       view.localId = mountRemoteAppDocument({ ...document, readyWhen }, caller, (raw) => this.frame(view, raw),
@@ -178,13 +174,9 @@ export class RemoteMcpAppViews {
         ...(readyWhen ? { readyWhen } : {}) };
     } catch (error) {
       if (remoteId) {
-        // The remote open succeeded. Retire that actual page once, including
-        // the local reservation, even if mounting its document failed.
         releasedRemote = await this.call(entry, { op: 'teardown', viewId: remoteId }).then(() => true, confirmsMcpAppViewGone);
       } else if (!/\bMCP_APP_VIEW_LIMIT\b/.test(String(error))) {
         const cancel = this.call(entry, { op: 'cancel-open', openId: entry.remoteOpenId }).catch(() => {});
-        // Only an unknown outcome can still hide a live page. A definitive refusal
-        // returns its error and local slot even if best-effort cancellation never replies.
         if (!releasedRemote && !isMcpAppOpenRejectedBeforeAllocation(error)) await cancel;
       }
       const freedLocal = this.opening.delete(entry);
@@ -194,7 +186,6 @@ export class RemoteMcpAppViews {
     }
   }
 
-  /** Called exclusively by the protocol after verifying Chromium's actual sandbox frame. */
   private async frame(view: RemoteView, raw: unknown): Promise<unknown> {
     this.assertView(view);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
@@ -226,8 +217,6 @@ export class RemoteMcpAppViews {
     const input = parsed.data;
     const message = input.op === 'message' ? input.message as { method?: unknown } | null : null;
     if (message?.method === 'ui/initialize') {
-      // Local frame boundary: revoke pending browser effects before awaiting the
-      // execution computer. This epoch is not part of the remote wire protocol.
       view.linkEpoch++;
       view.links.clear();
     }

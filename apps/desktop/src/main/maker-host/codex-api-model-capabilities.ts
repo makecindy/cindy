@@ -2,8 +2,6 @@ import type {
   AgentKind, Catalog, CatalogModel, ModelMetadata, Provider, ProviderRuntimeModelConfig, RoutingDescriptor,
 } from '@cindy/model-providers';
 
-// OpenAI documents these exact API model IDs in the Fast pricing tables:
-// https://developers.openai.com/api/docs/pricing.md#fast-pricing-data
 const OFFICIAL_API_FAST_FALLBACK_MODELS = new Set([
   'gpt-6.2-astra',
   'gpt-6.2-sol',
@@ -30,7 +28,6 @@ const OFFICIAL_API_FAST_FALLBACK_MODELS = new Set([
   'gpt-5.3-codex',
 ]);
 
-// https://developers.openai.com/api/docs/guides/ultrafast-mode
 const OFFICIAL_API_ULTRAFAST_MODELS = new Set([
   'gpt-6.2-astra',
   'gpt-6.2-sol',
@@ -38,7 +35,6 @@ const OFFICIAL_API_ULTRAFAST_MODELS = new Set([
   'gpt-6.1-sol',
 ]);
 
-/** model/list describes engine capabilities, not account membership or API entitlement. */
 function isOpenAiApiCodexRoute(
   agent: AgentKind,
   model: Pick<ProviderRuntimeModelConfig, 'route' | 'api'>,
@@ -47,7 +43,6 @@ function isOpenAiApiCodexRoute(
   if (agent !== 'codex' || routing.disabled || routing.authStrategy !== 'api-key-header') return false;
   const wire = model.route?.wireProtocol ?? routing.wireProtocol ?? 'openai-responses';
   if (wire !== 'openai-responses' || (model.api && model.api !== 'openai-responses')) return false;
-  // Match providerRoutingForModel: a model route replaces the runtime path.
   const requestPath = model.route ? model.route.requestPath : routing.requestPath;
   if (requestPath && requestPath !== '/responses') return false;
   try {
@@ -75,7 +70,6 @@ export function codexApiModelMetadata(
   const supportsFastMode = report?.supportsFastMode ??
     (OFFICIAL_API_FAST_FALLBACK_MODELS.has(model.id) && model.discoveredMetadata?.supportsFastMode === undefined
       ? true : undefined);
-  // Native Codex account discovery does not determine official API Ultrafast eligibility.
   const supportsUltrafastMode = OFFICIAL_API_ULTRAFAST_MODELS.has(model.id);
   if (!report && supportsFastMode === undefined && !supportsUltrafastMode) return undefined;
   return {
@@ -86,7 +80,6 @@ export function codexApiModelMetadata(
   };
 }
 
-/** The execution catalog must use the same final, route-specific capability as the picker. */
 export function needsOpenAiApiCodexFastDeclaration(
   provider: Provider | undefined,
   modelId: string,
@@ -98,7 +91,6 @@ export function needsOpenAiApiCodexFastDeclaration(
     isOpenAiApiCodexRoute('codex', { route: model.route, api: model.userModelConfig?.api }, routing);
 }
 
-/** Add the API tier only for the selected model whose picker exposes it. */
 export function needsOpenAiApiCodexUltrafastDeclaration(
   provider: Provider | undefined,
   modelId: string,
@@ -110,7 +102,6 @@ export function needsOpenAiApiCodexUltrafastDeclaration(
 
 let probe: (() => void) | null = null;
 
-/** The maker owns the control-plane process and drops its probe on owner teardown. */
 export function setCodexApiModelProbe(next: (() => void) | null): void {
   probe = next;
 }

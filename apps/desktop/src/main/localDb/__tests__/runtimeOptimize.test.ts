@@ -47,12 +47,6 @@ import { cleanupStaleOrcaLeadIndex } from '../orcaStaleIndexCleanup';
 import { acquireSchemaStartupLease } from '../schemaMigrationLease';
 import type { CreateDbClientOptions, DbClient } from '../client/DbClient';
 
-// #11401 / standard unit: actual index.ensureReady/native pragma/timer/close.
-// Client-facade tests miss main's maintenance SQL. A quarantine signal must
-// stop periodic and normal-teardown optimize, while healthy close keeps it.
-// All startup maintenance/leases are isolated ports; only the exclusively
-// created mkdtemp database is opened. Separate file isolates index singleton
-// state/mocks from the inproc factory regression. No migration/App claim.
 describe('main native connection quarantine', () => {
   beforeEach(() => {
     fixture.packaged = true;
@@ -77,8 +71,6 @@ describe('main native connection quarantine', () => {
     expect(pragma).toHaveBeenCalledTimes(corrupt ? 0 : 2);
     expect(db.open).toBe(false);
   });
-  // #11721 / unit: previous tests signalled corruption from a worker. Exercise
-  // the IPC reply when the native startup optimize itself reports a failure.
   it.each(['SQLITE_CORRUPT', 'SQLITE_BUSY'])('handles %s from optimize during explicit reopen', async code => {
     const owner = 'synthetic-owner';
     await runtime.ensureReady(owner);
@@ -106,14 +98,11 @@ describe('main native connection quarantine', () => {
       await expect(reply()).resolves.toEqual(failure);
       expect(onReady).not.toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(0);
-      // The next native open sees healthy data, as after external restoration.
       recover();
     }
     await expect(reply()).resolves.toEqual({ ready: true });
     expect(onReady).toHaveBeenCalledOnce();
   });
-  // The original late-handle test spied only after startup SQL had run. Observe
-  // the actual native factory before the passive open, including lease waits.
   it('blocks passive startup SQL after worker corruption with no main handle', async () => {
     const owner = 'synthetic-owner';
     await runtime.ensureReady(owner);
@@ -135,19 +124,18 @@ describe('main native connection quarantine', () => {
     try {
       await manager.ensure(owner, {});
       runtime.closeDb({ preserveSchemaMigrationLease: true });
-      await manager.prepareForEnsure(owner); // Already admitted before corruption.
+      await manager.prepareForEnsure(owner);
       failure = Object.assign(new Error('bad page'), { code: 'SQLITE_CORRUPT' });
       onCorruption!(failure);
       vi.mocked(createBetterSqliteDatabase).mockClear();
       await expect(runtime.ensureReady(owner)).rejects.toBe(failure);
       expect(createBetterSqliteDatabase).not.toHaveBeenCalled();
-      // Closing/switching a healthy different owner must not forget this file.
       await expect(runtime.ensureReady('healthy-owner')).resolves.toEqual({ ready: true });
       const healthyDb = runtime.getRawDb();
       await manager.dispose('owner-switch');
       await expect(runtime.ensureReady(owner)).rejects.toBe(failure);
       await manager.prepareForEnsure(owner, true);
-      expect(healthyDb.open).toBe(true); // Recovery must not close another owner.
+      expect(healthyDb.open).toBe(true);
       await expect(runtime.ensureReady(owner)).resolves.toEqual({ ready: true });
       expect(runtime.getRawDb().open).toBe(true);
     } finally {
@@ -181,7 +169,6 @@ describe('main native connection quarantine', () => {
       db = runtime.getRawDb();
       runtime.markRuntimeDbCorrupt(owner, failure);
       pragma = vi.spyOn(db, 'pragma');
-      // Same port invoked by the real policy after its awaited migration/drift.
       options.cleanupSchemaDdl();
       return { ready: true, compatibility: null };
     });
@@ -193,8 +180,6 @@ describe('main native connection quarantine', () => {
     runtime.closeDb({ skipOptimize: true, recoverRuntimeCorruptionForUserId: owner });
   });
 
-  // Real schema helpers, not policy-port substitutes: an online backup yields
-  // while the live worker can report corruption. Only exclusively synthetic DBs.
   it.each([false, true])('guards actual drift apply after backup (corrupt=%s)', async corrupt => {
     fixture.packaged = false;
     const owner = 'synthetic-owner';
@@ -228,7 +213,6 @@ describe('main native connection quarantine', () => {
     const actual = await vi.importActual<typeof import('../migrate')>('../migrate');
     const drizzleDir = path.join(fixture.root, 'drizzle');
     fs.mkdirSync(drizzleDir);
-    // Synthetic migration input only; never modifies the repository chain.
     fs.writeFileSync(path.join(drizzleDir, '0111_fixture.sql'), 'CREATE TABLE synthetic_guard(id INTEGER);');
     configureMigrationRuntime({ drizzleDir, isPackaged: true });
     const file = path.join(fixture.root, 'migration.db');
@@ -244,7 +228,7 @@ describe('main native connection quarantine', () => {
       finishBackup('NO_DB_TO_BACKUP');
       await result;
       expect(db.prepare("SELECT name FROM sqlite_master WHERE name='synthetic_guard'").get()).toEqual(corrupt ? undefined : { name: 'synthetic_guard' });
-      expect(db.open).toBe(true); // A quarantine rejection must not restore/replace files.
+      expect(db.open).toBe(true);
     } finally { db.close(); }
   });
 

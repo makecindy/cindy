@@ -1,7 +1,3 @@
-/** Share one active read and retain only the latest invalidation for a trailing read.
- * Callers invalidate their own snapshot generation synchronously before scheduling.
- * No results, retries, timers or ownership decisions are retained here.
- */
 export function createCoalescedRefresh<T>(): (read: () => Promise<T>) => Promise<T> {
   let active: Promise<T> | undefined;
   let latest: (() => Promise<T>) | undefined;

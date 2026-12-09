@@ -42,6 +42,7 @@ export {
   DEFAULT_CLOUDFLARE_STUN_SERVERS,
   AgentNetWebRtcOverlay,
   parseAgentNetRtcSignal,
+  stripTcpHostCandidatesFromSdp,
   validateAgentNetIceServers,
   type AgentNetIceServer,
   type AgentNetRtcOpenInfo,

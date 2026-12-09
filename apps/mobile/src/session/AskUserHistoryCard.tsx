@@ -62,43 +62,44 @@ function readAskUserRequestId(content: unknown): string | undefined {
   return undefined;
 }
 
-/** Project Mobile RemoteMessages into lightweight context descriptors for source-jump links. */
-export function toMobileAskQuestionContextMessages(
-  messages: readonly RemoteMessage[],
-): AskQuestionContextMessage[] {
-  return messages.map((msg) => {
-    const clientId = msg.clientId || msg.id;
-    if (msg.role === 'tool_result') {
-      const raw = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '');
-      const payload = parseToolResultPayload(raw);
-      const imageRefs: string[] = [];
-      if (payload && payload._xdt_render_image !== false) {
-        if (Array.isArray(payload.xdt_media_produced)) {
-          for (const url of payload.xdt_media_produced) {
-            if (typeof url === 'string' && url.trim()) imageRefs.push(url.trim());
-          }
+const mobileAskQuestionContextCache = new WeakMap<RemoteMessage, AskQuestionContextMessage>();
+
+function toMobileAskQuestionContextMessage(msg: RemoteMessage): AskQuestionContextMessage {
+  const cached = mobileAskQuestionContextCache.get(msg);
+  if (cached) return cached;
+  const clientId = msg.clientId || msg.id;
+  let result: AskQuestionContextMessage;
+  if (msg.role === 'tool_result') {
+    const raw = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '');
+    const payload = parseToolResultPayload(raw);
+    const imageRefs: string[] = [];
+    if (payload && payload._xdt_render_image !== false) {
+      if (Array.isArray(payload.xdt_media_produced)) {
+        for (const url of payload.xdt_media_produced) {
+          if (typeof url === 'string' && url.trim()) imageRefs.push(url.trim());
         }
-        const processMedia = (payload as { cindy_process_media?: unknown }).cindy_process_media;
-        if (Array.isArray(processMedia)) {
-          for (const entry of processMedia) {
-            if (!entry || typeof entry !== 'object') continue;
-            const rec = entry as { kind?: unknown; url?: unknown };
-            if (rec.kind === 'image' && typeof rec.url === 'string' && rec.url.trim()) {
-              imageRefs.push(rec.url.trim());
-            }
+      }
+      const processMedia = (payload as { cindy_process_media?: unknown }).cindy_process_media;
+      if (Array.isArray(processMedia)) {
+        for (const entry of processMedia) {
+          if (!entry || typeof entry !== 'object') continue;
+          const rec = entry as { kind?: unknown; url?: unknown };
+          if (rec.kind === 'image' && typeof rec.url === 'string' && rec.url.trim()) {
+            imageRefs.push(rec.url.trim());
           }
         }
       }
-      return {
-        clientId,
-        id: msg.id,
-        role: msg.role,
-        ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
-        hasImage: imageRefs.length > 0,
-        ...(imageRefs.length > 0 ? { imageRefs } : {}),
-      };
     }
-    return {
+    result = {
+      clientId,
+      id: msg.id,
+      role: msg.role,
+      ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
+      hasImage: imageRefs.length > 0,
+      ...(imageRefs.length > 0 ? { imageRefs } : {}),
+    };
+  } else {
+    result = {
       clientId,
       id: msg.id,
       role: msg.role,
@@ -106,7 +107,15 @@ export function toMobileAskQuestionContextMessages(
       ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
       ...(msg.role === 'ask_user' ? { askUserRequestId: readAskUserRequestId(msg.content) } : {}),
     };
-  });
+  }
+  mobileAskQuestionContextCache.set(msg, result);
+  return result;
+}
+
+export function toMobileAskQuestionContextMessages(
+  messages: readonly RemoteMessage[],
+): AskQuestionContextMessage[] {
+  return messages.map(toMobileAskQuestionContextMessage);
 }
 
 interface AskUserHistoryCardProps {

@@ -9,7 +9,6 @@ export interface WorkdirResolveResult {
   error?: string;
 }
 
-/** The schedule directory decision is shared; each launcher owns its worktree lifecycle. */
 export function createWorkdirResolver(ports: {
   detectCwd(path: string): Promise<DetectCwdResp>;
   freshSourceBranch(baseRepo: string, fallback: string): Promise<{ sourceBranch: string }>;

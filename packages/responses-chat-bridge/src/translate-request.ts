@@ -34,17 +34,11 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/**
- * Codex normally sends message content as an array, but partner/collaboration
- * bootstrap items can contain one content part directly. Treat that equivalent
- * single-part form like a one-element array; keep other shapes fail-closed.
- */
 function contentParts(value: unknown): unknown[] | null {
   if (Array.isArray(value)) return value;
   return isPlainObject(value) && typeof value.type === 'string' ? [value] : null;
 }
 
-/** Collect system/developer messages in order and emit a single leading system message. */
 export function coalesceLeadingSystemMessages(messages: ChatMessage[]): ChatMessage[] {
   const systems: string[] = [];
   const rest: ChatMessage[] = [];
@@ -164,14 +158,6 @@ function mediaPart(
   return undefined;
 }
 
-/**
- * 只含合法元数据且 content 为 null 的 assistant 历史项。
- *
- * Codex 在历史回放里会把「上一轮只有工具调用、没有正文」的产物写成
- * `{ type: 'message', role: 'assistant', content: null }`。messageContent 对既非字符串
- * 也非数组的 content 一律抛 unsupported_feature,于是这条无害的历史项会让后续每一轮
- * 续聊都被拒(#9344)。Anthropic 桥接已在 #6676 对同一形状做跳过,这里对齐。
- */
 function isEmptyAssistantMessageWithSupportedMetadata(item: Record<string, unknown>): boolean {
   if (item.role !== 'assistant' || item.content !== null) return false;
   if (item.type !== undefined && item.type !== 'message') return false;
@@ -231,10 +217,6 @@ function messageContent(
       && hasImageSource(rawPart)
       && !isImagePartTranslatable(rawPart, mediaCapabilities)
     ) {
-      // Codex replays failed user input in later Responses requests. A Chat-only provider that
-      // rejected that image once would otherwise reject every subsequent text turn as well.
-      // Provider-scoped file IDs remain untranslatable even when the route accepts image URLs.
-      // Only replayed images are removed: the newest user turn remains fail-closed below.
       continue;
     }
     const translatedMedia = mediaPart(rawPart, mediaCapabilities);
@@ -268,7 +250,6 @@ function stringifyToolOutput(output: unknown): string {
   }
 }
 
-/** 带媒体来源但当前路由能力不支持、无法翻译的媒体 part。 */
 function isUntranslatableMediaPart(
   part: Record<string, unknown>,
   capabilities: ChatMediaCapabilities,
@@ -287,7 +268,6 @@ function isUntranslatableMediaPart(
 
 interface ToolMediaSink {
   media: ChatUserContentPart[];
-  /** 发生过任何替换(搬运或占位)时为 true:序列化必须用替换后的结构。 */
   substituted: boolean;
 }
 
@@ -307,11 +287,6 @@ function replaceToolMedia(
     return { type: 'text', text: TOOL_RESULT_MEDIA_MOVED_MARKER };
   }
   if (isUntranslatableMediaPart(value, mediaCapabilities)) {
-    // 路由不支持该媒体类型时降级为占位文本而不是 fail-closed 拒绝整单:
-    // 上下文压缩 / 历史重放会把此前由视觉桥等机制拦下的图片以 input_image
-    // 重新带进工具输出,一票否决会让会话此后每一轮都被拒、彻底卡死,只能
-    // 新建任务(#2805)。文本模型本就无法接收这类媒体,占位丢弃是唯一可
-    // 继续的表达;当轮媒体拦截 / 转换仍由上游(视觉桥)负责。
     sink.substituted = true;
     return { type: 'text', text: TOOL_RESULT_MEDIA_OMITTED_MARKER };
   }
@@ -405,8 +380,6 @@ function agentMessageText(item: Record<string, unknown>, itemIndex: number): str
     }
     body = parts.join('\n');
   } else if (item.content === null || item.content === undefined) {
-    // 无正文的协作消息没有可翻译的内容(Codex 回放里会出现 content: null),
-    // 按「空内容」降级,而不是把整单判成 unsupported_feature 让会话卡死(#9344)。
     body = '';
   } else {
     throw new UnsupportedResponsesFeatureError(`input[${itemIndex}].content`);
@@ -450,11 +423,6 @@ function ensureToolCallCompatibility(message: ChatAssistantMessage, opts: Transl
   };
 }
 
-/**
- * Convert the Responses item timeline to strict Chat history. Besides format conversion this
- * repairs dangling/orphan tool rounds, because Kimi/Moonshot and several llama.cpp templates
- * reject any assistant tool call not followed immediately by its tool result.
- */
 function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOptions): ChatMessage[] {
   if (typeof input === 'string') return [{ role: 'user', content: input }];
   if (!Array.isArray(input)) throw new UnsupportedResponsesFeatureError('input');
@@ -464,8 +432,6 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
   for (let index = input.length - 1; index >= 0; index -= 1) {
     const item = input[index];
     if (!isPlainObject(item)) continue;
-    // Tool-only wrappers carry a role but are not messages; they must not move the
-    // newest-user boundary (which decides which images are still current-turn).
     if ((item as Record<string, unknown>).type === 'additional_tools') continue;
     const role = (item as Record<string, unknown>).role;
     if (typeof role !== 'string') continue;
@@ -479,8 +445,6 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
       && normalizeRole(role, opts.developerRole) === 'user'
     ) newestNormalizedUserMessageIndex = index;
   }
-  // Codex can append user-like synthetic reminders after the real user item. Treat the latest
-  // explicit user item as the current-turn boundary so a fresh image is never silently discarded.
   if (newestUserMessageIndex < 0) newestUserMessageIndex = newestNormalizedUserMessageIndex;
 
   const messages: ChatMessage[] = [];
@@ -563,8 +527,6 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
     if (assistant.content == null && !hasToolCalls && assistant.reasoning_content) assistant.content = '';
     ensureToolCallCompatibility(assistant, opts);
     messages.push(assistant);
-    // Preserve completed IDs from older rounds so late duplicates remain detectable, but retire
-    // an ID when the new assistant round explicitly reuses it.
     if (hasToolCalls) {
       for (const call of assistant.tool_calls ?? []) resolvedToolCallIds.delete(call.id);
     }
@@ -594,8 +556,6 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
     const bufferedAssistantReusesCallId = callId
       ? assistant?.tool_calls?.some((call) => call.id === callId) === true
       : false;
-    // A late duplicate from the completed round must not flush unrelated buffered calls. The
-    // same ID in the buffered assistant instead starts a legitimate new round and takes priority.
     if (callId && resolvedToolCallIds.has(callId) && !bufferedAssistantReusesCallId) return;
     flushAssistant();
     if (callId && resolvedToolCallIds.has(callId)) return;
@@ -633,19 +593,12 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
     if (!isPlainObject(item)) throw new UnsupportedResponsesFeatureError(`input[${index}]`);
     const record = item as Record<string, unknown>;
 
-    // Responses Lite / v2 inlines extra top-level tool groups as input items. They carry a
-    // role but no content: the declarations are already catalogued by
-    // ChatBridgeToolContext.collectHistoryTools, and the wrapper is not conversation, so it
-    // must be dropped before the role branch treats it as a message. A wrapper whose `tools` is
-    // not an array is a shape we cannot honour, so it keeps failing closed instead of being
-    // silently dropped and turning a tool-requiring turn into plain chat.
     if (item.type === 'additional_tools') {
       if (Array.isArray(record.tools)) continue;
       throw new UnsupportedResponsesFeatureError(`input[${index}].tools`);
     }
 
     if ('role' in item && typeof item.role === 'string') {
-      // 只有工具调用、没有正文的 assistant 历史项整条跳过(#9344,与 Anthropic 桥接 #6676 对齐)。
       if (isEmptyAssistantMessageWithSupportedMetadata(record)) continue;
       const content = messageContent(
         item as Extract<ResponsesInputItem, { role: string }>,
@@ -673,9 +626,6 @@ function translateInput(input: ResponsesRequest['input'], opts: TranslateInputOp
       } else {
         const role = normalizeRole(item.role, opts.developerRole);
         if (role === 'user') {
-          // 空 user(纯空白文本且无图片)整条跳过 —— Codex auto-compact 会把
-          // 无文字的纯图片消息折叠成空 input_text,部分上游(Moonshot/Kimi)
-          // 会以 "message at position N with role 'user' must not be empty" 400。
           const isEmptyUser =
             (typeof content === 'string' && content.trim().length === 0)
             || (Array.isArray(content) && content.length === 0);
@@ -807,13 +757,6 @@ function reportDroppedTools(
   });
 }
 
-/**
- * Tools declared by the newest inline `additional_tools` group.
- *
- * Responses Lite / v2 ships extra top-level declarations inside `input`. Only the newest group
- * belongs to this turn (replayed groups are history), so only that one may widen the Chat
- * catalog or satisfy a tool choice.
- */
 function currentTurnInlineTools(input: ResponsesRequest['input']): unknown[] {
   if (!Array.isArray(input)) return [];
   for (let index = input.length - 1; index >= 0; index -= 1) {
@@ -860,9 +803,6 @@ function hasRetainedTool(
       ))) return true;
     }
   }
-  // A declaration this turn catalogued answers the selector even when the declaration lives in a
-  // namespace or keeps the bare name (a loaded `web_search` function does). Ask the current-turn
-  // resolver and confirm the catalog actually advertises what it returned.
   if (context.chatTools !== undefined) {
     const resolved = context.chatNameForToolChoice(name, namespace, kind);
     if (context.lookupChatName(resolved) !== undefined) return true;
@@ -898,8 +838,6 @@ function translateToolChoice(
     (choice.type === 'function' || choice.type === 'custom')
     && typeof choice.name === 'string'
   ) {
-    // A present but non-string namespace is malformed: never let it fall back to the bare
-    // selector path, which would authorize a tool the caller only half-named.
     if ('namespace' in choice && typeof choice.namespace !== 'string') {
       throw new UnsupportedResponsesFeatureError('tool_choice.namespace');
     }
@@ -983,7 +921,6 @@ export interface TranslateResponsesRequestOptions {
   model?: string;
   capabilities?: ChatBridgeCapabilities;
   onDroppedTool?: (type: string, index: number) => void;
-  /** Retained for callers compiled against the previous bridge API; supported built-in history is no longer dropped. */
   onDroppedInputItem?: (type: string, index: number) => void;
 }
 
@@ -992,7 +929,6 @@ export interface TranslatedResponsesChatRequest {
   toolContext: ChatBridgeToolContext;
 }
 
-/** Convert a Responses request and retain the request-scoped tool catalog for response restoration. */
 export function translateResponsesRequestWithContext(
   input: ResponsesRequest,
   opts: TranslateResponsesRequestOptions = {},
@@ -1010,11 +946,6 @@ export function translateResponsesRequestWithContext(
   ] as NonNullable<ResponsesRequest['tools']>;
   reportDroppedTools(input.tools, opts.onDroppedTool);
   if (hasDroppedWebSearchTool(declaredTools)) {
-    // Ordinary/auto requests keep degrading (web_search removed, other tools preserved). Stay
-    // fail-closed only when the request can be satisfied *solely* by the dropped web_search:
-    // either it explicitly selects web_search, or it demands `required` while every convertible
-    // tool was dropped, leaving no tool the upstream could call. Otherwise `required` is silently
-    // relaxed and a search-less provider answers as though no tool were requested.
     const requiresDroppedWebSearch =
       explicitlySelectsDroppedWebSearch(declaredTools, input.tool_choice, toolContext)
       || (
@@ -1092,7 +1023,6 @@ export function translateResponsesRequestWithContext(
   return { request, toolContext };
 }
 
-/** Backward-compatible request-only entry point used by package consumers and unit tests. */
 export function translateResponsesRequest(
   input: ResponsesRequest,
   opts: TranslateResponsesRequestOptions = {},

@@ -1,10 +1,5 @@
 import { classifyModel } from '@cindy/model-providers';
 
-/** Editorial display copy only: never use a description to infer routing or capabilities.
- * Shared by the renderer picker and Main (plugin `/agent-models`), so both show the same blurb.
- * Families intentionally accept future versions; new families remain visible without a blurb.
- * Raw catalog descriptions are retained in the catalog, but never used as UI fallback.
- */
 const families: ReadonlyArray<readonly [RegExp, string]> = [
   [/^gpt-.*\[1m\]$/, 'longContext'],
   [/^gpt-.*-cyber(?:-|$)/, 'security'],
@@ -46,7 +41,6 @@ const families: ReadonlyArray<readonly [RegExp, string]> = [
   [/^muse-wonder-/, 'complexWork'],
   [/^grok-(?:build|code)-/, 'coding'],
   [/^grok-/, 'reasoning'],
-  // Agnes Video is the supplier's generation series, not video-understanding chat.
   [/^agnes-video-\d/, 'video'],
   [/^agnes-.*-flash(?:-|$)/, 'everydayWork'],
   [/^agnes-/, 'reasoning'],
@@ -62,15 +56,12 @@ export function modelDescriptionKey(model: { id: string; group?: string; mode?: 
       (model.mode === undefined || model.mode === 'chat' || model.mode === 'responses')) {
     return 'automaticRouting';
   }
-  // A vendor grouping like "gpt" must not turn GPT Image into a coding model.
   const inferredCategory = classifyModel({ id: model.id, mode: model.mode });
   const category = model.mode !== undefined || Object.hasOwn(categoryKeys, inferredCategory)
     ? inferredCategory : classifyModel(model);
   if (Object.hasOwn(categoryKeys, category)) return categoryKeys[category];
-  // An explicitly non-chat/unknown mode must not inherit a chat-family blurb.
   if (category === 'other' || category === 'audio' || category === 'decision') return undefined;
   let id = model.id.toLowerCase().split('/').at(-1) ?? '';
-  // Registry internal XD IDs have flattened route prefixes. Wire IDs usually don't.
   if (model.id.startsWith('xd/')) {
     id = id.replace(/^(?:codex|z-ai|moonshotai|deepseek|tencent|meta)-(?=gpt-|glm-|kimi-|deepseek-|hy\d|muse-)/, '');
   }

@@ -35,9 +35,6 @@ describe('browser proxy normalization', () => {
   });
 
   it('rejects authenticated proxy URLs (userinfo is not supported)', () => {
-    // Authenticated proxies cannot be supported safely over connectOverCDP —
-    // the only credential channel also leaks to untrusted origins — so userinfo
-    // is a loud parse-time rejection rather than a silent no-auth launch.
     for (const raw of [
       'http://u%2Fser:p%40ss%3Aword%23x@proxy.example:8080',
       'http://user:pass@proxy.example:8080',
@@ -50,11 +47,7 @@ describe('browser proxy normalization', () => {
   });
 
   it('rejects oversized proxy input before any destructive route change', () => {
-    // WHATWG URL happily accepts a hostname of hundreds of thousands of chars.
-    // Parsing must reject it, because a route switch stops the running browser
-    // FIRST and only then builds the PAC/argv — so oversized input that fails
-    // later costs the user their tabs.
-    const longLabel = 'a'.repeat(64); // one over the 63-char DNS label limit
+    const longLabel = 'a'.repeat(64);
     const longName = `${'a'.repeat(60)}.`.repeat(5) + 'example.com';
     expect(() => parseBrowserProxyServer(`http://${longLabel}.example.com:8080`))
       .toThrow(/at most 63 characters/);
@@ -62,20 +55,15 @@ describe('browser proxy normalization', () => {
       .toThrow(/invalid proxyServer/);
     expect(() => parseBrowserProxyServer(`http://proxy.example:8080?${'a'.repeat(5000)}`))
       .toThrow(/invalid proxyServer/);
-    // Allowlist entries are bounded the same way.
     expect(() => parseBrowserProxyServer('http://proxy.example:8080', [`${longLabel}.example.com`]))
       .toThrow(/at most 63 characters/);
     expect(() => parseBrowserProxyServer('http://proxy.example:8080', [longName + '.' + 'b'.repeat(250)]))
       .toThrow(/at most 253 characters/);
-    // A normal name at the boundary still parses.
     expect(parseBrowserProxyServer('http://proxy.example:8080', ['a'.repeat(63) + '.example.com']))
       .toMatchObject({ mode: 'proxied' });
   });
 
   it('rejects empty and non-LDH DNS labels before any destructive route change', () => {
-    // WHATWG URL preserves these hostnames verbatim, so without a label check
-    // they pass parsing, the route switch stops the running browser, and only
-    // then does PAC/DNS matching fail — losing the user's tabs.
     for (const hostname of [
       'example..com',
       '_foo.example.com',
@@ -90,10 +78,8 @@ describe('browser proxy normalization', () => {
       expect(() => parseBrowserProxyServer(`http://${hostname}:8080`), hostname)
         .toThrow(/invalid proxyServer/);
     }
-    // Trailing-dot FQDNs have an empty final label; strictness beats a dead route.
     expect(() => parseBrowserProxyServer('http://proxy.example.:8080'))
       .toThrow(/invalid proxyServer/);
-    // Hyphens inside a label stay legal, as do IP-literal proxy hosts.
     expect(parseBrowserProxyServer('http://proxy.example:8080', ['foo-bar.example.com']))
       .toMatchObject({ mode: 'proxied', allowedHostnames: ['foo-bar.example.com'] });
     expect(parseBrowserProxyServer('http://10.0.0.1:8080'))
@@ -163,22 +149,16 @@ describe('browser proxy normalization', () => {
     });
 
     it('blocks private literals and internal names that slip past the allowlist', () => {
-      // The allowlist is a NAME list, so it cannot by itself keep a request off
-      // a private target. Apply the same host/IP policy the navigation guard
-      // uses, so an allowlisted-looking request cannot reach loopback, RFC1918
-      // or cloud-metadata addresses through the proxy.
       const route = parseBrowserProxyServer('http://proxy.example:8080', [
         '*.example.com',
         'metadata.google.internal.example.com',
       ]);
-      // A wildcard cannot be exploited into a literal/internal target.
       for (const host of ['127.0.0.1', '192.168.1.1', '10.0.0.1', 'localhost']) {
         expect(
           isBrowserProxyRequestUrlAllowed(`https://${host}/`, route),
           host,
         ).toBe(false);
       }
-      // A genuinely public allowlisted host is still permitted.
       expect(isBrowserProxyRequestUrlAllowed('https://auth.example.com/', route)).toBe(true);
     });
 
@@ -207,8 +187,6 @@ describe('browser proxy normalization', () => {
     });
 
     it('rejects an allowlisted name that resolves to a private address', async () => {
-      // The textual allowlist cannot see this: `allowed.example` matches, but
-      // the answer points inward (the `127.0.0.1.nip.io` class of bypass).
       expect(isBrowserProxyRequestUrlAllowed('https://allowed.example/', route)).toBe(true);
       await expect(
         isBrowserProxyRequestUrlAllowedAsync('https://allowed.example/', route, {
@@ -238,8 +216,6 @@ describe('browser proxy normalization', () => {
 
     it('denies name-level failures without paying a lookup', async () => {
       const lookupFn = lookupOf('93.184.216.34');
-      // Not on the allowlist, and plain HTTP: both must be refused by the cheap
-      // check, so DNS is never consulted.
       await expect(
         isBrowserProxyRequestUrlAllowedAsync('https://notallowed.example/', route, { lookupFn }),
       ).resolves.toBe(false);
@@ -258,9 +234,6 @@ describe('browser proxy normalization', () => {
     });
 
     it('never caches an allow, so a rebind is caught on the very next request', async () => {
-      // Caching a positive verdict would hand an attacker a stable bypass:
-      // answer publicly once, then repoint at loopback and every request in the
-      // window skips resolution while the proxy connects to the new answer.
       let clock = 1_000;
       const now = () => clock;
       const publicLookup = lookupOf('93.184.216.34');
@@ -272,11 +245,8 @@ describe('browser proxy normalization', () => {
           }),
         ).resolves.toBe(true);
       }
-      // Every allowed request re-resolves — no window where the answer is assumed.
       expect(publicLookup).toHaveBeenCalledTimes(3);
 
-      // Rebind with the clock UNCHANGED: no TTL has lapsed, and it is still
-      // refused immediately.
       await expect(
         isBrowserProxyRequestUrlAllowedAsync('https://allowed.example/page', route, {
           lookupFn: lookupOf('127.0.0.1'),
@@ -297,10 +267,8 @@ describe('browser proxy normalization', () => {
           }),
         ).resolves.toBe(false);
       }
-      // A denial IS cached: repeated blocked requests must not each pay a lookup.
       expect(privateLookup).toHaveBeenCalledTimes(1);
 
-      // But a stale denial must not outlive its TTL — a name can recover.
       clock += 30_001;
       await expect(
         isBrowserProxyRequestUrlAllowedAsync('https://allowed.example/page', route, {
@@ -311,20 +279,12 @@ describe('browser proxy normalization', () => {
     });
 
     it('permits the IPv4 fake-IP range but never private IPv6', async () => {
-      // Clash/Surge/sing-box resolve ordinary public hostnames into
-      // 198.18.0.0/15. The managed config grants the navigation guard that same
-      // exemption; without it here proxy mode is unusable on such a machine and
-      // the two layers would disagree about the same hostname. The range is
-      // reserved for benchmarking, so exempting it reaches no real service.
       resetBrowserProxyDnsVerdictCache();
       await expect(
         isBrowserProxyRequestUrlAllowedAsync('https://allowed.example/', route, {
           lookupFn: lookupOf('198.18.0.5'),
         }),
       ).resolves.toBe(true);
-      // IPv6 ULA is NOT exempted: fc00::/7 is where real internal services live
-      // and the range cannot be told apart from a fake IP, so an allowlisted
-      // name answering with a private AAAA must still be refused.
       for (const address of ['fd00::1', 'fc00::1']) {
         resetBrowserProxyDnsVerdictCache();
         await expect(
@@ -334,7 +294,6 @@ describe('browser proxy normalization', () => {
           address,
         ).resolves.toBe(false);
       }
-      // The exemption is narrow: ordinary private ranges stay blocked.
       resetBrowserProxyDnsVerdictCache();
       await expect(
         isBrowserProxyRequestUrlAllowedAsync('https://allowed.example/', route, {
@@ -363,5 +322,12 @@ describe('browser proxy normalization', () => {
     expect(redacted).not.toContain('p@ss');
     expect(redacted).toContain('http://[REDACTED]@proxy.example:8080');
     expect(redacted).toContain('http://[REDACTED]@other.example');
+  });
+
+  it('handles repeated empty-scheme delimiters linearly without backtracking', () => {
+    const raw = `${'://'.repeat(16_000)} http://user:pass@proxy.example:8080`;
+    const redacted = redactBrowserProxyText(raw);
+    expect(redacted).toContain('http://[REDACTED]@proxy.example:8080');
+    expect(redacted).not.toContain('pass');
   });
 });

@@ -3,7 +3,6 @@ import { parsePluginObjectUrl, type PluginObjectUrlOptions } from './deliveryObj
 
 export const LOCAL_PLUGIN_SHARE_MAX_BYTES = 128 * 1024 * 1024;
 
-/** Identical framing on disk and in a verified archive, without ZIP compression. */
 export function encodeLocalPluginShareContent(
   files: readonly { path: string; sha256: string; unixPermissions: number }[],
   emptyDirectories: readonly string[],

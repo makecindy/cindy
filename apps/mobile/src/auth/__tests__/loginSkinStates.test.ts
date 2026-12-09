@@ -24,15 +24,6 @@ import {
 } from '../loginSkinLayout';
 import { loginSizes } from '../../theme/tokens';
 
-/**
- * PR4a 全登录态测试(SC-1 harness 真链 + SC-7 slice pr4a 状态行)。
- *
- * 形态 = 仓内既有双轨:
- *  - 状态构造走 harness 真链:真实 CindyAuthClient + createScenarioFetch
- *    (zod/错误归一全真)→ reduceAuthFlow 纯投影出 AuthFlowState,断言 step/字段;
- *  - 渲染层接线走读源码断言(login.tsx 依赖 expo/RN 运行时,node vitest 不加载),
- *    核对各状态分支消费新皮肤组件、testID 与 dispatch 措辞 verbatim 保留。
- */
 vi.mock('expo-localization', () => ({
   getLocales: () => [{ languageTag: 'zh-CN' }],
 }));
@@ -92,8 +83,6 @@ function control(tree: any, id: string): any {
 }
 
 describe('production login state renderers', () => {
-  // Browser launch can fail or remain pending without a native surface. The real
-  // wait renderer must expose the failure and let its owner abandon that epoch.
   it.each(['failure', 'pending'])('keeps the browser %s recoverable through the production wait renderer', (kind) => {
     const reset = vi.fn();
     const errorNode = React.createElement('LoginErrorText', { testID: 'login.error' }, 'Browser unavailable');
@@ -120,7 +109,6 @@ describe('production login state renderers', () => {
     } else expect(requireConsent).toHaveBeenCalledOnce();
   });
 
-  // This is the actual gate from the page, including its stale-auth stamp check.
   it.each(['agree', 'dismiss', 'context-changed'])('continues only the still-authorized consent action: %s', (finish) => {
     const names = new Set(['requireConsent', 'agreeConsent', 'dismissConsent']);
     const fragments: string[] = [];
@@ -240,7 +228,6 @@ describe('loginSkin 全登录态(harness 真链 + 渲染层接线)', () => {
   });
 
   it('identifier-input:输入 focus/filled 切 controlBorderActive 边与 Bold 墨字(figma §4.1)', async () => {
-    // global 圆钮组合真链兜底:providers 行为不因 region 漂移
     const providers = await makeClient(
       'providers:global-social',
       'global',
@@ -303,7 +290,7 @@ describe('loginSkin 全登录态(harness 真链 + 渲染层接线)', () => {
 
   it('verification-code-empty:request-code 真链→步骤态,居中验证码输入接线', async () => {
     const client = makeClient('providers:both');
-    await client.requestCode('phone', '13800000000'); // 真链 200 {status:sent}
+    await client.requestCode('phone', '13800000000');
     const state = reduceAuthFlow(null, {
       type: 'code-requested',
       kind: 'phone',

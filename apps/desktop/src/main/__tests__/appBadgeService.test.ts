@@ -137,7 +137,6 @@ describe('appBadgeService', () => {
     expect(service.getAttentionCount()).toBe(0);
     service.markSessionNeedsAttention('hidden-make-merge');
     expect(service.getAttentionCount()).toBe(0);
-    // 目录外的任务在界面上没有行、也没有读到/删除这类清除入口：目录就绪后不再抬高角标。
     service.markSessionNeedsAttention('bot-task');
     expect(service.getAttentionCount()).toBe(0);
   });
@@ -178,7 +177,6 @@ describe('appBadgeService', () => {
     expect(onSessionAttentionCleared).not.toHaveBeenCalled();
     expect(webContentsSend).not.toHaveBeenCalled();
 
-    // 单次通知/回执不能覆盖总数；等待实际任务状态的新投影。
     service.markSessionNeedsAttention('late-notification');
     service.clearSessionAttention('late-notification');
     expect(service.getAttentionCount()).toBe(3);
@@ -191,18 +189,13 @@ describe('appBadgeService', () => {
   it('counts the projection once it arrives while keeping off-catalog attention in the event ledger', async () => {
     const service = await freshService();
     const event = { sender: mainWebContents };
-    // 首份投影前 renderer 还没挂载：逐任务通知独自撑角标，且重复打点不重复计数。
     service.markSessionNeedsAttention('early-task');
     service.markSessionNeedsAttention('early-task');
     expect(service.getAttentionCount()).toBe(1);
     service.markSessionNeedsAttention('late-review-run');
     expect(service.getAttentionCount()).toBe(2);
-    // 目录就绪后它是角标的权威清单：目录外的 id 既不可见也不可清除，不再抬角标，
-    // 否则角标会永久停在界面读不掉的数字上（“有未读但点不掉”）。
     await publish(event, 3, ['a', 'b', 'c']);
     expect(service.getAttentionCount()).toBe(3);
-    // 但事件账本不能跟着收缩：灵动岛靠 hasSessionAttention() 水合未读，
-    // 目录外会话（/review、追问 fork）的恢复路径要靠它。
     expect(service.hasSessionAttention('early-task')).toBe(true);
     expect(service.hasSessionAttention('late-review-run')).toBe(true);
     await publish(event, 2, ['a', 'b', 'c']);
@@ -210,7 +203,6 @@ describe('appBadgeService', () => {
     expect(service.hasSessionAttention('late-review-run')).toBe(true);
     service.clearSessionAttention('bot-task');
     expect(service.getAttentionCount()).toBe(2);
-    // 目录内的 id 始终由投影接管：重复打点、迟到打点都不叠加计数。
     service.markSessionNeedsAttention('bot-task');
     service.markSessionNeedsAttention('bot-task');
     expect(service.getAttentionCount()).toBe(2);
@@ -263,12 +255,11 @@ describe('appBadgeService', () => {
         ids.map((id) => `${batch}-${id}`),
       );
     }
-    // 重复 ID 不占额外累计预算；满额后仍可刷新已有目录和总数。
     await publish(event, 4, ['0-id-0', '0-id-0']);
     await expect(publish(event, 99, ['new-id'])).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
     expect(service.getAttentionCount()).toBe(4);
     service.markSessionNeedsAttention('new-id');
-    expect(service.getAttentionCount()).toBe(4); // 被拒投影没有部分写入目录，目录外 id 也不抬角标。
+    expect(service.getAttentionCount()).toBe(4);
     service.clearAllSessionAttention();
     await publish(event, 1, ['x'.repeat(512)]);
     expect(service.getAttentionCount()).toBe(1);
@@ -291,9 +282,9 @@ describe('appBadgeService', () => {
       expect(setBadgeCount).not.toHaveBeenCalled();
       expect(setOverlayIcon).not.toHaveBeenCalled();
       service.markSessionNeedsAttention('rejected-id');
-      expect(service.getAttentionCount()).toBe(10_000); // Rejected snapshots cannot retain catalog IDs.
+      expect(service.getAttentionCount()).toBe(10_000);
       await publish(event, 0, []);
-      expect(service.getAttentionCount()).toBe(0); // 目录就绪后目录外 attention 不参与计数。
+      expect(service.getAttentionCount()).toBe(0);
     },
   );
 
@@ -367,7 +358,6 @@ describe('appBadgeService', () => {
 
     expect(service.getAttentionCount()).toBe(0);
     expect(onSessionAttentionCleared).toHaveBeenCalledTimes(1);
-    // 未声明 intent 的清除按 passive 桥接(fail-safe):被动信号不允许吞未读报错。
     expect(onSessionAttentionCleared).toHaveBeenCalledWith('s1', 'passive');
   });
 
@@ -383,8 +373,6 @@ describe('appBadgeService', () => {
     expect(setOverlayIcon).toHaveBeenLastCalledWith(null, '');
   });
 
-  // The Windows badge clear case only covers zero. Muting a group can leave other attention
-  // visible, so exercise a decreasing, still-positive count through the projection IPC (unit).
   it('redraws a lower Windows badge without flashing again', async () => {
     await freshService('win32');
     await publish({ sender: mainWebContents }, 2);
@@ -399,8 +387,6 @@ describe('appBadgeService', () => {
     expect(flashFrame).toHaveBeenLastCalledWith(false);
   });
 
-  // PR #13211: the badge IPC distinguishes a quiet restoration from a new alert
-  // even if the total stays the same or falls in a mixed refresh (unit).
   it('flashes Windows for new attention independently of a positive total change', async () => {
     await freshService('win32');
     const send = registeredHandlers.get('notification:set-app-attention-count')!;
@@ -440,11 +426,6 @@ describe('appBadgeService', () => {
     expect(setOverlayIcon).toHaveBeenLastCalledWith(null, '');
   });
 
-  // Production entry: appBadgeService on Linux (mark/clear/projection IPC -> app.setBadgeCount + win.flashFrame).
-  // Basis: Linux taskbar unread badge and urgency flash must align with Windows while degrading safely on unsupported desktops.
-  // Gap: existing tests only exercised win32 and darwin; Linux never called flashFrame or respected windowsHasNewAttention.
-  // Minimal failing input: Linux session receiving attention mark/projection and clearing back to 0.
-  // Tier: unit (Electron app/BrowserWindow mocked in-process).
   it('Linux sets Unity badge count and flashes taskbar for attention, clearing on zero and focus', async () => {
     vi.stubEnv('XDG_CURRENT_DESKTOP', 'KDE');
     vi.stubEnv('XDG_SESSION_DESKTOP', 'KDE');
@@ -467,23 +448,19 @@ describe('appBadgeService', () => {
     const send = registeredHandlers.get('notification:set-app-attention-count')!;
     const snapshot = { sessionIds: [], dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
 
-    // Unmute restoration updates count without flashing.
     await send({ sender: mainWebContents }, { ...snapshot, count: 2, windowsHasNewAttention: false });
     expect(setBadgeCount).toHaveBeenLastCalledWith(2);
     expect(flashFrame).not.toHaveBeenCalled();
 
-    // Mixed refresh with new attention flashes even when total stays flat or drops.
     await send({ sender: mainWebContents }, { ...snapshot, count: 2, windowsHasNewAttention: true });
     await send({ sender: mainWebContents }, { ...snapshot, count: 1, windowsHasNewAttention: true });
     expect(setBadgeCount).toHaveBeenLastCalledWith(1);
     expect(flashFrame.mock.calls).toEqual([[true], [true]]);
 
-    // Lower count without new attention updates badge without flashing again.
     flashFrame.mockClear();
     await send({ sender: mainWebContents }, { ...snapshot, count: 1, windowsHasNewAttention: false });
     expect(flashFrame).not.toHaveBeenCalled();
 
-    // Focused Linux window still updates badge count, does not re-raise urgency, and clears flash on focus/zero.
     windowFocused = true;
     await send({ sender: mainWebContents }, { ...snapshot, count: 2, windowsHasNewAttention: true });
     expect(setBadgeCount).toHaveBeenLastCalledWith(2);
@@ -498,8 +475,6 @@ describe('appBadgeService', () => {
     expect(flashFrame).toHaveBeenLastCalledWith(false);
   });
 
-  // GNOME Shell turns window urgency into its own "<app> is ready" banner on top of Cindy's
-  // notification, so GNOME keeps the badge count but never raises the attention flash.
   it.each(['ubuntu:GNOME', 'GNOME', 'pop:GNOME', 'GNOME-Classic:GNOME'])(
     'Linux keeps the badge but skips the attention flash on GNOME (%s)',
     async (desktop) => {
@@ -512,9 +487,6 @@ describe('appBadgeService', () => {
     },
   );
 
-  // PR #14350 review: clearing one of several unread sessions (e.g. read from a remote device)
-  // must not re-flash the taskbar on desktops that allow urgency; it only lowers the count,
-  // and flashing stops once nothing is left. Existing clear cases only cover reaching zero (unit).
   it.each([
     ['linux', 'KDE'],
     ['win32', ''],
@@ -562,11 +534,6 @@ describe('appBadgeService', () => {
     expect(service.getAttentionCount()).toBe(0);
   });
 
-  // Production entry: recognizeLinuxDebDesktopName used at packaged Linux startup for app.setDesktopName.
-  // Basis: Unity LauncherEntry badge counts require matching /usr/share/applications/cindy.desktop (lowercase).
-  // Gap: index.ts previously only set desktopName for user-directory installs, leaving .deb installs as Cindy.desktop.
-  // Minimal failing input: packaged .deb exe at /usr/lib/cindy/Cindy symlinked from /usr/bin/cindy.
-  // Tier: unit.
   it.each([
     {
       label: 'standard .deb package',
@@ -636,8 +603,6 @@ describe('appBadgeService', () => {
     service.markSessionNeedsAttention('s1');
     webContentsSend.mockClear();
 
-    // 远程控制端经 device-link dispatch 打进同一个 clear handler:本机 renderer 的
-    // sessionAttentionStore 靠这条广播同步清侧栏红绿点。
     await registeredHandlers.get('notification:clear-session-attention')?.({}, 's1', 'explicit');
 
     expect(webContentsSend).toHaveBeenCalledWith(service.SESSION_ATTENTION_CLEARED_CHANNEL, {

@@ -31,12 +31,8 @@ try {
     value: undefined,
   });
 } catch {
-  // The host accepts only the fixed ready frame; leaving an inaccessible port is harmless.
 }
 
 process.argv = [process.argv[0], runnerFile, configFile];
-// Not in the Host entry: a Node fork exits once its loop drains, a utilityProcess never does.
-// The runner exits by itself after its terminal status; this also ends a runner.cjs written by
-// an older Cindy (relaunched or resumed from its run directory) that relied on draining.
 exitWhenEventLoopIdle();
 createRequire(__filename)(runnerFile);

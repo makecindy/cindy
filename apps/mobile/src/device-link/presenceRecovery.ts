@@ -61,9 +61,7 @@ export function getOrCreatePresenceTrackedRequest<T>(
   deviceId: string,
   createRequest: () => Promise<T>,
   options: {
-    /** 成功的 link 在当前 presence / 连接代保持可复用；失败仍立即清除。 */
     retainSuccessful?: boolean;
-    /** 重试已失效的 link 时替换已结算缓存；仍复用当前在途请求以保持单飞。 */
     refreshSettled?: boolean;
   } = {},
 ): PresenceTrackedRequest<T> {
@@ -109,13 +107,8 @@ export interface PresenceWipeTimerDeps {
   setTimer(callback: () => void, delayMs: number): ReturnType<typeof setTimeout>;
   clearTimer(timer: ReturnType<typeof setTimeout>): void;
   wipe(deviceId: string): void;
-  /** Deferred consumers must claim immediately before wiping, keeping recovery protection alive. */
   deferWipe?(deviceId: string, claim: () => boolean): void;
   isConfirmationInFlight?(deviceId: string): boolean;
-  /**
-   * The device is offline only because this phone's connection to it dropped and is being redialed (agentNetPeerReconnect.ts).
-   * Unlike a confirmation in flight, this defers cleanup only within PRESENCE_WIPE_MAX_LIFETIME_MS of the first offline report.
-   */
   isReconnectPending?(deviceId: string): boolean;
 }
 
@@ -225,8 +218,6 @@ function schedulePresenceWipeAt(
         timers.delete(deviceId);
         return shouldWipeUnavailableDeviceMirror(availabilityByDevice, deviceId);
       };
-      // Retain the entry until execution, so reconnect can still extend its
-      // deadline and clear/replacement can invalidate the queued claim.
       if (deps.deferWipe) deps.deferWipe(deviceId, claim);
       else if (claim()) deps.wipe(deviceId);
     }, delayMs),
@@ -238,8 +229,6 @@ export function shouldWipeUnavailableDeviceMirror(
   availabilityByDevice: ReadonlyMap<string, boolean>,
   deviceId: string,
 ): boolean {
-  // 新连接不会重放全量 presence,因此 reconnect 清掉旧 verdict 后的 unknown
-  // 仍需让原宽限计时器按期回收;只有当前代已明确 available 才取消清理。
   return availabilityByDevice.get(deviceId) !== true;
 }
 
@@ -275,28 +264,12 @@ export function reconcileOfflineVerdictAfterResponse(
     return false;
   }
 
-  // 真实目标应答只推翻 rehydrate 的路由离线推断,回到 unknown 乐观补齐;
-  // 显式 disabled verdict 永远不在此清除,只能由权威 presence 恢复。
   availabilityByDevice.delete(deviceId);
   pendingRecoveryDeviceIds.add(deviceId);
   verdicts.delete(deviceId);
   return true;
 }
 
-/**
- * 入站帧直接证据(如 transport-timeout link-close):对端能给本机发帧 = relay
- * 此刻能从它路由到本机,availability=false 必为 stale(增量 presence 漏掉了
- * 恢复边,见 resetPresenceAvailabilityForConnection 的背景注释)。
- *
- * 与 reconcileOfflineVerdictAfterResponse 的分工:那条链面向**并发窗口内的
- * 请求回包**(可能早于 verdict 形成,需 epoch 比较且只推翻 offline 推断);
- * 入站帧没有这种时序歧义——帧到达本身就晚于任何既存判定。故 offline(路由
- * 推断)与 presence(可能 stale 的中继广播)判定都直接回到 unknown 乐观补齐;
- * 只有 disabled(被控开关关闭,与可达性无关)仍只能由权威 presence 恢复。
- *
- * 返回是否清除了任何阻断状态(调用方据此决定要不要触发 rehydrate 无关紧要,
- * rehydrate 自带 in-flight 去重,多触发无害)。
- */
 export function reconcileAvailabilityAfterInboundFrame(
   availabilityByDevice: Map<string, boolean>,
   pendingRecoveryDeviceIds: Set<string>,
@@ -323,10 +296,6 @@ export function resetPresenceAvailabilityForConnection(
   pendingRecoveryDeviceIds: Set<string>,
   belongsToConnection: (deviceId: string) => boolean = () => true,
 ): string[] {
-  // presence-changed 是只发给「当时在线控制端」的增量广播,新连接没有全量重放。
-  // 每个连接代际都必须丢弃旧的离线/存在性 verdict,否则后台期间漏掉的恢复事件会让 stale false
-  // 永久挡住该设备的 rehydrate;显式 disabled 由调用方跨代保留。上一代明确 unavailable 的设备另存为 pending
-  // recovery:当前连接按 unknown 乐观尝试,而它稍后首个 available 快照仍能形成恢复边。
   const unavailableDeviceIds = [...availabilityByDevice.entries()]
     .filter(([deviceId, available]) => belongsToConnection(deviceId) && !available)
     .map(([deviceId]) => deviceId);
@@ -353,11 +322,6 @@ export function updatePresenceAvailability(
   };
 }
 
-/**
- * 在线 presence 没有连接代次；busy/名称变化既可能是普通更新，也可能是替换连接的 hello。
- * 为避免快速换连后继续使用旧 worktree 分支，每条目标设备的在线 WS 快照都重探。
- * 仍忽略其他设备的快照及初始 REST 名册确认。
- */
 export function shouldAdvanceDeviceAvailabilityEpoch(input: {
   previousAvailable: boolean | undefined;
   nextAvailable: boolean;

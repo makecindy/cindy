@@ -1,9 +1,3 @@
-/**
- * 受邀者(供应商分享)在本机运行的 Agent 用量：优先读取请求级累计回执，旧运行时从 `done` 事件取每轮 token。
- *  - Claude 的 modelUsage 是同一个 SDK 进程内的累计值，按任务实例保存基线后求增量；
- *  - Codex、Pi 与插件引擎(ACP)的 usage 已是本轮增量，模型取当前会话模型；插件引擎没报 token 的轮次只记轮数。
- * 纯函数，不落盘；落盘与按分享汇总在 device-link/providerShareUsageStore。
- */
 import type { AgentEvent } from '@cindy/maker-core';
 
 import { computeModelUsageDeltas, type ModelUsageCumulative } from '../../usage/modelUsageDelta';
@@ -15,7 +9,6 @@ export interface GuestUsageSample {
   outputTokens: number;
   cacheReadTokens: number;
   cacheCreateTokens: number;
-  /** Claude SDK 按 API 单价给出的金额(美元)；其它 Agent 没有，查询时按本地单价估算。 */
   sdkCostUsd: number;
 }
 
@@ -31,7 +24,6 @@ function empty(model: string): GuestUsageSample {
   return { model, turns: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 };
 }
 
-/** 一个任务实例一个计量器(Claude 的累计基线跟着 SDK 进程走)。 */
 export function createGuestUsageMeter(kind: string) {
   let receiptEpoch: string | null = null;
   let receipts = new Map<string, GuestUsageSample>();
@@ -56,7 +48,6 @@ export function createGuestUsageMeter(kind: string) {
         for (const raw of cumulative.models.slice(0, 4096)) {
           const row = record(raw);
           if (!row) continue;
-          // Missing model identity is not relabelled as the current model after a switch.
           const model = typeof row.model === 'string' && row.model ? row.model : 'unknown';
           const previous = receipts.get(model) ?? empty(model);
           const next = { ...empty(model), inputTokens: count(row.inputTokens), outputTokens: count(row.outputTokens),
@@ -83,13 +74,10 @@ export function createGuestUsageMeter(kind: string) {
         liveSamples.push(...samples);
       }
       if (event.type !== 'done') return [];
-      // New runtimes report receipts before terminal/cancellation events. Don't bill them twice.
       if ((kind === 'codex' || kind === 'pi') && receiptEpoch) return [{ ...empty(fallbackModel), turns: 1 }];
       if (kind === 'claude-code') {
         const modelUsage = record(data?.modelUsage);
         if (!modelUsage) return [...liveSamples, { ...empty(fallbackModel), turns: 1 }];
-        // A first/resumed cumulative snapshot also settles already-emitted live
-        // receipts, even when its historical tokens are deliberately not billed.
         const settlement = computeModelUsageDeltas(claudeBaseline, modelUsage, undefined, {
           cumulativeStartsAtZero: true,
         }).deltas;
@@ -106,12 +94,8 @@ export function createGuestUsageMeter(kind: string) {
           cacheCreateTokens: delta.cacheCreateTokensDelta,
           sdkCostUsd: delta.costUsdDelta,
         }));
-        // Native Claude streams can precede the process-cumulative SDK receipt.
-        // Settle only the unreported remainder, including child models absent from the stream.
         const settledModels = new Set(settlement.map(row => row.model));
         for (const settled of settlement) {
-          // The SDK may add or omit the context-window suffix. Keep raw ledger
-          // keys, and reserve a sibling's pending tokens for its own SDK row.
           const alternate = settled.model.endsWith('[1m]')
             ? settled.model.slice(0, -4) : settled.model + '[1m]';
           const keys = settledModels.has(alternate) ? [settled.model] : [settled.model, alternate];
@@ -130,7 +114,6 @@ export function createGuestUsageMeter(kind: string) {
             if (!(pending.inputTokens || pending.outputTokens || pending.cacheReadTokens || pending.cacheCreateTokens)) claudePending.delete(model);
           }
         }
-        // 一轮只算一次，记在输出最多的模型上(子 Agent 用的小模型不重复计轮次)。
         const primary = samples.reduce<GuestUsageSample | null>(
           (best, sample) => (!best || sample.outputTokens > best.outputTokens ? sample : best),
           null,
@@ -142,8 +125,6 @@ export function createGuestUsageMeter(kind: string) {
       const usage = record(data?.usage);
       const sample = { ...empty(fallbackModel), turns: 1 };
       if (usage) {
-        // Codex: promptTokens / completionTokens / cachedTokens；Pi: inputTokens / outputTokens / cacheReadTokens；
-        // 插件引擎(ACP): inputTokens / outputTokens / cacheReadTokens / cacheCreationTokens(maker-core acp/protocol)。
         sample.inputTokens = count(usage.promptTokens) || count(usage.inputTokens);
         sample.outputTokens = count(usage.completionTokens) || count(usage.outputTokens);
         sample.cacheReadTokens = count(usage.cachedTokens) || count(usage.cacheReadTokens);

@@ -23,8 +23,6 @@ export async function openPluginPageSession(
     const receiptInsert = db.drizzle.insert(pluginTaskRequests).values(receipt).toSQL();
     const sessionInsert = db.drizzle.insert(sessions).values(row).toSQL();
     assertOwner();
-    // The Desktop Drizzle proxy wraps toSQL() results. Send the data fields
-    // in plain objects so the database worker can clone the transaction.
     await db.tx('pluginTasks.createPage', {
       receipt: { sql: receiptInsert.sql, params: receiptInsert.params },
       session: { sql: sessionInsert.sql, params: sessionInsert.params },
@@ -44,7 +42,6 @@ export async function updatePluginPageSession(
   return result;
 }
 
-/** Idle is the existing wire value for no plugin-reported activity. */
 export async function clearPluginPageActivity(db: DbClient, pluginId: string, sourceKey: string) {
   const keys = pluginSessionActivityClearKeys(sourceKey);
   const customGitScope = pluginSessionCustomGitCleanupScope(sourceKey);
@@ -87,10 +84,6 @@ export async function clearPluginPageActivity(db: DbClient, pluginId: string, so
   )).returning({ id: table.id });
 }
 
-/**
- * Idempotently reset active task-page phases relocated to a committed source-change
- * archive instance. Guarded to dedicated archive IDs so live plugins are never touched.
- */
 export async function clearArchivedPluginPageActivity(db: DbClient, archivePluginId: string) {
   if (!isValidGhostSourceStateArchiveId(archivePluginId)) return [];
   const table = pluginTaskRequests;
@@ -104,12 +97,10 @@ export async function clearArchivedPluginPageActivity(db: DbClient, archivePlugi
   )).returning({ id: table.id });
 }
 
-/** Captures the DB handle once, so a delayed operation never switches accounts. */
 export function createPluginTaskStore(db: DbClient): PluginTaskStore {
   const table = pluginTaskRequests;
   return {
     get: async (id) => {
-      // Do not transfer oversized legacy payloads to Main for each Auto action.
       const [row] = await db.drizzle.select({ ...getTableColumns(table),
         payload: sql<string>`CASE WHEN length(${table.payload}) <= ${PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS} THEN ${table.payload} ELSE NULL END`,
       }).from(table).where(eq(table.id, id)).limit(1);
@@ -138,16 +129,12 @@ export function createPluginTaskStore(db: DbClient): PluginTaskStore {
         eq(table.operation, operation as 'create' | 'send'),
         targetId === null ? undefined : eq(table.targetId, targetId),
       );
-      // Keep the existing opaque receipt-ID cursor, resolving its ordering key
-      // within the same plugin and target without loading its payload.
       const [cursor] = after ? await db.drizzle.select({ createdAt: table.createdAt })
         .from(table).where(and(scope, eq(table.id, after))).limit(1) : [];
       if (after && !cursor) throw new PluginTaskError('INVALID_REQUEST', 'Invalid task cursor');
       return db.drizzle
         .select({
           ...getTableColumns(table),
-          // Keep valid creation plans inside SQLite. Project only revocation
-          // (including malformed receipts), never the potentially large plan.
           payload: operation === 'create' ? sql<string>`CASE WHEN json_valid(${table.payload}) THEN CASE WHEN json_type(${table.payload}) = 'object' AND coalesce(json_type(${table.payload}, '$.ownershipRevoked'), 'null') != 'true' THEN '' ELSE '{"ownershipRevoked":true}' END ELSE '{"ownershipRevoked":true}' END` : table.payload,
         })
         .from(table)
@@ -167,8 +154,6 @@ export function createPluginTaskStore(db: DbClient): PluginTaskStore {
         .from(table)
         .where(and(eq(table.operation, 'send'), eq(table.targetId, taskId))),
     findRemoteFollowUp: async (targetId, deliveryKey) => {
-      // A follow-up's target always has its original create receipt. Uninstall retains it and
-      // relocation moves all receipts together. Use its partition key, never its live permissions.
       const partition = db.drizzle.select({ pluginId: table.pluginId }).from(table)
         .where(and(eq(table.id, targetId), eq(table.operation, 'create')));
       const [prior] = await db.drizzle.select({ id: table.id, pluginId: table.pluginId }).from(table)
@@ -186,8 +171,6 @@ export function createPluginTaskStore(db: DbClient): PluginTaskStore {
       await db.drizzle.insert(table).values(row);
     },
     discardUncreated: async (row) => {
-      // The caller proves INSERT never started; retain any changed/revoked
-      // receipt or raw Session row, even one hidden by the task view.
       await db.drizzle.delete(table).where(and(
         eq(table.id, row.id), eq(table.pluginId, row.pluginId),
         eq(table.operation, row.operation), eq(table.revision, row.revision),

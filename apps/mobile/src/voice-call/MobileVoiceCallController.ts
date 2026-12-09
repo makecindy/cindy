@@ -87,13 +87,12 @@ export type MobileVoiceCallControllerDeps = {
     playbackSampleRate: number;
     canStart?: () => boolean;
     onChunk: (chunk: MobileRealtimeAudioChunk) => void;
-    onError: (error: Error) => void;
+    onError: (error: Error, recovery?: { canRetry: boolean; playbackFailed?: boolean }) => void;
     onPlaybackLevel: (event: { itemId: string; level: number; playedMs: number }) => void;
     onPlaybackFinished: (event: { itemId: string; playedMs: number }) => void;
   }): Promise<MobileVoiceCallAudioHandle>;
   createSpeakerGate?(onFiltered: () => void): Promise<AudioGate | undefined>;
   shouldPlayCue?(): boolean;
-  /** Return false when a client screen reader (VoiceOver/TalkBack) should suppress the spoken greeting. */
   shouldPlayOpeningGreeting?(): boolean;
   shouldEmitLevel?(): boolean;
   isQuestionPending?(): boolean;
@@ -102,22 +101,17 @@ export type MobileVoiceCallControllerDeps = {
   createCallId?(): string;
   pingIntervalMs?: number;
   micRecoveryDelayMs?: number;
-  /** Delay after the native entry chime before requesting the opening greeting (test override). */
   openingGreetingDelayMs?: number;
 };
 
 const PCM_SAMPLE_RATE = 16_000;
 const PLAYBACK_SAMPLE_RATE = 24_000;
-/** Coalesce 40ms native chunks to ~80ms (2,560 bytes) per uplink frame. */
 const UPLINK_TARGET_BYTES = 2_560;
-/** Cap buffered uplink audio at ~500ms (16,000 bytes) to prevent runaway latency on weak cellular. */
 const UPLINK_MAX_BUFFER_BYTES = 16_000;
 const MIC_RECOVERY_MAX_ATTEMPTS = 2;
 const MIC_RECOVERY_DEFAULT_DELAY_MS = 350;
 const MIC_HEALTHY_RESET_MS = 10_000;
 const FAREWELL_COUNTDOWN_SECONDS = 5;
-// Native iOS/Android entry chime lasts ~160ms on the shared full-duplex engine;
-// wait slightly past the chime so the spoken opening greeting starts cleanly after it.
 const ENTRY_CUE_GREETING_DELAY_MS = 180;
 
 const INITIAL_SNAPSHOT: MobileVoiceCallSnapshot = {
@@ -210,13 +204,6 @@ function classifyStartError(error: unknown, isOrdinarySession = false): MobileVo
   return 'connection';
 }
 
-/**
- * Mobile companion realtime voice call controller.
- *
- * Bridges native full-duplex AEC audio (XdtMobileRealtimeAudio) and Desktop Main's
- * RemoteVoiceCallBridge over both Device-Link and Agent-Net. All model credentials
- * and companion task context stay exclusively on Desktop Main.
- */
 export class MobileVoiceCallController {
   private snapshot: MobileVoiceCallSnapshot = INITIAL_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
@@ -245,7 +232,6 @@ export class MobileVoiceCallController {
   private lastInputLevelAt = 0;
   private lastQuestionPending = false;
 
-  // 1-in-flight coalescing uplink audio queue (keeps latency bounded on both LAN & cellular).
   private uplinkQueue: Uint8Array[] = [];
   private uplinkQueuedBytes = 0;
   private uplinkInFlight = false;
@@ -265,7 +251,6 @@ export class MobileVoiceCallController {
       try {
         listener();
       } catch {
-        /* Keep state transitions isolated from listener exceptions. */
       }
     }
   }
@@ -290,11 +275,6 @@ export class MobileVoiceCallController {
     this.clearOpeningGreetingTimer();
   }
 
-  /**
-   * Trigger the host's brief opening greeting once strictly after the native
-   * entry chime finishes, when enabled by both the host setting and the local
-   * accessibility policy (e.g. VoiceOver/TalkBack may suppress spoken greeting).
-   */
   private scheduleOpeningGreeting(epoch: number, callId: string, cuePlayed: boolean): void {
     this.clearOpeningGreetingTimer();
     if (!this.hostOpeningGreeting) return;
@@ -390,7 +370,6 @@ export class MobileVoiceCallController {
     this.clearOpeningGreetingTimer();
     this.lastQuestionPending = Boolean(this.deps.isQuestionPending?.());
 
-    // Subscribe to push events BEFORE `start` resolves so early `call-record` / `realtime-audio-chunk` frames never drop.
     this.unsubPush = this.deps.subscribePush((deviceId, payload) => {
       if (!isCurrent() || deviceId !== this.deps.deviceId || payload.callId !== this.callId) {
         return;
@@ -449,7 +428,6 @@ export class MobileVoiceCallController {
         .catch(() => undefined);
     }
 
-    // Best-effort local Mobile voiceprint filter (runs locally on phone before uplink).
     if (this.deps.createSpeakerGate) {
       const gate = await this.deps
         .createSpeakerGate(() => {
@@ -480,22 +458,21 @@ export class MobileVoiceCallController {
       this.fail('microphone');
       return;
     }
-    if (!isCurrent()) return;
-
-    this.startKeepalive(epoch);
-    this.patch({ phase: 'listening', error: null });
-    const cuePlayed = this.playCue('connected');
-    this.scheduleOpeningGreeting(epoch, callId, cuePlayed);
   }
 
   private async openNativeAudio(epoch: number): Promise<void> {
     const isCurrent = () => this.epoch === epoch;
+    let failed = false;
+    let playbackFailed = false;
+    let receivedAudio = false;
+    let handleReady = false;
     const handle = await this.deps.startAudio({
       sampleRate: PCM_SAMPLE_RATE,
       playbackSampleRate: PLAYBACK_SAMPLE_RATE,
       canStart: isCurrent,
       onChunk: (chunk) => {
-        if (!isCurrent() || this.snapshot.muted || this.snapshot.reconnecting) return;
+        receivedAudio = true;
+        if (failed || !isCurrent() || this.snapshot.muted || this.snapshot.reconnecting) return;
         const now = Date.now();
         if (this.micHealthySince === 0) {
           this.micHealthySince = now;
@@ -519,16 +496,26 @@ export class MobileVoiceCallController {
           this.enqueueUplinkPcm(epoch, chunk.pcm16);
         }
       },
-      onError: (error) => {
-        if (!isCurrent()) return;
+      onError: (error, recovery) => {
+        if (failed || !isCurrent()) return;
+        if (recovery?.canRetry === false) {
+          const id = this.callId;
+          if (id) void this.sendEndBestEffort(id);
+          this.fail('microphone');
+          return;
+        }
+        playbackFailed = recovery?.playbackFailed === true;
+        if (this.snapshot.muted && !playbackFailed) return;
+        failed = true;
         logMobileVoice('warn', 'voice call audio interrupted', {
+          receivedAudio,
           reason: classifyMobileVoiceFailure(error),
           attempt: this.micRecoveryAttempts + 1,
         });
-        this.scheduleMicRecovery(epoch);
+        if (handleReady) this.scheduleMicRecovery(epoch, playbackFailed);
       },
       onPlaybackLevel: ({ itemId, level, playedMs }) => {
-        if (!isCurrent()) return;
+        if (failed || !isCurrent()) return;
         this.activePlaybackItemId = itemId;
         this.activePlaybackPlayedMs = playedMs;
         const emitLevel = this.deps.shouldEmitLevel?.() ?? true;
@@ -539,7 +526,7 @@ export class MobileVoiceCallController {
         }
       },
       onPlaybackFinished: ({ itemId }) => {
-        if (!isCurrent()) return;
+        if (failed || !isCurrent()) return;
         if (this.activePlaybackItemId === itemId) {
           this.activePlaybackItemId = null;
           this.activePlaybackPlayedMs = 0;
@@ -554,11 +541,22 @@ export class MobileVoiceCallController {
       return;
     }
     this.audio = handle;
+    handleReady = true;
+    if (failed) {
+      this.scheduleMicRecovery(epoch, playbackFailed);
+      return;
+    }
     if (this.allowBackground !== null) {
       await handle.setAllowBackground?.(this.allowBackground)?.catch(() => undefined);
     }
     if (this.snapshot.muted) {
       await handle.setCaptureMuted(true).catch(() => undefined);
+    }
+    if (isCurrent() && !failed && this.callId && !this.pingTimer) {
+      this.startKeepalive(epoch);
+      this.patch({ phase: 'listening', error: null });
+      const cuePlayed = this.playCue('connected');
+      this.scheduleOpeningGreeting(epoch, this.callId, cuePlayed);
     }
   }
 
@@ -568,8 +566,8 @@ export class MobileVoiceCallController {
     void this.audio?.setAllowBackground?.(allow)?.catch(() => undefined);
   }
 
-  private scheduleMicRecovery(epoch: number): void {
-    if (this.epoch !== epoch || this.snapshot.muted) return;
+  private scheduleMicRecovery(epoch: number, playbackFailed = false): void {
+    if (this.epoch !== epoch || (this.snapshot.muted && !playbackFailed)) return;
     if (this.micRecoveryAttempts >= MIC_RECOVERY_MAX_ATTEMPTS) {
       const id = this.callId;
       if (id) void this.sendEndBestEffort(id);
@@ -580,14 +578,19 @@ export class MobileVoiceCallController {
     this.micHealthySince = 0;
     const prevAudio = this.audio;
     this.audio = null;
+    this.activePlaybackItemId = null;
+    this.activePlaybackPlayedMs = 0;
+    if (this.snapshot.phase === 'speaking' || this.snapshot.phase === 'preparing') {
+      this.patch({ phase: this.pendingThinking ? 'thinking' : 'listening', level: 0 });
+    }
     void prevAudio?.stop().catch(() => undefined);
     const delayMs = this.deps.micRecoveryDelayMs ?? MIC_RECOVERY_DEFAULT_DELAY_MS;
     if (this.micRecoveryTimer) clearTimeout(this.micRecoveryTimer);
     this.micRecoveryTimer = setTimeout(() => {
       this.micRecoveryTimer = null;
-      if (this.epoch !== epoch || this.snapshot.muted) return;
+      if (this.epoch !== epoch || (this.snapshot.muted && !playbackFailed)) return;
       void this.openNativeAudio(epoch).catch(() => {
-        if (this.epoch === epoch) this.scheduleMicRecovery(epoch);
+        if (this.epoch === epoch) this.scheduleMicRecovery(epoch, playbackFailed);
       });
     }, delayMs);
   }
@@ -657,7 +660,6 @@ export class MobileVoiceCallController {
             this.fail('host_offline');
             return;
           }
-          // Transient blip: keep waiting for the next chunk or ping/push status.
           break;
         }
       }
@@ -790,6 +792,7 @@ export class MobileVoiceCallController {
         return;
       case 'realtime-audio-chunk': {
         this.blockOpeningGreeting();
+        if (!this.audio) return;
         if (this.deps.isQuestionPending?.()) {
           void this.interrupt();
           return;
@@ -877,13 +880,10 @@ export class MobileVoiceCallController {
           this.inputGeneration = result.inputGeneration;
         }
       } catch {
-        /* Next ping/push reconciles if link dropped. */
       }
       return;
     }
 
-    // Unmuting can wake Desktop from zero-connection realtimeStandby; keep capture
-    // and UI muted until Desktop confirms the new inputGeneration and ready socket.
     this.unmutingInFlight = true;
     try {
       const result = await this.deps.invoke<RemoteVoiceCallSetMutedResult>(
@@ -974,7 +974,6 @@ export class MobileVoiceCallController {
       .catch(() => undefined);
   }
 
-  /** Pause and release hardware + remote call when the app enters the background. */
   async pauseForBackground(): Promise<void> {
     if (
       this.snapshot.phase === 'idle' ||

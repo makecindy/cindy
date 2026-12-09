@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { ChevronDown, ChevronRight, CornerDownLeft, CornerDownRight } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer, resolveRemoteText } from '@cindy/device-link';
+import { ORCA_DISPATCH_NAME_LIMIT, truncateOrcaDispatchName, resolveOrcaDispatchTargets, type OrcaDispatchWorkerRef } from '@cindy/maker-shared/orca-team';
 import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 
 import { useAuth } from '@/auth/AuthContext';
@@ -26,6 +27,7 @@ import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 
 import type { MobileBotStartedTask, MobileLinkedTaskStatus } from './companionStartedTasks';
 import { useLinkedSession } from './remoteSessionStore';
+import { useFoldableExpandedState } from './expandedBlockMemory';
 import { parseSessionDeepLinkUrl } from './sessionLinks';
 
 const TEAMMATE_COLLECTION_ID = 'teammates';
@@ -85,16 +87,18 @@ function LinkedTaskStatusText({ status }: { status: MobileLinkedTaskStatus | nul
 }
 
 type TaskNavigation = {
+  orcaWorkers?: readonly OrcaDispatchWorkerRef[];
   hostDeviceId?: string;
   onOpenSession?: (id: string) => void;
+  onOpenOrcaWorker?: (sessionId: string) => void;
   onOpenSessionLink?: (url: string) => void;
 };
 
 function useWallpaperPillFill() {
   const { colors, mode } = useTheme();
-  const { selected } = useWallpaper();
+  const { selected, appearance: paperAppearance } = useWallpaper();
   return selected === 'none' ? undefined : {
-    backgroundColor: wallpaperRaisedFill(colors.surfaceChip, mode),
+    backgroundColor: wallpaperRaisedFill(colors.surfaceChip, mode, paperAppearance),
     borderColor: colors.borderTranslucent,
     borderWidth: StyleSheet.hairlineWidth,
   };
@@ -139,36 +143,83 @@ function StartedTaskRow({ task, standalone, hostDeviceId, onOpenSession, onOpenS
   );
 }
 
-export function CompanionStartedTasks({ tasks, standalone = false, ...navigation }: TaskNavigation & {
-  tasks: readonly MobileBotStartedTask[]; standalone?: boolean;
+function OrcaDispatchLine({ tasks, orcaWorkers, hostDeviceId, messageKey, onOpenSession, onOpenOrcaWorker, onOpenSessionLink }: TaskNavigation & {
+  tasks: readonly MobileBotStartedTask[]; messageKey?: string;
+}) {
+  const { t } = useTranslation();
+  const { accountGeneration } = useAuth();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const [expanded, toggleExpanded] = useFoldableExpandedState(
+    messageKey ? `orca-dispatch:${JSON.stringify([accountGeneration, hostDeviceId, messageKey])}` : null, false,
+  );
+  const targets = resolveOrcaDispatchTargets(tasks, orcaWorkers ?? []);
+  const named = targets.flatMap(target => target.title ? [{ ...target, title: target.title }] : []);
+  const unnamed = targets.length - named.length;
+  const canExpand = named.length > ORCA_DISPATCH_NAME_LIMIT;
+  const visible = expanded ? named : named.slice(0, ORCA_DISPATCH_NAME_LIMIT);
+  const showUnnamed = unnamed > 0 && (!canExpand || expanded);
+  const buttonLabel = expanded ? t('message.botStartedTasks.orcaCollapse') : t('message.botStartedTasks.orcaMore', { count: targets.length });
+  return (
+    <View testID="companion.orcaDispatchLine" style={styles.orcaLine}>
+      <CornerDownRight color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.thin} />
+      <Text style={styles.orcaSentence}>
+        {t('message.botStartedTasks.orcaHandedTo')}{' '}
+        {visible.map(({ key, title, sessionId }, index) => {
+          const open = sessionId && (parseSessionDeepLinkUrl(sessionId) ? onOpenSessionLink
+            : (orcaWorkers?.some(worker => worker.sessionId === sessionId) ? onOpenOrcaWorker ?? onOpenSession : onOpenSession));
+          return <Text key={key}>
+            <Text style={styles.orcaWorkerName}
+              accessibilityRole={open ? 'link' : undefined}
+              accessibilityLabel={open ? t('message.botStartedTasks.open', { title }) : title}
+              onPress={open && sessionId ? () => open(sessionId) : undefined}>
+              {truncateOrcaDispatchName(title)}
+            </Text>
+            {index < visible.length - 1 && t('message.botStartedTasks.orcaSeparator')}
+          </Text>;
+        })}
+        {showUnnamed && <>{visible.length > 0 && t('message.botStartedTasks.orcaAnd')}{t('message.botStartedTasks.orcaUnnamed', { count: unnamed })}</>}
+        {canExpand && <> <Text accessibilityRole="button" accessibilityLabel={buttonLabel}
+          accessibilityState={{ expanded }} aria-expanded={expanded} onPress={toggleExpanded}>
+          {buttonLabel}{!expanded && ' ›'}
+        </Text></>}
+      </Text>
+    </View>
+  );
+}
+
+export function CompanionStartedTasks({ tasks, standalone = false, messageKey, ...navigation }: TaskNavigation & {
+  tasks: readonly MobileBotStartedTask[]; standalone?: boolean; messageKey?: string;
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   if (tasks.length === 0 || isSharedTaskPeer(navigation.hostDeviceId ?? '')) return null;
-  const rows = tasks.map(task => <StartedTaskRow key={task.sessionId} task={task} standalone={standalone} {...navigation} />);
-  if (!standalone) return <View style={styles.footerContainer} testID="companion.startedTasksFooter">{rows}</View>;
+  const legacy = tasks.filter(task => !task.orcaDispatch);
+  const workers = tasks.filter(task => task.orcaDispatch);
+  const rows = legacy.map(task => <StartedTaskRow key={task.sessionId} task={task} standalone={standalone} {...navigation} />);
+  if (!standalone) return <View style={styles.footerContainer} testID="companion.startedTasksFooter">
+    {rows}
+    {workers.length > 0 && <OrcaDispatchLine tasks={workers} messageKey={messageKey} {...navigation} />}
+  </View>;
+  if (!legacy.length) return null;
   return (
     <View style={styles.standaloneContainer} testID="companion.startedTasksCard">
       <Text style={styles.standaloneHeading}>
-        {t(tasks.some(task => task.created) ? 'message.botStartedTasks.started' : 'message.botStartedTasks.handedTo')}
+        {t(legacy.some(task => task.created) ? 'message.botStartedTasks.started' : 'message.botStartedTasks.handedTo')}
       </Text>
       <View style={styles.chipWrap}>{rows}</View>
     </View>
   );
 }
 
-/**
- * Quiet origin pill under the task header when this task was opened by another task via
- * `send_to_session` (create mode); tapping navigates straight to the exact originating session.
- */
 export function SessionOriginBanner({
   origin,
   hostDeviceId,
   onOpenSession,
 }: {
-  origin: { sessionId: string; title?: string } | null | undefined;
+  origin: { sessionId: string; title?: string; messageClientId?: string } | null | undefined;
   hostDeviceId?: string;
-  onOpenSession?: (sessionId: string) => void;
+  onOpenSession?: (sessionId: string, focusClientId?: string) => void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -198,7 +249,10 @@ export function SessionOriginBanner({
           accessibilityLabel={label}
           accessibilityRole="button"
           hitSlop={ROW_HIT_SLOP}
-          onPress={() => onOpenSession(origin.sessionId)}
+          onPress={() => {
+            if (origin.messageClientId) onOpenSession(origin.sessionId, origin.messageClientId);
+            else onOpenSession(origin.sessionId);
+          }}
           style={({ pressed }) => [styles.pill, fill, pressed && styles.pressed]}
           testID="session.originBanner"
         >
@@ -273,10 +327,12 @@ export function CompanionTaskLetterPill({
 
 export function CompanionTaskLetterOpen({
   senderSessionId,
+  senderMessageClientId,
   onOpenSession,
 }: {
   senderSessionId?: string;
-  onOpenSession?: (sessionId: string) => void;
+  senderMessageClientId?: string;
+  onOpenSession?: (sessionId: string, focusClientId?: string) => void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -288,7 +344,10 @@ export function CompanionTaskLetterOpen({
     <Pressable
       accessibilityRole="button"
       hitSlop={ROW_HIT_SLOP}
-      onPress={() => onOpenSession(senderSessionId)}
+      onPress={() => {
+        if (senderMessageClientId) onOpenSession(senderSessionId, senderMessageClientId);
+        else onOpenSession(senderSessionId);
+      }}
       style={({ pressed }) => [styles.openTaskButton, pressed && styles.pressed]}
       testID="companion.taskLetterOpen"
     >
@@ -315,6 +374,22 @@ const makeStyles = (colors: ThemeColors) =>
       gap: 6,
       minHeight: 28,
       minWidth: 0,
+    },
+    orcaLine: {
+      alignItems: 'flex-start',
+      flexDirection: 'row',
+      gap: 6,
+    },
+    orcaSentence: {
+      flex: 1,
+      minWidth: 0,
+      color: colors.textSecondary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+    },
+    orcaWorkerName: {
+      color: colors.textPrimary,
+      fontWeight: fontWeight.medium,
     },
     footerTitleCluster: {
       alignItems: 'center',

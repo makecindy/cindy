@@ -1,7 +1,7 @@
-import { TaskMenuHeading, TaskTagsPanel } from "./TaskTags";
+import { TaskTagsPanel } from "./TaskTags";
+import { SessionContextHeader } from "./SessionContextHeader";
 import { SessionActionSheetFrame } from "./SessionActionSheetFrame";
 import type { RemoteSession } from "./types";
-/** Task actions share content; Android presents them in a Compose bottom sheet. */
 import { useEffect, useState } from "react";
 import { Platform, Pressable, StyleSheet, View } from "react-native";
 import {
@@ -72,13 +72,11 @@ export function SessionActionSheet({
   inboxMode?: boolean;
   allowAiRename?: boolean;
   allowFork?: boolean;
-  /** 点菜单项:父级负责关 sheet 并串后续(删除 Alert / 重命名弹窗 / 直接执行)。 */
   onAction(action: SessionSwipeAction): void;
   onMove?(): void;
   onOpenSharing?(): void;
   sharingOnly?: boolean;
   onClose(): void;
-  /** 关闭动画完成、Modal 真正卸载后触发(兄弟 Modal 时序,同 DeviceMenuModal.onClosed)。 */
   onClosed?(): void;
   pinnedAt: string | null | undefined;
   status?: string | null;
@@ -107,7 +105,7 @@ export function SessionActionSheet({
             overlayColor={colors.sheetActionSurface}
           />
         )}
-        {session && <TaskMenuHeading session={session} />}
+        {session && !tagsExpanded && <SessionContextHeader session={session} />}
         {!tagsExpanded &&
           menu
             .filter(

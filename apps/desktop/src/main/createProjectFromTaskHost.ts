@@ -21,7 +21,6 @@ import { setLocalProjectHidden } from './sidebarSettingsStore.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 import { isIpcErrorCode } from '../shared/ipc-errors.js';
 
-/** Production wiring for the local UI entry; the native picker never crosses device-link. */
 export function createLocalProjectFromTaskHandlers(deps: {
   isSessionBusy(sessionId: string): boolean;
   chooseDirectory(): Promise<string | null>;
@@ -78,7 +77,6 @@ function resolveCurrentProjectsRoot() {
   return resolveProjectsRoot(client);
 }
 
-/** Settings page: the stored value is only ever a picker result or null (follow the suggestion). */
 export function createProjectsRootSettingsHandlers(deps: { chooseDirectory(): Promise<string | null> }) {
   const mutate = async (choose: boolean) => {
     const scope = activeOwnerScopeKey();

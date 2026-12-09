@@ -136,7 +136,6 @@ import {
 } from '@/lib/sidebarNewWindowActivation';
 
 const DEBOUNCE_MS = 250;
-// Radix also renders the search popover itself with role="dialog".
 const OTHER_DIALOG_SELECTOR = '[role="dialog"]:not([data-conversation-search-popover]),[role="alertdialog"]';
 const SEMANTIC_SEARCH_DEBOUNCE_MS = 900;
 const SEARCH_LIMIT = 24;
@@ -175,11 +174,6 @@ export function reconcileProjectSelectionWithVisibleProjects(
   return next;
 }
 
-/**
- * 排序三选项。与其它筛选选项同款:纯文字 + 选中勾,不配图标——它们只出现在筛选菜单的
- * 「排序」子菜单里(见 SearchFilterMenu),当前值已常显在父行右侧,图标不再承担区分职责。
- * (曾试过靶心/时钟系与箭头排序族图标,前者读不出排序,后者在收进子菜单后成了冗余。)
- */
 const SORT_OPTIONS: ReadonlyArray<Option<ConversationSearchSortBy>> = [
   { value: 'relevance', labelKey: 'ccAgent.search.sort.relevance' },
   { value: 'activityDesc', labelKey: 'ccAgent.search.sort.activityDesc' },
@@ -209,29 +203,19 @@ const LAST_ACTIVITY_OPTIONS: ReadonlyArray<Option<ConversationSearchLastActivity
 ];
 
 export interface UseConversationSearchParams {
-  /** 是否驱动搜索:popover 传 open,内联恒为 true。gate 掉搜索 effect 与结果重算。 */
   enabled: boolean;
   navigate: NavigateFunction;
   allKnownProjects: ProjectNodeData[];
-  /** Kept for callers; explicit local/SSH project scope uses the project node sessions. */
   allowedSessionIds?: readonly string[];
   pinnedSessions?: readonly Session[];
   pluginSources?: PluginSessionFilter;
   projectFilterRequest?: ConversationSearchScopeRequest | null;
   machineSelection?: MachineSelection;
   searchDevices?: readonly ConversationSearchDevice[];
-  /** 收到「在此项目内搜索」请求(锁定项目)时回调:popover 用它打开面板,内联用它聚焦输入。 */
   onProgrammaticOpen?: () => void;
-  /** 选中某条结果后回调(navigate 之前):popover 用它关闭面板并上报托盘。 */
   onResultChosen?: () => void;
 }
 
-/**
- * useConversationSearch —— 会话搜索状态机(query / 排序 / 筛选 / 项目锁定 / 两段防抖搜索)。
- * 从 ConversationSearchBox 抽出,供 popover 形态(rail 图标)与内联形态(展开侧栏首行)复用,
- * 保证两处搜索行为、防抖节奏、结果口径完全一致(不复制逻辑、不引入行为漂移)。
- * 排序持久化，项目范围和关键词一起在窗口内共享。
- */
 export function useConversationSearch({
   enabled,
   navigate,
@@ -248,16 +232,11 @@ export function useConversationSearch({
   const { t } = useTranslation();
   const localPlatform = window.electronAPI.platform;
   const pluginSource = useMemo(() => conversationSearchPluginSource(pluginSources), [pluginSources]);
-  // 「尚未起名」会话的显示文案。main 拿它算标题匹配与命中下标、结果行拿它渲染
-  // (两侧都过 conversationSearchTitle),所以它必须进请求 **和** effect 依赖:
-  // 切语言后要重发一次搜索,否则下标还按旧语言的串算、高亮会错位。
   const unnamedLabel = t('ccAgent.common.unnamedSession');
   const query = useSyncExternalStore(subscribeSearchDraft, getSearchDraft);
   const projectScope = useSyncExternalStore(subscribeSearchDraft, getSearchProjectScope);
   const menuMatchAll = useSyncExternalStore(subscribeSearchDraft, getSearchMatchAll);
   const matchAll = menuMatchAll || parseConversationSearchQuery(query).all;
-  // The menu controls matching without rewriting the user's input. Encode it
-  // only at the existing string-based request boundary for remote compatibility.
   const requestQuery = matchAll ? setConversationSearchAll(query.trim(), true) : query.trim();
   const [active, setActive] = useState(false);
   const resume = useCallback(() => setActive(true), []);
@@ -272,8 +251,6 @@ export function useConversationSearch({
     }
     setActive(true);
   }, [query]);
-  // 排序订阅共享偏好 store(持久化 + 跨实例同步),其余筛选每次回到默认
-  // ——取舍与「为什么不是各自 useState」见 conversationSearchPrefs 的文件头。
   const sortBy = useSyncExternalStore(subscribeSearchSortBy, getSearchSortBy);
   const [statusFilter, setStatusFilter] = useState<ConversationSearchStatusFilter>('all');
   const [agentFilter, setAgentFilter] = useState<ConversationSearchAgentFilter>('all');
@@ -404,7 +381,6 @@ export function useConversationSearch({
   const searchOrigins = usePinnedSearchOrigins({
     enabled: pinnedOnly && !!trimmed, origins: ordinaryOrigins, pinnedSessions,
   });
-  // Store refreshes rebuild arrays even when the actual search scope is unchanged.
   const localPinIds = useMemo(() => pinnedOnly
     ? pinnedSessions.filter(session => !session.deviceLinkDeviceId).map(session => session.id).sort()
     : null, [pinnedOnly, pinnedSessions]);
@@ -452,12 +428,10 @@ export function useConversationSearch({
         deviceId: requestProjectDeviceId,
       });
     }
-    onProgrammaticOpen?.(); // popover:打开面板并上报托盘;内联:聚焦输入框
+    onProgrammaticOpen?.();
     setActive(true);
     setResponse(null);
     setStatus('idle');
-    // 处理完即清零跨层请求:否则切到 rail(本组件卸载)再切回(重挂)时,本 effect 会在挂载
-    // 阶段读到 stale current,把搜索框误弹出来(PR #246 review,镜像 pendingProjectFocus 的 consume)。
     consumeConversationSearchRequest();
   }, [
     requestId,
@@ -512,8 +486,6 @@ export function useConversationSearch({
         if (keywordSettled && semanticSettled) setStatus('error');
         return;
       }
-      // Only a completed hybrid page supersedes local keyword hits. Remote
-      // hits always come from the keyword page, regardless of completion order.
       const next = mergeConversationSearchFanout(
         [
           {
@@ -534,8 +506,6 @@ export function useConversationSearch({
         SEARCH_LIMIT,
         sortBy,
       );
-      // Empty results are definitive only after every applicable stage settles.
-      // Either keyword or semantic search may still contribute a late hit.
       if (next.results.length === 0 && (!keywordSettled || !semanticSettled)) return;
       setResponse(next);
       setStatus('done');
@@ -597,35 +567,26 @@ export function useConversationSearch({
     unnamedLabel,
   ]);
 
-  /**
-   * 切换排序:写共享 store —— 立刻同步到所有挂载中的搜索实例(rail / 内联),
-   * 并落 localStorage,下次打开搜索 / 重启客户端沿用同一排序。
-   */
   const setSortBy = useCallback((next: ConversationSearchSortBy) => {
     setSearchSortBy(next);
   }, []);
 
-  /** 收起结果，保留输入和项目锁定；只有用户清空输入时才删除草稿。 */
   const dismiss = useCallback(() => {
     setActive(false);
     setResponse(null);
     setStatus('idle');
   }, []);
 
-  /** 清除项目或任务组锁定，回到全局搜索。 */
   const clearLock = useCallback(() => {
     if (lock && getSearchProjectScope() === lock) setSearchProjectScope('all');
   }, [lock]);
 
-  // A group lock is an explicit snapshot, not a synthetic project. Changing the
-  // machine scope releases it, just as leaving a locked project's machine does.
   useEffect(() => {
     if (!lockedSessionGroup || lockedSessionGroup.machineSelectionKey === machineSelectionKey) return;
     dismiss();
     clearLock();
   }, [lockedSessionGroup, machineSelectionKey, dismiss, clearLock]);
 
-  /** 筛选面板「重置」:清空各筛选;有项目锁定时回落到锁定项目。 */
   const resetFilters = useCallback(() => {
     setMatchAll(false);
     setStatusFilter('all');
@@ -646,9 +607,6 @@ export function useConversationSearch({
           remoteProjectsStore.pinSessionOrigin(remoteDeviceId, item.session.id);
         }
         const hit = hitOverride ?? null;
-        // popover 形态:onResultChosen 关闭面板并通知托盘(SidebarActionBar 减 openChildCount),
-        // 两种形态都保留 query。内联展开态不传 onResultChosen，
-        // 结果 overlay 继续显示,用户可连续点开多条结果;只有点搜索区域以外才收起(见 conversationSearchContext)。
         onResultChosen?.();
         if (options?.openInNewWindow) {
           try {
@@ -658,7 +616,6 @@ export function useConversationSearch({
               hit?.messageClientId || null,
             );
           } catch {
-            // Opening a secondary window is independent of search state; keep results intact.
           }
           return;
         }
@@ -722,10 +679,6 @@ export function useConversationSearch({
 
 export type { SearchResultTaskMenuActions };
 
-/**
- * SearchResultsBody —— 搜索结果区(空 / 加载 / 错误 / 无结果 / 结果列表)。
- * popover 与内联 overlay 共用;高度交由容器决定,`maxHeightClass` 供 popover 限高。
- */
 export function SearchResultsBody({
   trimmed,
   status,
@@ -749,16 +702,11 @@ export function SearchResultsBody({
     hit?: ConversationSearchResultItem['contentHit'],
     options?: SearchResultSelectOptions,
   ) => void;
-  /** 结果列表滚动容器的高度约束(popover 传 max-h,内联铺满时省略)。 */
   maxHeightClass?: string;
-  /** 排在会话结果之前的本地命中(伙伴 / 群聊);有命中时不显示「无结果」。 */
   leading?: React.ReactNode;
   leadingCount?: number;
-  /** 任务右键菜单动作；省略时仅保留点击导航（如独立预览 fixture）。 */
   taskMenu?: SearchResultTaskMenuActions;
-  /** 当前搜索的状态筛选；归档或恢复后立即按该口径过滤结果。 */
   statusFilter?: ConversationSearchStatusFilter;
-  /** 拖拽开始/结束通知（供 rail Popover 在拖拽期间透明化并透传落点）。 */
   onDragSessionStart?: () => void;
   onDragSessionEnd?: (droppedInWindow: boolean) => void;
 }) {
@@ -985,21 +933,12 @@ export interface ConversationSearchBoxProps {
   projectFilterRequest?: ConversationSearchScopeRequest | null;
   machineSelection?: MachineSelection;
   searchDevices?: readonly ConversationSearchDevice[];
-  /** icon variant 触发钮 className 覆盖——rail 用 SIDEBAR_RAIL_ICON_BUTTON_CLASS。 */
   triggerClassName?: string;
-  /** Popover open 态变化上报(供 SidebarActionBar 的 openChildCount 守卫;含程序化打开)。 */
   onOpenChange?: (open: boolean) => void;
-  /** 挂载即打开:rail 从「更多」打开未勾选的搜索时,图标随打开一起出现。 */
   defaultOpen?: boolean;
-  /** 搜索结果行的任务右键菜单动作（与侧栏任务右键一致）。 */
   taskMenu?: SearchResultTaskMenuActions;
 }
 
-/**
- * ConversationSearchBox —— rail(收窄)态的纯图标搜索钮 + Radix Popover 面板。
- * 展开侧栏改用内联搜索(SidebarInlineSearch),不再走本组件;这里只保留 rail 图标形态。
- * 搜索状态与结果渲染复用 useConversationSearch / SearchResultsBody。
- */
 export function ConversationSearchBox({
   navigate,
   allKnownProjects,
@@ -1019,18 +958,15 @@ export function ConversationSearchBox({
   const [open, setOpen] = useState(defaultOpen);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // search.dismiss 在 search 声明后才拿得到,但 handleResultChosen 需先于 search 定义(要作为
-  // 回调传入)——用 ref 转发,规避声明顺序的循环依赖。
   const searchDismissRef = useRef<() => void>(() => {});
 
   const handleProgrammaticOpen = useCallback(() => {
     setOpen(true);
-    onOpenChange?.(true); // 程序化打开:Radix 受控 open 不触发 onOpenChange,手动上报
+    onOpenChange?.(true);
   }, [onOpenChange]);
   const handleResultChosen = useCallback(() => {
     setOpen(false);
     onOpenChange?.(false);
-    // 程序化关闭也收起结果，保留草稿供下次打开继续搜索。
     searchDismissRef.current();
   }, [onOpenChange]);
 
@@ -1118,7 +1054,6 @@ export function ConversationSearchBox({
   const handleOpenChange = useCallback(
     (next: boolean) => {
       setOpen(next);
-      // Passive closes keep a project-menu lock; the global search trigger clears it explicitly.
       if (next) search.resume();
       else search.dismiss();
       onOpenChange?.(next);
@@ -1289,7 +1224,6 @@ export function ConversationSearchBox({
   );
 }
 
-/** Replace the magnifier while the pinned filter is active. The whole token clears it. */
 export function PinnedSearchChip({ onRemove }: { onRemove: () => void }) {
   const { t } = useTranslation();
   const label = t('ccAgent.search.filter.removePinned');
@@ -1308,13 +1242,6 @@ export function PinnedSearchChip({ onRemove }: { onRemove: () => void }) {
   );
 }
 
-/**
- * SearchFilterMenu —— 搜索框旁**唯一**的选项钮:排序 + 各项筛选都收在这一个菜单里。
- * 排序曾是搜索框内并排的第二颗钮,已收进本菜单首行子菜单(2026-07 用户拍板):
- * 搜索框里只留一颗钮更干净,排序也不必在收起态用图标自证身份。
- * 排序**不计入** activeCount(它不收窄结果集,不该点亮「有筛选」红点);当前排序值
- * 常显在首行右侧,不用展开子菜单就能看到——这也是排序选项不需要图标的原因。
- */
 export function SearchFilterMenu({
   matchAll = false,
   onMatchAllChange,
@@ -1355,9 +1282,7 @@ export function SearchFilterMenu({
   onProjectsChange: (value: ProjectSelection) => void;
   onSortChange: (value: ConversationSearchSortBy) => void;
   onReset: () => void;
-  /** 内嵌在搜索框内的紧凑形态:纯图标钮,无边框 / 标签,激活时右上角红点。 */
   compact?: boolean;
-  /** 下拉开合上报(内联搜索框据此在菜单打开时保持展开态,不因失焦而收起)。 */
   onOpenChange?: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -1399,8 +1324,6 @@ export function SearchFilterMenu({
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          // 排序也收在本菜单里,故 filterAria 文案本身多了 {{sort}} 段:整句由各语言自己
-          // 决定语序与标点,不在代码里拼接多段译文(PR #963 review)。
           aria-label={t('ccAgent.search.filterAria', {
             sort: sortValue,
             status: statusValue,
@@ -1457,7 +1380,6 @@ export function SearchFilterMenu({
           )}
         </div>
 
-        {/* 排序放首行:先定「怎么排」,再谈「留哪些」;它总有值,也不参与 activeCount。 */}
         <MenuSubRow label={t('ccAgent.sidebar.filterSortByHeading')} value={sortValue}>
           {SORT_OPTIONS.map((option) => (
             <SelectMenuItem
@@ -1730,8 +1652,6 @@ function SearchResultRow({
     });
 
   const unnamedLabel = t('ccAgent.common.unnamedSession');
-  // 与 main 的匹配串同源:未起名会话在结果行里也不能露出英文哨兵,且 titleMatchIndices
-  // 就是按这个串算出来的,换成原始 title 会让高亮下标错位。重命名后关闭旧高亮下标。
   const page = item.session.source === 'plugin-page';
   const displayTitle = page ? resolvedSession.title : conversationSearchTitle(resolvedSession.title, unnamedLabel);
   const titleMatchIndices =
@@ -1815,7 +1735,6 @@ function SearchResultRow({
   const handleContextMenu = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
       if (isEditing) {
-        // 重命名输入框上的右键交给系统的可编辑菜单(剪切/复制/粘贴),只拦截冒泡。
         event.stopPropagation();
         return;
       }
@@ -2147,7 +2066,6 @@ function searchSourceLabel(
 }
 
 function renderSnippet(snippet: string | null | undefined, query: string): React.ReactNode | null {
-  // 侧栏 snippet 是原文切片，不是 buildSnippetFromContent 哨兵协议。不要传 protocol:true。
   const parts = parseSnippetMarkup(snippet);
   if (!parts) return null;
   return parts.map((part, index) => {
@@ -2200,7 +2118,6 @@ const SEARCH_TOOL_BUTTON_CLASS = cn(
   'transition-colors hover:bg-[var(--cmd-palette-item-hover)] hover:text-[var(--text-primary)]',
 );
 
-/** 紧凑形态:内嵌搜索框内的纯图标钮,无边框 / 无底色,hover 才起底(见 SidebarInlineSearch)。 */
 const SEARCH_TOOL_ICON_CLASS = cn(
   'flex size-6 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)]',
   'transition-colors hover:bg-sidebar-item-hover hover:text-[var(--text-primary)]',

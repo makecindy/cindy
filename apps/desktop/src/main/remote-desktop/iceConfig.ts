@@ -4,6 +4,7 @@ import {
   resolveDesktopIceServers,
   resolveDesktopVideoIceConfig,
   remoteDesktopVideoIcePath,
+  type DesktopIceConfigDiagnostic,
 } from '@cindy/device-link';
 import { deviceLinkApiFetch } from '../device-link/deviceLinkApi.desktop.js';
 
@@ -19,8 +20,17 @@ export function loadDesktopIceServers() {
   return resolveDesktopIceServers(() => fetchIceConfig(REMOTE_DESKTOP_ICE_CONFIG_PATH));
 }
 
-export function loadDesktopVideoIceConfig(peerDeviceId?: string) {
-  return resolveDesktopVideoIceConfig(() =>
-    fetchIceConfig(peerDeviceId ? remoteDesktopVideoIcePath(peerDeviceId) : REMOTE_DESKTOP_ICE_CONFIG_PATH),
+export function loadDesktopVideoIceConfig(
+  peerDeviceId?: string,
+  diagnostic?: (result: DesktopIceConfigDiagnostic) => void,
+) {
+  return resolveDesktopVideoIceConfig(
+    () =>
+      fetchIceConfig(
+        peerDeviceId
+          ? remoteDesktopVideoIcePath(peerDeviceId)
+          : REMOTE_DESKTOP_ICE_CONFIG_PATH,
+      ),
+    diagnostic,
   );
 }

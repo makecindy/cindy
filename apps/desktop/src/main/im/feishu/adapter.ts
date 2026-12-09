@@ -1,3 +1,4 @@
+import { persistChannelDeliveryFailure } from '../messagePersistence';
 import fs from 'node:fs';
 import { app } from 'electron';
 import { createLogger } from '../../logger';
@@ -8,10 +9,6 @@ import { feishuText, ui } from './uiText';
 import { feishuWorkingDirectory } from './workingDirectory';
 import { buildFeishuAdapterCore, type FeishuAdapterOptions, type FeishuAdapterPorts } from './adapterCore';
 
-/**
- * 每条入站消息的 `[渠道说明]` 末尾点一句本轮可用的渠道工具 —— Agent 不知道自己在飞书里、
- * 每次摸瞎试工具是 2026-10-16 Chris 点名的痛点。个人 bot 与伙伴自有连接同一句。
- */
 export function feishuToolsHint(service: 'feishu' | 'lark'): string {
   const platform = service === 'lark' ? 'Lark' : '飞书';
   return `本轮可直接用 cindy_feishu_bot 工具操作${platform} Open API(send_text / send_markdown / send_file 发到本对话或回复某条消息, set_reaction 表情, get_chat 群信息与成员, get_message 读消息, pin_message 置顶, call_api 任意接口), 默认目标就是本条所在对话。`;
@@ -28,6 +25,7 @@ export const desktopFeishuAdapterPorts: FeishuAdapterPorts = {
   ui,
   channelToolsHint: feishuToolsHint,
   log: createLogger('im:feishu-adapter'),
+  reportDeliveryFailure: (sessionId, text) => persistChannelDeliveryFailure(sessionId, text),
   contextFailureDetail: error => error,
 };
 

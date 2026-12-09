@@ -1,21 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：`useStopOrcaCollab().requestStop`（普通 Lead 路由的「结束协同」入口，
- *   CCAgentSessionView 在该路由上不传 orcaMode，navigateOnSuccess 落到默认值 true）；
- *   用户已离开 Lead 时断言 HashRouter 的当前页面不被改写；仍停在该 Lead 的地址上（旧协同
- *   路由 /cc-agent/orca/<lead>）时断言仍回到普通 Lead 路由，跟转判断两侧的改坏都会被发现。
- * - Bug／规则依据：结束协同要等 Worker worktree 回收（实测数秒到数十秒，未提交文件越多越久），
- *   期间用户点「新建」、切到其他任务、打开同一任务的文件页或删除 Lead，请求完成后页面仍被 replace 回 Lead。
- * - 现有覆盖缺口：此前没有任何测试覆盖结束协同完成后的跳转；相邻的
- *   useSessionLifecycleActions.test.tsx 测的是另一个 hook，且 mock 掉了 useNavigate 与
- *   sessionsStore（形状不同），并入会让两边互相牵制，故单独成文件。
- *   原有用例未覆盖等待期间打开同一任务文件页的情况，无法发现复用删除/归档路由判据导致的误跳转。
- * - 最小失败输入：disableOrca 挂起 → 路由切到其他页面（含同一任务的文件页）→ disableOrca 完成；以及停在
- *   /cc-agent/orca/<lead> → disableOrca 完成（判断恒为 false 时失败）。注意当前 /cc-agent/orca/:id
- *   只是兼容转发页，CCAgentSessionView 不会停在该地址，这条守的是 hook 自身的跳转约定。
- * - tier：unit（jsdom + 真实 HashRouter，其余依赖进程内 fake）。
- */
 
 import { transferableAbortController } from 'node:util';
 import { act, cleanup, render } from '@testing-library/react';
@@ -57,8 +40,6 @@ import { useStopOrcaCollab, type StopOrcaCollabApi } from '../useStopOrcaCollab'
 const LEAD_ID = 'lead-1';
 const routers: Array<ReturnType<typeof createHashRouter>> = [];
 
-// React Router 的 Node 原生 Request 要求原生 AbortSignal（新版 Node 下 jsdom 的不满足），
-// 与 sessionEntryLocationCommits.test.tsx 同一处理。
 const nativeAbortController = transferableAbortController();
 
 beforeEach(() => {
@@ -78,7 +59,6 @@ afterEach(() => {
 function renderLeadRoute() {
   const api: { current: StopOrcaCollabApi | null } = { current: null };
   function LeadRouteProbe() {
-    // 与 CCAgentSessionView 普通路由一致：不显式传 navigateOnSuccess。
     api.current = useStopOrcaCollab({ leadSessionId: LEAD_ID });
     return null;
   }

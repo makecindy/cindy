@@ -1,19 +1,3 @@
-/**
- * useFileContent — fetches one file's contents via main IPC.
- *
- * Three terminal states for a (workdir, relPath) pair:
- *   - { kind: 'text', content, truncated, size, mtimeMs }    — readable text
- *   - { kind: 'binary', stat }                                — render placeholder
- *   - { kind: 'error', message }                              — generic failure
- *
- * Cache 策略 (lib/fileContentCache.ts):
- *   - 模块级 LRU, 按 (workdir, relPath) key, 命中即同步 setState 不发 IPC。
- *   - chokidar 'change'/'unlink' 事件 → 主动 invalidate, 保证下次切回时拿
- *     磁盘最新; refresh() 也会 invalidate (用户保存后让 onSaved 回调显式刷)。
- *   - 容量: 8 条 / 16 MiB, 防止用户在 50+ 文件之间切换时 heap 阶梯式涨。
- *   - binary / error / loading 不入 cache。
- */
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { createLogger } from '@/lib/logger';
@@ -63,12 +47,8 @@ export type FileContent =
       resolvedPath?: string;
     }
   | { kind: 'binary'; stat: FileStat }
-  /** 远程文本文件超出传输上限(device-link 帧限预判):渲染"文件过大"占位卡。 */
   | { kind: 'oversize'; stat: FileStat }
-  /** 大文件取回进行中(SSH 分片 / device OSS):渲染进度。 */
   | PreviewTransfer
-  /** 大文件已取回到本地缓存:占位卡 + 「在系统中打开」(cachePath 是本地文件)。
-   *  stale = 实时取回失败后回落的历史副本(可能不是远端最新版),UI 需标注。 */
   | { kind: 'cached'; stat: FileStat; cachePath: string; stale?: boolean; progress?: PreviewTransfer }
   | { kind: 'error'; message: string }
   | { kind: 'loading' }
@@ -76,16 +56,8 @@ export type FileContent =
 
 export interface UseFileContentReturn {
   content: FileContent;
-  /** A retained editor may autosave again after its visible copy is verified. */
   autosaveReady: boolean;
-  /** Force a refetch of the current (workdir, relPath). Used after save. */
   refresh: (options?: { preserveEditor?: boolean }) => void;
-  /**
-   * 用调用方已经握有的 fresh content 同步把 cache + state 推到 text 分支,
-   * 不发 IPC、不进 loading 中间态。专为 save-after 场景:editor 里的 next
-   * 内容已经写到磁盘,根本没必要再读回来 —— 走 refresh() 会因为先 invalidate
-   * cache 再 effect 重跑命中 miss、setState({ kind: 'loading' }) 闪一帧空白。
-   */
   setLocal: (data: {
     content: string;
     size: number;
@@ -134,11 +106,6 @@ export function getVisibleFileContentState(
   return { kind: 'loading' };
 }
 
-/**
- * @param remoteHostId 非空 = SSH remote 会话:readFile/stat 经 main 路由到远端
- *   file-service。cache key 不区分 remote(workdir 是远端绝对路径,与本地路径
- *   天然不撞);remote 下无 chokidar 事件,cache 失效靠 refresh()/setLocal()。
- */
 export function useFileContent(
   workdir: string,
   relPath: string | null,
@@ -153,14 +120,10 @@ export function useFileContent(
   });
   const stateRef = useRef(state);
   stateRef.current = state;
-  // refresh 计数器:bump 一次触发下面 effect 重跑(包含 IPC 重读)。
   const [refreshTick, setRefreshTick] = useState(0);
   const readEpoch = useRef(0);
   const [awaitingVerification, setAwaitingVerification] = useState(false);
 
-  // 内容缓存的作用域键:远程会话必须把传输端点编进 key——不同 SSH 主机 /
-  // 被控设备可能暴露相同绝对路径 workdir,仅按 workdir|relPath 会串缓存
-  // (A 机的内容渲染成 B 机的文件,保存时反向覆写)。本地会话保持裸 workdir。
   const contentCacheScope = fileContentScope(workdir, remoteHostId, deviceId);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
@@ -174,7 +137,6 @@ export function useFileContent(
   } | null>(null);
 
   useEffect(() => {
-    // A return visit to the same path can overlap a download from the previous visit.
     readQueue.current = visible && relPath ? { relPath, running: false, pending: false } : null;
     return () => {
       readQueue.current = null;
@@ -227,7 +189,6 @@ export function useFileContent(
     if (!visible) {
       setAwaitingVerification(true);
       preserveViewOnRead.current = true;
-      // A read-only external file may not have a tree watcher of its own.
       if (relPath && !hasFileTreeWatcher(workdir, remoteHostId, deviceId)) invalidateCachedFile(contentCacheScope, relPath);
       return;
     }
@@ -238,9 +199,6 @@ export function useFileContent(
       setState({ workdir, relPath: null, content: { kind: 'empty' } });
       return;
     }
-    // Cache 命中 → 同步 setState, 不进入 loading 中间态, 不发 IPC。
-    // 切 tab 来回点的"瞬切"体验全靠这条; refresh()/chokidar evict 后会回退
-    // 到 miss 路径, 触发真 IPC 拿最新。
     const cached = getCachedFileContent(contentCacheScope, relPath);
     if (cached) {
       setState({ workdir, relPath, content: cached });
@@ -248,8 +206,6 @@ export function useFileContent(
       return;
     }
 
-    // Keep the editor mounted when refreshing an already displayed document.
-    // The same silent path as watcher edits preserves its draft and selection.
     const previous = stateRef.current;
     const resumingFile = resumeInPlace && previous.workdir === workdir && previous.relPath === relPath;
     if (resumingFile && previous.content.kind === 'text' && silentRead.current) {
@@ -259,15 +215,12 @@ export function useFileContent(
 
     let cancelled = false;
     const stale = () => cancelled || epoch !== readEpoch.current;
-    // Recheck the file without replacing a paused player and losing its playhead.
     const retainedVideo = resumingFile && isVideoPath(relPath)
       && (previous.content.kind === 'binary' || previous.content.kind === 'cached') ? previous.content : null;
     if (!retainedVideo) setState({ workdir, relPath, content: { kind: 'loading' } });
 
     void (async () => {
       try {
-        // 大文件取回(>2MiB inline 上限):进度态 → 本地缓存 → cached 卡;
-        // 失败回落 fallback(SSH=截断文本仍可看,device=oversize 占位)。
         const startBigFetch = async (
           size: number,
           mtimeMs: number,
@@ -285,7 +238,6 @@ export function useFileContent(
         if (stale()) return;
         if (result.ok) {
           if (result.data.truncated && (remoteHostId || deviceId)) {
-            // 远程截断文本:自动取回完整文件(本地会话维持原截断视图,不取)。
             await startBigFetch(result.data.size, result.data.mtimeMs, {
               kind: 'text',
               content: result.data.content,
@@ -306,8 +258,6 @@ export function useFileContent(
             resolvedPath: result.data.resolvedPath,
           });
           if (remoteHostId || deviceId) {
-            // 远程小文件写穿磁盘缓存(fire-and-forget):断线兜底对大小文件
-            // 语义一致——大文件靠取回缓存,小文件靠这里。
             void window.electronAPI.fileBrowser.cachePut({
               workdir,
               relPath,
@@ -335,7 +285,6 @@ export function useFileContent(
           return;
         }
         if (result.code === 'OVERSIZE' && result.stat) {
-          // 超帧限的大文件:走取回管线;失败回落"文件过大"占位卡。
           await startBigFetch(result.stat.size, result.stat.mtimeMs, {
             kind: 'oversize',
             stat: result.stat,
@@ -343,13 +292,10 @@ export function useFileContent(
           return;
         }
         if (result.code === 'BINARY_FILE') {
-          // Need stat for the placeholder card (size + mtime).
           try {
             const stat = await fileBrowserApiFor(deviceId).stat({ workdir, relPath, remoteHostId });
             if (stale()) return;
             if (remoteHostId || deviceId) {
-              // 远程二进制(图片/视频/任意文件):走取回管线,缓存副本可预览
-              // (图片/PDF/视频)或占位卡本地打开;失败回落远程占位。
               await startBigFetch(stat.size, stat.mtimeMs, { kind: 'binary', stat });
               return;
             }
@@ -371,8 +317,6 @@ export function useFileContent(
       } catch (err) {
         log.warn('readFile threw', err);
         if (stale()) return;
-        // 远程读失败(断线等):尝试用本地历史缓存副本兜底展示(main 侧按路径
-        // 身份前缀捞最近副本;size/mtime 传 0,identity 校验由 stale 分支跳过)。
         if (remoteHostId || deviceId) {
           try {
             const res = await window.electronAPI.fileBrowser.fetchRemote({
@@ -391,14 +335,12 @@ export function useFileContent(
                   kind: 'cached',
                   stat: { relPath, type: 'file', size: 0, mtimeMs: 0 },
                   cachePath: res.cachePath,
-                  // 断线兜底捞的历史副本,一律按 stale 标注
                   stale: true,
                 },
               });
               return;
             }
           } catch {
-            // 兜底失败 → 落原错误态
           }
         }
         if (!stale()) setState({ workdir, relPath, content: { kind: 'error', message: String(err) } });
@@ -410,20 +352,8 @@ export function useFileContent(
     };
   }, [workdir, relPath, remoteHostId, deviceId, contentCacheScope, refreshTick, visible, fetchRemotePreview]);
 
-  // chokidar push events → cache evict + 当前文件静默重读。
-  //   - 任何文件被改 / 被删 都要 invalidate 该 entry, 否则下次切回时仍然看到
-  //     stale 内容 (跟 useFileTree 同样的设计教训, listener 全程一根)。
-  //   - 改动的恰好是当前打开的文件 → 后台直接重读, 拿到结果再 setState 推新
-  //     内容。**不进 loading 中间态**, 否则用户视觉上会闪一帧空白(VSCode 标准
-  //     体验是"agent 改完文件, 预览区无感更新")。
-  //   - 原子替换写入在 macOS 上可能表现为 delete + create, 所以 add 也要按
-  //     当前文件内容变更处理。
-  //   - 删除/目录变化也失效后代；已显示的正文在重读失败时保留，保存仍校验目标。
   useEffect(() => {
     if (!workdir) return;
-    // 三路事件同形:本地 / SSH(main 桥接 daemon 帧)走 fileBrowser.onEvent,
-    // device-link 走 onRemotePush 过滤 —— transport 统一,按 workdir 过滤后
-    // 逻辑与本地完全一致。
     let disposed = false;
     const reread = async (queue: FileReadQueue) => {
       if (queue.running) return;
@@ -466,8 +396,6 @@ export function useFileContent(
               continue;
             }
 
-            // An event can supersede an unfinished load. Keep an open text
-            // editor and its draft intact if the replacement cannot be read as text.
             if (displayed.kind === 'loading' || (displayed.kind !== 'text' && result.ok && result.data.truncated)) {
               setRefreshTick(t => t + 1);
             }
@@ -501,8 +429,6 @@ export function useFileContent(
       }
       const current = readQueue.current?.relPath;
       if (current && [...changedPaths].some(p => p === '' || current === p || current.startsWith(`${p}/`))) {
-        // Invalidate in-flight reads synchronously; an A response must not
-        // repopulate the cache after the directory has changed to B.
         scheduleRead();
       }
     };
@@ -513,9 +439,6 @@ export function useFileContent(
     return () => { disposed = true; silentRead.current = null; off(); offAlias(); };
   }, [workdir, remoteHostId, deviceId, contentCacheScope, fetchRemotePreview]);
 
-  // workdir 切换 → 旧 workdir 的 entry 一次性扔掉, 防长期累积。
-  // 注意 cleanup 才扔: 当前 workdir 可能和上一渲染相等(Strict Mode 双调用),
-  // 仅在 effect 真正卸载 (workdir 变了 / 组件 unmount) 时清, 不会误伤。
   useEffect(() => {
     if (!workdir) return;
     return () => {
@@ -527,8 +450,6 @@ export function useFileContent(
     if (!relPath) return;
     invalidateCachedFile(contentCacheScope, relPath);
     if (options?.preserveEditor) {
-      // A window can miss writes while unfocused. Recheck the open editor
-      // through the same queue as watch events, even if it stayed visible.
       const displayed = getVisibleFileContentState(stateRef.current, workdir, relPath);
       if (displayed.kind === 'text' && visibleRef.current && lastReadScope.current === contentCacheScope && silentRead.current) {
         silentRead.current();
@@ -539,8 +460,6 @@ export function useFileContent(
     setAwaitingVerification(true);
     readEpoch.current++;
     setRefreshTick((t) => t + 1);
-    // contentCacheScope 必须进 deps:同 workdir 跨端点切换时闭包若滞留旧
-    // scope,invalidate/写入会落进别的端点的缓存桶(串内容 + 反向覆写)。
   }, [contentCacheScope, workdir, relPath]);
 
   const setLocal = useCallback(
@@ -574,7 +493,6 @@ export function useFileContent(
   let content = getVisibleFileContentState(state, workdir, relPath);
   if (visible && transfer?.scope === contentCacheScope && transfer.relPath === relPath
       && transfer.progress.requestId === transferObserver.current?.requestId) {
-    // Keep the last complete copy playable while its replacement is in flight.
     content = content.kind === 'cached' ? { ...content, progress: transfer.progress } : transfer.progress;
   }
   return {

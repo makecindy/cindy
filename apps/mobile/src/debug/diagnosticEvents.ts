@@ -1,6 +1,5 @@
 import { isSyncErrorCode } from "./syncErrorCode";
 
-/** Persist only known event names and bounded numbers/enums, never arbitrary log arguments. */
 export type DiagnosticEvent = {
   at: number;
   event: string;
@@ -41,9 +40,7 @@ const numericKeys = [
   "count",
 ];
 const phases = ["subscription", "history", "pending", "projection", "goal"];
-/** Where a JS error surfaced: a React render (caught by the root boundary) or an uncaught callback. */
 export const JS_ERROR_KINDS = ["render", "uncaught"] as const;
-/** Error class names only; anything else is recorded as "other". Messages are never kept. */
 export const JS_ERROR_NAMES = [
   "Error",
   "TypeError",
@@ -56,7 +53,6 @@ export const JS_ERROR_NAMES = [
   "Invariant Violation",
   "other",
 ] as const;
-/** Bundle positions of the top stack frames; they need the release's source map to mean anything. */
 export const JS_ERROR_FRAME_KEYS = [
   "line1",
   "column1",
@@ -95,7 +91,6 @@ export function projectDiagnostic(
   );
   if (!event) return null;
   const fields: DiagnosticEvent["fields"] = {};
-  // Do not serialize errors, stack traces, identifiers, endpoints, or even unknown nested fields.
   if (event === "recovery phase" || event === "js stall") {
     const data = args[1];
     if (data && typeof data === "object") {
@@ -117,8 +112,6 @@ export function projectDiagnostic(
       }
     }
   }
-  // A JS error keeps its class name and bundle positions only: the message and the stack text can
-  // carry user content, so neither is ever read here.
   if (event === "js error") {
     const data = args[1];
     if (data && typeof data === "object") {
@@ -131,7 +124,6 @@ export function projectDiagnostic(
         if (boundedNumber(record[key])) fields[key] = record[key];
     }
   }
-  // Extract only client-generated timing fields. Never retain the original interpolated message.
   if (event === "device-link online" || event === "network probe timed out") {
     const match = /elapsedMs=(\d+(?:\.\d+)?)/.exec(message);
     if (match && boundedNumber(Number(match[1])))
@@ -140,7 +132,6 @@ export function projectDiagnostic(
   return { at, event, fields };
 }
 
-/** Re-project saved input too: an older/corrupt file must not bypass today's recording boundary. */
 export function restoreDiagnosticEvents(value: unknown): DiagnosticEvent[] {
   if (!Array.isArray(value)) return [];
   return value.slice(-MAX_DIAGNOSTIC_EVENTS).flatMap((row: unknown) => {
@@ -157,7 +148,6 @@ export function restoreDiagnosticEvents(value: unknown): DiagnosticEvent[] {
       record.at,
     );
     if (!projected) return [];
-    // The saved timing is separate from its canonical event label.
     if (
       (projected.event === "device-link online" ||
         projected.event === "network probe timed out") &&

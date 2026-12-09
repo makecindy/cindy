@@ -1,20 +1,3 @@
-/**
- * SshAccessSetting —— 「这台电脑」卡片里的「允许我的其他设备通过 SSH 连接这台电脑」(SSH 访问的被控端,
- * spec 决定 5,2026-11-26)。只在主开关打开时由 MyDevicesPanel 的 selfSettings 槽渲染;不支持的电脑
- * (Windows、托管云实例)读到 supported=false 时整块不显示。
- *
- *  - 开关只存用户的选择,「恢复默认」删除它(云主机默认开,其它电脑默认关);
- *  - 打开后「可以 SSH 的设备」列表默认收起,点击标题展开查看与管理设备及手动添加的公钥(新增公钥后自动展开)。
- *    设备行「移除」= 撤销那台设备的远程访问(确认框写明远程控制一起收回);手动公钥直接移除;「添加公钥」粘贴一行
- *    ed25519 公钥;「断开全部 SSH 会话」确认后报告结果;
- *  - 对方连不上时给出指引:macOS 去「系统设置 → 通用 → 共享 → 远程登录」(从不替用户打开),Linux 给出
- *    可复制的安装命令(从不执行 sudo)。
- *
- * 多句文案由各语言的整句字符串负责句间空格和标点(中文、日文句间不加空格),这里不拼接两句译文。
- *
- * 状态由主进程持有(ssh-access/sshAccessTargetCore.ts),这里只读和发操作;变化通知合并成一次重读,
- * 在途读取期间最多记一笔待读(engineering-conventions §8.6)。
- */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronRight, Copy, X } from 'lucide-react';
@@ -41,19 +24,12 @@ import {
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { remoteControlSettings } from './RemoteControlSection.settings-search';
 
-/** Debian / Ubuntu (Cindy's cloud images); other distributions get a sentence instead. */
 export const SSHD_INSTALL_COMMAND = 'sudo apt install -y openssh-server && sudo systemctl enable --now ssh';
-/** Add-key refusals with their own sentence in the dialog (and SSH_ACCESS_KEY_LIMIT, which names the limit). */
 const ADD_KEY_ERRORS = new Set(['INVALID_PARAMS', 'ALREADY_EXISTS', 'PRECONDITION_FAILED']);
-/** A result toast with a second sentence stays up long enough to read it. */
 const LONG_RESULT_TOAST_MS = 5000;
 
 type Translate = (key: string, values?: Record<string, unknown>) => string;
 
-/**
- * The alias this computer's other devices give it (`cindy-<slug>`, else a device id prefix): their hosts follow this
- * computer's current name (sshAccessController.ts). Only a name another of their hosts already uses gives them another.
- */
 function usualAlias(name: string | undefined, deviceId: string | undefined): string | null {
   const slug = deviceAliasSlug(name ?? '');
   if (slug) return `cindy-${slug}`;
@@ -75,7 +51,6 @@ function formatWhen(ms: number, t: Translate): string {
     : date.toLocaleDateString(appI18n.language, { month: 'short', day: 'numeric' });
 }
 
-/** macOS System Settings → General → Sharing, scrolled to Remote Login (allowlisted by `shell:open-external`). */
 export const MAC_REMOTE_LOGIN_SETTINGS_URL = 'x-apple.systempreferences:com.apple.preferences.sharing?Services_RemoteLogin';
 
 async function copyText(text: string, t: (key: string) => string): Promise<void> {
@@ -87,19 +62,11 @@ async function copyText(text: string, t: (key: string) => string): Promise<void>
   }
 }
 
-/** After 「断开全部 SSH 会话」: how many ended, or a warning where this computer cannot end them (running as root). */
 function showAllSessionsEnded(cleanup: SshAccessSessionCleanup, t: Translate): void {
   if (!cleanup.supported) toast.warning(t('settings.remoteControl.sshAccess.sessionsUnsupported'));
   else toast.success(t('settings.remoteControl.sshAccess.sessionsEnded', { count: cleanup.terminated }));
 }
 
-/**
- * After a device's access was revoked: what became of its SSH sessions. Ending one device's sessions needs each
- * session's key, which only Linux gives, and never as root (sessionTerminator.ts); where that is not possible
- * (`supported: false`, the same capability as `endsDeviceSessions`) they stay open, as the confirmation said.
- * Sessions whose key could not be identified are left running: a warning that names the way to end them.
- * Nothing ended and nothing left running is the plain result, without a count of zero.
- */
 function showDeviceRemoved(name: string, sessions: SshAccessSessionCleanup | null, t: Translate): void {
   if (sessions && !sessions.supported) {
     toast.success(t('settings.remoteControl.sshAccess.deviceRemovedSessionsKept', { name }), { duration: LONG_RESULT_TOAST_MS });
@@ -275,10 +242,8 @@ function AddKeyDialog({ open, onOpenChange, onAdd }: {
 }
 
 export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
-  /** This computer's name in the device list, for the alias its other devices usually use. */
   selfName?: string;
   selfDeviceId?: string;
-  /** Names from the device list, for device rows this computer never saw a name for. */
   deviceNames?: ReadonlyMap<string, string>;
 }) {
   const { t } = useTranslation();
@@ -293,8 +258,6 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
   const busyRef = useRef(false);
   const mounted = useRef(true);
 
-  // The bridge is looked up here rather than used as a dependency, so a bridge whose identity changes per access
-  // cannot turn every render into another read.
   useEffect(() => {
     mounted.current = true;
     const api = window.electronAPI?.sshAccess;
@@ -317,7 +280,6 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
     return () => { mounted.current = false; off(); };
   }, []);
 
-  /** One operation at a time; the returned state replaces the shown one. `failure` names what did not happen. */
   const run = useCallback(async <T,>(
     operation: () => Promise<T>,
     apply: (result: T) => SshAccessLocalState,
@@ -345,8 +307,6 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
   const rows = state.devices.length + state.manualKeys.length;
   const deviceName = (row: SshAccessDeviceRow) => row.deviceName ?? deviceNames?.get(row.deviceId)
     ?? t('settings.remoteControl.sshAccess.unknownDevice');
-  // Whether revoking a device also ends its sessions here (Linux, Cindy not running as root), from the same capability
-  // that decides the result toast (sessionTerminator.ts); the confirmation never promises more than that.
   const endsDeviceSessions = state.endsDeviceSessions;
   const toggleFailed = t('settings.remoteControl.sshAccess.toggleFailed');
 
@@ -463,7 +423,6 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
           {alias && state.enabled && !state.blocked && (
             <div className="flex items-center gap-1.5">
               <p className="min-w-0 text-12 text-[var(--text-secondary)]">
-                {/* The string places the command, with or without a space after its colon. */}
                 <Trans
                   i18nKey="settings.remoteControl.sshAccess.aliasIntro"
                   values={{ command: `ssh ${alias}` }}
@@ -577,7 +536,6 @@ export function SshAccessSetting({ selfName, selfDeviceId, deviceNames }: {
             : 'settings.remoteControl.sshAccess.removeDeviceConfirm.bodyKeepsSessions',
           { name: removeTarget ? deviceName(removeTarget) : '' },
         )}
-        // The same revocation as 「撤销访问权限」 on the device card, so the same button.
         confirmText={t('settings.remoteControl.revokeConfirm.confirm')}
         confirmVariant="destructive"
         loading={busy && removeTarget !== null}

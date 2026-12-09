@@ -37,7 +37,6 @@ export function builtinChoiceMeta(provider: ProviderView, hasOfficialApiPreset: 
   if (isWizardApiKeyChoice(provider)) return 'wizard.metaApiKey';
   return hasOfficialApiPreset ? 'wizard.metaOAuthOrApi' : 'wizard.metaOAuth';
 }
-/** The catalog and name search describe the same setup route. */
 export function presetChoiceMeta(preset: ProviderPreset): Pick<ProviderSearchResult, 'metaKey' | 'metaValues'> {
   if (isMimoTokenPlanPreset(preset)) {
     return { metaKey: 'models.subscriptionProduct', metaValues: { product: 'MiMo Token Plan' } };

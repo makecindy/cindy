@@ -98,8 +98,6 @@ it('adds auxiliary usage only to its real non-deleted task, including receipt-on
   expect(result.tasks.some(task => task.sessionId === 'unused')).toBe(true);
 });
 
-// DB tier: the routing reader must feed each day to the profile. Two days of
-// usage on one task used to collapse into the most recent day and its weight.
 it('builds the Auto profile with the original days and volume of an ongoing task', async () => {
   const earlier = new Date(2026, 9, 19, 12).getTime();
   const later = new Date(2026, 9, 26, 12).getTime();

@@ -170,8 +170,6 @@ async function makeCindy(id: string, withSkill = false): Promise<string> {
   });
 }
 
-// Model a released pre-namespace seed receipt, whose provenance is a directory
-// digest rather than the archive digest used by marketplace/manual installs.
 async function approveLegacySeed(id: string): Promise<void> {
   const store = receiptStore(mutateSnapshot);
   const approval = store.read(id);
@@ -187,9 +185,6 @@ async function stampLegacyOrganizationInstall(id = 'hello', withSkill = false): 
 }
 
 describe('GhostManager namespace migration census', () => {
-  // Unit regression: a persisted pending row outside the census was skipped by
-  // both migration and confirmation. Recover only from positive market facts;
-  // keep the physical instance, approval, enabled state and skill snapshot.
   it.each(['market', 'missing', 'forge-stamped', 'write-failed', 'binding-before-lock', 'binding-before-commit'])('handles an orphan pending record without inventing migration eligibility (evidence=%s)', async (evidence) => {
     const positive = evidence === 'market';
     const bindingChanged = evidence.startsWith('binding-');
@@ -219,8 +214,6 @@ describe('GhostManager namespace migration census', () => {
       classifyPendingNamespace: () => ({ kind: 'commit', namespace: 'acme', basis: 'market-organization' }),
       readUnconfirmedConfirmationEvidence: () => {
         evidenceReads += 1;
-        // Simulate a binding replacement at either async commit boundary.
-        // A matching old package must not confirm the replacement plugin.
         if (bindingChanged && evidenceReads === (evidence === 'binding-before-lock' ? 1 : 2)) {
           const changed = JSON.parse(fs.readFileSync(registryPath, 'utf8'));
           changed.instances.hello.pluginId = 'plugin-b';
@@ -234,8 +227,6 @@ describe('GhostManager namespace migration census', () => {
         };
       },
     });
-    // Waiting for positive evidence must preserve the install without making
-    // the startup coordinator repeatedly scan the entire plugin market.
     const scheduleRetry = vi.fn();
     const startup = new StableOwnerPostCommitCoordinator({
       snapshot: () => ({ scopeKey: 'owner:1', dataOwnerId: 'owner', stable: true }),
@@ -402,7 +393,6 @@ describe('GhostManager namespace migration census', () => {
     fs.writeFileSync(receiptFile, '{');
     expect(() => manager.readApprovedInstallOriginStrict('acme-tool')).toThrow();
     await manager.reconcilePendingRootNamespaces(true);
-    // An invalid receipt is not adopted, so the registry does not project pending.
     expect(manager.list()[0]?.namespaceState).not.toBe('pending');
     expect(manager.list()[0]?.namespace).toBeUndefined();
 
@@ -838,9 +828,6 @@ describe('GhostManager namespace migration census', () => {
     expect(resumed.mock.results[0]?.value).toBe('pending');
   });
 
-  // A background list may precede the resume callback by several awaits. A
-  // cached enabled projection must not restart a resident disabled meanwhile.
-  // Unit: one pending legacy resident; existing tests use only fresh sync lists.
   it('rechecks enabled state before resuming from a prepared background list', async () => {
     await plantLegacyInstall('hello');
     const resumed = vi.fn();
@@ -856,8 +843,6 @@ describe('GhostManager namespace migration census', () => {
     expect(resumed).not.toHaveBeenCalled();
   });
 
-  // Census publication changes namespace eligibility without a content
-  // transaction. A per-refresh view must observe that new registry (unit).
   it('invalidates a background refresh when the census changes without an install mutation', async () => {
     await plantLegacyInstall('hello');
     const read = vi.spyOn(GhostInstallReceiptStore.prototype, 'readAsync');
@@ -888,7 +873,6 @@ describe('GhostManager namespace migration census', () => {
       }),
     });
     await manager.reconcilePendingRootNamespaces(true);
-    // Planted after the empty census. Evidence for a different namespace must not adopt it.
     expect(manager.list()[0]).toMatchObject({ namespace: null, namespaceState: 'unconfirmed' });
     expect(manager.list()[0]?.namespaceState).not.toBe('pending');
     expect(manager.readDeliveryNamespace('hello')).toBeUndefined();
@@ -1207,10 +1191,6 @@ describe('GhostManager namespace migration census', () => {
     expect(fs.existsSync(path.join(rootDir, '_ns', 'acme', 'hello'))).toBe(false);
   });
 
-  // Unit, #9896 / plugin-security-and-authoring §1.1: an old client can remove
-  // receipt.namespace while the registry retains the original instance. Existing
-  // legacy-update cases kept that field and did not exercise a selected instance.
-  // Keep a same-name root beside the legacy organization to catch cross-ns writes.
   it('updates the selected legacy organization after a receipt rewrite without touching a same-name root', async () => {
     await stampLegacyOrganizationInstall();
     await manager.setEnabled('hello', false);
@@ -1240,8 +1220,6 @@ describe('GhostManager namespace migration census', () => {
     expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { namespace: 'acme' } });
   });
 
-  // Unit: package placement alone leaves runtime namespace unavailable. Confirm
-  // only the selected update after its market route commits; other rows stay put.
   it.each(['matching', 'wrong-organization', 'wrong-package', 'replacement', 'unapproved-replacement'] as const)(
     'confirms only the updated instance after fresh %s market evidence', async evidence => {
       const originalPluginId = 'c' + 'e'.repeat(24);
@@ -1958,15 +1936,6 @@ describe('unconfirmed organization recovery', () => {
     expect(fs.existsSync(path.join(state, 'namespace-migration.v1.json'))).toBe(false);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：GhostManager.resolveConfirmedSkillProjectionStoragePart 与 remapMissingPluginSkillProjection
-  //   联合校验已安装实例注册表与实时批准 receipt，确保缺失 hook 路径只在源路径与当前已确认逻辑身份一致时重映射。
-  // - Bug／规则依据：PR #14514 评审发现与 docs/dev-rules/plugin-security-and-authoring.md §1.1（旧企业插件原位确认
-  //   namespace 保留裸物理键，不得把裸目录名推断成 root）。
-  // - 现有覆盖缺口：hookScriptGenerator 单测注入桩回调，未覆盖真实 GhostManager 注册表（pending / 原位企业确认 /
-  //   企业与 root 共存 / 停用 / receipt 篡改 / 注册表阻塞）与 remapMissingPluginSkillProjection 的联动。
-  // - 最小失败输入：当前实例有保留裸键 hello 的原位确认企业插件（namespace=acme），而缺失 hook 指向 _root__hello--demo/check.mjs。
-  // - tier：unit（真实临时目录与 GhostManager 实例，无网络）。
   it('verifies confirmed plugin logical identity from GhostManager before remapping missing skill hooks', async () => {
     const owner = 'abae59844621cadf5062';
     const stateDir = path.join(workDir, 'CindyGlobal', 'owners', owner, 'ghost-install-state');
@@ -1981,7 +1950,6 @@ describe('unconfirmed organization recovery', () => {
     const missingAcmeHook = `node ${shellQuotePath(path.join(foreignSkillsRoot, '_ns__acme__hello--demo', 'scripts', 'check.mjs'))} --check`;
     const missingBareHook = `node ${shellQuotePath(path.join(foreignSkillsRoot, 'hello--demo', 'scripts', 'check.mjs'))} --check`;
 
-    // Plant a legacy bare install under this owner's stateDir (starts as pending).
     const dir = path.join(rootDir, 'hello');
     const declared = manifest('hello', true);
     const approvedManifest = { ...declared } as InstalledGhost['manifest'];
@@ -2017,16 +1985,11 @@ describe('unconfirmed organization recovery', () => {
         resolveStoragePart: (identity) => ownerManager.resolveConfirmedSkillProjectionStoragePart(identity),
       });
 
-    // 1) Pending legacy bare install: namespace is not confirmed -> fail closed for both root and acme.
     ownerManager.list();
     expect(ownerManager.resolveConfirmedSkillProjectionStoragePart({ ghostId: 'hello', namespace: null })).toBeNull();
     expect(remap(missingRootHook)).toBe(missingRootHook);
     expect(remap(missingAcmeHook)).toBe(missingAcmeHook);
 
-    // 2) Confirm bare `hello` in-place as enterprise `acme`:
-    //    - `_root__hello--demo` MUST NOT remap to enterprise `hello--demo`
-    //    - `_ns__acme__hello--demo` DOES remap to `hello--demo`
-    //    - bare source `hello--demo` MUST NOT remap (missing bare source has unprovable namespace)
     await expect(ownerManager.commitPendingNamespace('hello', 'acme', 'market-organization')).resolves.toEqual({ ok: true });
     expect(ownerManager.resolveConfirmedSkillProjectionStoragePart({ ghostId: 'hello', namespace: null })).toBeNull();
     expect(ownerManager.resolveConfirmedSkillProjectionStoragePart({ ghostId: 'hello', namespace: 'acme' })).toBe('hello');
@@ -2034,8 +1997,6 @@ describe('unconfirmed organization recovery', () => {
     expect(remap(missingAcmeHook)).toBe(`node ${shellQuotePath(bareTarget)} --check`);
     expect(remap(missingBareHook)).toBe(missingBareHook);
 
-    // 3) Install a new root `hello` alongside in-place enterprise `hello` (`_root__hello` + `hello`):
-    //    each explicit source remaps only to its own confirmed instance.
     const rootPkg = await makeCindy('hello', true);
     const installedRoot = await ownerManager.install(rootPkg, { namespace: null });
     if (!('ghost' in installedRoot)) throw new Error('expected root install to succeed');
@@ -2045,11 +2006,9 @@ describe('unconfirmed organization recovery', () => {
     expect(remap(missingRootHook)).toBe(`node ${shellQuotePath(rootTarget)} --check`);
     expect(remap(missingAcmeHook)).toBe(`node ${shellQuotePath(bareTarget)} --check`);
 
-    // 4) Disabled instance fails closed even if stale skill projection file remains on disk.
     await expect(ownerManager.setEnabled('_ns/_root/hello', false)).resolves.toEqual({ ok: true });
     expect(remap(missingRootHook)).toBe(missingRootHook);
 
-    // 5) Stripping receipt namespace fails closed immediately via live receipt verification.
     const acmeApproval = ownerReceipts.read('hello');
     if (acmeApproval.state !== 'approved') throw new Error('expected approved acme receipt');
     const stripped = { ...acmeApproval.receipt };
@@ -2057,7 +2016,6 @@ describe('unconfirmed organization recovery', () => {
     await ownerReceipts.write(stripped, { skillSourceDir: dir, relId: 'hello' });
     expect(remap(missingAcmeHook)).toBe(missingAcmeHook);
 
-    // 6) Blocked (unknown-schema) instance registry fails closed.
     fs.writeFileSync(pluginInstanceRegistryPath(stateDir), JSON.stringify({ schemaVersion: 99, instances: {} }));
     const blockedManager = createManager({
       mutateSnapshot,

@@ -49,10 +49,6 @@ function compileRegister(ports: Record<string, unknown>) {
   };
 }
 
-// Guard-tier integration L341. Execute the exact register declarations, including
-// the installed Session listener, without starting Electron or booting unrelated
-// providers. A provider entering continuation with an old completed timestamp
-// would lose the accepted input from the real restart list in all three cases.
 it.each([
   'quit', 'logout', 'crash', 'done', 'done with no current connection',
   'live idle without terminal', 'live idle overtaken by new turn', 'missing runtime',
@@ -142,6 +138,8 @@ it.each([
     sessionEventDependencies: {}, installDesktopInteractionListener: noop, installInteractionLifecycleObserver: noop,
     silentStopTurnLeaseGate: gate, agentInputCoordinatorHolder: null, silentStopAutoResumeGuard: guard,
     sessionListActivityTracker: { captureContinuation: () => noop, deleteSession: noop },
+    turnNotificationRegistry: { clearSession: noop },
+    getAgentIslandService: () => null,
     productTurnWallClockTracker: clock, advanceRuntimeRecoveryNotice: noop,
     createDbMessage: async (_sessionId: string, message: { clientId: string; content: string }) => {
       await client.drizzle.insert(messages).values({

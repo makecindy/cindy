@@ -93,7 +93,6 @@ export function dmThreadTopicKey(rootSessionId: string, rootClientId: string): s
   return `dm-thread:${rootSessionId}:${rootClientId}`;
 }
 
-/** Stable cross-window dedupe key for topic tabs so clicking an already-popped-out topic jumps straight to its window. */
 export function topicKeyForTab(
   tab: { kind: string; state: unknown },
   sessionId?: string | null,
@@ -145,7 +144,6 @@ export function subscribeBotGroupTimelineReveal(
   };
 }
 
-/** Asks any mounted main-window BotGroupChatView for `groupId` to scroll & highlight `messageId`. */
 export function emitBotGroupTimelineReveal(groupId: string, messageId: string): boolean {
   const listeners = revealListeners.get(groupId);
   if (!listeners || listeners.size === 0) return false;

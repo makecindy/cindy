@@ -3,7 +3,6 @@ import type {
   DbMigrationStartupProgress,
 } from '../../shared/localDbMigration';
 
-/** Minimum interval between backup byte updates when integer progress has not advanced. */
 const PROGRESS_EMIT_THROTTLE_MS = 150;
 
 type ProgressListener = (progress: DbMigrationStartupProgress | null) => void;
@@ -47,7 +46,6 @@ function emit(progress: DbMigrationStartupProgress | null): void {
     try {
       listener(progress ? { ...progress } : null);
     } catch {
-      // Presentation listeners must never interfere with database migration.
     }
   }
 }
@@ -86,8 +84,6 @@ export function beginDbMigrationStartupProgress(
     emit(job.state);
   };
 
-  // Always emit immediately from Main; small-DB anti-flicker delay lives in the
-  // renderer process so synchronous SQLite migrations on Main cannot starve it.
   publishCurrent(startedAt);
 
   let finished = false;

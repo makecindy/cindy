@@ -7,13 +7,7 @@ const NETWORK = 'network:';
 const GLOBAL = new Set(['sharing', 'delegationRequests', 'primaryNetworkId', 'tenantInvites', 'tenantRequests']);
 const MAX_ATTEMPTS = 16;
 
-/** Keys another replica committed; `before` holds this replica's previous value of each. */
 export interface RelayStoreChange { networks: Set<string>; global: Set<string>; before: Map<string, unknown>; }
-/**
- * The shared state could not be read or written (backend unreachable, or every retry lost to other
- * replicas). Not an authorization result: callers answer 503 so clients retry instead of treating
- * the credential as revoked.
- */
 export class RelayStateUnavailableError extends Error {
   constructor(readonly code: 'STATE_UNAVAILABLE' | 'STATE_CONTENDED', options?: { cause?: unknown }) { super(code, options); }
 }
@@ -31,12 +25,6 @@ function valid(key: string, value: unknown): boolean {
     && typeof n.rootPublicKey === 'string';
 }
 
-/**
- * RelayStore for one replica of a cluster. Like Store it keeps the whole state in memory, so the
- * per-datagram authorization path never waits on the backend. Each network and each global document
- * is a separate versioned key: a transaction commits only the keys it changed, checked against the
- * versions of every key it read, and reruns on a fresh copy when another replica committed first.
- */
 export class ClusterStore implements RelayStore {
   private state: State = { schema: 1, networks: Object.create(null) as Record<string, NetworkRecord> };
   private readonly versions = new Map<string, number>();
@@ -61,12 +49,9 @@ export class ClusterStore implements RelayStore {
     return store;
   }
   network(id: string): NetworkRecord | undefined { return Object.hasOwn(this.state.networks, id) ? structuredClone(this.state.networks[id]) : undefined; }
-  /** As `Store.peekNetwork`: `write` always puts in a new record object, so a reference taken here stays a consistent snapshot. */
   peekNetwork(id: string): Readonly<NetworkRecord> | undefined { return Object.hasOwn(this.state.networks, id) ? this.state.networks[id] : undefined; }
   networks(): NetworkRecord[] { return Object.values(structuredClone(this.state.networks)); }
   networkIds(): string[] { return Object.keys(this.state.networks); }
-  /** A targeted read barrier before control-plane authorization. Notifications may arrive later
-   * than a successful write on another replica; datagrams continue using the in-memory view. */
   async synchronize(keys: readonly string[]): Promise<void> {
     const expected = Object.fromEntries([...new Set(keys)].map(key => [key, this.versions.get(key) ?? 0]));
     if (!Object.keys(expected).length) return;
@@ -83,15 +68,12 @@ export class ClusterStore implements RelayStore {
     return { read: () => structuredClone(this.state.sharing ?? emptySharingState()), revision: () => this.revision,
       transaction: work => this.transaction(async state => work(state.sharing ??= emptySharingState())) };
   }
-  /** Changes committed by other replicas, after they are applied locally. */
   onRemoteChange(listener: (change: RelayStoreChange) => void): () => void {
     this.listeners.add(listener); return () => { this.listeners.delete(listener); };
   }
   async transaction<T>(update: (state: State) => T | Promise<T>): Promise<T> {
     const operation = this.queue.then(async () => {
       for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-        // The replica that just committed starts its next commit a round trip ahead of the one that lost;
-        // without a growing, jittered pause the loser keeps losing for as long as the winner keeps writing.
         if (attempt) await new Promise(resolve => setTimeout(resolve, Math.min(100, 2 ** attempt) * (0.5 + Math.random())));
         const run = await this.attempt(update);
         if (run.done) return run.result;
@@ -102,7 +84,6 @@ export class ClusterStore implements RelayStore {
     return operation;
   }
   async settled(): Promise<void> { await this.queue; }
-  /** Refresh under the shared attachment lock, before checking offsets or touching its bytes. */
   mediaOperation<T>(networkId: string, mediaId: string, work: () => Promise<T>): Promise<T> {
     let started = false;
     return this.backend.withMediaLock(NETWORK + networkId, mediaId, async (latest) => {
@@ -111,7 +92,6 @@ export class ClusterStore implements RelayStore {
       started = true;
       return work();
     }).catch((error: unknown) => {
-      // Failing to take the lock is an outage; errors from the work itself (offset checks, I/O) pass through.
       if (!started) throw new RelayStateUnavailableError('STATE_UNAVAILABLE', { cause: error });
       throw error;
     });
@@ -143,7 +123,6 @@ export class ClusterStore implements RelayStore {
     this.revision++;
     if (notify) for (const listener of this.listeners) listener(change);
   }
-  /** One optimistic run: lazily copies each key the update touches and remembers its version. */
   private async attempt<T>(update: (state: State) => T | Promise<T>): Promise<{ done: true; result: T } | { done: false }> {
     const expected: Record<string, number> = {};
     const drafts = new Map<string, { value: unknown }>();

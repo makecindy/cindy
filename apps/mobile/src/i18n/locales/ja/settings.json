@@ -73,6 +73,8 @@
       "saveFailed": "壁紙の設定を保存できませんでした。",
       "static": "静止画",
       "dynamic": "動画",
+      "visibilityLabel": "壁紙の表示濃度",
+      "blurLabel": "壁紙のぼかし",
       "motionLabel": "表示方法",
       "options": {
         "none": "なし",
@@ -204,7 +206,10 @@
     "checkFailedDetail": "更新の確認に失敗しました：{{detail}}",
     "checkFailed": "更新の確認に失敗しました。しばらくしてからもう一度お試しください。",
     "currentLabel": "現在のバージョン",
-    "pairedDesktopLabel": "対応デスクトップ版"
+    "pairedDesktopLabel": "対応デスクトップ版",
+    "tryBetaHint": "先行版を試したい場合は公式サイトへ ›",
+    "tryBetaHintAccessibility": "ブラウザで公式サイトのダウンロードページを開き、先行版を確認",
+    "releaseNotesAction": "更新履歴"
   },
   "betaChannel": {
     "title": "Beta チャンネル",
@@ -233,7 +238,12 @@
     "actionReplyPlaceholder": "返信を入力",
     "actionNotDelivered": "コンピューターに届きませんでした。Cindy を開いて対応してください。",
     "actionReplyNotDelivered": "返信を送信できませんでした。Cindy を開いて再送してください：{{text}}",
-    "actionRequestEnded": "このリクエストはすでに処理済みか、期限切れです。"
+    "actionRequestEnded": "このリクエストはすでに処理済みか、期限切れです。",
+    "liveActivity": "ライブアクティビティ",
+    "liveActivityHint": "進行中のタスクをロック画面とDynamic Islandに表示します。通知とは別の設定で、互いに影響しません。",
+    "liveActivitySystemOff": "iOSの設定で{{appName}}のライブアクティビティがオフになっています。表示するには設定でオンにしてください。",
+    "liveActivityOpenSystem": "設定を開く",
+    "liveActivitySaveFailed": "この設定は今回の使用中は有効ですが、保存できませんでした。"
   },
   "about": {
     "sectionTitle": "このスマートフォンについて",
@@ -551,7 +561,32 @@
     "keepEditing": "編集を続ける",
     "discard": "破棄",
     "colors": {
-      "default": "標準色（テーマに合わせる）"
+      "default": "標準色（テーマに合わせる）",
+      "soft": "ソフト",
+      "vivid": "鮮やか",
+      "gradient": "グラデーション",
+      "peach": "ピーチ",
+      "apricot": "アプリコット",
+      "butter": "バター",
+      "lime": "ライム",
+      "mint": "ミント",
+      "aqua": "アクア",
+      "sky": "スカイ",
+      "periwinkle": "ペリウィンクル",
+      "lilac": "ライラック",
+      "orchid": "オーキッド",
+      "sakura": "桜色",
+      "rosy": "ローズ",
+      "gradient-sunset": "夕焼け",
+      "gradient-glow": "夕霞",
+      "gradient-grape": "グレープ",
+      "gradient-ocean": "オーシャン",
+      "gradient-forest": "フォレスト",
+      "gradient-lime": "ライム",
+      "gradient-rainbow": "虹",
+      "gradient-holo": "ホログラム",
+      "gradient-polar": "極地",
+      "gradient-tropic": "トロピカル"
     },
     "directories": "プロジェクトのディレクトリ",
     "directoriesHint": "このプロジェクトの全タスクに次のターンから適用されます。タスク固有の既存ディレクトリは保持されます。",
@@ -592,7 +627,12 @@
     "sourceShort_local": "ローカルフォルダ",
     "sourceHint_local": "名前を入力して作成するか、既存のフォルダを選択します。",
     "chooseExistingFolder": "既存フォルダを選択",
-    "changeMainDirectory": "変更"
+    "changeMainDirectory": "変更",
+    "muteNotifications": "通知をミュート",
+    "unmuteNotifications": "通知のミュートを解除",
+    "muteNotificationsHint": "このプロジェクトのタスクは既定でサイレントになります。通常完了時は通知・未読ドットを出さず、受信箱の「未処理」にも入りません。エラーや確認が必要な場合は通常どおり通知します。",
+    "muteFailed": "プロジェクトの通知設定を更新できませんでした。もう一度お試しください。",
+    "mutedBadge": "ミュート中"
   },
   "navigation": {
     "unavailable": "対象のパソコンの設定を開けませんでした。オンラインでリモート操作が許可されているか確認し、古いバージョンの場合は Cindy を更新してください。"
@@ -634,6 +674,26 @@
     "configureRealtimeFallback": "予備のリアルタイム音声を設定",
     "restoreDefaults": "デフォルトの音声設定に戻す",
     "sharedSectionTitle": "共通の認識機能",
-    "sharedSectionHint": "個人音声辞書と声紋フィルターは音声会話と音声入力の両方に適用されます。"
+    "sharedSectionHint": "個人音声辞書と声紋フィルターは音声会話と音声入力の両方に適用されます。",
+    "realtimeTierStandard": "デフォルト（標準）",
+    "realtimeTierPro": "高品質（Pro）",
+    "realtimeTierCustom": "カスタム",
+    "realtimeTierCustomHint": "Cindy AI または独自設定の互換リアルタイム音声モデルを選択",
+    "realtimeTierOptionWithPrice": "{{model}} · 約 {{price}} / 分",
+    "realtimeCustomModelTitle": "カスタムリアルタイム音声モデル"
+  },
+  "connection": {
+    "title": "接続"
+  },
+  "aboutCindy": {
+    "title": "{{appName}}について"
+  },
+  "sharing": {
+    "title": "共有とギフトカード"
+  },
+  "community": {
+    "sectionTitle": "コミュニティ",
+    "officialGroupLabel": "Cindy 公式コミュニティ",
+    "officialGroupHint": "Cindy 内の公式グループチャットに参加して、チームや他のユーザーとフィードバックや活用法を共有できます。"
   }
 }

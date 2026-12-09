@@ -5,9 +5,6 @@ import {
   resolveModelSwitchWindows,
 } from '../modelSwitchGateInput';
 
-// The window gate's input the desktop's model change and the Node Host's share. A shrink is judged
-// only on verified windows (Pi's current window only from its runtime), and the running runtime's
-// usage counts only when it is authoritative; otherwise the task row's reading stands.
 describe('model switch gate input', () => {
   const windows: Record<string, number> = { 'big/model': 200_000, 'small/model': 32_000 };
   const resolveRouteWindow = (_kind: string, modelId: string, pid: string | null) =>
@@ -51,12 +48,7 @@ describe('model switch gate input', () => {
     expect(resolveModelSwitchContextTokens({ contextTokens: null }, undefined)).toEqual({ contextTokensKnown: false, contextTokens: 0 });
   });
 
-  // A remote owner selection that would rebuild native context is refused unless every window is
-  // verified. The refusal names the first failing check so the user can tell an unset model window
-  // from a Pi that merely cannot hot-switch.
   describe('model window gate refusal', () => {
-    // Regression: a remote owner's Claude switch after quota exhaustion must not
-    // be rejected merely because the old provider lacks window metadata (unit).
     it.each([
       { verifiedCurrentWindow: undefined },
       { targetContextWindow: undefined },

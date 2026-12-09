@@ -1,11 +1,6 @@
-/**
- * `RelayAuthCrypto` 的 node:crypto 实现(Desktop 主进程、自建中转与测试使用)。
- * 只经子路径 `@cindy/device-link/node-relay-crypto` 导出,Mobile 不会打包它。
- */
 import { createHash, createHmac, createPrivateKey, createPublicKey, randomBytes, sign, verify, type KeyObject } from 'node:crypto';
 import type { RelayAuthCrypto } from './selfHostedRelayAuth.js';
 
-// Ed25519 原始 32 字节密钥外面的固定 DER 头(PKCS#8 私钥 / SPKI 公钥)。
 const PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
 const SPKI_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const MAX_CACHED_KEYS = 256;

@@ -36,8 +36,6 @@ async function openCindyFile(filePath: unknown): Promise<CindyFileOpenResult> {
 }
 
 export function registerCindyFileIpc(): void {
-  // Only the existing local file-open/drop/picker UI may use this capability.
-  // It is not a remote/device-link channel and cannot execute package code.
   ipcMain.handle('cindy-files:open', async (event, filePath: unknown) => {
     assertTrustedAppRendererEvent(event);
     return openCindyFile(filePath);

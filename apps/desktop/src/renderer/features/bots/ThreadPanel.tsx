@@ -7,7 +7,6 @@ import { cn } from '@/lib/utils';
 import type { ThreadPanelResize } from './useThreadPanelResize';
 import './ThreadPanel.css';
 
-/** Shared chrome for group and private topics. Each keeps its existing reply runtime. */
 export function ThreadPanel({ children, leading, title, actions, onClose, panelRef, resize, rootClientId, inlineActions = true, embedded = false }: {
   children: ReactNode;
   leading?: ReactNode;
@@ -17,9 +16,7 @@ export function ThreadPanel({ children, leading, title, actions, onClose, panelR
   panelRef?: Ref<HTMLElement>;
   resize?: ThreadPanelResize;
   rootClientId?: string;
-  /** Private topics keep controls in flow; group topics use the main timeline layout. */
   inlineActions?: boolean;
-  /** True when hosted inside a RightSidebar tab body (tab strip owns title, close, popout & resize). */
   embedded?: boolean;
 }) {
   const { t } = useTranslation();
@@ -61,14 +58,12 @@ export function ThreadPanel({ children, leading, title, actions, onClose, panelR
       </div>
     ) : null}
     {children}
-    {/* Keep the Shift+Tab route from Close back into the parent chat. */}
     {activeResize && <div role="separator" aria-orientation="vertical" aria-label={t('diffPanel.shell.resizeHandleAria')}
       tabIndex={0} {...activeResize.handleProps}
       className="absolute inset-y-0 left-0 z-raised w-2 touch-none cursor-col-resize hover:border-l hover:border-[var(--text-tertiary)] focus-visible:border-l focus-visible:border-[var(--focus-ring)] focus-visible:outline-none" />}
   </aside>;
 }
 
-/** Lives inside the reply scroller: the root never gets a separate height cap or scrollbar. */
 export function ThreadPanelRoot({ children, replyCount, testId }: {
   children: ReactNode;
   replyCount?: number;
@@ -77,7 +72,7 @@ export function ThreadPanelRoot({ children, replyCount, testId }: {
   const { t } = useTranslation();
   return <>
     {children}
-    <div data-testid={testId} data-thread-replies="" className="mt-3 flex select-none items-center gap-3 text-12 text-[var(--text-tertiary)]">
+    <div data-testid={testId} data-thread-replies="" className="mt-4 flex select-none items-center gap-3 text-12 text-[var(--text-tertiary)]">
       <span className="shrink-0">{replyCount ? t('bots.groupChat.server.replyCount', { count: replyCount }) : t('bots.groupChat.server.replies')}</span>
       <span aria-hidden className="h-px flex-1 bg-[var(--border-default)]" />
     </div>

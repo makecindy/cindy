@@ -1,6 +1,3 @@
-/** Unit: new production host projection/publisher. Existing notify tests only
- * exercise individual alerts; these cover full inventory and account teardown
- * while an upload is in flight (fake timers, no real waits). */
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AgentIslandSessionSnapshot } from '../../../shared/agentIsland.js';
 import type { SessionInboxFacts } from '../../localDb/sessionInboxFacts.js';
@@ -32,9 +29,6 @@ it('counts all owned inventory and prioritizes waiting, unread, running without 
   );
   expect(projectHostTaskActivity([row('read', 'completed')]).selected).toBeNull();
 });
-// Unit (protocol): the foreground device-link snapshot carries the selected companion like the
-// macOS Live Activity (waiting or replied only, thumbnail <= 2 KB), while the default projection
-// used for the official task-activity upload keeps its documented body.
 it('adds the waiting companion only to the device-link snapshot', () => {
   const companion = { name: 'Lizi', hue: 'teal', glyph: 'L', glyphIsInitial: true, imageJpeg: 'AAAA' } as const;
   const waiting = { ...row('wait', 'needs-interaction'), companion } as AgentIslandSessionSnapshot;
@@ -49,10 +43,6 @@ it('adds the waiting companion only to the device-link snapshot', () => {
     hue: 'teal', glyph: 'L', glyphIsInitial: true,
   });
 });
-// Unit (2026-11-28 product rule): the phone counts only what the shared inbox lists, so every
-// counted task can be found and cleared there. Entry: keepInboxCountedTasks, the filter in front
-// of both the upload and the device-link snapshot. Gap: snoozed tasks and teammates' own results
-// were counted although the inbox leaves them out. Each row is one inbox branch.
 it.each<[string, AgentIslandSessionSnapshot['phase'], boolean, Partial<SessionInboxFacts> | null, boolean]>([
   ['facts not loaded yet', 'completed', true, null, true],
   ['ordinary unread result', 'completed', true, {}, true],
@@ -64,8 +54,6 @@ it.each<[string, AgentIslandSessionSnapshot['phase'], boolean, Partial<SessionIn
   ['teammate own task, waiting', 'needs-interaction', true, { kind: 'teammate-task' }, true],
   ['teammate own task, running', 'running', false, { kind: 'teammate-task' }, true],
   ['archived', 'completed', true, { status: 'archived' }, false],
-  // 2026-11-28: a teammate main conversation lives only in the teammate section, which shows its
-  // state and has no snooze; an old client's leftover snooze must not hide a visible unread.
   ['teammate main conversation, unread', 'completed', true, { kind: 'canonical' }, true],
   ['teammate main conversation, read', 'completed', false, { kind: 'canonical' }, false],
   ['teammate main conversation, snoozed by an old client', 'completed', true, { kind: 'canonical', snoozedUntil: '2026-01-02T00:00:00.000Z', snoozedAt: '2026-01-01T00:00:00.000Z' }, true],

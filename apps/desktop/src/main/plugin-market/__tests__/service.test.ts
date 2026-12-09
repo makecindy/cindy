@@ -28,7 +28,6 @@ import {
   type InstalledGhost,
 } from '../../../shared/ghost.js';
 const runtime = vi.hoisted(() => ({
-  /** 每个测试独立的 userData 目录（beforeEach 创建、afterEach 随 roots 回收），不用固定临时路径。 */
   userDataRoot: '',
   receiptManager: null as GhostManager | null,
   readInstanceForContent: vi.fn<GhostManager['readInstanceForContent']>(() => null),
@@ -49,6 +48,7 @@ const runtime = vi.hoisted(() => ({
     trust?: GhostTrustInfo;
   }>,
   install: vi.fn(),
+  reportOperation: undefined as ReturnType<typeof vi.fn> | undefined,
   inspect: vi.fn(),
   inspectedManifest: null as Record<string, unknown> | null,
   uninstall: vi.fn(),
@@ -91,6 +91,7 @@ const runtime = vi.hoisted(() => ({
       } | null,
   ),
   pluginApiBaseUrl: 'https://plugin.test.invalid' as string | null,
+  accessToken: 'review-test-token',
   session: {
     mode: 'cloud' as 'signed-out' | 'local' | 'cloud',
     dataOwnerId: 'user-1' as string | null,
@@ -105,6 +106,7 @@ vi.mock('electron', () => ({
   },
 }));
 vi.mock('../../authManager.js', () => ({
+  getAccessToken: () => runtime.accessToken,
   getAuthState: () => ({
     user: runtime.authIdentity,
     mode: runtime.session.mode,
@@ -132,6 +134,7 @@ vi.mock('../../logger.js', () => ({
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
   refreshPluginUsageBindings: vi.fn(async () => undefined),
+  republishGhostRoster: vi.fn(),
   confirmLegacyLibraryReattach: (plugin: unknown) => runtime.confirmLegacyLibraryReattach(plugin),
   getGhostManager: () => runtime.receiptManager ?? ({
     isInstallationScanComplete: () => runtime.installationScanComplete,
@@ -148,9 +151,6 @@ vi.mock('../../cindy-brain/index.js', () => ({
       runtime.listScans++;
       runtime.onList?.();
       return runtime.ghosts.map((ghost) => {
-        // Historical service tests used a production-looking placeholder path.
-        // Materialize only that fixture shape so raw-byte identity is exercised;
-        // explicit missing/unreadable temp-path cases remain untouched.
         if (
           ghost.dir.startsWith('/userData/cindy-brain/') &&
           !fs.existsSync(path.join(ghost.dir, 'ghost.json'))
@@ -218,7 +218,6 @@ vi.mock('../../cindy-brain/index.js', () => ({
       );
       if (runtimeGhost) runtimeGhost.dir = dir;
     }
-    // Production hands over the placed instance with its (freshly minted) approval; the list default stands in for it.
     await options.afterCommitInLock?.({
       ...installed,
       approval: (installed as { approval?: unknown }).approval ?? { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
@@ -261,6 +260,9 @@ vi.mock('../../cindy-brain/index.js', () => ({
 vi.mock('../download.js', () => ({
   downloadVerifiedPlugin: vi.fn(async () => undefined),
 }));
+vi.mock('../../plugin-usage/current.js', () => ({
+  capturePluginUsageOperationReporter: () => runtime.reportOperation,
+}));
 
 import {
   parseGetPluginResponse,
@@ -284,7 +286,6 @@ import {
   type PluginMarketInstallContext,
 } from '../service';
 
-/** 显式安装的 Main 侧上下文：测试里用户总是确认，确认流程本身另有专门用例。 */
 const TEST_INSTALL_CONTEXT: PluginMarketInstallContext = {
   consent: { prompt: async () => true, initiator: 'user' },
 };
@@ -308,7 +309,6 @@ const PLUGIN_ID = `c${'a'.repeat(24)}`;
 const RELEASE_ID = `c${'b'.repeat(24)}`;
 const APPROVED_INSTALL_TOKEN = 'approved:00000000-0000-4000-8000-000000000001';
 
-/** 手动可控 deferred,用于精确编排"安装在飞行中"的交错。 */
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
   const promise = new Promise<void>((r) => {
@@ -332,6 +332,7 @@ afterEach(() => {
   runtime.confirmLegacyLibraryReattach.mockReset();
   runtime.confirmLegacyLibraryReattach.mockImplementation(async () => false);
   runtime.install.mockReset();
+  runtime.reportOperation = undefined;
   runtime.inspect.mockReset();
   runtime.inspectedManifest = null;
   runtime.uninstall.mockReset();
@@ -359,6 +360,7 @@ afterEach(() => {
   runtime.approvedInstallEvidence.mockReset();
   runtime.approvedInstallEvidence.mockReturnValue(null);
   runtime.pluginApiBaseUrl = 'https://plugin.test.invalid';
+  runtime.accessToken = 'review-test-token';
   runtime.session = {
     mode: 'cloud',
     dataOwnerId: 'user-1',
@@ -481,7 +483,6 @@ function detail(
   };
 }
 
-/** Exercise the wire parser so service fixtures contain the API's normalized setup. */
 function parsedDetail(item: VisiblePluginSummary, rawManifest: unknown): VisiblePluginDetail {
   return parseGetPluginResponse({
     schemaVersion: 2,
@@ -517,12 +518,15 @@ function harness(items: VisiblePluginSummary[], removals: PluginRemovalNotice[] 
   roots.push(root);
   const ledger = new PluginMarketLedger(path.join(root, 'ledger.json'));
   const api = {
+    myReview: vi.fn(async () => ({ review: null, authorPreview: { label: 'User', avatarUrl: null } })),
+    reviews: vi.fn(),
+    putMyReview: vi.fn(),
+    deleteMyReview: vi.fn(async () => undefined),
     read: vi.fn(async (): Promise<Awaited<ReturnType<PluginMarketApi['listAll']>>> => ({
         plugins: items,
         removals,
       currentOrganization: runtime.currentOrganization,
     })),
-    // In-memory server contract. `read` is fixture state, not a production full-catalog request.
     listAll: vi.fn(async (): Promise<Awaited<ReturnType<PluginMarketApi['listAll']>>> => api.read()),
     defaults: vi.fn(async (): Promise<Awaited<ReturnType<PluginMarketApi['defaults']>>> => {
       const state = await api.read();
@@ -612,14 +616,12 @@ function harness(items: VisiblePluginSummary[], removals: PluginRemovalNotice[] 
   };
 }
 
-/** 清理通告测试的组织安装记录（统一账本 factory 的 organization 视图）。 */
 function removalRecord(
   overrides: Partial<PluginMarketInstallationRecord> = {},
 ): PluginMarketInstallationRecord {
   return recordForTest(summary({ scope: 'organization', organizationId: 'org-1' }), overrides);
 }
 
-/** 清理通告测试的运行时 Ghost 目录项。 */
 function ghostEntry(id: string, name?: string) {
   return {
     manifest: name === undefined ? manifest(id) : { ...manifest(id), name },
@@ -628,7 +630,6 @@ function ghostEntry(id: string, name?: string) {
   };
 }
 
-/** uninstall mock 真的把 Ghost 从运行时目录拿走；failFor 指定的那条抛错。 */
 function mockUninstallDropsGhost(failFor?: string): void {
   runtime.uninstall.mockImplementation(async (ghostId: string) => {
     if (ghostId === failFor) throw new Error('cleanup failed');
@@ -877,7 +878,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.api.catalog).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'updated', cursor: opaqueCursor }));
   });
 
-  // Unit: a stale picker item can disappear before its fresh detail request.
   it('reports a removed plugin as NOT_FOUND even without a directory summary', async () => {
     const h = harness([]);
     h.api.detail.mockRejectedValueOnce(Object.assign(new Error('HTTP request failed'), { statusCode: 404 }));
@@ -885,8 +885,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.api.detail).toHaveBeenCalledTimes(1);
   });
 
-  // Unit regression: even with custom sources configured, official engine discovery must not
-  // open a local source or enumerate installations for each candidate on the cold or warm path.
   it('classifies public official engines by release without opening custom sources or scanning installations', async () => {
     const engine = summary({ publisherKind: 'official' });
     const community = summary({ id: `c${'b'.repeat(24)}`, publisherKind: 'personal' });
@@ -899,7 +897,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       ...manifest(engine.ghostId), node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
       harnesses: [{ id: 'engine', name: 'Engine', protocol: 'acp', entry: 'engine.js' }],
     }));
-    // Legacy servers already returned the entire catalog, including the engine after page one.
     const firstPage = await h.api.catalog();
     h.api.catalog.mockClear();
     h.api.catalog.mockResolvedValueOnce({ ...firstPage, plugins: [community], nextCursor: 'legacy:1',
@@ -916,25 +913,63 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(runtime.listScans).toBe(0);
   });
 
-  // Unit: acknowledged filtering avoids per-row detail reads; old-response coverage above remains the fallback.
+  it.each([undefined, 'official-model-engines'] as const)('excludes pure harnesses with filter acknowledgement %s', async filterApplied => {
+    const standalone = summary({ id: `c${'a'.repeat(24)}`, ghostId: 'dsh-acp', publisherKind: 'official' });
+    const pureHarness = summary({ id: `c${'b'.repeat(24)}`, ghostId: 'grok-acp', publisherKind: 'official' });
+    const hybrid = summary({ id: `c${'c'.repeat(24)}`, ghostId: 'hybrid-acp', publisherKind: 'official' });
+    const h = harness([standalone, pureHarness, hybrid]);
+    const firstPage = await h.api.catalog();
+    h.api.catalog.mockResolvedValue({ ...firstPage, nextCursor: 'next-page', filterApplied });
+    h.api.detail.mockImplementation(async (pluginId: string) => {
+      if (pluginId === standalone.id) {
+        return parsedDetail(standalone, {
+          ...manifest(standalone.ghostId),
+          node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['dsh-acp.js'] },
+          harnesses: [{ id: 'dsh', name: 'DeepSeek Harness', protocol: 'acp', entry: 'dsh-acp.js' }],
+        });
+      }
+      const candidate = pluginId === pureHarness.id ? pureHarness : hybrid;
+      return parsedDetail(candidate, {
+        ...manifest(candidate.ghostId),
+        node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['grok-acp.js'] },
+        harnesses: [{
+          id: 'grok',
+          name: 'Grok Harness',
+          protocol: 'acp',
+          entry: 'grok-acp.js',
+          hostModelRouting: { protocols: ['openai-responses'] },
+          ...(candidate === hybrid ? { standaloneProvider: true } : {}),
+        }],
+      });
+    });
+    const page = await h.service.officialModelPlugins();
+    expect(page.items.map(item => item.pluginId)).toEqual([standalone.id, hybrid.id]);
+    expect(page.nextCursor).toBe('next-page');
+    await h.service.officialModelPlugins();
+    expect(h.api.detail.mock.calls).toEqual([[standalone.id], [pureHarness.id], [hybrid.id]]);
+  });
+
   it('uses an acknowledged model catalog and restarts rejected deployment cursors', async () => {
     const engine = summary({ publisherKind: 'official' });
     const h = harness([engine]);
     h.api.catalog.mockResolvedValue({ schemaVersion: 2, currentOrganization: null, plugins: [engine], nextCursor: 'filtered-next', counts: null,
       filterApplied: 'official-model-engines' });
+    h.api.detail.mockResolvedValue(parsedDetail(engine, {
+      ...manifest(engine.ghostId), node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+      harnesses: [{ id: 'engine', name: 'Engine', protocol: 'acp', entry: 'engine.js' }],
+    }));
     const result = await h.service.officialModelPlugins();
     expect(result.items.map(item => item.pluginId)).toEqual([engine.id]);
     expect(result.nextCursor).toBe('filtered-next');
     expect(result.totalOfficial).toBeNull();
     expect(h.api.catalog).toHaveBeenCalledWith(expect.objectContaining({ filter: 'official-model-engines' }));
-    expect(h.api.detail).not.toHaveBeenCalled();
+    expect(h.api.detail).toHaveBeenCalledExactlyOnceWith(engine.id);
     h.api.catalog.mockRejectedValueOnce(Object.assign(new Error('changed'), { statusCode: 400, code: 'INVALID_PARAMS' }));
     await expect(h.service.officialModelPlugins('filtered-next')).rejects.toMatchObject({ code: 'PLUGIN_LIST_CHANGED' });
     h.api.catalog.mockRejectedValueOnce(Object.assign(new Error('access denied'), { statusCode: 403 }));
     await expect(h.service.officialModelPlugins()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
   });
 
-  // A closed picker must not start the next manifest read while an already-sent one completes.
   it('stops cold manifest reads after the picker closes', async () => {
     const first = summary({ publisherKind: 'official' });
     const next = summary({ id: `c${'c'.repeat(24)}`, publisherKind: 'official' });
@@ -948,8 +983,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.api.detail.mock.calls).toEqual([[first.id]]);
   });
 
-  // Unit: the three new read paths must not invoke the synchronous disk scanner.
-  // A held worker snapshot also proves simultaneous readers share one pending scan.
   it('shares background installation reads across catalog, lookup and recommendations without synchronous scans', async () => {
     const item = summary({ namespace: null });
     const h = harness([item]);
@@ -966,8 +999,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(runtime.readBackgroundGhosts).toHaveBeenCalledTimes(1);
   });
 
-  // Unit regressions for #9487: existing paging fixtures did not cover a namespace
-  // learned mid-batch, protocol-length keys, or a page containing only installed matches.
   it('looks up an organization plugin when the first response supplies its namespace', async () => {
     runtime.authIdentity!.orgSlug = null;
     runtime.currentOrganization = { organizationId: 'org-1', pluginPrefix: null, orgSlug: 'acme' };
@@ -1008,10 +1039,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.api.resolve).not.toHaveBeenCalled();
   });
 
-  // Unit: the market must show and count only uninstalled matches, keeping source
-  // conflicts. Previous paging fixtures covered empty installed pages without counts.
-  // A current install, an update, an uninstalled item and an unmanaged conflict are
-  // the minimum distinct states; count-free paging must not repeat ID verification.
   it('counts uninstalled market matches through bounded ID verification and retains source conflicts', async () => {
     const items = Array.from({ length: 4 }, (_, index) => summary({
       id: `c${String(index).padStart(24, '0')}`, ghostId: `tool-${index}`, name: `Tool ${index}`, namespace: null,
@@ -1041,10 +1068,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.api.listAll).not.toHaveBeenCalled();
   });
 
-  // Unit: PR #10162 ordinary browsing made legacy count deduction download the
-  // full catalog again. Use the real API fallback, not the in-memory server fake;
-  // public/organization installs, one available entry and a conflict cover both
-  // accurate source-wide counts and query matching without another HTTP read.
   it.each(['', 'Tool 2'])('reuses the current legacy catalog for installed counts with query "%s"', async query => {
     const items = Array.from({ length: 4 }, (_, index) => summary({
       id: `c${String(index).padStart(24, '0')}`, ghostId: `tool-${index}`, name: `Tool ${index}`, namespace: null,
@@ -1074,7 +1097,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(page).not.toHaveProperty('legacyQueryPlugins');
   });
 
-  // unit：v7.5 首屏只读一页，搜索覆盖未加载项；原 snapshot 用例不能证明不追全量目录。
   it('pages the complete market without a full catalog and searches entries beyond the first page', async () => {
     const items = Array.from({ length: 30 }, (_, index) => summary({
       id: `c${String(index).padStart(24, '0')}`, ghostId: `tool-${index}`, name: `Tool ${index}`, namespace: null,
@@ -1188,7 +1210,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.api.listAll).not.toHaveBeenCalled();
   });
 
-  // unit：客户端先于 plugin-server 上线（无 defaults 接口）时，插件页与迁移仍要读到官方目录。
   it('falls back to the full catalog only when the server lacks the defaults endpoint', async () => {
     const item = summary({ namespace: null });
     const h = harness([item]);
@@ -1256,17 +1277,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.ledger.installationForPlugin({ ghostId: 'baguette-simulator', namespace: null })).toBeNull();
   });
 
-  /* 测试价值（契约 V2.10，PR #12731 维护者复审 6067717502）
-   * - 生产入口与可观察结果：RemotePluginManagement.invoke 的 management:begin（用旧 baguette-simulator 的批准令牌
-   *   更新到 cindy-simulator）、answer、operation；Host 重启后 market-detail 里的 installedOperationAttribution／
-   *   installedOperationId；以及中断迁移经快照修复后，原发起设备读到的归属。
-   * - 缺口：迁移提交时服务生成了本次操作的新绑定，账本却无条件删掉，发起设备回执过期后只能读到 unattributed，
-   *   无法核实这次已完成的更新；而中断迁移的修复只复制旧记录，必须清除继承来的绑定。
-   * - 最小失败输入：电脑上是符合迁移条件的旧模拟器，phone-a 远程更新；旧记录带着 phone-a 的旧绑定、且摘要与新包
-   *   相同时的修复。
-   * - 改前失败：远程更新一条在 382861f9ad 上失败（phone-a 读到 unattributed）；修复一条改前即通过（保留的断言）。
-   * - tier：unit（临时目录，运行时替身）。
-   */
   function simulatorRemote(service: PluginMarketService) {
     const projected = () => runtime.ghosts.map((ghost) => ({
       ...ghost, approval: ghost.approval ?? { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' },
@@ -1354,7 +1364,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(runtime.install.mock.calls[0]![1]).toMatchObject({ ghostId: 'cindy-simulator', simulatorPreviousRelId: 'baguette-simulator' });
     expect(h.ledger.installationForPlugin({ ghostId: 'baguette-simulator', namespace: null })).toBeNull();
 
-    // Host restart: the receipt is gone; only the controller that ran the update reads it back from the new instance.
     const restarted = simulatorRemote(new PluginMarketService(h.api as unknown as PluginMarketApi, h.ledger));
     await expect(restarted.invoke('phone-a', 'operation', { operationId })).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(await restarted.seen('phone-a', item.id))
@@ -1378,7 +1387,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       approvedManifest: normalizedManifest(next), legacyMigrated: false,
       simulatorMarketRelease: { pluginId: item.id, releaseId: RELEASE_ID, previousPackageSha256: 'a'.repeat(64) },
     });
-    // The old record carries phone-a's evidence bound to the very bytes now on disk: the strongest case for a revival.
     const sourceIds = createMarketSourceIdOf(
       path.join(runtime.userDataRoot, 'owners', runtime.session.dataOwnerId ?? 'local', 'plugin-market', SOURCE_ID_KEY_DIR));
     await sourceIds.prepare!();
@@ -1416,9 +1424,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     },
   );
 
-  // Unit: market install used four full synchronous scans before download.
-  // Existing download-race cases protect the later fresh approval checks;
-  // this first-install case protects the uninterrupted preflight work budget.
   it('uses one installed scan before downloading a market install', async () => {
     const item = summary();
     const h = harness([item]);
@@ -1703,6 +1708,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(snapshot.items[0]?.installState).toBe('installed');
     expect(h.ledger.installationForGhost(item.ghostId)).toEqual({
       ...legacyRecord,
+      defaultInstall: false,
       serverRoot: runtime.pluginApiBaseUrl,
       rawManifestSha256: crypto.createHash('sha256').update(bytes).digest('hex'),
     });
@@ -1744,8 +1750,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.ledger.installationForGhost(item.ghostId)?.rawManifestSha256).toBeUndefined();
   });
 
-  // Regression: ineligible legacy records caused one full scan per record on
-  // every market refresh. Unit budget uses scan count, not machine-dependent time.
   it('uses a constant number of scans for unchanged records that cannot be backfilled', async () => {
     const first = summary();
     const items = [first];
@@ -1766,9 +1770,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(runtime.listScans).toBe(singleScans);
   });
 
-  // One installed plugin is projected in several snapshot phases. The unit
-  // contract is one async manifest read, while returning the installed state;
-  // existing scan-count tests do not detect repeated identity-file reads.
   it('shares manifest identities across phases of an unchanged market snapshot', async () => {
     const item = summary();
     const h = harness([item]);
@@ -1785,10 +1786,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     }
   });
 
-  // IPC error contract / CI regression: exhausting async identity retries must
-  // remain a retryable PRECONDITION_FAILED, not become an unstructured INTERNAL.
-  // Unit: one plugin toggles during each of three manifest reads; ordinary
-  // snapshot tests cannot reach this bounded-retry failure branch.
   it('returns a structured precondition error when installations keep changing during identity reads', async () => {
     const item = summary();
     const h = harness([item]);
@@ -1809,8 +1806,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     }
   });
 
-  // Even a reused installation view must let the native message pump run
-  // between reconciliation phases; one unchanged refresh scans only once.
   it('lets a queued event run while sharing one market reconciliation scan', async () => {
     const h = harness([]);
     let eventRan = false;
@@ -1827,8 +1822,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     }
   });
 
-  // Unit regression: focus, icon renewal and mounted catalog consumers could
-  // independently fetch and scan the same owner. Joined callers share one round.
   it('coalesces concurrent catalog projections and keeps later reads fresh', async () => {
     const h = harness([]);
     const results = await Promise.all(Array.from({ length: 3 }, () => h.service.snapshot({ discoveryOnly: true })));
@@ -1852,8 +1845,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     const overlappingScans = runtime.listScans;
     runtime.listScans = 0;
     await h.service.snapshot();
-    // Compare with an explicit full pass, so independent scheduling cannot
-    // silently add disk work when both triggers see the same catalog.
     expect(overlappingScans).toBe(runtime.listScans);
   });
 
@@ -1888,7 +1879,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       mimeType: 'image/png', sizeBytes: 42, sha256: 'b'.repeat(64),
     };
     const h = harness(items);
-    // Foreground maintenance now observes installed/default identities, not unrelated market entries.
     h.ledger.upsertInstallation(recordForTest(items[0]!));
     await h.service.snapshot();
     runtime.listScans = 0;
@@ -2106,7 +2096,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(runtime.install).not.toHaveBeenCalled();
   });
 
-  // Unit: catalog and detail must expose the server's actual package size.
   it('projects the published package size into catalog and detail items', async () => {
     const item = summary();
     const h = harness([item]);
@@ -2162,7 +2151,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     });
 
     try {
-      // Excludes allowing a reconstructable cache write failure to reject the whole catalog.
       await expect(h.service.query()).resolves.toMatchObject({
         items: [{ pluginId: item.id }],
         unavailableReason: null,
@@ -2210,9 +2198,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       return read.mock.calls.length;
     };
 
-    // Maintenance stages each read the whole ledger a fixed number of times: the
-    // count must not grow with market items, and stays within the per-stage budget
-    // (one read added by the stale opt-out repair stage, one by bounded target selection).
     const reads = await ledgerReadsFor(50);
     expect(reads).toBe(await ledgerReadsFor(1));
     expect(reads).toBeLessThan(12);
@@ -2346,9 +2331,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(runtime.install).not.toHaveBeenCalled();
   });
 
-  // The share contract delegates regional ID resolution to Plugin Server.
-  // Existing detail cases use only IDs already in the catalog. One historical
-  // ID returning a listed public projection must open it, never install (unit).
   it.each(['cloud', 'signed-out', 'local'] as const)(
     'uses the server-resolved regional plugin ID for %s detail navigation',
     async (mode) => {
@@ -2632,7 +2614,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     });
     h.ledger.markRemovedRecord(h.ledger.installationForGhost(item.ghostId)!, 'user-1');
 
-    // Hold the verified update so route recovery alone must remain untrusted.
     runtime.pendingCalls = true;
     const snapshot = await h.service.snapshot();
 
@@ -2655,7 +2636,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     });
     const h = namespaceRecoveryHarness([publicItem, orgItem], orgItem);
 
-    // Hold the verified update so route recovery alone must remain untrusted.
     runtime.pendingCalls = true;
     const snapshot = await h.service.snapshot();
 
@@ -2767,7 +2747,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
         : {
             packageSha256: receiptSha,
             approvedManifest: canonicalManifest,
-            // A retained migration entry must never override a present-but-different hash.
             legacyMigrated: true,
           },
     );
@@ -2829,7 +2808,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       source: 'market',
       installed: false,
       updatedAt: '2026-08-01T00:00:00.000Z',
-      // Old market records such as TapTap Maker predate manifestDigest.
     });
 
     const snapshot = await h.service.snapshot();
@@ -2959,6 +2937,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
     });
     expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({
       source: 'market',
+      defaultInstall: true,
       releaseId: 'release-1',
       manifestDigest: ghostManifestDigest(manifest()),
     });
@@ -3040,8 +3019,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
 
     expect(snapshot.items[0]?.installState).toBe('not-installed');
     await vi.waitFor(() => expect(h.api.download).toHaveBeenCalledOnce());
-    // A later query must join the still-running writer even after the first
-    // snapshot returned, and both callers must receive its final outcome.
     expect(await h.service.snapshot({
       deferReconciliation: true, onDefaultReconciliationOutcome: secondOutcome,
     })).toBe(snapshot);
@@ -3244,7 +3221,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       currentRelease: { ...item.currentRelease, manifest: brokerManifest },
     } as VisiblePluginDetail);
 
-    // 详情必须继续可读；把准入检查错放到共用 validator 或 detail 会先在这里报错。
     await expect(h.service.detail(item.id)).resolves.toMatchObject({
       manifest: { network: { secrets: [{ oauth: { tokenBroker: 'jira' } }] } },
     });
@@ -3259,8 +3235,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(runtime.install).not.toHaveBeenCalled();
   });
 
-  // 2026-07-26 定案:市场首装一律装完即开,手动安装与 defaultInstall 归一,
-  // 不再向装入入口透传 initiallyEnabled(启用语义收敛在市场装入入口本身)。
   it('manual market install goes through the auto-enable install entry', async () => {
     const item = summary();
     runtime.install.mockResolvedValue({
@@ -3283,10 +3257,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
         sha256: item.currentRelease.sha256,
       },
     });
-    // 安装入口用目录 summary 做 detail 身份绑定(防止把 A 的确认导向 B 的内容),
-    // 因此手动安装也会先取一次目录,但不做任何 listAll 之外的多余请求。
     expect(h.api.read).toHaveBeenCalledTimes(1);
-    // 锁定装完即开的最终结果:装入入口返回的 ghost 必须是启用态。
     expect(ghost?.enabled).toBe(true);
   });
 
@@ -3379,7 +3350,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       h.service.install(selected.id, reviewedInstallOptions(selected), TEST_INSTALL_CONTEXT),
     ).resolves.toMatchObject({ ghost: { manifest: { id: selected.ghostId } } });
     expect(h.api.detail).toHaveBeenCalledWith(selected.id);
-    // 安装入口用目录 summary 绑定 detail 身份,共享 ghostId 的另一条目也一并取回。
     expect(h.api.read).toHaveBeenCalledTimes(1);
   });
 
@@ -3602,6 +3572,7 @@ describe('PluginMarketService migration and defaultInstall', () => {
 
     expect(h.ledger.installationForGhost('cindy-github')).toEqual({
       ...original,
+      defaultInstall: false,
       serverRoot: runtime.pluginApiBaseUrl,
       manifestDigest: ghostManifestDigest(rawManifest),
       rawManifestSha256: crypto.createHash('sha256').update(packageBytes).digest('hex'),
@@ -3975,7 +3946,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
         expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
       }, TEST_INSTALL_CONTEXT),
     ).rejects.toThrow('placement failed');
-    expect(h.ledger.installationForGhost(item.ghostId)).toEqual(previousRecord);
+    expect(h.ledger.installationForGhost(item.ghostId)).toEqual({
+      ...previousRecord, defaultInstall: item.defaultInstall,
+    });
     expect(h.ledger.isDefaultInstallSuppressed('user-1', item.id)).toBe(false);
     runtime.install.mockImplementationOnce(async (_file, options) => {
       options.beforeCommitInLock?.();
@@ -4016,14 +3989,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：snapshot() 的市场投影与随后的自动更新——内置种子覆盖过的商店安装
-  //   在种子已撤或当前种子不比 Release 新时可更新回商店包，但不允许覆盖更高的已装版本。
-  // - 规则依据：种子与商店按版本取新、相同取商店（2026-11）；只放行播种台账内的实例。
-  // - 现有覆盖缺口：上一条用例只覆盖普通本地漂移（冲突、不自动更新）。
-  // - 最小失败输入：已装字节与账本不符且在播种台账内，当前 Release 与种子同版本；
-  //   种子已撤但已装版本更高时也不得自动降级（2026-11-11 回归）。
-  // - tier：unit（内存 runtime）。
   it.each([
     { installed: '2.0.0', seed: '2.0.0' as string | null | undefined, updates: true },
     { installed: '3.0.0', seed: null, updates: false },
@@ -4067,8 +4032,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     }
   });
 
-  // 补充依据：Codex review（#9078）——同版本、清单相同但代码不同的种子覆盖商店安装。
-  // 最小失败输入：账本已是当前 Release 且清单一致，批准回执的包摘要不是 Release sha256，实例在播种台账内。
   it.each([
     { seed: '2.0.0' as string | undefined, evidenceSha: 'b'.repeat(64), updates: true },
     { seed: '2.0.0', evidenceSha: null, updates: false },
@@ -4108,9 +4071,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     }
   });
 
-  // #10296, unit: a root seed receipt on a retained organization instance must
-  // reach the same market update route, while another resource cannot claim it.
-  // Existing seed tests only exercised root instances and bypassed the registry.
   it.each([true, false])('restores the retained organization route only with matching provenance: %s', async matches => {
     const item = summary({ namespace: 'acme', scope: 'organization', organizationId: 'org-1',
       currentRelease: { ...summary().currentRelease, version: '2.0.0' } });
@@ -4252,16 +4212,11 @@ describe('PluginMarketService migration and defaultInstall', () => {
 
       const snapshot = await h.service.snapshot();
 
-      // 非 approved 安装没有已批准基线：静默默认升级会无用户确认签发新 receipt，
-      // 必须跳过，交给重新确认/恢复流程。runtime.install 不应被调用。
       expect(runtime.install).not.toHaveBeenCalled();
       expect(snapshot.items[0]).toMatchObject({ installState: 'update-available' });
     },
   );
 
-  // Regression (unit): snapshot/detail must project a newer installed package as
-  // `installed` (no update badge / Update All row) and reject same-route downgrade
-  // installs when the catalog returns an older release (1.5.11 -> 1.3.0).
   it.each([
     { defaultInstall: false, allowSourceReplacement: false },
     { defaultInstall: true, allowSourceReplacement: false },
@@ -4300,8 +4255,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.ledger.read().installations[item.ghostId]?.releaseId).toBe(before.installations[item.ghostId]?.releaseId);
   });
 
-  // Regression (unit): downgrade suppression only guards approved same-route updates;
-  // explicit cross-source replacement (`conflict`) and unapproved receipt recovery must remain allowed.
   it.each(['source-replacement', 'unapproved-recovery'] as const)(
     'still permits explicit older-release install for %s',
     async (mode) => {
@@ -5099,11 +5052,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
   });
 
   it('服务端安装持 ghostId 锁,覆盖落位到溯源写入整段', async () => {
-    // 少了这把锁,本地 .cindy 装入能在包检查窗口里落入同 id 的包,随后被本次安装
-    // 当作更新目标覆盖;账本写入若在锁外,本地装入还能插在"落位"与"写溯源"之间,
-    // 让账本认领一个已被替换的包(账本摘要若未对上当前安装内容,投影不会认领)。
-    // 这里用真实的 withGhostInstallLock(service 直接 import,未被 mock)观察:
-    // 安装在飞行中时,外部同 id 请求必须进不来;账本已写入后才放行。
     const item = summary();
     const h = harness([item]);
     const installGate = deferred();
@@ -5114,10 +5062,8 @@ describe('PluginMarketService migration and defaultInstall', () => {
 
     const order: string[] = [];
     const installing = h.service.install(item.id, reviewedInstallOptions(item), TEST_INSTALL_CONTEXT);
-    // 等安装推进到持锁并阻塞在 runtime.install 上。
     await vi.waitFor(() => expect(runtime.install).toHaveBeenCalled());
     const outsider = withGhostInstallLock(item.ghostId, async () => {
-      // 进入临界区的那一刻,账本必须已经写完(写入在锁内)。
       order.push(
         h.ledger.installationForGhost(item.ghostId)?.installed === true
           ? 'outsider:ledger-written'
@@ -5125,11 +5071,9 @@ describe('PluginMarketService migration and defaultInstall', () => {
       );
     });
     await Promise.resolve();
-    // 安装仍持锁(阻塞在落位上):外部同 id 请求不得进入。
     expect(order).toEqual([]);
     installGate.resolve();
     await Promise.all([installing, outsider]);
-    // 进入时看到的是"账本已写",而不是"包已落位但溯源还没写"的中间态。
     expect(order).toEqual(['outsider:ledger-written']);
   });
 
@@ -5186,6 +5130,71 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(h.api.detail).not.toHaveBeenCalled();
     expect(h.api.download).not.toHaveBeenCalled();
     expect(runtime.install).not.toHaveBeenCalled();
+  });
+
+  it('records the organization-added mark on an installed public plugin and clears it once the server stops reporting it', async () => {
+    runtime.ghosts = [{ manifest: manifest(), dir: '/userData/cindy-brain/cindy-test', enabled: true }];
+    const items: VisiblePluginSummary[] = [summary({ organizationAdopted: true })];
+    const h = harness(items);
+    h.ledger.upsertInstallation(recordForTest(items[0]!));
+
+    let snapshot = await h.service.snapshot();
+    expect(snapshot.items[0]).toMatchObject({ scope: 'public', organizationId: null, installState: 'installed', organizationAdopted: true });
+    expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({
+      scope: 'public', organizationId: null, source: 'market', installed: true, organizationAdopted: true,
+    });
+
+    delete items[0]!.organizationAdopted;
+    await h.service.refreshCatalogForForeground();
+    snapshot = await h.service.snapshot();
+    expect(snapshot.items[0]).toMatchObject({ scope: 'public', installState: 'installed' });
+    expect(snapshot.items[0]).not.toHaveProperty('organizationAdopted');
+    const record = h.ledger.installationForGhost('cindy-test');
+    expect(record).toMatchObject({ scope: 'public', installed: true });
+    expect(record).not.toHaveProperty('organizationAdopted');
+    expect(runtime.install).not.toHaveBeenCalled();
+  });
+
+  it('passes the organization-added mark through a market page without changing the plugin scope', async () => {
+    const adopted = summary({ publisherKind: 'official', organizationAdopted: true });
+    const h = harness([adopted, summary({ id: `c${'b'.repeat(24)}`, ghostId: 'plain-helper', publisherKind: 'official' })]);
+    const page = await h.service.query({ scope: 'all', counts: false });
+    expect(page.items.map(item => [item.ghostId, item.scope, item.organizationAdopted])).toEqual([
+      ['cindy-test', 'public', true], ['plain-helper', 'public', undefined],
+    ]);
+    const teamPage = { schemaVersion: 2 as const, plugins: [adopted], currentOrganization: runtime.currentOrganization, counts: null, nextCursor: null };
+    h.api.catalog.mockResolvedValueOnce(teamPage);
+    const team = await h.service.query({ scope: 'organization', counts: false });
+    expect(team.items.map(item => [item.ghostId, item.scope, item.organizationId, item.organizationAdopted]))
+      .toEqual([['cindy-test', 'public', null, true]]);
+  });
+
+  it('keeps the organization-added count next to the scope counts and deducts installed ones from it', async () => {
+    const adopted = summary({ publisherKind: 'official', organizationAdopted: true });
+    const other = summary({ id: `c${'b'.repeat(24)}`, ghostId: 'other-added', publisherKind: 'official', organizationAdopted: true });
+    const plain = summary({ id: `c${'d'.repeat(24)}`, ghostId: 'plain-helper', publisherKind: 'official' });
+    const h = harness([adopted, other, plain]);
+    const serverPage = async () => ({ ...(await h.api.catalog({ scope: 'organization' })), plugins: [adopted, other],
+      counts: { all: 3, public: 3, organization: 0, personal: 0, official: 3, community: 0, organizationAdopted: 2 } });
+    const first = await serverPage();
+    h.api.catalog.mockClear();
+    h.api.catalog.mockResolvedValue(first);
+    const team = await h.service.query({ scope: 'organization', limit: 10 });
+    expect(team.items.map(item => item.ghostId)).toEqual(['cindy-test', 'other-added']);
+    expect(team.counts).toMatchObject({ all: 3, public: 3, organization: 0, organizationAdopted: 2, custom: 0 });
+
+    runtime.ghosts = [{ ...ghostEntry(adopted.ghostId), namespace: null }];
+    h.ledger.upsertInstallation(recordForTest(adopted, { namespace: null }));
+    const remaining = await h.service.query({ scope: 'organization', limit: 10, excludeInstalled: true });
+    expect(remaining.items.map(item => item.ghostId)).toEqual(['other-added']);
+    expect(remaining.counts).toMatchObject({ all: 2, public: 2, official: 2, organization: 0, organizationAdopted: 1 });
+
+    const older = { ...first.counts, organizationAdopted: undefined };
+    delete older.organizationAdopted;
+    h.api.catalog.mockResolvedValue({ ...first, plugins: [], counts: older });
+    const olderServer = await h.service.query({ scope: 'organization', limit: 10, excludeInstalled: true });
+    expect(olderServer.counts).toMatchObject({ all: 2, public: 2, organization: 0 });
+    expect(olderServer.counts).not.toHaveProperty('organizationAdopted');
   });
 
   it('does not re-enable an installed defaultInstall package disabled by the user', async () => {
@@ -5323,7 +5332,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       throw new Error('runtime install must be cancelled before package placement');
     });
 
-    // 本地插件页已完成目录移除并广播空清单，账本 completion 紧随其后。
     runtime.ghosts = [];
     const snapshotPromise = h.service.snapshot();
     await downloadStarted.promise;
@@ -5512,8 +5520,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
     ],
     ['already removed record', removalRecord({ installed: false })],
     ['public scope record', removalRecord({ scope: 'public', organizationId: null })],
-    // 记录带溯源摘要但运行时包对不上(此处 ghost.json 不可读=摘要 null):占位的
-    // 已不是市场装的那份包,按 fail-closed 口径不删。
     ['stale manifest digest', removalRecord({ manifestDigest: 'f'.repeat(64) })],
   ] as const)(
     'skips a server removal with %s without touching the ledger',
@@ -5535,8 +5541,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
   );
 
   it('skips a removal whose action is not purge without touching the ledger', async () => {
-    // 协议层已滤掉未知 action;这里锁的是 service 兜底(验收点 6):万一有
-    // 非 purge 通告穿透,零卸载、零账本写入、零通知。
     const notice = removal({
       action: 'quarantine' as unknown as PluginRemovalNotice['action'],
     });
@@ -5568,8 +5572,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
   });
 
   it('repairs a stale opt-out of a reinstalled Plugin before a purge and the purge writes none', async () => {
-    // 早先手动卸载写过退订、之后又从市场重新安装的用户已重新订阅：维护对账先清掉这条
-    // 「已安装 + 退订」，purge 本身对退订仍只读(不写也不清)，重新上架后按默认下发装回。
     const notice = removal();
     const h = harness([], [notice]);
     const installDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-market-installed-'));
@@ -5645,7 +5647,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       count: 1,
       name: 'Test Plugin',
     });
-    // 一次即清:同 owner 紧接着再取必须为空,不会重复弹窗。
     expect(h.service.consumeRemovalNotice()).toBeNull();
   });
 
@@ -5841,8 +5842,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       dir: '/userData/cindy-brain/cindy-test',
       enabled: true,
     });
-    // 下载窗口期(锁外复核已通过之后)本地 ghosts:update 把已装换成只有 notify
-    // 的包——此刻目标包相对当前已装多出 fs,而这条从没被审阅过。
     const downloadMock = vi.mocked((await import('../download.js')).downloadVerifiedPlugin);
     downloadMock.mockImplementationOnce(async () => {
       runtime.ghosts = [{ manifest: currentInstalled, dir: installedDir, enabled: true }];
@@ -5853,8 +5852,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       releaseId: 'release-1',
       version: '1.0.0',
     });
-    // 下载窗口期目标包相对“当前实际已装”多出 fs；安装事务仍以选中 release 的
-    // id/version/SHA 为身份边界，不再把市场的展示 Manifest 当成包能力上限。
     await expect(
       h.service.install(item.id, {
         ...reviewedInstallOptions(item),
@@ -5882,7 +5879,6 @@ describe('PluginMarketService migration and defaultInstall', () => {
       },
     ];
     h.api.download.mockImplementationOnce(async () => {
-      // 模拟另一窗口在下载期间完成本地卸载。
       runtime.ghosts = [];
       return {
         url: 'https://downloads.test.invalid/plugin.cindy',
@@ -6116,6 +6112,142 @@ function recordForTest(
   };
 }
 
+it.each([
+  ['first', 'market_search'],
+  ['update', 'update'],
+  ['reinstall', 'reinstall'],
+  ['replacement', 'source_replacement'],
+  ['cancelled', null],
+  ['failed', null],
+] as const)('reports exactly the committed install source for %s', async (scenario, source) => {
+  const item = summary({ namespace: null });
+  const h = harness([item]);
+  const report = runtime.reportOperation = vi.fn(() => {
+    expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({
+      installed: true, serverRoot: runtime.pluginApiBaseUrl, pluginId: item.id, releaseId: item.currentRelease.id,
+    });
+  });
+  if (scenario === 'update' || scenario === 'reinstall' || scenario === 'replacement') {
+    const previous = manifest(item.ghostId, '0.9.0');
+    if (scenario !== 'reinstall') {
+      installRuntimeGhost(previous, { approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' } });
+      runtime.ghosts[0]!.namespace = null;
+    }
+    h.ledger.upsertInstallation(recordForTest(item, {
+      namespace: null, pluginId: scenario === 'replacement' ? `c${'c'.repeat(24)}` : item.id,
+      installed: scenario !== 'reinstall', serverRoot: runtime.pluginApiBaseUrl!,
+      manifestDigest: ghostManifestDigest(previous), version: '0.9.0', releaseId: 'previous-release',
+    }));
+  }
+  runtime.install.mockResolvedValue({ manifest: normalizedManifest(manifest(item.ghostId)), dir: '/installed', namespace: null, enabled: true });
+  if (scenario === 'failed') runtime.install.mockRejectedValueOnce(new Error('package placement failed'));
+  const pending = h.service.install(item.id, {
+    ...reviewedInstallOptions(item, scenario === 'replacement'), installSource: 'market_search',
+    ...(runtime.ghosts.length ? { expectedInstalledApproval: APPROVED_INSTALL_TOKEN } : {}),
+  }, scenario === 'cancelled' ? { consent: { prompt: async () => false, initiator: 'user' } } : TEST_INSTALL_CONTEXT);
+  if (!source) {
+    await expect(pending).rejects.toThrow();
+    expect(report).not.toHaveBeenCalled();
+  } else {
+    await pending;
+    expect(report).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ pluginId: item.id, releaseId: item.currentRelease.id, verifiedServerRoot: runtime.pluginApiBaseUrl }),
+      { kind: 'install', installSource: source },
+    );
+  }
+});
+
+describe('Plugin review ownership and installation', () => {
+  function reviewHarness(enabled = true) {
+    const item = summary({ namespace: null });
+    const raw = manifest(item.ghostId, '0.9.0');
+    const dir = installRuntimeGhost(raw, { enabled });
+    runtime.ghosts[0]!.namespace = null;
+    const h = harness([item]);
+    h.ledger.upsertInstallation(recordForTest(item, { namespace: null, version: '0.9.0', releaseId: 'old-release',
+      manifestDigest: ghostManifestDigest(raw), serverRoot: runtime.pluginApiBaseUrl! }));
+    h.api.putMyReview.mockImplementation(async (_id: string, body: { installedVersion: string }) => ({ review: { version: body.installedVersion }, summary: { count: 1 } }));
+    return { ...h, instanceId: installedGhostStoragePart({ manifest: raw, dir, namespace: null }) };
+  }
+  it.each([true, false])('submits the real older installed version even when enabled=%s', async enabled => {
+    const h = reviewHarness(enabled);
+    const target = await h.service.reviewTarget({ instanceId: h.instanceId });
+    expect(target.installedVersion).toBe('0.9.0');
+    await h.service.putMyReview(target, { anonymous: true, stars: 4, text: '' });
+    expect(h.api.putMyReview.mock.calls[0]?.slice(0, 2)).toEqual([PLUGIN_ID,
+      { anonymous: true, stars: 4, text: '', installedVersion: '0.9.0', installedReleaseId: 'old-release' }]);
+    expect(h.api.myReview).not.toHaveBeenCalled();
+  });
+  it('uses the renewed token when the catalog preflight refreshes the same session', async () => {
+    const h = reviewHarness();
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    const resolve = h.api.resolve.getMockImplementation()!;
+    h.api.resolve.mockImplementationOnce(async (...args) => {
+      runtime.accessToken = 'review-test-token-renewed';
+      return resolve(...args);
+    });
+
+    await h.service.putMyReview(target, { anonymous: true, stars: 5, text: '' });
+
+    expect(h.api.putMyReview).toHaveBeenCalledWith(PLUGIN_ID, expect.any(Object), expect.objectContaining({
+      token: 'review-test-token-renewed', serverRoot: target.serverRoot,
+    }));
+  });
+  it.each([
+    { serverRoot: 'https://other.invalid' },
+    { pluginId: `c${'c'.repeat(24)}` },
+  ])('rejects same-name wrong source %j and uninstalled targets before a write', async override => {
+    const h = reviewHarness();
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    h.ledger.upsertInstallation({ ...Object.values(h.ledger.read().installations)[0]!, ...override });
+    await expect(h.service.putMyReview(target, { anonymous: true, stars: 5, text: '' })).rejects.toMatchObject({ code: 'PLUGIN_NOT_INSTALLED' });
+    runtime.ghosts = [];
+    await expect(h.service.putMyReview(target, { anonymous: true, stars: 5, text: '' })).rejects.toMatchObject({ code: 'PLUGIN_NOT_INSTALLED' });
+    expect(h.api.putMyReview).not.toHaveBeenCalled();
+    await h.service.deleteMyReview(target);
+    expect(h.api.deleteMyReview).toHaveBeenCalledOnce();
+  });
+  it('allows a signed-in author to read their own review after uninstall', async () => {
+    const h = reviewHarness();
+    runtime.ghosts = [];
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    expect(target).toMatchObject({ installedVersion: null, canReadOwnReview: true });
+    await h.service.myReview(target);
+    expect(h.api.myReview).toHaveBeenCalledWith(PLUGIN_ID, expect.objectContaining({ serverRoot: target.serverRoot }));
+  });
+  it('rejects invalid stars and stale owner targets without touching the service', async () => {
+    const h = reviewHarness();
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    await expect(h.service.putMyReview(target, { anonymous: true, stars: 0 as 1, text: '' })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    runtime.session.generation++;
+    await expect(h.service.myReview(target)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(h.api.myReview).not.toHaveBeenCalled();
+  });
+  it('discards an in-flight result across an account change', async () => {
+    const h = reviewHarness();
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    const pending = deferred();
+    h.api.myReview.mockImplementationOnce(async () => { await pending.promise; return { review: null, authorPreview: { label: 'User', avatarUrl: null } }; });
+    const result = h.service.myReview(target);
+    runtime.session.dataOwnerId = 'user-2';
+    runtime.session.generation++;
+    pending.resolve();
+    await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+  it('never sends a write after the owner changes during installation preflight', async () => {
+    const h = reviewHarness();
+    const target = await h.service.reviewTarget({ pluginId: PLUGIN_ID });
+    const pending = deferred();
+    const resolve = h.api.resolve.getMockImplementation()!;
+    h.api.resolve.mockImplementationOnce(async (...args) => { await pending.promise; return resolve(...args); });
+    const result = h.service.putMyReview(target, { anonymous: true, stars: 5, text: '' });
+    runtime.session.dataOwnerId = 'user-2'; runtime.session.generation++;
+    pending.resolve();
+    await expect(result).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(h.api.putMyReview).not.toHaveBeenCalled();
+  });
+});
+
 function organizationDefaultSummary(
   overrides: Partial<VisiblePluginSummary> = {},
 ): VisiblePluginSummary {
@@ -6156,9 +6288,6 @@ function installRuntimeGhost(
 }
 
 describe('organization default Plugin takeover', () => {
-  // Regression: an unresolved namespace repeatedly failed default installation
-  // and restarted the full startup sync every minute. Existing migration tests
-  // cover successful stamps, not this persistent wait (unit).
   it('waits for namespace migration without downloading or reporting a startup failure', async () => {
     setCurrentOrganization();
     const item = organizationDefaultSummary({ namespace: 'acme' });
@@ -6175,7 +6304,6 @@ describe('organization default Plugin takeover', () => {
     expect(h.api.detail).not.toHaveBeenCalled();
     expect(runtime.ghosts[0]?.enabled).toBe(true);
 
-    // No persistent suppression: a later successful migration is visible.
     delete runtime.ghosts[0]!.namespaceState;
     runtime.ghosts[0]!.namespace = 'acme';
     h.ledger.upsertInstallation(recordForTest(item, {
@@ -6226,6 +6354,7 @@ describe('organization default Plugin takeover', () => {
 
   it('installs a namespaced organization default despite a root tombstone and public same-id listing', async () => {
     setCurrentOrganization();
+    const report = runtime.reportOperation = vi.fn();
     const item = organizationDefaultSummary({ namespace: 'acme' });
     const publicItem = summary({ id: 'c' + 'f'.repeat(24), ghostId: item.ghostId });
     runtime.builtinRemoved.add(item.ghostId);
@@ -6237,6 +6366,10 @@ describe('organization default Plugin takeover', () => {
     await h.service.snapshot();
     expect(runtime.install).toHaveBeenCalledWith(
       expect.any(String), expect.objectContaining({ namespace: 'acme', ghostId: item.ghostId }),
+    );
+    expect(report).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ pluginId: item.id, organizationId: item.organizationId }),
+      { kind: 'install', installSource: 'organization_assignment' },
     );
   });
 
@@ -6262,8 +6395,6 @@ describe('organization default Plugin takeover', () => {
     })).toEqual({ eligible: true });
   });
 
-  // Unit: default-source takeover is another background replacement path;
-  // unlike tracked upgrades it starts from a conflict without a matching ledger.
   it('does not automatically downgrade a newer manual plugin during default takeover', async () => {
     setCurrentOrganization();
     const item = organizationDefaultSummary();
@@ -6819,16 +6950,12 @@ describe('organization default Plugin takeover', () => {
     expect(runtime.install).toHaveBeenCalledTimes(1);
   });
 
-  // Regression (2026-11-28): a silent update stopped a plugin task engine while four tasks were
-  // mid-turn, killing them. A running engine turn now defers the update like other plugin work;
-  // an engine session that is only idle does not, so updates are not postponed indefinitely.
   it('defers a silent update while a plugin engine turn is running', async () => {
     setCurrentOrganization();
     const item = organizationDefaultSummary();
     const dir = installRuntimeGhost({ ...manifest(item.ghostId), description: 'Local package' });
     const h = harness([item]);
     let turnRunning = true;
-    // A root install's busy key is its ghost id (see 'uses the namespaced storage part as the busy key').
     const untrack = trackPluginEngineSession(item.ghostId, {
       isTurnRunning: () => turnRunning,
     });
@@ -6849,8 +6976,6 @@ describe('organization default Plugin takeover', () => {
     } finally { untrack(); }
   });
 
-  // Review regression: a turn can start while the update waits for browser work to end.
-  // The final check must still defer the update without recording a failed release.
   it('defers an automatic update when a turn starts after the earlier busy check', async () => {
     setCurrentOrganization();
     const item = organizationDefaultSummary();
@@ -7053,7 +7178,6 @@ describe('organization default Plugin takeover', () => {
 
     expect(h.api.detail).toHaveBeenCalledTimes(1);
     expect(h.api.download).toHaveBeenCalledTimes(1);
-    // Exempt delivery now rechecks its entitlement immediately after download.
     expect(runtime.install).not.toHaveBeenCalled();
     expect(fs.readFileSync(path.join(dir, 'ghost.json'), 'utf8')).toBe(
       JSON.stringify(localManifest),
@@ -7167,7 +7291,6 @@ describe('organization default Plugin takeover', () => {
     expect(runtime.install).toHaveBeenCalledTimes(1);
 
     upsert.mockRestore();
-    // 新的 service 模拟进程重启，进程内退避自然清空；同 release 必须重新下载收敛。
     const restarted = new PluginMarketService(h.api as unknown as PluginMarketApi, h.ledger);
     await restarted.snapshot();
     expect(runtime.install).toHaveBeenCalledTimes(2);
@@ -7212,14 +7335,12 @@ describe('market detail 响应身份绑定', () => {
   it('detail 自报的 id/ghostId 与请求不一致 → 拒,不把 A 的确认导向 B 的内容', async () => {
     const item = summary();
     const h = harness([item]);
-    // 服务端异常/恶意响应:返回另一个插件的 detail(id 与 ghostId 都换了)。
     h.api.detail.mockImplementation(async () =>
       detail({ ...item, id: 'plg_other', ghostId: 'cindy-other' }),
     );
     await expect(h.service.install(item.id, reviewedInstallOptions(item), TEST_INSTALL_CONTEXT)).rejects.toThrow(
       '[PRECONDITION_FAILED]',
     );
-    // 只换 ghostId、id 相同也要拒:可见性与 ghostId 冲突判定都基于目录 summary。
     h.api.detail.mockImplementation(async () => detail({ ...item, ghostId: 'cindy-other' }));
     await expect(h.service.install(item.id, reviewedInstallOptions(item), TEST_INSTALL_CONTEXT)).rejects.toThrow(
       '[PRECONDITION_FAILED]',
@@ -7355,9 +7476,27 @@ describe('PluginMarketService install consent', () => {
     await h.service.snapshot();
 
     expect(runtime.install).not.toHaveBeenCalled();
-    // 同一 release 只下载一次真实包，确认前不会反复重下。
     expect(h.api.download).toHaveBeenCalledTimes(1);
     expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({ releaseId: 'release-1' });
+  });
+
+  it.each([undefined, true])('withdraws sidebar default policy from %s even while the newer release awaits consent', async previous => {
+    const { item, h } = upgradeFixture({ nextCapabilities: ['notify', 'fs'] });
+    const old = {
+      ...h.ledger.installationForGhost(item.ghostId)!,
+      sha256: 'b'.repeat(64),
+      defaultInstall: previous,
+    };
+    h.ledger.upsertInstallation(old);
+    const { republishGhostRoster } = await import('../../cindy-brain/index.js');
+    vi.mocked(republishGhostRoster).mockClear();
+
+    const snapshot = await h.service.snapshot();
+
+    expect(snapshot.items[0]).toMatchObject({ installState: 'update-available', updateRequiresConsent: true });
+    expect(runtime.install).not.toHaveBeenCalled();
+    expect(h.ledger.installationForGhost(item.ghostId)).toEqual({ ...old, defaultInstall: false });
+    expect(republishGhostRoster).toHaveBeenCalledExactlyOnceWith({ projectionOnly: true });
   });
 
   it('keeps the Renderer consent listener when background maintenance has no listener', async () => {
@@ -7449,7 +7588,6 @@ describe('PluginMarketService install consent', () => {
       expect(h.service.pendingIdleUpgradeCount()).toBe(1);
       const catalogCallsBeforeDrain = h.api.catalog.mock.calls.length;
 
-      // Global task ends -> still inside global quiet period and plugin recent-use cooldown.
       globalBusy = false;
       h.service.notifyIdleGlobalBusyActivity();
       nowMs += 60_000;
@@ -7457,7 +7595,6 @@ describe('PluginMarketService install consent', () => {
       expect(runtime.install).not.toHaveBeenCalled();
       expect(h.service.pendingIdleUpgradeCount()).toBe(1);
 
-      // Advance past both global quiet period (2m) and plugin recent-use cooldown (5m).
       nowMs += 5 * 60_000;
       await h.service.runIdleUpgradeCheck();
       expect(runtime.install).toHaveBeenCalledTimes(1);
@@ -7471,7 +7608,6 @@ describe('PluginMarketService install consent', () => {
 
   it('holds stateful plugin updates on foreground until OS idle, while allowing cold owner-ready updates', async () => {
     const { item, h } = upgradeFixture({});
-    // Mark installed plugin as resident/stateful.
     const residentManifest = { ...runtime.ghosts[0]!.manifest, launch: 'resident' as const };
     fs.writeFileSync(path.join(runtime.ghosts[0]!.dir, 'ghost.json'), JSON.stringify(residentManifest));
     runtime.ghosts = [{ ...runtime.ghosts[0]!, manifest: residentManifest }];
@@ -7521,7 +7657,6 @@ describe('PluginMarketService install consent', () => {
       setIntervalFn: () => 0 as unknown as ReturnType<typeof setInterval>,
       clearIntervalFn: () => undefined,
     });
-    // Simulate a task starting while the package is downloading, before runtime stop.
     let failFirstStop = true;
     const baseInstall = runtime.install.getMockImplementation()!;
     runtime.install.mockImplementation(async (filePath: string, expected: { beforeRuntimeStopInLock?: () => void }) => {
@@ -7537,7 +7672,6 @@ describe('PluginMarketService install consent', () => {
       expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({ releaseId: 'release-1' });
       expect(h.service.pendingIdleUpgradeCount()).toBe(1);
 
-      // Once task stops and quiet period passes, drain succeeds immediately (no failure backoff).
       globalBusy = false;
       h.service.notifyIdleGlobalBusyActivity();
       nowMs += 3 * 60_000;
@@ -7575,6 +7709,50 @@ describe('PluginMarketService install consent', () => {
     }
   });
 
+  it('schedules a manual market update when the user chooses to wait for active engine turns and drains once idle', async () => {
+    const { item, h } = upgradeFixture({});
+    let turnRunning = true;
+    const untrack = trackPluginEngineSession(item.ghostId, { isTurnRunning: () => turnRunning });
+    try {
+      const deferPrompt = Object.assign(
+        vi.fn(async () => true),
+        { requestOutcome: vi.fn(async () => 'defer' as const) },
+      );
+      const result = await h.service.install(
+        item.id,
+        { expectedReleaseId: item.currentRelease.id, expectedInstalledApproval: APPROVED_INSTALL_TOKEN },
+        { consent: { prompt: deferPrompt, initiator: 'user' } },
+      );
+      expect(result.deferred).toBe(true);
+      expect(runtime.install).not.toHaveBeenCalled();
+      expect(h.service.pendingManualUpgradeCount()).toBe(1);
+      expect(deferPrompt.requestOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runningEngineTurnCount: 1,
+          allowDeferAfterEngineTurns: true,
+        }),
+      );
+
+      const snap = await h.service.snapshot({ discoveryOnly: true });
+      expect(snap.items[0]).toMatchObject({
+        installState: 'update-available',
+        updateScheduled: true,
+      });
+
+      h.api.download.mockRejectedValueOnce(new Error('offline'));
+      turnRunning = false;
+      await h.service.drainDeferredManualUpgrades(item.ghostId);
+      expect(h.api.download).toHaveBeenCalledTimes(1);
+      expect(runtime.install).toHaveBeenCalledTimes(1);
+      expect(h.service.pendingManualUpgradeCount()).toBe(0);
+      expect(deferPrompt.requestOutcome).toHaveBeenCalledTimes(1);
+      expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({ releaseId: 'release-2' });
+    } finally {
+      untrack();
+      h.service.disposeIdleUpgradeGate();
+    }
+  });
+
   it('updates server default installs silently even when permissions grow', async () => {
     const { h } = upgradeFixture({ defaultInstall: true, nextCapabilities: ['notify', 'fs'] });
 
@@ -7586,9 +7764,6 @@ describe('PluginMarketService install consent', () => {
     );
   });
 
-  // Regression: older clients kept the uninstall opt-out after a market reinstall
-  // (and some wrote false opt-outs), so a default Plugin still in use held every
-  // permission-growing update. Maintenance repairs the installed route first.
   it('repairs a stale opt-out on an installed default Plugin before its update', async () => {
     const { item, h } = upgradeFixture({ defaultInstall: true, nextCapabilities: ['notify', 'fs'] });
     h.ledger.markRemovedRecord(h.ledger.installationForGhost(item.ghostId)!, 'user-1');
@@ -7597,12 +7772,16 @@ describe('PluginMarketService install consent', () => {
       releaseId: 'release-1',
       version: '1.0.0',
       installed: true,
+      defaultInstall: true,
       manifestDigest: ghostManifestDigest(manifest(item.ghostId, '1.0.0')),
     });
+    const { republishGhostRoster } = await import('../../cindy-brain/index.js');
+    vi.mocked(republishGhostRoster).mockClear();
 
     const first = await h.service.snapshot();
 
     expect(h.ledger.isDefaultInstallSuppressed('user-1', item.id)).toBe(false);
+    expect(republishGhostRoster).toHaveBeenCalledExactlyOnceWith({ projectionOnly: true });
     expect(first.items[0]).toMatchObject({ installState: 'installed', version: '2.0.0' });
     expect(first.items[0]?.updateRequiresConsent).not.toBe(true);
     expect(runtime.install).toHaveBeenCalledWith(
@@ -7611,9 +7790,6 @@ describe('PluginMarketService install consent', () => {
     );
   });
 
-  // The repair re-subscribes only an approved package whose bytes the record proves.
-  // An unapproved install or a digest-less legacy record (it matches any package)
-  // keeps its opt-out, so permission growth never lands silently.
   it.each([
     ['is not approved', { state: 'legacy-unapproved' } as GhostInstallApproval, true],
     ['only has a digest-less legacy record', undefined, false],
@@ -7634,9 +7810,6 @@ describe('PluginMarketService install consent', () => {
     expect(runtime.install).not.toHaveBeenCalled();
   });
 
-  // An explicit market reinstall re-subscribes the user: the opt-out written by the
-  // earlier uninstall is cleared with the install record, so a later permission-growing
-  // release of the same default Plugin updates silently instead of being held.
   it('clears the opt-out on an explicit reinstall so later permission growth stays silent', async () => {
     const item = summary({ defaultInstall: true });
     const h = harness([item]);
@@ -7671,8 +7844,6 @@ describe('PluginMarketService install consent', () => {
     );
   });
 
-  // Re-subscription is tied to a landed package: a declined confirmation or a failed
-  // placement leaves the uninstall opt-out (and the removed record) untouched.
   it.each([
     ['the user declines the confirmation', false, '[MUTATION_CANCELLED]'],
     ['package placement fails', true, 'placement failed'],
@@ -7691,14 +7862,6 @@ describe('PluginMarketService install consent', () => {
     expect(h.ledger.installationForGhost(item.ghostId)?.installed).toBe(false);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：PluginMarketService.install 的 onProgress；插件页据此显示
-  //   准备、下载、校验、等待确认、安装、完成／失败这些步骤。
-  // - Bug／规则依据：verified-downloads.md「下载进度与界面」登记的缺口——插件市场安装没有进度通道，
-  //   界面只能转圈然后突然结束。
-  // - 现有覆盖缺口：既有用例只断言安装结果，不关心中途向界面报告了什么。
-  // - 最小失败输入：一次带 onProgress 的首装；下载失败；用户在确认框里取消；监听方抛错。
-  // - tier：unit（沿用本文件的内存 harness，下载器已 mock）。
   it.each([
     {
       name: 'reports every step of a confirmed install',
@@ -7742,7 +7905,6 @@ describe('PluginMarketService install consent', () => {
       else if (declined) await expect(install).rejects.toMatchObject({ code: 'MUTATION_CANCELLED' });
       else await expect(install).resolves.toMatchObject({ ghost: { manifest: { id: item.ghostId } } });
       expect(seen).toEqual(steps);
-      // The package size is known up front, so the amount shown is exact from the first byte.
       if (steps.at(-1) === 'completed') expect(lastPercent).toBe(100);
       if (steps.at(-1) === 'cancelled') expect(lastPercent).toBe(50);
     },
@@ -7952,13 +8114,6 @@ describe('organization catalog access error', () => {
 });
 
 
-/**
- * Unit / production composition: snapshot/install -> consent policy -> actual
- * GhostManager package transaction and receipt read. §3.1 default delivery grants
- * pages too. Existing market tests stopped at a mocked install return and missed
- * both first grants and old-Host recovery. Minimum input: one packaged UI page
- * plus a bound market record; only the Electron/runtime side effects are replaced.
- */
 describe('server default UI approval receipts', () => {
   async function setup(options: { organization?: boolean; defaultInstall?: boolean; historicalMcpApps?: unknown } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'default-ui-receipt-'));
@@ -7997,8 +8152,6 @@ describe('server default UI approval receipts', () => {
     h.api.download.mockImplementation(async () => download());
     h.api.detail.mockImplementation(async () => parsedDetail(item, { ...next, namespace: item.namespace }));
     vi.mocked(downloadVerifiedPlugin).mockImplementation(async (_url, _expected, target) => { fs.copyFileSync(file, target); });
-    // Substitute only the process-owning Main adapter. Decisions are obtained by
-    // the real market service; the real consent helper and manager write/read disk.
     runtime.install.mockImplementation(async (packagePath: string, opts: {
       consent: GhostInstallConsentDecision; namespace?: string | null; sourceChanged?: boolean;
       expectedInstalledApproval?: string; beforeCommitInLock?: () => void; assertCurrent?: () => void;
@@ -8056,8 +8209,6 @@ describe('server default UI approval receipts', () => {
     };
   }
 
-  // Unit: historical delivery crosses the real service's detail/inspect gate,
-  // installs a real archive and updates its receipt; old UI cases only used valid data.
   it.each([null, { ui: { resources: [{ uri: 'ui://old', file: '../page.html' }], tools: { open: {} } } }])(
     'installs and updates a historical release without granting pages: %j', async historicalMcpApps => {
       const h = await setup({ historicalMcpApps });
@@ -8076,17 +8227,18 @@ describe('server default UI approval receipts', () => {
 
   it('grants first default delivery in its installed receipt without any prompt', async () => {
     const h = await setup();
+    const report = runtime.reportOperation = vi.fn();
     await h.service.snapshot();
     expect(h.read()).toMatchObject({ enabled: true, uiCapabilityApproved: true });
     expect(runtime.install.mock.calls[0]?.[1].consent.mode).toBe('exempt');
+    expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pluginId: h.item.id }),
+      { kind: 'install', installSource: 'default_install' });
   });
 
-  // Unit with a temporary package: old install cases did not start with a community
-  // recommendation. Exercise the real API adapter, Host dispatch and market consent
-  // through to an approved package receipt. Only HTTP and process adapters are faked.
   it('installs a public community recommendation through the existing Host approval and package receipt', async () => {
     const h = await setup({ defaultInstall: false });
     h.item.publisherKind = 'personal';
+    h.item.marketCategory = 'knowledge';
     const { id, ghostId, currentRelease } = h.item;
     const legacyId = `c${'z'.repeat(24)}`;
     const fetcher = vi.fn().mockImplementation(async (url, options) => {
@@ -8105,7 +8257,7 @@ describe('server default UI approval receipts', () => {
     });
     const service = new PluginMarketService(new PluginMarketApi(fetcher), h.ledger);
     const local = await service.recommendations(undefined, 'public');
-    expect(local).toMatchObject([{ pluginId: id, publisherKind: 'personal', sourceType: 'server', installState: 'not-installed' }]);
+    expect(local).toMatchObject([{ pluginId: id, publisherKind: 'personal', marketCategory: 'knowledge', sourceType: 'server', installState: 'not-installed' }]);
     const current = () => () => true;
     const host = new RemotePluginManagement({
       list: () => h.manager.list(), capture: current, captureReceipt: current,
@@ -8176,8 +8328,6 @@ describe('server default UI approval receipts', () => {
       expect(h.read()).toEqual(old);
       expect(runtime.install).not.toHaveBeenCalled();
     } else {
-      // Main repairs an old opt-out only after verifying the approved package
-      // against its installed market record; this restores default entitlement.
       expect(h.read()).toMatchObject({ enabled: false, uiCapabilityApproved: true, manifest: { version: '2.0.0' } });
       expect(runtime.install.mock.calls[0]?.[1].consent.mode).toBe('exempt');
     }
@@ -8268,9 +8418,6 @@ describe('server default UI approval receipts', () => {
   });
 });
 
-// #6357: the public install entry must preserve service-generated expiry through
-// real IPC decoding, Agent adaptation and renderer mapping. API, package IO and
-// installed state use this file's isolated fixture; this is not a live market test.
 describe('download authorization failure semantics (#6357)', () => {
   it.each(['install', 'update'] as const)('keeps expiry distinct from metadata drift on %s', async (operation) => {
     const item = summary();
@@ -8288,7 +8435,6 @@ describe('download authorization failure semantics (#6357)', () => {
       h.api.download.mockResolvedValue({ ...authorization, expiresAt });
       const error = await h.service.install(item.id, options, TEST_INSTALL_CONTEXT).catch(error => error);
       expect(extractIpcError(error)?.code).toBe('GHOST_DOWNLOAD_AUTHORIZATION_EXPIRED');
-      // Electron drops Error.code; use the actual service's encoded message.
       const serialized = new Error(`Error invoking remote method: Error: ${error.message}`);
       expect(pluginMarketErrorKey(serialized)).toBe('settings.ghosts.market.errors.downloadAuthorizationExpired');
       expect(downloadVerifiedPlugin).not.toHaveBeenCalled();
@@ -8301,7 +8447,6 @@ describe('download authorization failure semantics (#6357)', () => {
     expect(downloadVerifiedPlugin).not.toHaveBeenCalled();
     expect(runtime.install).not.toHaveBeenCalled();
 
-    // A valid authorization must still reach package IO; deliberately stop here.
     h.api.download.mockResolvedValue(authorization);
     vi.mocked(downloadVerifiedPlugin).mockRejectedValueOnce(new Error('SYNTHETIC_DOWNLOAD_BOUNDARY'));
     await expect(h.service.install(item.id, options, TEST_INSTALL_CONTEXT)).rejects.toThrow('SYNTHETIC_DOWNLOAD_BOUNDARY');
@@ -8331,8 +8476,6 @@ describe('download authorization failure semantics (#6357)', () => {
   });
 });
 
-// Protects against /api/plugins 429 retry storms while guaranteeing existing
-// installed/approved/enabled local plugins stay unaffected and resume offline.
 describe('429 Retry-After cooldown for background market sync', () => {
   it('suppresses background periodic/resume/foreground calls during Retry-After, resumes local residents offline, and recovers after expiry', async () => {
     vi.useFakeTimers();
@@ -8362,13 +8505,11 @@ describe('429 Retry-After cooldown for background market sync', () => {
         suppressedByCooldown: false,
       });
       expect(h.api.defaults).toHaveBeenCalledTimes(1);
-      // Existing installed local plugin must remain untouched and resume offline.
       expect(runtime.uninstall).not.toHaveBeenCalled();
       expect(runtime.resumeOfflineResidents).toHaveBeenCalledWith(
         expect.arrayContaining([expect.objectContaining({ manifest: installed.manifest, enabled: true })]),
       );
 
-      // During the 60s cooldown, foreground / resume / periodic background syncs send 0 requests.
       await vi.advanceTimersByTimeAsync(20_000);
       await expect(h.service.refreshCatalogForForeground()).resolves.toBe('failed');
       const suppressedRateLimit = vi.fn();
@@ -8383,7 +8524,6 @@ describe('429 Retry-After cooldown for background market sync', () => {
       });
       expect(h.api.defaults).toHaveBeenCalledTimes(1);
 
-      // Same-account generation bump preserves the active cooldown, while another owner is isolated.
       runtime.session = { ...runtime.session, generation: runtime.session.generation + 1 };
       await expect(h.service.refreshCatalogForForeground()).resolves.toBe('failed');
       expect(h.api.defaults).toHaveBeenCalledTimes(1);
@@ -8395,7 +8535,6 @@ describe('429 Retry-After cooldown for background market sync', () => {
       });
       expect(h.api.defaults).toHaveBeenCalledTimes(2);
 
-      // Switch back to user-1; after Retry-After expires, compensation sync succeeds.
       runtime.session = originalOwner;
       await vi.advanceTimersByTimeAsync(40_000);
       await expect(h.service.snapshot({ trigger: 'owner-ready' })).resolves.toMatchObject({
@@ -8432,7 +8571,6 @@ describe('429 Retry-After cooldown for background market sync', () => {
         onRateLimited,
       });
 
-      // Stops after the first 429 without requesting the second default plugin in the same round.
       expect(h.api.detail).toHaveBeenCalledTimes(1);
       expect(onOutcome).toHaveBeenCalledWith('failed');
       expect(onRateLimited).toHaveBeenCalledExactlyOnceWith({
@@ -8441,11 +8579,28 @@ describe('429 Retry-After cooldown for background market sync', () => {
       });
       expect(h.service.getActiveRateLimitRetryAt()).toBe(260_000);
 
-      // Subsequent background foreground check during the cooldown sends 0 network requests.
       await expect(h.service.refreshCatalogForForeground()).resolves.toBe('failed');
       expect(h.api.defaults).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
   });
+});
+
+it.each([
+  { previous: undefined, catalogIdentity: {} },
+  { previous: true, catalogIdentity: { namespace: null } },
+  { previous: false, catalogIdentity: { namespace: null } },
+])('reconciles defaultInstall from $previous and emits one projection refresh', async ({ previous, catalogIdentity }) => {
+  const item = summary({ ...catalogIdentity, defaultInstall: previous !== true });
+  const h = harness([item]);
+  const old = recordForTest(item, { namespace: null, defaultInstall: previous });
+  h.ledger.upsertInstallation(old);
+  const { republishGhostRoster } = await import('../../cindy-brain/index.js');
+  vi.mocked(republishGhostRoster).mockClear();
+  await h.service.snapshot();
+  expect(h.ledger.installationForGhost(item.ghostId)).toMatchObject({
+    defaultInstall: item.defaultInstall, updatedAt: old.updatedAt, serverRoot: runtime.pluginApiBaseUrl,
+  });
+  expect(republishGhostRoster).toHaveBeenCalledExactlyOnceWith({ projectionOnly: true });
 });

@@ -1,14 +1,10 @@
 import { deviceDisplayName } from '@/lib/deviceName';
 import type { DeviceNameSource } from '@cindy/maker-shared/device-list';
 
-/** 远程项目在 UI 中显示的机器身份,统一供项目树、搜索与筛选使用。 */
 export interface RemoteProjectMachineIdentity {
   kind: 'ssh' | 'device-link';
-  /** 主要身份:SSH alias、设备名,或本地化的未命名提示。 */
   label: string;
-  /** 补充身份:user@hostname[:port] ；设备互联不附加原始 ID。 */
   detail: string | null;
-  /** 适合 tooltip / 紧凑元信息行的完整单行文案。 */
   displayLabel: string;
 }
 
@@ -28,7 +24,6 @@ export interface ResolveRemoteProjectIdentityOptions {
   devices?: readonly DeviceNameSource[];
 }
 
-/** Visible project hosts, deduplicated by identity for compact name disambiguation. */
 export function collectProjectDevices(
   projects: readonly Pick<RemoteProjectIdentitySource, 'deviceLinkDeviceId' | 'deviceLinkDeviceName'>[],
 ): DeviceNameSource[] {
@@ -41,7 +36,6 @@ export function collectProjectDevices(
   return [...devices.values()].sort((a, b) => a.deviceId.localeCompare(b.deviceId));
 }
 
-/** 把项目持久化身份与当前 SSH registry 合并成稳定、可读的展示模型。 */
 export function resolveRemoteProjectMachineIdentity(
   project: Omit<RemoteProjectIdentitySource, 'remoteMachineIdentity'>,
   sshHosts: readonly RemoteHostSnapshot[],
@@ -86,7 +80,6 @@ export function resolveRemoteProjectMachineIdentity(
   };
 }
 
-/** 已富化的 ProjectNode 优先;测试/旧调用方未富化时仍按持久化 id 兜底。 */
 export function getRemoteProjectMachineIdentity(
   project: RemoteProjectIdentitySource,
 ): RemoteProjectMachineIdentity | null {
@@ -94,7 +87,6 @@ export function getRemoteProjectMachineIdentity(
   return resolveRemoteProjectMachineIdentity(project, []);
 }
 
-/** 需要把项目名序列化到搜索请求/ARIA 文案时使用,避免同路径远程项目同名。 */
 export function projectDisplayLabelWithMachine(
   project: RemoteProjectIdentitySource & { displayName: string },
 ): string {

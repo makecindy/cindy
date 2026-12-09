@@ -4,7 +4,6 @@ import type { ClaimedOversizedInput, ContextOverflowRolloverDeps } from './conte
 import type { MakerSessionCreateOpts as CreateOpts } from './sessionRequest.js';
 import type { AgentMeta } from '../../renderer/lib/ccAgent.types';
 
-// Desktop supplies these ports at call time; no platform module is evaluated here.
 export interface ReadContextRecoveryPorts {
   getDbClient: typeof import('../localDb/client/current.js').getDbClient;
   sessions: typeof import('../localDb/schema.js').sessions;
@@ -57,8 +56,6 @@ export interface ClassifyCodexHistoryPorts {
 export async function classifyCodexHistoryWithPorts(ports: ClassifyCodexHistoryPorts, threadId: string) {
       const ownerScope = ports.captureDataOwnerBroadcastScope();
       const dbSnapshot = ports.getCurrentDbClientSnapshot();
-      // 多账号线程的 rollout 在 codex-accounts 下,只有 thread-index 记着位置;
-      // 记录读不出时不回退旧 HOME(可能是过期副本),按 unknown 处理。
       const storage = await ports.readCodexThreadStorageReadOnly(threadId).catch(() => null);
       const result = storage === null ? 'unknown' : await ports.classifyCodexHistoryOversized(threadId, storage);
       if (
@@ -85,8 +82,6 @@ export interface CommitContextRecoveryPorts {
 
 export async function commitContextRecoveryWithPorts(ports: CommitContextRecoveryPorts, ...args: Parameters<ContextOverflowRolloverDeps['commitRebuild']>) {
   const [sessionId, handoff, meta, signal] = args;
-      // Read projection metadata before the transaction: after a successful
-      // context.rebuild there must be no fallible step before the zero-usage push.
       const ownerScope = ports.captureDataOwnerBroadcastScope();
       const dbSnapshot = ports.getCurrentDbClientSnapshot();
       if (!dbSnapshot) throw new Error('context rebuild requires an active Profile database');
@@ -166,9 +161,6 @@ export async function commitContextRecoveryWithPorts(ports: CommitContextRecover
           },
         );
       } catch (error) {
-        // The hidden marker and zero-usage session state are already committed.
-        // A derived visual card must not turn that successful rebuild into a
-        // failed switch or strand control projections on the source route.
         ports.log.warn('context rebuild card creation failed after commit', {
           sessionId,
           reason: meta.reason,
@@ -213,8 +205,6 @@ export async function replayContextRecoveryWithPorts(ports: ReplayContextRecover
         .limit(1);
       if (!row?.workingDir) return { accepted: false };
       if (recovery?.signal?.aborted) return { accepted: false };
-      // A plugin engine task replays into a fresh session on its own engine (the recovery above
-      // retired the overflowing one); dbToMakerAgentKind would read it as Claude Code.
       const pluginEngine = row.agentKind === 'acp';
       const createOpts = ports.buildCreateOptsWithStderr({
         id: sessionId,
@@ -268,8 +258,6 @@ export async function replayContextRecoveryWithPorts(ports: ReplayContextRecover
             [ports.PI_CACHE_RECOVERY_EXPECTATION]: recovery.piCacheCompatibility,
             ...(recovery.piCacheCompatibility ? { retryUserClientId: recovery.sourceUserClientId } : {}),
             [ports.INHERITED_CAPABILITY_SELECTION]: recovery.sourceCapabilitySelectionText,
-            // The internal continuation is not fresh user authorization. Restore
-            // intent from authored history, never attachment/quote projections.
             [ports.AUTO_REVIEW_SOURCE_CONTENT]: ports.readAutoReviewUserText(recovery.sourceUserContent) ?? '',
             [ports.AUTO_REVIEW_USER_INTENT]: recoveryIntent,
           }),
@@ -295,15 +283,10 @@ export interface RecoveryCallbackPorts {
 export function contextRecoveryRebuilt(
   ports: RecoveryCallbackPorts, sessionId: string,
 ): void {
-  // overflow 终态已先走 coordinator onTurnEvent('error')，会留下 active-turn
-  // recovery 和错误横幅。重放绕开 coordinator，随后的 done 会被 recovery 吃掉。
-  // 发送前重建若由在途 auto-resume 触发（例如订阅账号切换的 native-session-recovery），
-  // 不能调用 clearError，否则会清除该续跑自身的 pendingAutoResumeRecoveries 与 attemptToken。
   const coordinator = ports.getCoordinator();
   if (!coordinator?.hasInFlightPreSendAutoResume?.(sessionId)) {
     coordinator?.clearError(sessionId);
   }
-  // 新原生上下文没看过任何环境说明:下一轮整体重发(重放路径不经 send 事务)。
   ports.resetWireNotes(sessionId);
 }
 
@@ -312,8 +295,6 @@ export function contextRecoveryAbortSignal(
 ): AbortSignal {
   const coordinator = ports.getCoordinator()!;
   if (coordinator.hasPendingQueuedWork(sessionId)) {
-    // The terminal error may have installed recovery after this input was
-    // queued. Release that old error so the queued input can actually drain.
     const skippedClientId = skippedInput
       ? coordinator.skippedOversizedInputClientId?.(sessionId, skippedInput) : undefined;
     coordinator.clearError(sessionId);

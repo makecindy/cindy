@@ -1,8 +1,3 @@
-/**
- * Same-computer Agent API v1. User consent grants this API its own credential;
- * supplier credentials remain behind the existing desktop Host boundary.
- * The transport is injectable so authorization/lifecycle tests never read a real profile.
- */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import fs from 'node:fs/promises';
@@ -35,7 +30,6 @@ export class LocalAgentError extends Error {
 }
 
 export interface LocalAgentOpen {
-  /** Server-issued grant identity; never taken from session/open parameters. */
   isolationKey: string;
   mcpName: string;
   legacyRuntime: boolean;
@@ -46,7 +40,6 @@ export interface LocalAgentOpen {
   access: 'none' | 'full';
   resume?: string;
   tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>;
-  /** Host-owned preference; never accepted from the application's RPC parameters. */
   visibleSession?: { title: string; clientId: string };
 }
 export interface LocalAgentRuntime {
@@ -96,7 +89,6 @@ interface Run {
   pending: Map<string, { resolve: (value: unknown) => void; timer: ReturnType<typeof setTimeout> }>;
   resumeKey?: string;
   closing?: Promise<void>;
-  /** A revoke during startup must wait for the late runtime and confirm its close. */
   opening?: Promise<LocalAgentRuntime>;
 }
 export interface LocalAgentServerDeps {
@@ -113,7 +105,6 @@ export interface LocalAgentServerDeps {
   ): Promise<LocalAgentRuntime>;
   warn(code: string): void;
   changed?(): void;
-  /** Product copy is supplied by the host's current locale; protocol tests remain host-free. */
   message?(code: string, fallback: string): string;
 }
 function record(value: unknown): Record<string, unknown> {
@@ -135,7 +126,6 @@ function displayText(value: unknown, max: number): string {
   return result;
 }
 function clientIdentity(value: unknown): LocalAgentClientIdentity {
-  // v1 accepted a display-name string. Keep that wire shape for any local client.
   if (typeof value === 'string') {
     const name = displayText(value, 80);
     return { id: `legacy.${hash(name)}`, name };
@@ -242,7 +232,6 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
   }
   let persistence = Promise.resolve();
   let preferenceChanges = Promise.resolve();
-  // A failed write must not let a revoked grant come back from disk after restart.
   let unsaved = false;
   const persist = () => {
     const value = JSON.stringify({ version: 2, grants, bindings });
@@ -268,8 +257,6 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
   const runs = new Map<string, Run>();
   const dedup = new Map<string, { fingerprint: string; result: Promise<unknown> }>();
   const clients = new Map<string, { high: number; seen: number }>();
-  // Reclaimed process nonces are refused rather than forgotten: a late retry under one
-  // of them must not re-run a side effect whose dedup record was dropped.
   const retired = new Set<string>();
   const retire = (client: string) => {
     clients.delete(client);
@@ -282,7 +269,6 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       throw new LocalAgentError('REQUEST_EXPIRED', '该进程的请求记录已回收，请使用新的进程编号。');
     const owned = () => [...clients.keys()].filter((key) => key.startsWith(`${owner}:`)).length;
     if (clients.size < MAX_CLIENTS && owned() < MAX_GRANT_CLIENTS) return;
-    // Restarted processes use new nonces; reclaim the ones that have gone quiet.
     const idle = Date.now() - CLIENT_IDLE_MS;
     for (const [key, state] of clients) if (state.seen <= idle) retire(key);
     if (clients.size >= MAX_CLIENTS || owned() >= MAX_GRANT_CLIENTS)
@@ -293,7 +279,6 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
   };
   let base = '';
   let closing = false;
-  /** Closes of engines that were still starting when their run was closed, by grant. */
   const lateCloses = new Map<Promise<void>, string>();
   const lateClosed = (owner?: string) =>
     Promise.all(
@@ -314,7 +299,6 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     run.pending.clear();
     for (const wake of run.waiters) wake();
     if (!run.runtime && run.opening) {
-      // Free the session ID now; revocation still waits until the late engine is closed.
       runs.delete(id);
       const settled = run.opening.then(
         async (runtime) => {
@@ -322,7 +306,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
             await runtime.close();
           } catch {
             deps.warn('RUNTIME_CLOSE_UNCONFIRMED');
-            runs.set(`late:${token()}`, run); // closed run kept for a later close retry
+            runs.set(`late:${token()}`, run);
             throw new LocalAgentError(
               'RUNTIME_CLOSE_UNCONFIRMED',
               '连接已失效，但尚未确认执行进程停止。',
@@ -371,7 +355,6 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     }
     run.events.push({ seq: ++run.seq, event, bytes });
     run.bytes += bytes;
-    // Claude/Codex can learn the durable native ID only after the first send.
     if (event && typeof event === 'object' && (event as { type?: unknown }).type === 'turn_end')
       void syncBinding(run).catch(() => deps.warn('RESUME_PERSIST_FAILED'));
     for (const wake of run.waiters) wake();
@@ -403,7 +386,6 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
   const revoke = async (id: string) => {
     const found = grants.some((grant) => grant.id === id && grant.scope === deps.scope());
     if (!found) return false;
-    // Remove authority before awaiting disk or runtime cleanup. Other grants stay live.
     grants = grants.filter((grant) => grant.id !== id);
     bindings = Object.fromEntries(
       Object.entries(bindings).filter(([, binding]) => binding.owner !== id),
@@ -492,9 +474,6 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           'RESUME_UNAVAILABLE',
           '原 Cindy 会话无法在此授权下恢复，未重新执行消息。',
         );
-      // A deliberate model/source change starts a fresh engine session. The client sees
-      // resumed:false and supplies its existing context handoff, without replaying
-      // any old tool call or resuming a supplier's thread with another model.
       const binding = previous?.model === model.id ? previous : undefined;
       if (Object.keys(bindings).length >= 4096 && !binding)
         throw new LocalAgentError(
@@ -548,10 +527,8 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           },
         );
         run.runtime = await run.opening;
-        // The catch below joins any revoke already closing this run instead of closing twice.
         if (run.closed || !grants.includes(grant) || grant.scope !== deps.scope())
           throw new LocalAgentError('UNAUTHORIZED', '连接已失效。');
-        // Another open may have used the last slot while this engine started.
         if (!binding && Object.keys(bindings).length >= 4096)
           throw new LocalAgentError(
             'RESUME_LIMIT',
@@ -569,7 +546,6 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
         try {
           await persist();
         } catch (error) {
-          // The caller never receives this handle; keep a resumable prior binding intact.
           if (bindings[key] === added) {
             if (prior) bindings[key] = prior;
             else delete bindings[key];
@@ -594,7 +570,6 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       const cursor = p.cursor;
       if (!Number.isSafeInteger(cursor) || (cursor as number) < 0 || (cursor as number) > run.seq)
         throw new LocalAgentError('INVALID_CURSOR', '事件游标无效。');
-      // Acknowledgement allows reclamation; a lost poll response is replayable from its old cursor.
       while (run.events[0] && run.events[0].seq <= (cursor as number))
         run.bytes -= run.events.shift()!.bytes;
       if (!run.events.length && !run.closed)
@@ -841,7 +816,6 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           state: 'waiting',
         };
         pairs.set(pair.id, pair);
-        // Native consent is always raised on this computer, including remote viewing.
         void approvePair(pair).catch(() => {
           pair.state = 'denied';
           deps.warn('PAIR_FAILED');
@@ -1015,7 +989,6 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await persistence;
-      // The last retry decides whether a revocation survives restart; never report it as closed.
       const saved = unsaved
         ? await persist().then(
             () => true,
@@ -1026,7 +999,6 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
         if (JSON.parse(await fs.readFile(discoveryFile, 'utf8')).instance === instanceId)
           await fs.rm(discoveryFile, { force: true });
       } catch {
-        /* profile already closed */
       }
       if (!saved) {
         deps.warn('GRANT_PERSIST_FAILED');

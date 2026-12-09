@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// PR #7031: unit/jsdom coverage through the real hook. Existing service tests cannot
-// catch renderer results surviving an engine/connection change or a disabled query.
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
@@ -85,6 +83,32 @@ it.each([
   expect(hook.result.current.result).toEqual({ status: 'unavailable', error: 'auth' });
 });
 
+it.each([
+  { outcome: 'new balance', response: { ...ready, snapshot: { ...ready.snapshot, fetchedAt: 99 } } },
+  { outcome: 'rejected credentials', response: { status: 'unavailable', error: 'auth' } as const },
+])('keeps the manual DeepSeek result ($outcome) when the polling interval elapses', async ({ response }) => {
+  let finishRefresh!: (result: ProviderAccountUsageResult) => void;
+  fetchUsage.mockResolvedValueOnce(ready)
+    .mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; }))
+    .mockResolvedValue(ready);
+  const hook = renderHook(() => useProviderAccountUsage(provider));
+  await act(async () => {});
+  await act(async () => vi.advanceTimersByTimeAsync(59_000));
+  act(() => hook.result.current.refresh());
+  expect(fetchUsage).toHaveBeenLastCalledWith({ providerId: 'deepseek', forceRefresh: true });
+  await act(async () => vi.advanceTimersByTimeAsync(1_000));
+  expect(fetchUsage).toHaveBeenCalledTimes(2);
+  expect(hook.result.current.busy).toBe(true);
+  expect(hook.result.current.result).toEqual(ready);
+  await act(async () => finishRefresh(response));
+  expect(hook.result.current.result).toEqual(response);
+  expect(hook.result.current.busy).toBe(false);
+
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(fetchUsage).toHaveBeenCalledTimes(3);
+  expect(fetchUsage).toHaveBeenLastCalledWith({ providerId: 'deepseek', forceRefresh: false });
+});
+
 it('supports the official Zhipu Anthropic upstream with a trailing slash and fetches usage', async () => {
   const zhipuProvider = {
     ...provider,
@@ -137,8 +161,6 @@ const opencodeGoReady: ProviderAccountUsageResult = {
   status: 'ready', stale: false, snapshot: { kind: 'opencode-go-quota', fetchedAt: 10,
     windows: [{ id: 'weekly', usedPercent: 35, limited: false, resetsAt: null }] },
 };
-// Unit/jsdom: same provider id on two computers must not borrow local quota or trust
-// malformed remote values. No live network or credentials are used.
 it('reads only the selected remote Kimi account and rejects malformed remote quota', async () => {
   const invoke = vi.fn().mockResolvedValueOnce(kimiReady).mockResolvedValueOnce({ status: 'ready', stale: false, snapshot: { kind: 'kimi-coding-quota', fetchedAt: 10, windows: [{ id: 'limit_5h', usedPercent: 'bad' }] } });
   Object.assign(window.electronAPI, { deviceLink: { invoke } });
@@ -168,8 +190,6 @@ it('reads OpenCode Go quota from the selected computer on its own allowlisted ch
   expect(fetchUsage).not.toHaveBeenCalled();
 });
 
-// #13984 P3, unit/jsdom: a structural push must replace the remote snapshot,
-// including while a read for the same mounted account is pending.
 it.each(['provider-group:changed', 'maker:provider:changed'])(
   'reloads remote quota once for a burst of %s notifications from the current host',
   async channel => {
@@ -211,8 +231,6 @@ it.each(['provider-group:changed', 'maker:provider:changed'])(
   },
 );
 
-// Unit r4480935567: pooling automatic live reads must not change explicit
-// refresh's existing newer-request-wins behavior for a mounted observer.
 it('keeps an explicit OpenCode refresh newer than an automatic pending read', async () => {
   let finish!: (value: ProviderAccountUsageResult) => void;
   const fresh = { ...opencodeGoReady, snapshot: { ...opencodeGoReady.snapshot, fetchedAt: 99 } } as ProviderAccountUsageResult;
@@ -239,9 +257,6 @@ it('clears Kimi quota when the host broadcasts a credential change on the same c
   expect(fetchUsage).toHaveBeenCalledTimes(2);
 });
 
-// Unit: live pending coalescing must survive StrictMode's observation replay;
-// ordinary cancellation tests do not retain the first pending request. Minimal
-// input: one pending read during replay, followed by a successful fresh read.
 it('settles live Kimi quota after StrictMode replays the observation', async () => {
   let finish!: (result: ProviderAccountUsageResult) => void;
   fetchUsage.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))

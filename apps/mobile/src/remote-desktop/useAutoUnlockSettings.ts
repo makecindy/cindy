@@ -136,8 +136,6 @@ export function useAutoUnlockSettings(
     };
     await credentialStep("open-link", () => link.openLink(target));
     current.check();
-    // Both preparations must settle before allowing another authentication attempt.
-    // In particular, a host failure must not leave native configure running behind it.
     const [hostPreparation, phonePreparation] = await Promise.allSettled([
       credentialStep("host-prepare", () =>
         invoke<{ version: number; ready: boolean; descriptor: string }>(
@@ -179,7 +177,6 @@ export function useAutoUnlockSettings(
       });
       current.check();
       if (setup) {
-        // Password validation and storage must finish before asking for Face ID.
         const saved = await read();
         current.check();
         if (
@@ -234,8 +231,6 @@ export function useAutoUnlockSettings(
           `remoteDesktop.${key === "credentialRequired" ? "autoUnlockUnavailable" : key}`,
         );
         setNotice(message);
-        // Explicit settings actions must not hide failures below the fold.
-        // Automatic connection attempts retain non-modal feedback.
         if (alertTitle && key !== "credentialCancelled")
           Alert.alert(alertTitle, message);
       }
@@ -280,15 +275,11 @@ export function useAutoUnlockSettings(
         current.check();
       }, t(biometricVerificationLabelKey()));
     },
-    // A deliberate new connection may try again; media retries and iOS
-    // inactive transitions (including Face ID) retain attempt suppression.
     resetConnectionAttempt: () => {
       attempted.current = false;
     },
     maybeUnlock: async (beforeAuthentication?: () => Promise<void>) => {
       const requestEpoch = epoch.current;
-      // A reconnect may arrive while its cancelled preparation is unwinding.
-      // Wait for cleanup instead of skipping that connection or overlapping native sessions.
       if (pending.current) await changeSettled.current;
       if (
         requestEpoch !== epoch.current ||
@@ -328,8 +319,6 @@ export function useAutoUnlockSettings(
               ? async () => {
                   await beforeAuthentication();
                   current.check();
-                  // Preparation cancelled before the first frame must not consume
-                  // the one automatic prompt allowed for this connection attempt.
                   attempted.current = true;
                 }
               : undefined,

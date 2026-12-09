@@ -28,6 +28,8 @@
     "contentSummary": "{{matches}}개 일치 · {{files}}개 파일",
     "contentSummaryTruncated": " · 상한에 도달하여 잘림",
     "indexing": "파일 색인을 만드는 중…",
+    "partialNameSearch": "처음 {{n}}개 파일만 검색했습니다.",
+    "noPartialNameMatch": "검색한 처음 {{n}}개 파일 중 일치하는 파일 이름이 없습니다.",
     "noNameMatch": "일치하는 파일 이름이 없습니다.",
     "nameSearchPrompt": "키워드를 입력해 파일 이름으로 검색하세요.",
     "nameResultSummary": "결과 {{n}}개 · 이름으로 일치",

@@ -1,17 +1,3 @@
-/**
- * user-browser-backend.test — 用户浏览器执行端对 BrowserControlRequest 的翻译。
- *
- * 测试价值
- * - 生产入口与可观察结果:UserBrowserBackend.call;MCP 层看到的 status / tabs / open /
- *   snapshot / act / extract 数据形状,以及不支持操作的明确拒绝。
- * - 规则依据:2026-10-27 融合决定——扩展权限不扩大、能力不足明确拒绝、不悄悄换浏览器;
- *   扩展按 URL 寻址,页面跳转须报 PAGE_CHANGED 而不是猜新页。
- * - 现有覆盖缺口:新后端。
- * - 最小失败输入:未装页面控制插件;多连接未指定 profile;标签页 URL 与记录不一致;
- *   evaluate 不带 domRead。
- * - tier:unit(假桥接);实测耗时 < 1 秒。
- */
-
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -105,7 +91,6 @@ const call = (b: UserBrowserBackend, req: Record<string, unknown>) =>
   b.call(req as unknown as BrowserControlRequest);
 
 describe('UserBrowserBackend · 就绪与连接', () => {
-  // Actual absence and temporarily unavailable selection must not share the old-plugin advice.
   it.each(['plugin-updating', 'plugin-selection-required'] as const)('status preserves %s from the plugin slot', async reason => {
     const b = new UserBrowserBackend({ getPageControl: () => null, getUnavailableReason: () => reason,
       logger: { info: vi.fn(), warn: vi.fn() } });
@@ -177,8 +162,6 @@ describe('UserBrowserBackend · 就绪与连接', () => {
 });
 
 describe('UserBrowserBackend · 标签页与寻址', () => {
-  // #10465: the tabs call used to return only the timeout. Check the recovery path
-  // at UserBrowserBackend.call with a failed enumeration and an otherwise ready connection.
   it.each([
     ['EXTENSION_TIMEOUT', 'unknown'],
     ['BROWSER_TIMEOUT', 'not_executed'],
@@ -210,8 +193,6 @@ describe('UserBrowserBackend · 标签页与寻址', () => {
     expect(result.message).not.toMatch(/read|open/);
   });
 
-  // 2026-11-06: the agent kept working in the user's own ChatGPT tab (snapshot, clicks, two
-  // navigations) because tabs listed it like any page Cindy had opened.
   it('tabs 标出页签归属:Cindy 窗口里的是 cindy,其余是用户自己的', async () => {
     const fake = fakeControl({
       version: '0.4.43',
@@ -252,7 +233,6 @@ describe('UserBrowserBackend · 标签页与寻址', () => {
       active: true,
     });
     expect(tabs[1]).toMatchObject({ targetId: 'client-a:9', redacted: true });
-    // An extension that does not mark Cindy's window gets no guessed owner.
     expect(tabs[0]).not.toHaveProperty('owner');
     fake.tabs['client-aaaaaaaa'].push({ id: 11, url: 'https://example.test/b', title: 'B' });
     const opened = await call(b, {
@@ -273,7 +253,6 @@ describe('UserBrowserBackend · 标签页与寻址', () => {
       url: 'https://example.test/b',
       browser: 'client-aaaaaaaa',
     });
-    // navigate 可能落到另一个标签页:返回新 targetId 并标明替换。
     fake.tabs['client-aaaaaaaa'].push({ id: 12, url: 'https://example.test/c' });
     const navigated = await call(b, {
       action: 'navigate',
@@ -353,7 +332,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
       },
     ]);
     expect(snap.data).not.toHaveProperty('refs');
-    // maxChars bounds the whole observation (refs first); interactive:true drops the page text.
     fake.responses.set('snapshot', () => ({ ok: true, title: 'A', text: 'x'.repeat(5000), elements: `[${ref}] button Submit` }));
     const bounded = await call(b, { action: 'snapshot', targetId: 'client-a:7', maxChars: 600 });
     expect((bounded.data as { snapshot: string }).snapshot.length).toBeLessThanOrEqual(600);
@@ -400,18 +378,15 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(
       await call(b, { action: 'act', targetId: 't1', request: { kind: 'wait', timeMs: 1 } }),
     ).toMatchObject({ ok: true, data: { kind: 'wait', waitedMs: 1 } });
-    // Review 2026-10-30 (Codex P2): older extensions run one wait condition per call, so a combination is refused.
     expect(
       await call(b, { action: 'act', targetId: 't1', request: { kind: 'wait', selector: '.ready', timeMs: 500 } }),
     ).toMatchObject({ ok: false, message: expect.stringContaining('组合') });
-    // Review 2026-10-30 (Codex P2): a text wait is not something an older extension can run either.
     expect(
       await call(b, { action: 'act', targetId: 't1', request: { kind: 'wait', selector: '.ready', text: '完成' } }),
     ).toMatchObject({ ok: false });
     expect(
       await call(b, { action: 'act', targetId: 't1', request: { kind: 'wait', loadState: 'networkidle' } }),
     ).toMatchObject({ ok: false, message: expect.stringContaining('networkidle') });
-    // Review 2026-10-30 (Codex P2): a loadState wait on an older extension must not navigate the tab.
     fake.responses.set('tabs', () => ({ ok: true, tabs: [{ id: 7, url: 'https://example.test/a', status: 'complete' }] }));
     const navigatesBefore = fake.jobs.filter(([name]) => name === 'navigate').length;
     expect(
@@ -503,9 +478,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
         maxChars: 6000,
       },
     ]);
-    // Bug regression: a whole-page read (`body` / `:scope`, no `from`) came back
-    // null because the extension resolves fields against document.body and only
-    // knows ':self'; a single-record `from` was ignored for the same reason.
     await call(b, {
       action: 'act',
       targetId: 't1',
@@ -556,7 +528,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
       ok: true,
       data: { result: { password: false, code: false, unavailable: true } },
     });
-    // 旧版扩展不能跑页面脚本:页面可见文字改用扩展自己的声明式读取,结果形状与页面脚本相同。
     const before = fake.jobs.length;
     fake.responses.set('extract', () => ({ ok: true, record: { text: 'Shown   \n\n\n\ntext on the page' } }));
     expect(
@@ -589,8 +560,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(userBrowserCapabilities(fakeControl({ version: '0.4.43' }).control)).toBe(
       USER_BROWSER_PARITY_CAPABILITIES,
     );
-    // Not connected (reloading, reconnecting) means unknown, not "old": the backend reports the
-    // disconnect per job instead of the tool layer refusing screenshots with a misleading hint.
     expect(userBrowserCapabilities(null)).toBe(USER_BROWSER_PARITY_CAPABILITIES);
     expect(userBrowserCapabilities(fakeControl({ clients: [] }).control)).toBe(
       USER_BROWSER_PARITY_CAPABILITIES,
@@ -690,7 +659,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     });
     await act({ kind: 'clickCoords', x: 10, y: 20, button: 'right' });
     expect(fake.jobs.at(-1)).toEqual(['clickCoords', { ...base, x: 10, y: 20, button: 'right' }]);
-    // 元素定位的坐标点击把 ref / selector 交给扩展,由它点元素中心。
     await act({ kind: 'clickCoords', ref: 'r2' });
     expect(fake.jobs.at(-1)).toEqual(['clickCoords', { ...base, ref: 'r2' }]);
     await act({ kind: 'clickCoords', selector: '#menu' });
@@ -718,14 +686,12 @@ describe('UserBrowserBackend · 读取与动作', () => {
       ok: true,
     });
     expect(fake.jobs.at(-1)?.[0]).toBe('evaluate');
-    // 页面可见文字(read 动作、打开后的等待)走页面脚本:脚本读 innerText,不是扩展声明式读取的 textContent。
     expect(
       await act({ kind: 'evaluate', fn: 'ignored', domRead: { kind: 'text', text: { maxChars: 50 } } }),
     ).toMatchObject({ ok: true });
     expect(fake.jobs.at(-1)?.[0]).toBe('evaluate');
     expect(String(fake.jobs.at(-1)?.[1].fn)).toContain('innerText');
     expect(String(fake.jobs.at(-1)?.[1].fn)).not.toContain('ignored');
-    // 页面的安全策略拦了脚本(实测 github.com):同一次读取退回扩展的声明式读取,不报错。
     fake.responses.set('evaluate', () => ({ ok: false, error: 'EVAL_BLOCKED_BY_PAGE', execution: 'not_executed' }));
     fake.responses.set('extract', () => ({ ok: true, record: { text: 'Visible text' } }));
     expect(
@@ -734,7 +700,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(fake.jobs.slice(-2).map(([action]) => action)).toEqual(['evaluate', 'extract']);
     fake.responses.delete('evaluate');
     fake.responses.delete('extract');
-    // 声明式读取被桥接按字段截断到 4000 字符时,结果标出 capped:后面没有可续读的,不能当成整页。
     fake.responses.set('evaluate', () => ({ ok: false, error: 'EVAL_BLOCKED_BY_PAGE', execution: 'not_executed' }));
     fake.responses.set('extract', () => ({ ok: true, truncated: true, record: { text: 'y'.repeat(4000) } }));
     expect(
@@ -744,8 +709,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     fake.responses.delete('extract');
   });
 
-  // 规则:调用方给的 timeoutMs 管住文字读取。桥接对作业的默认期限是 45 秒,页面无响应时,
-  // 打开后 5 秒的内容探测不能被拖到 45 秒;页面脚本被拦后的声明式读取用的是剩下的时间,不是重新计时。
   it('「我的浏览器」文字读取遵守 timeoutMs:页面无响应时按失败返回,两条路径共用剩余时间', async () => {
     const fake = fakeControl({ version: '0.4.43' });
     const b = backend(fake.control);
@@ -758,7 +721,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
       await act({ kind: 'evaluate', fn: 'x', timeoutMs: 150, domRead: { kind: 'text', text: {} } }),
     ).toMatchObject({ ok: false, message: expect.stringContaining('BROWSER_TIMEOUT') });
     expect(Date.now() - started).toBeLessThan(3000);
-    // 脚本先被拦(很快),随后的声明式读取无响应:同样在预算内失败。
     fake.responses.set('evaluate', () => ({ ok: false, error: 'EVAL_BLOCKED_BY_PAGE', execution: 'not_executed' }));
     fake.responses.set('extract', hang);
     const second = Date.now();
@@ -794,7 +756,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
         ref: 'r9',
         files: [{ name: 'a.png', data: 'AQID', mimeType: 'image/png' }],
       });
-      // Review 2026-10-29: a batch over the extension's ~30 MB limit is refused before any file is read.
       const big = pathMod.join(root, 'big.bin');
       const bigBytes = Buffer.alloc(9_000_000, 7);
       await fsp.writeFile(big, '');
@@ -804,7 +765,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
         await call(b, { action: 'upload', targetId: 't1', paths: [big], __mcpSessionId: 's1' }),
       ).toMatchObject({ ok: false, message: expect.stringContaining('30 MB') });
       expect(fake.jobs.length).toBe(jobsBefore);
-      // 2026-11-01: from 0.4.61 larger files go in pieces; Chrome's debugger is never needed.
       await fsp.writeFile(big, bigBytes);
       await fsp.appendFile(big, Buffer.alloc(22_000_000, 8));
       const newer = fakeControl({ version: '0.4.61' });
@@ -826,11 +786,9 @@ describe('UserBrowserBackend · 读取与动作', () => {
       const rebuilt = Buffer.concat(pieces.map((step) => Buffer.from(step.data as string, 'base64')));
       expect(rebuilt.length).toBe(31_000_000);
       expect(rebuilt.equals(await fsp.readFile(big))).toBe(true);
-      // Small files still fit one job, without any path.
       await call(nb, { action: 'upload', targetId: 't1', paths: [file], __mcpSessionId: 's1' });
       expect(newer.jobs.at(-1)?.[1]).toMatchObject({ files: [{ name: 'a.png', data: 'AQID' }] });
       expect(newer.jobs.at(-1)?.[1]).not.toHaveProperty('paths');
-      // A piece the page refuses ends the transfer: the input stays as it was and memory is released.
       const failing = fakeControl({ version: '0.4.61' });
       failing.responses.set('upload', (payload) =>
         payload.op === 'chunk' ? { ok: false, error: 'UPLOAD_EXPIRED', message: 'page changed' } : { ok: true });
@@ -855,7 +813,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     }
   });
 
-  // Review 2026-10-30 (Codex P2): navigating an explicit targetId that no longer resolves must fail.
   it('navigate 的显式 targetId 解析不了时报错,不新开页面', async () => {
     const fake = fakeControl({ version: '0.4.56', tabs: { 'client-aaaaaaaa': [{ id: 1, url: 'https://a.test/' }] } });
     const b = backend(fake.control);
@@ -868,7 +825,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(fake.jobs.length).toBe(jobsBefore);
   });
 
-  // Review 2026-10-30 (Codex P2): fn gets its own full wait after the earlier conditions used up time.
   it('wait 的 fn 在前置条件耗时之后重新计时', async () => {
     let clock = 0;
     const fake = fakeControl({ version: '0.4.56' });
@@ -891,7 +847,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(evaluations).toBe(2);
   });
 
-  // Review 2026-10-30 (Codex P2): connections whose ids share a prefix must not share targetIds.
   it('前缀相同的两个连接各有自己的 targetId', async () => {
     const fake = fakeControl({
       version: '0.3.9',
@@ -908,7 +863,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(new Set(tabs.map((t) => t.targetId)).size).toBe(2);
   });
 
-  // Review 2026-10-30 (Codex P1): every action that names a tab refuses a profile of another connection.
   it('act 的 targetId 与 profile 不属于同一连接时拒绝', async () => {
     const fake = fakeControl({
       version: '0.4.56',
@@ -926,13 +880,11 @@ describe('UserBrowserBackend · 读取与动作', () => {
     ).toMatchObject({ ok: false, message: expect.stringContaining('不一致') });
     expect(await call(b, { action: 'snapshot', targetId, profile: 'client-bbbbbbbb' })).toMatchObject({ ok: false });
     expect(fake.jobs.length).toBe(jobsBefore);
-    // The matching profile (or none) still works.
     expect(
       await call(b, { action: 'act', targetId, profile: 'client-aaaa', request: { kind: 'click', ref: 'r1' } }),
     ).toMatchObject({ ok: true });
   });
 
-  // Review 2026-10-30 (Codex P1): a profile that disagrees with the tab's own connection must be refused.
   it('navigate 的 targetId 与 profile 属于不同连接时拒绝', async () => {
     const fake = fakeControl({
       version: '0.4.56',
@@ -952,7 +904,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(fake.jobs.length).toBe(jobsBefore);
   });
 
-  // Review 2026-10-30 (Codex P1): an abbreviated profile that matches two connections must not pick one.
   it('缩写的 profile 匹配多个连接时拒绝,精确 id 优先', async () => {
     const fake = fakeControl({
       clients: ['client-aaaa1111', 'client-aaaa2222', 'client-aaaa'],
@@ -995,8 +946,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(await call(ob, { action: 'snapshot', targetId: 't1', frame: 'iframe' })).toMatchObject({ ok: false });
   });
 
-  // #9257: exercise the tool result and bridge jobs with metadata only, including a
-  // single oversized file that appears after two files already exceed the batch limit.
   it('上传超限按单件或整批指引原页手选，恰好 1 GiB 可以开始分块', async () => {
     const gib = 1024 ** 3;
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-upload-limit-'));
@@ -1131,8 +1080,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     });
   });
 
-  // Regression: live-client filtering removed the expired client, skipping reconnect grace.
-  // Unit tier: production call(), empty status list then reconnect, fake clock (no real sleep).
   it.each([false, true])('waits for an expired client omitted from status (first read: %s)', async (firstRead) => {
     vi.useFakeTimers();
     try {
@@ -1175,10 +1122,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // Review 2026-10-29: an installed but unpaired extension waited 8 s and was then told to install
-  // the extension; it must be reported at once with its real reason.
-  // Review 2026-10-29 (Greptile P1): {kind:'wait', timeMs, text} was treated as a pure sleep and
-  // returned success without ever checking that the text appeared.
   it('带文字条件的等待交给页面检查,不当作纯睡眠', async () => {
     const fake = fakeControl({ version: '0.4.46' });
     fake.responses.set('open', (payload) => ({ ok: true, tabId: 42, window: 500, url: payload.url, title: 'T' }));
@@ -1191,8 +1134,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(fake.jobs.at(-1)).toMatchObject(['wait', { text: '上传完成', tabId: 42 }]);
   });
 
-  // Review 2026-10-29: with many tabs the list is cut at its limit, and the handle of a tab the
-  // agent had just opened vanished because it was not in the truncated list.
   it('标签页列表被截断时不丢掉没列出来的已记住标签', async () => {
     const fake = fakeControl({ version: '0.4.46' });
     fake.responses.set('open', (payload) => ({ ok: true, tabId: 42, window: 500, url: payload.url, title: 'New' }));
@@ -1208,8 +1149,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     expect(fake.jobs.at(-1)).toMatchObject(['click', { tabId: 42 }]);
   });
 
-  // Review 2026-10-29: tab ids start over after a browser restart while the client id stays, so a
-  // remembered handle could act on a tab the user restored.
   it('浏览器重启(启动 id 变化)后忘掉之前记住的标签页', async () => {
     const fake = fakeControl({ version: '0.4.46' });
     let boot = '11111111-1111-1111-1111-111111111111';
@@ -1225,7 +1164,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
     const result = await call(b, { action: 'act', targetId: 'n', request: { kind: 'click', ref: 'r1' } });
     expect(result.ok).toBe(false);
     expect(fake.jobs.slice(before).some(([action]) => action === 'click')).toBe(false);
-    // A restored tab with the same number gets a new handle; the old full id stays unknown.
     fake.responses.set('tabs', () => ({ ok: true, tabs: [{ id: 42, url: 'https://example.test/restored', title: 'R' }] }));
     const listed = await call(b, { action: 'tabs' });
     const relisted = (listed.data as { tabs: Array<{ targetId: string }> }).tabs[0].targetId;
@@ -1260,8 +1198,6 @@ describe('UserBrowserBackend · 读取与动作', () => {
 });
 
 
-// Regression: a closed browser previously failed every action without trying to start it.
-// Unit tier: real backend entry, fake launcher/bridge and clock; no user browser is touched.
 describe('automatic browser startup', () => {
   it('shares one launch and waits for connection before dispatching simultaneous operations', async () => {
     vi.useFakeTimers();
@@ -1350,7 +1286,7 @@ describe('automatic browser startup', () => {
       const call = b.call({ action: 'start' });
       await vi.advanceTimersByTimeAsync(600);
       pairing = true;
-      await vi.advanceTimersByTimeAsync(1000); // far below the 35 s startup wait
+      await vi.advanceTimersByTimeAsync(1000);
       const result = await call;
       expect(startBrowser).toHaveBeenCalledTimes(1);
       expect(result.ok).toBe(false);
@@ -1369,9 +1305,6 @@ describe('automatic browser startup', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // Regression (P0-1): when the MV3 service worker sleeps >35s, ensureConnected previously skipped
-  // reconnect grace and immediately launched a duplicate Chrome process.
-  // Production entry: UserBrowserBackend.call({ action: 'tabs' }); unit tier with fake timers.
   it('waits during reconnect grace for a previously-connected extension without re-launching Chrome', async () => {
     vi.useFakeTimers();
     try {
@@ -1412,8 +1345,6 @@ describe('automatic browser startup', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // Regression (P0-1): when the user's browser process is already running, do NOT spawn another
-  // instance even if the extension stays disconnected past the reconnect grace window.
   it('never launches a duplicate browser when the user browser is already running', async () => {
     vi.useFakeTimers();
     try {
@@ -1444,9 +1375,6 @@ describe('automatic browser startup', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // Regression: macOS 0-window Dock Chrome (`running: true, hasWindow: false`) has its Profile
-  // unloaded by DestroyProfileOnBrowserClose. ensureConnected must wake it instead of skipping
-  // launch and reporting "扩展休眠", while still respecting launchCooldownMs on failure.
   it('wakes a macOS 0-window browser immediately and enforces cooldown if waking fails to connect', async () => {
     vi.useFakeTimers();
     try {
@@ -1468,12 +1396,10 @@ describe('automatic browser startup', () => {
       });
 
       const woken = b.call({ action: 'open', url: 'https://example.test/' });
-      // Wakes immediately without burning the 8s reconnect grace window.
       await vi.advanceTimersByTimeAsync(500);
       expect((await woken).ok).toBe(true);
       expect(startBrowser).toHaveBeenCalledTimes(1);
 
-      // When waking does not produce a connected extension (e.g. extension disabled), cooldown applies.
       const disconnected = fakeControl({ clients: [], version: '0.4.73' });
       const stuckStart = vi.fn(async () => {});
       const b2 = new UserBrowserBackend({
@@ -1497,8 +1423,6 @@ describe('automatic browser startup', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // Regression (P0-1): after a timed-out startup attempt, subsequent retries inside the cooldown
-  // window must not repeatedly spawn Chrome even if process detection reports false.
   it('enforces a cooldown after a timed-out launch and resets once an extension connects', async () => {
     vi.useFakeTimers();
     try {
@@ -1523,7 +1447,6 @@ describe('automatic browser startup', () => {
       expect(second.message).toContain('避免反复重试启动');
       expect(startBrowser).toHaveBeenCalledTimes(1);
 
-      // Once cooldown expires, launching is permitted again.
       await vi.advanceTimersByTimeAsync(30_000);
       const third = b.call({ action: 'start' });
       await vi.advanceTimersByTimeAsync(1000);
@@ -1532,9 +1455,6 @@ describe('automatic browser startup', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  // Regression (P0-1): dispose() must clear all session/client/recipe tracking maps
-  // (`targets`, `sessionTabs`, `clientBoots`, `everReady`, `recipePumps`) and prevent
-  // concurrent in-flight calls from repopulating them after disposal.
   it('clears targets, sessionTabs, clientBoots, everReady, and recipePumps on dispose()', async () => {
     const fake = fakeControl({ version: '0.4.68' });
     const origConnected = fake.control.bridge.connectedClients.bind(fake.control.bridge);
@@ -1551,7 +1471,6 @@ describe('automatic browser startup', () => {
       recipePumps: Map<string, unknown>;
     };
 
-    // Populate targets, clientBoots, everReady, sessionTabs, and recipePumps via real call() paths.
     expect((await call(b, { action: 'tabs' })).ok).toBe(true);
     expect(
       (await call(b, { action: 'snapshot', targetId: 't1', __mcpSessionId: 's-dispose' } as unknown as Parameters<typeof call>[1])).ok,
@@ -1578,12 +1497,10 @@ describe('automatic browser startup', () => {
     expect(internals.everReady.size).toBe(0);
     expect(internals.recipePumps.size).toBe(0);
 
-    // clearSessionMarks after dispose must not issue stale unmark calls.
     const jobsBeforeClear = fake.jobs.length;
     await b.clearSessionMarks('s-dispose');
     expect(fake.jobs.slice(jobsBeforeClear)).toEqual([]);
 
-    // Post-dispose call fails cleanly with BROWSER_RUNTIME_UNAVAILABLE.
     expect(await call(b, { action: 'tabs' })).toMatchObject({
       ok: false,
       errorCode: 'BROWSER_RUNTIME_UNAVAILABLE',
@@ -1630,9 +1547,6 @@ describe('automatic browser startup', () => {
     expect(fake.jobs.some(([action, payload]) => action === 'cdp' && payload.op === 'end')).toBe(true);
   });
 
-  // Production entry: UserBrowserBackend.call + clearSessionMarks -> bridge.act options.
-  // Protects browser-extension-bridge-in-host.md open-task-v1 contract: page actions and unmark
-  // forward __mcpSessionId via options.taskId (never inside payload), while tabs omits taskId.
   it('forwards __mcpSessionId as bridge.act options.taskId without polluting job payloads', async () => {
     const fake = fakeControl({ version: '0.4.73' });
     fake.responses.set('open', (payload) => ({ ok: true, tabId: 42, url: payload.url, title: 'Opened' }));

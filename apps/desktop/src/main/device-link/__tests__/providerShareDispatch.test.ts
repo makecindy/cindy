@@ -1,8 +1,4 @@
 import { createProviderShareInsightsReader } from '../providerShareInsights';
-/**
- * 被控端对供应商分享受邀者(另一个账号)的入口：只建后台链路、只放行远程 Agent 与过滤后的供应商列表，
- * 订阅与其他通道一律拒绝；撤权后迟到的结果不再带出数据；撤权只会命中受邀者对端。
- */
 import {
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   PROVIDER_GROUP_CHANGED_CHANNEL, providerShareGuestPeer, PROVIDER_SHARE_RELAY_CAPABILITY,
@@ -84,9 +80,6 @@ afterEach(() => {
   setProviderShareAccess(null);
 });
 
-// Unit regression: old consumers cannot query maker:subscription-pool:quota.
-// Exercise real authorized dispatch with only legacy arguments; a full default
-// account must not hide a second usable account, or expose pool data to guests.
 describe('legacy controller quota compatibility', () => {
   it.each([
     ['maker:usage:claude-subscription', []],
@@ -121,6 +114,14 @@ describe('legacy controller quota compatibility', () => {
   });
 });
 
+describe('provider share Worker project boundary', () => {
+  it('does not inherit the same-account Worker project context channel', async () => {
+    state.access = ACCESS;
+    await expect(runInvoke(GUEST, { channel: 'maker:worker:project-context', args: ['lead'] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+  });
+});
+
 describe('provider share link admission', () => {
   it('accepts an admitted guest that declares the capability, as a background link only', () => {
     state.access = ACCESS;
@@ -133,8 +134,6 @@ describe('provider share link admission', () => {
     expect(client.sendLinkAccept.mock.calls[0][2].capabilities).toContain(PROVIDER_SHARE_RELAY_CAPABILITY);
     expect(client.closeLink).not.toHaveBeenCalled();
     expect(__testing.getActiveControllers()).toEqual([]);
-    // A valid grant for this one provider never admits the peer to the
-    // account-level catalog and group invalidations.
     __testing.handleLinkOpen(client, 'owner-pc', 'owner-open', { capabilities: [
       DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
     ] } as never);
@@ -161,8 +160,6 @@ describe('provider share link admission', () => {
     expect(String(refusals[0][0])).toContain('provider-not-remote');
   });
 
-  // Unit regression (2026-11-30): refusing an unleased guest at link-open must close with 'user'
-  // (immediate LINK_NOT_OPEN without durable revocation or transport-timeout reopen/breaker loops).
   it('refuses guests without access with user close and without capability with revoked close', () => {
     const client = fakeClient();
     __testing.handleLinkOpen(client, GUEST, 'req-1', { capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] } as never, 0, true);
@@ -174,9 +171,6 @@ describe('provider share link admission', () => {
     expect(client.closeLink).toHaveBeenNthCalledWith(2, GUEST, 'revoked', 'inbound');
   });
 
-  // Unit regression (2026-11-30): when a previously accepted guest link loses access (e.g. delegated lease expiry)
-  // and later hits admission with ACCESS_REVOKED, dispatch must close the stale inbound link so the guest tears it down
-  // instead of sending further invokes hours later. Transient owner readiness denials must keep the link open.
   it('closes a stale accepted guest link after an ACCESS_REVOKED admission refusal, but not on transient readiness denials', async () => {
     let denial: string | null = null;
     setProviderShareAccess({
@@ -191,13 +185,11 @@ describe('provider share link admission', () => {
     __testing.handleLinkOpen(client, GUEST, 'open-1', { capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY] } as never, 0, true);
     expect(client.sendLinkAccept).toHaveBeenCalledTimes(1);
 
-    // Transient readiness denial keeps the link intact.
     state.access = null;
     denial = 'snapshot-not-loaded';
     await __testing.handleInvoke(client, GUEST, 'inv-pending', { channel: 'maker:remote-agent:v1', args: [{ op: 'caps' }] });
     expect(client.closeLink).not.toHaveBeenCalled();
 
-    // Definitive ACCESS_REVOKED admission refusal sends the error result and closes the stale inbound link with 'user'.
     denial = 'delegation-expired';
     await __testing.handleInvoke(client, GUEST, 'inv-expired', { channel: 'maker:remote-agent:v1', args: [{ op: 'caps' }] });
     expect(vi.mocked(client.sendInvokeResult).mock.calls.at(-1)?.[2]).toEqual({
@@ -209,9 +201,6 @@ describe('provider share link admission', () => {
 });
 
 describe('provider share invoke', () => {
-  // Unit / real invoke boundary: metadata must survive as bounded wire causes,
-  // so O cannot turn an owner's refusal into another executor's grant/check.
-  // Previous coverage only exercised admission denials, not handler exceptions.
   it.each([
     [{ statusCode: 401 }, 'ACCESS_DENIED'],
     [{ status: 403 }, 'ACCESS_DENIED'],
@@ -233,9 +222,6 @@ describe('provider share invoke', () => {
     }
   });
 
-  // Production 2026-12-03, unit: explicit bracketed [REMOTE_AGENT_*] wire errors must not be
-  // clobbered by providerShareDelegationErrorKind, and delegate failures must emit a sanitized
-  // executor warning instead of disappearing silently.
   it.each([
     { thrown: '[REMOTE_AGENT_INVALID] delegation is not active', expectedCode: 'REMOTE_AGENT_INVALID' },
     { thrown: '[REMOTE_AGENT_ACCOUNT_CHANGED] owner account changed', expectedCode: 'REMOTE_AGENT_ACCOUNT_CHANGED' },
@@ -253,8 +239,6 @@ describe('provider share invoke', () => {
     }));
   });
 
-  // #10848 unit: real dispatch admission, post-handler and send/outbox gates
-  // must retain bounded pending diagnostics without admitting or leaking data.
   it.each(['snapshot-not-loaded', 'member-cleanup-pending'])('keeps %s pending at admission and after the handler', async (denial) => {
     setProviderShareAccess({ guestAccess: () => state.access, denial: () => denial,
       ensureKnown: async () => undefined, hasShares: () => true });
@@ -304,7 +288,6 @@ describe('provider share invoke', () => {
 
   it('allows only the remote agent and the filtered provider list', async () => {
     state.access = ACCESS;
-    // #8010: a shared provider must not expose its owner's other model sources.
     await expect(runInvoke(GUEST, { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] }))
       .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
     const handle = vi.fn(async () => ({ ok: true }));
@@ -320,9 +303,6 @@ describe('provider share invoke', () => {
       .toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
   });
 
-  // 2026-11-26 linked shares (agent-net-linked-provider-shares.md): an Agent-Net key registers only over the share owner's
-  // own authenticated guest link. Unit, real dispatch gate; minimal failing input: a guest without owner catalog access
-  // (a delegated executor's peer) registering a key, or a link error surfacing as a refusal the guest would retire the share on.
   it('lets only the owner\'s own guest register an Agent-Net key and never turns a link failure into a refusal', async () => {
     const request = { version: 1, signingKey: 'unit-signing', transportKey: 'unit-transport' };
     const payload = { channel: 'provider-share:agent-net-link:v1', args: [request] };
@@ -339,7 +319,6 @@ describe('provider share invoke', () => {
     expect(agentNetLink).toHaveBeenCalledWith(GUEST, request);
     agentNetLink.mockRejectedValueOnce(new Error('service down'));
     await expect(runInvoke(GUEST, payload)).resolves.toEqual({ ok: true, result: { unavailable: 'link-failed' } });
-    // Access ends while this computer is linking: the route never leaves it.
     agentNetLink.mockImplementationOnce(async () => { state.access = null; return route; });
     const late = await runInvoke(GUEST, payload);
     expect(late).toMatchObject({ ok: false });
@@ -383,7 +362,6 @@ describe('provider share invoke', () => {
     try {
       await expect(runInvoke(GUEST, { channel: 'maker:get-capabilities', args: ['claude-code'] })).resolves.toEqual({
         ok: true,
-        // Exact ids: `x[1m]` is a separate catalog model the shared provider does not list.
         result: { availableModels: [{ id: 'claude-opus-5-5' }], permissionModes: [{ id: 'default' }],
           providerContinuity: { stale: false, remainingMs: 30 * 60_000 } },
       });
@@ -391,7 +369,6 @@ describe('provider share invoke', () => {
         .resolves.toMatchObject({ ok: true, result: { availableModels: [] } });
       await expect(runInvoke(GUEST, { channel: 'maker:list-available-agents', args: [] }))
         .resolves.toEqual({ ok: true, result: ['claude-code'] });
-      // Readiness only says whether an agent the share serves is installed (no sign-in, path or identity).
       await expect(runInvoke(GUEST, { channel: 'maker:agent:status', args: ['claude-code'] }))
         .resolves.toEqual({ ok: true, result: { binaryReady: true,
           providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } });
@@ -400,7 +377,6 @@ describe('provider share invoke', () => {
           providerContinuity: { stale: false, remainingMs: 30 * 60_000 } } });
       await expect(runInvoke(GUEST, { channel: 'maker:get-capabilities', args: ['../x'] }))
         .resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining('INVALID_PARAMS') } });
-      // A failed read of the shared provider is reported, not answered as an empty list.
       registry.register('maker:provider:list', async () => {
         throw new Error('[MODEL_VISIBILITY_NOT_READY] later');
       });
@@ -493,7 +469,6 @@ describe('provider share invoke', () => {
     registry.register('maker:list-plugin-engines', listEngines);
     registry.register('maker:refresh-plugin-engines', refreshEngines);
     try {
-      // Built-in provider shares never enumerate plugin engines.
       state.access = ACCESS;
       await expect(runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] }))
         .resolves.toEqual({ ok: true, result: [] });
@@ -525,7 +500,6 @@ describe('provider share invoke', () => {
       });
       expect((res as { result: Array<Record<string, unknown>> }).result[0]).not.toHaveProperty('reportsUsage');
 
-      // When all models are filtered out for a member, defaultModelAllowed: false prevents synthesizing default.
       allowedModel = null;
       const emptyRes = await runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] });
       expect(emptyRes).toMatchObject({
@@ -573,7 +547,6 @@ describe('provider share invoke', () => {
         group: { strategy: 'expiring', autoSwitch: true, members: [{ key: 'device:mini:a', kind: 'device', agentDeviceId: 'mini', providerId: 'a', label: 'Mini' }] },
       }],
     }, 'anthropic') as { providers: Array<Record<string, unknown>> };
-    // 台数只来自本机的组设置，目录里原有的值不算；组内电脑名单照旧不给。
     expect(projected.providers[0]).toEqual({ id: 'anthropic', name: 'Anthropic', remoteInvocationEnabled: true, groupSize: 3 });
     expect(sharedGroupSize).toHaveBeenCalledWith('anthropic');
 
@@ -589,7 +562,6 @@ describe('provider share invoke', () => {
     setRemoteAgentHandler({
       handle: vi.fn(),
       abortAll: vi.fn(),
-      // 同一成员两台电脑各一个在跑；其他受邀者、其他分享与分享者本人(同账号)的都不算。
       turnRunningControllers: () => [
         GUEST,
         otherDevice,
@@ -607,7 +579,6 @@ describe('provider share invoke', () => {
       const listed = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [] }) as { ok: true; result: { providers: Array<Record<string, unknown>> } };
       expect(listed.result.providers[0]).toMatchObject({ id: 'anthropic', guestRunning: 2 });
 
-      // 远程 Agent 服务较旧、给不出时不带这个字段(目录里原有的值也去掉)。
       setRemoteAgentHandler({ handle: vi.fn(), abortAll: vi.fn() });
       const old = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [] }) as { ok: true; result: { providers: Array<Record<string, unknown>> } };
       expect(old.result.providers[0]).not.toHaveProperty('guestRunning');
@@ -626,18 +597,15 @@ describe('provider share invoke', () => {
     const provider = { id: 'anthropic', remoteInvocationEnabled: true, groupSize: 2, groupStatus: ['available', 'available'] };
     registry.register('maker:provider:list', async () => ({ providers: [provider, { id: 'private-provider', remoteInvocationEnabled: true }] }));
     try {
-      // Normal directory reads must not recursively query groups or trust injected status.
       const normal = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [] });
       expect(normal).toMatchObject({ ok: true, result: { providers: [{ id: 'anthropic', groupSize: 2 }] } });
       expect(JSON.stringify(normal)).not.toContain('groupStatus');
       expect(sharedGroupStatus).not.toHaveBeenCalled();
       const explicit = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [{ includeSharedGroupStatus: true, providerId: 'private-provider' }] });
       expect(explicit).toMatchObject({ ok: true, result: { providers: [{ id: 'anthropic', groupStatus: ['busy', 'needs-update'] }] } });
-      // 带上读状态的受邀者：分享来的组内电脑按它的主人是否同意过这个人显示(转分享，provider-sharing.md §4.3)。
       expect(sharedGroupStatus).toHaveBeenCalledWith('anthropic', GUEST);
       expect(JSON.stringify(explicit)).not.toContain('private-provider');
 
-      // An old host or failed status read still supplies its ordinary model catalog.
       sharedGroupStatus.mockRejectedValueOnce(new Error('status read failed'));
       const failed = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [{ includeSharedGroupStatus: true }] });
       expect(failed.ok).toBe(true);
@@ -688,7 +656,6 @@ describe('provider group channel', () => {
       const listed = await runInvoke('same-account-mac', { channel: 'maker:provider:list', args: [] }) as { ok: true; result: { providers: Array<Record<string, unknown>> } };
       expect(listed.result.providers[0]).toMatchObject({ id: 'anthropic', runningTurns: 2 });
 
-      // 受邀者看不到分享者电脑上的总运行数(含分享者本人与其他受邀者的任务)。
       state.access = ACCESS;
       decorateProviderList.mockClear();
       const guest = await runInvoke(GUEST, { channel: 'maker:provider:list', args: [] }) as { ok: true; result: { providers: Array<Record<string, unknown>> } };
@@ -733,8 +700,6 @@ describe('provider share revoke', () => {
   });
 });
 
-/* 新只读通道的实际发送边界：开关变化不会撤销成员关系，但必须阻止重放旧数据。
- * 原有测试只覆盖关系撤销。unit；注入 reader，无外网或真实等待。 */
 describe('provider share insights delivery', () => {
   function setup() {
     state.access = ACCESS;
@@ -773,16 +738,6 @@ describe('provider share insights delivery', () => {
   });
 });
 
-/*
- * 依据：dispatch.ts 的 `sharedProviderView` 服务于 provider-share 只读接口
- * （`maker:get-capabilities`、`maker:list-available-agents`、`maker:agent:status`），
- * 生产供应商组主机曾因每次调用都隐式触发全量 `maker:provider:list` 导致队列与 CPU 饱和。
- * 覆盖缺口：原有单测仅校验单次裁剪结果，未覆盖跨受邀者/跨通道在途合并、短时只读缓存与 TTL、
- * 各类目录/策略/权限/代次/owner 变更的立即失效、在途失效防回填、失败不缓存，以及多受邀者权限与撤权隔离。
- * 最小失败输入：两名受邀者并发或连续调用 `maker:get-capabilities`/`maker:list-available-agents`/`maker:agent:status`
- * 时重复执行多次 `maker:provider:list`，或变更/撤权/切换 owner 后返回旧快照。
- * Tier：unit（纯进程内 dispatch 与 fake client / fake timers，无外网、磁盘或真实子进程）。
- */
 describe('sharedProviderView catalog coalescing and short-lived cache', () => {
   const GUEST_A = providerShareGuestPeer('share-a', 'member-a', 'laptop-a');
   const GUEST_B = providerShareGuestPeer('share-b', 'member-b', 'laptop-b');
@@ -985,7 +940,6 @@ describe('sharedProviderView catalog coalescing and short-lived cache', () => {
       expect(before).toMatchObject({ ok: true, result: { hasFastMode: true } });
       expect(listProviders).toHaveBeenCalledTimes(1);
 
-      // Even if activeClient is transiently detached during reconnect, catalog signals still invalidate.
       __testing.setActiveClient(null);
       anthropicFast = false;
       await trigger();
@@ -1020,7 +974,6 @@ describe('sharedProviderView catalog coalescing and short-lived cache', () => {
     });
     openGuestLink(client, GUEST_A);
     try {
-      // 1. In-flight invalidation: a broadcast during flight #1 prevents flight #1 from filling the cache.
       const firstRead = runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] });
       await vi.waitFor(() => expect(listProviders).toHaveBeenCalledTimes(1));
       tapWindowBroadcast('maker:provider:changed', {});
@@ -1031,7 +984,6 @@ describe('sharedProviderView catalog coalescing and short-lived cache', () => {
       expect(listProviders).toHaveBeenCalledTimes(2);
       expect(secondRead).toMatchObject({ ok: true, result: { hasFastMode: false } });
 
-      // 2. Access revision bump invalidates immediately; failure is never cached and next read retries.
       revision = 2;
       await expect(runInvoke(GUEST_A, { channel: 'maker:list-available-agents', args: [] }))
         .resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining('MODEL_VISIBILITY_NOT_READY') } });
@@ -1041,7 +993,6 @@ describe('sharedProviderView catalog coalescing and short-lived cache', () => {
         .resolves.toEqual({ ok: true, result: ['claude-code'] });
       expect(listProviders).toHaveBeenCalledTimes(4);
 
-      // 3. Disconnecting the last guest detaches broadcastTap and evicts the cache.
       handleControllerOffline(GUEST_A);
       expect(hasBroadcastTapListener()).toBe(false);
       await runInvoke(GUEST_A, { channel: 'maker:list-available-agents', args: [] });
@@ -1176,31 +1127,25 @@ describe('sharedProviderView catalog coalescing and short-lived cache', () => {
       .resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'claude-opus-5-5' }] } });
     expect(listProviders).toHaveBeenCalledTimes(1);
 
-    // Boundary pending refuses cached read rather than leaking owner-a's snapshot.
     boundaryPending = true;
     await expect(dispatch.runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] }))
       .resolves.toMatchObject({ ok: false });
     boundaryPending = false;
 
-    // Switching owner forces a fresh read and never serves owner-a's cached catalog.
     activeOwner = { ownerScopeKey: 'account:owner-b:2', ownerStamp: { dataOwnerId: 'owner-b', ownerGeneration: 2 } };
     await expect(dispatch.runInvoke(GUEST_A, { channel: 'maker:get-capabilities', args: ['claude-code'] }))
       .resolves.toMatchObject({ ok: true, result: { availableModels: [{ id: 'claude-sonnet-5' }] } });
     expect(listProviders).toHaveBeenCalledTimes(2);
   });
 
-  // Unit: host shutdown notifies active remote-agent controllers (captured before abortAll marks them closing),
-  // caps best-effort notifications at 64 peers to avoid burst/quit stalls, and sends 0 frames when idle.
   it('sends bounded shutdown link-close only to active remote-agent controllers and does zero work when idle', () => {
     const closeLink = vi.fn();
     const client = { closeLink } as unknown as Parameters<typeof dropAllControllers>[0];
 
-    // Idle non-shared provider: zero active controllers -> zero closeLink calls.
     setRemoteAgentHandler({ handle: vi.fn(), abortAll: vi.fn(), activeControllers: () => [] });
     dropAllControllers(client, 'shutdown');
     expect(closeLink).not.toHaveBeenCalled();
 
-    // Active remote-agent controllers: captured BEFORE abortAll clears them, capped at 64.
     const peers = Array.from({ length: 80 }, (_, i) => `ps:share-1:guest-${i}`);
     let closed = false;
     const abortAll = vi.fn(() => { closed = true; });

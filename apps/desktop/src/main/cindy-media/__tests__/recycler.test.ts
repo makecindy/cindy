@@ -1,12 +1,3 @@
-/**
- * recycler.test.ts — 媒体总仓回收器单测(第 5 步)。
- * 内存 SQLite(真实 migration 建表,与生产 schema 同源)+ os.tmpdir 字节仓
- * (规则 23),直测注入 db 的纯函数(规则 14)。
- * 覆盖:活引用取证(三个暂存区)、零引用候选(缓冲期/引用/活引用三重排除)、
- * 安全删除顺序(条件删账→复查→删字节,竞态各分支)、cache LRU 逐出(pin 粘性
- * 与 integration-cache 索引级联)、对账 diff(孤魂/坏账/在途豁免)、tmp 残留清理。
- */
-
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest';
 import Database from 'better-sqlite3';
 import { eq } from 'drizzle-orm';
@@ -59,7 +50,6 @@ beforeEach(() => {
   fs.rmSync(path.join(tmpUserData, 'cindy-media'), { recursive: true, force: true });
 });
 
-/** 写一个真实 blob(字节仓 + 账本行),返回指纹等。 */
 async function seedBlob(
   content: string,
   opts?: { isCache?: boolean; ageMs?: number },
@@ -79,7 +69,6 @@ async function seedBlob(
     db,
   );
   if (opts?.ageMs) {
-    // 把 createdAt / lastAccessAt 拨回过去(模拟超过缓冲期)。
     const past = Date.now() - opts.ageMs;
     await db
       .update(schema.mediaBlobs)
@@ -93,7 +82,7 @@ function blobPath(hash: string, ext: string): string {
   return path.join(tmpUserData, 'cindy-media', 'blobs', hash.slice(0, 2), `${hash}${ext}`);
 }
 
-const OLD = 100 * 60 * 60 * 1000; // 100h,超过 72h 缓冲期
+const OLD = 100 * 60 * 60 * 1000;
 
 describe('extractBlobHashes / collectLiveHashes(活引用取证)', () => {
   it('从任意文本抽取 cindy-media 指纹,三个来源合并', async () => {
@@ -121,11 +110,9 @@ describe('scanZeroRef(零引用候选)', () => {
       { hash: referenced.hash, refKind: 'session-attachment', refId: 'sess-1' },
       db,
     );
-    const fresh = await seedBlob('fresh'); // 刚入库,缓冲期内
+    const fresh = await seedBlob('fresh');
     const drafted = await seedBlob('drafted', { ageMs: OLD });
 
-    // seedBlob 的 ageMs update 不带 where,会把先 seed 的 fresh 一起拨老——
-    // 把 fresh 的时间刷回现在,保持"缓冲期内"语义。
     const now = Date.now();
     await db
       .update(schema.mediaBlobs)
@@ -137,7 +124,7 @@ describe('scanZeroRef(零引用候选)', () => {
     expect(scan.hashes).toEqual([candidate.hash]);
     expect(scan.count).toBe(1);
     expect(scan.bytes).toBe(candidate.bytes);
-    expect(scan.protectedCount).toBe(1); // drafted 被活引用保护
+    expect(scan.protectedCount).toBe(1);
   });
 });
 
@@ -156,7 +143,6 @@ describe('deleteZeroRefBlobs(安全删除顺序)', () => {
 
   it('执行时才出现的引用让条件删账失败 → 跳过,文件保留', async () => {
     const b = await seedBlob('rescued', { ageMs: OLD });
-    // 扫描后、执行前:消息落库挂了引用(模拟用户刚好发送了草稿)。
     await ledger.addRef({ hash: b.hash, refKind: 'session-attachment', refId: 'sess-1' }, db);
     const result = await recycler.deleteZeroRefBlobs(
       { hashes: [b.hash], live: new Set() },
@@ -209,7 +195,6 @@ describe('scanCache / evictCacheBlobs(cache 瘦身)', () => {
     expect(over.evictable.map(entry => entry.hash)).toEqual([own.hash]);
     await recycler.evictCacheBlobs({ ...params, hashes: over.evictable.map(entry => entry.hash) }, db);
     expect((await recycler.scanCache({ ...params, limitBytes: total - own.bytes }, db)).excessBytes).toBe(0);
-    // If protected/other caches alone exceed the budget, do not widen deletion authority.
     expect((await recycler.scanCache({ ...params, limitBytes: 0 }, db)).evictable).toEqual([]);
     for (const entry of [other, shared, live, pinned])
       expect(fs.existsSync(blobPath(entry.hash, entry.ext))).toBe(true);
@@ -218,7 +203,6 @@ describe('scanCache / evictCacheBlobs(cache 瘦身)', () => {
   it('超限时按 LRU 头部凑够超限量;未超限不出候选', async () => {
     const a = await seedBlob('cache-a', { isCache: true });
     const b = await seedBlob('cache-b', { isCache: true });
-    // a 最久未用。
     await db.update(schema.mediaBlobs).set({ lastAccessAt: 1000 }).where(eq(schema.mediaBlobs.hash, a.hash)).run();
     await db.update(schema.mediaBlobs).set({ lastAccessAt: 2000 }).where(eq(schema.mediaBlobs.hash, b.hash)).run();
 
@@ -229,7 +213,7 @@ describe('scanCache / evictCacheBlobs(cache 瘦身)', () => {
 
     const over = await recycler.scanCache({ live: new Set(), limitBytes: total - 1 }, db);
     expect(over.excessBytes).toBe(1);
-    expect(over.evictable.map((e) => e.hash)).toEqual([a.hash]); // LRU 头部一个就够
+    expect(over.evictable.map((e) => e.hash)).toEqual([a.hash]);
   });
 
   it('逐出删账删文件;integration-cache 索引行随 FK 级联消失', async () => {
@@ -241,13 +225,11 @@ describe('scanCache / evictCacheBlobs(cache 瘦身)', () => {
     const result = await recycler.evictCacheBlobs({ hashes: [b.hash], live: new Set() }, db);
     expect(result.deleted).toBe(1);
     expect(fs.existsSync(blobPath(b.hash, b.ext))).toBe(false);
-    // 索引行级联清掉:同 token 下次查询按 miss 重下(自愈复位)。
     expect(await ledger.getIntegrationCacheHash('feishu:tok-1', db)).toBeNull();
   });
 
   it('被非 cache 业务引用(pin 语义)的 blob 拒绝逐出——双保险', async () => {
     const b = await seedBlob('cache-pinned', { isCache: true });
-    // 模拟 pin 链路漏了 isCache 降级、但消息引用已挂上的最坏情况。
     await ledger.addRef(
       { hash: b.hash, refKind: 'message', refId: 'msg-1', originSessionId: 'sess-1' },
       db,
@@ -267,16 +249,13 @@ describe('scanCache / evictCacheBlobs(cache 瘦身)', () => {
 
 describe('reconcile(对账:只报不删)', () => {
   it('孤魂文件(盘有账无,超 1h)与坏账(账有盘无)都能报出;在途新文件豁免', async () => {
-    // 孤魂:直接写字节仓不记账,并把 mtime 拨老。
     const orphan = await blobStore.writeBlob({ buffer: Buffer.from('orphan'), mimeType: 'image/png' });
     const orphanAbs = blobPath(orphan.hash, orphan.ext);
     const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
     fs.utimesSync(orphanAbs, old, old);
 
-    // 在途:写字节不记账但 mtime 是现在 → 豁免。
     const inflight = await blobStore.writeBlob({ buffer: Buffer.from('inflight'), mimeType: 'image/png' });
 
-    // 坏账:记账后手动删文件。
     const missing = await seedBlob('missing');
     fs.rmSync(blobPath(missing.hash, missing.ext));
 
@@ -284,7 +263,6 @@ describe('reconcile(对账:只报不删)', () => {
     expect(report.orphanFiles.map((o) => o.absPath)).toEqual([orphanAbs]);
     expect(report.missingFiles.map((m) => m.hash)).toEqual([missing.hash]);
     expect(report.orphanFiles.find((o) => o.absPath.includes(inflight.hash))).toBeUndefined();
-    // 数据一个都没动:孤魂文件仍在。
     expect(fs.existsSync(orphanAbs)).toBe(true);
   });
 });
@@ -319,7 +297,6 @@ it('scopes automatic remote-file cleanup to its own unpinned cache, rechecking n
     originKind: 'integration', originId: 'feishu' }, db);
   const scan = await recycler.scanCache({ live: new Set(), integration: 'remote-file', limitBytes: 0 }, db);
   expect(scan.evictable.map(entry => entry.hash)).toEqual([own.hash]);
-  // A new borrower after scanning must also be protected by the DELETE predicate.
   await ledger.addRef({ hash: own.hash, refKind: 'integration-cache', refId: 'other:key',
     originKind: 'integration', originId: 'other' }, db);
   const result = await recycler.evictCacheBlobs({ hashes: [own.hash, shared.hash, pinned.hash],

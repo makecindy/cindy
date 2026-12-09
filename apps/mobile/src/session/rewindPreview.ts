@@ -4,6 +4,7 @@ import type { ComposerDocument } from '@/session/composerDocument';
 
 export interface RewindPreviewPayload {
   canRewind: boolean;
+  queuedBatchMessages?: { clientId: string; content: string }[];
   conversationOnly?: boolean;
   gitSafetyDisabled?: boolean;
   error?: string;
@@ -24,6 +25,7 @@ export type RewindPreviewState =
     }
   | {
       kind: 'default';
+      queuedBatchMessages?: RewindPreviewPayload['queuedBatchMessages'];
       clientId: string;
       draftText: string;
       draftQuotes: readonly ChatQuote[];
@@ -35,6 +37,7 @@ export type RewindPreviewState =
     }
   | {
       kind: 'empty';
+      queuedBatchMessages?: RewindPreviewPayload['queuedBatchMessages'];
       clientId: string;
       draftText: string;
       draftQuotes: readonly ChatQuote[];
@@ -78,9 +81,11 @@ export function buildRewindPreviewState(
   }
 
   const files = payload.filesChanged ?? [];
+  const batch = payload.queuedBatchMessages?.length ? { queuedBatchMessages: payload.queuedBatchMessages } : {};
   if (payload.canRewind && files.length > 0) {
     return {
       kind: 'default',
+      ...batch,
       clientId,
       draftText,
       draftQuotes,
@@ -95,6 +100,7 @@ export function buildRewindPreviewState(
   if (payload.canRewind) {
     return {
       kind: 'empty',
+      ...batch,
       clientId,
       draftText,
       draftQuotes,
@@ -112,6 +118,7 @@ export function buildRewindPreviewState(
 
   return {
     kind: 'empty',
+    ...batch,
     clientId,
     draftText,
     draftQuotes,
@@ -127,8 +134,12 @@ export function isCommitReadyRewindState(state: RewindPreviewState): state is Co
 
 export function rewindCommitBindOpts(
   state: CommitReadyRewindState,
-): { allowFileRestore: false } | undefined {
-  return state.kind === 'empty' ? { allowFileRestore: false } : undefined;
+): { allowFileRestore?: false; confirmedBatchClientIds?: readonly string[] } | undefined {
+  if (state.kind !== 'empty' && !state.queuedBatchMessages?.length) return undefined;
+  return {
+    ...(state.kind === 'empty' ? { allowFileRestore: false as const } : {}),
+    ...(state.queuedBatchMessages?.length ? { confirmedBatchClientIds: state.queuedBatchMessages.map(row => row.clientId) } : {}),
+  };
 }
 
 function normalizeRewindPreviewPayload(value: unknown): RewindPreviewPayload | null {
@@ -136,6 +147,10 @@ function normalizeRewindPreviewPayload(value: unknown): RewindPreviewPayload | n
   if (!record || typeof record.canRewind !== 'boolean') return null;
   return {
     canRewind: record.canRewind,
+    queuedBatchMessages: Array.isArray(record.queuedBatchMessages)
+      ? record.queuedBatchMessages.filter((row): row is { clientId: string; content: string } =>
+        !!row && typeof row === 'object' && typeof row.clientId === 'string' && typeof row.content === 'string')
+      : undefined,
     conversationOnly: record.conversationOnly === true,
     gitSafetyDisabled: record.gitSafetyDisabled === true,
     error: typeof record.error === 'string' ? record.error : undefined,

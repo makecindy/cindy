@@ -17,8 +17,6 @@ import { prepareCodexGlobalPluginsBridge } from './codex-global-plugins.js';
 import { DESKTOP_CAPABILITY_ROUTING_POLICY } from './capability-routing.js';
 import { legacyCodexAccountHome } from './codex-account-path.js';
 
-/** Shared native CLI account lifecycle. The launcher supplies its vetted binary,
- * profile and notifications; credential staging and owner checks stay identical. */
 export function createCodexAccountAuth(ports: {
   getUserDataDir(): string;
   getCodexBinary(): string | null;
@@ -28,7 +26,6 @@ export function createCodexAccountAuth(ports: {
   accountHome?(providerId: string): string | undefined;
 }) {
 const { broadcastCodexAccountAuthReady, broadcastCodexAccountAuthStarted } = ports;
-/** Native account homes never participate in system Codex credential reconciliation. */
 function isCodexAccountProvider(providerId?: string | null): boolean {
   return (
     !!providerId &&
@@ -47,7 +44,6 @@ function isOpenAiSubscriptionProviderId(providerId?: string | null): boolean {
 
 async function invalidateCodexAccount(providerId: string, reason: string, failedAccessToken: string): Promise<void> {
   if (!isCodexAccountProvider(providerId)) throw new Error('OpenAI account is unavailable');
-  // Compare and commit without an await: a late failure must not invalidate a newer login.
   const home = codexAccountHome(providerId);
   const current = JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8'));
   if (current.tokens?.access_token !== failedAccessToken) return;
@@ -55,7 +51,6 @@ async function invalidateCodexAccount(providerId: string, reason: string, failed
   await retireAccount(providerId);
 }
 
-/** 当前账号在 `codex-accounts/` 下的目录名(owner id 的 sha256);没有登录的账号时为 null。 */
 function codexAccountOwnerDir(): string | null {
   const ownerId = getActiveAppSession().dataOwnerId;
   return ownerId ? createHash('sha256').update(ownerId).digest('hex') : null;
@@ -70,7 +65,6 @@ function codexAccountHome(providerId: string): string {
   return home;
 }
 
-/** Legacy names have no customization flag; recognize only the generated shape. */
 function codexAccountLoginName(
   name: string,
   previousIdentity: string | undefined,
@@ -132,7 +126,6 @@ function cancelCodexAccountLogin(providerId: string): void {
   logins.get(codexAccountHome(providerId))?.cancel();
 }
 
-/** Whether a login for this connection is between its start and its final commit. */
 function isCodexAccountLoginActive(providerId: string): boolean {
   return logins.has(codexAccountHome(providerId));
 }
@@ -191,9 +184,6 @@ async function loginCodexAccount(
         env: {
           ...process.env,
           CODEX_HOME: staging,
-          // The remote client owns this login page. Codex otherwise launches an
-          // untracked Chromium in the cloud even though its URL is also relayed.
-          // Linux webbrowser honors BROWSER; scope the no-op to this child only.
           ...(process.platform === 'linux' && cloudManagementExecution()
             ? { BROWSER: '/bin/true' }
             : {}),
@@ -203,8 +193,6 @@ async function loginCodexAccount(
         detached: process.platform !== 'win32',
         windowsHide: true,
       });
-      // Ordinary local login lets the CLI open its browser. Remote management
-      // forwards the unconditional fallback URL to the controlling client.
       let published = false;
       let outputActive = true;
       for (const [streamName, stream] of [['stdout', proc.stdout], ['stderr', proc.stderr]] as const) {
@@ -256,10 +244,7 @@ async function loginCodexAccount(
     try {
       previous = JSON.parse(await fsp.readFile(path.join(home, 'account.json'), 'utf8'));
     } catch {
-      /* first login */
     }
-    // An explicit login may replace this connection's account or workspace.
-    // Retire its old runtime before committing the newly authorized identity.
     broadcastCodexAccountAuthStarted(providerId);
     accountAuthTransitionStarted = true;
     await retireAccount(providerId);
@@ -282,8 +267,6 @@ async function loginCodexAccount(
           if (previous === null) fs.rmSync(path.join(home, file), { force: true });
           else fs.writeFileSync(path.join(home, file), previous, { mode: 0o600 });
         });
-        // The replacement's ready event may already have started a quota read.
-        // Invalidate those renderer reads, then resume from the restored identity.
         if (getActiveAppSession().generation === owner.generation) {
           broadcastCodexAccountAuthStarted(providerId);
           broadcastCodexAccountAuthReady(providerId);
@@ -293,10 +276,7 @@ async function loginCodexAccount(
         return false;
       }
     };
-    // Invalidation can fail (e.g. Windows delete sharing). Do it before changing
-    // credentials so failure leaves the original identity and grant intact.
     if (identityChanged) fs.rmSync(path.join(home, 'models_cache.json'), { force: true });
-    // Synchronous commit after the final ownership check; no other request can interleave.
     fs.writeFileSync(path.join(home, 'account.json'), JSON.stringify(identity), { mode: 0o600 });
     fs.writeFileSync(path.join(home, 'config.toml'), 'cli_auth_credentials_store = "file"\n', {
       mode: 0o600,
@@ -313,8 +293,6 @@ async function loginCodexAccount(
     try {
       await fsp.rm(staging, { recursive: true, force: true });
     } finally {
-      // If login was cancelled or failed after retirement, resume reads from the
-      // credentials that remain on disk. A successful commit already signaled above.
       if (accountAuthTransitionStarted && !accountAuthReadySent) {
         broadcastCodexAccountAuthReady(providerId);
       }

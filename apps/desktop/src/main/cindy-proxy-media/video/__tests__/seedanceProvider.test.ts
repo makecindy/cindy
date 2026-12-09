@@ -1,14 +1,3 @@
-/**
- * seedanceProvider.test.ts
- * ---------------------------------------------------------------------------
- * Locks in the seedance provider's translation between the vendor-agnostic
- * VideoProvider interface and the concrete XD Gateway / volcengine ARK calls.
- *
- * What we DON'T test:
- *   - The polling loop (lives in mcpServer.ts handler, not the provider).
- *   - Auth header beyond "is the bearer present".
- */
-
 import { describe, it, expect, vi } from 'vitest';
 import { createSeedanceProvider } from '../providers/seedance.js';
 
@@ -32,16 +21,6 @@ describe('seedance provider · capabilities', () => {
       true,
     );
   });
-  /**
-   * 反向不变量:2.0 provider **不得**承载 2.5 的 alias。
-   *
-   * capabilities 是 per-provider 而非 per-alias(run.ts 与 cindy-brain 的
-   * getGhostVideoCapabilities 取的都是 `provider.capabilities`),所以把 2.5 挂成
-   * 这里的第三个 alias 会让它整份继承下面这些 2.0 的值域 —— 时长被卡在
-   * 4/6/8/10(2.5 的 4–30 长片一律明拒)、画幅没有 adaptive、后缀串还照 2.0
-   * 写 `--fps`。反向同样成立:2.5 的宽值域挤进来就替 2.0 放宽了。2.5 归 createSeedance25Provider,见
-   * seedance25Provider.test.ts。
-   */
   it('不承载 2.5:2.0 的 capabilities 里只有 2.0 的档位', () => {
     expect(p.capabilities.modelAliases.map((a) => a.alias)).toEqual([
       'seedance-fast',
@@ -56,8 +35,6 @@ describe('seedance provider · capabilities', () => {
     });
   });
   it('有音频开关,且登记的上游默认是"出声"(Seedance 2.0 原生音画同生)', () => {
-    // audioDefault 改成 false 或删掉,都会让不传音频的单子回执失真 ——
-    // 这个型号不传就是有声的,回执必须如实这么报。
     expect(p.capabilities.supportsAudio).toBe(true);
     expect(p.capabilities.audioDefault).toBe(true);
   });
@@ -86,16 +63,13 @@ describe('seedance provider · submit body shape', () => {
     expect(handle.taskId).toBe('cgt-FAKE-1');
     expect(handle.modelUsed).toBe('doubao-seedance-2-0-fast-260128');
 
-    // URL is properly joined off the base + default submit path
     expect(calls[0].url).toBe(
       'https://llm-proxy.example.test/volcengine/api/v3/contents/generations/tasks',
     );
-    // Bearer auth header present
     const headers = calls[0].init.headers as Record<string, string>;
     expect(headers.Authorization).toBe('Bearer test-key');
     expect(headers['Content-Type']).toBe('application/json');
 
-    // Body shape
     const body = JSON.parse(calls[0].init.body as string);
     expect(body.model).toBe('doubao-seedance-2-0-fast-260128');
     expect(body.content).toEqual([
@@ -104,8 +78,6 @@ describe('seedance provider · submit body shape', () => {
         text: '一只小猫在草地上跳 --duration 6 --resolution 1080p --ratio 9:16 --fps 24',
       },
     ]);
-    // 没表态就不写这个键:上游按自己的默认(有声)出片,与接入音频开关之前
-    // 的请求体逐字节同形。
     expect('generate_audio' in body).toBe(false);
   });
 
@@ -120,7 +92,6 @@ describe('seedance provider · submit body shape', () => {
         .calls[0][1] as RequestInit;
       const body = JSON.parse(init.body as string);
       expect(body.generate_audio, `audio=${audio}`).toBe(audio);
-      // 别顺手把它也拼进提示词:方舟没有对应的 flag 写法,拼进去就是脏提示词。
       expect(body.content[0].text).not.toContain('audio');
     }
   });
@@ -171,8 +142,6 @@ describe('seedance provider · submit body shape', () => {
   });
 
   it('2.5 的 alias 在 2.0 provider 上提交前就被拒,一个请求都不发', async () => {
-    // 走错 provider 时必须早拒。放行的话 2.5 的单子就会带着 2.0 的值域上路
-    // (--fps、无 adaptive、时长卡 4/6/8/10),错误要到上游才暴露。
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ id: 'cgt-FAKE-25' }), { status: 200 }),
     ) as unknown as typeof fetch;
@@ -203,13 +172,11 @@ describe('seedance provider · submit body shape', () => {
     const init = (fetchMock as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1] as RequestInit;
     const body = JSON.parse(init.body as string);
     expect(body.content).toHaveLength(4);
-    // 顺序 = 提示词里的「图片1/2/3」序号,不能重排
     expect(body.content.slice(1)).toEqual([
       { type: 'image_url', image_url: { url: 'data:image/png;base64,ONE' }, role: 'reference_image' },
       { type: 'image_url', image_url: { url: 'data:image/png;base64,TWO' }, role: 'reference_image' },
       { type: 'image_url', image_url: { url: 'data:image/png;base64,THREE' }, role: 'reference_image' },
     ]);
-    // 参考图模式下不混发首尾帧 role
     expect(body.content.some((c: { role?: string }) => c.role === 'first_frame')).toBe(false);
   });
 

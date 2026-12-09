@@ -16,8 +16,6 @@ afterEach(async () => { vi.restoreAllMocks(); await fs.rm(home, { recursive: tru
 async function write(name: string, text: string) { const file = path.join(home, name); await fs.mkdir(path.dirname(file), { recursive: true }); await fs.writeFile(file, text); }
 const deps = () => ({ home, env: {}, readCronDatabase: vi.fn(async () => []) });
 
-// Unit, PR #14873: denied optional Downloads discovery must not fail the
-// production source catalog for users who already have readable agents.
 it.each(['EPERM', 'EACCES'])('lists Hermes and OpenClaw when Downloads returns %s', async code => {
   await write('.hermes/config.yaml', 'name: Hermes Fixture');
   await write('.openclaw/openclaw.json', JSON.stringify({ agents: { list: [{ id: 'main', name: 'OpenClaw Fixture' }] } }));
@@ -70,7 +68,6 @@ it('indexes aliases and script subtrees while preserving dependency order and in
   const item = normalizeAutomation(source, { id: 'report', skills: ['folder', 'alias'], script: 'reports/run.py', monitor_script: 'reports/data/check.py', schedule: { kind: 'interval', minutes: 5 } }, dependencies, 'UTC');
   expect(item.view.dependsOn).toEqual(['mcp', 'skill', 'main', 'data']);
   expect(item.envDependencies?.names).toEqual(['SKILL_TOKEN', 'SCRIPT_TOKEN']);
-  // A script job also stays at its source: project automations only run a prompt.
   expect(item.view.issues).toEqual(['SOURCE_TOOL_POLICY_NEEDS_MAPPING', 'AUTOMATION_CONTEXT_NEEDS_MAPPING', 'AUTOMATION_MODEL_NEEDS_MAPPING']);
   expect(normalizeAutomation(source, { id: 'missing', script: 'reports/missing.py' }, dependencies, 'UTC').view.issues).toContain('AUTOMATION_SCRIPT_MISSING');
 });
@@ -174,7 +171,6 @@ describe('installed agent imports', () => {
       expect(() => resolveImportReferences(item.mcp ?? item.credential!.value, env)).toThrow('AUTOMATION_DEPENDENCY_NOT_SELECTED');
     }
 
-    // A real source value still resolves, even if Cindy has a different value.
     await write(`.${kind}/.env`, 'GITHUB_TOKEN=fixture-source-github-token');
     await write(configPath, JSON.stringify({ ...config, env: { vars: { TELEGRAM_TOKEN: 'fixture-source-telegram-token' } } }));
     const configured = await inspectImportSource(source!, reader);
@@ -203,8 +199,6 @@ describe('installed agent imports', () => {
     const selection = { requestId: 'fixture-oauth-request', previewId: 'preview', name: 'Ada', takeover: false, entryIds: [] };
     expect(validateImportSelection(selection, snapshot).some(item => item.credential)).toBe(false);
   });
-  // Owner IDs let the import create the companion's own bot connection (OpenClaw channels/telegram.md,
-  // channels/discord.md, tools/slash-commands.md; Hermes TELEGRAM_/DISCORD_ALLOWED_USERS).
   it('reads OpenClaw bot owners from ownerAllowFrom or the inherited allowFrom, and Discord SecretRef tokens', async () => {
     await write('.openclaw/openclaw.json', JSON.stringify({
       commands: { ownerAllowFrom: ['discord:123456789012345678'] },
@@ -220,7 +214,6 @@ describe('installed agent imports', () => {
       .map(item => [item.view.name, item.credential!.value]));
     expect(values).toEqual({
       'Telegram · main': { token: '1234567:fixture-a', account: 'main', ownerUserId: '424242' },
-      // Several allowed users are not one owner; the import asks for it instead of guessing.
       'Telegram · team': { token: '1234567:fixture-b', account: 'team' },
       'Discord · default': { token: '${DISCORD_BOT_TOKEN}', account: 'default', ownerUserId: '123456789012345678' },
     });
@@ -236,7 +229,6 @@ describe('installed agent imports', () => {
     expect(snapshot.items.find(item => item.credential?.format === 'telegram')?.credential?.value).toEqual({ token: '${TELEGRAM_BOT_TOKEN}', account: 'default', ownerUserId: '424242' });
     expect(snapshot.items.find(item => item.credential?.format === 'discord')?.credential?.value).toEqual({ token: '${DISCORD_BOT_TOKEN}', account: 'default' });
   });
-  // Bots category (companion-import-bots-v1): one entry per bot, preselected unless the source disabled it.
   it('lists Hermes bots on every platform with the inferred owner, and keeps legacy previews unchanged', async () => {
     await write('.hermes/config.yaml', [
       'name: Ada', 'platforms:', '  feishu:', '    enabled: false', '    extra:', '      admins: [ou_fixtureowner]',
@@ -249,21 +241,17 @@ describe('installed agent imports', () => {
     const snapshot = await inspectImportSource(source!, reader, undefined, { bots: true });
     const bots = snapshot.items.filter(item => item.view.category === 'bots');
     expect(bots.map(({ view }) => ({ platform: view.platform, name: view.name, selected: view.selected, enabled: view.enabled, owner: view.owner }))).toEqual([
-      // Two allowed users: the one that is also the home chat is the owner.
       { platform: 'telegram', name: 'Ada', selected: true, enabled: undefined, owner: '515151' },
       { platform: 'feishu', name: 'Ada Lark', selected: false, enabled: false, owner: 'ou_fixtureowner' },
       { platform: 'wecom', name: 'Ada', selected: true, enabled: undefined, owner: 'alice' },
     ]);
-    // A bot carries its own credential, so it never also requires selecting its token under connections.
     expect(bots[1]!.credential?.value).toEqual({ appId: 'cli_fixture', appSecret: 'fake-feishu-secret', account: 'default', service: 'lark', ownerUserId: 'ou_fixtureowner' });
     expect(bots[1]!.bot).toEqual({ platform: 'feishu', account: 'default', enabledPath: ['platforms', 'feishu', 'enabled'] });
     for (const bot of bots) expect(bot.view.dependsOn).toEqual([]);
     expect(JSON.stringify(bots.map(item => item.view))).not.toMatch(/fake-|cli_fixture|fixture-wecom/);
-    // Controllers without the bots category keep today's Telegram / Discord connections and no others.
     const legacy = await inspectImportSource(source!, reader);
     expect(legacy.items.some(item => item.view.category === 'bots' || ['feishu', 'wecom'].includes(item.credential?.format ?? ''))).toBe(false);
     expect(legacy.items.find(item => item.credential?.format === 'telegram')?.view).toMatchObject({ category: 'connections', name: 'Telegram · default' });
-    // Every platform needs a known owner before its source bot can be stopped.
     await write('.hermes/.env', ['FEISHU_APP_ID=cli_fixture', 'FEISHU_APP_SECRET=fake-feishu-secret',
       'WECOM_BOT_ID=fixture-wecom', 'WECOM_SECRET=fake-wecom-secret', 'WECOM_ALLOWED_USERS=alice,bob'].join('\n'));
     await write('.hermes/config.yaml', 'name: Ada\n');
@@ -308,7 +296,6 @@ describe('installed agent imports', () => {
       .items.filter(item => item.view.category === 'bots');
     const [telegram, ...others] = await bots('main');
     expect(others).toEqual([]);
-    // The account inherits the channel token; the email agent's peer route shares this bot.
     expect(telegram).toMatchObject({ view: { platform: 'telegram', name: 'Ada Bot', selected: false, owner: '424242' },
       credential: { value: { token: '1234567:fixture-channel', account: 'default', ownerUserId: '424242' } },
       bot: { enabledPath: ['channels', 'telegram', 'accounts', 'default', 'enabled'] } });
@@ -406,14 +393,12 @@ it('preserves every script while tracking only actual entry and monitor dependen
   const reader = deps(); const [source] = await discoverImportSources(reader);
   const snapshot = await inspectImportSource(source!, reader);
   const automation = snapshot.items.find(item => item.automation)!;
-  // Kept for the record; the job itself stays at its source (project automations only run a prompt).
   expect(automation.view.issues).toEqual(['AUTOMATION_CONTEXT_NEEDS_MAPPING']);
   const files = snapshot.items.filter(item => item.asset);
   expect(files.filter(item => item.view.selected).map(item => item.asset!.name).sort()).toEqual([
     'scripts/monitor/check.sh', 'scripts/monitor/data/value.txt', 'scripts/reports/daily.sh', 'scripts/reports/data/template.txt', 'scripts/reports/helper.sh', 'scripts/reports-unused/other.sh',
   ].sort());
   expect(automation.view.dependsOn?.toSorted()).toEqual(snapshot.items.filter(item => item.view.selected && (item.asset || item.env) && !item.asset?.name.includes('reports-unused')).map(item => item.view.id).sort());
-  // A surviving sibling must not hide a missing entrypoint.
   await fs.unlink(path.join(home, '.hermes/scripts/reports/daily.sh'));
   expect((await inspectImportSource(source!, reader)).items.find(item => item.automation)?.view.issues).toContain('AUTOMATION_SCRIPT_MISSING');
 });
@@ -503,7 +488,6 @@ it('discovers masked names from cached credential metadata without reading SQLit
     '.openclaw/.env', '.openclaw/openclaw.json', '.openclaw/shared.json', '.openclaw/telegram-token.txt',
     ...agents.map(({ id }) => `.openclaw/agents/${id}/agent/auth-profiles.json`),
   ].sort());
-  // Cache belongs to this discovery request; later requests see changed keys.
   await write('.openclaw/.env', 'KEY=fixture-replaced-token');
   expect(await createImportSourceReader(reader).readName({ ...sources[0]!, name: 'Ada fixture-replaced-token' })).not.toContain('fixture-replaced-token');
 });
@@ -619,8 +603,6 @@ it.for([
   const resources = await readImportSkillTree(directory);
   expect(resources.map(file => file.name).sort()).toEqual(['.env', 'SKILL.md', 'scripts/report.py']);
   expect(resources.find(file => file.name === '.env')?.bytes.toString()).toBe('REPORT_MODE=fixture');
-  // Trust in this Skill's canonical root does not grant its resources a second
-  // escape into an unrelated directory, even when the Skill itself was linked.
   await fs.symlink(path.join(home, 'private'), path.join(directory, 'outside'), 'junction');
   await expect(readImportSkillTree(directory)).rejects.toThrow('SOURCE_LINK_OUTSIDE_FOLDER');
 });
@@ -714,8 +696,6 @@ it('charges installed-package and plugin manifests to the same source budget bef
 it('preserves native manifest file symlinks while charging their contents', async ctx => {
   await write('shared/plugin.json', JSON.stringify({ id: 'plugin', skills: ['skills'] }));
   await write('plugin/skills/report/SKILL.md', '# Report');
-  // Probe the actual filesystem capability, including Windows runners with
-  // symlink support. Unsupported local permissions must not skip other cases.
   try { await fs.symlink(path.join(home, 'shared/plugin.json'), path.join(home, 'plugin/openclaw.plugin.json'), 'file'); }
   catch (error) {
     if (['EPERM', 'EACCES', 'ENOTSUP', 'ENOSYS'].includes((error as NodeJS.ErrnoException).code ?? '')) { ctx.skip(); return; }
@@ -779,7 +759,6 @@ it('does not synchronously sort a whole 100,000-entry Skill root before visiting
   const opendir = fs.opendir.bind(fs);
   let closed = false; let visited = 0; let previous = '';
   let outOfOrder: { previous: string; name: string } | undefined;
-  // The spy retains rejections: one fixture error avoids 100,000 captured stacks.
   const missingLink = Object.assign(new Error('fixture dangling link'), { code: 'ENOENT' });
   vi.spyOn(fs, 'opendir').mockImplementation(async (...args) => {
     if (String(args[0]) !== directory) return opendir(...args);
@@ -796,7 +775,6 @@ it('does not synchronously sort a whole 100,000-entry Skill root before visiting
   vi.spyOn(fs, 'stat').mockImplementation(async (...args) => {
     if (path.dirname(String(args[0])) !== directory) return stat(...args);
     const name = path.basename(String(args[0]));
-    // Check every pair, but build a matcher only once, outside the hot loop.
     if (previous.localeCompare(name) >= 0) outOfOrder ??= { previous, name };
     previous = name; visited++;
     throw missingLink;
@@ -863,7 +841,6 @@ it('preserves native commands, heartbeat jobs and their instruction document', a
   expect(tasks).toHaveLength(3);
   expect(tasks[0]?.automation?.input).toMatchObject({ name: 'Command report', enabled: false });
   expect(tasks[0]?.automation?.original.payload).toEqual(command);
-  // A native command stays at its source: project automations only run a prompt.
   expect(tasks[0]?.view.issues).toEqual(['AUTOMATION_CONTEXT_NEEDS_MAPPING']);
   expect(tasks[1]?.automation?.input).toMatchObject({ enabled: false, triggers: [{ kind: 'interval', intervalMs: 60000 }] });
   expect(tasks[1]?.automation?.original.payload).toEqual({ kind: 'heartbeat' });

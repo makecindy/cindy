@@ -98,7 +98,6 @@ export function execFileWithDiagnostics(
         try {
           child?.kill();
         } catch {
-          // A child whose pipe failed may already be gone.
         }
         reject(normalizeError(error));
         return;

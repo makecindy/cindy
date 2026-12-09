@@ -1,19 +1,3 @@
-/**
- * favoriteAnchorMemory.test.ts
- * ---------------------------------------------------------------------------
- * 回归 state/favoriteAnchorMemory.ts 的核心约定(统一模型选择器 §1.5,锚点从内存态改为
- * 持久化 —— Chris 2026-08-19 实测「我明明选了收藏第 3 个,打开选单默认焦点永远在下面」):
- *   1. 空表默认、同步落盘、跨重启恢复;
- *   2. 草稿槽**按引擎分**:切引擎再切回来勾的还是那一条,互不覆盖;
- *   3. 会话槽按 sessionId + **LRU 上限**:超出淘汰最久没写过的,重写把它移回队首;
- *   4. dataOwnerId 分区隔离(多账号不串号);
- *   5. storage 事件跨窗口**重读 localStorage**,不采信 event.newValue;
- *   6. sanitize:形状非法条目丢弃(引擎不认识 / 缺来源 / uid 重复),损坏 JSON 回退空表;
- *   7. 落盘失败静默吞,内存态仍生效。
- *
- * 项目 vitest env=node,无 window。沿用 modelFavorites.test.ts 的最小 localStorage stub。
- */
-
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 class MemLocalStorage {
@@ -46,7 +30,6 @@ beforeEach(() => {
   vi.resetModules();
 });
 
-/** 两个「窗口」共享一份 localStorage,写入后广播 storage 事件给所有注册的监听器。 */
 function installStorageBus(): void {
   const handlers: Array<(event: StorageEvent) => void> = [];
   vi.stubGlobal('window', {
@@ -85,7 +68,6 @@ describe('favoriteAnchorMemory · 草稿槽', () => {
     const m1 = await loadModule();
     m1.setDraftFavoriteAnchor('cc', { uid: 'fav-1', wireModelId: 'claude-opus-5', providerId: 'xd' });
     m1.setDraftFavoriteAnchor('codex', { uid: 'fav-2', wireModelId: 'codex/gpt-5.5', providerId: 'xd' });
-    // 同步写:调用返回时已落盘(热更 app.exit 强退不丢)。
     expect(JSON.parse(memStorage.getItem(m1.__STORAGE_KEY) ?? 'null')).toMatchObject({
       drafts: {
         cc: { uid: 'fav-1', wireModelId: 'claude-opus-5', providerId: 'xd' },
@@ -122,8 +104,6 @@ describe('favoriteAnchorMemory · 草稿槽', () => {
     expect(seen).toHaveBeenCalledTimes(1);
     m.setDraftFavoriteAnchor('pi', null);
     expect(seen).toHaveBeenCalledTimes(1);
-    // 仅来源不同 = 另一份配置(2026-08-19 review P1:同 wire model 跨来源是两份副本),
-    // 不算「无变化」,必须落盘。
     m.setDraftFavoriteAnchor('cc', {
       uid: 'fav-1',
       wireModelId: 'claude-opus-5',
@@ -156,12 +136,10 @@ describe('favoriteAnchorMemory · 会话槽', () => {
 
   it('LRU:超出上限淘汰**最久没写过**的那条,不是最早创建的那条', async () => {
     const m = await loadModule();
-    // 写满 100 条(s-0 最早)。
     for (let i = 0; i < 100; i += 1) {
       m.setSessionFavoriteAnchor(`s-${i}`, { ...SESSION_ANCHOR });
     }
     expect(m.getSessionFavoriteAnchor('s-0')).not.toBeNull();
-    // 再次使用 s-0(选了另一条收藏)→ 它回到队首,下一次淘汰的应该是 s-1。
     m.setSessionFavoriteAnchor('s-0', { ...SESSION_ANCHOR, uid: 'fav-9' });
     m.setSessionFavoriteAnchor('s-100', { ...SESSION_ANCHOR });
     expect(m.getSessionFavoriteAnchor('s-0')?.uid).toBe('fav-9');
@@ -185,7 +163,6 @@ describe('favoriteAnchorMemory · 分区 / 跨窗口 / 健壮性', () => {
     m.setFavoriteAnchorMemoryOwner('owner-a');
     expect(m.getDraftFavoriteAnchor('cc')?.uid).toBe('fav-a');
     expect(m.getSessionFavoriteAnchor('s-1')).toMatchObject(SESSION_ANCHOR);
-    // 分区键真的落在不同 storage key 上(不是靠内存态糊出来的隔离)。
     expect(memStorage.keys().sort()).toEqual([
       `${m.__STORAGE_KEY}:owner-a`,
       `${m.__STORAGE_KEY}:owner-b`,
@@ -201,7 +178,6 @@ describe('favoriteAnchorMemory · 分区 / 跨窗口 / 健壮性', () => {
 
     const seenByA = vi.fn();
     a.subscribeFavoriteAnchorMemory(seenByA);
-    // B 窗口选了一条收藏 → A 窗口收到事件后重读,拿到的是真相而不是事件里的值。
     b.setDraftFavoriteAnchor('cc', { uid: 'fav-7', wireModelId: 'claude-opus-5', providerId: 'xd' });
     expect(a.getDraftFavoriteAnchor('cc')).toEqual({ uid: 'fav-7', wireModelId: 'claude-opus-5', providerId: 'xd' });
     expect(seenByA).toHaveBeenCalled();
@@ -214,15 +190,12 @@ describe('favoriteAnchorMemory · 分区 / 跨窗口 / 健壮性', () => {
       JSON.stringify({
         drafts: {
           cc: { uid: 'fav-1', wireModelId: 'ok', providerId: 'xd' },
-          // 引擎不认识 → 整条丢;缺 wireModelId → 整条丢。
           orca: { uid: 'fav-2', wireModelId: 'x', providerId: 'xd' },
           codex: { uid: 'fav-3' },
-          // 缺来源 → 整条丢(来源是锚点身份三元组之一,2026-08-19 review P1)。
           pi: { uid: 'fav-5', wireModelId: 'ok' },
         },
         sessions: [
           { sessionId: 's-1', uid: 'fav-1', wireModelId: 'ok', engine: 'cc', providerId: 'xd' },
-          // 缺来源 / 引擎非法 / sessionId 重复 → 丢。
           { sessionId: 's-2', uid: 'fav-2', wireModelId: 'ok', engine: 'cc' },
           { sessionId: 's-3', uid: 'fav-3', wireModelId: 'ok', engine: 'nope', providerId: 'xd' },
           { sessionId: 's-1', uid: 'fav-4', wireModelId: 'ok', engine: 'cc', providerId: 'xd' },

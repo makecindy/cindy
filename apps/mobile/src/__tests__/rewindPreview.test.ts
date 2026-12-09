@@ -77,4 +77,13 @@ describe('rewindPreview model', () => {
     expect(rewindCommitBindOpts(empty)).toEqual({ allowFileRestore: false });
     expect(rewindCommitBindOpts(withFiles)).toBeUndefined();
   });
+  it('retains the previewed batch members in the commit acknowledgement', () => {
+    const rows = [{ clientId: 'head', content: 'first' }, { clientId: 'tail', content: 'second' }];
+    const state = buildRewindPreviewState('tail', 'second', { canRewind: true, queuedBatchMessages: rows });
+    expect(state.kind).toBe('empty');
+    if (!isCommitReadyRewindState(state)) throw new Error('not ready');
+    expect(state.queuedBatchMessages).toEqual(rows);
+    expect(rewindCommitBindOpts(state)).toEqual({ allowFileRestore: false, confirmedBatchClientIds: ['head', 'tail'] });
+  });
+
 });

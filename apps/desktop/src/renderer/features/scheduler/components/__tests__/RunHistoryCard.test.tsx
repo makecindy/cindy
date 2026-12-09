@@ -15,7 +15,7 @@ const history = vi.hoisted(() => ({
   runsScheduleId: 'schedule-a',
 }));
 vi.mock('../../hooks/useRuns', () => ({
-  useRuns: () => ({ ...history, hasLoaded: true, loading: false, error: null }),
+  useRuns: () => ({ ...history, runsItemKey: `local:${history.runsScheduleId}`, hasLoaded: true, loading: false, error: null }),
 }));
 vi.mock('../../hooks/useSessionReferences', () => ({
   useSessionReferences: () => new Map(),
@@ -23,8 +23,6 @@ vi.mock('../../hooks/useSessionReferences', () => ({
 vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: () => ({ sessions: [] }),
 }));
-// Webhook account management imports the owner context; run-history fixtures
-// keep that boundary isolated just like the session and attention stores.
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalDataOwnerGeneration: () => 0,
 }));
@@ -44,7 +42,31 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('@/lib/errorDiagnosisPrompt', () => ({
   buildErrorDiagnosisPrompt: (_t: unknown, url: string | null, source: { details: string }) => `${url ?? 'no session'}\n${source.details}`,
-  prefillErrorDiagnosisDraft: vi.fn(),
+  prefillErrorDiagnosisDraft: vi.fn((_prompt: string, target?: { deviceId?: string | null; deviceName?: string | null }) => ({
+    workspacePrompt: 'dialogue',
+    workspaceTargetRequest: {
+      requestId: 'mock-req',
+      deviceId: target?.deviceId ?? null,
+      deviceName: target?.deviceName ?? null,
+      workingDir: null,
+      explicitNoProject: true,
+    },
+  })),
+  resolveErrorDiagnosisTarget: vi.fn((target?: { deviceId?: string | null; deviceName?: string | null }) => ({
+    deviceId: target?.deviceId ?? null,
+    deviceName: target?.deviceName ?? null,
+    draftKey: target?.deviceId ? `__new_maker_draft__:device:${target.deviceId}` : '__new_maker_draft__',
+    routeState: {
+      workspacePrompt: 'dialogue',
+      workspaceTargetRequest: {
+        requestId: 'mock-req',
+        deviceId: target?.deviceId ?? null,
+        deviceName: target?.deviceName ?? null,
+        workingDir: null,
+        explicitNoProject: true,
+      },
+    },
+  })),
 }));
 afterEach(cleanup);
 
@@ -56,8 +78,6 @@ function renderRun(run: ScheduleRun, sessionReference?: SessionReference) {
   );
 }
 
-// Unit regression: persisted host diagnoses must distinguish refusals even when
-// resultText is identical; the old card hid them with the absent script output.
 describe('RunHistoryCard automation host refusals', () => {
   it.each([
     ['HOST_NOT_SELECTED', 'notSelected', null], ['HOST_MISMATCH', 'mismatch', 'Selected computer'],
@@ -98,7 +118,6 @@ describe('RunHistoryPane diagnosis ownership', () => {
         firedAt: 1, finishedAt: 2, readAt: 2, errorMsg: 'failure from A',
       }];
       const { rerender } = render(pane(schedule('schedule-a', 'target-a')));
-      // useRuns keeps A's rows visible while B's request is pending.
       rerender(pane(schedule('schedule-b', 'target-b')));
       fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
       fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
@@ -108,6 +127,24 @@ describe('RunHistoryPane diagnosis ownership', () => {
       expect(prompt).toContain(sessionId ?? 'no session');
     },
   );
+
+  it('displays status-only skip guidance in history without counting it as output', () => {
+    const resultText = '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.';
+    history.runsScheduleId = 'schedule-a';
+    history.runs = [{
+      id: 'pr-check', scheduleId: 'schedule-a', status: 'skipped',
+      firedAt: 1, finishedAt: 2, readAt: 2, resultText,
+    }];
+    render(pane(schedule('schedule-a', 'target-a')));
+    expect(screen.getByText('scheduler.runs.prHookStatusOnlyRecovery')).toBeTruthy();
+    expect(screen.getByText(resultText)).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'scheduler.runs.filter.actionable' }));
+    expect(screen.queryByText(resultText)).toBeNull();
+    expect(screen.queryByText('scheduler.runs.prHookStatusOnlyRecovery')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'scheduler.runs.filter.all' }));
+    expect(screen.getByText(resultText)).toBeTruthy();
+    expect(screen.getByText('scheduler.runs.prHookStatusOnlyRecovery')).toBeTruthy();
+  });
 
   it('does not assign a later target to a run that never recorded a task', () => {
     history.runsScheduleId = 'schedule-a';
@@ -120,6 +157,7 @@ describe('RunHistoryPane diagnosis ownership', () => {
     fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
     expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(
       expect.stringContaining('no session\nscheduleId: schedule-a\nrunId: early-run'),
+      { deviceId: null },
     );
   });
 });
@@ -151,7 +189,6 @@ describe('RunHistoryCard 会话引用状态', () => {
 });
 
 describe('RunHistoryCard plugin engine refusals', () => {
-  // Issue 13572: feed the current Runner's persisted error output into the real card.
   const prefix = 'Scheduled tasks is not available for tasks running on a plugin engine';
   const failedRun: ScheduleRun = {
     id: 'plugin-refusal', scheduleId: 'schedule-1', firedAt: 1, finishedAt: 2, status: 'failed',
@@ -188,8 +225,6 @@ describe('RunHistoryCard plugin engine refusals', () => {
 });
 
 describe('RunHistoryCard 前置检查结果', () => {
-  // Issue 8351: unit/DOM, real history card. A passed hook must not hide a later
-  // undispatched skip; the previous tests only covered hook-driven skips.
   it('shows queue-timeout recovery even when the pre-run hook passed', () => {
     const resultText = '[QUEUE_WAIT_TIMEOUT] Prompt not dispatched within 30min. Use Run now after the session is idle.';
     renderRun({ id: 'queue-timeout', scheduleId: 'schedule-1', sessionId: 'busy-task',
@@ -199,12 +234,11 @@ describe('RunHistoryCard 前置检查结果', () => {
     });
     expect(screen.getByText(resultText, { exact: false })).toBeTruthy();
     expect(screen.getByText('scheduler.runs.queueWaitTimeoutRecovery')).toBeTruthy();
+    expect(screen.queryByText('scheduler.runs.prHookStatusOnlyRecovery')).toBeNull();
     expect(screen.getByText('scheduler.runs.status.skipped')).toBeTruthy();
     expect(screen.queryByText('chat.unreadFailedScheduleBanner.text')).toBeNull();
   });
 
-  // A failed model selection is persisted in errorMsg, not an agent message.
-  // Verify this separate consumer also hides technical text behind details.
   it.each(['', 'scheduled task auto-resume failed: '])('shows switch guidance with expandable diagnostics in failed run history (%s)', (prefix) => {
     renderRun({ id: 'run-selection', scheduleId: 'schedule-1', firedAt: 1,
       finishedAt: 2, status: 'failed', readAt: 2,
@@ -214,7 +248,6 @@ describe('RunHistoryCard 前置检查结果', () => {
     fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
     expect(screen.getByText(/Scheduled model test/)).toBeTruthy();
   });
-  // Issue 12714, unit: the runner stores English diagnostics; the card must show translated recovery first.
   it('localizes one-time rebuild recovery and preserves the stored diagnostics', () => {
     const errorMsg = 'schedule model switch requires rebuilding the session before dispatch (model "test"). The prompt was not sent. Use Run now to retry the automation.';
     renderRun({ id: 'rebuild', scheduleId: 'one-time', firedAt: 1, finishedAt: 2,
@@ -231,7 +264,38 @@ describe('RunHistoryCard 前置检查结果', () => {
     expect(screen.queryByText('provider mismatch')).toBeNull();
     fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
     fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
-    expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(expect.stringContaining('no session\nscheduleId: schedule-1\nrunId: early-run'));
+    expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(
+      expect.stringContaining('no session\nscheduleId: schedule-1\nrunId: early-run'),
+      { deviceId: null },
+    );
+  });
+
+  it('forwards the remote device identity when diagnosing a remote automation failure', () => {
+    vi.mocked(prefillErrorDiagnosisDraft).mockClear();
+    render(
+      <MemoryRouter>
+        <RunHistoryCard
+          run={{
+            id: 'remote-run',
+            scheduleId: 'schedule-1',
+            sessionId: 'remote-session',
+            firedAt: 1,
+            finishedAt: 2,
+            status: 'failed',
+            errorMsg: 'remote execution error',
+          }}
+          agentKind="codex"
+          deviceId="remote-dev-1"
+          deviceName="Remote Box"
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    fireEvent.click(screen.getByText('chat.errorBanner.diagnose'));
+    expect(prefillErrorDiagnosisDraft).toHaveBeenLastCalledWith(
+      expect.stringContaining('device=remote-dev-1'),
+      { deviceId: 'remote-dev-1', deviceName: 'Remote Box' },
+    );
   });
   it('通过结果显示摘要且默认折叠', () => {
     const { container } = renderRun({
@@ -288,6 +352,34 @@ describe('RunHistoryCard 前置检查结果', () => {
     expect(screen.getByText('captured stdout')).toBeTruthy();
     expect(screen.getByText('captured stderr')).toBeTruthy();
     expect(screen.getByText(/scheduler\.runs\.preRun\.truncated/)).toBeTruthy();
+  });
+
+  it('跳过结果默认折叠且隐藏零开销提示', () => {
+    const { container } = renderRun({
+      id: 'run-skipped',
+      scheduleId: 'schedule-1',
+      firedAt: 1,
+      finishedAt: 213,
+      status: 'skipped',
+      readAt: 213,
+      costAttribution: 'zero',
+      costUsd: 0,
+      preRunHookResult: {
+        status: 'skipped',
+        decision: 'skip',
+        exitCode: 2,
+        durationMs: 209,
+        stdout: 'CINDY_PRECHECK_OK',
+        stderr: '',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+        aborted: false,
+      },
+    });
+
+    expect(container.querySelector('details')?.open).toBe(false);
+    expect(screen.queryByText('scheduler.runs.runCost')).toBeNull();
   });
 });
 
@@ -371,6 +463,22 @@ describe('RunHistoryCard 费用展示', () => {
     expect(screen.getByText('scheduler.runs.runCost')).toBeTruthy();
   });
 
+  it('费用为零但存在真实 Token 消耗时优先显示 Token 用量', () => {
+    renderRun({
+      id: 'run-zero-cost-with-tokens',
+      scheduleId: 'schedule-1',
+      firedAt: 1,
+      finishedAt: 11,
+      status: 'success',
+      costAttribution: 'zero',
+      costUsd: 0,
+      totalTokens: 45_200,
+    });
+
+    expect(screen.getByText('scheduler.runs.runTokens')).toBeTruthy();
+    expect(screen.queryByText('scheduler.runs.runCost')).toBeNull();
+  });
+
   it.each([
     ['auto-resume english', 'scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.'],
     ['structured envelope', '[UPSTREAM_OVERLOADED] Selected model is at capacity. Please try a different model.'],
@@ -386,5 +494,23 @@ describe('RunHistoryCard 费用展示', () => {
     });
 
     expect(screen.getByText('chat.unreadFailedScheduleBanner.modelOverloaded')).toBeTruthy();
+  });
+
+  it('将订阅额度受限失败直接展示为本地化限流文案，点击「让 AI 处理」预填到新建对话草稿', () => {
+    vi.mocked(prefillErrorDiagnosisDraft).mockClear();
+    const futureReset = Date.now() + 86_400_000;
+    renderRun({
+      id: 'run-sub-limited',
+      scheduleId: 'schedule-1',
+      firedAt: 1,
+      finishedAt: 11,
+      status: 'failed',
+      errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=${futureReset}`,
+    });
+
+    expect(screen.getByText('chat.subscriptionAccountError.limitedUntil')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi' }));
+    expect(prefillErrorDiagnosisDraft).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(prefillErrorDiagnosisDraft).mock.calls[0][0]).toContain('scheduler.aiResolve.singlePrompt');
   });
 });

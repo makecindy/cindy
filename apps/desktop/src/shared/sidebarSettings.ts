@@ -11,30 +11,22 @@ export function isSidebarGhostId(value: unknown): value is string {
 }
 
 export interface SidebarSettingsSnapshot extends DataOwnerPushStamp {
-  /** True when Main has a durable pinnedOrder override, including an explicit empty array. */
   readonly pinnedOrderIsAuthoritative: boolean;
   readonly pinnedOrder: string[];
   readonly hiddenProjectKeys: string[];
-  /** Plugin ids with an explicit user override that hides their main-view sidebar entry. */
   readonly hiddenMainViewGhostIds: string[];
 }
 
-/** Main's durable arbitration result for the one unscoped Renderer namespace. */
 export interface SidebarLegacyRendererOwnerClaim extends DataOwnerPushStamp {
-  /** The durable marker belongs to this owner, so an existing envelope is readable. */
   readonly claimed: boolean;
-  /** This process is currently exclusive and may publish a new legacy envelope. */
   readonly canInitialize: boolean;
-  /** Main has durably consumed or superseded the legacy Renderer pin staging. */
   readonly pinnedLegacyConsumed: boolean;
 }
 
 export type SidebarPinnedOrderMutation =
   | {
       readonly kind: 'reorder';
-      /** The renderer snapshot that the drag started from. */
       readonly baseOrder: readonly string[];
-      /** The renderer's desired order after the drag. */
       readonly order: readonly string[];
     }
   | { readonly kind: 'promote'; readonly entryId: string }
@@ -43,7 +35,6 @@ export type SidebarPinnedOrderMutation =
 
 const PINNED_PROJECT_ENTRY_PREFIX = 'project:';
 
-/** Project pins compare by local Windows identity; conversation ids stay exact. */
 export function sidebarPinnedEntryComparisonKey(entryId: string, localPlatform: string): string {
   if (!entryId.startsWith(PINNED_PROJECT_ENTRY_PREFIX)) return entryId;
   const projectKey = entryId.slice(PINNED_PROJECT_ENTRY_PREFIX.length);

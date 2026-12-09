@@ -15,7 +15,6 @@ vi.mock('../../logger', () => ({
   }),
 }));
 
-// 历史汇总使用下方注入的只读依赖，不加载账号报价缓存及其外部服务。
 vi.mock('../../usage/modelPricing', () => ({
   getGatewayModelPricing: vi.fn(),
   isModelPricingRefreshInFlight: vi.fn(),
@@ -37,6 +36,7 @@ import {
 } from '../dailySpend';
 import { getModelUsageSince, incrementDailyModelUsage } from '../dailyModelUsage';
 import { __resetUsageHistoryCacheForTesting, readUsageHistory, readUsageHistoryWith } from '../../usage/usageHistory';
+import { __resetUsdCnyRateForTesting, applyUsdCnyRate } from '../../../shared/usdCnyRate';
 import {
   __resetActiveLedgerCurrencyForTesting,
   setActiveLedgerCurrency,
@@ -101,8 +101,6 @@ const cny = (amount: number) => ({
 });
 
 describe('daily ledger multi-currency rows', () => {
-  // Unit, local ledger compatibility: two plugins and a pre-upgrade row with
-  // the same day/model/currency used to upsert into one bucket.
   it('round-trips independent plugin buckets through the SQLite writer and reader', async () => {
     const harness = createHarness();
     try {
@@ -124,9 +122,6 @@ describe('daily ledger multi-currency rows', () => {
   });
 
   it('never overwrites an existing day total when the ledger currency flips', async () => {
-    // 回归护栏。此前 daily_spend 一天只有一行、币种冲突时直接用新金额覆盖旧累计,
-    // 于是账本币种每翻转一次(换号、跨租户、上游漏发 currency)就静默丢掉当天已记的
-    // 全部花费 —— 实测一天内翻转多次,首页"今日花费"被反复清零。
     const harness = createHarness();
     try {
       setActiveLedgerCurrency('CNY');
@@ -168,11 +163,10 @@ describe('daily ledger multi-currency rows', () => {
     }
   });
 
-  // 单测（内存 SQLite）：同一天切换结算币种后，今日金额和历史汇总必须一致。
-  // 既有覆盖只检查各币种独立写入，未比较今日读取、写入回执与真实历史聚合入口。
-  // 最小输入：USD 4 + CNY 10；读取不得改库，后续增量也只写入原币种行。
   it.each(['CNY', 'USD'] as const)('aligns today reads and write receipts with history for a %s ledger without converting stored rows', async (currency) => {
     const harness = createHarness();
+    const rate = 7.25;
+    applyUsdCnyRate({ rate, publishedAt: '2026-12-05T00:00:00Z' });
     try {
       setActiveLedgerCurrency('USD');
       await incrementDailySpend(usd(4));
@@ -191,28 +185,53 @@ describe('daily ledger multi-currency rows', () => {
         isModelPricingRefreshInFlight: () => false,
         todayKey: () => localDayKey(),
       });
-      const expected = currency === 'CNY' ? 10 : 4;
+      const expected = 4 + 10 / rate;
       const today = await getTodaySpend();
-      expect(today).toMatchObject({ amount: expected, currency, approximate: false });
+      expect(today).toMatchObject({
+        currency: 'USD',
+        approximate: true,
+        estimateReasons: ['fixed-fx'],
+      });
+      expect(today.amount).toBeCloseTo(expected);
       expect(today).toEqual((await readHistory()).totals.today);
       expect(rawRows()).toEqual(beforeRead);
 
       const receipt = await incrementDailySpend(currency === 'CNY' ? cny(2) : usd(2));
       expect(receipt).toEqual({ day: localDayKey(), money: (await readHistory()).totals.today });
-      expect(receipt.money.amount).toBeCloseTo(expected + 2);
+      expect(receipt.money.amount).toBeCloseTo(expected + (currency === 'CNY' ? 2 / rate : 2));
       expect(rawRows()).toEqual([
         expect.objectContaining({ cost_currency: 'CNY', cost_amount: currency === 'CNY' ? 12 : 10, cost_usd: 0, cost_is_approximate: 0 }),
         expect.objectContaining({ cost_currency: 'USD', cost_amount: currency === 'USD' ? 6 : 4, cost_usd: 0, cost_is_approximate: 0 }),
       ]);
     } finally {
       harness.close();
+      __resetUsdCnyRateForTesting();
+    }
+  });
+
+  it('preserves native single-currency foreign spend in getTodaySpend to match single-currency history', async () => {
+    const harness = createHarness();
+    try {
+      setActiveLedgerCurrency('CNY');
+      await incrementDailySpend(usd(4));
+      const today = await getTodaySpend();
+      const history = await readUsageHistoryWith({
+        getAllSpendDays,
+        getModelUsageSince: async () => [],
+        getGatewayModelPricing: async () => null,
+        getReferenceModelPricing: () => ({}),
+        getModelPriceOverridesSnapshot: () => ({}),
+        isModelPricingRefreshInFlight: () => false,
+        todayKey: () => localDayKey(),
+      });
+      expect(today).toEqual({ amount: 4, currency: 'USD', approximate: false, kind: 'actual-cost' });
+      expect(today).toEqual(history.totals.today);
+    } finally {
+      harness.close();
     }
   });
 
   it('returns per-day rows unfolded so the caller collapses after the currency is known', async () => {
-    // 回归护栏。折叠是一个依赖账本币种的决定，而账本币种要等报价快照恢复才确定。
-    // 若在 getAllSpendDays 内部折叠，冷启动时(usageHistory 与 getModelPricing 并发)
-    // 会先按兜底币种把本账号那一行丢掉，调用方再怎么等也拿不回来。
     const harness = createHarness();
     try {
       setActiveLedgerCurrency('CNY');
@@ -220,7 +239,6 @@ describe('daily ledger multi-currency rows', () => {
       setActiveLedgerCurrency('USD');
       await incrementDailySpend(usd(15.44));
 
-      // 读侧不折叠：两个币种都原样返回，与当前账本币种无关。
       const days = await getAllSpendDays();
       expect(days).toHaveLength(1);
       const monies = [...days[0].monies].sort((a, b) => a.currency.localeCompare(b.currency));
@@ -229,7 +247,6 @@ describe('daily ledger multi-currency rows', () => {
         ['USD', 15.44],
       ]);
 
-      // 折叠由调用方在币种确定后做，两个方向都能取到自己那一行。
       expect(collapseDayMonies(days[0].monies, 'USD')).toMatchObject({
         amount: 15.44,
         currency: 'USD',
@@ -244,8 +261,6 @@ describe('daily ledger multi-currency rows', () => {
   });
 
   it('accepts the account settlement currency even when it differs from the build region', async () => {
-    // 结算币种由服务端按账号所属租户下发,不是构建区域:CN 构建 + USD 结算账号是正常
-    // 组合。按区域判会把这些账号的每一笔都拒收 —— 等于完全不计费。
     const harness = createHarness();
     try {
       setActiveLedgerCurrency('USD');
@@ -273,8 +288,6 @@ describe('daily ledger multi-currency rows', () => {
     }
   });
 
-  // #13798 (Desktop unit): existing currency tests do not drive the panel refresh over both tables.
-  // One route key and a different spend total distinguish a fresh projection from a ledger rewrite.
   it('refreshes the history cache while preserving model keys and independent daily spend', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'usage-history-ledger-'));
     const harness = createHarness();
@@ -338,7 +351,6 @@ describe('daily ledger multi-currency rows', () => {
            FROM daily_model_usage WHERE day = ? ORDER BY cost_currency`,
         )
         .all(localDayKey()) as Array<Record<string, number | string>>;
-      // 金额分行互不覆盖;token 各自留在自己那行,合计仍是 150 / 15 / 7。
       expect(rows).toEqual([
         {
           cost_currency: 'CNY',

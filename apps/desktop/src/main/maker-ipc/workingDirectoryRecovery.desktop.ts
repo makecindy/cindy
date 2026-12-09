@@ -18,11 +18,6 @@ import {
 
 const workdirLog = createLogger('workdir-diagnostics');
 
-/**
- * Process-wide Desktop working-directory recovery registry shared by interactive sends,
- * session bootstrap, and bound scheduled runs so an unrestored-worktree fallback stays
- * consistent across all entry points without creating circular imports with register.ts.
- */
 export const workingDirectoryRecovery = createWorkingDirectoryRecovery(
   {
     stat: (dir) => statWorkingDirectory(dir),

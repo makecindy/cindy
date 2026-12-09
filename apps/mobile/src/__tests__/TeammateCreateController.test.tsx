@@ -14,7 +14,6 @@ vi.mock('@/session/useTeammateRoster', () => ({ TEAMMATE_COLLECTION_ID: 'teammat
 vi.mock('@/session/BotGroupCreateSheet', () => ({ BotGroupCreateSheet: (props: any) => { h.groupSheet = props; return null; } }));
 import { useTeammateCreateController } from '@/session/TeammateCreateController';
 function Trigger(props: { onPress(): void }) { h.button = props; return null; }
-/** A caller draws its own trigger, as the task home's teammate section does. */
 function Create(props: Parameters<typeof useTeammateCreateController>[0]) {
   const create = useTeammateCreateController(props);
   return createElement('div', null, create.renderTrigger(createElement(Trigger, { onPress: create.press })), create.sheets);
@@ -47,7 +46,6 @@ it('fences late native menu and create dismissal callbacks after account replace
   h.account++; await render();
   await act(async () => { oldMenu.onAction('pc'); oldSheet.onClosed(); }); expect(h.created).not.toHaveBeenCalled();
 });
-// Android and wide screens host the home list at the root, so an account switch reaches the same instance.
 it('serves the new account after a switch without remounting, and never closes its form for the old one', async () => {
   await render(); await act(async () => h.menu.onAction('mac')); const oldSheet = h.sheet;
   h.account++; h.sheet = null; await render();
@@ -70,7 +68,6 @@ it('offers group chats in the same menu and reports a new group only after its f
   expect(h.groupCreated).toHaveBeenCalledExactlyOnceWith(hosts[1], 'group');
 });
 
-// Unit: an invitation needs no computer; preserve creation actions and fence old account callbacks.
 it('offers invitation independently of creation targets without inventing a disabled create action', async () => {
   const invite = vi.fn(); root = createRoot(document.createElement('div'));
   const show = () => act(async () => root!.render(createElement(Create, { targets: [], onCreated: h.created, onInvite: invite })));

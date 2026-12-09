@@ -1,10 +1,3 @@
-/**
- * conversationSearchPrefs 单测 —— 会话搜索排序偏好的读写与容错。
- * ---------------------------------------------------------------------------
- * vitest 默认跑在 node 环境(apps/desktop/vitest.config.ts),localStorage 用内存 shim 注入,
- * 策略同 useSidebarFilter.test.ts。覆盖:默认值、往返、非法值回落、storage 缺失、读写抛异常。
- */
-
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {

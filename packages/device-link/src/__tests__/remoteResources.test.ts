@@ -78,7 +78,6 @@ describe('remote resource request parsing', () => {
     expect(parseRemoteResourceGetRequest({ client, ref, query: '咖啡' })).toEqual({
       client: { protocolVersion: 1, primitives: ['markdown', 'action'], locale: 'zh-CN' }, ref, query: '咖啡',
     });
-    // Old controllers never send it; an empty query is the same as no filter.
     expect(parseRemoteResourceGetRequest({ client, ref })).not.toHaveProperty('query');
     expect(parseRemoteResourceGetRequest({ client, ref, query: '' })).not.toHaveProperty('query');
     expect(parseRemoteResourceGetRequest({ client, ref, query: 42 })).toBeNull();

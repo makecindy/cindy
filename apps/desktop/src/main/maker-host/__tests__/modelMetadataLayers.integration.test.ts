@@ -503,7 +503,6 @@ describe('metadata layers through the active catalog', () => {
       efforts: ['high'],
       defaultEffort: 'high',
     });
-    // Clearing specific user choices makes the shared patch visible again.
     setCustomProviders([
       buildUserProvider(
         {
@@ -600,15 +599,11 @@ it('keeps complex quotes with their provider snapshot and clears them on success
   expect(provider().videoModels?.[0]).not.toHaveProperty('displayPricing');
   setXdGatewayModels([], { authoritative: true });
   expect(provider().videoModels).toEqual([]);
-  // Unit/integration contract: gatewayDisplayPricing must also retain summaries on the chat projection.
-  // Previously only the media table was covered; one chat summary is the minimum dropped-field input.
   setXdGatewayModels([{ ...video, id: 'chat', mode: 'chat', agents: ['codex'], contextWindow: 100000,
     perAgent: { codex: { wireProtocol: 'openai-responses' } } }], { authoritative: true });
   expect(provider().models.codex?.find(m => m.id === 'chat')).toMatchObject({ displayPricing, currency: 'USD', costDiscount: 0.2 });
 });
 
-// Unit: local image declarations must reach both runtime capability representations.
-// Existing metadata tests did not cover false against modalities supplied by discovery.
 it.each([true, false])('projects local image input %s onto existing models without changing output', (supported) => {
   const model = buildUserProvider({ id: 'relay', name: 'Relay', runtimes: { pi: {
     baseUrl: 'https://relay.example/v1', models: [{ id: 'vision', name: 'Vision' }],

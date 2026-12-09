@@ -1,11 +1,3 @@
-/**
- * useProjectGroups — Sidebar 分组数据 hook
- * ---------------------------------------------------------------------------
- * 包 `groupSessions` 纯函数并用 useMemo 锁结果，避免 render 时重复计算。
- *
- * Row-only patches reuse membership and ordering, keeping unrelated nodes stable.
- */
-
 import { useMemo, useSyncExternalStore } from 'react';
 import { useStableTranslation } from '@/hooks/useStableTranslation';
 import { createProjectGroupsSelector } from '../lib/projectGroupsSelector';
@@ -30,7 +22,6 @@ export function useProjectGroups(
   includePinnedInProjects: boolean = false,
   persistentLocalProjects?: readonly PersistentLocalProject[],
   localPlatform: string = '',
-  /** Reuse an earlier call when the activity filter did not change its inputs. */
   equivalentResult?: ProjectGroupsResult,
   projectAliasMembers?: readonly Session[],
 ): ProjectGroupsResult {
@@ -69,8 +60,6 @@ export function useProjectGroups(
     [groups.projects],
   );
   const ambiguityKey = JSON.stringify(projectDevices);
-  // Weak keys keep only live grouping nodes. Registry/collision/language changes must
-  // re-enrich even unchanged nodes so remote labels never retain stale names.
   const enrichedProjects = useMemo(
     () => new WeakMap<ProjectNode, ProjectNode>(),
     [sshHosts, ambiguityKey, language],

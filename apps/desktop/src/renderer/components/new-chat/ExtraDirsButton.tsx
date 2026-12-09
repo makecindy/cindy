@@ -14,9 +14,7 @@ export interface CollaborationMenuConfig {
   enabled: boolean;
   worker: CollabWorkerKind;
   onChange: (next: { enabled: boolean; worker: CollabWorkerKind }) => void;
-  /** 关闭态优先打开完整 Worker 配置；未提供时直接沿用当前 worker 开启。 */
   onOpenDetails?: () => void;
-  /** 策略暂不可用时允许从菜单项触发刷新。 */
   onDisabledActivate?: () => void;
   disabled?: boolean;
   disabledReason?: string;
@@ -28,24 +26,18 @@ export interface ExtraDirsButtonProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   panel: ReactNode;
-  /** 传给 MorphPopover 的内容高度上限。新建任务页用它挡住 logo 和 worktree chips。 */
   maxContentHeight?: number;
   disabled?: boolean;
   dense?: boolean;
   visualVariant?: 'default' | 'create-agent';
 }
 
-/**
- * Composer 的「+」只保留触发器与既定 MorphPopover 容器；列表内容与输入 `@`
- * 共用 AtMentionPanel，避免再次维护独立菜单实现。
- */
 export function ExtraDirsButton({
   extraDirsCount,
   hasReferenceDirs,
   open,
   onOpenChange,
   panel,
-  // 默认聊天沿用建议面板原来的 400px 上限；新建任务页可传更小值。
   maxContentHeight = 400,
   disabled,
   dense = false,

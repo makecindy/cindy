@@ -1,10 +1,3 @@
-/**
- * i18next catalog 平价门:全部 locale 的组装后 catalog(locales/<locale>/index.ts)
- * key 结构必须完全一致,叶子非空,{{占位符}} 集合逐 key 一致。
- * 与根 scripts/check-i18n.mjs(desktop 专用)对应的 mobile 侧强制门,
- * 随 pnpm test:unit 阻断。直接从组装模块取数,新增区域文件自动纳入校验。
- */
-
 import { describe, expect, it } from "vitest";
 import { createInstance } from "i18next";
 
@@ -39,7 +32,6 @@ const CATALOGS: Record<string, unknown> = {
   "zh-Hans-x-lzh": lzhHansCommon,
 };
 
-/** 展平嵌套 catalog 为 dot-path → 叶子字符串。遇到非 string 叶子直接失败。 */
 function flatten(
   node: unknown,
   prefix: string,
@@ -100,10 +92,6 @@ describe("mobile i18n catalog parity", () => {
     },
   );
 
-  // #8142: CLDR requires language-specific plural categories (e.g. fr/es/pt many).
-  // Compare the same semantic keys and require every category, rather than rejecting valid forms.
-  // 手机运行时(Hermes)没有 Intl.PluralRules，i18next 对所有语言都按「count 为 1 取 _one、其余取 _other」，
-  // 所以每个语言还要有 _one 和 _other；只按 Node 的规则时中日韩与文言只要求 _other，缺 _one 会在手机上显示英文。
   const phoneRuntimeCategories = ["one", "other"];
   const pluralSuffix = /_(zero|one|two|few|many|other)$/;
   const families = new Set(enKeys.filter((key) => key.endsWith("_one") && flat.get("en")!.has(key.replace(/_one$/, "_other"))).map((key) => key.replace(/_one$/, "")));

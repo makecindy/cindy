@@ -12,10 +12,6 @@ import { openCloudExternal } from './openCloudExternal';
 type HookControl = SettingsTargetApi['hookControl'];
 type HookReply = { hook: SlackHookView };
 
-/**
- * Binding flows that open an authorization page run as cloud authorization tickets, so the
- * page opens beside this client as it does for the other cloud cards.
- */
 export interface CloudImAuthorization {
   start(
     request:
@@ -24,14 +20,11 @@ export interface CloudImAuthorization {
       | { kind: 'slack-communications'; teamId: string }
       | { kind: 'provider'; provider: NeutralHookProvider },
   ): Promise<void>;
-  /** Cancels the running ticket of this card; false when none is running. */
   cancel(card: 'slack' | NeutralHookProvider): Promise<boolean>;
-  /** Older Hosts do not list every provider's authorization action. */
   canAuthorizeProvider?(provider: NeutralHookProvider): boolean;
   canAuthorizeSlackCommunications?(teamId: string): boolean;
 }
 
-/** One call over the instance's private IM channel; the reply must belong to the same account. */
 export function createCloudImCaller(deviceId: string) {
   let generation: number | null = null;
   return async function call<T = unknown>(name: CloudImSettingsCall, ...args: unknown[]): Promise<T> {
@@ -46,26 +39,13 @@ export function createCloudImCaller(deviceId: string) {
   };
 }
 
-/**
- * Connection status that changes on the instance's side, such as a binding confirmed from the
- * IM app. Writes from this page refresh on their own reply, and binding flows have their own
- * ticket progress, so this follows the 5 s budget of time-sensitive status (§8.7).
- */
 const POLL_MS = 5_000;
 
-/** The cards' target plus the raw caller for instance-only rows (WeChat directory, bot status). */
 export type CloudImTarget = SettingsTarget & {
   call: ReturnType<typeof createCloudImCaller>;
-  /** Whether the IM page is shown: a hidden page stops polling and refreshes on its return. */
   setActive(active: boolean): void;
 };
 
-/**
- * The local IM cards' API for a cloud instance. Settings run the instance's own handlers; only
- * binding flows go through tickets, and provider links open on this computer. There is no push
- * across the link: the connection snapshot is polled while a card listens on a shown IM page in
- * a window in front of the user, other views reload after each write as the local page does.
- */
 export function createCloudImTarget(
   deviceId: string,
   deps: {
@@ -85,7 +65,6 @@ export function createCloudImTarget(
   let polling = false;
   let last = '';
   let active = true;
-  // A slow reply never stacks a second read behind it in the instance's queue.
   const poll = () => {
     if (polling || !isForeground()) return;
     polling = true;
@@ -101,9 +80,6 @@ export function createCloudImTarget(
         polling = false;
       });
   };
-  // Each poll is a call in the instance's one-at-a-time queue: poll only while a card on a
-  // shown IM page listens and the window is in front of the user. The window is followed
-  // only while a card listens; coming back to the front reads once without waiting a tick.
   const sync = () => {
     const listening = active && statusListeners.size > 0;
     if (listening)
@@ -134,7 +110,6 @@ export function createCloudImTarget(
     if (active === next) return;
     active = next;
     sync();
-    // Back on the page: show changes made meanwhile without waiting for the next tick.
     if (active && statusListeners.size) poll();
   };
   const quiet = () => () => {};
@@ -147,8 +122,6 @@ export function createCloudImTarget(
     setLifecycleAnnouncement: (enabled) =>
       call('maker:hook-control:set-lifecycle-announcement', { enabled }),
     setProviderEnabled: async (provider, enabled) => {
-      // Retained bindings only resume their connection; a new bind needs a controller-side
-      // ticket so its authorization page and cancellation stay on this computer.
       if (
         enabled &&
         deps.authorization.canAuthorizeProvider?.(provider) !== false &&

@@ -4,9 +4,6 @@ import { SilentStopTurnLeaseGate } from '../sessionTurnLease.js';
 import { handleSilentStopTurnEndWithPorts, type SilentStopTurnEndPorts } from '../silentStopTurnEnd.js';
 import { surfaceSilentStopFailureWithPorts } from '../silentStopFailure.js';
 
-// #10854, unit: run the production terminal handler through persistence and
-// broadcast. Guard-only tests cannot detect cause loss or failed-send miscopy.
-// This entry has its own async dispatch/lease lifecycle, unlike the pure guard.
 function harness(mode: 'accepted' | 'rejected' | 'throw' = 'accepted') {
   let now = 1_000_000;
   const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
@@ -72,7 +69,7 @@ describe('silent-stop termination diagnostics', () => {
       h.guard.noteTurnStarted('s');
     }
     await h.run();
-    await h.run(); // Duplicate terminal delivery cannot spend or publish twice.
+    await h.run();
     expect(h.send).not.toHaveBeenCalled();
     expect(h.broadcast).toHaveBeenCalledOnce();
     const data = h.broadcast.mock.calls[0][0];
@@ -103,7 +100,7 @@ describe('silent-stop termination diagnostics', () => {
     expect(h.coordinator.noteHostTurnContinuationFailed).toHaveBeenCalledWith('s', 2);
     expect(h.discardActivity).not.toHaveBeenCalled();
     h.tick();
-    expect(h.decide().action).toBe('resume'); // pending cleared, one credit remains
+    expect(h.decide().action).toBe('resume');
     h.guard.noteResumeSendFailed('s');
     h.tick();
     expect(h.decide()).toEqual({ action: 'exhausted', cause: 'budget' });
@@ -130,25 +127,17 @@ describe('silent-stop termination diagnostics', () => {
     expect(h.send).not.toHaveBeenCalled();
   });
 
-  // #12759: 熔断后迟到汇报仍在陆续到达,守卫每次都返回 session-breaker exhausted,
-  // 但熔断状态没变、横幅没有新信息,只应提示一次。
   it('suppresses the repeat breaker banner after the first one', async () => {
     const h = harness();
-    // 与上面 session-breaker 用例同一节奏:每轮先充值再开 turn → resume;
-    // 第 6 次 resume 后,下一轮的 guard 决策就是 session-breaker exhausted。
     for (let i = 0; i < 6; i++) {
       h.tick();
       h.guard.noteUserSend('s');
       h.guard.noteTurnStarted('s');
       expect(h.decide().action).toBe('resume');
     }
-    // 第一次 exhausted(决策计时器真正跑):横幅照弹。
     h.guard.noteTurnStarted('s');
     await h.run();
     expect(h.broadcast).toHaveBeenCalledOnce();
-    // 第二次(熔断状态没变,又一条迟到 silent-stop):不弹横幅,仍 settle。
-    // turnStarted 清 pending,tick 让两次决策间隔足够长；
-    // 第一次 run 的 settle 已把 'lease' 标记为 settled,schedule 需换 id 重新挂。
     h.guard.noteTurnStarted('s');
     h.tick();
     h.gate.schedule('s', {}, 'lease2');

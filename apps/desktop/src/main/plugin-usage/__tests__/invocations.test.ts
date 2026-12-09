@@ -1,12 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PluginInvocations } from '../invocations.js';
 
-/*
- * 生产入口与结果：宿主调用关联确认后生成一条事件，子步骤和重试不增量。
- * 依据：通用调用统计 scope；现有工具派发测试不覆盖主动执行关联。
- * 最小失败输入：同一调用的工具派发与投递各确认一次；伪造跨插件父调用。
- * tier：unit，注入身份/时钟/事件账本，不启动 Electron 或真实任务。
- */
 function harness() {
   let epoch = 'owner-1';
   let clock = 100;
@@ -115,7 +109,7 @@ describe('Host-owned plugin invocations', () => {
     const tool = h.invocations.begin('plugin-a', 'tool');
     h.invocations.accept(tool);
     h.expire();
-    h.invocations.begin('plugin-a', 'execution'); // Prunes expired correlation entries.
+    h.invocations.begin('plugin-a', 'execution');
     h.invocations.settle(tool, 'succeeded');
     expect(h.outcomes.get(tool.id)).toBe('succeeded');
     expect(() => h.invocations.settle({ ...tool }, 'failed')).toThrow('INVALID_INVOCATION');
@@ -140,5 +134,128 @@ describe('Host-owned plugin invocations', () => {
     h.invocations.settle(tool, 'cancelled');
     expect(h.outcomes.get(tool.id)).toBe('cancelled');
     expect(h.events.size).toBe(1);
+  });
+
+  it('keeps begin O(1) as active invocations grow, deduplicates acceptIdentity, and still enforces cross-plugin invalidation', () => {
+    const pluginScopes = new Map<string, string | null>([
+      ['plugin-a', 'owner-1:a:v1'],
+      ['plugin-b', 'owner-1:b:v1'],
+    ]);
+    let scopeCalls = 0;
+    let resolveCalls = 0;
+    let clock = 100;
+    let seq = 0;
+    const acceptedIds: string[] = [];
+    const invocations = new PluginInvocations({
+      scope: pluginId => {
+        scopeCalls += 1;
+        return pluginScopes.get(pluginId) ?? null;
+      },
+      resolve: pluginId => {
+        resolveCalls += 1;
+        const scope = pluginScopes.get(pluginId) ?? null;
+        if (!scope) return null;
+        return {
+          scope,
+          observe: () => ({
+            isCurrent: () => true,
+            accepted: id => { acceptedIds.push(id); },
+            settled: () => {},
+          }),
+        };
+      },
+      observe: () => {
+        throw new Error('observe should not be called separately when resolve is provided');
+      },
+      now: () => clock,
+      id: () => `inv-${++seq}`,
+    });
+
+    const parentB = invocations.begin('plugin-b', 'tool');
+    invocations.accept(parentB);
+    for (let i = 0; i < 39; i += 1) {
+      const inv = invocations.begin(i % 2 === 0 ? 'plugin-a' : 'plugin-b', 'tool');
+      invocations.accept(inv);
+    }
+
+    scopeCalls = 0;
+    resolveCalls = 0;
+    const next = invocations.begin('plugin-a', 'tool');
+    expect(resolveCalls).toBe(1);
+    expect(scopeCalls).toBe(0);
+
+    invocations.accept(next);
+    expect(scopeCalls).toBe(1);
+
+    scopeCalls = 0;
+    resolveCalls = 0;
+    expect(invocations.begin('plugin-a', 'tool', { id: next.id })).toBe(next);
+    expect(resolveCalls).toBe(1);
+    expect(scopeCalls).toBe(0);
+
+    scopeCalls = 0;
+    resolveCalls = 0;
+    const exec = invocations.begin('plugin-a', 'execution', { id: 'exec-1' });
+    expect(resolveCalls).toBe(1);
+    expect(scopeCalls).toBe(0);
+    invocations.acceptIdentity('plugin-a', exec.id);
+    expect(scopeCalls).toBe(1);
+    expect(acceptedIds).toContain('exec-1');
+
+    scopeCalls = 0;
+    resolveCalls = 0;
+    invocations.recordAccepted('plugin-a', 'card-action', { id: 'card-1', origin: 'user' });
+    expect(resolveCalls).toBe(1);
+    expect(scopeCalls).toBe(0);
+    expect(acceptedIds).toContain('card-1');
+
+    pluginScopes.set('plugin-b', 'owner-1:b:v2');
+    expect(() => invocations.begin('plugin-b', 'execution', { parentId: parentB.id })).toThrow('INVALID_INVOCATION');
+
+    clock += 600_001;
+    scopeCalls = 0;
+    resolveCalls = 0;
+    invocations.begin('plugin-a', 'tool');
+    expect(resolveCalls).toBe(1);
+    expect(scopeCalls).toBe(0);
+  });
+
+  it('pops expired head entries in O(1) and sweeps stale entries deduplicated per pluginId only at capacity', () => {
+    const pluginScopes = new Map<string, string | null>([
+      ['plugin-a', 's-a:1'],
+      ['plugin-b', 's-b:1'],
+      ['plugin-c', 's-c:1'],
+    ]);
+    let scopeCalls = 0;
+    let clock = 100;
+    let seq = 0;
+    const invocations = new PluginInvocations({
+      scope: pluginId => {
+        scopeCalls += 1;
+        return pluginScopes.get(pluginId) ?? null;
+      },
+      observe: () => ({ isCurrent: () => true, accepted: () => {}, settled: () => {} }),
+      now: () => clock,
+      id: () => `cap-${++seq}`,
+    });
+    const oldHead = invocations.begin('plugin-a', 'tool');
+    invocations.accept(oldHead);
+    clock += 300_000;
+    const newer = invocations.begin('plugin-a', 'tool');
+    invocations.accept(newer);
+    clock += 300_001;
+    invocations.begin('plugin-a', 'tool');
+    expect(() => invocations.begin('plugin-a', 'execution', { parentId: oldHead.id })).toThrow('INVALID_INVOCATION');
+    expect(invocations.begin('plugin-a', 'execution', { parentId: newer.id }).id).toBe(newer.id);
+
+    for (let i = 0; i < 4094; i += 1) {
+      invocations.begin(i % 2 === 0 ? 'plugin-b' : 'plugin-c', 'tool');
+    }
+    pluginScopes.set('plugin-a', 's-a:2');
+    pluginScopes.set('plugin-b', null);
+    scopeCalls = 0;
+    expect(() => invocations.begin('plugin-a', 'tool')).not.toThrow();
+    expect(scopeCalls).toBe(3);
+    expect(() => invocations.begin('plugin-a', 'execution', { parentId: newer.id })).toThrow('INVALID_INVOCATION');
   });
 });

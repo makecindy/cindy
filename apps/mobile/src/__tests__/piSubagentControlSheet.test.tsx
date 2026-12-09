@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Test value: a failed remote stop keeps the host's running state and its exact
- * stop target; an absent old channel asks for an update, while an active-run
- * UNSUPPORTED_CAPABILITY does not. The wire adapter test does not exercise the
- * user's actual sheet. Minimal failure: reject one stop after the tap; unit UI tier.
- */
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -17,6 +11,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock('lucide-react-native', () => ({ Check: () => null, ChevronDown: () => null, ChevronRight: () => null, CircleAlert: () => null, LoaderCircle: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: state.invoke }) }));
 vi.mock('@/components/AppText', async () => {
@@ -106,8 +101,6 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); vi.restoreAllMocks(); });
 
-// Unit: a Codex spawn previously had no detail view. Its activity must be readable
-// even while running, and it must never acquire the Pi command composer.
 it('shows Codex tool progress as read-only activity', async () => {
   state.invoke.mockResolvedValue({ supported: true, run: {
     ...run, provider: 'codex', children: [], activity: [
@@ -121,7 +114,6 @@ it('shows Codex tool progress as read-only activity', async () => {
   expect(host.querySelector('[data-testid="piSubagent.stop"]')).toBeNull();
 });
 
-// Unit — a mobile user opens a completed tool before requesting the next page.
 it('expands command output and reads the next page of child dialogue', async () => {
   state.invoke.mockImplementation(async (_device, channel, args) => {
     if (channel === 'local-db:subagent-runs:detail') return { supported: true, run: { ...run, provider: 'codex', status: 'completed', children: [] } };
@@ -143,8 +135,6 @@ it('expands command output and reads the next page of child dialogue', async () 
   expect(host.textContent).toContain('Verified 42');
 });
 
-// UI unit: a late edit keeps the same id and terminal time. Retry must expose it
-// even when the detail read succeeded and the transcript request timed out.
 it('keeps visible Claude history on a read failure and retries the revised transcript', async () => {
   let revision = 'before';
   let fail = false;
@@ -218,7 +208,6 @@ it('reports only an absent channel as an update, keeping the stop entry availabl
   expect(host.textContent).toContain('message.renderer.statusRunning');
 });
 
-// UI unit regression: a raw mobile timeout must show the connection hint and preserve the running child.
 it.each(['DEVICE_OFFLINE', 'INVOKE_TIMEOUT'])('reports %s separately and leaves the run running', async (code) => {
   await mount();
   state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'

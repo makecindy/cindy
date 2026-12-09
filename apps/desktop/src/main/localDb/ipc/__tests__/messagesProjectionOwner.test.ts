@@ -1,9 +1,11 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BrowserWindow } from 'electron';
 
 import { messages, sessions } from '../../schema';
 import type { DataOwnerBroadcastScope } from '../../../device-link/broadcast-tap';
+import { markAppContentWindow } from '../../../windowFocusClassifier';
 
 const h = vi.hoisted(() => ({
   sqlite: null as Database.Database | null,
@@ -20,7 +22,11 @@ const h = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
-  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { isDestroyed: () => false, send: h.windowSend } }] },
+  BrowserWindow: { getAllWindows: () => {
+    const window = { isDestroyed: () => false, webContents: { isDestroyed: () => false, send: h.windowSend } } as unknown as BrowserWindow;
+    markAppContentWindow(window);
+    return [window];
+  } },
 }));
 vi.mock('../../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -128,8 +134,6 @@ describe('teammate projection owner broadcasts', () => {
     });
   });
 
-  // L343 / unit with SQLite. A refreshed existing row must reach local IPC,
-  // but the Device Link and task-event paths only see the original insertion.
   it('publishes a context recovery notice only to the original owner’s local windows', async () => {
     const owner = { ownerScopeKey: 'original', ownerStamp: { dataOwnerId: 'original', ownerGeneration: 1 } };
     h.ownerScope = owner;
@@ -204,9 +208,6 @@ describe('teammate projection owner broadcasts', () => {
 });
 
 
-// Persistence contract: the real Desktop wrapper must construct one atomic
-// rebuild marker with null/undefined distinctions intact; tx tests cover the
-// transaction itself but not this wrapper's metadata and timestamp choices.
 describe('context rebuild marker assembly', () => {
   it('uses one timestamp and preserves the rejected SDK and explicit null route fields', async () => {
     const transaction = vi.fn(async () => undefined);

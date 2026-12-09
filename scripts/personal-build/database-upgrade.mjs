@@ -1,4 +1,3 @@
-/** Explicit operator-authorized, append-only SQL upgrade. Unattended switching never uses this. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -15,7 +14,6 @@ const drizzle = 'apps/desktop/drizzle';
 const git = (dir, ...args) => run('git', args, dir);
 
 
-/** Explicit exception binds one frozen PR's entire migration tree, never a moving branch. */
 export function migrationSource(directory, build, approvedPr) {
   const main = build.upgradeSnapshot.repositories.app.baseSha;
   const tree = git(directory, 'rev-parse', `HEAD:${drizzle}`);

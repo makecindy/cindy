@@ -250,8 +250,6 @@ describe('turn change-set sidecar store', () => {
       targetPath: 'shared.txt',
     });
 
-    // The second dispatch through the workspace alias must not wait for the first
-    // session's turn — overlap is marked instead of serialized.
     await beginTurnChangeSet({
       sessionId: 'session-2',
       anchorClientId: 'user-2',
@@ -282,7 +280,6 @@ describe('turn change-set sidecar store', () => {
       incompleteReasons: expect.arrayContaining(['concurrent-workspace']),
       isReversible: false,
     });
-    // Captures are still recorded for review even though they overlapped.
     const [firstDetail] = await getTurnChangeSets('session-1', [first!.id]);
     expect(firstDetail?.diffs[0]?.rawPatch).toContain('-old');
     await expect(applyTurnChangeSetAction('session-1', first!.id, 'undo'))
@@ -306,7 +303,6 @@ describe('turn change-set sidecar store', () => {
     });
     await fs.writeFile(target, 'b\n', 'utf8');
 
-    // A concurrent turn in a *different* directory shares nothing.
     const otherDir = path.join(root, 'other-workspace');
     await fs.mkdir(otherDir);
     const otherTarget = path.join(otherDir, 'other.txt');
@@ -339,8 +335,6 @@ describe('turn change-set sidecar store', () => {
       isReversible: true,
     });
 
-    // A sequential turn in the same directory (begun after the prior finalize) is
-    // untouched by overlap marking.
     await beginTurnChangeSet({
       sessionId: 'session-2',
       anchorClientId: 'user-2',
@@ -382,8 +376,6 @@ describe('turn change-set sidecar store', () => {
     });
     await fs.writeFile(target, 'after\n', 'utf8');
 
-    // Finalize is not awaited: the next dispatch must wait for the seal, then see
-    // no active capture — no degradation on either side.
     const sealing = finalizeTurnChangeSet('session-1', null, 'complete');
     await beginTurnChangeSet({
       sessionId: 'session-2',
@@ -417,7 +409,6 @@ describe('turn change-set sidecar store', () => {
       cwd: workdir,
       targetPath: 'busy-work.txt',
     });
-    // Chat-only turn overlapping in the same directory: no captures, no card.
     await beginTurnChangeSet({
       sessionId: 'session-2',
       anchorClientId: 'user-2',
@@ -1226,8 +1217,6 @@ describe('turn change-set sidecar store', () => {
     await finalizeTurnChangeSet('session-1', null, 'complete');
     expect(await listTurnChangeSets('session-1')).toHaveLength(1);
 
-    // Rewrite the sidecar as an earlier build would have persisted a failed turn
-    // with no capture activity: zero files, incompleteReasons = ['turn-failed'].
     const sidecarDir = path.join(mocks.userDataRoot, 'turn-change-sets', 'session-1');
     const indexPath = path.join(sidecarDir, 'index.json');
     const index = JSON.parse(await fs.readFile(indexPath, 'utf8')) as {
@@ -1268,8 +1257,6 @@ describe('turn change-set sidecar store', () => {
       provider: 'claude-code',
       cwd: workdir,
     });
-    // Deliberate scope exclusion: temp files outside the workspace tree are not
-    // tracked and must not degrade the in-workspace capture to partial.
     await captureKnownFileBefore({
       sessionId: 'session-1',
       provider: 'claude-code',
@@ -1330,8 +1317,6 @@ describe('turn change-set sidecar store', () => {
       provider: 'claude-code',
       cwd: workdir,
     });
-    // Literally inside the workspace, resolves outside: the workspace tree looks
-    // touched, so the incomplete reason must stay.
     await captureKnownFileBefore({
       sessionId: 'session-1',
       provider: 'claude-code',
@@ -1746,7 +1731,6 @@ describe('turn change-set sidecar store', () => {
       update('tool_call', 'in_progress', [
         { type: 'diff', path: 'created', oldText: null, newText: 'created\n' },
       ]);
-      // Another writer moves the unique string before the provider completes.
       const external = 'third\nnew\n';
       await fs.writeFile(moved, external);
       update('tool_call_update', 'completed', [
@@ -1775,7 +1759,6 @@ describe('turn change-set sidecar store', () => {
   it('records exact structured diff preimages via recordKnownFilePreimage without overwriting earlier tool calls', async () => {
     const edited = path.join(workdir, 'raced.ts');
     const created = path.join(workdir, 'created.ts');
-    // Simulate bypassPermissions: disk already has post-edit content when structured diff arrives.
     await fs.writeFile(edited, 'v2\n', 'utf8');
     await fs.writeFile(created, 'brand-new\n', 'utf8');
 
@@ -1785,7 +1768,6 @@ describe('turn change-set sidecar store', () => {
       provider: 'acp',
       cwd: workdir,
     });
-    // First tool call supplies exact structured diff preimage (v1 -> v2).
     await recordKnownFilePreimage({
       sessionId: 'session-1',
       provider: 'acp',
@@ -1794,7 +1776,6 @@ describe('turn change-set sidecar store', () => {
       beforeExists: true,
       beforeText: 'v1\n',
     });
-    // A second tool call modifying the same file later in the turn must NEVER overwrite the turn's first preimage.
     await recordKnownFilePreimage({
       sessionId: 'session-1',
       provider: 'acp',
@@ -1803,7 +1784,6 @@ describe('turn change-set sidecar store', () => {
       beforeExists: true,
       beforeText: 'v2\n',
     });
-    // New file preimage (beforeExists: false)
     await recordKnownFilePreimage({
       sessionId: 'session-1',
       provider: 'acp',

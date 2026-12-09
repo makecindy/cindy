@@ -14,8 +14,8 @@ import { pluginViewNavigationState } from '@/cindy-brain/pluginViewUsage';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { hasPluginPlacementMemory, useGlobalTabs } from '@/features/right-sidebar/globalTabs';
 import {
@@ -27,12 +27,13 @@ import {
 } from '@/features/right-sidebar/pluginPlacement';
 import { useTabGroupAssignments } from '@/features/right-sidebar/tabGroups';
 import { cn } from '@/lib/utils';
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 
 import { SIDEBAR_RAIL_ICON_BUTTON_CLASS } from './SidebarIconButton';
 import { Tip } from '../ui/tooltip';
 
 const ROW_CLASS =
-  'flex h-8 w-full items-center gap-2.5 rounded-full px-3 text-sm font-normal text-[var(--sidebar-nav-text)] transition-colors hover:bg-sidebar-item-hover';
+  'relative flex h-8 w-full items-center gap-2.5 rounded-full px-3 text-sm font-normal text-[var(--sidebar-nav-text)] transition-colors hover:bg-sidebar-item-hover';
 const ROW_ACTIVE_CLASS =
   'bg-sidebar-item-active font-medium text-sidebar-item-active-foreground shadow-[inset_0_0_0_1px_var(--sidebar-item-active-border)] hover:bg-sidebar-item-active';
 const RAIL_ACTIVE_CLASS =
@@ -41,7 +42,6 @@ const RAIL_ACTIVE_CLASS =
 export { MAIN_VIEW_ICONS } from '@/cindy-brain/mainViewIcons';
 import { MAIN_VIEW_ICONS } from '@/cindy-brain/mainViewIcons';
 
-/** Expanded and rail variants consume the exact same sorted visibility projection. */
 export function GhostMainViewNavEntries({ variant }: { variant: 'row' | 'rail' }) {
   const { sidebarVisible } = useGhostMainViews();
   return sidebarVisible.map((item) => (
@@ -49,7 +49,6 @@ export function GhostMainViewNavEntries({ variant }: { variant: 'row' | 'rail' }
   ));
 }
 
-/** One plugin main-view entry; the sidebar navigation places it in the saved order. */
 export function GhostMainViewNavEntry({
   item,
   variant,
@@ -73,7 +72,6 @@ export function GhostMainViewNavEntry({
   const openPage = () => navigate(`/apps/${encodeURIComponent(item.instanceId)}`, {
     state: pluginViewNavigationState(item.instanceId, 'main-view'),
   });
-  // 点击:已在侧边栏 / 窗口里就聚焦;否则按用户放置记忆 → 插件声明 → 内置默认(页面)。
   const open = () => {
     if (focusExistingPluginTab(item.installedGhost)) return;
     const target = resolvePluginOpenTarget(item.installedGhost);
@@ -83,8 +81,6 @@ export function GhostMainViewNavEntry({
   };
   const openDetails = () =>
     navigate(`/settings?tab=ghosts&ghost=${encodeURIComponent(item.instanceId)}`);
-  // 右键菜单:在页面 / 侧边栏 / 独立窗口中打开;有放置记忆时可恢复默认位置。
-  // 订阅全局页签与组归属,记忆变化时菜单项同步。
   useGlobalTabs();
   useTabGroupAssignments();
   const canReset = hasPluginPlacementMemory(item.instanceId);
@@ -104,19 +100,7 @@ export function GhostMainViewNavEntry({
         if (!isOpen) setContextMenuPos(null);
       }}
     >
-      <DropdownMenuTrigger asChild>
-        <span
-          aria-hidden
-          style={{
-            position: 'fixed',
-            left: contextMenuPos?.x ?? 0,
-            top: contextMenuPos?.y ?? 0,
-            width: 0,
-            height: 0,
-            pointerEvents: 'none',
-          }}
-        />
-      </DropdownMenuTrigger>
+      <DropdownMenuFixedAnchor x={contextMenuPos?.x ?? 0} y={contextMenuPos?.y ?? 0} />
       <DropdownMenuContent align="start" sideOffset={2}>
         <DropdownMenuItem
           onClick={() => {
@@ -183,6 +167,7 @@ export function GhostMainViewNavEntry({
   return (
     <div
       className={cn(ROW_CLASS, 'group/main-view gap-0 px-0', active && ROW_ACTIVE_CLASS)}
+      {...themeDecorRowProps(active)}
       onContextMenu={onContextMenu}
     >
       {contextMenu}

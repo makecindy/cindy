@@ -35,8 +35,6 @@ describe('Bot MCP policy', () => {
         { name: 'cindy_docs', source: 'builtin' as const },
       ],
     };
-    // Mounting the docs toolset writes cindy_docs into the policy; without
-    // that explicit mount the same server stays invisible.
     expect(isBotMcpServerAllowed(withDocs, 'cindy_docs')).toBe(true);
     expect(isBotMcpServerAllowed(policy, 'cindy_docs')).toBe(false);
     expect(

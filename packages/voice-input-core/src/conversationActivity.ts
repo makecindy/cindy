@@ -1,9 +1,3 @@
-/**
- * Acoustic activity gate, not a semantic speech classifier. It commits manual
- * ASR buffers after silence; only provider-finalized nonempty text may be sent.
- * Hysteresis avoids clipping quiet syllables and transient clicks. Capture must
- * enable echo cancellation when this gate runs alongside speaker playback.
- */
 export class ConversationActivity {
   private noise = 80;
   private attackMs = 0;

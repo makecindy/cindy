@@ -1,4 +1,3 @@
-/** Lane-scoped operations over the connected bot. */
 import { decodeMessageId } from './codec.js';
 import { ChannelType, type Channel, type Client } from 'discord.js';
 import { decodeDiscordLaneUserId, discordLaneOfChannel, discordLaneTargetChannelId, encodeDiscordLaneUserId, type DiscordLane } from './lane.js';
@@ -32,13 +31,11 @@ export function discordHistoryMessage(raw: unknown): DiscordHistoryMessage {
   return { id: m.id, channelId: m.channel_id, author: { id: m.author?.id ?? '', name: m.author?.global_name ?? m.author?.username ?? 'unknown', bot: m.author?.bot === true }, text: m.content ?? '', timestamp: Date.parse(m.timestamp ?? '') || 0, contentUnavailable: !m.content && !attachments.length, attachments };
 }
 
-/** Threads inherit only a GuildText parent, matching the gateway's supported lanes. */
 function guildTextLane(client: Client, channel: Channel): DiscordLane | null {
   if (!('guildId' in channel)) return null;
   const lane = discordLaneOfChannel(channel.guildId, channel.id, channel);
   if (!lane) return null;
   if (!lane.threadId) return channel.type === ChannelType.GuildText ? lane : null;
-  // Use the fetched thread object / connected cache; never fetch another channel for discovery.
   const parent = ('parent' in channel ? channel.parent : null) ?? client.channels.cache.get(lane.channelId);
   return parent?.type === ChannelType.GuildText && parent.id === lane.channelId && parent.guildId === lane.guildId
     ? lane : null;
@@ -151,7 +148,6 @@ export function createDiscordOperations(deps: {
         removeProgress: async (encodedId: string) => {
           const progress = decodeMessageId(encodedId);
           if (progress.channelId !== channel.id) throw new DiscordOperationError('DISCORD_LANE_DENIED');
-          // This ID comes only from our streaming handle, not an agent tool argument.
           assertLane(laneId);
           await client.rest.delete(`/channels/${channel.id}/messages/${progress.messageId}`);
           assertLane(laneId);
@@ -169,12 +165,10 @@ export function createDiscordOperations(deps: {
       if (!lane) throw new DiscordOperationError('DISCORD_GUILD_SEARCH_ONLY');
       const query = new URLSearchParams({ content, channel_id: channel.id, limit: '25', offset: String(offset), include_nsfw: 'true' });
       assertLane(laneId);
-      // discord.js 14.27 has no search helper; use its authenticated, rate-limited REST client.
       const page = await client.rest.get(`/guilds/${lane.guildId}/messages/search`, { query }) as { code?: number; retry_after?: number; messages?: unknown[][]; total_results?: number };
       assertLane(laneId);
       if (page.code === 110000) throw new DiscordOperationError('DISCORD_SEARCH_INDEXING', Math.max(1, page.retry_after ?? 1));
       if (!Array.isArray(page.messages)) throw new DiscordOperationError('DISCORD_SEARCH_UNAVAILABLE');
-      // Search bundles neighboring messages. Never return a neighboring lane or parent channel.
       const seen = new Set<string>();
       const messages = page.messages.flat().map(discordHistoryMessage).filter(m => m.channelId === channel.id && !seen.has(m.id) && !!seen.add(m.id));
       return { messages, totalResults: page.total_results, nextOffset: offset + page.messages.length, incomplete: true };

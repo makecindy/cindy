@@ -1,13 +1,3 @@
-/**
- * messagesWriteReadback.test.ts
- * ---------------------------------------------------------------------------
- * 写路径去大字段回读(perf):createMessage happy path 与 updateMessageContent
- * 不再把整行 content 从 DB worker 读回主进程。这里守住两条不变量:
- *   1. 返回值语义与"整行回读 + messageToCamel"完全一致(JSON.parse 失败回退
- *      裸串、字符串 '123' 解析成数字、assistant 引文剥离);
- *   2. 写后的 SELECT 不再包含 content 列(updateMessageContent 窄回读),
- *      createMessage happy path 在 INSERT 之后没有任何 SELECT。
- */
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -75,7 +65,7 @@ vi.mock('../../client/current', () => ({
   tryGetDbClient: () => h.client,
 }));
 
-import { broadcastMessageRow, createMessage, updateMessageContent } from '../messages';
+import { broadcastMessageRow, createMessage, patchMessageAgentMetaWithResult, updateMessageContent } from '../messages';
 import { messageToCamel } from '../../mapper';
 import { getMessagesForHistory } from '../../chatHistoryReader';
 import { setTaskChangeListener } from '../../taskEvents';
@@ -144,19 +134,15 @@ describe('message write paths avoid large-content readback', () => {
     setupDb();
   });
 
-  // Unit, #9801 performance contract: the existing tests only checked the index,
-  // after the producer had already resolved an extra owner stamp for no listener.
   it('does no extra owner lookup or DB work for an unsubscribed message broadcast', () => {
     const stamp = vi.mocked(getSafeDataOwnerPushStamp);
     stamp.mockClear();
     const queriesBefore = h.queries.length;
     broadcastMessageRow('s1', { id: 'unused', clientId: 'unused', role: 'assistant', content: 'reply' } as never);
-    expect(stamp).toHaveBeenCalledOnce(); // The original window/device broadcast only.
+    expect(stamp).toHaveBeenCalledOnce();
     expect(h.queries).toHaveLength(queriesBefore);
   });
 
-  // Unit, #9801: the earlier index fixture supplied a rowid manually. Exercise
-  // createMessage -> content event -> shared history query with same-ms reversed IDs.
   it('resumes history after a committed message event without losing a later same-ms row', async () => {
     const owner = { dataOwnerId: 'owner', ownerGeneration: 1 };
     vi.mocked(getSafeDataOwnerPushStamp).mockReturnValue(owner);
@@ -178,8 +164,6 @@ describe('message write paths avoid large-content readback', () => {
     expect(page.items.map(item => item.clientId)).toEqual(['second']);
   });
 
-  // Unit: two plugin turns can share one session; the query must exclude other inputs,
-  // tool payloads, failed attempts and the final before applying the page limit.
   it('reads only the selected run’s completed progress from the persisted history', async () => {
     for (const [id, role, meta] of [
       ['draft', 'assistant', {}],
@@ -187,14 +171,16 @@ describe('message write paths avoid large-content readback', () => {
       ['tool', 'tool_result', { pluginProgressInputId: 'plugin-task:one' }],
       ['failed', 'assistant', { pluginProgressInputId: 'plugin-task:one', failedSamplingAttempt: { threadId: 't', turnId: 'u', attempt: 1, itemId: 'x' } }],
       ['progress', 'assistant', { pluginProgressInputId: 'plugin-task:one' }],
+      ['promoted', 'assistant', null],
       ['final', 'assistant', { assistantPhase: 'final_answer' }],
     ] as const) {
       await createMessage('s1', { clientId: id, role, content: id, agentMeta: meta });
     }
+    await patchMessageAgentMetaWithResult('s1', 'promoted', { pluginProgressInputId: 'plugin-task:one' });
     const page = await getMessagesForHistory({ sessionIds: ['s1'], workdir: null, fromMs: null, toMs: null,
-      agentKind: null, roles: null, includeRewound: false, limit: 1, cursor: null, order: 'asc',
+      agentKind: null, roles: null, includeRewound: false, limit: 2, cursor: null, order: 'asc',
       pluginProgressInputId: 'plugin-task:one' });
-    expect(page.items.map(m => m.clientId)).toEqual(['progress']);
+    expect(page.items.map(m => m.clientId)).toEqual(['progress', 'promoted']);
     expect(page.nextCursor).toBeNull();
   });
 
@@ -218,7 +204,6 @@ describe('message write paths avoid large-content readback', () => {
     expect(tapWindowBroadcast).toHaveBeenCalledWith('local-db:messages:created',
       expect.objectContaining({ message: expect.objectContaining({ clientId: 'app-card', content: publicContent }) }));
     vi.mocked(tapWindowBroadcast).mockClear();
-    // The shared broadcaster also accepts Main-created rows without the DB mapper.
     broadcastMessageRow('s1', { ...created, content });
     expect(tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:messages:created',
       expect.objectContaining({ message: expect.objectContaining({ content: publicContent }) }));
@@ -262,7 +247,6 @@ describe('message write paths avoid large-content readback', () => {
     expect(h.sqlite!.prepare('SELECT count(*) FROM temp.cindy_pending_message_publications').pluck().get()).toBe(0);
   });
 
-  // #6420: native delivery commits refs under its own task guard; the generic async hook must not race it.
   it('defers automatic attachment refs only for the Host writer that owns their guarded commit', async () => {
     const content = `cindy-media://blobs/${'a'.repeat(64)}.png`;
     await createMessage('s1', { clientId: 'native-image', role: 'tool_result', content }, {
@@ -303,7 +287,6 @@ describe('message write paths avoid large-content readback', () => {
     expect(h.mediaRefCalls).toEqual([]);
     expect(onMessageCreated).not.toHaveBeenCalled();
     expect(recordPrRefsForMessage).not.toHaveBeenCalled();
-    // The same client receipt can be retried once permission is available again.
     h.client.tx.mockImplementation(async (name: string, args: unknown) => runInprocTx(h.sqlite!, { name, args }));
     revoked = false;
     await expect(createMessage('s1', body, { beforePublish })).resolves.toMatchObject(body);
@@ -433,8 +416,6 @@ describe('message write paths avoid large-content readback', () => {
       expect(stored.content).toBe('full text output');
     });
 
-    // DB unit: a terminal child has no local poll, so a late correction needs a
-    // committed invalidation. An ordinary parent result must not wake the panel.
     it('invalidates child history after backfill only for a Claude child', async () => {
       for (const [clientId, agentMeta] of [['child', { parentUuid: 'spawn' }], ['root', {}]] as const) {
         await createMessage('s1', { clientId, role: 'tool_result', agentKind: 'cc', agentMeta, content: 'Summary' });

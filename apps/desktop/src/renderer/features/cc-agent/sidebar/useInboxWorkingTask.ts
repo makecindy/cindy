@@ -43,6 +43,7 @@ export function useInboxWorkingTask(session: Session, inboxMode: boolean, localR
     running: remote ? isRemoteTaskRunning(remotePhase, starting) : localRunning || starting,
     waiting: phase === 'needs-interaction' || phase === 'error' || (!remote && localWaiting),
     unread: phase === 'completed',
-    following: followingSessions.has(session) || (!remote && inflightSilencedSessions.has(session.id)),
+    following: followingSessions.has(session),
+    quietRun: !remote && inflightSilencedSessions.has(session.id),
   }, Date.now()) === 'working';
 }

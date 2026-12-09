@@ -19,11 +19,9 @@ export interface MessageWriteOptions {
   expectedClearBoundaryMs?: number | null;
   beforePublish?: () => Promise<void>;
   requireNoUserMessage?: boolean;
+  assertCommit?: () => void;
 }
 
-/** The single durable insert transaction for every runtime. Presentation,
- * media delivery and indexing hooks remain with the caller. Never obtains a
- * different owner database after an await. */
 export async function writeMessageRow(
   dbClient: DbClient,
   sessionId: string,
@@ -42,9 +40,6 @@ export async function writeMessageRow(
     throw new Error('expectedClearBoundaryMs must be null or a non-negative finite number');
   }
 
-  // The unguarded API keeps its historical fast idempotency read. Guarded
-  // optimistic sends must skip it: a pre-clear row can otherwise be returned
-  // before the compare-and-set boundary is checked.
   if (!guarded) {
     const existing = await db
       .select()
@@ -78,10 +73,13 @@ export async function writeMessageRow(
     ...(opts?.requireNoUserMessage ? { requireNoUserMessage: true } : {}),
   };
   try {
-    const inserted = await dbClient.tx('message.insert', {
+    const insert = {
       ...insertArgs,
       ...(opts?.beforePublish ? { publication: 'stage' as const } : {}),
-    });
+    };
+    const inserted = opts?.assertCommit
+      ? await dbClient.tx('message.insert', insert, undefined, opts.assertCommit)
+      : await dbClient.tx('message.insert', insert);
     if (opts?.beforePublish) {
       await opts.beforePublish();
       try {
@@ -91,8 +89,6 @@ export async function writeMessageRow(
         });
         if (published.changes !== 1) throw new Error('Message publication lost its pending row');
       } catch (error) {
-        // The worker can commit before its receipt is lost. Recover only this
-        // exact publication, then run the same delivery/indexing hooks below.
         const [committed] = await db
           .select()
           .from(messages)
@@ -116,8 +112,6 @@ export async function writeMessageRow(
         )
           throw error;
       }
-      // Keep this outside the lost-receipt recovery: a failed authorization
-      // check must never be mistaken for a successful committed publication.
       try {
         await opts.beforePublish();
       } catch (error) {
@@ -194,11 +188,6 @@ export async function writeMessageRow(
     }
     throw err;
   }
-  // 插入成功后不再整行回读:大 content(tool_result 全文)会经 DB worker 的
-  // postMessage 再送回主进程一次。insertRow 就是刚写入的行(新行 rewind_at 恒
-  // NULL);必须过 messageToCamel 走与回读完全相同的解析路径(JSON.parse 失败
-  // 回退裸串、assistant 引文剥离),否则返回值/广播行的类型语义会漂移。幂等命中
-  // 与 UNIQUE / guarded 回退路径仍保留各自的回读(上方),不受影响。
   const row: MessageRow = {
     id: insertRow.id,
     clientId: insertRow.clientId,

@@ -60,13 +60,7 @@ const OFFICIAL_URL = 'https://github.com/makecindy/cindy.git';
 let controller: UpstreamMergeController | undefined;
 let syncTarget: (() => Promise<SyncTarget>) | undefined;
 let unavailable = false;
-/**
- * The account a retained operation belongs to. Signing in again as the same account
- * advances the session generation but keeps its operations; async staleness is still
- * checked with the full owner scope.
- */
 const stableOwner = (key: string | undefined) => {
-  // `<mode>:<owner>:<generation>`; an already stable `<mode>:<owner>` is kept as it is.
   const parts = key?.split(':') ?? [];
   return parts.length >= 3 && /^\d+$/.test(parts.at(-1)!)
     ? parts.slice(0, -1).join(':')
@@ -88,9 +82,6 @@ function recordAppliedMerge(
   )
     return;
   if (!isCurrent()) throw mergeError('busy');
-  // The pending-generation fact lands before its receipt (see `pendingBuild`):
-  // a crash in between must never leave an unbuilt integration invisible to the
-  // other accounts sharing this source.
   recordPendingBuild(makeSourceRoot(userData), { commit: state.commit, tree: state.tree });
   captureMakeHistoryStore().receipt(state.feature.runId, {
     id: state.id,
@@ -104,7 +95,6 @@ function recordAppliedMerge(
   });
 }
 
-/** The Git adoption can survive a crash before its result reaches the state file. */
 async function recoverAppliedMergeReceipt(
   userData: string,
   state: CindyMakeMergeState,
@@ -137,8 +127,6 @@ async function recoverAppliedMergeReceipt(
   if (!state.feature || !state.baselineCommit || !state.baselineTree)
     throw mergeError('unavailable');
   const head = (await command(['rev-parse', 'HEAD'], source)).trim();
-  // The ref is written before adoption, and survives rollback. Neither case
-  // authorizes reinserting a receipt for a change no longer in the source.
   if (head === state.baselineCommit && head !== commit) return;
   if (head !== commit) {
     if ((await retainedCommit('refs/cindy-make/failed-builds/' + commit)) === commit) return;
@@ -160,7 +148,6 @@ async function recoverAppliedMergeReceipt(
   recordAppliedMerge(userData, { ...state, commit, tree }, isCurrent);
 }
 
-/** Called explicitly at bootstrap, before source reset can be invoked. */
 export function configureUpstreamMerge(isRunning: (id: string) => boolean): void {
   const userData = app.getPath('userData');
   const root = makeSourceRoot(userData);
@@ -178,7 +165,6 @@ export function configureUpstreamMerge(isRunning: (id: string) => boolean): void
         signal,
       );
   };
-  // Settings names the official version the personal version is on now.
   const recordOfficialRef = async (state: CindyMakeMergeState) => {
     if (state.status === 'merged' && !state.feature && !state.remote && state.ref)
       await recordCindySourceRef(root, state.ref).catch(() => undefined);
@@ -188,7 +174,6 @@ export function configureUpstreamMerge(isRunning: (id: string) => boolean): void
     const env = await createMakeToolchainEnvironment(userData);
     await cindyMakeManager.refreshSourceStatus(() => readCurrentCindySourceStatus(root, env));
   };
-  // The newest official release this computer's original Cindy can switch with.
   syncTarget = async () => {
     const env = await createMakeToolchainEnvironment(userData);
     const source = await readCurrentCindySourceStatus(root, env);
@@ -198,7 +183,6 @@ export function configureUpstreamMerge(isRunning: (id: string) => boolean): void
         ? 'beta'
         : 'release';
     const channel = sourceChannel(source, fallbackChannel);
-    // An explicit update gets a fresh pin rather than the Settings display cache.
     const { latestVersion } = await createLatestSourceVersionReader((url, init) =>
       net.fetch(url, init),
     )(source, channel);
@@ -217,7 +201,6 @@ export function configureUpstreamMerge(isRunning: (id: string) => boolean): void
     try {
       original = describeOriginalVersion();
     } catch {
-      // Unknown original: keep following the latest release.
     }
     return pickSyncTarget({
       latest: latestVersion,
@@ -231,7 +214,6 @@ export function configureUpstreamMerge(isRunning: (id: string) => boolean): void
         )
           .split(/\r?\n/)
           .map((line) => line.trim().split(/\s+/));
-        // An annotated tag points at its tag object; the peeled line names the commit.
         return (
           lines.find(([, ref]) => ref === `refs/tags/${tag}^{}`)?.[0] ??
           lines.find(([, ref]) => ref === `refs/tags/${tag}`)?.[0]
@@ -254,7 +236,6 @@ export function configureUpstreamMerge(isRunning: (id: string) => boolean): void
         const raw = readAtomicFileSync(stateFile);
         if (raw === null) return;
         const parsed = parseSavedUpstreamMerge(raw, userData);
-        // Records written before owners were per account carry the session generation.
         const saved = parsed.sessionOwner
           ? { ...parsed, sessionOwner: stableOwner(parsed.sessionOwner) }
           : parsed;
@@ -276,8 +257,6 @@ export function configureUpstreamMerge(isRunning: (id: string) => boolean): void
             return run();
           }),
         ),
-      // Task preparation and builds follow the same compatible official version as Sync,
-      // and never move the personal version to an older official version than it is on.
       latest: async () => {
         const { ref, commit } = await syncTarget!();
         const command = await git();
@@ -296,9 +275,6 @@ export function configureUpstreamMerge(isRunning: (id: string) => boolean): void
             checkout,
           ).catch(() => '')
         ).trim();
-        // The recorded base is trusted only as the personal tip's ancestor: an
-        // interrupted move can leave "old tip + new base", and clamping to the
-        // shared history of the two recovers the base that tip really sits on.
         const tip = (
           await command(
             ['rev-parse', '--verify', '--quiet', 'refs/heads/cindy-personal^{commit}'],
@@ -338,8 +314,6 @@ export function configureUpstreamMerge(isRunning: (id: string) => boolean): void
             : recordOfficialRef(
                 await applyUpstreamMerge(userData, state, await git(), isCurrent, {
                   ...options,
-                  // Durable content-trust facts before the source moves to the
-                  // rewritten result (see `journalMergeProvenance`).
                   journal: journalMergeProvenance,
                 }),
               );
@@ -365,17 +339,11 @@ export function configureUpstreamMerge(isRunning: (id: string) => boolean): void
           const cleanup = async (canCleanup: () => boolean) => {
             const command = await git();
             return cindyMakeManager.withProject(root, async () => {
-              // Recover before deleting the candidate: the durable after ref
-              // covers crashes between source adoption and state/receipt writes.
               if (state.feature)
                 await recoverAppliedMergeReceipt(userData, state, command, canCleanup);
               if (!(await discardFeatureMerge(userData, state, command, canCleanup))) return false;
               if (!canCleanup()) return false;
-              // A completed official sync stays adopted, just like a manual Settings sync.
-              // Only provisional feature receipts participate in build rollback.
               if (!state.feature) return true;
-              // Keep the cancellation receipt until both reclaim and rollback finish.
-              // A restart/cleanup retry must undo the same unpublished prefix too.
               await rollbackUnbuiltHistory(
                 captureMakeHistoryStore(),
                 makeSourceCheckoutPath(userData),
@@ -389,8 +357,6 @@ export function configureUpstreamMerge(isRunning: (id: string) => boolean): void
               return true;
             });
           };
-          // Recycle takes the session route lock and awaits actual runtime exit.
-          // Acquire the project lock only afterwards, just as completed cleanup does.
           return state.sessionId
             ? cleanupCompletedMakeMergeTask(
                 state.sessionId,
@@ -403,7 +369,6 @@ export function configureUpstreamMerge(isRunning: (id: string) => boolean): void
         }),
       cleanup: (state, isCurrent) =>
         cindyMakeManager.withProjectUse(root, async () => {
-          // Only reclaim the exact file tree already adopted by the personal checkout.
           try {
             const command = await git();
             if (state.sessionId)
@@ -429,7 +394,6 @@ export function configureUpstreamMerge(isRunning: (id: string) => boolean): void
     });
   } catch {
     unavailable = true;
-    // Unreadable recovery data is never interpreted as permission to delete a candidate.
     cindyMakeManager.setUpstreamMerge({
       id: '',
       ref: '',
@@ -486,13 +450,11 @@ export async function actUpstreamMerge(raw: unknown): Promise<CindyMakeMergeStat
   }
 }
 
-/** The official version Sync moves the personal version to (see `pickSyncTarget`). */
 export async function resolveSyncTarget(): Promise<SyncTarget> {
   if (!syncTarget) throw mergeError('unavailable');
   return syncTarget();
 }
 
-/** Sync's official update: pinned to the version it showed, resolving conflicts in a task. */
 export async function updateForSync(
   target: { ref: string; commit: string },
   options?: CindyMakeTaskOptions,
@@ -501,7 +463,6 @@ export async function updateForSync(
   return controller.update(options, undefined, { target, autoResolve: true });
 }
 
-/** Sync's combine with the GitHub version, resolving conflicts in a task. */
 export async function combineForSync(
   remote: { commit: string; base: string },
   options?: CindyMakeTaskOptions,
@@ -510,7 +471,6 @@ export async function combineForSync(
   return controller.combine(remote, options, true);
 }
 
-/** Sync's "use it anyway" for a result that does not carry every personal change. */
 export async function acceptForSync(
   operationId: string,
 ): Promise<CindyMakeMergeState | undefined> {
@@ -518,18 +478,15 @@ export async function acceptForSync(
   return controller.acceptMissing(operationId);
 }
 
-/** A candidate waits for its task or a decision; the personal version stays as it is meanwhile. */
 export function hasRetainedSourceOperation(): boolean {
   const state = controller && !unavailable ? controller.status() : undefined;
   return !!state?.hasWorkspace && state.status !== 'merged';
 }
 
-/** The retained source operation, if any (Sync shows and continues it). */
 export function sourceOperation(): CindyMakeMergeState | undefined {
   return controller && !unavailable ? controller.status() : undefined;
 }
 
-/** A retained source operation Sync must finish first: open its task if it has none yet. */
 export async function resumeForSync(
   options?: CindyMakeTaskOptions,
 ): Promise<CindyMakeMergeState | undefined> {
@@ -537,7 +494,6 @@ export async function resumeForSync(
   return controller.resumeForSync(options);
 }
 
-/** Sync's Abandon: stop the conflict task and discard the candidate; nothing is adopted. */
 export async function abandonForSync(
   operationId: string,
 ): Promise<CindyMakeMergeState | undefined> {
@@ -545,7 +501,6 @@ export async function abandonForSync(
   return controller.abandon(operationId);
 }
 
-/** Only Main passes verified task facts here; renderer requests go through history admission. */
 export async function integrateMakeHistory(
   plan: MakeFeatureMergePlan,
   options?: CindyMakeTaskOptions,
@@ -560,7 +515,6 @@ export function assertUpstreamMergeTaskWritable(sessionId: string): void {
     throwIpcError('PRECONDITION_FAILED', 'Upstream merge is being applied');
 }
 
-/** Update the personal baseline before its task branch is created. */
 export async function syncSourceBeforeCindyMakeTask(
   signal: AbortSignal,
   options?: CindyMakeTaskOptions,
@@ -574,7 +528,6 @@ export async function syncSourceBeforeCindyMakeTask(
   if (result.hasWorkspace || result.cleanupPending) throw mergeError('cancelFailed');
 }
 
-/** Optional build preflight: expose source sync as one build step and keep its errors localizable. */
 export async function syncSourceBeforeCindyMakeBuild(
   signal: AbortSignal,
   publish: (state: CindyMakePersonalBuildState) => Promise<void>,
@@ -592,7 +545,6 @@ export async function syncSourceBeforeCindyMakeBuild(
   }
 }
 
-/** Wait without holding a Git or task route lock: the resolution task needs both to finish. */
 export async function waitForMakeHistoryMerge(
   state: CindyMakeMergeState | undefined,
   signal: AbortSignal,
@@ -624,8 +576,6 @@ export async function waitForMakeHistoryMerge(
       void writes.catch(() => {});
     });
   } catch (error) {
-    // A queued progress update can observe the aborted build and reject too.
-    // Drain it without hiding a failure to clean up that cancellation.
     await writes.catch(() => undefined);
     if ((error as { code?: string })?.code === 'cancelFailed')
       throw personalBuildError('cleanupFailed');

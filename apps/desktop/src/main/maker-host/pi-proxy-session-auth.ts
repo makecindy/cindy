@@ -1,12 +1,3 @@
-/**
- * Per-session authentication for Pi requests entering the shared loopback
- * Anthropic compatibility proxy.
- *
- * A business session id is routing metadata, not a credential. Pi receives a
- * separate random token through its child-process environment; only the exact
- * active `(sessionId, token)` pair may select host-managed provider secrets.
- */
-
 import { timingSafeEqual } from 'node:crypto';
 import type { NativeSubscriptionAccount } from '@cindy/maker-core';
 import { captureHostedSessionModelAccess } from './session-provider-store.js';
@@ -73,7 +64,6 @@ export function authenticatePiProxySession(sessionId: string, candidate: string 
   return findPiProxySession(sessionId, candidate) !== null;
 }
 
-/** Lifetime of the exact authenticated runtime, including separately scoped children. */
 export function getPiProxySessionSignal(sessionId: string, candidate: string | null): AbortSignal | null {
   return findPiProxySession(sessionId, candidate)?.controller.signal ?? null;
 }
@@ -84,10 +74,6 @@ export function getPiProxySubscriptionAccount(sessionId: string, candidate: stri
   return account;
 }
 
-/**
- * Host-resolved provider bound to the authenticated Pi process. Callers must
- * authenticate the same session immediately before reading this value.
- */
 export function getPiProxySessionProvider(
   sessionId: string,
   candidate: string | null,
@@ -102,12 +88,10 @@ export function isPiProxySubagentRoute(
   return findPiProxySession(sessionId, candidate)?.scope === 'subagent-route';
 }
 
-/** Retain the exact hosted grant until the token closes, even if it was revoked or replaced first. */
 export function getPiProxyHostedModelAccess(sessionId: string, candidate: string | null) {
   return findPiProxySession(sessionId, candidate)?.hostedModelAccess;
 }
 
-/** Test isolation only. */
 export function resetPiProxySessionsForTest(): void {
   for (const registrations of activeSessions.values()) {
     for (const registration of registrations.values()) registration.controller.abort();

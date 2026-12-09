@@ -1,9 +1,4 @@
 // @vitest-environment jsdom
-/**
- * PR #9997: real guide navigation must stay parked until a new connection is usable;
- * a delayed balance must survive stepping away. Step-selection tests cannot cover effects.
- * Minimal failures: Cindy AI already connected; balance resolves on the finish step. Tier: unit. Standalone Vitest duration: 2.42s (403ms tests).
- */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -94,7 +89,6 @@ it.each([false, true])('retains a delayed balance result across steps (rejected=
   if (!reject) expect(screen.getByText(/3\.00/)).toBeTruthy();
 });
 
-// Last round covered only fixed IDs. A preset produces a user-named connection, not preset.id.
 it.each(['preset', 'generic'])('returns after a renamed connection from the %s entry becomes usable', async (entry) => {
   mock.preset = true;
   mock.balance.mockResolvedValue(null);
@@ -116,7 +110,6 @@ it('forgets the previous connection wait after a manual return', async () => {
   fireEvent.click(screen.getByRole('button', { name: /OpenAI/ }));
   fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.resume.back' }));
   expect(getFirstRunGuideState().parked).toBe(false);
-  // A later navigation uses the generic park path, without starting a new connection.
   act(() => parkFirstRunGuide());
   mock.providers = mock.providers.map((p) => p.id === 'openai' ? { ...p, connected: true } : p);
   view.rerender(<MemoryRouter><FirstRunGuide /></MemoryRouter>);
@@ -124,7 +117,6 @@ it('forgets the previous connection wait after a manual return', async () => {
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-// PR #9997 OAuth: connected credentials can arrive before the dialog's model-selection step ends.
 function ConnectionDialogProbe({ callbacks }: { callbacks: { complete?: () => void; cancel?: () => void } }) {
   const handoff = useFirstRunGuideConnectionDialog();
   callbacks.complete = handoff.complete;
@@ -145,7 +137,7 @@ it.each(['complete', 'cancel', 'unmount'] as const)('does not cover an unfinishe
   expect(screen.queryByRole('dialog')).toBeNull();
   if (outcome === 'unmount') {
     view.rerender(<MemoryRouter><FirstRunGuide /></MemoryRouter>);
-    act(() => callbacks.complete?.()); // Late completion from an unmounted dialog is ignored.
+    act(() => callbacks.complete?.());
   } else act(() => callbacks[outcome]?.());
   expect(getFirstRunGuideState().parked).toBe(outcome !== 'complete');
 });
@@ -191,12 +183,10 @@ it('does not auto-resume the guide over Settings when Migration Assistant starts
   });
   render(<MemoryRouter><FirstRunGuide /></MemoryRouter>);
   await act(async () => {});
-  // Clicking the recommended source opens Migration Assistant directly with autoPreview.
   fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.migration.startFrom' }));
   expect(getFirstRunGuideState().parked).toBe(true);
   expect(getSetupMigrationState()).toMatchObject({ open: true, initialDeviceId: 'dev-old', autoPreview: true });
 
-  // Closing Migration Assistant after starting the checklist walkthrough must NOT re-open the guide.
   act(() => {
     startSetupMigrationWalkthrough(['provider-sign-in:anthropic']);
     closeSetupMigration();
@@ -358,24 +348,20 @@ it('shows scrollable recent active tasks default unchecked, opens ready imported
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.intro.start' })); });
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.next' })); });
 
-  // All 12 recent tasks render in the scrollable recent tab and start unchecked.
   const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
   expect(boxes).toHaveLength(12);
   expect(boxes.every((box) => !box.checked)).toBe(true);
 
-  // Clicking a specific companion row deep-links straight to its import preview.
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Atlas/ })); });
   expect(screen.getByTestId('location-probe').textContent).toBe('/bots/roster?import=1&source=openclaw%3Amain');
   expect(getFirstRunGuideState().parked).toBe(true);
 
-  // Importing a buddy notifies the guide; resuming shows the buddy imported confirmation.
   await act(async () => {
     notifyFirstRunGuideCompanionImported('Atlas');
     fireEvent.click(screen.getByRole('button', { name: 'firstRunGuide.resume.back' }));
   });
   expect(screen.getByText('firstRunGuide.import.buddyImported')).toBeTruthy();
 
-  // Check one recent task, start import, and verify Finish step offers direct-open + blank session CTA.
   fireEvent.click(screen.getAllByRole('checkbox')[0]!);
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: 'settings.sessionImport.importCount' }));

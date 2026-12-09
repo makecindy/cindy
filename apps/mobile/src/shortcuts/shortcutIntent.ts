@@ -59,10 +59,6 @@ function parseDestination(value: unknown): ShortcutDestination {
   return 'pending-tasks';
 }
 
-/**
- * Validates an untrusted native `CindyShortcuts` foreground action payload.
- * Returns null if the action kind or required identifiers are malformed.
- */
 export function parseNativeForegroundAction(
   raw: Record<string, unknown> | null | undefined,
 ): ShortcutForegroundAction | null {
@@ -136,10 +132,6 @@ function supportedShortcutSchemes(): Set<string> {
   ]);
 }
 
-/**
- * Recognizes `<scheme>://shortcut/<action>?...` or `/shortcut/<action>?...`
- * emitted by iOS 18+ Action Button / Control Center / Lock Screen Controls and URL-scheme launchers.
- */
 export function parseShortcutDeepLink(rawPath: string): ShortcutForegroundAction | null {
   if (!rawPath || typeof rawPath !== 'string') return null;
   const schemeMatch = /^([a-zA-Z][\w+.-]*):\/\//.exec(rawPath);
@@ -165,7 +157,6 @@ export function parseShortcutDeepLink(rawPath: string): ShortcutForegroundAction
     try {
       params.set(decodeURIComponent(rawKey), decodeURIComponent(rawVal));
     } catch {
-      // Ignore malformed query pairs rather than forwarding corrupted bytes.
     }
   }
 
@@ -219,23 +210,17 @@ function emitActionChange(): void {
     try {
       listener();
     } catch {
-      // Isolate subscriber errors.
     }
   }
 }
 
 export function enqueueShortcutForegroundAction(action: ShortcutForegroundAction): boolean {
   if (!rememberActionId(action.id)) return false;
-  // Keep the most recent foreground shortcut intent if multiple arrive before mount.
   pendingActions.splice(0, pendingActions.length, action);
   emitActionChange();
   return true;
 }
 
-/**
- * Intercepts `<scheme>://shortcut/...` in `app/+native-intent.ts`.
- * Returns true for any `/shortcut` path (even malformed ones) so expo-router never lands on 404.
- */
 export function receiveShortcutDeepLink(rawPath: string): boolean {
   if (!isShortcutDeepLinkPath(rawPath)) return false;
   const parsed = parseShortcutDeepLink(rawPath);
@@ -260,14 +245,11 @@ export function subscribePendingShortcutAction(listener: () => void): () => void
   };
 }
 
-// MARK: - One-Shot Auto-Voice Arming for `sessions/new`
-
 function emitAutoVoiceChange(): void {
   for (const listener of autoVoiceListeners) {
     try {
       listener();
     } catch {
-      // Isolate subscriber errors.
     }
   }
 }
@@ -326,7 +308,6 @@ export function subscribeShortcutAutoVoice(listener: () => void): () => void {
   };
 }
 
-/** Test-only reset for deterministic Vitest runs. */
 export function resetShortcutIntentStateForTests(): void {
   seenActionIds.clear();
   pendingActions.length = 0;

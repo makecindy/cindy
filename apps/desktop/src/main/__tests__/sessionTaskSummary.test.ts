@@ -1,9 +1,3 @@
-/**
- * sessionTaskSummary.logic 单测 —— 覆盖摘要管线的可测纯逻辑(PR #127 review 必改:
- * main 摘要管线缺回归测试)。运行时副作用(DB / oneShot / broadcast)留在
- * sessionTaskSummary.ts;这里锁住档位选择 / sanitize 截断 / 定时识别 / 素材判定 /
- * 内容抽取这些后续最容易被改坏、而 typecheck·db-validate 覆盖不到的判定。
- */
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
@@ -30,7 +24,7 @@ import {
 } from '../sessionTaskSummary.logic';
 
 describe('pickTier — 距今时间为主轴的档位选择', () => {
-  const recent = 60 * 60 * 1000; // 1h，属 <24h 近期
+  const recent = 60 * 60 * 1000;
 
   it('距今 ≥3 天 → stale,且优先级高于消息数/定时', () => {
     expect(pickTier({ inactiveMs: STALE_SHORT_MS, messageCount: 9999, isScheduled: true })).toBe(
@@ -261,9 +255,6 @@ describe('turn-done list preview refresh', () => {
     );
   });
 
-  // Message rewrite preview behavior is exercised through the production DB
-  // entry in localDb/ipc/__tests__/assistantFinalRetraction.test.ts.
-
 });
 
 describe('sanitize — 去噪 + 句界截断', () => {
@@ -274,7 +265,6 @@ describe('sanitize — 去噪 + 句界截断', () => {
   });
 
   it('超长 → 截到上限内最后一个句末标点(≥3/4 上限)', () => {
-    // maxChars=26, minKeep=19;句号落在 index 19(达 minKeep)→ 保留到句号
     const text = 'a'.repeat(19) + '。' + 'b'.repeat(20);
     expect(sanitize(text, SUMMARY_MAX_CHARS)).toBe('a'.repeat(19) + '。');
   });
@@ -285,7 +275,6 @@ describe('sanitize — 去噪 + 句界截断', () => {
   });
 
   it('上限内无可用边界(标点太靠前)→ 硬截到上限(原样保留前 N 字,不把早标点当截断点)', () => {
-    // 句号在 index 10 < minKeep(19):不作为句界截断点 → 直接硬截前 26 字(含那个早句号)
     const text = 'a'.repeat(10) + '。' + 'a'.repeat(30);
     const out = sanitize(text, SUMMARY_MAX_CHARS);
     expect(out).toBe(text.slice(0, SUMMARY_MAX_CHARS));

@@ -1,12 +1,15 @@
-import type { ReactNode, Ref } from 'react';
+import { useId, type MouseEventHandler, type ReactNode, type Ref } from 'react';
+import { Star } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Tip } from '@/components/ui/tooltip';
+import { Switch } from '@/components/ui/switch';
+import { cn } from '@/lib/utils';
 import type { PluginMarketItem } from '../../../shared/pluginMarket';
 import { GhostPluginIcon } from './GhostPluginIcon';
 import { PluginPublisherBadge } from './PluginPublisherBadge';
-import { PluginAuthorUsageSection } from './PluginSharedUsage';
 import type { PluginPresentationOrigin } from './lib/pluginMarketPresentation';
+import { usePluginRatingStatistics } from './lib/usePluginReviews';
 import './plugin-detail-layout.css';
 
 type VersionLabel = 'current' | 'installed' | 'listed';
@@ -25,9 +28,10 @@ export interface PluginDetailHeroProps {
   version?: string | null;
   versionLabel?: VersionLabel;
   marketItem?: PluginMarketItem | null;
-  showAuthorUsage?: boolean;
+  onReviews?: MouseEventHandler<HTMLButtonElement>;
   origin?: PluginPresentationOrigin;
   publisherKind?: PluginMarketItem['publisherKind'];
+  organizationAdopted?: boolean;
   installationPending?: boolean;
   iconContainerRef?: Ref<HTMLSpanElement>;
   iconDataUrl?: string;
@@ -36,8 +40,8 @@ export interface PluginDetailHeroProps {
   onIconLoadError?: () => void;
   actions?: ReactNode;
   enableControl?: ReactNode;
+  renderAfterIdentity?: (facts: ReactNode) => ReactNode;
   fallbackFacts?: { permissionCount?: number; toolCount?: number; source?: string };
-  /** Counts for plugins without a market item (team shared plugins); a market item's counts win. */
   usage?: { downloadCount?: string; usageCount?: string };
 }
 
@@ -49,9 +53,10 @@ export function PluginDetailHero({
   version,
   versionLabel = 'current',
   marketItem,
-  showAuthorUsage,
+  onReviews,
   origin,
   publisherKind,
+  organizationAdopted,
   installationPending,
   iconContainerRef,
   iconDataUrl,
@@ -60,12 +65,14 @@ export function PluginDetailHero({
   onIconLoadError,
   actions,
   enableControl,
+  renderAfterIdentity,
   fallbackFacts,
   usage,
 }: PluginDetailHeroProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
   const sharedMarketItem = marketItem?.sourceType === 'server' && marketItem.scope !== 'personal' ? marketItem : undefined;
+  const rating = usePluginRatingStatistics(sharedMarketItem ?? null);
   const downloadCount = sharedMarketItem?.downloadStatistics?.requestCount ?? (sharedMarketItem ? undefined : usage?.downloadCount);
   const weeklyUsage = sharedMarketItem?.usageStatistics?.usageCountLast7Days;
   const usageCount = weeklyUsage ?? sharedMarketItem?.usageStatistics?.usageCount ?? (sharedMarketItem ? undefined : usage?.usageCount);
@@ -75,7 +82,7 @@ export function PluginDetailHero({
     ? status ?? t('settings.ghosts.contribution.listedVersion')
     : [visibleAuthor, status].filter(Boolean).join(' · ');
   const compactCount = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 });
-  const facts: { title: string; value: string; fullValue?: string; explanation?: string }[] = [];
+  const facts: { title: string; value: string; fullValue?: string; explanation?: string; action?: ReactNode }[] = [];
   if (downloadCount !== undefined) {
     const count = BigInt(downloadCount);
     facts.push({
@@ -118,6 +125,42 @@ export function PluginDetailHero({
     ];
     facts.push(...supplements.slice(0, 3 - facts.length));
   }
+  if (rating?.average != null && rating.count > 0 && onReviews) {
+    const score = { value: rating.average.toFixed(1), count: rating.count };
+    const value = `${score.value} (${score.count.toLocaleString(locale)})`;
+    facts.splice(downloadCount === undefined ? 0 : 1, 0, {
+      title: t('settings.ghosts.reviews.rating'),
+      value,
+      action: (
+        <button type="button" onClick={onReviews} aria-label={t('settings.ghosts.reviews.score', score)}
+          style={WINDOW_NO_DRAG_STYLE}
+          className="inline-flex flex-wrap items-center justify-center gap-x-1 rounded-full px-1 align-top text-[var(--text-secondary)] after:absolute after:inset-0 hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
+          <Star size={13} aria-hidden="true" />{value}
+        </button>
+      ),
+    });
+  }
+  const factRows = facts.length >= 2 ? (
+    <dl className="plugin-detail-hero-facts" aria-busy={installationPending || undefined}>
+      {facts.map(({ title, value, fullValue, explanation, action }) => {
+        const cell = (
+          <div key={title} className={`plugin-detail-hero-fact${action ? ' relative' : ''}`} tabIndex={explanation ? 0 : undefined}
+            aria-label={fullValue} aria-description={explanation} role={explanation ? 'group' : undefined}>
+            <dt className="text-12 leading-[1.5] text-[var(--text-tertiary)]">{title}</dt>
+            <dd className="text-15 font-medium leading-[1.467] tabular-nums text-[var(--text-primary)]">
+              {action ?? value}
+            </dd>
+          </div>
+        );
+        return explanation ? <Tip key={title} text={explanation}>{cell}</Tip> : cell;
+      })}
+    </dl>
+  ) : null;
+  const detailFacts = (
+    <>
+      {factRows}
+    </>
+  );
   return (
     <div className="plugin-detail-hero-container">
       <div data-v5-detail-header className="plugin-detail-identity">
@@ -136,7 +179,7 @@ export function PluginDetailHero({
               {identityLabel ? (
                 <span className="min-w-0 text-15 leading-[1.467] text-[var(--text-secondary)] [overflow-wrap:anywhere]">{identityLabel}</span>
               ) : null}
-              <PluginPublisherBadge origin={origin} kind={publisherKind} />
+              <PluginPublisherBadge origin={origin} kind={publisherKind} organizationAdopted={organizationAdopted} />
             </div>
           </div>
           <div className="plugin-detail-identity-controls" style={WINDOW_NO_DRAG_STYLE}>
@@ -145,21 +188,28 @@ export function PluginDetailHero({
           </div>
         </div>
       </div>
-      {facts.length >= 2 ? (
-        <dl className="plugin-detail-hero-facts" aria-busy={installationPending || undefined}>
-          {facts.map(({ title, value, fullValue, explanation }) => {
-            const cell = (
-              <div key={title} className="plugin-detail-hero-fact" tabIndex={explanation ? 0 : undefined}
-                aria-label={fullValue} aria-description={explanation} role={explanation ? 'group' : undefined}>
-                <dt className="text-12 leading-[1.5] text-[var(--text-tertiary)]">{title}</dt>
-                <dd className="text-15 font-medium leading-[1.467] tabular-nums text-[var(--text-primary)]">{value}</dd>
-              </div>
-            );
-            return explanation ? <Tip key={title} text={explanation}>{cell}</Tip> : cell;
-          })}
-        </dl>
-      ) : null}
-      {showAuthorUsage && sharedMarketItem ? <PluginAuthorUsageSection pluginId={sharedMarketItem.pluginId} /> : null}
+      {renderAfterIdentity ? renderAfterIdentity(detailFacts) : detailFacts}
     </div>
   );
+}
+
+export function PluginDetailEnableControl({ name, enabled, disabled, onToggle }: {
+  name: string;
+  enabled: boolean;
+  disabled?: boolean;
+  onToggle: (enabled: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const id = useId();
+  return <label htmlFor={id} className={cn(
+    'flex items-center gap-2 rounded-full py-1 pl-2 transition-colors duration-[var(--motion-fast)]',
+    'hover:bg-[var(--surface-hover-soft)]',
+    disabled ? 'cursor-not-allowed' : 'cursor-pointer',
+  )}>
+    <span className={cn('min-w-0 text-13 text-[var(--text-secondary)] [overflow-wrap:anywhere]', disabled && 'opacity-60')}>
+      {t(enabled ? 'settings.ghosts.detail.enabledLabel' : 'settings.ghosts.detail.disabledLabel')}
+    </span>
+    <Switch id={id} checked={enabled} disabled={disabled} onCheckedChange={onToggle}
+      aria-label={t('settings.ghosts.enableAria', { name })} />
+  </label>;
 }

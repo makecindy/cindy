@@ -1,16 +1,3 @@
-/**
- * startupDiagnostics.test.ts
- * ---------------------------------------------------------------------------
- * 覆盖 issue #758 退出尸检核心 RunMarkerStore 的状态机与分析分类:
- *   - begin / heartbeat / markShutdownBegin / markDisposed / markExited 落盘语义
- *   - analyzePreviousRuns 对 exited / shutdown-begin / running / 活进程 / 损坏
- *     标记的分类与清理
- *   - scanCrashDumps 的递归扫描、时间窗过滤与排序
- *   - issue #11838:标记的 startedAt 取进程启动时刻,退出报告与弹窗详情读出存活下界
- *
- * 全部走 os.tmpdir 下的临时目录，启动入口测试用 Electron stub 提供隔离路径。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,7 +24,6 @@ vi.mock('../logger', () => ({
   }),
 }));
 
-// 弹窗详情只依赖标记字段;日志采集与 IPC 校验与本次计时无关,挡掉它们的依赖链。
 vi.mock('../log-upload/collectRuntime', () => ({ collectLogsFromDisk: vi.fn() }));
 vi.mock('../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 
@@ -80,6 +66,9 @@ function makeStore(
     now?: () => Date;
     bootTimeMs?: number | null;
     processStartedAtMs?: () => number | null;
+    sleepSync?: (ms: number) => void;
+    platform?: NodeJS.Platform;
+    warn?: (msg: string, err?: unknown) => void;
   } = {},
 ) {
   const now = opts.now ?? (() => new Date());
@@ -88,11 +77,12 @@ function makeStore(
     pid: opts.pid ?? 111,
     version: '0.0.2',
     now,
-    // 进程启动时刻默认与 now 一致(=进程刚起就写标记);慢启动场景由用例显式注入。
     processStartedAtMs: opts.processStartedAtMs ?? (() => now().getTime()),
     isPidAlive: (pid) => (opts.alivePids ?? []).includes(pid),
     bootTimeMs: () => opts.bootTimeMs ?? null,
-    warn: () => {},
+    sleepSync: opts.sleepSync ?? (() => {}),
+    platform: opts.platform,
+    warn: opts.warn ?? (() => {}),
   });
 }
 
@@ -124,12 +114,29 @@ describe('RunMarkerStore state machine', () => {
     expect(m.state).toBe('running');
   });
 
+  it('heartbeatAsync() writes heartbeatAt asynchronously and never overwrites a concurrent shutdown marker', async () => {
+    let t = new Date('2026-07-07T12:00:00.000Z');
+    const store = makeStore({ pid: 43, now: () => t });
+    store.begin();
+
+    t = new Date('2026-07-07T12:00:30.000Z');
+    await store.heartbeatAsync();
+    expect(readMarker(43).heartbeatAt).toBe('2026-07-07T12:00:30.000Z');
+
+    t = new Date('2026-07-07T12:01:00.000Z');
+    const inflight = store.heartbeatAsync();
+    store.markShutdownBegin('before-quit');
+    await inflight;
+    expect(readMarker(43).state).toBe('shutdown-begin');
+    expect(readMarker(43).shutdownReason).toBe('before-quit');
+  });
+
   it('markShutdownBegin records first reason only; markDisposed + markExited finalize', () => {
     const store = makeStore({ pid: 42 });
     store.begin();
 
     store.markShutdownBegin('before-quit');
-    store.markShutdownBegin('uncaughtException'); // 后到的 reason 不覆盖
+    store.markShutdownBegin('uncaughtException');
     expect(readMarker(42).state).toBe('shutdown-begin');
     expect(readMarker(42).shutdownReason).toBe('before-quit');
 
@@ -150,6 +157,225 @@ describe('RunMarkerStore state machine', () => {
     store.markExited(0);
     expect(readMarker(42).state).toBe('exited');
   });
+
+  it('persist() calls fsyncSync before closeSync and renameSync, leaving no .tmp behind (win32)', () => {
+    const order: string[] = [];
+    const origOpen = fs.openSync;
+    const origFsync = fs.fsyncSync;
+    const origClose = fs.closeSync;
+    const origRename = fs.renameSync;
+    let openedFd: number | null = null;
+    try {
+      vi.spyOn(fs, 'openSync').mockImplementation((...args) => {
+        const fd = origOpen(...args);
+        openedFd = fd;
+        order.push('open');
+        return fd;
+      });
+      vi.spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
+        expect(fd).toBe(openedFd);
+        order.push('fsync');
+        return origFsync(fd);
+      });
+      vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+        if (fd === openedFd) order.push('close');
+        return origClose(fd);
+      });
+      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        order.push('rename');
+        return origRename(from, to);
+      });
+
+      const store = makeStore({ pid: 42, platform: 'win32' });
+      store.begin();
+
+      expect(order).toEqual(['open', 'fsync', 'close', 'rename']);
+      expect(readMarker(42).state).toBe('running');
+      expect(fs.readdirSync(tmpDir)).toEqual(['run-42.json']);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('persist() fsyncs the marker parent directory after rename on POSIX and closes dirFd even if dir fsync fails', () => {
+    const order: string[] = [];
+    const warnings: string[] = [];
+    const FAKE_DIR_FD = 999_001;
+    const origOpen = fs.openSync;
+    const origFsync = fs.fsyncSync;
+    const origClose = fs.closeSync;
+    const origRename = fs.renameSync;
+    let tmpFd: number | null = null;
+    try {
+      vi.spyOn(fs, 'openSync').mockImplementation((target, flags, ...rest) => {
+        if (target === tmpDir && flags === 'r') {
+          order.push('open-dir');
+          return FAKE_DIR_FD;
+        }
+        const fd = origOpen(target, flags, ...(rest as []));
+        tmpFd = fd;
+        order.push('open-tmp');
+        return fd;
+      });
+      vi.spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
+        if (fd === FAKE_DIR_FD) {
+          order.push('fsync-dir');
+          throw Object.assign(new Error('EINVAL dir fsync'), { code: 'EINVAL' });
+        }
+        expect(fd).toBe(tmpFd);
+        order.push('fsync-tmp');
+        return origFsync(fd);
+      });
+      vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+        if (fd === FAKE_DIR_FD) {
+          order.push('close-dir');
+          return;
+        }
+        if (fd === tmpFd) order.push('close-tmp');
+        return origClose(fd);
+      });
+      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        order.push('rename');
+        return origRename(from, to);
+      });
+
+      const store = makeStore({ pid: 45, platform: 'darwin', warn: (msg) => warnings.push(msg) });
+      store.begin();
+
+      expect(order).toEqual([
+        'open-tmp',
+        'fsync-tmp',
+        'close-tmp',
+        'rename',
+        'open-dir',
+        'fsync-dir',
+        'close-dir',
+      ]);
+      expect(readMarker(45).state).toBe('running');
+      expect(fs.readdirSync(tmpDir)).toEqual(['run-45.json']);
+      expect(warnings).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('heartbeatAsync() syncs tmp handle before rename and aborts cleanly on fatal sync EIO without overwriting marker', async () => {
+    let t = new Date('2026-07-07T12:00:00.000Z');
+    const warnings: string[] = [];
+    const store = makeStore({ pid: 46, now: () => t, platform: 'win32', warn: (msg) => warnings.push(msg) });
+    store.begin();
+
+    const order: string[] = [];
+    const origPromisesOpen = fs.promises.open;
+    const origRename = fs.renameSync;
+    try {
+      let failNextSync = false;
+      vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+        const fh = await origPromisesOpen(...args);
+        order.push('open-async');
+        const origSync = fh.sync.bind(fh);
+        const origClose = fh.close.bind(fh);
+        fh.sync = async () => {
+          order.push('sync-async');
+          if (failNextSync) {
+            throw Object.assign(new Error(`disk failure at ${tmpDir}`), { code: 'EIO', path: tmpDir });
+          }
+          return origSync();
+        };
+        fh.close = async () => {
+          order.push('close-async');
+          return origClose();
+        };
+        return fh;
+      });
+      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        order.push('rename');
+        return origRename(from, to);
+      });
+
+      t = new Date('2026-07-07T12:00:30.000Z');
+      await store.heartbeatAsync();
+      expect(order).toEqual(['open-async', 'sync-async', 'close-async', 'rename']);
+      const afterSuccess = readMarker(46);
+      expect(afterSuccess.heartbeatAt).toBe('2026-07-07T12:00:30.000Z');
+      expect(fs.readdirSync(tmpDir)).toEqual(['run-46.json']);
+
+      order.length = 0;
+      failNextSync = true;
+      t = new Date('2026-07-07T12:01:00.000Z');
+      await store.heartbeatAsync();
+
+      expect(order).toEqual(['open-async', 'sync-async', 'close-async']);
+      expect(readMarker(46)).toEqual(afterSuccess);
+      expect(fs.readdirSync(tmpDir)).toEqual(['run-46.json']);
+      expect(warnings).toEqual(['failed to persist run marker (code=EIO; will not repeat)']);
+      expect(warnings[0]).not.toContain(tmpDir);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each(['EINVAL', 'ENOTSUP', 'EROFS', 'EPERM'] as const)(
+    'persist() tolerates benign fsyncSync %s and still completes atomic rename',
+    (code) => {
+      const warnings: string[] = [];
+      try {
+        vi.spyOn(fs, 'fsyncSync').mockImplementation(() => {
+          throw Object.assign(new Error(`fsync ${code}`), { code });
+        });
+        const store = makeStore({ pid: 43, warn: (msg) => warnings.push(msg) });
+        store.begin();
+
+        expect(readMarker(43).state).toBe('running');
+        expect(fs.readdirSync(tmpDir)).toEqual(['run-43.json']);
+        expect(warnings).toEqual([]);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  it.each(['EIO', 'ENOSPC'] as const)(
+    'persist() aborts on fatal fsyncSync %s without overwriting valid marker, leaks no fd, and cleans .tmp',
+    (code) => {
+      let t = new Date('2026-07-07T12:00:00.000Z');
+      const warnings: string[] = [];
+      const store = makeStore({ pid: 44, now: () => t, warn: (msg) => warnings.push(msg) });
+      store.begin();
+      const before = readMarker(44);
+
+      const openedFds: number[] = [];
+      const closedFds: number[] = [];
+      const origOpen = fs.openSync;
+      const origClose = fs.closeSync;
+      try {
+        vi.spyOn(fs, 'openSync').mockImplementation((...args) => {
+          const fd = origOpen(...args);
+          openedFds.push(fd);
+          return fd;
+        });
+        vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+          closedFds.push(fd);
+          return origClose(fd);
+        });
+        vi.spyOn(fs, 'fsyncSync').mockImplementation(() => {
+          throw Object.assign(new Error(`disk failure at ${tmpDir}`), { code, path: tmpDir });
+        });
+
+        t = new Date('2026-07-07T12:01:00.000Z');
+        store.heartbeat();
+
+        expect(readMarker(44)).toEqual(before);
+        expect(fs.readdirSync(tmpDir)).toEqual(['run-44.json']);
+        expect(openedFds).toHaveLength(1);
+        expect(closedFds).toContain(openedFds[0]);
+        expect(warnings).toEqual([`failed to persist run marker (code=${code}; will not repeat)`]);
+        expect(warnings[0]).not.toContain(tmpDir);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
 });
 
 describe('analyzePreviousRuns classification', () => {
@@ -208,24 +434,170 @@ describe('analyzePreviousRuns classification', () => {
     expect(fs.existsSync(file)).toBe(true);
   });
 
-  it('corrupt marker → corrupt, file removed', () => {
+  it.each([
+    ['empty', Buffer.alloc(0), 'empty', 0],
+    ['null-bytes (NTFS power-loss zero-fill)', Buffer.alloc(128, 0), 'null-bytes', 128],
+    [
+      'invalid-json (truncated)',
+      Buffer.from('{"pid": 904, "secret": "TOP_SECRET_MARKER_LEAK"', 'utf8'),
+      'invalid-json',
+      47,
+    ],
+    [
+      'invalid-schema (missing pid/state)',
+      Buffer.from('{"secret":"TOP_SECRET_MARKER_LEAK"}', 'utf8'),
+      'invalid-schema',
+      35,
+    ],
+    [
+      'invalid-schema (invalid state enum)',
+      Buffer.from('{"pid":904,"state":"bogus"}', 'utf8'),
+      'invalid-schema',
+      27,
+    ],
+  ] as const)('corrupt marker (%s) → corrupt with reason=%s, file removed', (_label, content, expectedReason, expectedSize) => {
     const file = path.join(tmpDir, 'run-904.json');
-    fs.writeFileSync(file, '{"pid": 904, "state"'); // 崩溃瞬间写一半
+    fs.writeFileSync(file, content);
     const reports = makeStore().analyzePreviousRuns();
 
-    expect(reports[0].kind).toBe('corrupt');
+    expect(reports).toEqual([
+      {
+        kind: 'corrupt',
+        file,
+        corruptReason: expectedReason,
+        fileSizeBytes: expectedSize,
+      },
+    ]);
     expect(fs.existsSync(file)).toBe(false);
   });
 
+  it('ENOENT between readdir and readFile is silently skipped without warning or unlink', () => {
+    const file = writeMarker({ pid: 910, state: 'running' });
+    const warnings: string[] = [];
+    const sleeps: number[] = [];
+    const origReadFile = fs.readFileSync;
+    try {
+      vi.spyOn(fs, 'readFileSync').mockImplementation((target, ...rest) => {
+        if (target === file) {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        }
+        return origReadFile(target, ...(rest as []));
+      });
+      const reports = makeStore({
+        sleepSync: (ms) => sleeps.push(ms),
+        warn: (msg) => warnings.push(msg),
+      }).analyzePreviousRuns();
+
+      expect(reports).toEqual([]);
+      expect(sleeps).toEqual([]);
+      expect(warnings).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each(['EBUSY', 'EACCES', 'EPERM'] as const)(
+    'transient %s lock that clears on retry is classified normally',
+    (code) => {
+      const file = writeMarker({ pid: 911, state: 'running' });
+      const sleeps: number[] = [];
+      let attempts = 0;
+      const origReadFile = fs.readFileSync;
+      try {
+        vi.spyOn(fs, 'readFileSync').mockImplementation((target, ...rest) => {
+          if (target === file && attempts < 2) {
+            attempts += 1;
+            throw Object.assign(new Error(`locked ${code}`), { code });
+          }
+          return origReadFile(target, ...(rest as []));
+        });
+        const reports = makeStore({ sleepSync: (ms) => sleeps.push(ms) }).analyzePreviousRuns();
+
+        expect(reports).toHaveLength(1);
+        expect(reports[0].kind).toBe('abnormal');
+        expect(reports[0].marker?.pid).toBe(911);
+        expect(sleeps).toEqual([15, 15]);
+        expect(fs.existsSync(file)).toBe(false);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  it.each(['EBUSY', 'EACCES', 'EPERM'] as const)(
+    'persistent %s lock → unreadable with errno code, file kept untouched',
+    (code) => {
+      const file = writeMarker({ pid: 912, state: 'running' });
+      const sleeps: number[] = [];
+      const origReadFile = fs.readFileSync;
+      try {
+        vi.spyOn(fs, 'readFileSync').mockImplementation((target, ...rest) => {
+          if (target === file) {
+            throw Object.assign(new Error(`locked ${file}`), { code, path: file });
+          }
+          return origReadFile(target, ...(rest as []));
+        });
+        const reports = makeStore({ sleepSync: (ms) => sleeps.push(ms) }).analyzePreviousRuns();
+
+        expect(reports).toEqual([{ kind: 'unreadable', file, errorCode: code }]);
+        expect(sleeps).toEqual([15, 15]);
+        expect(fs.existsSync(file)).toBe(true);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  it('non-transient read error (EIO) does not retry and preserves the file as unreadable', () => {
+    const file = writeMarker({ pid: 913, state: 'running' });
+    const sleeps: number[] = [];
+    const origReadFile = fs.readFileSync;
+    try {
+      vi.spyOn(fs, 'readFileSync').mockImplementation((target, ...rest) => {
+        if (target === file) {
+          throw Object.assign(new Error('disk error'), { code: 'EIO' });
+        }
+        return origReadFile(target, ...(rest as []));
+      });
+      const reports = makeStore({ sleepSync: (ms) => sleeps.push(ms) }).analyzePreviousRuns();
+
+      expect(reports).toEqual([{ kind: 'unreadable', file, errorCode: 'EIO' }]);
+      expect(sleeps).toEqual([]);
+      expect(fs.existsSync(file)).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('cleans stale .tmp and .async.tmp left by dead pid while preserving live-pid and own-pid temp files', () => {
+    const deadTmp = path.join(tmpDir, 'run-920.json.920.tmp');
+    const deadAsyncTmp = path.join(tmpDir, 'run-920.json.920.async.tmp');
+    const aliveTmp = path.join(tmpDir, 'run-921.json.921.tmp');
+    const aliveAsyncTmp = path.join(tmpDir, 'run-921.json.921.async.tmp');
+    const ownTmp = path.join(tmpDir, 'run-111.json.111.tmp');
+    const ownAsyncTmp = path.join(tmpDir, 'run-111.json.111.async.tmp');
+    for (const f of [deadTmp, deadAsyncTmp, aliveTmp, aliveAsyncTmp, ownTmp, ownAsyncTmp]) {
+      fs.writeFileSync(f, '{"partial":');
+    }
+
+    const reports = makeStore({ pid: 111, alivePids: [921] }).analyzePreviousRuns();
+
+    expect(reports).toEqual([]);
+    expect(fs.existsSync(deadTmp)).toBe(false);
+    expect(fs.existsSync(deadAsyncTmp)).toBe(false);
+    expect(fs.existsSync(aliveTmp)).toBe(true);
+    expect(fs.existsSync(aliveAsyncTmp)).toBe(true);
+    expect(fs.existsSync(ownTmp)).toBe(true);
+    expect(fs.existsSync(ownAsyncTmp)).toBe(true);
+  });
+
   it('own-pid marker and non-marker files are skipped', () => {
-    writeMarker({ pid: 111, state: 'running' }); // 自己的 pid
+    writeMarker({ pid: 111, state: 'running' });
     fs.writeFileSync(path.join(tmpDir, 'other.txt'), 'x');
     const reports = makeStore({ pid: 111 }).analyzePreviousRuns();
     expect(reports).toEqual([]);
   });
 
-  // issue #10071:Windows 更新在 Modern Standby 里直接重启,冻结的进程收不到 session-end,
-  // 标记停在 running,下次启动误报「上次意外退出」。
   it('suspend → system rebooted while still asleep → ended-asleep, not abnormal', () => {
     let t = new Date('2026-11-11T01:01:04.000Z');
     const prev = makeStore({ pid: 930, now: () => t });
@@ -266,8 +638,6 @@ describe('analyzePreviousRuns classification', () => {
   });
 });
 
-// 实测 Windows 用户日志:10-14 写下的标记 pid 被别的进程复用,连续 9 天每次启动都报
-// 「another instance appears to be running」,误导「旧进程残留」的排查,真实退出结论也丢了。
 describe('resolveReusedPids', () => {
   const markerStartedAt = '2026-07-07T10:00:00.000Z';
   const startTimesOf = (entries: Array<[number, number]>) => async () => new Map(entries);
@@ -323,8 +693,6 @@ describe('resolveReusedPids', () => {
   });
 });
 
-// issue #11838:标记在 crashReporter 初始化之后才写,慢启动时进程已经跑了几十秒。
-// startedAt 若取写标记时刻,退出报告会把存活时长报成「~0s alive」。
 describe('exit-diagnosis 存活计时(issue #11838)', () => {
   const processStartedAtMs = Date.parse('2026-07-07T12:00:00.000Z');
   const markerWrittenAtMs = processStartedAtMs + 21_000;
@@ -345,12 +713,8 @@ describe('exit-diagnosis 存活计时(issue #11838)', () => {
 
   it.each([
     ['21 秒', 21_000],
-    // 21.8 秒的间隔只证明进程活了至少 21 个完整秒:存活下界必须向下取整,四舍五入会
-    // 报成 22 秒(维护者在 #11838 里明确要求向下取整)。
     ['21.8 秒(仍只报 21 秒)', 21_800],
   ])('重启读回「启动后第 %s 写标记、未等到首个周期心跳」的记录:主日志与弹窗详情都读出存活下界与心跳间隔', async (_label, gapMs) => {
-    // 上一实例:进程启动后才写标记,还没等到首个 30s 周期心跳就异常结束。
-    // 标记由生产写入口 RunMarkerStore.begin() 落盘,不是手写 JSON。
     const markerWrittenAtMs = processStartedAtMs + gapMs;
     const markerDir = path.join(tmpDir, 'diagnostics', 'run-markers');
     fs.mkdirSync(markerDir, { recursive: true });
@@ -369,8 +733,6 @@ describe('exit-diagnosis 存活计时(issue #11838)', () => {
     );
     error.mockClear();
     const exitListeners = new Set(process.listeners('exit'));
-    // 假计时器:initStartupDiagnostics() 会起 30s 心跳 interval,真跑会在用例结束后
-    // 继续写盘(afterEach 已删掉临时目录),下面 finally 清掉它。
     vi.useFakeTimers();
     try {
       // reset-modules: 模拟一次重启,重建幂等的诊断单例。
@@ -437,7 +799,6 @@ describe('startup crash dump diagnostics', () => {
       const dumpDir = path.join(tmpDir, 'Crashpad');
       const markerDir = path.join(tmpDir, 'diagnostics', 'run-markers');
       fs.mkdirSync(markerDir, { recursive: true });
-      // 损坏的旧标记会触发同一 dump 扫描入口，无需探测真实进程。
       fs.writeFileSync(path.join(markerDir, 'run-123.json'), '{');
 
       if (scenario === 'unreadable') {
@@ -491,6 +852,84 @@ describe('startup crash dump diagnostics', () => {
         }
         if (scenario === 'recent dump' || scenario === 'partial scan') {
           expect(warn).toHaveBeenCalledWith(expect.stringContaining(dumpFile));
+        }
+      } finally {
+        for (const listener of process.listeners('exit')) {
+          if (!exitListeners.has(listener)) process.off('exit', listener);
+        }
+        vi.clearAllTimers();
+        vi.useRealTimers();
+        getPath.mockReset();
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  it.each(['corrupt-with-secret', 'unreadable-ebusy'] as const)(
+    'logs sanitized reason/code without leaking path or content and gates abnormal handling (%s)',
+    async (scenario) => {
+      const dumpDir = path.join(tmpDir, 'Crashpad');
+      const markerDir = path.join(tmpDir, 'diagnostics', 'run-markers');
+      fs.mkdirSync(dumpDir, { recursive: true });
+      fs.mkdirSync(markerDir, { recursive: true });
+
+      const secret = 'TOP_SECRET_MARKER_LEAK_98765';
+      const markerName = `run-${process.pid + 1}.json`;
+      const targetFile = path.join(markerDir, markerName);
+      fs.writeFileSync(targetFile, `{"secret":"${secret}"`);
+
+      if (scenario === 'unreadable-ebusy') {
+        const origReadFile = fs.readFileSync;
+        vi.spyOn(fs, 'readFileSync').mockImplementation((target, ...rest) => {
+          if (target === targetFile) {
+            throw Object.assign(new Error(`EBUSY reading ${targetFile}`), {
+              code: 'EBUSY',
+              path: targetFile,
+            });
+          }
+          return origReadFile(target, ...(rest as []));
+        });
+        vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
+      }
+
+      const getPath = vi.mocked(app.getPath);
+      getPath.mockImplementation((name) => (name === 'crashDumps' ? dumpDir : tmpDir));
+      warn.mockClear();
+      const exitListeners = new Set(process.listeners('exit'));
+      vi.useFakeTimers();
+      try {
+        // reset-modules: 独立模拟启动入口以重建幂等的诊断单例。
+        vi.resetModules();
+        const { initStartupDiagnostics, getPreviousRunReports } = await import('../startup-diagnostics');
+        const { shouldBackfillForReportKind } = await import('../log-upload/crashTriggers');
+        initStartupDiagnostics();
+
+        const warnLines = warn.mock.calls.map((call) => call.map(String).join(' '));
+        const reports = getPreviousRunReports();
+        if (scenario === 'corrupt-with-secret') {
+          expect(reports).toMatchObject([{ kind: 'corrupt', corruptReason: 'invalid-json' }]);
+          expect(shouldBackfillForReportKind(reports[0].kind)).toBe(true);
+          expect(warnLines).toContainEqual(
+            expect.stringContaining(
+              `[exit-diagnosis] found corrupt run marker ${markerName} (reason=invalid-json, size=${Buffer.byteLength(`{"secret":"${secret}"`)})`,
+            ),
+          );
+          const markerWarn = warnLines.find((l) => l.includes(markerName))!;
+          expect(markerWarn).not.toContain(secret);
+          expect(markerWarn).not.toContain(tmpDir);
+          expect(warnLines).toContainEqual(expect.stringContaining('no crash dumps found'));
+          expect(fs.existsSync(targetFile)).toBe(false);
+        } else {
+          expect(reports).toMatchObject([{ kind: 'unreadable', errorCode: 'EBUSY' }]);
+          expect(shouldBackfillForReportKind(reports[0].kind)).toBe(false);
+          expect(warnLines).toContainEqual(
+            `[exit-diagnosis] unable to read run marker ${markerName} (code=EBUSY) — skipped without deleting`,
+          );
+          const markerWarn = warnLines.find((l) => l.includes(markerName))!;
+          expect(markerWarn).not.toContain(secret);
+          expect(markerWarn).not.toContain(tmpDir);
+          expect(warnLines).not.toContainEqual(expect.stringContaining('no crash dumps found'));
+          expect(fs.existsSync(targetFile)).toBe(true);
         }
       } finally {
         for (const listener of process.listeners('exit')) {

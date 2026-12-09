@@ -9,8 +9,6 @@ import {
 } from '../../../shared/ghost.js';
 import { validateGhostManifest as validateProtocolManifest } from '../../../../../../packages/plugin-protocol/src/manifest.js';
 
-// Generic plugin boundary: real handler/encryption, in-memory wire. Unit tier.
-// Covers plugin namespace, owner/revision and permission isolation.
 const cleanups: Array<() => void> = [];
 afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
@@ -47,12 +45,12 @@ function pair(automationHost?: ConstructorParameters<typeof PluginDeviceSync>[0]
       prepare: vi.fn(async () => {}),
       getIdentity: () => identity,
       getPeerPublicKey: (p: string) => pins.get(p) ?? null,
-      pinPeerPublicKey: async (p: string, k: string) => {
+      pinPeerPublicKey: vi.fn(async (p: string, k: string) => {
         if (pins.has(p) && pins.get(p) !== k) throw Error('pin');
         const fresh = !pins.has(p);
         pins.set(p, k);
         return fresh;
-      },
+      }),
     };
     const deliver = vi.fn(async (_ghost: InstalledGhost, msg: unknown, valid: () => boolean) => {
       if (!valid()) return false;
@@ -61,6 +59,7 @@ function pair(automationHost?: ConstructorParameters<typeof PluginDeviceSync>[0]
     });
     const other = { ...g, manifest: { ...manifest, id: 'other-sync' }, instanceKey: 'other-sync' } as InstalledGhost;
     const ghosts = [g, other];
+    const log = { warn: vi.fn() };
     const svc = new PluginDeviceSync({
       scope: () => scope,
       automationHost,
@@ -68,6 +67,7 @@ function pair(automationHost?: ConstructorParameters<typeof PluginDeviceSync>[0]
       getGhost: (key) => ghosts.find(ghost => ghost.instanceKey === key) ?? null,
       listGhosts: () => ghosts,
       deliver,
+      log,
     });
     const remoteBlocked = new Set<string>();
     const access: PluginSyncAccess = new PluginSyncAccess({
@@ -95,6 +95,7 @@ function pair(automationHost?: ConstructorParameters<typeof PluginDeviceSync>[0]
       remoteBlocked,
       keys,
       deliver,
+      log,
       addPlugin: (id: string) => ghosts.push({ ...g, manifest: { ...manifest, id }, instanceKey: id } as InstalledGhost),
       g,
       delivered,
@@ -258,8 +259,6 @@ it('expires in-flight work on stop even when the same install immediately restar
   expect(await a.svc.handle('example-sync', { op: 'status' })).toMatchObject({ online: true });
 });
 
-// PR #6569: the wire callback does not await receive. Sequential flush alone missed
-// same-peer overlap and revocation while the runtime was starting (unit tier).
 it('queues concurrent same-peer frames across plugins while key preparation is pending', async () => {
   const { a, b, frames, ready, flush } = pair();
   await ready();
@@ -332,31 +331,55 @@ it('reactivates under the new owner when account commit follows teardown', async
   expect(await b.svc.handle('example-sync', { op: 'status' })).toMatchObject({ online: true });
 });
 
-// The documented concurrency budget counts incoming and outgoing requests together.
-it.each([2, 32])('counts incoming requests toward the combined %i request budget', async count => {
+it.each([4, 32])('counts incoming requests toward the combined %i request budget', async count => {
   const { a, b, ready, flush, addPeer } = pair(); await ready();
   const c = addPeer('c'); c.addPlugin('budget-0');
   expect(await c.svc.handle('budget-0', { op: 'request', peer: 'b', data: {} })).toMatchObject({ errorCode: 'SYNC_CONNECTING' });
   await flush();
   const requests: Array<Promise<unknown>> = [];
-  for (let i = 0; i < count / 2; i++) {
+  for (let i = 0; i < count / 4; i++) {
     const id = `budget-${i}`; a.addPlugin(id); b.addPlugin(id);
-    for (let n = 0; n < 2; n++) requests.push(a.svc.handle(id, { op: 'request', peer: 'b', data: { n } }));
+    for (let n = 0; n < 4; n++) requests.push(a.svc.handle(id, { op: 'request', peer: 'b', data: { n } }));
   }
   await Promise.resolve(); await Promise.resolve(); await flush();
   expect(b.delivered).toHaveLength(count);
   const extra = c.svc.handle('budget-0', { op: 'request', peer: 'b', data: {} });
   await Promise.resolve(); await Promise.resolve(); await flush();
   expect(b.delivered).toHaveLength(count);
-  // Per-plugin limit with spare global slots, or global limit for a different plugin.
-  const outbound = b.svc.handle(count === 2 ? 'budget-0' : 'example-sync', { op: 'request', peer: 'a', data: {} });
+  const outbound = b.svc.handle(count === 4 ? 'budget-0' : 'example-sync', { op: 'request', peer: 'a', data: {} });
+  expect(await extra).toEqual({ ok: false, errorCode: 'SYNC_BUSY' });
   await vi.advanceTimersByTimeAsync(30001);
   expect(await outbound).toMatchObject({ errorCode: 'SYNC_BUSY' });
-  expect(await extra).toMatchObject({ errorCode: 'SYNC_RESULT_UNKNOWN' });
   expect(await Promise.all(requests)).toEqual(Array.from({ length: count }, () => ({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' })));
 });
 
-// Async boundary regressions (unit): real encrypted traffic and fake time.
+it('preserves plugin-defined data even when it contains a busy error', async () => {
+  const { a, b, ready, flush } = pair();
+  await ready();
+  const req = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: {} });
+  await vi.advanceTimersByTimeAsync(0);
+  await flush();
+  const data = { error: 'SYNC_BUSY' };
+  await b.svc.handle('example-sync', { op: 'reply', requestId: b.delivered[0].requestId, data });
+  await flush();
+  await expect(req).resolves.toEqual({ ok: true, data });
+});
+
+it('reports incoming sync failures by stage without logging exception text', async () => {
+  const { a, b, ready, flush } = pair();
+  await ready();
+  b.keys.prepare.mockRejectedValueOnce(new Error('private fixture detail'));
+  const req = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: {} });
+  await vi.advanceTimersByTimeAsync(0);
+  await flush();
+  expect(b.delivered).toHaveLength(0);
+  expect(b.log.warn.mock.calls).toEqual([['plugin-sync incoming frame dropped', {
+    peer: 'a', kind: 'data', stage: 'key_prepare', reason: 'failed',
+  }]]);
+  a.svc.reset();
+  await expect(req).resolves.toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
+});
+
 it('releases a timed-out startup so a later healthy plugin frame can proceed', async () => {
   const { a, b, frames, ready, flush } = pair(); await ready();
   let release!: () => void, entered!: () => void;
@@ -436,8 +459,6 @@ it('does not revive old inbound or outbound requests when peer access is restore
   a.svc.invalidatePeer('b'); expect(await fresh).toMatchObject({ errorCode: 'SYNC_RESULT_UNKNOWN' });
 });
 
-// Review #6569: earlier epoch tests missed admission during the mutation itself.
-// Real handler + wire (unit); the approved catalog remains visible while work is pending.
 it('denies new and queued frames for the entire plugin mutation, including rollback', async () => {
   const { a, b, frames, ready, flush } = pair(); await ready();
   let releaseKeys!: () => void, entered!: () => void;
@@ -455,7 +476,6 @@ it('denies new and queued frames for the entire plugin mutation, including rollb
   const queued = b.svc.receive(next.from, next.data);
   expect(await b.svc.handle('example-sync', { op: 'request', peer: 'a', data: {} }))
     .toMatchObject({ errorCode: 'SYNC_NOT_ALLOWED' });
-  // Rollback can leave the same approval; neither old nor during-mutation frames can run.
   nested(); releaseKeys(); await receiving; await queued;
   expect(b.delivered).toHaveLength(0);
   a.svc.reset(); a.svc.setActive(true); await Promise.all([stale, during]);
@@ -465,13 +485,11 @@ it('denies new and queued frames for the entire plugin mutation, including rollb
   a.svc.reset(); await fresh;
 });
 
-// Unit: actual admission controller + encrypted RPC; restore must work without control open.
-// Existing tests used a mutable boolean and missed both handshake and persistence windows.
 it('restores sync through a fresh authenticated challenge without restoring control access', async () => {
   const { a, b, ready, flush, frames } = pair(); await ready();
   b.blocked.add('a'); a.remoteBlocked.add('b'); a.access.invalidate('b');
   expect(await a.svc.handle('example-sync', { op: 'status' })).toMatchObject({ peers: [] });
-  await flush(); // B still denies access and must not acknowledge.
+  await flush();
   expect(a.access.allowed('b')).toBe(false);
   b.blocked.delete('a');
   await vi.advanceTimersByTimeAsync(30001);
@@ -479,7 +497,6 @@ it('restores sync through a fresh authenticated challenge without restoring cont
   const probe = frames.shift()!;
   b.access.receive(probe.from, probe.data);
   const ack = frames.shift()!;
-  // An old acknowledgement cannot cross another revoke/restore or come from another peer.
   a.access.invalidate('b'); a.access.receive('b', ack.data);
   expect(a.access.allowed('b')).toBe(false);
   await a.svc.handle('example-sync', { op: 'status' });
@@ -503,7 +520,7 @@ it('restores sync through a fresh authenticated challenge without restoring cont
 
 it('denies sync during revoke persistence and releases the temporary deny on failure', async () => {
   const { a, b, ready, flush, frames } = pair(); await ready();
-  const release = b.access.beginRevocation('a'); // Disk still reports allowed.
+  const release = b.access.beginRevocation('a');
   const secondRelease = b.access.beginRevocation('a'); release();
   expect(b.access.allowed('a')).toBe(false);
   const request = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: 'during-write' });
@@ -512,7 +529,7 @@ it('denies sync during revoke persistence and releases the temporary deny on fai
   a.remoteBlocked.add('b'); a.access.invalidate('b');
   await a.svc.handle('example-sync', { op: 'status' }); await flush();
   expect(a.access.allowed('b')).toBe(false); expect(frames).toHaveLength(0);
-  secondRelease(); // Failed write: only fresh frames can proceed.
+  secondRelease();
   expect(b.access.allowed('a')).toBe(true);
   a.svc.reset(); a.svc.setActive(true); await request;
   await vi.advanceTimersByTimeAsync(30001);
@@ -535,4 +552,86 @@ it('only a confirmed schedule-enabled sync plugin can request its own account ro
   expect(handle).toHaveBeenCalledWith(a.g, 'public/example-sync', { revision: 0, useThisDevice: true }, expect.any(Function));
   expect(await a.svc.handle('example-sync', { ...request, revision: -1 })).toMatchObject({ errorCode: 'INVALID_PARAMS' });
   expect(handle).toHaveBeenCalledTimes(1);
+});
+
+it('keeps automationHost polling isolated from bidirectional sync data traffic', async () => {
+  let resolveHost!: (value: unknown) => void;
+  const hostReq = vi.fn(() => new Promise(resolve => { resolveHost = resolve; }));
+  const { a, b, ready, flush } = pair(hostReq);
+  await ready();
+  b.g.manifest.agent = { schedule: true };
+  const hostPending = b.svc.handle('example-sync', { op: 'automationHost' });
+  const aToB = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: 'from-a' });
+  const bToA = b.svc.handle('example-sync', { op: 'request', peer: 'a', data: 'from-b' });
+  await Promise.resolve(); await Promise.resolve(); await flush();
+  expect(b.delivered.map(m => m.data)).toEqual(['from-a']);
+  expect(a.delivered.map(m => m.data)).toEqual(['from-b']);
+  await b.svc.handle('example-sync', { op: 'reply', requestId: b.delivered[0].requestId, data: 'ack-a' });
+  await a.svc.handle('example-sync', { op: 'reply', requestId: a.delivered[0].requestId, data: 'ack-b' });
+  await flush();
+  expect(await aToB).toEqual({ ok: true, data: 'ack-a' });
+  expect(await bToA).toEqual({ ok: true, data: 'ack-b' });
+  resolveHost({ ok: true, revision: 1, selected: true, isPrimary: false, localSchedule: 'none' });
+  expect(await hostPending).toMatchObject({ ok: true, revision: 1 });
+});
+
+it('surfaces SYNC_KEY_MISMATCH fast when a peer presents a different public key after TOFU pin', async () => {
+  const { a, b, ready, flush } = pair();
+  await ready();
+  const rotated = generateDeviceSyncIdentity();
+  await a.svc.receive('b', { version: 1, kind: 'key', publicKey: rotated.publicKey });
+  expect(await a.svc.handle('example-sync', { op: 'request', peer: 'b', data: 'hello' }))
+    .toMatchObject({ ok: false, errorCode: 'SYNC_KEY_MISMATCH' });
+  a.svc.invalidatePeer('b');
+  const req = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: 'after-reset' });
+  await Promise.resolve(); await Promise.resolve(); await flush();
+  expect(b.delivered.map(m => m.data)).toEqual(['after-reset']);
+  a.svc.reset();
+  expect(await req).toMatchObject({ errorCode: 'SYNC_RESULT_UNKNOWN' });
+});
+
+it.each(['reset', 'revoke', 'deadline'] as const)('ignores a late pin rejection after %s', async (end) => {
+  const { a, b, ready, flush } = pair();
+  await ready();
+  let rejectPin!: (error: Error) => void;
+  let started!: () => void;
+  const pinStarted = new Promise<void>(resolve => { started = resolve; });
+  a.keys.pinPeerPublicKey.mockImplementationOnce(() => new Promise((_, reject) => {
+    rejectPin = reject;
+    started();
+  }));
+  const stale = a.svc.receive('b', { version: 1, kind: 'key', publicKey: generateDeviceSyncIdentity().publicKey });
+  await pinStarted;
+  if (end === 'reset') { a.svc.reset(); a.svc.setActive(true); }
+  if (end === 'revoke') a.svc.invalidatePeer('b');
+  if (end === 'deadline') await vi.advanceTimersByTimeAsync(30001);
+  rejectPin(new Error('pin'));
+  await stale;
+  const req = a.svc.handle('example-sync', { op: 'request', peer: 'b', data: 'fresh' });
+  await vi.advanceTimersByTimeAsync(0);
+  await flush();
+  expect(b.delivered.map(m => m.data)).toEqual(['fresh']);
+  a.svc.reset();
+  await expect(req).resolves.toEqual({ ok: false, errorCode: 'SYNC_RESULT_UNKNOWN' });
+});
+
+it('does not let an old successful pin clear a mismatch reported after reset', async () => {
+  const { a, b, ready } = pair();
+  await ready();
+  let finishPin!: (isNew: boolean) => void;
+  let started!: () => void;
+  const pinStarted = new Promise<void>(resolve => { started = resolve; });
+  a.keys.pinPeerPublicKey.mockImplementationOnce(() => new Promise(resolve => {
+    finishPin = resolve;
+    started();
+  }));
+  const stale = a.svc.receive('b', { version: 1, kind: 'key', publicKey: b.keys.getIdentity().publicKey });
+  await pinStarted;
+  a.svc.reset();
+  a.svc.setActive(true);
+  await a.svc.receive('b', { version: 1, kind: 'key', publicKey: generateDeviceSyncIdentity().publicKey });
+  finishPin(false);
+  await stale;
+  await expect(a.svc.handle('example-sync', { op: 'request', peer: 'b', data: {} }))
+    .resolves.toEqual({ ok: false, errorCode: 'SYNC_KEY_MISMATCH' });
 });

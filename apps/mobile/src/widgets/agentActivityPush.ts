@@ -25,12 +25,10 @@ export interface ActivityPushRegistration {
   activityId: string | null;
   dismissed: boolean;
   supportsInputPushToken: boolean;
-  /** Local observation only; never added to the registration wire payload. */
   isStale?: boolean;
   confirmedAt?: number | null;
   staleAt?: number | null;
 }
-/** In-memory continuity owned by the bridge, never persisted or sent. */
 export interface ActivityRecoveryState {
   failure?: { enabled: boolean; until: number; delay: number };
   pendingRefreshActivity?: string | null;
@@ -54,13 +52,10 @@ export const agentActivityNative =
     ? requireOptionalNativeModule<AgentActivityNative>("CindyAgentActivity")
     : null;
 const path = "/api/device-link/live-activity";
-// Long enough for a recovery request to come back as an update or an end.
 const EXPIRED_GRACE_MS = 20_000;
 let generation = 0;
 const requests = new Set<Promise<void>>();
 
-// Fixed credentials, no auth callbacks: logout can await in-flight registration
-// before DELETE without recursively awaiting its own auth termination.
 function sendRegistration(
   baseUrl: string,
   token: string,
@@ -105,7 +100,6 @@ export function activityAccountScope(accountId: string): string {
   ]);
 }
 
-/** Dedicated ActivityKit registration; never reads ordinary push permissions/preferences. */
 export function startActivityPushSync(options: {
   accountScope: string;
   getAccessToken(): Promise<string | null>;
@@ -115,9 +109,8 @@ export function startActivityPushSync(options: {
   >;
   urlScheme: string;
   onRegistered(hasActivity: boolean): void;
-  /** The service already owns this account's activity (known from an earlier
-   * syncer before a reconnect); a failed later attempt must not hand it back. */
   initiallyRegistered?: boolean;
+  paused?: boolean;
   recovery?: ActivityRecoveryState;
 }) {
   const native = agentActivityNative;
@@ -125,6 +118,8 @@ export function startActivityPushSync(options: {
     options.onRegistered(false);
     return { sync(_refresh = false) {}, dispose() {} };
   }
+  const paused = options.paused === true;
+  if (paused) options.onRegistered(false);
   const captured = generation;
   const owner = getMobileAuthOwner();
   const realm = getActiveMobileSessionRealm();
@@ -142,10 +137,6 @@ export function startActivityPushSync(options: {
   let unsupported = false;
   let expiry: { activityId: string | null; timer: ReturnType<typeof setTimeout> } | undefined;
   const recovery = options.recovery ?? {};
-  // An expired activity gets one chance to recover (the service answers a
-  // recovery request with fresh content or by ending it). If it is still expired
-  // after that, remove it here: offline, or with a service that cannot confirm,
-  // nothing else would, and outdated content must not stay on the Lock Screen.
   const watchExpiry = (activityId: string | null, expired: boolean) => {
     if (expiry && (!expired || expiry.activityId !== activityId)) {
       clearTimeout(expiry.timer);
@@ -153,7 +144,6 @@ export function startActivityPushSync(options: {
     }
     if (!expired) recovery.expiryDeadline = undefined;
     if (!expired || expiry) return;
-    // Disposing a syncer cancels its timer, not this activity's recovery window.
     const deadline = recovery.expiryDeadline ??= Date.now() + EXPIRED_GRACE_MS;
     const timer = setTimeout(() => {
       expiry = undefined;
@@ -171,7 +161,6 @@ export function startActivityPushSync(options: {
           native.setState(null);
           mobileDebugLog("info", "lifecycle", "activity-expired");
         } catch {
-          /* disposed, previous account or native module unavailable */
         }
       })();
     }, Math.max(0, deadline - Date.now()));
@@ -202,18 +191,15 @@ export function startActivityPushSync(options: {
       const registration = await native.getPushRegistration!();
       assertCurrent();
       if (registration.accountScope !== options.accountScope) return;
-      // Release builds can carry development provisioning. Read the signed
-      // native environment, as ordinary APNs registration already does.
-      const environment = registration.enabled
+      const effectiveEnabled = registration.enabled && !paused;
+      const environment = effectiveEnabled
         ? await readIosPushEnvironment()
         : null;
       assertCurrent();
-      if (registration.enabled &&
+      if (effectiveEnabled &&
           environment !== "development" && environment !== "production") {
         throw new Error("Unknown ActivityKit APNs signing environment");
       }
-      // A native token is not evidence that the service received it. The
-      // bridge keeps its initial discovery pending until this attempt settles.
       const { isStale, confirmedAt, staleAt, ...wireRegistration } = registration;
       const identity = JSON.stringify([captured, owner.generation, options.accountScope,
         registration.activityId, registration.updateToken]);
@@ -229,7 +215,7 @@ export function startActivityPushSync(options: {
       if (isStale === false && recovery.wasStale)
         mobileDebugLog("info", "lifecycle", "activity-recovered");
       recovery.wasStale = isStale === true;
-      watchExpiry(registration.activityId, isStale === true && !!registration.updateToken);
+      watchExpiry(registration.activityId, effectiveEnabled && isStale === true && !!registration.updateToken);
       const times = {
         confirmedAt: typeof confirmedAt === "number" && Number.isFinite(confirmedAt) ? confirmedAt : null,
         staleAt: typeof staleAt === "number" && Number.isFinite(staleAt) ? staleAt : null,
@@ -241,21 +227,18 @@ export function startActivityPushSync(options: {
       }
       const failure = recovery.failure;
       if (recovery.pendingRefreshActivity !== registration.activityId || isStale === false ||
-          registration.dismissed || !registration.enabled || !registration.updateToken) {
+          registration.dismissed || !effectiveEnabled || !registration.updateToken) {
         recovery.pendingRefreshActivity = undefined;
       }
       const wantsRefresh = (refresh || becameStale || recovery.pendingRefreshActivity !== undefined) && isStale !== false &&
-        registration.enabled && !registration.dismissed && !!registration.updateToken &&
+        effectiveEnabled && !registration.dismissed && !!registration.updateToken &&
         AppState.currentState === "active";
       const refreshAt = (recovery.lastRefreshAt ?? -Infinity) + 30_000;
       const shouldRefresh = wantsRefresh && Date.now() >= refreshAt;
       if (failure && wantsRefresh) recovery.pendingRefreshActivity = registration.activityId;
-      // Construct wire fields in a fixed canonical order instead of spreading
-      // `wireRegistration`: Swift Dictionary bridges keys in randomized hash-seed order per
-      // call, which otherwise makes `JSON.stringify(body)` change on every poll and defeat dedup.
       const body = {
         accountScope: wireRegistration.accountScope,
-        enabled: wireRegistration.enabled,
+        enabled: effectiveEnabled,
         startToken: wireRegistration.startToken,
         updateToken: wireRegistration.updateToken,
         activityId: wireRegistration.activityId,
@@ -267,18 +250,17 @@ export function startActivityPushSync(options: {
         appVariant: resolvePushAppVariant(AUTH_REGION),
         apnsEnv: environment === "development" ? "sandbox" : "prod",
       };
-      const key = JSON.stringify(body);
+      const key = effectiveEnabled ? JSON.stringify(body) : "disabled";
       if (
-        registration.enabled &&
+        effectiveEnabled &&
         !registration.startToken &&
         !registration.updateToken
       ) {
         options.onRegistered(false);
         return;
       }
-      if (failure?.enabled === registration.enabled && Date.now() < failure.until && (key !== last || wantsRefresh)) {
+      if (failure?.enabled === effectiveEnabled && Date.now() < failure.until && (key !== last || wantsRefresh)) {
         deferredRegistration ||= key !== last;
-        // A newly observed token still needs one registration if the phone locks.
         backgroundDemand ||= trigger !== "retry" && key !== last;
         retryAfter(failure.until - Date.now());
         if (!accepted) options.onRegistered(false);
@@ -294,8 +276,10 @@ export function startActivityPushSync(options: {
         if (!accepted) options.onRegistered(false);
         return;
       }
-      // Auth acquisition may span backgrounding; don't send a recovery that
-      // was only eligible while foreground. Token changes still register normally.
+      while (requests.size > 0) {
+        await Promise.allSettled([...requests]);
+        assertCurrent();
+      }
       if (trigger === "retry" && AppState.currentState !== "active") return;
       const refreshStale = shouldRefresh && AppState.currentState === "active";
       if (key === last && !refreshStale) return;
@@ -304,10 +288,8 @@ export function startActivityPushSync(options: {
         await sendRegistration(
           baseUrl,
           token,
-          registration.enabled ? "PUT" : "DELETE",
-          // staleAt tells the service when this content lapses. It changes with
-          // every update, so it stays out of the deduplication key above.
-          registration.enabled ? {
+          effectiveEnabled ? "PUT" : "DELETE",
+          effectiveEnabled ? {
             ...body,
             ...(registration.updateToken && times.staleAt !== null ? { staleAt: times.staleAt } : {}),
             ...(refreshStale ? { refreshStale: true } : {}),
@@ -319,10 +301,10 @@ export function startActivityPushSync(options: {
         const retryAt = error && typeof error === "object" && "retryAt" in error && typeof error.retryAt === "number"
           ? error.retryAt : 0;
         const until = Math.max(Date.now() + delay, retryAt);
-        recovery.failure = { enabled: registration.enabled, until, delay };
+        recovery.failure = { enabled: effectiveEnabled, until, delay };
         if (refreshStale) recovery.pendingRefreshActivity = registration.activityId;
         const status = error && typeof error === "object" && "status" in error ? Number(error.status) : undefined;
-        if ((accepted || deferredRegistration) && key !== last &&
+        if ((accepted || deferredRegistration || paused) && key !== last &&
             (trigger === "event" || AppState.currentState === "active") &&
             (status === undefined || status === 408 || status === 429 || status >= 500)) {
           backgroundDemand ||= trigger === "event";
@@ -342,18 +324,14 @@ export function startActivityPushSync(options: {
       retry = undefined;
       if (wantsRefresh && recovery.pendingRefreshActivity !== undefined) retryAfter(Math.max(0, refreshAt - Date.now()));
       last = key;
-      accepted = true;
+      accepted = !paused;
       mobileDebugLog("info", "lifecycle", "activity-registration", {
-        outcome: "accepted", refresh: refreshStale, hasActivity: !!registration.updateToken,
+        outcome: "accepted", refresh: refreshStale, hasActivity: effectiveEnabled && !!registration.updateToken,
       });
-      // A start token is permission to try, not proof that APNs created an
-      // activity. Keep foreground creation until an actual update token exists.
       options.onRegistered(
-        registration.enabled && !!registration.updateToken,
+        effectiveEnabled && !!registration.updateToken,
       );
     } catch (error) {
-      // Old official services have no endpoint; self-hosted relays are skipped
-      // above. A new login/reconnect creates a fresh capability attempt.
       if (
         error &&
         typeof error === "object" &&
@@ -369,11 +347,8 @@ export function startActivityPushSync(options: {
           status: error && typeof error === "object" && "status" in error && typeof error.status === "number"
             ? error.status : undefined,
         });
-        // A failed refresh of an already registered activity must not transfer
-        // ownership to the partial Home projection. Initial discovery still falls back.
         if (!accepted) options.onRegistered(false);
       } catch {
-        /* disposed or previous account */
       }
     }
   };
@@ -410,8 +385,6 @@ export function startActivityPushSync(options: {
   };
 }
 
-/** Called before credentials are cleared on both account switch and logout.
- * Raw fixed-identity transport avoids recursive auth termination/refresh. */
 export async function unregisterActivityPush(
   accessToken: string | null,
   realm: ClientEndpointRegion,
@@ -420,12 +393,10 @@ export async function unregisterActivityPush(
   try {
     await agentActivityNative?.configureAccount?.(null);
   } catch {
-    /* auth cleanup must continue */
   }
   try {
     agentActivityNative?.setState(null);
   } catch {
-    /* unavailable native module */
   }
   await Promise.allSettled([...requests]);
   if (!accessToken || Platform.OS !== "ios" || getActiveSelfHostedRelay())
@@ -440,7 +411,6 @@ export async function unregisterActivityPush(
       headers: { Authorization: `Bearer ${accessToken}` },
     });
   } catch {
-    /* offline logout still clears local activities; the next registration moves token ownership */
   } finally {
     clearTimeout(timeout);
   }

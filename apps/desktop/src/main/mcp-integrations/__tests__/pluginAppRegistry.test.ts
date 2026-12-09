@@ -1,17 +1,28 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import nodeFs from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import JSZip from 'jszip';
 import { getPluginToolUi } from '@cindy/plugin-protocol';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { sharedPluginConnection, type AppServerConfig } from '../../mcp-apps/connection.js';
-import { McpAppsHost, appServerRevision } from '../../mcp-apps/host.js';
+import { McpAppsHost, appServerRevision, type McpAppResourceBinding } from '../../mcp-apps/host.js';
 import { validateGhostManifest, validateNormalizedGhostManifest, type InstalledGhost } from '../../../shared/ghost.js';
-import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
+import {
+  findInstalledGhostByInstanceId,
+  installedGhostPhysicalRelId,
+  installedGhostStoragePart,
+} from '../../../shared/pluginIdentity.js';
 import type { McpAppRecord } from '../../../shared/mcpApps.js';
+import { MCP_APPS_MAX_BYTES } from '../../mcp-apps/protocol.js';
 import { publishPluginAppResult } from '../../mcp-apps/pluginCards.js';
+import { GhostManager } from '../../cindy-brain/GhostManager.js';
+import { GhostInstallReceiptStore } from '../../cindy-brain/ghostInstallReceipt.js';
+import { PluginMarketLedger } from '../../plugin-market/ledger.js';
 import { refreshGhostLocalizationIfChanged } from '../../cindy-brain/ghostLocalizationRefresh.js';
 import { createGhostProductionCallbacks } from '../../cindy-brain/__tests__/ghostProductionCallbacksFixture.js';
+import { createPluginAppRegistry } from '../pluginAppRegistryCore.js';
 const state = vi.hoisted(() => ({
   owner: 'A',
   configs: new Map<string, () => AppServerConfig>(),
@@ -31,18 +42,18 @@ vi.mock('../../mcp-apps/runtime.js', async (importOriginal) => {
 });
 vi.mock('../../cindy-brain/ghostContentTree.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../cindy-brain/ghostContentTree.js')>();
-  return { resolveGhostContentPathSync: (...args: Parameters<typeof actual.resolveGhostContentPathSync>) => {
-    state.reads++;
-    if (state.realFiles) return actual.resolveGhostContentPathSync(...args);
-    throw new Error('no file may be read');
-  } };
+  return {
+    ...actual,
+    resolveGhostContentPathSync: (...args: Parameters<typeof actual.resolveGhostContentPathSync>) => {
+      state.reads++;
+      if (state.realFiles) return actual.resolveGhostContentPathSync(...args);
+      throw new Error('no file may be read');
+    },
+  };
 });
 import { resetAppServers, setMcpAppsHost, readAppServer } from '../../mcp-apps/runtime.js';
 import { pagePermissionGrants } from '../../mcp-apps/pagePermissions.js';
 import { refreshPluginApps, pluginAppServerId, readPluginHostUi } from '../plugin-app-registry.js';
-// Production registration entry, no Node process or network. Existing App host tests
-// do not own plugin receipts. Minimal failure: missing ui fact or old owner callback.
-// Tier: unit; mocks only external account/storage boundaries, real SDK discovery.
 afterEach(() => {
   resetAppServers();
   state.owner = 'A';
@@ -93,8 +104,6 @@ function fixture() {
   };
 }
 
-// Registered native settings do not imply approval for an MCP App transport.
-// Minimal failure: a settings-approved plugin with UI approval absent (unit).
 it('projects all installed Host declarations while keeping unapproved legacy pages out of their registry', () => {
   const f = fixture();
   f.ghost.manifest.mcpApps = { ui: getPluginToolUi(f.ghost.manifest), host: {
@@ -112,8 +121,6 @@ it('projects all installed Host declarations while keeping unapproved legacy pag
   expect(state.configs.size).toBe(0);
 });
 
-// Stable binding identity is part of View lifecycle: list/localization updates
-// cannot reload a live resource, while actual approval changes must revoke it (unit).
 it('preserves Host UI bindings across unchanged directory refreshes and revokes changed approval', () => {
   const f = fixture();
   f.ghost.manifest.mcpApps = { ui: getPluginToolUi(f.ghost.manifest), host: {
@@ -134,9 +141,6 @@ it('preserves Host UI bindings across unchanged directory refreshes and revokes 
   expect(() => binding!.config.plugin!.assertCurrent()).toThrow();
 });
 
-// PR #8752: locale-only refresh skipped App registry localization, so new cards
-// retained the old title. Unit through the real locale entry, registry and card writer;
-// the existing direct-registry refresh test cannot catch the missing caller update.
 const localeCallbacks = createGhostProductionCallbacks<{ refreshGhostLocalization(locale: string): void }>({
   functions: ['refreshGhostLocalization'],
 });
@@ -146,6 +150,7 @@ it('uses the new locale for cards published after a locale-only refresh', async 
   const owner = {};
   const records: McpAppRecord[] = [];
   const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
     owner: () => owner, config: readAppServer,
     readCard: async () => { throw new Error('no existing card'); },
     writeCard: async (_session, _client, record) => { records.push(record); },
@@ -186,8 +191,6 @@ it.each(['unapproved', 'disabled', 'invalid'] as const)(
     expect(state.reads).toBe(0);
   },
 );
-// #11918, unit: use the installed receipt reader, production registry and SDK
-// resource read. Existing discovery tests did not open a historical typed-wrong page.
 it.each([['240', undefined], [-1, 80], [240, 240], [900, 720]] as const)(
   'opens the approved page and projects its initialHeight %s', async (initialHeight, expected) => {
     const f = fixture();
@@ -260,9 +263,6 @@ it('keeps organization and personal instances separate', () => {
   );
 });
 
-// PR #7924: list broadcasts discarded every remembered page approval. Unit through
-// production refresh/registry + page grant store; previous tests mocked replacement.
-// Minimum failure: refresh the unchanged approved package after granting one task/tool.
 it('preserves unchanged page grants across localization and unrelated plugin updates', () => {
   const f = fixture();
   const other = { ...f.ghost, manifest: { ...f.ghost.manifest, id: 'other' } };
@@ -301,8 +301,6 @@ it.each(['revision', 'resource-package', 'approval', 'instance', 'owner'] as con
   },
 );
 
-// #7924 / 4420763923: real SDK resources/read + disk file must honor the App host's
-// 4 MiB contract. Prior tests never read HTML. Unit; 4 MiB is valid, +1 byte is not.
 it('reads a 4 MiB plugin page and rejects an oversized resource', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-ui-resource-'));
   const client = new Client({ name: 'host', version: '1' });
@@ -323,9 +321,6 @@ it('reads a 4 MiB plugin page and rejects an oversized resource', async () => {
   }
 });
 
-// 4421388596: owner recovery can move an approved instance without changing its
-// revision/hash. Unit through real registry, Host, SDK and disk; existing tests
-// never moved the directory. Old transport/View must retire and new reads use it.
 it('revokes old Views and transports when the approved package moves directories', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-ui-move-'));
   const beforeDir = path.join(root, 'before');
@@ -345,6 +340,7 @@ it('revokes old Views and transports when the approved package moves directories
     const client = await connection.getClient();
     const tool = (await connection.tools())[0];
     host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
       owner: () => owner, config: readAppServer,
       readCard: async () => ({ version: 1, serverId: before.id,
         serverRevision: appServerRevision(before), resourceUri: 'ui://form', tool,
@@ -375,5 +371,438 @@ it('revokes old Views and transports when the approved package moves directories
     await host?.reset();
     vi.restoreAllMocks();
     await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('opens an already approved pre-assetRoot installation without changing its grants', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-app-upgrade-'));
+  state.realFiles = true;
+  const manager = new GhostManager({ getRootDir: () => path.join(tmp, 'brain') });
+  let host: McpAppsHost | undefined;
+  try {
+    await fs.cp(new URL('./fixtures/pre-asset-root/', import.meta.url), tmp, { recursive: true });
+    const receiptPath = path.join(tmp, 'brain-install-state', '_ns', '_root', 'perf-app.json');
+    const before = await fs.readFile(receiptPath, 'utf8');
+    const receipt = JSON.parse(before);
+    const ghosts = manager.list();
+    expect(ghosts).toHaveLength(1);
+    const ghost = ghosts[0]!;
+    expect(ghost).toMatchObject({ enabled: true, approval: { state: 'approved', revision: receipt.revision } });
+
+    let configs = new Map<string, () => AppServerConfig>();
+    const registry = createPluginAppRegistry(next => { configs = next; });
+    registry.refreshPluginApps(ghosts, {
+      available: () => true,
+      find: id => manager.findInstalledInstance(id) ?? null,
+      evidence: id => manager.approvedInstallEvidence(id),
+      verify: id => manager.readInstalledInstanceAppAuth(id),
+    });
+    const config = configs.get(pluginAppServerId(ghost))!();
+    const uri = 'ui://page';
+    expect(config.plugin!.assetPage(uri)).toBeUndefined();
+    expect(config.plugin!.browserFeatures(uri)).toBeUndefined();
+    const owner = {};
+    host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      owner: () => owner, config: id => configs.get(id)?.(),
+      readCard: async () => { throw new Error('unexpected card read'); },
+      writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},
+      pluginFiles: { describe: async () => null, read: async () => new Response(null, { status: 404 }) },
+    });
+    const doc = await host.openResource('renderer:1', 'task', {
+      config, id: 'main', title: 'Main', serverId: config.id, serverRevision: host.serverRevision(config),
+      resourceUri: uri, assertCurrent: () => config.plugin!.assertCurrent(),
+    }, {});
+    expect(doc.html).toContain('<body>Page</body>');
+    await host.dispatch('renderer:1', 'task', doc.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+      params: { protocolVersion: '2026-01-26', appInfo: { name: 'Perf App', version: '1' }, appCapabilities: {} } });
+    const events = await host.poll('renderer:1', 'task', doc.viewId, 0);
+    const initialized = events.map(event => event.message).find(message => message && 'id' in message && message.id === 1);
+    const capabilities = initialized && 'result' in initialized ? initialized.result.hostCapabilities : undefined;
+    expect(capabilities).toBeDefined();
+    expect(capabilities).not.toHaveProperty(['experimental', 'cindy/package-assets']);
+    expect(await fs.readFile(receiptPath, 'utf8')).toBe(before);
+  } finally {
+    await host?.reset();
+    manager.disposeNotificationIndex();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+async function installRealUiPlugin(tmp: string, id = 'perf-app') {
+  const rootDir = path.join(tmp, 'brain');
+  const ledgerDir = path.join(tmp, 'plugin-market');
+  const ledger = new PluginMarketLedger(path.join(ledgerDir, 'ledger.v1.json'));
+  let sourceProjections = 0;
+  const manager = new GhostManager({
+    getRootDir: () => rootDir,
+    sourcesForInstance: (record) => {
+      sourceProjections++;
+      ledger.lookupInstallationForAuthorization({ ghostId: record.ghostId, namespace: record.namespace });
+      return {};
+    },
+  });
+  const manifest = {
+    schemaVersion: 3,
+    id,
+    name: 'Perf App',
+    description: 'Perf App',
+    version: '1.0.0',
+    minCindyVersion: '0.1.122-beta',
+    kind: 'chip',
+    entry: 'main.js',
+    tools: [{ name: 'open', description: 'Open' }],
+    mcpApps: {
+      ui: {
+        resources: [{ uri: 'ui://page', file: 'page.html' }],
+        tools: { open: { resourceUri: 'ui://page' } },
+      },
+      host: {
+        views: [{ id: 'main', title: 'Main', scope: 'task', resourceUri: 'ui://page' }],
+      },
+    },
+  };
+  const zip = new JSZip();
+  zip.file('ghost.json', JSON.stringify(manifest));
+  zip.file('main.js', 'module.exports = {};');
+  zip.file('page.html', '<!doctype html><html><body>Page</body></html>');
+  const pkgPath = path.join(tmp, `${id}.cindy`);
+  await fs.writeFile(pkgPath, await zip.generateAsync({ type: 'nodebuffer' }));
+  await manager.install(pkgPath, { uiCapabilityApproved: true });
+  const ghosts = manager.list();
+  const ghost = ghosts[0]!;
+  const stateDir = manager.approvalStateRoot();
+  await fs.writeFile(path.join(stateDir, 'migration-ledger.json'), JSON.stringify({
+    version: 1, state: 'completed', migratedAt: new Date().toISOString(), migratedIds: ['legacy-id'],
+  }));
+  return {
+    manager,
+    ghosts,
+    ghost,
+    instance: installedGhostStoragePart(ghost),
+    relId: installedGhostPhysicalRelId(ghost),
+    stateDir,
+    ledgerDir,
+    getSourceProjections: () => sourceProjections,
+    resetSourceProjections: () => { sourceProjections = 0; },
+  };
+}
+
+it('verifies plugin apps in one receipt read with zero market or migration ledger reads and no sync view amplification', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-app-single-pass-'));
+  state.realFiles = true;
+  let host: McpAppsHost | undefined;
+  let manager: GhostManager | undefined;
+  try {
+    const env = await installRealUiPlugin(tmp);
+    manager = env.manager;
+    let configs = new Map<string, () => AppServerConfig>();
+    const registry = createPluginAppRegistry((next) => { configs = next; });
+    registry.refreshPluginApps(env.ghosts, {
+      find: (id) => env.manager.findInstalledInstance(id) ?? null,
+      evidence: (id) => env.manager.approvedInstallEvidence(id),
+      verify: (id) => env.manager.readInstalledInstanceAppAuth(id),
+      available: () => true,
+    });
+    const entry = registry.readPluginHostUi(env.instance)!;
+    expect(entry).toBeDefined();
+    const assertSpy = vi.spyOn(entry.config.plugin!, 'assertCurrent');
+
+    const owner = {};
+    host = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      owner: () => owner,
+      config: (id) => configs.get(id)?.(),
+      readCard: async () => { throw new Error('unused'); },
+      writeCard: async () => {},
+      authorizeTool: async () => {},
+      sendMessage: async () => {},
+    });
+    const binding: McpAppResourceBinding = {
+      pluginSession: true,
+      config: entry.config,
+      id: `${env.instance}:main`,
+      title: 'Main',
+      serverId: entry.config.id,
+      serverRevision: appServerRevision(entry.config),
+      resourceUri: 'ui://page',
+      assertCurrent: () => { entry.config.plugin!.assertCurrent(); },
+      assertBindingCurrent: () => {},
+    };
+    const doc = await host.openResource('renderer:1', 'task-1', binding, {});
+    await host.dispatch('renderer:1', 'task-1', doc.viewId, { jsonrpc: '2.0', id: 1, method: 'ping' });
+
+    const touched: string[] = [];
+    const names = ['openSync', 'readFileSync', 'lstatSync', 'statSync', 'realpathSync', 'readdirSync', 'existsSync'] as const;
+    const originals = names.map((name) => (nodeFs[name] as (...args: unknown[]) => unknown).bind(nodeFs));
+    const spies = names.map((name, idx) => vi.spyOn(nodeFs, name).mockImplementation(((...args: unknown[]) => {
+      touched.push(`${name}:${String(args[0])}`);
+      return originals[idx]!(...args);
+    }) as never));
+    const countReads = () => ({
+      assertCalls: assertSpy.mock.calls.length,
+      sources: env.getSourceProjections(),
+      receiptOpens: touched.filter(s => s.startsWith('openSync:') && s.includes(env.stateDir) && !s.includes('migration') && !s.includes('pending')).length,
+      migrationTouches: touched.filter(s => s.includes('migration')).length,
+      marketLedgerTouches: touched.filter(s => s.includes(env.ledgerDir)).length,
+    });
+    const reset = () => { touched.length = 0; env.resetSourceProjections(); assertSpy.mockClear(); };
+
+    try {
+      reset();
+      entry.config.plugin!.assertCurrent();
+      expect(countReads()).toEqual({
+        assertCalls: 1, sources: 0, receiptOpens: 1, migrationTouches: 0, marketLedgerTouches: 0,
+      });
+
+      reset();
+      await host.assertViewAuthorized('renderer:1', 'task-1', doc.viewId);
+      expect(countReads()).toEqual({
+        assertCalls: 1, sources: 0, receiptOpens: 1, migrationTouches: 0, marketLedgerTouches: 0,
+      });
+
+      reset();
+      await host.poll('renderer:1', 'task-1', doc.viewId, 0);
+      expect(countReads()).toEqual({
+        assertCalls: 2, sources: 0, receiptOpens: 2, migrationTouches: 0, marketLedgerTouches: 0,
+      });
+
+      reset();
+      expect(env.manager.findInstalledInstance(env.instance)).toBeDefined();
+      expect(env.manager.approvedInstallEvidence(env.instance)?.packageSha256).toBeTruthy();
+      const legacy = countReads();
+      expect(legacy.receiptOpens).toBe(2);
+      expect(legacy.sources).toBe(1);
+      expect(legacy.marketLedgerTouches).toBeGreaterThan(0);
+      expect(legacy.migrationTouches).toBeGreaterThan(0);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  } finally {
+    await host?.reset();
+    manager?.disposeNotificationIndex();
+    vi.restoreAllMocks();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  'packageSha256',
+  'revision',
+  'ui-revoked',
+  'ui-html-deleted',
+  'ui-html-oversized',
+  'disabled',
+  'directory',
+  'pending-journal',
+  'receipt-corrupted',
+  'uninstalled',
+  'owner',
+] as const)('fails closed with MCP_APP_SERVER_CHANGED on %s through real GhostManager single-pass auth without fallback', async (mutation) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), `plugin-app-failclosed-${mutation}-`));
+  state.realFiles = true;
+  let manager: GhostManager | undefined;
+  try {
+    const env = await installRealUiPlugin(tmp);
+    manager = env.manager;
+    const findSpy = vi.fn(() => { throw new Error('single-pass verify must not call find'); });
+    const evidenceSpy = vi.fn(() => { throw new Error('single-pass verify must not call evidence'); });
+    const listSpy = vi.spyOn(env.manager, 'list');
+    let configs = new Map<string, () => AppServerConfig>();
+    const registry = createPluginAppRegistry((next) => { configs = next; });
+    registry.refreshPluginApps(env.ghosts, {
+      find: findSpy,
+      evidence: evidenceSpy,
+      verify: (id) => env.manager.readInstalledInstanceAppAuth(id),
+      available: () => true,
+    });
+    const config = configs.get(pluginAppServerId(env.ghost))!();
+    const receiptStore = new GhostInstallReceiptStore(() => env.stateDir);
+    const currentReceipt = receiptStore.read(env.relId);
+    expect(currentReceipt.state).toBe('approved');
+    if (currentReceipt.state !== 'approved') throw new Error('expected approved receipt');
+
+    if (mutation === 'packageSha256') {
+      await receiptStore.write({ ...currentReceipt.receipt, packageSha256: 'a'.repeat(64) }, { relId: env.relId });
+    } else if (mutation === 'revision') {
+      await receiptStore.write({ ...currentReceipt.receipt, revision: '00000000-0000-4000-8000-000000000002' }, { relId: env.relId });
+    } else if (mutation === 'ui-revoked') {
+      const { uiCapabilityApproved: _drop, ...withoutUiApproval } = currentReceipt.receipt;
+      await receiptStore.write(withoutUiApproval, { relId: env.relId });
+    } else if (mutation === 'ui-html-deleted') {
+      await fs.rm(path.join(env.ghost.dir, 'page.html'));
+    } else if (mutation === 'ui-html-oversized') {
+      await fs.writeFile(path.join(env.ghost.dir, 'page.html'), Buffer.alloc(MCP_APPS_MAX_BYTES + 1, 0x78));
+    } else if (mutation === 'disabled') {
+      await fs.writeFile(path.join(env.ghost.dir, '.disabled'), '');
+    } else if (mutation === 'directory') {
+      await fs.rename(env.ghost.dir, `${env.ghost.dir}-moved`);
+    } else if (mutation === 'pending-journal') {
+      await receiptStore.writePendingMutation(env.relId, { kind: 'uninstall' });
+    } else if (mutation === 'receipt-corrupted') {
+      await fs.writeFile(path.join(env.stateDir, `${env.relId}.json`), '{broken-json');
+    } else if (mutation === 'uninstalled') {
+      const removed = await env.manager.uninstall(env.relId);
+      expect(removed).not.toHaveProperty('rejection');
+      expect(env.manager.readInstalledInstanceAppAuth(env.instance)).toBeNull();
+    } else if (mutation === 'owner') {
+      state.owner = 'B';
+    }
+
+    listSpy.mockClear();
+    expect(() => config.plugin!.assertCurrent()).toThrow('MCP_APP_SERVER_CHANGED');
+    expect(findSpy).not.toHaveBeenCalled();
+    expect(evidenceSpy).not.toHaveBeenCalled();
+    expect(listSpy).not.toHaveBeenCalled();
+  } finally {
+    manager?.disposeNotificationIndex();
+    vi.restoreAllMocks();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+it('falls back to find + evidence when the instance registry is blocked so installed apps remain available', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-app-registry-blocked-'));
+  state.realFiles = true;
+  let manager: GhostManager | undefined;
+  let degraded: GhostManager | undefined;
+  try {
+    const env = await installRealUiPlugin(tmp);
+    manager = env.manager;
+    await fs.writeFile(
+      path.join(env.stateDir, 'plugin-instances.v2.json'),
+      JSON.stringify({ schemaVersion: 999, census: null, instances: {} }),
+    );
+    degraded = new GhostManager({ getRootDir: () => path.join(tmp, 'brain') });
+    expect(degraded.readInstalledInstanceAppAuth(env.instance)).toBeUndefined();
+    const degradedGhosts = degraded.list();
+    expect(degradedGhosts).toHaveLength(1);
+    const degradedInstance = installedGhostStoragePart(degradedGhosts[0]!);
+    expect(degraded.readInstalledInstanceAppAuth(degradedInstance)).toBeUndefined();
+
+    const findFallback = vi.fn((id: string) =>
+      degraded!.findInstalledInstance(id) ?? findInstalledGhostByInstanceId(degraded!.list(), id) ?? null,
+    );
+    const evidenceFallback = vi.fn((id: string) => degraded!.approvedInstallEvidence(id));
+    let configs = new Map<string, () => AppServerConfig>();
+    const registry = createPluginAppRegistry((next) => { configs = next; });
+    registry.refreshPluginApps(degradedGhosts, {
+      find: findFallback,
+      evidence: evidenceFallback,
+      verify: (id) => degraded!.readInstalledInstanceAppAuth(id),
+      available: () => true,
+    });
+
+    const config = configs.get(pluginAppServerId(degradedGhosts[0]!))?.();
+    expect(config).toBeDefined();
+    expect(registry.readPluginHostUi(degradedInstance)).toBeDefined();
+    expect(() => config!.plugin!.assertCurrent()).not.toThrow();
+    expect(findFallback).toHaveBeenCalled();
+    expect(evidenceFallback).toHaveBeenCalled();
+  } finally {
+    degraded?.disposeNotificationIndex();
+    manager?.disposeNotificationIndex();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+it('revalidates plugin authority after async await boundaries in assertViewAuthorized', async () => {
+  const f = fixture();
+  f.refresh();
+  const config = state.configs.get(pluginAppServerId(f.ghost))!();
+  const owner = {};
+  let revokeDuringAsync = false;
+  let cardRevokeDuringAsync = false;
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner,
+    config: (id) => (id === config.id ? config : undefined),
+    readCard: async () => {
+      await Promise.resolve();
+      if (cardRevokeDuringAsync) f.setFingerprint();
+      return {
+        version: 1,
+        serverId: config.id,
+        serverRevision: appServerRevision(config),
+        resourceUri: 'ui://form',
+        tool: { name: 'open', description: 'Open', inputSchema: { type: 'object' } },
+        arguments: {},
+        result: { content: [] },
+      };
+    },
+    writeCard: async () => {},
+    authorizeTool: async () => {},
+    sendMessage: async () => {},
+    connection: () => ({
+      config,
+      isClosed: false,
+      getClient: async () => ({ getServerCapabilities: () => ({}) }),
+      tools: async () => [{ name: 'open', description: 'Open', inputSchema: { type: 'object' }, _meta: { ui: { resourceUri: 'ui://form' } } }],
+      resource: async () => ({ result: { contents: [{ uri: 'ui://form', mimeType: 'text/html;profile=mcp-app', text: '<html>Form</html>' }] } }),
+      listen: () => () => {},
+      close: async () => {},
+    }) as never,
+  });
+  try {
+    const asyncBinding: McpAppResourceBinding = {
+      config,
+      id: 'planner:async',
+      title: 'Async',
+      serverId: config.id,
+      serverRevision: appServerRevision(config),
+      resourceUri: 'ui://form',
+      assertCurrent: async () => {
+        await Promise.resolve();
+        if (revokeDuringAsync) f.setFingerprint();
+      },
+    };
+    const resourceDoc = await host.openResource('renderer:1', 'task-1', asyncBinding, {});
+    revokeDuringAsync = true;
+    await expect(host.assertViewAuthorized('renderer:1', 'task-1', resourceDoc.viewId))
+      .rejects.toThrow('MCP_APP_SERVER_CHANGED');
+
+    const f2 = fixture();
+    f2.refresh();
+    const config2 = state.configs.get(pluginAppServerId(f2.ghost))!();
+    const host2 = new McpAppsHost({
+      localPluginEnvironment: () => undefined,
+      owner: () => owner,
+      config: (id) => (id === config2.id ? config2 : undefined),
+      readCard: async () => {
+        await Promise.resolve();
+        if (cardRevokeDuringAsync) f2.setFingerprint();
+        return {
+          version: 1,
+          serverId: config2.id,
+          serverRevision: appServerRevision(config2),
+          resourceUri: 'ui://form',
+          tool: { name: 'open', description: 'Open', inputSchema: { type: 'object' } },
+          arguments: {},
+          result: { content: [] },
+        };
+      },
+      writeCard: async () => {},
+      authorizeTool: async () => {},
+      sendMessage: async () => {},
+      connection: () => ({
+        config: config2,
+        isClosed: false,
+        getClient: async () => ({ getServerCapabilities: () => ({}) }),
+        tools: async () => [{ name: 'open', description: 'Open', inputSchema: { type: 'object' }, _meta: { ui: { resourceUri: 'ui://form' } } }],
+        resource: async () => ({ result: { contents: [{ uri: 'ui://form', mimeType: 'text/html;profile=mcp-app', text: '<html>Form</html>' }] } }),
+        listen: () => () => {},
+        close: async () => {},
+      }) as never,
+    });
+    try {
+      const cardDoc = await host2.open('renderer:1', 'task-2', 'card-1', {});
+      cardRevokeDuringAsync = true;
+      await expect(host2.assertViewAuthorized('renderer:1', 'task-2', cardDoc.viewId))
+        .rejects.toThrow('MCP_APP_SERVER_CHANGED');
+    } finally {
+      await host2.reset();
+    }
+  } finally {
+    await host.reset();
   }
 });

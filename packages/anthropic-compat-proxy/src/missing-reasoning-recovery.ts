@@ -54,9 +54,6 @@ function withoutMissingReasoning(body: Buffer, id: string | undefined): Buffer |
   if (!request.input.some((item) => isRecord(item) && item.id === id && isUnsealedReasoning(item))) return null;
 
   const ids = new Set([id]);
-  // A full stateless replay can carry several reasoning items with upstream IDs
-  // and no ciphertext. Drop them together to stay within the existing retry budget.
-  // Requests linked to upstream state retain the original, named-item-only recovery.
   if (request.previous_response_id == null && request.conversation == null) {
     for (const item of request.input) {
       if (isRecord(item) && item.type === 'reasoning' && typeof item.id === 'string' &&
@@ -79,8 +76,6 @@ export function createMissingReasoningItemRecoveryRule(isEncryptedRetryEnabled: 
     allowExtraRules: false,
     applyOnUnmatchedRetry: false,
     strip: (body, errorText) => withoutMissingReasoning(body, errorText?.match(missingReasoningItem)?.[1]),
-    // Real DeepSeek history can contain both an unsaved item and foreign ciphertext.
-    // The second upstream response must point to the sealed item before we remove it.
     followUpRule: {
       id: 'unverifiable_reasoning_after_missing',
       statusCodes: [400],

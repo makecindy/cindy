@@ -25,7 +25,9 @@ A session can run inside its own **git worktree** — a separate working copy of
 - The worktree survives app restarts, `/clear`, and reconnecting.
 - When you **archive** or **delete** the session, Cindy removes the worktree folder but **keeps the branch**, so you can still merge or cherry-pick from it. Uncommitted changes and new files are first saved as a git snapshot (the confirmation dialog warns you when there are any). Files ignored by `.gitignore` (dependencies like `node_modules`, build output, caches) and git repositories cloned inside the worktree are **not kept**.
 - Removal is skipped if the folder contains a `.worktree-keep` file or another live session is still using it.
-- **Restoring:** when you unarchive the session and send a message, Cindy recreates the worktree from the kept branch and re-applies the snapshot automatically. If you open a session whose worktree is missing, a banner offers **Restore worktree** (or **Apply changes** if only the snapshot is pending).
+- **Restoring:** just send a message in the session. Cindy recreates the worktree from the kept branch and re-applies the snapshot automatically; a missing worktree alone shows no banner.
+  - **Finished work starts fresh:** if everything on the kept branch is already in the latest default branch (for example its pull request was merged, including squash merges) and there are no uncommitted changes, Cindy moves the branch to the latest default branch instead, so the session continues as new work. The agent is told about it in that message. Otherwise the branch is restored exactly as it was.
+  - A banner appears only when something needs you: the worktree couldn't be recreated automatically (it shows the reason and **Restore worktree** to retry), or a saved snapshot couldn't be applied (**Apply changes**). Older computers that don't report automatic restores still show the banner whenever the worktree is missing.
 - **Settings > Storage > Worktree cleanup** lists worktrees still awaiting cleanup, with **Retry cleanup** and **Keep directory**.
 
 **When the control doesn't appear:**

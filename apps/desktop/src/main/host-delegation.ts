@@ -1,25 +1,18 @@
-/**
- * Host delegation — run Electron as a client of `cindy-host`.
- *
- * With `CINDY_HOST_API` set, the desktop stops assembling its own runtime and
- * forwards the covered renderer channels to the host's loopback API. Channels
- * outside the allowlist fail loudly instead of silently falling back, so a
- * half-migrated surface is visible rather than pretending to work.
- *
- * The covered set is exactly what the web client already runs end to end:
- * tasks, task messages, providers, agent capabilities, the composer input queue,
- * and the runtime event stream.
- */
-
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import type { IpcMainInvokeEvent } from 'electron';
+import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
-import { createIpcError } from '../shared/ipc-errors.js';
+import { matchesHostIpcOwnerStamp, HOST_GIT_WATCH_STREAM_HEADER, HOST_STARTUP_RESUME_CAPABILITY, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
+import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
+import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
+import { hostFailureIpcError } from '../shared/ipcError.js';
 import { guardIpcRegistration, type IpcChannelUsage } from './ipcChannelUsage';
-import { startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
+import { HostEventAuthorizationError, startHostEventStream, type HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 
 export interface HostDelegationConfig {
   readonly baseUrl: string;
@@ -31,11 +24,6 @@ import { HOST_DELEGATION_ENV } from './hostDelegationEnv.js';
 
 export { HOST_DELEGATION_ENV };
 
-/**
- * Resolve the delegation target. Returns null when disabled, and throws when
- * enabled but incomplete — a misconfigured client must not boot a second
- * runtime by accident.
- */
 export function resolveHostDelegation(input: {
   env: NodeJS.ProcessEnv;
   userDataDir: string;
@@ -66,11 +54,13 @@ export function resolveHostDelegation(input: {
 }
 
 export interface HostClient {
+  readonly instanceId?: string;
   request(path: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
 }
 
 export function createHostClient(config: HostDelegationConfig): HostClient {
   return {
+    instanceId: config.instanceId,
     async request(path, body, signal) {
       const response = await fetch(`${config.baseUrl}${path}`, {
         method: 'POST',
@@ -85,6 +75,51 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       });
       const text = await response.text();
       if (!response.ok) {
+        if (path === '/api/ghosts/roster-changed') {
+          throw Object.assign(new Error('Host refused the roster change'), { status: response.status });
+        }
+        if ((path === '/api/auth/state' || path === '/control/attachment') && response.status === 401) {
+          throw new HostEventAuthorizationError('Host authorization is required');
+        }
+        if (path.startsWith('/control/im-client/')) {
+          let code: unknown;
+          try { code = (JSON.parse(text) as { error?: unknown } | null)?.error; } catch { }
+          if (code === 'owner_scope_changed') throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
+          if (response.status === 404 && !isIpcErrorCode(code))
+            throw createIpcError('UNSUPPORTED_CAPABILITY', 'This Host cannot manage IM transport from the client');
+          if (code === 'owner_runtime_unavailable' || code === 'host_instance_required')
+            throw createIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
+          if (response.status === 401 || response.status === 403)
+            throw createIpcError('PERMISSION_DENIED', 'The Host refused the IM settings request');
+          throw createIpcError(isIpcErrorCode(code) ? code : 'CONNECTION_FAILED', 'The Host rejected the IM settings request');
+        }
+        if (['/api/sessions/get', '/api/sessions/create', '/api/input/enqueue'].includes(path) && response.status === 409 &&
+          text && JSON.parse(text)?.error === 'owner_scope_changed') {
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        }
+        if (path.startsWith('/api/auth/accounts/') && text) {
+          try {
+            const parsed = JSON.parse(text) as { error?: unknown } | null;
+            if (typeof parsed?.error === 'string' && /^[A-Z0-9_]{2,64}$/.test(parsed.error)) {
+              if (parsed.error === 'HOST_PROFILE_IN_USE_BY_DESKTOP') {
+                throw createIpcError('PRECONDITION_FAILED', 'HOST_PROFILE_IN_USE_BY_DESKTOP');
+              }
+              const err = new Error(`[${parsed.error}] ${parsed.error}`) as Error & { code?: string };
+              err.code = parsed.error;
+              throw err;
+            }
+          } catch (inner) {
+            if (inner instanceof Error && (inner as { code?: unknown }).code) throw inner;
+          }
+        }
+        if (text) {
+          try {
+            const mapped = hostFailureIpcError(JSON.parse(text));
+            if (mapped) throw createIpcError(mapped.code, mapped.message);
+          } catch (inner) {
+            if (inner instanceof Error && (inner as { code?: unknown }).code) throw inner;
+          }
+        }
         throw new Error(text || `host ${path} failed (${response.status})`);
       }
       return text ? JSON.parse(text) : null;
@@ -92,17 +127,44 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
   };
 }
 
+export const HOST_CLIENT_CAPABILITIES = {
+  ghostMirrors: 'ghosts-mirrors',
+  ghostComposerList: 'ghosts-composer-list',
+} as const;
+
+export const HOST_ATTACHMENT_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY] } as const;
+
+export async function readHostCapability(client: HostClient, name: string): Promise<boolean | undefined> {
+  try {
+    const reply = await client.request('/control/attachment', null, AbortSignal.timeout(5000)) as { capabilities?: unknown; protocol?: unknown } | null;
+    if (Array.isArray(reply?.capabilities)) return reply.capabilities.includes(name);
+    if (reply?.protocol === 1 && reply.capabilities === undefined) return false;
+  } catch { }
+}
+
+export async function readHostCapabilities(
+  client: HostClient, onAttachment?: (capabilities: ReadonlySet<string>, instanceId?: string) => void,
+): Promise<ReadonlySet<string>> {
+  try {
+    const body = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION) as { capabilities?: unknown; instanceId?: unknown } | null;
+    const offered = Array.isArray(body?.capabilities) ? body.capabilities : [];
+    const capabilities = new Set(offered.filter((item): item is string => typeof item === 'string'));
+    onAttachment?.(capabilities, typeof body?.instanceId === 'string' ? body.instanceId : undefined);
+    return capabilities;
+  } catch {
+    return new Set();
+  }
+}
+
 interface ProxiedChannel {
   readonly trustedRenderer?: boolean;
+  readonly ownerBound?: boolean;
   readonly channel: string;
   readonly path: string;
-  /** Renderer args → request body. */
   readonly body: (args: unknown[]) => unknown;
-  /** Host response → renderer result, when the shapes differ. */
   readonly map?: (response: unknown) => unknown;
 }
 
-/** Channels the host implements, derived from shared host-channel-contract. */
 export const PROXIED_CHANNELS: readonly ProxiedChannel[] = [
   ...HOST_CONTRACT_CHANNELS.map((def: HostChannelDef) => ({
     channel: def.desktopChannel,
@@ -110,10 +172,9 @@ export const PROXIED_CHANNELS: readonly ProxiedChannel[] = [
     body: def.body ?? (() => null),
     map: def.map,
     trustedRenderer: def.trustedRenderer,
+    ownerBound: def.ownerBound,
   })),
   {
-    // Legacy composer path: enqueue and report acceptance; the answer arrives on
-    // the event stream like any other turn.
     channel: 'maker:send',
     path: '/api/input/enqueue',
     body: ([sessionId, message, createOpts]) => {
@@ -138,30 +199,21 @@ export const PROXIED_CHANNELS: readonly ProxiedChannel[] = [
   },
 ];
 
-/**
- * Keep the host's proxies authoritative: the desktop registers some channels
- * outside the runtime block, and a duplicate `ipcMain.handle` would throw. In
- * client mode those registrations are dropped for proxied channels.
- */
-/**
- * Keep the host's proxies authoritative: the desktop registers some channels
- * outside the runtime block, and a duplicate `ipcMain.handle` would throw. In
- * client mode those registrations are dropped for proxied channels.
- *
- * Takes `unknown` so the Electron `IpcMain` type is assignable; the shape is
- * validated by the first call.
- */
 export function claimProxiedChannels(
   ipcMain: unknown,
   log: (channel: string) => void,
-  /** Channels routed through the Host's generic IPC route (host-ipc-proxy). */
   routed: readonly string[] = [],
+  negotiated: readonly string[] = [],
 ): void {
+  const deferred = new Set(negotiated);
   const target = ipcMain as {
     handle(channel: string, listener: (...args: never[]) => unknown): void;
     __originalHandle?: (channel: string, listener: (...args: never[]) => unknown) => void;
   };
-  const proxied = new Set([...PROXIED_CHANNELS.map((entry) => entry.channel), ...routed]);
+  const proxied = new Set([
+    ...PROXIED_CHANNELS.map((entry) => entry.channel).filter((channel) => !deferred.has(channel)),
+    ...routed,
+  ]);
   const original = target.__originalHandle ?? target.handle.bind(target);
   target.__originalHandle = original;
 
@@ -177,12 +229,121 @@ export function claimProxiedChannels(
   };
 }
 
+export function claimProxiedEventChannels(
+  ipcMain: unknown,
+  channels: readonly string[],
+  log: (channel: string) => void,
+): void {
+  const target = ipcMain as {
+    on(channel: string, listener: (...args: never[]) => unknown): void;
+    __originalOn?: (channel: string, listener: (...args: never[]) => unknown) => void;
+  };
+  const dropped = new Set(channels);
+  const original = target.__originalOn ?? target.on.bind(target);
+  target.__originalOn = original;
+  target.on = (channel, listener) => {
+    if (dropped.has(channel)) {
+      log(channel);
+      return target;
+    }
+    return original(channel, listener);
+  };
+}
+
+export interface HostRelaunchActivityPolicy {
+  readonly isLocalBusy: () => boolean;
+}
+
+export function createHostRelaunchActivityClientDelegate(
+  client: HostClient,
+  policy?: HostRelaunchActivityPolicy,
+) {
+  const localBusy = () => {
+    try {
+      return policy?.isLocalBusy() === true;
+    } catch {
+      return true;
+    }
+  };
+
+  return {
+    async readBlockingActivity(): Promise<{ busy: boolean; reasons: string[] }> {
+      if (localBusy()) return { busy: true, reasons: ['computer-driver-maintenance'] };
+      try {
+        const response = await client.request('/api/relaunch/blocking-activity', {}) as { busy?: unknown } | null;
+        if (localBusy()) return { busy: true, reasons: ['computer-driver-maintenance'] };
+        return response?.busy === false
+          ? { busy: false, reasons: [] }
+          : { busy: true, reasons: ['host-busy'] };
+      } catch {
+        return { busy: true, reasons: ['host-probe-failed'] };
+      }
+    },
+    async readActivityStatus(): Promise<{
+      busy: boolean;
+      activeTaskCount?: number;
+      hasNonResumableBackgroundWork?: boolean;
+    }> {
+      const localBefore = localBusy();
+      try {
+        const response = await client.request('/api/relaunch/status', {}) as {
+          busy?: unknown;
+          activeTaskCount?: unknown;
+          hasNonResumableBackgroundWork?: unknown;
+        } | null;
+        const hasLocal = localBefore || localBusy();
+        if (!response || typeof response.busy !== 'boolean') {
+          return { busy: true, ...(hasLocal ? { hasNonResumableBackgroundWork: true } : {}) };
+        }
+        const activeTaskCount =
+          typeof response.activeTaskCount === 'number' ? response.activeTaskCount : undefined;
+        const hostNonResumable =
+          typeof response.hasNonResumableBackgroundWork === 'boolean'
+            ? response.hasNonResumableBackgroundWork
+            : undefined;
+        if (hasLocal) {
+          return {
+            busy: true,
+            ...(activeTaskCount !== undefined ? { activeTaskCount } : {}),
+            hasNonResumableBackgroundWork: true,
+          };
+        }
+        return {
+          busy: response.busy,
+          ...(activeTaskCount !== undefined ? { activeTaskCount } : {}),
+          ...(hostNonResumable !== undefined ? { hasNonResumableBackgroundWork: hostNonResumable } : {}),
+        };
+      } catch {
+        const hasLocal = localBefore || localBusy();
+        return { busy: true, ...(hasLocal ? { hasNonResumableBackgroundWork: true } : {}) };
+      }
+    },
+    async readBackgroundActivity(): Promise<{ busy: boolean; reasons: string[] }> {
+      if (localBusy()) return { busy: true, reasons: ['computer-driver-maintenance'] };
+      try {
+        const response = await client.request('/api/relaunch/blocking-activity', { excludeTurns: true }) as {
+          busy?: unknown;
+        } | null;
+        if (localBusy()) return { busy: true, reasons: ['computer-driver-maintenance'] };
+        return response?.busy === false
+          ? { busy: false, reasons: [] }
+          : { busy: true, reasons: ['host-background-busy'] };
+      } catch {
+        return { busy: true, reasons: ['host-probe-failed'] };
+      }
+    },
+  };
+}
+
 export interface HostDelegatedIpcDeps {
   readonly forwardProjectWrite?: (client: HostClient, event: IpcMainInvokeEvent, input: unknown) => Promise<unknown>;
   readonly assertTrusted?: (event: IpcMainInvokeEvent) => void;
+  readonly readOwnerStamp?: () => DataOwnerPushStamp | null;
   readonly client: HostClient;
-  /** Newly delegated approval paths require the real registered top-level window. */
   readonly authorizePluginApproval?: (event: IpcMainInvokeEvent, channel: string, args: unknown[]) => boolean;
+  readonly relaunchActivity?: HostRelaunchActivityPolicy;
+  readonly readOwner?: () => { dataOwnerId: string | null; ownerGeneration: number };
+  readonly deferChannels?: readonly string[];
   readonly ipcMain: {
     removeHandler(channel: string): void;
     handle(
@@ -192,10 +353,40 @@ export interface HostDelegatedIpcDeps {
   };
 }
 
-/**
- * Install the proxies. Call after the desktop's own registrations so these
- * replace them: one channel carries one handler.
- */
+async function requestHostDelegatedEntry(
+  deps: Pick<HostDelegatedIpcDeps, 'client' | 'readOwner'>,
+  entry: ProxiedChannel,
+  args: unknown[],
+): Promise<unknown> {
+  const owner = entry.ownerBound ? deps.readOwner?.() : undefined;
+  if (entry.ownerBound && !owner) {
+    throw createIpcError('PRECONDITION_FAILED', 'The active account is required');
+  }
+  const stillSameOwner = () => {
+    if (!owner) return true;
+    const now = deps.readOwner?.();
+    return !!now && now.dataOwnerId === owner.dataOwnerId && now.ownerGeneration === owner.ownerGeneration;
+  };
+  const body = owner
+    ? { ...(entry.body(args) as object), ownerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration }
+    : entry.body(args);
+  let response: unknown;
+  try {
+    response = await deps.client.request(entry.path, body);
+  } catch (error) {
+    if (!stillSameOwner()) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
+    throw error;
+  }
+  if (!stillSameOwner()) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
+  return entry.map ? entry.map(response) : response;
+}
+
+export function createHostGhostComposerRead(deps: Pick<HostDelegatedIpcDeps, 'client' | 'readOwner'>) {
+  const entry = PROXIED_CHANNELS.find(({ channel }) => channel === GHOST_COMPOSER_LIST_CHANNEL);
+  if (!entry?.ownerBound) throw new Error('Owner-bound Host composer route missing');
+  return (workingDir?: unknown) => requestHostDelegatedEntry(deps, entry, [workingDir]);
+}
+
 export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
   const installed: string[] = [];
   const target = deps.ipcMain as unknown as {
@@ -213,7 +404,9 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
     ? target.__originalHandle.bind(target)
     : target.handle.bind(target);
 
+  const deferred = new Set(deps.deferChannels ?? []);
   for (const entry of PROXIED_CHANNELS) {
+    if (deferred.has(entry.channel)) continue;
     deps.ipcMain.removeHandler(entry.channel);
     rawHandle(entry.channel, async (event, ...args: unknown[]) => {
       if (entry.trustedRenderer || entry.channel === 'local-db:messages:work-details') {
@@ -227,8 +420,80 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
       if (['ghosts:request-task-approval', 'ghosts:confirm:resolve', 'ghosts:install-consent:resolve'].includes(entry.channel)
         && deps.authorizePluginApproval?.(event, entry.channel, args) !== true)
         throw createIpcError('PERMISSION_DENIED', 'Host approval requires its trusted owner window.');
-      const response = await deps.client.request(entry.path, entry.body(args));
-      return entry.map ? entry.map(response) : response;
+      if (entry.channel === 'update-relaunch:blocking-activity') {
+        const isLocalBusyNow = () => {
+          try {
+            return deps.relaunchActivity?.isLocalBusy() === true;
+          } catch {
+            return true;
+          }
+        };
+        if (isLocalBusyNow()) return true;
+        try {
+          const response = await deps.client.request(entry.path, entry.body(args));
+          if (isLocalBusyNow()) return true;
+          return entry.map ? entry.map(response) : response;
+        } catch {
+          return true;
+        }
+      }
+      if (entry.channel === 'update-relaunch:blocking-summary') {
+        const isLocalBusyNow = () => {
+          try {
+            return deps.relaunchActivity?.isLocalBusy() === true;
+          } catch {
+            return true;
+          }
+        };
+        if (isLocalBusyNow()) {
+          return { busy: true, categories: [], companionNames: [] };
+        }
+        try {
+          const response = await deps.client.request(entry.path, entry.body(args)) as {
+            busy?: unknown;
+            categories?: unknown;
+            companionNames?: unknown;
+          } | null;
+          if (isLocalBusyNow()) {
+            return { busy: true, categories: [], companionNames: [] };
+          }
+          if (!response || typeof response.busy !== 'boolean') {
+            return { busy: true, categories: [], companionNames: [] };
+          }
+          if (response.busy === false) {
+            return { busy: false, categories: [], companionNames: [] };
+          }
+          return {
+            busy: true,
+            categories: Array.isArray(response.categories) ? response.categories : [],
+            companionNames: Array.isArray(response.companionNames) ? response.companionNames : [],
+          };
+        } catch {
+          return { busy: true, categories: [], companionNames: [] };
+        }
+      }
+      if (entry.channel === 'local-db:sessions:get' && args[1] !== undefined &&
+          args[1] !== DEVICE_LINK_RECONCILIATION_PROBE_MARKER) {
+        if (!deps.assertTrusted) throw new Error('Trusted renderer admission is required');
+        deps.assertTrusted(event);
+        const expected = args[1];
+        const matchesExpected = (stamp: unknown) =>
+          isDataOwnerPushStamp(stamp) && isDataOwnerPushStamp(expected) &&
+          stamp.dataOwnerId === expected.dataOwnerId &&
+          stamp.ownerGeneration === expected.ownerGeneration;
+        if (!matchesExpected(deps.readOwnerStamp?.()))
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        const response = await deps.client.request(entry.path, {
+          sessionId: args[0],
+          owner: expected,
+        }) as { owner?: unknown; session?: unknown } | null;
+        if (!matchesExpected(deps.readOwnerStamp?.()))
+          throw createIpcError('OWNER_CHANGED', 'Active account changed');
+        if (!response || !Object.hasOwn(response, 'session') || !matchesExpected(response.owner))
+          throw createIpcError('UNSUPPORTED_CAPABILITY', 'Host did not verify the account for this read');
+        return response.session;
+      }
+      return requestHostDelegatedEntry(deps, entry, args);
     });
     installed.push(entry.channel);
   }
@@ -238,17 +503,10 @@ export function registerHostDelegatedIpc(deps: HostDelegatedIpcDeps): string[] {
 export interface UnsupportedMakerFallbackDeps {
   readonly ipcMain: unknown;
   readonly channels?: readonly string[];
-  /** Called the first time each `maker:*` channel falls back. */
   readonly log?: (channel: string) => void;
-  /** Counts every invoke that reaches no handler, ranked later against the channel inventory. */
   readonly usage?: IpcChannelUsage;
 }
 
-/**
- * In client mode, any `maker:*` channel outside the proxied contract fails with
- * explicit UNSUPPORTED_CAPABILITY error rather than "No handler registered".
- * Other unhandled channels keep Electron's error and are counted.
- */
 export function installUnsupportedMakerFallbacks(deps: UnsupportedMakerFallbackDeps): void {
   const target = deps.ipcMain as {
     _invokeHandlers?: Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>;
@@ -283,9 +541,6 @@ export function installUnsupportedMakerFallbacks(deps: UnsupportedMakerFallbackD
 
   if (target._invokeHandlers instanceof Map) {
     const handlers = target._invokeHandlers;
-    // Electron asks has() before get() on every invoke, and handle() asks has()
-    // before it registers. Answer only invokes, so later desktop registrations
-    // of a `maker:*` channel still succeed.
     const registering = guardIpcRegistration(target);
     const origHas = handlers.has.bind(handlers);
     const origGet = handlers.get.bind(handlers);
@@ -312,41 +567,90 @@ export function installUnsupportedMakerFallbacks(deps: UnsupportedMakerFallbackD
   }
 }
 
-/**
- * The renderer reads the visibility-owner claim **synchronously** at boot, so the
- * host value is fetched once and replayed from memory instead of doing network
- * I/O inside a sendSync handler.
- */
+export interface HostDelegatedSyncHandle {
+  readonly ready: Promise<void>;
+  refresh(): Promise<void>;
+  clear(): void;
+}
+
 export function registerHostDelegatedSync(input: {
   readonly channel: string;
   readonly path: string;
   readonly client: HostClient;
-  /** Host response → the synchronous value the renderer expects. */
   readonly map?: (response: unknown) => unknown;
+  readonly fallback?: unknown;
   readonly ipcMain: { on(channel: string, listener: (event: { returnValue: unknown }) => void): void };
-}): Promise<void> {
-  return input.client.request(input.path).then((response) => {
-    const value = input.map ? input.map(response) : response;
+}): HostDelegatedSyncHandle {
+  let installed = false;
+  let hasValue = false;
+  let current: unknown = input.fallback;
+  let generation = 0;
+
+  const ensureListener = () => {
+    if (installed) return;
+    installed = true;
     input.ipcMain.on(input.channel, (event) => {
-      event.returnValue = value;
+      event.returnValue = hasValue ? current : input.fallback;
     });
-  });
+  };
+
+  const refresh = (): Promise<void> => {
+    const token = ++generation;
+    return input.client.request(input.path).then((response) => {
+      if (token !== generation) return;
+      current = input.map ? input.map(response) : response;
+      hasValue = true;
+      ensureListener();
+    });
+  };
+
+  const clear = () => {
+    generation += 1;
+    hasValue = false;
+    current = input.fallback;
+  };
+
+  ensureListener();
+  const ready = refresh().catch(() => undefined);
+  return { ready, refresh, clear };
 }
 
-/**
- * Relay the host's runtime event stream into every window on the same push
- * channel the embedded runtime uses.
- */
+export function pushBelongsToOwner(
+  ownerStamp: unknown,
+  current: { readonly dataOwnerId: string | null; readonly ownerGeneration: number },
+): boolean {
+  if (!ownerStamp || typeof ownerStamp !== 'object') return false;
+  const stamp = ownerStamp as { dataOwnerId?: unknown; ownerGeneration?: unknown };
+  if (typeof stamp.dataOwnerId !== 'string' || typeof stamp.ownerGeneration !== 'number') return false;
+  return stamp.dataOwnerId === current.dataOwnerId
+    && stamp.ownerGeneration === current.ownerGeneration;
+}
+
+export function forwardScheduleEvent(input: {
+  readonly event: unknown;
+  readonly ownerStamp: unknown;
+  readonly boundaryPending: boolean;
+  readonly currentOwner: { readonly dataOwnerId: string | null; readonly ownerGeneration: number };
+  readonly send: (event: unknown) => void;
+}): boolean {
+  if (input.boundaryPending) return false;
+  if (!pushBelongsToOwner(input.ownerStamp, input.currentOwner)) return false;
+  input.send(input.event);
+  return true;
+}
+
 export interface HostEventBridgeInput {
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
+  readonly owner?: () => { dataOwnerId: string | null; ownerGeneration: number };
   readonly broadcast: (payload: unknown) => void;
   readonly onSettingsChanged?: (domain: string, value: unknown) => void;
   readonly onSessionChanged?: (event: unknown) => void;
   readonly onMessageCreated?: (event: unknown) => void;
   readonly onMessageDeleted?: (event: unknown) => void;
   readonly onErrorPersisted?: (event: unknown) => void;
+  readonly orcaMemberRefresh?: ReturnType<typeof import('./orcaMemberReadCore.js').createOrcaMemberRefresh>;
   readonly onRightSidebarTabsChanged?: (event: unknown) => void;
   readonly onSubagentRunsChanged?: (event: unknown) => void;
   readonly onProjectAliasesChanged?: (event: { catalogChanged?: boolean }) => void;
@@ -354,37 +658,102 @@ export interface HostEventBridgeInput {
   readonly onInteractionRequest?: (payload: unknown) => void;
   readonly onInteractionDismissed?: (payload: unknown) => void;
   readonly onAuthChanged?: (payload: unknown) => void;
-  readonly onPluginPush?: (channel: string, payload: unknown) => void;
+  readonly onPluginPush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
+  readonly onTerminalData?: (payload: unknown, ownerStamp?: unknown) => void;
+  readonly onTerminalExit?: (payload: unknown, ownerStamp?: unknown) => void;
+  readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
-  readonly beforeEvents?: (signal: AbortSignal) => Promise<void>;
+  readonly onGitWatchStream?: (stream?: { id: string; owner: HostIpcOwnerStamp; signal: AbortSignal }) => void;
+  readonly beforeEvents?: (signal: AbortSignal, instanceId?: string) => Promise<void>;
 }
 
-/**
- * Relay the host's runtime event stream into every window on the same push
- * channel the embedded runtime uses.
- */
-export function startHostEventBridge(input: HostEventBridgeInput): (() => void) & { reconnect(): void } {
+export function startHostEventBridge(input: HostEventBridgeInput) {
+  const client = createHostClient(input);
+  async function eventInstance(signal: AbortSignal): Promise<string | undefined> {
+    if (input.instanceId || !input.owner) return input.instanceId;
+    const reply = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION, signal) as {
+      protocol?: unknown; instanceId?: unknown;
+    } | null;
+    if (reply?.protocol !== 1 || typeof reply.instanceId !== 'string'
+      || !/^[a-zA-Z0-9-]{1,128}$/.test(reply.instanceId)) {
+      throw new Error('Host attachment did not identify the event instance');
+    }
+    return reply.instanceId;
+  }
+  let subscribedInstance: string | undefined;
+  let subscribedOwner: ReturnType<NonNullable<HostEventBridgeInput['owner']>> | undefined;
+  let gitWatchStream: Parameters<NonNullable<HostEventBridgeInput['onGitWatchStream']>>[0];
+  const refreshOwner = () => {
+    const owner = input.owner?.();
+    if (subscribedOwner && owner && (owner.dataOwnerId !== subscribedOwner.dataOwnerId
+      || owner.ownerGeneration !== subscribedOwner.ownerGeneration)) {
+      subscribedOwner = undefined;
+      connection.reconnect();
+    }
+  };
   const connection = startHostEventStream({
     confirmations: true,
-    open: (query, signal) => fetch(`${input.baseUrl}/events${query}`, {
-      headers: { authorization: `Bearer ${input.token}`,
-        ...(input.instanceId ? { 'x-cindy-host-instance': input.instanceId } : {}) }, signal, redirect: 'error',
-    }),
-    onState: state => input.onConnectionState?.(state),
-    beforeEvents: input.beforeEvents,
+    nativeSkillProgress: true,
+    open: async (query, signal) => {
+      subscribedOwner = undefined;
+      const instance = await eventInstance(signal);
+      subscribedInstance = instance;
+      if (input.owner) await input.beforeEvents?.(signal, instance);
+      signal.throwIfAborted();
+      const owner = input.owner?.();
+      subscribedOwner = owner;
+      gitWatchStream = owner?.dataOwnerId && input.onGitWatchStream ? { id: randomUUID(), owner, signal } : undefined;
+      return fetch(`${input.baseUrl}/events${query}`, {
+        headers: { authorization: 'Bearer ' + input.token,
+          ...(instance ? { 'x-cindy-host-instance': instance } : {}),
+          ...(input.orcaMemberRefresh ? { 'x-cindy-orca-index': '1' } : {}),
+          ...(gitWatchStream ? { [HOST_GIT_WATCH_STREAM_HEADER]: gitWatchStream.id } : {}),
+          ...(owner ? {
+            'x-cindy-host-owner': owner.dataOwnerId ?? '',
+            'x-cindy-host-owner-generation': String(owner.ownerGeneration),
+          } : {}),
+        }, signal, redirect: 'error',
+      });
+    },
+    beforeEvents: async (signal) => {
+      await input.beforeEvents?.(signal, subscribedInstance);
+      if (!signal.aborted) refreshOwner();
+    },
+    onState: state => {
+      input.orcaMemberRefresh?.state(state, subscribedOwner);
+      input.onGitWatchStream?.(state.status === 'connected' ? gitWatchStream : undefined);
+      input.onConnectionState?.(state);
+    },
     onError: input.onError,
     onEvent: payload => {
-      if (payload?.type === 'input_projection') {
+      if (payload?.type === 'orca_worker_changed') {
+        const { type, seq, leadSessionId, sessionId, ownerStamp } = payload;
+        const active = input.owner?.();
+        if (ownerStamp !== undefined && (!subscribedOwner || !active || !matchesHostIpcOwnerStamp(ownerStamp, active)
+          || !matchesHostIpcOwnerStamp(ownerStamp, subscribedOwner))) return;
+        if (ownerStamp !== undefined && (typeof leadSessionId !== 'string'
+          || !input.orcaMemberRefresh?.event(leadSessionId, ownerStamp))) return;
+        input.broadcast({ type, seq, leadSessionId, sessionId });
+      } else if (payload?.type === 'input_projection') {
         input.onInputProjection?.(payload.projection);
       } else if (payload?.type === 'interaction_request') {
         input.onInteractionRequest?.({ sessionId: payload.sessionId, request: payload.request });
       } else if (payload?.type === 'interaction_dismissed') {
         input.onInteractionDismissed?.({ sessionId: payload.sessionId, requestId: payload.requestId, reason: payload.reason });
       } else if (payload?.type === 'auth_changed') {
-        input.onAuthChanged?.(payload);
+        if (!subscribedOwner || typeof payload.ownerGeneration !== 'number'
+          || payload.ownerGeneration >= subscribedOwner.ownerGeneration) input.onAuthChanged?.(payload);
+      } else if (payload?.type === 'schedule_event') {
+        input.onScheduleEvent?.(payload.event, payload.ownerStamp);
       } else if (payload?.type === 'plugin_push') {
-        input.onPluginPush?.(payload.channel, payload.payload);
+        input.onPluginPush?.(payload.channel, payload.payload, payload.ownerStamp);
+      } else if (payload?.type === 'group_resource_changed' && typeof payload.groupId === 'string') {
+        input.onPluginPush?.('maker:bot-group:changed', { groupId: payload.groupId, change: 'updated' }, payload.ownerStamp);
+      } else if (payload?.type === 'terminal_data') {
+        input.onTerminalData?.({ id: payload.id, chunk: payload.chunk, generation: payload.generation, sequence: payload.sequence }, payload.ownerStamp);
+      } else if (payload?.type === 'terminal_exit') {
+        input.onTerminalExit?.({ id: payload.id, exit: payload.exit, generation: payload.generation }, payload.ownerStamp);
       } else if (payload?.type === 'settings_changed') {
         input.onSettingsChanged?.(payload.domain, payload.value);
       } else if (payload?.type === 'appearance_changed') {
@@ -408,5 +777,8 @@ export function startHostEventBridge(input: HostEventBridgeInput): (() => void) 
       }
     },
   });
-  return Object.assign(() => connection.stop(), { reconnect: () => connection.reconnect() });
+  return Object.assign(() => connection.stop(), {
+    reconnect: () => connection.reconnect(),
+    refreshOwner,
+  });
 }

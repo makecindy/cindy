@@ -1,43 +1,29 @@
 #!/usr/bin/env node
-// Load-only check of the acceptance scripts in this directory (CI: Host regressions).
-//
-// Most *.e2e.mjs scripts are not run in CI (native engines, browsers, long runs), so nothing
-// noticed when scheduler-runtime.e2e.mjs stopped loading: a shared desktop module it reaches
-// started importing Electron. This loads every module each script imports, statically or by a
-// literal dynamic import(), through the loaders the scripts use, without running the script
-// bodies. An Electron import fails with the chain of importers (electron-import-guard.mjs).
-//
-// Each script loads in its own process, with HOME, USERPROFILE and the temporary directory in a
-// new empty directory; no account, credential, engine, browser or network is involved.
-// usage: node scripts/check-e2e-imports.mjs   (from apps/host)
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { register } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { registerCommonJsGuard } from './electron-import-guard.mjs';
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const hostDir = path.dirname(scriptsDir);
 
 if (process.argv[2] === '--load') {
-  // Child: load the given specifiers as the script would (this file sits in the same directory,
-  // so relative and package specifiers resolve exactly as they do from the script).
   register('./electron-import-guard.mjs', import.meta.url);
+  registerCommonJsGuard();
   try {
     for (const specifier of process.argv.slice(4)) await import(specifier);
   } catch (error) {
-    // Report and exit here: a production logger loaded above may hold an uncaught-exception listener.
     console.error(error instanceof Error ? (error.stack ?? error.message) : String(error));
     process.exit(1);
   }
-  // Module top-level code may leave handles open; loading is all this child checks.
   process.exit(0);
 }
 
 const { build } = await import('esbuild');
 
-/** The specifiers a script imports itself: static imports, re-exports and literal import(). */
 async function importsOf(file) {
   const found = [];
   await build({
@@ -65,7 +51,6 @@ for (const name of scripts) {
   const file = path.join(scriptsDir, name);
   const specifiers = await importsOf(file);
   if (specifiers.length === 0) {
-    // Every script imports something; none found means the collection itself broke.
     failed = true;
     console.error(`FAIL ${name}: no imports found; the import collection did not see this script`);
     continue;

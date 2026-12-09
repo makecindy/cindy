@@ -8,12 +8,51 @@ const statusBarRuntime = vi.hoisted(() => ({
   appStateListeners: new Set<(state: 'active' | 'background' | 'inactive') => void>(),
   appearanceListeners: new Set<(prefs: { colorScheme: 'light' | 'dark' | null }) => void>(),
   setStyle: vi.fn(),
+  mode: 'dark' as 'light' | 'dark',
+  firstLaunchGate: 'passthrough' as 'pending' | 'passthrough' | 'light',
+  splashState: {
+    releaseSplash: vi.fn(),
+    splashActive: true,
+    nativeBridgeActive: false,
+    splashStatusBarStyle: null as 'light' | 'dark' | null,
+  },
+  screenProps: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('expo-status-bar', () => ({
-  StatusBar: Object.assign(() => null, {
+  StatusBar: Object.assign(({ style }: { style?: string }) => <div data-testid="expo-status-bar" data-style={style} />, {
     setStyle: statusBarRuntime.setStyle,
   }),
+}));
+
+vi.mock('react-native-screens', () => ({
+  ScreenContainer: ({ children, pointerEvents }: { children?: React.ReactNode; pointerEvents?: string }) => (
+    <div data-testid="rns-screen-container" data-pointer-events={pointerEvents}>
+      {children}
+    </div>
+  ),
+  Screen: (props: Record<string, unknown>) => {
+    statusBarRuntime.screenProps.push(props);
+    return (
+      <div
+        data-testid="rns-screen"
+        data-activity-state={String(props.activityState)}
+        data-status-bar-style={String(props.statusBarStyle)}
+      />
+    );
+  },
+}));
+
+vi.mock('@/theme', () => ({
+  useTheme: () => ({ mode: statusBarRuntime.mode }),
+}));
+
+vi.mock('@/auth/loginFirstLaunchGate', () => ({
+  useLoginFirstLaunchLight: () => statusBarRuntime.firstLaunchGate,
+}));
+
+vi.mock('@/components/StartupSplashOverlay', () => ({
+  useStartupSplash: () => statusBarRuntime.splashState,
 }));
 
 vi.mock('react-native', () => ({
@@ -21,6 +60,9 @@ vi.mock('react-native', () => ({
     get OS() {
       return statusBarRuntime.os;
     },
+  },
+  StyleSheet: {
+    create: <T,>(styles: T): T => styles,
   },
   AppState: {
     get currentState() {
@@ -54,25 +96,13 @@ import {
   useAndroidStatusBarSync,
   type ResolvedStatusBarStyle,
 } from '@/theme/statusBarSync';
+import { StartupSplashStatusBarBridge } from '@/components/StartupSplashStatusBarBridge';
 
 function SyncHarness({ style }: { style: ResolvedStatusBarStyle }) {
   useAndroidStatusBarSync(style);
   return null;
 }
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：调用 `resolveStatusBarStyle` 与 `useAndroidStatusBarSync`，
- *   验证浅色/深色主题、Android 启动红底交接、登录首启浅色门、前后台恢复与
- *   `Appearance` 变更下对 `StatusBar.setStyle` 的调用序列，以及 iOS 侧严格不触发全局调用。
- * - Bug／规则依据：Android（含红米 K90 澎湃 OS 4）浅色模式下状态栏文字/图标停留在白色看不清，
- *   以及 iOS 27 禁止调用 RN StatusBar 全局 API 的既有约束。
- * - 现有覆盖缺口：此前仅有 `statusBarVcMigration.test.ts` 的静态守卫，没有对 Android 状态栏
- *   样式解析、前台恢复重同步与定时器防竞态的行为单测。
- * - 最小失败输入：浅色模式从后台回到前台或切换主题时不再重新下发 `'dark'`，或在 iOS 上误调
- *   `StatusBar.setStyle`。
- * - tier：unit；纯进程内 fake timer + 组件挂载，不依赖原生模拟器。
- */
 describe('resolveStatusBarStyle', () => {
   it.each([
     {
@@ -160,6 +190,32 @@ describe('resolveStatusBarStyle', () => {
       expected: 'light',
     },
     {
+      name: 'Android keeps light icons while red native bridge covers a light enterprise custom splash',
+      input: {
+        platform: 'android',
+        mode: 'light' as const,
+        splashActive: true,
+        showNativeBridge: true,
+        stageTheme: 'light' as const,
+        inAuthGroup: false,
+        customSplashStatusBarStyle: 'dark' as const,
+      },
+      expected: 'light',
+    },
+    {
+      name: 'Android applies enterprise custom splash status bar style once native bridge clears',
+      input: {
+        platform: 'android',
+        mode: 'dark' as const,
+        splashActive: true,
+        showNativeBridge: false,
+        stageTheme: 'dark' as const,
+        inAuthGroup: false,
+        customSplashStatusBarStyle: 'dark' as const,
+      },
+      expected: 'dark',
+    },
+    {
       name: 'iOS ignores Android native bridge flag and follows stage theme during splash',
       input: {
         platform: 'ios',
@@ -202,7 +258,6 @@ describe('useAndroidStatusBarSync', () => {
     expect(statusBarRuntime.setStyle).toHaveBeenCalledTimes(2);
     expect(statusBarRuntime.setStyle).toHaveBeenLastCalledWith('dark');
 
-    // Background -> active (HyperOS resume reset) re-applies immediately + settle retry.
     statusBarRuntime.setStyle.mockClear();
     act(() => {
       for (const listener of statusBarRuntime.appStateListeners) listener('background');
@@ -219,7 +274,6 @@ describe('useAndroidStatusBarSync', () => {
     });
     expect(statusBarRuntime.setStyle).toHaveBeenCalledTimes(2);
 
-    // Native uiMode / Appearance change (e.g. AppCompatDelegate.setDefaultNightMode) re-applies.
     statusBarRuntime.setStyle.mockClear();
     act(() => {
       for (const listener of statusBarRuntime.appearanceListeners) {
@@ -241,7 +295,6 @@ describe('useAndroidStatusBarSync', () => {
     const view = render(<SyncHarness style="light" />);
     expect(statusBarRuntime.setStyle).toHaveBeenCalledWith('light');
 
-    // Before settle timer fires, splash finishes and style switches to 'dark'.
     act(() => {
       vi.advanceTimersByTime(50);
     });
@@ -251,7 +304,6 @@ describe('useAndroidStatusBarSync', () => {
     act(() => {
       vi.advanceTimersByTime(ANDROID_STATUS_BAR_SETTLE_MS);
     });
-    // Must never revert back to stale 'light'.
     expect(statusBarRuntime.setStyle).toHaveBeenLastCalledWith('dark');
     expect(statusBarRuntime.setStyle.mock.calls.map(([arg]) => arg)).toEqual([
       'light',
@@ -269,5 +321,79 @@ describe('useAndroidStatusBarSync', () => {
     expect(statusBarRuntime.setStyle).not.toHaveBeenCalled();
     expect(statusBarRuntime.appStateListeners.size).toBe(0);
     expect(statusBarRuntime.appearanceListeners.size).toBe(0);
+  });
+});
+
+describe('StartupSplashStatusBarBridge', () => {
+  beforeEach(() => {
+    statusBarRuntime.os = 'ios';
+    statusBarRuntime.mode = 'dark';
+    statusBarRuntime.firstLaunchGate = 'passthrough';
+    statusBarRuntime.setStyle.mockReset();
+    statusBarRuntime.screenProps = [];
+    statusBarRuntime.splashState = {
+      releaseSplash: vi.fn(),
+      splashActive: true,
+      nativeBridgeActive: false,
+      splashStatusBarStyle: 'dark',
+    };
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('applies enterprise splash statusBarStyle on iOS via VC-based Screen during startup gates and unmounts on release', () => {
+    const view = render(<StartupSplashStatusBarBridge />);
+    const screen = view.getByTestId('rns-screen');
+    expect(screen.getAttribute('data-activity-state')).toBe('2');
+    expect(screen.getAttribute('data-status-bar-style')).toBe('dark');
+    expect(view.queryByTestId('expo-status-bar')).toBeNull();
+    expect(statusBarRuntime.setStyle).not.toHaveBeenCalled();
+
+    statusBarRuntime.splashState = {
+      ...statusBarRuntime.splashState,
+      splashActive: false,
+    };
+    view.rerender(<StartupSplashStatusBarBridge blocked />);
+    expect(view.getByTestId('rns-screen').getAttribute('data-status-bar-style')).toBe('light');
+
+    statusBarRuntime.splashState = {
+      ...statusBarRuntime.splashState,
+      splashActive: false,
+      splashStatusBarStyle: null,
+    };
+    view.rerender(<StartupSplashStatusBarBridge blocked={false} />);
+    expect(view.queryByTestId('rns-screen-container')).toBeNull();
+  });
+
+  it('stays unmounted on iOS when no enterprise custom splash is active', () => {
+    statusBarRuntime.splashState = {
+      ...statusBarRuntime.splashState,
+      splashStatusBarStyle: null,
+    };
+    const view = render(<StartupSplashStatusBarBridge />);
+    expect(view.queryByTestId('rns-screen-container')).toBeNull();
+    expect(view.queryByTestId('expo-status-bar')).toBeNull();
+  });
+
+  it('keeps Android native bridge white icons priority until native bridge clears', () => {
+    statusBarRuntime.os = 'android';
+    statusBarRuntime.splashState = {
+      ...statusBarRuntime.splashState,
+      splashActive: true,
+      nativeBridgeActive: true,
+      splashStatusBarStyle: 'dark',
+    };
+    const view = render(<StartupSplashStatusBarBridge />);
+    expect(view.getByTestId('expo-status-bar').getAttribute('data-style')).toBe('light');
+    expect(view.queryByTestId('rns-screen-container')).toBeNull();
+
+    statusBarRuntime.splashState = {
+      ...statusBarRuntime.splashState,
+      nativeBridgeActive: false,
+    };
+    view.rerender(<StartupSplashStatusBarBridge />);
+    expect(view.getByTestId('expo-status-bar').getAttribute('data-style')).toBe('dark');
   });
 });

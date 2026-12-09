@@ -27,12 +27,6 @@ import {
   type PluginSuggestionRequest,
 } from './pendingPluginSuggestion';
 
-/**
- * Plugin Skills the `/` palette offers before their plugin is usable. Hardcoded like
- * the Gmail home-suggestion fallback: the palette cannot query the market offline,
- * and only first-party Skills that used to ship built-in belong here (`/pr` moved
- * from Cindy's bundle into the cindy-github plugin, which is not installed by default).
- */
 export type PluginSkillSetupState = 'install' | 'enable';
 
 export const PLUGIN_SKILL_SETUPS: readonly {
@@ -55,7 +49,6 @@ const SETUP_META_KEYS: Record<PluginSkillSetupState, string> = {
   enable: 'commandPalette.pluginSkillSetup.enable',
 };
 
-/** What each Skill's plugin still needs here; omitted when it is already usable. */
 export function pluginSkillSetupStates(
   installed: InstalledGhost[],
   workingDir: string | null,
@@ -69,7 +62,6 @@ export function pluginSkillSetupStates(
   });
 }
 
-/** Put `/<skill> ` at the start of a composer doc, keeping what the user had written. */
 export function prependSlashSkill(
   doc: JSONContent | null | undefined,
   skillName: string,
@@ -91,7 +83,6 @@ export function prependSlashSkill(
   return { ...doc, content: [{ type: 'paragraph', content: [{ type: 'text', text: token }] }, ...blocks] };
 }
 
-/** Non-silent write: a mounted ChatInput re-reads the draft, otherwise it restores on mount. */
 export function fillSlashSkillIntoDraft(draftKey: string, skillName: string): void {
   const existing = getComposerDraft(draftKey);
   saveComposerDraft(draftKey, {
@@ -101,21 +92,12 @@ export function fillSlashSkillIntoDraft(draftKey: string, skillName: string): vo
   });
 }
 
-/**
- * `/` palette setup rows for one composer. Picking one installs or turns on the
- * plugin right here and fills `/<skill> ` without sending. When that has to happen
- * on the plugin page, GhostPluginPage navigates back to `returnTo` with the nonce,
- * and the composer whose owner/target matches fills it.
- * Callers pass enabled=false where the Gmail flow is excluded (SSH, device link).
- */
 export function usePluginSkillSetup(params: {
   enabled: boolean;
   ownerId: string | null;
   workingDir: string | null;
-  /** Identity of this composer's execution target; the resume must match it. */
   targetKey: string;
   draftKey: string;
-  /** Refuse to fill while the composer is sending or otherwise locked. */
   canFill?: () => boolean;
 }): { entries: readonly PluginSkillSetupPaletteEntry[]; onSelect: (skillName: string) => void } | undefined {
   const { enabled, ownerId, workingDir, targetKey, draftKey, canFill } = params;
@@ -168,7 +150,6 @@ export function usePluginSkillSetup(params: {
         const ghosts = window.electronAPI.ghosts.listSync().ghosts;
         const ghost = ghosts.find((g) => installedGhostStoragePart(g) === setup.ghostId);
         if (pluginSkillSetupStates(ghosts, workingDir).every((x) => x.skillName !== skillName)) {
-          // Became usable after the palette rendered: behave like picking the real Skill.
           if (canFill?.() !== false) fillSlashSkillIntoDraft(draftKey, skillName);
           return;
         }
@@ -188,11 +169,10 @@ export function usePluginSkillSetup(params: {
           returnTo,
           skillName,
         };
-        // Install or turn it on right here; only what cannot be settled here goes to the
-        // plugin page, which comes back and fills the Skill afterwards.
         await runPluginInPlace(
           {
             ghostId: setup.ghostId,
+            installSource: 'composer_skill_setup',
             ...(ghost ? { namespace: installedGhostLogicalIdentity(ghost).namespace } : {}),
             workingDir,
           },
@@ -221,8 +201,6 @@ export function usePluginSkillSetup(params: {
       ?.pluginSuggestionNonce;
     if (typeof nonce !== 'string') return;
     const pending = getPendingPluginSuggestion();
-    // Only the composer that asked resumes. Home suggestions and other mounted
-    // views of the same route (rails, split panes) leave the request alone.
     if (!pending?.skillName || pending.nonce !== nonce || pending.targetKey !== targetKey) return;
     const request = takePendingPluginSuggestion(nonce, ownerId, targetKey);
     if (!request?.skillName || !active || canFill?.() === false) return;

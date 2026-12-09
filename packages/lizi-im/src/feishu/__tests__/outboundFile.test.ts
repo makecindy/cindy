@@ -1,4 +1,5 @@
 import fsSync from 'node:fs';
+import { createHash } from 'node:crypto';
 import * as childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -18,13 +19,16 @@ const mocks = vi.hoisted(() => ({
   createImage: vi.fn(),
   deleteReaction: vi.fn(),
   createMessage: vi.fn(async () => ({ data: { message_id: 'om_sent' } })),
+  getMessage: vi.fn(),
+  listMessages: vi.fn(),
+  replyMessage: vi.fn(),
 }));
 
 vi.mock('@larksuiteoapi/node-sdk', () => ({
   Client: class {
     im = {
       v1: {
-        message: { create: mocks.createMessage },
+        message: { create: mocks.createMessage, get: mocks.getMessage, list: mocks.listMessages, reply: mocks.replyMessage },
         messageReaction: { create: vi.fn(), delete: mocks.deleteReaction },
         image: { create: mocks.createImage },
       },
@@ -50,6 +54,8 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
 }));
 
 import * as outbound from '../outbound.js';
+import { createFeishuScope, runInScope } from '../moduleScope.js';
+import type { IMHost } from '../../types.js';
 
 const tempDirs: string[] = [];
 
@@ -69,8 +75,6 @@ async function fileFixture(name: string, content: string): Promise<string> {
   return absPath;
 }
 
-// Only the Windows path helper is controlled. Native containment tests use the
-// original spawn implementation, including the inherited directory handles.
 function stubWindowsPathHelper(candidate: string, outcome = 'success', onFd?: (fd: number) => void) {
   if (process.platform !== 'win32') return null;
   const child = Object.assign(new EventEmitter(), {
@@ -113,6 +117,9 @@ describe('Feishu parent-chat file reuse', () => {
     vi.clearAllMocks();
     outbound.unbindClient();
     outbound.bindClient({ appId: 'cli_file_test', appSecret: 'secret', service: 'feishu' });
+    mocks.getMessage.mockImplementation(async ({ path: target }) => ({ code: 0, data: { items: [
+      { message_id: target.message_id, chat_id: 'oc_original', msg_type: 'file' },
+    ] } }));
     mocks.createFile.mockImplementation(
       async ({ data }: { data: { file: NodeJS.ReadableStream } }) => {
         await readStream(data.file);
@@ -136,9 +143,358 @@ describe('Feishu parent-chat file reuse', () => {
     );
   });
 
-  // CI run 45621511972: a helper deadline is a supported empty proof, not an
-  // upload failure. Exercise sendFile with controlled Windows helper outcomes;
-  // the real pinned-directory chain tests below retain native security coverage.
+  it('background file is delivered to the original group once and rejects escaped paths', async () => {
+    const secrets = new Map<string, string>();
+    const scope = createFeishuScope({ host: { secrets: {
+      read: (key: string) => secrets.get(key) ?? null,
+      readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { secrets.set(key, value); return true; },
+    } } as IMHost });
+    await runInScope(scope, async () => {
+      outbound.bindClient({ appId: 'cli_background', appSecret: 'test', service: 'feishu' });
+      try {
+        const file = await fileFixture('report.md', '# Report');
+        mocks.createFile.mockImplementation(async ({ data }) => {
+          expect(Buffer.isBuffer(data.file)).toBe(true);
+          expect(data.file.toString()).toBe('# Report');
+          return { file_key: 'report-key' };
+        });
+        const send = () => outbound.sendReplyFile('g/oc_original', file, path.dirname(file), 'task', undefined, () => true);
+        expect(await send()).toMatchObject({ ok: true, messageId: 'om_sent' });
+        expect(await send()).toMatchObject({ ok: true, messageId: 'om_sent' });
+        expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+        expect(mocks.createMessage).toHaveBeenCalledWith(expect.objectContaining({
+          params: { receive_id_type: 'chat_id' }, data: expect.objectContaining({ receive_id: 'oc_original', msg_type: 'file' }),
+        }));
+        const outside = await fileFixture('outside.md', 'private');
+        expect(await outbound.sendReplyFile('g/oc_original', outside, path.dirname(file), 'task', undefined, () => true))
+          .toMatchObject({ ok: false, reason: 'PERMISSION_DENIED' });
+        await expect(outbound.sendReplyFile('g/oc_original', file, path.dirname(file), 'task', undefined, () => false))
+          .rejects.toThrow('NO_ACTIVE_FEISHU_SCOPE');
+        expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+        const link = path.join(path.dirname(file), 'escape.md');
+        await fs.symlink(outside, link);
+        expect(await outbound.sendReplyFile('g/oc_original', link, path.dirname(file), 'task', undefined, () => true))
+          .toMatchObject({ ok: false, reason: 'PERMISSION_DENIED' });
+        const hardLink = path.join(path.dirname(file), 'hard-escape.md');
+        await fs.link(outside, hardLink);
+        expect(await outbound.sendReplyFile('g/oc_original', hardLink, path.dirname(file), 'task', undefined, () => true))
+          .toMatchObject({ ok: false, reason: 'PERMISSION_DENIED' });
+        expect(mocks.createFile).toHaveBeenCalledTimes(1);
+        let active = true;
+        mocks.createFile.mockImplementationOnce(async () => { active = false; return { file_key: 'late' }; });
+        await expect(outbound.sendReplyFile('g/oc_original', file, path.dirname(file), 'second-task', undefined, () => active))
+          .resolves.toMatchObject({ ok: false, reason: 'UPLOAD_FAIL' });
+        expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+      } finally { outbound.unbindClient(); }
+    });
+  }, 30_000);
+
+  it.each(['anchor lookup', 'authorization', 'corrupt snapshot', 'account replacement'])(
+    'isolates %s during recovery without replaying uncertain deliveries', async (failure) => {
+      const storageKey = 'feishu_reply_file_deliveries_v1';
+      const payload = { sessionId: 'task', lane: 'g/oc_original', root: '/synthetic', name: 'report.md',
+        filePath: '/synthetic/report.md', identity: JSON.stringify(['cli_isolation', 'feishu', 'ou_owner']),
+        digest: createHash('sha256').update('report').digest('hex'), base64: Buffer.from('report').toString('base64'), createdAt: Date.now() };
+      const entries = [
+        { key: 'first', state: 'pending', payload: { ...payload,
+          lane: failure === 'anchor lookup' ? 'g/oc_original/omt_topic' : payload.lane,
+          digest: failure === 'corrupt snapshot' ? 'invalid' : payload.digest } },
+        { key: 'uncertain', state: 'uncertain', payload },
+        { key: 'healthy', state: 'pending', payload },
+      ];
+      const secrets = new Map([[storageKey, JSON.stringify({ version: 1, entries })]]);
+      const host = { secrets: {
+        readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+        write: (key: string, value: string) => { secrets.set(key, value); return true; },
+      } } as IMHost;
+      await runInScope(createFeishuScope({ host }), async () => {
+        outbound.bindClient({ appId: 'cli_isolation', appSecret: 'test', service: 'feishu' });
+        try {
+          mocks.createFile.mockResolvedValue({ file_key: 'recovered' });
+          mocks.listMessages.mockRejectedValueOnce(new Error('lookup offline')).mockResolvedValue({ code: 0, data: { items: [
+            { message_id: 'om_anchor', chat_id: 'oc_original', thread_id: 'omt_topic' },
+          ] } });
+          mocks.replyMessage.mockResolvedValue({ data: { message_id: 'om_topic_sent' } });
+          mocks.getMessage.mockImplementation(async ({ path: target }) => ({ code: 0, data: { items: [
+            { message_id: target.message_id, chat_id: 'oc_original', msg_type: 'file',
+              ...(target.message_id === 'om_topic_sent' ? { thread_id: 'omt_topic' } : {}) },
+          ] } }));
+          const authorize = vi.fn(async () => true);
+          if (failure === 'authorization') authorize.mockRejectedValueOnce(new Error('authorization unavailable'));
+          if (failure === 'account replacement') authorize.mockImplementationOnce(async () => {
+            outbound.bindClient({ appId: 'cli_other', appSecret: 'test', service: 'feishu' });
+            throw new Error('account changed');
+          });
+          if (failure === 'account replacement') {
+            await expect(outbound.recoverReplyFiles(authorize)).rejects.toThrow();
+            expect(mocks.createFile).not.toHaveBeenCalled();
+            expect(mocks.createMessage).not.toHaveBeenCalled();
+            return;
+          }
+          await expect(outbound.recoverReplyFiles(authorize)).resolves.toBe(failure !== 'corrupt snapshot');
+          expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+          expect(mocks.createFile).toHaveBeenCalledTimes(1);
+          expect(JSON.parse(secrets.get(storageKey)!).entries).toEqual(expect.arrayContaining([
+            expect.objectContaining({ key: 'first', state: 'pending' }),
+            expect.objectContaining({ key: 'uncertain', state: 'uncertain' }),
+            expect.objectContaining({ key: 'healthy', state: 'sent' }),
+          ]));
+          await expect(outbound.recoverReplyFiles(authorize)).resolves.toBe(false);
+          expect(mocks.createFile).toHaveBeenCalledTimes(failure === 'corrupt snapshot' ? 1 : 2);
+          expect(mocks.createMessage.mock.calls.length + mocks.replyMessage.mock.calls.length)
+            .toBe(failure === 'corrupt snapshot' ? 1 : 2);
+        } finally { outbound.unbindClient(); }
+      });
+    });
+
+  it.each([false, true])('reconciles an accepted attachment after restart without resending (expired: %s)', async expired => {
+    mocks.createFile.mockResolvedValue({ file_key: 'verification-key' });
+    const secrets = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { secrets.set(key, value); return true; },
+    } } as IMHost;
+    const file = await fileFixture('check.md', '# Verification only');
+    const enter = (run: () => Promise<void>) => runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient({ appId: 'cli_verify', appSecret: 'test', service: 'feishu' });
+      try { await run(); } finally { outbound.unbindClient(); }
+    });
+    const send = () => outbound.sendReplyFile('g/oc_original', file, path.dirname(file), 'task', undefined, () => true);
+    await enter(async () => {
+      mocks.getMessage.mockRejectedValueOnce(new Error('GET offline'));
+      expect(await send()).toMatchObject({ ok: false, reason: 'DELIVERY_UNKNOWN' });
+      expect(await send()).toMatchObject({ ok: false, reason: 'DELIVERY_UNKNOWN' });
+    });
+    if (expired) {
+      for (const [key, raw] of secrets) {
+        const ledger = JSON.parse(raw);
+        for (const entry of ledger.entries ?? []) {
+          if (entry.payload) entry.payload.createdAt = Date.now() - 25 * 60 * 60 * 1000;
+        }
+        secrets.set(key, JSON.stringify(ledger));
+      }
+    }
+    await enter(async () => {
+      mocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [{
+        message_id: 'om_sent', chat_id: 'oc_other', msg_type: 'file',
+      }] } });
+      await outbound.recoverReplyFiles(async () => true);
+      expect(await send()).toMatchObject({ ok: false, reason: 'DELIVERY_UNKNOWN' });
+      mocks.getMessage.mockResolvedValueOnce({ code: 0, data: { items: [{
+        message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_other', msg_type: 'file',
+      }] } });
+      await outbound.recoverReplyFiles(async () => true);
+      expect(await send()).toMatchObject({ ok: false, reason: 'DELIVERY_UNKNOWN' });
+      await outbound.recoverReplyFiles(async () => false);
+      expect(await send()).toMatchObject({ ok: false, reason: 'DELIVERY_UNKNOWN' });
+      await outbound.recoverReplyFiles(async () => true);
+      expect(await send()).toMatchObject({ ok: true, messageId: 'om_sent' });
+    });
+    expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+    expect(mocks.createFile).toHaveBeenCalledTimes(1);
+    expect(mocks.getMessage).toHaveBeenCalledTimes(4);
+  }, 30_000);
+
+  it.each(['cancel', 'disconnect', 'replace', 'post-cancel'].flatMap(event => ['md', 'png'].map(ext => ({ event, ext }))))('settles attachment authority changes without unsafe replay (%j)', async ({ event, ext }) => {
+    const secrets = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { secrets.set(key, value); return true; },
+    } } as IMHost;
+    const file = await fileFixture('authority.' + ext, 'attachment');
+    await runInScope(createFeishuScope({ host }), async () => {
+      const credentials = { appId: 'cli_authority', appSecret: 'test', service: 'feishu' as const };
+      outbound.bindClient(credentials);
+      let active = true;
+      const revoke = () => {
+        active = false;
+        if (event === 'disconnect') outbound.unbindClient();
+        if (event === 'replace') outbound.bindClient({ ...credentials, appId: 'cli_replaced' });
+      };
+      const upload = ext === 'png' ? mocks.createImage : mocks.createFile;
+      upload.mockImplementationOnce(async () => {
+        if (event !== 'post-cancel') revoke();
+        return ext === 'png' ? { image_key: 'image-key' } : { file_key: 'file-key' };
+      });
+      if (event === 'post-cancel') mocks.createMessage.mockImplementationOnce(async () => {
+        revoke();
+        return { data: { message_id: 'om_sent' } };
+      });
+      try {
+        const send = outbound.sendReplyFile('g/oc_original', file, path.dirname(file), 'task', undefined, () => active);
+        if (event === 'replace') await expect(send).rejects.toThrow('DELIVERY_AUTHORIZATION_CHANGED');
+        else expect(await send).toMatchObject({ ok: false });
+        const entry = JSON.parse([...secrets.values()][0]!).entries[0];
+        expect(entry.state).toBe(event === 'replace' ? 'sending' : event === 'post-cancel' ? 'uncertain' : 'pending');
+        expect(mocks.createMessage).toHaveBeenCalledTimes(event === 'post-cancel' ? 1 : 0);
+        if (event === 'replace') return;
+        outbound.bindClient(credentials);
+        upload.mockResolvedValue(ext === 'png' ? { image_key: 'image-key' } : { file_key: 'file-key' });
+        active = true;
+        await outbound.recoverReplyFiles(async () => true);
+        expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+        expect(upload).toHaveBeenCalledTimes(event === 'post-cancel' ? 1 : 2);
+        expect(JSON.parse([...secrets.values()][0]!).entries[0].state).toBe('sent');
+      } finally { outbound.unbindClient(); }
+    });
+  });
+
+  it.each(['response', 'throw', 'ambiguous', 'receipt'].flatMap(outcome => ['md', 'png'].map(ext => ({ outcome, ext }))))('preserves definitive topic rejection without replaying unknown sends (%j)', async ({ outcome, ext }) => {
+    const secrets = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { secrets.set(key, value); return true; },
+    } } as IMHost;
+    const file = await fileFixture('rejected.' + ext, 'attachment');
+    const definitive = outcome === 'response' || outcome === 'throw';
+    mocks.createFile.mockResolvedValue({ file_key: 'file-key' });
+    mocks.createImage.mockResolvedValue({ image_key: 'image-key' });
+    mocks.replyMessage.mockResolvedValue({ code: 0, data: { message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic' } });
+    if (outcome === 'throw') mocks.replyMessage.mockRejectedValueOnce({ response: { data: { code: 230072 } } });
+    else if (outcome === 'ambiguous') mocks.replyMessage.mockRejectedValueOnce(new Error('socket lost'));
+    else mocks.replyMessage.mockResolvedValueOnce({ code: 230072, data: outcome === 'receipt' ? { message_id: 'om_sent' } : {} });
+    await runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient({ appId: 'cli_rejection', appSecret: 'test', service: 'feishu' });
+      const send = () => outbound.sendReplyFile('feishu-topic:om_root:omt_topic:oc_original', file, path.dirname(file), 'task', undefined, () => true);
+      try {
+        expect(await send()).toMatchObject({ ok: false, reason: definitive ? 'SEND_REJECTED:230072' : 'DELIVERY_UNKNOWN' });
+        const raw = [...secrets.entries()].find(([key]) => key.endsWith('feishu_reply_file_deliveries_v1'))![1];
+        expect(JSON.parse(raw).entries[0].state).toBe(definitive ? 'pending' : 'uncertain');
+        mocks.getMessage.mockResolvedValue({ code: 0, data: { items: [{ message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic', msg_type: ext === 'png' ? 'image' : 'file' }] } });
+        if (definitive) {
+          expect(await send()).toMatchObject({ ok: true });
+          expect(mocks.replyMessage).toHaveBeenCalledTimes(2);
+        } else {
+          expect(await send()).toMatchObject({ reason: 'DELIVERY_UNKNOWN' });
+          expect(mocks.replyMessage).toHaveBeenCalledTimes(1);
+        }
+      } finally { outbound.unbindClient(); }
+    });
+  }, 15_000);
+
+  it.each(['prepare', 'put', 'remove'].flatMap(failure => ['md', 'png'].map(ext => ({ failure, ext }))))('reconciles known attachment receipt after topic bookkeeping failure (%j)', async ({ failure, ext }) => {
+    const secrets = new Map<string, string>();
+    let fail = true;
+    const host = { secrets: {
+      readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => {
+        const entries = JSON.parse(value).entries;
+        if (fail && key.endsWith('feishu_unknown_topic_receipts_v1') &&
+          (failure === 'prepare' ? entries.some((entry: { messageId?: string }) => !entry.messageId) : failure === 'put' ? entries.some((entry: { messageId?: string }) => entry.messageId) : entries.length === 0)) {
+          fail = false;
+          return false;
+        }
+        secrets.set(key, value); return true;
+      },
+    } } as IMHost;
+    const file = await fileFixture('bookkeeping.' + ext, 'attachment');
+    mocks.createFile.mockResolvedValue({ file_key: 'file-key' });
+    mocks.createImage.mockResolvedValue({ image_key: 'image-key' });
+    mocks.replyMessage.mockResolvedValue({ code: 0, data: { message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic' } });
+    await runInScope(createFeishuScope({ host }), async () => {
+      const credentials = { appId: 'cli_receipt_storage', appSecret: 'test', service: 'feishu' as const };
+      outbound.bindClient(credentials);
+      const send = () => outbound.sendReplyFile('feishu-topic:om_root:omt_topic:oc_original', file, path.dirname(file), 'task', undefined, () => true);
+      try {
+        expect(await send()).toMatchObject({ reason: failure === 'prepare' ? 'UPLOAD_FAIL' : 'DELIVERY_UNKNOWN' });
+        expect(mocks.replyMessage).toHaveBeenCalledTimes(failure === 'prepare' ? 0 : 1);
+        const raw = [...secrets.entries()].find(([key]) => key.endsWith('feishu_reply_file_deliveries_v1'))![1];
+        expect(JSON.parse(raw).entries[0]).toMatchObject(failure === 'prepare' ? { state: 'pending' } : { state: 'uncertain', messageId: 'om_sent' });
+        outbound.unbindClient(); outbound.bindClient(credentials);
+        mocks.getMessage.mockResolvedValue({ code: 0, data: { items: [{ message_id: 'om_sent', chat_id: 'oc_original', thread_id: 'omt_topic', msg_type: ext === 'png' ? 'image' : 'file' }] } });
+        await outbound.recoverReplyFiles(async () => true);
+        expect(mocks.getMessage).toHaveBeenCalledExactlyOnceWith({ path: { message_id: 'om_sent' } });
+        expect(await send()).toMatchObject({ ok: true, messageId: 'om_sent' });
+        expect(mocks.replyMessage).toHaveBeenCalledTimes(1);
+        expect(ext === 'png' ? mocks.createImage : mocks.createFile).toHaveBeenCalledTimes(failure === 'prepare' ? 2 : 1);
+      } finally { outbound.unbindClient(); }
+    });
+  }, 15_000);
+
+  it('recovers a renewed explicit resend after its old pending snapshot expired', async () => {
+    const secrets = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { secrets.set(key, value); return true; },
+    } } as IMHost;
+    const file = await fileFixture('renewed.md', '# Renewed attachment');
+    const enter = (run: () => Promise<void>) => runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient({ appId: 'cli_renewed', appSecret: 'test', service: 'feishu' });
+      try { await run(); } finally { outbound.unbindClient(); }
+    });
+    const send = () => outbound.sendReplyFile('g/oc_original', file, path.dirname(file), 'task', undefined, () => true);
+    mocks.createFile.mockRejectedValue(new Error('upload offline'));
+    await enter(async () => { expect(await send()).toMatchObject({ reason: 'UPLOAD_FAIL' }); });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 60 * 60 * 1000);
+    try {
+      await enter(async () => {
+        await outbound.recoverReplyFiles(async () => true);
+        expect(mocks.createFile).toHaveBeenCalledTimes(1);
+        expect(await send()).toMatchObject({ reason: 'UPLOAD_FAIL' });
+      });
+      mocks.createFile.mockImplementation(async ({ data }) => {
+        expect(data.file.toString()).toBe('# Renewed attachment');
+        return { file_key: 'renewed-key' };
+      });
+      await enter(async () => {
+        await outbound.recoverReplyFiles(async () => true);
+        expect(mocks.createFile).toHaveBeenCalledTimes(3);
+        expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+        expect(await send()).toMatchObject({ ok: true, messageId: 'om_sent' });
+        expect(mocks.createFile).toHaveBeenCalledTimes(3);
+      });
+    } finally { clock.mockRestore(); }
+  }, 30_000);
+
+  it.each(['file', 'image'])('recovers pending %s uploads after restart and does not retry uncertain POSTs', async (kind) => {
+    const secrets = new Map<string, string>();
+    const host = { secrets: {
+      readResult: (key: string) => secrets.has(key) ? { kind: 'value', value: secrets.get(key)! } : { kind: 'missing' },
+      write: (key: string, value: string) => { secrets.set(key, value); return true; },
+    } } as IMHost;
+    const file = await fileFixture(kind === 'image' ? 'verification.png' : 'verification.md', '# Attachment verification');
+    const upload = kind === 'image' ? mocks.createImage : mocks.createFile;
+    const enter = (run: () => Promise<void>) => runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient({ appId: 'cli_recovery', appSecret: 'test', service: 'feishu' });
+      try { await run(); } finally { outbound.unbindClient(); }
+    });
+    await enter(async () => {
+      upload.mockRejectedValueOnce(new Error('upload offline'));
+      expect(await outbound.sendReplyFile('g/oc_original', file, path.dirname(file), 'task', undefined, () => true))
+        .toMatchObject({ ok: false, reason: 'UPLOAD_FAIL' });
+    });
+    await fs.unlink(file);
+    upload.mockImplementation(async ({ data }) => {
+      expect((data.file ?? data.image).toString()).toBe('# Attachment verification');
+      return kind === 'image' ? { image_key: 'snapshot-key' } : { file_key: 'snapshot-key' };
+    });
+    await enter(async () => {
+      const authorize = vi.fn(async (payload: import('../fileDeliveryLedger.js').FileDeliveryPayload) => { void payload; return false; });
+      await outbound.recoverReplyFiles(authorize);
+      expect(mocks.createMessage).not.toHaveBeenCalled();
+      authorize.mockImplementation(async payload => payload.sessionId === 'task' && payload.lane === 'g/oc_original');
+      await outbound.recoverReplyFiles(authorize);
+      expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+      expect(mocks.createMessage).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ receive_id: 'oc_original' }),
+      }));
+    });
+    await enter(async () => {
+      await outbound.recoverReplyFiles(async () => true);
+      expect(mocks.createMessage).toHaveBeenCalledTimes(1);
+      const ambiguous = await fileFixture(kind === 'image' ? 'uncertain.png' : 'uncertain.md', 'uncertain');
+      upload.mockResolvedValueOnce(kind === 'image' ? { image_key: 'uncertain-key' } : { file_key: 'uncertain-key' });
+      mocks.createMessage.mockRejectedValueOnce(new Error('lost POST receipt'));
+      expect(await outbound.sendReplyFile('g/oc_original', ambiguous, path.dirname(ambiguous), 'task', undefined, () => true))
+        .toMatchObject({ ok: false, reason: 'DELIVERY_UNKNOWN' });
+    });
+    await enter(async () => {
+      await outbound.recoverReplyFiles(async () => true);
+      expect(mocks.createMessage).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it.each(process.platform === 'win32' ? ['success', 'timeout', 'mismatch'] : ['native'])(
     'uploads a regular file once and reuses its file_key with helper outcome %s', async (outcome) => {
       const absPath = await fileFixture('报告.txt', 'trusted report');
@@ -169,8 +525,6 @@ describe('Feishu parent-chat file reuse', () => {
       }
 
       const primary = await sending;
-      // spawn exceptions are caught by production code. Assert outside that
-      // boundary so a missing/invalid/wrong fd cannot pass as an empty proof.
       if (outcome !== 'native') {
         expect(inheritedIdentity).toMatchObject({
           dev: expectedIdentity.dev,
@@ -216,9 +570,6 @@ describe('Feishu parent-chat file reuse', () => {
       if (outcome !== 'native') expect(childProcess.spawn).toHaveBeenCalledOnce();
   });
 
-  // Windows starts a fresh PowerShell process and compiles the native helper
-  // for each containment proof. Keep this security regression independent of
-  // the default 5s Vitest timeout on slower hosted runners.
   it('proves a Unicode file only through the same pinned directory object chain', async () => {
     const allowedRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-chain-allowed-'));
     const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-chain-outside-'));
@@ -388,7 +739,6 @@ describe('Feishu parent-chat file reuse', () => {
   });
 
   it('keeps Darwin containment independent of Electron RunAsNode', async () => {
-    // Windows CI may check out CRLF; the launcher marker below is LF-only.
     const source = (
       await fs.readFile(new URL('../outbound.ts', import.meta.url), 'utf8')
     ).replace(/\r\n/g, '\n');
@@ -396,7 +746,7 @@ describe('Feishu parent-chat file reuse', () => {
     const helperEnd = source.indexOf('const out_SLOT', helperStart);
     const helper = source.slice(helperStart, helperEnd);
     const launcherStart = source.indexOf('async function darwinHandleContainment');
-    const launcherEnd = source.indexOf('/**\n * Object-chain containment proof', launcherStart);
+    const launcherEnd = source.indexOf('export async function attestOpenFileWithinDirectory', launcherStart);
     const launcher = source.slice(launcherStart, launcherEnd);
 
     expect(helperStart).toBeGreaterThanOrEqual(0);
@@ -430,16 +780,12 @@ describe('Feishu parent-chat file reuse', () => {
       file: unknown,
       options?: unknown,
     ) => {
-      // Linux binds via /proc/self/fd and never realpath(absPath). Retarget
-      // the in-root name on the first lookup of any candidate so the decoy
-      // inode is distinct from the opened secret.
       try {
         if (fsSync.lstatSync(absPath).isSymbolicLink()) {
           fsSync.unlinkSync(absPath);
           fsSync.writeFileSync(absPath, 'trusted decoy');
         }
       } catch {
-        /* absPath already replaced or gone */
       }
       return realRealpath(
         file as Parameters<typeof realRealpath>[0],

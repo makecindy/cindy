@@ -1,16 +1,3 @@
-/**
- * useDeviceProviders — 拉取**被控端**(device-link)的模型供应商目录。
- *
- * 本机供应商走 `useProviders()`;远程会话(deviceId 非空)必须列**被控端**的供应商结构
- * (隧道 `maker:provider:list`,被控端 dispatch 已剥离 routing 等执行字段,仅回显示用字段)。
- *
- * 缓存按 deviceId 隔离 + 代际驱逐 —— 与 `useAgentCapabilities` 的 device-scoping 同范式:
- * 两台机器供应商配置可能不同,绝不能串;设备下线 / 断链后在途 fetch 的 `.then` 不得把陈旧
- * 供应商复活回缓存。deviceId 省略 = 不拉取(调用方改用本机 `useProviders`)。
- *
- * 优雅回退:被控端为旧版(allowlist 无 `maker:provider:list`)→ invoke reject → 暴露 error,
- * 调用方(ModelSelector)回退到基于 capabilities 的扁平列表(`selectVisibleModels`)。
- */
 import { useEffect, useState } from 'react';
 import { invokeModelCatalog, isModelCatalogTargetDisconnected, MODEL_CATALOG_TARGET_OFFLINE } from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
@@ -41,31 +28,19 @@ function getDeviceLink(): DeviceLinkShape | null {
   return dl ?? null;
 }
 
-// 缓存按被控设备隔离;代际同 useAgentCapabilities(evict 时自增,作废在途 fetch 的回写)。
 export interface DeviceProvidersPayload {
   providers: ProviderView[];
   providerContinuity?: ProviderMetadataContinuity;
-  /** 被控端「模型显示/隐藏」override 快照；undefined = 旧被控端，不过滤。 */
   modelVisibilityOverrides?: Record<string, boolean>;
 }
 
 const EMPTY_PAYLOAD: DeviceProvidersPayload = { providers: [] };
 const cache = new Map<string, DeviceProvidersPayload>();
-// Bounded display-only snapshot retained across transient disconnects and in-flight
-// refreshes so newly mounted pickers/tasks never flash empty while re-syncing. Always
-// bounded by `expiry` and purged immediately on hard eviction, revocation or owner switch.
 const displayCache = new Map<string, DeviceProvidersPayload>();
 const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
-// Retained across a policy refresh failure; discarded on disconnect/owner
-// eviction. Otherwise a failed refresh loses the identity needed to retry it.
 const subscriptionFetchedAt = new Map<string, number>();
 const inflight = new Map<string, Promise<DeviceProvidersPayload>>();
 const deviceGen = new Map<string, number>();
-/**
- * When a mounted catalog's trust budget ends, read it once more (as Mobile does) instead of leaving
- * the picker empty until the window is focused again. The host forwards its own remaining budget,
- * so a re-read can never extend trust; this bound only stops a near-zero budget from looping.
- */
 const EXPIRY_REREAD_MIN_INTERVAL_MS = 5_000;
 const expiryRereadAt = new Map<string, number>();
 export type DeviceProvidersEvent =
@@ -177,10 +152,6 @@ export function parseDeviceProvidersPayload(value: unknown): DeviceProvidersPayl
   ) {
     throw new Error('Invalid provider visibility response');
   }
-  // device-link 的 provider:list 是只读展示投影；旧/部分被控端可能省略 routing，
-  // 但 model-providers 的 connectedProvidersForAgent 需要每个声明的 agent 有一个
-  // routing entry 才会把供应商视为可用。只在远程解析边界补齐空 entry，不改变本机
-  // registry 对缺失 route 的严格语义，也保留已有 disabled 标记。
   const providers = providersIn.map((provider) => {
     const routing = { ...(provider.routing ?? {}) } as ProviderView['routing'];
     for (const agent of provider.agents) {
@@ -199,7 +170,6 @@ export function parseDeviceProvidersPayload(value: unknown): DeviceProvidersPayl
   };
 }
 
-/** 旧被控端没有 provider:list 时允许退化到 capabilities flat 列表；其它错误都是真失败。 */
 export function isDeviceProvidersUnsupportedError(error: unknown): boolean {
   return extractIpcError(error)?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED';
 }
@@ -208,7 +178,6 @@ function notifyDeviceProviders(deviceId: string, event: DeviceProvidersEvent): v
   for (const listener of listeners.get(deviceId) ?? []) listener(event);
 }
 
-/** 订阅某设备缓存的新快照；live provider push 后已挂载 hook 也能无空白帧地更新。 */
 export function subscribeDeviceProviders(
   deviceId: string,
   listener: (event: DeviceProvidersEvent) => void,
@@ -232,7 +201,6 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
   const ip = inflight.get(deviceId);
   if (ip) return ip;
 
-  // 捕获发起时代际;回调里若代际已变(被 evict)则认为本次请求作废,不回写 cache / 不动 inflight。
   const startGen = deviceGen.get(deviceId) ?? 0;
   const isCurrent = (): boolean => (deviceGen.get(deviceId) ?? 0) === startGen;
 
@@ -257,10 +225,6 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
       const payload = parseDeviceProvidersPayload(res);
       if (isCurrent()) {
         if (!expiry.remember(deviceId, payload, requestedAt, () => {
-          // The budget is over: retire the display and end this read instead of
-          // prefetching the expired target (a prefetch would renew the view).
-          // Only this direct snapshot expired. Routed aliases keep their own
-          // independently measured budgets; do not cascade into a healthy host neighbor.
           const expiredGen = evictDeviceProviders(deviceId, { directOnly: true, deferNotify: true });
           queueMicrotask(() => {
             if (cache.has(deviceId) || (deviceGen.get(deviceId) ?? 0) !== expiredGen) return;
@@ -271,7 +235,6 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
               && (last === undefined || now - last >= EXPIRY_REREAD_MIN_INTERVAL_MS)) {
               if (expiryRereadAt.size >= 256) expiryRereadAt.clear();
               expiryRereadAt.set(deviceId, now);
-              // evictDeviceProviders above already announced `loading` to the mounted consumers.
               void fetchDeviceProviders(deviceId).catch(() => undefined);
               return;
             }
@@ -318,12 +281,9 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
 
 export interface UseDeviceProvidersResult {
   providers: ProviderView[];
-  /** 被控端「模型显示/隐藏」override 快照；undefined = 旧被控端，不过滤。 */
   modelVisibilityOverrides?: Record<string, boolean>;
   loading: boolean;
-  /** 非 null = 拉取失败(典型:旧版被控端不识别通道);调用方据此回退扁平列表。 */
   error: string | null;
-  /** true 仅表示老被控端没有 provider:list，可安全回退 capabilities-only 列表。 */
   unsupported: boolean;
 }
 
@@ -353,9 +313,6 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
     let retryGeneration: number | undefined;
     const retryCurrent = () => !cancelled && isDataOwnerGenerationCurrent(retryOwner)
       && retryGeneration !== undefined && retryGeneration === (deviceGen.get(deviceId) ?? 0);
-    // Recover on foreground entry only. Periodic per-hook retries would bypass
-    // shared peer recovery scheduling and multiply across renderer windows.
-    // Reconnect and provider-change refreshes retain their existing owners.
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && retryCurrent()) {
         void fetchDeviceProviders(deviceId).catch(() => undefined);
@@ -375,7 +332,6 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
       }
       if (event.status === 'loading') {
         retryGeneration = undefined;
-        // 配置刷新可保留显示快照；断链移除或账号切换必须立即清掉旧目录。
         if (!event.retainDisplaySnapshot) setPayload(EMPTY_PAYLOAD);
         setOwnerDeviceId(deviceId);
         setLoading(true);
@@ -392,8 +348,6 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
         );
         retryGeneration = recoverable ? (deviceGen.get(deviceId) ?? 0) : undefined;
         setOwnerDeviceId(deviceId);
-        // 只有可重试的瞬时故障可以继续显示有界快照；明确拒绝、移除、预算到期或
-        // 无效目录等永久失败必须立刻清掉旧模型，不能让界面停在旧结果。
         if (!recoverable || errorCode === 'MODEL_VISIBILITY_NOT_READY') {
           setPayload(EMPTY_PAYLOAD);
         }
@@ -429,7 +383,6 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
       return cleanup;
     }
     const retained = getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true });
-    // cache miss:若有同设备的有界展示快照则先继续显示、后台重拉，绝不残留上一设备的供应商。
     setOwnerDeviceId(deviceId);
     setPayload(retained ?? EMPTY_PAYLOAD);
     setLoading(true);
@@ -470,12 +423,10 @@ export function useDeviceProviders(deviceId?: string): UseDeviceProvidersResult 
   };
 }
 
-/** device-link:订阅某被控设备时预取其供应商目录(与 prefetchDeviceCapabilities 并列调用)。 */
 export async function prefetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPayload | null> {
   try {
     return await fetchDeviceProviders(deviceId);
   } catch (err) {
-    // swallow:打开会话时 hook 会再取一次(旧版被控端不支持时回退扁平列表)。
     log.debug('prefetchDeviceProviders failed (non-fatal)', {
       deviceId,
       error: err instanceof Error ? err.message : String(err),
@@ -484,7 +435,6 @@ export async function prefetchDeviceProviders(deviceId: string): Promise<DeviceP
   }
 }
 
-/** Refresh mounted task-host catalogs after that host's discovery has recovered. */
 export function evictControlledDeviceProviders(taskDeviceId: string, recovered?: ReadonlySet<string>): void {
   for (const key of new Set([...cache.keys(), ...displayCache.keys(), ...inflight.keys(), ...listeners.keys()])) {
     if (parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId && !recovered?.has(key)) evictDeviceProviders(key);
@@ -499,7 +449,6 @@ export function getCachedControlledDeviceProviderTargets(taskDeviceId: string): 
   return [...cache.keys()].filter(key => parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId && expiry.valid(key));
 }
 
-/** device-link:被控设备下线 / 断链时驱逐其供应商缓存(只清该设备的 key + 代际自增)。 */
 export function getCachedDeviceProviders(
   deviceId: string,
   options?: { allowRetainedDisplay?: boolean },
@@ -508,12 +457,10 @@ export function getCachedDeviceProviders(
   return cache.get(deviceId) ?? (options?.allowRetainedDisplay ? displayCache.get(deviceId) ?? null : null);
 }
 
-/** Mounted consumers (including empty/error states) and reads still in flight. */
 export function hasDeviceProvidersInterest(deviceId: string): boolean {
   return getInterestedDeviceProviderTargets(deviceId).length > 0;
 }
 
-/** Include task-host routes that eviction of this source would also invalidate. */
 export function getInterestedDeviceProviderTargets(deviceId: string): string[] {
   return [...new Set([...inflight.keys(), ...listeners.keys()])].filter(key => {
     const route = parseModelCatalogKey(key);
@@ -521,7 +468,6 @@ export function getInterestedDeviceProviderTargets(deviceId: string): string[] {
   });
 }
 
-/** Only subscription shares opt into freshness polling; custom API catalogs keep their existing lifetime. */
 export function hasSubscriptionShareCatalog(deviceId: string): boolean {
   return subscriptionFetchedAt.has(deviceId);
 }
@@ -571,15 +517,9 @@ export function evictDeviceProviders(
     retainDisplaySnapshot?: boolean;
     directOnly?: boolean;
     deferNotify?: boolean;
-    /**
-     * Transient disconnect stale mark: retire fresh cache and cancel in-flight reads while
-     * keeping the bounded display snapshot without putting mounted consumers into a stuck
-     * `loading` state while the peer is offline.
-     */
     keepIdle?: boolean;
   },
 ): number {
-  // A provisional direct target must not evict the host's healthy routed aliases.
   const routedInvalidated = !options?.directOnly && !parseModelCatalogKey(deviceId);
   if (!options?.directOnly) {
     if (!parseModelCatalogKey(deviceId)) {
@@ -613,20 +553,15 @@ export function evictDeviceProviders(
         status: 'loading',
         ...(options?.retainDisplaySnapshot ? { retainDisplaySnapshot: true } : {}),
       };
-  // A synchronous getter may discover expiry during React render. Retire the
-  // cache immediately but defer listener notifications to a microtask.
   if (options?.deferNotify) {
     queueMicrotask(() => {
       if (!cache.has(deviceId)) notifyDeviceProviders(deviceId, event);
     });
   } else notifyDeviceProviders(deviceId, event);
-  // Controlled-task location watchers still clear routed share lists on peer disconnect
-  // (keepIdle); only active retained refreshes keep routed location lists visible.
   if (routedInvalidated) notifyRoutedProviderInvalidation(deviceId, options?.keepIdle ? undefined : options);
   return deviceGen.get(deviceId)!;
 }
 
-/** 账号边界：缓存、在途读取及挂载中的旧账号目录一起失效。 */
 export function evictAllDeviceProviders(): void {
   allEvictGen += 1;
   const devices = new Set([

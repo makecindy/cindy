@@ -1,7 +1,3 @@
-/**
- * 反向请求回包交付：链路抖动导致 reply 发送失败时必须重试——对方一直在等同一
- * requestId 的回包，只记日志不重试会让任务停在权限确认 / 工具请求上无法推进。
- */
 import { randomBytes, randomUUID } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { DeviceLinkError, parseRemoteAgentRequest, REMOTE_AGENT_INVOKE_TIMEOUT_MS, type RemoteAgentPayload } from '@cindy/device-link';
@@ -10,14 +6,96 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker';
 import { RemoteAgentPoller } from '../controller/poller';
 import { remoteAgentInvoker, remoteAgentLinkError, RemoteAgentRunClient } from '../controller/runClient';
+import { withScheduledModelDispatch, withoutScheduledModelDispatch } from '../controller/scheduledModelDispatch';
 
 afterEach(() => vi.useRealTimers());
 
-// Unit regression: the production open/payload entry must deliver over a slow
-// relay without a single upload/inline request outliving its 30s deadline.
-// Reply-retry coverage did not exercise byte-paced delivery or old receivers'
-// chunk-count ceiling. The link below models 16 KiB/s + 1s RTT without waiting;
-// gzip, request parsing and complete payload reconstruction remain real.
+it('allows the compensating model call outside an aborted scheduled scope', async () => {
+  const paused = new AbortController();
+  const transport = vi.fn(async (_device: string, _channel: string, args: unknown[],
+    options?: { beforeDispatch?: () => void; cancelBeforeWrite?: AbortSignal }) => {
+    options?.beforeDispatch?.();
+    const request = parseRemoteAgentRequest(args[0]);
+    if (request.op !== 'call') throw new Error('expected model call');
+    client.onData(Buffer.from(JSON.stringify({ t: 'result', callId: request.callId, ok: true, value: 'restored' }) + '\n'), false);
+    return { ok: true, result: {} };
+  });
+  const client = new RemoteAgentRunClient(randomUUID(), {
+    invoke: remoteAgentInvoker('host', transport), unregister() {},
+  } as unknown as RemoteAgentPoller, {
+    onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+    onRequest: async () => ({ type: 'callback', value: null }),
+  }, randomUUID);
+  try {
+    await withScheduledModelDispatch({ signal: paused.signal }, async () => {
+      paused.abort();
+      await expect(client.call('setModel', ['new'])).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(withoutScheduledModelDispatch(() => client.call('setModel', ['old']))).resolves.toBe('restored');
+    });
+    expect(transport.mock.calls.filter(([, , , options]) => options?.cancelBeforeWrite)).toHaveLength(0);
+  } finally {
+    client.abandon('fixture-complete');
+  }
+});
+
+describe('scheduled remote setModel pre-write recovery', () => {
+  it.each(['recovery', 'explicit-guard', 'cancel-at-admission', 'pause-after-admission', 'busy', 'unknown', 'manual', 'no-signal'] as const)(
+    'keeps one bounded attempt at the production dispatch boundary (%s)', async mode => {
+      const abort = new AbortController();
+      const executions = vi.fn();
+      const error = Object.assign(new DeviceLinkError('BACKPRESSURE', 'before socket write'), {
+        inFlight: mode === 'unknown' ? undefined : false,
+      });
+      const transport = vi.fn(async (_device: string, _channel: string, args: unknown[],
+        options?: Parameters<Parameters<typeof remoteAgentInvoker>[1]>[3]) => {
+        if (mode === 'cancel-at-admission' && transport.mock.calls.length === 2) abort.abort();
+        options?.beforeDispatch?.();
+        if (mode === 'explicit-guard') {
+          expect(options?.skipScheduledModelRetry).toBe(true);
+          expect(options?.assertScheduledModelCurrent).toBeTypeOf('function');
+          options?.assertScheduledModelCurrent?.();
+        }
+        if (transport.mock.calls.length === 1 || mode === 'busy') {
+          if (transport.mock.calls.length === 1) expect(options?.cancelBeforeWrite).toBeUndefined();
+          throw error;
+        }
+        expect(options?.cancelBeforeWrite).toBe(abort.signal);
+        if (mode === 'pause-after-admission') {
+          abort.abort();
+          options?.cancelBeforeWrite?.throwIfAborted();
+        }
+        const request = parseRemoteAgentRequest(args[0]);
+        if (request.op !== 'call') throw new Error('expected model call');
+        executions();
+        client.onData(Buffer.from(JSON.stringify({ t: 'result', callId: request.callId, ok: true, value: 'applied' }) + '\n'), false);
+        return { ok: true, result: {} };
+      });
+      const client = new RemoteAgentRunClient(randomUUID(), {
+        invoke: remoteAgentInvoker('host', transport), unregister() {},
+      } as unknown as RemoteAgentPoller, {
+        onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+        onRequest: async () => ({ type: 'callback', value: null }),
+      }, randomUUID);
+      try {
+        const call = () => client.call('setModel', ['bound-task-model'], mode === 'explicit-guard' ? () => {} : undefined);
+        const result = mode === 'manual' ? call()
+          : withScheduledModelDispatch({ signal: mode === 'no-signal' ? undefined : abort.signal }, call);
+        if (mode === 'recovery' || mode === 'explicit-guard') await expect(result).resolves.toBe('applied');
+        else if (mode === 'cancel-at-admission' || mode === 'pause-after-admission') await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+        else await expect(result).rejects.toMatchObject({ code: 'BACKPRESSURE' });
+        expect(transport).toHaveBeenCalledTimes(['manual', 'unknown', 'no-signal'].includes(mode) ? 1 : 2);
+        expect(executions).toHaveBeenCalledTimes((mode === 'recovery' || mode === 'explicit-guard') ? 1 : 0);
+        if (transport.mock.calls.length === 2) {
+          expect(transport.mock.calls[0]![2]).toEqual(transport.mock.calls[1]![2]);
+        }
+      } finally {
+        client.abandon('fixture-complete');
+      }
+    },
+  );
+});
+
+
 describe('RemoteAgentRunClient slow payload delivery', () => {
   it('delivers a send while company reporting authorization is unresolved', async () => {
     let finish!: () => void;
@@ -43,9 +121,6 @@ describe('RemoteAgentRunClient slow payload delivery', () => {
     }
   });
 
-  // Unit: preparation guards did not cover time in Device Link admission. Stop
-  // could overtake that queue and the old send would start afterwards. Exercise
-  // the real run client + production invoker, delaying only the wire boundary.
   it.each(['stop', 'signal', 'ended'] as const)('never dispatches a queued send after %s', async mode => {
     const oldId = randomUUID(), stopId = randomUUID(), freshId = randomUUID();
     let release!: () => void;
@@ -81,6 +156,41 @@ describe('RemoteAgentRunClient slow payload delivery', () => {
       expect(delivered.filter(id => id === freshId)).toHaveLength(1);
     }
     client.abandon('fixture-complete');
+  });
+
+  it.each(['new-model', 'stop', 'abandon', 'fire-aborted'] as const)('invalidates scheduled setModel recovery after %s', async change => {
+    const captured = Promise.withResolvers<() => void>();
+    const release = Promise.withResolvers<void>();
+    const fire = new AbortController();
+    const invoke = remoteAgentInvoker('host', async (_device, _channel, args, options) => {
+      const req = parseRemoteAgentRequest(args[0]);
+      if (req.op !== 'call') throw new Error('unexpected fixture operation');
+      if (options?.assertScheduledModelCurrent) {
+        captured.resolve(options.assertScheduledModelCurrent);
+        await release.promise;
+        options.assertScheduledModelCurrent();
+      }
+      client.onData(Buffer.from(JSON.stringify({ t: 'result', callId: req.callId, ok: true, value: null }) + '\n'), false);
+      return { ok: true, result: {} };
+    });
+    const client = new RemoteAgentRunClient(randomUUID(), { invoke, unregister() {} } as unknown as RemoteAgentPoller, {
+      onEvent() {}, onState() {}, onWs() {}, onClosed() {}, onRequest: async () => ({ type: 'callback', value: null }),
+    }, randomUUID);
+    const original = client.call('setModel', ['original'], () => fire.signal.throwIfAborted());
+    try {
+      const check = await captured.promise;
+      expect(check).not.toThrow();
+      if (change === 'new-model') await client.call('setModel', ['replacement']);
+      if (change === 'stop') await client.call('abort', []);
+      if (change === 'abandon') client.abandon('superseded');
+      if (change === 'fire-aborted') fire.abort();
+      expect(check).toThrow();
+      release.resolve();
+      await expect(original).rejects.toThrow();
+    } finally {
+      release.resolve();
+      client.abandon('fixture-complete');
+    }
   });
 
   it.each(['small', 'inline', 'utf8', 'upload', 'large-compatible'] as const)(
@@ -135,8 +245,6 @@ describe('RemoteAgentRunClient slow payload delivery', () => {
         expect(uploads.size).toBeGreaterThan(0);
       }
       if (kind === 'large-compatible') {
-        // Preserve the released wire contract, including payloads that need
-        // larger slices to stay within its 128-part upload reference.
         expect(uploads.size).toBeLessThanOrEqual(128);
         expect(Math.max(...[...uploads.values()].map(chunk => chunk.length))).toBeGreaterThan(64 * 1024);
       }
@@ -144,9 +252,6 @@ describe('RemoteAgentRunClient slow payload delivery', () => {
     },
   );
 
-  // Unit regression: Stop must overtake an upload without letting the old
-  // send/steer start afterwards. Existing abandon tests close the whole client
-  // and miss cancellation while the connection remains usable for a new send.
   it.each(['abort', 'requestGracefulStop', 'signal'] as const)(
     '%s cancels a pending send during compression and a steer during upload', async stop => {
       for (const phase of ['compression', 'upload'] as const) {
@@ -217,9 +322,6 @@ describe('RemoteAgentRunClient slow payload delivery', () => {
     client.abandon('fixture-complete');
   });
 
-  // Unit regression for a missing invoke-result after the socket write. Ordinary
-  // send tests delivered both receipts. The matching stream result can arrive
-  // on either side of the timeout, and a second send would duplicate the input.
   it.each(['already received', 'late failure', 'missing', 'cancelled wait', 'access denied'] as const)(
     'settles a send once after a missing receipt (%s)', async scenario => {
       vi.useFakeTimers();
@@ -266,8 +368,6 @@ describe('RemoteAgentRunClient slow payload delivery', () => {
     },
   );
 
-  // Closing during preparation rejects both the internal result and the public
-  // call. Vitest must see no orphaned rejection after the caller handles it.
   it('rejects a preparing call on close without an unhandled internal result', async () => {
     const invoke = vi.fn(async () => ({}));
     const client = new RemoteAgentRunClient(randomUUID(), {
@@ -286,10 +386,6 @@ describe('RemoteAgentRunClient slow payload delivery', () => {
   });
 });
 
-// Unit regression (2026-11-18): the startup payload went out one 64 KiB chunk per
-// round trip; on a slow return path 26 chunks took 41s. The receiver stores chunks
-// by (uploadId, index) since its first release, so chunks may overlap on the wire.
-// Exercise the production open() entry with acknowledgements held back by the test.
 describe('RemoteAgentRunClient pipelined upload', () => {
   type Held = { index: number; uploadId: string; resolve(): void; reject(error: unknown): void };
   function fixture(fail?: (index: number, attempt: number) => unknown) {
@@ -333,7 +429,6 @@ describe('RemoteAgentRunClient pipelined upload', () => {
       onEvent() {}, onState() {}, onWs() {}, onClosed() {},
       onRequest: async () => ({ type: 'callback', value: null }),
     }, randomUUID, log);
-    /** Acknowledge held chunks oldest first until `done` settles. */
     const drain = async (done: Promise<unknown>) => {
       let settled = false;
       void done.then(() => { settled = true; }, () => { settled = true; });
@@ -360,13 +455,6 @@ describe('RemoteAgentRunClient pipelined upload', () => {
     expect(maxInFlight()).toBeLessThanOrEqual(4);
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:RemoteAgentRunClient.open 的启动诊断 total 行;排查时看到上传字节、分段数和各字段大小。
-  // - Bug／规则依据:2026-11-21 联调,启动资料上传 16–65 秒,日志只有耗时,分不清资料大还是线路慢;
-  //   startupTiming.ts 规定诊断只带固定字段名和数字,不带内容。
-  // - 现有覆盖缺口:相邻用例只验证上传与打开顺序,不看成功或失败的诊断。
-  // - 最小失败输入:一份分段载荷,首块拒收,总计行仍应带计划的大小和块数（#11857）。
-  // - tier:unit(进程内 fake poller)。
   it.each(['ok', 'failed'] as const)('reports planned payload size without content when startup is %s', async (status) => {
     const rejection = new Error('[REMOTE_AGENT_BUSY] too much staged data');
     const { client, drain, opened } = fixture((index) =>
@@ -429,16 +517,12 @@ describe('RemoteAgentRunClient pipelined upload', () => {
     await drain(started);
     await expect(started).rejects.toThrow('too much staged data');
     expect(opened).toHaveLength(0);
-    // Chunks 0–1 were in flight, 2 failed, at most one more had started before the failure surfaced.
     expect(Math.max(...[...attempts.keys()].map((key) => Number(key.split(':')[1])))).toBeLessThanOrEqual(3);
     expect(attempts.get([...attempts.keys()].find((key) => key.endsWith(':2'))!)).toBe(1);
   });
 });
 
 describe('RemoteAgentRunClient delivery', () => {
-  // Unit, #11329: the old per-run timers replayed twenty locally unsent
-  // deliveries together at 500/1500/3500ms. Real clients share one peer poller;
-  // verify physical invoke admission, a separate peer and normal throughput.
   it('probes shared send pressure once per peer and drains original deliveries on recovery', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] }); vi.setSystemTime(0);
     const calls: Array<{ time: number; runId: string; seq: number }> = [];
@@ -448,7 +532,7 @@ describe('RemoteAgentRunClient delivery', () => {
       calls.push({ time: Date.now(), runId: request.runId, seq: request.seq });
       if (performance.now() < 3_500) throw Object.assign(new Error('local send queue full'), { code: 'BACKPRESSURE', inFlight: false });
       active++; maxActive = Math.max(maxActive, active);
-      await new Promise<void>(resolve => setTimeout(resolve, 10)); // Fake transport acknowledgement.
+      await new Promise<void>(resolve => setTimeout(resolve, 10));
       active--;
       return {};
     };
@@ -467,7 +551,7 @@ describe('RemoteAgentRunClient delivery', () => {
       expect(calls).toHaveLength(21);
       await other.push(frames);
       expect(otherInvoke).toHaveBeenCalledOnce();
-      vi.setSystemTime(-60_000); // Wall-clock correction must not extend the pressure cooldown.
+      vi.setSystemTime(-60_000);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(calls).toHaveLength(22);
       await vi.advanceTimersByTimeAsync(3_000);
@@ -476,7 +560,6 @@ describe('RemoteAgentRunClient delivery', () => {
       expect(maxActive).toBe(1);
       expect(new Set(calls.map(call => call.runId)).size).toBe(20);
       expect(calls.every(call => call.seq === 1)).toBe(true);
-      // Once the pressured backlog drains, normal first sends remain concurrent.
       const normal = clients.map(client => client.push(frames));
       expect(active).toBe(20);
       await vi.advanceTimersByTimeAsync(10);
@@ -488,8 +571,6 @@ describe('RemoteAgentRunClient delivery', () => {
     }
   });
 
-  // Unit, #11329: cancelling a reverse request after its handler completed,
-  // or closing a run while it waits for peer capacity, must cancel admission.
   it.each(['cancel-reply', 'close-push'] as const)('removes queued delivery after %s', async mode => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
     const invoke = vi.fn(async () => { throw Object.assign(new Error('send queue full'), { code: 'BACKPRESSURE', inFlight: false }); });
@@ -514,8 +595,6 @@ describe('RemoteAgentRunClient delivery', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // Unit, #11329: shared admission is not shared cancellation. A cancelled
-  // tool reply must leave a neighbour's original push queued for the next probe.
   it('shares reply and push pressure while cancelling only the requesting run', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
     const invoke = vi.fn(async (_args: unknown[]) => ({})).mockRejectedValueOnce(Object.assign(new Error('send queue full'), { code: 'BACKPRESSURE' }));
@@ -540,8 +619,6 @@ describe('RemoteAgentRunClient delivery', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // Unit, #11329: gate waiting never fabricates attempts or defeats the
-  // existing delivery ceiling; persistent pressure still terminates at 30.
   it('retains the bounded delivery attempt budget under persistent peer pressure', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
     const invoke = vi.fn(async () => { throw Object.assign(new Error('send queue full'), { code: 'BACKPRESSURE' }); });
@@ -558,8 +635,6 @@ describe('RemoteAgentRunClient delivery', () => {
     client.abandon('fixture-complete');
   });
 
-  // Unit regression: the shared retry classifier also protects idempotent replies.
-  // The existing timeout fixture did not cover a circuit-open rejection with Error.code.
   it.each(['TIMEOUT', 'DEVICE_UNRESPONSIVE', 'BACKPRESSURE'])('retries a reply after %s without repeating the request handler', async code => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'performance'] });
     const replyAttempts: number[] = [];
@@ -602,11 +677,9 @@ describe('RemoteAgentRunClient delivery', () => {
         request: { kind: 'permission', requestId: 'r1', toolName: 'bash', input: { command: 'echo hi' } },
       },
     })}\n`), false);
-    // 两次链路失败(退避 500ms / 1000ms)后第三次交付成功。
     await vi.advanceTimersByTimeAsync(1_500);
     expect(replyAttempts).toHaveLength(3);
     expect(failuresLeft).toBe(0);
-    // 重试复用同一份载荷(同一引用)：重建载荷会在对方 staging 里多留一份无人消费的上传。
     expect(new Set(replyPayloads).size).toBe(1);
     expect(onRequest).toHaveBeenCalledOnce();
   });
@@ -636,7 +709,6 @@ describe('RemoteAgentRunClient delivery', () => {
         onState: () => undefined,
         onWs: () => undefined,
         onClosed: () => undefined,
-        // 大回包(超过内联上限)走分段上传。
         onRequest: async () => ({ type: 'callback', value: 'x'.repeat(2 * 1024 * 1024) }),
       },
       () => `generated-${(seq += 1)}`,
@@ -650,16 +722,12 @@ describe('RemoteAgentRunClient delivery', () => {
     while (replyUploadIds.length < 2 && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    // 重试复用同一份上传载荷(同一个 uploadId)：每次都造新 upload 会把载荷留在对方
-    // 暂存区直到过期，反复歧义交付会占满配额、挡住无关上传。
     expect(replyUploadIds).toHaveLength(2);
     expect(new Set(replyUploadIds).size).toBe(1);
     expect(replyUploadIds[0]).toBeDefined();
     expect(uploadIds.size).toBe(1);
   });
 
-  // Unit: circuit recovery must resend the original batch sequence, not create
-  // a new push. Reply tests cannot detect duplicate delivery of pushed frames.
   it('retries a circuit-blocked push with its original sequence and frames', async () => {
     vi.useFakeTimers();
     const invoke = vi.fn(async () => ({}))

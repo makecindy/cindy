@@ -5,7 +5,6 @@ import type { createWorkingDirectoryRecovery } from './workingDirectoryRecovery.
 import { workdirDiagnosticContext, workdirDiagnosticErrorCode, workdirDiagnosticId } from '../workdirDiagnostics.js';
 import { probeSessionWorkingDirectory, workdirErrorCode, type SessionWorkingDirectoryStat } from './sessionWorkingDirectoryProbe.js';
 
-/** Main-owned dependencies for the local send preflight; remote sessions bypass it. */
 export interface WorkingDirectoryPreflightDeps {
   workingDirectoryRecovery: ReturnType<typeof createWorkingDirectoryRecovery>;
   statWorkingDirectory(dir: string): Promise<SessionWorkingDirectoryStat>;
@@ -22,7 +21,6 @@ export interface WorkingDirectoryPreflightDeps {
   log: Pick<Logger, 'debug' | 'warn'>;
 }
 
-/** Timeout is uncertainty, not absence. Keep recovery and missing broadcasts behind evidence. */
 export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightDeps) {
   const {
     workingDirectoryRecovery, statWorkingDirectory, readBoundWorkingDir, getUserDataPath,
@@ -37,21 +35,14 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
     remoteHostId?: string | null,
     opts?: { suppressMissingBroadcast?: boolean },
   ): Promise<boolean> {
-    // 远端 session: workdir 在远端机器上, 本地 fs.stat 必然 ENOENT 但完全没意义。
-    // 这条 guard 当初是为本地 session 兜底 "用户在 Finder 把目录删了 / 改名了" 的
-    // 场景, 远端走自己的 probe (StartRemoteSessionPanel 创建前 stat-remote-path,
-    // 或者 agent 真跑起来时由远端 codex 自己报 ENOENT)。这里直接放行。
     if (remoteHostId) return true;
     if (!requestedWorkingDir?.trim()) return true;
     const cindyMakeWorkspace = isCindyMakeWorktreePath(getUserDataPath(), requestedWorkingDir);
     if (cindyMakeWorkspace) workingDirectoryRecovery.discard(sessionId);
     let workingDir = workingDirectoryRecovery.resolve(sessionId, requestedWorkingDir);
-    // Event source names built-in engines only; plugin-engine tasks carry none.
     const source: AgentKind | undefined = agentKind === 'acp'
       ? undefined
       : agentKind === 'codex' || agentKind === 'pi' ? agentKind : 'claude-code';
-    // suppressMissingBroadcast: 调用方(SEND 事务)手里还有 DB 权威值可兜底时,
-    // 首检失败只记日志不广播错误横幅——兜底成功的话用户不该看到假错误。
     const suppress = opts?.suppressMissingBroadcast === true;
     const startedAt = Date.now();
     const diagnosticContext = {
@@ -61,8 +52,6 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
     };
     try {
       if (cindyMakeWorkspace) await assertCindyMakeWorkspace(getUserDataPath(), workingDir);
-      // Reuse a previously selected conversation-recovery directory before probing
-      // the original path. This lookup must not allocate a new directory.
       if (!cindyMakeWorkspace &&
         !workingDirectoryRecovery.isFallback(sessionId, workingDir) &&
         getManagedWorktreeBasePath(path.resolve(workingDir).replace(/\\/g, '/')) === null) {
@@ -125,9 +114,6 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
         }
         return false;
       }
-      // Managed worktrees need a stronger readiness check than directory existence: another send
-      // may observe `git worktree add` before snapshot apply finishes, and a previous apply conflict
-      // deliberately leaves the directory present while keeping the session blocked.
       if (!await ensureManagedWorktreeReady(true)) return false;
       if (!cindyMakeWorkspace && getManagedWorktreeBasePath(normalizedWorkingDir) === null) {
         if (!await workingDirectoryRecovery.recover(sessionId, workingDir)) {
@@ -143,10 +129,6 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
       reportProbeFailure('workdir preflight failed', {
         ...diagnosticContext, code: workdirDiagnosticErrorCode(error), elapsedMs: Date.now() - startedAt,
       });
-      // A timeout means the filesystem did not answer before the safety deadline.
-      // It does not prove that the directory is gone, so never enter recovery or
-      // report WORKDIR_MISSING from this branch. A caller using a DB fallback may
-      // still probe that authoritative path after receiving false with suppression.
       if (errorCode === 'WORKDIR_PROBE_TIMEOUT') {
         if (suppress) {
           log.debug('send: workdir probe timed out (broadcast suppressed, caller has fallback)', {
@@ -156,8 +138,6 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
         }
         throw error;
       }
-      // ENOTDIR proves that a path component is not a directory, while other
-      // permission, I/O and transport failures must keep their original error.
       if (errorCode === 'ENOTDIR') {
         (suppress ? workdirLog.debug : workdirLog.warn)('workdir preflight rejected', { ...diagnosticContext, reason: 'not-directory' });
         if (suppress) {
@@ -170,9 +150,6 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
         }
         return false;
       }
-      // Only ENOENT proves that a directory is absent. Permission, I/O and
-      // transport failures must keep their original error instead of becoming a
-      // misleading WORKDIR_MISSING report.
       if (errorCode !== 'ENOENT') {
         if (suppress) {
           log.debug('send: workdir probe unavailable (broadcast suppressed, caller has fallback)', {
@@ -186,16 +163,12 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
         if (!suppress) emitWorkDirMissingError(sessionId, workingDir, source, 'not-exist');
         return false;
       }
-      // Cindy 托管 worktree 被外部 PR cleanup / 手动 git 命令移除时，先按 DB 中
-      // 的精确 worktree_path 从本地或 origin tracking 分支重建，保留原代码与快照。
       const restored = await getManagedWorktreeReadinessForSession(sessionId, workingDir);
       if (restored === 'ready') {
         workdirLog.debug('workdir preflight recovered', { ...diagnosticContext, action: 'managed-worktree-restored' });
         log.debug('send: restored missing managed worktree', { sessionId, workingDir });
         return true;
       }
-      // Preserve the existing sibling-path diagnostic before mkdir makes the probe pass.
-      // A fuzzy match is a lead for the agent, not authority to switch project identity.
       let similar: string | null = null;
       if (
         restored === 'gone' && !suppress &&
@@ -203,9 +176,6 @@ export function createWorkingDirectoryPreflight(deps: WorkingDirectoryPreflightD
         getManagedWorktreeBasePath(path.resolve(workingDir).replace(/\\/g, '/')) !== null &&
         await workingDirectoryRecovery.recover(sessionId, workingDir, undefined, [], 'unrestored-worktree')
       ) return true;
-      // A missing ordinary/dialogue cwd must not stop the conversation. Prefer a repaired
-      // DB path when the caller has one; never turn a managed Git recovery into
-      // an empty project, or treat permission/non-directory failures as ENOENT.
       if (
         !suppress &&
         errorCode === 'ENOENT' &&

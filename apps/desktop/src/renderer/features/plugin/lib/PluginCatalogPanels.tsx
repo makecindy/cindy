@@ -1,6 +1,5 @@
 import { useLayoutEffect, useState, type ReactNode, type RefObject } from 'react';
 
-/** Short tabs must not clamp the scroller above the sticky tab bar. */
 export function PluginCatalogPanels({ scrollRef, query, children }: {
   scrollRef: RefObject<HTMLElement | null>; query: string; children: ReactNode;
 }) {

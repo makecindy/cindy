@@ -1,4 +1,3 @@
-/** Loopback Host transport only. No task execution, credentials or UI state. */
 export type HostRecoveryReason = 'initial' | 'restarted' | 'history-lost' | 'invalid-cursor' | 'legacy';
 export interface HostConnectionState {
   status: 'connecting' | 'connected' | 'disconnected' | 'authorization-required';
@@ -12,7 +11,8 @@ export interface HostConnectionApi {
   retry(): void;
 }
 
-/** Incremental SSE decoder, including split CRLF/UTF-8 and multiline data. */
+export class HostEventAuthorizationError extends Error {}
+
 export function createHostFrameDecoder(deliver: (frame: Record<string, unknown>) => void) {
   const decoder = new TextDecoder();
   let buffer = '';
@@ -35,8 +35,8 @@ export function createHostFrameDecoder(deliver: (frame: Record<string, unknown>)
 }
 
 export function startHostEventStream(input: {
-  /** Opt in to transient, controller-bound owner dialogs; old clients receive none. */
   confirmations?: boolean;
+  nativeSkillProgress?: boolean;
   open: (query: string, signal: AbortSignal) => Promise<Pick<Response, 'ok' | 'status' | 'headers' | 'body'>>;
   beforeEvents?: (signal: AbortSignal) => Promise<void>;
   onEvent: (event: Record<string, any>) => void;
@@ -72,8 +72,6 @@ export function startHostEventStream(input: {
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     let ready = false;
     let started = false;
-    // Host emits a comment heartbeat every 15 seconds. A half-open socket must
-    // not leave the UI claiming it is connected forever (e.g. after sleep).
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     const armWatchdog = () => {
       clearTimeout(watchdog);
@@ -83,6 +81,7 @@ export function startHostEventStream(input: {
     try {
       const query = new URLSearchParams({ protocol: '2' });
       if (input.confirmations) query.set('confirmations', '1');
+      if (input.nativeSkillProgress) query.set('nativeSkillProgress', '1');
       if (seq !== null) query.set('since', String(seq));
       if (runtime !== null) query.set('runtime', runtime);
       const response = await input.open(`?${query}`, abort.signal);
@@ -99,6 +98,7 @@ export function startHostEventStream(input: {
       let recovery: HostRecoveryReason | undefined;
       if (!versioned) notify('connected', 'legacy');
       const decode = createHostFrameDecoder(frame => {
+        if (abort.signal.aborted) return;
         if (versioned && frame.type === 'host_stream') {
           if (typeof frame.runtime !== 'string' || !Number.isSafeInteger(frame.seq) || Number(frame.seq) < 0) {
             throw new Error('Invalid Host stream cursor');
@@ -129,22 +129,25 @@ export function startHostEventStream(input: {
             || !['ghosts:confirm-request', 'ghosts:confirm-dismissed', 'ghosts:install-consent:request', 'ghosts:install-consent:dismissed'].includes(String(frame.channel))
             || !frame.payload || typeof frame.payload !== 'object'
             || typeof (frame.payload as { requestId?: unknown }).requestId !== 'string') throw new Error('Invalid Host confirmation frame');
-          // A live dialog has no replay sequence. It neither advances nor fills
-          // a gap in the durable task stream, and disconnect cancels its answer.
           input.onEvent({ type: 'plugin_push', channel: frame.channel, payload: frame.payload });
+          return;
+        }
+        if (frame.type === 'host_skill_progress') {
+          if (!input.nativeSkillProgress || !versioned || !ready || typeof frame.document !== 'string'
+            || !frame.ownerStamp || !frame.progress || typeof frame.progress !== 'object') return;
+          input.onEvent({ type: 'plugin_push', channel: 'skillhub:install-progress',
+            payload: { document: frame.document, progress: frame.progress }, ownerStamp: frame.ownerStamp });
           return;
         }
         const nextSeq = frame.seq;
         if (!Number.isSafeInteger(nextSeq) || Number(nextSeq) < 1) throw new Error('Invalid Host event cursor');
         if (versioned && seq !== null && Number(nextSeq) <= seq) return;
         if (versioned && seq !== null && Number(nextSeq) !== seq + 1) {
-          // Do not silently apply a partial replay. The next connection requests
-          // snapshots; user inputs are never retried by this transport.
           runtime = null;
           seq = null;
           throw new Error('Gap in Host event stream');
         }
-        input.onEvent(frame);
+        if (frame.type !== 'host_event_hidden') input.onEvent(frame);
         seq = Number(nextSeq);
       });
       for (;;) {
@@ -153,8 +156,6 @@ export function startHostEventStream(input: {
         if (done) break;
         armWatchdog();
         try { decode(value); } catch (error) {
-          // Only corrupt/missing frames invalidate the cursor. A normal network
-          // failure must retain it so bounded replay can do its job.
           runtime = null;
           seq = null;
           throw error;
@@ -163,12 +164,12 @@ export function startHostEventStream(input: {
       if (!ready) throw new Error('Host replay ended before ready');
     } catch (error) {
       if (!abort.signal.aborted) {
-        input.onError?.(error);
+        if (error instanceof HostEventAuthorizationError) authorizationRequired();
+        else input.onError?.(error);
       }
     } finally {
       clearTimeout(watchdog);
       if (started && !ready) { runtime = null; seq = null; }
-      // Release sockets also when a decoder/consumer throws, or retry was clicked.
       if (reader) await reader.cancel().catch(() => undefined);
       controller = null;
       if (!stopped && !unauthorized) {

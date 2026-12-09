@@ -18,8 +18,6 @@ const iconDataUrl = 'data:image/svg+xml,' + encodeURIComponent(
 let opens = 0;
 const cleared = new Set<string>();
 
-// The renderer checks the Cindy protocol's message boundary. The Chromium
-// fixture has no scheme handler and uses an in-memory, same-origin frame.
 function supplyFixtureFrame(id: string): void {
   const original = document.createElement;
   document.createElement = ((tag: string, options?: ElementCreationOptions) => {
@@ -93,7 +91,6 @@ void mountPage({
       async mcpApps(sessionId: string, request: { op: string }) {
         if (request.op !== 'open-session') return {};
         opens += 1;
-        // Keep the count observable without relying on React to re-render on IPC.
         const value = document.querySelector('[data-testid="page-open-count"]');
         value?.setAttribute('data-count', String(opens));
         if (isLoadedFixture(sessionId)) {

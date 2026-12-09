@@ -37,14 +37,12 @@ import { createLogger } from '../logger.js';
 
 const log = createLogger('mcp-apps');
 
-/** Tool-result root metadata belongs to Views, including results retrieved from tasks. */
 function modelToolResult<T extends { _meta?: unknown }>(result: T) {
   const modelResult = { ...result };
   delete modelResult._meta;
   return modelResult;
 }
 
-/** Preserve the SDK handshake while attaching authenticated upstream metadata. */
 class AppProxyServer extends McpServer {
   constructor(
     name: string,
@@ -99,13 +97,9 @@ class AppProxyServer extends McpServer {
       send: async (message, options?: TransportSendOptions) => {
         if (isJSONRPCResultResponse(message) && initializing.delete(message.id)) {
           try {
-            // The SDK's internal superset permits forwarding. Only the actual
-            // upstream capabilities are advertised to the model client.
             const upstream = await this.readInitialize();
             message = { ...message, result: { ...message.result, ...upstream } };
           } catch {
-            // A failed response send is only reported out of band by the SDK.
-            // Return an initialize error instead of leaving the client waiting.
             message = {
               jsonrpc: '2.0',
               id: message.id,
@@ -123,7 +117,6 @@ class AppProxyServer extends McpServer {
   }
 }
 
-/** Generic MCP facade: the harness keeps its own tool approval, while Main negotiates Apps. */
 export function createAppServerProxyFactory(ports: Pick<ReturnType<typeof import('./runtimeCore.js').createMcpAppsRuntime>, 'getMcpAppsHost' | 'readAppServer'>) {
 const { getMcpAppsHost, readAppServer } = ports;
 function createAppServerProxy(
@@ -131,8 +124,6 @@ function createAppServerProxy(
   context: McpProviderContext,
 ): McpServer {
   const config = readConfig();
-  // Main-only live checks use a process-private key, independent of the vault.
-  // Never persist this fingerprint or expose it as an App-card revision.
   const liveRevision = appServerRevision(config);
   const host = getMcpAppsHost();
   const owner = host.captureOwner();
@@ -162,7 +153,6 @@ function createAppServerProxy(
       throw new Error('MCP_APP_SERVER_CHANGED');
     return current;
   };
-  // Bridge factories are created eagerly, but unused proxies must not retain a Host slot.
   const registerOnUse = () => {
     assertCurrent();
     return host.registerConnection(connection, owner);
@@ -190,7 +180,6 @@ function createAppServerProxy(
               } catch {
                 return;
               }
-              // Upstream owns any task queue; this facade only relays the notification.
               void server.server
                 .notification(
                   {
@@ -210,9 +199,6 @@ function createAppServerProxy(
       instructions: client.getInstructions(),
     };
   });
-  // Ordinary MCP methods (completion, subscriptions, logging, tasks and
-  // extensions) retain their upstream behavior. tools/call stays below the
-  // explicit visibility and App-card handling boundary.
   const forwardRequest = async (
     request: Request,
     extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
@@ -233,7 +219,6 @@ function createAppServerProxy(
     await client.notification(message as ClientNotification);
     assertCurrent();
   };
-  // Override the SDK's local log-level handler; the upstream owns its logging state.
   server.server.setRequestHandler(SetLevelRequestSchema, forwardRequest);
   server.server.setRequestHandler(ListToolsRequestSchema, async (_request, extra) => {
     registerOnUse();
@@ -268,10 +253,8 @@ function createAppServerProxy(
       const cardTool = { ...tool, _meta: { ...tool._meta } };
       delete cardTool._meta['cindy/plugin'];
       delete cardTool._meta['cindy/custom-mcp'];
-      // Reuse the existing configuration check; no extra lookup for a card title.
       if (typeof currentConfig.name === 'string' && currentConfig.name.trim())
         cardTool._meta['cindy/custom-mcp'] = { name: currentConfig.name };
-      // Vault and UI persistence failure must not change a tool's actual outcome.
       try {
         record = {
           version: 1,
@@ -328,7 +311,6 @@ function createAppServerProxy(
         log.warn('MCP App result card could not be stored');
       }
     }
-    // Card persistence may yield while the owner or server configuration changes.
     assertCurrent();
     return modelToolResult(result);
   };

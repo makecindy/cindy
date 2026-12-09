@@ -1,4 +1,5 @@
-/** Discovery may be batched. Lease acquisition stays an independent operation per actor. */
+import { isRetryableProbeTransportError } from './chatTransportRecovery.js';
+
 export interface WorkActor { id: string; busy: boolean; ready: boolean }
 export interface WorkAvailability { botId: string; pending: boolean; enabled: boolean }
 export interface WorkError { status?: number; retryAt?: number }
@@ -14,11 +15,8 @@ export function chatWorkBackoffMs(failures: number): number {
   return Math.min(60_000, 2_000 * 2 ** Math.min(failures - 1, 5));
 }
 
-/** Account/endpoint-wide admission. Observed restrictions take effect immediately. */
 export function createWorkRequestGate(errorInfo: (error: unknown) => WorkError) {
   let until = 0, holds = 0, rateLimitUntil = 0;
-  // A refresh is an in-flight auth barrier, not a failed request. Keep a finite
-  // wake deadline while held; the regular tick resumes promptly after release.
   const deadline = () => holds ? Math.max(until, Date.now() + 60_000) : until;
   return {
     get until() { return deadline(); },
@@ -59,11 +57,10 @@ export function createChatWorkPolling<E>(deps: {
   failed(error: unknown, phase: 'probe' | 'claim' | 'scan'): void;
 }) {
   const states = new Map<string, State>();
-  // A read-only probe does not reserve an actor: a new wake may claim immediately.
   const probing = new Set<string>();
-  // Claim and busy scan are mutually exclusive for one actor, never across actors.
   const acting = new Set<string>();
   let probes = 0, closed = false;
+  let transport = { failures: 0, retryAt: 0 };
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timerAt = Infinity;
   const current = () => !closed && deps.current();
@@ -89,16 +86,6 @@ export function createChatWorkPolling<E>(deps: {
     value.next = Date.now() + Math.min(2_000 * 2 ** (value.misses - 1), provenEmpty && deps.longIdle() ? 60_000 : 15_000) + Math.random() * 1000;
     if (provenEmpty) deps.empty(id);
   }
-  function failed(id: string, error: unknown, phase: 'probe' | 'claim' | 'scan') {
-    deps.gate.observe(error);
-    const value = state(id);
-    if (error instanceof WorkRequestDeferred) return;
-    const count = phase === 'probe' ? ++value.probeFailures : ++value.actionFailures;
-    const after = Date.now() + chatWorkBackoffMs(count);
-    if (phase === 'probe') value.probeAfter = after;
-    else value.actionAfter = after;
-    deps.failed(error, phase);
-  }
   function act(actor: WorkActor) {
     if (!current() || acting.has(actor.id) || Date.now() < deps.gate.until) return;
     if (deps.gate.recoveringFromRateLimit ? acting.size + probes >= 1 : acting.size >= MAX_PARALLEL_ACTIONS) return;
@@ -115,20 +102,29 @@ export function createChatWorkPolling<E>(deps: {
         if (!current()) return;
         if (execution) {
           value.misses = 0; value.next = 0;
-          deps.accept(execution); // independent response; no sibling barrier
+          deps.accept(execution);
         } else idle(actor.id, revision, false);
       }
       if (current()) { value.actionFailures = 0; value.actionAfter = 0; }
-    })().catch(error => { if (current()) failed(actor.id, error, phase); })
-      .finally(() => { acting.delete(actor.id); schedule(); });
+    })().catch(error => {
+      if (!current() || error instanceof WorkRequestDeferred) return;
+      deps.gate.observe(error);
+      value.actionAfter = Date.now() + chatWorkBackoffMs(++value.actionFailures);
+      deps.failed(error, phase);
+    }).finally(() => { acting.delete(actor.id); schedule(); });
   }
   function probe(ids: string[]) {
     probes++;
+    const attempt = transport;
     const revisions = new Map(ids.map(id => { probing.add(id); return [id, state(id).revision]; }));
     void (async () => {
       deps.gate.check();
       const items = await deps.probe(ids);
       if (!current()) return;
+      if (transport === attempt) {
+        transport.failures = 0;
+        transport.retryAt = 0;
+      }
       for (const item of items) {
         const actor = deps.actors().find(actor => actor.id === item.botId);
         const value = state(item.botId);
@@ -137,18 +133,28 @@ export function createChatWorkPolling<E>(deps: {
         if (!item.enabled) { value.next = Date.now() + 2_000; deps.disabled(actor.id); }
         else if (!item.pending) idle(actor.id, value.revision, true);
         else if (Date.now() >= value.actionAfter) {
-          // A confirmed actor stays ready while the account's action budget is full.
           value.available = true;
           value.next = 0;
           act(actor);
         }
       }
     })().catch(error => {
-      if (!current()) return;
-      // A missing read-only endpoint has no ambiguous mutations. Legacy claims
-      // can proceed after the adapter disables probing.
-      if (!deps.canProbe()) return;
-      for (const id of ids) if (state(id).revision === revisions.get(id) && !acting.has(id)) failed(id, error, 'probe');
+      if (!current() || !deps.canProbe() || error instanceof WorkRequestDeferred) return;
+      deps.gate.observe(error);
+      if (isRetryableProbeTransportError(error)) {
+        if (transport === attempt) {
+          const failures = attempt.failures + 1;
+          transport = { failures, retryAt: Date.now() + chatWorkBackoffMs(failures) };
+        }
+      } else {
+        for (const id of ids) {
+          const value = state(id);
+          if (value.revision === revisions.get(id) && !acting.has(id)) {
+            value.probeAfter = Date.now() + chatWorkBackoffMs(++value.probeFailures);
+          }
+        }
+      }
+      deps.failed(error, 'probe');
     }).finally(() => { probes--; ids.forEach(id => probing.delete(id)); schedule(); });
   }
   function pump() {
@@ -164,7 +170,10 @@ export function createChatWorkPolling<E>(deps: {
       }
       if (Date.now() < value.actionAfter || (!value.direct && Date.now() < value.next)) continue;
       if (actor.busy || value.direct || value.available || !deps.canProbe()) act(actor);
-      else if (!probing.has(actor.id) && Date.now() >= value.probeAfter) candidates.push(actor.id);
+      else if (!probing.has(actor.id) && Date.now() >= value.probeAfter) {
+        if (Date.now() < transport.retryAt) nextWake = Math.min(nextWake, transport.retryAt);
+        else candidates.push(actor.id);
+      }
     }
     const probeLimit = deps.gate.recoveringFromRateLimit ? Math.max(0, 1 - acting.size) : 4;
     for (let offset = 0; probes < probeLimit && offset < candidates.length; offset += 128) probe(candidates.slice(offset, offset + 128));
@@ -172,7 +181,6 @@ export function createChatWorkPolling<E>(deps: {
   }
   return {
     tick: () => pump(),
-    /** A work hint bypasses idle delay, but never request failure/auth backoff. */
     wake(ids?: string[]) {
       for (const id of ids ?? deps.actors().map(actor => actor.id)) {
         const value = state(id);
@@ -182,8 +190,8 @@ export function createChatWorkPolling<E>(deps: {
       }
       schedule(Date.now() + 250);
     },
-    /** Registry/connection changes invalidate stale probes without inventing work. */
-    reset() {
+    reset(connectionChanged = false) {
+      if (connectionChanged) transport = { failures: 0, retryAt: 0 };
       for (const value of states.values()) {
         value.revision++; value.misses = 0; value.available = false;
         value.next = deps.canProbe() ? 0 : Date.now() + 250;

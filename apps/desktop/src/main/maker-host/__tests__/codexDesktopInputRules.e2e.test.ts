@@ -14,11 +14,6 @@ afterEach(async () => {
   if (scratch) await fs.rm(scratch, { recursive: true, force: true });
 });
 
-// CU-013/014: the spawn-factory unit tests cover installation and isolation, but
-// cannot detect a rule rejected or misinterpreted by the actual Codex parser.
-// E2E tier: install through the production helper, then check a minimal direct
-// driver call and read-only controls with the bundled native executable.
-// No desktop input is executed.
 describe.skipIf(!existsSync(bundledCodex))('native Codex desktop input rules', () => {
   it('rejects direct driver calls while preserving version, status and search', async () => {
     scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-codex-rules-e2e-'));

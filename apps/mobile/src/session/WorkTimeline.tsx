@@ -1,9 +1,9 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Animated, Easing, StyleSheet, View } from 'react-native';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Animated, Easing, StyleSheet, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import type { WorkTimelineNode } from '@cindy/maker-shared/work-activity-projection';
 import { Text } from '@/components/AppText';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
-import { fontWeight, iconSize, lineHeight, motionDuration, motionEasing, radius, typeScale, useTheme } from '@/theme';
+import { fontWeight, iconSize, lineHeight, motionDuration, motionEasing, radius, spacing, typeScale, useTheme } from '@/theme';
 import { MessageListItemViewableContext } from './messageListVisibility';
 
 const styles = StyleSheet.create({
@@ -16,11 +16,10 @@ const styles = StyleSheet.create({
   rail: { width: 1 },
   railTop: { height: 8 },
   railBottom: { flex: 1 },
-  // Center the 5pt marker on the 28pt row's first line, leaving a gap on either side.
   junction: { height: 12, alignItems: 'center', justifyContent: 'center' },
   node: { width: 5, height: 5 },
   round: { borderRadius: radius.pill },
-  halo: { position: 'absolute' },
+  sweepWindow: { position: 'absolute', top: 0, bottom: 0, left: 0, overflow: 'hidden' },
 });
 
 export const workStepLayout = StyleSheet.create({
@@ -33,7 +32,6 @@ function useWorkMotion() {
   return useLoopingAnimation(useContext(MessageListItemViewableContext) !== false);
 }
 
-/** The whole cycle, including its resting interval, stays on the UI thread. */
 function useNativeCycle(enabled: boolean, duration: number) {
   const [progress] = useState(() => new Animated.Value(0));
   useEffect(() => {
@@ -47,19 +45,52 @@ function useNativeCycle(enabled: boolean, duration: number) {
   return progress;
 }
 
-function LiveHalo({ color }: { color: string }) {
-  const animate = useWorkMotion();
-  const phase = useNativeCycle(animate, motionDuration.workStepHalo);
-  if (!animate) return null;
-  const inputRange = [0, 0.25, 0.65, 1];
-  return <Animated.View style={[styles.node, styles.round, styles.halo, {
-    backgroundColor: color,
-    opacity: phase.interpolate({ inputRange, outputRange: [0.3, 0.1, 0, 0] }),
-    transform: [{ scale: phase.interpolate({ inputRange, outputRange: [1, 2.1, 2.6, 2.6] }) }],
-  }]} />;
+const SWEEP_BANDS = [{ share: 0.42, opacity: 0.4 }, { share: 0.28, opacity: 0.5 }, { share: 0.14, opacity: 1 }] as const;
+const SWEEP_INPUT = [0, 0.6, 1];
+
+export function WorkStepText({ live, style, numberOfLines, boxStyle, children }: {
+  live: boolean;
+  style: StyleProp<TextStyle>;
+  numberOfLines?: number;
+  boxStyle?: StyleProp<ViewStyle>;
+  children: ReactNode;
+}) {
+  const { colors } = useTheme();
+  const motion = useWorkMotion();
+  const [width, setWidth] = useState(0);
+  const tone = live && motion;
+  const animate = live && motion && width > 0;
+  const progress = useNativeCycle(animate, motionDuration.workStepSweep);
+  const color = live ? (tone ? colors.textSecondary : colors.textPrimary) : undefined;
+  const lead = width * SWEEP_BANDS[0].share / 2;
+  return (
+    <View style={boxStyle} onLayout={(event) => setWidth(Math.round(event.nativeEvent.layout.width))}>
+      <Text numberOfLines={numberOfLines} style={[style, color !== undefined && { color }]}>{children}</Text>
+      {animate && (
+        <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+          style={StyleSheet.absoluteFill}>
+          {SWEEP_BANDS.map(({ share, opacity }) => {
+            const band = width * share;
+            const from = -lead - band / 2;
+            const to = width + lead - band / 2;
+            return (
+              <Animated.View key={share} style={[styles.sweepWindow, { width: band, opacity, transform: [
+                { translateX: progress.interpolate({ inputRange: SWEEP_INPUT, outputRange: [from, to, to] }) },
+              ] }]}>
+                <Animated.View style={{ width, transform: [
+                  { translateX: progress.interpolate({ inputRange: SWEEP_INPUT, outputRange: [-from, -to, -to] }) },
+                ] }}>
+                  <Text numberOfLines={numberOfLines} style={[style, { color: colors.textPrimary }]}>{children}</Text>
+                </Animated.View>
+              </Animated.View>
+            );
+          })}
+        </View>
+      )}
+    </View>
+  );
 }
 
-/** This overlay includes the expanded detail height and leaves the whole row pressable. */
 export function WorkTimelineTrack({ node }: { node: WorkTimelineNode }) {
   const { colors, colorBlindFriendly } = useTheme();
   const color = node.state === 'error' ? colors.statusError
@@ -71,10 +102,9 @@ export function WorkTimelineTrack({ node }: { node: WorkTimelineNode }) {
       style={styles.track} testID={`message.workStep.${node.state}${node.live ? '.live' : ''}`}>
       <View style={[rail, styles.railTop]} />
       <View style={styles.junction}>
-        {node.live && <LiveHalo color={color} />}
         <View style={[styles.node, node.state !== 'error' && styles.round,
           empty ? { borderColor: color, borderWidth: 1 } : { backgroundColor: color },
-          node.state === 'completed' && !node.live && { opacity: 0.6 }]} />
+          (node.state === 'completed' || node.state === 'running') && !node.live && { opacity: 0.6 }]} />
       </View>
       {!node.last && <View style={[rail, styles.railBottom]} />}
     </View>
@@ -88,7 +118,6 @@ export const workStepStatusKey = {
   error: 'message.renderer.statusFailed',
 } as const;
 
-/** Mount animated values only for a run this header witnessed; historic summaries are static. */
 export function WorkTimelineHeading({ title, running, elapsed }: { title: string; running: boolean; elapsed?: ReactNode }) {
   const { colors } = useTheme();
   const [wasRunning, setWasRunning] = useState(running);
@@ -110,7 +139,6 @@ function MovingHeading({ running, onRest, label }: { running: boolean; onRest():
   const { colors } = useTheme();
   const animate = useWorkMotion();
   const spin = useNativeCycle(animate && running, motionDuration.workGroupOrbit);
-  const sheen = useNativeCycle(animate && running, motionDuration.workGroupTitleSweep);
   const [settle] = useState(() => new Animated.Value(0));
   const sawOrbit = useRef(false);
   useLayoutEffect(() => {
@@ -142,8 +170,69 @@ function MovingHeading({ running, onRest, label }: { running: boolean; onRest():
         transform: [{ scale: settle.interpolate({ inputRange: range, outputRange: [0.6, 1] }) }],
       }]} />
     </View>
-    <Animated.View style={[styles.titleBox, animate && running && {
-      opacity: sheen.interpolate({ inputRange: [0, 0.275, 0.55, 1], outputRange: [0.72, 1, 0.72, 0.72] }),
-    }]}>{label}</Animated.View>
+    <View style={styles.titleBox}>{label}</View>
   </>;
 }
+
+type RhythmLevel = 1 | 2 | 3 | 4;
+
+const RHYTHM_BEAT_HEIGHT = { 1: 2, 2: 5, 3: 9, 4: 13 } as const;
+
+const rhythmStyles = StyleSheet.create({
+  bar: { flexDirection: 'row', alignItems: 'center', gap: 6, height: 14, flexShrink: 1, minWidth: 0, overflow: 'hidden' },
+  cluster: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  beat: { width: 2 },
+  overview: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: spacing.md, rowGap: 2, paddingBottom: spacing.xs },
+  count: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  countText: { fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
+});
+
+function RhythmBeat({ level, error, testID }: { level: RhythmLevel; error: boolean; testID?: string }) {
+  const { colors } = useTheme();
+  const ink = level === 4 ? colors.textPrimary : level === 3 ? colors.textSecondary : colors.textTertiary;
+  return <View testID={testID} style={[rhythmStyles.beat, {
+    height: RHYTHM_BEAT_HEIGHT[level],
+    backgroundColor: error ? colors.statusError : ink,
+  }]} />;
+}
+
+export const WorkRhythmBar = memo(function WorkRhythmBar({ rhythm }: { rhythm: string }) {
+  const clusters = rhythm.split('|').map((cluster) => [...cluster.matchAll(/([1-4])(e?)/g)].map((tick) => ({
+    level: Number(tick[1]) as RhythmLevel,
+    error: tick[2] === 'e',
+  })));
+  if (clusters.reduce((sum, cluster) => sum + cluster.length, 0) < 2) return null;
+  return (
+    <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      style={rhythmStyles.bar} testID="message.workRhythm">
+      {clusters.map((cluster, clusterIndex) => (
+        <View key={clusterIndex} style={rhythmStyles.cluster}>
+          {cluster.map((beat, beatIndex) => (
+            <RhythmBeat key={beatIndex} level={beat.level} error={beat.error}
+              testID={beat.error ? 'message.workRhythm.error' : undefined} />
+          ))}
+        </View>
+      ))}
+    </View>
+  );
+});
+
+export const WorkOverviewLine = memo(function WorkOverviewLine({ counts, total, labels }: {
+  counts: readonly number[];
+  total: string;
+  labels: readonly string[];
+}) {
+  const { colors } = useTheme();
+  const text = [rhythmStyles.countText, { color: colors.textTertiary }];
+  return (
+    <View style={rhythmStyles.overview} testID="message.workOverview">
+      <Text style={text}>{total}</Text>
+      {counts.map((count, index) => (count > 0 ? (
+        <View key={index} style={rhythmStyles.count}>
+          <RhythmBeat level={index < 4 ? (index + 1) as RhythmLevel : 3} error={index === 4} />
+          <Text style={text}>{`${labels[index]} ${count}`}</Text>
+        </View>
+      ) : null))}
+    </View>
+  );
+});

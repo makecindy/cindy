@@ -36,13 +36,6 @@ function scenario(kind, messageKey, extra = {}) {
   };
 }
 
-/**
- * #4201 / DESIGN.md §4 Toast, §10 dual-mode gate, §11.1–11.3.
- * UI/e2e coverage: the formatter unit tests do not exercise RemoteSection's
- * status-push → connect-rejection → localized toast and host-row flow.
- * Minimal input: one host, one failed snapshot, one SSH_AUTH_FAILED rejection.
- * Host transport is simulated; the components, formatter and catalogs are real.
- */
 export default {
   name: 'remote-ssh-auth',
   entry: './remote-ssh-auth-fixture.tsx',
@@ -82,7 +75,6 @@ export default {
       expected = await ui.t(`settings.remote.authFailure.${ui.data.messageKey}`, {
         target: 'deploy@ssh.example.com', identitySet, command: detail.command ?? '',
       });
-      // The raw ssh2 reason is folded technical detail: only in the hover title.
       expectedTitle = `${expected}\n${await ui.t('settings.remote.authFailure.cause', { cause })}`;
     }
     await page.getByRole('button', {

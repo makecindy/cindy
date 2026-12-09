@@ -7,9 +7,6 @@ const FORBIDDEN_MANUAL_PATH_CHAR_RE = /[\u0000-\u001f\u007f\\]/;
 
 export const GHOST_MANUAL_LOGICAL_PATH_MAX_CHARS = 1024;
 
-/**
- * ghost_manual 的逻辑调用路径判据。不做 URL decode，只接受 `/` 分段。
- */
 export function parseGhostManualLogicalPath(rawPath: string): string[] | null {
   if (rawPath.length === 0 || rawPath.length > GHOST_MANUAL_LOGICAL_PATH_MAX_CHARS) return null;
   if (FORBIDDEN_MANUAL_PATH_CHAR_RE.test(rawPath)) return null;
@@ -20,10 +17,6 @@ export function parseGhostManualLogicalPath(rawPath: string): string[] | null {
   return segments;
 }
 
-/**
- * 三侧共用的制品路径裁判。relativePath 永远使用 ZIP/manifest 的 `/`；目录可任意深，
- * 文件必须是 Markdown，并且映射后的完整逻辑调用路径必须可被 ghost_manual 原样读取。
- */
 export function ghostManualLogicalPathForEntry(
   itemName: string,
   relativePath: string,
@@ -38,12 +31,10 @@ export function ghostManualLogicalPathForEntry(
   return parseGhostManualLogicalPath(logicalPath) === null ? null : logicalPath;
 }
 
-/** manual 单元内只允许普通 Markdown 文件。扩展名按跨平台文件系统语义折叠大小写。 */
 export function isGhostManualMarkdownFile(relativePath: string): boolean {
   return relativePath.toLowerCase().endsWith('.md');
 }
 
-/** 严格 UTF-8 解码，并拒绝 Markdown 正文不应包含的二进制控制字节。 */
 export function decodeGhostManualMarkdown(
   bytes: Uint8Array,
 ): { ok: true; content: string } | { ok: false; reason: string } {

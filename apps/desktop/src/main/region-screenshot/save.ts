@@ -8,7 +8,6 @@ import { encodeScreenshotImage } from './encodeImage';
 
 const log = createLogger('region-screenshot:save');
 
-/** 本次运行里上一次保存的目录; 首次用系统「图片」目录。 */
 let lastDirectory: string | null = null;
 
 const pad = (value: number) => String(value).padStart(2, '0');
@@ -20,10 +19,6 @@ function defaultFileName(now = new Date()): string {
   return `${t('regionScreenshot.saveFileName')} ${stamp}.png`;
 }
 
-/**
- * 弹出系统保存框把截图存为 PNG / JPEG (按用户选的扩展名)。用户取消返回 false;
- * 写入失败给出系统提示, 不抛错。
- */
 export async function saveScreenshotImage(image: NativeImage): Promise<boolean> {
   const directory = lastDirectory ?? app.getPath('pictures');
   const result = await dialog.showSaveDialog({
@@ -53,7 +48,6 @@ export async function saveScreenshotImage(image: NativeImage): Promise<boolean> 
   }
 }
 
-/** Export only to a path selected in the native dialog; keep bytes in memory on cancellation. */
 export async function saveRegionRecording(bytes: Uint8Array, format: 'webm' | 'gif', isCurrent: () => boolean = () => true): Promise<boolean> {
   if (!isCurrent()) return false;
   const result = await dialog.showSaveDialog({

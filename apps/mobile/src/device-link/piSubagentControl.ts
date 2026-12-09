@@ -17,7 +17,6 @@ export interface SubagentDetailTarget {
 export type PiSubagentControlAction = 'steer' | 'follow_up' | 'resume' | 'stop';
 export type PiSubagentInvoke = DeviceLinkContextValue['invoke'];
 
-/** Mirrors the desktop detail composer; the target validates the live parent again on write. */
 export function piSubagentAvailableActions(run: SubagentRunDetail, child: SubagentChildRun | undefined, parentIsPi: boolean) {
   const childActive = !child || child.status === 'running' || child.status === 'queued';
   const running = run.status === 'running';
@@ -31,7 +30,6 @@ export function piSubagentAvailableActions(run: SubagentRunDetail, child: Subage
   };
 }
 
-/** The data-owning device is the only authority for run state and controls. */
 export async function readSubagentDetail(
   invoke: PiSubagentInvoke,
   target: SubagentDetailTarget,
@@ -45,7 +43,6 @@ export async function readSubagentDetail(
   return run?.provider === target.provider && run.parentSessionId === target.sessionId ? run : null;
 }
 
-/** One user action becomes exactly one existing Device Link write; ambiguous results are not replayed. */
 export async function controlPiSubagent(
   invoke: PiSubagentInvoke,
   target: SubagentDetailTarget,

@@ -52,7 +52,10 @@
     "expandPrompt": "展全文",
     "collapsePrompt": "收起",
     "loadMoreRuns": "載更多往績",
-    "loadConfigError": "未能載取全備設置，請重試。"
+    "loadConfigError": "未能載取全備設置，請重試。",
+    "groupDelivery": "發往群聊",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "同伴"
   },
   "form": {
     "createTitle": "新立自運",

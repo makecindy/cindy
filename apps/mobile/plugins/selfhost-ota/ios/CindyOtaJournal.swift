@@ -1,7 +1,5 @@
 import Foundation
 
-// Compiled only inside the isolated self-host EXUpdates source adapter. The
-// atomic journal, not UserDefaults or JS AsyncStorage, owns update transactions.
 enum CindyOtaJournal {
   private static let version = 1
   private static let maximumAttempts = 2
@@ -113,8 +111,6 @@ enum CindyOtaJournal {
     return UUID(uuidString: receipt.id) != nil && (try? headers(receipt.channel)) != nil &&
       receipt.attempts >= 0 && receipt.attempts <= maximumAttempts
   }
-  // The caller is the embedded-only loader and supplies the signed binary's
-  // manifest, never a remote response. Receipt pruning happens once per binary.
   static func observeEmbedded(_ update: Update) {
     locked {
       embeddedUpdate = update
@@ -146,8 +142,6 @@ enum CindyOtaJournal {
   }
   private static func persist(_ next: Journal) throws {
     guard let file else { throw failure("Self-host OTA journal unavailable") }
-    // Write-ahead, atomic rename. A process killed before the matching Expo
-    // UserDefaults write is repaired from this file on its next native startup.
     try JSONEncoder().encode(next).write(to: file, options: .atomic)
     state = next
   }
@@ -155,7 +149,6 @@ enum CindyOtaJournal {
     if requestHeaders == nil || requestHeaders == (try? headers("release")) {
       UpdatesConfigOverride.save(configOverride: nil)
     } else {
-      // Never preserve a legacy updateUrl hidden in UserDefaults.
       UpdatesConfigOverride.save(configOverride: UpdatesConfigOverride(updateUrl: nil, requestHeaders: requestHeaders))
     }
   }
@@ -239,8 +232,6 @@ enum CindyOtaJournal {
         let update = updates.first(where: { matches($0, receipt: good, config: config) }) {
         return LaunchChoice(update: update)
       }
-      // Database launchability/runtime/scope checks remain authoritative. Only
-      // receipts downloaded by this journal may cross channel/filter boundaries.
       return LaunchChoice(update: safeEmbedded)
     }
   }

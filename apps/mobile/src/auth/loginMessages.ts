@@ -3,15 +3,6 @@ import { getLocales } from "expo-localization";
 
 import { getManualLocaleOverride } from "@/i18n/appLanguage";
 
-/**
- * 登录域多语文案 catalog(zh-CN/zh-TW/en/ja/ko)。
- * 生效语言 = 设置里手动选择的语言(appLanguage override)优先,否则按系统
- * locale 解析:zh-Hant/TW/HK/MO → zh-TW，zh-Hans/CN/SG → zh-CN;
- * ja → ja,ko → ko,兜底 en。
- * catalog 必须保持单一 messages 常量、locale 块内联的普通对象字面量形态——
- * check-login-i18n-parity.mjs 靠结构化 tokenizer 静态提取 locale/key 集合,
- * 拆常量或改引用形态会让 parity 门失效。
- */
 export type LoginLocale = SupportedLocale;
 
 const messages = {
@@ -1850,27 +1841,17 @@ const messages = {
 
 export type LoginMessageKey = keyof (typeof messages)["zh-CN"];
 
-// 编译期 parity 闸:任一 locale 缺 key 在此行报 typecheck 错;多余 key 由
-// loginMessages.test.ts 的 key 全集一致断言 + parity 脚本双向兜底。
 export const loginMessages: Record<
   LoginLocale,
   Record<LoginMessageKey, string>
 > = messages;
 
-/**
- * 纯函数:BCP 47 languageTag → 登录 locale。
- * 中文按脚本/区域选择 zh-TW 或 zh-CN；zh-TW 仅影响客户端文案，不改变 auth wire locale;
- * ja / ko 前缀直取;其余兜底 en。大小写不敏感。
- * 文言(zh-Hant-x-lzh / zh-Hans-x-lzh)只能在设置里手动选择,系统语言永不解析到它
- * (zh-Hant → zh-TW,zh-Hans → zh-CN)。
- */
 export function resolveLoginLocale(
   languageTag: string | null | undefined,
 ): LoginLocale {
   return resolveSystemLocale(languageTag);
 }
 
-/** 生效语言:设置里的手动选择优先,未选择时跟随系统语言。 */
 export function getLoginLanguage(): LoginLocale {
   return (
     getManualLocaleOverride() ??
@@ -1878,12 +1859,6 @@ export function getLoginLanguage(): LoginLocale {
   );
 }
 
-/**
- * 透传给 auth server 的 ui locale。**钳制在旧值域 zh-CN | en**(与既有 catalog
- * 的 wire 行为逐字节一致):server 侧 ui_locale 对 ja/ko 的容忍度未验证,
- * 本支边界=只动文案层,不改发往服务端的取值〔lead 裁决 2026-07-20:钳制即本
- * 批次终态,放开为独立后续项已由 lead 登记跟踪〕。
- */
 export function getAuthLocale(): "zh-CN" | "en" {
   const locale = getLoginLanguage();
   return locale === "zh-CN" ||
@@ -1898,7 +1873,6 @@ export function loginText(key: LoginMessageKey): string {
   return loginMessages[getLoginLanguage()][key];
 }
 
-/** 登录错误码 → 多语文案(与 catalog 同一 locale 解析;导出供 parity/闸门测试)。 */
 export const authErrorMessages: Record<string, Record<LoginLocale, string>> = {
   INVALID_CODE: {
     "zh-CN": "验证码无效或已过期。",

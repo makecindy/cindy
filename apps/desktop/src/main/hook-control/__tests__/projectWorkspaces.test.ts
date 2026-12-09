@@ -1,17 +1,3 @@
-/**
- * 官方 IM 机器人可选的项目 = 侧栏的本机项目。
- *
- * 测试价值
- * - 生产入口与可观察结果: planProjectWorkspaces / lookupWorkspaces / retiredAliasPairs 与
- *   createProjectWorkspaceSync().run() —— 落进连接配置的「名称 -> 目录」就是 hello 与 IM 里
- *   /project 列出的清单, retired 决定旧名称的派发与偏好还找不找得到目录。
- * - 规则依据: docs/dev-rules/im-turn-flow.md「官方机器人的项目清单」(2026-11-13 Dash 裁决:
- *   侧栏的项目就是 IM 机器人用的项目, 不另设目录映射)。
- * - 现有覆盖缺口: 此前清单由设置页手填, 没有「按项目列表生成名称」这一步。
- * - 最小失败输入: 见各用例(升级前手填的别名、侧栏改名、同名项目、移除、账号切换)。
- * - tier: unit(纯函数 + 注入依赖, 无 Electron / 数据库 / 文件)。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import { HOOK_WORKSPACE_ALIAS_RE } from '../../../shared/hookControlIpc';
@@ -53,7 +39,6 @@ describe('planProjectWorkspaces', () => {
     const second = plan(first.workspaces, [{ path: '/code/cindy', name: 'cindy' }], first.retired);
     expect(second.changed).toBe(false);
     expect(second.renames).toEqual([]);
-    // 旧名称仍能找到同一个目录, 且「按目录找名称」先得到现用名称。
     expect(Object.entries(lookupWorkspaces(second.workspaces, second.retired))).toEqual([
       ['cindy', '/code/cindy'],
       ['xdmaker', '/code/cindy'],
@@ -63,8 +48,6 @@ describe('planProjectWorkspaces', () => {
     ]);
   });
 
-  // PR #10291 review(第九轮): 升级前的配置允许同一个目录有两个别名, 默认项目可能用其中任意
-  // 一个; 改名只记第一个时, 用另一个别名的默认项目会被清掉。
   it('同一个目录的多个旧别名都记成改名', () => {
     const result = plan({ a1: '/code/cindy', a2: '/code/cindy' }, [{ path: '/code/cindy', name: 'cindy' }]);
     expect(result.workspaces).toEqual({ cindy: '/code/cindy' });
@@ -80,7 +63,6 @@ describe('planProjectWorkspaces', () => {
     expect(renamed.workspaces).toEqual({ 主仓库: '/code/cindy' });
     expect(renamed.retired).toEqual({ cindy: '/code/cindy' });
 
-    // 新项目排在最前(最近使用), 但 /a/app 已经叫 app, 新来的退到「上级目录/目录名」。
     const collided = plan({ app: '/a/app' }, [
       { path: '/b/app', name: 'app' },
       { path: '/a/app', name: 'app' },
@@ -105,8 +87,6 @@ describe('planProjectWorkspaces', () => {
     expect(Object.keys(again.workspaces)).toEqual(['报表', 'x/报表', '报表 2']);
   });
 
-  // PR #10291 review: 项目 A 从 app 改名后, 别的项目拿走 app, 服务端仍按 app 记着的会话
-  // 就会落进另一个目录。最小失败输入: A 改名的同一次整理里 B 也叫 app; 以及之后才来的 B。
   it('还指着某个项目的旧名称不让给别的项目; 项目自己可以改回原名', () => {
     const sameRun = plan({ app: '/a/app' }, [
       { path: '/a/app', name: 'main' },
@@ -131,11 +111,7 @@ describe('planProjectWorkspaces', () => {
     expect(back.retired).toEqual({ main: '/a/app' });
   });
 
-  // PR #10291 review(第四、五轮): 清单按「最近的前 64 个」截取时, 项目随使用顺序进出清单,
-  // 名称会被同名项目拿走、默认项目被清掉、按名称存的权限档对不上; 旧名称表按条数截断同理。
-  // 现在清单是全部项目, 旧名称不按条数丢弃。最小失败输入: 65 个项目且最后一个与新来的同名;
-  // 一个项目攒了 70 个旧名称。
-  it('项目再多也全部进清单, 名称不随使用顺序易主; 旧名称不按条数丢弃', () => {
+  it('项目再多也全部进清单, 名称不随使用顺序变更归属; 旧名称不按条数丢弃', () => {
     const filler = Array.from({ length: 64 }, (_, index) => ({ path: `/f/p${index}`, name: `p${index}` }));
     const old = { path: '/a/app', name: 'app' };
     const result = plan({ app: '/a/app' }, [{ path: '/b/app', name: 'app' }, ...filler, old]);
@@ -150,8 +126,6 @@ describe('planProjectWorkspaces', () => {
     expect(kept.workspaces['c/old0']).toBe('/c/x');
   });
 
-  // PR #10291 review: 纯数字的旧名称(如 2025)原先被排除在查找之外, 服务端按它派发就被拒。
-  // PR #10291 review(第六轮): 纯数字的键在对象里恒排最前, 会打乱清单的最近使用顺序。
   it('纯数字的项目名不当现用名称, 清单顺序不被打乱', () => {
     const result = plan({ '123': '/work/123' }, [
       { path: '/code/recent', name: 'recent' },
@@ -186,7 +160,6 @@ describe('planProjectWorkspaces', () => {
     expect(reordered.changed).toBe(true);
     expect(reordered.mappingChanged).toBe(false);
 
-    // 排到最前、服务端选择卡会列出来的那一批换了成员: 要告诉服务端, 否则卡上一直是旧的那批。
     const many = Array.from({ length: 30 }, (_, index) => ({ path: `/p/${index}`, name: `p${index}` }));
     const before = plan({}, many).workspaces;
     const promoted = plan(before, [many[29]!, ...many.slice(0, 29)]);
@@ -238,7 +211,6 @@ describe('createProjectWorkspaceSync', () => {
       workspaces: { cindy: '/code/cindy' },
       retiredWorkspaces: { xdmaker: '/code/cindy' },
     });
-    // 改名不算把名称让出去: 旧名称仍指着同一个目录。
     expect(onSynced).toHaveBeenLastCalledWith({ changed: true, mappingChanged: true, releasedNames: [] });
 
     await sync.run();
@@ -246,10 +218,6 @@ describe('createProjectWorkspaceSync', () => {
     expect(onSynced).toHaveBeenLastCalledWith({ changed: false, mappingChanged: false, releasedNames: [] });
   });
 
-  // 规则(2026-11-13 用户裁决): 项目从侧栏移除后, 按它的名称存的模型 / 权限要清掉, 否则日后同名的
-  // 新项目会悄悄继承上一个项目的权限档(评审指出)。这里锁住「哪些名称算让出去了」:
-  // 移除的项目(含它留作查找的旧名称)、以及同一次整理里转给另一个目录的名称; 仍在的项目不算。
-  // 最小失败输入: 一个改过名的项目被移除, 同时来了一个与它同名的新项目。tier: unit。
   it('项目移除或名称转给别的目录时, 把这些名称报给调用方去清配置', async () => {
     const mem = memoryStore({
       projectCatalogMigrated: true,
@@ -259,7 +227,6 @@ describe('createProjectWorkspaceSync', () => {
     const onSynced = vi.fn();
     const sync = createProjectWorkspaceSync({
       getStore: () => mem.store,
-      // /code/app 被移除; 另一个目录也叫 app。
       loadCatalog: async () => ({
         projects: [
           { path: '/code/docs', name: 'docs' },
@@ -279,8 +246,6 @@ describe('createProjectWorkspaceSync', () => {
     expect([...released].sort()).toEqual(['app', 'old-app']);
   });
 
-  // PR #10291 review: 登记失败被吞掉后迁移照样记成完成, 清单随即按项目列表重排, 没登记上的
-  // 目录从机器人那里永久消失且不再重试。最小失败输入: 第一次登记抛错, 第二次成功。
   it('升级迁移有目录没登记上: 原清单不动、不记成已迁移, 下次整理重试', async () => {
     const mem = memoryStore({ workspaces: { xdmaker: '/code/cindy' } });
     const catalog: ProjectCatalogSnapshot = { projects: [], isCurrent: () => true, isRemoved: () => false };
@@ -310,7 +275,6 @@ describe('createProjectWorkspaceSync', () => {
     });
   });
 
-  // PR #10291 review(第九轮): 迁移逐个登记目录的途中换了账号, 后面的目录会登记进新账号。
   it('升级迁移途中换了账号: 立刻停下, 剩下的目录不再登记', async () => {
     const mem = memoryStore({ workspaces: { a: '/code/a', b: '/code/b' } });
     let current = true;

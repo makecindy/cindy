@@ -72,6 +72,7 @@
     "@eslint/js": "^9.0.0",
     "@types/better-sqlite3": "^7.6.0",
     "eslint": "^9.0.0",
+    "fast-check": "^4.11.0",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.0.0",
     "vitest": "^3.2.4"

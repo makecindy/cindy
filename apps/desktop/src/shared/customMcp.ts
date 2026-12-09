@@ -1,56 +1,34 @@
-/**
- * customMcp.ts (shared, 跨进程)
- * ---------------------------------------------------------------------------
- * 用户自定义 MCP 服务器配置的类型 SSoT —— main（store / provider）、preload、renderer 共用。
- *
- * 仅远程 transport（http/sse）。bearer token 不在本类型里，单独走 safeStorage
- * （`mcp_token_<id>`，见 providerSecrets 的 customMcpSecretStorageKey）。
- */
-
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import type { BotModelRoute } from './botModelChain.js';
 
-/** 支持的 transport 类型。 */
 export const MCP_TRANSPORTS = ['http', 'sse'] as const;
 export type McpTransport = (typeof MCP_TRANSPORTS)[number];
 
-/** 一条自定义 MCP 配置（不含 token）。 */
 export interface CustomMcpConfig {
-  /** MCP id slug（/^[a-z0-9_-]+$/，= agent 侧 mcpServers[name]）；同账号唯一。 */
   id: string;
-  /** 展示名。 */
   name: string;
-  /** transport 类型：'http' | 'sse'。 */
   transport: McpTransport;
-  /** 远程 MCP 端点 URL（http(s)）。 */
   url: string;
-  /** 额外请求头（不含鉴权 token）。 */
   headers: Record<string, string>;
 }
 
-/** Optional runtime projection for capability pickers; omitted for configuration CRUD. */
 export interface CustomMcpListContext {
   agentKind: EngineKind;
-  /** Preview a canonical Bot's next turn, optionally including an unsaved model chain. */
   botSessionId?: string;
   modelChain?: BotModelRoute[];
 }
 
 export interface CustomMcpListEntry extends CustomMcpConfig {
-  /** Present only when a runtime context was requested. */
   available?: boolean;
 }
 
 export interface CustomMcpListResult {
   servers: CustomMcpListEntry[];
-  /** Built-in catalog used to evaluate MCP and toolset availability. */
   agentKind?: AgentKind;
-  /** Local skill discovery engine when it differs from the MCP catalog. */
   engineKind?: EngineKind;
 }
 
 export type McpDuplicateChoice = 'cindy' | 'claude' | 'both';
-/** Diagnostic projection: never includes native headers, tokens, or URL query strings. */
 export interface McpDuplicateConnection {
   id: string;
   cindyId: string;
@@ -65,7 +43,6 @@ export interface McpDuplicateReport {
   complete: boolean;
 }
 
-/** Display exactly the connected group affected by one saved choice. */
 export function groupMcpDuplicateConnections(connections: McpDuplicateConnection[]): McpDuplicateConnection[][] {
   const remaining = [...connections];
   const groups: McpDuplicateConnection[][] = [];

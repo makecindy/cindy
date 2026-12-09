@@ -1,16 +1,9 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：
- *   1. CloudComputerSlotProvider（云主机卡片状态、续费条、展开详情仅含系统/配置/SSH 无软件清单、
- *      疑似登录失效提示与 4 步 CloudComputerReconnectDialog、关机一键开机）；
- *   2. DeviceUpdateDialog（全设备远程更新弹窗：探测版本、切换空闲自动更新与更新时段、Host 说明）。
- * - Bug/规则依据：2026-12-02 Dash 确认的「1/2 全设备通用，3/4 云主机专属，界面不展示预装软件清单」。
- * - tier：unit（jsdom + 内存 electronAPI mock，无真实网络或计时器阻塞）。
- */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
+import type { DeviceMenuPlace } from '@/components/settings/MyDevicesPanel';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { CloudComputerSlotProvider } from '../CloudComputerSlotProvider';
 import { useCloudComputers } from '../useCloudComputers';
 import { DeviceUpdateDialog } from '../../device-link/DeviceUpdateDialog';
@@ -110,6 +103,58 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
     expect(result.current.machines[0]?.power?.failed).toBe(true);
   });
 
+  it.each(['power', 'reconnect'] as const)('reconciles an unknown %s receipt with a fresh read and no replay', async (action) => {
+    const machine = makeMachine();
+    const cloudComputerList = vi.fn().mockResolvedValue({ supported: true, maxComputers: 2, machines: [machine] });
+    const cloudComputerPower = vi.fn().mockRejectedValue(new Error('[RESULT_UNKNOWN] Receipt lost'));
+    const cloudComputerReconnect = vi.fn().mockRejectedValue(new Error('[RESULT_UNKNOWN] Receipt lost'));
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      deviceLink: { cloudComputerList, cloudComputerPower, cloudComputerReconnect },
+    };
+    const { result } = renderHook(() => useCloudComputers({ enabled: true }));
+    await waitFor(() => expect(result.current.machines).toHaveLength(1));
+    await act(async () => {
+      const outcome = action === 'power'
+        ? await result.current.runPower(machine, 'reboot')
+        : await result.current.requestReconnect(machine);
+      expect(outcome).toEqual({ ok: false, code: 'RESULT_UNKNOWN' });
+    });
+    expect(cloudComputerList).toHaveBeenCalledTimes(2);
+    expect(cloudComputerPower).toHaveBeenCalledTimes(action === 'power' ? 1 : 0);
+    expect(cloudComputerReconnect).toHaveBeenCalledTimes(action === 'reconnect' ? 1 : 0);
+  });
+
+  it.each([
+    { ipcCode: 'ACCOUNT_REAUTH_REQUIRED', powerCode: 'ACCOUNT_REAUTH_REQUIRED', reconnectCode: 'ACCOUNT_REAUTH_REQUIRED', rereads: 0 },
+    { ipcCode: 'PRECONDITION_FAILED', powerCode: 'PRECONDITION_FAILED', reconnectCode: 'PRECONDITION_FAILED', rereads: 0 },
+    { ipcCode: 'CLOUD_COMPUTER_STATE_CHANGED', powerCode: 'STATE_CHANGED', reconnectCode: 'UNAVAILABLE', rereads: 3 },
+  ])('distinguishes $ipcCode from an unknown write receipt', async ({ ipcCode, powerCode, reconnectCode, rereads }) => {
+    const machine = makeMachine();
+    const cloudComputerList = vi.fn().mockResolvedValue({ supported: true, maxComputers: 2, machines: [machine] });
+    const cloudComputerPower = vi.fn().mockRejectedValue(new Error(`[${ipcCode}] Write rejected`));
+    const cloudComputerReconnect = vi.fn().mockRejectedValue(new Error(`[${ipcCode}] Write rejected`));
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      deviceLink: { cloudComputerList, cloudComputerPower, cloudComputerReconnect },
+    };
+    const { result } = renderHook(() => useCloudComputers({ enabled: true }));
+    await waitFor(() => expect(result.current.machines).toHaveLength(1));
+    for (const attempt of [1, 2]) {
+      await act(async () => {
+        expect(await result.current.runPower(machine, 'reboot')).toEqual({ ok: false, code: powerCode });
+      });
+      expect(cloudComputerPower).toHaveBeenCalledTimes(attempt);
+    }
+    await act(async () => {
+      expect(await result.current.requestReconnect(machine)).toEqual({ ok: false, code: reconnectCode });
+    });
+    expect(cloudComputerReconnect).toHaveBeenCalledTimes(1);
+    expect(cloudComputerList).toHaveBeenCalledTimes(1 + rereads);
+    const [firstId, secondId] = cloudComputerPower.mock.calls.map(([request]) => request.operationId);
+    expect(firstId).toEqual(expect.any(String));
+    if (powerCode === 'STATE_CHANGED') expect(secondId).not.toBe(firstId);
+    else expect(secondId).toBe(firstId);
+  });
+
   it('offers a retry when the first cloud host list read fails with no cached machines', async () => {
     const cloudComputerList = vi.fn()
       .mockRejectedValueOnce(new Error('Network disconnected'))
@@ -130,6 +175,63 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
     expect(cloudComputerList).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    {
+      power: 'running',
+      place: 'card',
+      rows: ['cloudComputer.menu.stop', 'cloudComputer.menu.reboot', 'cloudComputer.menu.reconnect'],
+    },
+    {
+      power: 'running',
+      place: 'details',
+      rows: [
+        'cloudComputer.menu.stop',
+        'cloudComputer.menu.reboot',
+        'cloudComputer.menu.reconnect',
+        'cloudComputer.details.expand',
+      ],
+    },
+    { power: 'starting', place: 'card', rows: null },
+  ] as const)('gives the shared device menu $place rows for a $power cloud computer', async ({ power, place, rows }) => {
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      deviceLink: {
+        cloudComputerList: vi.fn(async () => ({
+          supported: true,
+          maxComputers: 2,
+          machines: [makeMachine({ power: { state: power, revision: 1, failed: false, companyFunded: false } })],
+        })),
+        cloudComputerPower: vi.fn(),
+      },
+    };
+    const deviceView = { deviceId: 'dev-cloud-1', name: '研发云主机' } as unknown as DeviceLinkDeviceView;
+
+    render(
+      <MemoryRouter>
+        <CloudComputerSlotProvider enabled entry={null} directory={['dev-cloud-1']} onlineDeviceIds={new Set()}>
+          {({ slot }) => {
+            const items = slot?.menuItems?.(deviceView, place as DeviceMenuPlace);
+            return slot?.titleBadge?.('dev-cloud-1') ? (
+              <>
+                <output data-testid="menu-rows">{items === null ? 'none' : 'rows'}</output>
+                <DropdownMenu open>
+                  <DropdownMenuTrigger>menu</DropdownMenuTrigger>
+                  <DropdownMenuContent>{items}</DropdownMenuContent>
+                </DropdownMenu>
+              </>
+            ) : null;
+          }}
+        </CloudComputerSlotProvider>
+      </MemoryRouter>,
+    );
+
+    const marker = await screen.findByTestId('menu-rows');
+    if (rows === null) {
+      expect(marker.textContent).toBe('none');
+      return;
+    }
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(rows);
+  });
+
   it('renders lost-auth reconnect banner, opens 4-step reconnect dialog, and keeps details free of software list', async () => {
     let reconnectExpiresAt: string | null = null;
     const cloudComputerList = vi.fn(async () => ({
@@ -140,7 +242,7 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
     const cloudComputerReconnect = vi.fn(async () => {
       reconnectExpiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
       return { expiresAt: reconnectExpiresAt };
-    });
+    }).mockRejectedValueOnce(new Error('[ACCOUNT_REAUTH_REQUIRED] Sign in again'));
 
     (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
       deviceLink: {
@@ -187,18 +289,15 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
       </MemoryRouter>,
     );
 
-    // Lost-auth banner appears when server says running + reconnectable while Device Link is offline.
     expect(await screen.findByText('cloudComputer.banner.likelyLostAuth')).toBeTruthy();
     expect(screen.getByText('cloudComputer.badge')).toBeTruthy();
 
-    // Details show only System, Specs, SSH (never preinstalled software list).
     fireEvent.click(screen.getByRole('button', { name: /cloudComputer\.details\.expand/ }));
     expect(screen.getByText('cloudComputer.details.systemLabel')).toBeTruthy();
     expect(screen.getByText('cloudComputer.details.specsLabel')).toBeTruthy();
     expect(screen.getByText('cloudComputer.details.sshLabel')).toBeTruthy();
     expect(screen.queryByText(/Docker|Node\.js|uv|mise/i)).toBeNull();
 
-    // Open 4-step reconnect dialog and start reconnect.
     fireEvent.click(screen.getByRole('button', { name: /cloudComputer\.menu\.reconnect/ }));
     expect(await screen.findByText(/cloudComputer\.reconnect\.title/)).toBeTruthy();
     expect(screen.getByText('cloudComputer.reconnect.steps.windowTitle')).toBeTruthy();
@@ -206,9 +305,13 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
     expect(screen.getByText('cloudComputer.reconnect.steps.verifyTitle')).toBeTruthy();
     expect(screen.getByText('cloudComputer.reconnect.steps.restoreTitle')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'cloudComputer.reconnect.startAction' }));
+    const startReconnect = screen.getByRole('button', { name: 'cloudComputer.reconnect.startAction' });
+    fireEvent.click(startReconnect);
+    expect(await screen.findByText('logic.confirm.sessionExpiredDescription')).toBeTruthy();
+    expect(cloudComputerReconnect).toHaveBeenCalledTimes(1);
+    fireEvent.click(startReconnect);
     await waitFor(() => {
-      expect(cloudComputerReconnect).toHaveBeenCalledWith(COMPUTER_ID);
+      expect(cloudComputerReconnect).toHaveBeenNthCalledWith(2, COMPUTER_ID);
     });
     expect(await screen.findByRole('button', { name: 'cloudComputer.reconnect.runInBackground' })).toBeTruthy();
   });
@@ -252,7 +355,6 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
       />,
     );
 
-    // Checking spinners must emit numeric px SVG dimensions (never string tokens like "xs" that blow up to 300px).
     for (const svg of document.querySelectorAll('svg')) {
       expect(Number(svg.getAttribute('width'))).toBeGreaterThan(0);
       expect(Number(svg.getAttribute('height'))).toBeGreaterThan(0);
@@ -304,7 +406,6 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
       />,
     );
 
-    // Transitioning null -> target -> null exercises React hook ordering across dialog open/close.
     rerender(
       <DeviceUpdateDialog
         open
@@ -375,7 +476,6 @@ describe('CloudComputerSlotProvider & DeviceUpdateDialog', () => {
     await waitFor(() => expect(first.result.current.machines[0]?.name).toBe('新加坡云主机'));
     first.unmount();
 
-    // Reopening the modal mounts a fresh hook against the same bridge: frame 0 already has cached machines & loading=false.
     const second = renderHook(() => useCloudComputers({ enabled: true }));
     expect(second.result.current.loading).toBe(false);
     expect(second.result.current.machines[0]?.name).toBe('新加坡云主机');

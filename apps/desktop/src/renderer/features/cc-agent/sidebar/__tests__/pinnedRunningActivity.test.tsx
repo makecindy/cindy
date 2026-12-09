@@ -19,10 +19,14 @@ import {
   type PinnedSectionProps,
   type PinnedSidebarEntry,
 } from '../sections/PinnedSection';
+import { consumePendingProjectFocus, requestProjectFocus } from '@/state/pendingProjectFocus';
 
 const view = vi.hoisted(() => ({ mode: 'text' }));
 const renderedRowFlags = vi.hoisted(() => [] as Array<{ component: string; id: string; inboxMode?: boolean; hideInboxActions?: boolean }>);
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => {} },
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => false }));
 vi.mock('@/hooks/useSidebarCardMode', () => ({
   useSidebarCardMode: () => ({ mode: view.mode, setMode: vi.fn() }),
@@ -82,7 +86,6 @@ afterEach(() => {
   resetSessionStartingStoreForTests();
   remoteProjectsStore.__resetPinnedOriginsForTest();
   view.mode = 'text';
-  // The section's collapse is remembered; each case starts expanded.
   localStorage.clear();
 });
 
@@ -117,7 +120,6 @@ describe('pinned section remote starting settlement', () => {
       act(() =>
         applyRemoteSessionActivity('device-a', { sessionId: task.id, phase: 'needs-interaction' }),
       );
-      // Answering an existing interaction must keep the new send's prelight.
       act(() => markSessionStarting(task.id));
       expect(getStartingSessionIds().has(task.id)).toBe(true);
       act(() =>
@@ -133,7 +135,6 @@ describe('pinned section remote starting settlement', () => {
           attention: true,
         }),
       );
-      // A new send discards the old terminal mirror and keeps its optimistic lamp.
       act(() => markSessionStarting(task.id));
       expect(getStartingSessionIds().has(task.id)).toBe(true);
       act(() =>
@@ -144,8 +145,6 @@ describe('pinned section remote starting settlement', () => {
   );
 });
 
-// Collapse previously hid notifications together with ordinary pins. Unit: two pins,
-// unread removal and remote waiting arrival must change visible rows without reopening.
 it('keeps unread pins visible and reacts to remote feedback while collapsed', () => {
   const local = session('local');
   const remote = session('remote', 'device-a');
@@ -167,9 +166,6 @@ it('keeps unread pins visible and reacts to remote feedback while collapsed', ()
   expect(screen.getByText('local')).toBeTruthy();
 });
 
-// Unit regression for review #4555472387: a read persisted interruption must
-// remain reachable without notification/activity mirrors. Existing cases only
-// cover those volatile mirrors. One task, direct or project pin, local or remote.
 it.each([
   ['session', null], ['session', 'device-a'],
   ['project', null], ['project', 'device-a'],
@@ -188,13 +184,6 @@ it.each([
   expect(screen.queryByText('interrupted')).toBeNull();
 });
 
-// 测试价值
-// - 生产入口与可观察结果：PinnedSection 在 inboxMode 下对 text / list / card 三种显示模式
-//   均向置顶任务行透传 inboxMode=true 与 hideInboxActions=true；普通模式保持 false。
-// - Bug／规则依据：docs/product-rules/task-inbox.md「收件箱项目图标」（2026-11-26 用户决定）。
-// - 现有覆盖缺口：PinnedSection 既有测试只测远程 running 与折叠保留，未覆盖 inboxMode 透传。
-// - 最小失败输入：1 条置顶任务在 inboxMode=true 下分别以 text / list / card 模式渲染。
-// - tier：unit（与本文件已有 PinnedSection 组件测试共用环境）。
 it.each([
   ['text', 'SessionItem'],
   ['list', 'SessionCard:list'],
@@ -216,4 +205,47 @@ it.each([
     inboxMode: false,
     hideInboxActions: false,
   });
+});
+
+it('reveals a collapsed pinned section for a locate request', () => {
+  vi.useFakeTimers();
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: { platform: 'darwin' } as unknown as Window['electronAPI'],
+  });
+  const task = session('pinned-task');
+  const entries: PinnedSidebarEntry[] = [
+    entry(task),
+    { kind: 'project', id: 'project', project: { projectKey: 'local:/demo', sessions: [] }, displaySessions: [] } as unknown as PinnedSidebarEntry,
+  ];
+  render(
+    <PinnedSection
+      {...props(entries)}
+      renderProject={(project) => <div data-project-workingdir={project.projectKey} />}
+    />,
+  );
+  const toggle = () => screen.getByRole('button', { name: 'ccAgent.sidebar.pinned' });
+  const collapse = () => {
+    fireEvent.click(toggle());
+    act(() => { vi.runAllTimers(); });
+    expect(screen.queryByText('pinned-task')).toBeNull();
+  };
+  const sectionGrid = () => screen.getByText('pinned-task').closest('.grid')!;
+  try {
+    collapse();
+    expect(localStorage.getItem('cc-agent.sidebar.pinnedSectionCollapsed')).toBe('true');
+    act(() => requestProjectFocus('local:/elsewhere', { sessionId: 'pinned-task' }));
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(sectionGrid().classList.contains('duration-0')).toBe(true);
+    expect(localStorage.getItem('cc-agent.sidebar.pinnedSectionCollapsed')).toBeNull();
+
+    collapse();
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+
+    act(() => requestProjectFocus('local:/demo'));
+    expect(document.querySelector('[data-project-workingdir="local:/demo"]')).toBeTruthy();
+  } finally {
+    act(() => consumePendingProjectFocus());
+    vi.useRealTimers();
+  }
 });

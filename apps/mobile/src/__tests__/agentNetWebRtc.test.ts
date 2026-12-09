@@ -3,7 +3,7 @@ import {
   AgentNetWebRtcOverlay, AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY,
   DEFAULT_CLOUDFLARE_STUN_SERVERS,
 } from '@cindy/agent-net/portable';
-import type { NativeRtcEvent } from '../../modules/cindy-remote-presentation/src';
+import { readNativeThermalState, type NativeRtcEvent } from '../../modules/cindy-remote-presentation/src';
 import { createMobileAgentNetWebRtc } from '@/device-link/agentNetWebRtc';
 
 const fake = vi.hoisted(() => ({
@@ -179,4 +179,19 @@ it('passes binary frames, backpressure and route changes; background release fen
   expect(native.rtcOffer.mock.calls[1][0]).not.toBe(id);
   rtc.dispose();
   expect(fake.listeners.size).toBe(0);
+});
+
+it('reads native thermalState when present and falls back to null on older native binaries', () => {
+  delete fake.module.thermalState;
+  expect(readNativeThermalState()).toBeNull();
+
+  fake.module.thermalState = () => 'serious';
+  expect(readNativeThermalState()).toBe('serious');
+
+  fake.module.thermalState = () => 'unexpected-value';
+  expect(readNativeThermalState()).toBeNull();
+
+  fake.module.thermalState = () => { throw new Error('native unavailable'); };
+  expect(readNativeThermalState()).toBeNull();
+  delete fake.module.thermalState;
 });

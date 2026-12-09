@@ -45,12 +45,22 @@ cindy.onHostMessage(async function (msg) {
   声明,点击链路由主机独占,你写不了 onclick、也伪造不了点击。动作 id 限
   `[A-Za-z0-9_:-]` ≤128 字符(含 `:`,可直接用第三方 customId);不合法的值主机只丢该属性
   (按钮还在但点不动)。发交互卡时把 `card-update` 的 `v` 标 `2`(可选,声明意图);
+- **点击后的「处理中」反馈**(新版 Cindy):要等网络或交给 Agent 的按钮再加
+  `data-ghost-pending-label="正在发…"`(纯文字 ≤32 字)。用户点击后,主机让这颗按钮转圈并显示这段文字、
+  其他按钮锁定,一直保持到你答复——不要自己在卡里画「发送中」去掩盖,也不必靠快速重画卡片来顶住状态。
+  新版主机的 card-action 事件多带 `clickId`;有它时请这样答复:
+  - 开始处理这一下时先回 `cindy.send({type:'card-action-ack', clickId, status:'accepted'})`,此后你对这张卡的
+    任何 `card-update` 都算答复(在它之前到达、仍保留被点按钮的后台刷新不算);
+  - 处理完却不需要改卡时回 `status:'done'`;
+  - 不执行这次点击时回 `status:'rejected'`,可带 `note`(纯文字 ≤200 字)说明原因,主机立即解锁并显示它。
+  约 4 秒无答复主机提示「网络较慢」,约 45 秒无答复(已回 accepted 则最多 5 分钟)解锁并提示未确认。
+  用户的点击应排在尚未开始的后台刷新之前处理。旧版主机不带 `clickId`、忽略这个属性,按钮沿用短暂锁定;
 - **需要用户输入文字的动作**(如"按提示词改写这张图"):按钮上再加
   `data-ghost-prompt="占位文案"`(≤128 字,可空串)。用户点击时主机弹标准输入框
   收集文字(textarea,回车发送/Esc 取消),card-action 事件多带 `prompt` 字段
   (≤2000 字)——输入交互由主机代管;
 - **App 图标**:`span` / `div` 加 `data-ghost-icon="settings"`,主机换成 App 里同一个设置图标(Lucide,
-  颜色跟随 `currentColor`,尺寸跟随你给这个位置的宽高)。目前登记了 `settings`、`copy` 和 `rotate-ccw`;位置里写一个兜底图形,
+  颜色跟随 `currentColor`,尺寸跟随你给这个位置的宽高)。目前登记了 `settings`、`copy`、`rotate-ccw`、`refresh-cw`、`bell`、`file-text` 和 `external-link`;位置里写一个兜底图形,
   旧版客户端会照常显示它;
 - **模型下拉框**(如「用哪个模型跟进」):按钮上再加 `data-ghost-model-select="当前模型 JSON"`
   (`{agentKind,providerId,model,effort,fastMode}`,与 `cindy.pickModel` 返回的 route 同形,经 HTML
@@ -161,6 +171,21 @@ cindy.onHostMessage(async function (msg) {
     正文里不再插入链接地址。
   - `data-ghost-pr-status` 位在手机上同样用电脑端的 PR 状态填写,查不到时显示你写的快照。
   - 声明了 `data-ghost-placement="turn-end"` 的卡,手机端也排到本轮回复之后。
+  - **通用结构提示**(新版手机画成原生的状态图标、分段进度条、提示块和展开区;电脑端照常按你的样式显示,
+    旧版主机丢弃这些属性):
+    - 卡片自己的状态:`span` / `div` 加 `data-ghost-status="running|queued|success|failure|waiting|cancelled|skipped"`;
+    - 分段进度:`div` 加 `data-ghost-progress="success,running,queued"`(1–60 段,每段一个上面的状态),
+      里面的文字是进度说明,说明右侧的文字(如耗时)放进 `data-ghost-row-end` 位;
+    - 需要用户注意的说明(如失败位置):`div` 加 `data-ghost-callout`;
+    - 展开区:`div` 加 `data-ghost-details`,里面的行、文字和按钮按顺序成为展开内容;行用
+      `div` / `button` 加 `data-ghost-row`(次级行写 `data-ghost-row="2"`),里面放一个状态位,行尾文字放进
+      `data-ghost-row-end`;展开/收起某个区域的按钮加 `data-ghost-disclosure="open|closed"`;行里不要再套按钮
+      (手机把这类按钮单独画在展开区末尾);进度说明最多读 4 行;
+    - 只有图标的按钮在 `aria-label` 写按钮名,里面只放 `data-ghost-icon` 位;同组几个选项中已选那个加
+      `data-ghost-selected`,手机画成分段选择。
+    - 旧版手机仍只收文字,所以每个区块的文字要能单独成行读通(标题独占一行,用「 · 」分隔短信息)。
+      想让旧读者把行尾文字读在同一行(「Lint · 1 分」),在 `data-ghost-row-end` 位开头放一个视觉隐藏的
+      「 · 」;新版主机会去掉行尾文字开头的分隔符。
 - **卡内音频播放器**:`<div data-ghost-audio="cindy-media://blobs/<指纹>.mp3">`
   (仅挂 div;mp3/wav/m4a,你名下已落库的地址,整串精确匹配)。主机会**清空该
   div 的子树**、注入与基座音频卡同款的标准播放器行(播放/暂停 + 进度 scrub +

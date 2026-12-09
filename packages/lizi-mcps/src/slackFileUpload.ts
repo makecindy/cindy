@@ -98,8 +98,6 @@ async function prepareSource(
     if (!grant.allowed) fail('FILE_ACCESS_DENIED');
     const workingDir = context.workingDir;
     const isCurrent = grant.isCurrent;
-    // The approval wait can outlive the path: re-bind before every read so a
-    // swapped ancestor cannot redirect the upload to a file nobody approved.
     checkGrant = async () =>
       (!isCurrent || isCurrent()) && (await authorizedSessionPathStillBound(workingDir, source));
     root = path.dirname(source);
@@ -198,8 +196,6 @@ function confirmsFile(receipt: Record<string, unknown>, fileId: string): boolean
   );
 }
 
-// Only use field names attested by this workspace's actual MCP catalog. A
-// different schema (especially missing thread support) requires integration.
 function supports(tool: unknown, fields: Record<string, string>) {
   const schema = object(object(tool).inputSchema);
   const properties = object(schema.properties);
@@ -282,7 +278,6 @@ export async function slackFileAction(input: {
       fail('FILE_ACCESS_UNAVAILABLE');
     let channelName: string | undefined;
     if (send && /^[CG]/.test(send.channel_id) && list.tools.some(t => object(t).name === 'slack_read_channel')) {
-      // Only inspect Slack's channel header. Message bodies may contain arbitrary text.
       const read = await call('callTool', {
         name: 'slack_read_channel', arguments: { channel_id: send.channel_id, limit: 1 },
       }, teamId).catch(() => null);

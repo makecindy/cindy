@@ -1,7 +1,3 @@
-/**
- * 这台电脑上每个供应商正在运行一轮的任务数(provider-groups.md §5)：本机任务按任务记录的来源计，
- * Agent 在别处运行的不算；替其他电脑运行的远程 Agent 任务也算。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import { countProviderRunningTurns, type ProviderLocalLoadDeps, type ProviderLocalLoadRoute } from '../localLoad';
@@ -32,7 +28,6 @@ describe('countProviderRunningTurns', () => {
       route('a'),
       route('b'),
       route('c', { agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' }),
-      // Agent 在另一台电脑、分享来的电脑或 SSH 主机上运行：算在那里。
       route('d', { agentDeviceId: 'mini' }),
       route('e', { agentDeviceId: 'share:s1' }),
       route('f', { remoteHostId: 'ssh-1' }),
@@ -54,7 +49,6 @@ describe('countProviderRunningTurns', () => {
       readSessionRoutes: async () => [
         route('a', { providerId: null }),
         route('b', { providerId: null }),
-        // 本机找不到来源的不算。
         route('c', { providerId: null, model: 'mystery' }),
         route('d', { providerId: null, model: null }),
       ],

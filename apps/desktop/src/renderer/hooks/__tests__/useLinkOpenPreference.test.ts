@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * useLinkOpenPreference — 覆盖 override 语义(规则 20):
- *  - web 默认 'external';local 默认 'sidebar';localStorage 只存 override
- *  - 选回该开关默认 → 删除对应 key
- *  - 旧统一 key 按"是否自定义"一次性迁到新开关
- *  - 非法存储值回落默认
- */
-
 import { beforeEach, describe, expect, it } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 

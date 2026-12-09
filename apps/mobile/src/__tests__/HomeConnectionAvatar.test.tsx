@@ -4,10 +4,18 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { HomeConnectionAvatar } from '@/components/HomeConnectionAvatar';
 import type { AvatarConnection } from '@/session/homeAvatarConnection';
-import { resolveHomeAvatarRingPalette, resolveThemeColors, type ThemeMode } from '@/theme/tokens';
+import { motionDuration, resolveHomeAvatarRingPalette, type ThemeMode } from '@/theme/tokens';
 
-const motion = vi.hoisted(() => ({ allowed: true, launchReduced: false, loop: vi.fn(), sweepAndRebound: vi.fn() }));
+const motion = vi.hoisted(() => ({
+  allowed: true,
+  launchReduced: false,
+  loop: vi.fn(() => 99),
+  rebound: vi.fn(),
+  cancel: vi.fn(),
+  timing: vi.fn((to: number) => to),
+}));
 const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark', colorBlindFriendly: false }));
+const avatarProps = vi.hoisted(() => ({ last: null as Record<string, unknown> | null }));
 vi.mock('@/hooks/useLoopingAnimation', () => ({ useLoopingAnimation: (visible: boolean) => visible && motion.allowed }));
 vi.mock('react-native', () => ({
   StyleSheet: { create: (styles: unknown) => styles, absoluteFill: {} },
@@ -15,23 +23,30 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-reanimated', async () => {
   const { useRef } = await import('react');
   return {
-    default: { View: ({ children }: { children?: ReactNode }) => children, createAnimatedComponent: (component: unknown) => component },
-    Easing: { bezier: () => undefined }, ReduceMotion: { System: 'system', Never: 'never' },
+    default: { View: ({ children }: { children?: ReactNode }) => children },
+    Easing: { bezier: () => undefined, linear: 'linear' }, ReduceMotion: { System: 'system', Never: 'never' },
     useSharedValue: (initial: number) => useRef({ value: initial }).current,
-    useAnimatedStyle: () => ({}), useAnimatedProps: () => ({}), useReducedMotion: () => motion.launchReduced,
-    withTiming: (to: number) => to, withSequence: (...values: unknown[]) => values.at(-1),
-    withDelay: motion.sweepAndRebound, withRepeat: motion.loop, cancelAnimation: vi.fn(),
+    useAnimatedStyle: () => ({}), useReducedMotion: () => motion.launchReduced,
+    withTiming: motion.timing, withSequence: (...values: unknown[]) => values.at(-1),
+    withDelay: motion.rebound, withRepeat: motion.loop, cancelAnimation: motion.cancel,
   };
 });
 vi.mock('react-native-svg', () => ({
   default: ({ children }: { children?: ReactNode }) => createElement('svg', null, children),
   Defs: ({ children }: { children?: ReactNode }) => createElement('defs', null, children),
-  LinearGradient: ({ id, children }: { id: string; children?: ReactNode }) => createElement('linearGradient', { id }, children),
-  Stop: ({ stopColor }: { stopColor: string }) => createElement('stop', { stopColor }),
-  Circle: ({ stroke, strokeDasharray }: { stroke: string; strokeDasharray?: readonly number[] }) =>
-    createElement('circle', { stroke, strokeDasharray: strokeDasharray?.join(' ') }),
+  RadialGradient: ({ id, children }: { id: string; children?: ReactNode }) => createElement('radialGradient', { id }, children),
+  Stop: ({ stopColor, stopOpacity }: { stopColor: string; stopOpacity?: number }) =>
+    createElement('stop', { stopColor, stopOpacity }),
+  Circle: ({ stroke, fill, strokeDasharray }: { stroke?: string; fill?: string; strokeDasharray?: readonly number[] }) =>
+    createElement('circle', { stroke, fill, strokeDasharray: strokeDasharray?.join(' ') }),
 }));
-vi.mock('@/components/MobileUserAvatar', () => ({ AVATAR_DIMENSION: { compact: 32, regular: 44 }, MobileUserAvatar: () => null }));
+vi.mock('@/components/MobileUserAvatar', () => ({
+  AVATAR_DIMENSION: { compact: 32, regular: 44 },
+  MobileUserAvatar: (props: Record<string, unknown>) => {
+    avatarProps.last = props;
+    return null;
+  },
+}));
 vi.mock('@/theme', async () => {
   const { resolveThemeColors: colorsFor } = await import('@/theme/tokens');
   return { useTheme: () => ({ ...theme, colors: colorsFor(theme.mode, theme.colorBlindFriendly) }) };
@@ -47,65 +62,101 @@ function mount() {
 const gradientStops = (node: Element, prefix: string) =>
   Array.from(node.querySelector(`[id^="${prefix}"]`)?.children ?? []).map((stop) => stop.getAttribute('stop-color'));
 
-it('plays one visible confirmation, skips connected mounts and preserves distinct quiet states with reduced motion', async () => {
+it('runs the 3.4s comet over a monochrome avatar while connecting, restores full color on connect, and keeps offline frameless monochrome', async () => {
+  vi.useFakeTimers();
+  motion.loop.mockClear();
+  motion.rebound.mockClear();
+  motion.timing.mockClear();
   const { node, root, unmount } = mount();
-  const ring = resolveHomeAvatarRingPalette('light', false);
-  const render = (connection: AvatarConnection, visible = true, key = 'home') => act(async () => {
-    root.render(<HomeConnectionAvatar key={key} size="compact" visible={visible} connection={connection} />);
+  const render = (connection: AvatarConnection, visible = true, key = 'home', imageUrl?: string | null) => act(async () => {
+    root.render(
+      <HomeConnectionAvatar
+        key={key}
+        size="regular"
+        surface="glass"
+        imageUrl={imageUrl}
+        visible={visible}
+        connection={connection}
+        retryOnline={connection === 'connected'}
+      />,
+    );
   });
   try {
     await render('connecting');
     expect(motion.loop).toHaveBeenCalledOnce();
-    await render('waiting');
-    expect(motion.loop).toHaveBeenCalledOnce();
+    expect(motion.timing).toHaveBeenCalledWith(1, expect.objectContaining({ duration: motionDuration.homeAvatarBeamCycle }));
+    expect(avatarProps.last).toMatchObject({ inset: 0, bordered: false, transparentSurface: true, monochrome: true, retryOnline: false });
+    expect(node.querySelector('radialGradient[id^="home-avatar-bloom-"]')).not.toBeNull();
+    expect(motion.rebound).not.toHaveBeenCalled();
+
     await render('connected');
+    expect(motion.rebound).toHaveBeenCalledOnce();
+    expect(avatarProps.last).toMatchObject({ monochrome: false, retryOnline: true });
+    expect(node.querySelector('radialGradient[id^="home-avatar-bloom-"]')).not.toBeNull();
+    await act(async () => { vi.advanceTimersByTime(motionDuration.base * 2 + 10); });
+    expect(node.querySelector('svg')).toBeNull();
+
+    motion.cancel.mockClear();
+    await render('connecting');
+    expect(motion.loop).toHaveBeenCalledTimes(2);
+    expect(motion.cancel).not.toHaveBeenCalledWith(expect.objectContaining({ value: 99 }));
+    await render('connected');
+    await act(async () => { vi.advanceTimersByTime(motionDuration.base * 2 + 10); });
+    expect(node.querySelector('svg')).toBeNull();
+
     await render('connected', true, 'drawer');
-    expect(motion.sweepAndRebound).toHaveBeenCalledTimes(1);
+    expect(node.querySelector('svg')).toBeNull();
     await render('waiting', false);
     await render('connected', false);
     await render('connected');
-    expect(motion.sweepAndRebound).toHaveBeenCalledTimes(1);
+    expect(node.querySelector('svg')).toBeNull();
+    expect(motion.rebound).toHaveBeenCalledTimes(2);
 
     motion.allowed = false;
     motion.launchReduced = true;
     await render('waiting');
-    expect(node.querySelector(`circle[stroke="${ring.connecting.core}"][stroke-dasharray]`)).not.toBeNull();
-    expect(node.querySelector('circle[stroke^="url(#home-avatar-connecting-"]')).not.toBeNull();
+    expect(avatarProps.last).toMatchObject({ monochrome: true });
+    expect(node.querySelector('radialGradient[id^="home-avatar-bloom-"]')).not.toBeNull();
     await render('connected');
-    const solid = node.querySelector('circle[stroke^="url(#home-avatar-connected-"]');
-    expect(solid?.hasAttribute('stroke-dasharray')).toBe(false);
-    expect(node.querySelector('circle[stroke^="url(#home-avatar-sheen-"]')?.hasAttribute('stroke-dasharray')).toBe(false);
-    await render('offline');
-    expect(node.querySelector('circle[stroke="#686864"][stroke-dasharray]')).not.toBeNull();
-    expect(node.querySelector('circle[stroke^="url(#"]')).toBeNull();
-    expect(motion.sweepAndRebound).toHaveBeenCalledTimes(1);
-    expect(motion.loop).toHaveBeenCalledOnce();
+    expect(avatarProps.last).toMatchObject({ monochrome: false });
+    expect(node.querySelector('svg')).toBeNull();
+
+    await render('offline', true, 'home', null);
+    expect(avatarProps.last).toMatchObject({ monochrome: true, retryOnline: false });
+    expect(node.querySelector('svg')).toBeNull();
+    await render('offline', true, 'home', 'https://example.com/user.png');
+    expect(avatarProps.last).toMatchObject({ monochrome: true, retryOnline: false });
+    expect(node.querySelector('svg')).toBeNull();
+
+    expect(motion.rebound).toHaveBeenCalledTimes(2);
+    expect(motion.loop).toHaveBeenCalledTimes(2);
   } finally {
+    vi.useRealTimers();
     motion.allowed = true;
     motion.launchReduced = false;
     await unmount();
   }
 });
 
-// The toolbar (32pt) and drawer (44pt) avatars are mounted at the same time on the home screen.
-// A shared gradient id would let one ring paint with the other's stops (or none) on renderers
-// that resolve url(#id) document-wide, so every instance must own distinct, resolvable ids.
 it('gives simultaneously mounted toolbar and drawer avatars their own gradient ids', async () => {
   const { node, root, unmount } = mount();
   try {
     await act(async () => {
       root.render(<>
-        <HomeConnectionAvatar size="compact" visible connection="connected" />
-        <HomeConnectionAvatar size="regular" visible connection="connected" />
+        <HomeConnectionAvatar size="regular" surface="glass" visible connection="connecting" retryOnline={false} />
+        <HomeConnectionAvatar size="regular" visible connection="connecting" retryOnline={false} />
       </>);
     });
     const ids = Array.from(node.querySelectorAll('[id^="home-avatar-"]')).map((gradient) => gradient.id);
-    expect(ids).toHaveLength(6);
-    expect(new Set(ids).size).toBe(6);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
     expect(ids.every((id) => /^[A-Za-z0-9_-]+$/.test(id))).toBe(true);
     for (const svg of Array.from(node.querySelectorAll('svg'))) {
-      for (const circle of Array.from(svg.querySelectorAll('circle[stroke^="url(#"]'))) {
-        const id = circle.getAttribute('stroke')!.slice('url(#'.length, -1);
+      for (const circle of Array.from(svg.querySelectorAll('circle[stroke^="url(#"], circle[fill^="url(#"]'))) {
+        const attr = circle.getAttribute('stroke')?.startsWith('url(#')
+          ? circle.getAttribute('stroke')!
+          : circle.getAttribute('fill')!;
+        const id = attr.slice('url(#'.length, -1);
         expect(svg.querySelector(`[id="${id}"]`), id).not.toBeNull();
       }
     }
@@ -117,21 +168,40 @@ it('gives simultaneously mounted toolbar and drawer avatars their own gradient i
 it.each([
   ['light', false], ['dark', false], ['light', true], ['dark', true],
 ] as const satisfies readonly (readonly [ThemeMode, boolean])[])(
-  'paints the %s ring from the matching palette (color-blind friendly: %s)',
+  'paints the %s connecting comet from the matching palette and leaves connected clean (color-blind friendly: %s)',
   async (mode, colorBlindFriendly) => {
     Object.assign(theme, { mode, colorBlindFriendly });
     const { node, root, unmount } = mount();
     try {
-      await act(async () => root.render(<HomeConnectionAvatar size="regular" visible connection="connected" />));
+      await act(async () => root.render(<HomeConnectionAvatar size="regular" visible connection="connected" retryOnline />));
+      expect(node.querySelector('svg')).toBeNull();
+
+      await act(async () => root.render(<HomeConnectionAvatar size="regular" visible connection="connecting" retryOnline={false} />));
       const ring = resolveHomeAvatarRingPalette(mode, colorBlindFriendly);
-      const inks = resolveThemeColors(mode, colorBlindFriendly);
-      expect(gradientStops(node, 'home-avatar-connected-')).toEqual(
-        [ring.connected.deep, inks.statusDone, ring.connected.mid, ring.connected.highlight]);
-      expect(gradientStops(node, 'home-avatar-connecting-')).toEqual(
-        [ring.connecting.deep, inks.warningFg, ring.connecting.mid, ring.connecting.highlight]);
+      const bloomStops = gradientStops(node, 'home-avatar-bloom-');
+      expect(bloomStops).toEqual([ring.comet.headRim, ring.comet.headBloom, ring.comet.headBloom]);
     } finally {
       Object.assign(theme, { mode: 'light', colorBlindFriendly: false });
       await unmount();
     }
   },
 );
+
+it('passes real connection recovery to photo retry without changing the grace-period appearance', async () => {
+  const { node, root, unmount } = mount();
+  const render = (retryOnline: boolean) => act(async () => root.render(
+    <HomeConnectionAvatar size="regular" visible connection="connected" retryOnline={retryOnline}
+      imageUrl="https://cdn.example.com/avatar.png" />,
+  ));
+  try {
+    await render(false);
+    expect(avatarProps.last).toMatchObject({ monochrome: false, retryOnline: false });
+    expect(node.querySelector('svg')).toBeNull();
+
+    await render(true);
+    expect(avatarProps.last).toMatchObject({ monochrome: false, retryOnline: true });
+    expect(node.querySelector('svg')).toBeNull();
+  } finally {
+    await unmount();
+  }
+});

@@ -28,6 +28,8 @@
     "contentSummary": "{{matches}} coincidencias · {{files}} archivos",
     "contentSummaryTruncated": " · Truncado en el límite",
     "indexing": "Construyendo índice de archivos…",
+    "partialNameSearch": "Solo se ha buscado en los primeros {{n}} archivos.",
+    "noPartialNameMatch": "Ningún nombre coincide en los primeros {{n}} archivos examinados.",
     "noNameMatch": "No hay nombres de archivos coincidentes.",
     "nameSearchPrompt": "Ingresa una palabra clave para buscar por nombre de archivo.",
     "nameResultSummary": "{{n}} resultados · coincidencia por nombre",

@@ -75,7 +75,6 @@ const LEGACY_REVIEW_FAILURE_CODE_BY_ERROR = new Map<string, ReviewFailureCode>([
   ['Reviewer task failed', 'provider-failed'],
 ]);
 
-/** Keep cards persisted by pre-code clients localized without rewriting history. */
 export function reviewFailureCodeFromLegacyError(value: unknown): ReviewFailureCode | null {
   return typeof value === 'string'
     ? (LEGACY_REVIEW_FAILURE_CODE_BY_ERROR.get(value) ?? null)
@@ -84,20 +83,13 @@ export function reviewFailureCodeFromLegacyError(value: unknown): ReviewFailureC
 
 export interface ReviewRunOwnerLiveness {
   version: 1;
-  /** Loopback-only port owned by this exact Desktop Main instance. */
   port: number;
-  /** Random challenge returned by the owner; prevents an unrelated port reuse from matching. */
   token: string;
 }
 
 export interface ReviewRunOwner {
-  /** Random per-Main-process identity; distinguishes PID reuse from the original owner. */
   instanceId: string;
   processId: number;
-  /**
-   * Exact cross-process liveness proof for owners created by current builds.
-   * Optional only for leases/cards written by older clients.
-   */
   liveness?: ReviewRunOwnerLiveness;
 }
 
@@ -132,37 +124,22 @@ export function readReviewRunOwner(value: unknown): ReviewRunOwner | null {
   return value as ReviewRunOwner;
 }
 
-/**
- * Host-owned link between a source task and its isolated reviewer task.
- *
- * The full review stays in the reviewer task and in the source message content.
- * This compact record is persisted in messages.agent_meta so the source card can
- * be reconstructed after a restart without a new database table.
- */
 export interface ReviewRunMeta {
   version: 1;
   runId: string;
   sourceSessionId: string;
-  /** Published only after the isolated reviewer task has actually been created. */
   reviewerSessionId?: string;
   status: ReviewRunStatus;
   targetKind: ReviewTargetKind;
-  /** Exact host-selected read scope, never the source task's stale label. */
   workspace?: {
     workingDir: string;
     baseRef?: string;
     hasUncommittedChanges: boolean;
-    /** Other repositories/worktrees the task changed, reviewed with the primary one. */
     additionalWorkingDirs?: string[];
   };
   startedAt: number;
-  /**
-   * Present on runs created by owner-aware clients. Optional only so cards
-   * written by an older client remain readable after an upgrade.
-   */
   owner?: ReviewRunOwner;
   completedAt?: number;
-  /** Stable product reason translated by Renderer. Unknown provider details stay in error. */
   failureCode?: ReviewFailureCode;
   error?: string;
 }
@@ -196,7 +173,6 @@ export function readReviewRunMeta(value: unknown): ReviewRunMeta | null {
   return record as unknown as ReviewRunMeta;
 }
 
-/** Parse the persisted messages.agent_meta envelope and return its Review link. */
 export function readReviewRunFromAgentMeta(value: unknown): ReviewRunMeta | null {
   let record = value;
   if (typeof record === 'string') {

@@ -132,7 +132,6 @@ describe('createProject', () => {
   });
   const run = (workingDir: string) => createProject({ callerSessionId: 'caller', workingDir });
 
-  // #13603: the group picker must distinguish a missing catalog entry from a missing directory.
   it('only asks to add a project when the selected folder is unregistered', async () => {
     const folder = path.join(directory, 'selected');
     await mkdir(folder);
@@ -178,8 +177,6 @@ describe('createProject', () => {
     );
   });
 
-  // Unit: project self-inspection must agree with sidebar membership, including
-  // old managed worktrees, and must never leak across an account switch.
   it.each([
     { projectDir: '/repo', workingDir: '/sibling-worktree', workspaceKind: 'project', expected: '/repo', remoteHostId: null },
     { projectDir: null, workingDir: '/repo/.cindy-worktrees/task', workspaceKind: 'project', expected: '/repo', remoteHostId: null },
@@ -202,8 +199,6 @@ describe('createProject', () => {
     await expect(readCurrentSessionProject('caller')).rejects.toThrow('Active account changed');
   });
 
-  // Unit regression: explicit conventional worktree projects are valid catalog
-  // entries; self-inspection must return the same selectable path, not its parent.
   it('round-trips an explicitly registered worktree project through self-inspection', async () => {
     const projectDir = path.join(directory, '.worktrees', 'feature');
     await mkdir(projectDir, { recursive: true });
@@ -221,8 +216,6 @@ describe('createProject', () => {
     expect(h.restore).not.toHaveBeenCalled();
   });
 
-  // Unit: selecting cwd previously registered it implicitly. A project choice
-  // must resolve from the catalog without adding/restoring anything.
   it('resolves an existing visible project without changing the catalog', async () => {
     expect(await resolveSessionProject({ callerSessionId: 'caller', projectDir: directory }))
       .toEqual({ ok: true, projectDir: h.registered[0].path });
@@ -253,8 +246,6 @@ describe('createProject', () => {
     expect(await resolveSessionProject({ callerSessionId: 'caller' })).toEqual({ ok: true, projectDir: null });
   });
 
-  // Unit: omitted membership inherits the persisted source, never the execution
-  // checkout; null explicitly opts out. Previously omission/null was rejected.
   it.each(['project', 'legacy', 'dialogue', 'explicit-dialogue'] as const)(
     'resolves inherited or projectless membership: %s', async mode => {
       const projectDir = h.registered[0].path;
@@ -272,10 +263,6 @@ describe('createProject', () => {
     },
   );
 
-  // Unit regression (teammate tasks landing outside projects): a projectless source
-  // has no membership to inherit, so before this rule every task it started was
-  // projectless even when it ran inside a registered project. Only visible catalog
-  // entries may match, and an explicit or inherited choice always wins over cwd.
   it.each([
     { name: 'a subdirectory of the project', workingDir: ['packages', 'app'], expected: 'project' },
     { name: 'a managed worktree of the project', workingDir: ['.cindy-worktrees', 'task'], expected: 'project' },
@@ -294,7 +281,6 @@ describe('createProject', () => {
     await mkdir(path.join(directory, '.worktrees', 'a'), { recursive: true });
     await mkdir(path.join(directory, '.worktrees', 'b'), { recursive: true });
     const catalog = [{ path: project }, { path: inner }, { path: `${project}/gone` }];
-    // Listed first, the sibling worktree is what grouping identity would match before the repository.
     h.registered = 'siblingFirst' in row
       ? [{ path: `${project}/.worktrees/a` }, ...catalog] : [...catalog, { path: `${project}/.worktrees/a` }];
     if ('hideInner' in row) h.hiddenKeys = [`local:${inner}`];
@@ -475,7 +461,6 @@ describe('createProject', () => {
       expect(h.restore).not.toHaveBeenCalled();
       await rm(alias);
       await symlink(directory, alias, process.platform === 'win32' ? 'junction' : 'dir');
-      // The task permission decision must name the physical directory.
       expect(await run(alias)).toMatchObject({ ok: false, errorCode: 'WRITABLE_DIRECTORY_TARGET_CHANGED' });
       expect(await run(directory)).toMatchObject({ ok: true, workingDir: directory.replaceAll('\\', '/') });
     },
@@ -574,9 +559,6 @@ describe('createProject', () => {
       projects: [{ directoryName: 'second', alias: null, hidden: false }],
     });
   });
-  // Rule (#8259): "New project…" suggests where new project folders go. Unit via the
-  // list_projects entry: shared parent of visible projects, else ~/Projects; a stored
-  // choice wins. Hidden projects must not steer the suggestion.
   it('suggests the shared parent of visible projects, then ~/Projects, and prefers the stored choice', async () => {
     const parent = path.join(directory, 'code');
     const elsewhere = path.join(directory, 'elsewhere');

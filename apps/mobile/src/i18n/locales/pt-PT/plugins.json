@@ -54,6 +54,9 @@
   "notConnected": "Sem ligação",
   "loadFailed": "Não foi possível carregar os detalhes do plugin. Tente novamente.",
   "actionFailed": "A ação não foi concluída. Verifique a ligação e tente novamente.",
+  "actionSlow": "A rede está lenta. Ainda a processar…",
+  "actionUnconfirmed": "O último clique não foi confirmado. Pode tentar novamente.",
+  "actionRejected": "Essa ação não foi concluída. Tente novamente.",
   "reinstallCleanupPending": "A desinstalação anterior do plugin não foi concluída. Tente instalá-lo novamente mais tarde.",
   "reinstallStartupCleanupPending": "A desinstalação anterior do plugin não foi concluída. O Cindy retomará a limpeza no próximo arranque. Poderá reinstalar o plugin quando a limpeza terminar.",
   "noResults": "Nenhum plugin correspondente.",
@@ -324,6 +327,9 @@
       "routineEvents": "Eventos de automatização",
       "mcpUi": "Pode apresentar páginas interativas em conversas",
       "mcpUiDomains": "Domínios aos quais as páginas se podem ligar: {{domains}}",
+      "pageBrowserFeatures": "{{page}}: {{features}}",
+      "pageWorker": "Threads em segundo plano",
+      "pageWasm": "WASM",
       "uiPageAccess": "Páginas: {{pages}}\nDomínios aos quais as páginas se podem ligar: {{domains}}\nFerramentas que as páginas podem chamar: {{tools}}",
       "nodeSecretCount": "O programa Node local pode receber {{count}} credenciais guardadas",
       "nodeSecretOne": "O programa Node local pode receber uma credencial guardada"
@@ -397,6 +403,13 @@
     "failed": "Não foi possível ativar as páginas interativas. Verifique a ligação e a versão do plugin e tente novamente."
   },
   "openLinkHost": "Abrir {{host}}",
+  "structuredStatusRunning": "Em execução",
+  "structuredStatusQueued": "Em fila",
+  "structuredStatusSuccess": "Concluído",
+  "structuredStatusFailure": "Falhou",
+  "structuredStatusWaiting": "A aguardar",
+  "structuredStatusCancelled": "Cancelado",
+  "structuredStatusSkipped": "Ignorado",
   "prStatus": {
     "checksFailed": "Falhas",
     "checksPending": "Pendentes",
@@ -425,6 +438,18 @@
   "market": {
     "title": "Mercado de plugins",
     "installDestination": "Instalar em: {{device}}",
+    "categories": {
+      "label": "Filtrar extensões por categoria",
+      "all": "Todas as categorias",
+      "productivity": "Produtividade",
+      "communication": "Comunicação",
+      "creative": "Criação",
+      "knowledge": "Pesquisa e conhecimento",
+      "development": "Desenvolvimento",
+      "assistant": "Assistentes de IA",
+      "lifestyle": "Estilo de vida",
+      "other": "Outras"
+    },
     "filterLabel": "Filtrar plugins por origem",
     "filter": {
       "all": "Todas",

@@ -22,7 +22,10 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { cleanupWorktreeBatches } from '@/lib/worktreeCleanupBatches';
+import {
+  cleanupWorktreeBatches,
+  selectWorktreeCleanupFailureToastKey,
+} from '@/lib/worktreeCleanupBatches';
 import type { BranchSyncStatus } from '../../../shared/worktreeBranchSync';
 import {
   WORKTREE_AUTO_CLEANUP_DAYS_OPTIONS,
@@ -47,7 +50,6 @@ export interface WorktreeModeCardProps {
   onCancelOneOff?: () => void;
 }
 
-/** Human-first worktree isolation Switch card with concise copy and 3-way comparison. */
 export function WorktreeModeCard({
   checked,
   isOneOff = false,
@@ -104,7 +106,6 @@ export function WorktreeModeCard({
               <span className="text-12 font-medium text-[var(--text-primary)]">
                 {t('newChat.workspaceCapsule.worktreeTitle')}
               </span>
-              {/* Glossary invariant: lowercase `worktree` kept verbatim across locales. */}
               <span className="rounded bg-[var(--surface-chip)] px-1.5 py-[1px] font-mono text-10 font-medium text-[var(--text-secondary)]">
                 worktree
               </span>
@@ -254,7 +255,6 @@ export interface DirtySourceWorktreeBannerProps {
   onEnterExistingWorktree?: () => void;
 }
 
-/** P0-2 anti-misleading banner when creating a new copy from a branch that has uncommitted files elsewhere. */
 export function DirtySourceWorktreeBanner({
   dirtyFiles,
   onEnterExistingWorktree,
@@ -311,10 +311,6 @@ export interface BranchSyncStatusSectionProps {
   onResolveConflict: () => void;
 }
 
-/**
- * Progressive-disclosure sync status area inside the single-capsule popover.
- * Plain human language on the surface; exact Git refs, conflict files, and command safety inside "Technical details".
- */
 export function BranchSyncStatusSection({
   branchLabel,
   status,
@@ -353,7 +349,6 @@ export function BranchSyncStatusSection({
     );
   }
 
-  // Error state
   if (errorText) {
     return (
       <div className="border-b border-[var(--border-default)] px-3 py-2.5">
@@ -372,7 +367,6 @@ export function BranchSyncStatusSection({
     );
   }
 
-  // Diverged state: clean zero-token rebase OR conflict/dirty Agent handoff
   if (status?.blocked === 'diverged') {
     const isConflict = !canRebaseDiverged;
     const headline = canRebaseDiverged
@@ -503,7 +497,6 @@ export function BranchSyncStatusSection({
     );
   }
 
-  // Other blocked states (conflict on fast-forward, no-remote, missing-remote, multiple-checkouts)
   if (status?.blocked) {
     return (
       <div className="border-b border-[var(--border-default)] px-3 py-1.5">
@@ -517,7 +510,6 @@ export function BranchSyncStatusSection({
     );
   }
 
-  // Behind remote (clean fast-forward available)
   if (status && behind > 0) {
     return (
       <div className="border-b border-[var(--border-default)] px-3 py-2.5">
@@ -585,7 +577,6 @@ export function BranchSyncStatusSection({
     );
   }
 
-  // Up to date (or ahead-only) — whisper-quiet 1-line strip with expandable Technical Details
   const syncedText = done
     ? hint
     : ahead > 0
@@ -635,7 +626,7 @@ export function BranchSyncStatusSection({
             <span className="shrink-0 text-[var(--text-tertiary)]">
               {t('newChat.workspaceCapsule.techCommitsLabel')}
             </span>
-            <span className="font-mono text-10 text-[var(--text-primary)]">
+            <span className="text-10 tabular-nums text-[var(--text-primary)]">
               +{ahead} / -{behind}
             </span>
           </div>
@@ -644,7 +635,7 @@ export function BranchSyncStatusSection({
               <span className="shrink-0 text-[var(--text-tertiary)]">
                 {t('newChat.workspaceCapsule.techWorkingTreeLabel')}
               </span>
-              <span className="font-mono text-10 text-[var(--text-primary)]">
+              <span className="text-10 tabular-nums text-[var(--text-primary)]">
                 {t('newChat.branchSync.dirty', { count: dirtyFiles })}
               </span>
             </div>
@@ -662,7 +653,6 @@ export interface WorkspaceCleanupEntryRowProps {
   onOpen: () => void;
 }
 
-/** Conditional AI workspace organization entry row (hidden at L0 healthy). */
 export function WorkspaceCleanupEntryRow({
   summary,
   tier,
@@ -755,7 +745,6 @@ export function WorkspaceCleanupEntryRow({
   );
 }
 
-/** Inline 30-second visual guide for users unfamiliar with Git branches and worktrees. */
 export function BranchGuidePane({ onBack }: { onBack: () => void }) {
   const { t } = useTranslation();
   return (
@@ -886,7 +875,6 @@ export interface WorkspaceCleanupPaneProps {
   onDirectCleanupDone?: () => void;
 }
 
-/** Inline workspace cleanup pane: zero-AI direct batch cleanup + optional AI deep audit. */
 export function WorkspaceCleanupPane({
   baseRepo,
   deviceId,
@@ -913,7 +901,6 @@ export function WorkspaceCleanupPane({
     unpushed: false,
   });
 
-  // Direct cleanup state
   const [loadingCandidates, setLoadingCandidates] = useState(false);
   const [candidatesData, setCandidatesData] = useState<WorktreeCleanupCandidatesResponse | null>(null);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
@@ -1021,6 +1008,7 @@ export function WorkspaceCleanupPane({
         allowUnpushed: selectedHasUnpushed,
         deleteMergedBranches: autoPolicy?.deleteMergedBranches ?? true,
       });
+      const failureToastKey = selectWorktreeCleanupFailureToastKey(result);
       if (result.removedCount > 0) {
         setDoneBanner({ count: result.removedCount, bytes: result.reclaimedBytes });
         toast.success(
@@ -1029,6 +1017,11 @@ export function WorkspaceCleanupPane({
             size: formatBytes(result.reclaimedBytes),
           }),
         );
+        if (failureToastKey) {
+          toast.error(t(failureToastKey));
+        }
+      } else if (failureToastKey) {
+        toast.error(t(failureToastKey));
       } else {
         toast.info(t('newChat.workspaceCleanup.directNothingRemoved'));
       }
@@ -1104,7 +1097,7 @@ export function WorkspaceCleanupPane({
                       <div className="text-10 text-[var(--text-tertiary)]">
                         {t('newChat.workspaceCleanup.reclaimableLabel')}
                       </div>
-                      <div className="font-mono text-16 font-medium text-[var(--text-primary)]">
+                      <div className="text-16 font-medium tabular-nums text-[var(--text-primary)]">
                         {formatBytes(selectedBytes)}
                       </div>
                     </div>
@@ -1174,7 +1167,7 @@ export function WorkspaceCleanupPane({
                                 <span className="truncate text-12 font-medium text-[var(--text-primary)]" title={item.name}>
                                   {item.name}
                                 </span>
-                                <span className="shrink-0 font-mono text-11 text-[var(--text-primary)]">
+                                <span className="shrink-0 text-11 tabular-nums text-[var(--text-primary)]">
                                   {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : '—'}
                                 </span>
                               </div>
@@ -1229,7 +1222,7 @@ export function WorkspaceCleanupPane({
                                 <span className="truncate text-12 font-medium text-[var(--text-primary)]" title={item.name}>
                                   {item.name}
                                 </span>
-                                <span className="shrink-0 font-mono text-11 text-[var(--text-primary)]">
+                                <span className="shrink-0 text-11 tabular-nums text-[var(--text-primary)]">
                                   {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : '—'}
                                 </span>
                               </div>
@@ -1287,7 +1280,7 @@ export function WorkspaceCleanupPane({
                                 <Lock size={11} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
                                 <span className="truncate text-11 text-[var(--text-primary)]">{item.name}</span>
                               </div>
-                              <span className="shrink-0 font-mono text-10 text-[var(--text-secondary)]">
+                              <span className="shrink-0 text-10 tabular-nums text-[var(--text-secondary)]">
                                 {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : '—'}
                               </span>
                             </div>

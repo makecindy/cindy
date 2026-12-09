@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes } from 'react';
+import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import type { WorkStepState } from '@cindy/maker-shared/work-activity-projection';
 import { Check, ChevronDown, ChevronRight, CircleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -44,7 +44,14 @@ export function ToolActivityButton({ status, timelineState, chevronExpanded, chi
   );
 }
 
-/** Stored tool arguments may be truncated or refer to another computer. This view only displays text. */
+export function WorkStepSheen({ children }: { children: ReactNode }) {
+  return (
+    <span className="work-step-sheen" aria-hidden="true" inert>
+      <span className="work-step-sheen-text">{children}</span>
+    </span>
+  );
+}
+
 export function ToolActivityDetails({ input, output, empty }: {
   input?: string | null;
   output?: string | null;

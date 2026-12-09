@@ -1,7 +1,3 @@
-/**
- * 组所在电脑替受邀者选组内电脑(provider-groups.md §4、§9)：只选能按受邀者隔离的电脑；不支持的
- * 同账号电脑一阵子不再给它受邀者的任务，但不冷却它(本机自己的任务照常分过去)。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ProviderGroupConfig, ProviderGroupMember } from '../../../shared/providerGroup';
@@ -66,9 +62,6 @@ function setup(
 const PLAN = { kind: 'claude-code' as const, model: 'opus', providerId: 'anthropic', exclude: new Set<string>() };
 
 describe('provider group guest relay planner', () => {
-  // Unit: production guest planner after a real executor capacity rejection.
-  // Existing tests cover account cooldown, not idle instances filling DEVICE_LIMIT
-  // while runningTurns is zero. Probe capacity on demand and recover immediately.
   it('avoids a confirmed full executor across guests and restores it on live capacity', async () => {
     const env = setup([MINI, FRIEND]);
     let available = false;
@@ -129,7 +122,6 @@ describe('provider group guest relay planner', () => {
       expect(env.invoke).toHaveBeenCalledOnce();
       finish({ version: 1, agents: [], maxRuns: 16, uploadChunkBytes: 1024, maxPayloadBytes: 1024, runCapacityAvailable: true });
       await Promise.resolve();
-      // A subsequent plan may perform a fresh read after the shared one ends.
       env.invoke.mockResolvedValue({ version: 1, agents: [], maxRuns: 16, uploadChunkBytes: 1024,
         maxPayloadBytes: 1024, runCapacityAvailable: true });
       expect(await env.relay.plan(PLAN)).toMatchObject({ memberKey: MINI.key });
@@ -147,8 +139,6 @@ describe('provider group guest relay planner', () => {
     expect(plan).toMatchObject({ kind: 'member', memberKey: MINI.key });
   });
 
-  // PR #10910 / unit: real guest plan(reserve) → router → relay load. The local
-  // reserveFor regression missed guests, whose pending handles live externally.
   it('balances concurrent guest reservations and retires pending load on state or release', async () => {
     const second = member('device:second:anthropic-3', 'device', 'second', 'anthropic-3');
     const config = { ...CONFIG, strategy: 'expiring' as const, members: [MINI, second] };
@@ -205,7 +195,6 @@ describe('provider group guest relay planner', () => {
     expect((await env.relay.plan(PLAN))).toMatchObject({ memberKey: MINI.key });
   });
 
-  // 转分享(provider-sharing.md §4.3)：分享来的电脑只给它的主人同意过的人；同账号电脑与本机不受影响。
   it('skips a shared-in computer whose owner has not agreed to this shared user', async () => {
     const allowed = new Set<string>();
     const reshareAllows = vi.fn((agentDeviceId: string, key: string | undefined) => !!key && allowed.has(`${agentDeviceId}|${key}`));
@@ -213,7 +202,6 @@ describe('provider group guest relay planner', () => {
     const KEY = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
     expect(await env.relay.plan({ ...PLAN, reshareKey: KEY })).toMatchObject({ memberKey: MINI.key });
     expect(env.router.pick.mock.calls[0][0].exclude.has(FRIEND.key)).toBe(true);
-    // 不知道是谁(没有键)时一律不选分享来的电脑。
     expect(await env.relay.plan(PLAN)).toMatchObject({ memberKey: MINI.key });
     allowed.add(`share:s1|${KEY}`);
     expect(await env.relay.plan({ ...PLAN, reshareKey: KEY })).toMatchObject({ memberKey: FRIEND.key, sameAccount: false });
@@ -231,7 +219,6 @@ describe('provider group guest relay planner', () => {
     const env = setup([MINI]);
     const mini = { memberKey: MINI.key, agentDeviceId: 'mini', providerId: MINI.providerId, sameAccount: true };
     env.relay.noteStartFailure('anthropic', mini, new Error('prompt is too long'));
-    // 连不上不记进组的状态(状态以组所在电脑读到的为准)：下次选电脑时现读那台。
     env.relay.noteStartFailure('anthropic', mini, new Error('[REMOTE_AGENT_DEVICE_UNREACHABLE] gone'));
     expect(env.router.markCooling).not.toHaveBeenCalled();
     env.relay.noteStartFailure('anthropic', mini, new Error('401 unauthorized'));
@@ -248,12 +235,6 @@ describe('provider group guest relay planner', () => {
     },
   );
 
-  // 测试价值
-  // - 生产入口与可观察结果：createProviderGroupGuestRelay.noteStartFailure 返回是否允许切换并隔离已移出成员的冷却/满载/能力缓存。
-  // - Bug／规则依据：已移出组的历史中转成员拒绝续接(如 REMOTE_AGENT_PROVIDER_NOT_ALLOWED)时，旧逻辑直接返回 false 导致受邀者会话永久卡死循环；与直连历史恢复(provider-sharing-direct-execution.md)对齐。
-  // - 现有覆盖缺口：原用例假定已移出成员启动失败一律停止，未覆盖组仍在且开启 autoSwitch 时允许换机但不污染组状态。
-  // - 最小失败输入：组存在、成员键不在 config.members、传入可切换/不可切换启动错误与 autoSwitch 开关组合。
-  // - tier：unit；纯内存构造 guestRelay，毫秒级完成。
   it('成员能力差异与已移出成员启动失败允许按组切换但不污染组状态，组已删除或关闭自动切换时停止', async () => {
     const env = setup([MINI, FRIEND]);
     const mini = { memberKey: MINI.key, agentDeviceId: 'mini', providerId: MINI.providerId, sameAccount: true };
@@ -267,7 +248,6 @@ describe('provider group guest relay planner', () => {
     expect(env.relay.noteStartFailure('anthropic', gone, new Error('[INVALID_PARAMS] bad resume'))).toBe(false);
     expect(env.router.markCooling).not.toHaveBeenCalled();
 
-    // 已移出成员即使命中 peer-too-old 或 run-limit，也不污染同设备仍在组内成员的 incapable/full 缓存。
     const freshEnv = setup([MINI, FRIEND]);
     expect(freshEnv.relay.noteStartFailure('anthropic', removedSameDevice, new Error('[REMOTE_AGENT_PEER_TOO_OLD] old'))).toBe(true);
     expect(freshEnv.relay.noteStartFailure('anthropic', removedSameDevice, new Error('[REMOTE_AGENT_RUN_LIMIT_REACHED] full'))).toBe(true);
@@ -304,29 +284,23 @@ describe('provider group guest relay planner', () => {
   it('cools a computer whose relayed task failed mid-run for a reason of its own', () => {
     const env = setup([MINI]);
     const mini = { memberKey: MINI.key, agentDeviceId: 'mini', providerId: MINI.providerId, sameAccount: true };
-    // 换到哪台都一样的失败：不冷却，也不换。
     expect(env.relay.noteRunFailure('anthropic', mini, { message: 'prompt is too long', sdkError: 'invalid_request' })).toBe(false);
     expect(env.router.markCooling).not.toHaveBeenCalled();
     expect(env.relay.noteRunFailure('anthropic', mini, { usageLimit: true, message: 'usage limit' }, 'claude-fable-5')).toBe(true);
     expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, 'claude-fable-5');
-    // 过载按模型短冷却，不封锁同机其他模型；启动阶段同样按模型短冷却。
     expect(env.relay.noteRunFailure('anthropic', mini, { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' }, 'gpt-6.2-astra')).toBe(true);
     expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, 'gpt-6.2-astra');
     expect(env.relay.noteStartFailure('anthropic', mini, new Error('Selected model is at capacity.'), 'gpt-6.2-astra')).toBe(true);
     expect(env.router.markCooling).toHaveBeenLastCalledWith('anthropic', MINI.key, 1_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS, 'gpt-6.2-astra');
-    // 连不上：照常换一台，但不记进组的状态。
     const cooled = env.router.markCooling.mock.calls.length;
     expect(env.relay.noteRunFailure('anthropic', mini, { reason: 'remote_agent_closed' })).toBe(true);
     expect(env.router.markCooling.mock.calls.length).toBe(cooled);
-    // 没有组的供应商不换；成员被移出或暂停但组仍在且开启自动切换时允许切往其他成员，但不污染冷却表(2026-12-04)。
     const calls = env.router.markCooling.mock.calls.length;
     expect(env.relay.noteRunFailure('openai', mini, { usageLimit: true })).toBe(false);
     expect(env.relay.noteRunFailure('anthropic', { ...mini, memberKey: 'device:gone:anthropic' }, { usageLimit: true })).toBe(true);
     expect(env.router.markCooling.mock.calls.length).toBe(calls);
   });
 
-  // Unit, 2026-12-04 incident (provider-groups.md §4/§9): pausing or removing any member
-  // (including pausing local for external guests) must immediately deny further guest turns.
   it('enforces member pause and removal in isMemberAllowed and allows switching paused members without cooling', () => {
     const config: ProviderGroupConfig = {
       strategy: 'order',
@@ -338,10 +312,8 @@ describe('provider group guest relay planner', () => {
     expect(env.relay.isMemberAllowed?.('anthropic', MINI.key)).toBe(false);
     expect(env.relay.isMemberAllowed?.('anthropic', 'device:removed:anthropic')).toBe(false);
     expect(env.relay.isMemberAllowed?.('anthropic', FRIEND.key)).toBe(true);
-    // Deleted group: plain local host share stays allowed, formerly relayed members are denied.
     expect(env.relay.isMemberAllowed?.('openai', LOCAL.key)).toBe(true);
     expect(env.relay.isMemberAllowed?.('openai', MINI.key)).toBe(false);
-    // Paused member still permits switching to an active sibling when autoSwitch is on, without cooling.
     const mini = { memberKey: MINI.key, agentDeviceId: 'mini', providerId: MINI.providerId, sameAccount: true };
     expect(env.relay.noteRunFailure('anthropic', mini, { message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] paused' })).toBe(true);
     expect(env.router.markCooling).not.toHaveBeenCalled();
@@ -391,7 +363,6 @@ describe('provider group guest relay planner', () => {
     const local = await env.relay.plan({ ...PLAN, exclude: new Set([MINI.key]), reserve: true });
     expect(local).toMatchObject({ kind: 'local', load: expect.anything() });
     expect(env.externalLoad.running('anthropic', LOCAL.key)).toBe(1);
-    // 只是问问有没有能接的电脑时不预占。
     await env.relay.plan(PLAN);
     expect(env.externalLoad.running('anthropic', MINI.key)).toBe(1);
   });

@@ -1,17 +1,3 @@
-/**
- * dialogueSidebarSection — projectless conversation sidebar invariants.
- *
- * These are static checks because the renderer test environment has no jsdom.
- *
- * 侧边栏重设计 D 期(2026-08-12,docs/product-rules/sidebar-redesign-plan.md):
- * 旧裁决「Dialogue 是 Projects 的同级固定段、固定显示在 Projects 之后」已被
- * **有意推翻**——对话与项目行在主列表中按同一口径混排(mainListModel),
- * 「对话归为一组」成为可选开关。本文件的不变量随之改写:
- *   - 主列表由 ProjectsSection 统一渲染,dialogues 作为混排输入传入;
- *   - 项目筛选含「对话」哨兵:未勾选 DIALOGUE_FILTER_KEY 时隐藏无项目任务;
- *   - 固定 DialogueSection 段与按日期分组段不再渲染。
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -72,7 +58,6 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
   });
 
   it('keeps custom project order scoped to project rows', () => {
-    // 自定义项目顺序只重排项目行;散排对话 / 对话组不进 manualProjectOrder。
     expect(mainListModelSource).toContain("projectOrder === 'custom'");
     expect(mainListModelSource).toContain('normalizeManualProjectOrder');
     expect(projectsSectionSource).toContain('customProjectOrder && !deviceGroupingActive');
@@ -80,7 +65,6 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
 
   it('holds the current priority rank before click-path attention clear', () => {
     const clickHandler = extractHandlerBlock(sidebarSource, 'handleSessionClick');
-    // Remote rows live in the merged index, not the local sessions array.
     expect(clickHandler).toContain('const target = sessionsByIdRef.current.get(id)');
     expect(clickHandler).toContain('target ? [target] : []');
     expect(clickHandler.indexOf('holdSidebarViewedPriority')).toBeGreaterThan(-1);
@@ -91,11 +75,6 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
 
   it('offers the dialogue group as an opt-in toggle, not a fixed section', () => {
     expect(mainListModelSource).toContain('groupDialogue');
-    /*
-      组件 2026-08-23 改名为 SessionGroupNode:对话组与**伙伴组**是同一种东西 ——
-      一个带标题的会话组,只差图标和标题,所以参数化而不是复制一份出来。
-      对话组仍是它的默认形态(不传 groupIcon / groupTitle 时逐字如旧)。
-    */
     expect(projectsSectionSource).toContain('SessionGroupNode');
     expect(projectsSectionSource).toContain("groupTitle ?? t('ccAgent.sidebar.dialogues')");
   });
@@ -105,7 +84,6 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
     expect(sidebarSource).toContain("requestRemoteSessionStatus(device.deviceId, 'archived')");
     expect(sidebarSource).toContain('if (!device.connected) continue;');
     expect(sidebarSource).toContain('selectedRemoteIds && !selectedRemoteIds.has(device.deviceId)');
-    // 折叠 rail 与展开态必须共用同一状态过滤结果，不能在「已归档」下继续露出 active。
     expect(sidebarSource).toContain('statusFilteredSessionsWithRemote');
     expect(sidebarSource).toContain('matchesSidebarSessionStatus');
   });
@@ -119,19 +97,15 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
     expect(connectingIndex).toBeGreaterThan(failureIndex);
     expect(sidebarSource).toContain("'ccAgent.sidebar.machineSwitcher.tasksLoadFailed'");
     expect(sidebarSource).toContain("'ccAgent.sidebar.machineSwitcher.tasksPartiallyFailed'");
-    // 任务读取失败是「自动重试进行中」的状态说明(reconciler 退避重试 + 熔断探测恢复
-    // 自动补拉),不再提供手动重试按钮(2026-08 弱网实测反馈:重连必须全自动)。
     expect(sidebarSource).not.toContain('retryRemoteSessionBootstrap(device.deviceId)');
     expect(sidebarSource).not.toContain("'ccAgent.sidebar.machineSwitcher.retryTasks'");
     expect(sidebarSource).toContain("'ccAgent.sidebar.machineSwitcher.tasksLoading'");
     expect(sidebarSource).toContain("'ccAgent.sidebar.machineSwitcher.devicesLoading'");
-    // 设备目录失败不打断侧栏:断网或远端不可达时都继续显示本地与已缓存内容。
     expect(sidebarSource).not.toContain('kind="devices"\n                  status="error"');
     expect(sidebarSource).not.toContain('retryDeviceLinkDeviceList');
     expect(sidebarSource).not.toContain("'ccAgent.sidebar.machineSwitcher.devicesLoadFailed'");
     expect(sidebarSource).not.toContain("'ccAgent.sidebar.machineSwitcher.devicesPartiallyFailed'");
     expect(sidebarSource).not.toContain("'ccAgent.sidebar.machineSwitcher.retryDevices'");
-    // 即使有旧/空 shard，本轮 gave-up 也必须进 error，不能把缓存伪装成权威结果。
     expect(remoteProjectsHookSource).toContain("if (result === 'gave-up') {");
     expect(remoteProjectsHookSource).not.toContain(
       "result === 'gave-up' && !remoteProjectsStore.hasDevice(deviceId)",
@@ -158,9 +132,19 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
   });
 
   it('keeps remote background loading from changing the sidebar layout', () => {
-    // Existing local/cached rows must stay in place while remote bootstrap runs in the background.
-    // A partial loading notice in the scroll flow makes every row jump when it mounts/unmounts.
-    expect(sidebarSource).toContain('远程任务 / 设备目录的 loading 只在上面的「无内容」分支显示');
+    const connectingIndex = sidebarSource.indexOf('selectedMachinePlaceholder ?');
+    const pinnedSectionIndex = sidebarSource.indexOf('<PinnedSection', connectingIndex);
+    expect(connectingIndex).toBeGreaterThanOrEqual(0);
+    expect(pinnedSectionIndex).toBeGreaterThan(connectingIndex);
+    const contentBranchBeforePinned = sidebarSource.slice(connectingIndex, pinnedSectionIndex);
+    expect(sidebarSource).toContain(
+      "remoteDeviceDirectoryStatus === 'loading' && !hasVisibleSidebarContent ?",
+    );
+    expect(sidebarSource).toContain(
+      'remoteSessionBootstrapLoadingDevices.length > 0 && !hasVisibleSidebarContent ?',
+    );
+    expect(contentBranchBeforePinned).not.toContain('status="loading"');
+    expect(contentBranchBeforePinned).not.toContain('kind="devices"');
     expect(sidebarSource).not.toMatch(
       /remoteDeviceDirectoryStatus === 'loading'\s*&&\s*\n?\s*\(\s*<RemoteSidebarLoadNotice[\s\S]*?partial\s*\/\>\s*\)/,
     );
@@ -175,7 +159,6 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
       'resolveDialogueDeviceTarget(selectedMachineId, switcherDevices, deviceListSettled)',
     );
     expect(handler).toContain("selectedDialogueDeviceResolution.status === 'pending'");
-    // 无显式目标时仍走作用域推断(pending 守卫 + resolution.target);显式目标见下一条。
     expect(handler).toContain('if (deviceTarget === undefined)');
     expect(handler).toContain('target = selectedDialogueDeviceResolution.target;');
     expect(handler).toContain('state: makeDialogueNewMakerRouteState(target)');
@@ -196,37 +179,25 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
     );
     expect(newMakerDraftRouteSource).toContain('replace: true');
     expect(handler).toContain("navigate('/cc-agent/new'");
-    // 混排后展开态的「新建对话」入口并入统一新建;rail 对话面板仍保留独立入口。
     expect(sidebarSource).toContain('onCreateDialogue={handleCreateDialogue}');
     expect(sidebarSource).toContain('isCreateDialogueDisabled={dialogueCreatePending}');
   });
 
-  // 2026-08-12 用户裁决:按设备分组时,某个设备段下「对话」组的新建必须落在该设备上,
-  // 不再按当前机器作用域猜(作用域可能是「所有」或另一台设备)。
   it('creates the dialogue on the device that owns the group when grouping by device', () => {
-    // 设备段把自己的设备作为创建目标传下去:本机段 null,远程段 {deviceId, deviceName}。
     expect(projectsSectionSource).toContain('const sectionDialogueTarget = section.deviceId');
     expect(projectsSectionSource).toContain(
       'renderNonProjectEntry(entry, key, sectionDialogueTarget)',
     );
-    // 不按设备分组的两条渲染路径不传目标 → 上层沿用作用域推断。
     expect(projectsSectionSource).toContain('renderNonProjectEntry(entry, DIALOGUE_GROUP_ALL_KEY)');
-    // Cindy Make has its own local create dialog; ordinary dialogue groups
-    // still route creation to the owning device.
     expect(projectsSectionSource).toContain('setMakeCreateOpen(true)');
     expect(projectsSectionSource).toContain('onCreateDialogue(dialogueDeviceTarget)');
-    // 目标设备离线 → 禁用新建并复用远程写保护文案(被控端才是真正的创建方)。
     expect(projectsSectionSource).toContain("t('ccAgent.remoteSession.actionsUnavailable')");
     expect(projectsSectionSource).toMatch(/const targetDeviceOffline = Boolean\(/);
-    // 显式目标不受作用域解析 pending 影响(目标已定,无需等设备目录 settle)。
     expect(projectsSectionSource).toContain(
       'dialogueDeviceTarget === undefined ? isCreateDialogueDisabled : false',
     );
   });
 
-  // 2026-08-12 实机反馈:list 变体的分割线是「每行底线 + 列表首行顶线」,而混排把
-  // 每条散排对话各渲染成一个单条 SessionEntryList → 每个都自认首行,上一行底线与
-  // 本行顶线叠成两根横线。散排路径必须关掉顶线(底线已覆盖行间分割)。
   it('does not double up dividers between standalone dialogues in list mode', () => {
     const sessionEntryListSource = readFileSync(
       resolve(__dirname, '..', 'features', 'cc-agent', 'sidebar', 'SessionEntryList.tsx'),
@@ -234,7 +205,6 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
     );
     expect(sessionEntryListSource).toContain('isFirst={showFirstDivider && index === 0}');
     expect(projectsSectionSource).toContain('showFirstDivider={false}');
-    // 真正的列表首行(置顶段 / 项目内会话 / 自动化组)保持默认,不传该 prop。
     const pinnedSectionSource = readFileSync(
       resolve(__dirname, '..', 'features', 'cc-agent', 'sidebar', 'sections', 'PinnedSection.tsx'),
       'utf8',
@@ -243,8 +213,6 @@ describe('Mixed main list (sidebar-redesign D 期)', () => {
   });
 
   it('allows the shared create route to send a standalone dialogue without picking a project', () => {
-    // 产品决策:新建入口、对话段 +、项目行内 + 都进同一个创建页;差异只在默认
-    // workingDir。workingDir 为空时直接创建 dialogue,不再强制弹项目 picker。
     expect(newMakerDraftRouteSource).not.toContain('selectProjectRequired');
     expect(newMakerDraftRouteSource).toContain(
       "workspaceKind: workingDir ? 'project' : 'dialogue'",

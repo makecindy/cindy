@@ -1,12 +1,3 @@
-/**
- * happyhorseProvider.test.ts
- * ---------------------------------------------------------------------------
- * Locks in the happyhorse (Aliyun DashScope) provider's translation between
- * the vendor-agnostic VideoProvider interface and the DashScope async API.
- * Mirrors seedanceProvider.test.ts so the two providers stay symmetric and
- * any divergence (e.g. resolution casing) is captured.
- */
-
 import { describe, it, expect, vi } from 'vitest';
 import { createHappyhorseProvider } from '../providers/happyhorse.js';
 
@@ -34,9 +25,6 @@ describe('happyhorse provider · capabilities', () => {
     });
   });
   it('没有音频开关:audio_setting 只属于未接入的 video-edit 变体', () => {
-    // t2v / i2v / r2v 的参数表里压根没有 audio_setting,所以这里必须是 false ——
-    // 声明成 true 会让显式传 audio 的单子静默出一条没人要的片子还照样计费。
-    // 接 video-edit 时连同这里一起放开。
     expect(p.capabilities.supportsAudio).toBe(false);
   });
   it('declares supported durations / resolutions / ratios', () => {
@@ -87,7 +75,6 @@ describe('happyhorse provider · submit body shape', () => {
     const body = JSON.parse(calls[0].init.body as string);
     expect(body.model).toBe('happyhorse-1.0-t2v');
     expect(body.input).toEqual({ prompt: '一只小猫在草地上跳' });
-    // resolution upper-cased; ratio mapped to size W*H at 720p
     expect(body.parameters).toEqual({
       resolution: '720P',
       duration: 5,
@@ -117,8 +104,6 @@ describe('happyhorse provider · submit body shape', () => {
     const init = (fetchMock as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1] as RequestInit;
     const body = JSON.parse(init.body as string);
     expect(body.model).toBe('happyhorse-1.0-i2v');
-    // Aliyun expects MediaItem objects (not bare strings); type is
-    // 'first_frame' for i2v.
     expect(body.input.media).toEqual([
       { type: 'first_frame', url: 'data:image/png;base64,AAAA' },
     ]);
@@ -140,7 +125,6 @@ describe('happyhorse provider · submit body shape', () => {
       },
       'happyhorse',
     );
-    // 三个变体是不同的上游模型,不是同模型换参数
     expect(handle.modelUsed).toBe('happyhorse-1.0-r2v');
     const init = (fetchMock as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1] as RequestInit;
     const body = JSON.parse(init.body as string);
@@ -229,8 +213,6 @@ describe('happyhorse provider · submit body shape', () => {
   });
 
   it('任何比例的像素量都不超过该档 16:9 基准(不偷偷升档)', async () => {
-    // 回归:4:3 曾拿 longSide 当宽再推高(720p → 1280*960 = 基准的 1.33 倍),
-    // 等于升档出片并计费。cindy 槽放开 ratio 后这条分支才可达。
     const cases: Array<{ resolution: string; ratio: string; size: string }> = [
       { resolution: '720p', ratio: '4:3', size: '960*720' },
       { resolution: '1080p', ratio: '4:3', size: '1440*1080' },
@@ -335,7 +317,7 @@ describe('happyhorse provider · poll status translation', () => {
       expect(status.videoUrl).toBe('https://oss.example/v.mp4');
       expect(status.meta).toMatchObject({
         durationSec: 5,
-        resolution: '720p', // SR=720 → '720p'
+        resolution: '720p',
         ratio: '16:9',
       });
     }
@@ -422,7 +404,6 @@ describe('happyhorse provider · co-existence with seedance via registry', () =>
     );
     r.register(makeProvider(vi.fn() as unknown as typeof fetch));
     const all = r.collectAllAliases().map((a) => a.alias);
-    // First alias must remain seedance-fast (LLM default)
     expect(all[0]).toBe('seedance-fast');
     expect(all).toContain('happyhorse');
     expect(r.resolveByAlias('happyhorse').provider.id).toBe('happyhorse');

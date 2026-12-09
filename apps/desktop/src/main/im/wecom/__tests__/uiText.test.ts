@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ui } from '../uiText';
 import { setMainLocale } from '../../../i18n.desktop';
 
-// 断言中文控制文案:显式锁定界面语言,结束后还原默认。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
@@ -21,8 +20,8 @@ describe('WeCom UI text follows the interface language', () => {
   it('reads each leaf at send time, so a language switch applies to the next message', () => {
     setMainLocale('en');
     expect(ui.slash.new).toBe('🌱 New task started. The previous context has been cleared.');
-    expect(ui.slash.unknownCommand('/model')).toBe(
-      'Unknown command `/model`. Available commands: /new, /stop, /exctr, /help',
+    expect(ui.slash.unknownCommand('/bogus')).toBe(
+      'Unknown command `/bogus`. Available: /new, /project, /model, /permission, /session, /ctr, /exctr, /settings, /stop, /help',
     );
     expect(ui.agent.queuedNotice(3)).toContain('#3 in the queue');
     expect(ui.agent.stopDone(1)).toBe('⏹ Stopped the current task and removed 1 queued message.');

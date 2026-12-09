@@ -19,8 +19,6 @@ const shard = (value: string) =>
   `// ../ai/src/providers/data/new-vendor.json\nvar vendor_default = ${value};\nstartApplication();`;
 
 describe("Pi source import", () => {
-  // #10434, unit: regenerate through the production converter, preserving Pi's
-  // on/off serializer map while removing its implementation-only high UI tier.
   it('imports the official MiMo V2.6 Chat switch without changing other routes', () => {
     const mimo = { ...model, id: 'mimo-v2.6-pro', provider: 'xiaomi',
       baseUrl: 'https://api.xiaomimimo.com/v1', thinkingLevelMap: { ...model.thinkingLevelMap, off: 'off' } };
@@ -28,7 +26,6 @@ describe("Pi source import", () => {
     expect(first.providers.xiaomi[0]).toMatchObject({ reasoning: true, thinkingToggle: true,
       efforts: [], defaultEffort: null, execution: { pi: { thinkingLevelMap: mimo.thinkingLevelMap } } });
     expect(toCindyCatalog({ xiaomi: [mimo] }, 'fixture', { previous: first })).toEqual(first);
-    // A later explicit negative capability must clear the retained switch.
     expect(toCindyCatalog({ xiaomi: [{ ...mimo, reasoning: false }] }, 'updated', { previous: first })
       .providers.xiaomi[0]).toMatchObject({ reasoning: false, thinkingToggle: false, efforts: [], defaultEffort: null });
     for (const changed of [{ ...mimo, baseUrl: 'https://proxy.example/v1' },
@@ -39,9 +36,6 @@ describe("Pi source import", () => {
     }
   });
 
-  // #10356 review, unit: the pinned Pi tariff's zero cacheRead overwrote our
-  // corrected snapshot on refresh. Existing generic cost tests do not cover
-  // this channel contract. Exercise fresh imports and same-route regeneration.
   it('keeps the Cerebras cached-input tariff when importing stale Pi data', () => {
     const stale = { ...model, provider: 'cerebras', id: 'gpt-oss-120b',
       baseUrl: 'https://api.cerebras.ai/v1', cost: { input: 0.35, output: 0.75, cacheRead: 0, cacheWrite: 0 } };
@@ -73,8 +67,6 @@ describe("Pi source import", () => {
     }
   });
 
-  // #10269, unit: regeneration must preserve the verified Carbon transport
-  // while reusing Argon's maintained IDE identity, not its unverified capacity.
   it('supplements Copilot Carbon from the same source Chat adapter only', () => {
     const argon = { ...model, id: 'gemini-4-argon', provider: 'github-copilot',
       baseUrl: 'https://api.individual.githubcopilot.com',
@@ -83,7 +75,6 @@ describe("Pi source import", () => {
     };
     const before = structuredClone(argon);
     const errors: unknown[] = [];
-    // Malformed external JSON bypasses the compile-time PiImportModel contract.
     const source = JSON.parse(JSON.stringify([null, argon]));
     const imported = toCindyCatalog({ 'github-copilot': source }, 'fixture', { onError: error => errors.push(error) });
     expect(errors).toHaveLength(1);
@@ -108,8 +99,6 @@ describe("Pi source import", () => {
       .toMatchObject({ api: 'openai-responses', headers: {}, compat: {} });
   });
 
-  // #9863: the pinned source labels Copilot Astra as Chat; regeneration must retain
-  // its Responses contract. Existing import cases only cover generic conversion.
   it('corrects only the exact Copilot Astra Chat source during import', () => {
     const astra = { id: 'gpt-6-astra', provider: 'github-copilot',
       baseUrl: 'https://api.individual.githubcopilot.com', api: 'openai-completions' };
@@ -135,8 +124,6 @@ describe("Pi source import", () => {
     expect(refreshed.providers['github-copilot']).toEqual(previous.providers['github-copilot']);
   });
 
-  // #9863 review: changing only api leaves Chat adapter flags and unsupported
-  // reasoning levels. Verify the generated Responses contract, not only its name.
   it('replaces Copilot Astra Chat adapter metadata when correcting its API', () => {
     const stale = { id: 'gpt-6-astra', provider: 'github-copilot',
       baseUrl: 'https://api.individual.githubcopilot.com', api: 'openai-completions', reasoning: true,
@@ -186,8 +173,6 @@ describe("Pi source import", () => {
     expect(result.providers["new-vendor"][0].cost).not.toHaveProperty("output");
     expect(toCindyCatalog(providers, result.generatedAt)).toEqual(result);
   });
-  // Pi 1.x wraps each shard in a lazy `__esm` initializer and mixes image/classifier rows into
-  // the same shard; the 0.x-only marker found no shards, so `--pi-bundle` could not import 1.x.
   it("reads Pi 1.x lazy shards and keeps only chat models", () => {
     const value = JSON.stringify({
       "openai-completions": {
@@ -297,8 +282,6 @@ it.each([
 
   const moved = toCindyCatalog({ 'new-vendor': [{ ...sparse, ...connection }] }, 'moved', { previous })
     .providers['new-vendor'];
-  // Keep the discovered model usable, without presenting another channel's
-  // price, native identity or capabilities as this connection's own metadata.
   expect(moved).toEqual([{
     id: model.id,
     name: model.id,

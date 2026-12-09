@@ -138,10 +138,6 @@ afterEach(() => {
 });
 
 describe('ComputerUseSection browser backend health loading', () => {
-  // PR #7037: retain the slow-success transition through the real component.
-  // Main covers never-settling/timeout reads; this case also verifies that a
-  // delayed successful detection reveals login without a missing-browser flash.
-  // Tier: unit/jsdom; controlled IPC promise, no native process or wall-clock wait.
   it('keeps Automation usable while browser availability is pending', async () => {
     const initialBrowser = deferred<BrowserAvailability>();
     api.getBrowserStatus.mockReturnValueOnce(initialBrowser.promise);
@@ -163,9 +159,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(screen.queryByText('settings.computerUse.configurationRead.loading')).toBeNull();
   });
 
-  // Regression: the four base reads used to gate the entire page via Promise.all.
-  // Existing tests cover slow runtime probes only. A never-settling base read
-  // must leave the other cards and their loaded controls usable (unit/jsdom).
   it.each(['browser', 'computer', 'availability', 'backend'])(
     'keeps other settings usable while %s configuration never returns',
     async (pending) => {
@@ -401,8 +394,6 @@ describe('ComputerUseSection browser backend health loading', () => {
 
   it('preserves a newer native status when the initial probe returns late', async () => {
     const initialComputer = deferred<ComputerDriverStatus>();
-    // Use the real IPC business handler: forced reads normally broadcast before
-    // resolving, which must not overwrite a newer guide event for page entry.
     const broadcast = vi.fn((status: ComputerDriverStatus) => {
       vi.mocked(window.electronAPI.maker.computer.onPermissionGuideStatusChanged).mock.calls.at(
         -1,
@@ -548,8 +539,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     );
   });
 
-  // My browser without its plugin: step 1 installs the plugin in place (no trip to the market page)
-  // and the guidance moves on to step 2 as soon as the host reports the extension as the gap.
   it('installs the My browser plugin from settings and moves on to the extension step', async () => {
     const detail = {
       pluginId: 'market-opaque-id', ghostId: 'my-browser', namespace: null,
@@ -557,7 +546,6 @@ describe('ComputerUseSection browser backend health loading', () => {
       manifest: { id: 'my-browser' },
       installState: 'not-installed',
     };
-    // Market ids are opaque: the plugin has to be found by the ghost id it installs as.
     const lookup = vi.fn().mockResolvedValue({
       items: [
         { ...detail, pluginId: 'organization-copy', namespace: 'acme' },
@@ -592,14 +580,13 @@ describe('ComputerUseSection browser backend health loading', () => {
     ).toBeTruthy();
     expect(install).toHaveBeenCalledWith('market-opaque-id', {
       expectedReleaseId: 'release-1',
+      installSource: 'computer_use_guide',
       expectedManifest: { id: 'my-browser' },
       allowSourceReplacement: false,
     });
     expect(api.successToast).toHaveBeenCalledWith('settings.ghosts.toast.installed');
   });
 
-  // Standard tier: a partial catalog used to stop the shared browser setup at a toast.
-  // The production entry must preserve a recovery route and perform no install.
   it.each([undefined, 'known-market-id'])('opens plugin settings on incomplete sources (market %s)', async (marketPluginId) => {
     const install = vi.fn();
     Object.assign(window.electronAPI, {
@@ -613,8 +600,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(install).not.toHaveBeenCalled();
   });
 
-  // Copying Chrome logins only serves the standalone browser, so the switch never shows elsewhere,
-  // even when it is on. Turning it off (and deleting the copy) happens after switching back.
   it('shows the login copy switch only on the standalone browser', async () => {
     api.getBackendHealth.mockResolvedValue({ active: 'user-browser', status: 'ready', canRecover: false });
     api.getBackendState.mockResolvedValue({ active: 'user-browser', useRealProfile: true });
@@ -638,8 +623,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     ).toBeTruthy();
   });
 
-  // The extension step finishes in Settings: the store page opens in the user's browser rather
-  // than routing through the plugin page.
   it('offers the store as an optional action when the extension is disconnected', async () => {
     const openExtensionStore = vi.fn().mockResolvedValue({ ok: true });
     Object.assign(window.electronAPI.browserBackend, { openExtensionStore });
@@ -666,8 +649,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(screen.queryByText('settings.computerUse.browserBackend.userBrowserSetup.installExtensionTitle')).toBeNull();
   });
 
-  // 2026-11-16: without Chrome / Edge there is nowhere to add the extension, so My browser asks
-  // for Chrome first instead of sending the user to an extension store that cannot open.
   it('asks for Chrome first when no browser for My browser is installed', async () => {
     const openExtensionStore = vi.fn().mockResolvedValue({ ok: true });
     Object.assign(window.electronAPI.browserBackend, { openExtensionStore });
@@ -689,12 +670,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(openExtensionStore).not.toHaveBeenCalled();
   });
 
-  // Item 12 (B16): when Linux only has a Snap-packaged browser, external browser
-  // mode must guide the user to switch to the sidebar browser or install a native
-  // package instead of presenting a broken "Open agent browser" button.
-  // Gap: existing tests cover detected (native) and not-detected only.
-  // Minimal failing input: external backend + `{ detected: true, snapPackaged: true }`.
-  // Tier: unit/jsdom.
   it('shows Snap browser guidance with sidebar-switch and native-download actions', async () => {
     api.getBackendState.mockResolvedValue({ active: 'external' });
     api.getBrowserStatus.mockResolvedValue({
@@ -723,11 +698,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('rsb-webview'));
   });
 
-  // 依据：Codex P2 (#14385) — 切换「使用我的浏览器登录态」后，实际启动的浏览器可能从 Snap 变为原生浏览器
-  // （例如从 Snap Brave 切到原生 Edge），设置页必须重新拉取主进程算出的 availability 以恢复登录入口。
-  // 覆盖缺口：已有 Snap UI 测试只测静态初始态，未覆盖切换登录态后重新探测。
-  // 最小失败输入：初始 Snap Brave（snapPackaged: true），开启登录态后 status 返回原生 Edge（无 snapPackaged）。
-  // tier: unit/jsdom。
   it('refreshes browser availability after toggling real-profile mode so native Edge restores the login entry', async () => {
     api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: false });
     api.getBrowserStatus
@@ -758,11 +728,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
   });
 
-  // 依据：评审 #14385 (PRRT_kwDOTgdRUs697Kwm) 指出 Linux 独立浏览器仅检测到 Snap 时，用户点下载并安装
-  // 原生浏览器后切回设置页，必须在窗口聚焦/恢复可见时重新探测以自动恢复登录入口（不加轮询）。
-  // 覆盖缺口：已有测试仅覆盖切换登录态开关后的刷新，未覆盖独立模式下安装原生浏览器后切回页面自动恢复。
-  // 最小失败输入：external 模式 + snapPackaged: true，触发 window focus 返回页面且二次探测返回原生 Chrome。
-  // tier: unit/jsdom。
   it('refreshes Snap browser availability when returning to the settings window after installing a native browser', async () => {
     api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: false });
     const recheck = deferred<BrowserAvailability>();
@@ -781,7 +746,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
     expect(api.getBrowserStatus).toHaveBeenCalledTimes(1);
 
-    // Returning to the window triggers a single deduplicated refresh while keeping current UI visible.
     act(() => {
       window.dispatchEvent(new Event('focus'));
       document.dispatchEvent(new Event('visibilitychange'));
@@ -800,18 +764,12 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(await screen.findByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
     expect(screen.queryByText('settings.computerUse.browser.snapDetected')).toBeNull();
 
-    // Once a native browser is detected, subsequent window focus events do not re-probe unnecessarily.
     act(() => {
       window.dispatchEvent(new Event('focus'));
     });
     expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
   });
 
-  // 依据：评审 #14385 (discussion_r4783570699) 指出先切到侧边栏、安装原生浏览器后再切回独立浏览器时，
-  // 返回窗口时因不是 external 不会刷新，切回后旧的 snapPackaged 仍会隐藏登录入口。
-  // 覆盖缺口：上一用例只覆盖停留在 external 时窗口聚焦刷新，未覆盖后端切换回 external 的路径。
-  // 最小失败输入：external + Snap → 切到 rsb-webview → 再选独立浏览器，二次探测返回原生 Chrome。
-  // tier: unit/jsdom。
   it('re-probes stale Snap availability when switching back to the standalone browser', async () => {
     api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: false });
     api.getBrowserStatus

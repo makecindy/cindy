@@ -10,9 +10,7 @@ export function registerPluginUsageIpc(deps: {
   ipcMain: Pick<IpcMain, 'handle'>;
   assertTrusted(event: IpcMainInvokeEvent): void;
   service(): PluginUsageService | null;
-  /** Checks current-owner plugin visibility and derives verified install identity. */
   identity(ghostId: string): PluginUsageIdentity | null;
-  /** The existing package lock is keyed by logical id, including instance-key queries. */
   lockId?(instanceId: string): string;
   warn(): void;
 }): void {
@@ -49,7 +47,6 @@ export function registerPluginUsageIpc(deps: {
           throwIpcError('PRECONDITION_FAILED', 'Plugin usage owner changed');
         const identity = deps.identity(id);
         if (!identity) throwIpcError('NOT_FOUND', 'Plugin usage identity unavailable');
-        // Polling reads only; bind once when this installed revision has no handle yet.
         let handle = current.captureBound(identity.ghostId, identity.revision);
         if (!handle || handle.identity.stableKey !== identity.stableKey) {
           await current.bind(identity);

@@ -1,14 +1,24 @@
-import { imText } from './imText';
+import { getImLocale, imText } from './imText';
 import { createTurnRetryNotices } from './turnRetryNoticeCore';
 
-export { isQuotaExhaustionFailure, type QuotaFailureNoticeOptions } from './turnRetryNoticeCore';
+export {
+  extractRemoteAgentErrorCode,
+  isQuotaExhaustionFailure,
+  isRemoteAgentFailure,
+  REMOTE_AGENT_LOGGABLE_ERROR_REASONS,
+  remoteAgentFailureLogReason,
+  type QuotaFailureNoticeOptions,
+} from './turnRetryNoticeCore';
 
 export const {
   turnRetryNotice,
   overloadRetryNotice,
+  countsAsInTurnOverloadRetry,
   overloadFailureNotice,
   quotaFailureNoticePrefix,
   openAiSubscriptionReconnectNotice,
+  subscriptionAccountErrorNotice,
   quotaFailureNotice,
+  remoteAgentFailureNotice,
   terminalErrorText,
-} = createTurnRetryNotices((...args) => imText(...args));
+} = createTurnRetryNotices((...args) => imText(...args), () => getImLocale());

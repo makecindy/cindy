@@ -1,15 +1,3 @@
-/**
- * 用现有的 device-link 互通测试(`pnpm test:device-link --interop`)验证自建中转:
- *
- * 1. 在临时目录初始化一个中转,主人电脑凭证在本进程生成;
- * 2. 在本机回环地址启动中转;
- * 3. 走真实的加入流程(加入码 → 申请 → 主人同意 → 取回凭证)拿到第二台设备的凭证;
- * 4. 以 `CindyRelay` 方案把两份凭证交给互通测试,由正式 DeviceLinkClient 与 Mobile 恢复核心连接;
- *    同时交出两台设备的签名密钥与中转上的证书,互通测试全程开启设备签名(主机核对每一条对端消息);
- * 5. 结束后关闭中转、删除临时目录。
- *
- * 凭证只经子进程环境变量传递,不打印。
- */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -93,7 +81,6 @@ async function main(): Promise<number> {
         proof: identity.proof,
       });
       const approval = waitForRelayApproval(relayFetch, link, request, { deadlineMs: 30_000 });
-      // 主人电脑:核对配对证明后签发证书并同意。
       const { requests } = await call(base, 'GET', '/api/device-link/relay/admin/pair-requests', { credential: owner.credential });
       const pending = (requests as Array<Record<string, string>>).find((r) => r.requestId === request.requestId)!;
       if (!verifyRelayPairProof(crypto, pairSecret, { relayId, deviceId, publicKey: pending.publicKey, proof: pending.proof })) {

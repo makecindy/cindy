@@ -9,7 +9,6 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: (value: unknown) => value }, Image: ({ source, style }: any) => el('i', { 'data-artwork': source, style }),
   View: ({ children, testID, onLayout, ref }: any) => {
     if (onLayout) h.layout = onLayout;
-    // The window frame UIKit has settled on, as measureInWindow reports it on device.
     const attach = (node: any) => {
       if (ref && node) ref.current = Object.assign(node, { measureInWindow: (cb: any) => cb(h.menuFrame[0], 0, h.menuFrame[1], 44) });
     };
@@ -31,10 +30,10 @@ vi.mock('@/theme', async () => {
   const { lightColors, darkColors } = await import('@/theme/tokens');
   return { useTheme: () => ({ colors: h.dark ? darkColors : lightColors }) };
 });
-vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, accessibilityLabel, accessibilityValue, children }: any) =>
-  el('button', { onClick: onPress, 'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-valuetext': accessibilityValue }, children) }));
+vi.mock('@/session/HomeHeaderGlassButton', () => ({ HomeHeaderGlassButton: ({ onPress, testID, accessibilityLabel, accessibilityValue, artworkSize, children }: any) =>
+  el('button', { onClick: onPress, 'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-valuetext': accessibilityValue, 'data-artwork-size': artworkSize }, children) }));
 import { HomeStackHeader } from '@/platform/chrome/HomeStackHeader';
-import { lightColors, darkColors } from '@/theme/tokens';
+import { darkColors, lightColors, navigationChrome } from '@/theme/tokens';
 
 let root: Root;
 let node: HTMLDivElement;
@@ -84,14 +83,13 @@ it('exposes the signed-in avatar and its live connection value on the native men
   expect(menu.textContent).toBe('V');
   expect(menu.getAttribute('aria-label')).toBe('Open menu');
   expect(menu.getAttribute('aria-valuetext')).toBe('Connecting');
+  expect(menu.getAttribute('data-artwork-size')).toBe(String(navigationChrome.target));
   await render('Connected to a computer');
   expect(menu.getAttribute('aria-valuetext')).toBe('Connected to a computer');
   await act(async () => menu.click());
   expect(open).toHaveBeenCalledOnce();
 });
 
-// The Duo menu's window frame is read only once the row has been still for a moment: UIKit animates
-// rebuilt bar items without a new layout pass, so a read right after layout can be stale.
 it('reports the Duo menu frame after layout settles, restarts the wait on each layout and cancels on unmount', async () => {
   vi.useFakeTimers();
   try {

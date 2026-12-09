@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ProviderShareMemberBudget } from '../../../shared/providerShareBudget.js';
-// Unit: real admission/status entry. The old account estimator cannot verify personal token
-// shares, draft bypass, exact-boundary admission or recovery after other-model usage.
 const state = vi.hoisted(() => ({
   read: vi.fn(), ledger: vi.fn(), broken: false, available: true, modelTokens: 60, otherTokens: 40,
   policy: null as ProviderShareMemberBudget | null,
@@ -63,7 +61,6 @@ it('limits only the configured member model, then recovers as that member uses a
   state.otherTokens = 61;
   expect(memberBudgetAllowsCached('p', 'future-model', 'alice')).toBe(true);
 });
-// Unit: bridge-qualified model IDs must not split the numerator or bypass admission.
 it('combines canonical and bridge usage and applies the same rule to either request ID', () => {
   state.ledger.mockReturnValue({ available: true, windowStart: '2026-10-22', windowEnd: '2026-10-28', nextWindowAt: 1,
     models: [{ model: 'future-model', tokens: 30 }, { model: 'chatgpt/future-model', tokens: 30 }, { model: 'other-model', tokens: 40 }] });

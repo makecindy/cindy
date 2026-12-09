@@ -9,7 +9,26 @@ export type SharedHomeRow =
 
 export type SharedHomeRole = 'owned' | 'joined';
 
-/** Group presentation only: routing IDs, store contents and grants stay untouched. */
+const sharedHomeSessionKey = (deviceId: string, sessionId: string) => JSON.stringify([deviceId, sessionId]);
+const NO_OWNED_SHARED_SESSIONS: ReadonlySet<string> = new Set();
+
+export function indexOwnedSharedHomeSessions(
+  owned: readonly Pick<SharedTaskListItem, 'hostDeviceId' | 'sessionId'>[],
+): ReadonlySet<string> {
+  return owned.length ? new Set(owned.map(task => sharedHomeSessionKey(task.hostDeviceId, task.sessionId)))
+    : NO_OWNED_SHARED_SESSIONS;
+}
+
+type SharedSessionIdentity = Pick<MobileHomeSessionLike, 'id' | 'deviceLinkDeviceId'>;
+
+function isOwnedSharedHomeSession(session: SharedSessionIdentity, owned: ReadonlySet<string> | undefined) {
+  return !!session.deviceLinkDeviceId && !!owned?.size && owned.has(sharedHomeSessionKey(session.deviceLinkDeviceId, session.id));
+}
+
+export function isSharedHomeSession(session: SharedSessionIdentity, owned?: ReadonlySet<string>) {
+  return isSharedTaskPeer(session.deviceLinkDeviceId) || isOwnedSharedHomeSession(session, owned);
+}
+
 export function splitSharedHomeGroup(home: MobileHomePresentation, owned: readonly (SharedTaskListItem & { source?: string | null })[], options: {
   sessions: readonly MobileHomeSessionLike[];
   searchQuery: string;
@@ -17,20 +36,16 @@ export function splitSharedHomeGroup(home: MobileHomePresentation, owned: readon
 }): { home: MobileHomePresentation; rows: SharedHomeRow[] } {
   const owns = (session: MobileHomeSessionLike, task: SharedTaskListItem) =>
     session.id === task.sessionId && session.deviceLinkDeviceId === task.hostDeviceId;
-  const isShared = (item: RemoteSessionListItem) => {
-    const session = item.session as MobileHomeSessionLike;
-    return isSharedTaskPeer(session.deviceLinkDeviceId) || owned.some(task => owns(session, task));
-  };
+  const ownedKeys = indexOwnedSharedHomeSessions(owned);
+  const isShared = (item: RemoteSessionListItem) => isSharedHomeSession(item.session, ownedKeys);
   const all = mobileHomeSessionItems(home);
   const rows: SharedHomeRow[] = all.filter(isShared)
     .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
     .map(item => {
       const session = item.session as MobileHomeSessionLike;
-      const role: SharedHomeRole = owned.some(task => owns(session, task)) ? 'owned' : 'joined';
+      const role: SharedHomeRole = isOwnedSharedHomeSession(session, ownedKeys) ? 'owned' : 'joined';
       return { key: `shared:${session.deviceLinkDeviceId}:${session.id}`, item, role };
     });
-  // Discovery is account-level even before same-account remote control is allowed.
-  // Don't recreate a row that the active search/status filter intentionally hid.
   for (const task of owned) {
     if (!CINDY_MAKE_ENABLED && (task.source === undefined || isCindyMakeSource(task.source))) continue;
     if (options.sessions.some(session => owns(session, task))) continue;

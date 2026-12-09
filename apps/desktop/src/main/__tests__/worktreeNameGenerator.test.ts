@@ -1,7 +1,3 @@
-/**
- * worktree-parallel-sessions: nameGenerator 冲突避让 + 后缀生成单测。
- */
-
 import { describe, it, expect } from 'vitest';
 
 import {
@@ -79,11 +75,9 @@ describe('nameGenerator', () => {
   });
 
   it('generateUniqueName always returns a name not in taken (after retries + suffix)', () => {
-    // 模拟 taken 包含 50 个 raw name → generateUniqueName 仍能给出唯一名
     const taken: string[] = [];
     for (let i = 0; i < 50; i += 1) taken.push(generateRawName());
     const out = generateUniqueName(taken);
-    // 即便随机撞了, 走 avoidCollision 加后缀也能避开
     expect(taken).not.toContain(out);
   });
 });

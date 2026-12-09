@@ -18,8 +18,6 @@ it('reveals matches on both axes inside nested scrollers without moving the owni
   horizontal.style.overflowY = 'visible'; vertical.style.overflowX = 'visible';
   const range = document.createRange(); range.setStart(horizontal.firstChild!, 0); range.setEnd(horizontal.firstChild!, 6);
   range.getClientRects = () => [box(600 - horizontal.scrollTop - vertical.scrollTop, 800 - horizontal.scrollLeft - vertical.scrollLeft)] as unknown as DOMRectList;
-  // The second wrapped fragment is wider than the first. Its right edge must
-  // also be exposed (the real Markdown table reproducer clipped it by ~2px).
   range.getBoundingClientRect = () => ({ ...range.getClientRects()[0], right: 850 - horizontal.scrollLeft - vertical.scrollLeft }) as DOMRect;
   const scrollWindow = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
   scrollRangeIntoView(range, owner);

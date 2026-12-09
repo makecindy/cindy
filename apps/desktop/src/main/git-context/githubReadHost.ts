@@ -21,7 +21,6 @@ export function githubReadScopeForToken(token: string): string {
   return `${account?.userId ?? 'none'}:${account?.clientEpoch ?? 0}:${digest(token)}`;
 }
 
-/** Execute a raw GitHub GraphQL query through the shared transport (preserving partial data + errors). */
 export async function githubGraphqlRaw(
   token: string,
   query: string,
@@ -34,7 +33,6 @@ export async function githubGraphqlRaw(
   });
 }
 
-/** Prefer REST (ETag 304) directly when GraphQL quota is critical/exhausted and REST remains available. */
 export async function shouldPreferGithubRest(token: string): Promise<boolean> {
   const scope = githubReadScopeForToken(token);
   await githubTransport.refreshSharedRateLimit();
@@ -51,15 +49,10 @@ export async function githubReadScope(): Promise<string> {
   return `${account?.userId ?? 'none'}:${account?.clientEpoch ?? 0}:${read.ok ? digest(read.token) : 'no-token'}`;
 }
 
-/** 自动化「指定 PR 或 Issue」的识别结果；只含识别所需的公开信息。 */
 export type GithubItemResolution =
   | { ok: true; kind: 'pr' | 'issue'; title: string; state: 'open' | 'closed' }
   | { ok: false; reason: 'not-connected' | 'not-found' | 'unavailable' };
 
-/**
- * GitHub 的 PR 与 Issue 共用编号；Issues 接口对两者都返回，PR 带 pull_request 字段。
- * 复用账号级的条件读取与限速，不缓存失败。
- */
 export async function resolveGithubItem(repository: string, number: number): Promise<GithubItemResolution> {
   if (!/^[a-z\d][a-z\d-]{0,38}\/[a-z\d_.-]{1,100}$/i.test(repository) || !Number.isSafeInteger(number) || number < 1) {
     return { ok: false, reason: 'not-found' };
@@ -85,7 +78,6 @@ export async function resolveGithubItem(repository: string, number: number): Pro
   }
 }
 
-/** Give GithubClient the same conditional transport and identity-wide rate-limit budget. */
 export function githubStatusFetch(token: string): typeof fetch {
   return async (input, init) => {
     const url = new URL(
@@ -119,7 +111,6 @@ export function createGithubReadService(statusService: PrStatusService): GithubR
     };
     await assertCurrent();
     const db = account.client.drizzle;
-    // Only first pages prepared by this read may bypass an explicit refresh below.
     let prepared: { key: string; at: number; pages: Record<string, Connection> } | undefined;
     return {
       scope,
@@ -142,11 +133,11 @@ export function createGithubReadService(statusService: PrStatusService): GithubR
         prepared = { key, at: observedAt, pages };
         seeds.set(key, prepared);
       },
-      details: (pr, kind, head, base, refresh) => {
+      details: (pr, kind, head, base, refresh, view) => {
         const key = `${transportScope}:${pr.owner}/${pr.repo}#${pr.prNumber}:${head}`;
         const cached = prepared?.key === key ? prepared : !refresh ? seeds.get(key) : undefined;
         const seed =
-          cached && cached.at + 60_000 > Date.now()
+          !view && cached && cached.at + 60_000 > Date.now()
             ? structuredClone(cached.pages[kind])
             : undefined;
         return readGithubDetails({
@@ -158,6 +149,7 @@ export function createGithubReadService(statusService: PrStatusService): GithubR
           head,
           base,
           refresh,
+          view,
           seed,
           seedObservedAt: seed ? cached?.at : undefined,
         });

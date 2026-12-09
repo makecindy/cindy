@@ -1,8 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { collectPluginUiCompletions } from '../pluginUiCompletion';
 
-// Unit: provider dispatch, parsed visible candidates and cancelled result.
-// Existing command tests do not invoke plugin providers or bind asynchronous results.
 it('does no work without providers and ignores a cancelled result', async () => {
   const call = vi.fn();
   expect(await collectPluginUiCompletions([], '@', 'query', new AbortController().signal, call)).toEqual([]);

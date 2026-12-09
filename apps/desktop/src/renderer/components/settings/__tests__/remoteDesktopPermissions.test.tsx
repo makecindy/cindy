@@ -44,8 +44,6 @@ it('offers a separate system window only for the pane the host could not finish'
   expect(openPermission).toHaveBeenCalledExactlyOnceWith('accessibility');
 });
 
-// Local settings must identify the running bundle when two installed apps share
-// a display name. Opening the guide alone must never open Finder or a TCC prompt.
 it('reveals the exact local installation only when requested', async () => {
   const appBundlePath = '/Users/test/Applications/Cindy Personal.app';
   const showItemInFolder = vi.fn().mockResolvedValue({ success: true });
@@ -59,14 +57,10 @@ it('reveals the exact local installation only when requested', async () => {
   expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: appBundlePath });
 });
 
-// macOS 27.3 beta 2 (26C5047e), measured with a probe allowed to control one chosen app:
-// system-wide (HID) keyboard and mouse events are dropped even for that app, so remote
-// control needs the whole Mac. Older macOS must keep its own Accessibility help unchanged.
 it.each([
   ['26.4.0', {}, 'remoteDesktop.accessibilityHelp'],
   ['27.3.0', {}, 'macControlPermission.reviewWholeMac'],
   ['27.3.0', { accessibilityChosenAppsOnly: true }, 'macControlPermission.chosenAppsOnly'],
-  // The flag is only meaningful where macOS has per-app control.
   ['27.2.0', { accessibilityChosenAppsOnly: true }, 'remoteDesktop.accessibilityHelp'],
 ])('on macOS %s %j explains the keyboard and mouse permission with %s', async (osRelease, extra, help) => {
   Object.assign(window, { electronAPI: { platform: 'darwin', osRelease, remoteDesktop: {

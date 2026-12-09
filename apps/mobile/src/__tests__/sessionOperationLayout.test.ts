@@ -50,8 +50,6 @@ describe("session operation layout", () => {
   });
 
   it("keeps the composer usable when the pending request cannot be resolved on mobile", () => {
-    // 手机终结不了的卡(plugin_setup 等)只贴在输入框上方:否则用户既处理不了卡
-    // 又发不出消息,会话在手机上被锁死。
     expect(
       buildSessionOperationLayout({
         hasCurrentSession: true,
@@ -69,7 +67,6 @@ describe("session operation layout", () => {
       showQueue: true,
     });
 
-    // 协作只读会话里,禁发理由仍归只读,但卡照样展示在输入框上方。
     expect(
       buildSessionOperationLayout({
         hasCurrentSession: true,
@@ -128,15 +125,12 @@ describe("session operation layout", () => {
   });
 
   it("routes the shared model own disabled reasons through the locale catalog", () => {
-    // 这两条理由在共享层是中文直出,而手机端会把它读给 composer 与队列行的
-    // accessibility hint —— 必须按 locale 翻译,否则读屏在 en / ja / ko 下念混语。
     expect(composerDisabledReasonI18nKey("session-syncing")).toBe(
       "session.screen.composerSessionNotSynced",
     );
     expect(composerDisabledReasonI18nKey("pending-interaction")).toBe(
       "interaction.panel.composerBlockedByPending",
     );
-    // 调用方自己传进来的理由已本地化,原样使用。
     expect(composerDisabledReasonI18nKey("caller-provided")).toBeNull();
     expect(composerDisabledReasonI18nKey(null)).toBeNull();
 
@@ -163,7 +157,6 @@ describe("session operation layout", () => {
       ).toBeTruthy();
     }
 
-    // 会话页必须消费翻译后的值,不能直接渲染共享层字面量。
     const sessionScreenSource = readFileSync(
       resolve(process.cwd(), "app/sessions/[sessionId].tsx"),
       "utf8",

@@ -1,4 +1,3 @@
-// Build a local review canvas. No Electron, credentials, business API calls or browser launch loop.
 import { build } from 'esbuild';
 import postcss from 'postcss';
 import tailwind from 'tailwindcss';
@@ -37,8 +36,6 @@ createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1:4178');
   res.setHeader('Cache-Control', 'no-store');
   if (url.pathname.startsWith('/share/')) {
-    // The canvas only reads its fixture and creates shares. Choose literal
-    // targets so no request path, query or redirect can select another endpoint.
     const target = !url.search && req.method === 'GET' && url.pathname === '/share/fixture.json'
       ? 'http://127.0.0.1:4179/fixture.json'
       : !url.search && req.method === 'POST' && url.pathname === '/share/api/shares'

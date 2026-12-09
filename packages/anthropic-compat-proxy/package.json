@@ -26,6 +26,7 @@
     "@types/node": "*",
     "esbuild": "^0.28.1",
     "eslint": "^9.0.0",
+    "fast-check": "^4.11.0",
     "selfsigned": "^5.5.0",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.0.0",

@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * ErrorBanner — LiteLLM / Responses 流中断展示不变量：
- *   1. 命中 in-stream 空壳 → 人话文案，不显示 OpenAI 协议外壳。
- *   2. 有 retryText 时 Retry 仍在（不自动续跑，但用户可点重试）。
- *   3. 「查看原始错误」展开的是未改写的 `error` 原文。
- */
-
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
@@ -50,8 +43,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-// #7356 follow-up, component: live and persisted errors show the same cause,
-// while arbitrary diagnostics remain collapsed. No approval/retry is performed.
 describe('MCP fixed cause guidance', () => {
   it.each([
     ['User instructions changed; retry against the current request.', 'INSTRUCTIONS_CHANGED'],

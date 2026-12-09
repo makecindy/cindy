@@ -14,8 +14,8 @@ import {
 
 export interface GhostMainViewItem {
   ghostId: string;
-  /** Physical instance id used in /apps/:id. Root stays ghostId; new org installs use storage part. */
   instanceId: string;
+  defaultAtTop: boolean;
   title: string;
   icon: MainViewIconName;
   manifest: GhostManifest;
@@ -48,6 +48,7 @@ export function projectGhostMainViews(
       const { manifest } = installedGhost;
       return {
         ghostId: manifest.id,
+        defaultAtTop: installedGhost.defaultSidebarPlacement === 'top',
         instanceId: installedGhostStoragePart(installedGhost),
         title: manifest.mainView?.title ?? manifest.name,
         icon: mainViewIconName(manifest.mainView),
@@ -67,7 +68,6 @@ export function projectGhostMainViews(
   return { declared, routeCapable, sidebarVisible };
 }
 
-/** One reactive projection shared by the expanded sidebar, rail and route host. */
 export function useGhostMainViews(): GhostMainViewProjection {
   const ghosts = useInstalledGhosts();
   const { dataOwnerId } = useAuth();

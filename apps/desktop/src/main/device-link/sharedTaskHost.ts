@@ -12,7 +12,6 @@ interface HostedSharedTask {
   access: SharedTaskAccess;
   detail: SharedTaskDetail | null;
 }
-/** Lifecycle bookkeeping survives same-profile runtime replacement; grants do not. */
 export interface SharedTaskCreationState {
   pending: Map<Promise<unknown>, string>;
   identities: Map<string, SharedTaskIdentity>;
@@ -26,15 +25,12 @@ export interface SharedTaskHostOptions {
   ownerAccountId: string;
   hostDeviceId: string;
   creationState?: SharedTaskCreationState;
-  /** Bound at construction to this profile/auth/region generation. */
   isCurrent(): boolean;
   readSession(sessionId: string): Promise<{ id: string; title: string; status: string; source?: string | null } | null>;
-  /** Teardown only the affected sharedTask/member, not the shared relay connection. */
   revoke(sharedTaskId: string, memberId?: string): void;
   changed(sharedTaskId: string): void;
 }
 
-/** One task-hosting Desktop generation. Never grants access from disk alone. */
 export class SharedTaskHost {
   private disposed = false;
   private boundaryClosed = false;
@@ -47,10 +43,8 @@ export class SharedTaskHost {
   private readonly closed = new Set<string>();
   private readonly managementClosures = new Map<string, number>();
   private readonly chains = new Map<string, Promise<unknown>>();
-  // Keep failed writes too: disposal must not report durability after a disk error.
   private readonly closeWrites = new Map<string, Promise<void>>();
   private readonly reconciliation = new Map<string, Map<string, () => void>>();
-  // Scheduling only: closed IDs the server has confirmed absent or closed.
   private readonly settled = new Set<string>();
   private journalIds: string[] = [];
   private failedCreates = 0;
@@ -111,7 +105,6 @@ export class SharedTaskHost {
     }
     let entry = this.entries.get(snapshot.sharedTaskId);
     if (entry) {
-      // Validate before writing a conflicting identity/revision into the journal.
       for (const key of ['sharedTaskId', 'sessionId', 'ownerAccountId', 'hostDeviceId'] as const) {
         if (entry.identity[key] !== snapshot[key]) throw new Error('SharedTask scope changed');
       }
@@ -119,8 +112,6 @@ export class SharedTaskHost {
     await this.options.journal.recordAuthority(snapshot);
     this.assertSessionOpen(snapshot.sessionId, generation);
     if (this.closed.has(snapshot.sharedTaskId)) return;
-    // A local close could have been persisted by another host callback while
-    // this write awaited; never treat a rejected insert as permission to grant.
     const latest = (await this.options.journal.latest()).find((item) => item.sharedTaskId === snapshot.sharedTaskId);
     this.assertSessionOpen(snapshot.sessionId, generation);
     if (!latest || latest.terminal && snapshot.status !== 'closed' || this.closed.has(snapshot.sharedTaskId)) return;
@@ -132,8 +123,6 @@ export class SharedTaskHost {
     if (entry.access.applyVerifiedSnapshot(snapshot) || entry.detail === null) {
       for (const previous of entry.detail?.guests ?? []) {
         const current = snapshot.guests.find((guest) => guest.memberId === previous.memberId);
-        // Adding another device invalidates old captures via member version,
-        // but does not revoke the existing devices or their subscriptions.
         if (!current || previous.deviceIds.some((id) => !current.deviceIds.includes(id))) {
           this.options.revoke(snapshot.sharedTaskId, previous.memberId);
         }
@@ -160,8 +149,6 @@ export class SharedTaskHost {
   async open(sessionId: string): Promise<string> {
     this.assertCurrent();
     const generation = this.sessionGenerations.get(sessionId) ?? 0;
-    // An explicit open may re-share an unarchived task, only after the prior
-    // boundary has drained its creates and made their closures durable.
     await this.taskClosures.get(sessionId);
     this.assertSessionGeneration(sessionId, generation);
     const session = await this.options.readSession(sessionId);
@@ -170,8 +157,6 @@ export class SharedTaskHost {
         || !CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) throw new Error('SharedTask task is unavailable');
     const journal = await this.options.journal.latest();
     this.assertSessionGeneration(sessionId, generation);
-    // Server create is idempotent for an active task: close the previous IDs
-    // first, including closures inherited from another runtime or restart.
     for (const item of journal) {
       if (item.sessionId !== sessionId || !item.terminal) continue;
       await this.options.api.close(item.sharedTaskId);
@@ -191,13 +176,10 @@ export class SharedTaskHost {
       created = await creating;
       rememberCreated(created.sharedTaskId);
     } catch (error) {
-      // A lost response may still have created a share this host never learned.
       this.failedCreates++;
       throw error;
     } finally { this.creating.delete(creating); }
     if (this.boundaryClosed || this.closedSessions.has(sessionId)) {
-      // The boundary drains this request, journals the identity and closes it
-      // using outgoing credentials. Ordinary API scopes are already fenced.
       throw new Error('Shared task was closed');
     }
     this.assertSessionOpen(sessionId, generation);
@@ -229,11 +211,6 @@ export class SharedTaskHost {
     }
   }
 
-  /**
-   * Whether server authority can still differ from this host: an active or
-   * pending share, or a local closure the server has not confirmed. Never
-   * grants or revokes access; it only decides whether the next restore polls.
-   */
   needsAuthorityRefresh(): boolean {
     if (this.creating.size || this.failedCreates !== this.listedAfterFailedCreates) return true;
     for (const [id, entry] of this.entries) if (!this.closed.has(id) && entry.detail?.status === 'active') return true;
@@ -246,8 +223,6 @@ export class SharedTaskHost {
     const journal = await this.options.journal.latest();
     this.assertCurrent();
     this.journalIds = journal.map((item) => item.sharedTaskId);
-    // Shared profile writers hand off terminal changes through the journal.
-    // Close access objects as well as the index so existing captures also expire.
     for (const item of journal) if (item.terminal) this.revokeLocally(item.sharedTaskId, item.sessionId);
     const sessions = new Set([...this.entries.values()].map((entry) => entry.identity.sessionId));
     for (const identity of this.created.values()) sessions.add(identity.sessionId);
@@ -266,8 +241,6 @@ export class SharedTaskHost {
       }
     }
     if (!allowNetwork) return;
-    // Only IDs known before the list was requested can be judged by it; an ID
-    // learned mid-request may be missing from a list the server built earlier.
     const candidates = [...this.journalIds, ...this.created.keys(), ...this.closed];
     const failedCreates = this.failedCreates;
     const active = await this.options.api.list();
@@ -284,35 +257,34 @@ export class SharedTaskHost {
         this.assertCurrent();
       }
     }
-    // An open share stays unsettled; the entry check keeps polling it.
     const ownedIds = new Set(owned.map((item) => item.sharedTaskId));
     for (const id of candidates) {
       if (!unavailable.has(id) && !ownedIds.has(id) && (this.closed.has(id) || !this.entries.has(id))) this.settled.add(id);
     }
+    const failures: unknown[] = [];
     for (const item of owned) {
-      this.assertCurrent();
-      // Covers a create that reached the server but was never accepted/journaled
-      // here, and a terminal write made by a different process before startup.
-      const session = await this.options.readSession(item.sessionId);
-      this.assertCurrent();
-      if (!session || session.status !== 'active' || !CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) {
-        this.revokeLocally(item.sharedTaskId, item.sessionId);
-        await this.options.journal.close(item);
+      try {
         this.assertCurrent();
+        const session = await this.options.readSession(item.sessionId);
+        this.assertCurrent();
+        if (!session || session.status !== 'active' || !CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) {
+          this.revokeLocally(item.sharedTaskId, item.sessionId);
+          await this.options.journal.close(item);
+          this.assertCurrent();
+        }
+        if (this.closed.has(item.sharedTaskId)) {
+          await this.options.api.close(item.sharedTaskId);
+          this.settled.add(item.sharedTaskId);
+        } else await this.refresh(item.sharedTaskId);
+      } catch (error) {
+        this.assertCurrent();
+        failures.push(error);
       }
-      if (this.closed.has(item.sharedTaskId)) {
-        // Retry a previous explicit close that was persisted before connectivity
-        // failed. A process restart itself never closes an active sharedTask.
-        await this.options.api.close(item.sharedTaskId);
-        this.settled.add(item.sharedTaskId);
-      } else await this.refresh(item.sharedTaskId);
     }
-    // The owned list above included any orphan of those failed creates.
+    if (failures.length) throw failures[0];
     if (unavailable.size === 0 && !active.authorityIncomplete) this.listedAfterFailedCreates = failedCreates;
   }
 
-  /** A tool invocation cannot reopen sharing after an intervening owner closure.
-   * Separate from native lifecycle generations: this fence only affects captured tools. */
   captureManagementScope(sessionId: string): () => void {
     this.assertCurrent();
     const generation = this.sessionGenerations.get(sessionId) ?? 0;
@@ -323,8 +295,6 @@ export class SharedTaskHost {
     };
   }
 
-  /** Explicit tool queries also find server-side creates whose response was lost.
-   * Never use restore(): that reconciler may close shares, whereas this is read-only. */
   async readState(sessionId: string): Promise<SharedTaskDetail | null> {
     this.assertCurrent();
     const generation = this.sessionGenerations.get(sessionId) ?? 0;
@@ -344,8 +314,6 @@ export class SharedTaskHost {
     this.assertSessionGeneration(sessionId, generation);
     const detail = this.detail(sharedTaskId);
     if (detail?.sessionId !== sessionId) throw new Error('SharedTask task does not match');
-    // The fresh list advertised an active share. A close while fetching its
-    // detail is an inconsistent read, not permission for this call to reopen it.
     if (this.closed.has(sharedTaskId) || detail.status !== 'active') throw new Error('SharedTask changed during state query');
     return detail;
   }
@@ -369,8 +337,6 @@ export class SharedTaskHost {
   }
   remove(sharedTaskId: string, memberId: string): Promise<void> {
     const release = this.requireEntry(sharedTaskId).access.suspendMember(memberId);
-    // Suspend host reads/writes immediately. A failed request can leave this
-    // member authorized, so send permanent revocation only from fresh authority.
     return this.serial(sharedTaskId, async () => {
       let missingMember: Error | undefined;
       try {
@@ -380,8 +346,6 @@ export class SharedTaskHost {
         if (!isIpcError(error) || error.code !== 'NOT_FOUND') throw error;
         missingMember = error;
       } finally {
-        // On an ambiguous timeout, regain permission only from a fresh authority
-        // response. If reconciliation also fails, this member stays suspended.
         try {
           await this.refreshNow(sharedTaskId);
           release();
@@ -394,8 +358,6 @@ export class SharedTaskHost {
         }
       }
       if (missingMember) {
-        // A guest may leave while the owner confirms removal. Only a verified,
-        // still-active task with that member absent makes removal complete.
         const detail = this.detail(sharedTaskId);
         if (detail?.status !== 'active' || detail.guests.some((guest) => guest.memberId === memberId)) {
           throw missingMember;
@@ -410,8 +372,6 @@ export class SharedTaskHost {
     this.markClosed(sharedTaskId, entry.identity.sessionId);
     entry.access.close();
     if (entry.detail) entry.detail = Object.freeze({ ...entry.detail, status: 'closed' });
-    // Start the profile-bound write before callbacks can dispose this host. It
-    // must not queue behind HTTP or be cancelled by an account generation check.
     const persisted = this.options.journal.close(entry.identity);
     this.closeWrites.set(sharedTaskId, persisted);
     const closing = persisted.then(async () => {
@@ -423,7 +383,6 @@ export class SharedTaskHost {
     this.options.changed(sharedTaskId);
     return closing;
   }
-  /** A temporary authority fence is not evidence that membership was revoked. */
   peerStatus(source: string): 'available' | 'unavailable' | 'revoked' {
     const peer = parseSharedTaskPeer(source);
     if (!peer || peer.role !== 'guest') return 'revoked';
@@ -438,7 +397,6 @@ export class SharedTaskHost {
       entry.identity.sessionId, 'history.read').allowed ? 'available' : 'unavailable';
   }
 
-  /** Only resolve relay-stamped logical peers against verified host authority. */
   capturePeer(source: string) {
     const peer = parseSharedTaskPeer(source);
     if (!peer || peer.role !== 'guest' || this.disposed || !this.options.isCurrent()) return null;
@@ -466,9 +424,7 @@ export class SharedTaskHost {
     return [...this.entries].filter(([id, entry]) => !this.closed.has(id) && entry.detail?.status === 'active').map(([id]) => id);
   }
 
-  /** Account teardown has already fenced network scopes. Durability must not depend on them. */
   closeLocallyForBoundary(sessionId?: string): Promise<string[]> {
-    // Fence in-flight accept/open before the first journal await.
     if (sessionId) {
       this.closedSessions.add(sessionId);
       this.sessionGenerations.set(sessionId, (this.sessionGenerations.get(sessionId) ?? 0) + 1);
@@ -494,8 +450,6 @@ export class SharedTaskHost {
       this.options.revoke(id);
       this.options.changed(id);
     }
-    // Keep the outgoing profile alive through the existing bounded create
-    // requests. Their response observer runs before stale-scope rejection.
     await Promise.allSettled([...this.creating].filter(([, sid]) => !sessionId || sid === sessionId).map(([pending]) => pending));
     if (!sessionId) await Promise.all(this.taskClosures.values());
     for (const [id, identity] of this.created) {
@@ -503,7 +457,6 @@ export class SharedTaskHost {
       identities.set(id, identity);
       this.markClosed(id, identity.sessionId);
     }
-    // Also close sharedTasks not restored yet (e.g. logout during authority fetch).
     for (const item of await this.options.journal.latest()) {
       if (item.terminal || !item.snapshot || sessionId && item.sessionId !== sessionId) continue;
       if (item.snapshot.ownerAccountId !== this.options.ownerAccountId || item.snapshot.hostDeviceId !== this.options.hostDeviceId) continue;
@@ -518,11 +471,6 @@ export class SharedTaskHost {
     return [...identities.keys()];
   }
 
-  /**
-   * Revokes synchronously. Await before releasing the old profile database or
-   * replacing this host; only local close writes drain, never HTTP requests.
-   * App exit itself does not close active sharedTasks.
-   */
   async dispose(): Promise<void> {
     this.disposed = true;
     for (const [sharedTaskId, entry] of this.entries) {

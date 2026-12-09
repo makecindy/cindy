@@ -2,7 +2,6 @@ import { GifWorker } from './gifWorker';
 import { MAX_RECORDING_BYTES } from '../../../shared/regionCapture';
 import { finalizeWebmDuration } from './webmDuration';
 
-/** Bounded, local-only encoding. Source pixels are supplied by the host's selected region. */
 export class CaptureRecorder {
   private readonly gif: GifWorker | null;
   private inFlight: Promise<void> | null = null;

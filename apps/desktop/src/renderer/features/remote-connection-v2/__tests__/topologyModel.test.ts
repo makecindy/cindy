@@ -1,11 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 远程连接 V2 拓扑的纯状态推导(jsdom 只为最后一组 localStorage 用例)。
- * 规则依据:docs/product-rules/agent-net.md「界面」+ 本页裁决;设备状态五档与分组 / 分边 / 折叠规则是用户
- * 在设计稿上确认的,改坏了拓扑就画错;组内按名字排、消息流向只认真实收发是 2026-11-06 用户反馈后的规则。
- * 覆盖缺口:新模块,此前无覆盖。最小失败输入:见各用例。
- * tier:unit。实测耗时:纯函数,<1s。
- */
 
 import { describe, expect, it, vi } from 'vitest';
 
@@ -47,7 +40,6 @@ function device(partial: Partial<DeviceLinkDeviceView> & { deviceId: string }): 
   };
 }
 
-/** 一条链路;sent / received 是「多少毫秒前有业务消息」,不传就是从没收发过。 */
 function link(
   deviceId: string,
   path: 'direct' | 'relay',
@@ -68,8 +60,6 @@ const base = {
   showOffline: false,
 };
 
-// App routing: platform-only nodes incorrectly painted Friend as control-off.
-// Unit, real topology builder: one online Mac, no remote control and no link.
 it.each([undefined, 'cindy', 'cindy-friend', 'other-app'])('classifies app=%s without assigning Cindy-only attention to other Apps', app => {
   const model = buildTopology({ ...base, devices: [device({ deviceId: 'peer', app, remoteControlEnabled: false })], links: [] });
   const peer = model.nodes[0];
@@ -94,7 +84,6 @@ describe('buildTopology:状态五档', () => {
       links: [
         link('a', 'direct', 3),
         link('b', 'relay', 40),
-        // 还没就绪的链路不算建链
         link('c', 'direct', 5, false),
       ],
       unresponsive: ['f'],
@@ -124,8 +113,25 @@ describe('buildTopology:状态五档', () => {
     expect(model.byId.get('pc')?.attention).toBe('unresponsive');
   });
 
-  // 2026-11-18 MagicLizi: the previous cases always needed an open control link for a path.
-  // Unit regression via buildTopology: one online peer, a confirmed Agent-Net path, no business link.
+  it('将 Agent-Net 身份校验未通过的在线设备归入要处理，优先级高于无响应与正常连接', () => {
+    const model = buildTopology({
+      ...base,
+      devices: [
+        device({ deviceId: 'mac', busy: true }),
+        device({ deviceId: 'off', online: false }),
+      ],
+      links: [link('mac', 'relay', 30)],
+      unresponsive: ['mac'],
+      untrustedTransport: ['mac', 'off'],
+    });
+    const mac = model.byId.get('mac')!;
+    expect(mac.status).toBe('attention');
+    expect(mac.attention).toBe('identity-untrusted');
+    expect(pathLabel(mac, 'Cindy', (key) => key)).toBe('settings.remoteControl.v2.attention.identityUntrusted');
+    expect(model.byId.get('off')?.status).toBe('offline');
+    expect(model.byId.get('off')?.attention).toBeNull();
+  });
+
   it('shows the Agent-Net path before opening a control link or refreshing the directory', () => {
     const input = { ...base, devices: [device({ deviceId: 'pc' })], links: [] };
     const connecting = buildTopology({ ...input, agentNetRoutes: [{ deviceId: 'pc', path: 'connecting', rttMs: null }] });
@@ -155,11 +161,6 @@ describe('buildTopology:状态五档', () => {
     expect(remoteSwitchAvailability(model.nodes[0])).toEqual({ visible: true, block: null });
   });
 
-  // 2026-11-19 用户要求：每台电脑之间的链接也显示实际底层传输协议（UDP / WS / WebRTC）。
-  // 经中转的设备线写对方上报的传输方式（peerRelayVia）。旧节点没有上报时仅显示往返。
-  // 生产入口:buildTopology → TopologyNode.transport。覆盖缺口:此前只给中转站写 transport,对端节点没有传输协议字段。
-  // 最小失败输入:本机 WS、对方说 UDP 的经中转 Agent-Net 链路(旧逻辑得 websocket);另混合 Agent-Net 直连、Device Link
-  // 直连/经中转(主连接为 Agent-Net UDP 时旧版中转仍须是 WS)及未建链/离线。tier: unit。
   it('按实际链路协议与路径推导对端底层传输协议,不猜测未知状态', () => {
     const devices = [
       device({ deviceId: 'an-direct' }),
@@ -183,7 +184,6 @@ describe('buildTopology:状态五档', () => {
       { deviceId: 'an-route-direct', path: 'direct' as const, rttMs: 4 },
       { deviceId: 'connecting', path: 'connecting' as const, rttMs: null },
     ];
-    // 本机到中转走 WS，对方到中转走 UDP。
     const peerUdp = buildTopology({ ...base, devices, links, agentNetRoutes: routes('udp'), relayProtocol: 'agent-net', relayTransport: 'websocket' });
     expect(Object.fromEntries(peerUdp.nodes.map((n) => [n.id, n.transport]))).toEqual({
       'an-direct': 'udp',
@@ -197,18 +197,15 @@ describe('buildTopology:状态五档', () => {
     });
     expect(peerUdp.relay.transport).toBe('websocket');
 
-    // 反过来，本机 UDP、对方 WS。
     const peerWs = buildTopology({ ...base, devices, links, agentNetRoutes: routes('websocket'), relayProtocol: 'agent-net', relayTransport: 'udp' });
     expect(peerWs.byId.get('an-relay')?.transport).toBe('websocket');
     expect(peerWs.relay.transport).toBe('udp');
 
-    // 对方是旧版、没说：不拿本机那段冒充。
     const peerSilent = buildTopology({ ...base, devices, links, agentNetRoutes: routes(), relayProtocol: 'agent-net', relayTransport: 'udp' });
     expect(peerSilent.byId.get('an-relay')?.transport).toBeNull();
     expect(peerSilent.byId.get('dl-relay')?.transport).toBe('websocket');
   });
 
-  // 用户反馈(2026-11-06):按延迟排,延迟一刷新图块就换位置。组内只按名字排(数字按数值)。
   it('组内只按名字排,往返变化不改顺序', () => {
     const devices = [
       device({ deviceId: 'z', name: 'Zed' }),
@@ -241,7 +238,6 @@ describe('buildTopology:分组、分边、折叠、拆分', () => {
     expect(offline?.ids).toEqual(['o1', 'o2']);
     const shown = buildTopology({ ...base, devices, links: [], showOffline: true });
     expect(shown.groups.find((g) => g.key === 'offline')?.rows).toEqual(['o1', 'o2']);
-    // 只有一台离线不折
     const one = buildTopology({ ...base, devices: devices.slice(0, 2), links: [] });
     expect(one.groups.find((g) => g.key === 'offline')?.rows).toEqual(['o1']);
   });
@@ -278,7 +274,6 @@ describe('layoutTopology / groupLines', () => {
     const relayLayout = layout.groups.find((g) => g.id === 'relay')!;
     expect(relayLayout.relay).not.toBeNull();
     const lines = groupLines(layout, relayGroup);
-    // 线从圆盘外的细环出发
     expect(lines.toRelay?.d.startsWith(`M ${460 + relayGroup.side * layout.m.ring} `)).toBe(true);
     expect(lines.rows.map((r) => r.id)).toEqual(['b', 'c']);
     const direct = groupLines(layout, model.groups.find((g) => g.key === 'direct')!);
@@ -293,9 +288,6 @@ describe('layoutTopology / groupLines', () => {
     expect(narrow.bend).toBe(Math.round(wide.bend * 0.6));
   });
 
-  // 2026-11-27 用户要求：本机到中转那段的走法写在「这台电脑 → 中转站」的线上。原来那段线只有约 44px,77px 的
-  // 「UDP · 199 ms」压到细环和中转点上。生产入口:layoutTopology 的 trunkLabelW → trunkLabel 与挪过的中转点、设备列。
-  // 最小失败输入:设置页常见宽度 902、有经中转组、标签 77px;窄到 720 时设备名放不下，必须退回中转点上方且布局不动。tier: unit。
   it('这台电脑到中转站那段线放得下标签时挪开中转点，放不下或没有中转组时布局不变', () => {
     const model = buildTopology({
       ...base,
@@ -308,9 +300,7 @@ describe('layoutTopology / groupLines', () => {
     expect(plain.trunkLabel).toBe(false);
     expect(pushed.trunkLabel).toBe(true);
     const { m } = pushed;
-    // 细环边到中转点边之间放得下标签，两头还各露一点线。
     expect(m.relay - (m.relayR + 3) - m.ring).toBeGreaterThanOrEqual(trunkLabelW + 16);
-    // 设备列跟着往外挪，名字那一列仍留够 100px;扇出的线最多让出 15px。
     expect(902 / 2 - (m.tile + m.half + 12) - 8).toBeGreaterThanOrEqual(100);
     expect((m.tile - m.relay) - (plain.m.tile - plain.m.relay)).toBeGreaterThanOrEqual(-15);
 
@@ -323,7 +313,6 @@ describe('layoutTopology / groupLines', () => {
   });
 });
 
-// 用户要求(2026-11-06):正在操作某台机器时线上要有消息在走;只认真实业务收发,闲着的线静止。
 describe('消息流向', () => {
   it('窗口内发出 / 收到分别是 out / in,都有是 both,窗口外或从没收发为 null', () => {
     expect(flowOf({ sentAgoMs: 0, receivedAgoMs: null })).toBe('out');
@@ -336,7 +325,6 @@ describe('消息流向', () => {
     expect(mergeFlows([])).toBeNull();
   });
 
-  // 用户反馈(2026-11-07):一问一答时行字在「发送中 / 收发中」之间来回跳,晃眼。
   it('行字的流向:另一个方向在 LABEL_HOLD_MS 内有过就写收发中;线的流向不变', () => {
     expect(flowTextOf({ sentAgoMs: 100, receivedAgoMs: 9_000 })).toBe('both');
     expect(flowOf({ sentAgoMs: 100, receivedAgoMs: 9_000 })).toBe('out');
@@ -361,9 +349,7 @@ describe('消息流向', () => {
         link('a', 'direct', 1, true, 100, null),
         link('b', 'relay', 50, true, null, 100),
         link('c', 'relay', 50, true, 100, null),
-        // 要处理的设备即使有收发也不画流动
         link('d', 'direct', 1, true, 100, 100),
-        // 没就绪的链路不算
         link('e', 'direct', 1, false, 100, 100),
       ],
     });
@@ -394,7 +380,6 @@ describe('消息流向', () => {
       ['relay', ['relay-pc'], undefined],
       ['relay#webrtc', ['turn-web'], false],
     ]);
-    // Relay trunk flow only reflects peers actually using the configured Cindy relay.
     expect(model.relay.flow).toBe('in');
     const layout = layoutTopology(model.groups, 920, false);
     const turnGroup = model.groups.find((g) => g.id === 'relay#webrtc')!;
@@ -405,7 +390,6 @@ describe('消息流向', () => {
 
 });
 
-// 用户裁决(2026-11-07):有消息时绿线变成朝消息方向流动的虚线,不用光点。
 describe('消息流动:流动的虚线', () => {
   it('按弧长等距取样,首尾就是线的两端', () => {
     const model = buildTopology({ ...base, devices: [device({ deviceId: 'a' })], links: [link('a', 'direct', 1)] });
@@ -419,7 +403,6 @@ describe('消息流动:流动的虚线', () => {
     expect(Math.max(...gaps) - Math.min(...gaps)).toBeLessThan(1);
   });
 
-  // 截图里发现:水平朝左的线角度在 ±180° 间跳,按角度插值会绕远路。
   it('角度连续:朝左的水平线相邻两点不跳 180°', () => {
     const left = samplePath({ a: { x: 300, y: 50 }, c1: { x: 250, y: 50 }, c2: { x: 250, y: 50.0000001 }, k: { x: 200, y: 50 }, b: { x: 100, y: 50 } });
     const jumps = left.points.slice(1).map((p, i) => Math.abs(p.angle - left.points[i]!.angle));
@@ -483,7 +466,6 @@ describe('appendPresenceEvent', () => {
 });
 
 describe('useRemoteConnectionV2 持久化', () => {
-  // Main now owns the setting: a rejected change must not flip the displayed value, and late replies cannot undo a newer choice.
   it('waits for the host commit, preserves the old value on failure and ignores a stale toggle reply', async () => {
     const previous = Object.getOwnPropertyDescriptor(window, 'electronAPI');
     const replies: Array<(value: unknown) => void> = [];

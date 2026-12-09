@@ -3,11 +3,12 @@ import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueu
 import { isRestorableQueuedMessage } from '../localDb/agentInputQueueSnapshots.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 
+export const USAGE_LIMIT_WAITS_FILENAME = 'usage-limit-waits.json';
+
 export interface UsageLimitRecoverySnapshot {
   kind: 'active-turn' | 'queue-head';
   item: AgentInputQueuedMessage;
   error: string;
-  /** Stored members behind a failed batch head; older readers ignore this optional field. */
   batch?: { source: string; followers: AgentInputQueuedMessage[] };
 }
 
@@ -30,7 +31,6 @@ export interface SavedUsageLimitWait extends UsageLimitRecoverySnapshot {
   route: string;
 }
 
-/** Reuse the owner-scoped atomic file store, including its cross-process lock. */
 export function createUsageLimitRecoveryStore(options: {
   filePath(): string;
   scopeKey(): string;
@@ -74,6 +74,10 @@ export function createUsageLimitRecoveryStore(options: {
     async flush() { await Promise.all([...writes]); },
     readAll() { file.invalidateIfChanged(); return Object.values(file.read().waits); },
     readAllStrict() { return Object.values(file.readStrict().waits); },
+    blocksStartupQueueResume(sessionId: string): boolean {
+      file.invalidateIfChanged();
+      return file.isUnreadable() || Object.hasOwn(file.read().waits, sessionId);
+    },
     async save(value: SavedUsageLimitWait, isCurrent = () => true): Promise<boolean> {
       let saved = false;
       await track(file.updateAtomic(current => {
@@ -87,7 +91,6 @@ export function createUsageLimitRecoveryStore(options: {
       }));
       return saved;
     },
-    /** Delete before dispatch: a second instance or restart cannot replay a claimed turn. */
     async take(sessionId: string, id: string): Promise<boolean> {
       let taken = false;
       await track(file.updateAtomic(current => {

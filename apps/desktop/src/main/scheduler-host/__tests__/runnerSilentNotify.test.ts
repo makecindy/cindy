@@ -117,7 +117,6 @@ function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
     recurring: true,
     manual: false,
     agentKind: 'codex',
-    // 留空模型要靠默认解析(本 harness 未接),这里显式给模型。
     model: 'gpt-6-astra',
     workspaceKind: 'project',
     workingDir: '/repo/project',
@@ -173,7 +172,6 @@ function createRunnerHarness(
   return { runner, notifier, maker, isRunSilenced, isRunAbandoned };
 }
 
-/** send 接受 + onAccepted 落库,emit done 后 fire 才会 resolve */
 function acceptingSend(): SendImpl {
   return async (_message, opts) => {
     await opts?.onAccepted?.();
@@ -239,7 +237,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     expect(mocks.createMessage.mock.calls[0][1].content).toBe('check the PR status');
   });
 
-  // Independent routines must retain the same inspectable transcript as ordinary tasks.
   it.each([true, false].flatMap(silenced => ['ordinary', 'routine'].map(kind => ({ silenced, kind }))))(
     'keeps $kind events visible without duplicating the final report (silenced=$silenced)',
     async ({ silenced, kind }) => {
@@ -291,8 +288,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
       const pending = runner.fire(baseSchedule({ silentWhenIdle: true }), createFireContext());
       await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
       h.emit({ type: 'text', source: 'codex', data: { text: 'Checking the PR.', isFinal: true, isFullText: true, phase: 'commentary' } });
-      // Codex emits the empty final item, then done falls back to its last
-      // nonempty assistant item. That commentary already belongs to the transcript.
       h.emit({ type: 'text', source: 'codex', data: { text: emptyFinal, isFinal: true, isFullText: true, phase: 'final_answer' } });
       h.emit({ type: 'done', data: { result: 'Checking the PR.' } });
       await expect(pending).resolves.toMatchObject({ resultText: 'Checking the PR.' });
@@ -318,9 +313,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     expect(JSON.stringify(notifier.notify.mock.calls)).not.toContain('Retracted partial');
   });
 
-  // #5277: the empty-final rule must be shape independent. An empty
-  // authoritative final only retracts an unsealed streamed partial; a sealed
-  // full-text item already lives in the transcript and is never replayed.
   const commentary = { text: 'Checking the PR.', isFinal: true, isFullText: true, phase: 'commentary' };
   const assistantRows = () =>
     mocks.createMessage.mock.calls.filter(([, body]) => body.role === 'assistant');
@@ -354,8 +346,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
   });
 
   it('does not replay commentary when an empty commentary precedes the empty final answer (#5277 real-device shape)', async () => {
-    // Real rollout: 「我先看一下。」→ `<|eos|>` → `:codex-file-citation{}`; the last two
-    // are cleaned to empty text and done falls back to the first item.
     const h = createSessionHarness(acceptingSend());
     const { runner } = createRunnerHarness(h.session, { silenced: true });
     const pending = runner.fire(baseSchedule({ silentWhenIdle: true }), createFireContext());
@@ -383,9 +373,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
   });
 
   it('keeps a Claude Code fallback tail in the same message after a block final (#5282 review)', async () => {
-    // claude-code emits each text block as isFinal without isFullText, then
-    // handleResult pushes the UI-missed tail as a delta of the same message and
-    // done carries the whole assistant text. The tail must extend the block.
     const h = createSessionHarness(acceptingSend());
     const { runner } = createRunnerHarness(h.session, { silenced: true });
     const pending = runner.fire(baseSchedule({ silentWhenIdle: true }), createFireContext());
@@ -518,7 +505,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     const ctx = createFireContext();
     const h = createSessionHarness(async (_message, opts) => {
       await opts?.onAccepted?.();
-      // ABORT_SESSION stops Session.send without aborting the scheduler signal.
       await h.session.abort();
       return { accepted: false, reason: 'cancelled-before-dispatch' };
     });
@@ -600,7 +586,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
       h.emit({ type: 'done', data: { result: 'Owner reply' } });
       await promise;
       const repairs = mocks.createMessage.mock.calls.filter(([, body]) => body.role === 'assistant');
-      // The normal text pipeline persists streamed replies; only a done-only reply needs repair.
       expect(repairs).toHaveLength(terminalOnly ? 1 : 0);
       if (terminalOnly) expect(repairs[0][1].content).toBe('Owner reply');
       expect(notifier.notify).toHaveBeenCalledTimes(silenced ? 0 : 1);
@@ -745,8 +730,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
       ),
     );
 
-    // A's turn is done, but its fire is still finalizing notification work.
-    // B is accepted on the same session before A's finally runs.
     const fireB = runner.fire(baseSchedule({ id: 'schedule-b' }), createFireContext('run-b'));
     await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalledTimes(2));
     h.emit({ type: 'done', data: {} });
@@ -804,8 +787,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
       }),
     );
 
-    // B already mutated the shared option but its async bind has not settled.
-    // A's late finally must see B's owner generation and leave the value alone.
     expect(h.vendorOptions[SCHEDULER_RUN_ID_VENDOR_OPTION]).toBe('run-b');
     resolveNotifyA();
     await fireA;
@@ -932,9 +913,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
   });
 
   it('已被卡死守卫强制收口的 run:success 迟到 settle 不重复通知', async () => {
-    // 引擎强制收口时已按任务配置投过失败通知。常见顺序是"引擎先投、runner 几分钟后才
-    // settle",runner 若照常走 finalizeRun,用户会为同一轮收到两条
-    // (review #944 第十四轮 P1)。
     const h = createSessionHarness(acceptingSend());
     const { runner, notifier, isRunAbandoned } = createRunnerHarness(h.session, {
       silenced: false,
@@ -963,10 +941,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
   });
 
   it('通知权在投递开始之前就已认领(不是投递完才认领)', async () => {
-    // abandoned 预检只在进入 notify 之前有效。notifier.notify 是 await,期间强制收口完全
-    // 可能把这一轮标成 abandoned,并因为 runnerNotifiedFailure 还是 false 而并发投出第二
-    // 条通知。认领必须早于投递,引擎的 needsForcedFailureNotification 才看得见
-    // (review #944 第十五轮 P1)。
     const h = createSessionHarness(acceptingSend());
     const { runner, notifier } = createRunnerHarness(h.session, { silenced: false });
     const notified: string[] = [];
@@ -974,7 +948,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     (ctx as { onRunnerNotified?: (k: string) => void }).onRunnerNotified = (k) => {
       notified.push(k);
     };
-    // 投递卡住:此刻若还没认领,就存在竞态窗口
     let releaseNotify!: () => void;
     notifier.notify.mockImplementationOnce(
       () =>
@@ -987,7 +960,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
     h.emit({ type: 'done', data: {} });
 
-    // 投递仍挂着,但认领已经发生
     await vi.waitFor(() => expect(notifier.notify).toHaveBeenCalled());
     expect(notified).toEqual(['success']);
 
@@ -997,9 +969,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
   });
 
   it('守卫 abort 之后才拿到成功结果:压住这条自相矛盾的成功通知', async () => {
-    // 守卫 abort 已经发出、强制释放的宽限还没到点时,runner 可能恰好拿到成功结果。此刻
-    // abandoned 仍是 false,旧实现照常投一条"成功";紧接着引擎看到 stallAbortedAt,把这一轮
-    // 记成 failed 并补投一条"失败" —— 同一轮两条互相矛盾的通知(review #944 第十八轮 P1)。
     const h = createSessionHarness(acceptingSend());
     const { runner, notifier } = createRunnerHarness(h.session, { silenced: false });
     const controller = new AbortController();
@@ -1008,19 +977,14 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
 
     const firePromise = runner.fire(baseSchedule(), ctx);
     await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
-    controller.abort(); // 卡死守卫开火
-    h.emit({ type: 'done', data: {} }); // 但这一轮其实跑完了
+    controller.abort();
+    h.emit({ type: 'done', data: {} });
     await firePromise;
 
     expect(notifier.notify).not.toHaveBeenCalled();
   });
 
   it('守卫 abort 之后拿到失败结果:失败通知照发(异常必须可见)', async () => {
-    // 压 success 不能顺手把失败也压掉。引擎那边有 needsForcedFailureNotification 兜着
-    // 去重(runner 认领过 'failure' 就不再补投),所以这条照发不会变成双份。
-    // 注:send 自己抛错时若 signal 已 abort,runner 更早就直接 rethrow、压根不到
-    // finalizeRun(第五轮已确立的语义,由引擎补发)。能带着 runError 走到 finalizeRun 的
-    // 是"turn 已受理、之后收到终态 error"这条路,所以这里这么构造。
     const h = createSessionHarness(acceptingSend());
     const { runner, notifier } = createRunnerHarness(h.session, { silenced: false });
     const controller = new AbortController();
@@ -1048,9 +1012,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     expect(notifier.notify).toHaveBeenCalledTimes(1);
   });
 
-  // 回归: 静默调度(无论是 silentWhenIdle=true 还是 silentWhenIdle=false 但轮内调用
-  // schedule_silence_current_run)在静默完成时都不应调用 touchUserSendInDb, 避免把任务顶到
-  // 收件箱/侧栏最前并误解除「稍后处理」; 仅当本轮确认非静默(正常提醒 / schedule_notify_current_run / 失败)时才在收尾写入。
   it.each([
     { name: 'silentWhenIdle=true silenced success skips touchUserSendInDb', silentWhenIdle: true, silenced: true, outcome: 'done' as const, expectTouch: false },
     { name: 'silentWhenIdle=false mid-turn silenced success skips touchUserSendInDb', silentWhenIdle: false, silenced: true, outcome: 'done' as const, expectTouch: false },
@@ -1062,7 +1023,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
     const { runner } = createRunnerHarness(h.session, { silenced });
     const firePromise = runner.fire(baseSchedule({ silentWhenIdle }), createFireContext());
     await vi.waitFor(() => expect(mocks.createMessage).toHaveBeenCalled());
-    // Dispatch must never speculatively bump userSendAt / lastActivityAt before silence is settled.
     expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
 
     if (outcome === 'done') {
@@ -1123,10 +1083,6 @@ describe('MakerScheduleRunner silent-run notification skip', () => {
   });
 });
 
-// 回归: 派发前模型/路由准入失败（如 acquirePendingAgentSwitch / checkModelRoute /
-// resolveModelSelection / admitPluginEngine 拒绝）在进入 finalizeRun 前即中止；
-// 外层调度引擎普通失败路径不发通知，runner 必须经 notifyFailureSilent 补发一次失败通知，
-// 且在已取消或账号切换时保持静默。
 describe('MakerScheduleRunner pre-dispatch model/route refusal notification', () => {
   beforeEach(() => {
     mocks.ownerCurrent.mockReturnValue(true);
@@ -1188,7 +1144,6 @@ describe('MakerScheduleRunner pre-dispatch model/route refusal notification', ()
   it('carries confirmed existing sessionId on bound route failures and omits it when missing or rebound', async () => {
     const h = createSessionHarness(acceptingSend());
 
-    // 1. Confirmed bound heartbeat failing at checkModelRoute (post-snapshot) carries sessionId.
     const { runner: boundRunner, notifier: boundNotifier, maker: boundMaker } = createRunnerHarness(h.session, {
       silenced: true,
       deps: {
@@ -1209,7 +1164,6 @@ describe('MakerScheduleRunner pre-dispatch model/route refusal notification', ()
       status: 'failed',
     });
 
-    // 2. Bound bot routine failing at acquirePendingAgentSwitch resolves its active sessionId lazily.
     const { runner: botRunner, notifier: botNotifier } = createRunnerHarness(h.session, {
       silenced: true,
       deps: {
@@ -1227,7 +1181,6 @@ describe('MakerScheduleRunner pre-dispatch model/route refusal notification', ()
       status: 'failed',
     });
 
-    // 3. Missing target row must not stamp a nonexistent sessionId into fauxRun.
     mocks.getSessionRowSnapshot.mockResolvedValueOnce(null);
     const { runner: missingRunner, notifier: missingNotifier } = createRunnerHarness(h.session, {
       silenced: true,
@@ -1243,7 +1196,6 @@ describe('MakerScheduleRunner pre-dispatch model/route refusal notification', ()
     expect(missingNotifier.notify).toHaveBeenCalledTimes(1);
     expect(missingNotifier.notify.mock.calls[0][1].sessionId).toBeUndefined();
 
-    // 4. Persistent session auto-rebound off a deleted target must not stamp old or uncreated sessionId.
     mocks.getSessionRowSnapshot.mockResolvedValueOnce({ status: 'deleted' }).mockResolvedValueOnce({ status: 'deleted' });
     const { runner: rebindRunner, notifier: rebindNotifier } = createRunnerHarness(h.session, {
       silenced: true,

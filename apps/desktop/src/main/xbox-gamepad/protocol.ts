@@ -27,11 +27,6 @@ export type XboxGamepadHostMessage =
       triggers: XboxGamepadTriggers;
     }
   | { kind: 'log'; level: 'debug' | 'info' | 'warn' | 'error'; message: string }
-  /**
-   * Synthesized by the host when the helper cannot be built or spawned. It is
-   * deliberately absent from isXboxGamepadHostMessage: only main may report it,
-   * never a line off the helper's stdout.
-   */
   | { kind: 'host-error'; message: string };
 
 export function isXboxGamepadHostMessage(value: unknown): value is XboxGamepadHostMessage {

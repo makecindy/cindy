@@ -1,29 +1,6 @@
-/**
- * workGroupRunningSubagent.test.ts
- * ---------------------------------------------------------------------------
- * 回归:仍在运行(未到终态)的子 Agent 卡片,不能被折进「已工作 Xs」工作组。
- *
- * 背景(复现截图):父 Agent 走 deep-research skill 把一个子 Agent 派到后台去跑,
- * 父 turn 却已经产出最终正文(「已在后台启动…用 /workflows 看进度」)。turn 一旦
- * "已回答",work-group pass 就把工作过程折成一行「已工作 15s」;可组里那张子 Agent
- * 卡此刻还是"运行中"、已经跑了 1m 1s —— 组号称 15s 却装着一个没完成、跑得更久的
- * 任务,既谎报终态又自相矛盾。修复后:运行中的子 Agent 保持平铺可见,跑完
- * (completed/failed/stopped)再按原行为折进工作组归档。
- *
- * 覆盖三条分组路径:
- *   A. 已回答 turn(groupAnsweredTurnItems)+ 后台运行中子 Agent → 平铺
- *   B. 已回答 turn + 子 Agent 已 completed → 折进工作组(不回归历史归档行为)
- *   C. 流式尾 turn(groupLegacyWorkRuns, isSessionStreaming=true)中部的运行中
- *      子 Agent → 平铺,不被 shouldCollapse 卷入
- *
- * Node 环境(buildRenderItems / groupWorkRuns 都是纯函数)。
- */
-
 import { describe, it, expect } from 'vitest';
 import { buildRenderItems, groupWorkRuns } from '../components/chat/MessageStream';
 import type { AgentTaskUpdate, ChatMessage } from '@/lib/makerChatStore';
-
-// ── 工厂 ───────────────────────────────────────────────────────────────────
 
 const mkUser = (id: string, content = '深度调研下 Higgsfield AI'): ChatMessage => ({
   clientId: id,
@@ -64,7 +41,6 @@ const mkResult = (id: string, toolUseId: string, content = 'ok'): ChatMessage =>
   toolUseId,
 });
 
-/** 一个 Task(子 Agent)工具调用。toolUseId = `tu-${id}`,taskUpdates 按它索引。 */
 const mkTask = (id: string, title = 'Search:竞品对比与市场定位'): ChatMessage => ({
   clientId: id,
   role: 'tool_use',
@@ -83,18 +59,14 @@ const mkUpdate = (taskId: string, status: AgentTaskUpdate['status']): AgentTaskU
   updatedAt: '2026-07-01T00:01:01.000Z',
 });
 
-// ── 断言小工具 ───────────────────────────────────────────────────────────────
-
 type RenderItems = ReturnType<typeof groupWorkRuns>;
 
-/** 顶层平铺的 agent_task(clientId 命中)。 */
 function findFlatAgentTask(items: RenderItems, clientId: string) {
   return items.find(
     (it) => it.type === 'agent_task' && it.toolCall?.clientId === clientId,
   );
 }
 
-/** 是否有任一层 work_group 的 children 里含该子 Agent。 */
 function isFoldedIntoWorkGroup(items: RenderItems, clientId: string): boolean {
   const containsAgentTask = (item: RenderItems[number]): boolean => {
     if (item.type === 'agent_task') return item.toolCall?.clientId === clientId;
@@ -109,10 +81,6 @@ function workGroups(items: RenderItems) {
   return items.filter((it) => it.type === 'work_group');
 }
 
-// 已回答 turn 的现实序列(镜像截图结构):
-//   thinking → text → tool → thinking → text → tool → 子Agent → thinking → 最终正文
-// 最后一段 thinking 在子 Agent 之后 → 子 Agent 之前的中间正文会被折叠,
-// 正好把子 Agent 卷进「已工作」——这是修复要拦住的点。
 function answeredTurnMessages(): ChatMessage[] {
   return [
     mkUser('u1'),
@@ -130,8 +98,6 @@ function answeredTurnMessages(): ChatMessage[] {
   ];
 }
 
-// ── Scenario A:后台运行中的子 Agent 不被折进「已工作 Xs」 ──────────────────────
-
 describe('运行中子 Agent — 已回答 turn(groupAnsweredTurnItems)', () => {
   it('A. status=running 的子 Agent 平铺可见,不进任何 work_group', () => {
     const messages = answeredTurnMessages();
@@ -141,11 +107,8 @@ describe('运行中子 Agent — 已回答 turn(groupAnsweredTurnItems)', () => 
 
     const items = groupWorkRuns(buildRenderItems(messages, taskUpdates).items, false);
 
-    // 平铺可见
     expect(findFlatAgentTask(items, 'task1')).toBeDefined();
-    // 不被任何工作组收纳
     expect(isFoldedIntoWorkGroup(items, 'task1')).toBe(false);
-    // 子 Agent 之前的工作过程仍正常折成工作组(修复不是"整 turn 不折")
     expect(workGroups(items).length).toBeGreaterThan(0);
   });
 
@@ -161,8 +124,6 @@ describe('运行中子 Agent — 已回答 turn(groupAnsweredTurnItems)', () => 
     expect(isFoldedIntoWorkGroup(items, 'task1')).toBe(true);
   });
 });
-
-// ── Scenario C:流式尾 turn 的 legacy 折叠路径 ───────────────────────────────
 
 describe('后台任务自动续跑 — 只有最后一次 seal 是收尾正文', () => {
   const formalSummary = [
@@ -199,9 +160,6 @@ describe('后台任务自动续跑 — 只有最后一次 seal 是收尾正文',
     )).toBe(false);
   });
 
-  // 原始形状(2026-09-27):主对话开 4 个后台子 Agent,每回来一个就被唤醒核对一次、
-  // 各盖一次 seal。中间几句「还在等 / 核实了」曾各自当成最终答复留在外面,把工作过程
-  // 切成 5 段「已工作」。
   it('后台唤醒产生的中间短句 seal 折进同一个「已工作」,只留最后的总结', () => {
     const messages: ChatMessage[] = [
       mkUser('u1', '对比安卓和 iOS 的交互差异'),
@@ -320,7 +278,6 @@ describe('后台任务自动续跑 — 只有最后一次 seal 是收尾正文',
     const topLevelMessages = items
       .filter((item) => item.type === 'message')
       .map((item) => item.message.clientId);
-    // 没有 seal 时会回退成保留最后一条正文(trailing-progress)。
     expect(topLevelMessages).toEqual(['u1', 'cost-summary']);
   });
 
@@ -341,11 +298,8 @@ describe('后台任务自动续跑 — 只有最后一次 seal 是收尾正文',
   });
 });
 
-// ── Scenario C:流式尾 turn 的 legacy 折叠路径 ───────────────────────────────
-
 describe('运行中子 Agent — 流式尾 turn(groupLegacyWorkRuns)', () => {
   it('C. 中部的 running 子 Agent 平铺,不被 shouldCollapse 卷入', () => {
-    // 尾部有普通正文(lastTextIdx 在末尾),中部的运行中子 Agent 在没修复前会被折。
     const messages: ChatMessage[] = [
       mkUser('u1'),
       mkThinking('th1'),

@@ -11,7 +11,6 @@ const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
 
 const actions = vi.hoisted(() => ({ textRenders: 0, open: vi.fn(async (_url: string) => undefined), copy: vi.fn(async (_text: string) => undefined) }));
 
-// 把 style 展平进 data-style,断言每个 Text 实际叠了哪些样式。
 vi.mock('react-native', async () => {
   const React = await import('react');
   const flat = (style: unknown): Record<string, unknown> =>
@@ -55,7 +54,6 @@ vi.mock('react-native-svg', () => Object.fromEntries(['default', 'Path', 'Rect',
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'group-rich-test' } }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-// Keep native media/WebViews out of jsdom; use real controls and the production protocol.
 vi.mock('@/session/MessageRenderer', async () => {
   const { RichAnswer } = await import('@/session/RichAnswer');
   const { splitRichAnswer } = await import('@cindy/maker-shared/rich-answer');
@@ -101,15 +99,12 @@ beforeEach(() => {
   root = createRoot(node);
 });
 
-// #14110: exercise the peer's selectable Markdown body, including a longer blank-line gap.
 it('preserves the authored line spacing in a human group message', async () => {
   const content = '一、甲\n二、乙\n\n三、丙\n\n\n**四、丁**';
   await act(async () => root.render(createElement(BotGroupMarkdownText, { content, authorKind: 'user' })));
   expect(node.textContent).toBe(content.replaceAll('**', ''));
 });
 
-// Unit / A04：补齐完整群正文的链接覆盖；HTTP(S) 可打开，本机及任务链接保持不可操作。
-// 裸链接显示两端共用的短标签（externalLinkLabel），点开仍是完整地址；作者写的文字不变。
 it('opens HTTP(S) links in rich group bodies while local and task links stay inert', async () => {
   await act(async () => root.render(createElement(BotGroupMarkdownText, {
     richContent: true,
@@ -129,7 +124,6 @@ it('opens HTTP(S) links in rich group bodies while local and task links stay ine
   expect(actions.open).toHaveBeenCalledTimes(2);
 });
 
-// Unit：裸 GitHub 链接显示与桌面胶囊同一短写法，并带会话链接 chip 的底色；点开仍是完整地址。
 it('shows bare GitHub links as chip-filled short references in rich group bodies', async () => {
   await act(async () => root.render(createElement(BotGroupMarkdownText, {
     richContent: true,
@@ -142,7 +136,6 @@ it('shows bare GitHub links as chip-filled short references in rich group bodies
   expect(actions.open.mock.calls.map(call => call[0])).toEqual(['https://github.com/makecindy/cindy/pull/13638']);
 });
 
-// Unit / A04：复制不含围栏、图表传递原文、公式挂载现有 WebView；原生宿主用 fake 替代。
 it('reuses code coloring and block copy, diagram opening and formula rendering in complete group bodies', async () => {
   const openDiagram = vi.fn();
   const code = 'const answer = 42;';
@@ -177,8 +170,6 @@ it('keeps group image selection free of link, code-copy and diagram actions', as
   expect(styleOf('const').color).toBe(palettes.light.syntaxKeyword);
 });
 
-// #6713: real group body previously flattened tables into one Text. DOM hosts do not
-// measure RN layout; verify the rendered row/cell geometry here, then test native scrolling in Simulator.
 it('keeps table columns aligned across short, long and empty cells, with horizontal overflow', async () => {
   await act(async () => root.render(createElement(BotGroupMarkdownText, {
     content: '| 项目 | 说明 | 状态 |\n| --- | --- | --- |\n| A | **很长的说明内容需要在所属单元格内换行，不能串到下一列** | 完成 |\n| B | | 进行中 |',
@@ -197,9 +188,6 @@ it('keeps table columns aligned across short, long and empty cells, with horizon
   expect(node.textContent).not.toContain(' | ');
 });
 
-// Batfree feedback / unit: the group renderer owns a separate table path. Copy
-// its complete 2-column grid, and keep share/read-only rendering action-free;
-// existing group tests only exercise code-block copy and individual cell text.
 it.each(['markdown', 'rich-answer'])('copies an entire %s group table and hides the action in noninteractive bodies', async kind => {
   const table = '| A | B |\n| --- | --- |\n| **1** | 2 |\n| 3 | |';
   const content = kind === 'markdown' ? table : '```cindy-ui\n' + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'm', kind: 'markdown', props: { text: table } }) + '\n```';
@@ -221,8 +209,6 @@ it('expands a short table to the measured message width without changing code bl
   expect(styleOf('a | b').fontFamily).toBe('Menlo');
 });
 
-// Full group table: two long URL tokens would overflow the viewport if width
-// were measured from the source instead of the rendered GitHub references.
 it('fits a group table to the visible link labels, including in image selection', async () => {
   const repo = 'https://github.com/a/b';
   const url = `${repo}/blob/main/${'folder/'.repeat(12)}`;
@@ -243,7 +229,6 @@ afterEach(() => {
 });
 
 const styleOf = (text: string): Record<string, unknown> => {
-  // 取最内层的匹配(强调外层 Text 与内层代码 Text 文本相同)。
   const span = [...node.querySelectorAll('span')].filter((el) => el.textContent === text).at(-1);
   expect(span, `未找到文本 ${text}`).toBeDefined();
   return JSON.parse(span!.getAttribute('data-style')!);
@@ -280,14 +265,12 @@ it('群聊不打开链接:段落和表格链接不加下划线,强调样式仍�
   expect(styleOf('https://a.example/x')).toMatchObject({ fontWeight: '600' });
   expect(styleOf('https://a.example/x').textDecorationLine).toBeUndefined();
   expect(styleOf('https://b.example/y').textDecorationLine).toBe('line-through');
-  // 强调里的行内代码照常套代码样式。
   expect(styleOf('a.ts')).toMatchObject({ fontFamily: 'Menlo' });
   for (const label of ['段落链接', '表格链接', 'https://e.example']) {
     expect(styleOf(label).textDecorationLine).toBeUndefined();
   }
 });
 
-// #6550: real group-body renderer must not reinterpret literal component text as markup.
 it('keeps component literal punctuation and Markdown formatting distinct', async () => {
   const content = '```cindy-ui\n' + [
     { seq: 1, version: 1, op: 'create', id: 'literal', kind: 'text', props: { text: '<name> *literal* & \n    indented' } },
@@ -299,7 +282,6 @@ it('keeps component literal punctuation and Markdown formatting distinct', async
   expect(node.textContent).not.toContain('"op":"create"');
 });
 
-// #7492: media src filtering removed the only visible access path for public URLs.
 it('keeps public component media URLs readable without exposing internal sources', async () => {
   const sources = ['https://example.test/image.png', 'https://example.test/video.mp4', 'https://example.test/audio.mp3'];
   const content = '```cindy-ui\n' + [
@@ -312,7 +294,6 @@ it('keeps public component media URLs readable without exposing internal sources
   expect(node.textContent).not.toContain('cindy-media://');
 });
 
-// #6716 review: group images render as alt text, not 150px native previews.
 it.each([['x', ''], ['a long image description that wraps inside its column', 'y']])(
   'measures image cells like their visible fallback text (%s / %s)', async (alt, otherAlt) => {
     const renderTable = async (first: string, second: string) => {
@@ -330,9 +311,6 @@ it.each([['x', ''], ['a long image description that wraps inside its column', 'y
   },
 );
 
-// Regression: iOS RN Text selectable offers only whole-block Copy. Exercise the
-// production body with native-carrier fakes; real selection handles need Simulator.
-// Existing layout tests did not cover the UITextView root/child native contract.
 it.each(['ios', 'android'])('uses system partial-selection text for formatted group bodies and own mentions on %s', async (platform) => {
   const { Platform } = await import('react-native');
   Platform.OS = platform as typeof Platform.OS;
@@ -348,7 +326,6 @@ it.each(['ios', 'android'])('uses system partial-selection text for formatted gr
     for (const text of roots) {
       if (platform === 'ios') {
         expect(text.getAttribute('data-uitextview')).toBe('root');
-        // Mixing RN Text descendants into a UITextView breaks styled selection.
         expect(text.querySelector('span:not([data-uitextview="span"])')).toBeNull();
       } else {
         expect(text.hasAttribute('data-uitextview')).toBe(false);
@@ -361,9 +338,6 @@ it.each(['ios', 'android'])('uses system partial-selection text for formatted gr
   }
 });
 
-// A01 / unit: production sent body must resolve ids before exposing a touch action.
-// Existing selection tests cover carriers only. Minimal failure: @Ann with one
-// explicit id; namesakes, broadcasts and email/code must never open the wrong person.
 it.each([['ios', 'light'], ['ios', 'dark'], ['android', 'light'], ['android', 'dark']])('keeps PC mention styling, identity and text boundaries on %s / %s', async (platform, mode) => {
   theme.mode = mode as ThemeMode;
   const { Platform } = await import('react-native');
@@ -432,30 +406,28 @@ it.each([['ios', 'light'], ['ios', 'dark'], ['android', 'light'], ['android', 'd
     await renderBody('@Ann', { mentions: { all: false, botIds: ['ann-1', 'ann-2'] } });
     expect(links()).toHaveLength(0);
     await renderBody('@Ann', { serverBacked: true, mentions: { all: false, botIds: [] } });
-    expect(links()).toHaveLength(0); // Server fallback still refuses namesakes.
+    expect(links()).toHaveLength(0);
     await renderBody('@Ann', { members: [ann], serverBacked: true, mentions: { all: false, botIds: [] } });
     expect(links()).toHaveLength(1);
     await renderBody('@Ann', { members: [] });
-    expect(links()).toHaveLength(0); // Departed/unknown target.
+    expect(links()).toHaveLength(0);
     await renderBody('@所有人 @所有伙伴', { mentions: { all: true, allBots: true, botIds: [] } });
     expect(links()).toHaveLength(0);
     const broadcasts = [...node.querySelectorAll('span')].filter(span => ['@所有人', '@所有伙伴'].includes(span.textContent ?? ''));
     expect(broadcasts).toHaveLength(2);
     for (const span of broadcasts) expect(JSON.parse(span.getAttribute('data-style')!)).toMatchObject({ color: palettes[theme.mode].groupMentionText });
     await renderBody('@所有人', { mentions: { all: false, botIds: ['all'] } });
-    expect(links()).toHaveLength(1); // Explicitly picked namesake is a person, as on PC.
-    // Localized teammate broadcast with a colliding member name (PR #8818).
+    expect(links()).toHaveLength(1);
     const spanish = { members: [member('todos', 'Todos los compañeros')], allBotsLabels: ['Todos los compañeros'],
       labels: ['Todos los compañeros'], mentions: { all: false, allBots: true, botIds: ['todos'] } };
     await renderBody('@Todos los compañeros', spanish);
     expect(links()).toHaveLength(0);
     await renderBody('@Todos los compañeros', { ...spanish, mentions: { all: false, botIds: ['todos'] } });
-    expect(links()).toHaveLength(1); // Without broadcast intent the explicit person remains clickable.
+    expect(links()).toHaveLength(1);
     const markdown = '**@Ann** `@Ann` [website](https://example.test)\n\n~~~text\n@Ann\n~~~';
     await act(async () => root.render(createElement(BotGroupMarkdownText, {
       content: markdown, mentionContext: context,
     })));
-    // One saved ID does not identify which source occurrence was selected.
     expect(links()).toHaveLength(0);
     await act(async () => root.render(createElement(BotGroupMarkdownText, {
       content: markdown, mentionContext: { ...context, members: [ann], serverBacked: true, mentions: { all: false, botIds: [] } },
@@ -466,13 +438,7 @@ it.each([['ios', 'light'], ['ios', 'dark'], ['android', 'light'], ['android', 'd
   } finally { Platform.OS = 'ios'; }
 });
 
-// PR #8818 / component: per-inline matching mistook **@Ann**a for Ann.
-// Existing carrier/identity tests do not cross formatting boundaries. Check the
-// rendered word through the production body, including a valid split mention.
-// bot-group-chat.md「群里显示什么」/ unit: alone with the group Cindy, my own Cindy reads 「Cindy」
-// while a message (old, or a teammate naming it apart) says 「@Cindy (Me)」. That spelling must stay
-// one mention of my companion, not 「@Cindy」 plus loose text that opens no member.
-it('reads 「@伙伴名 (主人)」 in a sent message as my own companion', () => {
+it('reads 「@伙伴名 (所属用户)」 in a sent message as my own companion', () => {
   const mine = { botId: 'mine', actorKind: 'bot' as const, isOwned: true, ownerName: 'Me', name: 'Cindy', avatar: '', avatarColor: '', status: 'active' as const };
   const groupCindy = { botId: 'cindy', actorKind: 'bot' as const, assistant: true, name: 'Cindy', avatar: '', avatarColor: '', status: 'active' as const };
   const context = { members: [mine, groupCindy], mentions: { all: false, botIds: ['mine'] }, serverBacked: true,
@@ -505,8 +471,6 @@ it.each(['ios', 'android'])('matches complete rendered words across formatting o
   } finally { Platform.OS = 'ios'; }
 });
 
-// Unit: real group body + native rich controls. Text projection did not exercise local values,
-// explicit send or remount isolation; minimal input is one field and one send button.
 it('retains a group control value after remount and sends only on explicit click', async () => {
   const { SessionQuickSendProvider } = await import('@/session/SessionQuickSendContext');
   const send = vi.fn().mockResolvedValue(true);
@@ -532,8 +496,6 @@ it('retains a group control value after remount and sends only on explicit click
   expect(send).toHaveBeenCalledWith('Shanghai');
 });
 
-// Unit regression: switching focus rebuilt unchanged native selectable text.
-// Keep the body stable on focus changes, while edits still replace its content.
 it('retains static native text through focus changes and invalidates it on edits', async () => {
   const render = (active: boolean, content = 'A **stable** message\n\n~~~js\nconst a = 1;\n~~~') =>
     act(async () => root.render(createElement(BotGroupMarkdownText, {
@@ -549,9 +511,6 @@ it('retains static native text through focus changes and invalidates it on edits
   expect(actions.textRenders).toBeGreaterThan(count);
 });
 
-// Regression: a keyboard height change used to re-render every selectable block,
-// even when neither its width nor font scale changed. Exercise real group text,
-// preserving native text sizing and links while removing unrelated layout work.
 it('keeps rendered group text untouched for height-only changes and follows live font scaling', async () => {
   await act(async () => root.render(createElement(BotGroupMarkdownText, {
     richContent: true, authorKind: 'bot', content: '## Title\n\nText with **bold** and [link](https://example.com).\n\n- List item\n\n| One | Two |\n|---|---|\n| cell | value |',
@@ -573,7 +532,6 @@ it('keeps rendered group text untouched for height-only changes and follows live
   expect(node.textContent).toBe(text);
 });
 
-// #8603: the lightweight group-body consumer also uses the production AST.
 it('keeps nested plain group lists indented in both themes', async () => {
   for (const mode of ['light', 'dark'] as const) {
     theme.mode = mode;

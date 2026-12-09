@@ -1,22 +1,3 @@
-/**
- * modelProtocol.ts
- * ---------------------------------------------------------------------------
- * Registers the `xdt-model://` custom protocol used by `<model-viewer>` in
- * the renderer to load locally cached 3D model files (GLB today).
- *
- * Same two-step shape as imageProtocol / videoProtocol:
- *   1. modelSchemePrivilege — collected by bootstrap-electron.ts into the
- *      single registerSchemesAsPrivileged() call (BEFORE app.whenReady())
- *   2. registerModelProtocolHandler() — AFTER  app.whenReady()
- *
- * Why a custom protocol instead of `file://`: Chromium blocks cross-scheme
- * fetches from the renderer's http(s)-like origin to `file://`. The
- * <model-viewer> Web Component internally `fetch()`es the src URL, so we
- * need a privileged scheme with supportFetchAPI:true (mirrors xdt-image /
- * xdt-video). Range requests are NOT needed — model-viewer streams the full
- * .glb up front and parses, no seeking — so we always serve 200 + full body.
- */
-
 import { protocol, type CustomScheme } from 'electron';
 import * as modelCacheStore from './modelCacheStore';
 
@@ -26,9 +7,6 @@ const log = createLogger('modelProtocol');
 
 const SCHEME = 'xdt-model';
 
-/** Privilege entry for the one-shot registerSchemesAsPrivileged in bootstrap.
- *  supportFetchAPI is load-bearing here: <model-viewer> pulls its src via
- *  fetch(), not an <img>/<video> element load. */
 export const modelSchemePrivilege: CustomScheme = {
   scheme: SCHEME,
   privileges: {

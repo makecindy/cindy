@@ -14,6 +14,9 @@ export default {
       about:
         'cua-driver installed, update check rate-limited by GitHub: the row names the rate limit instead of a generic failure',
     },
+    'driver-auto-updated': {
+      about: 'Driver updated in the background to the tested mirror version: the row says it was automatic',
+    },
     loading: {
       about:
         'Browser detection and computer configuration remain pending; other controls stay usable',
@@ -110,6 +113,22 @@ export default {
             name: await ui.t('settings.computerUse.directControl.update.retry'),
           })
           .isVisible(),
+      );
+    }
+    if (ui.case === 'driver-auto-updated') {
+      await page
+        .getByText(
+          await ui.t('settings.computerUse.directControl.update.autoUpdated', { version: '0.28.2' }),
+          { exact: true },
+        )
+        .waitFor();
+      assert.equal(
+        await page
+          .getByText(await ui.t('settings.computerUse.directControl.update.upToDate'), {
+            exact: true,
+          })
+          .count(),
+        0,
       );
     }
     if (ui.case === 'loading') {

@@ -1,5 +1,3 @@
-/** React subscription and mutation helpers for the owner-scoped chat embedding mirror. */
-
 import { useCallback, useEffect, useState } from 'react';
 
 import {

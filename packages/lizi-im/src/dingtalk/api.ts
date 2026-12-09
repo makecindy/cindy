@@ -29,6 +29,22 @@ export interface DingTalkOutboundTarget {
   sessionWebhookExpiresAt: number | null;
 }
 
+function markdownTitle(text: string): string {
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (/^(?:`{3,}|~{3,})/.test(trimmed)) continue;
+    const preview = trimmed
+      .replace(/^(?:#{1,6}|>|[-+*]|\d+\.)\s+/, "")
+      .replace(/!?\[([^\]]*)\]\([^)]+\)/g, "$1")
+      .replace(/^(\*\*|__|`)(.+)\1$/, "$2")
+      .trim();
+    if (!preview || /^[-*_#\s]+$/.test(preview)) continue;
+    const chars = Array.from(preview);
+    return chars.length > 64 ? chars.slice(0, 63).join("") + "…" : preview;
+  }
+  return "Cindy";
+}
+
 export class DingTalkApiClient {
   private accessToken: AccessTokenCache | null = null;
   private oapiAccessToken: AccessTokenCache | null = null;
@@ -59,36 +75,50 @@ export class DingTalkApiClient {
   }
 
   async sendText(target: DingTalkOutboundTarget, text: string): Promise<void> {
+    await this.sendReply(
+      target,
+      { msgtype: "text", text: { content: text } },
+      "sampleText",
+      { content: text },
+    );
+  }
+
+  async sendMarkdown(target: DingTalkOutboundTarget, text: string): Promise<void> {
+    const markdown = { title: markdownTitle(text), text };
+    await this.sendReply(
+      target,
+      { msgtype: "markdown", markdown },
+      "sampleMarkdown",
+      markdown,
+    );
+  }
+
+  private async sendReply(
+    target: DingTalkOutboundTarget,
+    webhookBody: Record<string, unknown>,
+    msgKey: "sampleText" | "sampleMarkdown",
+    params: { content: string } | { title: string; text: string },
+  ): Promise<void> {
     if (target.sessionWebhook && this.isWebhookUsable(target)) {
       try {
-        await this.postJson(target.sessionWebhook, {
-          msgtype: "text",
-          text: { content: text },
-        });
+        await this.postJson(target.sessionWebhook, webhookBody);
         return;
       } catch {
-        // The proactive API is the durable fallback after a session webhook expires.
       }
     }
 
     const token = await this.getAccessToken();
-    const body =
-      target.kind === "group"
-        ? {
-            robotCode: this.appKey,
-            openConversationId: target.id,
-            msgKey: "sampleText",
-            msgParam: JSON.stringify({ content: text }),
-          }
-        : {
-            robotCode: this.appKey,
-            userIds: [target.id],
-            msgKey: "sampleText",
-            msgParam: JSON.stringify({ content: text }),
-          };
+    const recipient = target.kind === "group"
+      ? { openConversationId: target.id }
+      : { userIds: [target.id] };
     await this.postJson(
       target.kind === "group" ? GROUP_SEND_URL : DIRECT_SEND_URL,
-      body,
+      {
+        robotCode: this.appKey,
+        ...recipient,
+        msgKey,
+        msgParam: JSON.stringify(params),
+      },
       token,
     );
   }
@@ -163,8 +193,6 @@ export class DingTalkApiClient {
           MAX_DINGTALK_IMAGE_BYTES,
         );
       } catch {
-        // Signed media URLs may contain temporary credentials in their query.
-        // Do not propagate host errors that could echo the full URL into logs.
         throw new Error("dingtalk guarded media download failed");
       }
       return validateDownloadedImage(downloaded.buffer);
@@ -282,8 +310,6 @@ export class DingTalkApiClient {
     url.searchParams.set("access_token", token);
     url.searchParams.set("type", "image");
     const form = new FormData();
-    // Buffer.slice() keeps sharing its pooled backing store. Copy the visible
-    // view so multipart uploads cannot include bytes outside byteOffset/length.
     const arrayBuffer = new Uint8Array(bytes).buffer;
     form.append("media", new Blob([arrayBuffer], { type: mimeType }), filename);
     const res = await this.fetchWithTimeout(url, {

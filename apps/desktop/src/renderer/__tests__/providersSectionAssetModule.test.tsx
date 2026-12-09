@@ -1,22 +1,22 @@
 // @vitest-environment jsdom
 
-/**
- * ProvidersSection — Cindy AI 卡片的「账户资产模块」不变量：
- *   1. 个人云账号 + 拿到余额 → 标题行下方出现「可用余额 + 金额 + 查看用量」；右侧一颗
- *      Black Pill 按套餐状态切换：非套餐购买套餐、还能升就升级、升满后才余额充值。
- *      查看用量始终在。
- *   2. 企业账号 → 整块不渲染（不是灰置、不给占位）。
- *   3. 凭据同步失败 → 故障说明 + 重试，且**不显示「已连接」**（凭据没同步上，说已连接是假的）。
- *   4. 正常态版面上不出现「重试 / 重新获取凭据 / 轮换密钥」这类按钮 —— 它们退进「···」菜单。
- */
-
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderView } from '@cindy/model-providers';
+import { providerPresetOAuth } from '@cindy/model-providers';
 import { ProviderAccountUsageModule } from '../components/settings/ProviderAccountUsageModule';
+
+it('does not show a Copilot quota card while disconnected or suspended', () => {
+  const provider = { id: 'copilot-test', source: 'user', connected: false, auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+    routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' } } } as ProviderView;
+  const view = render(<ProviderAccountUsageModule provider={provider} />);
+  expect(view.container.textContent).toBe('');
+  view.rerender(<ProviderAccountUsageModule provider={{ ...provider, connected: true, suspended: true }} />);
+  expect(view.container.textContent).toBe('');
+});
 
 const {
   providersState,
@@ -50,9 +50,18 @@ const {
   },
 }));
 
+vi.mock('@/components/settings/useProviderTasksInUse', () => ({
+  useProviderTasksInUse: () => ({
+    rows: [],
+    summary: { counts: { running: 0, awaiting: 0, error: 0, idle: 0 }, total: 0, truncated: false, status: 'idle', count: 0 },
+  }),
+}));
+
 vi.mock('react-i18next', () => ({
+  Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, values?: { total?: string }) =>
+      key === 'providerAccountUsage.deepSeek.balanceLine' ? values?.total : key,
     i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' },
   }),
 }));
@@ -246,8 +255,6 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-// PR #7031: settings and chip must both open the queried account's dashboard.
-// Unit/jsdom, a CN-first configuration whose usable key belongs to Global/Pi.
 it.each(['ready', 'unavailable'])('uses the queried dashboard in the settings card (%s)', async (status) => {
   const dashboardUrl = 'https://z.ai/manage-apikey/coding-plan/personal/my-plan';
   Object.assign(window.electronAPI, { openExternal: vi.fn(async () => undefined) });
@@ -303,6 +310,226 @@ it('keeps the manual refresh action after the first OpenCode Go quota snapshot',
 
   await screen.findByText('OpenCode Go');
   expect(screen.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeTruthy();
+});
+
+it.each(['personal', 'coding'] as const)('marks retained Bailian %s quota as stale in provider settings', async (plan) => {
+  const coding = plan === 'coding';
+  const preset = coding ? 'aliyun-bailian-coding' : 'aliyun-bailian-token-plan-cn';
+  (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
+    maker: {
+      fetchProviderAccountUsage: vi.fn(async () => ({
+        status: 'ready',
+        stale: true,
+        bailianCodingBinding: coding ? { state: 'confirmed' } : undefined,
+        snapshot: coding
+          ? { kind: 'bailian-coding-quota', level: 'pro', fetchedAt: Date.now(),
+              windows: [{ id: 'perWeek', remaining: 63, total: 100, resetsAt: null }] }
+          : { kind: 'bailian-personal-quota', usedPercent: 37, resetsAt: null, fetchedAt: Date.now() },
+      })),
+      onBailianQuotaChanged: vi.fn(() => () => undefined),
+      setBailianQuotaConnection: vi.fn(async () => ({ status: 'ready' })),
+    },
+  } as unknown as typeof window.electronAPI;
+
+  render(<ProviderAccountUsageModule provider={{
+    id: 'stale-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: {
+      upstream: coding ? 'https://coding.dashscope.aliyuncs.com/v1' : 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: preset, usagePresetId: preset,
+      authStrategy: 'api-key-header',
+    } },
+  } as ProviderView} />);
+
+  const status = await screen.findByTestId('quota-status');
+  expect(status.textContent).toContain('providerAccountUsage.kimi.stale');
+  expect(screen.getByTestId('quota-window').textContent).toContain('63%');
+  expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.disconnect' })).toBeTruthy();
+});
+
+it('explains that Bailian must be connected without blaming the model API key', async () => {
+  (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
+    maker: {
+      fetchProviderAccountUsage: vi.fn(async () => ({ status: 'unavailable', error: 'no-credentials' })),
+      onBailianQuotaChanged: vi.fn(() => () => undefined),
+      setBailianQuotaConnection: vi.fn(async () => ({ status: 'ready' })),
+    },
+  } as unknown as typeof window.electronAPI;
+
+  render(<ProviderAccountUsageModule provider={{
+    id: 'personal-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: {
+      upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: 'aliyun-bailian-token-plan-cn', usagePresetId: 'aliyun-bailian-token-plan-cn',
+      authStrategy: 'api-key-header',
+    } },
+  } as ProviderView} />);
+
+  expect(await screen.findByText('providerAccountUsage.bailian.error.no-credentials')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.connect' })).toBeTruthy();
+});
+
+it('shows Command Code monthly credits only when the provider reports the grant', async () => {
+  const provider = {
+    id: 'command-code',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' } },
+  } as ProviderView;
+  const now = Date.now();
+  const weekly = { id: 'weekly', usedPercent: 53, resetsAt: null };
+  const monthly = { id: 'monthly', usedPercent: 25, resetsAt: now + 86_400_000 };
+  const fetchProviderAccountUsage = vi.fn();
+  const ready = {
+    status: 'ready', stale: false, snapshot: {
+      kind: 'command-code-quota', planId: 'goat', fetchedAt: now,
+      monthlyCredits: 75, monthlyCreditsGranted: 100, windows: [weekly, monthly],
+    },
+  };
+  fetchProviderAccountUsage.mockResolvedValue(ready);
+  (window as unknown as { electronAPI: unknown }).electronAPI = { maker: { fetchProviderAccountUsage } };
+  const known = render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('75%')).toBeTruthy();
+  expect(screen.getByText('GOAT')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.commandCode.creditsLine')).toBeTruthy();
+  known.unmount();
+
+  fetchProviderAccountUsage.mockResolvedValue({
+    ...ready, snapshot: { ...ready.snapshot, monthlyCreditsGranted: null, windows: [weekly] },
+  });
+  render(<ProviderAccountUsageModule provider={provider} />);
+  expect(await screen.findByText('47%')).toBeTruthy();
+  expect(screen.queryByText('providerAccountUsage.commandCode.creditsLine')).toBeNull();
+});
+
+function renderUsageDetail(routing: ProviderView['routing']) {
+  const model = { id: 'qa-model', name: 'QA model', contextWindow: 8192, efforts: [], defaultEffort: null };
+  const provider: ProviderView = {
+    id: 'custom-usage-detail', name: 'Usage detail', source: 'user', connected: true,
+    auth: { method: 'apiKey' }, access: { kind: 'api' }, agents: ['claude-code', 'codex'],
+    models: { 'claude-code': routing['claude-code'] ? [model] : [], codex: routing.codex ? [model] : [] }, routing,
+  };
+  providersState.providers = [provider];
+  renderSection();
+}
+
+const deepSeekRoute = { upstream: 'https://api.deepseek.com/anthropic', authStrategy: 'api-key-header' } as const;
+const mimoRoute = { upstream: 'https://token-plan-sgp.xiaomimimo.com/v1', authStrategy: 'api-key-header' } as const;
+
+it.each(['mixed', 'mimo'] as const)('only refreshes MiMo quota in provider details (%s)', async (routes) => {
+  const now = Date.now();
+  const quota = { status: 'ready', stale: false, snapshot: {
+    kind: 'mimo-token-plan-quota', planCode: 'pro', periodStartAt: now - 1000, resetsAt: now + 86_400_000,
+    totalCredits: 100, usedCredits: 15, remainingCredits: 85, usedPercent: 15, autoRenew: true, fetchedAt: now,
+  } };
+  const fetchUsage = vi.fn()
+    .mockResolvedValueOnce({ status: 'unavailable', error: 'auth' })
+    .mockResolvedValueOnce(quota)
+    .mockResolvedValueOnce({ ...quota, stale: true, error: 'server' });
+  Object.assign(window.electronAPI.maker, { fetchProviderAccountUsage: fetchUsage });
+  renderUsageDetail(routes === 'mixed' ? { 'claude-code': deepSeekRoute, codex: mimoRoute } : { codex: mimoRoute });
+  const usage = within(await screen.findByTestId('provider-usage-module'));
+  function quotaRefresh() {
+    expect(usage.queryByRole('button', { name: 'providerAccountUsage.deepSeek.refresh' })).toBeNull();
+    expect(usage.queryByText('providerAccountUsage.deepSeek.refreshFailed')).toBeNull();
+    expect(usage.queryByText('providerAccountUsage.deepSeek.lastSuccessfulRead')).toBeNull();
+    return usage.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' });
+  }
+  await usage.findByText('providerAccountUsage.mimo.error.auth');
+  fireEvent.click(quotaRefresh());
+  await usage.findByText('85%');
+  fireEvent.click(quotaRefresh());
+  await usage.findByText('providerAccountUsage.kimi.stale');
+  quotaRefresh();
+  expect(fetchUsage.mock.calls).toEqual([false, true, true].map(forceRefresh => [{ providerId: 'custom-usage-detail', forceRefresh }]));
+});
+
+it('keeps balance and successful read time together across DeepSeek retries in provider details', async () => {
+  const balance = (totalBalance: string, fetchedAt: number) => ({ status: 'ready', stale: false, snapshot: {
+    kind: 'deepseek-balance', isAvailable: true, fetchedAt,
+    balances: [{ currency: 'CNY', totalBalance, grantedBalance: '0.00', toppedUpBalance: totalBalance }],
+  } });
+  const now = Date.now();
+  const fetchUsage = vi.fn()
+    .mockResolvedValueOnce({ status: 'unavailable', error: 'server' })
+    .mockResolvedValueOnce(balance('19.41', now))
+    .mockResolvedValueOnce(balance('17.32', now + 1000))
+    .mockRejectedValueOnce(new Error('offline'));
+  Object.assign(window.electronAPI.maker, { fetchProviderAccountUsage: fetchUsage });
+  renderUsageDetail({ 'claude-code': deepSeekRoute });
+  const usage = within(await screen.findByTestId('provider-usage-module'));
+  const readTime = () => usage.queryByText('providerAccountUsage.deepSeek.lastSuccessfulRead')?.getAttribute('datetime');
+  await usage.findByText('providerAccountUsage.error.server');
+  expect(readTime()).toBeUndefined();
+  expect(usage.queryByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeNull();
+  const refresh = usage.getByRole('button', { name: 'providerAccountUsage.deepSeek.refresh' });
+  fireEvent.click(refresh);
+  await usage.findByText(/19\.41/);
+  expect(readTime()).toBe(new Date(now).toISOString());
+  fireEvent.click(refresh);
+  await usage.findByText(/17\.32/);
+  expect(readTime()).toBe(new Date(now + 1000).toISOString());
+  fireEvent.click(refresh);
+  await usage.findByText('providerAccountUsage.deepSeek.refreshFailed');
+  expect(usage.getByText(/17\.32/)).toBeTruthy();
+  expect(readTime()).toBe(new Date(now + 1000).toISOString());
+});
+
+it('renders MiMo Token Plan quota, dashboard action, auth error, and hides on remote reader', async () => {
+  const openExternal = vi.fn(async () => undefined);
+  const fetchProviderAccountUsage = vi.fn(async () => ({
+    status: 'ready' as const,
+    stale: false,
+    agent: 'codex' as const,
+    snapshot: {
+      kind: 'mimo-token-plan-quota' as const,
+      planCode: 'pro',
+      periodStartAt: Date.now() - 86_400_000,
+      resetsAt: Date.now() + 15 * 86_400_000,
+      totalCredits: 10_000_000,
+      usedCredits: 1_500_000,
+      remainingCredits: 8_500_000,
+      usedPercent: 15,
+      autoRenew: true,
+      fetchedAt: Date.now(),
+    },
+  }));
+  (window as unknown as { electronAPI: unknown }).electronAPI = {
+    openExternal,
+    maker: {
+      fetchProviderAccountUsage,
+      onProvidersChanged: vi.fn(() => () => undefined),
+    },
+  };
+  const mimoProvider = {
+    id: 'xiaomi-mimo-token-plan-cn',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' } },
+  } as ProviderView;
+
+  const { unmount } = render(<ProviderAccountUsageModule provider={mimoProvider} />);
+  expect(await screen.findByText('85%')).toBeTruthy();
+  expect(screen.getByText('PRO')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.mimo.creditsLine')).toBeTruthy();
+  expect(screen.getByText('providerAccountUsage.mimo.resetsAt')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'providerAccountUsage.mimo.usage' }));
+  expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://platform.xiaomimimo.com/#/console/plan-manage');
+  unmount();
+
+  const remoteView = render(
+    <ProviderAccountUsageModule
+      provider={mimoProvider}
+      reader={vi.fn(async () => ({ status: 'unsupported' as const }))}
+    />,
+  );
+  expect(remoteView.container.firstChild).toBeNull();
+  remoteView.unmount();
+
+  fetchProviderAccountUsage.mockResolvedValueOnce({ status: 'unavailable', error: 'auth' } as never);
+  render(<ProviderAccountUsageModule provider={mimoProvider} />);
+  expect(await screen.findByText('providerAccountUsage.mimo.error.auth')).toBeTruthy();
 });
 
 describe('ProvidersSection — Cindy AI 账户资产模块', () => {
@@ -418,7 +645,6 @@ describe('ProvidersSection — Cindy AI 账户资产模块', () => {
     expect(screen.queryByText('settings.providers.xd.sync.retry')).toBeNull();
     expect(screen.queryByText('settings.providers.xd.sync.rotate')).toBeNull();
     expect(screen.queryByText('settings.providers.xd.sync.refresh')).toBeNull();
-    // 脱敏 key 也不在默认视图里。
     expect(screen.queryByText(/sk-/)).toBeNull();
     expect(screen.getByText('settings.providers.pill.connected')).toBeTruthy();
   });
@@ -482,8 +708,6 @@ describe('ProvidersSection — Cindy AI 账户资产模块', () => {
   it('凭据管理三项与脱敏 key 都在「···」菜单里', async () => {
     renderSection();
 
-    // Radix 的 DropdownMenuTrigger 走 pointerdown / 键盘,jsdom 下没有 PointerEvent,
-    // 用键盘打开(与用户的键盘路径一致)。
     const providerIdentity = await screen.findByTestId('provider-detail-identity');
     const providerHeader = providerIdentity.parentElement;
     expect(providerHeader).not.toBeNull();
@@ -496,7 +720,6 @@ describe('ProvidersSection — Cindy AI 账户资产模块', () => {
     expect(screen.getByText('settings.providers.xd.sync.rotate')).toBeTruthy();
     expect(screen.getByText('settings.providers.button.disconnect')).toBeTruthy();
     expect(screen.getByText('sk-••••••ef2a')).toBeTruthy();
-    // 共用菜单里既有的供应商级动作不被挤掉。
     expect(screen.getByText('settings.providers.menu.disableProvider')).toBeTruthy();
   });
 });

@@ -36,9 +36,6 @@ beforeEach(() => {
   task.refresh.mockReset().mockResolvedValue({ value: { theme: 'system', themeFamily: 'cindy' } });
 });
 
-/** Screenshot regression, unit with real ZIP/disk: Agent import must use the
- * existing installer and refresh the current renderer, not launch another app.
- * Archive tests above never exercise caller file grants or refresh receipts. */
 describe('theme imports from a Cindy task', () => {
   const guards = () => ({ assertCurrent: async () => {}, assertCurrentSync: () => {}, authorizePath: vi.fn(async () => ({ allowed: true as const })) });
 
@@ -108,15 +105,7 @@ async function packageFile(themes: unknown[] = [light, dark], assets: Record<str
   return inspected;
 }
 
-/**
- * Unit, real disk: installThemePackage → both production loaders. The new
- * .cindy contract requires portable assets, restart loading and no legacy JSON
- * changes; existing loader invariants only exercise loose JSON, never archives.
- * Minimal failure: one declared theme plus one relative brand asset.
- */
 describe('theme package installation and loading', () => {
-  // Unit performance regression: list-sync runs before the first frame. A
-  // declared but unused font must stay discoverable without reading its bytes.
   it('lists installed themes without opening binary appearance resources', async () => {
     const font = fs.readFileSync(new URL('../../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/host-ui/assets/JetBrainsMono-Regular.ttf', import.meta.url));
     const inspected = await packageFile([{ ...light, appearance: { bodyFont: { resource: 'asset:body' } } }],
@@ -132,8 +121,6 @@ describe('theme package installation and loading', () => {
     expect(open.mock.calls.some(([opened]) => opened === file)).toBe(false);
   });
 
-  // The old loose-theme scan already has readdir's answer; no package means no
-  // extra realpath/lstat/read or package-index access on the default startup path.
   it('skips package file I/O when the existing directory scan has no packages', () => {
     fs.mkdirSync(getLocalThemesDir(), { recursive: true });
     const realpath = vi.spyOn(fs, 'realpathSync'), lstat = vi.spyOn(fs, 'lstatSync');
@@ -142,8 +129,6 @@ describe('theme package installation and loading', () => {
     expect(lstat).not.toHaveBeenCalled();
   });
 
-  // Unit, real package entry: byte/pixel budgets apply before alpha scanning;
-  // metadata for a removed package must not survive its next discovery.
   it('bounds brand decoding and releases cached bounds for removed packages', async () => {
     const inspected = await packageFile();
     await installThemePackage(inspected, getLocalThemesDir());
@@ -161,8 +146,6 @@ describe('theme package installation and loading', () => {
     expect(loadLocalThemesSync().themes).toHaveLength(2);
     expect(decoded()).toBe(2);
   });
-  // v2's observable contract: all appearance defaults and bundled resources
-  // survive installation/restart; v1 tests never exercised these fields. Unit.
   it('loads complete v2 appearance without rewriting authored documents', async () => {
     const appearance = { uiFont: { family: 'Inter', size: 15 }, terminalFont: { family: 'Menlo', size: 14 },
       bodyFont: { resource: 'asset:body', size: 16 }, wallpaper: { resource: 'asset:bg', visibility: 0.4 },
@@ -177,12 +160,7 @@ describe('theme package installation and loading', () => {
     expect((await loadLocalThemes()).themes).toEqual(loadLocalThemesSync().themes);
     const dir = path.join(getLocalThemesDir(), '.packages', inspected.packageSha256);
     expect(fs.readFileSync(path.join(dir, 'themes/0.json'), 'utf8')).toBe(JSON.stringify(theme));
-    // Native byte equality retains the exact-content assertion without Vitest
-    // recursively comparing every byte of the complete TTF several times.
     expect(fs.readFileSync(path.join(dir, 'assets/body.ttf')).equals(font)).toBe(true);
-    // Windows JS realpath can preserve an outer alias while promises.realpath
-    // uses native canonical spelling. Simulate only that filesystem boundary;
-    // the installed package, safe reader and byte assertions remain real. Unit.
     const alias = path.join(root, 'theme-root-alias');
     fs.symlinkSync(getLocalThemesDir(), alias, process.platform === 'win32' ? 'junction' : 'dir');
     const originalRealpath = fs.realpathSync;
@@ -224,11 +202,59 @@ describe('theme package installation and loading', () => {
     expect(fs.existsSync(path.join(getLocalThemesDir(), '.packages'))).toBe(false);
   });
 
+  it('loads v2 decorations and ignores slots this client does not know', async () => {
+    const hover = { placement: 'underline', viewBox: [0, 0, 120, 8], paths: ['M0 4 Q30 0 60 4 T120 4'], tile: true, color: 'accent', revealMs: 160 };
+    const selected = { placement: 'frame', viewBox: [0, 0, 48, 34], paths: ['M9 2 Q24 1 39 2 Q46 2 46 9 L46 25 Q46 32 39 32 L9 32 Q2 32 2 25 L2 9 Q2 2 9 2'], slice: 9, glideMs: 230 };
+    const signature = { viewBox: [0, 0, 200, 60], lines: ['M10 40 C40 10 60 50 90 20'], lineWidth: 3, writeMs: 1200 };
+    const theme = { ...light, decorations: { row: { hover: { ...hover, wobble: 'future' }, selected }, signature, sticker: { at: 'corner' } } };
+    await installThemePackage(await packageFile([theme], { 'assets/icon.png': icon }, { formatVersion: 2 }), getLocalThemesDir());
+    expect(loadLocalThemesSync().themes[0].decorations).toEqual({ row: { hover, selected }, signature });
+    expect((await loadLocalThemes()).themes).toEqual(loadLocalThemesSync().themes);
+  });
+
+  const selection = { style: 'wavy-underline', color: '#e8618c' };
+  const frame = { placement: 'frame', viewBox: [0, 0, 40, 40], paths: ['M0 0 L40 40'], slice: 12 };
+  it.each([
+    [{ row: { hover: { placement: 'underline', viewBox: [0, 0, 10, 4], paths: ['M0 2"/><script>'] }, selected: frame } }, { row: { selected: frame } }],
+    [{ row: { selected: { ...frame, slice: 20 } }, selection }, { selection }],
+    [{ row: { hover: { ...frame, glideMs: 200 }, selected: frame } }, { row: { selected: frame } }],
+    [{ row: { selected: { ...frame, glideMs: 401 } }, selection }, { selection }],
+    [{ row: { hover: { ...frame, placement: 'corner' } }, selection }, { selection }],
+    [{ composer: { rest: { ...frame, placement: undefined, outset: 99 } }, selection }, { selection }],
+    [{ composer: { rest: { viewBox: [0, 0, 4096, 40], paths: ['M0 0 L40 40'], slice: 8 } }, selection }, { selection }],
+    [{ selection: { style: ['highlight'], background: '#ffcc00' }, row: { selected: frame } }, { row: { selected: frame } }],
+    [{ signature: { viewBox: [0, 0, 10, 10], fill: ['M0 0 L10 10 Z'], writeMs: 800 }, selection }, { selection }],
+    [{ signature: { viewBox: [0, 0, 10, 10], lines: ['M0 0 L10 10'], pen: [{ d: 'M0 0 L10 10', delayMs: 1000, durationMs: 900 }] }, selection }, { selection }],
+    [{ signature: { viewBox: [0, 0, 10, 10], lines: ['M0 0 L10 10'], color: 'url(x)' }, selection }, { selection }],
+  ])('drops only the invalid decoration slot: %j', async (decorations, expected) => {
+    await installThemePackage(await packageFile([{ ...light, decorations }], { 'assets/icon.png': icon }, { formatVersion: 2 }), getLocalThemesDir());
+    expect(loadLocalThemesSync().themes[0].decorations).toEqual(expected);
+  });
+
+  it.each([{ selection }, { selection: { style: 'bogus' } }, { futureSlot: {} }, {}, null])('rejects decorations %j in a v1 package before publication', async (decorations) => {
+    const inspected = await packageFile([{ ...light, decorations }], { 'assets/icon.png': icon }, { formatVersion: 1 });
+    await expect(installThemePackage(inspected, getLocalThemesDir())).rejects.toMatchObject({ code: 'invalid' });
+    expect(fs.existsSync(path.join(getLocalThemesDir(), '.packages'))).toBe(false);
+  });
+
+  it('keeps an already-installed v1 package that carries a decorations key, ignoring it', async () => {
+    const inspected = await packageFile();
+    await installThemePackage(inspected, getLocalThemesDir());
+    const themePath = path.join(getLocalThemesDir(), '.packages', inspected.packageSha256, 'themes/0.json');
+    const authored = JSON.parse(fs.readFileSync(themePath, 'utf8'));
+    fs.writeFileSync(themePath, JSON.stringify({ ...authored, decorations: { selection } }));
+
+    const loaded = loadLocalThemesSync();
+    expect(loaded.diagnostics).toEqual([]);
+    expect(loaded.themes.map(theme => theme.id)).toEqual(['mist-light-local', 'mist-dark-local']);
+    expect(loaded.themes[0].decorations).toBeUndefined();
+  });
+
   it('loads both variants and local assets, preserves old themes, and repeats without duplication', async () => {
     const dir = getLocalThemesDir();
     fs.mkdirSync(dir, { recursive: true });
     const legacy = JSON.stringify({ ...light, id: 'unrelated', family: 'unrelated', brand: undefined,
-      appearance: { unknown: true, density: 99 } }, null, 4) + '\n';
+      appearance: { unknown: true, density: 99 }, decorations: { selection: { style: 'wavy-underline' } } }, null, 4) + '\n';
     fs.writeFileSync(path.join(dir, 'old.json'), legacy);
     const inspected = await packageFile();
     expect(await installThemePackage(inspected, dir)).toEqual(['Mist']);
@@ -250,7 +276,6 @@ describe('theme package installation and loading', () => {
     expect(fs.readFileSync(path.join(installed, 'themes/0.json'), 'utf8')).toBe(JSON.stringify(light));
     expect(loadLocalThemesSync()).toEqual(result);
 
-    // Rebuild from the same bytes at another host path, with no authored paths.
     const movedHome = path.join(root, 'other-home');
     fs.cpSync(home.value, movedHome, { recursive: true });
     home.value = movedHome;
@@ -261,8 +286,6 @@ describe('theme package installation and loading', () => {
     expect(fs.readFileSync(movedTheme.brand!.icon!)).toEqual(icon);
   });
 
-  // User correction 2026-11-06: IDs identify updates, archive hashes only own
-  // immutable bytes. Previous coverage proved byte deduplication, not updates.
   it('updates matching IDs and their assets without changing identity or unrelated themes', async () => {
     const dir = getLocalThemesDir();
     await installThemePackage(await packageFile(), dir);
@@ -315,8 +338,6 @@ describe('theme package installation and loading', () => {
     const before = loadLocalThemesSync();
     const index = path.join(dir, '.packages', 'installed.json');
     const beforeIndex = fs.readFileSync(index);
-    // Inject at the installer's commit boundary: raw rename path spelling is
-    // platform-dependent and must not decide whether the failure is exercised.
     vi.spyOn(atomicWrites, 'atomicWriteFileSync').mockImplementation(() => {
       throw Object.assign(new Error('Write failed'), { code: 'EIO' });
     });

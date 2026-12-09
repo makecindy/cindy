@@ -1,4 +1,3 @@
-/** Author examples are the tested source, not a second copy of the guide snippets. */
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -20,9 +19,6 @@ export async function authorFixture(mode, temporary, transform = fixture => fixt
   await packAuthorFixture(fixture, temporary);
   return fixture;
 }
-// Integration: execute the shipped tool handler. The old shell only returned HTML;
-// it did not cover fixed network routing, write retries or immediate file handoff.
-// Minimal inputs: forbidden path, HTTP 500 with ok:true, duplicate write key.
 async function verifyLoaderMain(main) {
   function runtime(source, overrides = {}) {
     let handler, reply;
@@ -41,7 +37,6 @@ async function verifyLoaderMain(main) {
   const fragment = await call('load_view', { intent: 'form', fields: { title: '<img onerror=bad>' } });
   assert.ok(fragment._meta.view.html.includes('&lt;img onerror=bad&gt;'));
   assert.ok(!fragment._meta.view.html.includes('<script'));
-  // Regression: a natural-language first intent must open a usable default page.
   for (const tool of ['open_view', 'load_view']) {
     const fallback = await call(tool, { intent: '请打开一个可以查看和编辑记录的页面' });
     assert.notEqual(fallback.isError, true);
@@ -60,9 +55,6 @@ async function verifyLoaderMain(main) {
   const imported = await call('import_file');
   assert.ok(imported._meta.view.html.includes('confirm-import'));
   assert.equal((await call('api_write', { path: '/api/imports/confirm', body: { batchId: 'demo-batch' }, idempotencyKey: 'two' })).structuredContent.status, 'confirmed');
-  // Regression for gaps found by the page-manual e2e run (offline mode): the preview must say it
-  // is sample data and show totals, error rows and cancel; /api/records must answer; fetch_file
-  // must yield a library resource_link. Minimal inputs: one import, one saved record, one export.
   const previewHtml = imported._meta.view.html;
   assert.ok(previewHtml.includes('离线示例：未读取真实文件'));
   assert.ok(previewHtml.includes('共 3 行，出错 1 行') && previewHtml.includes('第 4 行：缺少标题'));
@@ -72,21 +64,17 @@ async function verifyLoaderMain(main) {
   assert.notEqual(exported.isError, true);
   assert.equal(exported.content.find(item => item.type === 'resource_link').uri, 'library:downloads/records.csv');
   assert.equal(libraryWrites.at(-1).path, 'downloads/records.csv');
-  // Regression (review): names the Library path rules reject must fail here, not after the write.
   const writesBefore = libraryWrites.length;
   for (const name of ['a'.repeat(65), 'records.', 'con.csv']) {
     assert.equal((await call('fetch_file', { path: '/api/files/records', name })).isError, true, name);
   }
   assert.equal(libraryWrites.length, writesBefore);
-  // Offline upload_files must return the same labelled sample batch the manual tells pages to confirm.
   const picked = await call('pick_files', { accept: ['.csv'] });
   const staged = await call('upload_files', { files: picked.structuredContent.files.map(file => file.ref), path: '/api/imports/stage' });
   assert.equal(staged.structuredContent.batchId, 'demo-batch');
   assert.equal(staged.structuredContent.offline, true);
   assert.equal((await call('api_write', { path: '/api/imports/confirm', body: { batchId: staged.structuredContent.batchId }, idempotencyKey: 'three' })).structuredContent.status, 'confirmed');
   assert.ok(libraryWrites.at(-1).content.includes('"R-1","record"'));
-  // Chat handoff (cindy_handoff_files): the first screen lists name and size with the reference on the
-  // button and carries no file content or staged preview; clicking hands the reference to upload_files.
   const handoffRef = 'handoff:0f8e2b4c-1d2a-4c3b-9e8f-7a6b5c4d3e2f';
   const handoffFile = { ref: handoffRef, name: '订单<b>.csv', mimeType: 'text/csv', size: 1234, sha256: 'a'.repeat(64), createdAt: 1, expiresAt: 2 };
   const handedOff = (await call('import_file', { cindy_handoff_files: [handoffFile] }))._meta.view.html;
@@ -125,8 +113,6 @@ async function verifyLoaderMain(main) {
   const previewScreen = preview._meta.view.html.slice(preview._meta.view.html.indexOf('<main id="content">'), preview._meta.view.html.indexOf('</main>'));
   assert.ok(previewScreen.includes('确认导入') && !previewScreen.includes('离线示例'), 'a real staged batch is not labelled as sample data');
   assert.ok(!JSON.stringify(preview).includes('test-handoff'));
-  // Live handoff: import_file asks the backend for the page with only ref/name/mimeType/size and uploads
-  // nothing; upload_files sends handoff references through upload.handoff, never as library paths.
   response = { ok: true, status: 200, body: JSON.stringify({ html: '<!doctype html><p>files</p>' }) };
   const liveFiles = await live('import_file', { cindy_handoff_files: [handoffFile] });
   assert.equal(liveFiles._meta.view.html, '<!doctype html><p>files</p>');
@@ -153,7 +139,6 @@ export async function packAuthorFixture({ manifest, main, html, assets = {} }, t
   const htmlPath = path.join(dir, manifest.mcpApps.ui.resources[0].file);
   await mkdir(path.dirname(htmlPath), { recursive: true });
   await writeFile(htmlPath, html);
-  // Integration tier: real Forge packing validates safe paths, version, resource file and archive.
   const packer = path.join(temporary, 'author-packer.cjs');
   await build({ stdin: { contents: "export { packGhostDir, FORGE_GUIDE } from '../src/main/cindy-brain/forge.ts'; export { extractForgeGuideSection } from '../../../packages/cindy-tools/src/ghost/forgeGuideSections.ts';", resolveDir: scriptDir },
     bundle: true, platform: 'node', format: 'cjs', outfile: packer, external: ['electron'],

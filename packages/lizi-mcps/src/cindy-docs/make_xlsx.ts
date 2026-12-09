@@ -1,10 +1,3 @@
-/**
- * cindy-docs/make_xlsx.ts —— 结构化数据 → Excel 工作簿(.xlsx)。
- *
- * 表头处理是刻意的:加粗 + 浅底 + 冻结首行 + 按内容估宽。用户拿到的第一屏就
- * 应该是能直接看的表,而不是一片等宽未冻结的裸数据。
- */
-
 import ExcelJS from 'exceljs';
 import { z } from 'zod';
 
@@ -27,13 +20,10 @@ import {
 } from './themes.js';
 import type { DocsMcpSessionCtx, WriteDocsOutputFn } from './types.js';
 
-/** 列宽估算上下限:太窄看不全,太宽一屏放不下几列。 */
 const MIN_COL_WIDTH = 8;
 const MAX_COL_WIDTH = 60;
-/** 只用前若干行估宽 —— 万行表逐格量宽既慢又没必要。 */
 const WIDTH_SAMPLE_ROWS = 200;
 const BORDER_ROW_CAP = 2000;
-/** ExcelJS 会在当前进程中构建整棵工作簿对象树，输入必须先过硬边界。 */
 const MAX_XLSX_SHEETS = 32;
 const MAX_XLSX_ROWS_PER_SHEET = 5000;
 const MAX_XLSX_COLUMNS = 256;
@@ -65,13 +55,6 @@ const DESCRIPTION = [
   '同名文件默认不覆盖,确要覆盖再传 overwrite: true。',
 ].join('\n');
 
-/**
- * 公式单元格。**result 是刻意必填的**:xlsx 只存公式文本,不存值 —— 缓存值要写文件
- * 的人自己填。少了它,Excel/WPS 打开重算前那一格是空的,而 Numbers、预览、大多数
- * 解析库(含本工具的 read_sheet)直接读到 null。业界绕这个坑的常见做法是「写完再拿
- * LibreOffice 重算一遍」,那等于给文档功能绑一个系统级依赖 —— 我们不走那条路,
- * 改成让调用方把算好的值一起给过来。模型本来就知道这个数,写下来是零成本的。
- */
 const CellTextSchema = z.string().max(MAX_XLSX_CELL_TEXT_CHARS);
 
 const FormulaCellSchema = z.object({
@@ -114,7 +97,6 @@ const SheetsSchema = z.array(SheetSchema).min(1).max(MAX_XLSX_SHEETS);
 
 type XlsxSheetInput = z.infer<typeof SheetSchema>;
 
-/** 聚合边界需在 ExcelJS 构造 Workbook 之前执行，避免先实体化再报错。 */
 export function assertXlsxAggregateBounds(sheets: readonly XlsxSheetInput[]): void {
   let totalCells = 0;
   let totalTextBytes = 0;
@@ -163,12 +145,10 @@ function isFormulaCell(value: unknown): value is FormulaCell {
   );
 }
 
-/** 公式文本允许带或不带前导 '='(模型两种都会写),统一剥掉再交给 exceljs。 */
 function normalizeFormula(formula: string): string {
   return formula.startsWith('=') ? formula.slice(1) : formula;
 }
 
-/** 落到 exceljs 的实际单元格值。公式格走 { formula, result } 形态(原生支持缓存值)。 */
 function toExcelValue(cell: unknown): unknown {
   if (isFormulaCell(cell)) {
     return {
@@ -181,7 +161,6 @@ function toExcelValue(cell: unknown): unknown {
 
 function cellText(value: unknown): string {
   if (value === null || value === undefined) return '';
-  // 列宽按「用户会看到的东西」估:公式格显示的是结果,不是公式文本。
   if (isFormulaCell(value)) return value.result === null ? '' : String(value.result);
   return String(value);
 }
@@ -200,7 +179,6 @@ function numericSamples(values: unknown[]): number[] {
   return out;
 }
 
-/** 按表头语义 + 列里的数推断一种对人友好的默认数字格式。 */
 export function inferNumberFormat(
   header: string | undefined,
   values: unknown[],
@@ -208,29 +186,12 @@ export function inferNumberFormat(
   const nums = numericSamples(values);
   if (nums.length === 0) return undefined;
   const label = header ?? '';
-  /*
-    单字「率」必须在里面。原来写的是「比率」,于是「退款率」「转化率」「完成率」
-    这些最常见的百分比列一个都匹配不上 —— 而工具描述明明白白承诺了「表头含
-    % / 率 / 占比 自动百分号」。目检一眼看穿:那一列显示的是 0.03,不是 3.3%。
-
-    放宽到单字不会误伤:下面那道 0–1 区间闸把「汇率」「频率」这类大于 1 的挡在
-    外面,匹配上了也不会套百分号。
-  */
   const looksPercent = /[%％]|率|占比|比例|百分|percent|rate|ratio|share/i.test(label);
   if (looksPercent && nums.every((n) => n >= 0 && n <= 1)) return '0.0%';
   if (nums.every((n) => Number.isInteger(n))) return '#,##0';
   return '#,##0.00';
 }
 
-/**
- * 列宽要按**用户看到的字符数**算,不是按原始值。
- *
- * 原来量的是 `String(986400)`(6 字),而单元格实际显示 `986,400`(7 字);百分比列
- * 更离谱:量 `0.0325`(6 字),显示 `3.3%`(4 字)。前者让金额列偏窄 —— Excel 放不下
- * 就显示一整格 `#####`,这是「表格很破」最直接的一种。
- *
- * 只做宽度估算用,不追求和 Excel 的渲染逐像素一致。
- */
 export function formattedWidthSample(text: string, numFmt: string | undefined): string {
   if (!numFmt) return text;
   const n = Number(text);
@@ -243,15 +204,6 @@ export function formattedWidthSample(text: string, numFmt: string | undefined): 
   });
 }
 
-/**
- * 汇总行判定 —— **按结构判,不按字眼判**。
- *
- * 「最后一行的非空格里公式格占多数」就是汇总行:它的数是**算出来的**,不是录入的。
- * 这条规则不需要维护一张「合计 / 总计 / 小计 / Total / 合計 / 합계…」的词表,
- * 换任何语言都成立,也不会因为某张表把汇总行叫「本季累计」就漏判。
- *
- * 只看最后一行:整表都是公式的场景(比如一张纯计算表)不该每行都被强调。
- */
 export function isSummaryRow(row: readonly unknown[]): boolean {
   const filled = row.filter((cell) => cell !== null && cell !== undefined && cell !== '');
   if (filled.length === 0) return false;
@@ -300,7 +252,6 @@ function applyThinBorder(
   }
 }
 
-/** 估算显示宽度:CJK 与全角字符占两格,其余占一格。 */
 function displayWidth(text: string): number {
   let width = 0;
   for (const ch of text) {
@@ -350,11 +301,9 @@ export function registerMakeXlsxTool(
         workbook.creator = 'Cindy';
         workbook.created = new Date();
 
-        // Excel 的工作表名比较大小写不敏感,但展示名仍保留用户原始大小写。
         const usedNames = new Set<string>();
         const writtenSheets: Array<{ name: string; rows: number }> = [];
         for (const sheet of sheets) {
-          // Excel 的非法工作表字符会让文件直接打不开,静默换成下划线比报错更有用。
           let name = sheet.name.replace(/[:\\/?*[\]]/g, '_').slice(0, 31);
           if (name.trim().length === 0) name = 'Sheet';
           let unique = name;
@@ -388,15 +337,12 @@ export function registerMakeXlsxTool(
             headerRow.alignment = { vertical: 'middle' };
             ws.views = [{ state: 'frozen', ySplit: 1 }];
           }
-          // 最后一行是不是汇总行,决定它不打斑马纹、而是单独强调(见 isSummaryRow)。
           const lastIndex = sheet.rows.length - 1;
           const summaryIndex =
             lastIndex >= 0 && isSummaryRow(sheet.rows[lastIndex]!) ? lastIndex : -1;
 
           for (const [rowIndex, row] of sheet.rows.entries()) {
             const excelRow = ws.addRow(row.map(toExcelValue));
-            // 先给每个正文格落完整主题底色和前景色，再叠斑马/汇总样式。
-            // 不能只给 dark 的斑马行涂深底：那会形成白底黑字/深底黑字交替。
             paintRow(
               excelRow,
               themeToArgb(palette.background),
@@ -404,12 +350,6 @@ export function registerMakeXlsxTool(
               columnCount,
             );
             if (rowIndex === summaryIndex) {
-              /*
-                汇总行必须一眼能和数据行分开。原来它混在斑马纹里,和普通一行长得
-                一模一样 —— 一张表最重要的那一行反而最不显眼。给的是加粗 + 一条
-                上边框(会计里表示「以上求和」的那条线)+ 一层浅底,不换字色,
-                免得在三套主题下有一套对比度翻车。
-              */
               paintRow(excelRow, themeToArgb(palette.surface), { bold: true }, columnCount);
               excelRow.eachCell({ includeEmpty: true }, (cell) => {
                 cell.border = {
@@ -425,8 +365,6 @@ export function registerMakeXlsxTool(
             }
           }
           for (let col = 0; col < columnCount; col += 1) {
-            // 先定数字格式,再按**格式化后的样子**量宽 —— 反过来会让千分位金额列
-            // 偏窄,用户打开看到一整格 `#####`(见 formattedWidthSample)。
             const numFmt = inferNumberFormat(
               sheet.header?.[col],
               sheet.rows.map((row) => row[col]),

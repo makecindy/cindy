@@ -1,14 +1,3 @@
-/**
- * useRecentWorkdirs — 订阅 recentWorkdirsStore,返回当前列表 snapshot。
- *
- * 设计与 useCCSessions 同源:从 store 初始化 snapshot,避免首次 mount 闪空帧;
- * subscribe 在 store 数据变化时触发 setState。
- *
- * 用法:
- *   const { entries } = useRecentWorkdirs();
- *   // entries 按 lastUsedAt desc;归档/删除 session 不影响这个列表。
- */
-
 import { useEffect, useRef, useState } from 'react';
 
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -64,7 +53,6 @@ export function useRecentWorkdirs(): UseRecentWorkdirsReturn {
         .then(() => setError(null))
         .catch((e: unknown) => {
           setError(e instanceof Error ? e : new Error(String(e)));
-          // 失败兜底:防止 isLoading 卡死
           setIsLoading(false);
         });
     }

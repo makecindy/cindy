@@ -1,10 +1,5 @@
 export type DtcgType = 'color';
 
-/**
- * 标准 DTCG 颜色对象值（W3C DTCG 规范 / Terrazzo 2.7.1 均支持）。
- * HSL triplet（如 `60 12.5% 97%`）表示为 `{"colorSpace":"hsl","components":[60,12.5,97]}`；
- * hex / rgba 表示为 srgb 分量 + 可选 alpha。不再是自造的 `$type: "other"` 字符串。
- */
 export interface DtcgColorObject {
   colorSpace: 'srgb' | 'hsl';
   components: number[];
@@ -100,19 +95,9 @@ const RGBA_RE = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d
 const RGB_RE = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*\)$/;
 
 function roundComponent(value: number): number {
-  // 6 位精度：覆盖快照里 63.92%（0.6392）等 2 位小数百分比且往返无损。
   return Math.round(value * 1e6) / 1e6;
 }
 
-/**
- * 把 DS-2b 冻结快照的原始色值字符串转成标准 DTCG 颜色对象。
- *
- * HSL triplet（`60 12.5% 97%`）→ `{"colorSpace":"hsl","components":[60,12.5,97]}`；
- * hex / rgba / transparent → `{"colorSpace":"srgb","components":[r,g,b](,"alpha")}`。
- * 通道归一到 [0,1]（srgb），HSL 分量保持人读数值（h∈[0,360)，s/l∈[0,100]）。
- * 这是对 Terrazzo 2.7.1（治理合同 §5 锁定版本）实测过的表示：
- * 裸 triplet 字符串会被解析成黑色，`$type: "other"` 会被 CSS 插件静默丢弃。
- */
 export function toDtcgColorObject(value: string): DtcgColorObject {
   const text = value.trim();
 
@@ -183,10 +168,6 @@ export function toDtcgColorObject(value: string): DtcgColorObject {
   throw new Error(`无法把快照色值转成标准 DTCG 颜色对象: ${value}`);
 }
 
-/**
- * 把 DTCG 颜色对象还原成快照原始字符串形态（逐值一致守卫用）。
- * 与 `toDtcgColorObject` 互逆；hsl 分量按快照的整数/小数原样还原。
- */
 export function dtcgColorObjectToString(color: DtcgColorObject): string {
   if (color.colorSpace === 'hsl') {
     const [h, s, l] = color.components;
@@ -196,7 +177,6 @@ export function dtcgColorObjectToString(color: DtcgColorObject): string {
   const to255 = (v: number) => Math.round(v * 255);
   const alpha = color.alpha;
   if (alpha === 0) {
-    // 快照里全透明写作 CSS 关键字 transparent，不是 rgba(0,0,0,0)。
     return 'transparent';
   }
   if (alpha != null && alpha < 1) {

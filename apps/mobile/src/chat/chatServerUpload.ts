@@ -4,7 +4,6 @@ import type { MobileAttachmentUploadCandidate } from '@/session/mobileAttachment
 import type { ChatRequest } from './chatServerClient';
 import { chatHttpsUrl, chatId } from './chatServerClient';
 
-/** Existing Chat Server media contract. Signed URLs stay in memory and receive no account token. */
 export function createChatServerUpload(deps: {
   request: ChatRequest;
   current(): boolean;
@@ -31,7 +30,6 @@ export function createChatServerUpload(deps: {
     check();
     await deps.request(`/conversations/${room}/media/${id}/complete`, 'POST', { operationId: `seal:${id}` });
     check();
-    // No computer/relay reference: abandoned media follows the server's media lifecycle.
     return { id, name: candidate.name, category: type.startsWith('image/') ? 'image' : 'file',
       mimeType: type, size: candidate.size, path: '', ext: extractRemoteFileExt(candidate.name) };
   };
