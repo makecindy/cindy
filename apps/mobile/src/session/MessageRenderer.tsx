@@ -1841,8 +1841,9 @@ export function MessageRenderer({
   const subagentOpenAction = sessionId && remoteDeviceId && !isScopedPeer(remoteDeviceId)
     ? openSubagent : undefined;
   const stableOpenCompanionSettings = useLatestHandler(onOpenCompanionSettings);
-  const hasOpenMemoryEntry = Boolean(onOpenMemoryEntry);
-  const stableOpenMemoryEntry = useLatestHandler(onOpenMemoryEntry);
+  const openMemoryEntryAction = useLatestHandler(
+    remoteDeviceId && isScopedPeer(remoteDeviceId) ? undefined : onOpenMemoryEntry,
+  );
   const stableAddMessageToComposer = useLatestHandler(onAddMessageToComposer);
   const stableSideChatMessage = useLatestHandler(onSideChatMessage);
   const stableDiagnoseError = useLatestHandler(onDiagnoseError);
@@ -1871,9 +1872,7 @@ export function MessageRenderer({
     companionQuoteActions,
     companionThreads,
     onOpenCompanionSettings: stableOpenCompanionSettings,
-    onOpenMemoryEntry: hasOpenMemoryEntry && (!remoteDeviceId || !isScopedPeer(remoteDeviceId))
-      ? stableOpenMemoryEntry
-      : undefined,
+    onOpenMemoryEntry: openMemoryEntryAction,
     companionAvatar,
     companionTimeGroups,
     companionPluginWork,
@@ -1929,8 +1928,7 @@ export function MessageRenderer({
     companionQuoteActions,
     companionThreads,
     stableOpenCompanionSettings,
-    hasOpenMemoryEntry,
-    stableOpenMemoryEntry,
+    openMemoryEntryAction,
     companionAvatar,
     companionTimeGroups,
     companionPluginWork,
