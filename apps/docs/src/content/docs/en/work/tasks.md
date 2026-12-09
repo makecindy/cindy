@@ -41,7 +41,7 @@ For independent pieces of work, ask Cindy to create Workers and give each a scop
 
 ## Make projects and tasks easier to tell apart
 
-On desktop, open the display settings beside the sidebar task list heading and turn on **Stronger hierarchy**. Devices, projects, and tasks separate into a three-level tree, project rows display their configured icons, and tasks (including leading model icons) indent cleanly under each group. You can also adjust **Tree guide lines** (**None**, **Subtle**, or **Clear**) once Stronger hierarchy is on. The option is off by default. Tasks and Inbox remember your choice separately.
+On desktop, open the display settings beside the sidebar task list heading and turn on **Stronger hierarchy**. Projects/groups and tasks separate into a clearer indented tree (adding a top-level device header for a three-level tree when linked remote devices are available and grouped by device; in Inbox, sections and tasks indent under each section), project rows show their configured or automatically detected icons when available, and tasks (including leading model icons when shown) indent under each group. You can also adjust **Tree guide lines** (**None**, **Subtle**, or **Clear**) once Stronger hierarchy is on. The option is off by default. Tasks and Inbox remember your choice separately.
 
 ## Return to an earlier question
 
