@@ -135,7 +135,7 @@ import { hasTaskChangeListener, publishTaskChange } from '../taskEvents.js';
 import { notifyAgentIslandInboxFactsChanged, notifyAgentIslandSessionPatch } from '../agentIslandSessionPatch';
 import { ensureSessionFlagRegistryLoaded, noteSessionNotificationsMuted } from '../sessionFlagRegistry.js';
 import { recoverGeneratedImagesForHistory } from '../../cindy-media/generatedImageRecovery';
-import { backgroundTurnPredatesSessionClear, noteSessionClearBoundary } from '../../messagePersistBroadcaster.desktop';
+import { backgroundTurnPredatesSessionClear, noteSessionClearBoundary, whenTurnErrorPersisted } from '../../messagePersistBroadcaster.desktop';
 import {
   ackSessionTurnEndedDurable,
   listErrorTailPendingSessionIds,
@@ -1288,7 +1288,7 @@ export function registerSessionIpc(
     assertTrustedAppRendererEvent(event);
     const scope = sessionActionScope(origin);
     const result = await dismissSessionAlerts(ids, { ...scope,
-      waitForError: async (sid, cid) => (await import('../../messagePersistBroadcaster.desktop.js')).whenTurnErrorPersisted(sid, cid),
+      waitForError: (sessionId, clientId) => whenTurnErrorPersisted(sessionId, clientId),
       publishMessage: message => { if (isOwnerScopeCurrent(scope.owner)) broadcastMessageRow(message.sessionId, message, scope.owner); },
       publishTiming: (id, patch) => { if (isOwnerScopeCurrent(scope.owner)) broadcastSessionPatched(id, patch, scope.owner); },
     });
