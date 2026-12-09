@@ -320,6 +320,7 @@ export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as 
 export type ModelGroupEffort = (typeof MODEL_GROUP_EFFORTS)[number];
 export const DEFAULT_MODEL_GROUP_EFFORT: ModelGroupEffort = 'medium';
 
+export const MODEL_GROUP_SOURCE_PREFERENCE_LIMIT = 512;
 export const MODEL_GROUP_LIMITS = { routes: 32, candidates: 16, exceptions: 8, name: 40, note: 300, id: 64, field: 256, effort: 32, weight: 1000 } as const;
 
 export function sanitizeModelGroupNote(value: unknown): string | undefined {
@@ -772,7 +773,7 @@ function normalizeAccountSettings(raw: unknown): ModelGroupAccountSettings[] {
       ...(tier ? { tier } : {}),
     };
     settings.set(modelGroupSourceKey(setting), setting);
-    if (settings.size >= MODEL_GROUP_LIMITS.candidates * MODEL_GROUP_LIMITS.candidates) break;
+    if (settings.size >= MODEL_GROUP_SOURCE_PREFERENCE_LIMIT) break;
   }
   return [...settings.values()];
 }
@@ -786,7 +787,7 @@ function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   const sources = normalizeSources(value.sources);
   const accountSettings = normalizeAccountSettings(value.accountSettings);
   const sourceOrder = Array.isArray(value.sourceOrder)
-    ? [...new Set(value.sourceOrder.filter((key): key is string => typeof key === 'string' && key.length <= MODEL_GROUP_LIMITS.field * 3 + 2))].slice(0, MODEL_GROUP_LIMITS.candidates)
+    ? [...new Set(value.sourceOrder.filter((key): key is string => typeof key === 'string' && key.length <= MODEL_GROUP_LIMITS.field * 3 + 2))].slice(0, MODEL_GROUP_SOURCE_PREFERENCE_LIMIT)
     : [];
   const strategy = MODEL_GROUP_STRATEGIES.find((item) => item === value.pick)
     ?? MODEL_GROUP_STRATEGIES.find((item) => item === value.strategy) ?? 'expiring';

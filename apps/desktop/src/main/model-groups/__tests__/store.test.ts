@@ -13,6 +13,7 @@ vi.mock('../../maker-host/logger-adapter.js', () => ({
 vi.mock('../../ownerContext.js', () => ({ ownerScopedPath: () => paths.file }));
 
 import {
+  MODEL_GROUP_SOURCE_PREFERENCE_LIMIT,
   MODEL_GROUP_EXPANDED_PREFIX,
   MODEL_GROUP_LIMITS,
   modelGroupAutoSwitchOn,
@@ -211,6 +212,31 @@ describe('model groups store', () => {
     ]);
     writeModelGroupsConfig({ routes: [], sourceRoutes: [{ ...read(), sources: [] }] }, [], [{ id: route.id, change: 'members' }]);
     expect(readStoredModelGroupsConfig().sourceRoutes).toEqual([{ ...route, sources: [] }]);
+  });
+
+  it('preserves new account order beyond the visible window and rejects stale or over-capacity row edits', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const providerId = 'openai';
+    const old = Array.from({ length: MODEL_GROUP_SOURCE_PREFERENCE_LIMIT }, (_, i) => ({ providerId, accountId: `old-${i}`, off: true }));
+    const route = { id: 'pool', name: 'Pool', strategy: 'order' as const, sources: [{ providerId }],
+      sourceOrder: old.slice(0, MODEL_GROUP_LIMITS.candidates).map(modelGroupSourceKey), accountSettings: old };
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [route] });
+    const publish = (...active: string[]) => setModelGroupSourceCatalog({
+      views: [], agents: [], available: () => true,
+      localAccounts: new Map([[providerId, ['a', 'b', 'c'].map(id => ({ id, label: id, paused: !active.includes(id) }))]]),
+    });
+    publish('a', 'b');
+    const rows = readModelGroupsConfig().sourceRoutes![0]!.sources;
+    const update = { routes: [], sourceRoutes: [{ ...route, sources: [...rows].reverse() }] };
+    writeModelGroupsConfig(update, [], [{ id: route.id, change: 'order' }]);
+    expect(readModelGroupsConfig().sourceRoutes![0]!.sources.map(row => row.accountId)).toEqual(['b', 'a']);
+    const setting = { id: route.id, change: 'setting' as const, key: modelGroupSourceKey(rows[0]!), field: 'off' as const };
+    const stop = { routes: [], sourceRoutes: [{ ...route, sources: [{ ...rows[0]!, off: true }] }] };
+    expect(() => writeModelGroupsConfig(stop, [], [setting])).toThrow(/limit/);
+    publish('b', 'c');
+    expect(() => writeModelGroupsConfig(stop, [], [setting])).toThrow(/changed/);
+    expect(() => writeModelGroupsConfig(update, [], [{ id: route.id, change: 'order' }])).toThrow(/changed/);
+    expect(readStoredModelGroupsConfig().sourceRoutes![0]!.accountSettings).toEqual(old);
   });
 
   it('keeps the exceptions of an automatic provider route on disk', () => {

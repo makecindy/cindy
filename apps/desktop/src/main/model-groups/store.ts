@@ -1,4 +1,5 @@
 import {
+  MODEL_GROUP_SOURCE_PREFERENCE_LIMIT,
   DEFAULT_MODEL_GROUP_TIER,
   MODEL_GROUPS_DEFAULTS,
   findModelGroupRoute,
@@ -88,7 +89,8 @@ function applySourceRowEdit(
   const current = catalog ? flattenManualSourceRoute(original, catalog) : original;
   if (edit.change === 'order') {
     const rows = new Map(current.sources.map(source => [modelGroupSourceKey(source), source]));
-    const ordered = next.sources.map(modelGroupSourceKey).filter(key => rows.has(key));
+    const ordered = next.sources.map(modelGroupSourceKey);
+    if (ordered.some(key => !rows.has(key))) throw new Error('Source rows changed before the order was saved');
     const moved = new Set(ordered);
     let index = 0;
     const reorder = (keys: string[]) => keys.map(key => moved.has(key) ? ordered[index++]! : key);
@@ -96,11 +98,12 @@ function applySourceRowEdit(
       return { ...original, sources: reorder(original.sources.map(modelGroupSourceKey)).map(key => rows.get(key)!) };
     }
     const keys = [...new Set([...(original.sourceOrder ?? []), ...current.sources.map(modelGroupSourceKey)])];
+    if (keys.length > MODEL_GROUP_SOURCE_PREFERENCE_LIMIT) throw new Error('Source order exceeds the route preference limit');
     return { ...original, sourceOrder: reorder(keys) };
   }
   const row = current.sources.find(source => modelGroupSourceKey(source) === edit.key);
   const desired = next.sources.find(source => modelGroupSourceKey(source) === edit.key);
-  if (!row || !desired) return original;
+  if (!row || !desired) throw new Error('Source row changed before the setting was saved');
   const patched = { ...row, [edit.field]: desired[edit.field] };
   const wholeVisible = current.sources.some(source => !source.accountId && !source.agentDeviceId && source.providerId === row.providerId);
   const parent = original.sources.find(source => modelGroupSourceKey(source) === edit.key
@@ -124,6 +127,7 @@ function applySourceRowEdit(
     override.off = Boolean(desired.off) === Boolean(parent.off) ? undefined : Boolean(desired.off);
   }
   if (override.off !== undefined || override.weight !== undefined || override.tier !== undefined) settings.push(override);
+  if (settings.length > MODEL_GROUP_SOURCE_PREFERENCE_LIMIT) throw new Error('Account settings exceed the route preference limit');
   return { ...original, accountSettings: settings };
 }
 
@@ -145,7 +149,8 @@ function applySourceRouteEdits(
       if (change === 'members') {
         const { accountSettings: _settings, sourceOrder: _order, ...members } = route;
         stored.set(id, members);
-      } else if (original && (edit.change === 'setting' || edit.change === 'order')) {
+      } else if (edit.change === 'setting' || edit.change === 'order') {
+        if (!original) throw new Error('Source route removed before the edit was saved');
         stored.set(id, applySourceRowEdit(original, route, edit, catalog?.scope === ownerScope() ? catalog.value : null));
       } else if (original) {
         stored.set(id, { ...route, sources: original.sources, accountSettings: original.accountSettings, sourceOrder: original.sourceOrder });
