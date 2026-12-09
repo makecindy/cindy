@@ -14,7 +14,7 @@ class MemoryLeaseStore implements ResidentLeaseStore {
   async read(scheduleId: string): Promise<ResidentLease | null> {
     return this.rows.get(scheduleId) ?? null;
   }
-  async takeover(scheduleId: string, now: number): Promise<ResidentLease | null> {
+  async takeover(scheduleId: string, _now: number): Promise<ResidentLease | null> {
     const current = this.rows.get(scheduleId);
     const next: ResidentLease = {
       scheduleId,
@@ -22,11 +22,8 @@ class MemoryLeaseStore implements ResidentLeaseStore {
       state: 'starting',
       pid: null,
       startedAt: null,
-      lastActiveAt: now,
       restartCount: current?.restartCount ?? 0,
       restartTimestamps: current?.restartTimestamps ?? [],
-      lastError: null,
-      updatedAt: now,
     };
     this.rows.set(scheduleId, next);
     return next;
@@ -34,7 +31,7 @@ class MemoryLeaseStore implements ResidentLeaseStore {
   async update(scheduleId: string, generation: number, patch: Partial<ResidentLease>): Promise<boolean> {
     const current = this.rows.get(scheduleId);
     if (!current || current.generation !== generation) return false;
-    this.rows.set(scheduleId, { ...current, ...patch, updatedAt: Date.now() });
+    this.rows.set(scheduleId, { ...current, ...patch });
     return true;
   }
   async deleteForSchedule(scheduleId: string): Promise<void> {

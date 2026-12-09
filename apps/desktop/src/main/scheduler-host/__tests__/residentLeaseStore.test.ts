@@ -86,9 +86,50 @@ describe('DrizzleResidentLeaseStore takeover', () => {
       state: 'starting',
       pid: null,
       startedAt: null,
-      lastActiveAt: 10_000,
     });
+    expect(JSON.parse(written[0].residentLease as string)).not.toHaveProperty('lastActiveAt');
+    expect(lease).not.toHaveProperty('lastError');
+    expect(lease).not.toHaveProperty('updatedAt');
   });
+});
+
+const machine = 'a'.repeat(64);
+const previousBoot = `${machine}:win32:11111111-1111-1111-1111-111111111111`;
+const currentBoot = `${machine}:win32:22222222-2222-2222-2222-222222222222`;
+
+it.each([
+  { state: 'ready', recorded: previousBoot, observed: currentBoot, recover: true },
+  { state: 'starting', recorded: previousBoot, observed: currentBoot, recover: true },
+  { state: 'ready', recorded: currentBoot, observed: currentBoot, recover: false },
+  { state: 'starting', recorded: currentBoot, observed: currentBoot, recover: false },
+  { state: 'ready', recorded: undefined, observed: currentBoot, recover: false },
+  { state: 'ready', recorded: previousBoot, observed: null, recover: false },
+  { state: 'ready', recorded: previousBoot.replace(machine, 'b'.repeat(64)), observed: currentBoot, recover: false },
+  { state: 'ready', recorded: previousBoot.replace('win32', 'linux'), observed: currentBoot, recover: false },
+  { state: 'ready', recorded: `${machine}:win32:00000000-0000-0000-0000-000000000000`, observed: currentBoot, recover: false },
+])('requires positive reboot proof ($state, $recorded, $observed)', async ({ state, recorded, observed, recover }) => {
+  const sqlite = new Database(':memory:');
+  try {
+    sqlite.exec('CREATE TABLE schedules (id TEXT PRIMARY KEY, resident_lease TEXT)');
+    const historical = { ...row(5), state, bootIdentity: recorded,
+      ...(state === 'starting' ? { pid: null, startedAt: null } : {}) };
+    sqlite.prepare('INSERT INTO schedules VALUES (?, ?)').run(historical.scheduleId, JSON.stringify(historical));
+    const db = drizzle(sqlite, { schema });
+    const first = new DrizzleResidentLeaseStore(() => db, async () => observed);
+    const second = new DrizzleResidentLeaseStore(() => db, async () => observed);
+    const lease = await first.read(historical.scheduleId);
+    expect(lease?.state).toBe(recover ? 'stopped' : state);
+    expect(await first.list()).toEqual([lease]);
+    expect(sqlite.prepare('SELECT resident_lease FROM schedules').get()).toEqual({ resident_lease: JSON.stringify(historical) });
+    const claims = await Promise.all([first.takeover(historical.scheduleId, 100), second.takeover(historical.scheduleId, 100)]);
+    expect(claims.filter(Boolean)).toHaveLength(recover ? 1 : 0);
+    if (recover) {
+      expect(await first.read(historical.scheduleId)).toMatchObject({ generation: 6, state: 'starting', bootIdentity: observed });
+      expect(await first.update(historical.scheduleId, 5, { state: 'stopped' })).toBe(false);
+    }
+  } finally {
+    sqlite.close();
+  }
 });
 
 it('preserves lease CAS, partial updates and schedule isolation in SQLite', async () => {
@@ -102,15 +143,16 @@ it('preserves lease CAS, partial updates and schedule isolation in SQLite', asyn
     const results = await Promise.all([first.takeover('sched-lease', 100), second.takeover('sched-lease', 200)]);
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(await first.read('sched-lease')).toMatchObject({ generation: 1, state: 'starting' });
+    sqlite.prepare('UPDATE schedules SET resident_lease = ?').run(JSON.stringify({ ...row(1), state: 'starting' }));
     expect(await Promise.all([
       first.update('sched-lease', 1, { restartTimestamps: [100], restartCount: 1 }),
-      second.update('sched-lease', 1, { state: 'ready', pid: 42, startedAt: 100, lastError: 'test' }),
+      second.update('sched-lease', 1, { state: 'ready', pid: 42, startedAt: 100 }),
     ])).toEqual([true, true]);
-    expect(await second.read('sched-lease')).toMatchObject({ restartTimestamps: [100], restartCount: 1, pid: 42, lastError: 'test' });
+    expect(await second.read('sched-lease')).toEqual({ scheduleId: 'sched-lease', generation: 1, state: 'ready', startedAt: 100, restartTimestamps: [100], restartCount: 1, pid: 42 });
     expect(await second.takeover('sched-lease', 300)).toBeNull();
-    expect(await first.update('sched-lease', 1, { state: 'stopped', pid: null, startedAt: null, lastError: null })).toBe(true);
+    expect(await first.update('sched-lease', 1, { state: 'stopped', pid: null, startedAt: null })).toBe(true);
     const resumed = await second.takeover('sched-lease', 400);
-    expect(resumed).toMatchObject({ generation: 2, restartCount: 1, restartTimestamps: [100], lastError: null });
+    expect(resumed).toMatchObject({ generation: 2, restartCount: 1, restartTimestamps: [100] });
     expect(await first.update('sched-lease', 1, { state: 'stopped' })).toBe(false);
     expect(await first.list()).toEqual([resumed]);
     await first.deleteForSchedule('sched-lease');

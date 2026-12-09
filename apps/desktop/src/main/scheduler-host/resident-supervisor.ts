@@ -35,7 +35,6 @@ const BACKOFF_MAX_MS = 5 * 60_000;
 const BACKOFF_JITTER_RATIO = 0.2;
 const ONE_HOUR_MS = 60 * 60_000;
 const STABLE_READY_MS = 30_000;
-const LEASE_ACTIVITY_FLUSH_MS = 30_000;
 const MEMORY_SAMPLE_INTERVAL_MS = 5_000;
 const MEMORY_LIMIT_STREAK = 3;
 const WATCHDOG_INTERVAL_MS = 1_000;
@@ -95,7 +94,6 @@ interface Instance {
   restartTimestamps: number[];
   lastError: string | null;
   lastActivityAt: number;
-  lastLeaseFlushAt: number;
   consecutiveMemoryOver: number;
   lastMemoryMb: number | null;
   lastMemorySampleAt: number;
@@ -211,7 +209,6 @@ export class ResidentSupervisor {
     const event = this.eventFor(ctx);
     inst.state = 'busy';
     inst.lastActivityAt = this.now();
-    void this.flushLease(inst, { state: 'busy' });
     const eventPromise = executor.sendEvent(seq, event, ctx.firedAt, ctx.runId);
     const pending = new Promise<never>((_resolve, reject) => {
       inst.pendingEvent = { capabilityRunId: residentRunId(inst), reject };
@@ -239,7 +236,6 @@ export class ResidentSupervisor {
         inst.pendingEvent = null;
         inst.state = 'ready';
         inst.lastActivityAt = this.now();
-        void this.flushLease(inst, { state: 'ready', lastActiveAt: inst.lastActivityAt });
         if (!outcome.frame.ok) {
           const message = outcome.frame.error?.message ?? '执行体报告事件失败';
           throw new Error(message);
@@ -258,7 +254,6 @@ export class ResidentSupervisor {
         executor.abandonEvent(seq);
         inst.state = 'ready';
         inst.lastActivityAt = this.now();
-        void this.flushLease(inst, { state: 'ready', lastActiveAt: inst.lastActivityAt });
         throw abortError();
       }
       if (outcome.kind === 'timeout') {
@@ -479,7 +474,6 @@ export class ResidentSupervisor {
       restartTimestamps: [],
       lastError: null,
       lastActivityAt: this.now(),
-      lastLeaseFlushAt: 0,
       consecutiveMemoryOver: 0,
       lastMemoryMb: null,
       lastMemorySampleAt: 0,
@@ -686,7 +680,6 @@ export class ResidentSupervisor {
         startedAt: inst.startedAt,
         restartCount: inst.restartCount,
         restartTimestamps: inst.restartTimestamps,
-        lastError: null,
       });
       await this.waitForStartOutcome(inst, signal);
     })();
@@ -751,10 +744,8 @@ export class ResidentSupervisor {
       state: 'ready',
       pid: inst.pid,
       startedAt: inst.startedAt,
-      lastActiveAt: inst.lastActivityAt,
       restartCount: inst.restartCount,
       restartTimestamps: inst.restartTimestamps,
-      lastError: null,
     });
   }
 
@@ -762,9 +753,6 @@ export class ResidentSupervisor {
     inst.lastActivityAt = this.now();
     if (typeof frame.memoryBytes === 'number' && Number.isFinite(frame.memoryBytes)) {
       inst.lastMemoryMb = Math.round(frame.memoryBytes / (1024 * 1024));
-    }
-    if (this.now() - inst.lastLeaseFlushAt >= LEASE_ACTIVITY_FLUSH_MS) {
-      void this.flushLease(inst, { lastActiveAt: inst.lastActivityAt });
     }
   }
 
@@ -858,7 +846,7 @@ export class ResidentSupervisor {
     }
     this.settleReady(inst, new Error(inst.lastError));
     if (!inst.desired || this.shuttingDown) {
-      void this.flushLease(inst, { state: 'failed', pid: null, startedAt: null, lastError: inst.lastError });
+      void this.flushLease(inst, { state: 'failed', pid: null, startedAt: null });
       return;
     }
     this.scheduleRestart(inst, inst.lastError);
@@ -884,7 +872,6 @@ export class ResidentSupervisor {
       startedAt: null,
       restartCount: inst.restartCount,
       restartTimestamps: inst.restartTimestamps,
-      lastError: reason,
     });
     const delay = backoffDelayMs(inst.attempt, this.random);
     this.clearBackoff(inst);
@@ -917,7 +904,7 @@ export class ResidentSupervisor {
     inst.lastError = reason;
     this.clearBackoff(inst);
     this.settleReady(inst, new Error(reason));
-    void this.flushLease(inst, { state: 'circuit_open', pid: null, startedAt: null, lastError: reason });
+    void this.flushLease(inst, { state: 'circuit_open', pid: null, startedAt: null });
     if (!inst.desired || this.shuttingDown) return;
     Promise.resolve(this.deps.notify?.({ schedule: inst.schedule, kind: 'circuit_open', reason })).catch(error => {
       this.deps.logger?.warn?.('[resident-supervisor] circuit notification failed', {
@@ -1041,12 +1028,8 @@ export class ResidentSupervisor {
 
   private async flushLease(inst: Instance, patch: ResidentLeasePatch): Promise<void> {
     if (inst.generation <= 0) return;
-    inst.lastLeaseFlushAt = this.now();
     try {
-      const ok = await this.deps.leaseStore.update(inst.schedule.id, inst.generation, {
-        ...patch,
-        updatedAt: this.now(),
-      });
+      const ok = await this.deps.leaseStore.update(inst.schedule.id, inst.generation, patch);
       if (!ok) {
         this.deps.logger?.warn?.('[resident-supervisor] lease generation superseded', {
           scheduleId: inst.schedule.id,

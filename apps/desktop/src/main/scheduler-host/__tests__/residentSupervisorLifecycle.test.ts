@@ -15,7 +15,7 @@ class MemoryLeaseStore implements ResidentLeaseStore {
     return this.rows.get(scheduleId) ?? null;
   }
 
-  async takeover(scheduleId: string, now: number): Promise<ResidentLease | null> {
+  async takeover(scheduleId: string, _now: number): Promise<ResidentLease | null> {
     const current = this.rows.get(scheduleId);
     if (current && !canTakeoverLease(current)) return null;
     const next: ResidentLease = {
@@ -24,11 +24,8 @@ class MemoryLeaseStore implements ResidentLeaseStore {
       state: 'starting',
       pid: null,
       startedAt: null,
-      lastActiveAt: now,
       restartCount: current?.restartCount ?? 0,
       restartTimestamps: current?.restartTimestamps ?? [],
-      lastError: null,
-      updatedAt: now,
     };
     this.rows.set(scheduleId, next);
     return next;
@@ -37,7 +34,7 @@ class MemoryLeaseStore implements ResidentLeaseStore {
   async update(scheduleId: string, generation: number, patch: Partial<ResidentLease>): Promise<boolean> {
     const current = this.rows.get(scheduleId);
     if (!current || current.generation !== generation) return false;
-    this.rows.set(scheduleId, { ...current, ...patch, updatedAt: Date.now() });
+    this.rows.set(scheduleId, { ...current, ...patch });
     return true;
   }
 
@@ -941,11 +938,8 @@ describe('ResidentSupervisor lifecycle', () => {
       state: 'ready',
       pid: 9_999,
       startedAt: 5_000_000,
-      lastActiveAt: 5_000_000,
       restartCount: 0,
       restartTimestamps: [],
-      lastError: null,
-      updatedAt: 5_000_000,
     });
     const killed: number[] = [];
     const deps = supervisor as unknown as { deps: Record<string, unknown> };
@@ -1020,7 +1014,7 @@ describe('ResidentSupervisor lifecycle', () => {
     });
     fakes[0]!.executor.kill();
     await vi.advanceTimersByTimeAsync(100);
-    expect(leaseStore.rows.get(input.id)?.lastError).toMatch(/丢弃 7 行/);
+    expect(supervisor.statusFor(input.id).lastError).toMatch(/丢弃 7 行/);
   });
 
   it('does not start a fresh executor for a release during the cooldown window', async () => {
@@ -1074,11 +1068,8 @@ describe('ResidentSupervisor lifecycle', () => {
       state: 'ready',
       pid: 8_888,
       startedAt: 900_000,
-      lastActiveAt: 900_000,
       restartCount: 0,
       restartTimestamps: [],
-      lastError: null,
-      updatedAt: 900_000,
     });
     const killed: number[] = [];
     const deps = supervisor as unknown as { deps: Record<string, unknown> };
