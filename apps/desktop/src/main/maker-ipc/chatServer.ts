@@ -1647,13 +1647,19 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     subscribe(roomId, value.cursor);
     return value;
   }
-  function recentSnapshot(roomId: string, groupOnly = false) {
-    id.parse(roomId);
+  function reusableSnapshot(roomId: string) {
     const known = snapshots.get(roomId);
     if (known && hasLiveSubscription(roomId) && known.generation === generation(roomId) && Date.now() - known.at < SNAPSHOT_REUSE_MS) {
-      if (groupOnly && !isGroupRoom(known.value.room)) return Promise.reject(new Error('NOT_A_GROUP'));
+      return known.value;
+    }
+  }
+  function recentSnapshot(roomId: string, groupOnly = false) {
+    id.parse(roomId);
+    const known = reusableSnapshot(roomId);
+    if (known) {
+      if (groupOnly && !isGroupRoom(known.room)) return Promise.reject(new Error('NOT_A_GROUP'));
       void ensureRegistered();
-      return Promise.resolve(known.value);
+      return Promise.resolve(known);
     }
     return groupOnly ? groupSnapshot(roomId) : readSnapshot(roomId);
   }
@@ -2897,12 +2903,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (!(error instanceof WorkRequestDeferred)) deps.log?.warn('Chat group action failed', chatErrorDiagnostic(error));
     return failure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error);
   });
-  async function mentionIds(roomId: string, mentions: BotGroupMention, rootId: string) {
+  async function mentionIds(roomId: string, mentions: BotGroupMention, rootId: string, room: Room | undefined) {
+    const inferRootAuthor = namesNobody(mentions);
+    if (inferRootAuthor && room?.chat_mode === 'topic') return [];
     const [members, root] = await Promise.all([
-      api<Member[]>(`/conversations/${roomId}/members`), namesNobody(mentions) ? readMessage(roomId, rootId) : undefined,
+      api<Member[]>(`/conversations/${roomId}/members`), inferRootAuthor ? readMessage(roomId, rootId) : undefined,
     ]);
     const target = root && !root.deleted && root.threadRootId === null && root.origin !== 'system'
       && root.author.kind === 'bot' ? root.authorId : undefined;
+    if (target && !room && (await recentSnapshot(roomId, true)).room.chat_mode === 'topic') return [];
     return resolveMentions(members, withReplyRecipient(members, mentions, target));
   }
   const result = async <T>(fn: () => Promise<T>) => {
@@ -3276,9 +3285,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()).max(100) }),
         attachments: z.array(z.unknown()).max(BOT_GROUP_ATTACHMENTS_MAX).optional(),
       }).refine(value => value.text.length > 0 || !!value.attachments?.length).parse(input);
-      i.groupId = await groupRoom(i.groupId);
+      i.groupId = await resolveGroup(i.groupId);
       const key = JSON.stringify(i);
       let post = postedThreads.get(key);
+      const snapshot = verifiedGroups.has(i.groupId) ? reusableSnapshot(i.groupId) : await groupSnapshot(i.groupId);
       if (!post && i.mentions.all && supportsMemberMentionAll) {
         const snap = await recentSnapshot(i.groupId);
         const selfMember = snap.members.find(m => m.id === selfId);
@@ -3286,7 +3296,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }
       if (!post && i.mentions.allBots
         && (!supportsMentionAudiences || !(await recentSnapshot(i.groupId)).room.allow_mention_all_bots)) throw new Error('ALL_BOTS_MENTION_DISABLED');
-      const recipients = post?.body.mentions ?? await mentionIds(i.groupId, i.mentions, i.rootId);
+      const recipients = post?.body.mentions ?? await mentionIds(i.groupId, i.mentions, i.rootId, snapshot?.room);
       const prepared = !post && i.attachments?.length
         ? await deps.prepareAttachments?.({ groupId: i.groupId, attachments: i.attachments }) : undefined;
       if (!post && i.attachments?.length && (!prepared || !prepared.ok)) {

@@ -33,6 +33,7 @@ import { profileFamily } from './profile.js';
 import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
+import { sessionActionsFamily } from './session-actions.js';
 import { sessionReadsAssembly } from './session-reads.js';
 import { sessionTaskSummaryFamily } from './session-task-summary.js';
 import { worktreeLifecycleFamily } from './worktree-lifecycle.js';
@@ -67,6 +68,7 @@ const families = [
   providerCatalogFamily,
   providerCustomFamily,
   remoteSshAssembly,
+  sessionActionsFamily,
   sessionReadsAssembly,
   sessionTaskSummaryFamily,
   worktreeLifecycleFamily,

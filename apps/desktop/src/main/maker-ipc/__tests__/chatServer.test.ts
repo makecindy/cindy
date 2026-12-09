@@ -1755,11 +1755,11 @@ describe('Chat Server result delivery and refresh', () => {
         buildBotGroupQuoteCard({ messageId: '70000000-0000-4000-8000-000000000009', authorName: 'Someone', authorKind: 'user',
           excerpt: 'nested quote', attachmentCount: 0, attachmentName: null, sequence: 3 }),
         { type: 'text', text: 'Original\n\nwords' }, { type: 'media', mediaId, caption: 'plan.pdf' }], ...overrides });
-    function quoteResponse(original: unknown, responseMode = 'all') {
+    function quoteResponse(original: unknown, responseMode = 'all', chatMode = 'standard') {
       return (route: string, method: string) => {
         if (route === `/conversations/${roomId}/messages/${quotedId}`) return original ? { body: original } : { status: 404, body: { error: { code: 'MESSAGE_NOT_FOUND' } } };
         if (route.endsWith('/members')) return { body: [botMember] };
-        if (route.endsWith('/snapshot')) return { body: { room: { ...room(roomId), response_mode: responseMode }, members: [botMember], messages: [], cursor: '1' } };
+        if (route.endsWith('/snapshot')) return { body: { room: { ...room(roomId), response_mode: responseMode, chat_mode: chatMode }, members: [botMember], messages: [], cursor: '1' } };
         if (route.endsWith('/messages') && method === 'POST') return { body: { id: 'saved-quote' } };
         return response(route);
       };
@@ -1793,6 +1793,40 @@ describe('Chat Server result delivery and refresh', () => {
         : await service.sendMessage({ ...input, quote: { messageId: quotedId } });
       expect(result).toMatchObject({ ok: true });
       expect(posts()[0]![2].mentions).toEqual([botId]);
+    });
+
+    it.each(['all', 'mentioned'])('keeps an undirected topic reply quiet in %s mode', async responseMode => {
+      fixture.handle.mockImplementation(quoteResponse(quoted(), responseMode, 'topic'));
+      expect(await service.chatServer!.reply({ groupId: roomId, rootId: quotedId, text: 'Following along', clientId: 'topic-plain',
+        mentions: { all: false, botIds: [] } })).toMatchObject({ ok: true });
+      expect(posts().map(([, , body]) => [body.threadRootId, body.mentions])).toEqual([[quotedId, []]]);
+    });
+
+    it.each(['all', 'mentioned'])('keeps each addressed topic reply with its recipient across reversed receipts in %s mode', async responseMode => {
+      const secondRoot = '70000000-0000-4000-8000-000000000002';
+      const secondBot = '70000000-0000-4000-8000-000000000003';
+      const firstPosted = Promise.withResolvers<void>();
+      const firstReceipt = Promise.withResolvers<{ body: { id: string } }>();
+      const respond = quoteResponse(quoted(), responseMode, 'topic');
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.endsWith('/members')) return { body: [botMember, { ...botMember, id: secondBot }] };
+        if (route.endsWith('/messages') && method === 'POST') {
+          if (body.operationId === 'first-topic') { firstPosted.resolve(); return firstReceipt.promise; }
+          return { body: { id: 'second-message' } };
+        }
+        return respond(route, method);
+      });
+      const reply = (rootId: string, clientId: string, recipient: string) => service.chatServer!.reply({
+        groupId: roomId, rootId, text: 'Please check', clientId, mentions: { all: false, botIds: [recipient] },
+      });
+      const first = reply(quotedId, 'first-topic', secondBot);
+      await firstPosted.promise;
+      expect(await reply(secondRoot, 'second-topic', botId)).toEqual({ ok: true, messageId: 'second-message' });
+      firstReceipt.resolve({ body: { id: 'first-message' } });
+      expect(await first).toEqual({ ok: true, messageId: 'first-message' });
+      expect(posts().map(([, , body]) => [body.operationId, body.threadRootId, body.mentions])).toEqual([
+        ['first-topic', quotedId, [secondBot]], ['second-topic', secondRoot, [botId]],
+      ]);
     });
 
     it('sends a directed thread reply only to the selected companion', async () => {
