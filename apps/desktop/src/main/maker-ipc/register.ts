@@ -1598,6 +1598,8 @@ import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME, type Saved
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { listInterruptedResumeCandidateRows } from '../localDb/interruptedResumeCandidates.js';
 import { readHostAutoContinueInterruption } from '../localDb/sessionInterruptionBoot.js';
+import { readCompanionFailoverSnapshot as readCompanionFailoverSnapshotFor } from '../localDb/companionFailoverSnapshot.js';
+import { hasStartupAutoResumeStoppedIn, OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS, startupContinueQueuedItem } from './startupResumeRules.js';
 import {
   StartupInterruptedAutoResumeRunner,
   type StartupInterruptedAutoResumeSummary,
@@ -2115,14 +2117,7 @@ export function setGoalStartupResumeObserver(
 }
 
 async function readCompanionFailoverSnapshot(sessionId: string) {
-  const [row] = await getDbClient().drizzle.select({
-    botId: botSessionLinks.botId, role: botSessionLinks.role,
-    profileStatus: botProfiles.status, hiddenAt: botProfiles.hiddenAt,
-  }).from(botSessionLinks)
-    .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
-    .where(and(eq(botSessionLinks.sessionId, sessionId), isNull(botSessionLinks.archivedAt)))
-    .limit(1);
-  return row ? { ...row, shadowed: isCompanionShadowed(row.botId) } : null;
+  return readCompanionFailoverSnapshotFor(sessionId, (botId) => isCompanionShadowed(botId));
 }
 
 const automaticContinueEligibility = createAutomaticContinueEligibility({
@@ -2479,7 +2474,6 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
   log: (message, fields) => log.info(message, fields),
 });
 
-const OUTBOUND_CONNECTIVITY_PROBE_TIMEOUT_MS = 4_000;
 const HARD_OFFLINE_MEMORY_WINDOW_MS = 120_000;
 let lastHardOfflineAt = 0;
 let lastOutboundOnlineAt = 0;
@@ -2595,20 +2589,7 @@ function isSameStartupInterruptedTurn(
 }
 
 async function hasStartupAutoResumeStopped(sessionId: string): Promise<boolean> {
-  const stopped = networkRecoveryStore
-    .readAll()
-    .filter(
-      (record) =>
-        record.sessionId === sessionId &&
-        record.autoResumeStoppedAt !== undefined &&
-        record.startupInterruptedAt !== undefined,
-    );
-  if (stopped.length === 0) return false;
-  const row = await getSessionRowSnapshot(sessionId);
-  if (!row) return false;
-  return stopped.some(
-    (record) => record.startupInterruptedAt === row.activeTurnStartedAt,
-  );
+  return hasStartupAutoResumeStoppedIn(networkRecoveryStore.readAll(), sessionId, getSessionRowSnapshot);
 }
 
 async function isSavedNetworkRecoveryWaitValid(record: SavedNetworkRecoveryWait): Promise<boolean> {
@@ -2937,40 +2918,7 @@ function ensureStartupAutoResumeDeferred(scope: string): {
 function buildStartupContinueQueuedItem(
   row: NonNullable<Awaited<ReturnType<typeof getSessionRowSnapshot>>>,
 ): AgentInputQueuedMessage {
-  const clientId = randomUUID();
-  const agentKind = row.agentKind ? dbToMakerAgentKind(row.agentKind) : 'claude-code';
-  const model = row.model || '';
-  const effort = (row.effort || 'medium') as AgentInputQueuedMessage['effort'];
-  const permissionMode = (row.permissionMode || 'default') as AgentInputQueuedMessage['permissionMode'];
-  const workingDir = row.workingDir || '';
-  return {
-    clientId,
-    text: CONTINUE_AFTER_APP_EXIT_PROMPT,
-    persistedContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
-    originalSyntheticTrigger: 'continue',
-    model,
-    effort,
-    permissionMode,
-    workingDir,
-    chatMessage: {
-      clientId,
-      role: 'user',
-      content: CONTINUE_AFTER_APP_EXIT_PROMPT,
-      createdAt: new Date().toISOString(),
-    },
-    createOpts: {
-      agentKind,
-      model,
-      effort,
-      permissionMode,
-      workingDir,
-      planMode: row.planModeEnabled === true,
-      ...(row.fastMode !== undefined && row.fastMode !== null ? { fastMode: row.fastMode } : {}),
-      ...(row.providerId !== undefined ? { providerId: row.providerId } : {}),
-      ...(row.sdkSessionId ? { resumeSessionId: row.sdkSessionId } : {}),
-      ...(row.remoteHostId ? { remoteHostId: row.remoteHostId } : {}),
-    },
-  };
+  return startupContinueQueuedItem(row, randomUUID());
 }
 
 async function isStartupContinuableOrcaWorker(sessionId: string): Promise<boolean> {
