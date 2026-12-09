@@ -242,13 +242,13 @@ export class GhostFsSlot {
       const token = ghost ? installedGhostMutationTargetToken(ghost, '') : null;
       operation = this.deps.beginOperation?.(ghostId);
       const current = () => {
-        if (!pageCurrent() || (operation && !operation.current()) || this.deps.ownerKey?.() !== owner || token === null) return false;
+        if (!pageCurrent() || (operation && !operation.generationCurrent()) || this.deps.ownerKey?.() !== owner || token === null) return false;
         const latest = this.deps.getGhost(ghostId);
         return latest !== null && installedGhostMutationTargetToken(latest, '') === token;
       };
-      if (!current()) throw new PluginLifecycleInvalidated();
+      if (!current() || operation?.current() === false) throw new PluginLifecycleInvalidated();
       const result = await this.dispatch(ghostId, payload, current);
-      if (!current()) throw new PluginLifecycleInvalidated();
+      if (!current() || operation?.current() === false) throw new PluginLifecycleInvalidated();
       return result;
     } catch (err) {
       if (err instanceof PluginLifecycleInvalidated) return fail(err.message);
@@ -768,6 +768,7 @@ export class GhostFsSlot {
           items: [{ name: path.basename(target), absPath: target, size: decoded.bytes.byteLength }],
         });
         if (!decision.confirmed) {
+          if (decision.reason === 'lifecycle_invalidated') throw new PluginLifecycleInvalidated();
           this.deps.log?.info('ghost fs write (workdir) denied', { ghostId, relPath, reason: decision.reason });
           if (decision.reason === 'timeout') return fail('工作目录写入确认超时,用户未响应');
           if (decision.reason === 'cancelled') return fail('用户拒绝了本次工作目录写入');

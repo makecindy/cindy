@@ -8,7 +8,7 @@ export class PluginLifecycleInvalidated extends Error {
 }
 
 export interface PluginRunIdentity { owner: string; revision: string }
-export interface PluginOperation { current(): boolean; release(): void }
+export interface PluginOperation { current(): boolean; generationCurrent(): boolean; release(): void }
 export interface PluginRetirementReceipt extends PluginRunIdentity {
   instanceId: string;
   bootId: string;
@@ -36,6 +36,7 @@ interface Run {
   operations: number;
   drained: Set<() => void>;
   retirement?: Promise<void>;
+  accountBoundary?: boolean;
   receipt?: PluginRetirementReceipt;
 }
 export interface PluginRetirementDeps {
@@ -76,9 +77,11 @@ export class PluginRetirement {
     if (!run?.active || !this.matches(run, this.deps.identity(id))) throw new PluginLifecycleInvalidated();
     run.operations += 1;
     let released = false;
+    const generationCurrent = () => run.active && this.runs.get(key) === run &&
+      !this.deps.admissionBlocked?.(id) && this.matches(run, this.deps.identity(id));
     return {
-      current: () => !released && run.active && this.runs.get(key) === run &&
-        !this.deps.admissionBlocked?.(id) && this.matches(run, this.deps.identity(id)),
+      current: () => !released && generationCurrent(),
+      generationCurrent,
       release: () => {
         if (released) return;
         released = true;
@@ -99,10 +102,22 @@ export class PluginRetirement {
     } finally { operation.release(); }
   }
 
+  retireAllForAccountBoundary(): Promise<void> {
+    return Promise.allSettled([...this.runs.keys()].map(id => this.retireRun(id, undefined, true))).then(results => {
+      const errors = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+      if (errors.length) throw new AggregateError(errors, 'PLUGIN_ACCOUNT_RETIREMENT_FAILED');
+    });
+  }
+
   retire(id: string, reason?: 'plugin-update'): Promise<void> {
+    return this.retireRun(id, reason, false);
+  }
+
+  private retireRun(id: string, reason: 'plugin-update' | undefined, accountBoundary: boolean): Promise<void> {
     const key = id;
     const run = this.runs.get(key);
     if (!run) return Promise.resolve();
+    if (accountBoundary && (run.active || run.receipt?.state === 'retiring')) run.accountBoundary = true;
     if (run.retirement) return run.retirement;
     let retiringIdentity: PluginRunIdentity | null = null;
     const scopeOwner = () => this.deps.scopeOwner ? this.deps.scopeOwner() : this.deps.identity(id)?.owner ?? null;
@@ -127,21 +142,22 @@ export class PluginRetirement {
     };
     timeout = setTimeout(() => fail(new Error('PLUGIN_RETIREMENT_TIMEOUT')), this.deps.timeoutMs ?? 15_000);
     try {
-      retiringIdentity = this.deps.identity(id);
-      if (scopeOwner() !== run.identity.owner) throw new PluginLifecycleInvalidated();
+      retiringIdentity = run.accountBoundary ? run.identity : this.deps.identity(id);
+      if (!run.accountBoundary && scopeOwner() !== run.identity.owner) throw new PluginLifecycleInvalidated();
       this.deps.invalidate(id);
       receipt.confirmationsInvalidated = true;
     } catch (error) { fail(error); return run.retirement; }
     const drained = run.operations === 0 ? Promise.resolve() : new Promise<void>(done => run.drained.add(done));
     void Promise.resolve().then(() => {
-      if (scopeOwner() !== run.identity.owner) throw new PluginLifecycleInvalidated();
+      if (!run.accountBoundary && scopeOwner() !== run.identity.owner) throw new PluginLifecycleInvalidated();
       return this.deps.revoke(id, reason);
     }).then(async () => {
       receipt.channelsRevoked = true;
       await drained;
       if (receipt.state !== 'retiring') return;
-      const identity = this.deps.identity(id);
-      if (scopeOwner() !== run.identity.owner || identity?.revision !== retiringIdentity?.revision || identity?.owner !== retiringIdentity?.owner)
+      const identity = run.accountBoundary ? run.identity : this.deps.identity(id);
+      if (this.runs.get(key) !== run || (!run.accountBoundary && (scopeOwner() !== run.identity.owner ||
+        identity?.revision !== retiringIdentity?.revision || identity?.owner !== retiringIdentity?.owner)))
         throw new PluginLifecycleInvalidated();
       receipt.oldWritesDrained = true;
       receipt.retiredAt = new Date(this.deps.now?.() ?? Date.now()).toISOString();

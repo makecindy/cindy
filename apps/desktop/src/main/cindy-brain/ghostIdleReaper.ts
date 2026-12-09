@@ -66,7 +66,7 @@ export class GhostIdleReaper {
         stopped.push(id);
         continue;
       }
-      if (isResidentBrowserGhost(ghost.manifest)) continue;
+      if (isResidentBrowserGhost(ghost.manifest) || ghost.manifest.node?.lifecycle === 'resident') continue;
       if (ghost.manifest.routineEvents && this.deps.isEventSubscribed(id)) continue;
       if (this.deps.hasActivePanel(id)) continue;
       if (this.deps.isBusy(id)) continue;

@@ -101,7 +101,7 @@ async function hostRuntime(t, { profile, owner, manager, credentials }, user = n
     log,
     chromium,
     appContext: () => ({ ok: false, error: 'unavailable' }), getSession: () => undefined,
-    requestFileConfirmation: async () => false, publish() {},
+    invalidateFileConfirmations() {}, requestFileConfirmation: async () => false, publish() {},
     assets: { nodeWorker: path.join(profile, 'unused-node-worker.cjs'), libraryWorker: path.join(profile, 'unused-library-worker.mjs'),
       bridgeSource: '', executablePath: null, close: async () => {} } });
   t.after(() => runtime.close());

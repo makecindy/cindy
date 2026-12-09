@@ -20,6 +20,10 @@ FS requests capture the installation and owner, recheck after awaits and before 
 
 ## First adoption and restart
 
+Normal account teardown drains captured old runs before resetting runtime services; it does not require an active-account query to recover the already captured owner. Regular per-instance retirement still rejects an owner change during drain. Teardown waits for every captured run even if one fails, and failed runs remain blocked. Browser idle reclamation retains sandboxes of plugins requiring resident Node workers.
+
+Per-instance file-grant confirmations settle with `confirmed:false,reason:"lifecycle_invalidated"`, without a deny receipt. FS maps this to `PLUGIN_LIFECYCLE_INVALIDATED` and does not write. Other instances and normal user decisions retain their existing behavior. Long-lived directory watches use an epoch/installation/owner predicate independent of the setup request count; ending the agent call, replacing the epoch, or revoking the instance still invalidates the watch.
+
 This module cannot hot-adopt old uninstrumented closures. A new observer starts with no prior receipt and `previousBoot:"unknown"`, even on the same profile with an old receipt file supplied by a caller. Stopping an unobserved instance creates no fabricated epoch or positive receipt. A new epoch permits future tracked operations only; it says nothing about old confirmations.
 
 A separately authorized normal Host shutdown/upgrade and old main-process/managed-worker exit are necessary but not sufficient to close a historical incident. This candidate has no supported cross-boot evidence producer or consumer. An Agent recording those exits, an updater success message, a new boot, or a file containing an old receipt cannot supply the missing instance/revision/epoch binding. No normal upgrade of this candidate can turn a legacy unknown confirmation into retired or declined. Do not mutate a business plan or synthesize user cancellation to bridge this gap. Its isolated test demonstrates real process exit followed by a second process using the same empty profile; the second public projection still has no retirement receipt.

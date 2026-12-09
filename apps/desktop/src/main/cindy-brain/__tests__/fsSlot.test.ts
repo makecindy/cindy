@@ -1,3 +1,4 @@
+import { GhostGrantConfirmBridge } from '../ghostGrantConfirmBridge.js';
 import { PluginRetirement } from '../pluginRetirement.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
@@ -191,6 +192,26 @@ describe('GhostFsSlot', () => {
     else expect(await fs.promises.readFile(target, 'utf8')).toBe('anonymous');
     expect(gate.admit(GHOST_ID)).toBeNull();
     expect(await slot.handleFsRequest(GHOST_ID, { root: 'data', op: 'write', path: 'new.txt', content: 'new epoch' })).toMatchObject({ ok: true });
+  });
+
+  it('instance invalidation drains a real pending write grant without recording a user denial', async () => {
+    const asked = deferredSignal();
+    const broadcast = vi.fn((_channel: string, _payload: unknown) => asked.resolve());
+    const bridge = new GhostGrantConfirmBridge({ broadcast });
+    const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null } });
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+      invalidate: id => bridge.invalidate(id), revoke: async () => {} });
+    const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id),
+      requestWriteConfirm: (id, payload) => bridge.request(id, payload) });
+    const pending = slot.handleFsRequest(GHOST_ID, { root: 'workdir', op: 'write', callId: 'call-1', path: 'old.txt', content: 'old' });
+    await asked.promise;
+    const requestId = bridge.pendingSnapshots()[0]!.request.requestId;
+    await gate.retire(GHOST_ID);
+    expect(await pending).toMatchObject({ ok: false, message: 'PLUGIN_LIFECYCLE_INVALIDATED' });
+    expect(bridge.resolve(requestId, { confirmed: true })).toBe(false);
+    expect(broadcast.mock.calls.at(-1)?.[1]).not.toHaveProperty('resolvedAs');
+    expect(fs.existsSync(path.join(workdir, 'old.txt'))).toBe(false);
+    expect(gate.read(GHOST_ID).retirement?.state).toBe('retired');
   });
 
   it('does not write from an old workdir confirmation after retirement', async () => {
@@ -897,8 +918,8 @@ describe('GhostFsSlot', () => {
     expect(await fs.promises.readFile(path.join(outside, 'x.md'), 'utf8')).toBe('private');
   });
 
-  it('workdir:监听通过游标续读，拒绝他插件，交卷立即释放宿主 watcher', async () => {
-    const { slot, deps } = makeHarness(dataRoot, {
+  it.each(['call-end', 'retired-generation'] as const)('workdir watch survives setup, then closes at %s', async ending => {
+    const { deps } = makeHarness(dataRoot, {
       session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
     });
     const lifetime = new AbortController();
@@ -906,6 +927,8 @@ describe('GhostFsSlot', () => {
     let changed!: (event: { path: string; type: 'create' | 'update' | 'delete' }) => void;
     deps.getCallSignal = () => lifetime.signal;
     deps.watchDirectory = async (_root, emit) => { changed = emit; return close; };
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'A', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
     const request = { type: 'fs-request', root: 'workdir', callId: 'call-1' };
     const started = await slot.handleFsRequest(GHOST_ID, { ...request, op: 'watch' });
     expect(started).toMatchObject({ ok: true, op: 'watch', cursor: 0 });
@@ -918,7 +941,12 @@ describe('GhostFsSlot', () => {
     expect(await slot.handleFsRequest(GHOST_ID, pull)).toMatchObject({ ok: true, op: 'changes', cursor: 1,
       events: [{ sequence: 1, path: 'x.md', type: 'update' }], resetRequired: false });
     expect(await slot.handleFsRequest(GHOST_ID, { ...pull, cursor: 1 })).toMatchObject({ ok: true, events: [] });
-    lifetime.abort();
+    if (ending === 'call-end') lifetime.abort();
+    else {
+      await gate.retire(GHOST_ID);
+      expect(gate.admit(GHOST_ID)).toBeNull();
+      changed({ path: 'stale.md', type: 'update' });
+    }
     expect(close).toHaveBeenCalledOnce();
     expect(await slot.handleFsRequest(GHOST_ID, pull)).toMatchObject({ ok: false });
   });

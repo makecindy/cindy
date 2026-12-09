@@ -387,7 +387,7 @@ describe('market Ghost session boundary', () => {
     expect(ledgerReadIndex).toBeGreaterThan(ledgerBindIndex);
     expect(ledgerReadIndex).toBeLessThan(runtimeStopIndex);
     expect(detachDecisionIndex).toBeGreaterThan(ledgerReadIndex);
-    expect(stopAndWaitIndex).toBeGreaterThan(runtimeStopIndex);
+    expect(stopAndWaitIndex).toBeLessThan(runtimeStopIndex);
     expect(detachIndex).toBeGreaterThan(stopAndWaitIndex);
     expect(helperBody.indexOf('if (isCurrent?.() === false)')).toBeGreaterThan(-1);
     expect(helperBody.indexOf('if (isCurrent?.() === false)')).toBeLessThan(stopAndWaitIndex);
@@ -470,9 +470,9 @@ describe('market Ghost session boundary', () => {
     const appStop = body.indexOf('await stopPluginAppInstance(installedGhostStoragePart(installed));');
     expect(finalBusyCheck).toBeGreaterThan(-1);
     expect(finalBusyCheck).toBeLessThan(interruptionCheck);
-    expect(interruptionCheck).toBeLessThan(runtimeStop);
-    expect(runtimeStop).toBeLessThan(nodeStop);
-    expect(nodeStop).toBeLessThan(appStop);
+    expect(interruptionCheck).toBeLessThan(nodeStop);
+    expect(nodeStop).toBeLessThan(runtimeStop);
+    expect(runtimeStop).toBeLessThan(appStop);
     expect(body.slice(finalBusyCheck, nodeStop)).not.toMatch(/await/);
     expect(body).toContain('runtime.resetFuse(installedGhostStoragePart(result.ghost));');
     expect(body).toContain('...(!previousRelId ? { expectedInstalledInstanceId: installedGhostStoragePart(installed) } : {}),');

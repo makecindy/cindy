@@ -48,6 +48,61 @@ describe('instance retirement', () => {
     expect(f.gate.read('anonymous').retirement?.revision).toBe('r1');
   });
 
+  it('drains captured runs during account teardown while refusing stale work and new admission', async () => {
+    const exit = deferred();
+    let owner: string | null = 'old';
+    const invalidate = vi.fn();
+    const gate = new PluginRetirement({ identity: () => owner ? { owner, revision: 'r1' } : null,
+      scopeOwner: () => owner, invalidate, revoke: () => exit.promise });
+    gate.admit('A'); const old = gate.begin('A');
+    owner = null;
+    const closing = gate.retireAllForAccountBoundary();
+    expect(invalidate).toHaveBeenCalledWith('A');
+    expect(old.current()).toBe(false);
+    owner = 'new'; expect(gate.admit('A')).not.toBeNull();
+    exit.resolve(); await Promise.resolve();
+    expect(gate.admit('A')).not.toBeNull();
+    old.release(); await closing;
+    expect(gate.read('A').retirement).toBeNull();
+    expect(gate.admit('A')).toBeNull();
+    owner = 'old';
+    expect(gate.read('A').retirement).toMatchObject({ state: 'retired', oldWritesDrained: true });
+  });
+
+  it('joins an in-progress ordinary retirement at teardown without reviving unknown outcomes', async () => {
+    let owner: string | null = 'old';
+    const exit = deferred();
+    let revision = 'r1';
+    const gate = new PluginRetirement({ identity: () => owner ? { owner, revision } : null,
+      scopeOwner: () => owner, invalidate() {}, revoke: () => exit.promise });
+    gate.admit('A');
+    revision = 'r2';
+    const ordinary = gate.retire('A');
+    await Promise.resolve();
+    owner = null;
+    const boundary = gate.retireAllForAccountBoundary();
+    exit.resolve(); await ordinary; await boundary;
+    owner = 'old'; expect(gate.read('A').retirement?.state).toBe('retired');
+    const failed = setup(async () => { throw Error('failed'); }); failed.gate.admit('B');
+    await expect(failed.gate.retire('B')).rejects.toThrow('failed');
+    await expect(failed.gate.retireAllForAccountBoundary()).rejects.toThrow('PLUGIN_ACCOUNT_RETIREMENT_FAILED');
+    expect(failed.gate.admit('B')).not.toBeNull();
+  });
+
+  it('account teardown waits for every run even when one revoke fails', async () => {
+    const writeDone = deferred();
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'A', revision: 'r1' }), invalidate() {},
+      revoke: async id => { if (id === 'A') throw Error('exit failed'); await writeDone.promise; } });
+    gate.admit('A'); gate.admit('B');
+    let settled = false;
+    const closing = gate.retireAllForAccountBoundary().finally(() => { settled = true; });
+    const rejected = expect(closing).rejects.toThrow('PLUGIN_ACCOUNT_RETIREMENT_FAILED');
+    await Promise.resolve(); await Promise.resolve(); expect(settled).toBe(false);
+    writeDone.resolve(); await rejected;
+    expect(gate.admit('A')).not.toBeNull();
+    expect(gate.admit('B')).toBeNull();
+  });
+
   it('does not let another instance or account borrow an old receipt', async () => {
     const f = setup(); f.gate.admit('A'); f.gate.admit('B');
     const b = f.gate.begin('B'); await f.gate.retire('A');

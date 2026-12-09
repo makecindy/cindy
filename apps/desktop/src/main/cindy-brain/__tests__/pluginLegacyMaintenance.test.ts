@@ -129,7 +129,7 @@ it('rejects released preparation before production cleanup and preserves the run
   const invalidate = vi.fn(), stop = vi.fn(), retire = vi.fn(), nodeStop = vi.fn();
   const action = production({ maintenanceOsBootReady: Promise.resolve(), isGhostInstanceId: () => true,
     requireGhostAvailableForActiveSession() {}, pluginLegacyMaintenance: f.store, pluginRetirement: { retire },
-    getGhostConfirmDialogBridge: () => ({ invalidate }), getGhostFormDialogBridge: () => ({ invalidate }),
+    getGhostGrantConfirmBridge: () => null, getGhostConfirmDialogBridge: () => ({ invalidate }), getGhostFormDialogBridge: () => ({ invalidate }),
     mobilePluginPages: { invalidateConfirmations: invalidate }, runtimeSingleton: { stop },
     nodeRuntimeBrokerSingleton: { stopAndWait: nodeStop }, log: { warn() {} },
   });
@@ -202,7 +202,7 @@ it('normal per-instance disposal clears an untracked confirm as invalidated, not
     confirmText: null, cancelText: null, danger: false }).catch(error => error.message);
   const gate = new PluginRetirement({ identity: () => ({ owner: 'A', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
   const dispose = createGhostProductionCallbacks<{ disposePluginRuntimeHostServices(id: string): void }>({ functions: ['disposePluginRuntimeHostServices'] })({
-    pluginRetirement: gate, getGhostConfirmDialogBridge: () => bridge, getGhostFormDialogBridge: () => null,
+    pluginRetirement: gate, getGhostGrantConfirmBridge: () => null, getGhostConfirmDialogBridge: () => bridge, getGhostFormDialogBridge: () => null,
     mobilePluginPages: null, networkSlotSingleton: null, fsSlotSingleton: null, liveScreenHostSingleton: null,
     getDesktopHostTerminalService: () => null, disposePluginHostTools() {}, log: { warn() {} },
   });
@@ -242,7 +242,7 @@ it('runs the production maintenance action against real installation receipts an
     const stop = vi.fn(), nodeStop = vi.fn(async () => {});
     const action = production({ maintenanceOsBootReady: Promise.resolve(), isGhostInstanceId: () => true,
       requireGhostAvailableForActiveSession() {}, pluginLegacyMaintenance: store, pluginRetirement: gate,
-      getGhostConfirmDialogBridge: () => bridge, getGhostFormDialogBridge: () => null, mobilePluginPages: null,
+      getGhostGrantConfirmBridge: () => null, getGhostConfirmDialogBridge: () => bridge, getGhostFormDialogBridge: () => null, mobilePluginPages: null,
       runtimeSingleton: { stop }, nodeRuntimeBrokerSingleton: { stopAndWait: nodeStop }, log: { warn() {} },
     });
     const current = vi.fn(async () => {});
@@ -266,7 +266,7 @@ it('invalidates untracked confirmations without inventing a Run and retains quar
     admissionBlocked: id => f.store.blocked(id), invalidate() {}, revoke: async () => {} });
   const action = production({ maintenanceOsBootReady: Promise.resolve(), isGhostInstanceId: () => true,
     requireGhostAvailableForActiveSession() {}, pluginLegacyMaintenance: f.store, pluginRetirement: gate,
-    getGhostConfirmDialogBridge: () => bridge, getGhostFormDialogBridge: () => null, mobilePluginPages: null,
+    getGhostGrantConfirmBridge: () => null, getGhostConfirmDialogBridge: () => bridge, getGhostFormDialogBridge: () => null, mobilePluginPages: null,
     runtimeSingleton: { stop() {} }, nodeRuntimeBrokerSingleton: { stopAndWait: async () => { throw Error('timeout'); } },
     log: { warn() {} },
   });
@@ -283,7 +283,7 @@ it('does not stop the next account after an asynchronous retirement boundary', a
   const revoke = vi.fn(async () => {}); let current = true;
   const action = production({ maintenanceOsBootReady: Promise.resolve(), isGhostInstanceId: () => true,
     requireGhostAvailableForActiveSession() {}, pluginLegacyMaintenance: f.store, pluginRetirement: { retire: () => retiring },
-    getGhostConfirmDialogBridge: () => null, getGhostFormDialogBridge: () => null, mobilePluginPages: null,
+    getGhostGrantConfirmBridge: () => null, getGhostConfirmDialogBridge: () => null, getGhostFormDialogBridge: () => null, mobilePluginPages: null,
     runtimeSingleton: { stop() { current = false; finish(); } }, nodeRuntimeBrokerSingleton: { stopAndWait: revoke }, log: { warn() {} },
   });
   await expect(action.managePluginLegacyExecution({ action: 'prepare', instanceId: 'sample' }, async () => {

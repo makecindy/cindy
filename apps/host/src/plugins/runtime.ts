@@ -133,6 +133,7 @@ interface PluginRuntimeOptions {
   hasModelRegistry?: boolean | (() => boolean);
   getSession(id: string): Session | undefined;
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
+  invalidateFileConfirmations: GhostGrantConfirmBridge['invalidate'];
   publish(channel: string, payload: unknown, ownerStamp: HostIpcOwnerStamp): void;
   hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'];
   onPluginStopped?(id: string): void;
@@ -445,7 +446,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     scopeOwner: () => current() ? owner : null,
     identity: id => { const ghost = getGhost(id); return current() && ghost?.approval.state === 'approved'
       ? { owner, revision: ghost.approval.revision } : null; },
-    invalidate: () => {},
+    invalidate: id => options.invalidateFileConfirmations(id),
     revoke: async (id, reason) => { runtime.stop(id); await node.stopAndWait(id, reason); },
   });
   const disposeRuntimeHostServices = (id: string) => {
@@ -1356,7 +1357,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }));
   }
   async function dispose() {
-    closed = true; stopSignal.abort(); runtime.destroyAll();
+    closed = true; stopSignal.abort();
+    const retiring = retirement.retireAllForAccountBoundary();
+    runtime.destroyAll();
     clearDeferredRestarts();
     stopGithubSetupOnOwnerChange();
     if (activeRuntimeProbe === runtimeProbe) {
@@ -1367,6 +1370,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     fsSlot.disposeAll();
     const errors: unknown[] = [];
     const finish = async (work: () => Promise<unknown>) => { try { await work(); } catch (error) { errors.push(error); } };
+    await finish(() => retiring);
     await finish(() => githubSetup.cancel());
     await finish(() => network.disposeAll());
     await finish(() => browserExtensions.dispose());
@@ -1384,7 +1388,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     await finish(() => assets.close());
     if (errors.length) throw new AggregateError(errors, 'Plugin runtime cleanup failed');
   }
-  const stopGithubSetupOnOwnerChange = onAppSessionInvalidated(() => { void githubSetup.cancel(); });
+  const stopGithubSetupOnOwnerChange = onAppSessionInvalidated(() => {
+    void retirement.retireAllForAccountBoundary().catch(() => log.warn('plugin account-boundary retirement remains unknown'));
+    void githubSetup.cancel();
+  });
   const gitlabIdentity = createPluginLogicalIdentity(null, 'cindy-gitlab');
   const gitlabConnection = 'gitlab_conn';
   const readGitlabPlugin = () => {

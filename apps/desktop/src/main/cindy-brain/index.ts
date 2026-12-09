@@ -1669,6 +1669,7 @@ export function suspendCindyAccountGhosts(): void {
 }
 
 export async function interruptGhostCallsForAccountBoundary(): Promise<void> {
+  await pluginRetirement.retireAllForAccountBoundary().catch(() => log.warn('plugin account-boundary retirement remains unknown'));
   clearCardActionPending();
   taskEventIndex.replace([]);
   setTaskChangeListener(undefined);
@@ -2706,6 +2707,7 @@ const pluginRetirement = new PluginRetirement({
     return { owner: JSON.stringify([activeOwnerScopeKey(), getActiveDataOwnerPushStamp().ownerGeneration]), revision: target.approval.revision };
   },
   invalidate: id => {
+    getGhostGrantConfirmBridge()?.invalidate(id);
     getGhostConfirmDialogBridge()?.invalidate(id);
     getGhostFormDialogBridge()?.invalidate(id);
     mobilePluginPages?.invalidateConfirmations(id);
@@ -2738,6 +2740,7 @@ export async function managePluginLegacyExecution(
   const prepared = pluginLegacyMaintenance.prepare(id);
   let cleanup: 'complete' | 'unknown' = 'unknown';
   try {
+    getGhostGrantConfirmBridge()?.invalidate(id);
     getGhostConfirmDialogBridge()?.invalidate(id);
     getGhostFormDialogBridge()?.invalidate(id);
     mobilePluginPages?.invalidateConfirmations(id);
@@ -2753,6 +2756,7 @@ export async function managePluginLegacyExecution(
 
 function disposePluginRuntimeHostServices(id: string): void {
   void pluginRetirement.retire(id).catch(() => log.warn('plugin retirement remains unknown', { id }));
+  getGhostGrantConfirmBridge()?.invalidate(id);
   getGhostConfirmDialogBridge()?.invalidate(id);
   getGhostFormDialogBridge()?.invalidate(id);
   mobilePluginPages?.invalidateConfirmations(id);

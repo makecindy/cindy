@@ -37,6 +37,7 @@ describe('GhostIdleReaper', () => {
     const states: Record<string, GhostRuntimeState> = {
       'idle-plugin': 'running',
       'resident-plugin': 'running',
+      'resident-node-plugin': 'running',
       'panel-plugin': 'running',
       'busy-plugin': 'running',
       'event-plugin': 'running',
@@ -45,6 +46,7 @@ describe('GhostIdleReaper', () => {
     const ghosts: Record<string, InstalledGhost> = {
       'idle-plugin': makeGhost('idle-plugin'),
       'resident-plugin': makeGhost('resident-plugin', { launch: 'resident' }),
+      'resident-node-plugin': makeGhost('resident-node-plugin', { node: { entry: 'worker.js', lifecycle: 'resident' } }),
       'panel-plugin': makeGhost('panel-plugin'),
       'busy-plugin': makeGhost('busy-plugin'),
       'event-plugin': makeGhost('event-plugin', {
@@ -83,6 +85,7 @@ describe('GhostIdleReaper', () => {
     expect(reaper.sweep()).toEqual(['idle-plugin']);
     expect(stopped).toEqual(['idle-plugin']);
     expect(states['resident-plugin']).toBe('running');
+    expect(states['resident-node-plugin']).toBe('running');
     expect(states['panel-plugin']).toBe('running');
     expect(states['busy-plugin']).toBe('running');
     expect(states['event-plugin']).toBe('running');
