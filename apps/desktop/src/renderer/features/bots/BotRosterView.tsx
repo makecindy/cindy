@@ -7,7 +7,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { normalizeBotName } from '../../../shared/botCreation';
+import { hasConflictingLocalBotName } from '../../../shared/botCreation';
 import { BOT_PORTRAIT_COUNT, BotPortraitPicker, galleryPortrait } from './BotPortraitPicker';
 import { addBotProfileAndWait, BotModelSelectionRequiredError, getEffectiveBotModelChain, subscribeBotGlobalModel, useBotProfiles, type BotProfile } from './botStore';
 import { useProviders } from '@/hooks/useProviders';
@@ -60,7 +60,7 @@ export function BotRosterView({ onCreated, onClose, restoreFocus, inline = false
     }).catch(() => { if (!cancelled) setError(t('bots.profile.avatarSelectionFailed')); });
     return () => { cancelled = true; alive.current = false; };
   }, [initialPortrait]);
-  const duplicate = bots.some(bot => !bot.shadowedForLocalNameCheck && bot.status !== 'archived' && normalizeBotName(bot.name) === normalizeBotName(name));
+  const duplicate = hasConflictingLocalBotName(name, bots);
   const close = () => { if (onClose) onClose(); else navigate('/bots'); };
   const create = async () => {
     if (!name.trim() || duplicate || submitting.current || !portrait) return;
