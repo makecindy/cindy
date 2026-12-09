@@ -95,7 +95,7 @@ function makeFakePort(readPayload?: (range: string, include: string) => unknown)
         if (range === 'I92') return okJson({ values: state.imageReadback });
         if (range === 'I85') {
           if (include.includes('style')) {
-            return okJson({ values: [[{ value: 'kept text', style: state.verifyFormats ? {} : { bold: true } }]] });
+            return okJson({ values: [[{ value: null, style: state.verifyFormats ? {} : { bold: true } }]] });
           }
           return okJson({ values: state.verifyClear ? [['']] : [['still-here']] });
         }
@@ -245,7 +245,7 @@ describe('cindy_feishu_local MCP server', () => {
 
     it.each([
       ['content', { value: '', style: { bold: true } }],
-      ['formats', { value: 'kept text', style: {} }],
+      ['formats', { value: 'original', style: {} }],
       ['all', { value: '', style: {} }],
     ] as const)('verifies a %s clear without confusing values and styles', async (scope, clearedCell) => {
       const { port, state } = makeFakePort(range => range === target
@@ -263,6 +263,28 @@ describe('cindy_feishu_local MCP server', () => {
       expect(cleared).toMatchObject({ ok: true, verified: true });
       const verifyArgs = state.calls.at(-1)?.argv;
       expect(verifyArgs?.includes('--include')).toBe(scope !== 'content');
+    });
+
+    it.each([
+      ['unchanged value', { value: 'keep', style: {} }, true],
+      ['deleted value', null, false],
+      ['replaced value', { value: 'replacement', style: {} }, false],
+    ] as const)('verifies formats-only preservation of the target: %s', async (_case, readback, preserved) => {
+      const guardRange = 'H91:J92';
+      const guarded = [['above left', 'above', 'above right'], ['left', 'keep', 'right']];
+      const { port, state } = makeFakePort(range => range === target
+        ? indexedCells([92], ['I'], [[readback]])
+        : indexedCells([91, 92], ['H', 'I', 'J'], guarded));
+      const args = { ...sheet, range: target, row_range: guardRange, expected_row_hash: rowHash(guarded), scope: 'formats' };
+      const preview = await callTool(port, 'clear_cells', args);
+      expect(preview.ok).toBe(true);
+      const cleared = await callTool(port, 'clear_cells', {
+        ...args, dry_run: false, confirm: true, confirmation_token: preview.confirmation_token,
+      });
+      expect(cleared.reason_code).toBe(preserved ? 'OK' : 'VERIFY_FAILED');
+      expect(cleared.verified).toBe(preserved ? true : undefined);
+      expect(state.calls.filter(call => call.argv.includes('+cells-get')).map(call =>
+        call.argv[call.argv.indexOf('--range') + 1])).toEqual([guardRange, guardRange, target]);
     });
 
     it.each([
@@ -506,6 +528,8 @@ describe('cindy_feishu_local MCP server', () => {
     ['plain file_token text', [['file_token']]],
     ['plain embed-image text', [['embed-image']]],
     ['text object with token keyword', [[{ type: 'text', text: 'image_token' }]]],
+    ['array containing another image', [[[{ type: 'embed-image', image_token: 'fixture-other-image' }]]]],
+    ['array containing token on text', [[[{ type: 'text', image_token: 'fixture-image-token' }]]]],
   ] as const)('does not verify %s as an embedded image', async (_name, values) => {
     const { port, state } = makeFakePort();
     state.imageReadback = values as unknown as unknown[][];
@@ -527,6 +551,8 @@ describe('cindy_feishu_local MCP server', () => {
     ['image_token', [[{ type: 'image', image_token: 'fixture-image-token' }]]],
     ['nested value', [[{ value: { type: 'embed-image', image_token: 'fixture-image-token' } }]]],
     ['rich_text', [[{ rich_text: [{ type: 'embed-image', image_token: 'fixture-image-token' }] }]]],
+    ['array cell', [[[{ type: 'embed-image', image_token: 'fixture-image-token' }]]]],
+    ['array under value', [[{ value: [{ type: 'embed-image', image_token: 'fixture-image-token' }] }]]],
   ] as const)('verifies a structured image cell with %s', async (_name, values) => {
     const { port, state } = makeFakePort();
     state.imageReadback = values as unknown as unknown[][];
@@ -729,15 +755,16 @@ describe('cindy_feishu_local MCP server', () => {
     ['array cell', [{ type: 'text', text: 'kept', textStyle: { bold: true } }], false],
     ['empty styles', { value: [{ type: 'text', text: 'kept', style: {}, data_validation: null }] }, true],
   ] as const)('verifies nested formats clearance (%s)', async (_shape, readback, verified) => {
+    const guarded = [identityRow[0].map((cell, index) => index === 8 ? readback : cell)];
     const { port } = makeFakePort((range, include) => ({
-      values: range === 'I85' && include.includes('style') ? [[readback]] : identityRow,
+      values: range === 'I85' && include.includes('style') ? [[readback]] : guarded,
     }));
     const base = {
       spreadsheet: 'fixture-token',
       sheet: { sheet_id: 'sheet-fixture' },
       range: 'I85',
       row_range: 'A85:K85',
-      expected_row_hash: rowHash(identityRow),
+      expected_row_hash: rowHash(guarded),
       scope: 'formats',
     };
     const dryRun = await callTool(port, 'clear_cells', base);

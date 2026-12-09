@@ -299,9 +299,9 @@ function isIncompleteCellReply(reply: Record<string, unknown>): boolean {
     || (typeof reply.warning_message === 'string' && reply.warning_message.trim() !== '');
 }
 
-interface CellMatrix {
+export interface CellMatrix {
   values: unknown[][];
-  bounds: A1Bounds;
+  bounds: { [Axis in keyof A1Bounds]: number };
 }
 
 function parseCellMatrix(values: unknown, requested: A1Bounds): CellMatrix | null {
@@ -371,7 +371,7 @@ function parseLegacyCells(
   return matrix;
 }
 
-export function parseCellValues(stdout: string, range: string, required?: A1Bounds): unknown[][] | null {
+export function parseCellMatrixReply(stdout: string, range: string, required?: A1Bounds): CellMatrix | null {
   const requested = parseA1Range(range);
   if (!requested) return null;
   const root = parseJsonObject(stdout);
@@ -387,7 +387,16 @@ export function parseCellValues(stdout: string, range: string, required?: A1Boun
   } else {
     matrix = parseLegacyCells(root, data, requested);
   }
-  return matrix && (!required || a1RangeCovers(matrix.bounds, required)) ? matrix.values : null;
+  return matrix && (!required || a1RangeCovers(matrix.bounds, required)) ? matrix : null;
+}
+
+export function selectCellValues(matrix: CellMatrix, target: A1Bounds): unknown[][] | null {
+  const { firstRow, lastRow, firstColumn, lastColumn } = target;
+  const { bounds, values } = matrix;
+  if (firstRow === null || lastRow === null || firstColumn === null || lastColumn === null ||
+      !a1RangeCovers(bounds, target)) return null;
+  return values.slice(firstRow - bounds.firstRow, lastRow - bounds.firstRow + 1)
+    .map(row => row.slice(firstColumn - bounds.firstColumn, lastColumn - bounds.firstColumn + 1));
 }
 
 export function parseSetCellImageToken(stdout: string): string | null {
@@ -402,25 +411,53 @@ export const CELL_FORMAT_KEYS = ['style', 'format', 'textStyle', 'cellStyle', 'd
 
 const FINGERPRINT_METADATA_KEYS = new Set<string>([...CELL_FORMAT_KEYS, 'comment', 'formula']);
 
-export function hasCellFormats(cell: unknown): boolean {
-  const pending = [cell];
+const CELL_VALUE_WRAPPERS = ['value', 'rich_text'] as const;
+const IMAGE_CELL_WRAPPERS = [...CELL_VALUE_WRAPPERS, 'image', 'embedImage', 'data'] as const;
+const IMAGE_CELL_TOKEN_KEYS = ['image_token', 'file_token', 'token'] as const;
+
+function someCellRecord(
+  cell: unknown,
+  wrappers: readonly string[],
+  matches: (record: Record<string, unknown>) => boolean,
+  maxDepth = Infinity,
+): boolean {
+  const pending = [{ part: cell, depth: 0 }];
   while (pending.length > 0) {
-    const part = pending.pop();
+    const { part, depth } = pending.pop()!;
     if (Array.isArray(part)) {
-      for (const entry of part) pending.push(entry);
+      for (const entry of part) pending.push({ part: entry, depth });
       continue;
     }
     const record = cellRecord(part);
     if (!record) continue;
-    if (CELL_FORMAT_KEYS.some(key => {
-      const format = record[key];
-      return format !== null && format !== undefined &&
-        (typeof format !== 'object' || Object.keys(format).length > 0);
-    })) return true;
-    if (record.value !== undefined) pending.push(record.value);
-    if (Array.isArray(record.rich_text)) pending.push(record.rich_text);
+    if (matches(record)) return true;
+    if (depth === maxDepth) continue;
+    for (const key of wrappers) {
+      const child = record[key];
+      if (key === 'rich_text' ? Array.isArray(child) : child !== undefined) {
+        pending.push({ part: child, depth: depth + 1 });
+      }
+    }
   }
   return false;
+}
+
+export function hasCellFormats(cell: unknown): boolean {
+  return someCellRecord(cell, CELL_VALUE_WRAPPERS, record => CELL_FORMAT_KEYS.some(key => {
+    const format = record[key];
+    return format !== null && format !== undefined &&
+      (typeof format !== 'object' || Object.keys(format).length > 0);
+  }));
+}
+
+function isImageCellType(value: unknown): boolean {
+  return typeof value === 'string' && /^(?:embed-)?image$/i.test(value);
+}
+
+export function matchesEmbeddedImage(cell: unknown, uploadToken: string): boolean {
+  return someCellRecord(cell, IMAGE_CELL_WRAPPERS, record =>
+    (isImageCellType(record.type) || isImageCellType(record.kind)) &&
+    IMAGE_CELL_TOKEN_KEYS.some(key => record[key] === uploadToken), 3);
 }
 
 function canonicalFingerprintCell(cell: unknown, depth = 0): unknown {
@@ -443,9 +480,17 @@ export function canonicalCellProjection(values: unknown[][]): unknown[][] {
   return values.map(row => row.map(cell => canonicalFingerprintCell(cell)));
 }
 
+function canonicalCellJson(values: unknown[][]): string {
+  return JSON.stringify(canonicalCellProjection(values));
+}
+
+export function sameCanonicalCellValues(before: unknown[][], after: unknown[][]): boolean {
+  return canonicalCellJson(before) === canonicalCellJson(after);
+}
+
 export function rowHash(values: unknown[][]): string {
   let hash = 0x811c9dc5;
-  const text = JSON.stringify(canonicalCellProjection(values));
+  const text = canonicalCellJson(values);
   for (let i = 0; i < text.length; i += 1) {
     hash ^= text.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193) >>> 0;

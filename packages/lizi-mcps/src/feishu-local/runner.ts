@@ -10,12 +10,16 @@ import {
   hasCellFormats,
   isValidImageRef,
   mapCliFailure,
+  matchesEmbeddedImage,
   parseA1Cell,
   parseA1Range,
-  parseCellValues,
+  parseCellMatrixReply,
   parseSetCellImageToken,
   rowHash,
+  sameCanonicalCellValues,
+  selectCellValues,
   type A1Bounds,
+  type CellMatrix,
   type FeishuLocalSheetRef,
 } from './descriptor.js';
 import type {
@@ -140,22 +144,6 @@ function hasResidualFormats(values: unknown[][]): boolean {
   return values.some(row => row.some(hasCellFormats));
 }
 
-const IMAGE_CELL_TOKEN_KEYS = ['image_token', 'file_token', 'token'] as const;
-
-function isImageCellType(value: unknown): boolean {
-  return typeof value === 'string' && /^(?:embed-)?image$/i.test(value);
-}
-
-function matchesEmbeddedImage(cell: unknown, uploadToken: string, depth = 0): boolean {
-  if (depth > 3 || !cell || typeof cell !== 'object' || Array.isArray(cell)) return false;
-  const record = cell as Record<string, unknown>;
-  if ((isImageCellType(record.type) || isImageCellType(record.kind)) &&
-      IMAGE_CELL_TOKEN_KEYS.some(key => record[key] === uploadToken)) return true;
-  if (Array.isArray(record.rich_text) &&
-      record.rich_text.some(part => matchesEmbeddedImage(part, uploadToken, depth + 1))) return true;
-  return ['value', 'image', 'embedImage', 'data'].some(key => matchesEmbeddedImage(record[key], uploadToken, depth + 1));
-}
-
 function samePayload(actual: ConfirmationPayload | null, expected: ConfirmationPayload): boolean {
   if (!actual) return false;
   return Object.keys(expected).every(key => actual[key] === expected[key]);
@@ -275,7 +263,7 @@ export class FeishuLocalRunner {
     target_device: string,
     operation: FeishuLocalOperationBinding,
     required?: A1Bounds,
-  ): Promise<{ ok: true; values: unknown[][]; row_hash: string } | FeishuLocalError> {
+  ): Promise<(CellMatrix & { ok: true; row_hash: string }) | FeishuLocalError> {
     const result = await this.guarded(operation, () => this.port.runCli({
       argv: buildReadCellsArgs(input),
       withCredential: true,
@@ -285,14 +273,14 @@ export class FeishuLocalRunner {
     if (result.outputTruncated) {
       return error('CLI_FAILED', 'Feishu CLI output was truncated; raw output was withheld.', target_device);
     }
-    const values = parseCellValues(result.stdout, input.range, required);
-    if (values === null) {
+    const matrix = parseCellMatrixReply(result.stdout, input.range, required);
+    if (matrix === null) {
       return error('CLI_FAILED', 'Feishu CLI returned incomplete or unparseable cell data; raw output was withheld.', target_device);
     }
-    if (!hasVerifiableCells(values)) {
+    if (!hasVerifiableCells(matrix.values)) {
       return error('CLI_FAILED', 'Feishu CLI returned no verifiable cell values; raw output was withheld.', target_device);
     }
-    return { ok: true, values, row_hash: rowHash(values) };
+    return { ok: true, ...matrix, row_hash: rowHash(matrix.values) };
   }
 
   async status(input: FeishuLocalStatusInput = {}): Promise<FeishuLocalStatus | FeishuLocalError> {
@@ -575,16 +563,16 @@ export class FeishuLocalRunner {
         if (!hasVerifiableCells(readback.values)) {
           return error('VERIFY_FAILED', 'The clear operation could not be verified by readback.', target!.target_device);
         }
+        if (scope !== 'formats' && !isClearedValues(readback.values)) {
+          return error('VERIFY_FAILED', 'The target range was not empty after the clear operation.', target!.target_device);
+        }
+        if (needsFormats && hasResidualFormats(readback.values)) {
+          return error('VERIFY_FAILED', 'The target range still contained cell formats after the clear operation.', target!.target_device);
+        }
         if (scope === 'formats') {
-          if (hasResidualFormats(readback.values)) {
-            return error('VERIFY_FAILED', 'The target range still contained cell formats after the clear operation.', target!.target_device);
-          }
-        } else {
-          if (!isClearedValues(readback.values)) {
-            return error('VERIFY_FAILED', 'The target range was not empty after the clear operation.', target!.target_device);
-          }
-          if (scope === 'all' && hasResidualFormats(readback.values)) {
-            return error('VERIFY_FAILED', 'The target range still contained cell formats after the clear operation.', target!.target_device);
+          const before = selectCellValues(row, targetBounds);
+          if (!before || !sameCanonicalCellValues(before, readback.values)) {
+            return error('VERIFY_FAILED', 'The target range did not retain its values after clearing formats; re-read it before retrying.', target!.target_device);
           }
         }
         verified = true;
