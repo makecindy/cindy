@@ -4,6 +4,7 @@ import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreferen
 import { WinterMascot } from './WinterMascot';
 import { WinterSnowcapArt } from './WinterSnowcapArt';
 import { winterReducedMotion } from './winterReducedMotion';
+import { watchWinterWindowShown } from './winterWindowShown';
 import './winter.css';
 
 interface Flake {
@@ -156,6 +157,7 @@ function WinterSnowField() {
 
     const sprites = buildSnowSprites();
     const reducedQuery = winterReducedMotion(window);
+    const view = watchWinterWindowShown(() => onVisibility());
     const hoverQuery = window.matchMedia?.('(any-hover: hover)');
 
     let width = 0;
@@ -230,7 +232,7 @@ function WinterSnowField() {
 
     function step(now: number) {
       raf = 0;
-      if (document.hidden || reducedQuery.matches) return;
+      if (!view.shown() || reducedQuery.matches) return;
       const dt = lastTime ? Math.min(0.05, (now - lastTime) / 1000) : 0.016;
       lastTime = now;
       elapsed += dt;
@@ -286,7 +288,7 @@ function WinterSnowField() {
     }
 
     function start() {
-      if (raf || document.hidden || reducedQuery.matches) return;
+      if (raf || !view.shown() || reducedQuery.matches) return;
       lastTime = 0;
       raf = requestAnimationFrame(step);
     }
@@ -323,7 +325,7 @@ function WinterSnowField() {
     }
 
     function onVisibility() {
-      if (document.hidden) stop();
+      if (!view.shown()) stop();
       else start();
     }
 
@@ -344,7 +346,6 @@ function WinterSnowField() {
     host.addEventListener('pointermove', onPointerMove, { passive: true });
     host.addEventListener('pointerleave', onPointerReset);
     window.addEventListener('blur', onPointerReset);
-    document.addEventListener('visibilitychange', onVisibility);
     reducedQuery.addEventListener('change', onReducedChange);
 
     return () => {
@@ -353,7 +354,7 @@ function WinterSnowField() {
       host.removeEventListener('pointermove', onPointerMove);
       host.removeEventListener('pointerleave', onPointerReset);
       window.removeEventListener('blur', onPointerReset);
-      document.removeEventListener('visibilitychange', onVisibility);
+      view.dispose();
       reducedQuery.removeEventListener('change', onReducedChange);
     };
   }, []);

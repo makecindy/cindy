@@ -1,4 +1,5 @@
 import './winter-wreath-ribbons.css';
+import { holdWinterFeedback } from './winterDetachedFeedback';
 import { winterReducedMotion } from './winterReducedMotion';
 
 export const WREATH_FALL_MS = 1480;
@@ -321,7 +322,9 @@ export function playWinterWreathRibbons(button: HTMLButtonElement) {
   const cleanup = () => {
     burst.remove();
     win.clearTimeout(timer);
+    release();
   };
+  const release = holdWinterFeedback(cleanup);
   const timer = win.setTimeout(cleanup, WREATH_FALL_MS + 450);
   burst.addEventListener('animationend', event => {
     if (event.target === burst) cleanup();

@@ -61,7 +61,7 @@ function onStorage(e: StorageEvent): void {
   notifyListeners();
 }
 
-function subscribe(listener: () => void): () => void {
+export function subscribeLimitedAppearancePreference(listener: () => void): () => void {
   listeners.add(listener);
   if (!storageSubscribed && typeof window !== 'undefined') {
     window.addEventListener('storage', onStorage);
@@ -120,7 +120,7 @@ export function useLimitedAppearancePreference(): {
 
   useEffect(() => {
     const sync = () => setState(getLimitedAppearancePreference());
-    return subscribe(sync);
+    return subscribeLimitedAppearancePreference(sync);
   }, []);
 
   const setPreference = useCallback((next: LimitedAppearancePreference) => {

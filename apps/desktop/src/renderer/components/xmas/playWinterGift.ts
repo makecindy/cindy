@@ -1,3 +1,4 @@
+import { holdWinterFeedback } from './winterDetachedFeedback';
 import { winterReducedMotion } from './winterReducedMotion';
 
 export function finishGiftIfComposerReplaced(button: HTMLButtonElement, fromHover: boolean) {
@@ -20,7 +21,13 @@ export function finishGiftIfComposerReplaced(button: HTMLButtonElement, fromHove
     doc.body.append(burst);
     const events = new AbortController();
     const { signal } = events;
-    const cleanup = () => { events.abort(); burst.remove(); };
+    const cleanup = () => {
+      if (signal.aborted) return;
+      events.abort();
+      burst.remove();
+      release();
+    };
+    const release = holdWinterFeedback(cleanup);
     if (!hoverBurst) {
       const timer = win.setTimeout(cleanup, 1800);
       signal.addEventListener('abort', () => win.clearTimeout(timer), { once: true });

@@ -7,7 +7,7 @@ import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreferen
 import { WinterSendArt, winterGlyphs, type WinterGlyph } from '../xmas/WinterSendArt';
 import { finishGiftIfComposerReplaced } from '../xmas/playWinterGift';
 import { claimStarGiftSlot, rememberStarGiftSlot, type StarGiftInput } from '../xmas/playWinterStarGift';
-import { finishCookieSnapIfComposerReplaced } from '../xmas/playWinterCookieSnap';
+import { COOKIE_SNAP_MS, finishCookieSnapIfComposerReplaced } from '../xmas/playWinterCookieSnap';
 import { playWinterWreathRibbons, WREATH_FALL_MS, WREATH_REST_MS } from '../xmas/playWinterWreathRibbons';
 
 interface SendButtonProps {
@@ -70,7 +70,7 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   useEffect(() => {
     if (!cookieBroken) return;
     const close = () => setCookieBroken(false);
-    const timer = giftInput.current === 'touch' ? window.setTimeout(close, 1400) : undefined;
+    const timer = giftInput.current === 'touch' ? window.setTimeout(close, COOKIE_SNAP_MS) : undefined;
     const onPointerMove = (event: PointerEvent) => {
       if (event.pointerType === 'touch') return;
       const el = buttonRef.current;
@@ -127,9 +127,13 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   const [starPose, setStarPose] = useState<'closed' | 'opening' | 'spraying' | 'away' | 'restored'>('closed');
   const [wasEligible, setWasEligible] = useState(eligible);
   if (wasEligible !== eligible) setWasEligible(eligible);
-  const starOnAction = starPose === 'spraying' && (isStreaming || action === 'voice');
-  if (starPose !== 'closed' && !starOnAction && (!plainSend || (!wasEligible && eligible))) {
+  if (starPose !== 'closed' && (!plainSend || (!wasEligible && eligible))) {
     setStarPose('closed');
+  }
+  if (!plainSend && (giftOpen || cookieBroken || wreathHeld)) {
+    setGiftOpen(false);
+    setCookieBroken(false);
+    setWreathHeld(false);
   }
   function startStarGift(input: StarGiftInput) {
     giftInput.current = input;
@@ -222,7 +226,7 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
         if (eligible && !settling) {
           if (winterGlyph === 'cookie' && !cookieBroken) {
             if (event.detail === 0) giftInput.current = 'keyboard';
-            finishCookieSnapIfComposerReplaced(event.currentTarget);
+            finishCookieSnapIfComposerReplaced(event.currentTarget, giftInput.current === 'hover');
             setCookieBroken(true);
           } else if (winterGlyph === 'wreath' && !wreathHeld) {
             if (event.detail === 0) giftInput.current = 'keyboard';
@@ -284,9 +288,9 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
         <span className="composer-send-beam-rotor" />
       </span>
       <span aria-hidden className="composer-send-ring" />
-      {christmasActive && (starPose !== 'closed' && (plainSend || starOnAction) ? (
+      {plainSend && (starPose !== 'closed' ? (
         starPose !== 'away' && <i className="ws-star-click" data-spray={starPose === 'spraying' || undefined} data-restored={starPose === 'restored' || undefined} aria-hidden="true" />
-      ) : (giftOpen || cookieBroken || wreathHeld || (plainSend && !settling && !disabled)) && <WinterSendArt glyph={winterGlyph} />)}
+      ) : (giftOpen || cookieBroken || wreathHeld || (!settling && !disabled)) && <WinterSendArt glyph={winterGlyph} />)}
       <span className="relative grid h-4 w-4 place-items-center" aria-hidden>
         {companionVoice && (
           <span

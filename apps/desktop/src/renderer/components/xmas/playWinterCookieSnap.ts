@@ -1,8 +1,11 @@
 import './winter-cookie-snap.css';
+import { holdWinterFeedback } from './winterDetachedFeedback';
+
+export const COOKIE_SNAP_MS = 1400;
 
 const active = new WeakMap<Document, () => void>();
 
-export function finishCookieSnapIfComposerReplaced(button: HTMLButtonElement) {
+export function finishCookieSnapIfComposerReplaced(button: HTMLButtonElement, fromHover: boolean) {
   const doc = button.ownerDocument;
   const win = doc.defaultView;
   if (!win || doc.hidden) return;
@@ -33,21 +36,28 @@ export function finishCookieSnapIfComposerReplaced(button: HTMLButtonElement) {
     });
     doc.body.append(burst);
 
+    const events = new AbortController();
+    const { signal } = events;
     const cleanup = () => {
+      if (signal.aborted) return;
+      events.abort();
       burst.remove();
-      doc.removeEventListener('pointermove', onPointerMove);
-      doc.documentElement.removeEventListener('pointerleave', cleanup);
-      win.removeEventListener('blur', cleanup);
-      active.delete(doc);
+      release();
+      if (active.get(doc) === cleanup) active.delete(doc);
     };
-    const onPointerMove = (event: PointerEvent) => {
+    const release = holdWinterFeedback(cleanup);
+    if (!fromHover) {
+      const timer = win.setTimeout(cleanup, COOKIE_SNAP_MS);
+      signal.addEventListener('abort', () => win.clearTimeout(timer), { once: true });
+    }
+    active.set(doc, cleanup);
+    doc.addEventListener('pointermove', (event) => {
       if (event.clientX < rect.left || event.clientX >= rect.right || event.clientY < rect.top || event.clientY >= rect.bottom) {
         cleanup();
       }
-    };
-    active.set(doc, cleanup);
-    doc.addEventListener('pointermove', onPointerMove, { passive: true });
-    doc.documentElement.addEventListener('pointerleave', cleanup, { once: true });
-    win.addEventListener('blur', cleanup, { once: true });
+    }, { passive: true, signal });
+    doc.documentElement.addEventListener('pointerleave', cleanup, { signal });
+    doc.addEventListener('visibilitychange', cleanup, { signal });
+    win.addEventListener('blur', cleanup, { signal });
   });
 }
