@@ -2,7 +2,8 @@ import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
 import { isRoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
-import { pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
@@ -123,7 +124,7 @@ function subscriptionKindOf(view: ProviderView | undefined, providerId: string):
 
 function evaluatePoolQuota(
   accounts: readonly QuotaRoutingPoolAccount[],
-  source: { providerId: string; sourceName?: string; model: string; modelName: string; agentKind: ModelGroupAgentKind },
+  source: { agentDeviceId?: string; providerId: string; sourceName?: string; model: string; modelName: string; agentKind: ModelGroupAgentKind },
   now: number,
   statusFromSnapshot = false,
 ): ModelGroupPoolQuotaFact {
@@ -153,9 +154,13 @@ function evaluatePoolQuota(
     const limitedUntilMs = limited && !unknownReset && resets.length > 0 ? Math.max(...resets) : null;
     return { account, applicable, state, limited, limitedUntilMs };
   });
-  const ready = evaluated.filter((item) => !item.limited);
+  const accountsWithModelQuota = source.agentKind === 'acp' && source.model !== PLUGIN_ENGINE_DEFAULT_MODEL
+    && isProviderShareAgentDeviceId(source.agentDeviceId)
+    ? evaluated.filter((item) => item.applicable.length > 0) : [];
+  const routingAccounts = accountsWithModelQuota.length > 0 ? accountsWithModelQuota : evaluated;
+  const ready = routingAccounts.filter((item) => !item.limited);
   if (ready.length === 0) {
-    const soonest = evaluated.reduce((best, item) =>
+    const soonest = routingAccounts.reduce((best, item) =>
       (item.limitedUntilMs ?? Number.POSITIVE_INFINITY) < (best.limitedUntilMs ?? Number.POSITIVE_INFINITY) ? item : best);
     return {
       available: true,

@@ -1324,16 +1324,17 @@ it.each([false, true])('routes a shared Antigravity pool by the requested model 
     reader.setOpen(true);
     await reader.settled();
     expect(host.quotaRouting?.subscriptions[0]?.windows.find(w => w.models?.includes(gemini))?.usedPercent).toBe(2);
-    const select = async (model: string, available: boolean) => {
+    const select = async (model: string, available: boolean, usedPercent: number | null = available ? 10 : 100) => {
       const candidate = { agentKind: 'acp' as const, providerId, model, agentDeviceId: deviceId };
       host.route = { id: 'qa-shared-pool', name: 'Ordered share route', strategy: 'order', candidates: [candidate, route.candidates[0]!] };
       const selection = { type: 'route', id: host.route.id } as const;
       const expected = available ? candidate : route.candidates[0]!;
       const resolved = await resolver.resolve({ selection, dryRun: true });
       expect(resolved).toMatchObject({ outcome: 'routed', route: expected });
-      expect(resolved.trace[0]).toMatchObject(available
-        ? { state: 'picked', quota: { usedPercent: 10 } }
-        : { state: 'skipped', why: 'limited', quota: { usedPercent: 100 } });
+      expect(resolved.trace[0]).toMatchObject({
+        ...(available ? { state: 'picked' } : { state: 'skipped', why: 'limited' }),
+        quota: usedPercent === null ? null : { usedPercent },
+      });
       const start = createModelGroupSessionStart({ resolve: resolver.resolve, commit: resolver.commit, bind: vi.fn(), writeNote: vi.fn(), t: key => key,
         locale: () => 'en', locationName: id => id, now: () => now, createToken: () => 'qa' });
       const prepared = await start.prepare(selection.id, { keptModelName: 'fallback', throwOnResolveError: true });
@@ -1350,5 +1351,27 @@ it.each([false, true])('routes a shared Antigravity pool by the requested model 
     await reader.settled();
     await select(gemini, true);
     await select(opus, false);
+
+    const primary = accounts[reversed ? 1 : 0]!;
+    const other = accounts[reversed ? 0 : 1]!;
+    const allWindows = primary.windows;
+    for (const depleted of [opus, gemini]) {
+      const healthy = depleted === opus ? gemini : opus;
+      primary.windows = allWindows.map(window => ({
+        ...window,
+        remainingPercent: window.models.includes(depleted) ? 0 : window.kind === 'session' ? 98 : 90,
+      }));
+      other.windows = allWindows.filter(window => window.models.includes(healthy))
+        .map(window => ({ ...window, remainingPercent: 50 }));
+      reader.refresh();
+      await reader.settled();
+      await select(healthy, true);
+      await select(depleted, false);
+    }
+
+    primary.windows = primary.windows.filter(window => window.models.includes(opus));
+    reader.refresh();
+    await reader.settled();
+    await select(gemini, true, null);
   } finally { reader.setOpen(false); }
 });
