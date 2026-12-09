@@ -181,7 +181,7 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
     permissionMode: draft.newChatDefaultPermissionMode ?? cc.permissionMode,
     fastMode: (draft.fastModeByModel[cc.model] ?? false),
     providerId: cc.providerId ?? null,
-  });
+  }, payload.ownerStamp);
   window.electronAPI.syncNewMakerDraft(payload);
 }
 

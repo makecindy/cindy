@@ -1445,6 +1445,51 @@ describe('shared provider rail weekly quota', () => {
       random.mockRestore();
     }
   });
+
+  it('scopes shared Antigravity weekly and short windows to Gemini without cross-pool throttling', async () => {
+    const now = Date.now();
+    const agyShare: ProviderShareReceived = {
+      ...share,
+      providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+      providerLabel: 'Google Gemini',
+    };
+    sharing.received = [agyShare];
+    const agyInsight = (windows: NonNullable<ProviderShareInsights['quota']>['accounts'][number]['windows']): ProviderShareInsights => ({
+      ...insight(),
+      quota: {
+        group: false,
+        partial: false,
+        accounts: [{ state: 'ready', updatedAt: now, balance: null, windows }],
+      },
+    });
+    command.mockResolvedValue(agyInsight([
+      { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 10, resetsAt: now + 5 * 86_400_000, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'session', label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 3_600_000, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'week', label: 'Gemini Models · weekly', remainingPercent: 88, resetsAt: now + 6 * 86_400_000, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+      { kind: 'session', label: 'Gemini Models · 5h', remainingPercent: 75, resetsAt: now + 2 * 3_600_000, windowMinutes: 300, models: ['gemini-4-neon'] },
+    ]));
+    render(<Rail />);
+    await act(async () => {});
+    expect(bar()?.getAttribute('data-weekly-remaining')).toBe('88');
+    expect(bar()?.getAttribute('data-cycle-remaining')).toBeNull();
+
+    command.mockResolvedValue(agyInsight([
+      { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 90, resetsAt: now + 5 * 86_400_000, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'session', label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'week', label: 'Gemini Models · weekly', remainingPercent: 88, resetsAt: now + 6 * 86_400_000, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+      { kind: 'session', label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: now + 2 * 3_600_000, windowMinutes: 300, models: ['gemini-4-neon'] },
+    ]));
+    await tick();
+    expect(bar()?.getAttribute('data-weekly-remaining')).toBe('0');
+    expect(bar()?.getAttribute('data-cycle-remaining')).toBe('88');
+
+    command.mockResolvedValue(agyInsight([
+      { kind: 'week', label: 'Claude and GPT models · weekly', remainingPercent: 15, resetsAt: now + 5 * 86_400_000, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+      { kind: 'session', label: 'Claude and GPT models · 5h', remainingPercent: 0, resetsAt: now + 3_600_000, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+    ]));
+    await tick();
+    expect(bar()).toBeNull();
+  });
 });
 
 describe('synthetic source-route rail guard', () => {

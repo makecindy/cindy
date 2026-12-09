@@ -6,6 +6,7 @@ import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope
 import { billingFamily } from './billing.js';
 import { botResourcesFamily } from './bot-resources.js';
 import { companionCloudAssembly } from './companion-cloud.js';
+import { companionProfileFamily } from './companion-profile.js';
 import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
 import { ghostsFamily } from './ghosts.js';
 import { gitGithubFamily } from './git-github.js';
@@ -17,22 +18,26 @@ import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
 import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
 import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
 import { makerBackgroundTaskControlAssembly } from './maker-background-task-control.js';
+import { makerCollaborationSettingsFamily } from './maker-collaboration-settings.js';
 import { makerGoalAssembly } from './maker-goal.js';
 import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
+import { mediaPlanAssembly } from './media-plan.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
 import { pluginAuthorFamily } from './plugin-author.js';
 import { profileFamily } from './profile.js';
 import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
+import { sessionReadsAssembly } from './session-reads.js';
 import { worktreeLifecycleFamily } from './worktree-lifecycle.js';
 
 const families = [
   billingFamily,
   botResourcesFamily,
   companionCloudAssembly,
+  companionProfileFamily,
   ghostsFamily,
   gitGithubFamily,
   gitReviewFamily,
@@ -43,16 +48,19 @@ const families = [
   makerAgentResourceSettingsFamily,
   makerAuxiliaryModelsFamily,
   makerBackgroundTaskControlAssembly,
+  makerCollaborationSettingsFamily,
   makerGoalAssembly,
   makerProjectAutomationAssembly,
   makerProviderAuthFamily,
   makerSubscriptionPoolFamily,
+  mediaPlanAssembly,
   ownerLocationResetAssembly,
   pluginAuthorFamily,
   profileFamily,
   providerCatalogFamily,
   providerCustomFamily,
   remoteSshAssembly,
+  sessionReadsAssembly,
   worktreeLifecycleFamily,
 ] as const satisfies readonly HostFamilyAssembly[];
 

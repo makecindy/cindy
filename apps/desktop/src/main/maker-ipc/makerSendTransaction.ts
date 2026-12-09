@@ -280,6 +280,8 @@ export interface MakerSendTransactionSession {
   readonly stablePermissionModeState?: Session['stablePermissionModeState'];
   readonly stablePlanModeState?: Session['stablePlanModeState'];
   readonly sendToSessionHint?: AgentSendToSessionHint;
+  readonly sendToSessionInitiatorId?: string;
+  readSendToSessionHint?(): Promise<AgentSendToSessionHint | undefined>;
   readonly sessionReadHint?: AgentSessionReadHint;
   hostStartupPreferences?: CreateOpts['hostStartupPreferences'];
   id: string;
@@ -1465,10 +1467,24 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       let outgoingMessage = message;
       let outgoingSendOpts: unknown = requestedSendOpts;
+      const attachInitiator = (hint: AgentSendToSessionHint | undefined): AgentSendToSessionHint | undefined => {
+        const initiatorSessionId = sess.sendToSessionInitiatorId ?? sess.sendToSessionHint?.initiatorSessionId;
+        return hint && initiatorSessionId && !hint.initiatorSessionId
+          ? { ...hint, initiatorSessionId }
+          : hint;
+      };
+      let dynamicSendToSessionHint: AgentSendToSessionHint | undefined;
+      let hasDynamicSendToSessionHint = false;
       const projectQueuedMessage = requestedSendOpts[QUEUED_MESSAGE_PROJECTION];
       if (projectQueuedMessage) {
+        dynamicSendToSessionHint = requestedSendOpts.toolsDisabled
+          ? undefined
+          : attachInitiator(sess.readSendToSessionHint ? await sess.readSendToSessionHint() : sess.sendToSessionHint);
+        hasDynamicSendToSessionHint = true;
+        if (sess.readSendToSessionHint && deps.getSession(sessionId) !== sess)
+          throwIpcError('PRECONDITION_FAILED', 'Task runtime changed while reading message delivery capability');
         const projected = projectQueuedMessage({
-          sendToSession: requestedSendOpts.toolsDisabled ? undefined : sess.sendToSessionHint,
+          sendToSession: dynamicSendToSessionHint,
           sessionRead: requestedSendOpts.toolsDisabled ? undefined : sess.sessionReadHint,
         });
         outgoingMessage = projected.message;
@@ -1617,7 +1633,33 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ? prependNoteToWireUserMessage(withPlanReconcile as HandoffWireMessage, goalInactiveNote)
         : withPlanReconcile;
       const so = (outgoingSendOpts ?? {}) as MakerSendOptions;
-      const messageSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind)
+      const allowsMessageSourceNote = shouldPrependMobileClientPromptNote(normalized, sess.agentKind);
+      const needsMessageSourceNote =
+        allowsMessageSourceNote &&
+        soForReconcile.persistUserMessage?.autoResume !== true &&
+        Boolean(
+          soForReconcile.persistUserMessage?.origin ||
+          soForReconcile.persistUserMessage?.sourcePlugin ||
+          soForReconcile.persistUserMessage?.sharedTaskAuthor ||
+          soForReconcile.persistUserMessage?.[FORWARDED_REQUEST_RECEIPT] ||
+          soForReconcile.persistUserMessage?.silentInput === true,
+        );
+      let sourceSendToSessionHint = dynamicSendToSessionHint;
+      if (needsMessageSourceNote && !hasDynamicSendToSessionHint) {
+        if (requestedSendOpts.toolsDisabled) {
+          sourceSendToSessionHint = undefined;
+        } else if (sess.readSendToSessionHint) {
+          const freshHint = await sess.readSendToSessionHint();
+          if (deps.getSession(sessionId) !== sess) {
+            await cleanupRejectedMaterialization();
+            throwIpcError('PRECONDITION_FAILED', 'Task runtime changed while reading message delivery capability');
+          }
+          sourceSendToSessionHint = attachInitiator(freshHint);
+        } else {
+          sourceSendToSessionHint = attachInitiator(sess.sendToSessionHint);
+        }
+      }
+      const messageSourceNote = allowsMessageSourceNote
         ? buildWireMessageSourceNote(
             {
               origin: soForReconcile.persistUserMessage?.origin,
@@ -1629,7 +1671,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               visibleText: reconcilePersistText,
               autoResume: soForReconcile.persistUserMessage?.autoResume === true,
               silentTurn: soForReconcile.persistUserMessage?.silentInput === true,
-              sendToSession: sess.sendToSessionHint,
+              sendToSession: sourceSendToSessionHint,
             },
           )
         : null;

@@ -9,6 +9,7 @@ import {
   watchAwayGuardInput,
   watchPrivacyInput,
 } from '../privacyInput';
+import { isSystemLockShortcutHeld } from '../systemLockShortcut';
 
 vi.mock('../inputHost', () => ({ resolveDesktopInputBinary: vi.fn() }));
 const platform = process.platform;
@@ -251,4 +252,27 @@ it('formats validated 32-bit X11 mask window IDs for the privacy helper and igno
     '--mask-windows',
     '41943041,41943050',
   ]);
+});
+
+it('releases the macOS system lock shortcut while the away guard helper is alive', async () => {
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  const f = fixture();
+  expect(isSystemLockShortcutHeld()).toBe(false);
+  const starting = watchAwayGuardInput(vi.fn(), undefined, f.runtime);
+  await Promise.resolve();
+  expect(isSystemLockShortcutHeld()).toBe(true);
+  f.line('ready\n');
+  await starting;
+  expect(isSystemLockShortcutHeld()).toBe(true);
+  f.child.emit('close');
+  expect(isSystemLockShortcutHeld()).toBe(false);
+
+  const failing = fixture();
+  const badStart = watchAwayGuardInput(vi.fn(), undefined, failing.runtime);
+  await Promise.resolve();
+  expect(isSystemLockShortcutHeld()).toBe(true);
+  failing.line('permission\n');
+  failing.child.emit('close');
+  await expect(badStart).rejects.toThrow('DESKTOP_ACCESSIBILITY_REQUIRED');
+  expect(isSystemLockShortcutHeld()).toBe(false);
 });

@@ -125,7 +125,10 @@ function toHomeContentFilters(filters: HomeFilterSelection): HomeContentFilters 
 
 export function createMobileLiveActivityScopeMatcher(
   scope: MobileLiveActivityFilterScope | undefined,
-  options?: Pick<ProjectAgentActivityOptions, 'nowMs' | 'visibleWorkerIds' | 'cloudTeammateIds' | 'cindyTeammateIds' | 'homeMetadata'>,
+  options?: Pick<
+    ProjectAgentActivityOptions,
+    'nowMs' | 'visibleWorkerIds' | 'cloudTeammateIds' | 'cindyTeammateIds' | 'homeMetadata' | 'pendingInteractionCount'
+  > & { readActivity?: (session: RemoteSession) => RemoteSessionLiveActivity | null },
 ) {
   const nowMs = options?.nowMs ?? Date.now();
   const cloudIds = options?.cloudTeammateIds ?? EMPTY_ID_SET;
@@ -153,6 +156,8 @@ export function createMobileLiveActivityScopeMatcher(
     return matchesContent({
       session,
       lastActivityAt: getSessionListActivityAt(session) ?? session.createdAt,
+      liveActivity: options?.readActivity?.(session) ?? null,
+      pendingInteractionCount: options?.pendingInteractionCount?.(session) ?? 0,
     }, () => {
       const id = taskTeammateId(session);
       return id ? taskTeammateKey(id, deviceId, cloudIds, cindyIds) : undefined;
@@ -170,7 +175,7 @@ export function projectAgentActivity(
 ): { row: RemoteSession; state: AgentActivityState } | null {
   const nowMs = options?.nowMs ?? Date.now();
   const scope = options?.scope;
-  const matchesScope = createMobileLiveActivityScopeMatcher(scope, { ...options, nowMs });
+  const matchesScope = createMobileLiveActivityScopeMatcher(scope, { ...options, nowMs, readActivity: read });
   const candidates = sessions.flatMap(session => {
     if (!matchesScope(session)) return [];
 
