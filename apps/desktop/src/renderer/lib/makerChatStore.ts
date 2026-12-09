@@ -128,6 +128,7 @@ import type {
 import { normalizeAgentInputClearBoundaryMs } from '../../shared/agentInputQueue';
 import { hasUserVisibleText } from '../../shared/visibleText';
 import { readReviewRunMeta } from '../../shared/reviewRun';
+import { sharedProviderCredentialTrustInfo, type SharedProviderCredentialTrustInfo } from '../../shared/providerShareCredentialConsent';
 import { readBotCollaborationMeta } from '../../shared/botCollaboration';
 import { readBotDirectMessageMeta } from '../../shared/botDirectMessage';
 import {
@@ -224,6 +225,16 @@ import {
   buildUserMessageAttachmentPayload,
   type RenderImageAttachment,
 } from '@/lib/messageAttachmentPayload';
+import {
+  fromOutboxAttachments,
+  hasPendingRemoteCreation,
+  persistRemoteOutboxMessage,
+  removeRemoteOutboxMessage,
+  removeRemoteOutboxSession,
+  toOutboxAttachments,
+  updateRemoteOutboxMessageAttachments,
+} from '@/lib/desktopRemoteOutbox';
+import type { DesktopRemoteOutboxMessageRecord } from '../../main/maker-host/remoteOutboxStoreCore';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import {
   parseIssueEnvHarness,
@@ -444,11 +455,7 @@ import {
   parseUserContent,
   stringifyUserContent,
 } from '@/lib/imageRef';
-import {
-  saveDraft as saveComposerDraft,
-  plainTextToTiptapDoc,
-  setRemoteOptimisticAttachmentUrls,
-} from '@/lib/composerDraftStore';
+import * as composerDraftStore from '@/lib/composerDraftStore';
 import {
   clearIssueConfirmDraft,
   clearIssueConfirmDraftsForSession,
@@ -485,8 +492,10 @@ export interface ChatMessage {
   replyToClientId?: string;
   replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
   botLearning?: import('@cindy/maker-shared/bot-learning').BotLearningReceipt[];
+  memoryReads?: import('@cindy/maker-shared/memory-reads').MemoryReadReceipt[];
   botTaskResults?: import('@cindy/maker-shared/botCollaboration').BotCollaborationMeta[];
   botStartedTasks?: { sessionId: string; title: string | null; created: boolean; orcaDispatch?: true; orcaWorkerRef?: true; orcaWorkerId?: string }[];
+  replyAccess?: readonly { block: 'remote-control' | 'controller-revoked'; deviceId: string | null; delivered: boolean }[];
   clientId: string;
   id?: string;
   quotesEncoded?: boolean;
@@ -592,6 +601,7 @@ export interface ChatMessage {
   outputLimit?: OutputLimitDetails;
   errorProviderId?: string;
   errorDismissed?: boolean;
+  diagnosticOnly?: boolean;
   isSyntheticTrigger?: boolean;
   isContinuationTrigger?: boolean;
   images?: Array<ImageRef | { base64: string; mimeType: string; originalName?: string }>;
@@ -676,6 +686,7 @@ export interface PendingPermission {
   displayName?: string;
   description?: string;
   suggestions?: unknown[];
+  sharedProviderTrust?: SharedProviderCredentialTrustInfo;
   autoReviewUnavailable?: boolean;
   autoReviewQuotaExhausted?: boolean;
   autoReviewReason?: string;
@@ -1314,7 +1325,7 @@ function syncRemoteOptimisticAttachmentUrls(): void {
     }
   }
   for (const url of collectAskUserDraftAttachmentUrls()) urls.add(url);
-  setRemoteOptimisticAttachmentUrls([...urls]);
+  composerDraftStore.setRemoteOptimisticAttachmentUrls([...urls]);
 }
 
 function findRemoteOptimisticComposerTransition(
@@ -1374,10 +1385,20 @@ function registerRemoteOptimisticSend(
   opts?: SendMessageOpts,
   recoveryFiles?: readonly AttachedFile[],
   materializationPending = false,
+  skipOutboxPersist = false,
 ): RemoteOptimisticSendRecord {
+  const existingMap = remoteOptimisticSendRecords(sessionId, true)!;
+  let effectiveRecoverySequence = recoverySequence;
+  if (opts?.firstMessageIdentity && existingMap.size > 0 && !existingMap.has(queued.clientId)) {
+    let minSeq = recoverySequence;
+    for (const existing of existingMap.values()) {
+      if (existing.recoverySequence < minSeq) minSeq = existing.recoverySequence;
+    }
+    effectiveRecoverySequence = minSeq - 1;
+  }
   const record: RemoteOptimisticSendRecord = {
     queued,
-    recoverySequence,
+    recoverySequence: effectiveRecoverySequence,
     dataOwner,
     deviceId,
     expectedClearBoundaryMs,
@@ -1406,7 +1427,40 @@ function registerRemoteOptimisticSend(
     ],
     composerResolvedOptimistically: false,
   };
-  remoteOptimisticSendRecords(sessionId, true)!.set(queued.clientId, record);
+  existingMap.set(queued.clientId, record);
+  if (!skipOutboxPersist) {
+    persistRemoteOutboxMessage({
+      deviceId,
+      sessionId,
+      clientId: queued.clientId,
+      deliveryMode,
+      expectedClearBoundaryMs,
+      queued: {
+        clientId: queued.clientId,
+        content: queued.text,
+        createdAt: queued.chatMessage.createdAt ?? new Date().toISOString(),
+        model: queued.model,
+        effort: queued.effort,
+        workingDir: queued.workingDir,
+        attachments: toOutboxAttachments(recoveryFiles ?? queued.chatMessage.retryFiles),
+        ...(queued.mentions?.length ? { mentions: queued.mentions } : {}),
+        ...(queued.chatMessage.quotesEncoded ? { quotesEncoded: true } : {}),
+        ...(queued.chatMessage.agentReferences?.length
+          ? { agentReferences: queued.chatMessage.agentReferences }
+          : {}),
+        ...(queued.chatMessage.pastedTextRanges?.length
+          ? { pastedTextRanges: queued.chatMessage.pastedTextRanges }
+          : {}),
+        ...(queued.chatMessage.slashCommandRanges !== undefined
+          ? { slashCommandRanges: queued.chatMessage.slashCommandRanges }
+          : {}),
+        permissionModeAtSend: queued.permissionMode,
+        ...(typeof queued.createOpts.planMode === 'boolean'
+          ? { planModeAtSend: queued.createOpts.planMode }
+          : {}),
+      },
+    });
+  }
   traceRemoteSendRegistered(queued.clientId);
   const composerTransition = findRemoteOptimisticComposerTransition(
     sessionId,
@@ -1566,6 +1620,7 @@ function markRemoteOptimisticSendAccepted(
   record.phase = 'accepted';
   record.preflightCompleted = true;
   if (queued) record.queued = queued;
+  removeRemoteOutboxMessage(sessionId, clientId);
 }
 
 function markRemoteOptimisticSendWaiting(sessionId: string, clientId: string): void {
@@ -1645,7 +1700,7 @@ function firstUnacceptedRemoteOptimisticSend(
   let first: RemoteOptimisticSendRecord | undefined;
   for (const record of records?.values() ?? []) {
     if (!isDataOwnerGenerationCurrent(record.dataOwner)) {
-      clearRemoteOptimisticSend(sessionId, record.queued.clientId);
+      clearRemoteOptimisticSend(sessionId, record.queued.clientId, { keepPersisted: true });
       continue;
     }
     if (
@@ -1783,7 +1838,11 @@ function retainOrClearRemoteOptimisticSendAfterProjection(
   }
 }
 
-function clearRemoteOptimisticSend(sessionId: string, clientId: string): void {
+function clearRemoteOptimisticSend(
+  sessionId: string,
+  clientId: string,
+  opts?: { keepPersisted?: boolean },
+): void {
   const records = remoteOptimisticSends.get(sessionId);
   const deleted = records?.delete(clientId) === true;
   if (records?.size === 0) remoteOptimisticSends.delete(sessionId);
@@ -1792,10 +1851,14 @@ function clearRemoteOptimisticSend(sessionId: string, clientId: string): void {
   removed?.delete(clientId);
   if (removed?.size === 0) remoteOptimisticLocallyRemoved.delete(sessionId);
   remoteOptimisticSettlingChecks.delete(`${sessionId}\u0000${clientId}`);
+  if (!opts?.keepPersisted) removeRemoteOutboxMessage(sessionId, clientId);
   if (deleted) syncRemoteOptimisticAttachmentUrls();
 }
 
-function clearRemoteOptimisticSendsForSession(sessionId: string): void {
+function clearRemoteOptimisticSendsForSession(
+  sessionId: string,
+  opts?: { keepPersisted?: boolean },
+): void {
   const deleted = remoteOptimisticSends.delete(sessionId);
   remoteInputProjectionRequests.delete(sessionId);
   remoteInputProjectionProbeStateBySession.delete(sessionId);
@@ -1810,6 +1873,7 @@ function clearRemoteOptimisticSendsForSession(sessionId: string): void {
     if (key.startsWith(`${sessionId}\u0000`)) remoteOptimisticSettlingChecks.delete(key);
   }
   remoteOptimisticLocallyRemoved.delete(sessionId);
+  if (!opts?.keepPersisted) removeRemoteOutboxSession(sessionId);
   if (deleted) syncRemoteOptimisticAttachmentUrls();
 }
 
@@ -1888,7 +1952,7 @@ export function cancelRemoteOptimisticSendsForDataOwnerBoundary(
   }
   syncRemoteOptimisticAttachmentUrls();
   for (const [sessionId, clientIds] of clientIdsBySession) {
-    clearRemoteOptimisticSendsForSession(sessionId);
+    clearRemoteOptimisticSendsForSession(sessionId, { keepPersisted: true });
     if (sessions.has(sessionId)) {
       setState(sessionId, (state) => ({
         ...state,
@@ -2549,6 +2613,29 @@ export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
 });
 
 const sessions = new Map<string, SessionChatState>();
+const EMPTY_PENDING_ISSUE_CONFIRM_SESSION_IDS: ReadonlySet<string> = new Set();
+let pendingIssueConfirmSessionIds: ReadonlySet<string> = EMPTY_PENDING_ISSUE_CONFIRM_SESSION_IDS;
+const pendingIssueConfirmListeners = new Set<() => void>();
+
+function syncPendingIssueConfirmSession(sessionId: string, hasPending: boolean): void {
+  if (pendingIssueConfirmSessionIds.has(sessionId) === hasPending) return;
+  const next = new Set(pendingIssueConfirmSessionIds);
+  if (hasPending) next.add(sessionId);
+  else next.delete(sessionId);
+  pendingIssueConfirmSessionIds = next.size === 0 ? EMPTY_PENDING_ISSUE_CONFIRM_SESSION_IDS : next;
+  for (const listener of pendingIssueConfirmListeners) listener();
+}
+
+function subscribePendingIssueConfirmSessionIds(listener: () => void): () => void {
+  pendingIssueConfirmListeners.add(listener);
+  return () => {
+    pendingIssueConfirmListeners.delete(listener);
+  };
+}
+
+function getPendingIssueConfirmSessionIds(): ReadonlySet<string> {
+  return pendingIssueConfirmSessionIds;
+}
 let nextSessionIncarnation = 1;
 const sessionIncarnations = new Map<string, number>();
 const listeners = new Map<string, Set<() => void>>();
@@ -2970,6 +3057,7 @@ function _purgeSession(sessionId: string): void {
   cancelIdlePlanDiscovery(sessionId);
   cancelRemoteMessageRepair(sessionId);
   sessions.delete(sessionId);
+  syncPendingIssueConfirmSession(sessionId, false);
   syncAskUserDraftAttachmentUrls();
   _locallyEngagedSessions.delete(sessionId);
   localSentUserMessageIds.delete(sessionId);
@@ -4139,6 +4227,7 @@ function setState(
     sessionIncarnations.set(sessionId, nextSessionIncarnation++);
   }
   sessions.set(sessionId, next);
+  syncPendingIssueConfirmSession(sessionId, next.pendingIssueConfirm != null);
   if (disposedTailOnHistoryLoad) {
     void markLiveErrorRowDisposed(sessionId, disposedTailOnHistoryLoad);
   }
@@ -5853,7 +5942,7 @@ export function handleStreamEvent(
       let groupReply: SessionChatState['lastGroupTaskReply'];
       if (!terminalCancelled && accepted !== state.incompleteGroupInput && typeof accepted === 'string' && isBotGroupInTaskClientId(accepted)
         && answer?.role === 'assistant' && answer.replyToClientId === accepted && answer.content
-        && !answer.images?.length && !answer.files?.length && !answer.botStartedTasks?.length
+        && !answer.images?.length && !answer.files?.length && !answer.botStartedTasks?.length && !answer.replyAccess
         && !answer.botTaskResults?.length && !answer.botLearning?.length) {
         const input = doneMessages.findLastIndex(row => row.role === 'user');
         if (doneMessages[input]?.clientId === accepted
@@ -6055,6 +6144,7 @@ export function handleStreamEvent(
         displayName?: string;
         description?: string;
         suggestions?: unknown[];
+        sharedProviderTrust?: SharedProviderCredentialTrustInfo;
         autoReviewUnavailable?: boolean;
         autoReviewQuotaExhausted?: boolean;
         autoReviewReason?: string;
@@ -6070,6 +6160,7 @@ export function handleStreamEvent(
           description: data.description,
           sourceDescription: data.sourceDescription,
           suggestions: data.suggestions,
+          ...(data.sharedProviderTrust ? { sharedProviderTrust: data.sharedProviderTrust } : {}),
           autoReviewUnavailable: data.autoReviewUnavailable === true,
           ...(data.autoReviewUnavailable === true && data.autoReviewQuotaExhausted === true ? { autoReviewQuotaExhausted: true } : {}),
           autoReviewReason: data.autoReviewReason,
@@ -7570,11 +7661,12 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           message?: string;
           errorStatus?: number;
           reason?: string;
+          processExit?: unknown;
         }) ?? {};
       const isAuthError =
         errData.sdkError === 'authentication_failed' ||
         errData.errorStatus === 401 ||
-        /authentication_error|invalid.*api.key|401/i.test(errData.message ?? '');
+        (!errData.processExit && /authentication_error|invalid.*api.key|401/i.test(errData.message ?? ''));
       const isGatewayProxyTokenInvalid =
         errData.reason === GATEWAY_PROXY_TOKEN_INVALID_REASON ||
         isGatewayProxyTokenInvalidError(errData.message ?? '');
@@ -7825,12 +7917,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       const errMsg = redactSensitiveText(errData.message ?? '');
       const sdkError = errData.sdkError ?? null;
       const snap = getOrCreateState(sessionId);
-      const lastUser = [...snap.messages].reverse().find((m) => m.role === 'user');
-      const lastUserText = lastUser
-        ? typeof lastUser.content === 'string'
-          ? lastUser.content
-          : '<non-text>'
-        : null;
       bannerErrLog.error(
         'SDK error surfaced to user',
         JSON.stringify({
@@ -7839,8 +7925,6 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           message: errMsg,
           sdkSessionId: snap.sdkSessionId ?? null,
           model: snap.lastAgentMeta?.model ?? null,
-          lastUserText: lastUserText ? lastUserText.slice(0, 500) : null,
-          lastUserTruncated: !!(lastUserText && lastUserText.length > 500),
         }),
       );
     }
@@ -8003,6 +8087,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         });
         return;
       }
+      const sharedProviderTrust = sharedProviderCredentialTrustInfo(request);
       const data: CCAgentPermissionRequestPayload = {
         sessionId,
         requestId: request.requestId,
@@ -8012,6 +8097,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         displayName: typeof request.displayName === 'string' ? request.displayName : undefined,
         description: typeof request.description === 'string' ? request.description : undefined,
         suggestions: Array.isArray(request.suggestions) ? request.suggestions : undefined,
+        ...(sharedProviderTrust ? { sharedProviderTrust } : {}),
         autoReviewUnavailable: metadata?.autoReviewUnavailable === true,
         ...(metadata?.autoReviewUnavailable === true && metadata?.autoReviewUnavailableReason === 'quota_exhausted' ? { autoReviewQuotaExhausted: true } : {}),
         autoReviewReason: typeof metadata?.autoReviewReason === 'string' && metadata.autoReviewReason.trim()
@@ -10938,6 +11024,7 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
 }
 
 async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
+  if (hasPendingRemoteCreation(sessionId)) return;
   const existing = remoteOptimisticPumps.get(sessionId);
   if (existing) return existing;
   const initialRecord = firstUnacceptedRemoteOptimisticSend(sessionId);
@@ -10946,6 +11033,7 @@ async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   // eslint-disable-next-line prefer-const
   run = (async () => {
     while (true) {
+      if (hasPendingRemoteCreation(sessionId)) return;
       const record = firstUnacceptedRemoteOptimisticSend(sessionId);
       if (!record || record.dispatching || record.localDelivery) return;
       const prepared = await prepareRemoteOptimisticSend(sessionId, record);
@@ -10993,6 +11081,176 @@ function pumpRemoteOptimisticSendsAfterCurrent(sessionId: string): void {
     void pumpRemoteOptimisticSends(sessionId);
   };
   void existing.then(rerunIfCurrent, rerunIfCurrent);
+}
+
+function resumeRemoteOptimisticSends(sessionId?: string): void {
+  if (sessionId) {
+    pumpRemoteOptimisticSendsAfterCurrent(sessionId);
+    return;
+  }
+  for (const sid of [...remoteOptimisticSends.keys()]) {
+    pumpRemoteOptimisticSendsAfterCurrent(sid);
+  }
+}
+
+export function createRecoveredRemoteOptimisticFailureHandler(
+  sessionId: string,
+  content: string,
+  files: readonly AttachedFile[] | undefined,
+  onAfterRestore?: () => void,
+): (clientId: string, error?: unknown) => void {
+  return (clientId: string, error?: unknown) => {
+    if (
+      isRemoteOptimisticSessionPurgedError(error) ||
+      isRemoteOptimisticDataOwnerBoundaryError(error)
+    ) {
+      return;
+    }
+    const text =
+      content.trim().length > 0
+        ? composerDraftStore.plainTextToTiptapDoc(content)
+        : null;
+    const attachments = files ? [...files] : [];
+    if (text || attachments.length > 0) {
+      if (typeof composerDraftStore.flushDraft === 'function') {
+        composerDraftStore.flushDraft(sessionId);
+      }
+      if (typeof composerDraftStore.restoreRemoteOptimisticDraft === 'function') {
+        composerDraftStore.restoreRemoteOptimisticDraft(sessionId, {
+          clientId,
+          text,
+          attachments,
+          browserComments: [],
+        });
+      } else {
+        composerDraftStore.saveDraft(sessionId, {
+          text,
+          attachments,
+          browserComments: [],
+        });
+      }
+    }
+    onAfterRestore?.();
+  };
+}
+
+function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessageRecord): void {
+  const dataOwner = getDataOwnerGeneration();
+  if (!dataOwner.dataOwnerId) return;
+  const sessionId = record.sessionId;
+  if (remoteOptimisticSendRecords(sessionId)?.has(record.clientId)) return;
+  remoteProjectsStore.pinSessionOrigin(record.deviceId, sessionId);
+  const files = fromOutboxAttachments(record.queued.attachments);
+  const queuedOpts = {
+    ...(record.queued.quotesEncoded ? { quotesEncoded: true } : {}),
+    ...(record.queued.agentReferences
+      ? { agentReferences: record.queued.agentReferences as AgentInputReference[] }
+      : {}),
+    ...(record.queued.pastedTextRanges
+      ? { pastedTextRanges: record.queued.pastedTextRanges as PastedTextRange[] }
+      : {}),
+    ...(record.queued.slashCommandRanges !== undefined
+      ? { slashCommandRanges: record.queued.slashCommandRanges as SlashCommandRange[] }
+      : {}),
+    ...(typeof record.queued.planModeAtSend === 'boolean'
+      ? { planMode: record.queued.planModeAtSend }
+      : {}),
+  };
+  const queued = buildQueuedMessage(
+    sessionId,
+    record.queued.content,
+    record.queued.model ?? '',
+    record.queued.effort ?? '',
+    record.queued.permissionModeAtSend ?? 'default',
+    record.queued.workingDir ?? '',
+    files,
+    record.queued.mentions as MentionedResource[] | undefined,
+    queuedOpts,
+    { clientId: record.queued.clientId, createdAt: record.queued.createdAt },
+  );
+  const needsMaterialize = needsAnnotationMaterialize(files);
+  const onRecoveredFailure = createRecoveredRemoteOptimisticFailureHandler(
+    sessionId,
+    record.queued.content,
+    files,
+  );
+  markLocalSentUserMessage(sessionId, queued.clientId);
+  const remoteRecord = registerRemoteOptimisticSend(
+    sessionId,
+    queued,
+    record.deviceId,
+    record.deliveryMode,
+    dataOwner,
+    nextRemoteOptimisticRecoverySequence++,
+    record.expectedClearBoundaryMs,
+    { onRemoteOptimisticFailure: onRecoveredFailure },
+    files,
+    needsMaterialize,
+    true,
+  );
+  remoteRecord.composerResolvedOptimistically = true;
+  const current = getOrCreateState(sessionId);
+  const waitingForPrevious =
+    firstUnacceptedRemoteOptimisticSend(sessionId) !== remoteRecord;
+  if (record.deliveryMode === 'queue' && (isSendBusyForQueue(current) || waitingForPrevious)) {
+    const entry = remoteQueueEntry(remoteRecord, waitingForPrevious);
+    setState(sessionId, (s) =>
+      s.pendingQueue.some((item) => item.clientId === queued.clientId)
+        ? s
+        : { ...s, pendingQueue: [...s.pendingQueue, entry] },
+    );
+  } else {
+    setState(sessionId, (s) =>
+      s.messages.some((m) => m.clientId === queued.clientId)
+        ? s
+        : {
+            ...s,
+            messages: [
+              ...s.messages,
+              reserveRemoteUser({ ...queued.chatMessage, isPendingPersist: true }, s.messages),
+            ],
+          },
+    );
+  }
+  if (needsMaterialize && files) {
+    const stripAnnotationMeta = isRemoteMediaSession(sessionId);
+    let fellBack = false;
+    void materializeAnnotatedAttachmentsForSend(files, sessionId, {
+      stripAnnotationMeta,
+      onFallback: () => {
+        fellBack = true;
+      },
+    })
+      .then((prepared) => {
+        const handedOff = completeRemoteOptimisticMaterialization(
+          sessionId,
+          queued.clientId,
+          () =>
+            buildQueuedMessage(
+              sessionId,
+              record.queued.content,
+              record.queued.model ?? '',
+              record.queued.effort ?? '',
+              record.queued.permissionModeAtSend ?? 'default',
+              record.queued.workingDir ?? '',
+              prepared,
+              record.queued.mentions as MentionedResource[] | undefined,
+              queuedOpts,
+              { clientId: record.queued.clientId, createdAt: record.queued.createdAt },
+            ),
+          prepared,
+        );
+        if (handedOff && fellBack) notifyAnnotationBurnFallback();
+      })
+      .catch((error) => {
+        const active = remoteOptimisticSendRecords(sessionId)?.get(queued.clientId);
+        if (active?.materializationPending) {
+          settleRemoteOptimisticFailure(sessionId, queued.clientId, error);
+        }
+      });
+    return;
+  }
+  pumpRemoteOptimisticSendsAfterCurrent(sessionId);
 }
 
 function runAgentDispatchProjectionOperation(
@@ -12895,6 +13153,7 @@ function buildQueuedMessage(
   opts?: {
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
+    voiceDictation?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -12904,11 +13163,13 @@ function buildQueuedMessage(
     };
     bypassGhostHooks?: boolean;
     replyQuote?: import('../../shared/chatReplyQuote').ChatReplyQuote;
+    planMode?: boolean;
   },
   identity?: { clientId: string; createdAt: string },
 ): QueuedMessage {
   const clientId = identity?.clientId ?? crypto.randomUUID();
-  const attachmentPayload = buildUserMessageAttachmentPayload(files);
+  const targetRemoteDeviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
+  const attachmentPayload = buildUserMessageAttachmentPayload(files, targetRemoteDeviceId);
   const { serializedFiles, imageAttachments, fileAttachments, persistImageRefs, persistFileRefs } =
     attachmentPayload;
   const { sessionRefs, sessionRefDevices } = extractSessionReferenceState(
@@ -12975,6 +13236,7 @@ function buildQueuedMessage(
     createOpts,
     userName: currentUserName,
     ...(opts?.bypassGhostHooks ? { bypassGhostHooks: true } : {}),
+    ...(opts?.voiceDictation === true ? { voiceDictation: true as const } : {}),
   };
 }
 
@@ -12982,6 +13244,7 @@ function completeRemoteOptimisticMaterialization(
   sessionId: string,
   clientId: string,
   buildMaterializedQueued: () => QueuedMessage,
+  preparedFiles?: readonly AttachedFile[],
 ): boolean {
   const record = remoteOptimisticSendRecords(sessionId)?.get(clientId);
   if (
@@ -13004,6 +13267,11 @@ function completeRemoteOptimisticMaterialization(
   record.attachmentUrls = [
     ...new Set([...record.attachmentUrls, ...collectRemoteOptimisticAttachmentUrls(queued.files)]),
   ];
+  updateRemoteOutboxMessageAttachments(
+    sessionId,
+    clientId,
+    preparedFiles ?? queued.chatMessage.retryFiles,
+  );
   syncRemoteOptimisticAttachmentUrls();
 
   setState(sessionId, (state) => {
@@ -13057,7 +13325,7 @@ export function buildCreateOptsForCurrentSession(
   effort: string,
   permissionMode: string,
   workingDir: string,
-  opts?: { vendorOptions?: Record<string, unknown> },
+  opts?: { vendorOptions?: Record<string, unknown>; planMode?: boolean },
 ): AgentInputCreateOpts {
   const current = getOrCreateState(sessionId);
   const deviceLinkRemote = isRemoteSessionSticky(sessionId);
@@ -13069,7 +13337,7 @@ export function buildCreateOptsForCurrentSession(
     effort,
     permissionMode,
     fastMode: current.fastMode,
-    planMode: current.planModeEnabled,
+    planMode: opts?.planMode ?? current.planModeEnabled,
     displayReasoning: 'summarized',
     userPrompt: getUserPrompt(),
     ...(deviceLinkRemote ? {} : { makerMemoryEnabled: getMakerMemoryEnabled() }),
@@ -13289,6 +13557,7 @@ export interface QueueItemContentUpdate {
     slashCommandRanges: SlashCommandRange[];
   };
   files: AttachedFile[];
+  voiceDictation?: boolean;
 }
 
 function queuedContentProjectionMatches(
@@ -13564,6 +13833,7 @@ async function updateQueueItemContent(
         ? queued.chatMessage.slashCommandRanges
         : content.slashCommandRanges,
       ...(queued.chatMessage.replyQuote ? { replyQuote: queued.chatMessage.replyQuote } : {}),
+      ...(queued.voiceDictation === true || update.voiceDictation === true ? { voiceDictation: true } : {}),
     },
     {
       clientId: queued.clientId,
@@ -13735,6 +14005,7 @@ type SendMessageOpts = {
   firstMessageIdentity?: { clientId: string; createdAt: string };
   vendorOptions?: Record<string, unknown>;
   quotesEncoded?: boolean;
+  voiceDictation?: boolean;
   agentReferences?: AgentInputReference[];
   pastedTextRanges?: PastedTextRange[];
   slashCommandRanges?: SlashCommandRange[];
@@ -13905,6 +14176,7 @@ function sendMessage(
                       opts,
                       identity,
                     ),
+                  prepared,
                 );
                 if (handedOff && fellBack) notifyAnnotationBurnFallback();
               })
@@ -14021,13 +14293,16 @@ async function sendMessageCore(
         : { ...s, pendingQueue: [...s.pendingQueue, entry] },
     );
   } else {
-    setState(sessionId, (s) =>
-      s.messages.some((m) => m.clientId === queued.clientId)
-        ? s
-        : { ...s, messages: [...s.messages, deviceLinkRemote
-          ? reserveRemoteUser({ ...queued.chatMessage, isPendingPersist: true }, s.messages)
-          : { ...queued.chatMessage, isPendingPersist: true }] },
-    );
+    setState(sessionId, (s) => {
+      if (s.messages.some((m) => m.clientId === queued.clientId)) return s;
+      const nextMsg = deviceLinkRemote
+        ? reserveRemoteUser({ ...queued.chatMessage, isPendingPersist: true }, s.messages)
+        : { ...queued.chatMessage, isPendingPersist: true };
+      if (deviceLinkRemote && opts?.firstMessageIdentity && s.messages.length > 0 && s.messages.every((m) => m.isPendingPersist)) {
+        return { ...s, messages: [nextMsg, ...s.messages] };
+      }
+      return { ...s, messages: [...s.messages, nextMsg] };
+    });
   }
 
   if (!deviceLinkRemote && opts?.beforeEnqueue) {
@@ -14194,6 +14469,7 @@ function steerMessage(
   opts?: {
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
+    voiceDictation?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -14296,6 +14572,7 @@ function steerMessage(
                       opts,
                       identity,
                     ),
+                  prepared,
                 );
                 if (handedOff && fellBack) notifyAnnotationBurnFallback();
               })
@@ -14346,6 +14623,7 @@ async function steerMessageCore(
   opts?: {
     vendorOptions?: Record<string, unknown>;
     quotesEncoded?: boolean;
+    voiceDictation?: boolean;
     agentReferences?: AgentInputReference[];
     pastedTextRanges?: PastedTextRange[];
     slashCommandRanges?: SlashCommandRange[];
@@ -14714,8 +14992,8 @@ function popQueueTail(sessionId: string): boolean {
 
   setState(sessionId, () => result.state);
 
-  saveComposerDraft(sessionId, {
-    text: plainTextToTiptapDoc(result.tail.text),
+  composerDraftStore.saveDraft(sessionId, {
+    text: composerDraftStore.plainTextToTiptapDoc(result.tail.text),
     attachments: [],
   });
 
@@ -14794,6 +15072,7 @@ function isUndisposedErrorRowFor(
 ): boolean {
   return (
     row.role === 'error' &&
+    !row.diagnosticOnly &&
     !row.errorDismissed &&
     row.clientId !== disposedErrorPersistId &&
     typeof row.content === 'string' &&
@@ -16817,6 +17096,8 @@ export const makerChatStore = {
   hasQueuedInput,
   hasPendingIssueConfirm: (sessionId: string): boolean =>
     sessions.get(sessionId)?.pendingIssueConfirm != null,
+  getPendingIssueConfirmSessionIds,
+  subscribePendingIssueConfirmSessionIds,
   hasRunningWakeTask: (sessionId: string): boolean => {
     const state = sessions.get(sessionId);
     if (!state) return false;
@@ -16869,6 +17150,8 @@ export const makerChatStore = {
   isLocalSentUserMessage,
   beginRemoteOptimisticComposerTransition,
   cancelRemoteOptimisticSendsForDataOwnerBoundary,
+  resumeRemoteOptimisticSends,
+  rehydratePersistedRemoteOptimisticSend,
   autoNameSession: scheduleAutoName,
   compactSession,
   steerMessage,
@@ -17643,6 +17926,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(toolLoop ? { toolLoop } : {}),
         ...(outputLimit ? { outputLimit } : {}),
         ...(errorProviderId ? { errorProviderId } : {}),
+        ...(c.diagnosticOnly === true ? { diagnosticOnly: true } : {}),
         ...(c.dismissed === true ? { errorDismissed: true } : {}),
       };
     }
@@ -17998,6 +18282,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       ...(m.role === 'assistant' && m.agentMeta?.explicitDelivery === true ? { explicitDelivery: true } : {}),
       ...(botStarterOptions.length ? { botStarterOptions } : {}),
       ...(m.role === 'assistant' ? { botLearning: m.agentMeta?.botLearning } : {}),
+      ...(m.role === 'assistant' ? { memoryReads: m.agentMeta?.memoryReads } : {}),
       ...(m.agentMeta?.botPrivateReply === true ? { botPrivateReply: true } : {}),
       ...(m.role === 'assistant' && typeof m.agentMeta?.replyToClientId === 'string' && m.agentMeta.replyToClientId
         ? { replyToClientId: m.agentMeta.replyToClientId } : {}),

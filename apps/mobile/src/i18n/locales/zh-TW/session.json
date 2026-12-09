@@ -754,7 +754,9 @@
     "certificateError": "憑證驗證失敗，請檢查基礎 URL 的主機名稱是否與憑證相符，以及憑證鏈和企業 CA 信任設定",
     "networkUnreachable": "網路異常，服務暫時不可達。",
     "networkUnreachableRetry": "網路異常，服務暫時不可達，可點按「重試」。",
+    "upstreamServerError": "模型供應商服務回傳異常（server_error），本次回覆未完成。",
     "upstreamStatusError": "模型供應商服務回傳異常（HTTP {{status}}），本次回覆未完成。",
+    "upstreamServerErrorWithProvider": "{{provider}} 服務回傳異常（server_error），本次回覆未完成。",
     "upstreamStatusErrorWithProvider": "{{provider}} 服務回傳異常（HTTP {{status}}），本次回覆未完成。",
     "modelAccessDenied": "目前模型供應商帳號無權存取此模型。請切換模型，或向供應商確認模型存取權限",
     "modelAccessDeniedWithProvider": "目前 {{provider}} 帳號無權存取此模型。請切換模型，或確認模型存取權限",
@@ -791,6 +793,7 @@
     "taskAlreadyCreated": "電腦上已建立這個任務，已保存的訊息會在原任務中繼續傳送。"
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "請選擇視窗大小已確認的型號，或在執行任務的電腦上設定此型號的視窗大小，再重新選擇該型號並傳送原訊息。",
     "REMOTE_AGENT_GROUP_FULL": "能執行這個任務的帳號或電腦都已達到並行上限。請等正在執行的任務結束，或在供應商設定中調高上限。",
     "SUBSCRIPTION_ACCOUNTS_FULL": "能執行這個任務的帳號或電腦都已達到並行上限。請等正在執行的任務結束，或在供應商設定中調高上限。",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "此 SSH 任務暫不支援切換 Harness。請選擇目前 Harness 下的模型，或使用所需 Harness 建立新的 SSH 任務。",
@@ -1031,6 +1034,8 @@
     "restore": "恢復預設"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "切換到群組中的 {{label}} 繼續",
+    "pluginSwitchUnavailable": "這台電腦暫時無法使用，請重試。",
     "title": "換到 {{label}} 繼續？",
     "body": "為了平均用完各帳號的配額，建議這則訊息換到 {{label}} 傳送（{{quota}}）。切換時會帶上這段對話的上下文，較早的內容可能會壓縮，原記錄仍保留。",
     "quota": "還剩 {{left}}%",
@@ -1083,6 +1088,7 @@
     "failures": {
       "gone": "恢復分支已不存在，無法在產品內恢復",
       "noWorktree": "該任務沒有可恢復的 worktree",
+      "referencesUnverified": "無法確認其他任務是否仍在使用此 worktree",
       "gitError": "Git 無法重建該 worktree",
       "unknown": "未知錯誤"
     },

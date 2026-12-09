@@ -111,10 +111,29 @@ try {
       contract: init.headers[HOST_IPC_CONTRACT_HEADER] });
     return fetch(url, init);
   };
+  const sessionActionArgs = new Map([
+    ['local-db:sessions:dismiss-pending-alerts', [['e2e-session']]],
+    ['local-db:sessions:touchUserSend', ['e2e-session']],
+  ]);
+  const desktopOwner = { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1, canEnterApp: true };
+  let currentOwner = signedOut();
   const pinnedProxy = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, fetch: recording,
-    readOwner: signedOut, applyAuthState: () => undefined, log: message => logs.push(message) });
+    readOwner: () => currentOwner, applyAuthState: () => undefined, log: message => logs.push(message) });
   for (const entry of HOST_IPC_ENTRIES) {
-    await assert.rejects(pinnedProxy.invoke(entry, ['e2e-session']), { code: 'PRECONDITION_FAILED' }, entry.channel);
+    const args = sessionActionArgs.get(entry.channel);
+    if (args) {
+      const requestsBefore = sent.length;
+      await assert.rejects(pinnedProxy.invoke(entry, [...args, desktopOwner]), { code: 'OWNER_CHANGED' }, entry.channel);
+      assert.equal(sent.length, requestsBefore, entry.channel);
+      currentOwner = desktopOwner;
+      try {
+        await assert.rejects(pinnedProxy.invoke(entry, [...args, desktopOwner]), { code: 'PRECONDITION_FAILED' }, entry.channel);
+      } finally {
+        currentOwner = signedOut();
+      }
+    } else {
+      await assert.rejects(pinnedProxy.invoke(entry, ['e2e-session']), { code: 'PRECONDITION_FAILED' }, entry.channel);
+    }
   }
   const upgradedScheduleChannels = new Set([
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
@@ -165,8 +184,10 @@ try {
   const next = readHostEndpoint(profile);
   assert.equal(next.baseUrl, endpoint.baseUrl);
   assert.notEqual(next.instanceId, endpoint.instanceId);
+  const replacementReadProbe = registry.get('billing:get-balance');
+  assert.equal(replacementReadProbe?.access, 'read');
   sent.length = 0;
-  await assert.rejects(pinnedProxy.invoke(HOST_IPC_ENTRIES[0], ['e2e-session']), { code: 'CONNECTION_FAILED' });
+  await assert.rejects(pinnedProxy.invoke(replacementReadProbe, []), { code: 'CONNECTION_FAILED' });
   assert.ok(logs.includes('Host instance changed; staying on the pinned instance'), logs.join('\n'));
   assert.ok(sent.every(request => request.instance !== next.instanceId), 'a pinned proxy never stamps the replacement instance');
   assert.ok(sent.some(request => request.path === '/control/attachment'));
@@ -174,7 +195,7 @@ try {
   sent.length = 0;
   const unpinned = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, fetch: recording, readOwner: signedOut,
     applyAuthState: () => undefined });
-  await assert.rejects(unpinned.invoke(HOST_IPC_ENTRIES[0], ['e2e-session']), { code: 'CONNECTION_FAILED' });
+  await assert.rejects(unpinned.invoke(replacementReadProbe, []), { code: 'CONNECTION_FAILED' });
   assert.deepEqual(sent.map(request => request.path), ['/control/attachment']);
   await stop(replacement);
   console.log('PASS: production Host offers the window registry; proxy paths, headers and envelope reach the owner gate over real HTTP');

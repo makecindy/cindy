@@ -241,6 +241,39 @@ export function createHostEventPersistence(deps: {
   const media = new Set<Promise<void>>();
   const persistence = {
     ...core,
+    async patchReplyAgentMeta(
+      sessionId: string,
+      replyId: string,
+      patch: Partial<AgentMeta>,
+      scope?: { ownerScopeKey?: string } | null,
+    ) {
+      const patched = await patchMessageAgentMetaWithResultRow(
+        getDbClient(),
+        sessionId,
+        replyId,
+        patch,
+      );
+      if (!patched) return false;
+      const [row] = await getDbClient()
+        .drizzle.select()
+        .from(messages)
+        .where(
+          and(
+            eq(messages.sessionId, sessionId),
+            eq(messages.clientId, replyId),
+            isNull(messages.rewindAt),
+          ),
+        )
+        .limit(1);
+      if (
+        !row ||
+        (scope && !broadcastTap.isDataOwnerBroadcastScopeCurrent(scope))
+      ) {
+        return false;
+      }
+      broadcastMessageRow(sessionId, messageToCamel(row), scope ?? undefined);
+      return true;
+    },
     persistToolProcessMedia(
       ...args: Parameters<typeof core.persistToolProcessMedia>
     ) {

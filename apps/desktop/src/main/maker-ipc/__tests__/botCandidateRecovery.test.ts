@@ -546,6 +546,7 @@ describe('model group failure handling', () => {
   });
 
   function groupHarness(policy: 'enabled' | 'disabled' = 'enabled', interruptedResumeEnabled = true, isBot = false) {
+    const observeSleepDecision = vi.fn();
     const item = { clientId: 'input', createOpts: {} };
     const botFallbackInputs = new WeakSet<object>();
     if (isBot) botFallbackInputs.add(item.createOpts);
@@ -566,6 +567,7 @@ describe('model group failure handling', () => {
     });
     const finalize = vi.fn();
     const hooks = createInterruptedTurnAutoResumeHooks({
+      observeSleepDecision,
       inputCoordinator: { isExecutionPaused: vi.fn(() => false), isAutoResumeAttemptCurrent: vi.fn(() => true),
         autoRetryLastError: resume },
       interruptedTurnAutoResumeGuard: guard,
@@ -601,7 +603,7 @@ describe('model group failure handling', () => {
       const call = fallback.mock.calls.at(-1)!;
       return { progress, requireRouteChange: call[3], recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean } };
     };
-    return { fail, fallback, delays, resume, finalize, log, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
+    return { fail, fallback, delays, resume, finalize, log, observeSleepDecision, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
   }
 
   it.each([
@@ -613,6 +615,20 @@ describe('model group failure handling', () => {
     if (progress) expect(h.noteProgress()).toBe(true);
     await h.fail(signals, true);
     expect(h.resume).toHaveBeenCalledTimes(expectedSends);
+  });
+
+  it('observes retry budget and immediate source switch without changing the recovery', async () => {
+    const h = groupHarness();
+    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'switched' });
+    expect(await h.fail({ errorStatus: 403, sdkError: 'permission_error' })).toMatchObject({
+      requireRouteChange: true, progress: { recoveryAction: 'switch-source', attempt: 1 },
+    });
+    expect(h.observeSleepDecision.mock.calls).toEqual([
+      ['would-not-count', { sessionId: 's', attempt: 1 }],
+      ['would-not-switch', { sessionId: 's', attempt: 1 }],
+    ]);
+    expect(h.delays).toEqual([0]);
+    expect(h.resume).toHaveBeenCalledOnce();
   });
 
   it('retries a transient failure on the same source twice before switching, and gives the new source its own retries', async () => {

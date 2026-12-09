@@ -600,7 +600,19 @@
   "learning": {
     "memory": "Remembered: {{title}}",
     "skillCreated": "Created skill: {{title}}",
-    "skillUpdated": "Updated skill: {{title}}"
+    "skillUpdated": "Updated skill: {{title}}",
+    "memoryReads_one": "Read {{count}} memory",
+    "memoryReads_other": "Read {{count}} memories",
+    "memoryScopeUser": "About you",
+    "memoryScopeProject": "Project",
+    "memoryHostUnsupported": "Cindy on this computer doesn’t support viewing saved memories remotely yet. Update Cindy on that computer to view and edit memories here.",
+    "memoryDeleteTitle": "Delete this memory?",
+    "memoryDeleteConfirm": "Cindy will no longer refer to “{{title}}”.",
+    "memoryTitleLabel": "Title",
+    "memoryBodyLabel": "Content",
+    "memoryTypeFeedback": "Your preferences",
+    "memoryTypeProject": "Projects",
+    "memoryTypeReference": "References"
   },
   "richAnswer": {
     "send": "Send Message",

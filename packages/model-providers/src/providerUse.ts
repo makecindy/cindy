@@ -930,3 +930,59 @@ export function applyProviderSyncIntent(raw: unknown, input: ProviderSyncIntent,
   if (next) return { status: 'changed', value: next };
   return intentHolds(doc, intent) ? UNCHANGED : SUPERSEDED;
 }
+
+const DEFINITION_FINGERPRINT_PATTERN = /^[a-f0-9]{64}$/;
+
+export function isProviderDefinitionFingerprint(value: unknown): value is string {
+  return typeof value === 'string' && DEFINITION_FINGERPRINT_PATTERN.test(value);
+}
+
+export interface ProviderDefinition {
+  v: 1;
+  fingerprint: string;
+  updatedAt: number;
+  updatedBy?: string;
+}
+
+export function parseProviderDefinition(raw: unknown): ParsedProviderDoc<ProviderDefinition | null> {
+  const doc = openVersioned(raw);
+  if (doc === 'unsupported') return { status: 'unsupported' };
+  const updatedAt = doc ? time(doc.updatedAt) : undefined;
+  if (!doc || !isProviderDefinitionFingerprint(doc.fingerprint) || !updatedAt) return { status: 'ok', value: null };
+  return {
+    status: 'ok',
+    value: {
+      v: 1,
+      fingerprint: doc.fingerprint,
+      updatedAt,
+      ...(isProviderDeviceId(doc.updatedBy) ? { updatedBy: doc.updatedBy } : {}),
+    },
+  };
+}
+
+export interface ProviderDefinitionChange {
+  fingerprint: string;
+  by: string;
+  at: number;
+  base?: number;
+  ifAbsent?: true;
+}
+
+export function applyProviderDefinitionChange(raw: unknown, change: ProviderDefinitionChange): ProviderSyncApplyResult {
+  const at = time(change.at);
+  if (!isProviderDefinitionFingerprint(change.fingerprint) || !at || !isProviderDeviceId(change.by)) return { status: 'invalid' };
+  const base = time(change.base);
+  const stamp: IntentStamp = { at, ...(base ? { base } : {}) };
+  const opened = openVersioned(raw);
+  if (opened === 'unsupported') return { status: 'unsupported' };
+  const existing = opened && isProviderDefinitionFingerprint(opened.fingerprint) ? opened.fingerprint : undefined;
+  const current = opened && existing !== undefined ? time(opened.updatedAt) : undefined;
+  if (existing !== undefined && current !== undefined) {
+    if (existing === change.fingerprint) return UNCHANGED;
+    if (change.ifAbsent === true || !supersedes(stamp, current)) return SUPERSEDED;
+  }
+  return {
+    status: 'changed',
+    value: { ...opened, v: 1, fingerprint: change.fingerprint, updatedAt: nextStamp(stamp, current), updatedBy: change.by },
+  };
+}

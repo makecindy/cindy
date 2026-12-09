@@ -1,4 +1,4 @@
-import { pluginHasToolUi } from '@cindy/plugin-protocol';
+import { pluginHasToolUi, type PluginIconMetadata } from '@cindy/plugin-protocol';
 export interface ManagedPluginManifest {
   [key: string]: unknown;
   schemaVersion: 2 | 3;
@@ -38,7 +38,7 @@ export interface ManagedMarketItem {
   releaseId: string;
   version: string;
   publishedAt: string;
-  icon: { mimeType: string; sha256: string; sizeBytes: number; url: string; expiresAt: string } | null;
+  icon: PluginIconMetadata | null;
   installState: 'not-installed' | 'installed' | 'update-available' | 'conflict';
   enabled: boolean | null;
   sourceType: 'server' | 'git-market' | 'local-market';
@@ -99,7 +99,9 @@ export interface PluginManagementSnapshot {
 }
 export interface PluginUiConsentItem { instanceKey: string; name: string; approvalToken: string; }
 export interface PluginUiConsentSnapshot { version: 1; uiCapabilityApproval?: true; item?: PluginUiConsentItem; }
+type PageBrowserFeatures = { uri: string; features: string[] }[];
 export interface PluginPermissionItem {
+  pageBrowserFeatures?: PageBrowserFeatures;
   key: string;
   kind: string;
   labelKey: string;
@@ -113,7 +115,7 @@ export type PluginConsentFacts = {
 } & (
   | { kind: 'install'; permissions: PluginPermissionItem[] }
   | { kind: 'update'; previousVersion: string; added: PluginPermissionItem[];
-      removed: PluginPermissionItem[]; unchangedCount: number; builtinOauthClientChanged: boolean }
+      removed: PluginPermissionItem[]; unchangedPageBrowserFeatures?: PageBrowserFeatures; unchangedCount: number; builtinOauthClientChanged: boolean }
 );
 export interface PluginManagementReceipt {
   operationId: string;
@@ -234,9 +236,13 @@ export function parsePluginManagementDetail(value: unknown): ManagedMarketDetail
   if (detail.manifest.id !== detail.ghostId || detail.manifest.version !== detail.version) return invalid();
   return safeMarketItem(detail);
 }
+function optionalPageBrowserFeatures(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(page =>
+    record(page) && str(page.uri) && Array.isArray(page.features) && page.features.every(feature => str(feature))));
+}
 function permission(v: unknown): boolean {
   if (!record(v) || !str(v.key) || !str(v.kind) || !str(v.labelKey) || !optionalString(v.detail) || !optionalString(v.detailKey)) return false;
-  return [v.labelArgs, v.detailArgs].every((args) => args === undefined || (record(args) && Object.values(args).every((value) => typeof value === 'string')));
+  return optionalPageBrowserFeatures(v.pageBrowserFeatures) && [v.labelArgs, v.detailArgs].every((args) => args === undefined || (record(args) && Object.values(args).every((value) => typeof value === 'string')));
 }
 export function parsePluginManagementReceipt(value: unknown, operationId: string): PluginManagementReceipt {
   if (!isBoundedPluginResponse(value) || !record(value) || value.operationId !== operationId
@@ -254,7 +260,7 @@ export function parsePluginManagementReceipt(value: unknown, operationId: string
     const permissions = (v: unknown) => Array.isArray(v) && v.every(permission);
     if (!str(f.ghostId) || !str(f.name) || !str(f.version) || (f.kind === 'install' ? !permissions(f.permissions)
       : f.kind !== 'update' || !str(f.previousVersion) || !permissions(f.added) || !permissions(f.removed)
-      || !Number.isSafeInteger(f.unchangedCount) || (f.unchangedCount as number) < 0 || typeof f.builtinOauthClientChanged !== 'boolean')) return invalid();
+      || !optionalPageBrowserFeatures(f.unchangedPageBrowserFeatures) || !Number.isSafeInteger(f.unchangedCount) || (f.unchangedCount as number) < 0 || typeof f.builtinOauthClientChanged !== 'boolean')) return invalid();
   }
   if (value.phase === 'confirmation' && !value.consent) {
     const { consent: _withdrawn, ...rest } = value as Record<string, unknown>;

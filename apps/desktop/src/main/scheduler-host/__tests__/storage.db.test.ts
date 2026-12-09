@@ -1,3 +1,5 @@
+import { createBetterSqliteDatabase } from '../../localDb/betterSqliteFactory';
+import { runMigrationReplay } from '../../localDb/migrationRunner';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy';
 import type { DbTransport, WorkerMessage } from '../../localDb/client/DbTransport';
 
@@ -105,6 +107,7 @@ const SCHEDULER_DDL = [
       model TEXT,
       provider_id TEXT,
       sdk_session_id TEXT,
+      context_tokens INTEGER NOT NULL DEFAULT 0,
       agent_device_id TEXT,
       effort TEXT,
       fast_mode INTEGER,
@@ -293,7 +296,7 @@ const SCHEDULER_DDL = [
   `,
 ];
 
-function createStorageHarness(queries?: { query: string; params: unknown[] }[], dbPath = ':memory:') {
+function createStorageHarness(queries?: { query: string; params: unknown[] }[], dbPath = ':memory:', groupExists?: (id: string) => boolean) {
   const sqlite = new Database(dbPath);
   sqlite.pragma('foreign_keys = ON');
   for (const statement of SCHEDULER_DDL) sqlite.exec(statement);
@@ -306,7 +309,7 @@ function createStorageHarness(queries?: { query: string; params: unknown[] }[], 
     close: () => sqlite.close(),
     sqlite,
     db,
-    storage: new DrizzleScheduleStorage(() => db),
+    storage: new DrizzleScheduleStorage(() => db, groupExists),
   };
 }
 
@@ -640,6 +643,76 @@ function enableLegacySessionFallback(
 }
 
 describe('DrizzleScheduleStorage (in-memory)', () => {
+  it('diagnoses grouped fallbacks only while their group is missing, without changing definitions', async () => {
+    const groups = new Set(['daily']);
+    const queries: { query: string; params: unknown[] }[] = [];
+    const h = createStorageHarness(queries, ':memory:', id => groups.has(id));
+    try {
+      h.sqlite.exec("INSERT INTO sessions (id, title, source, agent_kind) VALUES ('companion', 'Fixture', 'bot', 'acp')");
+      await h.storage.insert(baseSchedule({ targetSessionId: 'companion', modelGroup: ' daily ',
+        modelAgentKind: 'codex', model: 'fallback', modelAgentDeviceId: 'fallback-device', fastMode: 'ultrafast' }));
+      const before = h.sqlite.prepare('SELECT * FROM schedules').all();
+      queries.length = 0;
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      expect(await h.storage.list()).toEqual([expect.not.objectContaining({ modelSelectionWarning: expect.anything() })]);
+      expect(queries).toHaveLength(2);
+      expect(queries.every(({ query }) => query.startsWith('select '))).toBe(true);
+      groups.clear();
+      expect(await h.storage.get('sch-1')).toHaveProperty('modelSelectionWarning');
+      expect(await h.storage.list()).toEqual([expect.objectContaining({ modelSelectionWarning: expect.any(String) })]);
+      groups.add('daily');
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      expect(h.sqlite.prepare('SELECT * FROM schedules').all()).toEqual(before);
+    } finally { h.close(); }
+  });
+
+  it.each([{ fastMode: true }, { fastMode: 'ultrafast' }, { modelAgentDeviceId: 'retained-device' }] as const)(
+    'warns about a standalone retained companion override %j until cleared', async override => {
+      const h = createStorageHarness();
+      try {
+        h.sqlite.exec("INSERT INTO sessions (id, title, source, agent_kind) VALUES ('companion', 'Fixture', 'bot', 'acp')");
+        await h.storage.insert(baseSchedule({ targetSessionId: 'companion', ...override }));
+        expect(await h.storage.get('sch-1')).toHaveProperty('modelSelectionWarning');
+        expect(await h.storage.list()).toEqual([expect.objectContaining({ modelSelectionWarning: expect.any(String) })]);
+        await h.storage.update('sch-1', { fastMode: false, modelAgentDeviceId: undefined });
+        expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      } finally { h.close(); }
+    },
+  );
+
+  it('does not warn for unused model fields on ACP companion script schedules', async () => {
+    const h = createStorageHarness();
+    try {
+      h.sqlite.exec("INSERT INTO sessions (id, title, source, agent_kind) VALUES ('companion', 'Fixture', 'bot', 'acp')");
+      await h.storage.insert(baseSchedule({ targetSessionId: 'companion', executionMode: 'script',
+        modelAgentKind: 'codex', model: 'retained-model' }));
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      expect(await h.storage.list()).toEqual([expect.not.objectContaining({ modelSelectionWarning: expect.anything() })]);
+      await h.storage.update('sch-1', { executionMode: 'agent' });
+      expect(await h.storage.get('sch-1')).toHaveProperty('modelSelectionWarning');
+    } finally { h.close(); }
+  });
+
+  it('reports stale ACP companion overrides on reads without writing definitions, and clears the warning after repair', async () => {
+    const queries: { query: string; params: unknown[] }[] = [];
+    const h = createStorageHarness(queries);
+    try {
+      h.sqlite.exec("INSERT INTO sessions (id, title, source, agent_kind) VALUES ('companion', 'Fixture', 'bot', 'codex')");
+      await h.storage.insert(baseSchedule({ targetSessionId: 'companion', modelAgentKind: 'codex', model: 'fixture-model' }));
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+      h.sqlite.exec("UPDATE sessions SET agent_kind = 'acp' WHERE id = 'companion'");
+      const before = h.sqlite.prepare('SELECT * FROM schedules').all();
+      queries.length = 0;
+      expect(await h.storage.get('sch-1')).toMatchObject({ modelSelectionWarning: expect.stringContaining('Clear the model override') });
+      expect(await h.storage.list()).toEqual([expect.objectContaining({ modelSelectionWarning: expect.any(String) })]);
+      expect(queries).toHaveLength(2);
+      expect(queries.every(({ query }) => query.startsWith('select '))).toBe(true);
+      expect(h.sqlite.prepare('SELECT * FROM schedules').all()).toEqual(before);
+      await h.storage.update('sch-1', { modelAgentKind: undefined, model: undefined, providerId: undefined, effort: undefined, fastMode: false });
+      expect(await h.storage.get('sch-1')).not.toHaveProperty('modelSelectionWarning');
+    } finally { h.close(); }
+  });
+
   it('round-trips edited Fast and Ultrafast speeds through scheduler storage', async () => {
     const harness = createStorageHarness();
     try {
@@ -1293,6 +1366,11 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(afterRestartCheck.find((r) => r.runId === 'restart-script')).toMatchObject({ status: 'interrupted', failureRecovered: false });
       expect(afterRestartCheck.find((r) => r.runId === 'restart-post-check')).toMatchObject({ status: 'interrupted', failureRecovered: false });
       expect(afterRestartCheck.find((r) => r.runId === 'restart-in-session')).toMatchObject({ status: 'interrupted', failureRecovered: false });
+      await insert('latest-backoff-b', 'recovery-b', 12, 'skipped');
+      expect(await harness.storage.pruneOldSkippedRuns(13, 1)).toBe(2);
+      const afterPrune = await harness.storage.listRuns('recovery-b', 50);
+      expect(afterPrune.find((run) => run.id === 'check-b')).toMatchObject({ failureRecovered: true });
+      expect(afterPrune.find((run) => run.id === 'restart-pre-session')).toMatchObject({ failureRecovered: true });
     } finally { harness.close(); }
   });
 
@@ -1720,6 +1798,17 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(await harness.storage.hasRunningRuns('sch-x')).toBe(true);
       expect(await harness.storage.hasRunningRuns('sch-y')).toBe(false);
       expect(await harness.storage.hasRunningRuns()).toBe(true);
+      expect(await harness.storage.listRunningRunSessionIds()).toEqual([null]);
+      harness.sqlite.prepare("INSERT INTO sessions (id, title) VALUES ('sched-sess', 'scheduled')").run();
+      await harness.storage.insertRun({
+        id: 'run-session',
+        scheduleId: 'sch-y',
+        sessionId: 'sched-sess',
+        firedAt: now - 10_000,
+        status: 'running',
+        heartbeatAt: now,
+      });
+      expect((await harness.storage.listRunningRunSessionIds()).sort()).toEqual(['sched-sess', null].sort());
     } finally {
       harness.close();
     }
@@ -3234,6 +3323,168 @@ it('round-trips schedule groupDelivery through SQLite and clears it on update', 
   }
 });
 
+it('keeps distinct skipped runs when a retained row moves across the pruning cursor', async () => {
+  const h = createStorageHarness();
+  try {
+    await h.storage.insert(baseSchedule());
+    h.sqlite.exec(`
+      WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 320)
+      INSERT INTO schedule_runs (id, schedule_id, fired_at, status)
+      SELECT printf('run-%03d', i), 'sch-1', i, 'skipped' FROM n
+    `);
+    let pageReads = 0;
+    const db = drizzle(h.sqlite, { schema, logger: { logQuery(query) {
+      if (query.startsWith('select') && query.includes('schedule_runs.rowid') && ++pageReads === 2) {
+        h.sqlite.exec("UPDATE schedule_runs SET fired_at = 64 WHERE id = 'run-320'");
+        h.sqlite.exec("UPDATE schedule_runs SET fired_at = 63 WHERE id = 'run-319'");
+      }
+    } } });
+    const storage = new DrizzleScheduleStorage(() => db);
+    expect(await storage.pruneOldSkippedRuns(321, 2)).toBe(318);
+    expect(h.sqlite.prepare('SELECT id FROM schedule_runs ORDER BY id').pluck().all()).toEqual(['run-064', 'run-320']);
+  } finally { h.close(); }
+});
+
+it('serves foreground session reads and writes between startup pruning batches on the migrated worker database', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'scheduler-prune-'));
+  const dbPath = join(dir, 'history.db');
+  const desktopRoot = join(__dirname, '../../../..');
+  const drizzleDir = join(desktopRoot, 'drizzle');
+  const sqliteVecExtPath = join(desktopRoot, 'native/sqlite-vec', `${process.platform}-${process.arch}`,
+    process.platform === 'win32' ? 'vec0.dll' : process.platform === 'linux' ? 'vec0.so' : 'vec0.dylib');
+  const now = Date.now();
+  const cutoff = now - 8 * 24 * 3_600_000;
+  let worker: WorkerThreadTransport | undefined;
+  let scheduler: Scheduler | undefined;
+  try {
+    const seed = createBetterSqliteDatabase(dbPath);
+    try {
+      seed.loadExtension(sqliteVecExtPath);
+      runMigrationReplay(seed, { drizzleDir });
+      const storage = new DrizzleScheduleStorage(() => drizzle(seed, { schema }));
+      for (const id of ['a', 'b']) await storage.insert(baseSchedule({ id, status: 'paused' }));
+      seed.prepare('INSERT INTO sessions (id, created_at, updated_at) VALUES (?, ?, ?)').run('existing', now, now);
+      const insert = seed.prepare('INSERT INTO schedule_runs (id, schedule_id, fired_at, status, pre_run_hook_result) VALUES (?, ?, ?, ?, ?)');
+      seed.transaction(() => {
+        for (const scheduleId of ['a', 'b']) {
+          for (let i = 4095; i >= 0; i--) {
+            const hook = scheduleId === 'a' && (i === 2 || i === 3) ? '{"checkSucceeded":true}' : '{invalid';
+            insert.run(`${scheduleId}-${String(i).padStart(4, '0')}`, scheduleId, cutoff - 2, 'skipped', hook);
+          }
+          insert.run(`${scheduleId}-recent`, scheduleId, cutoff, 'skipped', null);
+          insert.run(`${scheduleId}-success`, scheduleId, cutoff - 3, 'success', null);
+        }
+      })();
+    } finally { seed.close(); }
+    const workerScriptPath = await buildDbWorkerBundle(join(dir, 'bundle'));
+    const transport = new WorkerThreadTransport({
+      dbPath, drizzleDir, sqliteVecExtPath, workerScriptPath, betterSqliteModulePath: require.resolve('better-sqlite3'),
+    });
+    worker = transport;
+    const firstDelete = Promise.withResolvers<{ sql: string; params: unknown[] }>();
+    const db = createDrizzleProxy({
+      send<R>(op: string, args?: unknown) {
+        const reply = transport.send<R>(op, args);
+        const statement = args as { sql: string; params: unknown[] };
+        if (op === 'run' && /^delete from "schedule_runs"/i.test(statement.sql)) firstDelete.resolve(statement);
+        return reply;
+      },
+    });
+    const storage = new DrizzleScheduleStorage(() => db);
+    const prune = vi.spyOn(storage, 'pruneOldSkippedRuns');
+    scheduler = new Scheduler({ storage, runner: { fire: vi.fn() }, clock: { now: () => now }, tickIntervalMs: 3_600_000 });
+    await scheduler.start();
+    await scheduler.tick();
+    const pruning = prune.mock.results[0].value as Promise<number>;
+    const statement = await Promise.race([firstDelete.promise, pruning.then(() => { throw new Error('Expected a pruning batch'); })]);
+    const started = performance.now();
+    const [existing, receipt] = await Promise.all([
+      db.select({ id: schema.sessions.id }).from(schema.sessions).where(eq(schema.sessions.id, 'existing')),
+      db.insert(schema.sessions).values({ id: 'created', createdAt: now, updatedAt: now }).run(),
+    ]);
+    expect(existing).toEqual([{ id: 'existing' }]);
+    expect(receipt.changes).toBe(1);
+    expect(await db.select({ id: schema.sessions.id }).from(schema.sessions).where(eq(schema.sessions.id, 'created')))
+      .toEqual([{ id: 'created' }]);
+    expect(performance.now() - started).toBeLessThan(3000);
+    const remaining = await db.select({ n: sql<number>`count(*)` }).from(schema.scheduleRuns);
+    expect(remaining[0].n).toBeGreaterThan(103);
+    expect(await pruning).toBe(2 * 4098 - 103);
+    const plan = await transport.send<{ detail: string }[]>('query', { sql: 'EXPLAIN QUERY PLAN ' + statement.sql, params: statement.params });
+    expect(plan.map(row => row.detail).join('\n')).not.toMatch(/CORRELATED|SCAN (?:schedule_runs|r)\b/);
+    for (const scheduleId of ['a', 'b']) {
+      const kept = await db.select({ id: schema.scheduleRuns.id }).from(schema.scheduleRuns)
+        .where(eq(schema.scheduleRuns.scheduleId, scheduleId)).orderBy(schema.scheduleRuns.id);
+      const expected = Array.from({ length: 49 }, (_, i) => `${scheduleId}-${4047 + i}`);
+      if (scheduleId === 'a') expected.unshift('a-0003');
+      expect(kept.map(row => row.id)).toEqual([...expected, `${scheduleId}-recent`, `${scheduleId}-success`]);
+    }
+    expect(await storage.pruneOldSkippedRuns(cutoff)).toBe(0);
+  } finally {
+    await scheduler?.stop();
+    await worker?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it('pruneOldSkippedRuns preserves all skipped runs within the retention window and trims older rows beyond keepPerSchedule', async () => {
+  const h = createStorageHarness();
+  try {
+    const storage = h.storage;
+    const now = Date.UTC(2026, 6, 10, 12, 0, 0);
+    const cutoff = now - 8 * 24 * 3_600_000;
+    await storage.insert(baseSchedule({ id: 'sch-a', createdAt: now - 30 * 24 * 3_600_000, updatedAt: now }));
+    await storage.insert(baseSchedule({ id: 'sch-b', createdAt: now - 30 * 24 * 3_600_000, updatedAt: now }));
+
+    for (let i = 1; i <= 4; i++) {
+      await storage.insertRun({
+        id: `a-old-skip-${i}`,
+        scheduleId: 'sch-a',
+        firedAt: cutoff - (5 - i) * 3_600_000,
+        finishedAt: cutoff - (5 - i) * 3_600_000 + 50,
+        status: 'skipped',
+      });
+    }
+    for (let i = 1; i <= 3; i++) {
+      await storage.insertRun({
+        id: `a-recent-skip-${i}`,
+        scheduleId: 'sch-a',
+        firedAt: cutoff + i * 60_000,
+        finishedAt: cutoff + i * 60_000 + 50,
+        status: 'skipped',
+      });
+    }
+    await storage.insertRun({
+      id: 'a-old-success',
+      scheduleId: 'sch-a',
+      firedAt: cutoff - 10 * 3_600_000,
+      finishedAt: cutoff - 10 * 3_600_000 + 500,
+      status: 'success',
+    });
+
+    for (let i = 1; i <= 3; i++) {
+      await storage.insertRun({
+        id: `b-old-skip-${i}`,
+        scheduleId: 'sch-b',
+        firedAt: cutoff - (4 - i) * 3_600_000,
+        finishedAt: cutoff - (4 - i) * 3_600_000 + 50,
+        status: 'skipped',
+      });
+    }
+
+    const removed = await storage.pruneOldSkippedRuns(cutoff, 2);
+    expect(removed).toBe(5);
+
+    const aRuns = (await storage.listRuns('sch-a', 20)).map((r) => r.id).sort();
+    expect(aRuns).toEqual(['a-old-success', 'a-recent-skip-1', 'a-recent-skip-2', 'a-recent-skip-3']);
+
+    const bRuns = (await storage.listRuns('sch-b', 20)).map((r) => r.id).sort();
+    expect(bRuns).toEqual(['b-old-skip-2', 'b-old-skip-3']);
+  } finally {
+    h.close();
+  }
+});
+
 it('rechecks compact legacy bindings after restore, archive and deletion without a schedule write', async () => {
   const harness = createStorageHarness();
   try {
@@ -3258,6 +3509,34 @@ it('rechecks compact legacy bindings after restore, archive and deletion without
     expect(await load()).toEqual(restored);
     harness.db.run(sql`DELETE FROM sessions WHERE id = 'legacy-task'`);
     expect(await load()).toEqual([]);
+  } finally {
+    harness.close();
+  }
+});
+
+it('limits legacy archive binding candidates and aliases to the requested page keys', async () => {
+  const queries: { query: string; params: unknown[] }[] = [];
+  const harness = createStorageHarness(queries);
+  try {
+    await harness.storage.insert(baseSchedule({ id: 'renamed', name: 'New name', workingDir: '/qa' }));
+    enableLegacySessionFallback(harness, 'renamed');
+    const insert = harness.sqlite.prepare(
+      "INSERT INTO sessions (id,title,source,status,workspace_kind,working_dir,created_at,updated_at) VALUES (?,?,'scheduler','archived','project','/qa',1,2)",
+    );
+    for (let i = 0; i < 100; i++) {
+      const id = `prior-${i}`;
+      insert.run(id, i === 0 ? '[Schedule] Old name' : `[Schedule] Unrelated ${i}`);
+      await harness.storage.insertRun({ id: `run-${i}`, scheduleId: 'renamed', sessionId: id, status: 'success', firedAt: i+1 });
+    }
+    queries.length = 0;
+    const row = { id: 'unbound', workspaceKind: 'project' as const, workingDir: '/qa', source: 'scheduler' as const, title: '[Schedule] Old name' };
+    const bindings = await DrizzleScheduleStorage.archivedPageBindings(harness.db, [
+      row, { ...row, id: 'different-dir', workingDir: '/elsewhere' },
+    ]);
+    expect([...bindings]).toEqual([['unbound', { id: 'renamed', name: 'New name' }]]);
+    const legacyQueries = queries.filter(entry => entry.query.includes('order by'));
+    expect(legacyQueries).toHaveLength(3);
+    for (const query of legacyQueries) expect(query.params).toEqual(expect.arrayContaining(['Old name', '/qa', '/elsewhere']));
   } finally {
     harness.close();
   }

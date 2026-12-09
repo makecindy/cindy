@@ -1,5 +1,15 @@
+import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { invokeOpenPath } from './openPath';
+import {
+  MAIN_CONFIRMATION_ANSWER_CHANNEL,
+  MAIN_CONFIRMATION_DISMISSED_CHANNEL,
+  MAIN_CONFIRMATION_READY_CHANNEL,
+  MAIN_CONFIRMATION_REQUEST_CHANNEL,
+  type MainConfirmationApi,
+  type MainConfirmationChoice,
+  type MainConfirmationRequest,
+} from '../shared/mainConfirmation';
 import { COPY_PNG_TO_CLIPBOARD_CHANNEL, type CopyPngToClipboardParams } from '../shared/pngClipboard';
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionContextMenu';
 
@@ -103,7 +113,18 @@ const fanOutFullscreenChange = (cb: (isFullscreen: boolean) => void): (() => voi
   onPayload('fullscreen-change', cb);
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
   platform: process.platform,
+  mainConfirmation: {
+    onRequest: (listener: (request: MainConfirmationRequest) => void): (() => void) =>
+      onPayload(MAIN_CONFIRMATION_REQUEST_CHANNEL, listener),
+    onDismissed: (listener: (requestId: string) => void): (() => void) =>
+      onPayload(MAIN_CONFIRMATION_DISMISSED_CHANNEL, listener),
+    answer: (requestId: string, choice: MainConfirmationChoice): Promise<boolean> =>
+      ipcRenderer.invoke(MAIN_CONFIRMATION_ANSWER_CHANNEL, requestId, choice),
+    notifyReady: (ready: boolean): void =>
+      ipcRenderer.send(MAIN_CONFIRMATION_READY_CHANNEL, ready),
+  } satisfies MainConfirmationApi,
   onSelectionContextMenuAddToChat: (callback: () => void): (() => void) =>
     onPayload(SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL, () => callback()),
   accessibilitySupport: createAccessibilitySupportBridge(),
@@ -683,6 +704,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:collaboration-settings:get'),
       listExecutionDevices: (): Promise<unknown> =>
         ipcRenderer.invoke('maker:orca:execution-devices'),
+      ...(process.argv.includes(HOST_CLIENT_MODE_ARGUMENT) && {
+        onHostMembersChanged: (cb: (leads: string[] | null, stamp?: unknown) => void) =>
+          onPayloadWithMetadata('host-client:orca-members-changed', cb),
+      }),
       onOrcaWorkerChanged: (cb: (payload: unknown) => void): (() => void) => onPayload('maker:orca:worker-changed', cb),
     },
   },

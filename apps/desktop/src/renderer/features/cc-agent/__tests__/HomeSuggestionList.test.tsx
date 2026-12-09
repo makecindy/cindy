@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { HomePluginRecommendationsSnapshot } from '../../../../shared/homePluginRecommendations';
 import { HomeSuggestionList } from '../HomeSuggestionList';
 import { HOME_SUGGESTION_CATALOG, HOME_SUGGESTION_IDS } from '../homeSuggestions';
 
@@ -13,9 +14,35 @@ beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('HomeSuggestionList', () => {
+  it('draws hydrated Host recommendations after a cold read without reshuffling for ordinary usage updates', () => {
+    let snapshot: HomePluginRecommendationsSnapshot = { ownerId: null, sources: [], recentIds: [], newlyInstalledId: null };
+    let listener: ((payload: { ids: string[] }) => void) | undefined;
+    const unsubscribe = vi.fn();
+    vi.stubGlobal('electronAPI', { ghosts: {
+      recommendationsSync: () => snapshot,
+      onRecentUsageChanged: (callback: typeof listener) => { listener = callback; return unsubscribe; },
+    } });
+    const { unmount } = render(<HomeSuggestionList narrow={false} onSelect={vi.fn()} onPluginSelect={vi.fn()} />);
+    expect(screen.queryByText('Review my notes')).toBeNull();
+    snapshot = {
+      ownerId: 'owner-a',
+      sources: [{ ghostId: 'notes', name: 'Notes', enabled: true, items: [{ id: 'review', label: 'Review my notes', prompt: 'Review notes' }] }],
+      recentIds: ['notes'],
+      newlyInstalledId: 'notes',
+    };
+    act(() => listener?.({ ids: ['notes'] }));
+    expect(screen.getByText('Review my notes')).toBeTruthy();
+    const rows = screen.getAllByTestId(/^home-suggestion-/);
+    act(() => listener?.({ ids: ['notes'] }));
+    expect(screen.getAllByTestId(/^home-suggestion-/)).toEqual(rows);
+    unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])(
     'shows distinct categories and reaches every topic through shuffle (narrow=%s)',
     (narrow) => {

@@ -417,3 +417,14 @@ describe('setup migration Skill scans', () => {
     expect(h.scanAllSkills).toHaveBeenCalledTimes(2);
   });
 });
+
+it('sends a client configuration import to the Host with the selected installation approval', async () => {
+  const send = vi.fn(async () => {});
+  const { registerSetupMigration } = await import('../register.js');
+  registerSetupMigration({ hostClient: true, setHostPluginEnabled: send, getMaker: h.blocked,
+    getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked, getMainWindow: h.blocked, getLegacyMigrated: h.blocked });
+  const ghost = { instanceKey: 'restored', enabled: false, approval: 'approved-revision' };
+  await expect(deps().apply.setPluginEnabled(ghost, true)).resolves.toBeUndefined();
+  expect(send).toHaveBeenCalledExactlyOnceWith(ghost, true);
+  expect(h.blocked).not.toHaveBeenCalled();
+});

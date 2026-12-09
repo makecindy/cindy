@@ -1,0 +1,12 @@
+{
+  "maker:usage:account": "c0ca3acf0faf705d",
+  "maker:usage:claude-subscription": "8817d098961dfe77",
+  "maker:usage:codex-rate-limit-reset": "4839da201ee3e621",
+  "maker:usage:codex-rate-limits": "e6cf19f557a35789",
+  "maker:usage:codex-reset-auto-use": "9be281a4d0cc6e24",
+  "maker:usage:device-rows": "bc57636e480976bb",
+  "maker:usage:history": "5d8e0479428bdbed",
+  "maker:usage:subscription-capacity": "238f88262720be64",
+  "maker:usage:today": "e23a90332558ed8c",
+  "maker:usage:xai-subscription": "1a15a9912fc4159c"
+}

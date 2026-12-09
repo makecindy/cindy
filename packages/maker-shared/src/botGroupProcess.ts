@@ -2,6 +2,11 @@ import { buildMessageToolResultPairing, parseMessageToolUse } from './messageNor
 import { isSyntheticTriggerContent } from './syntheticTrigger';
 import { segmentTeammateWork, type ProjectableWorkChild, type WorkActivityMessageLike } from './workActivityProjection';
 
+export interface BotGroupStartedTaskRef {
+  taskId: string;
+  deviceId?: string | null;
+}
+
 export interface BotGroupProcessRef {
   groupId: string;
   executionId: string;
@@ -9,7 +14,33 @@ export interface BotGroupProcessRef {
   clientId: string;
   deviceId?: string;
   durationMs?: number;
+  startedTasks?: BotGroupStartedTaskRef[];
 }
+
+const STARTED_TASK_ID_RE = /^[\w-]{1,128}$/;
+const STARTED_TASK_DEVICE_RE = /^[\w.:-]{1,128}$/;
+const STARTED_TASKS_MAX = 20;
+
+function parseStartedTasks(value: unknown): BotGroupStartedTaskRef[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const tasks: BotGroupStartedTaskRef[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.taskId !== 'string' || !STARTED_TASK_ID_RE.test(entry.taskId) || seen.has(entry.taskId)) continue;
+    if (entry.deviceId !== undefined && entry.deviceId !== null
+      && (typeof entry.deviceId !== 'string' || !STARTED_TASK_DEVICE_RE.test(entry.deviceId))) continue;
+    seen.add(entry.taskId);
+    tasks.push({
+      taskId: entry.taskId,
+      ...(typeof entry.deviceId === 'string' ? { deviceId: entry.deviceId } : entry.deviceId === null ? { deviceId: null } : {}),
+    });
+    if (tasks.length >= STARTED_TASKS_MAX) break;
+  }
+  return tasks.length ? tasks : undefined;
+}
+
 export function botGroupProcessCard(ref: BotGroupProcessRef) {
   return { type: 'card', namespace: 'cindy.work-record', schemaRevision: 1, fallback: '', data: { ...ref } };
 }
@@ -25,12 +56,14 @@ export function parseBotGroupProcessRef(value: unknown): BotGroupProcessRef | nu
   const data = value as Record<string, unknown>;
   if (!['groupId', 'executionId', 'sessionId', 'clientId'].every(key => typeof data[key] === 'string'
     && (data[key] as string).length > 0 && (data[key] as string).length <= 500)) return null;
+  const startedTasks = parseStartedTasks(data.startedTasks);
   return { groupId: data.groupId as string, executionId: data.executionId as string,
     sessionId: data.sessionId as string, clientId: data.clientId as string,
     ...(typeof data.deviceId === 'string' && data.deviceId.length > 0 && data.deviceId.length <= 500
       ? { deviceId: data.deviceId } : {}),
     ...(typeof data.durationMs === 'number' && Number.isFinite(data.durationMs) && data.durationMs >= 0
-      ? { durationMs: data.durationMs } : {}) };
+      ? { durationMs: data.durationMs } : {}),
+    ...(startedTasks ? { startedTasks } : {}) };
 }
 export interface BotGroupProcessMessage {
   clientId: string;

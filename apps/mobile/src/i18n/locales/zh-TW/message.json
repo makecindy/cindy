@@ -600,7 +600,19 @@
   "learning": {
     "memory": "已記住：{{title}}",
     "skillCreated": "已建立技能：{{title}}",
-    "skillUpdated": "已更新技能：{{title}}"
+    "skillUpdated": "已更新技能：{{title}}",
+    "memoryReads_other": "讀取了 {{count}} 條記憶",
+    "memoryScopeUser": "關於你",
+    "memoryScopeProject": "專案",
+    "memoryReads_one": "讀取了 {{count}} 條記憶",
+    "memoryHostUnsupported": "這台電腦上的 Cindy 版本暫不支援遠端查看已存記憶，更新電腦端後即可直接查看與編輯。",
+    "memoryDeleteTitle": "刪除這條記憶？",
+    "memoryDeleteConfirm": "Cindy 之後不會再參考「{{title}}」。",
+    "memoryTitleLabel": "標題",
+    "memoryBodyLabel": "內容",
+    "memoryTypeFeedback": "你的要求",
+    "memoryTypeProject": "專案",
+    "memoryTypeReference": "參考"
   },
   "richAnswer": {
     "send": "傳送訊息",
@@ -809,9 +821,9 @@
     "orcaHandedTo": "已交給",
     "orcaSeparator": "、",
     "orcaAnd": " 和 ",
-    "orcaUnnamed_one": "{{count}}\u00a0位未命名 Worker",
-    "orcaUnnamed_other": "{{count}}\u00a0位未命名 Worker",
-    "orcaMore": "等 {{count}}\u00a0位 Worker",
+    "orcaUnnamed_one": "{{count}} 位未命名 Worker",
+    "orcaUnnamed_other": "{{count}} 位未命名 Worker",
+    "orcaMore": "等 {{count}} 位 Worker",
     "orcaCollapse": "收合",
     "status": {
       "running": "執行中",

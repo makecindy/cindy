@@ -5082,8 +5082,6 @@ export default async function cindyBridge(piApi: any) {
   const runtimeModelRouting = installRuntimeModelControl(pi);
   installTextOnlyTurnPolicy(pi, runtimeModelRouting.prepare);
   const runtimeRequestModel = runtimeModelRouting.requestModel;
-  const cacheRecovery = installCindyCacheRecovery(pi);
-  const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // Pi action APIs are unavailable while loading extensions. Reuse the launch
   // file snapshot for bash configuration and the legacy inspection fallback.
   const initialNativeSettings = (() => {
@@ -5172,6 +5170,8 @@ export default async function cindyBridge(piApi: any) {
     return next;
   });
   const mcpGateway = new CindyMcpGateway();
+  const cacheRecovery = installCindyCacheRecovery(pi);
+  const nativeProviderAdapters = await registerCindyNativeProviderAdapters(pi, cacheRecovery);
   // bash 隔离 home 经 resolveBashPackageHome 解析(首次加载读删 + 防篡改 stash,
   // 扩展重载(#3070)经双重验证取回,而不是拿到 undefined 让 bash 永久 fail-closed)。
   // 包管理 token 是 bearer 凭证,保持读一次即删、仅闭包持有 —— 不进 globalThis

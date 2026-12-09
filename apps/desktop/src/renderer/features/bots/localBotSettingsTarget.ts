@@ -39,34 +39,47 @@ async function loadCatalog(
   if (!bot.canonicalSessionId) throw new Error('Missing canonical task');
   const session = await sessionService.get(bot.canonicalSessionId);
   if (!isCurrent()) return {};
+  const [personalResult, sharedResult] = await Promise.allSettled([
+    api().listSkills(bot.id),
+    loadSharedCatalog(bot.id, bot.canonicalSessionId, session, modelChain, isCurrent),
+  ]);
+  if (!isCurrent()) return {};
+  const next = sharedResult.status === 'fulfilled' ? sharedResult.value : {};
+  if (personalResult.status === 'fulfilled') {
+    const personal = personalResult.value.map((item) => ({
+      id: `personal:${item.slug}`, name: item.name, description: item.description || undefined,
+      available: item.enabled !== false, personal: true,
+    }));
+    next.skill = [...personal, ...(next.skill ?? [])];
+  }
+  return next;
+}
+
+async function loadSharedCatalog(
+  botId: string, botSessionId: string, session: Session, modelChain: BotModelRoute[], isCurrent: () => boolean,
+): Promise<Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>>> {
   const maker = window.electronAPI.maker;
   const mcpResult = await maker.listCustomMcpServers({
-    agentKind:
-      session.runtimePending?.profile.agentKind ??
-      session.runtimeEffective?.agentKind ??
-      dbToMakerEngineKind(session.agentKind),
-    botSessionId: bot.canonicalSessionId,
-    modelChain,
-  }).catch(() => undefined);
-  if (!isCurrent()) return {};
-  const agentKind = mcpResult?.agentKind;
+    agentKind: session.runtimePending?.profile.agentKind ?? session.runtimeEffective?.agentKind ?? dbToMakerEngineKind(session.agentKind),
+    botSessionId, modelChain,
+  });
+  const agentKind = mcpResult.agentKind;
+  if (!isCurrent() || !agentKind) return {};
+  const next: Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> = {};
   const skillParams = {
     forceReload: true,
     workingDir: session.workingDir ?? undefined,
     remoteHostId: session.remoteHostId ?? undefined,
   };
-  const skillEngines = [mcpResult?.engineKind, agentKind].filter((kind) => kind !== undefined);
-  const results = await Promise.allSettled([
-    api().listSkills(bot.id),
-    agentKind ? maker.plugins.list(session.workingDir ?? undefined, true, {
-      botId: bot.id,
+  const skillEngines = mcpResult.engineKind ? [mcpResult.engineKind, agentKind] : [agentKind];
+  const [toolsetResult, ...skillResults] = await Promise.allSettled([
+    maker.plugins.list(session.workingDir ?? undefined, true, {
+      botId,
       agentKind,
       remoteHostId: session.remoteHostId,
-    }) : undefined,
+    }),
     ...skillEngines.map((kind) => maker.listAgentSkills(kind, skillParams)),
   ] as const);
-  const [personalResult, toolsetResult, ...skillResults] = results;
-  const next: Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> = {};
   const catalogs = skillResults.flatMap((result) =>
     result.status === 'fulfilled' && result.value.success ? [result.value.skills ?? []] : []);
   if (catalogs.length) {
@@ -85,14 +98,8 @@ async function loadCatalog(
       available: item.enabled !== false && item.runtimeStatus !== 'failed',
     }));
   }
-  if (personalResult.status === 'fulfilled')
-    next.skill = [
-      ...personalResult.value.map((item) => ({ id: `personal:${item.slug}`, name: item.name, description: item.description || undefined, available: item.enabled !== false, personal: true })),
-      ...(next.skill ?? []),
-    ];
-  if (mcpResult && agentKind)
-    next.mcp = mcpResult.servers.map((item) => ({ id: item.id, name: item.name, available: item.available === true }));
-  if (toolsetResult.status === 'fulfilled' && toolsetResult.value)
+  next.mcp = mcpResult.servers.map((item) => ({ id: item.id, name: item.name, available: item.available === true }));
+  if (toolsetResult.status === 'fulfilled')
     next.toolset = toolsetResult.value
       .filter((item) => !['memory', 'xdt_helper', 'scheduler', 'lsp'].includes(item.id))
       .map((item) => ({ id: item.id, name: item.name, description: item.description, available: item.available === true }));

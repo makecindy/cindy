@@ -455,7 +455,11 @@ export function buildUserProvider(
         return [base.id, ...base.aliases].map(id => ({ id, protocol, metadata: base.defaults }));
       }),
     );
-    models[agent] = rt.models.map((storedModel) => {
+    const presetGenerationModels = followsPreset ? [...new Set(rt.models.flatMap(model =>
+      previousModelGenerations(model.id, presetRuntime.models, candidate => candidate.id),
+    ))] : [];
+    const generationModels = [...presetGenerationModels, ...rt.models];
+    const resolvedModels = generationModels.map((storedModel) => {
       const interfaceDefault = (options.modelRegistry?.schemaVersion ?? 0) < 6 && followsPreset && !storedModel.api && !storedModel.piApi && !storedModel.route
         ? presetRuntime.models.find(model => model.id === storedModel.id) : undefined;
       const configuredModel = interfaceDefault ? { ...storedModel,
@@ -542,22 +546,26 @@ export function buildUserProvider(
           ? imported.execution.pi.api as NonNullable<ProviderRuntimeModelConfig['piApi']>
           : !m.route && presetApi ? presetApi
           : wire === 'google-generative-ai' ? 'google-generative-ai' : undefined);
-      const protocol = m.api ?? m.piApi ?? (wire === 'openai-chat' ? 'openai-completions' : wire);
+      const protocol = m.api ?? m.piApi ?? importedApi ?? (wire === 'openai-chat' ? 'openai-completions' : wire);
+      return { storedModel, m, sameRoute, presetDefaults, catalogDefaults, wire, imported, importedApi, protocol };
+    });
+    models[agent] = resolvedModels.slice(generationModels.length - rt.models.length).map(({
+      storedModel, m, sameRoute, presetDefaults, catalogDefaults, wire, imported, importedApi, protocol,
+    }) => {
       const generationCandidates: Array<{ id: string; metadata: ModelMetadata }> =
         publicGenerationCandidates.filter(candidate => candidate.protocol === protocol);
-      if (imported?.inheritedFrom) generationCandidates.push({
+      if (imported?.inheritedFrom && imported.execution.pi.api === protocol) generationCandidates.push({
         id: imported.inheritedFrom, metadata: providerModelMetadata(imported),
       });
-      for (const candidate of previousModelGenerations(m.id, [...(followsPreset ? presetRuntime.models : []), ...rt.models], candidate => candidate.id)) {
-        const candidateWire = candidate.route?.wireProtocol ?? rt.wireProtocol ?? defaultWireProtocol(agent);
-        const candidateProtocol = candidate.api ?? candidate.piApi ??
-          (candidateWire === 'openai-chat' ? 'openai-completions' : candidateWire);
+      for (const resolvedCandidate of previousModelGenerations(m.id, resolvedModels, candidate => candidate.m.id)) {
+        const { m: candidate, protocol: candidateProtocol } = resolvedCandidate;
         if (candidateProtocol !== protocol ||
             withoutTrailingSlashes(candidate.route?.baseUrl ?? resolvedBaseUrl) !== withoutTrailingSlashes(m.route?.baseUrl ?? resolvedBaseUrl) ||
             (candidate.route?.requestPath ?? rt.requestPath) !== (m.route?.requestPath ?? rt.requestPath)) continue;
         const candidateRow = providerModelRecord(candidate.id, candidate.route?.baseUrl ?? resolvedBaseUrl, candidateProtocol);
         generationCandidates.push({ id: candidate.id, metadata: mergeModelMetadata(
-          ...registrySources.map(source => findBaseModel(source, candidate.id)?.defaults),
+          ...registrySources.map(source => resolveCatalogModelNativeApi(source, candidate.id) === candidateProtocol
+            ? findBaseModel(source, candidate.id)?.defaults : undefined),
           candidateRow ? providerModelMetadata(candidateRow) : undefined,
           candidate.discoveredMetadata,
           runtimeUserModelMetadata(candidate),

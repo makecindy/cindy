@@ -1,50 +1,87 @@
 import { HOST_IPC_FAMILIES } from '@cindy/maker-shared/host-ipc-registry';
 import { BUILTIN_API_KEY_REPLY_SCOPE } from '../ipc-bindings/builtin-api-key.js';
 import type { HostIpcBinding, HostIpcResultFields } from '../ipc-bindings/index.js';
+import { MAKER_SCHEDULE_READ_REPLY_SCOPE } from '../ipc-bindings/maker-schedule.js';
 import { SKILLHUB_WRITE_REPLY_SCOPE } from '../ipc-bindings/skillhub-reply-scope.js';
+import { billingFamily } from './billing.js';
+import { botResourcesFamily } from './bot-resources.js';
 import { companionCloudAssembly } from './companion-cloud.js';
+import { companionProfileFamily } from './companion-profile.js';
 import type { HostAssemblyContext, HostAssemblyEvent, HostFamilyAssembly, HostReplyScopeClaim } from './context.js';
 import { ghostsFamily } from './ghosts.js';
 import { gitGithubFamily } from './git-github.js';
+import { gitReviewFamily } from './git-review.js';
 import { imBindingsAssembly } from './im-bindings.js';
 import { learnAssembly } from './learn.js';
 import { localDbRecordsAssembly } from './local-db-records.js';
 import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
 import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
 import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
+import { makerBackgroundTaskControlAssembly } from './maker-background-task-control.js';
+import { makerChatEmbeddingAssembly } from './maker-chat-embedding.js';
+import { makerCollaborationSettingsFamily } from './maker-collaboration-settings.js';
 import { makerGoalAssembly } from './maker-goal.js';
+import { makerMessageTurnAssembly } from './maker-message-turn.js';
+import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
+import { makerSessionStopAssembly } from './maker-session-stop.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
+import { mediaPlanAssembly } from './media-plan.js';
+import { orcaWorkerIndexAssembly } from './orca-worker-index.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
 import { pluginAuthorFamily } from './plugin-author.js';
 import { profileFamily } from './profile.js';
 import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
+import { sessionActionsFamily } from './session-actions.js';
+import { sessionReadsAssembly } from './session-reads.js';
+import { sessionTaskSummaryFamily } from './session-task-summary.js';
+import { worktreeLifecycleFamily } from './worktree-lifecycle.js';
 
-export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = [
+const families = [
+  billingFamily,
+  botResourcesFamily,
   companionCloudAssembly,
+  companionProfileFamily,
   ghostsFamily,
   gitGithubFamily,
+  gitReviewFamily,
   imBindingsAssembly,
   learnAssembly,
   localDbRecordsAssembly,
   makerAgentBinariesFamily,
   makerAgentResourceSettingsFamily,
   makerAuxiliaryModelsFamily,
+  makerBackgroundTaskControlAssembly,
+  makerChatEmbeddingAssembly,
+  makerCollaborationSettingsFamily,
   makerGoalAssembly,
+  makerMessageTurnAssembly,
+  makerProjectAutomationAssembly,
   makerProviderAuthFamily,
+  makerSessionStopAssembly,
   makerSubscriptionPoolFamily,
+  mediaPlanAssembly,
+  orcaWorkerIndexAssembly,
   ownerLocationResetAssembly,
   pluginAuthorFamily,
   profileFamily,
   providerCatalogFamily,
   providerCustomFamily,
   remoteSshAssembly,
-];
+  sessionActionsFamily,
+  sessionReadsAssembly,
+  sessionTaskSummaryFamily,
+  worktreeLifecycleFamily,
+] as const satisfies readonly HostFamilyAssembly[];
+
+export type ManifestFamily = (typeof families)[number];
+export const HOST_FAMILY_ASSEMBLY: readonly HostFamilyAssembly[] = families;
 
 export const HOST_INLINE_REPLY_SCOPES: readonly HostReplyScopeClaim[] = [
   BUILTIN_API_KEY_REPLY_SCOPE,
+  MAKER_SCHEDULE_READ_REPLY_SCOPE,
   SKILLHUB_WRITE_REPLY_SCOPE,
 ];
 
@@ -52,6 +89,7 @@ export function createHostReplyScopes(
   ctx: HostAssemblyContext,
   manifest: readonly HostFamilyAssembly[] = HOST_FAMILY_ASSEMBLY,
   inline: readonly HostReplyScopeClaim[] = HOST_INLINE_REPLY_SCOPES,
+  families: typeof HOST_IPC_FAMILIES = HOST_IPC_FAMILIES,
 ): (channel: string) => (() => boolean) | undefined {
   const byChannel = new Map<string, HostReplyScopeClaim>();
   for (const { family, replyChannels, replyScope } of [...manifest, ...inline]) {
@@ -62,7 +100,7 @@ export function createHostReplyScopes(
     for (const channel of replyChannels) {
       const holder = byChannel.get(channel);
       if (holder) throw new Error(`Host IPC channel ${channel} has two reply scopes (${holder.family}, ${family})`);
-      if (!HOST_IPC_FAMILIES[family]?.some(entry => entry.channel === channel)) {
+      if (!families[family]?.some(entry => entry.channel === channel)) {
         throw new Error(`Host IPC family ${family} claims the reply scope of ${channel}, which is not its channel`);
       }
       byChannel.set(channel, { family, replyChannels, replyScope });

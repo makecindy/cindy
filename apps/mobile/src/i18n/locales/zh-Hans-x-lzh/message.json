@@ -600,7 +600,19 @@
   "learning": {
     "memory": "已记之：{{title}}",
     "skillCreated": "已立技艺：{{title}}",
-    "skillUpdated": "已更技艺：{{title}}"
+    "skillUpdated": "已更技艺：{{title}}",
+    "memoryReads_other": "已阅记忆 {{count}} 则",
+    "memoryScopeUser": "关于君",
+    "memoryScopeProject": "案",
+    "memoryReads_one": "已阅记忆 {{count}} 则",
+    "memoryHostUnsupported": "此机上 Cindy 版本暂未支持遥览所存记忆，更新机端后即可径直阅修。",
+    "memoryDeleteTitle": "删此记忆乎？",
+    "memoryDeleteConfirm": "Cindy 此后不复参考「{{title}}」。",
+    "memoryTitleLabel": "标题",
+    "memoryBodyLabel": "内容",
+    "memoryTypeFeedback": "君之所求",
+    "memoryTypeProject": "案",
+    "memoryTypeReference": "参考"
   },
   "richAnswer": {
     "send": "遣讯",

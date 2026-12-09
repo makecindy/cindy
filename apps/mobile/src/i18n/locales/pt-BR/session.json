@@ -759,7 +759,9 @@
     "certificateError": "A verificação do certificado falhou. Verifique se o nome do host da URL base corresponde ao certificado, assim como a cadeia de certificados e a configuração de confiança da CA da sua organização.",
     "networkUnreachable": "Erro de rede: o serviço está temporariamente inacessível.",
     "networkUnreachableRetry": "Erro de rede: o serviço está temporariamente inacessível. Toque em «Tentar novamente».",
+    "upstreamServerError": "O serviço do provedor de modelos retornou um erro (server_error). Esta resposta não foi concluída.",
     "upstreamStatusError": "O serviço do provedor de modelos retornou um erro (HTTP {{status}}). Esta resposta não foi concluída.",
+    "upstreamServerErrorWithProvider": "O serviço de {{provider}} retornou um erro (server_error). Esta resposta não foi concluída.",
     "upstreamStatusErrorWithProvider": "O serviço de {{provider}} retornou um erro (HTTP {{status}}). Esta resposta não foi concluída.",
     "modelAccessDenied": "Sua conta atual do provedor de modelos não tem acesso a este modelo. Troque de modelo ou confirme as permissões.",
     "modelAccessDeniedWithProvider": "Sua conta {{provider}} não tem acesso a este modelo. Troque de modelo ou confirme as permissões de acesso.",
@@ -796,6 +798,7 @@
     "taskAlreadyCreated": "Esta tarefa já existe no computador. Suas mensagens salvas serão retomadas lá."
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Escolha um modelo com janela de contexto conhecida ou configure a janela deste modelo no computador que executa a tarefa e selecione o modelo novamente. Depois, reenvie a mensagem.",
     "REMOTE_AGENT_GROUP_FULL": "Todas as contas ou computadores que podem executar esta tarefa atingiram o limite de tarefas simultâneas. Aguarde uma tarefa em andamento terminar ou aumente o limite nas configurações do provedor.",
     "SUBSCRIPTION_ACCOUNTS_FULL": "Todas as contas ou computadores que podem executar esta tarefa atingiram o limite de tarefas simultâneas. Aguarde uma tarefa em andamento terminar ou aumente o limite nas configurações do provedor.",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Esta tarefa SSH não pode trocar de Harness. Escolha um modelo no Harness atual ou crie uma nova tarefa SSH com o Harness necessário.",
@@ -1040,6 +1043,8 @@
     "restore": "Restaurar padrões"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Mudar para {{label}} e continuar",
+    "pluginSwitchUnavailable": "Este computador não está mais disponível. Tente novamente.",
     "title": "Continuar em {{label}}?",
     "body": "Para usar a cota de todas as contas de forma equilibrada, envie esta mensagem de {{label}} ({{quota}}). O contexto desta conversa será levado para o outro computador. As mensagens mais antigas podem ser condensadas e o histórico completo continuará disponível.",
     "quota": "{{left}}% restante",
@@ -1092,6 +1097,7 @@
     "failures": {
       "gone": "A branch de restauração não existe mais, então não é possível restaurar pelo aplicativo",
       "noWorktree": "Esta sessão não tem um worktree restaurável",
+      "referencesUnverified": "Não foi possível verificar se outra tarefa ainda usa este worktree",
       "gitError": "O Git não conseguiu recriar este worktree",
       "unknown": "Erro desconhecido"
     },

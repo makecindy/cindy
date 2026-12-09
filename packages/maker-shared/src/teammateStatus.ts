@@ -76,6 +76,57 @@ export function teammateGroupActivity(group: {
   return { phase: group.lastMessage?.authorKind === 'bot' ? 'completed' : 'idle' };
 }
 
+export interface OwnGroupFailureExecution {
+  status: string;
+  updated_at?: string;
+  plan_id?: string | null;
+  source_message_id?: string;
+  bot_id?: string;
+  requester_id?: string;
+  mask_owner_id?: string;
+}
+
+function buildSupersededAt(executions: readonly OwnGroupFailureExecution[]): Map<string, number> {
+  const supersededAt = new Map<string, number>();
+  for (const row of executions) {
+    if (!row.source_message_id || !row.bot_id || !row.updated_at) continue;
+    if (!['queued', 'running', 'needs_input', 'succeeded'].includes(row.status)) continue;
+    const at = Date.parse(row.updated_at);
+    if (!Number.isFinite(at)) continue;
+    const pairKey = `${row.source_message_id}\0${row.bot_id}`;
+    const prev = supersededAt.get(pairKey) ?? -Infinity;
+    if (at > prev) supersededAt.set(pairKey, at);
+  }
+  return supersededAt;
+}
+
+export function selectActiveOwnGroupFailures<T extends OwnGroupFailureExecution>(input: {
+  executions: readonly T[];
+  plans: readonly { id?: string; status: string; creator_id?: string }[];
+  archived?: boolean;
+  isRelevantFailure?: (row: T) => boolean;
+}): Array<{ execution: T; updatedAt: number }> {
+  if (input.archived) return [];
+  const closedPlans = new Set(input.plans.filter(plan => plan.id
+    && ['done', 'stopped', 'dismissed', 'superseded'].includes(plan.status)).map(plan => plan.id));
+  const supersededAt = buildSupersededAt(input.executions);
+  const selected: Array<{ execution: T; updatedAt: number }> = [];
+  for (const row of input.executions) {
+    if (row.status !== 'failed' || !row.updated_at) continue;
+    const at = Date.parse(row.updated_at);
+    if (!Number.isFinite(at)) continue;
+    if (row.plan_id && closedPlans.has(row.plan_id)) continue;
+    if (row.source_message_id && row.bot_id) {
+      const newer = supersededAt.get(`${row.source_message_id}\0${row.bot_id}`);
+      if (newer !== undefined && newer >= at) continue;
+    }
+    if (input.isRelevantFailure && !input.isRelevantFailure(row)) continue;
+    selected.push({ execution: row, updatedAt: at });
+  }
+  selected.sort((left, right) => right.updatedAt - left.updatedAt);
+  return selected;
+}
+
 export const GROUP_FAILURE_READ_PREFIX = 'thread:failure.';
 
 export function groupFailureReadKey(groupId: string, executionId: string, epoch: number): string {

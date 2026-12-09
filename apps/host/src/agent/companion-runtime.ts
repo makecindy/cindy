@@ -111,6 +111,7 @@ export function startHostCompanionRuntime(ports: {
   readDelivery(botId: string, clientId: string): Promise<boolean>;
   changed(): void;
   accountPreferenceChanged(key: string): void;
+  accountChangesResumed(missed: boolean): void;
   wakeQueued?(): void;
   removeRetired?(botId: string, assertRetired: () => void): Promise<void>;
   log: CompanionLog;
@@ -132,6 +133,7 @@ export function startHostCompanionRuntime(ports: {
   let refreshAbort: AbortController | undefined;
   let revision = 0;
   let catchUp = false;
+  let changesMissed = false;
   let roomsSeen = new Set<string>();
   let lastProjection = '';
   const removing = new Set<string>();
@@ -672,6 +674,7 @@ export function startHostCompanionRuntime(ports: {
               if (!human) { ws.terminate(); return; }
               subscribe = `actor:${human}`;
               send(ws, { type: 'subscribe', scope: subscribe, after: actorCursor });
+              changesResumed();
             });
             return;
           }
@@ -695,10 +698,12 @@ export function startHostCompanionRuntime(ports: {
             else if (event.error?.code === 'RESET_REQUIRED' && typeof head === 'string' && /^\d+$/.test(head)) actorCursor = head;
             else { ws.terminate(); return; }
             recoveredCursor = true;
+            changesMissed = true;
             invalidate(); catchUp = true;
             void refresh().then(() => {
               if (!registryFresh()) { ws.terminate(); return; }
               send(ws, { type: 'subscribe', scope: subscribe, after: actorCursor });
+              changesResumed();
             });
             return;
           }
@@ -733,6 +738,13 @@ export function startHostCompanionRuntime(ports: {
     } finally { connecting = false; }
   }
 
+  function changesResumed(): void {
+    const missed = changesMissed;
+    changesMissed = false;
+    try { ports.accountChangesResumed(missed); }
+    catch { ports.log.warn('Account change resume listener failed'); }
+  }
+
   async function refreshAndConnect(maxAgeMs?: number) {
     await refresh(maxAgeMs);
     if (registry?.enabled && !socket && !retry) void connect();
@@ -750,6 +762,10 @@ export function startHostCompanionRuntime(ports: {
 
   return {
     captureHome, captureScheduleHome, canRun, hasClaimedInput: work.busy,
+    shadowCheck(): ((botId: string) => boolean) | null {
+      const active = runtime;
+      return active ? botId => active.isShadowed(botId) : null;
+    },
     runCloudAction<T>(access: () => void, signal: AbortSignal, trackReply: (check: () => void) => void, run: (active: CompanionActions) => T | Promise<T>) {
       check();
       const active = runtime;

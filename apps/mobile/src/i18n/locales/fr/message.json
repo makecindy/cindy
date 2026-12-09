@@ -601,7 +601,20 @@
   "learning": {
     "memory": "Mémorisé : {{title}}",
     "skillCreated": "Skill créée : {{title}}",
-    "skillUpdated": "Skill mise à jour : {{title}}"
+    "skillUpdated": "Skill mise à jour : {{title}}",
+    "memoryReads_one": "{{count}} mémoire lue",
+    "memoryReads_other": "{{count}} mémoires lues",
+    "memoryReads_many": "{{count}} mémoires lues",
+    "memoryScopeUser": "À votre sujet",
+    "memoryScopeProject": "Projet",
+    "memoryHostUnsupported": "Cindy sur cet ordinateur ne prend pas encore en charge l’affichage à distance des souvenirs enregistrés. Mettez Cindy à jour sur cet ordinateur pour les consulter et les modifier ici.",
+    "memoryDeleteTitle": "Supprimer ce souvenir ?",
+    "memoryDeleteConfirm": "Cindy ne se référera plus à « {{title}} ».",
+    "memoryTitleLabel": "Titre",
+    "memoryBodyLabel": "Contenu",
+    "memoryTypeFeedback": "Vos préférences",
+    "memoryTypeProject": "Projets",
+    "memoryTypeReference": "Références"
   },
   "richAnswer": {
     "send": "Envoyer le message",

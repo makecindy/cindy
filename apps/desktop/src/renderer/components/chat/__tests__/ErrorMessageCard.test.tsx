@@ -118,6 +118,7 @@ describe('ErrorMessageCard', () => {
     ['stream interrupt', STREAM_RAW, UPSTREAM_STREAM_INTERRUPTED_REASON, 'chat.errorBanner.streamInterrupted'],
     ['network', 'fetch failed: ECONNRESET', undefined, 'chat.errorBanner.networkUnreachable'],
     ['certificate', 'Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)', 'pi-gateway-drop', 'providerError.CERT_ERROR'],
+    ['upstream SSE server error', 'The upstream model service returned a server error.', 'upstream-server-error', 'chat.errorBanner.upstreamServerError'],
     ['upstream 5xx', '550 status code (no body)', undefined, 'chat.errorBanner.upstreamStatusError'],
   ])('offers retry on a dismissed %s tail failure', async (_kind, message, reason, copy) => {
     let finish!: () => void;

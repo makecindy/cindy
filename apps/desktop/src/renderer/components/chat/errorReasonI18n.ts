@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import { CONTEXT_OVERFLOW_REASON, PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
+  UPSTREAM_SERVER_ERROR_REASON,
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAcpAccountLicenseRequiredError,
@@ -55,6 +56,7 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   'acp-overloaded': 'chat.errorBanner.overloadBusyNoRetry',
   'acp-auth-required': 'chat.subscriptionAccountError.loginRequired',
   [ACP_BYOK_MODEL_RELAY_REVOKED_REASON]: 'chat.errorBanner.byokModelRelayRevoked',
+  [UPSTREAM_SERVER_ERROR_REASON]: 'chat.errorBanner.upstreamServerError',
   [UPSTREAM_STREAM_INTERRUPTED_REASON]: 'chat.errorBanner.streamInterruptedNoRetry',
   [CLAUDE_GATEWAY_OPUS_PLAN_MISMATCH_REASON]: 'chat.errorBanner.claudeGatewayOpusPlanMismatch',
   [CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON]:
@@ -71,6 +73,10 @@ export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff)
 }
 
 export function errorReasonI18nKey(reason: string | null | undefined, message: string): string | undefined {
+  if (message === 'LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable'
+    || message === 'REHYDRATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable') {
+    return 'newChat.sourceDisconnected.description';
+  }
   if (isAcpPluginUpdateInterruption(message, reason)) return 'chat.errorBanner.acpPluginUpdateInterrupted';
   if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {
     return 'chat.errorBanner.acpImagePromptTooLarge';

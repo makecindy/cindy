@@ -21,6 +21,7 @@ import { beginDesktopDevInstance, type DesktopDevMode } from './devStartupStatus
 import { desktopRuntimeKind } from './hostDelegationEnv.js';
 import { ensureSystemBinPathForMachineId } from './deviceId.js';
 import { initializeInstanceConfig } from './instance-runtime/config.js';
+import { isUnusedProfileDir, seedNewProfileDeviceLinkSettings } from './device-link/newProfileDefaults.js';
 
 const instanceConfig = initializeInstanceConfig();
 if (instanceConfig) {
@@ -61,6 +62,10 @@ const regionUserDataDirName = resolveRegionUserDataDirName({
 if (regionUserDataDirName && !instanceConfig) {
   app.setPath('userData', path.join(app.getPath('appData'), regionUserDataDirName));
 }
+const unusedProfileDirAtLaunch = !instanceConfig && isUnusedProfileDir(app.getPath('userData'), [
+  ...Object.values(BRAND_IDENTITY.userDataDirNameByRegion),
+  ...BRAND_IDENTITY.legacyUserDataDirNames,
+]) ? app.getPath('userData') : null;
 prepareCindyVersionStartup();
 
 setDefaultAutoSelectFamilyAttemptTimeout(2500);
@@ -259,6 +264,14 @@ const desktopDevInstanceOptions = (() => {
 
 configureUserDataDir(app.getPath('userData'));
 configureAppDataDir(app.getPath('appData'));
+if (unusedProfileDirAtLaunch === app.getPath('userData')) {
+  const profileLog = createLogger('new-profile');
+  try {
+    if (seedNewProfileDeviceLinkSettings(unusedProfileDirAtLaunch)) profileLog.info('same-account remote control enabled by default');
+  } catch (error) {
+    profileLog.warn('device-link defaults not written', { error: error instanceof Error ? error.message : String(error) });
+  }
+}
 
 const gpuPolicy = configureGpuRenderingPolicy({
   platform: process.platform,

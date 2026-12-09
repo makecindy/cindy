@@ -1,6 +1,7 @@
 import type { SupportedLocale } from '../../shared/locale.js';
 import { groupFailureNoticeReadKey, teammateGroupActivity } from '@cindy/maker-shared/teammate-status';
 
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { chatGroupFailure } from './chatServerErrors.js';
 
@@ -25,6 +26,7 @@ import {
   BOT_GROUP_CHAT_PRIMITIVE,
   BOT_GROUP_READ_ONLY_PRIMITIVE,
   BOT_GROUP_EXECUTION_PRIMITIVE,
+  BOT_GROUP_ASSISTANT_SESSION_LINK_REL,
   BOT_GROUP_MEMBER_LINK_REL,
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
@@ -281,15 +283,21 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       ...(group.serverBacked ? {} : { lastReadAt: readPosition(group.id) }),
       ...(group.external === true ? { badges: [{ tone: 'external', label: localized(COPY.externalBadge), accessibilityLabel: localized(COPY.externalBadge) }] } : {}),
     },
-    links: group.members.map((member) => ({
-      rel: BOT_GROUP_MEMBER_LINK_REL,
-      target: {
-        kind: 'resource' as const,
-        ref: { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, kind: BOT_REMOTE_RESOURCE_KIND, id: member.botId },
-      },
-      label: member.name,
-    })),
-    revision: JSON.stringify([
+    links: [
+      ...group.members.map((member) => ({
+        rel: BOT_GROUP_MEMBER_LINK_REL,
+        target: {
+          kind: 'resource' as const,
+          ref: { collectionId: TEAMMATES_REMOTE_COLLECTION_ID, kind: BOT_REMOTE_RESOURCE_KIND, id: member.botId },
+        },
+        label: member.name,
+      })),
+      ...(group.assistantSessionIds ?? []).map((sessionId) => ({
+        rel: BOT_GROUP_ASSISTANT_SESSION_LINK_REL,
+        target: { kind: 'session' as const, sessionId },
+      })),
+    ],
+    revision: createHash('sha256').update(JSON.stringify([
       activity.phase,
       group.updatedAt,
       group.name,
@@ -304,7 +312,8 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       group.speakingBotIds,
       group.planningBotId,
       group.serverBacked ? null : readPosition(group.id),
-    ]),
+      group.assistantSessionIds ?? [],
+    ])).digest('hex'),
   };
 }
 
@@ -590,6 +599,7 @@ export function createBotGroupRemoteResourceProvider(
           result = await execution('sendMessage')({
             groupId,
             text: input.text,
+            ...(input.title !== undefined ? { title: input.title } : {}),
             mentions: input.mentions,
             clientId: input.clientId,
             division: input.division === true,
@@ -694,7 +704,7 @@ export function createBotGroupRemoteResourceProvider(
           break;
         case 'update': {
           const patch: Record<string, unknown> = { groupId };
-          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites'] as const) {
+          for (const key of ['name', 'replyMode', 'speakingMode', 'organizerBotId', 'allowMentionAllBots', 'allowMemberMentionAll', 'allowMemberInvites', 'chatMode', 'topicPostPermission'] as const) {
             if (input[key] !== undefined) patch[key] = input[key];
           }
           if (input.expectedRevision !== undefined) patch.expectedRevision = input.expectedRevision;

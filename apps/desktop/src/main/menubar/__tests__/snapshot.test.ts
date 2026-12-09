@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarSettings } from '../../../shared/menubarQuota';
 import type { SupportedLocale } from '../../../shared/locale';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
-import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
+import { familyLogo, logoForKind, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
 import { menubarRouteInputs, type MenubarRouteInput, type MenubarRouteMemberInput } from '../routing';
 import {
   allModelsDiffer,
@@ -173,6 +173,80 @@ describe('buildMenubarView', () => {
     const reordered = buildMenubarView(input([...sources].reverse(), { settings: { order: ['pool-b', 'pool-a'] } }));
     expect(namesById(reordered)).toEqual(namesById(view));
     expect(reordered.headlinePrimary).toBe(`${prefix}2 · same has the most left.`);
+  });
+
+  it('does not prefix plan names when the same email handle belongs to different subscription families or plugin engines', () => {
+    const studio = { id: 'studio', name: 'Studio' };
+    const claudeAccount = codex('remote:studio:anthropic', 20, {
+      providerId: 'anthropic',
+      family: 'claude',
+      brand: 'Claude',
+      account: 'sub1@huang.co',
+      plan: 'Max',
+      pooled: true,
+      device: studio,
+    });
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agySub1 = codex(`remote:studio:${agyProviderId}`, 100, {
+      providerId: agyProviderId,
+      family: 'plugin',
+      brand: 'Google Gemini',
+      account: 'sub1@huang.co',
+      plan: 'Google AI Ultra',
+      pooled: true,
+      device: studio,
+    });
+    const agyDash = codex(`remote:studio:${agyProviderId}:account:dash`, 99, {
+      providerId: agyProviderId,
+      family: 'plugin',
+      brand: 'Google Gemini',
+      account: 'dashhuang@gmail.com',
+      plan: 'Google AI Ultra',
+      pooled: true,
+      device: studio,
+    });
+    const agySub2 = codex(`remote:studio:${agyProviderId}:account:sub2`, 53, {
+      providerId: agyProviderId,
+      family: 'plugin',
+      brand: 'Google Gemini',
+      account: 'sub2@huang.co',
+      plan: 'Google AI Ultra',
+      pooled: true,
+      device: studio,
+    });
+    const otherPlugin = codex('remote:studio:acp-plugin:dsh:dsh', 30, {
+      providerId: 'acp-plugin:dsh:dsh',
+      family: 'plugin',
+      brand: 'DeepSeek Harness',
+      account: 'sub1@huang.co',
+      plan: 'Pro',
+      pooled: true,
+      device: studio,
+    });
+    const view = buildMenubarView(input([claudeAccount, agySub1, agyDash, agySub2, otherPlugin]));
+    const namesById = Object.fromEntries(view.sources.map((source) => [source.id, source.name]));
+    expect(namesById).toEqual({
+      [claudeAccount.id]: 'sub1 · Studio',
+      [agySub1.id]: 'sub1 · Studio',
+      [agyDash.id]: 'dashhuang · Studio',
+      [agySub2.id]: 'sub2 · Studio',
+      [otherPlugin.id]: 'sub1 · Studio',
+    });
+
+    const agyDuplicate = codex(`remote:studio:${agyProviderId}:account:dup`, 40, {
+      providerId: agyProviderId,
+      family: 'plugin',
+      brand: 'Google Gemini',
+      account: 'sub1@huang.co',
+      plan: 'Google AI Pro',
+      pooled: true,
+      device: studio,
+    });
+    const sameEngineView = buildMenubarView(input([agySub1, agyDuplicate]));
+    expect(Object.fromEntries(sameEngineView.sources.map((source) => [source.id, source.name]))).toEqual({
+      [agySub1.id]: 'Google AI Ultra · sub1 · Studio',
+      [agyDuplicate.id]: 'Google AI Pro · sub1 · Studio',
+    });
   });
 
   it('recommends the source with the most room and outlines its tube', () => {
@@ -959,8 +1033,12 @@ describe('plugin engine menubar and widget projection', () => {
       title: 'Antigravity · grok-bot',
       plan: 'Claude & GPT',
       rings: [
-        { fraction: 0.92, color: 'fill' },
-        { fraction: 1, color: 'ink3' },
+        { fraction: 0.92, color: 'ink' },
+        { fraction: 1, color: 'ink2' },
+      ],
+      legend: [
+        { label: 'Weekly 92%', color: 'ink' },
+        { label: '5-hour 100%', color: 'ink2' },
       ],
     });
 
@@ -1060,6 +1138,14 @@ describe('plugin engine menubar and widget projection', () => {
       detail: expect.objectContaining({
         plan: 'Google AI Ultra · Gemini',
         bigValue: '95',
+        rings: [
+          { fraction: 0.95, color: 'ink' },
+          { fraction: 0.98, color: 'ink2' },
+        ],
+        legend: [
+          { label: locale === 'en' ? 'Weekly 95%' : '本周 95%', color: 'ink' },
+          { label: locale === 'en' ? '5-hour 98%' : '5 小时 98%', color: 'ink2' },
+        ],
       }),
     });
 
@@ -1566,6 +1652,51 @@ describe('buildMenubarView routing tree', () => {
     if (expected === null) expect(nodes[remoteId].cell.resetsAtMs).toBeUndefined();
   });
 
+  it('scopes manually created Antigravity smart providers and placeholder Gemini display names to Gemini', () => {
+    const providerId = 'acp-plugin:cindy-antigravity-acp:agy';
+    const parent = { id: 'custom:gemini-team', name: 'Team Gemini' };
+    const sources = [{ providerId }, { providerId, agentDeviceId: 'mini' }];
+    const placeholderGemini = 'MODEL_PLACEHOLDER_M37';
+    const routes = menubarRouteInputs({
+      sourceRoutes: [{ ...parent, sources, strategy: 'expiring' }],
+      routes: [
+        {
+          id: 'custom:gemini-team:gemini',
+          name: 'Gemini 3.1 Pro',
+          parent,
+          strategy: 'expiring',
+          candidates: sources.map((source) => ({ ...source, agentKind: 'acp', model: placeholderGemini })),
+        },
+        {
+          id: 'custom:gemini-team:claude',
+          name: 'Claude Opus 4.6',
+          parent,
+          strategy: 'expiring',
+          candidates: sources.map((source) => ({ ...source, agentKind: 'acp', model: fable.id })),
+        },
+      ],
+    }, {
+      providers: [],
+      pluginEngines: [],
+      modelName: (id) => (id === placeholderGemini ? 'Gemini 3.1 Pro' : null),
+    });
+    const accounts = sources.map(({ agentDeviceId }, index) => {
+      const account = pluginEngineSource({ key: 'cindy-antigravity-acp:agy', name: 'Google Gemini', providerId }, {
+        updatedAt: NOW,
+        windows: [
+          { label: 'Gemini Models · weekly', models: [placeholderGemini], remainingPercent: index ? 90 : 70, resetsAt: NOW + 4 * DAY, windowMinutes: 10080 },
+          { label: 'Claude and GPT models · weekly', models: [fable.id], remainingPercent: 0, resetsAt: NOW + 2 * DAY, windowMinutes: 10080 },
+        ],
+      }, NOW, agentDeviceId);
+      return agentDeviceId
+        ? { ...account, id: 'remote:mini:' + providerId, device: { id: agentDeviceId, name: 'Mac mini' } }
+        : account;
+    });
+    const nodes = routed(accounts, routes).routing!.nodes;
+    expect(nodes['m:custom:gemini-team'].cell.value).toBe('80');
+    expect(nodes['m:custom:gemini-team'].childIds.map((id) => nodes[id].cell.value)).toEqual(['70', '90']);
+  });
+
   it('counts an engine that lends same-named models for those models only, and leaves its own tube beside the provider', () => {
     const providerId = 'acp-plugin:antigravity:agy';
     const engine: MenubarSubscriptionInput = { ...codex(providerId, 0), providerId, family: 'plugin', brand: 'Google Gemini', windows: [
@@ -1678,6 +1809,205 @@ describe('buildMenubarView routing tree', () => {
     ]);
     expect(routing.nodes['m:auto:anthropic'].cell.accountCount).toBe(4);
     expect(routing.nodes['m:auto:anthropic'].headlineSecondary).toBe('Anthropic · Mac mini has the most left.');
+  });
+
+  it('resolves remote plugin engine display names in merged and custom routes without leaking raw acp-plugin ids', () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const orbitProviderId = 'acp-plugin:_root__remote-orbit:orbit';
+    const studio = { id: 'studio', name: 'Studio' };
+    const geminiWindows = (usedPercent: number) => [
+      { kind: 'week' as const, label: 'Gemini Models · weekly', displayLabel: 'Gemini Models · weekly', models: ['gemini-4-neon'], usedPercent, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+    ];
+    const localAgy = codex(agyProviderId, 10, {
+      providerId: agyProviderId,
+      family: 'plugin',
+      brand: 'Google Gemini',
+      account: 'local@example.com',
+      plan: 'Google AI Pro',
+      pooled: true,
+      windows: geminiWindows(10),
+    });
+    const remoteAgy = [
+      codex(`remote:studio:${agyProviderId}`, 100, {
+        providerId: agyProviderId,
+        family: 'plugin',
+        brand: 'Google Gemini',
+        account: 'sub1@huang.co',
+        plan: 'Google AI Ultra',
+        pooled: true,
+        device: studio,
+        windows: geminiWindows(100),
+      }),
+      codex(`remote:studio:${agyProviderId}:account:dash`, 99, {
+        providerId: agyProviderId,
+        family: 'plugin',
+        brand: 'Google Gemini',
+        account: 'dashhuang@gmail.com',
+        plan: 'Google AI Ultra',
+        pooled: true,
+        device: studio,
+        windows: geminiWindows(99),
+      }),
+      codex(`remote:studio:${agyProviderId}:account:sub2`, 53, {
+        providerId: agyProviderId,
+        family: 'plugin',
+        brand: 'Google Gemini',
+        account: 'sub2@huang.co',
+        plan: 'Google AI Ultra',
+        pooled: true,
+        device: studio,
+        windows: geminiWindows(53),
+      }),
+    ];
+    const remoteClaudeSameEmail = codex('remote:studio:anthropic', 25, {
+      providerId: 'anthropic',
+      family: 'claude',
+      brand: 'Claude',
+      account: 'sub1@huang.co',
+      plan: 'Max',
+      pooled: true,
+      device: studio,
+    });
+    const remoteOrbit = [
+      codex(`remote:studio:${orbitProviderId}`, 20, {
+        providerId: orbitProviderId,
+        family: 'plugin',
+        brand: 'Orbit',
+        account: 'first@example.com',
+        pooled: true,
+        device: studio,
+      }),
+      codex(`remote:studio:${orbitProviderId}:account:second`, 40, {
+        providerId: orbitProviderId,
+        family: 'plugin',
+        brand: 'Orbit',
+        account: 'second@example.com',
+        pooled: true,
+        device: studio,
+      }),
+    ];
+    const allSources = [localAgy, ...remoteAgy, remoteClaudeSameEmail, ...remoteOrbit];
+    const config = {
+      sourceRoutes: [
+        {
+          id: 'auto:antigravity',
+          name: 'Google Gemini',
+          strategy: 'expiring' as const,
+          sources: [{ providerId: agyProviderId }, { providerId: agyProviderId, agentDeviceId: 'studio' }],
+        },
+        {
+          id: 'auto:orbit',
+          name: 'Orbit',
+          strategy: 'expiring' as const,
+          sources: [
+            { providerId: 'codex-local' },
+            { providerId: orbitProviderId, agentDeviceId: 'studio' },
+          ],
+        },
+      ],
+      routes: [
+        {
+          id: 'expert',
+          name: 'Expert',
+          strategy: 'expiring' as const,
+          candidates: [
+            { agentKind: 'acp' as const, providerId: agyProviderId, agentDeviceId: 'studio', model: 'gemini-4-neon' },
+            { agentKind: 'acp' as const, providerId: agyProviderId, agentDeviceId: 'offline-pc', model: 'gemini-4-neon' },
+            { agentKind: 'acp' as const, providerId: orbitProviderId, agentDeviceId: 'studio', model: 'orbit-pro' },
+          ],
+        },
+      ],
+    };
+
+    const withCatalogSources = menubarRouteInputs(config, {
+      providers: [],
+      pluginEngines: [],
+      sources: allSources,
+      modelName: () => null,
+    });
+    const view = routed([...allSources, codex('local', 15, { providerId: 'codex-local' })], withCatalogSources);
+    const nodes = view.routing!.nodes;
+    expect(JSON.stringify(nodes)).not.toContain('acp-plugin:_root__cindy-antigravity-acp:agy ·');
+    const studioAgyNode = nodes[`m:auto:antigravity/s:studio:${agyProviderId}`];
+    expect(studioAgyNode).toMatchObject({
+      title: 'Google Gemini · Studio',
+      cell: { name: 'Studio', accountCount: 3 },
+    });
+    expect(studioAgyNode.childIds.map((id) => nodes[id].cell.name)).toEqual([
+      'sub1 · Studio',
+      'dashhuang · Studio',
+      'sub2 · Studio',
+    ]);
+    expect(nodes[`m:auto:orbit/s:studio:${orbitProviderId}`]).toMatchObject({
+      title: 'Orbit · Studio',
+      cell: { name: 'Studio', accountCount: 2 },
+    });
+    expect(nodes['r:expert/c:0'].title).toBe('Gemini 4 Neon · Google Gemini · Studio');
+    expect(nodes['r:expert/c:1'].title).toBe('Gemini 4 Neon · Google Gemini');
+    expect(nodes['r:expert/c:2'].title).toBe('orbit-pro · Orbit · Studio');
+
+    const withoutCatalogSources = menubarRouteInputs(config, {
+      providers: [],
+      pluginEngines: [],
+      modelName: () => null,
+    });
+    const fallbackNodes = routed([...allSources, codex('local', 15, { providerId: 'codex-local' })], withoutCatalogSources).routing!.nodes;
+    expect(fallbackNodes[`m:auto:antigravity/s:studio:${agyProviderId}`]).toMatchObject({
+      title: 'Google Gemini · Studio',
+      cell: { name: 'Studio' },
+    });
+    expect(fallbackNodes[`m:auto:orbit/s:studio:${orbitProviderId}`]).toMatchObject({
+      title: 'Orbit · Studio',
+      cell: { name: 'Studio' },
+    });
+    expect(fallbackNodes['r:expert/c:2'].title).toBe('orbit-pro · Orbit · Studio');
+
+    const legacyRemoteAgy = remoteAgy.map((item) => ({ ...item, brand: 'Antigravity' }));
+    const legacyRoutes = menubarRouteInputs(config, {
+      providers: [],
+      pluginEngines: [],
+      sources: [localAgy, ...legacyRemoteAgy],
+      modelName: () => null,
+    });
+    const legacyNode = routed([localAgy, ...legacyRemoteAgy], legacyRoutes).routing!.nodes[`m:auto:antigravity/s:studio:${agyProviderId}`];
+    expect(legacyNode).toMatchObject({
+      title: 'Antigravity · Studio',
+      cell: { name: 'Studio' },
+    });
+  });
+
+  it.each(['catalog', 'snapshot fallback'])('keeps shared plugin route headings separate from sharer identity (%s)', (path) => {
+    const providerId = 'acp-plugin:orbit:orbit';
+    const shared = codex('share:orbit', 20, {
+      providerId,
+      family: 'shared',
+      brand: 'Orbit',
+      account: null,
+      plan: null,
+      shared: { label: 'Private sharer', ownerName: 'Private sharer', note: '' },
+    });
+    const routes = menubarRouteInputs({
+      routes: [{
+        id: 'expert',
+        name: 'Expert',
+        strategy: 'expiring',
+        candidates: [{ agentKind: 'acp', providerId, agentDeviceId: shared.id, model: 'orbit-pro' }],
+      }],
+    }, {
+      providers: [],
+      pluginEngines: [],
+      sources: path === 'catalog' ? [shared] : [],
+      modelName: () => 'Orbit Pro',
+    });
+
+    const visible = routed([shared], routes, { privacy: false });
+    expect(visible.routing!.nodes['r:expert/c:0'].title).toBe('Orbit Pro · Orbit');
+    expect(visible.sources[0].name).toBe('Private sharer');
+
+    const hidden = routed([shared], routes, { privacy: true });
+    expect(hidden.routing!.nodes['r:expert/c:0'].title).toBe('Orbit Pro · Orbit');
+    expect(hidden.sources[0].name).toBe('Orbit');
+    expect(JSON.stringify(hidden)).not.toContain('Private sharer');
   });
 
   it('populates unified compact flat header fields and expiring pill metadata without routes', () => {
@@ -1925,6 +2255,230 @@ describe('buildMenubarView routing tree', () => {
     expect(imminentRouting.nodes[imminentRouting.nodes['m:auto:anthropic'].childIds[1]!].cell.cycleFill).toBeUndefined();
     expect(imminentRouting.nodes[imminentRouting.nodes['m:auto:anthropic'].childIds[0]!].cell.cycleFill).toBeUndefined();
   });
+
+  it('keeps the Anthropic mark on merged Anthropic routes when lending Antigravity accounts are lifted or sorted first', () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:antigravity';
+    const anthropicLogo = logoForKind('anthropic', 'Anthropic');
+    const googleLogo = logoForKind('google', 'Google Gemini');
+    const claudeWindow = {
+      kind: 'week' as const,
+      label: 'Claude and GPT models · weekly',
+      displayLabel: 'Claude and GPT models · weekly',
+      models: ['claude-opus-4-6'],
+      usedPercent: 92,
+      resetsAtMs: NOW + 8 * HOUR,
+      windowMinutes: 10_080,
+    };
+    const geminiWindow = {
+      kind: 'week' as const,
+      label: 'Gemini Models · weekly',
+      displayLabel: 'Gemini Models · weekly',
+      models: ['gemini-4-neon'],
+      usedPercent: 25,
+      resetsAtMs: NOW + 3 * DAY,
+      windowMinutes: 10_080,
+    };
+    const agyAccount = (suffix: string): MenubarSubscriptionInput => ({
+      ...codex(`${agyProviderId}:account:${suffix}`, 0),
+      providerId: agyProviderId,
+      family: 'plugin',
+      logoSvg: googleLogo,
+      brand: 'Google Gemini',
+      account: `${suffix}@example.com`,
+      pooled: true,
+      windows: [geminiWindow, claudeWindow],
+    });
+    const agyA = agyAccount('a');
+    const agyB = agyAccount('b');
+    const anthropicPayg: MenubarSourceInput = {
+      kind: 'payg',
+      id: 'anthropic',
+      providerId: 'anthropic',
+      logoSvg: anthropicLogo,
+      name: 'Anthropic',
+      billing: 'api',
+    };
+    const anthropicSub = codex('anthropic', 40, {
+      providerId: 'anthropic',
+      family: 'claude',
+      logoSvg: anthropicLogo,
+      brand: 'Claude',
+    });
+
+    const autoConfig = {
+      sourceRoutes: [
+        {
+          id: 'auto:anthropic',
+          name: 'Anthropic',
+          strategy: 'expiring' as const,
+          auto: true as const,
+          sources: [
+            { providerId: 'anthropic' },
+            { providerId: agyProviderId, sameModelsOnly: true as const },
+          ],
+        },
+        {
+          id: 'auto:antigravity',
+          name: 'Google Gemini',
+          strategy: 'expiring' as const,
+          auto: true as const,
+          sources: [{ providerId: agyProviderId }],
+        },
+      ],
+      routes: [
+        {
+          id: 'src:auto:anthropic:opus',
+          name: 'Claude Opus 4.6',
+          strategy: 'expiring' as const,
+          parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-opus-4-6' },
+          candidates: [
+            { agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-4-6' },
+            { agentKind: 'acp' as const, providerId: agyProviderId, model: 'claude-opus-4-6' },
+          ],
+        },
+        {
+          id: 'daily',
+          name: 'Daily',
+          strategy: 'expiring' as const,
+          candidates: [
+            {
+              agentKind: 'cc' as const,
+              providerId: 'anthropic',
+              model: 'claude-opus-4-6',
+              merged: { id: 'auto:anthropic', model: 'claude-opus-4-6' },
+            },
+          ],
+        },
+      ],
+    };
+
+    const liftedRoutes = menubarRouteInputs(autoConfig, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA, agyB, anthropicPayg],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const liftedView = routed([agyA, agyB, anthropicPayg], liftedRoutes);
+    const liftedAnthropic = liftedView.routing!.nodes['m:auto:anthropic'];
+    expect(liftedAnthropic.cell.logoSvg).toBe(anthropicLogo);
+    expect(liftedAnthropic.cell.accountCount).toBe(2);
+    expect(liftedAnthropic.childIds.map((childId) => liftedView.routing!.nodes[childId].cell.logoSvg)).toEqual([
+      googleLogo,
+      googleLogo,
+    ]);
+    expect(liftedView.routing!.nodes['m:auto:antigravity'].cell.logoSvg).toBe(googleLogo);
+    expect(liftedView.routing!.nodes['r:daily/c:0'].cell.logoSvg).toBe(anthropicLogo);
+
+    const agyOnlyRoutes = menubarRouteInputs(autoConfig, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA, agyB],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const agyOnlyView = routed([agyA, agyB], agyOnlyRoutes);
+    expect(agyOnlyView.routing!.nodes['m:auto:anthropic'].cell.logoSvg).toBe(anthropicLogo);
+    expect(agyOnlyView.routing!.nodes['r:daily/c:0'].cell.logoSvg).toBe(anthropicLogo);
+
+    const singleLendingRoutes = menubarRouteInputs(autoConfig, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const singleLendingView = routed([agyA], singleLendingRoutes);
+    expect(singleLendingView.routing!.nodes['r:daily/c:0'].cell.logoSvg).toBe(anthropicLogo);
+
+    const hiddenOwnerRoutes = menubarRouteInputs({
+      sourceRoutes: [
+        { ...autoConfig.sourceRoutes[0], hidden: true as const },
+      ],
+      routes: autoConfig.routes,
+    }, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA, agyB],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const hiddenOwnerView = routed([agyA, agyB], hiddenOwnerRoutes);
+    expect(hiddenOwnerView.routing!.nodes['r:daily/c:0'].cell.logoSvg).toBe(anthropicLogo);
+
+    const multiRoutes = menubarRouteInputs(autoConfig, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA, agyB, anthropicSub],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const multiView = routed([agyA, agyB, anthropicSub], multiRoutes);
+    expect(multiView.routing!.nodes['m:auto:anthropic'].cell.logoSvg).toBe(anthropicLogo);
+    expect(multiView.routing!.nodes[`m:auto:anthropic/s:${agyProviderId}`].cell.logoSvg).toBe(googleLogo);
+    expect(multiView.routing!.nodes['m:auto:anthropic/s:anthropic'].cell.logoSvg).toBe(anthropicLogo);
+    expect(multiView.routing!.nodes['r:daily/c:0'].cell.logoSvg).toBe(anthropicLogo);
+
+    const manualConfig = {
+      sourceRoutes: [
+        {
+          id: 'manual:claude-pool',
+          name: 'Claude Pool',
+          strategy: 'expiring' as const,
+          sources: [
+            { providerId: 'anthropic' },
+            { providerId: agyProviderId, sameModelsOnly: true as const },
+          ],
+        },
+      ],
+      routes: [
+        {
+          id: 'src:manual:claude-pool:opus',
+          name: 'Claude Opus 4.6',
+          strategy: 'expiring' as const,
+          parent: { id: 'manual:claude-pool', name: 'Claude Pool', model: 'claude-opus-4-6' },
+          candidates: [
+            { agentKind: 'cc' as const, providerId: 'anthropic', model: 'claude-opus-4-6' },
+            { agentKind: 'acp' as const, providerId: agyProviderId, model: 'claude-opus-4-6' },
+          ],
+        },
+      ],
+    };
+    const manualRoutes = menubarRouteInputs(manualConfig, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA, agyB, anthropicPayg],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const manualView = routed([agyA, agyB, anthropicPayg], manualRoutes);
+    expect(manualView.routing!.nodes['m:manual:claude-pool'].cell.logoSvg).toBe(anthropicLogo);
+
+    const manualSortedRoutes = menubarRouteInputs(manualConfig, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA, agyB, anthropicSub],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const manualSortedView = routed([agyA, agyB, anthropicSub], manualSortedRoutes);
+    expect(manualSortedView.routing!.nodes['m:manual:claude-pool'].cell.logoSvg).toBe(anthropicLogo);
+
+    const manualPrimaryOffRoutes = menubarRouteInputs({
+      sourceRoutes: [
+        {
+          id: 'manual:claude-pool',
+          name: 'Claude Pool',
+          strategy: 'expiring' as const,
+          sources: [
+            { providerId: 'anthropic', off: true as const },
+            { providerId: agyProviderId, sameModelsOnly: true as const },
+          ],
+        },
+      ],
+      routes: manualConfig.routes,
+    }, {
+      providers: [],
+      pluginEngines: [],
+      sources: [agyA, agyB],
+      modelName: () => 'Claude Opus 4.6',
+    });
+    const manualPrimaryOffView = routed([agyA, agyB], manualPrimaryOffRoutes);
+    expect(manualPrimaryOffView.routing!.nodes['m:manual:claude-pool'].cell.logoSvg).toBe(anthropicLogo);
+  });
 });
 
 describe('buildMenubarView All models tab', () => {
@@ -2053,5 +2607,233 @@ describe('buildMenubarView All models tab', () => {
     const distant = tabbed(Array.from({ length: 11 }, (_, index) => codex(`distant-${index}`, 50))).sourceGroups?.[0];
     expect(distant).toMatchObject({ fill: 0.5 });
     expect(distant?.cycleFill).toBeUndefined();
+  });
+
+  it('shows the latest reset when multiple cycle windows are spent regardless of input order', () => {
+    const earlier = { kind: 'week' as const, usedPercent: 100, resetsAtMs: NOW + DAY, windowMinutes: 10_080 };
+    const later = { kind: 'period' as const, usedPercent: 100, resetsAtMs: NOW + 5 * DAY, windowMinutes: 43_200 };
+    const view = tabbed([
+      codex('alpha', 100, { windows: [earlier, later] }),
+      codex('beta', 20),
+    ]);
+    const cell = view.sources.find((entry) => entry.id === 'alpha');
+    expect(cell).toMatchObject({ fill: 0, level: 'error', low: true, resetsAtMs: NOW + 5 * DAY });
+    expect(view.quotaVerdict).toMatchObject({ text: 'alpha resets in 5 days', level: 'error' });
+
+    const unknownLater = { kind: 'period' as const, usedPercent: 100, resetsAtMs: null, windowMinutes: 43_200 };
+    const unknownView = tabbed([
+      codex('alpha', 100, { windows: [earlier, unknownLater] }),
+      codex('beta', 20),
+    ]);
+    expect(unknownView.sources.find((entry) => entry.id === 'alpha')).toMatchObject({
+      fill: 0,
+      level: 'error',
+      low: true,
+      resetsAtMs: null,
+    });
+  });
+
+  it('shows a spent short window countdown when it outlasts a spent cycle window without downgrading severity', () => {
+    const view = tabbed([
+      codex('alpha', 100, {
+        windows: [
+          { kind: 'week', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+          { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 300 },
+        ],
+      }),
+      codex('beta', 20),
+    ]);
+    const cell = view.sources.find((entry) => entry.id === 'alpha');
+    expect(cell).toMatchObject({ fill: 0, level: 'error', low: true, resetsAtMs: NOW + 4 * HOUR });
+    expect(cell?.cycleFill).toBeUndefined();
+    expect(view.quotaVerdict).toMatchObject({ text: 'alpha resets in 4 hours', level: 'error' });
+  });
+
+  it('keeps a cycle-spent pool with a later short reset above a merely short-blocked pool', () => {
+    const pluginSource: MenubarSubscriptionInput = {
+      kind: 'subscription',
+      id: 'plugin-multi',
+      providerId: 'plugin-a',
+      family: 'plugin',
+      logoSvg: familyLogo('plugin'),
+      brand: 'PluginA',
+      account: 'alice@example.com',
+      plan: 'Pro',
+      windows: [
+        { kind: 'custom', label: 'ModelA · 5h', usedPercent: 100, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 300 },
+        { kind: 'custom', label: 'ModelA · weekly', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'ModelB · 5h', usedPercent: 100, resetsAtMs: NOW + 5 * HOUR, windowMinutes: 300 },
+        { kind: 'custom', label: 'ModelB · weekly', usedPercent: 20, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW - 60_000,
+    };
+    const view = tabbed([pluginSource, codex('beta', 20)]);
+    const cell = view.sources.find((entry) => entry.id === 'plugin-multi');
+    expect(cell).toMatchObject({ fill: 0, level: 'error', low: true, resetsAtMs: NOW + 4 * HOUR });
+    expect(cell?.cycleFill).toBeUndefined();
+  });
+
+  it('keeps unknown reset time when a spent short window has no resetsAtMs alongside a known spent cycle reset', () => {
+    const view = tabbed([
+      codex('alpha', 100, {
+        windows: [
+          { kind: 'week', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+          { kind: 'session', usedPercent: 100, resetsAtMs: null, windowMinutes: 300 },
+        ],
+      }),
+      codex('beta', 20),
+    ]);
+    const cell = view.sources.find((entry) => entry.id === 'alpha');
+    expect(cell).toMatchObject({ fill: 0, level: 'error', low: true, when: '', resetsAtMs: null });
+    expect(cell?.cycleFill).toBeUndefined();
+    expect(view.quotaVerdict).toMatchObject({ text: 'alpha is used up', level: 'error' });
+    expect(view.details.alpha?.saySecondary).toBeNull();
+  });
+
+  it('keeps countdowns consistent across All models, routed model rows, Antigravity auto-provider view, and grouped details when short reset outlasts cycle reset', () => {
+    const alpha = codex('alpha', 100, {
+      windows: [
+        { kind: 'week', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 300 },
+      ],
+    });
+    const routed = buildMenubarView({ ...input([alpha, codex('beta', 20)]), routes: [daily] });
+    const flatAlpha = routed.sources.find((entry) => entry.id === 'alpha');
+    const customScope = routed.routing!.scopes.find((scope) => scope.id === 'routes')!;
+    const routeNode = routed.routing!.nodes[customScope.nodeIds[0]!]!;
+    const modelRow = routed.routing!.nodes[routeNode.childIds[0]!]!;
+    expect(flatAlpha).toMatchObject({ fill: 0, level: 'error', when: '4h', resetsAtMs: NOW + 4 * HOUR });
+    expect(modelRow.cell).toMatchObject({ fill: 0, level: 'error', when: '4h', resetsAtMs: NOW + 4 * HOUR });
+    expect(modelRow.cell.cycleFill).toBeUndefined();
+
+    const providerId = 'acp-plugin:antigravity:agy';
+    const agy = codex(providerId, 0, {
+      providerId,
+      family: 'plugin',
+      brand: 'Antigravity',
+      windows: [
+        { kind: 'custom', label: 'Gemini Models · weekly', models: ['gemini-4-neon'], usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'Gemini Models · 5h', models: ['gemini-4-neon'], usedPercent: 100, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 300 },
+        { kind: 'custom', label: 'Claude and GPT models · weekly', models: ['claude-opus-4-6'], usedPercent: 20, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ],
+    });
+    const agyView = buildMenubarView(input([agy]));
+    expect(agyView.sources[0]).toMatchObject({ fill: 0, level: 'error', when: '4h', resetsAtMs: NOW + 4 * HOUR });
+    expect(agyView.sources[0]?.cycleFill).toBeUndefined();
+    expect(agyView.routing!.nodes['a:' + providerId].cell).toMatchObject({ fill: 0, level: 'error', when: '4h', resetsAtMs: NOW + 4 * HOUR });
+    expect(agyView.routing!.nodes['a:' + providerId].cell.cycleFill).toBeUndefined();
+    expect(agyView.routing!.allModels).toBeUndefined();
+    const geminiGroup = agyView.details[providerId]?.groups?.find((group) => /gemini/i.test(group.label));
+    expect(geminiGroup?.sayPrimary).toContain('5-hour');
+    const fourHourFact = geminiGroup?.facts.find((fact) => fact.sub?.includes('4 hours'));
+    expect(fourHourFact).toBeDefined();
+    expect(geminiGroup?.saySecondary).toContain(fourHourFact!.value);
+    expect(agyView.details[providerId]?.saySecondary).toBe(geminiGroup?.saySecondary);
+  });
+
+  it.each([false, true])('aligns non-Antigravity plugin default grouped detail with subscriptionState across spent pool order and unknown resets (reversed: %s)', (reversed) => {
+    const buildPlugin = (modelBShortResetMs: number | null): MenubarSubscriptionInput => {
+      const modelA: MenubarSubscriptionInput['windows'] = [
+        { kind: 'custom', label: 'ModelA · weekly', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'ModelA · 5h', usedPercent: 10, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+      ];
+      const modelB: MenubarSubscriptionInput['windows'] = [
+        { kind: 'custom', label: 'ModelB · weekly', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'ModelB · 5h', usedPercent: 100, resetsAtMs: modelBShortResetMs, windowMinutes: 300 },
+      ];
+      return {
+        kind: 'subscription',
+        id: 'plugin-spent-default',
+        providerId: 'acp-plugin:custom:pools',
+        family: 'plugin',
+        logoSvg: familyLogo('plugin'),
+        brand: 'CustomPlugin',
+        account: 'alice@example.com',
+        plan: 'Pro',
+        windows: reversed ? [...modelB, ...modelA] : [...modelA, ...modelB],
+        credits: null,
+        creditsUnlimited: false,
+        prepaidUsd: null,
+        updatedAtMs: NOW - 60_000,
+      };
+    };
+
+    const laterView = tabbed([buildPlugin(NOW + 4 * HOUR), codex('beta', 20)]);
+    const laterCell = laterView.sources.find((entry) => entry.id === 'plugin-spent-default');
+    const laterDetail = laterView.details['plugin-spent-default'];
+    const laterGroupB = laterDetail?.groups?.find((group) => group.label === 'ModelB');
+    const fourHourFact = laterGroupB?.facts.find((fact) => fact.sub?.includes('4 hours'));
+    expect(laterCell).toMatchObject({ fill: 0, level: 'error', low: true, when: '4h', resetsAtMs: NOW + 4 * HOUR });
+    expect(laterDetail?.defaultGroupId).toBe(laterGroupB?.id);
+    expect(laterDetail?.sayPrimary).toContain('5-hour');
+    expect(fourHourFact).toBeDefined();
+    expect(laterDetail?.saySecondary).toContain(fourHourFact!.value);
+
+    const unknownView = tabbed([buildPlugin(null), codex('beta', 20)]);
+    const unknownCell = unknownView.sources.find((entry) => entry.id === 'plugin-spent-default');
+    const unknownDetail = unknownView.details['plugin-spent-default'];
+    const unknownGroupB = unknownDetail?.groups?.find((group) => group.label === 'ModelB');
+    expect(unknownCell).toMatchObject({ fill: 0, level: 'error', low: true, when: '', resetsAtMs: null });
+    expect(unknownDetail?.defaultGroupId).toBe(unknownGroupB?.id);
+    expect(unknownDetail?.saySecondary).toBeNull();
+  });
+
+  it('aligns routed detailGroupId with the selected limiting pool while keeping cycle-based detailGroupId for expiring entries', () => {
+    const providerId = 'acp-plugin:antigravity:multi-gemini';
+    const agySpent = codex(providerId, 0, {
+      providerId,
+      family: 'plugin',
+      brand: 'Antigravity',
+      windows: [
+        { kind: 'custom', label: 'Gemini Pro · weekly', models: ['gemini-2.5-pro'], usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'Gemini Pro · 5h', models: ['gemini-2.5-pro'], usedPercent: 10, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'custom', label: 'Gemini Flash · weekly', models: ['gemini-2.5-flash'], usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'Gemini Flash · 5h', models: ['gemini-2.5-flash'], usedPercent: 100, resetsAtMs: NOW + 4 * HOUR, windowMinutes: 300 },
+      ],
+    });
+    const spentView = buildMenubarView(input([agySpent]));
+    const flashGroup = spentView.details[providerId]?.groups?.find((group) => group.label === 'Gemini Flash');
+    expect(flashGroup).toBeDefined();
+    expect(spentView.sources[0]).toMatchObject({ fill: 0, level: 'error', when: '4h', resetsAtMs: NOW + 4 * HOUR });
+    expect(spentView.details[providerId]?.defaultGroupId).toBe(flashGroup!.id);
+    expect(spentView.routing!.nodes['a:' + providerId]).toMatchObject({
+      cell: { fill: 0, level: 'error', when: '4h', resetsAtMs: NOW + 4 * HOUR },
+      detailGroupId: flashGroup!.id,
+    });
+
+    const agyExpiring = codex(providerId, 0, {
+      providerId,
+      family: 'plugin',
+      brand: 'Antigravity',
+      windows: [
+        { kind: 'custom', label: 'Gemini Pro · weekly', models: ['gemini-2.5-pro'], usedPercent: 20, resetsAtMs: NOW + 6 * HOUR, windowMinutes: 10_080 },
+        { kind: 'custom', label: 'Gemini Flash · weekly', models: ['gemini-2.5-flash'], usedPercent: 10, resetsAtMs: NOW + 6 * DAY, windowMinutes: 10_080 },
+      ],
+    });
+    const expiringView = buildMenubarView(input([agyExpiring]));
+    const proGroup = expiringView.details[providerId]?.groups?.find((group) => group.label === 'Gemini Pro');
+    expect(proGroup).toBeDefined();
+    expect(expiringView.routing!.nodes['a:' + providerId].detailGroupId).toBe(proGroup!.id);
+    expect(expiringView.routing!.scopes[0]?.expiringItems).toEqual([
+      expect.objectContaining({ detailId: providerId, detailGroupId: proGroup!.id }),
+    ]);
+  });
+
+  it('keeps cycleFill unchanged when only a short window is spent with unknown reset and cycle has remaining quota', () => {
+    const view = tabbed([
+      codex('alpha', 50, {
+        windows: [
+          { kind: 'week', usedPercent: 50, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+          { kind: 'session', usedPercent: 100, resetsAtMs: null, windowMinutes: 300 },
+        ],
+      }),
+      codex('beta', 20),
+    ]);
+    const cell = view.sources.find((entry) => entry.id === 'alpha');
+    expect(cell).toMatchObject({ fill: 0, level: 'error', when: '', resetsAtMs: null });
+    expect(cell?.cycleFill).toBeUndefined();
   });
 });

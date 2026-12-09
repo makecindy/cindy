@@ -23,6 +23,13 @@ import { createMakerLogger } from '../../../desktop/src/main/maker-host/logger-a
 import { AppServerHost } from '../../../../packages/maker-core/src/agents/codex/app-server/host.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createInputQueue } from '../agent/input-queue.mjs';
+import {
+  forgetNotedChannelSessionsForTest,
+  isNativeSessionCleanOfAccountIndex,
+  noteSharedChannelSession,
+  sharedSessionCarriesAccountIndex,
+} from '../../../desktop/src/main/im/shared/channelSessionLanes.js';
+import { USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { createHostAgentGraph, createHostMakerLifecycleHooks } from '../agent/runtime.js';
 import { createHostMcpRuntime } from '../agent/mcp-runtime.js';
 import { createHostMemoryManager, refreshHostMakerMemorySettings } from '../agent/memory.js';
@@ -136,7 +143,7 @@ test('Host is the sole window writer and seals the owner opt-out before allowing
   const f = await fixture(t);
   let before = f.fingerprint();
   assert.equal(f.manager.isEnabled(), false);
-  assert.deepEqual((await f.invoke(GET)).body.result, { maker: false, claudeCode: true, codex: true, pi: true, legacyMigrationPending: true });
+  assert.deepEqual((await f.invoke(GET)).body.result, { maker: false, claudeCode: true, codex: true, pi: false, legacyMigrationPending: true });
   for (const [channel, args] of [[MAKER, [true]], [RESET, []]] as const) {
     const response = await f.invoke(channel, ...args);
     assert.equal(response.status, 409, 'unresolved legacy opt-out allowed enable or reset');
@@ -158,6 +165,7 @@ test('Host is the sole window writer and seals the owner opt-out before allowing
     admit: {
       'trusted-app-renderer'() {},
       'trusted-main-shell-renderer'() { assert.fail('Memory settings must not require the main shell'); },
+      'trusted-main-window-main-frame'() { assert.fail('Memory settings must not require the main window frame'); },
     },
   });
   registerDesktopMemoryBootstrap(ipcMain, { hostClientMode: true, getMakerIfReady: () => null });
@@ -541,6 +549,42 @@ test('a normal local task uses the Host setting even when its window mirror was 
     await hooks.prepareStartOptions!('normal-task', opts as Parameters<NonNullable<typeof hooks.prepareStartOptions>>[1]);
     assert.equal(opts.makerMemoryEnabled, expected);
   }
+});
+
+test('Host startup hook registers account-index state so attaching a running task to a group triggers protective restart', async t => {
+  const f = await fixture(t);
+  t.after(() => forgetNotedChannelSessionsForTest());
+  forgetNotedChannelSessionsForTest();
+  assert.equal((await f.invoke(MIGRATE, true, OWNER)).status, 200);
+  const workdir = path.join(f.profileDir, 'host-shared-proj');
+  fs.mkdirSync(workdir, { recursive: true });
+  await f.manager.write(USER_MEMORY_SCOPE_KEY, {
+    type: 'user', name: 'private-pref', title: 'Private pref', description: 'owner secret', body: 'secret body',
+  });
+  await f.manager.write(workdir, {
+    type: 'project', name: 'repo-note', title: 'Repo note', description: 'shared repo info', body: 'repo body',
+  });
+  const hooks = createHostMakerLifecycleHooks(
+    { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0],
+    { makerMemory: f.manager, readSessionForRun: undefined },
+  );
+
+  const privateOpts: { workingDir: string; makerMemoryIndexSnapshot?: string } = { workingDir: workdir };
+  await hooks.prepareStartOptions!('host-task-1', privateOpts as unknown as Parameters<NonNullable<typeof hooks.prepareStartOptions>>[1]);
+  assert.equal(privateOpts.makerMemoryIndexSnapshot, undefined);
+  assert.equal(sharedSessionCarriesAccountIndex('host-task-1'), false);
+
+  await noteSharedChannelSession('host-task-1');
+  assert.equal(sharedSessionCarriesAccountIndex('host-task-1'), true);
+  assert.equal(isNativeSessionCleanOfAccountIndex('host-task-1'), false);
+
+  const sharedOpts: { workingDir: string; makerMemoryIndexSnapshot?: string } = { workingDir: workdir };
+  await hooks.prepareStartOptions!('host-task-1', sharedOpts as unknown as Parameters<NonNullable<typeof hooks.prepareStartOptions>>[1]);
+  assert.equal(typeof sharedOpts.makerMemoryIndexSnapshot, 'string');
+  assert.match(sharedOpts.makerMemoryIndexSnapshot as string, /project_repo-note\.md/);
+  assert.doesNotMatch(sharedOpts.makerMemoryIndexSnapshot as string, /private-pref/);
+  assert.equal(sharedSessionCarriesAccountIndex('host-task-1'), false);
+  assert.equal(isNativeSessionCleanOfAccountIndex('host-task-1'), true);
 });
 
 test('the reopened queue sees both standalone Maker Memory changes before release completes', async t => {

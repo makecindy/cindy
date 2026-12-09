@@ -1,5 +1,6 @@
 import { and, desc, eq, gt, gte, isNull, or, sql } from 'drizzle-orm';
 import type { DataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
+import { estimateHandoffTokens, handoffPreviewText } from '../maker-ipc/agentHandoff.js';
 import { getDbClient } from './client/current.js';
 import { safeStringify } from './mapper.js';
 import { messages, sessions } from './schema.js';
@@ -195,7 +196,20 @@ export async function markLatestAgentHandoffConsumedWithPorts(
     return;
   }
   if (parsed.consumed === true) return;
-  const nextContent = { ...parsed, consumed: true };
+  const trimmedFields: Record<string, unknown> = {};
+  if (typeof parsed.handoff === 'string' && parsed.handoff.length > 0) {
+    const preview = handoffPreviewText(parsed.handoff);
+    if (preview !== parsed.handoff) {
+      trimmedFields.handoff = preview;
+      if (typeof parsed.handoffChars !== 'number') {
+        trimmedFields.handoffChars = parsed.handoff.length;
+      }
+      if (typeof parsed.handoffTokens !== 'number') {
+        trimmedFields.handoffTokens = estimateHandoffTokens(parsed.handoff);
+      }
+    }
+  }
+  const nextContent = { ...parsed, ...trimmedFields, consumed: true };
   if (boundary.role === 'agent_switch') {
     assertCommit?.();
     await ports.updateAgentSwitchBoundaryContent(sessionId, boundary.clientId, nextContent, ownerScope);
