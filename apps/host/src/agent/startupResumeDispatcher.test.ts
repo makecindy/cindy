@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { eq } from 'drizzle-orm';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import {
@@ -110,6 +111,7 @@ async function fixture(t: TestContext) {
     scope: 'owner',
     boundaryPending: false,
     beforeEnqueue: (): void => {},
+    onRestore: async (_id: string): Promise<void> => {},
     scheduled: null as null | ((item: AgentInputQueuedMessage, isCurrent: () => boolean,
       enqueue: (item: AgentInputQueuedMessage) => Promise<void>) => Promise<{ completion: Promise<unknown> } | null>),
     probeUrl: 'https://auth.example.test' as string | null,
@@ -122,7 +124,10 @@ async function fixture(t: TestContext) {
   };
   const ports: StartupResumeDispatcherPorts = {
     coordinator: () => (state.coordinator ? view : null),
-    ensureQueueRestored: id => state.coordinator?.ensureQueueRestored(id) ?? Promise.resolve(),
+    ensureQueueRestored: async id => {
+      await state.onRestore(id);
+      await state.coordinator?.ensureQueueRestored(id);
+    },
     isTurnRunning: id => state.turnRunning.has(id),
     readRow: id => getSessionRowSnapshot(id),
     networkWaits: () => networkWaits,
@@ -152,7 +157,7 @@ async function fixture(t: TestContext) {
     reason: 'network', firstFailedAt: 1, expiresAt: 2, onlineAttempts: 0, savedAt: 1, route: 'route',
     startupInterruptedAt, autoResumeStoppedAt: 3,
   });
-  return { client, seed, seedBot, networkWaits, usageLimitWaits, coordinator, sent, state, dispatcher, stoppedWait };
+  return { root, client, seed, seedBot, networkWaits, usageLimitWaits, coordinator, sent, state, dispatcher, stoppedWait };
 }
 
 test('the eligibility gate blocks exactly the sessions each Desktop startup rule blocks', async t => {
@@ -269,6 +274,62 @@ test('a long-idle restored input is never sent by the startup continuation', asy
   assert.deepEqual(projection.pendingQueue.map(item => item.clientId), ['stale']);
 });
 
+test('resume checks eligibility again, so a task that became ineligible after the gate is not queued', async t => {
+  const f = await fixture(t);
+  for (const id of ['late-shared', 'late-worker', 'late-wait', 'late-bot']) f.seed(id);
+  for (const id of ['late-shared', 'late-worker', 'late-wait', 'late-bot']) assert.equal(await f.dispatcher.isEligible(id), true);
+  const changes: Record<string, () => Promise<void>> = {
+    'late-shared': async () => { f.state.shared.add('late-shared'); },
+    'late-worker': async () => {
+      f.client.drizzle.update(sessions).set({ orcaRole: 'worker' }).where(eq(sessions.id, 'late-worker')).run();
+    },
+    'late-wait': async () => { assert.equal(await f.networkWaits.save({ ...f.stoppedWait('late-wait', STARTED), autoResumeStoppedAt: undefined }), true); },
+    'late-bot': async () => { f.client.drizzle.update(sessions).set({ source: 'bot' }).where(eq(sessions.id, 'late-bot')).run(); },
+  };
+  for (const [id, change] of Object.entries(changes)) {
+    f.state.onRestore = async restored => { if (restored === id) await change(); };
+    assert.equal(await f.dispatcher.resume(id, `item-${id}`, () => true), 'rejected', id);
+    assert.equal(f.coordinator.getProjection(id).pendingQueue.length, 0, id);
+  }
+  await quiesce();
+  assert.equal(continuations(f.sent), 0);
+});
+
+test('the scheduler enqueue callback refuses once the task generation or the account boundary moves', async t => {
+  const f = await fixture(t);
+  f.seed('scheduled-generation');
+  f.seed('scheduled-boundary');
+  const moves: Record<string, () => void> = {
+    'scheduled-generation': () => { f.state.generationOffset = 1; },
+    'scheduled-boundary': () => { f.state.boundaryPending = true; },
+  };
+  for (const [id, move] of Object.entries(moves)) {
+    f.state.scheduled = async (item, _isCurrent, enqueue) => {
+      move();
+      await assert.rejects(enqueue(item), /superseded/);
+      return { completion: Promise.resolve() };
+    };
+    await f.dispatcher.resume(id, `item-${id}`, () => true);
+    assert.equal(f.coordinator.getProjection(id).pendingQueue.length, 0, id);
+    f.state.generationOffset = 0;
+    f.state.boundaryPending = false;
+  }
+  await quiesce();
+  assert.equal(continuations(f.sent), 0);
+});
+
+test('an unreadable wait file blocks the gate, because it is the only guard left for a stopped task', async t => {
+  const f = await fixture(t);
+  f.seed('network-corrupt');
+  f.seed('usage-corrupt');
+  assert.equal(await f.dispatcher.isEligible('network-corrupt'), true);
+  fs.writeFileSync(path.join(f.root, 'network-waits.json'), '{ not json');
+  assert.equal(await f.dispatcher.isEligible('network-corrupt'), false);
+  fs.rmSync(path.join(f.root, 'network-waits.json'));
+  fs.writeFileSync(path.join(f.root, 'usage-waits.json'), '{ not json');
+  assert.equal(await f.dispatcher.isEligible('usage-corrupt'), false);
+});
+
 test('a scheduled task continuation goes through the scheduler with the same freshness check', async t => {
   const f = await fixture(t);
   f.seed('scheduled');
@@ -301,11 +362,17 @@ test('any continuation already in the saved queue counts as queued, whoever wrot
     ...startupContinueQueuedItem(row, 'scheduled-continue'), origin: { kind: 'scheduler', scheduleId: 's-1', runId: 'r-1' } as never,
   })]);
   await saveAgentInputQueueSnapshot('plain', [queuedItem('plain-input')]);
+  f.seed('behind-input');
+  await saveAgentInputQueueSnapshot('behind-input', [
+    { ...queuedItem('stale-input'), hostAcceptedAtMs: STARTED - 90 * 24 * 60 * 60_000 },
+    startupContinueQueuedItem(row, 'behind-continue'),
+  ]);
 
   assert.deepEqual(await f.dispatcher.receipt('window'), { kind: 'queued', id: 'window-continue' });
   assert.deepEqual(await f.dispatcher.receipt('legacy'), { kind: 'queued', id: 'legacy-continue' });
   assert.deepEqual(await f.dispatcher.receipt('older'), { kind: 'queued', id: 'older-continue' });
   assert.deepEqual(await f.dispatcher.receipt('scheduled-old'), { kind: 'queued', id: 'scheduled-continue' });
+  assert.deepEqual(await f.dispatcher.receipt('behind-input'), { kind: 'queued', id: 'behind-continue' });
   assert.equal(await f.dispatcher.receipt('plain'), null);
   assert.equal(await f.dispatcher.receipt('empty'), null);
 });
