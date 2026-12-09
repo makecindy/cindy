@@ -115,7 +115,7 @@ import { conversationSearchTitle } from '../../../../shared/conversationSearch';
 import { highlightSegments } from '../lib/highlightSegments';
 import { keywordRanges } from './keywordRanges';
 import { FilterReminderDot } from './FilterReminderDot';
-import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { remoteProjectsStore, useRemoteRecentWorkdirs } from '@/features/device-link/remoteProjectsStore';
 import { conversationSearchResultKey } from '@/lib/conversationSearchFanout';
 import {
   projectKeyComparisonKey,
@@ -148,6 +148,27 @@ type Option<T extends string> = {
   value: T;
   labelKey: string;
 };
+
+export function useConversationSearchLockRelease() {
+  const catalogs = useRemoteRecentWorkdirs();
+  const previouslyCatalogBacked = useRef<string | null>(null);
+  return useCallback((args: {
+    lockedProjectKey: string;
+    visibleProjects: readonly ProjectNodeData[];
+    machineSelection: MachineSelection;
+  }) => {
+    const localPlatform = window.electronAPI.platform;
+    const lockKey = projectKeyComparisonKey(args.lockedProjectKey, localPlatform);
+    const match = args.visibleProjects.find(
+      project => projectKeyComparisonKey(project.projectKey, localPlatform) === lockKey,
+    );
+    const tracked = lockKey !== null && previouslyCatalogBacked.current === lockKey;
+    previouslyCatalogBacked.current = (tracked || match?.isPersistentRemote) ? lockKey : null;
+    return shouldReleaseConversationSearchLock({
+      ...args, localPlatform, authoritativeRemoteCatalogs: tracked ? catalogs : undefined,
+    });
+  }, [catalogs]);
+}
 
 export function reconcileProjectSelectionWithVisibleProjects(
   selection: readonly string[],
@@ -984,6 +1005,7 @@ export function ConversationSearchBox({
     onResultChosen: handleResultChosen,
   });
   searchDismissRef.current = search.dismiss;
+  const shouldReleaseLock = useConversationSearchLockRelease();
   useEffect(() => {
     if (!open) return;
     const lockedProjectKey = search.lockedProjectKey;
@@ -994,10 +1016,9 @@ export function ConversationSearchBox({
           hiddenProjectKeys,
           window.electronAPI.platform,
         ) ||
-        shouldReleaseConversationSearchLock({
+        shouldReleaseLock({
           lockedProjectKey,
           visibleProjects: allKnownProjects,
-          localPlatform: window.electronAPI.platform,
           machineSelection,
         })
       ) {
@@ -1022,6 +1043,7 @@ export function ConversationSearchBox({
     allKnownProjects,
     hiddenProjectKeys,
     machineSelection,
+    shouldReleaseLock,
     search.clearLock,
     search.lockedProjectKey,
     search.projectSelection,

@@ -14,6 +14,7 @@ import type {
   ConversationSearchSortBy,
   ConversationSearchStatusFilter,
 } from '../../shared/conversationSearch';
+import type { RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import type { Session } from '@/lib/ccAgent.types';
 import { fuzzyMatch } from '@/features/cc-agent/lib/fuzzyMatch';
 import { isTaskListSession } from '@/lib/orcaSessionIdentity';
@@ -23,6 +24,7 @@ import {
   type MachineSelection,
 } from '@/features/device-link/selectedMachineStore';
 import {
+  deviceLinkProjectKey,
   normalizeProjectKey,
   projectKeyComparisonKey,
 } from '../../shared/projectKeys';
@@ -451,6 +453,7 @@ export function shouldReleaseConversationSearchLock(args: {
   visibleProjects: readonly { projectKey: string }[];
   localPlatform: string;
   machineSelection?: MachineSelection;
+  authoritativeRemoteCatalogs?: RemoteProjectCatalogs;
 }): boolean {
   if (!args.lockedProjectKey) return false;
   if (
@@ -459,11 +462,18 @@ export function shouldReleaseConversationSearchLock(args: {
   ) {
     return true;
   }
-  if (args.visibleProjects.length === 0) return false;
   const lockedComparison = projectKeyComparisonKey(
     args.lockedProjectKey,
     args.localPlatform,
   );
+  if (args.visibleProjects.length === 0) {
+    const deviceId = deviceIdFromProjectKey(args.lockedProjectKey);
+    const rows = deviceId === null ? undefined : args.authoritativeRemoteCatalogs?.get(deviceId);
+    return deviceId !== null && rows !== undefined && !rows.some(row =>
+      row.hidden !== true && row.exists !== false &&
+      projectKeyComparisonKey(deviceLinkProjectKey(deviceId, row.path), args.localPlatform) === lockedComparison,
+    );
+  }
   if (lockedComparison == null) return true;
   return !args.visibleProjects.some((project) => {
     const comparison = projectKeyComparisonKey(project.projectKey, args.localPlatform);

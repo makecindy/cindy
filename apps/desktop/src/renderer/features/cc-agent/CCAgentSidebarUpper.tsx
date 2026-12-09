@@ -155,6 +155,7 @@ import { searchDevicesFromSwitcher } from '@/lib/conversationSearchFanout';
 import { emitRefresh, onPatch } from '@/lib/sessionsBus';
 
 import { useProjectGroups } from './hooks/useProjectGroups';
+import { usePersistentRemoteProjects } from './hooks/usePersistentRemoteProjects';
 import { useProjectAliases } from './hooks/useProjectAliases';
 import { useCollapsedProjects } from './hooks/useCollapsedProjects';
 import { useSessionDisplayRunningState } from './hooks/useSessionDisplayRunningState';
@@ -179,7 +180,6 @@ import {
   persistentProjectMatchesVendor,
   withProjectSessions,
   type PersistentLocalProject,
-  type PersistentRemoteProject,
   type ProjectNode,
 } from './lib/projectGrouping';
 import { projectDisplayLabelWithMachine } from './lib/remoteProjectIdentity';
@@ -680,6 +680,7 @@ export function CCAgentSidebarUpper() {
         : [],
     [persistentLocalProjects, selectedMachineId],
   );
+  const searchPersistentRemoteProjects = usePersistentRemoteProjects(selectedMachineId);
   const searchProjectGroups = useProjectGroups(
     searchProjectSessions,
     projectAliases.aliases,
@@ -688,6 +689,7 @@ export function CCAgentSidebarUpper() {
     localPlatform,
     undefined,
     projectAliasMembers,
+    searchPersistentRemoteProjects,
   );
   const restorableSelectionProjectKeys = useMemo(
     () => new Set(searchProjectGroups.projects.map((project) => project.projectKey)),
@@ -1444,21 +1446,8 @@ function ExpandedView({
       : remoteProjectSessionsRaw.filter((session) => !isCindyMakeSource(session.source)),
     [remoteProjectSessionsRaw],
   );
-  const remoteDevices = useRemoteDevices();
   const remoteRecentWorkdirs = useRemoteRecentWorkdirs();
-  const persistentRemoteProjects = useMemo<readonly PersistentRemoteProject[]>(
-    () => remoteDevices.flatMap(device => (remoteRecentWorkdirs.get(device.deviceId) ?? [])
-      .filter(row => row.exists !== false && row.hidden !== true)
-      .map(row => ({
-        workingDir: row.path,
-        lastUsedAt: row.lastUsedAt,
-        knownAgentKinds: row.knownAgentKinds ?? [],
-        deviceLinkDeviceId: device.deviceId,
-        deviceLinkDeviceName: device.deviceName,
-        deviceLinkConnectionStatus: device.connected ? 'connected' : 'disconnected',
-      }))),
-    [remoteDevices, remoteRecentWorkdirs],
-  );
+  const persistentRemoteProjects = usePersistentRemoteProjects();
   const selectedMachineId = useEffectiveSelectedMachineId();
   const visiblePersistentRemoteProjects = useMemo(
     () => selectedMachineId === MACHINE_ALL ? persistentRemoteProjects
@@ -3903,6 +3892,7 @@ function ExpandedView({
                   />
                 )}
                 <PinnedSection
+                  projectKeyScope={projectKeyScope}
                   inboxMode={taskListMode === 'inbox'}
                   sortBy={filter.pinnedSortBy}
                   onSortByChange={filter.setPinnedSortBy}
