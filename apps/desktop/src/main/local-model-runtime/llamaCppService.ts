@@ -8,6 +8,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rename,
   rm,
   stat,
@@ -19,7 +20,6 @@ import { promisify } from 'node:util';
 import {
   LLAMACPP_DEFAULT_CONTEXT,
   llamaCppModelPreset,
-  LLAMACPP_MANAGED_ORIGIN,
   LLAMACPP_MANAGED_PORT,
   validLlamaCppRepo,
   validLlamaCppFile,
@@ -29,6 +29,7 @@ import {
 } from '../../shared/llamaCpp.js';
 import {
   downloadLlamaCppAsset,
+  type LlamaCppDownloadPorts,
   LlamaCppResumeReadError,
   hfDownloadUrl,
   llamaCppPlatform,
@@ -36,11 +37,11 @@ import {
   resolveLlamaCppRelease,
   selectGgufShards,
 } from './llamaCppDownloads.js';
-import { windowsTarBin } from './ollamaInstall.js';
+import { windowsTarBin } from './windowsTarBin.js';
 import {
   createDownloadProgressReporter,
   type DownloadProgressReporter,
-} from '../downloader/index.js';
+} from '../downloader/service.js';
 import { readModelContextLimits } from '../maker-host/model-context-limit-store.js';
 import { assertManagedLlamaCppProvider } from './managedLlamaCppProvider.js';
 import { killProcessTree } from '../scheduler-host/proc-util.js';
@@ -83,7 +84,9 @@ export function createLlamaCppService(
   userDataDir: string,
   contextLimits: () => Record<string, number> = () => ({}),
   validateConnection: () => Promise<void> = async () => {},
+  port: number = LLAMACPP_MANAGED_PORT,
 ) {
+  const origin = `http://127.0.0.1:${port}`;
   const root = path.join(userDataDir, 'llamacpp-runtime');
   const modelsRoot = path.join(root, 'models');
   let child: ChildProcess | undefined;
@@ -105,6 +108,9 @@ export function createLlamaCppService(
       if (typeof saved?.binary !== 'string' || typeof saved?.version !== 'string') return;
       const binary = path.resolve(root, saved.binary);
       if (!binary.startsWith(`${root}${path.sep}`) || !(await stat(binary)).isFile()) return;
+      const physicalRoot = await realpath(root);
+      const target = await realpath(binary);
+      if (!target.startsWith(physicalRoot + path.sep)) throw new Error('RUNTIME_OWNED_ELSEWHERE');
       return { binary, version: saved.version };
     } catch (error) {
       if (isMissingOrCorruptRecord(error)) return;
@@ -148,7 +154,7 @@ export function createLlamaCppService(
     let externalHealthy = false;
     if (externalOwner === 'alive') {
       try {
-        const health = await fetch(`${LLAMACPP_MANAGED_ORIGIN}/health`, {
+        const health = await fetch(`${origin}/health`, {
           signal: AbortSignal.timeout(3000),
           redirect: 'error',
         });
@@ -293,10 +299,10 @@ export function createLlamaCppService(
       } else previous.kill('SIGTERM');
     });
   }
-  async function install(): Promise<void> {
+  async function install(ports?: LlamaCppDownloadPorts): Promise<void> {
     return exclusive('install', async (signal) => {
       if (await installed()) return;
-      const asset = await resolveLlamaCppRelease(signal);
+      const asset = await resolveLlamaCppRelease(signal, ports);
       await mkdir(root, { recursive: true });
       const staging = await mkdtemp(path.join(root, 'install-'));
       let unpublished: string | undefined;
@@ -317,6 +323,7 @@ export function createLlamaCppService(
           },
           false,
           { onRetry: reporter.callbacks.onRetry, onVerifying: reporter.callbacks.onVerifying },
+          ports,
         );
         reporter.setPhase('installing');
         const unpacked = path.join(staging, 'unpacked');
@@ -351,10 +358,10 @@ export function createLlamaCppService(
       }
     });
   }
-  async function download(input: LlamaCppDownloadInput): Promise<void> {
+  async function download(input: LlamaCppDownloadInput, ports?: LlamaCppDownloadPorts): Promise<void> {
     return exclusive('download', async (signal) => {
       operation!.model = input;
-      const repository = await resolveHfRepository(input.repo, signal);
+      const repository = await resolveHfRepository(input.repo, signal, ports);
       const shards = selectGgufShards(repository.files, input.file);
       const id = managedModelId(input.repo, shards[0]!.name);
       if ((await models()).some((m) => m.id === id)) return;
@@ -400,6 +407,7 @@ export function createLlamaCppService(
                   onRetry: reporter.callbacks.onRetry,
                   onVerifying: reporter.callbacks.onVerifying,
                 },
+                ports,
               );
               break;
             } catch (error) {
@@ -464,7 +472,7 @@ export function createLlamaCppService(
     if (status === 'ended') return false;
     if (status !== 'alive') throw new Error('BUSY');
     if (reload) throw new Error('BUSY');
-    const health = await fetch(`${LLAMACPP_MANAGED_ORIGIN}/health`, {
+    const health = await fetch(`${origin}/health`, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
       redirect: 'error',
     });
@@ -473,7 +481,7 @@ export function createLlamaCppService(
     if (!health.ok) throw new Error('BUSY');
     return true;
   }
-  async function start(reload = false): Promise<void> {
+  async function start(reload = false, assertWritable: () => void = () => {}): Promise<void> {
     if (disposing || stopping) throw new Error('BUSY');
     if (operation?.kind === 'download' && child && controller) {
       const signal = controller.signal;
@@ -483,15 +491,16 @@ export function createLlamaCppService(
     }
     if (starting) {
       await starting;
-      return start(reload);
+      return start(reload, assertWritable);
     }
     starting = exclusive('start', async (signal) => {
       if (await reuseRuntime(reload, signal)) return;
       signal.throwIfAborted();
+      assertWritable();
       await mkdir(root, { recursive: true });
       return withCrossProcessLock(
         path.join(root, 'server-start.lock'),
-        { label: 'llamacpp startup', waitMs: 35_000 },
+        { label: 'llamacpp startup', waitMs: 35_000, beforeAttempt: assertWritable },
         async (lock) => {
           if (!lock.held) throw new Error('BUSY');
           signal.throwIfAborted();
@@ -501,14 +510,17 @@ export function createLlamaCppService(
           const preset = await currentPreset(signal);
           const runtime = await installed();
           if (!runtime) throw new Error('NOT_INSTALLED');
+          assertWritable();
           await stopAndWait();
+          assertWritable();
           await mkdir(modelsRoot, { recursive: true });
           const presets = path.join(root, 'models.ini');
+          assertWritable();
           await writeFile(presets, preset);
           await new Promise<void>((resolve, reject) => {
             const probe = createServer();
             probe.once('error', () => reject(new Error('PORT_CONFLICT')));
-            probe.listen(LLAMACPP_MANAGED_PORT, '127.0.0.1', () => probe.close(() => resolve()));
+            probe.listen(port, '127.0.0.1', () => probe.close(() => resolve()));
           });
           signal.throwIfAborted();
           const env = Object.fromEntries(
@@ -524,7 +536,7 @@ export function createLlamaCppService(
             '--host',
             '127.0.0.1',
             '--port',
-            String(LLAMACPP_MANAGED_PORT),
+            String(port),
             '--models-dir',
             modelsRoot,
             '--models-max',
@@ -535,6 +547,7 @@ export function createLlamaCppService(
             '1',
             '--jinja',
           ]);
+          assertWritable();
           const running = spawn(command.binary, command.args, {
             cwd: path.dirname(runtime.binary),
             env: { ...env, LLAMA_CACHE: path.join(root, 'cache') },
@@ -566,7 +579,7 @@ export function createLlamaCppService(
               if (failed) throw new Error('START_FAILED');
               let healthy = false;
               try {
-                const res = await fetch(`${LLAMACPP_MANAGED_ORIGIN}/health`, {
+                const res = await fetch(`${origin}/health`, {
                   signal: AbortSignal.any([signal, AbortSignal.timeout(500)]),
                   redirect: 'error',
                 });
@@ -584,6 +597,7 @@ export function createLlamaCppService(
                   const ownerFile = path.join(root, 'server-owner.json');
                   const temporary = `${ownerFile}.${randomUUID()}.tmp`;
                   try {
+                    assertWritable();
                     await writeFile(
                       temporary,
                       JSON.stringify({ identity: proof.identity, preset }),
@@ -594,6 +608,7 @@ export function createLlamaCppService(
                     );
                     signal.throwIfAborted();
                     if (failed || child !== running) throw new Error('START_FAILED');
+                    assertWritable();
                     await rename(temporary, ownerFile);
                   } finally {
                     await rm(temporary, { force: true });
@@ -624,16 +639,18 @@ export function createLlamaCppService(
       starting = undefined;
     }
   }
-  async function stopRequested(afterStop?: () => Promise<void>): Promise<void> {
+  async function stopRequested(afterStop?: () => Promise<void>, assertWritable?: () => void): Promise<void> {
     if (stopping) {
       await stopping;
-      if (afterStop) return stopRequested(afterStop);
+      if (afterStop) return stopRequested(afterStop, assertWritable);
       return;
     }
     stopping = (async () => {
+      assertWritable?.();
       cancel();
       await settled;
       await starting?.catch(() => {});
+      assertWritable?.();
       await stopAndWait();
       await afterStop?.();
     })();

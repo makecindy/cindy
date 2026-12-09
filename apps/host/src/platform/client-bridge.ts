@@ -1,3 +1,4 @@
+import { isRetiredDesktop, type DesktopIdentity } from './desktop-process-presence.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -14,6 +15,7 @@ export function createPlatformClientBridge(options: {
   assertCurrent(): void;
   ownerId: string;
   profileDir?: string;
+  onExecutorAttach?(identity: DesktopIdentity): () => void;
   uploadRoots?(id: string): Promise<string[]>;
 }) {
   let current: (PlatformIdentity & { socket: WebSocket }) | null = null;
@@ -38,10 +40,7 @@ export function createPlatformClientBridge(options: {
 
   let attaching = false;
   const gate = createPlatformClientHandoff({ assertCurrent: options.assertCurrent,
-    isRetired: async ({ pid }: { pid: number }) => {
-      try { process.kill(pid, 0); return false; }
-      catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
-    },
+    isRetired: async (identity: DesktopIdentity) => isRetiredDesktop(identity),
   });
   return {
     call: gate.call,
@@ -118,7 +117,9 @@ export function createPlatformClientBridge(options: {
           gate.attach(executor);
         }
         current = selected;
+        const disconnected = options.onExecutorAttach?.(identity);
         socket.once('close', () => {
+          disconnected?.();
           try { if (current === selected) gate.lost(selected); } catch { }
         });
       } catch (error) { rpc?.close(); socket.terminate(); throw error; }
