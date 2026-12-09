@@ -4,6 +4,7 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { LiziMcpSessionContext } from '../types.js';
 import type { TaskDigestPhase } from './get_task_digest.js';
 import type { XdtHelperHistoryDeps } from './_history_types.js';
+import { decodeCursor, encodeCursor } from './_history_cursor.js';
 import { resolveHistoryScope } from './_history_scope.js';
 import { errorPayload, okPayload } from './_payload.js';
 
@@ -16,6 +17,7 @@ export interface DispatchedTaskHostRow {
   pr: string | null;
   last_line: { role: 'user' | 'assistant'; text: string } | null;
   shared?: boolean;
+  activity_at_ms?: number;
 }
 
 export interface DispatchedTaskWire {
@@ -109,14 +111,24 @@ export function registerListDispatchedTasksTool(
         .max(60 * 24 * 30)
         .optional()
         .describe('只列这么多分钟内有活动的'),
+      cursor: z
+        .string()
+        .min(1)
+        .max(256)
+        .optional()
+        .describe('上一页返回的 next_cursor，用于继续查看更早的派出任务'),
     },
-    handler: async ({ include_archived, active_within_minutes }) => {
+    handler: async ({ include_archived, active_within_minutes, cursor }) => {
       const callerContext = deps.getSessionContext?.();
       const callerSessionId = callerContext?.sessionId;
       if (!callerSessionId && callerContext?.hostCaller?.kind === 'plugin') {
         return errorPayload('UNSUPPORTED_CAPABILITY', 'Dispatched tasks belong to the calling task; plugins have none.');
       }
       if (!callerSessionId) return errorPayload('NO_SESSION_CONTEXT', '只能在任务里调用，用来查看本任务派出的任务。');
+      const decodedCursor = cursor !== undefined ? decodeCursor(cursor) : null;
+      if (cursor !== undefined && !decodedCursor) {
+        return errorPayload('INVALID_ARGS', 'cursor 格式无效，请使用上一页返回的 next_cursor。');
+      }
       const scope = await resolveHistoryScope(deps.history, deps.getSessionContext, null);
       if (!scope.ok) return errorPayload(scope.errorCode, scope.message);
       if (scope.sessionIds !== null && scope.sessionIds.length === 0) {
@@ -131,6 +143,7 @@ export function registerListDispatchedTasksTool(
         sessionIds: scope.sessionIds,
         includeArchived: include_archived === true,
         activeWithinMinutes: active_within_minutes ?? null,
+        cursor: decodedCursor,
       });
       if (!result.ok) return errorPayload(result.errorCode, result.message);
       const allowed = scope.sessionIds === null ? null : new Set(scope.sessionIds);
@@ -138,13 +151,30 @@ export function registerListDispatchedTasksTool(
       const wire = visible.map((row) =>
         toDispatchedTaskWire(row, deps.history.sessionUrl?.(row.session_id)));
       const bounded = boundDispatchedTasks(wire);
-      const total = Math.max(0, result.total - (result.rows.length - visible.length));
-      const hidden = Math.max(0, total - bounded.tasks.length);
+      const filteredOut = result.rows.length - visible.length;
+      const total = Math.max(0, result.total - filteredOut);
+      const remaining = Math.max(0, (result.remaining ?? result.total) - filteredOut);
+      const hidden = Math.max(0, remaining - bounded.tasks.length);
+      const hasMore = bounded.truncated || hidden > 0;
+      const lastVisible = bounded.tasks.length > 0 ? visible[bounded.tasks.length - 1] : undefined;
+      const nextCursor =
+        hasMore &&
+        lastVisible &&
+        typeof lastVisible.activity_at_ms === 'number' &&
+        Number.isFinite(lastVisible.activity_at_ms)
+          ? encodeCursor({ createdAt: lastVisible.activity_at_ms, id: lastVisible.session_id })
+          : undefined;
       return okPayload({
         total,
         tasks: bounded.tasks,
-        ...(bounded.truncated || hidden > 0
-          ? { truncated: true, hint: `还有 ${hidden} 个没有列出，可用 active_within_minutes 缩小范围。` }
+        ...(hasMore
+          ? {
+              truncated: true,
+              ...(nextCursor ? { next_cursor: nextCursor } : {}),
+              hint: nextCursor
+                ? `还有 ${hidden} 个没有列出，可传 cursor 继续翻页，或用 active_within_minutes 缩小范围。`
+                : `还有 ${hidden} 个没有列出，可用 active_within_minutes 缩小范围。`,
+            }
           : {}),
         scope_note: '只列本机任务；在其他电脑上新建的派出任务没有列出。',
       });

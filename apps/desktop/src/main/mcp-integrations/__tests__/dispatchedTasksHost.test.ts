@@ -112,5 +112,66 @@ it('pushes restricted sessionIds scope into SQL before LIMIT and count', async (
     includeArchived: false,
     activeWithinMinutes: null,
   });
-  expect(empty).toEqual({ ok: true, rows: [], total: 0 });
+  expect(empty).toEqual({ ok: true, rows: [], total: 0, remaining: 0 });
+});
+
+it('paginates deterministically past 30 tasks with tied activity timestamps and preserves scope before cursor', async () => {
+  seed();
+  const insert = raw!.prepare(`INSERT INTO sessions (id, title, status, source, hidden_at, orca_role, last_activity_at, updated_at, created_by_session)
+    VALUES (?, ?, 'active', 'desktop', NULL, NULL, ?, ?, ?)`);
+  const byLead = JSON.stringify({ kind: 'session', sessionId: 'lead' });
+  const tiedAt = NOW + 50_000;
+  for (let i = 0; i < 34; i++) {
+    const id = `task-${String(i).padStart(2, '0')}`;
+    const at = i >= 28 && i <= 31 ? tiedAt : NOW + (i + 1) * 1_000;
+    insert.run(id, `任务 ${i}`, at, at, byLead);
+  }
+
+  const page1 = await reader()({
+    callerSessionId: 'lead',
+    includeArchived: false,
+    activeWithinMinutes: null,
+  });
+  expect(page1.total).toBe(37);
+  expect(page1.remaining).toBe(37);
+  expect(page1.rows).toHaveLength(31);
+  const page1Returned = page1.rows.slice(0, 30);
+  const anchor = page1Returned[page1Returned.length - 1]!;
+
+  const page2 = await reader()({
+    callerSessionId: 'lead',
+    includeArchived: false,
+    activeWithinMinutes: null,
+    cursor: { createdAt: anchor.activity_at_ms!, id: anchor.session_id },
+  });
+  expect(page2.total).toBe(37);
+  expect(page2.remaining).toBe(7);
+  expect(page2.rows).toHaveLength(7);
+
+  const combined = [...page1Returned, ...page2.rows].map((item) => item.session_id);
+  expect(new Set(combined).size).toBe(37);
+  expect(combined.slice(0, 4)).toEqual(['task-31', 'task-30', 'task-29', 'task-28']);
+  expect(combined.slice(-3)).toEqual(['shared', 'ci', 'fix-style']);
+
+  const scopedIds = ['task-31', 'task-29', 'fix-style'];
+  const scopedPage1 = await reader()({
+    callerSessionId: 'lead',
+    sessionIds: scopedIds,
+    includeArchived: false,
+    activeWithinMinutes: null,
+  });
+  expect(scopedPage1.total).toBe(3);
+  expect(scopedPage1.remaining).toBe(3);
+  expect(scopedPage1.rows.map((item) => item.session_id)).toEqual(['task-31', 'task-29', 'fix-style']);
+
+  const scopedPage2 = await reader()({
+    callerSessionId: 'lead',
+    sessionIds: scopedIds,
+    includeArchived: false,
+    activeWithinMinutes: null,
+    cursor: { createdAt: scopedPage1.rows[0]!.activity_at_ms!, id: scopedPage1.rows[0]!.session_id },
+  });
+  expect(scopedPage2.total).toBe(3);
+  expect(scopedPage2.remaining).toBe(2);
+  expect(scopedPage2.rows.map((item) => item.session_id)).toEqual(['task-29', 'fix-style']);
 });

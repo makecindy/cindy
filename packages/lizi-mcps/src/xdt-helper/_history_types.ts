@@ -238,9 +238,10 @@ export interface XdtHelperHistoryDeps {
     sessionIds?: string[] | null;
     includeArchived: boolean;
     activeWithinMinutes: number | null;
+    cursor?: HistoryCursor | null;
   }) => Promise<
     ControlResult<
-      { rows: import('./list_dispatched_tasks.js').DispatchedTaskHostRow[]; total: number },
+      { rows: import('./list_dispatched_tasks.js').DispatchedTaskHostRow[]; total: number; remaining?: number },
       string
     >
   >;

@@ -23,6 +23,7 @@ const row = (i: number, extra: Partial<DispatchedTaskHostRow> = {}): DispatchedT
   idle_minutes: i,
   pr: i === 0 ? 'PR cindy#12' : null,
   last_line: { role: i % 2 ? 'assistant' : 'user', text: '已经修好并推送，等 CI。'.repeat(40) },
+  activity_at_ms: 1_800_000_000_000 - i * 60_000,
   ...extra,
 });
 
@@ -49,10 +50,12 @@ describe('list_dispatched_tasks', () => {
       sessionIds: null,
       includeArchived: false,
       activeWithinMinutes: 60,
+      cursor: null,
     });
     expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(DISPATCHED_TASKS_MAX_BYTES + 512);
     const tasks = json.tasks as Array<Record<string, unknown>>;
     expect(tasks[0]).toMatchObject({ session_id: 's-0', phase: 'errored', pr: 'PR cindy#12' });
+    expect(tasks[0]).not.toHaveProperty('activity_at_ms');
     expect(String(tasks[0]!.last_line)).toMatch(/^来信：/);
     expect(String(tasks[1]!.last_line)).toMatch(/^任务：/);
     for (const task of tasks) {
@@ -60,7 +63,44 @@ describe('list_dispatched_tasks', () => {
     }
     expect(tasks.find((task) => task.session_id === 's-2')).not.toHaveProperty('last_line');
     expect(json).toMatchObject({ total: 40, truncated: true });
+    expect(typeof json.next_cursor).toBe('string');
+    expect(String(json.hint)).toContain('cursor');
     expect(String(json.hint)).toContain('active_within_minutes');
+  });
+
+  it('paginates through more than 30 tasks with next_cursor including byte-cap trimming and rejects bad cursors', async () => {
+    const allRows = Array.from({ length: 35 }, (_, i) => row(i, {
+      title: `${'长标题'.repeat(25)} ${i}`,
+      pr: `PR cindy/very-long-repository-name-for-byte-cap#${1000 + i} checks passed`,
+    }));
+    const listDispatchedTasks = vi.fn(async (args: { cursor?: { createdAt: number; id: string } | null }) => {
+      const filtered = args.cursor
+        ? allRows.filter((item) => item.activity_at_ms! < args.cursor!.createdAt
+          || (item.activity_at_ms! === args.cursor!.createdAt && item.session_id < args.cursor!.id))
+        : allRows;
+      return { ok: true as const, rows: filtered.slice(0, 31), total: allRows.length, remaining: filtered.length };
+    });
+    const reg = setup({ listDispatchedTasks });
+
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const { text, json } = parse(await reg.call('list_dispatched_tasks', cursor ? { cursor } : {}));
+      expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(DISPATCHED_TASKS_MAX_BYTES + 512);
+      const pageTasks = json.tasks as Array<{ session_id: string }>;
+      expect(pageTasks.length).toBeGreaterThan(0);
+      seen.push(...pageTasks.map((task) => task.session_id));
+      cursor = typeof json.next_cursor === 'string' ? json.next_cursor : undefined;
+      expect(json.truncated === true).toBe(Boolean(cursor));
+      pages += 1;
+    } while (cursor && pages < 5);
+
+    expect(pages).toBeGreaterThanOrEqual(2);
+    expect(seen).toEqual(allRows.map((item) => item.session_id));
+
+    const bad = parse(await reg.call('list_dispatched_tasks', { cursor: 'not-a-valid-cursor' })).json;
+    expect(bad).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   });
 
   it('pushes restricted caller scope to host and short-circuits empty scopes', async () => {
@@ -75,6 +115,7 @@ describe('list_dispatched_tasks', () => {
       sessionIds: ['s-1'],
       includeArchived: false,
       activeWithinMinutes: null,
+      cursor: null,
     });
     expect((json.tasks as Array<{ session_id: string }>).map((task) => task.session_id)).toEqual(['s-1']);
     expect(json.total).toBe(1);

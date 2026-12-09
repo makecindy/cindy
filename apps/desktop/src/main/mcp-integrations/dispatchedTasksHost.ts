@@ -1,5 +1,5 @@
-import type { DispatchedTaskHostRow } from '@cindy/mcps';
-import { and, desc, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import type { DispatchedTaskHostRow, HistoryCursor } from '@cindy/mcps';
+import { and, desc, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 
 import { getDbClient } from '../localDb/client/current.js';
 import type { PersistedSessionActivityFacts } from '../localDb/sessionActivityFacts.js';
@@ -44,10 +44,11 @@ export function createDispatchedTasksReader(deps: DispatchedTasksHostDeps) {
     sessionIds?: string[] | null;
     includeArchived: boolean;
     activeWithinMinutes: number | null;
-  }): Promise<{ ok: true; rows: DispatchedTaskHostRow[]; total: number }> => {
+    cursor?: HistoryCursor | null;
+  }): Promise<{ ok: true; rows: DispatchedTaskHostRow[]; total: number; remaining: number }> => {
     const scopedSessionIds = args.sessionIds ?? null;
     if (scopedSessionIds !== null && scopedSessionIds.length === 0) {
-      return { ok: true, rows: [], total: 0 };
+      return { ok: true, rows: [], total: 0, remaining: 0 };
     }
     const now = deps.now?.() ?? Date.now();
     const db = getDbClient().drizzle;
@@ -65,8 +66,22 @@ export function createDispatchedTasksReader(deps: DispatchedTasksHostDeps) {
     if (scopedSessionIds !== null) conditions.push(inArray(sessions.id, scopedSessionIds));
     if (!args.includeArchived) conditions.push(ne(sessions.status, 'archived'));
     if (args.activeWithinMinutes !== null) conditions.push(sql`${activity} >= ${now - args.activeWithinMinutes * 60_000}`);
-    const where = and(...conditions);
-    const [counted] = await db.select({ total: sql<number>`count(*)` }).from(sessions).where(where);
+    const baseWhere = and(...conditions);
+    const [counted] = await db.select({ total: sql<number>`count(*)` }).from(sessions).where(baseWhere);
+    const total = Number(counted?.total ?? 0);
+    const cursor = args.cursor ?? null;
+    const pageWhere = cursor
+      ? and(
+          baseWhere,
+          or(
+            sql`${activity} < ${cursor.createdAt}`,
+            and(sql`${activity} = ${cursor.createdAt}`, lt(sessions.id, cursor.id)),
+          )!,
+        )
+      : baseWhere;
+    const remaining = cursor
+      ? Number((await db.select({ total: sql<number>`count(*)` }).from(sessions).where(pageWhere))[0]?.total ?? 0)
+      : total;
     const rows = await db
       .select({
         id: sessions.id,
@@ -81,7 +96,7 @@ export function createDispatchedTasksReader(deps: DispatchedTasksHostDeps) {
         listPreviewRole: sessions.listPreviewRole,
       })
       .from(sessions)
-      .where(where)
+      .where(pageWhere)
       .orderBy(desc(activity), desc(sessions.id))
       .limit(DISPATCHED_TASKS_HOST_LIMIT);
     const read = deps.createActivityReader(new Map(rows.map((row) => [row.id, {
@@ -115,8 +130,9 @@ export function createDispatchedTasksReader(deps: DispatchedTasksHostDeps) {
         pr: prLine(prs),
         last_line: role && row.listPreview ? { role, text: row.listPreview } : null,
         ...(row.source === 'shared' ? { shared: true } : {}),
+        activity_at_ms: Number(row.activityAt),
       };
     }));
-    return { ok: true, rows: out, total: Number(counted?.total ?? out.length) };
+    return { ok: true, rows: out, total, remaining };
   };
 }
