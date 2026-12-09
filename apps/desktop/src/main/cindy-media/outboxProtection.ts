@@ -8,7 +8,7 @@ import os from 'node:os';
 import { app } from 'electron';
 import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import { outboxMediaUrls } from '../maker-host/remoteOutboxStoreCore.js';
-import { hasContainedBlobSync, parseBlobUrl } from './blobStore.desktop.js';
+import { getBlobsRoot, hasContainedBlobSync, parseBlobUrl } from './blobStore.desktop.js';
 
 const filename = 'desktop-remote-outbox.json';
 const batchSize = 8;
@@ -84,7 +84,13 @@ function sameSources(a: Map<string, string>, b: Map<string, string>): boolean {
   return a.size === b.size && [...a].every(([file, stamp]) => b.get(file) === stamp);
 }
 
-export async function filterOutboxCandidates(hashes: string[], consume: (hash: string) => Promise<void>): Promise<number> {
+// Only the owner of an exclusively provisioned physical root can supply this
+// proof. It must exclude late legacy writers for the entire delete operation.
+// Current Desktop profiles (including custom/isolated profiles) have no such owner.
+export async function filterOutboxCandidates(
+  hashes: string[], consume: (hash: string) => Promise<void>, assertEnrolledRoot?: (blobRoot: string) => void,
+): Promise<number> {
+  if (!assertEnrolledRoot) return hashes.length;
   if (process.env.XDT_OFFICIAL_SHARED_PROFILE === '1' || process.env.XDT_SCHEDULER_PASSIVE === '1') return hashes.length;
   const cache = new Map<string, { stamp: string; hashes: Set<string> }>();
   let previous: Map<string, string> | undefined;
@@ -95,6 +101,7 @@ export async function filterOutboxCandidates(hashes: string[], consume: (hash: s
     let completed = false;
     for (let attempt = 0; attempt < 2 && !completed; attempt++) {
       try {
+        assertEnrolledRoot(getBlobsRoot());
         const revision = await withRootLock(readRevision);
         const before = await sources();
         if (!previous || !sameSources(previous, before)) {
@@ -118,6 +125,7 @@ export async function filterOutboxCandidates(hashes: string[], consume: (hash: s
         if (!sameSources(before, await sources())) continue;
         completed = await withRootLock(async () => {
           if (revision !== await readRevision()) return false;
+          assertEnrolledRoot(getBlobsRoot());
           for (const hash of batch) {
             if (protectedHashes.has(hash)) skipped++;
             else await consume(hash);

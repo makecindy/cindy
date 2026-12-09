@@ -1,3 +1,4 @@
+import { useIsolatedOutboxRoot } from './isolatedOutboxRoot.js';
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -53,6 +54,7 @@ afterAll(() => {
 beforeEach(() => {
   db = freshDb();
   fs.rmSync(path.join(tmpUserData, 'cindy-media'), { recursive: true, force: true });
+  useIsolatedOutboxRoot(tmpUserData);
   legacyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-storage-legacy-'));
 });
 

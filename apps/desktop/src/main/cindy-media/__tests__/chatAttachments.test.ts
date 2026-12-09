@@ -1,3 +1,4 @@
+import { useIsolatedOutboxRoot } from './isolatedOutboxRoot.js';
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -50,6 +51,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  useIsolatedOutboxRoot(tmpUserData);
   db = freshDb();
 });
 
@@ -209,6 +211,7 @@ describe('commitChatImageUrls(发送时挂引用)', () => {
 });
 
 it('reimporting a sent image as a draft keeps the original session reference through cleanup', async () => {
+  const systemNow = Date.now;
   const now = vi.spyOn(Date, 'now');
   const start = Date.now();
   try {
@@ -226,11 +229,13 @@ it('reimporting a sent image as a draft keeps the original session reference thr
     for (const age of [graceMs - 1, graceMs]) {
       now.mockReturnValue(start + age);
       expect((await recycler.scanZeroRef({ live: new Set() }, db)).hashes).toEqual([]);
+      now.mockImplementation(systemNow).mockReturnValueOnce(start + age);
       expect((await recycler.deleteZeroRefBlobs({ hashes: [orphanHash], live: new Set() }, db)).deleted).toBe(0);
     }
     now.mockReturnValue(start + graceMs + 1);
     expect((await recycler.scanZeroRef({ live: new Set([orphanHash]) }, db)).hashes).toEqual([]);
     expect((await recycler.scanZeroRef({ live: new Set() }, db)).hashes).toEqual([orphanHash]);
+    now.mockImplementation(systemNow).mockReturnValueOnce(start + graceMs + 1);
     const cleaned = await recycler.deleteZeroRefBlobs({ hashes: [PNG_HASH, orphanHash], live: new Set() }, db);
     expect(cleaned).toMatchObject({ deleted: 1, skipped: 1 });
     expect(db.select().from(schema.mediaRefs).all()).toEqual(refs);
@@ -242,6 +247,7 @@ it('reimporting a sent image as a draft keeps the original session reference thr
 });
 
 it.each(['last access', 'creation'] as const)('rechecks %s time before deleting a scanned image', async timestamp => {
+  const systemNow = Date.now;
   const now = vi.spyOn(Date, 'now');
   const start = Date.now();
   const expired = start + 72 * 60 * 60 * 1000 + 1;
@@ -254,12 +260,14 @@ it.each(['last access', 'creation'] as const)('rechecks %s time before deleting 
     expect(hashes).toEqual([PNG_HASH]);
     const selection = { hashes, live: new Set<string>() };
     if (timestamp === 'creation') {
+      now.mockImplementation(systemNow).mockReturnValueOnce(expired);
       expect((await recycler.deleteZeroRefBlobs(selection, db)).deleted).toBe(1);
+      now.mockReturnValue(expired);
       await chatAttachments.ingestChatImageBuffer(image, db);
       now.mockReturnValue(start);
     }
     await chatAttachments.ingestChatImageBuffer(image, db);
-    now.mockReturnValue(expired);
+    now.mockImplementation(systemNow).mockReturnValueOnce(expired);
     expect(await recycler.deleteZeroRefBlobs(selection, db)).toMatchObject({ deleted: 0, skipped: 1 });
     expect(db.select().from(schema.mediaBlobs).all()).toHaveLength(1);
     expect(fs.readFileSync(blobStore.resolveSafe(url).absPath)).toEqual(PNG_BYTES);

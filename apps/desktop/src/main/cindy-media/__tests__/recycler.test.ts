@@ -1,3 +1,4 @@
+import { useIsolatedOutboxRoot } from './isolatedOutboxRoot.js';
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import Database from 'better-sqlite3';
@@ -53,6 +54,7 @@ afterAll(() => {
 beforeEach(() => {
   db = freshDb();
   fs.rmSync(path.join(tmpUserData, 'cindy-media'), { recursive: true, force: true });
+  useIsolatedOutboxRoot(tmpUserData);
 });
 
 async function seedBlob(
@@ -544,5 +546,77 @@ it('revalidates a commit made after the final outbox stat and before unlink', as
   } finally {
     interleave.mockRestore();
     fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  }
+});
+
+it.each(['zero-ref', 'cache', 'old-root-lock'] as const)(
+  'retains a mixed root when a legacy writer publishes during %s cleanup', async mode => {
+    const protection = await import('../outboxProtection.js');
+    vi.mocked(protection.filterOutboxCandidates).mockRestore();
+
+    const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
+    const { withCrossProcessLock } = await import('../../device-link/crossProcessLock.js');
+    const dir = path.join(tmpUserData, 'owners', 'legacy-writer');
+    const file = path.join(dir, 'desktop-remote-outbox.json');
+    const legacy = createDesktopRemoteOutboxStore({
+      resolveOwnerScope: () => 'other-account', resolveFilePath: () => file,
+      ...(mode === 'old-root-lock' ? { withMediaLock: <T>(task: () => Promise<T>) =>
+        withCrossProcessLock(path.join(tmpUserData, '.outbox-media.lock'), { label: 'outbox-media' }, async status => {
+          if (!status.held) throw new Error('legacy writer failed to acquire root lock');
+          return task();
+        }) } : {}),
+    });
+    const bytes = 'mixed version bytes';
+    const { hash, ext } = await seedBlob(bytes, { ageMs: OLD, isCache: mode === 'cache' });
+    const url = 'cindy-media://blobs/' + hash + ext;
+    const item = { kind: 'message', sessionId: 's', clientId: 'c', deviceId: 'peer', createdAt: Date.now(), updatedAt: Date.now() };
+    const queued = { clientId: 'c', content: '', createdAt: 'now' };
+    await legacy.upsert({ ...item, queued });
+    const revision = path.join(tmpUserData, '.outbox-media-revision');
+    // A previous new-version publication is compatible with a later old writer.
+    fs.writeFileSync(revision, '0'.repeat(36));
+    const publish = () => legacy.upsert({ ...item, queued: { ...queued,
+      attachments: [{ id: 'a', category: 'image', name: 'a.png', url }] } });
+    const stat = fsp.lstat.bind(fsp);
+    let samples = 0;
+    let published = false;
+    const interleave = vi.spyOn(fsp, 'lstat').mockImplementation(async (...args: Parameters<typeof fsp.lstat>) => {
+      const observed = await stat(...args);
+      if (args[0] === file && ++samples === 2) {
+        await publish();
+        published = true;
+      }
+      return observed;
+    });
+    try {
+      const clean = mode === 'cache' ? recycler.evictCacheBlobs : recycler.deleteZeroRefBlobs;
+      const result = await clean({ hashes: [hash], live: new Set() }, db);
+      // A collector declining admission before enumeration also has to leave bytes for a late writer.
+      if (!published) { expect(samples).toBe(0); await publish(); }
+      expect((await legacy.list())[0]).toMatchObject({ queued: { attachments: [{ url }] } });
+      expect(fs.readFileSync(revision, 'utf8')).toBe('0'.repeat(36));
+      expect({ deleted: result.deleted, ledger: !!await ledger.getBlobInfo(hash, db), bytes: fs.existsSync(blobPath(hash, ext)) })
+        .toEqual({ deleted: 0, ledger: true, bytes: true });
+      expect(fs.readFileSync(blobPath(hash, ext), 'utf8')).toBe(bytes);
+    } finally {
+      interleave.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+it('retains a replacement physical blob root at the same profile path', async () => {
+  const physical = blobStore.getBlobsRoot();
+  const original = physical + '-enrolled';
+  fs.renameSync(physical, original);
+  try {
+    const bytes = 'replacement root';
+    const entry = await seedBlob(bytes, { ageMs: OLD });
+    const args = { hashes: [entry.hash], live: new Set<string>() };
+    expect(await recycler.deleteZeroRefBlobs(args, db)).toMatchObject({ deleted: 0, skipped: 1 });
+    expect(await ledger.getBlobInfo(entry.hash, db)).not.toBeNull();
+    expect(fs.readFileSync(blobPath(entry.hash, entry.ext), 'utf8')).toBe(bytes);
+  } finally {
+    fs.rmSync(physical, { force: true, recursive: true });
+    fs.renameSync(original, physical);
   }
 });
