@@ -11,6 +11,7 @@ import {
 import {
   isDesktopIceRegion,
   isDesktopIceRouteOverride,
+  REMOTE_DESKTOP_MAX_ICE_NODES,
   type DesktopIceRouteOverride,
 } from "./remoteDesktopIceConfig";
 export const REMOTE_DESKTOP_CHANNEL = "device-link:remote-desktop:v1";
@@ -227,6 +228,8 @@ export interface RemoteDesktopCapabilities {
   trickleIce?: boolean;
   iceRegion?: boolean;
   iceTransportPolicy?: boolean;
+  iceNodeSelection?: boolean;
+  iceRestart?: boolean;
   systemAudio?: boolean;
   displayModes?: boolean;
   resolutionRestore?: boolean;
@@ -353,6 +356,73 @@ export function desktopPermissionReady(
 ): boolean {
   return status === "granted" || status === "notRequired";
 }
+export interface RemoteDesktopIceNodeProbe {
+  id: string;
+  udpMs?: number;
+  udpLoss?: number;
+  udpJitterMs?: number;
+  bigUdpOk?: boolean;
+  tlsMs?: number;
+}
+export interface RemoteDesktopIceProbeReport {
+  ageMs: number;
+  nodes: RemoteDesktopIceNodeProbe[];
+}
+export function parseRemoteDesktopIceProbeReport(
+  value: unknown,
+): RemoteDesktopIceProbeReport | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (
+    typeof v.ageMs !== "number" ||
+    !Number.isInteger(v.ageMs) ||
+    v.ageMs < 0 ||
+    v.ageMs > 600_000 ||
+    !Array.isArray(v.nodes) ||
+    v.nodes.length > REMOTE_DESKTOP_MAX_ICE_NODES
+  )
+    return null;
+  const seen = new Set<string>();
+  const nodes: RemoteDesktopIceNodeProbe[] = [];
+  for (const raw of v.nodes) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const item = raw as Record<string, unknown>;
+    if (!isDesktopIceRegion(item.id) || seen.has(item.id)) return null;
+    seen.add(item.id);
+    const boundedInt = (field: unknown, max: number): number | undefined => {
+      if (field === undefined) return undefined;
+      if (
+        typeof field !== "number" ||
+        !Number.isInteger(field) ||
+        field < 0 ||
+        field > max
+      )
+        return -1;
+      return field;
+    };
+    const udpMs = boundedInt(item.udpMs, 10_000);
+    const udpLoss = boundedInt(item.udpLoss, 100);
+    const udpJitterMs = boundedInt(item.udpJitterMs, 5_000);
+    const tlsMs = boundedInt(item.tlsMs, 10_000);
+    if (
+      udpMs === -1 ||
+      udpLoss === -1 ||
+      udpJitterMs === -1 ||
+      tlsMs === -1 ||
+      (item.bigUdpOk !== undefined && typeof item.bigUdpOk !== "boolean")
+    )
+      return null;
+    nodes.push({
+      id: item.id,
+      ...(udpMs === undefined ? {} : { udpMs }),
+      ...(udpLoss === undefined ? {} : { udpLoss }),
+      ...(udpJitterMs === undefined ? {} : { udpJitterMs }),
+      ...(item.bigUdpOk === undefined ? {} : { bigUdpOk: item.bigUdpOk }),
+      ...(tlsMs === undefined ? {} : { tlsMs }),
+    });
+  }
+  return { ageMs: v.ageMs, nodes };
+}
 export interface RemoteDesktopLease {
   lease: string;
   display: RemoteDesktopDisplay;
@@ -361,6 +431,7 @@ export interface RemoteDesktopLease {
   videoKept?: boolean;
   window?: RemoteDesktopLeaseWindow;
   screen?: RemoteDesktopLeaseScreen;
+  iceProbes?: RemoteDesktopIceProbeReport;
 }
 export interface RemoteDesktopLeaseWindow {
   app: string;
@@ -385,6 +456,7 @@ export type RemoteDesktopRequest =
   | { op: "clipboardSync"; lease: string; enabled: boolean }
   | { op: "clipboardVersion"; lease: string }
   | { op: "editableClick"; lease: string; sequence: number }
+  | { op: "iceProbes"; lease: string; refresh?: boolean }
   | RemoteDesktopIceRequest
   | ClipboardContentRequest
   | { op: "capabilities" }
@@ -577,6 +649,15 @@ export function parseRemoteDesktopRequest(
   if (v.op === "clipboardVersion") return { op: v.op, lease };
   if (v.op === "viewerHidden" && typeof v.hidden === "boolean")
     return { op: v.op, lease, hidden: v.hidden };
+  if (v.op === "iceProbes") {
+    if (v.refresh !== undefined && typeof v.refresh !== "boolean")
+      throw new Error("INVALID_REQUEST");
+    return {
+      op: "iceProbes",
+      lease,
+      ...(v.refresh === true ? { refresh: true } : {}),
+    };
+  }
   if (v.op === "ice") {
     if (!isDesktopAttemptId(v.attemptId) || !isDesktopIceCursor(v.after))
       throw new Error("INVALID_REQUEST");

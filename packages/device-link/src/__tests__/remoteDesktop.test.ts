@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   isDesktopInput,
   runningLiveScreens,
+  parseRemoteDesktopIceProbeReport,
   parseRemoteDesktopRequest,
   REMOTE_DESKTOP_CHANNEL,
   isDesktopPermission,
@@ -470,4 +471,56 @@ it("merges optional remoteDesktopEnabled across V1 and V2 rows without leaking o
       base({ online: true, remoteDesktopEnabled: true }),
     ).device.remoteDesktopEnabled,
   ).toBe(true);
+});
+
+it("parses iceProbes requests and strictly validates probe report payloads", () => {
+  expect(
+    parseRemoteDesktopRequest({ op: "iceProbes", lease: "lease-1" }),
+  ).toEqual({ op: "iceProbes", lease: "lease-1" });
+  expect(
+    parseRemoteDesktopRequest({ op: "iceProbes", lease: "lease-1", refresh: true }),
+  ).toEqual({ op: "iceProbes", lease: "lease-1", refresh: true });
+  expect(() =>
+    parseRemoteDesktopRequest({ op: "iceProbes", lease: "lease-1", refresh: "yes" }),
+  ).toThrow("INVALID_REQUEST");
+
+  expect(
+    parseRemoteDesktopIceProbeReport({
+      ageMs: 2500,
+      nodes: [
+        {
+          id: "hk-1",
+          udpMs: 32,
+          udpLoss: 0,
+          udpJitterMs: 3,
+          bigUdpOk: true,
+          tlsMs: 41,
+          ip: "1.2.3.4",
+        },
+      ],
+    }),
+  ).toEqual({
+    ageMs: 2500,
+    nodes: [
+      {
+        id: "hk-1",
+        udpMs: 32,
+        udpLoss: 0,
+        udpJitterMs: 3,
+        bigUdpOk: true,
+        tlsMs: 41,
+      },
+    ],
+  });
+
+  for (const invalid of [
+    null,
+    { ageMs: -1, nodes: [] },
+    { ageMs: 600_001, nodes: [] },
+    { ageMs: 100, nodes: [{ id: "BAD_ID", udpMs: 10 }] },
+    { ageMs: 100, nodes: [{ id: "hk-1", udpLoss: 101 }] },
+    { ageMs: 100, nodes: [{ id: "hk-1", udpMs: 10 }, { id: "hk-1", udpMs: 20 }] },
+  ]) {
+    expect(parseRemoteDesktopIceProbeReport(invalid)).toBeNull();
+  }
 });

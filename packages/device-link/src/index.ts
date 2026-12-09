@@ -27,6 +27,8 @@ export * from "./deviceIdentity.js";
 export * from "./remoteCredentials.js";
 export * from "./remoteDesktopIce.js";
 export * from "./remoteDesktopIceConfig.js";
+export * from "./remoteDesktopNodeSelector.js";
+export * from "./remoteDesktopDegradation.js";
 export * from "./remoteClipboard.js";
 export * from "./remoteCursor.js";
 export * from "./peerRecoveryScheduler.js";

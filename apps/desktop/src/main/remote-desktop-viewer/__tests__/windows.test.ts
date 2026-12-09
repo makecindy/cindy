@@ -7,7 +7,9 @@ const fixture = vi.hoisted(() => ({
   calls: [] as any[],
   owner: 'a:1',
   debug: vi.fn(),
-  loadIce: vi.fn(async (_peerDeviceId?: string) => ({ kind: 'stun' as const })),
+  loadIce: vi.fn(async (_peerDeviceId?: string, _nodeIds?: readonly string[]) => ({
+    kind: 'stun' as const,
+  })),
   canUseDeviceLink: true,
   persistedMode: 'cloud',
   lockOnExit: false,
@@ -59,7 +61,10 @@ vi.mock('../../device-link/index', () => ({
   }),
 }));
 vi.mock('../../remote-desktop/iceConfig', () => ({
-  loadDesktopVideoIceConfig: (peerDeviceId?: string) => fixture.loadIce(peerDeviceId),
+  loadDesktopVideoIceConfig: (peerDeviceId?: string, _diag?: unknown, nodeIds?: readonly string[]) =>
+    nodeIds ? fixture.loadIce(peerDeviceId, nodeIds) : fixture.loadIce(peerDeviceId),
+  loadDesktopIceNodes: async () => null,
+  reportDesktopIceTelemetry: () => {},
 }));
 vi.mock('../../security/trustedAppRenderer', () => ({
   assertTrustedAppRendererEvent: () => {},

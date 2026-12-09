@@ -4,6 +4,7 @@ import WebSocket from 'ws';
 import {
   DeviceLinkError,
   MAX_FRAME_BYTES,
+  normalizeDesktopIceNodeIds,
   type DesktopVideoIceConfig,
   type DeviceLinkErrorCode,
   type InvokePayload,
@@ -39,7 +40,10 @@ export interface RemoteDaemonBridgeClientOptions {
   appVersion: string;
   capabilities?: string[];
   onInvoke: (srcDeviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
-  loadDesktopVideoIce?: (peerDeviceId: string) => Promise<DesktopVideoIceConfig>;
+  loadDesktopVideoIce?: (
+    peerDeviceId: string,
+    nodeIds?: readonly string[],
+  ) => Promise<DesktopVideoIceConfig>;
   onInboundLinkAccepted?: (link: DaemonInboundLinkSnapshot) => void;
   onInboundLinkClosed?: (event: {
     srcDeviceId: string;
@@ -407,9 +411,21 @@ export class RemoteDaemonBridgeClient {
     args: unknown[],
   ): Promise<void> {
     try {
-      const result = channel === REMOTE_DAEMON_LOAD_VIDEO_ICE
-        ? await this.options.loadDesktopVideoIce?.(srcDeviceId)
-        : await this.options.onInvoke(srcDeviceId, channel, args);
+      let result: unknown;
+      if (channel === REMOTE_DAEMON_LOAD_VIDEO_ICE) {
+        const rawNodeIds =
+          args[0] && typeof args[0] === 'object' && 'nodeIds' in args[0]
+            ? (args[0] as { nodeIds?: unknown }).nodeIds
+            : undefined;
+        const nodeIds = Array.isArray(rawNodeIds)
+          ? normalizeDesktopIceNodeIds(rawNodeIds as string[])
+          : [];
+        result = nodeIds.length > 0
+          ? await this.options.loadDesktopVideoIce?.(srcDeviceId, nodeIds)
+          : await this.options.loadDesktopVideoIce?.(srcDeviceId);
+      } else {
+        result = await this.options.onInvoke(srcDeviceId, channel, args);
+      }
       this.send({ type: 'invoke-result', id, ok: true, result });
     } catch (err) {
       this.send({

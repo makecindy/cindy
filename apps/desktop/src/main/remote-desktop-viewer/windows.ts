@@ -9,9 +9,12 @@ import {
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import {
   REMOTE_DESKTOP_CHANNEL,
+  REMOTE_DESKTOP_MAX_ICE_NODE_IDS_PER_REQUEST,
   DeviceLinkError,
+  isDesktopIceRegion,
   parseClipboardContent,
   parseRemoteDesktopRequest,
+  sanitizeDesktopIceTelemetry,
 } from '@cindy/device-link';
 import { createHash } from 'node:crypto';
 import { desktopDiagnosticCode } from '../../shared/remoteDesktopDiagnostics';
@@ -32,7 +35,11 @@ import {
   getDeviceLinkStatus,
   getUnresponsiveDeviceIds,
 } from '../device-link/index.js';
-import { loadDesktopVideoIceConfig } from '../remote-desktop/iceConfig.js';
+import {
+  loadDesktopVideoIceConfig,
+  reportDesktopIceTelemetry,
+} from '../remote-desktop/iceConfig.js';
+import { desktopIceProbeService } from '../remote-desktop/iceProbeService.js';
 import {
   assertTrustedAppRendererEvent,
   isTrustedTopLevelCindyRendererEvent,
@@ -128,7 +135,10 @@ export class RemoteDesktopViewerWindows {
     available: () => getAppCapabilities().canUseDeviceLink && !isAppSessionBoundaryPending(),
     selfDeviceId: getSelfDeviceId,
     request: requestRemote,
-    ice: loadDesktopVideoIceConfig,
+    ice: (peerDeviceId, nodeIds) =>
+      nodeIds
+        ? loadDesktopVideoIceConfig(peerDeviceId, undefined, nodeIds)
+        : loadDesktopVideoIceConfig(peerDeviceId),
   });
   private locale: SupportedLocale | null = null;
   private disposePowerMonitorListeners: (() => void) | null = null;
@@ -429,6 +439,12 @@ export class RemoteDesktopViewerWindows {
     this.disposePowerMonitorListeners?.();
     const stopLockScreen = onPowerMonitorEvent('lock-screen', this.endForLocalLock);
     const stopSuspend = onPowerMonitorEvent('suspend', this.endForLocalLock);
+    desktopIceProbeService.startBackgroundWarmup(
+      () =>
+        getAppCapabilities().canUseDeviceLink &&
+        !isAppSessionBoundaryPending() &&
+        getDeviceLinkStatus() === 'online',
+    );
     this.disposePowerMonitorListeners = () => {
       stopLockScreen();
       stopSuspend();
@@ -449,9 +465,9 @@ export class RemoteDesktopViewerWindows {
       assertTrustedAppRendererEvent(event);
       return this.embedded.request(event.sender, embedId, generation, request, attempt);
     });
-    ipcMain.handle(LIVE_SCREEN_EMBED.ICE, (event, embedId, generation, attempt, direct) => {
+    ipcMain.handle(LIVE_SCREEN_EMBED.ICE, (event, embedId, generation, attempt, direct, nodeIds) => {
       assertTrustedAppRendererEvent(event);
-      return this.embedded.ice(event.sender, embedId, generation, attempt, direct);
+      return this.embedded.ice(event.sender, embedId, generation, attempt, direct, nodeIds);
     });
     ipcMain.handle(LIVE_SCREEN_EMBED.CHANNEL_REPLY, (event, embedId, generation, id, outcome) => {
       assertTrustedAppRendererEvent(event);
@@ -540,10 +556,20 @@ export class RemoteDesktopViewerWindows {
         );
       }
     });
-    ipcMain.handle(REMOTE_VIEWER.ICE, async (event, generation, attempt, direct) => {
+    ipcMain.handle(REMOTE_VIEWER.ICE, async (event, generation, attempt, direct, nodeIds) => {
       const entry = this.entry(event);
       if (direct !== undefined && typeof direct !== 'boolean')
         throwIpcError('INVALID_PARAMS', 'Invalid direct flag');
+      let parsedNodeIds: string[] | undefined;
+      if (nodeIds !== undefined) {
+        if (
+          !Array.isArray(nodeIds) ||
+          nodeIds.length > REMOTE_DESKTOP_MAX_ICE_NODE_IDS_PER_REQUEST ||
+          !nodeIds.every((id) => isDesktopIceRegion(id))
+        )
+          throwIpcError('INVALID_PARAMS', 'Invalid ICE nodeIds');
+        parsedNodeIds = nodeIds as string[];
+      }
       let peerDeviceId: string;
       try {
         peerDeviceId = entry.connection.beginMedia(generation, attempt);
@@ -551,13 +577,61 @@ export class RemoteDesktopViewerWindows {
         throwIpcError('PRECONDITION_FAILED', 'DESKTOP_VIDEO_STOPPED');
       }
       if (direct === true) return { kind: 'stun' as const };
-      const result = await loadDesktopVideoIceConfig(peerDeviceId);
+      const result = parsedNodeIds
+        ? await loadDesktopVideoIceConfig(peerDeviceId, undefined, parsedNodeIds)
+        : await loadDesktopVideoIceConfig(peerDeviceId);
       try {
         entry.connection.checkMedia(generation, attempt);
       } catch {
         throwIpcError('PRECONDITION_FAILED', 'DESKTOP_VIDEO_STOPPED');
       }
       return result;
+    });
+    ipcMain.handle(REMOTE_VIEWER.ICE_PROBES, async (event, generation, options) => {
+      const entry = this.entry(event);
+      try {
+        entry.connection.check(generation);
+      } catch {
+        throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
+      }
+      let refresh = false;
+      let maxWaitMs = 600;
+      if (options !== undefined) {
+        if (!options || typeof options !== 'object' || Array.isArray(options))
+          throwIpcError('INVALID_PARAMS', 'Invalid ICE probe options');
+        const raw = options as Record<string, unknown>;
+        if (raw.refresh !== undefined && typeof raw.refresh !== 'boolean')
+          throwIpcError('INVALID_PARAMS', 'Invalid refresh flag');
+        if (
+          raw.maxWaitMs !== undefined &&
+          (typeof raw.maxWaitMs !== 'number' || !Number.isFinite(raw.maxWaitMs))
+        )
+          throwIpcError('INVALID_PARAMS', 'Invalid maxWaitMs');
+        refresh = raw.refresh === true;
+        if (typeof raw.maxWaitMs === 'number') {
+          maxWaitMs = Math.min(2_000, Math.max(100, Math.round(raw.maxWaitMs)));
+        }
+      }
+      const snapshot = await desktopIceProbeService.getViewerProbeSnapshot({
+        refresh,
+        maxWaitMs,
+      });
+      try {
+        entry.connection.check(generation);
+      } catch {
+        throwIpcError('PRECONDITION_FAILED', 'DESKTOP_STOPPED');
+      }
+      return snapshot;
+    });
+    ipcMain.handle(REMOTE_VIEWER.ICE_TELEMETRY, (event, generation, payload) => {
+      const entry = this.entry(event);
+      try {
+        entry.connection.check(generation);
+      } catch {
+        return;
+      }
+      const sanitized = sanitizeDesktopIceTelemetry(payload);
+      if (sanitized) reportDesktopIceTelemetry(sanitized);
     });
     ipcMain.handle(REMOTE_VIEWER.RESIZE, (event, generation, width, height) => {
       const entry = this.entry(event);

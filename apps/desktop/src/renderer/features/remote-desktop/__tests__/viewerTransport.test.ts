@@ -469,3 +469,167 @@ it('authorizes direct-route offers through RemoteViewerConnection without hittin
   });
   connection.deactivate();
 });
+
+it('selects dynamic ICE nodes bilaterally and auto-reroutes on sustained media degradation', async () => {
+  controller.dispose();
+  const requests: Array<Record<string, unknown>> = [];
+  const telemetry: Array<Record<string, unknown>> = [];
+  let probeRound = 0;
+  const catalog = {
+    version: 1 as const,
+    ttlSec: 300,
+    nodes: [
+      {
+        id: 'hk-1',
+        probe: { stun: 'hk-1.turn.cindy.app:3478', https: 'https://hk-1.turn.cindy.app/probe' },
+        transports: ['udp' as const, 'tcp' as const, 'tls' as const],
+        status: 'healthy' as const,
+        loadPenaltyMs: 0,
+      },
+      {
+        id: 'sg-1',
+        probe: { stun: 'sg-1.turn.cindy.app:3478', https: 'https://sg-1.turn.cindy.app/probe' },
+        transports: ['udp' as const, 'tcp' as const, 'tls' as const],
+        status: 'healthy' as const,
+        loadPenaltyMs: 0,
+      },
+    ],
+  };
+  const ice = vi.fn(async (_gen: number, _attempt: string, _direct?: boolean, nodeIds?: readonly string[]) => {
+    const requested = nodeIds ?? ['hk-1', 'sg-1'];
+    return {
+      kind: 'grouped' as const,
+      expiresAt: Date.now() + 3_600_000,
+      groups: requested.map((region) => ({
+        region,
+        iceServers: [
+          { urls: [`turn:${region}.turn.cindy.app:3478`], username: 'u', credential: 'c' },
+        ],
+        iceTransportPolicy: 'all' as const,
+      })),
+    };
+  });
+  const iceProbes = vi.fn(async () => {
+    probeRound += 1;
+    return {
+      catalog,
+      report: {
+        ageMs: 500,
+        nodes:
+          probeRound === 1
+            ? [
+                { id: 'hk-1', udpMs: 30, udpLoss: 0, udpJitterMs: 1, bigUdpOk: true },
+                { id: 'sg-1', udpMs: 80, udpLoss: 0, udpJitterMs: 2, bigUdpOk: true },
+              ]
+            : [
+                { id: 'hk-1', udpMs: 180, udpLoss: 5, udpJitterMs: 20, bigUdpOk: true },
+                { id: 'sg-1', udpMs: 40, udpLoss: 0, udpJitterMs: 2, bigUdpOk: true },
+              ],
+      },
+      proxiedHint: false,
+      networkGeneration: 1,
+    };
+  });
+  api = {
+    ...api,
+    ice,
+    iceProbes,
+    iceTelemetry: async (_gen, event) => {
+      telemetry.push(event as unknown as Record<string, unknown>);
+    },
+    request: async (_generation, request) => {
+      requests.push(request as unknown as Record<string, unknown>);
+      if (request.op === 'capabilities')
+        return {
+          version: 1,
+          enabled: true,
+          canControl: true,
+          trickleIce: true,
+          iceRegion: true,
+          iceTransportPolicy: true,
+          iceNodeSelection: true,
+          displays: [{ id: 'one', width: 1280, height: 720 }],
+        };
+      if (request.op === 'start')
+        return {
+          lease: 'lease',
+          controlling: true,
+          display: { id: 'one', width: 1280, height: 720 },
+          iceProbes: {
+            ageMs: 1_000,
+            nodes: [
+              { id: 'hk-1', udpMs: 30, udpLoss: 0, udpJitterMs: 1, bigUdpOk: true },
+              { id: 'sg-1', udpMs: 50, udpLoss: 0, udpJitterMs: 2, bigUdpOk: true },
+            ],
+          },
+        };
+      if (request.op === 'iceProbes')
+        return {
+          iceProbes: {
+            ageMs: 200,
+            nodes: [
+              { id: 'hk-1', udpMs: 120, udpLoss: 5, udpJitterMs: 15, bigUdpOk: true },
+              { id: 'sg-1', udpMs: 35, udpLoss: 0, udpJitterMs: 1, bigUdpOk: true },
+            ],
+          },
+        };
+      if (request.op === 'offer') return { sdp: 'answer' };
+      return { controlling: true };
+    },
+  };
+  controller = new DesktopViewerController(api, {} as HTMLElement, (state) => {
+    snapshot = state;
+  });
+  await vi.advanceTimersByTimeAsync(0);
+
+  receive({ type: 'iceConfig', attemptId: 'dyn-1' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ice).toHaveBeenLastCalledWith(1, 'dyn-1', undefined, ['hk-1', 'sg-1']);
+  receive({ type: 'offer', attemptId: 'dyn-1', sdp: 'offer-1' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(requests.findLast((r) => r.op === 'offer')).toMatchObject({
+    op: 'offer',
+    iceRegion: 'hk-1',
+    iceRoute: 'relay',
+  });
+  receive({ type: 'streaming', attemptId: 'dyn-1' });
+  expect(telemetry.findLast((e) => e.event === 'connected')).toMatchObject({
+    event: 'connected',
+    nodeId: 'hk-1',
+  });
+
+  await vi.advanceTimersByTimeAsync(16_000);
+  runtime.receive.mockClear();
+  for (let i = 0; i < 5; i++) {
+    receive({
+      type: 'network',
+      attemptId: 'dyn-1',
+      transport: 'relay',
+      latencyMs: 260,
+      packetLossPercent: 6,
+      bytesPerSecond: 120_000,
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  expect(requests.some((r) => r.op === 'iceProbes' && r.refresh === true)).toBe(true);
+  expect(runtime.receive).toHaveBeenCalledWith(expect.objectContaining({ type: 'videoSettings' }));
+  expect(telemetry.findLast((e) => e.event === 'rerouted')).toMatchObject({
+    event: 'rerouted',
+    prevNodeId: 'hk-1',
+    nodeId: 'sg-1',
+    switchReason: 'loss',
+  });
+
+  receive({ type: 'iceConfig', attemptId: 'dyn-2' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ice).toHaveBeenLastCalledWith(1, 'dyn-2', undefined, ['sg-1']);
+  receive({ type: 'offer', attemptId: 'dyn-2', sdp: 'offer-2' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(requests.findLast((r) => r.op === 'offer')).toMatchObject({
+    op: 'offer',
+    iceRegion: 'sg-1',
+    iceRoute: 'relay',
+  });
+  expect(requests.filter((r) => r.op === 'stop')).toEqual([]);
+});

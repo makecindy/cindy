@@ -799,7 +799,7 @@ it('hands the active capture window only the named group and retires its peer be
   await flush();
   const offer = owner.send.mock.lastCall[1];
   expect(offer.iceServers).toEqual(iceServers.slice(2));
-  expect(deviceLinkApiFetch).toHaveBeenLastCalledWith('/api/device-link/ice-servers?peerDeviceId=phone%2B%2F%3D', expect.objectContaining({ cache: 'no-store' }));
+  expect(deviceLinkApiFetch).toHaveBeenLastCalledWith('/api/device-link/ice-servers?peerDeviceId=phone%2B%2F%3D&nodeIds=west', expect.objectContaining({ cache: 'no-store' }));
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), offer.id, 'answer');
   await pending;
   const retire = { op: 'ice', lease: h.lease, attemptId: 'attempt', retire: true, after: 0, candidates: [] };

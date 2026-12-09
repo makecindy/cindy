@@ -1,7 +1,9 @@
 import { BrowserWindow, type WebContents } from 'electron';
 import {
+  isDesktopIceRegion,
   LIVE_SCREEN_ID,
   LIVE_SCREEN_PLUGIN_ID,
+  REMOTE_DESKTOP_MAX_ICE_NODE_IDS_PER_REQUEST,
   type DesktopVideoIceConfig,
   type RemoteDesktopRequest,
 } from '@cindy/device-link';
@@ -32,7 +34,7 @@ export class EmbeddedLiveScreens {
       available(): boolean;
       selfDeviceId(): string | null | undefined;
       request(deviceId: string, request: RemoteDesktopRequest, check: () => void): Promise<unknown>;
-      ice(peerDeviceId: string): Promise<DesktopVideoIceConfig>;
+      ice(peerDeviceId: string, nodeIds?: readonly string[]): Promise<DesktopVideoIceConfig>;
     },
   ) {}
   private owned(sender: WebContents, embedId: unknown): Entry | undefined {
@@ -184,10 +186,21 @@ export class EmbeddedLiveScreens {
     generation: number,
     attempt: unknown,
     direct?: unknown,
+    nodeIds?: unknown,
   ): Promise<DesktopVideoIceConfig> {
     const { connection } = this.entry(sender, embedId);
     if (direct !== undefined && typeof direct !== 'boolean')
       throwIpcError('INVALID_PARAMS', 'Invalid direct flag');
+    let parsedNodeIds: string[] | undefined;
+    if (nodeIds !== undefined) {
+      if (
+        !Array.isArray(nodeIds) ||
+        nodeIds.length > REMOTE_DESKTOP_MAX_ICE_NODE_IDS_PER_REQUEST ||
+        !nodeIds.every((id) => isDesktopIceRegion(id))
+      )
+        throwIpcError('INVALID_PARAMS', 'Invalid ICE nodeIds');
+      parsedNodeIds = nodeIds as string[];
+    }
     let peerDeviceId: string;
     try {
       peerDeviceId = connection.beginMedia(generation, attempt);
@@ -195,7 +208,9 @@ export class EmbeddedLiveScreens {
       throwIpcError('PRECONDITION_FAILED', 'DESKTOP_VIDEO_STOPPED');
     }
     if (direct === true) return { kind: 'stun' };
-    const result = await this.deps.ice(peerDeviceId);
+    const result = parsedNodeIds
+      ? await this.deps.ice(peerDeviceId, parsedNodeIds)
+      : await this.deps.ice(peerDeviceId);
     try {
       connection.checkMedia(generation, attempt);
     } catch {
