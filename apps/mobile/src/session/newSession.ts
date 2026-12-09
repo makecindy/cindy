@@ -61,6 +61,7 @@ export interface NewSessionDraft {
   agentDeviceId?: string | null;
   pluginEngine?: NewSessionPluginEngine | null;
   modelGroup?: NewSessionDraftModelGroup | null;
+  voiceDictation?: true;
 }
 
 export interface NewSessionModelGroupSelection {

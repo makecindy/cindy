@@ -34,7 +34,7 @@ import {
   normalizeWorkingDir,
   projectIdentityKeyForSession,
 } from '../lib/projectGrouping';
-import { isOrcaLeadSession, isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
+import { isOrcaLeadSession, isOrcaWorkerSession, isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { OrcaSplitView } from '../OrcaSplitView';
 import { useFileContent } from './hooks/useFileContent';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
@@ -89,7 +89,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   const browsableWorkdir = workdir;
 
   useEffect(() => {
-    if (deviceId || !currentSession || !isOrcaWorkerSession(currentSession)) return;
+    if (deviceId || !currentSession || !isOrcaWorkerSession(currentSession) || isArchivedOrcaWorkerSession(currentSession)) return;
     let cancelled = false;
     void window.electronAPI.localDb.orcaWorkflows
       .getByWorkerSession(currentSession.id)

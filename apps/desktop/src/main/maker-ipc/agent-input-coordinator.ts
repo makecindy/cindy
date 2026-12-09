@@ -31,7 +31,7 @@ import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../pro
 import { MCP_APP_MESSAGE_GUARD, isUnrestorableMcpAppMessage, queuedAppMessageGuard, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
+import { isHiddenPendingQueueClientId, visibleSessionQueueBlock } from '@cindy/maker-shared/queue';
 
 import { ACP_BYOK_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
@@ -45,6 +45,7 @@ import {
 } from './networkRecoveryAutoResume.js';
 import type { NetworkRecoverySnapshot } from './networkRecoveryStore.js';
 import { createLogger } from '../logger.js';
+import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt, QUEUE_BATCH_MAX_ITEMS, QUEUE_BATCH_MAX_CHARS, combineQueuedTurnMessages, queuedTurnBatchSource, sameQueueBatchDispatchOptions, queueBatchTextLength, queuedBatchDeliveryUncertain } from './queuedTurnBatch.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, readAutoReviewUserText } from './autoReviewUserIntent.js';
 import type { createMessage as createDbMessage } from '../localDb/ipc/messages.js';
@@ -229,6 +230,7 @@ function hasRetryableQueuedContent(item: AgentInputQueuedMessage): boolean {
 }
 
 export interface AgentInputSendOpts {
+  readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   [ACCEPTED_ATTACHMENT_REPLAY]?: true;
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
   readonly [HOST_WAKE_ROUTE]?: HostWakeRoute;
@@ -265,6 +267,8 @@ export interface AgentInputSendOpts {
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
   sourceDevice?: AgentInputQueuedMessage['sourceDevice'];
+  voiceDictation?: true;
+  onVoiceDictationNoteApplied?: () => void;
   sourceOrigin?: AgentInputQueuedMessage['origin'];
   [FORWARDED_REQUEST_RECEIPT]?: AgentInputQueuedMessage['autoReviewUserText'];
   sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
@@ -283,6 +287,7 @@ export interface AgentInputSendOpts {
     sharedTaskAuthor?: AgentInputQueuedMessage['sharedTaskAuthor'];
     silentInput?: true;
     sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
+    voiceDictation?: true;
     clientId: string;
     content: string;
     agentFacingWireContent?: unknown;
@@ -1214,6 +1219,7 @@ export class AgentInputCoordinator {
   private readonly states = new Map<string, SessionInputState>();
   private readonly accountWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
   private readonly workerSubscriptionRetryUsed = new WeakSet<AgentInputQueuedMessage>();
+  private readonly voiceDictationNoteAppliedItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly remoteAccountFallbackUsed = new WeakSet<AgentInputQueuedMessage>();
   private readonly botRouteIdleWaits = new WeakMap<AgentInputQueuedMessage, () => boolean>();
   private readonly botCapabilityRefreshWaits = new WeakMap<AgentInputQueuedMessage, {
@@ -1472,7 +1478,15 @@ export class AgentInputCoordinator {
     return this.projectQueueInspection(state);
   }
 
-  getQueueBlockAfterResume(sessionId: string) {
+  getVisibleQueueBlock(sessionId: string) {
+    const state = this.states.get(sessionId);
+    const head = state?.pendingQueue[0];
+    if (!state || !head || state.queuePaused || state.queueInteractionLocks.length
+      || head.held || head.silent || head.botTaskCoordination || head.sharedTaskAuthor) return;
+    return visibleSessionQueueBlock(this.getQueueBlock(sessionId));
+  }
+
+  getQueueBlock(sessionId: string) {
     const state = this.states.get(sessionId);
     if (state?.recovery?.kind !== 'queue-head' || this.isDispatchBoundaryBusy(sessionId, state)) return;
     const head = state.pendingQueue[0];
@@ -2818,6 +2832,10 @@ export class AgentInputCoordinator {
         ...(item.fromMobileClient ? { fromMobileClient: true } : {}),
         ...(item.uiLanguage ? { uiLanguage: item.uiLanguage } : {}),
         ...(item.classicalStyle ? { classicalStyle: item.classicalStyle } : {}),
+        ...(item.voiceDictation === true ? {
+          voiceDictation: true as const,
+          onVoiceDictationNoteApplied: () => { this.voiceDictationNoteAppliedItems.add(item); },
+        } : {}),
         ...(item.sourceDevice ? { sourceDevice: item.sourceDevice } : {}),
         ...(!isHostGeneratedSteerItem(item) && item.sourcePlugin ? { sourcePlugin: item.sourcePlugin } : {}),
         ...(!isHostGeneratedSteerItem(item) && item.origin ? { sourceOrigin: item.origin } : {}),
@@ -6045,8 +6063,10 @@ export class AgentInputCoordinator {
       const sdkSessionId = await this.deps.getSdkSessionId(sessionId).catch(() => undefined);
       if (!this.isActiveTurnCurrent(sessionId, active)) return;
       const makerMessages = new Map<AgentInputQueuedMessage, AgentInputMakerMessage>();
+      const referenceContextsByItem = new Map<AgentInputQueuedMessage, AgentInputSessionReferenceContext[]>();
       for (const item of items) {
         const referenceContexts = await this.resolveReferenceContexts(item);
+        referenceContextsByItem.set(item, referenceContexts);
         if (!this.isActiveTurnCurrent(sessionId, active)) return;
         item.persistedContent = attachSessionReferenceMetadata(item.persistedContent, referenceContexts);
         const message = buildMakerUserMessage(item, referenceContexts, {
@@ -6094,10 +6114,11 @@ export class AgentInputCoordinator {
         && items.some(item => item.origin?.kind !== 'orca' || item.origin.senderSessionId !== headOrigin.senderSessionId)
         ? { ...head, origin: { ...headOrigin, senderSessionId: undefined } }
         : head;
-      const wireUserMessage = appendNoteToMakerUserMessage(
-        appendNoteToMakerUserMessage(combinedMessage, this.reconnectRecoveryNotes.get(head)),
-        this.describeQueueBehindDispatch(sessionId, noteHead),
-      );
+      const recoveryNote = this.reconnectRecoveryNotes.get(head);
+      const queueNote = this.describeQueueBehindDispatch(sessionId, noteHead);
+      const withQueueNotes = (message: AgentInputMakerMessage) => appendNoteToMakerUserMessage(
+        appendNoteToMakerUserMessage(message, recoveryNote), queueNote);
+      const wireUserMessage = withQueueNotes(combinedMessage);
       active.sendStarted = true;
       active.dispatchLifecycle = 'sending';
       const preVendorDispatchAt = Math.max(0, Date.now() - 1);
@@ -6118,6 +6139,7 @@ export class AgentInputCoordinator {
           ...(item.botTaskCoordination ? { botTaskCoordination: item.botTaskCoordination } : {}),
           ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
           ...(item.silent ? { silentInput: true as const } : {}),
+          ...(item.voiceDictation === true ? { voiceDictation: true as const } : {}),
           ...(item.sourcePlugin ? { sourcePlugin: item.sourcePlugin } : {}),
           clientId: item.clientId,
           content: item.persistedContent,
@@ -6212,6 +6234,14 @@ export class AgentInputCoordinator {
         }
       };
       const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
+        ...(items.length === 1 && head.agentReferences?.some(reference => reference.kind === 'bot') ? {
+          [QUEUED_MESSAGE_PROJECTION]: (hints) => {
+            const projected = buildMakerUserMessage(head, referenceContextsByItem.get(head), hints);
+            const agentFacingWireContent = this.restoredUnconfirmedBatch.has(head)
+              ? appendNoteToMakerUserMessage(projected, orcaDuplicateNotice(head)) : projected;
+            return { message: withQueueNotes(agentFacingWireContent), agentFacingWireContent };
+          },
+        } : {}),
         ...(this.acceptedHistoryReplays.has(head) ? { [ACCEPTED_ATTACHMENT_REPLAY]: true as const } : {}),
         ...(appMessageGuard || taskActionGuards.some(({ guard }) => guard) || orcaGuard ? { [MCP_APP_MESSAGE_GUARD]: async () => {
           try {
@@ -9535,6 +9565,9 @@ export class AgentInputCoordinator {
           agentMeta: {
             uuid: active.messageUuid,
             ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
+            ...(item.voiceDictation === true && this.voiceDictationNoteAppliedItems.has(item)
+              ? { voiceDictation: true }
+              : {}),
             ...(item.sourceDevice ? { sourceDevice: item.sourceDevice } : {}),
             ...(item.sourcePlugin ? { sourcePlugin: item.sourcePlugin } : {}),
             ...(item.autoReviewUserText !== undefined ? { autoReviewUserText: item.autoReviewUserText } : {}),

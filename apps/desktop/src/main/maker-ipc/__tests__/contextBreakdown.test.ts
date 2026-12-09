@@ -7,12 +7,23 @@ const h = vi.hoisted(() => ({
     query: vi.fn(),
   },
   dbReady: true,
+  dbSnapshot: null as unknown,
   isDeviceLink: false,
   trusted: vi.fn(),
+  owner: 'owner-a',
+  boundaryPending: false,
+  dataOwnerId: 'user-a' as string | null,
+}));
+
+vi.mock('../../appSessionState.js', () => ({
+  activeOwnerScopeKey: () => h.owner,
+  isAppSessionBoundaryPending: () => h.boundaryPending,
+  getActiveAppSession: () => ({ dataOwnerId: h.dataOwnerId }),
 }));
 
 vi.mock('../../localDb/client/current.js', () => ({
   tryGetDbClient: () => (h.dbReady ? h.mockDb : null),
+  getCurrentDbClientSnapshot: () => (h.dbReady ? h.dbSnapshot : null),
   isDbClientNotReadyError: (err: unknown) => err instanceof Error && err.message.includes('not ready'),
 }));
 
@@ -35,6 +46,10 @@ describe('contextBreakdown service & IPC', () => {
     h.handlers.clear();
     h.dbReady = true;
     h.isDeviceLink = false;
+    h.owner = 'owner-a';
+    h.boundaryPending = false;
+    h.dataOwnerId = 'user-a';
+    h.dbSnapshot = { client: h.mockDb, userId: 'user-a' };
     h.mockDb.queryOne.mockReset();
     h.mockDb.query.mockReset();
     h.trusted.mockReset();
@@ -96,6 +111,25 @@ describe('contextBreakdown service & IPC', () => {
     h.mockDb.queryOne.mockResolvedValueOnce(undefined);
     const resNotFound = await readSessionContextBreakdown('session-missing');
     expect(resNotFound).toBeNull();
+  });
+
+  it('withholds history previews when the account changes during the read', async () => {
+    const ipcMain = { handle: (channel: string, listener: (...args: unknown[]) => unknown) => { h.handlers.set(channel, listener); } };
+    registerContextBreakdownIpc(ipcMain);
+    const invoke = () => h.handlers.get(MAKER_INVOKE.GET_CONTEXT_BREAKDOWN)!({}, 'sess-1');
+    h.mockDb.queryOne.mockResolvedValue({ id: 'sess-1', clearedAt: null, contextTokens: 10, contextWindow: 100 });
+    h.mockDb.query.mockImplementation(async () => {
+      h.owner = 'owner-b';
+      return [{ id: 'msg-1', clientId: 'c-1', role: 'user', content: JSON.stringify({ text: 'private', images: [], files: [] }), toolUseId: null, createdAt: 1 }];
+    });
+    await expect(invoke()).resolves.toBeNull();
+    h.mockDb.query.mockClear();
+    h.boundaryPending = true;
+    await expect(invoke()).resolves.toBeNull();
+    h.boundaryPending = false;
+    h.dataOwnerId = 'user-b';
+    await expect(invoke()).resolves.toBeNull();
+    expect(h.mockDb.query).not.toHaveBeenCalled();
   });
 
   it('queries session and visible messages and computes breakdown', async () => {

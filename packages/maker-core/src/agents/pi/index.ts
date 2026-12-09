@@ -1,3 +1,4 @@
+import { commonObservedThinking } from '@cindy/maker-shared/agent-task';
 import { piToolMarkupProjection } from './tool-markup-projection.js';
 import { estimatePiContext, type PiPromptSource } from './context-estimate.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
@@ -188,6 +189,7 @@ import { resolveMcpToolTarget } from '../shared/mcp-tool-target.js';
 import { scanRemotePiSkills } from '../shared/remote-skill-scanner.js';
 import {
   assertReviewMessageContentPaths,
+  confineReadOnlyMessageContent,
   buildReviewReadGrants } from '../shared/review-read-scope.js';
 import { resolveAgentCredentialMode } from '../credential-mode.js';
 import { PI_RPC_OVERSIZED_FRAME_ERROR, PiRpcProcess, type PiRpcEvent } from './rpc-client.js';
@@ -413,23 +415,6 @@ class PiImageInputUnsupportedError extends Error {
   }
 }
 
-const PI_DIGEST_MAX_BODY_BYTES = 7000;
-
-function truncateToByteBudget(text: string, maxBytes: number): string {
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
-  const ellipsis = '\n…';
-  const budget = maxBytes - Buffer.byteLength(ellipsis, 'utf8');
-  let bytes = 0;
-  let out = '';
-  for (const ch of text) {
-    const chBytes = Buffer.byteLength(ch, 'utf8');
-    if (bytes + chBytes > budget) break;
-    bytes += chBytes;
-    out += ch;
-  }
-  return out + ellipsis;
-}
-
 function stableSessionPathSegment(sid: string | undefined): string {
   if (!sid) return randomBytes(8).toString('hex');
   return createHash('sha256').update(sid).digest('hex').slice(0, 12);
@@ -448,21 +433,6 @@ function derivePiSubagentRouteToken(parentToken: string, sourceProviderId: strin
   return createHmac('sha256', parentToken)
     .update(`cindy.pi.subagent-route\0${sourceProviderId}`)
     .digest('base64url');
-}
-
-function slugifyForMemory(input: string, maxLen: number): string {
-  const raw = input.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  let start = 0;
-  let end = raw.length;
-  while (start < end && raw.charCodeAt(start) === 45) start += 1;
-  while (end > start && raw.charCodeAt(end - 1) === 45) end -= 1;
-  const s = raw.slice(start, end);
-  return (s || 'anon').slice(0, maxLen);
-}
-
-function oneLineDescription(text: string, maxLen: number): string {
-  const line = text.replace(/\s+/g, ' ').trim();
-  return line.length > maxLen ? line.slice(0, maxLen - 1) + '…' : line;
 }
 
 function normalizeWindowsProxyEnv(env: NodeJS.ProcessEnv): void {
@@ -2377,11 +2347,10 @@ export class PiAgent extends BaseAgent {
     const sessionMemoryEnabled = !reviewMode
       && (opts.makerMemoryEnabled ?? this.deps.runtimeConfig.makerMemoryEnabled ?? false) === true
       && (botMemoryScope || (this.memoryOverride ?? true));
-    const compactionMemoryEnabled = sessionMemoryEnabled && !!this.deps.makerMemory && !opts.deviceHosted;
     const makerMemoryPromptEnabled =
       sessionMemoryEnabled &&
       (opts.makerMemoryIndexSnapshot !== undefined || (!!this.deps.makerMemory && !opts.deviceHosted));
-    const memoryScopeKey = (compactionMemoryEnabled || makerMemoryPromptEnabled)
+    const memoryScopeKey = makerMemoryPromptEnabled
       ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
       : (opts.makerMemoryScopeKey ?? opts.workingDir);
     const remote = Boolean(opts.remoteHostId);
@@ -3297,34 +3266,6 @@ export class PiAgent extends BaseAgent {
         });
       }
     }
-    const digestSlugBase = slugifyForMemory(opts.sessionId ?? `pi-${process.pid}`, 24);
-    let digestSeq = 0;
-    const writeCompactionDigest = async (summary: string, reason: string): Promise<void> => {
-      const manager = this.deps.makerMemory;
-      if (!compactionMemoryEnabled || !manager) return;
-      const body = truncateToByteBudget(summary, PI_DIGEST_MAX_BODY_BYTES);
-      const seq = ++digestSeq;
-      const slug = slugifyForMemory(`${digestSlugBase}-${Date.now()}-${seq}`, 64);
-      try {
-        await manager.write(memoryScopeKey, {
-          type: 'digest',
-          name: slug,
-          title: `PI compaction digest (${oneLineDescription(reason, 40)})`,
-          description: oneLineDescription(summary, 180),
-          body,
-          mode: 'create',
-        });
-        this.deps.logger.debug('pi compaction digest saved to memory', {
-          slug,
-          reason,
-        });
-      } catch (err) {
-        this.deps.logger.warn('pi compaction digest write failed (non-fatal)', {
-          message: err instanceof Error ? err.message : String(err),
-        });
-      }
-    };
-
     const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
     const ghostRosterPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
       ? ''
@@ -4034,6 +3975,7 @@ export class PiAgent extends BaseAgent {
           task.status,
           task.output,
           task.outputTruncated,
+          task.observedThinking,
           task.error,
           task.pendingApproval?.id,
         ]),
@@ -4080,6 +4022,7 @@ export class PiAgent extends BaseAgent {
             ? { returnedResultTruncated: true }
             : {}),
           ...(onlyModel ? { model: onlyModel } : taskModels.size > 1 ? { model: null } : {}),
+          observedThinking: commonObservedThinking(status.tasks),
           ...(onlyThinking ? { reasoningEffort: onlyThinking } : {}),
           usage: {
             ...(typeof status.totalTokens === 'number' ? { totalTokens: status.totalTokens } : {}),
@@ -5343,13 +5286,6 @@ export class PiAgent extends BaseAgent {
               },
             }));
             return;
-          }
-          if (event.type === 'compaction_end' && compactionMemoryEnabled) {
-            const summary = (event.result as { summary?: unknown } | null)?.summary;
-            if (typeof summary === 'string' && summary.trim().length > 0) {
-              const reason = typeof event.reason === 'string' ? event.reason : 'auto';
-              void writeCompactionDigest(summary.trim(), reason);
-            }
           }
           if (event.type === 'agent_settled' || (event.type === 'auto_retry_end' && event.success !== true)) {
             clearActiveTurnPermissionPolicy('turn_terminal', {
@@ -7009,6 +6945,11 @@ export class PiAgent extends BaseAgent {
           rejectIfCancelled(sendOpts, 'send');
           if (reviewMode) {
             await assertReviewMessageContentPaths(message.content, opts.workingDir, reviewReadGrants);
+          } else if (readOnlyTools) {
+            message = {
+              ...message,
+              content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
+            };
           }
           let { text, images } = await buildPiPrompt(message, { remote });
           const pinnedSkill = sendOpts?.[PINNED_SKILL_INVOCATION];
@@ -7318,6 +7259,11 @@ export class PiAgent extends BaseAgent {
         }
         if (reviewMode) {
           await assertReviewMessageContentPaths(message.content, opts.workingDir, reviewReadGrants);
+        } else if (readOnlyTools) {
+          message = {
+            ...message,
+            content: await confineReadOnlyMessageContent(message.content, opts.workingDir, reviewReadGrants),
+          };
         }
         let { text, images } = await buildPiPrompt(message, { remote });
         rejectIfCancelled(sendOpts, 'steer');

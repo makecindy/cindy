@@ -163,6 +163,8 @@ it('runs plugin.assertCurrent once per assertViewAuthorized for bindPluginSessio
       trust: 'unverified',
       installationSource: { kind: 'unknown' },
       domains: [],
+      assetPage: () => undefined,
+      browserFeatures: () => undefined,
       assertCurrent: assertPlugin,
       createTransport: () => { throw new Error('unused'); },
     },
