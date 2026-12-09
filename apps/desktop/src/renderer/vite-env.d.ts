@@ -5924,7 +5924,7 @@ interface ElectronAPI {
       ) => Promise<import('../shared/botCreation').BotCreationDraft>;
       generateAvatar: (token: string) => Promise<{ avatarImageBase64: string }>;
       chooseAvatarSource: () => Promise<{ canceled: boolean; previewDataUrl?: string }>;
-      chooseAvatar: (body: { botId: string; avatarImageBase64?: string }) => Promise<{
+      chooseAvatar: (body: { botId: string; avatarImageBase64?: string; expectedAvatar?: string }) => Promise<{
         canceled: boolean;
         profile?: unknown;
       }>;

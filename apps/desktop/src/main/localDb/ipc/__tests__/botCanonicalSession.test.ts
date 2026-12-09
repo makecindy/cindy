@@ -2334,6 +2334,49 @@ describe('Bot canonical Session lifecycle', () => {
       .toEqual([{ ref_id: 'bot-1', ref_kind: 'bot-avatar' }]);
   });
 
+  it('rejects a chosen avatar when expectedAvatar no longer matches the stored avatar', async () => {
+    h.showOpenDialog.mockClear();
+    const storedAvatar = `cindy-media://blobs/${'0f3c2a9b'.repeat(8)}.png`;
+    h.sqlite!.prepare("UPDATE bot_profiles SET avatar = ? WHERE id = 'bot-1'").run(storedAvatar);
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    expect(before.avatar).toBe(storedAvatar);
+    const bytes = readFileSync(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png'));
+    await expect(invoke('local-db:bots:choose-avatar', {
+      botId: 'bot-1',
+      avatarImageBase64: bytes.toString('base64'),
+      expectedAvatar: `cindy-media://blobs/${'ab'.repeat(32)}.png`,
+    })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+    expect(h.showOpenDialog).not.toHaveBeenCalled();
+  });
+
+  it('writes a chosen avatar when expectedAvatar matches the stored avatar', async () => {
+    const storedAvatar = `cindy-media://blobs/${'0f3c2a9b'.repeat(8)}.png`;
+    h.sqlite!.prepare("UPDATE bot_profiles SET avatar = ? WHERE id = 'bot-1'").run(storedAvatar);
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    expect(before.avatar).toBe(storedAvatar);
+    const bytes = readFileSync(resolve(__dirname, '../../../../renderer/assets/bot-presets/cindy.png'));
+    const result = await invoke('local-db:bots:choose-avatar', {
+      botId: 'bot-1',
+      avatarImageBase64: bytes.toString('base64'),
+      expectedAvatar: before.avatar,
+    });
+    expect(result.canceled).toBe(false);
+    expect(result.profile.avatar).not.toBe(storedAvatar);
+    expect(readFileSync(resolveSafe(result.profile.avatar).absPath)).toEqual(bytes);
+  });
+
+  it('rejects a non-string expectedAvatar before reading or writing avatar bytes', async () => {
+    h.showOpenDialog.mockClear();
+    const before = await invoke('local-db:bots:get', 'bot-1');
+    await expect(invoke('local-db:bots:choose-avatar', {
+      botId: 'bot-1',
+      expectedAvatar: 42,
+    })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+    expect(h.showOpenDialog).not.toHaveBeenCalled();
+  });
+
   it.each(['not base64', Buffer.from('not an image').toString('base64'), ''])('rejects invalid avatar bytes %j without a native dialog or profile change', async avatarImageBase64 => {
     h.showOpenDialog.mockClear();
     const before = await invoke('local-db:bots:get', 'bot-1');

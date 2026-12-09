@@ -13,7 +13,7 @@ const attempted = new Set<string>();
 export interface CompanionPortraitMigrationDeps {
   identify(artwork: string): Promise<PortraitMatch | null>;
   render(index: number): Promise<string>;
-  save(botId: string, imageBase64: string): Promise<unknown>;
+  save(botId: string, imageBase64: string, expectedAvatar: string): Promise<unknown>;
   readAvatar(botId: string): string | null;
 }
 
@@ -42,8 +42,13 @@ export async function migrateLegacyCompanionPortrait(
     log.warn('legacy portrait migration abandoned: avatar changed', { botId: bot.id });
     return false;
   }
-  await deps.save(bot.id, portrait.slice(portrait.indexOf(',') + 1));
-  return true;
+  try {
+    await deps.save(bot.id, portrait.slice(portrait.indexOf(',') + 1), bot.avatar);
+    return true;
+  } catch (error) {
+    log.warn('legacy portrait migration abandoned: write rejected', { botId: bot.id, error: String(error) });
+    return false;
+  }
 }
 
 function attemptKey(bot: Pick<BotProfile, 'id' | 'avatar'>): string {

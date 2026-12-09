@@ -1073,6 +1073,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     const body =
       raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
     const botId = readText(body.botId, 'botId', 128, true);
+    const expectedAvatar = body.expectedAvatar === undefined ? undefined : readBotAvatar(body.expectedAvatar, true);
     const ownerBoundary = captureBotOperationOwner();
     const client = getDbClient();
     const db = client.drizzle;
@@ -1108,7 +1109,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     }
     ownerBoundary.assertCurrent();
 
-    return { canceled: false, profile: await setBotProfileAvatar(botId, image) };
+    return { canceled: false, profile: await setBotProfileAvatar(botId, image, undefined, expectedAvatar) };
   });
 
   ipcMain.handle('local-db:bots:search-history', async (event, raw: unknown) => {

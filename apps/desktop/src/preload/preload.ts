@@ -6465,7 +6465,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       get: (botId: string): Promise<unknown> => ipcRenderer.invoke('local-db:bots:get', botId),
       chooseAvatarSource: (): Promise<{ canceled: boolean; previewDataUrl?: string }> =>
         ipcRenderer.invoke('local-db:bots:choose-avatar-source'),
-      chooseAvatar: (body: { botId: string; avatarImageBase64?: string }): Promise<unknown> =>
+      chooseAvatar: (body: { botId: string; avatarImageBase64?: string; expectedAvatar?: string }): Promise<unknown> =>
         ipcRenderer.invoke('local-db:bots:choose-avatar', body),
       searchHistory: (body: unknown): Promise<unknown> =>
         ipcRenderer.invoke('local-db:bots:search-history', body),

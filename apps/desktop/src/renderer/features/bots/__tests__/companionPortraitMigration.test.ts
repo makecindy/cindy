@@ -29,7 +29,7 @@ vi.mock('@/lib/logger', () => ({ createLogger: () => h.log }));
 vi.mock('../botStore', () => ({
   useBotProfiles: () => h.profiles,
   getBotProfiles: () => h.profiles,
-  chooseBotAvatar: (botId: string, imageBase64: string) => h.save(botId, imageBase64),
+  chooseBotAvatar: (botId: string, imageBase64: string, expectedAvatar: string) => h.save(botId, imageBase64, expectedAvatar),
 }));
 vi.mock('../animated-avatar/companionPortraitIdentity', () => ({
   identifyCompanionPortrait: (artwork: string) => h.identify(artwork),
@@ -48,7 +48,7 @@ function deps(match: PortraitMatch | null, avatar: string = MANAGED) {
   return {
     identify: vi.fn<(artwork: string) => Promise<PortraitMatch | null>>(async () => match),
     render: vi.fn<(index: number) => Promise<string>>(async (index) => `data:image/png;base64,portrait-${index}`),
-    save: vi.fn<(botId: string, imageBase64: string) => Promise<unknown>>(async () => undefined),
+    save: vi.fn<(botId: string, imageBase64: string, expectedAvatar: string) => Promise<unknown>>(async () => undefined),
     readAvatar: vi.fn<(botId: string) => string | null>(() => avatar),
   };
 }
@@ -80,7 +80,18 @@ describe('migrateLegacyCompanionPortrait', () => {
     await expect(migrateLegacyCompanionPortrait({ id: 'bot-1', avatar: MANAGED }, mocks)).resolves.toBe(true);
     expect(mocks.identify).toHaveBeenCalledWith(MANAGED);
     expect(mocks.render).toHaveBeenCalledWith(3);
-    expect(mocks.save).toHaveBeenCalledWith('bot-1', 'portrait-3');
+    expect(mocks.save).toHaveBeenCalledWith('bot-1', 'portrait-3', MANAGED);
+  });
+
+  it('returns false when the avatar fence rejects the write', async () => {
+    const mocks = deps(legacyMatch);
+    mocks.save.mockRejectedValueOnce(Object.assign(new Error('Buddy avatar changed during update'), { code: 'PRECONDITION_FAILED' }));
+    await expect(migrateLegacyCompanionPortrait({ id: 'bot-1', avatar: MANAGED }, mocks)).resolves.toBe(false);
+    expect(mocks.save).toHaveBeenCalledWith('bot-1', 'portrait-3', MANAGED);
+    expect(h.log.warn).toHaveBeenCalledWith('legacy portrait migration abandoned: write rejected', {
+      botId: 'bot-1',
+      error: 'Error: Buddy avatar changed during update',
+    });
   });
 
   it('leaves animated artwork, unknown images, emoji and presets untouched', async () => {
@@ -154,6 +165,20 @@ describe('useCompanionPortraitMigration', () => {
     expect(h.save).toHaveBeenCalledTimes(1);
   });
 
+  it('does not retry a profile whose write was rejected by the avatar fence', async () => {
+    h.profiles = [{ id: 'bot-1', name: 'One', avatar: MANAGED }];
+    h.identify.mockResolvedValue(legacyMatch);
+    h.render.mockResolvedValue('data:image/png;base64,portrait-3');
+    h.save.mockRejectedValue(Object.assign(new Error('Buddy avatar changed during update'), { code: 'PRECONDITION_FAILED' }));
+    const view = renderHook(() => useCompanionPortraitMigration());
+    await waitFor(() => expect(h.save).toHaveBeenCalledTimes(1));
+    h.profiles = [...h.profiles];
+    view.rerender();
+    await Promise.resolve();
+    expect(h.identify).toHaveBeenCalledTimes(1);
+    expect(h.save).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps migrating other profiles when one profile fails', async () => {
     h.profiles = [
       { id: 'bot-1', name: 'One', avatar: MANAGED },
@@ -167,7 +192,7 @@ describe('useCompanionPortraitMigration', () => {
     h.save.mockResolvedValue(null);
     renderHook(() => useCompanionPortraitMigration());
     await waitFor(() => expect(h.save).toHaveBeenCalledTimes(1));
-    expect(h.save).toHaveBeenCalledWith('bot-2', 'portrait-5');
+    expect(h.save).toHaveBeenCalledWith('bot-2', 'portrait-5', OTHER_MANAGED);
     expect(h.identify).toHaveBeenCalledTimes(2);
     expect(h.render).toHaveBeenCalledTimes(1);
     expect(h.log.warn).toHaveBeenCalledWith('legacy portrait migration failed', { botId: 'bot-1', error: 'Error: scan failed' });

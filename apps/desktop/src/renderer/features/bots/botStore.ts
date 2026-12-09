@@ -765,11 +765,15 @@ export async function ensureBotProfilesLoaded(refresh = false): Promise<BotProfi
   return getBotProfiles();
 }
 
-export async function chooseBotAvatar(botId: string, avatarImageBase64?: string): Promise<BotProfile | null> {
+export async function chooseBotAvatar(botId: string, avatarImageBase64?: string, expectedAvatar?: string): Promise<BotProfile | null> {
   const api = botsApi();
   if (!api) throw new Error('Bot storage is not ready');
   const owner = getDataOwnerGeneration();
-  const result = await api.chooseAvatar({ botId, ...(avatarImageBase64 !== undefined ? { avatarImageBase64 } : {}) });
+  const result = await api.chooseAvatar({
+    botId,
+    ...(avatarImageBase64 !== undefined ? { avatarImageBase64 } : {}),
+    ...(expectedAvatar !== undefined ? { expectedAvatar } : {}),
+  });
   assertCurrentOwner(owner);
   if (result.canceled) return null;
   const next = normalizeDbProfile(result.profile);
