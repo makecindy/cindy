@@ -19,7 +19,6 @@ export type InspectedCindyFile = { type: 'plugin' } | {
   prefix: string;
 };
 
-/** Bounded decompression: do not allocate the complete output before checking. */
 export async function readCindyZipEntry(entry: JSZip.JSZipObject, maxBytes: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
@@ -53,8 +52,6 @@ function topFolderPrefix(names: string[]): string {
 }
 
 export async function inspectCindyFile(filePath: string): Promise<InspectedCindyFile> {
-  // The source is explicitly selected/opened by the user and may be a symlink,
-  // as in the existing plugin importer. Read through one stable bounded handle.
   const source = await fs.realpath(filePath);
   const bytes = await readBoundedFileFollowLinks(source, PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES);
   if (!bytes) throw new CindyFileError('invalid');
@@ -64,8 +61,6 @@ export async function inspectCindyFile(filePath: string): Promise<InspectedCindy
   const entries = Object.values(zip.files).filter(entry => !entry.name.startsWith('__MACOSX/'));
   const prefix = topFolderPrefix(entries.map(entry => entry.name));
 
-  // ghost.json was the complete legacy contract. Do not reserve new filenames
-  // inside those packages or change their validation/approval/update behavior.
   if (zip.file(`${prefix}ghost.json`)) return { type: 'plugin' };
 
   if (!entries.length || entries.length > PLUGIN_MEMBER_UPLOAD_MAX_ZIP_ENTRIES) throw new CindyFileError('invalid');

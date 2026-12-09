@@ -37,7 +37,7 @@ it('downloads the catalog file directly without a repository lookup or automatic
     file: 'part-00001-of-00002.gguf',
   });
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'unknown' } });
-  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'settings.providers.local.downloadAdd' })).toBeNull();
   fireEvent.change(screen.getByRole('textbox'), { target: { value: '别名' } });
   expect(screen.getByRole('button', { name: 'settings.providers.local.downloadAdd' })).toBeTruthy();
 });

@@ -12,8 +12,6 @@ vi.mock('../pi-manager-client.js', () => ({ piManagerEnsure: vi.fn(), piManagerK
 
 const execFileAsync = promisify(execFile);
 
-// SSH execution targets POSIX hosts. Exercise the real generated shell/stat
-// command locally with a synthetic remote HOME, without opening an SSH account.
 // symlink-platform-skip: Windows cannot enforce POSIX directory search permissions or run the target host's native bash/stat filesystem semantics.
 describe.skipIf(process.platform === 'win32')('remote Pi context filesystem errors (real shell)', () => {
   let root: string;
@@ -93,8 +91,6 @@ describe.skipIf(process.platform === 'win32')('remote Pi context filesystem erro
     await fs.writeFile(path.join(denied, 'AGENTS.md'), 'must not disappear');
     await fs.symlink(path.join(denied, 'AGENTS.md'), path.join(root, 'AGENTS.md'));
     await fs.chmod(denied, 0);
-    // Root/ACL-capable environments may bypass mode bits; unit tests still
-    // verify errno propagation independently of the runner's identity.
     if (await fs.stat(path.join(denied, 'AGENTS.md')).then(() => true, () => false)) ctx.skip();
     await expect(readPiGlobalContext('$HOME/denied', ops)).rejects.toThrow('EACCES');
     await expect(readPiGlobalContext('$HOME', ops)).rejects.toThrow('EACCES');

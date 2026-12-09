@@ -1,18 +1,9 @@
-/**
- * 手机端跨 Agent 切换的纯契约适配：只接收 desktop main 的公开 pending intent，
- * 不在控制端持久化第二份真相。
- */
 import type { MobileAgentCapabilities } from './agentCapabilities';
 import { normalizePluginEngineSwitchIntent } from './pluginEngines';
 import type { RemoteSession, RemoteSessionAgentSwitchIntent } from './types';
 
 export type MobileSessionAgentKind = 'claude-code' | 'codex' | 'pi';
 
-/**
- * desktop 意图投影拆成两个会话字段：切到内置引擎的进 agentSwitchIntent(既有展示与切换链路不变)，
- * 切到插件引擎的进 pluginEngineSwitchIntent(targetAgentKind = 'acp' 且带 acp-plugin: 标识)。
- * 两者互斥；非法值两边都按「无意图」。
- */
 export function sessionAgentSwitchIntentPatch(
   value: unknown,
 ): {
@@ -25,7 +16,6 @@ export function sessionAgentSwitchIntentPatch(
   };
 }
 
-/** 将不可信 device-link payload 收窄为公开 intent；非法值按“无意图”处理。 */
 export function normalizeSessionAgentSwitchIntent(
   value: unknown,
 ): RemoteSessionAgentSwitchIntent | null {
@@ -37,14 +27,9 @@ export function normalizeSessionAgentSwitchIntent(
     && item.targetAgentKind !== 'pi'
   ) return null;
   if (typeof item.model !== 'string' || item.model.length === 0) return null;
-  // providerId 缺失(undefined)按 null 处理,与桌面 projectPendingAgentSwitchIntent 的
-  // `providerId ?? null` 语义对齐——只有出现非 string / 非 null / 非 undefined 的脏值才判非法,
-  // 避免协议演进或旧 host 漏发该字段时把合法 pending intent 静默丢弃。
   if (item.providerId != null && typeof item.providerId !== 'string') return null;
   if (item.effort !== undefined && typeof item.effort !== 'string') return null;
   if (item.fastMode !== undefined && (typeof item.fastMode !== 'boolean' && item.fastMode !== 'ultrafast')) return null;
-  // 远程 Agent:只在这笔切换同时换 Agent 所在电脑时出现(null = 改回被控电脑本机)。
-  // 缺省 = 位置不变;非空 string / null 之外的脏值与其它字段同口径判非法。
   if (
     item.agentDeviceId !== undefined
     && item.agentDeviceId !== null
@@ -52,6 +37,8 @@ export function normalizeSessionAgentSwitchIntent(
   ) return null;
   return {
     targetAgentKind: item.targetAgentKind,
+    ...(item.preparation === 'preparing' || item.preparation === 'failed' ? { preparation: item.preparation } : {}),
+    ...(typeof item.preparationError === 'string' ? { preparationError: item.preparationError.slice(0, 4000) } : {}),
     model: item.model,
     providerId: typeof item.providerId === 'string' ? item.providerId : null,
     ...(typeof item.effort === 'string' && item.effort.length > 0
@@ -64,14 +51,12 @@ export function normalizeSessionAgentSwitchIntent(
   };
 }
 
-/** DB 会话行的 cc/codex 映射到 maker agent kind。 */
 export function sessionAgentKind(session: Pick<RemoteSession, 'agentKind'>): MobileSessionAgentKind {
   return session.agentKind === 'codex' || session.agentKind === 'pi'
     ? session.agentKind
     : 'claude-code';
 }
 
-/** 手机是否应展示 Agent 分段；远程 SSH 仍由被控端能力限制。 */
 export function supportsMobileSessionAgentSwitch(
   session: Pick<RemoteSession, 'remoteHostId' | 'orcaRole'>,
   capabilities: MobileAgentCapabilities | null,
@@ -84,10 +69,6 @@ export function mobileAgentLabel(agentKind: MobileSessionAgentKind): string {
   return agentKind === 'codex' ? 'Codex' : agentKind === 'pi' ? 'Pi' : 'Claude Code';
 }
 
-/**
- * 边界行等不可信数据里的引擎名。'acp' = 插件引擎：用切换时记下的引擎名(fromEngineName /
- * toEngineName)，缺名称时用调用方本地化的通用名称(「插件引擎」)。
- */
 export function mobileAgentLabelFromUnknown(
   agentKind: unknown,
   engineName?: unknown,
@@ -103,24 +84,18 @@ export function mobileAgentVendor(agentKind: MobileSessionAgentKind): 'cc' | 'co
   return agentKind === 'claude-code' ? 'cc' : agentKind;
 }
 
-/** 任务的 Agent 是否在同账号另一台电脑上运行(desktop sessions.agent_device_id 非空)。 */
 export function sessionAgentRunsOnOtherComputer(
   session: Pick<RemoteSession, 'agentDeviceId'> | null | undefined,
 ): boolean {
   return typeof session?.agentDeviceId === 'string' && session.agentDeviceId.length > 0;
 }
 
-/** pending intent 是否同时改 Agent 所在电脑(带 agentDeviceId 键,null = 改回被控电脑)。 */
 export function intentChangesAgentLocation(
   intent: RemoteSessionAgentSwitchIntent | null | undefined,
 ): boolean {
   return !!intent && intent.agentDeviceId !== undefined;
 }
 
-/**
- * 下一条消息时 Agent 所在的电脑(与桌面 effectiveAgentDeviceId 同口径):pending intent 带
- * 位置就用它,否则用任务当前的位置。null = 被控电脑本机。
- */
 export function effectiveAgentDeviceId(
   session: Pick<RemoteSession, 'agentDeviceId'> | null | undefined,
   intent: RemoteSessionAgentSwitchIntent | null | undefined,
@@ -129,10 +104,6 @@ export function effectiveAgentDeviceId(
   return sessionAgentRunsOnOtherComputer(session) ? session!.agentDeviceId! : null;
 }
 
-/**
- * 选回任务当前的运行位置时不带位置，覆盖挂着的搬迁意图。
- * 固定位置的任务只接受当前电脑的目录。null 位置值指被控电脑。
- */
 export function resolveAgentLocationPick(input: {
   movable: boolean;
   session: Pick<RemoteSession, 'agentDeviceId'> | null | undefined;
@@ -143,7 +114,6 @@ export function resolveAgentLocationPick(input: {
   return input.movable ? { agentDeviceId: input.catalogDeviceId } : null;
 }
 
-/** agent_switch 边界行里 Agent 换电脑后的目标位置;缺 toAgentDeviceId 键 = 没换电脑。 */
 export type AgentSwitchLocationTarget =
   | { kind: 'named'; name: string }
   | { kind: 'thisComputer' }
@@ -156,4 +126,62 @@ export function readAgentSwitchLocationTarget(
   const name = typeof data.toAgentDeviceName === 'string' ? data.toAgentDeviceName.trim() : '';
   if (name) return { kind: 'named', name };
   return data.toAgentDeviceId === null ? { kind: 'thisComputer' } : { kind: 'otherComputer' };
+}
+
+export interface ComposerModelPillCopyInput {
+  preparation?: 'preparing' | 'failed';
+  pluginEngine?: {
+    engineName: string;
+    sourceName: string;
+    modelSummary: string;
+    isDefaultModel: boolean;
+    pending: boolean;
+  } | null;
+  builtinModelSummary: string;
+  builtinSwitch?: {
+    targetAgentKind: MobileSessionAgentKind;
+    switchesAgent: boolean;
+  } | null;
+  nextAgentDeviceName?: string | null;
+  labels: {
+    preparation(state: 'preparing' | 'failed'): string;
+    nextAgentSwitch(agent: string, model: string): string;
+    nextModelSelection(model: string): string;
+  };
+}
+
+export interface ComposerModelPillCopy {
+  label: string;
+  accessibilityDetails: string;
+}
+
+export function resolveComposerModelPillCopy(input: ComposerModelPillCopyInput): ComposerModelPillCopy {
+  const preparationLabel = input.preparation === 'preparing' || input.preparation === 'failed'
+    ? input.labels.preparation(input.preparation)
+    : '';
+  let targetLabel: string;
+  let accessibilitySummary: string;
+  if (input.pluginEngine) {
+    const { engineName, sourceName, modelSummary, isDefaultModel, pending } = input.pluginEngine;
+    targetLabel = isDefaultModel
+      ? [engineName, modelSummary].filter(Boolean).join(' · ')
+      : modelSummary;
+    accessibilitySummary = pending
+      ? input.labels.nextAgentSwitch(sourceName, modelSummary)
+      : [engineName, modelSummary].filter(Boolean).join(' · ');
+  } else {
+    targetLabel = input.builtinModelSummary;
+    accessibilitySummary = input.builtinModelSummary && input.builtinSwitch
+      ? (input.builtinSwitch.switchesAgent
+          ? input.labels.nextAgentSwitch(mobileAgentLabel(input.builtinSwitch.targetAgentKind), input.builtinModelSummary)
+          : input.labels.nextModelSelection(input.builtinModelSummary))
+      : input.builtinModelSummary;
+  }
+  const accessibilityTarget = input.nextAgentDeviceName
+    ? [accessibilitySummary, input.nextAgentDeviceName].filter(Boolean).join(', ')
+    : accessibilitySummary;
+  return {
+    label: [preparationLabel, targetLabel].filter(Boolean).join(' · '),
+    accessibilityDetails: [preparationLabel, accessibilityTarget].filter(Boolean).join(' · '),
+  };
 }

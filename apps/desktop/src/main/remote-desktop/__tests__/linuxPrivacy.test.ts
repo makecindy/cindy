@@ -1,12 +1,13 @@
 import { afterEach, expect, it, vi } from 'vitest';
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
-import { LinuxPrivacyScreen } from '../linuxPrivacy';
+import { AWAY_GUARD_RETRY_MS } from '../awayGuard';
+import { LinuxAwayCoverController, LinuxPrivacyScreen } from '../linuxPrivacy';
 const owners: LinuxPrivacyScreen[] = [];
 afterEach(() => {
   owners.splice(0).forEach((owner) => owner.stop());
   vi.useRealTimers();
 });
-function fixture() {
+function fixture(failed?: () => Promise<void>) {
   let state = 'active';
   const resume = vi.fn(async () => {});
   const pause = vi.fn(async () => resume);
@@ -19,7 +20,7 @@ function fixture() {
     return state;
   });
   const awake = vi.fn();
-  const owner = new LinuxPrivacyScreen(stop, pause, { prepare, call, labels: () => [] }, awake);
+  const owner = new LinuxPrivacyScreen(stop, pause, { prepare, call, labels: () => [] }, awake, failed);
   owners.push(owner);
   return {
     owner,
@@ -76,6 +77,24 @@ it('ends only this desktop when native privacy disappears', async () => {
   expect(h.stop).toHaveBeenCalledOnce();
   expect(h.owner.active).toBe(false);
   expect(vi.getTimerCount()).toBe(0);
+});
+it('ends through the failure path, not the local exit, when native privacy disappears', async () => {
+  vi.useFakeTimers();
+  const failed = vi.fn(async () => {});
+  const h = fixture(failed);
+  await h.owner.set(true, () => true);
+  h.state('off');
+  await vi.advanceTimersByTimeAsync(250);
+  expect(failed).toHaveBeenCalledOnce();
+  expect(h.stop).not.toHaveBeenCalled();
+  expect(h.owner.active).toBe(false);
+  h.state('active');
+  await h.owner.set(true, () => true);
+  h.state('disconnect');
+  await vi.advanceTimersByTimeAsync(250);
+  expect(h.stop).toHaveBeenCalledOnce();
+  expect(failed).toHaveBeenCalledOnce();
+  expect(h.owner.active).toBe(false);
 });
 it('stopping during a local input pause cannot reopen the dialog', async () => {
   vi.useFakeTimers();
@@ -188,10 +207,6 @@ it('a late input resume cannot clear the replacement owner resume callback', asy
   expect(nextResume).toHaveBeenCalledOnce();
 });
 
-// Remote exit must adopt the compositor cover without a stop/start gap (2026-11-11).
-// Existing lease tests did not cover persistence or native lock acknowledgement.
-// Unit: fake compositor statuses and timers; no physical input or OS changes.
-// Standalone vitest duration: 1.31 s on 2026-11-11.
 it('retains the cover after lease cleanup and remote toggles until native lock confirmation', async () => {
   vi.useFakeTimers();
   const h = fixture();
@@ -233,4 +248,69 @@ it('requests native locking on shutdown and reports unsupported adoption for fal
   old.owner.stopSession();
   expect(old.owner.active).toBe(false);
   expect(old.awake).not.toHaveBeenCalledWith(true);
+});
+
+it('releases display-awake when Hyprland is locked, idle is unreadable, or cover/prepare fails with backoff', async () => {
+  let now = 0;
+  let enabled = true;
+  let unlocked = true;
+  let idle: number | null = 1_000;
+  let awake = false;
+  const prepare = vi.fn(async () => {});
+  const cover = vi.fn(async () => {});
+  const onError = vi.fn();
+  const controller = new LinuxAwayCoverController({
+    enabled: () => enabled,
+    coverActive: () => false,
+    remoteSessionActive: () => false,
+    isUnlocked: async () => unlocked,
+    prepare,
+    readIdleMs: async () => idle,
+    awayAfterMs: () => 60_000,
+    cover,
+    keepAwake: (next) => {
+      awake = next;
+    },
+    now: () => now,
+    onError,
+  });
+
+  prepare.mockRejectedValueOnce(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+  await controller.tick();
+  expect(awake).toBe(false);
+  expect(onError).toHaveBeenCalledTimes(1);
+  now += AWAY_GUARD_RETRY_MS - 1;
+  await controller.tick();
+  expect(prepare).toHaveBeenCalledTimes(1);
+  expect(awake).toBe(false);
+
+  now += 1;
+  await controller.tick();
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(awake).toBe(true);
+  expect(cover).not.toHaveBeenCalled();
+
+  idle = null;
+  await controller.tick();
+  expect(awake).toBe(false);
+
+  idle = 5_000;
+  unlocked = false;
+  await controller.tick();
+  expect(awake).toBe(false);
+
+  unlocked = true;
+  idle = 60_000;
+  cover.mockRejectedValueOnce(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+  await controller.tick();
+  expect(awake).toBe(false);
+  expect(onError).toHaveBeenCalledTimes(2);
+  now += AWAY_GUARD_RETRY_MS;
+  await controller.tick();
+  expect(awake).toBe(true);
+  expect(cover).toHaveBeenCalledTimes(2);
+
+  enabled = false;
+  await controller.tick();
+  expect(awake).toBe(false);
 });

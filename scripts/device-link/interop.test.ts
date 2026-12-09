@@ -1,4 +1,6 @@
 import { encodeInvokeResultTransfer } from '../../packages/device-link/src/invokeTransfer';
+import { PROVIDER_GROUP_CHANGED_CHANNEL } from '../../packages/device-link/src/providerGroup';
+import { ORCA_WORKER_PERMISSION_PREFERENCE } from '../../packages/device-link/src/orcaWorkerRoles';
 import { createHash } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
@@ -13,6 +15,11 @@ import { expect, it, vi } from "vitest";
 import { nodeRelayAuthCrypto } from "../../packages/device-link/src/nodeRelayCrypto";
 import { RelayFrameAuthenticator } from "../../packages/device-link/src/selfHostedRelayAuth";
 import { PLUGIN_SYNC_CHANNEL } from "../../packages/device-link/src/pluginSyncProtocol";
+import { SSH_ACCESS_ANNOUNCE_CHANNEL, SSH_ACCESS_CHANNEL, SSH_ACCESS_EXAMPLES, parseSshAccessStatus } from "../../packages/device-link/src/sshAccess";
+import {
+  COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_TARGETS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL,
+  COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_CLOUD_MERGE_CHANNEL,
+} from "../../packages/device-link/src/companionCloud";
 import { deflateRawBase64Sync, inflateRawBase64TextBounded } from "../../packages/device-link/src/nodeCompression";
 import {
   createClient,
@@ -29,10 +36,6 @@ interface FrameAuthSpec {
   observer?: { deviceId: string; seed: string };
 }
 
-/**
- * 自建中转的设备签名(可选,由 run-interop 提供测试密钥):主机与控制端都核对全部对端帧,
- * 与 Desktop / Mobile 一致。任何绕过签名的发送路径都会让接收端丢帧、恢复流程超时。
- */
 function frameAuthFor(spec: FrameAuthSpec, role: "host" | "controller" | "observer", rejected: string[]) {
   const auth = new RelayFrameAuthenticator({
     crypto: nodeRelayAuthCrypto,
@@ -79,7 +82,6 @@ it("interoperates with an explicitly provisioned isolated relay and automaticall
       "Test relay URL must be ws(s), without credentials, query or fragment.",
     );
   }
-  // 官方测试 relay 用账号 access token(Bearer);自建中转用加入时拿到的设备凭证(CindyRelay)。
   const scheme = process.env.CINDY_TEST_AUTH_SCHEME ?? "Bearer";
   if (scheme !== "Bearer" && scheme !== "CindyRelay") {
     throw new Error("CINDY_TEST_AUTH_SCHEME must be Bearer or CindyRelay.");
@@ -95,7 +97,6 @@ it("interoperates with an explicitly provisioned isolated relay and automaticall
     ? (JSON.parse(process.env.CINDY_TEST_FRAME_AUTH) as FrameAuthSpec)
     : null;
   const rejected: string[] = [];
-  // push-deflate-v1：两端都注入与 Desktop 相同的 Node 编解码，压缩推送经真实中转（含设备签名）送达。
   const transferCodec = {
     deflateRawBase64: (text: string, dictionary: string) => deflateRawBase64Sync(text, 4, dictionary).compressed.toString("base64"),
     inflateRawBase64: inflateRawBase64TextBounded,
@@ -126,7 +127,6 @@ it("interoperates with an explicitly provisioned isolated relay and automaticall
     controller.client.start();
     await vi.waitFor(() => expect(controller.client.getStatus()).toBe("online"), { timeout: 10_000 });
     if (frameAuthSpec) {
-      // 首次认证以关闭远控的手机为目标；不能借用会被 relay 拦截的 link-open。
       const received: unknown[] = [];
       const off = controller.client.onFrame(frame => {
         if (frame.kind === "push") received.push(frame.payload);
@@ -141,8 +141,6 @@ it("interoperates with an explicitly provisioned isolated relay and automaticall
         expect(data.received.some(frame => frame.kind === "link-open")).toBe(false);
       } finally { off(); }
     }
-    // Authorization requests and replies remain signed and deliverable with control off.
-    // They do not open a link or make ordinary invokes admissible.
     const consentFrames: unknown[] = [];
     const stopConsent = controller.client.onFrame(frame => {
       if (frame.kind === "push") consentFrames.push(frame.payload);
@@ -151,6 +149,9 @@ it("interoperates with an explicitly provisioned isolated relay and automaticall
       const request = { version: 1, kind: "request", id: "12345678-1234-1234-1234-123456789abc", purpose: "Download source", ttlMs: 45_000 };
       host.client.sendPush(controller.client.getSelfDeviceId()!, "device-link:remote-control-consent", request);
       await vi.waitFor(() => expect(consentFrames).toContainEqual({ channel: "device-link:remote-control-consent", payload: request }));
+      const announce = { version: 1, enabled: true, revision: 42, authorized: false };
+      host.client.sendPush(controller.client.getSelfDeviceId()!, SSH_ACCESS_ANNOUNCE_CHANNEL, announce);
+      await vi.waitFor(() => expect(consentFrames).toContainEqual({ channel: SSH_ACCESS_ANNOUNCE_CHANNEL, payload: announce }));
       await expect(host.client.invoke(controller.client.getSelfDeviceId()!, { channel: "maker:machine:status", args: [] }))
         .rejects.toMatchObject({ code: "REMOTE_DISABLED" });
     } finally { stopConsent(); }
@@ -161,7 +162,53 @@ it("interoperates with an explicitly provisioned isolated relay and automaticall
       { timeout: 10_000 },
     );
     expect(controller.client.getSelfDeviceId()).not.toBe(hostId);
-    // 链路已建立：较大的事件批走压缩形状，中转原样转发，控制端交给业务前还原。
+    const legacyPreference = await controller.client.invoke(hostId, {
+      channel: ORCA_WORKER_PERMISSION_PREFERENCE, args: [],
+    });
+    expect(legacyPreference).toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    const catalogPushes: unknown[] = [];
+    const stopCatalogPushes = controller.client.onFrame(frame => {
+      const payload = frame.payload as { channel?: string } | undefined;
+      if (frame.kind === 'push' && frame.src === hostId &&
+        (payload?.channel === PROVIDER_GROUP_CHANGED_CHANNEL || payload?.channel === 'maker:model-catalog:changed')) {
+        catalogPushes.push(payload);
+      }
+    });
+    try {
+      const channels = [PROVIDER_GROUP_CHANGED_CHANNEL, 'maker:model-catalog:changed'];
+      for (const channel of channels) host.client.sendPush(controller.client.getSelfDeviceId()!, channel, {});
+      await vi.waitFor(() => expect(catalogPushes).toEqual(channels.map(channel => ({ channel, payload: {} }))));
+    } finally { stopCatalogPushes(); }
+    const diagnostic = { sessionId: "fixture-session", request: {
+      kind: "phone_diagnostics", requestId: "fd0ce681-a7bb-4d0f-98f4-5e94aa954cc5",
+      revision: 1, purpose: "Diagnose audio routing", computerName: "Fixture desktop",
+    } };
+    const diagnosticPushes: unknown[] = [];
+    const stopDiagnostic = controller.client.onFrame(frame => {
+      if (frame.kind === "push" && (frame.payload as { channel?: string }).channel === "maker:interaction-request")
+        diagnosticPushes.push(frame.payload);
+    });
+    try {
+      host.client.sendPush(controller.client.getSelfDeviceId()!, "maker:interaction-request", diagnostic);
+      await vi.waitFor(() => expect(diagnosticPushes).toEqual([{ channel: "maker:interaction-request", payload: diagnostic }]), { timeout: 10_000 });
+      const args = [diagnostic.request.requestId, { kind: "phone_diagnostics", action: "uploaded" }];
+      await expect(controller.client.invoke(hostId, { channel: "maker:resolve-interaction", args })).resolves.toEqual({ ok: true, result: { accepted: true } });
+      expect(data.received.some(frame => frame.kind === "invoke" && JSON.stringify(frame.payload) === JSON.stringify({ channel: "maker:resolve-interaction", args }))).toBe(true);
+    } finally { stopDiagnostic(); }
+    const moves = [
+      { channel: COMPANION_CLOUD_CAPS_CHANNEL, args: [], result: { companionCloud: 2, companionCloudReceive: 4 } },
+      { channel: COMPANION_CLOUD_TARGETS_CHANNEL, args: [], result: [{ deviceId: 'fixture-desktop', name: 'Fixture desktop', online: true }] },
+      { channel: COMPANION_CLOUD_HAND_OVER_CHANNEL, args: ['fixture', 'fixture-desktop', { whenBusy: 'wait' }], result: { ok: false, code: 'BUSY' } },
+      { channel: COMPANION_CLOUD_FLUSH_CHANNEL, args: ['fixture'], result: { ok: true } },
+      { channel: COMPANION_CLOUD_MERGE_CHANNEL, args: ['fixture', ['old-copy']], result: { ok: false, code: 'HOME_OUTDATED' } },
+    ];
+    for (const { channel, args, result } of moves) {
+      await expect(controller.client.invoke(hostId, { channel, args })).resolves.toEqual({ ok: true, result });
+      expect(data.received.some(frame => frame.kind === 'invoke' &&
+        JSON.stringify(frame.payload) === JSON.stringify({ channel, args }))).toBe(true);
+    }
+    const sshStatus = await controller.client.invoke(hostId, { channel: SSH_ACCESS_CHANNEL, args: [{ action: "status" }] });
+    expect(sshStatus.ok && parseSshAccessStatus(sshStatus.result)).toEqual(SSH_ACCESS_EXAMPLES.status.valid[0].expected);
     const batch = { sessionId: "fixture-session", events: Array.from({ length: 8 }, (_, i) => ({
       sessionId: "fixture-session", event: { type: "text", data: { text: `弱网流式正文 ${i} ✓`, isFinal: false } },
     })) };
@@ -199,9 +246,6 @@ it("interoperates with an explicitly provisioned isolated relay and automaticall
   }
 }, 40_000);
 
-// Network integration: production clients and MCP operation/cache entry points,
-// against a real signed self-hosted relay. Legacy endpoints retain their v1
-// request/response contract; no historical binary or GUI is emulated here.
 it.skipIf(!process.env.CINDY_TEST_OBSERVER_TOKEN)('interoperates across the SDK version matrix and isolates a second controller from held App polls', async () => {
   const url = process.env.CINDY_TEST_RELAY_URL!;
   const spec = JSON.parse(process.env.CINDY_TEST_FRAME_AUTH ?? 'null') as FrameAuthSpec | null;
@@ -241,7 +285,6 @@ it.skipIf(!process.env.CINDY_TEST_OBSERVER_TOKEN)('interoperates across the SDK 
       return new Promise(resolve => polls.set(viewId, () => resolve([])));
     },
   } as unknown as McpAppsHost;
-  // Frozen legacy open contract: normal z.object strips unknown optional fields.
   const legacyOpen = z.object({ op: z.literal('open'), clientId: z.string(), openId: z.string().optional(), context: z.record(z.string(), z.unknown()).default({}) });
   const off = host.client.onFrame(frame => {
     if (!frame.src || !frame.id) return;
@@ -312,7 +355,7 @@ it.skipIf(!process.env.CINDY_TEST_OBSERVER_TOKEN)('interoperates across the SDK 
       const otherSockets = other.sockets.length;
       for (const channel of ['maker:send', 'maker:answer', 'maker:stop']) {
         await expect(other.client.invoke(hostId, { channel, args: ['other-task'] })).resolves.toMatchObject({ ok: true, result: { accepted: true } });
-        expect(polls.size).toBe(4); // B completes while all A reads are still held.
+        expect(polls.size).toBe(4);
       }
       if (release === 'teardown') for (const viewId of views) await send({ op: 'teardown', viewId });
       else { viewer.client.stop(); for (const resolve of polls.values()) resolve(); polls.clear(); }

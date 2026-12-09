@@ -1,22 +1,4 @@
 #!/usr/bin/env node
-// "我现在看到的到底是哪一版?" 的终端体检。一次性打印:
-//   1) 当前 booted 模拟器
-//   2) 所选 region 的实际 bundle id 与已安装 native development client 版本
-//   3) 常用端口及显式指定端口上的 Metro 分别属于哪个 worktree
-//
-// bundle id 不在本脚本硬编码:它用与 sim:start / sim:rebuild 相同的 region + 本地
-// self-host-regions.json 环境解析 Expo config,确保 cn/global 与后续身份迁移自动同步。
-// 注意:native 版本号只证明安装包,证明不了 JS 新鲜度——JS 要看连的是哪个 worktree
-// 的 Metro(配合模拟器里的 __DEV__ build label)。
-//
-// 用法:
-//   pnpm mobile:sim:whoami                     # Global(默认)
-//   pnpm mobile:sim:whoami -- --region=cn      # 中国大陆版
-//   pnpm mobile:sim:whoami -- --json           # Skill 可消费的结构化状态
-//   pnpm mobile:sim:whoami -- --mock           # 核对的是 --mock 启动的模拟数据 Metro
-//
-// 模拟器默认用 Cindy 模拟器(Baguette 插件的独立设备目录)，不可用时才找系统模拟器；
-// CINDY_MOBILE_SIMULATOR=cindy|system|<设备目录绝对路径> 可固定其一。
 
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
@@ -58,7 +40,6 @@ const startedAt = Date.now();
 const checks = [];
 const probeErrors = [];
 
-// Progress goes to stderr even in --json mode; stdout keeps one result object.
 function timedCheck(stage, run) {
   const start = Date.now();
   console.error(`[whoami] ${stage}…`);
@@ -142,7 +123,6 @@ const selected = timedCheck('simulator', () => androidTools
   ? inspectAndroidSimulator({ adb: androidTools.adb, serial: simulatorUdid })
   : selectBootedSimulator(
   deviceSets,
-  // A failed listing must stay a failure: "" would read as "nothing booted" and pick a backend.
   (set) => execFileSync("xcrun", simctlArgs(set, ["list", "devices", "booted"]), {
     encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15_000, killSignal: "SIGKILL",
   }).trim(),
@@ -256,7 +236,6 @@ if (metro.canSuggestStart && !jsonOutput)
   );
 if (!metro.healthy) healthy = false;
 
-// Devices outside the system set are not shown by Device Hub; Cindy's appear in its sidebar.
 const viewerStartedAt = Date.now();
 console.error('[whoami] viewer…');
 const viewer = androidTools

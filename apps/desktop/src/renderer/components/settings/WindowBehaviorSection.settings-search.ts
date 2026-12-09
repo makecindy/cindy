@@ -1,6 +1,5 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Search entries owned by WindowBehaviorSection. */
 export const windowBehaviorSettings = defineSettings({
   loginItemLabel: {
     id: 'settings.windowBehavior.loginItem.label',
@@ -11,7 +10,8 @@ export const windowBehaviorSettings = defineSettings({
     aliases: ['开机启动', '开机自启', '开机自动启动', 'startup', 'launch at login'],
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.loginItem.hint',
-    isVisible: ({ platform }) => platform === 'darwin' || platform === 'win32',
+    isVisible: ({ platform, managedCloudInstance }) =>
+      platform === 'darwin' || platform === 'win32' || (platform === 'linux' && !managedCloudInstance),
   },
   menubarLabel: {
     id: 'settings.windowBehavior.menubar.label',
@@ -29,9 +29,21 @@ export const windowBehaviorSettings = defineSettings({
     tab: 'general',
     targetId: 'settings-search-tray-card',
     titleKey: 'settings.windowBehavior.trayCard.label',
+    aliases: ['托盘弹窗', '悬停弹窗', '托盘自动弹出'],
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.trayCard.hint',
     isVisible: ({ platform }) => platform === 'win32',
+  },
+  linuxTrayCardLabel: {
+    id: 'settings.windowBehavior.linuxTrayCard.label',
+    fallbackTargetId: 'settings-window-behavior',
+    tab: 'general',
+    targetId: 'settings-search-linux-tray-card',
+    titleKey: 'settings.windowBehavior.linuxTrayCard.label',
+    sectionKey: 'settings.sections.windowBehavior',
+    descriptionKey: 'settings.windowBehavior.linuxTrayCard.hint',
+    isVisible: ({ platform, linuxTrayCardAvailable }) =>
+      platform === 'linux' && linuxTrayCardAvailable === true,
   },
   closeBehaviorLabel: {
     id: 'settings.windowBehavior.closeBehavior.label',
@@ -56,7 +68,8 @@ export const windowBehaviorSettings = defineSettings({
     titleKey: 'settings.windowBehavior.swallowActivationClickLabel',
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.swallowActivationClickHint',
-    isVisible: ({ platform }) => platform === 'darwin' || platform === 'win32',
+    isVisible: ({ platform, managedCloudInstance }) =>
+      platform === 'darwin' || platform === 'win32' || (platform === 'linux' && !managedCloudInstance),
   },
 });
 

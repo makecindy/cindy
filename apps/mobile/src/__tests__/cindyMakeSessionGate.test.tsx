@@ -9,7 +9,9 @@ import type { MainWindowAction } from '@/components/MobilePrimitives';
 
 const state = vi.hoisted(() => ({
   cachedCompanion: false,
-  sessions: [] as Array<{ id: string; source?: string; deviceLinkDeviceId?: string }>,
+  cachedHistory: false,
+  forgetCachedSessionHistory: vi.fn(),
+  sessions: [] as Array<{ id: string; source?: string | null; deviceLinkDeviceId?: string; canonicalDeviceId?: string }>,
   listeners: new Set<() => void>(),
   maker: { getSession: vi.fn() },
   openLink: vi.fn(),
@@ -22,12 +24,19 @@ const state = vi.hoisted(() => ({
   appListeners: new Set<(value: string) => void>(),
   accountGeneration: 1,
   task: null as NewSessionCreationTask | null,
+  pendingDialogueCreation: false,
   router: { canGoBack: vi.fn(() => true), back: vi.fn(), replace: vi.fn() },
+  screenOptions: [] as Array<Record<string, unknown>>,
 }));
 vi.mock('@/session/useCachedCompanionSession', () => ({ useCachedCompanionSession: () => state.cachedCompanion ? { ref: { id: 'bot-a' } } : null }));
+vi.mock('@/session/useCachedSessionHistory', () => ({
+  useCachedSessionHistory: (_deviceId: string, _sessionId: string, enabled = true) => enabled && state.cachedHistory,
+  forgetCachedSessionHistory: (...args: unknown[]) => state.forgetCachedSessionHistory(...args),
+}));
 vi.mock('@/device-link/remoteResourceCache', () => ({ forgetRemoteResource: vi.fn() }));
 vi.mock('@/session/newSessionCreation', () => ({
   useNewSessionCreationTask: () => state.task,
+  usePendingHostDialogueCreation: () => state.pendingDialogueCreation,
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/device-link/remoteStatus', () => ({ formatRemoteError: (error: Error) => error.message }));
@@ -54,11 +63,15 @@ vi.mock('@/components/MobilePrimitives', () => ({
     'data-testid': action.testID, disabled: action.disabled || action.busy, onClick: action.onPress,
   }, action.label),
 }));
-vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: {
-  getSessions: () => state.sessions,
-  getSessionDeviceId: (sessionId: string) => state.sessions.find(session => session.id === sessionId)?.deviceLinkDeviceId,
-  subscribe: (listener: () => void) => { state.listeners.add(listener); return () => { state.listeners.delete(listener); }; },
-} }));
+vi.mock('@/session/remoteSessionStore', () => ({
+  remoteSessionStore: {
+    getSessions: () => state.sessions,
+    getSessionDeviceId: (sessionId: string) => state.sessions.find(session => session.id === sessionId)?.deviceLinkDeviceId,
+    subscribe: (listener: () => void) => { state.listeners.add(listener); return () => { state.listeners.delete(listener); }; },
+  },
+  useRemoteSessionDetail: (deviceId: string, sessionId: string) =>
+    state.sessions.find(session => session.id === sessionId && session.deviceLinkDeviceId === deviceId),
+}));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: state.accountGeneration }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({
   openLink: state.openLink,
@@ -72,6 +85,12 @@ vi.mock('expo-router', () => ({
   useIsFocused: () => state.focused,
   Redirect: ({ href }: { href: string }) => createElement('span', {}, `redirect:${href}`),
   useRouter: () => state.router,
+  Stack: {
+    Screen: ({ options }: { options?: Record<string, unknown> }) => {
+      if (options) state.screenOptions.push(options);
+      return null;
+    },
+  },
 }));
 
 let root: Root;
@@ -81,7 +100,9 @@ let originalActEnvironment: boolean | undefined;
 beforeEach(() => {
   originalActEnvironment = reactActEnvironment.IS_REACT_ACT_ENVIRONMENT;
   reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
-  state.sessions = []; state.cachedCompanion = false;
+  state.sessions = []; state.cachedCompanion = false; state.cachedHistory = false;
+  state.screenOptions = [];
+  state.forgetCachedSessionHistory.mockReset();
   state.maker.getSession.mockReset().mockResolvedValue(null);
   state.openLink.mockReset().mockResolvedValue(undefined);
   state.unsubscribe.mockReset().mockResolvedValue(undefined);
@@ -93,6 +114,7 @@ beforeEach(() => {
   state.appListeners.clear();
   state.accountGeneration = 1;
   state.task = null;
+  state.pendingDialogueCreation = false;
   state.router.canGoBack.mockReset().mockReturnValue(true);
   state.router.back.mockReset();
   state.router.replace.mockReset();
@@ -125,10 +147,6 @@ describe('mobile Cindy Make links', () => {
       permissionMode: 'auto', workingDir: '', providerId: 'openai', fastMode: false, firstMessage: 'Keep my draft' },
   });
 
-  // Cold notification regression: the gate used to read before relay startup and
-  // permanently fail on a transient peer/metadata error. Existing tests only
-  // covered a ready relay and retries after a new connection epoch. Unit tier.
-  // Cached notification entry must paint history before its computer reconnects; unit tier.
   it.each(['missing', 'ACCESS_REVOKED'])('mounts a saved companion chat during startup, then removes it on %s', async rejection => {
     state.cachedCompanion = true;
     state.status = 'stopped';
@@ -146,6 +164,79 @@ describe('mobile Cindy Make links', () => {
   it('does not use a saved companion to open file routes before source verification', async () => {
     state.cachedCompanion = true; state.status = 'stopped';
     await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task" deviceId="device-a"><Content /></CindyMakeSessionGate>));
+    expect(container.textContent).toContain('session.entry.loading');
+  });
+
+  it('mounts a previously cached task immediately while offline or verifying, without showing the entry gate', async () => {
+    vi.useFakeTimers();
+    state.cachedHistory = true;
+    state.presence = false;
+    await renderGate();
+    expect(container.textContent).toBe('Composer');
+    expect(state.maker.getSession).not.toHaveBeenCalled();
+
+    await act(async () => vi.advanceTimersByTimeAsync(SESSION_ENTRY_LOOKUP_TIMEOUT_MS));
+    expect(container.textContent).toBe('Composer');
+
+    state.presence = true;
+    state.maker.getSession.mockResolvedValue({ id: 'new-task', source: 'desktop' });
+    await renderGate();
+    expect(container.textContent).toBe('Composer');
+    expect(state.maker.getSession).toHaveBeenCalledWith('new-task');
+  });
+
+  it.each(['missing', 'ACCESS_REVOKED'] as const)('blocks and forgets cached history when background verification returns %s', async rejection => {
+    state.cachedHistory = true;
+    state.status = 'stopped';
+    await renderGate();
+    expect(container.textContent).toBe('Composer');
+
+    state.status = 'online';
+    if (rejection === 'missing') state.maker.getSession.mockResolvedValue(null);
+    else state.maker.getSession.mockRejectedValue(Object.assign(new Error('revoked'), { code: rejection }));
+    await renderGate();
+    expect(container.textContent).toContain('session.entry.missing');
+    expect(container.textContent).not.toContain('Composer');
+    expect(state.forgetCachedSessionHistory).toHaveBeenCalledExactlyOnceWith('device-a', 'new-task');
+  });
+
+  it('redirects and forgets cached history if background verification discovers a hidden Make source', async () => {
+    state.cachedHistory = true;
+    state.maker.getSession.mockResolvedValue({ id: 'new-task', source: 'cindy-make' });
+    await renderGate();
+    expect(container.textContent).toBe('redirect:/');
+    expect(state.forgetCachedSessionHistory).toHaveBeenCalledExactlyOnceWith('device-a', 'new-task');
+  });
+
+  it.each(['missing', 'FORBIDDEN', 'cindy-make'] as const)('evicts history when %s arrives before the local cache result', async result => {
+    if (result === 'FORBIDDEN') state.maker.getSession.mockRejectedValue(new Error('[FORBIDDEN]'));
+    else state.maker.getSession.mockResolvedValue(result === 'missing' ? null : { id: 'new-task', source: result });
+
+    await renderGate();
+    expect(state.forgetCachedSessionHistory).toHaveBeenCalledExactlyOnceWith('device-a', 'new-task');
+    state.cachedHistory = true;
+    await renderGate();
+    expect(container.textContent).not.toContain('Composer');
+  });
+
+  it('does not use cached history to unlock file routes before source verification', async () => {
+    state.cachedHistory = true;
+    state.status = 'stopped';
+    await act(async () => root.render(<CindyMakeSessionGate sessionId="new-task" deviceId="device-a"><Content /></CindyMakeSessionGate>));
+    expect(container.textContent).toContain('session.entry.loading');
+  });
+
+  it('recognizes confirmed ordinary tasks via canonicalDeviceId and source: null without blocking', async () => {
+    state.sessions = [{ id: 'new-task', deviceLinkDeviceId: 'stale-shard', canonicalDeviceId: 'device-a', source: null }];
+    await renderGate();
+    expect(container.textContent).toBe('Composer');
+    expect(state.maker.getSession).not.toHaveBeenCalled();
+
+    state.sessions = [{ id: 'page-task', deviceLinkDeviceId: 'stale-shard', canonicalDeviceId: 'device-a', source: 'plugin-page' }];
+    state.maker.getSession.mockReturnValue(new Promise(() => {}));
+    await act(async () => root.render(
+      <CindyMakeSessionGate sessionId="page-task" deviceId="device-a" ownsSessionSubscription><Content /></CindyMakeSessionGate>,
+    ));
     expect(container.textContent).toContain('session.entry.loading');
   });
 
@@ -431,6 +522,46 @@ describe('mobile Cindy Make links', () => {
     expect(container.textContent).toBe('Composer');
   });
 
+  it('keeps the task mounted while durable outbox owns pending dialogue creation across reconnect', async () => {
+    state.task = { ...failedCreation(), status: 'running' };
+    state.pendingDialogueCreation = true;
+    state.sessions = [{ id: 'new-task', deviceLinkDeviceId: 'device-a' }];
+    state.status = 'disconnected';
+    await renderGate();
+    expect(container.textContent).toBe('Composer');
+
+    state.task = null;
+    await renderGate();
+    expect(container.textContent).toBe('Composer');
+    expect(state.maker.getSession).not.toHaveBeenCalled();
+
+    state.status = 'online';
+    state.connectionEpoch += 1;
+    state.maker.getSession.mockRejectedValue(Object.assign(new Error('[NOT_FOUND]'), { code: 'NOT_FOUND' }));
+    await renderGate();
+    expect(container.textContent).toBe('Composer');
+    expect(state.maker.getSession).not.toHaveBeenCalled();
+
+    state.sessions = [{ id: 'new-task', deviceLinkDeviceId: 'device-a', source: null as unknown as string }];
+    state.pendingDialogueCreation = false;
+    await renderGate();
+    expect(container.textContent).toBe('Composer');
+    expect(state.maker.getSession).not.toHaveBeenCalled();
+  });
+
+  it('does not extend durable pending dialogue entry to file routes or known Make sessions', async () => {
+    state.pendingDialogueCreation = true;
+    await act(async () => root.render(
+      <CindyMakeSessionGate sessionId="new-task" deviceId="device-a"><span>Files</span></CindyMakeSessionGate>,
+    ));
+    expect(container.textContent).not.toContain('Files');
+    expect(state.maker.getSession).not.toHaveBeenCalled();
+
+    state.sessions = [{ id: 'new-task', deviceLinkDeviceId: 'device-a', source: 'cindy-make' }];
+    await renderGate();
+    expect(container.textContent).toBe('redirect:/');
+  });
+
   it('does not extend optimistic entry to file routes', async () => {
     state.task = { ...failedCreation(), status: 'running' };
     await act(async () => root.render(
@@ -570,9 +701,25 @@ describe('mobile Cindy Make links', () => {
     expect(container.textContent).toContain('session.entry.loading');
     expect(Content).not.toHaveBeenCalled();
   });
+
+  it('clears stale native headerTitle options whenever falling back to SessionEntryStatus', async () => {
+    state.cachedHistory = true;
+    let rejectSession!: (error: Error) => void;
+    state.maker.getSession.mockReturnValueOnce(new Promise((_, reject) => { rejectSession = reject; }));
+    await act(async () => root.render(
+      <CindyMakeSessionGate sessionId="cached-task" deviceId="device-a" ownsSessionSubscription>
+        <span>Composer</span>
+      </CindyMakeSessionGate>,
+    ));
+    expect(container.textContent).toBe('Composer');
+    expect(state.screenOptions).toEqual([]);
+
+    await act(async () => rejectSession(Object.assign(new Error('[ACCESS_REVOKED] denied'), { code: 'ACCESS_REVOKED' })));
+    expect(container.textContent).toContain('session.entry.missing');
+    expect(state.screenOptions).toEqual([{ title: '', headerTitle: '', headerRight: undefined }]);
+  });
 });
 
-// Unrelated home refreshes must not schedule this conversation's entry gate.
 it('ignores unrelated task updates while still enforcing own source changes', () => {
   state.sessions = [{ id: 'current', deviceLinkDeviceId: 'device-a', source: 'desktop' }];
   const commit = vi.fn();

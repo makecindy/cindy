@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const personalizationSettings = defineSettings({
   personalization: {
     id: 'personalization',
@@ -38,7 +37,6 @@ export const personalizationSettings = defineSettings({
   },
   subagents: {
     id: 'personalization.subagents',
-    // 这一项在「模型供应商 → 智能路由」页里；id 与 targetId 沿用，旧链接仍然有效。
     tab: 'model-groups',
     targetId: 'settings-search-target-personalization-subagents',
     titleKey: 'settings.sections.subagentModels',

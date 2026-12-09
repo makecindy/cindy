@@ -1,7 +1,3 @@
-/**
- * 新任务选中插件模型时的两步，普通发送与新建目标共用：建任务前问一次插件，首条消息落库后写一行说明。
- * 插件只能从已连接的模型里选(主进程校验)；没回应或调用失败都返回 null / kept，沿用用户原来的模型。
- */
 import type { PluginModelRouteNote } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
 import { useEffect, useState } from 'react';
@@ -13,33 +9,44 @@ const log = createLogger('plugin-model-route');
 
 const NO_PLUGIN_MODELS: GhostPickerModel[] = [];
 
-/** 选择器里的插件模型。取不到就是没有，选择器和没装插件时一样。 */
-export function usePluginModels(enabled: boolean): GhostPickerModel[] {
+export function usePluginModelsState(enabled: boolean): { models: GhostPickerModel[]; loaded: boolean } {
   const { i18n } = useTranslation();
   const [models, setModels] = useState<GhostPickerModel[]>(NO_PLUGIN_MODELS);
+  const [loaded, setLoaded] = useState(!enabled);
   useEffect(() => {
     if (!enabled) {
       setModels(NO_PLUGIN_MODELS);
+      setLoaded(true);
       return;
     }
     let alive = true;
+    setLoaded(false);
     const refresh = () => {
       window.electronAPI.ghosts.listPickerModels()
-        .then((list) => { if (alive) setModels(list); })
+        .then((list) => {
+          if (!alive) return;
+          setModels(list);
+          setLoaded(true);
+        })
         .catch((err: unknown) => {
           log.warn('plugin models unavailable', err);
-          if (alive) setModels(NO_PLUGIN_MODELS);
+          if (!alive) return;
+          setModels(NO_PLUGIN_MODELS);
+          setLoaded(true);
         });
     };
     refresh();
-    // 插件装上、更新、启停或发布新列表时都会广播。
     const off = window.electronAPI.ghosts.onChanged(refresh);
     return () => {
       alive = false;
       off();
     };
   }, [enabled, i18n.language]);
-  return models;
+  return { models: enabled ? models : NO_PLUGIN_MODELS, loaded: enabled ? loaded : true };
+}
+
+export function usePluginModels(enabled: boolean): GhostPickerModel[] {
+  return usePluginModelsState(enabled).models;
 }
 
 export async function askPluginModelRoute(
@@ -66,7 +73,6 @@ export async function askPluginModelRoute(
   }
 }
 
-/** 首条消息由 main 在开跑时才落库：等到后把说明定在它之后 1ms，排在首条消息下面、回复上面；等不到就按当前时间写。 */
 export function writePluginModelRouteNote(sessionId: string, result: GhostStartTaskRouteResult | null): void {
   if (!result) return;
   const note: PluginModelRouteNote = result.outcome === 'routed'

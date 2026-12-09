@@ -1,6 +1,5 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Search entries owned by GitSafetySection. */
 export const gitSafetySettings = defineSettings({
   autoSnapshotTitle: {
     id: 'settings.gitSafety.autoSnapshotTitle',

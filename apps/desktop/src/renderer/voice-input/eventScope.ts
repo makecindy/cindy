@@ -11,7 +11,6 @@ export function shouldHandleVoiceInputEvent(
   return ownedRunId !== null && eventRunId === ownedRunId;
 }
 
-/** Bind early IPC events to the start result, never to an unowned listening UI. */
 export function dispatchVoiceInputEvent(
   event: VoiceInputRendererEvent,
   getOwnedRunId: () => string | null,
@@ -23,8 +22,6 @@ export function dispatchVoiceInputEvent(
     if (shouldHandleVoiceInputEvent(ownedRunId, event.runId)) handleEvent(event);
     return;
   }
-  // Reuse the attempt's existing readiness promise. In particular, cancelling
-  // an older run can emit done while the next microphone awaits its own run ID.
   void pendingStart?.then((result) => {
     if (result.ok && result.runId === event.runId &&
         shouldHandleVoiceInputEvent(getOwnedRunId(), event.runId)) {

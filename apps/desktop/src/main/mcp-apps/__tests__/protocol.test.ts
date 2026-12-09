@@ -203,8 +203,6 @@ describe('standard MCP Apps metadata and policy', () => {
   });
 });
 
-// Regression F07/F19: the public history projection stripped the Host badge.
-// Exercise the production projector, retaining no private schema/result. Tier: unit.
 it.each(['unverified', 'reviewed'])('shows only the saved plugin name for legacy cards without source: %s', (trust) => {
   const record = card({ content: [{ type: 'text', text: 'public' }], _meta: { secret: 'private' } });
   record.tool._meta = { 'cindy/plugin': { name: 'Planner', trust } };
@@ -215,7 +213,6 @@ it.each(['unverified', 'reviewed'])('shows only the saved plugin name for legacy
   expect(projectMcpAppHistory(content, false)).toBe(content);
 });
 
-// Card chrome / public wire: source is a bounded snapshot, never private tool metadata.
 it.each(['local', 'third-party', 'unknown', 'future-source', 'market', 'official'])('projects source %s while keeping old title readers useful', kind => {
   const record = card({ content: [{ type: 'text', text: 'public' }], _meta: { secret: 'private' } });
   record.tool._meta = { 'cindy/plugin': { name: 'Planner', source: { kind }, secret: 'private' } };
@@ -231,7 +228,6 @@ it.each([undefined, true, false])('reads the optional Host fullscreen button pre
   expect(result.hostFullscreenButton).toBe(preference !== false);
 });
 
-// R3 privacy / unit: production history is public, unlike the persisted tool.
 it('projects the saved custom MCP name for old readers without connection details', () => {
   const record = card({ content: [] });
   record.serverId = 'private-slug';

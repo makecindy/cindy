@@ -1,26 +1,26 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：deviceRejoin.ts 的 rejoinRemovedMobileDevice（DeviceLinkProvider 注册的处理函数原样调用它）与
- *   runMobileDeviceRejoin（横幅按钮的 onPress）：请求顺序、是否重建本机连接、Agent-Net 是否重新尝试，以及给用户的提示。
- * - 依据：2026-11-23 用户定「被移除的设备点『重新加入』就回来」；旧服务端／旧中转要如实提示，不静默失败。
- * - 现有覆盖缺口：新功能，之前没有任何恢复路径。
- * - 最小失败输入：旧 Device Link 服务回 404；旧中转对 rejoin 仍回 403 DEVICE_REENROLLMENT_REQUIRES_APPROVAL；连点两次。
- * - tier：unit（端口是内存 fake，Alert 只记录调用；无网络、无真实等待）。
- */
+import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 
 const alert = vi.hoisted(() => vi.fn());
 vi.mock('react-native', () => ({ Alert: { alert } }));
 
+import { DeviceLinkClient } from '@cindy/device-link';
 import { ApiError } from '@/api/client';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import {
   MobileDeviceRejoinError,
   canRejoinRemovedMobileDevice,
+  mobileAgentNetEnableFailureKey,
+  prepareMobileAgentNetEnable,
   registerMobileDeviceRejoin,
+  rejoinMobileDeviceForAgentNet,
   rejoinRemovedMobileDevice,
+  restartMobileConnectionAfterRejoin,
+  retryMobileAgentNetAfterRefusal,
   runMobileDeviceRejoin,
   type MobileDeviceRejoinPorts,
+  type MobileDeviceRejoinResult,
 } from '@/device-link/deviceRejoin';
 import { i18n } from '@/i18n';
 
@@ -47,7 +47,6 @@ it.each([
   { name: 'Agent-Net in use', involved: true, result: 'rejoined',
     calls: ['device-link', 'agent-net', 'clear-refusal', 'restart'] },
   { name: 'Agent-Net never used on this phone', involved: false, result: 'not-used', calls: ['device-link', 'restart'] },
-  // Old relay: Device Link is back, the refusal stays so the rebuilt connection goes straight to Device Link.
   { name: 'relay that predates rejoin', involved: true, refuse: true, result: 'unavailable',
     calls: ['device-link', 'restart'] },
 ])('rejoins Device Link first, then Agent-Net, and rebuilds once: $name', async ({ involved, refuse, result, calls }) => {
@@ -59,7 +58,7 @@ it.each([
 it('reports an old Device Link service and an Agent-Net-only phone on an old relay instead of failing silently', async () => {
   const oldService = ports({ rejoinDeviceLink: async () => { throw new ApiError('NOT_FOUND', 404, 'Not found'); } });
   await expect(rejoinRemovedMobileDevice(oldService.value)).rejects.toMatchObject({ code: 'DEVICE_REJOIN_UNSUPPORTED' });
-  expect(oldService.calls).toEqual([]); // Nothing changed on the service: no Agent-Net attempt, no rebuild.
+  expect(oldService.calls).toEqual([]);
 
   const onlyEncrypted = ports({ required: true, rejoinAgentNet: async () => { throw revocationKept(); } });
   await expect(rejoinRemovedMobileDevice(onlyEncrypted.value)).rejects.toBeInstanceOf(MobileDeviceRejoinError);
@@ -73,7 +72,7 @@ it('runs one attempt per tap and tells the person why it failed', async () => {
   const dispose = registerMobileDeviceRejoin(handler);
   try {
     const first = runMobileDeviceRejoin();
-    await runMobileDeviceRejoin(); // A second tap while the first runs does nothing.
+    await runMobileDeviceRejoin();
     finish(); await first;
     expect(handler).toHaveBeenCalledTimes(1);
     expect(alert).not.toHaveBeenCalled();
@@ -88,7 +87,122 @@ it('offers rejoin only for this phone’s removal on the official network', () =
   const removed = { kind: 'device-removed' as const, at: 0 };
   expect(canRejoinRemovedMobileDevice(removed)).toBe(true);
   expect(canRejoinRemovedMobileDevice({ kind: 'auth-failed', at: 0 })).toBe(false);
-  // A self-hosted relay's 4410 means its owner removed the phone or retired the relay: re-pairing, not rejoin.
   setActiveSelfHostedRelay({ relayId: 'relay-1', name: 'Home', baseUrl: 'https://relay.example.test', credential: 'relay-credential', signing: null });
   expect(canRejoinRemovedMobileDevice(removed)).toBe(false);
+});
+
+const revoked = () => Object.assign(new Error('DEVICE_REVOKED'), { status: 401, code: 'DEVICE_REVOKED' });
+const offline = () => Object.assign(new Error('AGENT_NET_NETWORK_ERROR'), { status: 0, code: 'AGENT_NET_NETWORK_ERROR' });
+
+function enablePorts(input: { identity?: unknown[]; directory?: unknown[]; official?: boolean; listed?: boolean | null;
+  rejoin?: MobileDeviceRejoinResult['agentNet'] }) {
+  const calls: string[] = [];
+  const identityFailures = [...(input.identity ?? [])], directoryFailures = [...(input.directory ?? [])];
+  const step = (name: string, failures: unknown[]) => { calls.push(name); const failure = failures.shift(); if (failure) throw failure; };
+  return {
+    calls,
+    value: {
+      identity: async () => { step('identity', identityFailures); return 'identity'; },
+      refreshDirectory: async () => { step('directory', directoryFailures); },
+      hasLocalDirectory: async () => { calls.push('local-roster'); return true; },
+      official: () => input.official ?? true,
+      listed: async () => { calls.push('listed'); return input.listed === undefined ? true : input.listed; },
+      rejoin: async () => { calls.push('rejoin'); return { agentNet: input.rejoin ?? 'rejoined' }; },
+    },
+  };
+}
+
+it.each([
+  { name: 'the account device list does not have this phone', listed: false as const, calls: ['listed', 'rejoin', 'identity', 'directory'] },
+  { name: 'the roster says this phone was removed', directory: [revoked()],
+    calls: ['listed', 'identity', 'directory', 'rejoin', 'identity', 'directory'] },
+  { name: 'renewing the certificate says it was removed', identity: [revoked()],
+    calls: ['listed', 'identity', 'rejoin', 'identity', 'directory'] },
+  { name: 'the device list cannot be read', listed: null, calls: ['listed', 'identity', 'directory'] },
+  { name: 'offline with a stored roster', directory: [offline()], calls: ['listed', 'identity', 'directory', 'local-roster'] },
+])('turning Agent-Net on: $name', async ({ identity, directory, listed, calls }) => {
+  const fake = enablePorts({ identity, directory, listed });
+  await expect(prepareMobileAgentNetEnable(fake.value)).resolves.toBeUndefined();
+  expect(fake.calls).toEqual(calls);
+});
+
+it('keeps the switch off with the reason when a removed phone cannot come back on Agent-Net', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const oldRelay = enablePorts({ directory: [revoked()], rejoin: 'unavailable' });
+  const failure = await prepareMobileAgentNetEnable(oldRelay.value).catch((error: unknown) => error);
+  expect(failure).toMatchObject({ code: 'AGENT_NET_REJOIN_UNAVAILABLE' });
+  expect(i18n.t(mobileAgentNetEnableFailureKey(failure))).toBe(i18n.t('deviceLink.rejoin.agentNetUnavailable'));
+
+  const relay = enablePorts({ directory: [revoked()], official: false, listed: false });
+  await expect(prepareMobileAgentNetEnable(relay.value)).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
+  expect(relay.calls).toEqual(['identity', 'directory']);
+});
+
+it('rejoins Agent-Net from the switch through the banner’s handler, one attempt at a time', async () => {
+  let finish!: () => void;
+  const handler = vi.fn((_options?: { agentNet?: boolean }) =>
+    new Promise<MobileDeviceRejoinResult>((resolve) => { finish = () => resolve({ agentNet: 'rejoined' }); }));
+  const dispose = registerMobileDeviceRejoin(handler);
+  try {
+    const first = rejoinMobileDeviceForAgentNet();
+    expect(handler).toHaveBeenCalledWith({ agentNet: true, reconnect: false });
+    await expect(rejoinMobileDeviceForAgentNet()).rejects.toThrow('DEVICE_REJOIN_BUSY');
+    finish();
+    await expect(first).resolves.toEqual({ agentNet: 'rejoined' });
+  } finally { dispose(); }
+  await expect(rejoinMobileDeviceForAgentNet()).rejects.toThrow('DEVICE_REJOIN_UNAVAILABLE');
+});
+
+it('retries Agent-Net after a refusal: rejoins, then rebuilds the running connection only once Agent-Net took the phone back', async () => {
+  const logged: unknown[][] = [];
+  setMobileDebugSink((_level, _scope, args) => { logged.push(args); });
+  const handler = vi.fn(async (_options?: { agentNet?: boolean; reconnect?: boolean }) => ({ agentNet: 'rejoined' as const }));
+  const dispose = registerMobileDeviceRejoin(handler);
+  try {
+    await expect(retryMobileAgentNetAfterRefusal()).resolves.toEqual({ agentNet: 'rejoined' });
+    expect(handler).toHaveBeenCalledExactlyOnceWith({ agentNet: true, reconnect: true });
+    expect(logged).toContainEqual(['agent-net rejoin after refusal', { agentNet: 'rejoined' }]);
+  } finally { dispose(); setMobileDebugSink(undefined); }
+
+  for (const [name, refuse, rejoined] of [['rejoined', false, true], ['relay keeps refusing', true, false]] as const) {
+    const restarts: boolean[] = [];
+    const fake = ports({ restartConnection: (value) => { restarts.push(value); },
+      ...(refuse ? { rejoinAgentNet: async () => { throw revocationKept(); } } : {}) });
+    await rejoinRemovedMobileDevice(fake.value);
+    expect(restarts, name).toEqual([rejoined]);
+  }
+});
+
+it.each([
+  { name: 'running on Device Link after a refusal, Agent-Net took it back', remove: false, reconnect: true, connections: 2 },
+  { name: 'stopped by 4410 (the banner’s 「重新加入」)', remove: true, reconnect: false, connections: 2 },
+  { name: 'running, switch being turned on', remove: false, reconnect: false, connections: 1 },
+])('brings the main connection back after 「重新加入」: $name', async ({ remove, reconnect, connections }) => {
+  const sockets: EventEmitter[] = [];
+  const client = new DeviceLinkClient({
+    getWsUrl: () => 'wss://relay.example.test', getToken: async () => 'unit-marker',
+    getHello: () => ({ deviceName: 'Phone', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    createWebSocket: () => {
+      const socket: EventEmitter = Object.assign(new EventEmitter(), { bufferedAmount: 0, send() {},
+        close: (code = 1000) => { socket.emit('close', code, ''); } });
+      sockets.push(socket);
+      return socket as never;
+    },
+  });
+  try {
+    client.start();
+    await vi.waitFor(() => expect(sockets).toHaveLength(1), { interval: 1 });
+    sockets[0].emit('open');
+    sockets[0].emit('message', JSON.stringify({ v: 1, kind: 'hello-ack', payload: { serverProtocolVersion: 1,
+      deviceId: 'phone', userId: 'unit-owner', capabilities: [] } }));
+    await vi.waitFor(() => expect(client.getStatus()).toBe('online'), { interval: 1 });
+    if (remove) {
+      sockets[0].emit('close', 4410, 'device removed');
+      expect(client.getStatus()).toBe('stopped');
+    }
+    restartMobileConnectionAfterRejoin(client, reconnect);
+    if (connections > 1) await vi.waitFor(() => expect(sockets).toHaveLength(connections), { interval: 1 });
+    else { await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)); expect(sockets).toHaveLength(1); expect(client.getStatus()).toBe('online'); }
+  } finally { client.stop(); }
 });

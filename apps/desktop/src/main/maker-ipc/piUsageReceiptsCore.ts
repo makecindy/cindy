@@ -13,7 +13,7 @@ import { rebroadcastTodaySpend } from './turnUsagePorts.js';
 import { broadcastSessionSpend, broadcastSessionTokens } from './turnUsagePorts.js';
 import { sessionSpendAmounts, normalizeRegionalMoney } from '../../shared/regionalMoney.js';
 import { createLogger } from '../logger.js';
-import { tokenAttribution, piModelBilling, type TurnUsageContext } from './turnUsageContextCore.js';
+import { tokenAttribution, piModelBilling, sshTokenAttribution, type TurnUsageContext } from './turnUsageContextCore.js';
 import type { Session } from '@cindy/maker-core';
 
 const log = createLogger('pi-usage');
@@ -22,7 +22,6 @@ interface PiUsageOwner {
   db: ReturnType<typeof getDbClient>;
   account?: () => boolean;
   scope: ReturnType<typeof captureDataOwnerBroadcastScope>;
-  /** Only a confirmed account currency may survive an owner boundary. */
   currency?: ReturnType<typeof currentLedgerCurrency>;
   contexts: Map<string, TurnUsageContext>;
 }
@@ -58,7 +57,6 @@ export function isPiReceiptPayload(value: unknown): value is PiReceiptPayload {
     && v.settlementId.length <= 128 && Array.isArray(v.receipts);
 }
 
-/** Capture the owner DB before any async work. Receipt replay is safe across restarts. */
 export function recordPiUsageReceipts(session: Session, usage: PiReceiptPayload, context: TurnUsageContext): void {
   const sessionId = session.id;
   let owner = owners.get(session);
@@ -67,15 +65,14 @@ export function recordPiUsageReceipts(session: Session, usage: PiReceiptPayload,
     owner = { db: getDbClient(), scope: captureDataOwnerBroadcastScope(), contexts: new Map(), account };
     owners.set(session, owner);
   } else if (account) {
-    // A new connection/window generation of this same account inherits the settlement
-    // context and confirmed currency. In-flight receipts keep their own original DB.
     owner = { ...owner, db: getDbClient(), scope: captureDataOwnerBroadcastScope() };
     owners.set(session, owner);
   }
-  trackPiUsageWrite(persistPiUsageReceipts(owner, sessionId, usage, context, !session.remoteHostId && !session.agentDeviceId));
+  const execution = session.agentDeviceId ? 'peer' : session.remoteHostId ? 'ssh' : 'local';
+  trackPiUsageWrite(persistPiUsageReceipts(owner, sessionId, usage, context, execution));
 }
 
-async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, usage: PiReceiptPayload, context: TurnUsageContext, localExecution: boolean,
+async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, usage: PiReceiptPayload, context: TurnUsageContext, execution: 'local' | 'ssh' | 'peer',
   recovery?: { day: string; current: () => boolean;
     pricing: Awaited<ReturnType<typeof getGatewayModelPricing>>;
     changed: (hasCost: boolean) => void }): Promise<void> {
@@ -84,6 +81,22 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
   context = contexts.get(usage.settlementId) ?? context;
   contexts.set(usage.settlementId, context);
   if (contexts.size > 64) contexts.delete(contexts.keys().next().value!);
+  let initialReferencePricing: ReturnType<typeof getReferenceModelPricing> | null | undefined;
+  const subscriptionCurrencyFor = (model: string) => {
+    if (initialReferencePricing === undefined) {
+      try {
+        initialReferencePricing = getReferenceModelPricing();
+      } catch {
+        initialReferencePricing = null;
+      }
+    }
+    if (!initialReferencePricing) return undefined;
+    return (
+      (context.providerId
+        ? getCodexProviderSubscriptionValuePrice(context.providerId, model, initialReferencePricing, undefined, undefined, 'pi')
+        : undefined) ?? getSubscriptionValuePriceFor('pi', model, initialReferencePricing)
+    )?.currency;
+  };
   const receipts = usage.receipts.flatMap(raw => {
     if (!raw || typeof raw !== 'object') return [];
     const value = raw as Record<string, unknown>;
@@ -94,11 +107,16 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
     const subscription = route === 'subscription';
     const unpriced = value.unpriced === true;
     const needsPricing = !unpriced && (route !== 'provider-api' || context.accessKind === 'managed');
+    const rowCurrency = (subscription ? subscriptionCurrencyFor(model) : undefined) ?? tokenCurrency;
     const row: PiUsageWrite = {
-      attribution: localExecution ? tokenAttribution(billing, context) : undefined,
+      attribution: execution === 'local' ? tokenAttribution(billing, context)
+        : execution === 'ssh' ? {
+          ...sshTokenAttribution,
+          ...(segment.modelConfirmed === false ? { modelUnconfirmed: true } : {}),
+        } : undefined,
       sessionId, settlementId: usage.settlementId, receiptId: segment.id,
       recordedAt: Number(value.recordedAt), day: recovery?.day ?? localDayKey(Number(value.recordedAt)),
-      model: subscription ? piSubscriptionUsageModelKey(model) : model, currency: tokenCurrency,
+      model: subscription ? piSubscriptionUsageModelKey(model) : model, currency: rowCurrency,
       inputTokens: segment.inputTokens, outputTokens: segment.outputTokens,
       cacheReadTokens: segment.cacheReadTokens, cacheCreateTokens: segment.cacheCreateTokens,
       amount: needsPricing ? null : 0, approximate: subscription, actualCost: false,
@@ -111,7 +129,6 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
     return [{ row, segment, model, route, subscription, unpriced, needsPricing }];
   });
   if (!receipts.length) return;
-  // Token facts never wait for model pricing or account refresh requests.
   const tokens = recovery ? { changed: false } : await db.tx('usage.recordPiUsage', receipts.map(r => r.row));
   if (!mayRecordTurnUsage() || (recovery && !recovery.current())) return;
   const tokensScope = owner.account?.() ? captureDataOwnerBroadcastScope() : scope;
@@ -124,10 +141,6 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
   const gatewayPricing = recovery ? recovery.pricing
     : receipts.some(r => r.route === 'xd-gateway') ? await getGatewayModelPricingForModel() : null;
   if (!mayRecordTurnUsage() || (recovery && !recovery.current())) return;
-  // DB/pricing awaits may have allowed this account's currency to recover.
-  // Only Gateway settlement depends on account recovery. Other quotes carry their own currency.
-  // Token admission and priced settlement are separate SQLite transactions.
-  // A reopened connection for this same account may now be the live writer.
   if (owner.account?.()) owner = { ...owner, db: getDbClient(), scope: captureDataOwnerBroadcastScope() };
   const currency = confirmedOwnerCurrency(owner);
   const referencePricing = getReferenceModelPricing();
@@ -168,10 +181,7 @@ async function persistPiUsageReceipts(owner: PiUsageOwner, sessionId: string, us
             ? { officialAnthropicModels: context.officialAnthropicModels }
             : {}),
         }, segments }).money;
-    // BYOM reference estimates stay message-only, as in the legacy turn path.
     const ledgerMoney = money?.kind === 'actual-cost' || subscription ? money : null;
-    // A resolved message-only estimate is final without ledger spend. Only a
-    // missing quote stays pending for replay after the catalog becomes available.
     return { ...row, amount: ledgerMoney?.amount ?? (money ? 0 : null), currency: ledgerMoney?.currency ?? row.currency,
       approximate: ledgerMoney?.approximate ?? subscription, actualCost: ledgerMoney?.kind === 'actual-cost' };
   });
@@ -200,7 +210,6 @@ async function broadcastPersistedPiSpend(owner: PiUsageOwner, sessionId: string)
 
 const recoveries = new WeakMap<PiUsageOwner['db'], { promise: Promise<void>; again: boolean }>();
 
-/** Replays only durable request facts in this account's DB, never historical totals. */
 export function retryPendingPiUsageReceipts(): Promise<void> {
   const snapshot = getCurrentDbClientSnapshot();
   if (!snapshot) return Promise.resolve();
@@ -219,7 +228,6 @@ export function retryPendingPiUsageReceipts(): Promise<void> {
             receipt_id AS receiptId, pricing_payload AS payload FROM pi_usage_receipts
             WHERE priced = 0 AND pricing_payload IS NOT NULL AND rowid > ? ORDER BY rowid LIMIT 100`, [cursor]);
         if (!current() || rows.length === 0) break;
-        // Cache reads only: never wait once per receipt for the same model sync.
         const gatewayPricing = await getGatewayModelPricing();
         if (!current()) return;
         const changedSessions = new Set<string>();
@@ -233,7 +241,7 @@ export function retryPendingPiUsageReceipts(): Promise<void> {
                 || typeof saved.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(saved.day)) continue;
             if (!owner.currency && (saved.currency === 'USD' || saved.currency === 'CNY')) owner.currency = saved.currency;
             await persistPiUsageReceipts(owner, row.sessionId,
-              { settlementId: row.settlementId, receipts: [saved.receipt] }, saved.context, false, {
+              { settlementId: row.settlementId, receipts: [saved.receipt] }, saved.context, 'peer', {
                 day: saved.day, current,
                 pricing: gatewayPricing,
                 changed: hasCost => { changed = true; if (hasCost) changedSessions.add(row.sessionId); },

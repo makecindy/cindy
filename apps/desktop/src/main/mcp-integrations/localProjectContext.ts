@@ -8,7 +8,7 @@ import type { ControlResult } from '@cindy/mcps';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { assertTaskActionCurrent, captureTaskActionSyncGuard } from '../maker-ipc/taskActionAuthorization.js';
+import { assertTaskActionCurrent, captureTaskActionSyncGuard, taskActionCallerKey } from '../maker-ipc/taskActionAuthorization.js';
 const log = createLogger('mcp/projects');
 const fail = (errorCode: string, message: string) => ({ ok: false as const, errorCode, message });
 
@@ -16,9 +16,9 @@ export interface LocalProjectContext {
   client: DbClient;
   owner: DataOwnerPushStamp;
   assertCurrent: () => void;
+  preSend?: () => void;
 }
 
-/** All project operations use one captured account and validate the calling local task. */
 export async function withLocalProjectContext<T extends object>(
   callerSessionId: string | undefined,
   run: (context: LocalProjectContext) => Promise<ControlResult<T, string>>,
@@ -43,7 +43,6 @@ export async function withLocalProjectContext<T extends object>(
   };
   try {
     await assertTaskActionCurrent();
-    // Undefined is reserved for authenticated remote host adapters; tools always bind a caller.
     if (callerSessionId !== undefined) {
       const [caller] = await client.drizzle
         .select({ id: sessions.id, remoteHostId: sessions.remoteHostId })
@@ -58,10 +57,6 @@ export async function withLocalProjectContext<T extends object>(
           'UNSUPPORTED_CAPABILITY',
           'Project registration only supports local Cindy tasks.',
         );
-      // Account-generation checkpoint. Bot callers may manage projects; the
-      // helper surface names the five project tools and keeps the rest of
-      // control/history closed. This read must stay so an account switch during
-      // the lookup still fails closed.
       await client.drizzle
         .select({ botId: botSessionLinks.botId })
         .from(botSessionLinks)
@@ -69,7 +64,8 @@ export async function withLocalProjectContext<T extends object>(
         .limit(1);
     }
     assertCurrent();
-    const result = await run({ client, owner, assertCurrent });
+    const preSend = taskActionCallerKey()?.startsWith('plugin:') ? assertCurrent : undefined;
+    const result = await run({ client, owner, assertCurrent, preSend });
     assertCurrent();
     return result;
   } catch (error) {

@@ -1,16 +1,7 @@
 // @vitest-environment jsdom
-/**
- * RemoteProviderTopology 组件单测。
- * 规则依据：
- * - 用户明确要求：对端主机图标与设备连接拓扑共用一套（.rcv2-tile + PlatformGlyph / ShareAvatar）；
- * - 用户明确要求：展开任务束后点击任务行直接跳转到对应会话，且行内不显示冗余“跳转”文案；
- * - 同账号在线机器弹出层可复用现有线路偏好切换（auto / direct / relay）。
- * 覆盖缺口：新组件 RemoteProviderTopology，此前无渲染与交互覆盖。
- * 最小失败输入：1 台承载 3 个任务的同账号机器 + 1 个跨账号分享任务。
- * tier:unit(jsdom 组件)。实测耗时：<1s。
- */
 
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', async (importOriginal) => {
@@ -46,11 +37,18 @@ vi.mock('react-i18next', async (importOriginal) => {
 
 import type { ProviderShareReceived } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
+import { resetSessionBackgroundActivityStoreForTests } from '@/lib/sessionBackgroundActivityStore';
+import { sessionsStore } from '@/lib/sessionsStore';
+import { __resetAgentIslandActivityForTests } from '@/state/agentIslandActivity';
+import type { AgentIslandSessionActivity } from '../../../../shared/agentIsland';
 import { buildProviderTopology } from '../providerTopologyModel';
-import { RemoteProviderTopology } from '../RemoteProviderTopology';
+import { RemoteProviderTopology, RemoteProviderTopologyPanel } from '../RemoteProviderTopology';
 
 afterEach(() => {
   cleanup();
+  resetSessionBackgroundActivityStoreForTests();
+  __resetAgentIslandActivityForTests();
+  sessionsStore.reset();
 });
 
 function makeSession(partial: Partial<Session> & { id: string }): Session {
@@ -201,20 +199,16 @@ describe('RemoteProviderTopology', () => {
       />,
     );
 
-    // Same-account machine tile reuses .rcv2-tile with live state and orange busy indicator
     const liveTile = container.querySelector('.rcv2-tile[data-live="true"]');
     expect(liveTile).not.toBeNull();
     expect(liveTile?.querySelector('svg')).not.toBeNull();
     expect(liveTile?.querySelector('.rcv2-busy')).not.toBeNull();
 
-    // Cross-account share never leaks raw hostname, uses sharer initial ('C' for Chris, not '来'), and shows machine badge
     expect(container.textContent).not.toContain('HIDDEN-HOST');
     const shareBadge = container.querySelector('.rcv2-prov-host-badge');
     expect(shareBadge).not.toBeNull();
     expect(shareBadge?.parentElement?.textContent?.trim()).toBe('C');
 
-    // 2026-11-26 用户要求：不点开卡片也能看出数据走 Agent-Net 还是 Device Link——
-    // 直连写在中间线路标签下面；经中转的写在中转站下面一次就够（中转只转发，前后两段是同一种协议），分支上不再重复。
     const directPill = container.querySelector('.rcv2-prov-direct-pill');
     expect(directPill?.textContent).toBe('直连 · UDP 4 ms');
     expect(directPill?.nextElementSibling?.textContent).toBe('Agent-Net');
@@ -225,18 +219,15 @@ describe('RemoteProviderTopology', () => {
     expect(relayRtt?.textContent).toBe('28 ms');
     expect(container.querySelectorAll('.rcv2-prov-protocol-tag')).toHaveLength(2);
 
-    // Click the Task Bundle card (>= 3 running tasks on Mac Studio) to expand task popover
     const bundleButton = screen.getByRole('button', { name: /3 个运行中/ });
     fireEvent.click(bundleButton);
 
-    // Popover shows all 3 tasks cleanly without "跳转 ↗" label text
     const taskRows = Array.from(document.querySelectorAll<HTMLButtonElement>('.rcv2-prov-task-row'));
     expect(taskRows).toHaveLength(3);
     const targetRow = taskRows.find((el) => el.textContent?.includes('重构支付结算核心状态机'));
     expect(targetRow).toBeDefined();
     expect(targetRow?.textContent).not.toContain('跳转');
 
-    // Clicking a task row navigates to that exact task
     fireEvent.click(targetRow!);
     expect(onOpenTask).toHaveBeenCalledTimes(1);
     expect(onOpenTask.mock.calls[0][0].id).toBe('sess-1');
@@ -256,24 +247,19 @@ describe('RemoteProviderTopology', () => {
       />,
     );
 
-    // Single task card on cross-account share jumps directly on click
     const singleTaskBtn = screen.getByRole('button', { name: /跨账号协议兼容检查/ });
     fireEvent.click(singleTaskBtn);
     expect(onOpenTask).toHaveBeenCalledTimes(1);
     expect(onOpenTask.mock.calls[0][0].id).toBe('sess-share');
 
-    // Open Mac Studio machine popover, check auto-route rule info button, and switch path preference to relay
     const macCard = screen.getByRole('button', { name: /Mac Studio/ });
     fireEvent.click(macCard);
-    // 2026-11-26 用户要求：路径与延迟改成设备卡片的「线路选择」写法——直连、经「中转」中转各一行写最近测得的延迟，
-    // 传输协议单列在「连接方式」，不再有把两条延迟挤在一起的「延迟」行。
     expect(screen.getByText('经「Cindy 中转」中转')).not.toBeNull();
     expect(screen.getByText('4 ms')).not.toBeNull();
     expect(screen.getByText('18 ms')).not.toBeNull();
     expect(screen.getByText('最近测得')).not.toBeNull();
     expect(screen.queryByText('延迟')).toBeNull();
     expect(screen.getByText('连接方式')).not.toBeNull();
-    // 「连接方式」写出数据实际走的协议与底层传输（同账号机器经加密控制链路直连 → Agent-Net · UDP）。
     const machineCard = within(screen.getByRole('dialog'));
     expect(machineCard.getByText('Agent-Net')).not.toBeNull();
     expect(machineCard.getByText('· UDP')).not.toBeNull();
@@ -285,5 +271,135 @@ describe('RemoteProviderTopology', () => {
       fireEvent.click(relayOption);
     });
     expect(onPathPreferenceChange).toHaveBeenCalledWith('dev-mac', 'relay');
+  });
+
+  it('shows remote plugin-engine tasks active via background activity or Agent Island even when makerChatStore snapshot is empty', async () => {
+    let pushBgActivity: ((payload: { sessionId: string; active: boolean }) => void) | null = null;
+    let pushIslandActivity: ((list: AgentIslandSessionActivity[]) => void) | null = null;
+
+    const acpSessionBg = makeSession({
+      id: 'acp-bg-1',
+      title: '远端插件引擎后台活动任务',
+      agentKind: 'acp' as Session['agentKind'],
+      providerId: 'acp-plugin:sample-acp:engine',
+      agentDeviceId: 'dev-remote-mac',
+      model: 'gemini-4-neon',
+    });
+    const acpSessionIsland = makeSession({
+      id: 'acp-island-2',
+      title: '远端插件引擎实时运行任务',
+      agentKind: 'acp' as Session['agentKind'],
+      providerId: 'acp-plugin:sample-acp:engine',
+      agentDeviceId: 'dev-remote-mac',
+      model: 'gemini-4-neon',
+    });
+
+    const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      localDb: {
+        sessions: {
+          list: vi.fn().mockResolvedValue([acpSessionBg, acpSessionIsland]),
+        },
+      },
+      maker: {
+        onSessionBackgroundActivityChanged: vi.fn((cb: (payload: { sessionId: string; active: boolean }) => void) => {
+          pushBgActivity = cb;
+          return () => {};
+        }),
+        listSessionBackgroundActivity: vi.fn().mockResolvedValue({ sessionIds: ['acp-bg-1'] }),
+        onSessionBackgroundWorkChanged: vi.fn(() => () => {}),
+        listSessionBackgroundWork: vi.fn().mockResolvedValue({ sessionIds: [] }),
+      },
+      agentIsland: {
+        onSessionActivity: vi.fn((cb: (list: AgentIslandSessionActivity[]) => void) => {
+          pushIslandActivity = cb;
+          return () => {};
+        }),
+      },
+    };
+
+    try {
+      const devices: DeviceLinkDeviceView[] = [
+        {
+          deviceId: 'dev-self',
+          name: 'Windows PC',
+          platform: 'win32',
+          appVersion: '1.0.0',
+          lastSeenAt: null,
+          online: true,
+          busy: false,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+          isSelf: true,
+        },
+        {
+          deviceId: 'dev-remote-mac',
+          name: 'Mac Studio',
+          platform: 'darwin',
+          appVersion: '1.0.0',
+          lastSeenAt: null,
+          online: true,
+          busy: true,
+          remoteControlEnabled: true,
+          controlEnabled: true,
+          isSelf: false,
+        },
+      ];
+      const peerLinks: DeviceLinkPeerLinksSnapshot = {
+        links: [
+          { deviceId: 'dev-remote-mac', encrypted: true, open: true, path: 'direct', rttMs: 5, sentAgoMs: 100, receivedAgoMs: 100 },
+        ],
+        agentNetRoutes: [
+          { deviceId: 'dev-remote-mac', path: 'direct', rttMs: 5, directRttMs: 5, relayRttMs: 20, pathPreference: 'auto' },
+        ],
+        providerShareRoutes: [],
+        relayRttMs: 20,
+        relayProtocol: 'agent-net',
+        relayTransport: 'udp',
+      };
+
+      render(
+        <MemoryRouter>
+          <RemoteProviderTopologyPanel
+            devices={devices}
+            peerLinks={peerLinks}
+            primaryRelayName="Cindy 中转"
+            primarySelfHosted={false}
+            unresponsiveIds={new Set()}
+            tabControl={null}
+            statusRight={null}
+          />
+        </MemoryRouter>,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        pushBgActivity?.({ sessionId: 'acp-bg-1', active: true });
+        pushIslandActivity?.([
+          {
+            sessionId: 'acp-island-2',
+            phase: 'running',
+            currentTurnActive: true,
+            compactDetail: 'Working',
+            startedAtMs: Date.now() - 1000,
+            lastActivityAtMs: Date.now(),
+            currentActionSummary: 'Working',
+            attention: false,
+            workflow: null,
+            turnGeneration: 1,
+            gracefulStopState: 'none',
+            source: 'live',
+          },
+        ]);
+      });
+
+      expect(screen.getByText('远端插件引擎后台活动任务')).not.toBeNull();
+      expect(screen.getByText('远端插件引擎实时运行任务')).not.toBeNull();
+      expect(screen.getByText('Mac Studio')).not.toBeNull();
+      expect(screen.queryByText(/当前没有运行中的远程供应商任务/)).toBeNull();
+    } finally {
+      (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
+    }
   });
 });

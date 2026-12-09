@@ -12,7 +12,6 @@ import type { ApplySessionRuntimeSelection } from './sessionRuntimeSelectionAppl
 
 export interface PendingSessionRuntimeControlSettlementPorts {
   canSettle?(sessionId: string, generation: number): boolean;
-  /** The Host waits for every generation. The desktop leaves each work promise untouched. */
   onSettlementWork?(sessionId: string, work: Promise<void>): void;
   applySessionRuntimeSelection: ApplySessionRuntimeSelection;
   runtimeSelectionRequiresModelWindowConfirmation(result: Awaited<ReturnType<ApplySessionRuntimeSelection>>): boolean;
@@ -23,7 +22,6 @@ export interface PendingSessionRuntimeControlSettlementPorts {
   log: Pick<Logger, 'info' | 'warn' | 'debug'>;
 }
 
-/** Applies the accepted control once its turn is idle, as in registerMakerIpc. */
 export function createPendingSessionRuntimeControlSettlement({
   canSettle, onSettlementWork, applySessionRuntimeSelection, runtimeSelectionRequiresModelWindowConfirmation,
   broadcastSessionRuntimeProjection, onTurnErrorEvent, getSessionDbAgentKind, broadcastToAllWindows, log,
@@ -50,6 +48,7 @@ export function createPendingSessionRuntimeControlSettlement({
           effortExplicit: pending.profile.effort !== null,
           fastExplicit: true,
           routeExplicit: isPendingSessionRuntimeRouteExplicit(sessionId, pending.generation),
+          ...(pending.routeChangeAttribution ? { routeChangeAttribution: pending.routeChangeAttribution } : {}),
         };
         let result = await applySessionRuntimeSelection(
           sessionId,
@@ -58,8 +57,6 @@ export function createPendingSessionRuntimeControlSettlement({
           settleSelection,
           settleOptions,
         );
-        // 回合中登记的缩窗选择:用户当时已经点过目标模型。空闲结算时若仍要确认换窗,
-        // 带着核实窗口再 apply 一次,避免把选择取消掉。
         const windowRetry = nextDeferredModelWindowRetry(
           runtimeSelectionRequiresModelWindowConfirmation(result),
           result.contextWindowConfirmationRequired,

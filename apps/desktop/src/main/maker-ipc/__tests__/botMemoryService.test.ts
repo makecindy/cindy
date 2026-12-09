@@ -1,10 +1,3 @@
-/**
- * 伙伴记忆页服务:列表只含四类正式记忆、搜索走 store 检索、保存 / 删除前做并发比对,
- * 改正文时摘要按首句刷新,连续改动只合并请求一次运行时刷新。
- *
- * 读写落在真实的 MemoryStorage(文件 + MEMORY.md 索引),只有 FTS 检索用替身。
- */
-
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +13,7 @@ import {
 import { BOT_MEMORY_CHANGED } from '../../../shared/botMemory';
 import { importFailureCode } from '../../bot-import/types.js';
 import { botMemoryDescriptionFromBody, createBotMemoryService } from '../botMemoryService';
+import { createMakerMemoryEntriesService } from '../makerMemoryEntriesService';
 
 let dir = '';
 let storage: MemoryStorage;
@@ -91,7 +85,6 @@ describe('bot memory service', () => {
     ]);
   });
 
-  // 依据：项目模式伙伴的记忆在项目里；缺口：设置页仍读旧的 bot: 记忆。tier：unit。
   it('reads a project-mode teammate\'s memory from its project', async () => {
     const { service, getStore } = setup({ bot: { canonicalSessionId: 'session-1', scopeKey: '/bots/bot-1/workspace' } });
     await service.list('bot-1');
@@ -109,7 +102,7 @@ describe('bot memory service', () => {
       { filename: 'feedback_verify-before-claiming.md', type: 'feedback', title: '', snippet: '', score: 0 },
     ];
     const entries = await service.list('bot-1', ' 核实 ');
-    expect(store.search).toHaveBeenCalledWith('核实', { limit: 50 });
+    expect(store.search).toHaveBeenCalledWith('核实', { limit: 50, excludeTypes: ['digest'] });
     expect(entries.map((entry) => entry.filename)).toEqual(['feedback_verify-before-claiming.md']);
   });
 
@@ -223,6 +216,124 @@ describe('bot memory service', () => {
   });
 });
 
+describe('Cindy memory entries service', () => {
+  const PROJECT = path.join(os.tmpdir(), 'cindy-memory-project');
+  const FILE = 'feedback_verify-before-claiming.md';
+
+  function setupEntries(options: { owner?: () => void; taskScopeKey?: string | null } = {}) {
+    const store = {
+      list: () => storage.list(),
+      read: (filename: string) => storage.read(filename),
+      update: (...args: Parameters<MemoryStorage['update']>) => storage.update(...args),
+      delete: (...args: Parameters<MemoryStorage['delete']>) => storage.delete(...args),
+      search: vi.fn(async () => hits),
+    } as unknown as MakerMemoryStore;
+    const getStore = vi.fn<(scopeKey: string, opts?: { skipDisabledCheck?: boolean }) => Promise<MakerMemoryStore>>(
+      async () => store,
+    );
+    const listScopes = vi.fn(async () => [
+      { scopeKey: 'user:account', kind: 'user' as const, count: 0 },
+      { scopeKey: PROJECT, kind: 'project' as const, count: 1 },
+      { scopeKey: 'ssh:build%20box:/srv/app', kind: 'project' as const, count: 2 },
+    ]);
+    const service = createMakerMemoryEntriesService({
+      getManager: () => ({ listScopes, getStore }),
+      resolveTaskScopeKey: async () => options.taskScopeKey ?? null,
+      captureOwner: () => ({ assertCurrent: options.owner ?? (() => {}) }),
+    });
+    return { service, getStore };
+  }
+
+  it('lists the account scope first, then projects with a folder name, path and SSH host', async () => {
+    expect(await setupEntries().service.scopes()).toEqual({
+      scopes: [
+        { scopeKey: 'user:account', kind: 'user', count: 0 },
+        { scopeKey: PROJECT, kind: 'project', count: 1, name: 'cindy-memory-project', path: PROJECT },
+        { scopeKey: 'ssh:build%20box:/srv/app', kind: 'project', count: 2, name: 'app', path: '/srv/app', host: 'build box' },
+      ],
+      taskScopeKey: null,
+    });
+  });
+
+  it('points a task at its project only when that project is one of the listed scopes', async () => {
+    const task = { workingDir: path.join(PROJECT, 'packages', 'app') };
+    expect((await setupEntries({ taskScopeKey: PROJECT }).service.scopes(task)).taskScopeKey).toBe(PROJECT);
+    const unlisted = path.join(os.tmpdir(), 'no-memories-yet');
+    expect((await setupEntries({ taskScopeKey: unlisted }).service.scopes(task)).taskScopeKey).toBeNull();
+    await expect(setupEntries().service.scopes({ workingDir: 'relative/dir' })).rejects.toThrow('[INVALID_PARAMS]');
+  });
+
+  it('reads, edits and deletes a memory of a listed scope even while memory is switched off', async () => {
+    const { service, getStore } = setupEntries();
+    expect((await service.list(PROJECT)).map((entry) => entry.filename)).toEqual([FILE]);
+    const opened = await service.read(PROJECT, FILE);
+    const saved = await service.update({
+      scopeKey: PROJECT,
+      filename: FILE,
+      title: '先核实再说',
+      body: '区分已实现与已验证。其余照旧。',
+      expectedUpdatedAt: opened.updatedAt,
+    });
+    expect(saved).toMatchObject({ title: '先核实再说', body: '区分已实现与已验证。其余照旧。' });
+    expect((await storage.read(FILE)).frontmatter.description).toBe('区分已实现与已验证。');
+    await service.delete({ scopeKey: PROJECT, filename: FILE, expectedUpdatedAt: saved.updatedAt });
+    await expect(storage.read(FILE)).rejects.toThrow();
+    expect(getStore.mock.calls.every(([key, opts]) => key === PROJECT && opts?.skipDisabledCheck === true)).toBe(true);
+  });
+
+  it('never opens a store for a scope key that is not listed', async () => {
+    const { service, getStore } = setupEntries();
+    const stray = path.join(os.tmpdir(), 'somewhere-else');
+    const version = (await storage.read(FILE)).frontmatter.updatedAt;
+    await expect(service.list(stray)).rejects.toThrow('[NOT_FOUND]');
+    await expect(service.read(stray, FILE)).rejects.toThrow('[NOT_FOUND]');
+    await expect(
+      service.update({ scopeKey: stray, filename: FILE, title: 't', body: 'b', expectedUpdatedAt: version }),
+    ).rejects.toThrow('[NOT_FOUND]');
+    await expect(
+      service.delete({ scopeKey: stray, filename: FILE, expectedUpdatedAt: version }),
+    ).rejects.toThrow('[NOT_FOUND]');
+    await expect(service.list(undefined)).rejects.toThrow('[INVALID_PARAMS]');
+    expect(getStore).not.toHaveBeenCalled();
+    expect((await storage.read(FILE)).frontmatter.title).toBe('说结论前核实');
+  });
+
+  it('refuses to overwrite or delete a memory a task changed after it was opened', async () => {
+    const { service } = setupEntries();
+    const opened = await service.read(PROJECT, FILE);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await storage.write({
+      type: 'feedback',
+      name: 'verify-before-claiming',
+      title: '任务改过',
+      description: '任务改过',
+      body: '任务改过的正文',
+      mode: 'update',
+    });
+    const conflict = `[PRECONDITION_FAILED] ${BOT_MEMORY_CHANGED}`;
+    await expect(
+      service.update({ scopeKey: PROJECT, filename: FILE, title: 'mine', body: 'mine', expectedUpdatedAt: opened.updatedAt }),
+    ).rejects.toThrow(conflict);
+    await expect(
+      service.delete({ scopeKey: PROJECT, filename: FILE, expectedUpdatedAt: opened.updatedAt }),
+    ).rejects.toThrow(conflict);
+    expect((await storage.read(FILE)).body).toBe('任务改过的正文');
+  });
+
+  it('does not open a store or hand back memories once the account has changed', async () => {
+    let switched = false;
+    const { service, getStore } = setupEntries({
+      owner: () => {
+        if (switched) throw new Error('account changed');
+      },
+    });
+    switched = true;
+    await expect(service.list(PROJECT)).rejects.toThrow('account changed');
+    await expect(service.scopes()).rejects.toThrow('account changed');
+    expect(getStore).not.toHaveBeenCalled();
+  });
+});
+
 describe('botMemoryDescriptionFromBody', () => {
   it('takes the first sentence as a single line', () => {
     expect(botMemoryDescriptionFromBody('- 第一条。\n- 第二条。')).toBe('第一条。');
@@ -272,7 +383,6 @@ it('reports a partial document write and retries missing chunks without duplicat
   const parts = await Promise.all([0, 1, 2].map(index => storage.read(`reference_import_retry-document_${index}.md`)));
   expect(parts.map(part => part.body).join('')).toBe(original);
   expect(parts[0].frontmatter.updatedAt).toBe(first.frontmatter.updatedAt);
-  // A user edit through the filesystem must not be hidden by stale serialization metadata.
   await fs.appendFile(path.join(dir, first.filename), '\nUser added this later.');
   expect((await storage.read(first.filename)).body).toContain('User added this later.');
   await expect(service.importDocument('bot-1', 'retry-document', 'retry', original)).rejects.toThrow('PRECONDITION_FAILED');
@@ -325,7 +435,6 @@ describe('cloud companion restore', () => {
     expect(restored.frontmatter).toMatchObject({ title: '说结论前核实', description: '先核实再陈述事实', type: 'user' });
     expect(restored.body).toBe((await storage.read('feedback_verify-before-claiming.md')).body);
     expect(await storage.getIndex()).toContain('user_tea.md');
-    // Updating an existing file keeps going through the same path.
     await service.restoreRaw('bot-1', 'user_tea.md', '---\ntitle: Tea\n---\nlikes green tea');
     expect((await storage.read('user_tea.md')).body).toBe('likes green tea');
     await service.removeRaw('bot-1', 'user_tea.md');
@@ -335,9 +444,6 @@ describe('cloud companion restore', () => {
     expect(requestRefresh).toHaveBeenCalledWith('session-1');
   });
 
-  // #9339: production restore/remove must accept storage-generated digest shards;
-  // existing cloud tests cover curated files only. Minimal input: one digest filename.
-  // Unit tier, real isolated MemoryStorage; FTS remains a test port.
   it('restores and tombstones internal digests without exposing curated editing', async () => {
     const { service, requestRefresh, flushTimers } = setup();
     const filename = 'digest_pi-compaction-1.md';
@@ -375,12 +481,66 @@ describe('cloud companion restore', () => {
     expect((await storage.read('project_legacy-note.md')).body).toBe('local body');
   });
 
-  // Cloud inputs remain bounded basenames, even for internal memory types (#9339, unit).
   it.each(['../digest_x.md', 'digest_../x.md', 'digest_..\\x.md', 'unknown_x.md', 'digest_.md',
     'digest_' + 'x'.repeat(65) + '.md', 'digest_x.md\n', 'digest_x\n.md', 'MEMORY.md'])('rejects unsafe cloud filename %s before opening storage', async filename => {
     const { service, getStore } = setup();
     await expect(service.restoreRaw('bot-1', filename, 'body')).rejects.toThrow('[INVALID_PARAMS]');
     await expect(service.removeRaw('bot-1', filename)).rejects.toThrow('[INVALID_PARAMS]');
     expect(getStore).not.toHaveBeenCalled();
+  });
+
+  it('supports V2 freeform topic files and MEMORY.md, refreshing runtime only on MEMORY.md edits', async () => {
+    const v2Dir = await fs.mkdtemp(path.join(os.tmpdir(), 'bot-memory-v2-'));
+    try {
+      const v2Storage = new MemoryStorage(v2Dir, DEFAULT_MEMORY_CONFIG, undefined, true);
+      const v2Store = {
+        list: () => v2Storage.list(),
+        read: (filename: string) => v2Storage.read(filename),
+        search: vi.fn(async () => []),
+        write: (input: Parameters<MemoryStorage['write']>[0]) => v2Storage.write(input),
+        writeRaw: (filename: string, raw: string) => v2Storage.writeRaw(filename, raw),
+        update: (...args: Parameters<MemoryStorage['update']>) => v2Storage.update(...args),
+        delete: (...args: Parameters<MemoryStorage['delete']>) => v2Storage.delete(...args),
+      } as unknown as MakerMemoryStore;
+      const requestRefresh = vi.fn(async () => true);
+      const timers: Array<() => void> = [];
+      const service = createBotMemoryService({
+        readBot: async () => ({ scopeKey: 'proj:v2-bot', canonicalSessionId: 'session-v2' }),
+        getStore: async () => v2Store,
+        requestRefresh,
+        setTimer: (callback) => { timers.push(callback); return timers.length; },
+        clearTimer: (handle) => { timers[(handle as number) - 1] = () => {}; },
+      });
+
+      const bigBody = `# Release Checklist\n\n${'Step details.\n'.repeat(800)}`;
+      await service.restoreRaw('bot-v2', 'release-checklist.md', bigBody);
+      await service.restoreRaw('bot-v2', 'MEMORY.md', '# Core\n- Always double check tags\n');
+
+      const topic = await service.read('bot-v2', 'release-checklist.md');
+      expect(topic.title).toBe('Release Checklist');
+      await service.update({
+        botId: 'bot-v2',
+        filename: 'release-checklist.md',
+        title: 'Release Checklist',
+        body: `${bigBody}\nAdded step`,
+        expectedUpdatedAt: topic.updatedAt,
+      });
+      timers.splice(0).forEach((fn) => fn());
+      expect(requestRefresh).toHaveBeenCalledTimes(1);
+
+      const core = await service.read('bot-v2', 'MEMORY.md');
+      await service.update({
+        botId: 'bot-v2',
+        filename: 'MEMORY.md',
+        title: 'Core',
+        body: '# Core\n- Always double check tags\n- Keep answers concise\n',
+        expectedUpdatedAt: core.updatedAt,
+      });
+      timers.splice(0).forEach((fn) => fn());
+      expect(requestRefresh).toHaveBeenCalledTimes(2);
+      expect(await fs.readFile(path.join(v2Dir, 'MEMORY.md'), 'utf8')).toContain('Keep answers concise');
+    } finally {
+      await fs.rm(v2Dir, { recursive: true, force: true });
+    }
   });
 });

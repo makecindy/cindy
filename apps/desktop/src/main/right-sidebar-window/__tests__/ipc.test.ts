@@ -16,6 +16,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendere
 
 import { ipcMain, type BrowserWindow } from 'electron';
 
+import { getActiveDataOwnerPushStamp } from '../../appSessionState.js';
 import { MAKER_INVOKE, MAKER_SEND } from '../../maker-ipc/channels.js';
 import { registerRsbWindowIpc } from '../ipc.js';
 import type { RsbWindowController } from '../controller.js';
@@ -74,8 +75,6 @@ beforeEach(() => {
 });
 
 describe('right-sidebar-window IPC', () => {
-  // Global named views have no task binding; reject extra task identity and
-  // preserve the resource payload through the real IPC validator. tier: unit.
   it('routes global plugin views without inventing a task scope', async () => {
     const controller = makeController(); const { handler, mainWebContents } = registerController(controller);
     const command = { type: 'open-plugin-view', instanceId: 'planner', resourceViewId: 'board', resourceInput: { selected: 'one' } };
@@ -84,7 +83,6 @@ describe('right-sidebar-window IPC', () => {
     for (const patch of [{ sessionId: 'wrong-task' }, { resourceViewId: '../bad' }, { resourceInput: [] }])
       await expect(handler({ sender: mainWebContents }, { command: { ...command, ...patch }, allowOpen: true })).rejects.toThrow();
   });
-  // 具名视图必须进入已有分离侧栏路由，不能在 Main 校验时丢失目标或启动参数。
   it('preserves a named plugin resource in the original window command', async () => {
     const controller = makeController();
     const { handler, mainWebContents } = registerController(controller);
@@ -93,7 +91,40 @@ describe('right-sidebar-window IPC', () => {
     expect(controller.routeCommand).toHaveBeenCalledWith({ command, allowOpen: true });
     await expect(handler({ sender: mainWebContents }, { command: { ...command, resourceInput: [] }, allowOpen: true })).rejects.toThrow();
   });
-  // The mail card gesture must survive detached-window routing without mail content.
+  it('preserves embedded plugin task and device together through the detached-window parser', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const command = { type: 'open-plugin-task', sessionId: 'parent', instanceId: 'sim', targetSessionId: 'child' };
+    const send = (targetDeviceId: unknown) => handler({ sender: mainWebContents }, {
+      command: { ...command, targetDeviceId },
+      allowOpen: true,
+    });
+    await send('other-mac');
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({ command: { ...command, targetDeviceId: 'other-mac' }, allowOpen: true });
+    await send(null);
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({ command: { ...command, targetDeviceId: null }, allowOpen: true });
+    await expect(send(undefined)).rejects.toThrow('Invalid embedded plugin task target');
+  });
+
+  it('forwards matching task-view metadata through the actual IPC parser', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const command = { type: 'open-plugin-task', sessionId: 's1', instanceId: 'planner' };
+    const owner = getActiveDataOwnerPushStamp();
+    const usageActivation = { eventId: '78b1bb39-21ef-46fd-b525-5c38ab3ea4dc', instanceId: 'planner',
+      kind: 'task-view', source: 'user', revision: 'd11380ed-5774-459d-b93e-b7ab6779c18f', owner };
+    const send = (activation: typeof usageActivation) =>
+      handler({ sender: mainWebContents }, { command: { ...command, usageActivation: activation }, allowOpen: true });
+
+    await send(usageActivation);
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({ command: { ...command, usageActivation }, allowOpen: true });
+    await send({ ...usageActivation, instanceId: 'other' });
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({ command, allowOpen: true });
+    await send({ ...usageActivation, eventId: 'malformed' });
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({ command, allowOpen: true });
+    await send({ ...usageActivation, owner: { ...owner, ownerGeneration: owner.ownerGeneration + 1 } });
+    expect(controller.routeCommand).toHaveBeenLastCalledWith({ command, allowOpen: true });
+  });
   it('routes a mail card by ID and rejects malformed card references', async () => {
     const controller = makeController();
     const { handler, mainWebContents } = registerController(controller);
@@ -323,8 +354,6 @@ describe('right-sidebar-window IPC', () => {
   });
 
   it('validates and forwards the turn-review host bucket session', async () => {
-    // 协同面板里 worker 流的审查入口带宿主(lead)桶。sanitizer 重建命令对象,
-    // 漏透传 hostSessionId 会让 detached 窗口路径退回 worker 的不可见桶。
     const controller = makeController();
     const { handler, mainWebContents } = registerController(controller);
 
@@ -480,7 +509,6 @@ describe('right-sidebar-window IPC', () => {
       allowOpen: true,
       userInitiated: false,
     });
-    // 缺省不注入字段 —— controller 侧自己按 "!== false" 兜到用户手势语义。
     expect(controller.routeCommand).toHaveBeenNthCalledWith(2, { command, allowOpen: true });
 
     await expect(

@@ -5,6 +5,16 @@ This inventory applies to Cindy Headless `0.4.3`, based on Cindy upstream commit
 only when the Headless CLI or Harbor adapter can exercise it; vendored source
 alone is not sufficient.
 
+## Runtime pin alignment: 2026-12-05
+
+Example and smoke profiles now follow Claude Code `2.1.337` (from
+`tools/claude/latest.json`) and Pi `1.8.0` (from `tools/pi/latest.json`), with
+both `cindy-production-claude` and `cindy-production-pi` locks regenerated via
+`pnpm profiles:freeze`. Headless Codex continues to follow `tools/codex/latest.json`
+at `0.159.2`; Desktop's separate `tools/codex-package/latest.json` now pins
+`0.174.0`. This is a runtime pin update, not a Headless release or live-model
+validation.
+
 ## Pi runtime pin alignment: 2026-11-11
 
 Pi example and smoke profiles follow `tools/pi/latest.json` at `1.5.2`, with

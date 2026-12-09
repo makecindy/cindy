@@ -13,54 +13,107 @@ export interface ProfilePanel {
   action?: RemoteActionDescriptor;
   values: ProfileValues;
   followsDefault?: boolean;
-  /** This form accepts an explicit primary selection even when its values are unchanged. */
   acceptsModelSelection?: boolean;
-  /** Optional creation capability; older hosts omit it. */
   creationModelChain?: string;
-  /** The host computer's model groups (models / create panels); older hosts omit them. */
   modelGroups?: CompanionModelGroup[];
   title?: RemoteText;
   entries?: Array<{ id: string; title: RemoteText; resourceId: string; subtitle?: RemoteText; timestamp?: number }>;
   portraits?: Array<{ value: string; uri: string }>;
-  /** Open primitive name, kept so pages can recognize portable blocks such as `search`. */
   primitive?: string;
-  /** Host-counted list size; the entries may be a bounded page of it. */
   count?: number;
-  /** `search` block: the query this read was filtered by, and host-owned placeholder copy. */
   query?: string;
   placeholder?: RemoteText;
 }
 export interface CompanionProfileData { resource: RemoteResource; panels: ProfilePanel[] }
-/** One model group on the host: picked by the host, which fills the saved model on save (model-groups.md §6.2). */
+export interface CompanionModelGroupCandidateEffort {
+  agentKind: 'cc' | 'codex' | 'pi' | 'acp';
+  providerId: string;
+  model: string;
+  agentDeviceId?: string;
+  effort: string;
+  mergedId?: string;
+  mergedModel?: string;
+}
+
 export interface CompanionModelGroup {
-  id: string; name: string; sources: number; effort?: string;
-  /** The host's pick strategy; absent when this app does not know it (the host still picks, only the label is left out). */
+  id: string; name: string; note?: string; sources: number; effort?: string;
+  mixedEffort?: boolean;
+  routeEffort?: string;
+  candidateEfforts?: CompanionModelGroupCandidateEffort[];
   strategy?: CompanionModelGroupStrategy;
-  /** The group's first enabled source: the saved model of a new entry until the host fills its current pick on save. */
   fallback?: { harness: 'claude' | 'codex' | 'pi'; model: string; providerId: string; agentDeviceId?: string };
 }
 const GROUP_STRATEGIES = ['expiring', 'order', 'rotate', 'cheapest', 'drain', 'headroom', 'weighted'] as const;
 export type CompanionModelGroupStrategy = (typeof GROUP_STRATEGIES)[number];
-/** Bounded like the host's own config (32 groups); only what the picker displays is kept. */
+function sanitizeGroupNote(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, 300)
+    .trim();
+  return cleaned || undefined;
+}
+
+export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+function sanitizeGroupEffort(value: unknown): string | undefined {
+  if (!string(value, 32)) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (MODEL_GROUP_EFFORTS.some(effort => effort === trimmed)) return trimmed;
+  if (trimmed === 'minimal') return 'low';
+  if (trimmed === 'ultra') return 'max';
+  return undefined;
+}
 export function parseCompanionModelGroups(value: unknown): CompanionModelGroup[] | undefined {
   const routes = record(value)?.routes;
   if (!Array.isArray(routes)) return undefined;
   return routes.slice(0, 32).flatMap(raw => {
     const route = record(raw);
     const id = route?.id; const name = route?.name;
-    // Newer hosts send the real strategy in `pick` and an older stand-in in `strategy` for phones that predate it.
     const strategy = GROUP_STRATEGIES.find(item => item === route?.pick) ?? GROUP_STRATEGIES.find(item => item === route?.strategy);
     if (!string(id, 64) || !id || !string(name, 40) || !name.trim()) return [];
+    const note = sanitizeGroupNote(route?.note);
     const candidates = Array.isArray(route?.candidates) ? route.candidates.slice(0, 16) : [];
     const enabled = candidates.flatMap(item => (record(item) && record(item)!.off !== true ? [record(item)!] : []));
-    const first = enabled[0];
+    const first = enabled.find(item => item.agentKind === 'cc' || item.agentKind === 'codex' || item.agentKind === 'pi');
     const harness: 'claude' | 'codex' | 'pi' | null = first?.agentKind === 'cc' ? 'claude' : first?.agentKind === 'codex' ? 'codex' : first?.agentKind === 'pi' ? 'pi' : null;
     const fallback = first && harness && string(first.model, 256) && first.model && string(first.providerId, 256) && first.providerId
       ? { harness, model: first.model, providerId: first.providerId,
           ...(string(first.agentDeviceId, 256) && first.agentDeviceId ? { agentDeviceId: first.agentDeviceId } : {}) }
       : undefined;
-    return [{ id, name: name.trim(), ...(strategy ? { strategy } : {}), sources: enabled.length,
-      ...(string(route?.effort, 32) && route.effort ? { effort: route.effort } : {}),
+    const routeEffort = sanitizeGroupEffort(route?.effort);
+    const candidateEfforts: CompanionModelGroupCandidateEffort[] = [];
+    const effectiveEfforts: Array<string | undefined> = [];
+    for (const item of enabled) {
+      const candEffort = sanitizeGroupEffort(item.effort);
+      effectiveEfforts.push(candEffort ?? routeEffort);
+      const kind = item.agentKind === 'cc' || item.agentKind === 'codex' || item.agentKind === 'pi' || item.agentKind === 'acp'
+        ? item.agentKind : null;
+      if (candEffort && kind && string(item.providerId, 256) && item.providerId && string(item.model, 256) && item.model) {
+        const merged = record(item.merged);
+        const mergedId = merged && string(merged.id, 64) && merged.id ? merged.id : undefined;
+        const mergedModel = merged && string(merged.model, 256) && merged.model ? merged.model : undefined;
+        candidateEfforts.push({
+          agentKind: kind,
+          providerId: item.providerId,
+          model: item.model,
+          ...(string(item.agentDeviceId, 256) && item.agentDeviceId ? { agentDeviceId: item.agentDeviceId } : {}),
+          effort: candEffort,
+          ...(mergedId && mergedModel ? { mergedId, mergedModel } : {}),
+        });
+      }
+    }
+    const uniformEffort = enabled.length === 0
+      ? routeEffort
+      : (effectiveEfforts[0] && effectiveEfforts.every(item => item === effectiveEfforts[0]) ? effectiveEfforts[0] : undefined);
+    const mixedEffort = !uniformEffort && (enabled.length > 0 || !routeEffort);
+    return [{ id, name: name.trim(), ...(note ? { note } : {}), ...(strategy ? { strategy } : {}), sources: enabled.length,
+      ...(uniformEffort ? { effort: uniformEffort } : {}),
+      ...(mixedEffort ? { mixedEffort: true } : {}),
+      ...(routeEffort ? { routeEffort } : {}),
+      ...(candidateEfforts.length > 0 ? { candidateEfforts } : {}),
       ...(fallback ? { fallback } : {}) }];
   });
 }
@@ -97,7 +150,6 @@ function action(value: unknown): RemoteActionDescriptor | null {
   return { id: data.id, label: data.label, fields, disabled: data.disabled === true, tone: data.tone === 'destructive' ? 'destructive' : 'neutral',
     ...(confirmation ? { confirmation: { title: confirmation.title as RemoteText, ...(confirmation.body ? { body: confirmation.body as RemoteText } : {}), ...(confirmation.confirmLabel ? { confirmLabel: confirmation.confirmLabel as RemoteText } : {}) } } : {}) };
 }
-/** Only finite form primitives are interpreted; unsupported or malformed actions remain read-only. */
 export function parseCompanionProfileData(raw: unknown, ref: RemoteResourceRef): CompanionProfileData {
   const resource = normalizeRemoteCollectionItems({ items: [raw] }, ref.collectionId)[0];
   if (!resource || resource.ref.id !== ref.id || resource.ref.kind !== ref.kind) throw new Error('Invalid companion resource');
@@ -118,7 +170,7 @@ export function parseCompanionProfileData(raw: unknown, ref: RemoteResourceRef):
       const value = record(payload?.values)?.[field.id];
       if (value === undefined && block.primitive === 'action') continue;
       if (field.kind === 'toggle' ? typeof value !== 'boolean' : !string(value, 65_536)) {
-        formAction = undefined; // Never save an incomplete/clipped form as a full value.
+        formAction = undefined;
         break;
       }
       values[field.id] = value as string | boolean;
@@ -154,14 +206,12 @@ export function parseCompanionProfileData(raw: unknown, ref: RemoteResourceRef):
   }
   return { resource, panels };
 }
-/** `search` is declared so hosts may add a search block; the query is only sent where one was advertised. */
 export const COMPANION_PROFILE_PRIMITIVES = ['status', 'session-link', 'markdown', 'form', 'action', 'list', 'search'] as const;
 export async function loadCompanionProfile(invoke: RemoteInvoke, deviceId: string, ref: RemoteResourceRef, locale: string, options: { query?: string } = {}): Promise<CompanionProfileData> {
   const query = options.query?.trim();
   const raw = await invoke<unknown>(deviceId, REMOTE_RESOURCE_GET_CHANNEL, [{ client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: [...COMPANION_PROFILE_PRIMITIVES], locale }, ref, ...(query ? { query } : {}) }]);
   return parseCompanionProfileData(raw, ref);
 }
-/** Task output inventory is already host-authorized; project only relative display names and source links. */
 export function companionArtifactRows(value: unknown, botId: string): Array<{ id: string; title: string; childSessionId: string | null; files: string[] }> {
   const data = record(value);
   if (data?.ok !== true || !Array.isArray(data.delegations)) return [];
@@ -180,7 +230,6 @@ export function companionArtifactRows(value: unknown, botId: string): Array<{ id
 const GLANCE_OUTPUT_LIMIT = 30;
 export interface GlanceOutput { key: string; name: string; childSessionId: string; taskTitle: string; at: number }
 
-/** Finished deliverables of this teammate's own delegated tasks, newest first (same rule as Desktop). */
 export function companionGlanceOutputs(value: BotDelegationListResult | null | undefined, botId: string): GlanceOutput[] {
   if (!value?.ok) return [];
   const files: GlanceOutput[] = [];
@@ -203,11 +252,6 @@ export function companionGlanceOutputs(value: BotDelegationListResult | null | u
 }
 
 export interface CompanionEditorSection { key: string; title?: RemoteText; panels: ProfilePanel[] }
-/**
- * Sections of a host editor list, shared by the iOS and Android pages: a titled read-only block
- * (a list or a text) opens its own titled section; other blocks share the untitled section before
- * them, so hosts that send no titles keep their single group.
- */
 export function companionEditorSections(panels: readonly ProfilePanel[]): CompanionEditorSection[] {
   const sections: CompanionEditorSection[] = [];
   for (const panel of panels) {

@@ -31,8 +31,6 @@ test('createEventHub assigns monotonic sequence IDs and supports getEventsSince'
   assert.equal(sinceFuture.length, 0);
 });
 
-// Production hub + HTTP entry, no real accounts. Regression: an old cursor
-// used to silently lose events after a Host restart/window overflow. Unit tier.
 test('versioned replay distinguishes complete history, restart, overflow and bad cursors', () => {
   const hub = createEventHub();
   const initial = hub.replay({});
@@ -96,11 +94,9 @@ test('/events SSE endpoint streams events with seq and replays on reconnect', as
   t.after(() => server.close());
   const { port } = server.address();
 
-  // 1. Publish two events before client connects
   hub.publish({ type: 'session_changed', sessionId: 's1', patch: { title: 'First Task' }, status: 'active' });
   hub.publish({ type: 'message_created', sessionId: 's1', messageId: 'm1' });
 
-  // 2. Connect to /events with since=1 (simulating reconnect from seq 1)
   const response = await fetch(`http://127.0.0.1:${port}/events?since=1`, {
     headers: { authorization: `Bearer ${TOKEN}` },
   });
@@ -111,7 +107,6 @@ test('/events SSE endpoint streams events with seq and replays on reconnect', as
   const decoder = new TextDecoder();
   let buffer = '';
 
-  // Read the replayed second event
   while (!buffer.includes('message_created')) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -121,7 +116,6 @@ test('/events SSE endpoint streams events with seq and replays on reconnect', as
   assert.match(buffer, /id: 2/);
   assert.match(buffer, /message_created/);
 
-  // 3. Publish a third live event while connected
   hub.publish({ type: 'settings_changed', domain: 'layout', value: { sidebar: true } });
 
   while (!buffer.includes('settings_changed')) {
@@ -133,5 +127,50 @@ test('/events SSE endpoint streams events with seq and replays on reconnect', as
   assert.match(buffer, /id: 3/);
   assert.match(buffer, /settings_changed/);
 
+  await reader.cancel();
+});
+
+test('native terminal SSE only replays and streams the requested owner', { timeout: 5000 }, async t => {
+  const events = createEventHub();
+  const instanceId = 'fixture-host-terminal-events';
+  const server = createHostServer({
+    token: TOKEN, instanceId, events, probe: () => ({}),
+    requiresNativeOwnerEvent: event => event.type === 'terminal_data',
+    readSessionOwnerStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 3 }),
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = {
+    authorization: `Bearer ${TOKEN}`,
+    'x-cindy-host-instance': instanceId,
+    'x-cindy-host-owner': 'owner-a',
+    'x-cindy-host-owner-generation': '3',
+  };
+  const old = events.publish({ type: 'terminal_data', id: 'tab', chunk: 'old', ownerStamp: { dataOwnerId: 'owner-b', ownerGeneration: 3 } });
+  const current = events.publish({ type: 'terminal_data', id: 'tab', chunk: 'current', ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 3 } });
+  const response = await fetch(`${base}/events?since=0`, { headers });
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder(); let text = '';
+  while (!text.includes('current')) {
+    const { value, done } = await reader.read();
+    assert.equal(done, false);
+    text += decoder.decode(value, { stream: true });
+  }
+  assert.equal(text.includes('"chunk":"old"'), false);
+  assert.equal(text.includes('"chunk":"current"'), true);
+  assert.ok(text.includes(`id: ${old.seq}\ndata: {"type":"host_event_hidden","seq":${old.seq}}`));
+  assert.equal(text.includes(`id: ${current.seq}`), true);
+  events.publish({ type: 'terminal_data', id: 'tab', chunk: 'live-old', ownerStamp: { dataOwnerId: 'owner-b', ownerGeneration: 3 } });
+  const liveCurrent = events.publish({ type: 'terminal_data', id: 'tab', chunk: 'live-current', ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 3 } });
+  while (!text.includes('live-current')) {
+    const { value, done } = await reader.read();
+    assert.equal(done, false);
+    text += decoder.decode(value, { stream: true });
+  }
+  assert.equal(text.includes('"chunk":"live-old"'), false);
+  assert.equal(text.includes('"chunk":"live-current"'), true);
+  assert.equal(text.includes(`id: ${liveCurrent.seq}`), true);
   await reader.cancel();
 });

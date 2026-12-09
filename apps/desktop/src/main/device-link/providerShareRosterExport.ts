@@ -24,11 +24,15 @@ async function readRoster(providerId: string, capturedAt: string, assertCaller: 
   const snapshot = await providerShareApi.listOwned()
     .catch(() => throwIpcError('PRECONDITION_FAILED', 'The current member roster is unavailable'));
   assertCaller();
-  if (snapshot.authorityIncomplete || snapshot.unavailableShareIds?.length) {
-    throwIpcError('PRECONDITION_FAILED', 'The current member roster is unavailable');
-  }
+  const assertAuthority = () => {
+    if (snapshot.authorityIncomplete || snapshot.unavailableShareIds?.length || snapshot.authorityCurrent?.() === false) {
+      throwIpcError('PRECONDITION_FAILED', 'The current member roster is unavailable');
+    }
+  };
+  assertAuthority();
   const notes = await providerShareMemberNotes.readStrict();
   assertCaller();
+  assertAuthority();
   const deviceId = getDeviceId();
   const shares = snapshot.filter(
     share => share.providerId === providerId && share.hostDeviceId === deviceId && share.members.length > 0,
@@ -77,7 +81,6 @@ export async function exportProviderShareRoster(event: IpcMainInvokeEvent, rawPr
   if (picked.canceled || !picked.filePath) return;
   assertCaller();
 
-  // Only a complete, still-authorized export may replace the user-selected file.
   const temp = path.join(path.dirname(picked.filePath), '.cindy-roster-' + randomUUID() + '.tmp');
   const file = await open(temp, 'wx', 0o600).catch(() => throwIpcError('INTERNAL', 'Could not create the roster file'));
   try {
@@ -92,7 +95,6 @@ export async function exportProviderShareRoster(event: IpcMainInvokeEvent, rawPr
       throwIpcError('PRECONDITION_FAILED', 'The member roster changed');
     }
     assertCaller();
-    // Admit publication under the current owner before handing it to the filesystem.
     await replaceFile(temp, picked.filePath);
   } catch (error) {
     await unlink(temp).catch(() => {});

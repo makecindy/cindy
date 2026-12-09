@@ -1,16 +1,33 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { Provider as TooltipProvider } from '@radix-ui/react-tooltip';
 import ts from 'typescript';
+import { act, fireEvent } from '@testing-library/react';
 import { createElement, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
-import { describe, expect, it } from 'vitest';
-import { findRestorableViewportItemIdx, pickIntersectingChildAnchor, readViewportChildAnchorClientId, resolveViewportRestoreMessage, viewportRestoreNeedsMoreContent, type RenderItem } from '../components/chat/MessageStream';
+import { MemoryRouter } from 'react-router-dom';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  MessageStream,
+  findRestorableViewportItemIdx,
+  pickIntersectingChildAnchor,
+  readViewportChildAnchorClientId,
+  resolveViewportRestoreMessage,
+  viewportRestoreNeedsMoreContent,
+  type RenderItem,
+} from '../components/chat/MessageStream';
+import { requestFollowLatest } from '../components/chat/autoFollowIntent';
+import * as focusAnimation from '../components/chat/animateFocusScroll';
+import * as messageViewport from '../components/chat/useMessageViewport';
 import { findRenderItemElement, measureRestoredScrollGeometry, viewportAnchorCorrection } from '../components/chat/messageViewportCompensation';
+import { ConfirmDialogProvider } from '../components/ui/confirm-dialog-provider';
+import { makerChatStore, type ChatMessage, type HistoryChatMessage } from '../lib/makerChatStore';
+import * as makerChatModule from '../lib/makerChatStore';
+import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
+import { clearSessionScroll, invalidateSessionScrollBookmark, readSessionScroll, resetSessionScrollToLatest, saveSessionScroll } from '../lib/sessionScrollStore';
 
-// Run the actual capture and positioning callbacks with a deterministic layout.
-// jsdom cannot lay out, so rectangles model a message moving into a work group.
 const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
   resolve(__dirname, '../components/chat/MessageStream.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -103,8 +120,6 @@ describe('message viewport capture and restore across remount', () => {
     expect(view.row.getBoundingClientRect().top).toBe(52);
   });
 
-  // Unit regression for #7594: the earlier DOM cases keep the same message.
-  // Two merged cards suffice: the old detail offset can exceed the new card's height.
   it('restores to the remaining card when the removed card had open details', () => {
     const groupKey = 'work-journal-old';
     const view = setup([{
@@ -131,6 +146,72 @@ describe('message viewport capture and restore across remount', () => {
     view.container.scrollTop = 0;
     expect(view.restoreSnapshot()).toBe(true);
     expect(card.getBoundingClientRect().top).toBe(view.container.getBoundingClientRect().top);
+  });
+
+  it('clamps an expanded work_group offset when remounted collapsed', () => {
+    const groupKey = 'work-tool-1';
+    const view = setup([{
+      type: 'work_group', key: groupKey, isStreaming: false,
+      children: [{
+        type: 'message', key: 'msg-tool-1',
+        message: { clientId: 'tool-1', role: 'thinking', content: 'step' },
+      }],
+    }]);
+    view.row.dataset.renderItemKey = groupKey;
+    delete view.row.dataset.messageClientId;
+    view.measure(view.row, 500, 40);
+    view.container.scrollTop = 0;
+    view.snapshotRef.current = {
+      viewportTopKey: groupKey,
+      offset: 1200,
+      messageClientId: 'tool-1',
+      messageOffset: 40,
+    };
+
+    expect(view.restoreSnapshot()).toBe(true);
+    expect(view.row.getBoundingClientRect().top).toBe(view.container.getBoundingClientRect().top);
+    expect(view.container.scrollTop).toBe(460);
+  });
+
+  it('falls back to scanning children when the indexed viewport row drifted', () => {
+    const container = document.createElement('div');
+    const items = container.appendChild(document.createElement('div'));
+    container.scrollTop = 400;
+    container.getBoundingClientRect = () => ({ top: 40 }) as DOMRect;
+    const above = items.appendChild(document.createElement('div'));
+    above.dataset.renderItemKey = 'msg-above';
+    above.dataset.messageClientId = 'above';
+    const actual = items.appendChild(document.createElement('div'));
+    actual.dataset.renderItemKey = 'msg-actual';
+    actual.dataset.messageClientId = 'actual';
+    const below = items.appendChild(document.createElement('div'));
+    below.dataset.renderItemKey = 'msg-below';
+    below.dataset.messageClientId = 'below';
+    above.getBoundingClientRect = () => ({ top: -200, bottom: 20, height: 220 }) as DOMRect;
+    actual.getBoundingClientRect = () => ({ top: 20, bottom: 220, height: 200 }) as DOMRect;
+    below.getBoundingClientRect = () => ({ top: 220, bottom: 420, height: 200 }) as DOMRect;
+
+    let indexed: HTMLElement | null = above;
+    const bindings = {
+      useCallback: (callback: unknown) => callback,
+      messageViewportRef: { current: { getViewportTopRow: () => indexed } },
+      scrollRef: { current: container }, itemsRef: { current: items },
+      pickIntersectingChildAnchor, readViewportChildAnchorClientId, viewportAnchorCorrection,
+      CSS: { escape: (id: string) => id }, isLoadingMore: false,
+      prevScrollHeightRef: { current: 0 }, prevScrollTopAtLoadRef: { current: 0 },
+      beginProgrammaticScroll: () => 1, finishProgrammaticScroll: () => false,
+      requestAnimationFrame: (callback: () => void) => { callback(); return 1; },
+      restoreSnapshotRef: { current: null }, visibleRenderItemsRef: { current: [] },
+      findRestorableViewportItemIdx, findRenderItemElement, resolveViewportRestoreMessage,
+      viewportRestoreNeedsMoreContent, windowCoversEndRef: { current: true },
+      restoreLoadRef: { current: 'idle' }, refreshViewportAnchor: () => {},
+      restoredScrollGeometryRef: { current: null }, measureRestoredScrollGeometry,
+    };
+    const { capture } = new Function(...Object.keys(bindings), code)(...Object.values(bindings));
+
+    expect(capture()).toMatchObject({ viewportTopKey: 'msg-actual', offset: 20 });
+    indexed = below;
+    expect(capture()).toMatchObject({ viewportTopKey: 'msg-actual', offset: 20 });
   });
 });
 
@@ -166,11 +247,11 @@ it('finishes a required forward-window expansion in the layout commit before pai
   }
   const root = createRoot(document.createElement('div'));
   try {
-    flushSync(() => root.render(createElement(Fixture)));
+    act(() => flushSync(() => root.render(createElement(Fixture))));
     expect(commits).toEqual([15, 55]);
     expect(restoreLoadRef.current).toBe('settled');
   } finally {
-    flushSync(() => root.unmount());
+    act(() => flushSync(() => root.unmount()));
   }
 });
 
@@ -206,4 +287,398 @@ it('bounds synchronous expansion rounds through thousands of non-rendering rows'
   expect(rounds).toBeLessThan(10);
   coversEnd.current = true;
   expect(restore()).toBe(true);
+});
+
+describe('MessageStream follow-latest lifecycle', () => {
+  const recent: ChatMessage = { clientId: 'recent', role: 'user', content: 'Latest message' };
+  const older: ChatMessage = { clientId: 'older', role: 'user', content: 'Earlier message' };
+
+  function mountStream(sessionId: string, focusMessageClientId?: string,
+    initialReadSource?: makerChatModule.HistoryReadSource, initialMessages = [recent]) {
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    const renderStream = (messages: ChatMessage[], historyReadSource = initialReadSource) => {
+      const stream = createElement(MessageStream, {
+        historyReadSource, sessionId, messages, focusMessageClientId, workingDir: '', historyLoaded: true,
+      });
+      root.render(createElement(MemoryRouter, null,
+        createElement(ConfirmDialogProvider, { children: createElement(TooltipProvider, null, stream) }),
+      ));
+    };
+    vi.stubGlobal('electronAPI', { onSelectionContextMenuAddToChat: () => () => {} });
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
+    }));
+    vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (id: string) => id });
+    let viewport: HTMLElement | null = null;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.renderItemKey === 'msg-recent') return new DOMRect(0, -20, 600, 400);
+      if (this.dataset.renderItemKey === 'msg-older') {
+        return new DOMRect(0, 80 - (viewport?.scrollTop ?? 0), 600, 400);
+      }
+      return originalRect.call(this);
+    });
+    const dispose = () => {
+      act(() => root.unmount());
+      container.remove();
+      clearSessionScroll(sessionId);
+      geometry.mockRestore();
+      vi.unstubAllGlobals();
+    };
+    try {
+      act(() => renderStream(initialMessages));
+      const scrollContainer = container.querySelector<HTMLElement>('[data-scroll-container]')!;
+      viewport = scrollContainer;
+      const viewportHeight = 400;
+      const contentHeight = 2000;
+      let scrollTop = 0;
+      Object.defineProperties(scrollContainer, {
+        clientHeight: { value: viewportHeight },
+        scrollHeight: { value: contentHeight },
+        scrollTop: {
+          get: () => scrollTop,
+          set: (top: number) => { scrollTop = Math.max(0, Math.min(top, contentHeight - viewportHeight)); },
+        },
+        scrollTo: { value: ({ top }: { top: number }) => { scrollContainer.scrollTop = top; } },
+      });
+      scrollContainer.getBoundingClientRect = () => new DOMRect(0, 0, 600, 400);
+      return { root, viewport: scrollContainer, renderStream, dispose };
+    } catch (error) {
+      dispose();
+      throw error;
+    }
+  }
+
+  it.each([false, true])('saves the viewport on leave only for a consumed follow request (%s)', (consumeBeforeLeaving) => {
+    const sessionId = `follow-on-leave-${consumeBeforeLeaving}`;
+    const view = mountStream(sessionId);
+    try {
+      const openLatest = () => {
+        resetSessionScrollToLatest(sessionId);
+        requestFollowLatest(sessionId);
+      };
+      if (consumeBeforeLeaving) act(openLatest);
+      view.viewport.scrollTop = 100;
+      fireEvent.wheel(view.viewport, { deltaY: -100 });
+      act(() => flushSync(() => {
+        if (!consumeBeforeLeaving) openLatest();
+        view.root.render(null);
+      }));
+
+      expect(readSessionScroll(sessionId)).toMatchObject({
+        viewportTopKey: consumeBeforeLeaving ? 'msg-recent' : '',
+        isNearBottom: !consumeBeforeLeaving,
+      });
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('stays at the latest messages when an old search target arrives later', () => {
+    const sessionId = 'follow-after-missing-search-target';
+    const view = mountStream(sessionId, older.clientId);
+    try {
+      act(() => requestFollowLatest(sessionId));
+      act(() => view.renderStream([older, recent]));
+      act(() => view.root.render(null));
+
+      expect(readSessionScroll(sessionId)).toMatchObject({ isNearBottom: true });
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('still centers a search result after the viewport corrects its scroll position mid-jump', () => {
+    const useViewport = messageViewport.useMessageViewport;
+    const viewportHook = vi.spyOn(messageViewport, 'useMessageViewport');
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
+    let correctViewport = false;
+    viewportHook.mockImplementation((options) => {
+      const viewport = useViewport(options);
+      return { ...viewport, syncViewport: () => {
+        if (correctViewport) {
+          correctViewport = false;
+          options.runProgrammaticScroll?.(() => { options.scrollRef.current!.scrollTop += 30; });
+        }
+        viewport.syncViewport();
+      } };
+    });
+    const view = mountStream('focus-during-viewport-correction', older.clientId);
+    try {
+      act(() => view.renderStream([older, recent]));
+      const target = view.viewport.querySelector<HTMLElement>('[data-message-client-id="older"]')!;
+      target.scrollIntoView = vi.fn();
+      const animation = focus.mock.calls.at(-1)![0];
+      act(() => {
+        correctViewport = true;
+        animation.reconcile();
+        animation.onFinish();
+      });
+      expect(correctViewport).toBe(false);
+      expect(target.scrollIntoView).toHaveBeenCalledWith({ block: 'center' });
+    } finally {
+      view.dispose();
+      focus.mockRestore();
+      viewportHook.mockRestore();
+    }
+  });
+
+  it('does not recreate a handled task bookmark when its mounted history view leaves', () => {
+    const sessionId = 'handled-before-leaving-history';
+    const view = mountStream(sessionId);
+    try {
+      view.viewport.scrollTop = 100;
+      fireEvent.wheel(view.viewport, { deltaY: -100 });
+      fireEvent.scroll(view.viewport);
+      invalidateSessionScrollBookmark(sessionId);
+      view.viewport.scrollTop = 80;
+      fireEvent.scroll(view.viewport);
+      act(() => flushSync(() => view.root.render(null)));
+      expect(readSessionScroll(sessionId)).toMatchObject({ isNearBottom: true, viewportTopKey: '' });
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('stays at the latest messages when an old reading-position lookup finishes later', async () => {
+    const sessionId = 'follow-during-reading-position-lookup';
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null, viewportTopKey: 'msg-older',
+      restoreClientId: older.clientId, offset: 20, isNearBottom: false,
+    });
+    let finishLookup!: (row: ChatMessage | null) => void;
+    const lookup = vi.spyOn(makerChatStore, 'loadAroundMessageClientId').mockReturnValue(new Promise(resolve => {
+      finishLookup = resolve;
+    }));
+    const view = mountStream(sessionId);
+    try {
+      expect(lookup).toHaveBeenCalledWith(sessionId, older.clientId, { radius: 60 });
+      act(() => {
+        resetSessionScrollToLatest(sessionId);
+        requestFollowLatest(sessionId);
+      });
+      await act(async () => {
+        view.renderStream([older, recent]);
+        finishLookup(older);
+      });
+
+      expect(view.viewport.scrollTop).toBe(view.viewport.scrollHeight - view.viewport.clientHeight);
+    } finally {
+      view.dispose();
+      lookup.mockRestore();
+    }
+  });
+
+  it('treats leaving while unpinned near the bottom as following latest instead of saving a history bookmark', () => {
+    const sessionId = 'leave-near-bottom-after-micro-unpin';
+    const view = mountStream(sessionId);
+    try {
+      view.viewport.scrollTop = view.viewport.scrollHeight - view.viewport.clientHeight - 40;
+      fireEvent.wheel(view.viewport, { deltaY: -20 });
+      act(() => flushSync(() => {
+        view.root.render(null);
+      }));
+
+      expect(readSessionScroll(sessionId)).toMatchObject({ isNearBottom: true });
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it.each(['unchanged', 'stored', 'live'] as const)('only invalidates a lazy-history bookmark if its source tail advanced (%s)', async (tail) => {
+    const sessionId = `reopen-after-lazy-work-${tail}`;
+    const thought: HistoryChatMessage = {
+      id: 'stored-thought', clientId: 'thought', role: 'thinking', content: 'Working',
+      createdAt: '2026-01-01T00:00:01Z',
+    };
+    const next = { ...thought, id: tail === 'live' ? 'history-live:next' : 'stored-next', clientId: 'next',
+      createdAt: '2026-01-01T00:00:02Z' };
+    const view = new HistoryViewController<HistoryChatMessage>({
+      page: async () => ({
+        version: 1, hasMore: false, nextCursor: null,
+        items: projectHistoryView([
+          { ...recent, id: 'stored-recent', createdAt: '2026-01-01T00:00:00Z' },
+          thought, ...(tail === 'unchanged' ? [] : [next]),
+        ], tail === 'live', true),
+      }),
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => {},
+    });
+    await view.refresh();
+    const lookup = vi.spyOn(makerChatStore, 'loadAroundMessageClientId').mockResolvedValue(null);
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(view);
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null, viewportTopKey: 'msg-older', restoreClientId: older.clientId,
+      offset: 20, isNearBottom: false,
+      readingTail: { storedId: thought.id },
+    });
+    const mounted = mountStream(sessionId);
+    try {
+      if (tail !== 'unchanged') {
+        expect(lookup).not.toHaveBeenCalled();
+        expect(readSessionScroll(sessionId)?.isNearBottom).toBe(true);
+      } else {
+        expect(lookup).toHaveBeenCalledExactlyOnceWith(sessionId, older.clientId, { radius: 60 });
+        expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
+      }
+    } finally {
+      mounted.dispose();
+      lookup.mockRestore();
+      history.mockRestore();
+      view.setActive(false);
+    }
+  });
+
+  it.each(['advanced', 'unchanged', 'user scrolled', 'raw fallback'] as const)(
+    'reconciles cached entry on the first fresh history (%s)', async (outcome) => {
+      const sessionId = `reopen-from-disk-${outcome}`;
+      const cached = { ...recent, id: 'stored-recent', createdAt: '2026-01-01T00:00:00Z' };
+      const newer = { ...cached, clientId: 'newer', id: 'stored-newer', createdAt: '2026-01-01T00:00:01Z' };
+      let freshRows = outcome === 'unchanged' ? [cached] : [cached, newer];
+      const view = new HistoryViewController<HistoryChatMessage>({
+        page: async () => {
+          if (outcome === 'raw fallback') throw new Error('[UNSUPPORTED_CAPABILITY] History view unavailable');
+          return { version: 1, hasMore: false, nextCursor: null, items: projectHistoryView(freshRows, false, true) };
+        },
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => {},
+      });
+      await view.restoreCachedView(async () => ({
+        ...view.getSnapshot(), ready: true, items: projectHistoryView([cached], false, true),
+      }));
+      const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(view);
+      saveSessionScroll(sessionId, {
+        windowAnchorKey: null, viewportTopKey: 'msg-recent', restoreClientId: recent.clientId,
+        offset: 20, isNearBottom: false, readingTail: { clientId: recent.clientId },
+      });
+      const mounted = mountStream(sessionId, undefined, 'outline');
+      try {
+        expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
+        if (outcome === 'user scrolled') fireEvent.wheel(mounted.viewport, { deltaY: -20 });
+        await act(async () => { await view.refresh(); });
+        expect(readSessionScroll(sessionId)?.isNearBottom).toBe(outcome === 'advanced');
+        if (outcome === 'raw fallback') {
+          expect(view.getSnapshot().ready).toBe(false);
+          history.mockReturnValue(undefined);
+          act(() => mounted.renderStream([cached], 'outline'));
+          expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
+          act(() => mounted.renderStream([cached, newer], 'raw'));
+          expect(readSessionScroll(sessionId)?.isNearBottom).toBe(true);
+        }
+        if (outcome === 'unchanged') {
+          freshRows = [cached, newer];
+          await act(async () => { await view.refresh(); });
+          expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
+        }
+      } finally {
+        mounted.dispose();
+        history.mockRestore();
+        view.setActive(false);
+      }
+    },
+  );
+
+  it('waits for a new raw read before invalidating a retained bookmark', () => {
+    const sessionId = 'retained-raw-entry';
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null, viewportTopKey: '', restoreClientId: recent.clientId,
+      offset: 20, isNearBottom: false, readingTail: { clientId: recent.clientId },
+    });
+    const retained = { kind: 'retained' } as const;
+    const messages = [recent, { ...recent, clientId: 'newer' }];
+    const mounted = mountStream(sessionId, undefined, retained, messages);
+    try {
+      mounted.viewport.scrollTop = 20;
+      expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
+      expect(mounted.viewport.scrollTop).toBe(20);
+      act(() => mounted.renderStream(messages, 'raw'));
+      expect(readSessionScroll(sessionId)?.isNearBottom).toBe(true);
+      expect(mounted.viewport.scrollTop).toBe(mounted.viewport.scrollHeight - mounted.viewport.clientHeight);
+    } finally {
+      mounted.dispose();
+    }
+  });
+
+  it('opens at the latest message instead of a stale reading bookmark when a newer message arrived while away', () => {
+    const sessionId = 'reopen-after-new-reply';
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-older',
+      restoreClientId: older.clientId,
+      offset: 20,
+      isNearBottom: false,
+      readingTail: { clientId: older.clientId },
+    });
+    const lookup = vi.spyOn(makerChatStore, 'loadAroundMessageClientId');
+    const view = mountStream(sessionId);
+    try {
+      expect(lookup).not.toHaveBeenCalled();
+      expect(readSessionScroll(sessionId)).toMatchObject({
+        isNearBottom: true,
+        windowAnchorKey: null,
+        viewportTopKey: '',
+      });
+      act(() => view.renderStream([older, recent]));
+      expect(view.viewport.scrollTop).toBe(view.viewport.scrollHeight - view.viewport.clientHeight);
+    } finally {
+      view.dispose();
+      lookup.mockRestore();
+    }
+  });
+
+  it('clears a stale non-bottom bookmark when leaving at bottom with unmeasurable rows', () => {
+    const sessionId = 'leave-bottom-unmeasurable-pane';
+    const view = mountStream(sessionId);
+    try {
+      saveSessionScroll(sessionId, {
+        windowAnchorKey: 'msg-older',
+        viewportTopKey: 'msg-older',
+        offset: 80,
+        isNearBottom: false,
+        readingTail: { clientId: older.clientId },
+      });
+      const row = view.viewport.querySelector<HTMLElement>('[data-render-item-key="msg-recent"]')!;
+      row.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+
+      act(() => flushSync(() => {
+        view.root.render(null);
+      }));
+
+      const saved = readSessionScroll(sessionId);
+      expect(saved === undefined || saved.isNearBottom === true).toBe(true);
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('retains a readingTail when saving a non-bottom bookmark before outline readiness', () => {
+    const sessionId = 'leave-non-bottom-before-outline-ready';
+    const view = new HistoryViewController<HistoryChatMessage>({
+      page: async () => ({ version: 1, hasMore: false, nextCursor: null, items: [] }),
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => {},
+    });
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(view);
+    const mounted = mountStream(sessionId, undefined, 'outline', [older, recent]);
+    try {
+      mounted.viewport.scrollTop = 100;
+      fireEvent.wheel(mounted.viewport, { deltaY: -100 });
+      act(() => flushSync(() => {
+        mounted.root.render(null);
+      }));
+
+      const saved = readSessionScroll(sessionId);
+      expect(saved?.isNearBottom).toBe(false);
+      expect(saved?.readingTail).toMatchObject({ clientId: recent.clientId });
+    } finally {
+      mounted.dispose();
+      history.mockRestore();
+    }
+  });
 });

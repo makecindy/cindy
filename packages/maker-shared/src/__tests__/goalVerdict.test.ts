@@ -33,7 +33,6 @@ describe('stripGoalVerdictBlock', () => {
     expect(stripGoalVerdictBlock(undefined as unknown as string)).toBe(undefined as unknown as string);
   });
 
-  // ── intake goal_setup 块同样要剥 ──
   it('strips a trailing fenced goal_setup block (intake turn)', () => {
     const input =
       '"试试goal功能" 作为目标太宽泛,我无法判定何时算完成。请补充具体对象和完成标准。\n\n```json\n{"goal_setup":true,"ready":false,"objective":"试试goal功能","maxTurns":null,"budgetTokens":null,"noProgressLimit":3,"note":"目标过于宽泛,需用户补充。"}\n```';

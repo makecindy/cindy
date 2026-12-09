@@ -5,8 +5,6 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// These checkpoints include real filesystem I/O, not a one-second performance contract.
-// Use the existing platform test budget; vi.waitFor otherwise defaults to only 1000 ms.
 let ioTimeout: number;
 function waitForIo(assertion: () => unknown) {
   return vi.waitFor(assertion, { timeout: ioTimeout });
@@ -141,7 +139,6 @@ beforeEach(async ({ task }) => {
   h.prepareAvatar.mockResolvedValue(null);
 });
 afterEach(async () => {
-  // All tests await a terminal checkpoint before disposing the database and files.
   await new Promise((resolve) => setTimeout(resolve, 0));
   sqlite.close();
   await fs.rm(h.root, { recursive: true, force: true });
@@ -291,6 +288,7 @@ describe('companion invitation with SQLite and real skill files', () => {
         role: 'assistant',
         agentKind: null,
         content: '嗨，Chris，我是 Cindy。有事直接跟我说。',
+        agentMeta: { botOpening: { botId: 'bot-3', invitationId: 'invitation-1', text: '嗨，Chris，我是 Cindy。有事直接跟我说。' } },
       }, expect.objectContaining({ requireNoUserMessage: true }));
       sqlite.prepare("UPDATE bot_profiles SET status='archived' WHERE id != 'bot-3'").run();
       await vi.advanceTimersByTimeAsync(5000);
@@ -319,6 +317,7 @@ describe('companion invitation with SQLite and real skill files', () => {
       role: 'assistant',
       agentKind: null,
       content: expected,
+      agentMeta: { botOpening: { botId: 'bot-1', invitationId: 'invitation-1', text: expected } },
     }, expect.objectContaining({ requireNoUserMessage: true }));
     expect(state().welcomeContext).toBeUndefined();
     expect(state().welcomeClientId).toBeUndefined();
@@ -342,6 +341,7 @@ describe('companion invitation with SQLite and real skill files', () => {
       role: 'assistant',
       agentKind: null,
       content: '嗨，Chris，我是阿橙。有事直接跟我说。',
+      agentMeta: { botOpening: { botId: 'bot-1', invitationId: 'invitation-1', text: '嗨，Chris，我是阿橙。有事直接跟我说。' } },
     }]);
     expect(written()[0]!.content).not.toContain(draft.greeting);
     expect(state().draft).toBeUndefined();
@@ -360,6 +360,16 @@ describe('companion invitation with SQLite and real skill files', () => {
     expect((await readBotSkill(h.root, 'bot-1', 'develop-characters'))?.body).toBe(
       '用户自己的方法',
     );
+  });
+
+  it('honors a manual retry while a list refresh checks a failed invitation', async () => {
+    seed({ stage: 'failed' });
+    queueBotInvitation('bot-1');
+    queueBotInvitation('bot-1', true);
+    queueBotInvitation('bot-1', true);
+    queueBotInvitation('bot-1');
+    await waitForIo(() => expect(state().stage).toBe('ready'));
+    expect(h.createMessage).toHaveBeenCalledOnce();
   });
 
   it('retries transient opening write failures and recovers on explicit retry after three failures', async () => {
@@ -582,7 +592,7 @@ describe('Bot Market package opening', () => {
     expect(h.createMessage).toHaveBeenCalledWith('chat-1', {
       clientId: 'bot-opening:import-welcome:req-1', role: 'assistant', agentKind: null,
       content: scripted,
-      agentMeta: { botStarterOptions: opening.starterOptions } }, expect.objectContaining({ requireNoUserMessage: true }));
+      agentMeta: { botOpening: { botId: 'bot-1', invitationId: 'import-welcome:req-1', text: scripted }, botStarterOptions: opening.starterOptions } }, expect.objectContaining({ requireNoUserMessage: true }));
     expect(state()).toMatchObject({ stage: 'ready' });
   });
 
@@ -595,7 +605,7 @@ describe('Bot Market package opening', () => {
     expect(h.auxiliary).not.toHaveBeenCalled();
     expect(written()).toEqual([{ clientId: 'bot-opening:import-welcome:req-1', role: 'assistant', agentKind: null,
       content: 'Hello! I can follow your code changes.\n\n- Follow an open PR/MR\n- Split a requirement\n- Check the branch',
-      agentMeta: { botStarterOptions: localized.starterOptions } }]);
+      agentMeta: { botOpening: { botId: 'bot-1', invitationId: 'import-welcome:req-1', text: written()[0]!.content }, botStarterOptions: localized.starterOptions } }]);
     expect(written()[0]!.content).not.toMatch(/[\u3400-\u9fff]/);
   });
 

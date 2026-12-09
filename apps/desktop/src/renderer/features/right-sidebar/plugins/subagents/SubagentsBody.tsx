@@ -3,29 +3,6 @@ import { isSharedTaskPeer } from '@cindy/device-link';
 import { buildErrorDiagnosisPrompt, prefillErrorDiagnosisDraft, type ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { Button } from '@/components/ui/button';
-/**
- * SubagentsBody — data orchestration for the durable Subagent workspace tab.
- *
- * This file owns *only* reads, writes and ownership fencing; every pixel lives
- * in `RunList.tsx` / `DetailView.tsx` and their children.
- *
- * Invariants that must not be weakened:
- *  - `subagentReadScopeKey` remounts the stateful reader at every ownership
- *    boundary, so data from a previous task/account is never painted while the
- *    replacement IPC request is in flight.
- *  - Every response is dropped unless `isCurrentSubagentReadOwner` still holds
- *    for the generation that issued it, and change pushes are filtered through
- *    `isCurrentSubagentRunsChange`.
- *  - All four reads/writes (list / detail / transcript / control) have a
- *    device-link branch: a sticky remote task must read from the data-owning
- *    device, and remote PI stop goes through the PI-only control channel.
- *
- * Transcript loading: the conversation is the primary content now, so the
- * transcript is paged in eagerly on entering a detail (loop `nextCursor` up to
- * a page bound), and every later change event resumes from `tailCursor` and
- * appends only what was written since. That keeps the 1s remote poll from
- * re-reading a record that may grow to the 50MB storage cap.
- */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -41,6 +18,7 @@ import type {
 } from '@cindy/maker-shared/subagent-workspace';
 
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { isRemoteControlUpdateRequired, reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
 import type { TabKindHostContext } from '../../types';
 import type { SubagentsState } from './index';
 import { DetailView, type SubagentControlIntent } from './DetailView';
@@ -55,27 +33,11 @@ import {
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'unsupported' | 'error';
 
-/** Remote polling cadence; each tick is fenced behind the previous round. */
 const REMOTE_POLL_INTERVAL_MS = 1_000;
 
-/**
- * Local fallback cadence, only while something is unfinished.
- *
- * The local view is push-driven, and the push dies with the root Pi process:
- * `onExit` ends the event queue, so a detached run that finishes *after* its
- * parent exited emits no `agent_task_update` and no change push. The row then
- * reads `running` until the panel is remounted. Deliberately much slower than
- * the remote cadence — this is a backstop for a window that only opens after the
- * parent is gone, not a substitute for the push.
- */
 const LOCAL_UNFINISHED_POLL_INTERVAL_MS = 4_000;
 
-/** Host clamps the page size; 200 is its maximum. */
 const TRANSCRIPT_PAGE_SIZE = 200;
-/**
- * Bound on the eager paging loop. A record long enough to exceed this keeps its
- * `nextCursor`, so the technical-details "load more" button stays available.
- */
 const MAX_TRANSCRIPT_PAGES = 100;
 
 interface SubagentsBodyProps {
@@ -87,9 +49,6 @@ interface SubagentsBodyProps {
 
 export function SubagentsBody(props: SubagentsBodyProps) {
   const owner = getDataOwnerGeneration();
-  // A tab host can survive task/account switches. Remount the stateful reader
-  // at every ownership boundary so data from the previous scope is never
-  // painted while the replacement IPC request is in flight.
   const scopeKey = subagentReadScopeKey(
     owner,
     props.ctx.sessionId,
@@ -138,31 +97,15 @@ function ScopedSubagentsBody({
   const [transcriptForRunId, setTranscriptForRunId] = useState<string | null>(null);
   const [transcriptRefreshVersion, setTranscriptRefreshVersion] = useState(0);
   const transcriptTargetRef = useRef<string | null>(null);
-  /** Byte offset the last read stopped at; the resume point for tail reads. */
+  const transcriptRevisionRef = useRef<string | undefined>(undefined);
   const transcriptTailRef = useRef<string | null>(null);
-  /** Refresh version already consumed, so one push causes exactly one read. */
   const transcriptSyncedVersionRef = useRef<number>(-1);
-  /**
-   * Outstanding dependent reads for the remote poll's single-flight fence.
-   *
-   * A remote round is list + detail + transcript, and the latter two are driven
-   * by their own effects off the version bumps. `setInterval` did not wait for
-   * any of it: a device-link invoke defaults to ~30s and the breaker only trips
-   * after that, so one slow detail page could stack ~90 in-flight invokes before
-   * the first failure — starving the reliable-transport queue that the user's
-   * stop/steer controls share.
-   */
   const detailReadsInFlightRef = useRef(0);
   const transcriptReadsInFlightRef = useRef(0);
-  const selectedProviderHint = state.selectedProvider === 'pi' ? 'pi' : null;
-  const selectedRunAlias = state.selectedProvider && state.selectedProvider !== 'pi'
-    ? null
-    : (state.selectedRunId ?? null);
+  const selectedProviderHint = state.selectedProvider ?? null;
+  const selectedRunAlias = state.selectedRunId ?? null;
   const remoteDevice = ctx.deviceLinkDeviceId !== null;
-
-  // Product surface is Pi-only. Claude Code/Codex collection remains an
-  // internal compatibility layer and never participates in UI selection.
-  const selectedProvider: SubagentProvider | null = selectedRunAlias ? 'pi' : null;
+  const selectedProvider: SubagentProvider | null = selectedRunAlias ? selectedProviderHint ?? 'pi' : null;
   const selectedDetail = detail && runMatchesSelection(detail, selectedProvider, selectedRunAlias)
     ? detail
     : null;
@@ -189,7 +132,7 @@ function ScopedSubagentsBody({
           setLoadState('unsupported');
           return;
         }
-        const visibleRuns = response.runs.filter((run) => run.provider === 'pi');
+        const visibleRuns = response.runs;
         setRuns((current) => {
           if (!append) return visibleRuns;
           const byId = new Map(current.map((run) => [run.id, run]));
@@ -210,15 +153,6 @@ function ScopedSubagentsBody({
   useEffect(() => {
     if (!visible) return;
     if (remoteDevice) {
-      // Chained scheduling, not setInterval: the next round is only armed once
-      // this one's list read has settled, and it is skipped entirely while the
-      // previous round's detail/transcript reads are still outstanding. Slow or
-      // failing device-link responses therefore stretch the cadence instead of
-      // stacking requests. Failure still schedules — `loadRuns` swallows its own
-      // errors, and the guard below re-arms regardless.
-      //
-      // Only the polled reads are fenced; stop/steer go through
-      // `controlPiSubagent`, which never passes through here.
       let cancelled = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
       const armNextRound = (): void => {
@@ -241,8 +175,6 @@ function ScopedSubagentsBody({
           }
         }
       };
-      // The first round runs immediately and the chain arms the rest, so the
-      // opening read is inside the fence too rather than racing the first tick.
       void runRound();
       return () => {
         cancelled = true;
@@ -266,10 +198,6 @@ function ScopedSubagentsBody({
     };
   }, [ctx.sessionId, loadRuns, remoteDevice, visible]);
 
-  /**
-   * Anything still open in the local list. `queued` is projected as `running`
-   * by the time it reaches here, so the terminal set is the whole vocabulary.
-   */
   const hasUnfinishedLocalRun = useMemo(
     () => !remoteDevice && runs.some((run) => (
       run.status !== 'completed' && run.status !== 'failed' && run.status !== 'stopped'
@@ -279,10 +207,6 @@ function ScopedSubagentsBody({
 
   useEffect(() => {
     if (!visible || !hasUnfinishedLocalRun) return;
-    // Chained, single-flight, and it stops arming as soon as the list has
-    // nothing unfinished left (this effect simply tears down). The local list
-    // read reconciles durable status on the Host side, so a round settles the
-    // database row and the view together.
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const armNextRound = (): void => {
@@ -296,13 +220,6 @@ function ScopedSubagentsBody({
       } finally {
         if (!cancelled) {
           setDetailRefreshVersion((version) => version + 1);
-          // The transcript needs the same bump. This poll exists precisely
-          // because the push channel went quiet — the root Pi exited, so the
-          // runner's later tool frames and replies arrive with nobody to
-          // announce them. Refreshing only the detail left the conversation
-          // frozen on the snapshot taken before the exit, and a stale
-          // assistant line in it went on suppressing the durable result the
-          // resumed generation had just produced.
           setTranscriptRefreshVersion((version) => version + 1);
           armNextRound();
         }
@@ -396,17 +313,13 @@ function ScopedSubagentsBody({
     [ctx.deviceLinkDeviceId, ctx.sessionId, remoteDevice],
   );
 
-  /**
-   * Read the transcript for `run`. Without a cursor this is a full read that
-   * replaces the current entries; with one it is an append-only tail read.
-   * Entries are merged by id so an overlapping page can never duplicate a row.
-   */
   const loadTranscript = useCallback(
     async (run: SubagentRunDetail, fromCursor?: string) => {
       const requestOwner = getDataOwnerGeneration();
       const targetRunId = run.id;
       const append = fromCursor !== undefined;
       transcriptTargetRef.current = targetRunId;
+      transcriptRevisionRef.current = run.transcriptRevision;
       setTranscriptLoading(true);
       transcriptReadsInFlightRef.current += 1;
       try {
@@ -418,6 +331,7 @@ function ScopedSubagentsBody({
           if (
             !isCurrentSubagentReadOwner(requestOwner)
             || transcriptTargetRef.current !== targetRunId
+            || transcriptRevisionRef.current !== run.transcriptRevision
           ) return;
           if (!response.supported) {
             if (!append) {
@@ -435,6 +349,11 @@ function ScopedSubagentsBody({
         transcriptTailRef.current = tail;
         setTranscriptCursor(cursor ?? null);
         setTranscript((current) => {
+          if (run.provider === 'acp' || run.provider === 'codex') {
+            const byId = new Map((append ? current : []).map(entry => [entry.id, entry]));
+            for (const entry of collected) byId.set(entry.id, entry);
+            return Array.from(byId.values()).sort((a, b) => a.sequence - b.sequence);
+          }
           if (!append) return collected;
           if (collected.length === 0) return current;
           const seen = new Set(current.map((entry) => entry.id));
@@ -445,12 +364,9 @@ function ScopedSubagentsBody({
         if (
           !isCurrentSubagentReadOwner(requestOwner)
           || transcriptTargetRef.current !== targetRunId
+          || transcriptRevisionRef.current !== run.transcriptRevision
         ) return;
-        // A tail read can fail on a cursor the host now rejects (the record was
-        // rewritten, so the offset is past its end). Drop the cursor instead of
-        // keeping it: the refresh version is already consumed, so retrying the
-        // same bad cursor on every later change would silently freeze the
-        // conversation. Clearing it makes the next change do a full read.
+        transcriptRevisionRef.current = undefined;
         transcriptTailRef.current = null;
         if (!append) {
           setTranscript([]);
@@ -461,6 +377,7 @@ function ScopedSubagentsBody({
         if (
           isCurrentSubagentReadOwner(requestOwner)
           && transcriptTargetRef.current === targetRunId
+          && (transcriptRevisionRef.current === run.transcriptRevision || transcriptReadsInFlightRef.current === 0)
         ) setTranscriptLoading(false);
       }
     },
@@ -478,7 +395,6 @@ function ScopedSubagentsBody({
       return;
     }
     if (transcriptForRunId !== detail.id) {
-      // Entering a detail (or re-reading after a control landed): full page-in.
       transcriptTailRef.current = null;
       transcriptSyncedVersionRef.current = transcriptRefreshVersion;
       setTranscript([]);
@@ -487,10 +403,12 @@ function ScopedSubagentsBody({
       void loadTranscript(detail);
       return;
     }
+    if (detail.transcriptRevision !== undefined) {
+      if (transcriptRevisionRef.current !== detail.transcriptRevision) void loadTranscript(detail);
+      return;
+    }
     if (transcriptSyncedVersionRef.current === transcriptRefreshVersion) return;
     transcriptSyncedVersionRef.current = transcriptRefreshVersion;
-    // A durable change landed. Resume from the byte we stopped at when the host
-    // reported one; older hosts omit `tailCursor`, so fall back to a full read.
     void loadTranscript(detail, transcriptTailRef.current ?? undefined);
   }, [detail, loadTranscript, transcriptForRunId, transcriptRefreshVersion, visible]);
 
@@ -511,12 +429,12 @@ function ScopedSubagentsBody({
       action: SubagentControlIntent,
       message: string,
       childId?: string,
-    ): Promise<boolean> => {
+    ): Promise<'ok' | 'upgrade' | 'failed'> => {
       const api = window.electronAPI?.maker;
       const allowed = action === 'resume'
         ? run.capabilities.resume && run.status !== 'running'
         : run.capabilities.steer && run.status === 'running';
-      if (run.provider !== 'pi' || !allowed || !api?.controlPiSubagent) return false;
+      if (run.provider !== 'pi' || !allowed || !api?.controlPiSubagent) return 'failed';
       const taskId = run.parentToolUseId ?? run.logicalAgentId;
       const input = {
         sessionId: ctx.sessionId,
@@ -537,9 +455,9 @@ function ScopedSubagentsBody({
           setTranscriptForRunId(null);
           setDetailRefreshVersion((version) => version + 1);
         }
-        return result.ok;
-      } catch {
-        return false;
+        return result.ok ? 'ok' : 'failed';
+      } catch (error) {
+        return remoteDevice && isRemoteControlUpdateRequired(error) ? 'upgrade' : 'failed';
       }
     },
     [ctx.deviceLinkDeviceId, ctx.sessionId, remoteDevice],
@@ -575,13 +493,12 @@ function ScopedSubagentsBody({
             })
           : api.stopAgentTask(ctx.sessionId, controlTaskId);
       void request
-        .catch(() => {
-          // Keep the durable status as the source of truth. A failed request
-          // leaves the run visible and retryable instead of painting it stopped.
+        .catch((error: unknown) => {
+          if (remoteDevice) reportBackgroundTaskStopFailure(error, t);
         })
         .finally(() => setStoppingRunId((current) => (current === run.id ? null : current)));
     },
-    [ctx.deviceLinkDeviceId, ctx.sessionId, remoteDevice],
+    [ctx.deviceLinkDeviceId, ctx.sessionId, remoteDevice, t],
   );
 
   const loadMoreTranscript = useCallback(() => {
@@ -612,7 +529,7 @@ function ScopedSubagentsBody({
       <DetailView
         key={detailKey}
         detail={selectedDetail}
-        loading={detailLoading || selectedDetail === null}
+        loading={detailLoading}
         workdir={ctx.workdir}
         allowPrivilegedLinks={ctx.deviceLinkDeviceId === null && !ctx.remoteHostId}
         stopping={selectedDetail !== null && stoppingRunId === selectedDetail.id}

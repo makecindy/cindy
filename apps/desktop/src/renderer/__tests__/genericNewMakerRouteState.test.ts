@@ -42,15 +42,30 @@ import {
   mergeDeviceRecencyMaps,
   recordRecentDeviceUsage,
 } from '@/state/recentDeviceUsage';
-import { applyPluginEngineDraftRoute } from '@/state/newMakerDraft';
+import { applyPluginEngineDraftRoute, patchDraft } from '@/state/newMakerDraft';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
+import {
+  makeNewTaskSecondaryWindowRouteState,
+  NEW_TASK_LOCAL_BOOT_DEVICE,
+  NEW_TASK_SECONDARY_WINDOW_TARGET,
+  parseNewTaskSecondaryWindowTarget,
+  resolveNewTaskSecondaryWindowDeviceId,
+  resolveNewTaskSecondaryWindowLaunch,
+} from '@/features/cc-agent/lib/newTaskSecondaryWindow';
 import {
   consumeNewMakerDialogueTargetRequest,
   readNewMakerDialogueTargetRequest,
 } from '@/features/cc-agent/lib/newMakerRouteState';
 
 beforeEach(() => {
+  patchDraft({
+    deviceLinkDeviceId: null,
+    deviceLinkDeviceName: null,
+    workingDir: null,
+    explicitNoProject: false,
+    remoteHostId: null,
+  });
   localStorage.clear();
   setDataOwnerGeneration('owner-a');
   origins.clear();
@@ -121,7 +136,6 @@ describe('per-device workspace memory when switching computers in new task', () 
       remoteHostId: null,
       explicitNoProject: false,
     });
-    // Another account never sees owner-a's paths.
     expect(resolveDeviceSwitchWorkspace('owner-b', 'studio-a')).toEqual({
       workingDir: null,
       remoteHostId: null,
@@ -133,7 +147,6 @@ describe('per-device workspace memory when switching computers in new task', () 
     rememberDeviceTaskWorkspace('owner-a', 'studio-a', { remoteHostId: null, workingDir: '/studio/app' });
     rememberDeviceTaskWorkspace('owner-a', null, { remoteHostId: null, workingDir: null });
 
-    // Local explicit dialogue overrides the local default directory fallback.
     expect(resolveDeviceSwitchWorkspace('owner-a', null, '/local/default')).toEqual({
       workingDir: null,
       remoteHostId: null,
@@ -158,7 +171,6 @@ describe('per-device workspace memory when switching computers in new task', () 
       explicitNoProject: true,
     });
 
-    // Legacy single-entry record (pre-upgrade) still restores when switching to that computer.
     localStorage.setItem(
       'cindy:lastCreatedTaskWorkspace:v1:owner-a',
       JSON.stringify({
@@ -300,7 +312,6 @@ describe('without a previous creation, new task inherits the current task comput
     expect(
       readNewMakerDialogueTargetRequest(makeGenericNewMakerRouteState('/bots/bot-local')),
     ).toMatchObject({ deviceId: null });
-    // Production excludes source=bot from sessionsStore, even after loading.
     expect(localSessionIds.size).toBe(0);
     for (const path of ['/bots/bot-local/session/local-task', '/bots/bot-local/history/old-task']) {
       expect(readNewMakerDialogueTargetRequest(makeGenericNewMakerRouteState(path))).toMatchObject({
@@ -313,7 +324,6 @@ describe('without a previous creation, new task inherits the current task comput
     'uses execution provenance rather than cache presence on %s',
     (path) => {
       expect(makeGenericNewMakerRouteState(path)).toEqual({ workspacePrompt: 'generic' });
-      // Loaded SSH rows still belong to another host; keep the existing draft.
       localSessionIds.add('task-a');
       sshHosts.set('task-a', 'ssh-a');
       expect(makeGenericNewMakerRouteState(path)).toEqual({ workspacePrompt: 'generic' });
@@ -321,13 +331,11 @@ describe('without a previous creation, new task inherits the current task comput
       expect(readNewMakerDialogueTargetRequest(makeGenericNewMakerRouteState(path))).toMatchObject({
         deviceId: null,
       });
-      // Bot-owned rows come from a separate projection, not the ordinary cache.
       localSessionIds.clear();
       botSessions.set('bot-a', [{ id: 'task-a', role: 'canonical' }]);
       expect(readNewMakerDialogueTargetRequest(makeGenericNewMakerRouteState(path))).toMatchObject({
         deviceId: null,
       });
-      // Explicit SSH evidence must also win over a lingering Bot projection.
       localSessionIds.add('task-a');
       sshHosts.set('task-a', 'ssh-b');
       expect(makeGenericNewMakerRouteState(path)).toEqual({ workspacePrompt: 'generic' });
@@ -394,9 +402,6 @@ describe('without a previous creation, new task inherits the current task comput
     expect(readNewMakerDialogueTargetRequest(state)).not.toBeNull();
   });
 
-  // Regression (#12247 review): after preselecting a local plugin engine from the quota panel,
-  // the immediately following generic new-task navigation must land on this computer instead of
-  // restoring a previous remote/SSH workspace.
   it('routes to the local computer once after preselecting a local plugin engine', () => {
     rememberCreatedTaskWorkspace('owner-a', {
       deviceId: 'computer-a',
@@ -412,10 +417,135 @@ describe('without a previous creation, new task inherits the current task comput
       deviceName: null,
       preserveWorkspaceIfSameDevice: true,
     });
-    // One-shot: subsequent ordinary generic navigation still recalls the remembered workspace.
     expect(makeGenericNewMakerRouteState('/cc-agent/task-a')).toEqual({
       workspacePrompt: 'generic',
       restoreLastCreatedWorkspace: true,
     });
+  });
+
+  it('derives the secondary-window bootDevice hint consistently with generic new-task routing', () => {
+    origins.set('remote-task', 'computer-a');
+    localSessionIds.add('local-task');
+
+    expect(resolveNewTaskSecondaryWindowDeviceId('/cc-agent/remote-task')).toBe('computer-a');
+    expect(resolveNewTaskSecondaryWindowDeviceId('/cc-agent/local-task')).toBe(NEW_TASK_LOCAL_BOOT_DEVICE);
+    expect(resolveNewTaskSecondaryWindowDeviceId('/settings')).toBeUndefined();
+
+    rememberCreatedTaskWorkspace('owner-a', {
+      deviceId: 'computer-a',
+      deviceName: 'Computer A',
+      remoteHostId: null,
+      workingDir: '/remote/project',
+    });
+    expect(resolveNewTaskSecondaryWindowDeviceId('/cc-agent/remote-task')).toBeUndefined();
+
+    expect(applyPluginEngineDraftRoute({ providerId: 'acp-plugin:dsh:dsh', modelId: 'default' })).toBe(true);
+    expect(resolveNewTaskSecondaryWindowDeviceId('/cc-agent/remote-task')).toBe(NEW_TASK_LOCAL_BOOT_DEVICE);
+    expect(resolveNewTaskSecondaryWindowDeviceId('/cc-agent/remote-task')).toBeUndefined();
+  });
+
+  it('preserves transient remote draft target and workspace across secondary windows without cross-device leakage', () => {
+    patchDraft({
+      deviceLinkDeviceId: 'computer-a',
+      deviceLinkDeviceName: 'Computer A',
+      workingDir: '/remote/app',
+      explicitNoProject: false,
+    });
+
+    for (const route of ['/cc-agent/new', '/settings']) {
+      const launch = resolveNewTaskSecondaryWindowLaunch(route);
+      expect(launch.bootDeviceId).toBe('computer-a');
+      const parsed = parseNewTaskSecondaryWindowTarget(launch.bootSession);
+      expect(parsed).toEqual({
+        workingDir: '/remote/app',
+        deviceName: 'Computer A',
+      });
+      const routeState = makeNewTaskSecondaryWindowRouteState(launch.bootDeviceId ?? null, parsed ?? undefined);
+      expect(routeState.workspacePrompt).toBe('generic');
+      expect(readNewMakerDialogueTargetRequest(routeState)).toMatchObject({
+        deviceId: 'computer-a',
+        deviceName: 'Computer A',
+        preserveWorkspaceIfSameDevice: true,
+        workingDir: '/remote/app',
+      });
+    }
+
+    origins.set('remote-a-task', 'computer-a');
+    const sameDeviceLaunch = resolveNewTaskSecondaryWindowLaunch('/cc-agent/remote-a-task');
+    expect(sameDeviceLaunch.bootDeviceId).toBe('computer-a');
+    expect(parseNewTaskSecondaryWindowTarget(sameDeviceLaunch.bootSession)).toEqual({
+      workingDir: '/remote/app',
+      deviceName: 'Computer A',
+    });
+
+    origins.set('remote-b-task', 'computer-b');
+    const otherDeviceLaunch = resolveNewTaskSecondaryWindowLaunch('/cc-agent/remote-b-task');
+    expect(otherDeviceLaunch).toEqual({
+      bootSession: NEW_TASK_SECONDARY_WINDOW_TARGET,
+      bootDeviceId: 'computer-b',
+    });
+
+    patchDraft({
+      deviceLinkDeviceId: 'computer-a',
+      deviceLinkDeviceName: 'Computer A',
+      workingDir: null,
+      explicitNoProject: true,
+    });
+    const remoteDialogueLaunch = resolveNewTaskSecondaryWindowLaunch('/cc-agent/new');
+    expect(remoteDialogueLaunch.bootDeviceId).toBe('computer-a');
+    const remoteDialogueHint = parseNewTaskSecondaryWindowTarget(remoteDialogueLaunch.bootSession);
+    expect(remoteDialogueHint).toEqual({
+      explicitNoProject: true,
+      deviceName: 'Computer A',
+    });
+    expect(
+      readNewMakerDialogueTargetRequest(
+        makeNewTaskSecondaryWindowRouteState(remoteDialogueLaunch.bootDeviceId ?? null, remoteDialogueHint ?? undefined),
+      ),
+    ).toMatchObject({
+      deviceId: 'computer-a',
+      deviceName: 'Computer A',
+      preserveWorkspaceIfSameDevice: true,
+      explicitNoProject: true,
+    });
+
+    localSessionIds.add('local-task');
+    const toLocalLaunch = resolveNewTaskSecondaryWindowLaunch('/cc-agent/local-task');
+    expect(toLocalLaunch.bootDeviceId).toBe(NEW_TASK_LOCAL_BOOT_DEVICE);
+    const toLocalHint = parseNewTaskSecondaryWindowTarget(toLocalLaunch.bootSession);
+    expect(toLocalHint).toEqual({ resetWorkspace: true });
+    const toLocalRequest = readNewMakerDialogueTargetRequest(
+      makeNewTaskSecondaryWindowRouteState(toLocalLaunch.bootDeviceId ?? null, toLocalHint ?? undefined),
+    );
+    expect(toLocalRequest).toMatchObject({ deviceId: null, deviceName: null });
+    expect(toLocalRequest?.preserveWorkspaceIfSameDevice).toBeUndefined();
+
+    rememberCreatedTaskWorkspace('owner-a', {
+      deviceId: null,
+      deviceName: null,
+      remoteHostId: null,
+      workingDir: '/local/last',
+    });
+    expect(resolveNewTaskSecondaryWindowLaunch('/cc-agent/new')).toEqual({
+      bootSession: NEW_TASK_SECONDARY_WINDOW_TARGET,
+      bootDeviceId: undefined,
+    });
+
+    expect(parseNewTaskSecondaryWindowTarget('/cc-agent/new/other')).toBeNull();
+    expect(parseNewTaskSecondaryWindowTarget('/cc-agent/new-session')).toBeNull();
+    expect(
+      readNewMakerDialogueTargetRequest(
+        makeNewTaskSecondaryWindowRouteState(NEW_TASK_LOCAL_BOOT_DEVICE, {
+          workingDir: '/remote/app',
+          explicitNoProject: true,
+        }),
+      ),
+    ).toEqual(
+      expect.objectContaining({
+        deviceId: null,
+        deviceName: null,
+        preserveWorkspaceIfSameDevice: true,
+      }),
+    );
   });
 });

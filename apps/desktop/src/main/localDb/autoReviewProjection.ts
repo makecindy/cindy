@@ -11,7 +11,6 @@ export interface StoredAutoReviewProjection {
   reviewIntent: AutoReviewUserIntent;
 }
 
-/** Self-contained for the inline worker fallback; never closes over Main services. */
 export function readAutoReviewProjection(
   db: Database.Database,
   args: unknown,
@@ -22,6 +21,7 @@ export function readAutoReviewProjection(
     throw new Error('Invalid authorization projection identity');
   }
   const { sessionId, leadId } = input;
+  const projectionVersion = 4;
   const installed = db
     .prepare(
       `SELECT count(*) AS count FROM sqlite_master WHERE type='trigger'
@@ -64,9 +64,6 @@ export function readAutoReviewProjection(
       return null;
     }
   };
-  // Durable triggers only invalidate. The connection-local trigger is allowed
-  // to call a UDF; older clients can still write, but can never retain a valid
-  // stale projection. No user data or function names are stored in migrations.
   if (
     !db
       .prepare(
@@ -86,7 +83,9 @@ export function readAutoReviewProjection(
         }
         if (projector.isSynthetic(row))
           return JSON.stringify(state);
-        const reset = projector.readText(row.content) === null;
+        const receipt = row.agentMeta?.autoReviewUserText;
+        const isVerbatimReceiptText = typeof receipt === 'string' && row.content === receipt;
+        const reset = !isVerbatimReceiptText && projector.readText(row.content) === null;
         if (row.sessionId === target && !state.sessionAmbiguous) {
           const text = projector.restore([row]) as string;
           state.sessionIntent = projector.append(reset ? '' : state.sessionIntent, text);
@@ -138,16 +137,12 @@ export function readAutoReviewProjection(
         }, 0),
       });
     });
-    // Ambiguous trigger receipts use full replay. Once history is omitted, only
-    // a canonical text-only event can use the string append fast path.
-    // The source query is evaluated by SQLite, not a reentrant database call
-    // inside the UDF. Both summaries and the transcript commit or roll back together.
     db.exec(`CREATE TEMP TABLE IF NOT EXISTS auto_review_projection_batch(depth INTEGER NOT NULL);
       INSERT INTO auto_review_projection_batch SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM auto_review_projection_batch);
       CREATE TEMP TRIGGER auto_review_project AFTER UPDATE OF revision ON main.auto_review_projections
       WHEN (SELECT depth FROM auto_review_projection_batch) = 0
       BEGIN
-        UPDATE auto_review_projections SET payload = cindy_authority_projection_v1(CASE WHEN OLD.projected_revision = OLD.revision AND OLD.version = 3
+        UPDATE auto_review_projections SET payload = cindy_authority_projection_v1(CASE WHEN OLD.projected_revision = OLD.revision AND OLD.version = ${projectionVersion}
           AND cindy_authority_projection_valid_v1(OLD.payload) = 1
           AND json_extract(NEW.payload, '$.appendEvent.role') = 'user'
           AND json_extract(NEW.payload, '$.appendEvent.visible') = 1
@@ -161,6 +156,7 @@ export function readAutoReviewProjection(
           AND coalesce(CASE WHEN json_valid(json_extract(NEW.payload, '$.appendEvent.agentMeta'))
             THEN substr(json_extract(json_extract(NEW.payload, '$.appendEvent.agentMeta'), '$.autoReviewUserText'), 1, 19)
             ELSE NULL END, '') <> '[UI_ACTION_TRIGGER]'
+          AND substr(coalesce(json_extract(NEW.payload, '$.appendEvent.clientId'), ''), 1, 24) <> 'question-reply:answered:'
           AND json_extract(NEW.payload, '$.appendEvent.createdAt') > (CASE WHEN json_valid(OLD.payload) THEN json_extract(OLD.payload, '$.lastEventAt') ELSE NULL END)
           THEN NULL ELSE (
           SELECT json_group_array(json_object('sessionId', session_id, 'clientId', client_id,
@@ -175,7 +171,7 @@ export function readAutoReviewProjection(
                 THEN json_extract(m.agent_meta,'$.autoReviewUserText.acceptedAt') ELSE m.created_at END
               ELSE m.created_at END,
               CASE WHEN m.session_id = NEW.lead_id THEN 0 ELSE 1 END, m.rowid)
-        ) END, NEW.session_id, OLD.payload, json_extract(NEW.payload, '$.appendEvent')), projected_revision = NEW.revision, version = 3
+        ) END, NEW.session_id, OLD.payload, json_extract(NEW.payload, '$.appendEvent')), projected_revision = NEW.revision, version = ${projectionVersion}
         WHERE session_id = NEW.session_id AND lead_id = NEW.lead_id;
       END`);
   }
@@ -193,15 +189,13 @@ export function readAutoReviewProjection(
       'SELECT revision, projected_revision, version, payload FROM auto_review_projections WHERE session_id = ? AND lead_id = ?',
     );
     let row = select.get(sessionId, leadId) as Row;
-    // First use after upgrade or a legacy writer rebuilds from current evidence
-    // inside this transaction. Never fall back to the previous payload.
-    if (row.version !== 3 || row.projected_revision !== row.revision || !parseState(row.payload)) {
+    if (row.version !== projectionVersion || row.projected_revision !== row.revision || !parseState(row.payload)) {
       db.prepare(
         "UPDATE auto_review_projections SET revision = revision + 1, payload = CASE WHEN json_valid(payload) THEN json_remove(payload, '$.appendEvent') ELSE NULL END WHERE session_id = ? AND lead_id = ?",
       ).run(sessionId, leadId);
       row = select.get(sessionId, leadId) as Row;
     }
-    if (row.version !== 3 || row.projected_revision !== row.revision || !row.payload)
+    if (row.version !== projectionVersion || row.projected_revision !== row.revision || !row.payload)
       throw new Error('Authorization projection is not synchronized');
     const value = parseState(row.payload);
     if (!Number.isSafeInteger(row.revision) || !value) {
@@ -215,7 +209,6 @@ export function readAutoReviewProjection(
   })();
 }
 
-/** Batch existing bulk transcript transactions; one rebuild per affected projection at commit. */
 export function batchAutoReviewProjection<T>(
   db: Database.Database,
   name: string,
