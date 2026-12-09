@@ -590,14 +590,17 @@ async function readStatus(
       snapshot.confirmedPlan = { email: status.identity.email, plan: status.plan };
     }
     const priorLogin = previous?.quotaLogin;
-    const priorCapacityIdentity = previous?.lastCapacityIdentity;
+    const poolAccount = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === accountId);
+    const persistedEmail = !previous?.lastCapacityIdentity && !poolAccount?.reloginIdentity
+      ? persistedPluginEmail(poolAccount?.lastConfirmedIdentity)
+      : undefined;
+    const priorCapacityIdentity = previous?.lastCapacityIdentity ?? (persistedEmail ? { email: persistedEmail } : undefined);
     const reportedIdentity = quotaAccountIdentity(snapshot.status);
     const reportedCapacityIdentity = pluginCapacityIdentity(snapshot.status);
     snapshot.quotaLogin = snapshot.failed || (reportedIdentity && priorLogin?.identity === reportedIdentity)
       ? priorLogin : reportedIdentity ? { identity: reportedIdentity } : undefined;
     const identityChanged = priorLogin !== snapshot.quotaLogin;
     if (identityChanged && priorLogin) priorLogin.recent = undefined;
-    const poolAccount = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === accountId);
     const identity = displayIdentity(snapshot.status);
     const mismatch = Boolean(
       poolAccount?.reloginIdentity
@@ -613,7 +616,7 @@ async function readStatus(
       !priorCapacityIdentity
       && !poolAccount?.reloginIdentity
       && snapshot.status?.state === 'signed-in'
-      && isDifferentPersistedPluginIdentity(poolAccount?.lastConfirmedIdentity, reportedCapacityIdentity, identity),
+      && isDifferentPersistedDisplayIdentity(poolAccount?.lastConfirmedIdentity, reportedCapacityIdentity, identity),
     );
     let capacityCleared = false;
     let switchedAccountUsageCleared = false;
@@ -801,6 +804,21 @@ function pluginCapacityIdentity(status: GhostHarnessAccountStatus | null): Plugi
   return fingerprint || email ? { ...(fingerprint ? { fingerprint } : {}), ...(email ? { email } : {}) } : undefined;
 }
 
+function persistedPluginEmail(raw: string | undefined): string | undefined {
+  const value = raw?.trim().toLowerCase();
+  return value && value.includes('@') ? value : undefined;
+}
+
+function hasSharedPluginCapacityIdentifier(
+  previous: PluginCapacityIdentity,
+  current: PluginCapacityIdentity,
+): boolean {
+  return Boolean(
+    (previous.fingerprint && current.fingerprint && previous.fingerprint === current.fingerprint)
+    || (previous.email && current.email && previous.email === current.email),
+  );
+}
+
 function isDifferentPluginCapacityAccount(
   previous: PluginCapacityIdentity | undefined,
   current: PluginCapacityIdentity | undefined,
@@ -811,16 +829,13 @@ function isDifferentPluginCapacityAccount(
   return false;
 }
 
-function isDifferentPersistedPluginIdentity(
+function isDifferentPersistedDisplayIdentity(
   persistedRaw: string | undefined,
   current: PluginCapacityIdentity | undefined,
   liveDisplay: string | undefined,
 ): boolean {
   const persisted = persistedRaw?.trim().toLowerCase();
-  if (!persisted) return false;
-  if (persisted.includes('@')) {
-    return Boolean(current?.email && persisted !== current.email);
-  }
+  if (!persisted || persisted.includes('@')) return false;
   const live = liveDisplay?.trim().toLowerCase();
   return Boolean(!current?.email && live && persisted !== live);
 }
@@ -831,6 +846,7 @@ function mergePluginCapacityIdentity(
 ): PluginCapacityIdentity | undefined {
   if (!current) return previous;
   if (!previous || isDifferentPluginCapacityAccount(previous, current)) return current;
+  if (!hasSharedPluginCapacityIdentifier(previous, current)) return previous;
   const fingerprint = current.fingerprint ?? previous.fingerprint;
   const email = current.email ?? previous.email;
   return { ...(fingerprint ? { fingerprint } : {}), ...(email ? { email } : {}) };

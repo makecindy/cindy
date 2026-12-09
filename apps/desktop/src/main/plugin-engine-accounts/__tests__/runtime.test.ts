@@ -1775,3 +1775,63 @@ it('clears plugin account capacity samples when the signed-in plan upgrades or s
     vi.useRealTimers();
   }
 });
+
+it('requires a shared identifier before merging plugin capacity identities so a disjoint fingerprint observation still detects a switch', async () => {
+  vi.useFakeTimers();
+  try {
+    const baseNow = Date.UTC(2026, 11, 9, 13, 0, 0);
+    vi.setSystemTime(baseNow);
+    h.harnesses[0] = { ...h.harnesses[0]!, reportsUsage: true };
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+    }));
+    const scopeKey = pluginCapacityAccountKey(ENGINE, A);
+    const store = getSubscriptionCapacityStore();
+    store.clearAccount(scopeKey);
+    const weekReset = baseNow + 5 * 86_400_000;
+
+    h.status.set(A, { state: 'signed-in', identity: { email: 'alpha@example.com' }, plan: 'Google AI Ultra' });
+    h.usage.set(A, {
+      updatedAt: baseNow,
+      windows: [{ label: 'Gemini Models · Weekly', remainingPercent: 90, resetsAt: weekReset, windowMinutes: 10_080 }],
+    });
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    vi.setSystemTime(baseNow + 1_000);
+    store.recordTurn({
+      accountScopeKey: scopeKey,
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usd: 120,
+      tokens: 200_000_000,
+      atMs: baseNow + 1_000,
+    });
+    vi.setSystemTime(baseNow + 2_000);
+    h.usage.set(A, {
+      updatedAt: baseNow + 2_000,
+      windows: [{ label: 'Gemini Models · Weekly', remainingPercent: 70, resetsAt: weekReset, windowMinutes: 10_080 }],
+    });
+    const calibrated = await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(calibrated.accounts.find(account => account.id === A)?.capacity?.[0])
+      .toMatchObject({ status: 'ready', fullUsd: 600 });
+
+    vi.setSystemTime(baseNow + 3_000);
+    h.status.set(A, { state: 'signed-in', fingerprint: 'fp-beta', plan: 'Google AI Ultra' });
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+
+    vi.setSystemTime(baseNow + 4_000);
+    h.invalidateUsage.mockClear();
+    h.status.set(A, { state: 'signed-in', identity: { email: 'beta@example.com' }, fingerprint: 'fp-beta', plan: 'Google AI Ultra' });
+    h.usage.set(A, {
+      updatedAt: baseNow + 2_000,
+      windows: [{ label: 'Gemini Models · Weekly', remainingPercent: 70, resetsAt: weekReset, windowMinutes: 10_080 }],
+    });
+    const switched = await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(h.invalidateUsage).toHaveBeenCalled();
+    expect(switched.accounts.find(account => account.id === A)?.capacity?.[0])
+      .toMatchObject({ status: 'warming', fullUsd: null, sampleCount: 0 });
+    expect(store.readPoolRecords(scopeKey)).toEqual([]);
+    store.clearAccount(scopeKey);
+  } finally {
+    vi.useRealTimers();
+  }
+});

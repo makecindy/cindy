@@ -126,6 +126,7 @@ import {
   readCodexCapacityEstimates,
   reconcileClaudeAccountCapacityPlan,
   reconcileCodexAccountCapacityPlan,
+  type CodexCapacityUsageInput,
 } from '../usage/subscriptionCapacityQuota.js';
 import {
   ADAPTIVE_QUOTA_TIERS,
@@ -411,7 +412,12 @@ async function persistUsage(
   provider: SubscriptionProvider,
   id: string,
   info: AccountSnapshot,
-  options?: { reusedUsage?: boolean },
+  options?: {
+    capacity?: 'reconcile-only' | {
+      claude?: Usage['claudeUsage'];
+      codex?: CodexCapacityUsageInput;
+    };
+  },
 ): Promise<void> {
   if (!info.auth.authenticated || !info.usage || !accountStillPresent(state, provider, id)) return;
   const fingerprint = usageFingerprint(provider, info);
@@ -421,26 +427,38 @@ async function persistUsage(
   } : info.usage.codexUsage && {
     ...info.usage.codexUsage, accountFingerprint: fingerprint,
     planType: info.auth.planType ?? info.auth.plan ?? info.usage.codexPlan,
+    ...(info.usage.codexUsagePlan ? { quotaPlanType: info.usage.codexUsagePlan } : {}),
     credits: info.usage.codexCredits, updatedAt: info.usageAt,
   };
   if (!payload) return;
   const observedAt = Date.now();
   if (provider === 'anthropic' && info.usage.claudeUsage) {
-    const claudeSnapshot = {
-      ...info.usage.claudeUsage,
+    const claudePlanMeta = {
       subscriptionType: info.auth.plan ?? info.usage.claudeUsage.subscriptionType,
       planTier: info.auth.planTier ?? info.usage.claudeUsage.planTier,
       planDisplayName: info.auth.planDisplayName ?? info.usage.claudeUsage.planDisplayName,
     };
-    if (options?.reusedUsage) {
-      reconcileClaudeAccountCapacityPlan(id, claudeSnapshot, observedAt);
+    if (options?.capacity === 'reconcile-only') {
+      reconcileClaudeAccountCapacityPlan(id, { ...info.usage.claudeUsage, ...claudePlanMeta }, observedAt);
+    } else if (options?.capacity) {
+      if (options.capacity.claude) {
+        observeClaudeCapacityQuota(id, { ...options.capacity.claude, ...claudePlanMeta }, observedAt);
+      } else {
+        reconcileClaudeAccountCapacityPlan(id, { ...info.usage.claudeUsage, ...claudePlanMeta }, observedAt);
+      }
     } else {
-      observeClaudeCapacityQuota(id, claudeSnapshot, observedAt);
+      observeClaudeCapacityQuota(id, { ...info.usage.claudeUsage, ...claudePlanMeta }, observedAt);
     }
   } else if (provider === 'openai' && info.usage.codexUsage) {
     const codexPlanType = info.usage.codexUsagePlan ?? info.auth.planType ?? info.auth.plan ?? info.usage.codexPlan;
-    if (options?.reusedUsage) {
+    if (options?.capacity === 'reconcile-only') {
       reconcileCodexAccountCapacityPlan(id, codexPlanType, observedAt);
+    } else if (options?.capacity) {
+      if (options.capacity.codex) {
+        observeCodexCapacityQuota(id, { ...options.capacity.codex, planType: codexPlanType }, observedAt);
+      } else {
+        reconcileCodexAccountCapacityPlan(id, codexPlanType, observedAt);
+      }
     } else {
       observeCodexCapacityQuota(id, { ...info.usage.codexUsage, planType: codexPlanType }, observedAt);
     }
@@ -463,7 +481,8 @@ function restoreUsage(
     ? { claudeUsage: raw as unknown as NonNullable<Usage['claudeUsage']> }
     : { codexUsage: providerGroupCodexUsageSnapshot(raw),
       codexCredits: raw.credits as Usage['codexCredits'],
-      codexPlan: typeof raw.planType === 'string' ? raw.planType : undefined };
+      codexPlan: typeof raw.planType === 'string' ? raw.planType : undefined,
+      ...(typeof raw.quotaPlanType === 'string' ? { codexUsagePlan: raw.quotaPlanType } : {}) };
   return { ...info, usage, usageAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : undefined };
 }
 
@@ -924,7 +943,27 @@ export function observeSubscriptionAccountUsage(
       });
     }
   }
-  void persistUsage(state, provider, key.slice(provider.length + 1), next);
+  const observedCodexBucket = codexEvent && ('primary' in codexEvent || 'secondary' in codexEvent)
+    ? codexUsage?.appServerBuckets?.[bucketKey]
+    : undefined;
+  const freshCodexUsage: CodexCapacityUsageInput = codexEvent && observedCodexBucket
+    ? {
+        appServerBuckets: {
+          [bucketKey]: {
+            ...observedCodexBucket,
+            primary: 'primary' in codexEvent ? observedCodexBucket.primary : null,
+            secondary: 'secondary' in codexEvent ? observedCodexBucket.secondary : null,
+          },
+        },
+      }
+    : undefined;
+  const accountId = key.slice(provider.length + 1);
+  if (provider === 'openai' && !next.usage?.codexUsage && typeof codexEvent?.planType === 'string') {
+    reconcileCodexAccountCapacityPlan(accountId, codexEvent.planType, Date.now());
+  }
+  void persistUsage(state, provider, accountId, next, {
+    capacity: provider === 'anthropic' ? { claude: incoming } : { codex: freshCodexUsage },
+  });
   changed(provider, undefined, 'usage');
   const currentTokenVersion = provider === 'anthropic' && cached.auth.authenticated
     ? cached.auth.longLivedToken?.version : undefined;
@@ -1446,7 +1485,13 @@ async function snapshot(
     if (!result.auth.authenticated && !result.unavailable && (!previous || previous.auth.authenticated)) {
       await writeStoredAccountUsage(provider, id, null, () => accountStillPresent(state, provider, id)
         && state.cache.get(key) === result).catch(() => log.warn('Account quota persistence unavailable'));
-    } else if (observedUsage) await persistUsage(state, provider, id, result, { reusedUsage: reusedUsageForCapacity });
+    } else if (observedUsage) await persistUsage(
+      state,
+      provider,
+      id,
+      result,
+      reusedUsageForCapacity ? { capacity: 'reconcile-only' } : undefined,
+    );
     if (provider === 'openai' && !result.auth.authenticated && !result.unavailable
       && (!previous || previous.auth.authenticated || previous.unavailable)) {
       await clearSignedOutCodexModels(state, id, () => state.cache.get(key) === result);

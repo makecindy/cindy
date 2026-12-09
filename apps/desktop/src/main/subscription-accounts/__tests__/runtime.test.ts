@@ -3770,6 +3770,153 @@ it('reconciles a Claude auth plan change without seeding the new tier baseline f
   }
 });
 
+it('reconciles all Codex pools without seeding an inherited weekly baseline when a plan-changing event reports only primary', async () => {
+  vi.useFakeTimers();
+  try {
+    const baseNow = Date.UTC(2026, 11, 9, 14, 30, 0);
+    vi.setSystemTime(baseNow);
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+    const weekReset = Math.floor(baseNow / 1000) + 7 * 86_400;
+    const fiveHourReset = Math.floor(baseNow / 1000) + 5 * 3600;
+    h.read.mockImplementation(async () => ({
+      authenticated: true, identity: 'codex-partial@example.test', accountId: 'acct-partial', plan: 'pro', planType: 'pro',
+    }));
+    let secondaryPercent = 5;
+    h.usage.mockImplementation(async () => ({
+      codexPlan: 'pro',
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex',
+            updatedAt: Date.now(),
+            primary: { usedPercent: 10, windowMinutes: 300, resetsAt: fiveHourReset },
+            secondary: { usedPercent: secondaryPercent, windowMinutes: 10_080, resetsAt: weekReset },
+          },
+        },
+      },
+    }));
+
+    const store = getSubscriptionCapacityStore();
+    const accountScopeKey = 'openai:default';
+    store.clearAccount(accountScopeKey);
+
+    await readSubscriptionPool('openai');
+    vi.setSystemTime(baseNow + 1_000);
+    store.recordTurn({ accountScopeKey, poolKey: 'weekly', usd: 40, tokens: 100_000, cacheReadTokens: 0, atMs: Date.now() });
+    vi.setSystemTime(baseNow + 2_000);
+    secondaryPercent = 25;
+    await refreshSubscriptionPool('openai', true);
+    expect(store.readEstimate(accountScopeKey, 'weekly')).toMatchObject({ status: 'ready', fullUsd: 200 });
+
+    const lease = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+    expect(lease).not.toBeNull();
+    try {
+      vi.setSystemTime(baseNow + 3_000);
+      observeSubscriptionAccountUsage(lease!.account, {
+        limitId: 'codex',
+        planType: 'plus',
+        primary: { usedPercent: 20, windowMinutes: 300, resetsAt: fiveHourReset },
+      });
+      const weeklyAfterPartial = store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === 'weekly');
+      const shortAfterPartial = store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === '5h');
+      expect(weeklyAfterPartial?.planTier).toBe('plus');
+      expect(weeklyAfterPartial?.samples).toEqual([]);
+      expect(weeklyAfterPartial?.active).toBeNull();
+      expect(shortAfterPartial?.planTier).toBe('plus');
+      expect(shortAfterPartial?.active?.baselineUsedPercent).toBe(20);
+
+      vi.setSystemTime(baseNow + 4_000);
+      store.recordTurn({ accountScopeKey, poolKey: 'weekly', usd: 12, tokens: 60_000, cacheReadTokens: 0, atMs: Date.now() });
+      vi.setSystemTime(baseNow + 5_000);
+      observeSubscriptionAccountUsage(lease!.account, {
+        limitId: 'codex',
+        planType: 'plus',
+        secondary: { usedPercent: 70, windowMinutes: 10_080, resetsAt: weekReset },
+      });
+      expect(store.readEstimate(accountScopeKey, 'weekly')).toMatchObject({ status: 'warming', fullUsd: null, sampleCount: 0 });
+      expect(store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === 'weekly')?.active?.baselineUsedPercent).toBe(70);
+    } finally {
+      lease?.release();
+    }
+    store.clearAccount(accountScopeKey);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('persists the quota-derived Codex plan across restarts so cached usage restoration keeps calibrated Pro samples', async () => {
+  vi.useFakeTimers();
+  const originalOwner = h.owner;
+  const restartDir = mkdtempSync(path.join(tmpdir(), 'cindy-codex-restart-'));
+  try {
+    h.owner = restartDir;
+    const baseNow = Date.UTC(2026, 11, 9, 15, 0, 0);
+    vi.setSystemTime(baseNow);
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+    const resetsAt = Math.floor(baseNow / 1000) + 7 * 86_400;
+    h.read.mockImplementation(async () => ({
+      authenticated: true, identity: 'codex-restart@example.test', accountId: 'acct-restart', plan: 'plus', planType: 'plus',
+    }));
+    let secondaryPercent = 10;
+    h.usage.mockImplementation(async () => ({
+      codexPlan: 'pro',
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex',
+            updatedAt: Date.now(),
+            primary: null,
+            secondary: { usedPercent: secondaryPercent, windowMinutes: 10_080, resetsAt },
+          },
+        },
+      },
+    }));
+
+    const store = getSubscriptionCapacityStore();
+    const accountScopeKey = 'openai:default';
+    store.clearAccount(accountScopeKey);
+
+    await readSubscriptionPool('openai');
+    vi.setSystemTime(baseNow + 1_000);
+    store.recordTurn({ accountScopeKey, poolKey: 'weekly', usd: 100, tokens: 500_000, cacheReadTokens: 0, atMs: Date.now() });
+    vi.setSystemTime(baseNow + 2_000);
+    secondaryPercent = 30;
+    await refreshSubscriptionPool('openai', true);
+    expect(store.readEstimate(accountScopeKey, 'weekly')).toMatchObject({ status: 'ready', fullUsd: 500 });
+    expect(h.storedUsage.get('openai:default')).toMatchObject({ planType: 'plus', quotaPlanType: 'pro' });
+    store.flush();
+
+    h.owner = `${originalOwner}-reset`;
+    await readSubscriptionPool('openai');
+    h.owner = restartDir;
+
+    vi.setSystemTime(baseNow + 30_000);
+    const usageCallsBeforeRestartRead = h.usage.mock.calls.length;
+    await readSubscriptionPool('openai');
+    expect(h.usage).toHaveBeenCalledTimes(usageCallsBeforeRestartRead);
+
+    const lease = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+    expect(lease).not.toBeNull();
+    try {
+      vi.setSystemTime(baseNow + 31_000);
+      observeSubscriptionAccountUsage(lease!.account, {
+        limitId: 'codex',
+        secondary: { usedPercent: 32, windowMinutes: 10_080, resetsAt },
+      });
+    } finally {
+      lease?.release();
+    }
+    expect(store.readEstimate(accountScopeKey, 'weekly')).toMatchObject({ status: 'ready', fullUsd: 500 });
+    expect(store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === 'weekly')?.planTier).toBe('pro');
+    store.clearAccount(accountScopeKey);
+    store.flush();
+  } finally {
+    h.owner = originalOwner;
+    rmSync(restartDir, { recursive: true, force: true });
+    vi.useRealTimers();
+  }
+});
+
 describe('Claude account renewal', () => {
   const firstExpiry = '2030-02-01T00:00:00.000Z';
   const secondExpiry = '2030-01-05T00:00:00.000Z';
