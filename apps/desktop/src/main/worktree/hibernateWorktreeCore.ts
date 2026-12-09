@@ -13,7 +13,10 @@ import {
   worktreeStagedContentMatches,
   WorktreeUnmergedIndexError,
 } from './contentSnapshot';
-import { readUnmergedIndexEntries, WorktreeGitStateLockedError } from './conflictSnapshot';
+import {
+  readUnmergedIndexEntries, readWorktreeHeadHistory, worktreeHeadHistoryMatches,
+  WorktreeGitStateLockedError, WorktreeHeadHistoryError, type WorktreeHeadHistory,
+} from './conflictSnapshot';
 import { gitExec, GitExecError, withWorktreeGitAdmission } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { runWithLowPriorityGit } from './gitPriority';
@@ -22,6 +25,8 @@ import { buildMultiboxGitEnv, buildMultiboxRemoveArgs, probeMultiboxVersion, sho
 import {
   newRecycleRecord,
   readRecycleRecord,
+  recycleJournalRoot,
+  rollBackUnstartedRemoval,
   writeRecycleRecord,
   worktreeGeneration,
   type WorktreeRecycleRecord,
@@ -47,7 +52,7 @@ import * as store from './worktreeStore';
 
 export type HibernateFsOps = Pick<
   typeof fsPromises,
-  'lstat' | 'readdir' | 'readlink' | 'open' | 'rm'
+  'lstat' | 'readdir' | 'readlink' | 'open' | 'link' | 'rm'
 >;
 
 export type HibernateFailureCode =
@@ -219,6 +224,17 @@ async function readGitConfigValue(worktreePath: string, key: string): Promise<st
   }
 }
 
+async function canPublishHeadHistory(gitDir: string, fsOps: HibernateFsOps): Promise<boolean> {
+  const probe = path.join(gitDir, '.cindy-history-probe-' + randomUUID());
+  try {
+    await fsOps.link(path.join(gitDir, 'HEAD'), probe);
+  } catch {
+    return false;
+  }
+  await fsOps.rm(probe, { force: true });
+  return true;
+}
+
 function toSafeByteSize(size: bigint): number | null {
   if (size < 0n || size > MAX_SAFE_BIGINT_SIZE) return null;
   return Number(size);
@@ -266,6 +282,13 @@ export async function assertNoUncapturedGitDirState(
           'uncaptured-git-state',
           'Worktree gitdir contains non-empty MERGE_RR state that hibernation would destroy.',
         );
+      }
+    }
+    if (lower === 'logs') {
+      const logs = path.join(gitDir, entry.name);
+      const stat = await fsOps.lstat(logs, { bigint: true });
+      if (!stat.isDirectory() || (await fsOps.readdir(logs)).some((name) => name !== 'HEAD')) {
+        return fail('WORKTREE_UNSUPPORTED_STATE', 'uncaptured-git-state', 'Worktree gitdir contains uncaptured reflog state.');
       }
     }
     if (lower === 'refs' || lower === 'info') {
@@ -748,7 +771,7 @@ async function isSnapshotClean(
   record: WorktreeRecycleRecord,
   snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
 ): Promise<boolean> {
-  if (snapshot.untracked !== true || record.archive || snapshot.conflictTree) return false;
+  if (snapshot.untracked !== true || record.archive || (snapshot.conflictTree && !record.losslessVerify?.preserveBranch)) return false;
   try {
     const { stdout } = await gitExec(['rev-parse', '--verify', `${snapshot.head}^{tree}`], baseRepo);
     const headTree = stdout.trim();
@@ -848,8 +871,10 @@ export async function residualFilesCovered(
   meta: WorktreeMeta,
   snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
   fsOps: HibernateFsOps,
-  options?: { gitDir?: string; platform?: NodeJS.Platform },
+  options?: { gitDir?: string; platform?: NodeJS.Platform; headHistory?: WorktreeHeadHistory },
 ): Promise<boolean> {
+  const stagedSnapshot = options?.headHistory ? { ...snapshot, conflictTree: undefined } : snapshot;
+  const historyMatches = (gitDir: string) => !options?.headHistory || worktreeHeadHistoryMatches(gitDir, options.headHistory, true);
   const oidAlgorithm: 'sha1' | 'sha256' = snapshot.head.length === 64 ? 'sha256' : 'sha1';
   let rootExists = true;
   try {
@@ -869,7 +894,7 @@ export async function residualFilesCovered(
         platform: options.platform,
       });
       if (gitDirFailure) return false;
-      if (!(await gitDirStagedStateMatches(options.gitDir, meta.baseRepo, snapshot, fsOps))) return false;
+      if (!(await gitDirStagedStateMatches(options.gitDir, meta.baseRepo, snapshot, fsOps)) || !(await historyMatches(options.gitDir))) return false;
     }
     return true;
   }
@@ -919,16 +944,16 @@ export async function residualFilesCovered(
         platform: options.platform,
       });
       if (recordedGitDirFailure) return false;
-      if (!(await gitDirStagedStateMatches(options.gitDir, meta.baseRepo, snapshot, fsOps))) return false;
+      if (!(await gitDirStagedStateMatches(options.gitDir, meta.baseRepo, snapshot, fsOps)) || !(await historyMatches(options.gitDir))) return false;
     }
-    if (!(await worktreeStagedContentMatches(meta.path, snapshot))) return false;
+    if (!(await worktreeStagedContentMatches(meta.path, stagedSnapshot)) || !(await historyMatches(gitState.gitDir))) return false;
   } else if (options?.gitDir) {
     const gitDirFailure = await assertNoUncapturedGitDirState(options.gitDir, fsOps, {
       allowMissing: true,
       platform: options.platform,
     });
     if (gitDirFailure) return false;
-    if (!(await gitDirStagedStateMatches(options.gitDir, meta.baseRepo, snapshot, fsOps))) return false;
+    if (!(await gitDirStagedStateMatches(options.gitDir, meta.baseRepo, snapshot, fsOps)) || !(await historyMatches(options.gitDir))) return false;
   }
   return verifyDiskInventoryUnchanged(meta.path, diskResult.files, fsOps);
 }
@@ -938,7 +963,7 @@ async function finishHibernationRemoval(
   clean: boolean,
 ): Promise<void> {
   const snapshot = record.snapshot;
-  if (snapshot && clean && snapshot.commit !== snapshot.head && snapshot.ref.startsWith(SNAPSHOT_REF_PREFIX)) {
+  if (snapshot && clean && !snapshot.conflictTree && snapshot.commit !== snapshot.head && snapshot.ref.startsWith(SNAPSHOT_REF_PREFIX)) {
     const headRef = `${snapshot.ref}-head`;
     try {
       await gitExec(['update-ref', headRef, snapshot.head, '0'.repeat(snapshot.head.length)], record.meta.baseRepo);
@@ -1141,7 +1166,8 @@ export async function hibernateManagedWorktreeWith(
             const basicFailure = await checkBasicMetaGuards(meta, ownerId, fsOps);
             if (basicFailure) return basicFailure;
 
-            const previous = await readRecycleRecord(meta.path).catch(() => null);
+            const journalRoot = recycleJournalRoot();
+            const previous = await readRecycleRecord(meta.path);
             if (previous?.generation === worktreeGeneration(meta)) {
               if (previous.phase === 'removed' && hasRecordedRecovery(previous)) {
                 const existingDir = await directoryIdentity(meta.path, fsOps);
@@ -1213,17 +1239,26 @@ export async function hibernateManagedWorktreeWith(
 
             const record = await newRecycleRecord(meta);
             record.directoryIdentity = identity;
+            record.losslessVerify = { preserveBranch: true };
 
             let snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>;
+            let headHistory: WorktreeHeadHistory;
             try {
+              headHistory = await readWorktreeHeadHistory(uncapturedBefore.gitDir);
+              if (headHistory.size && !(await canPublishHeadHistory(uncapturedBefore.gitDir, fsOps))) {
+                return fail('WORKTREE_UNSUPPORTED_STATE', 'git-history-publication-unsupported', 'Worktree Git directory cannot safely restore private Git history.');
+              }
               snapshot = await captureWorktreeContent(
                 meta.path,
                 `${SNAPSHOT_REF_PREFIX}${record.id}/${randomUUID()}`,
-                { includeUntracked: true, captureConflictState: false },
+                { includeUntracked: true, headHistory },
               );
             } catch (error) {
               if (error instanceof WorktreeUnmergedIndexError) {
                 return fail('WORKTREE_UNSUPPORTED_STATE', 'unmerged-index', 'Worktree has unresolved merge conflicts.');
+              }
+              if (error instanceof WorktreeHeadHistoryError) {
+                return fail('WORKTREE_UNSUPPORTED_STATE', 'uncaptured-git-state', error.message);
               }
               if (error instanceof WorktreeGitStateLockedError) {
                 return fail('WORKTREE_BUSY', 'git-index-locked', 'Worktree Git index is locked.');
@@ -1236,6 +1271,7 @@ export async function hibernateManagedWorktreeWith(
               return fail('HIBERNATE_FAILED', 'snapshot-capture-failed', error instanceof Error ? error.message : String(error));
             }
 
+            const stagedSnapshot = { ...snapshot, conflictTree: undefined };
             const releaseCapturedSnapshot = () => releaseSnapshotRef(meta.baseRepo, snapshot).catch(() => undefined);
 
             const clean = await isSnapshotClean(meta.baseRepo, record, snapshot);
@@ -1296,7 +1332,7 @@ export async function hibernateManagedWorktreeWith(
               return uncapturedBeforeRemove;
             }
             const resolvedGitDir = uncapturedBeforeRemove.gitDir;
-            if (!(await worktreeContentMatches(meta.path, snapshot))) {
+            if (!(await worktreeContentMatches(meta.path, stagedSnapshot))) {
               await releaseCapturedSnapshot();
               return fail('WORKTREE_BUSY', 'worktree-changed-before-removal', 'Worktree content changed while preparing hibernation.');
             }
@@ -1321,7 +1357,8 @@ export async function hibernateManagedWorktreeWith(
               await releaseCapturedSnapshot();
               return fail('WORKTREE_BUSY', 'worktree-changed-during-verify', 'Worktree files changed right before removal.');
             }
-            if (!(await worktreeStagedContentMatches(meta.path, snapshot))) {
+            if (!(await worktreeStagedContentMatches(meta.path, stagedSnapshot))
+              || !(await worktreeHeadHistoryMatches(uncapturedAfterRecheck.gitDir, headHistory))) {
               await releaseCapturedSnapshot();
               return fail('WORKTREE_BUSY', 'worktree-changed-before-removal', 'Worktree HEAD or index changed while preparing hibernation.');
             }
@@ -1333,44 +1370,74 @@ export async function hibernateManagedWorktreeWith(
             }
 
             record.snapshot = snapshot;
-            record.losslessVerify = { preserveBranch: true };
             record.removalDiscardable = [];
             record.removingSince = Date.now();
             record.phase = 'removing';
-            await writeRecycleRecord(record);
+            await writeRecycleRecord(record, journalRoot);
 
-            try {
-              assertBoundary();
-            } catch (error) {
-              return fail('OWNER_CHANGED', 'admission-revoked', error instanceof Error ? error.message : String(error));
-            }
-            const uncapturedRightBeforeExec = await assertNoUncapturedWorktreeGitState(meta.path, fsOps, verifyOptions);
-            if (!uncapturedRightBeforeExec.ok) return uncapturedRightBeforeExec;
-            if (!(await worktreeStagedContentMatches(meta.path, snapshot))) {
-              return fail(
-                'WORKTREE_BUSY',
-                'worktree-changed-before-removal',
-                'Worktree HEAD or index changed right before removal; checkout preserved.',
-              );
-            }
-            if (!(await verifyDiskInventoryUnchanged(meta.path, recheckCoverage.diskEntries, fsOps))) {
-              return fail(
-                'WORKTREE_BUSY',
-                'worktree-changed-before-removal',
-                'Worktree files changed right before removal; checkout preserved.',
-              );
+            const cancelRemoval = async () => {
+              await rollBackUnstartedRemoval(journalRoot, record, previous);
+              await releaseCapturedSnapshot();
+            };
+            const verifyBeforeRemoval = async (): Promise<HibernateFailureResult | null> => {
+              try {
+                assertBoundary();
+              } catch (error) {
+                return fail('OWNER_CHANGED', 'admission-revoked', error instanceof Error ? error.message : String(error));
+              }
+              const uncaptured = await assertNoUncapturedWorktreeGitState(meta.path, fsOps, verifyOptions);
+              if (!uncaptured.ok) return uncaptured;
+              if (normalizePathForCompare(uncaptured.gitDir) !== normalizePathForCompare(resolvedGitDir)
+                || !(await worktreeStagedContentMatches(meta.path, stagedSnapshot))
+                || !(await worktreeHeadHistoryMatches(resolvedGitDir, headHistory))) {
+                return fail(
+                  'WORKTREE_BUSY',
+                  'worktree-changed-before-removal',
+                  'Worktree HEAD or index changed right before removal; checkout preserved.',
+                );
+              }
+              if (!(await verifyDiskInventoryUnchanged(meta.path, recheckCoverage.diskEntries, fsOps))) {
+                return fail(
+                  'WORKTREE_BUSY',
+                  'worktree-changed-before-removal',
+                  'Worktree files changed right before removal; checkout preserved.',
+                );
+              }
+              return null;
+            };
+            const verificationFailure = await verifyBeforeRemoval().catch(async (error: unknown) => {
+              await cancelRemoval();
+              throw error;
+            });
+            if (verificationFailure) {
+              await cancelRemoval();
+              return verificationFailure;
             }
 
+            let removeMayHaveStarted = false;
+            const onRemoveSpawn = () => {
+              removeMayHaveStarted = true;
+            };
             try {
               if (useMultiboxForRemove) {
                 await gitExec(removeArgs, meta.baseRepo, {
                   extraEnv: buildMultiboxGitEnv(),
                   assertBeforeSpawn: assertBoundary,
+                  onSpawn: onRemoveSpawn,
                 });
               } else {
-                await gitExec(removeArgs, meta.baseRepo, { assertBeforeSpawn: assertBoundary });
+                await gitExec(removeArgs, meta.baseRepo, { assertBeforeSpawn: assertBoundary, onSpawn: onRemoveSpawn });
               }
-            } catch {
+            } catch (error) {
+              if (!removeMayHaveStarted) {
+                await cancelRemoval();
+                try {
+                  assertBoundary();
+                } catch (boundaryError) {
+                  return fail('OWNER_CHANGED', 'admission-revoked', boundaryError instanceof Error ? boundaryError.message : String(boundaryError));
+                }
+                throw error;
+              }
               try {
                 assertBoundary();
               } catch (error) {
@@ -1382,7 +1449,7 @@ export async function hibernateManagedWorktreeWith(
               const admittedBeforeFallback = await checkAdmitted();
               if (admittedBeforeFallback) return admittedBeforeFallback;
               await assertManagedResourcePath(meta, store.getAllPaths());
-              if (!(await residualFilesCovered(meta, snapshot, fsOps, { gitDir: resolvedGitDir, platform: ports.platform }))) {
+              if (!(await residualFilesCovered(meta, snapshot, fsOps, { gitDir: resolvedGitDir, platform: ports.platform, headHistory }))) {
                 return fail('HIBERNATE_FAILED', 'residual-files-changed', 'Worktree residual files changed before fallback removal; recovery journal preserved.');
               }
               const uncapturedBeforeFallbackRm = await assertNoUncapturedGitDirState(resolvedGitDir, fsOps, {
@@ -1390,7 +1457,8 @@ export async function hibernateManagedWorktreeWith(
                 platform: ports.platform,
               });
               if (uncapturedBeforeFallbackRm) return uncapturedBeforeFallbackRm;
-              if (!(await gitDirStagedStateMatches(resolvedGitDir, meta.baseRepo, snapshot, fsOps))) {
+              if (!(await gitDirStagedStateMatches(resolvedGitDir, meta.baseRepo, snapshot, fsOps))
+                || !(await worktreeHeadHistoryMatches(resolvedGitDir, headHistory, true))) {
                 return fail('HIBERNATE_FAILED', 'residual-files-changed', 'Worktree staged HEAD or index changed before fallback removal; recovery journal preserved.');
               }
               if (await directoryIdentity(meta.path, fsOps) !== identity) {
@@ -1412,7 +1480,8 @@ export async function hibernateManagedWorktreeWith(
               platform: ports.platform,
             });
             if (uncapturedBeforePrune) return uncapturedBeforePrune;
-            if (!(await gitDirStagedStateMatches(resolvedGitDir, meta.baseRepo, snapshot, fsOps))) {
+            if (!(await gitDirStagedStateMatches(resolvedGitDir, meta.baseRepo, snapshot, fsOps))
+              || !(await worktreeHeadHistoryMatches(resolvedGitDir, headHistory, true))) {
               return fail('WORKTREE_BUSY', 'worktree-changed-before-removal', 'Worktree gitdir HEAD or index changed before prune.');
             }
             await gitExec(['worktree', 'prune'], meta.baseRepo, { assertBeforeSpawn: assertBoundary });

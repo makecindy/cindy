@@ -35,6 +35,7 @@ import {
   restoreWorktreeConflictState, worktreeContentMatches,
 } from './contentSnapshot';
 import { verifyLosslessWorktreeCoverage } from './hibernateWorktreeCore';
+import { restoreWorktreeHeadHistory } from './conflictSnapshot';
 
 function restoreCheckoutPathIsSafe(value: string): boolean {
   if (!path.isAbsolute(value)) return false;
@@ -71,6 +72,14 @@ async function indexIsRestorable(
 
 type RecycleRecord = NonNullable<Awaited<ReturnType<typeof readRecycleRecord>>>;
 
+function recordedHeadHistory(record: RecycleRecord): string | undefined {
+  return record.losslessVerify?.preserveBranch ? record.snapshot?.conflictTree : undefined;
+}
+
+function restoreGitConfig(record: RecycleRecord): string[] {
+  return recordedHeadHistory(record) ? ['-c', 'core.logAllRefUpdates=false'] : [];
+}
+
 async function finishRestore(record: RecycleRecord, guardHeld: () => boolean): Promise<boolean> {
   if (!guardHeld()) return false;
   record.phase = 'restored';
@@ -103,7 +112,7 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
     await gitExec(['worktree', 'prune'], record.meta.baseRepo);
     const added = await withMultiboxHeavyOpQueue(
       () => guardHeld()
-        ? gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo, { extraEnv: buildMultiboxGitEnv() })
+        ? gitExec([...restoreGitConfig(record), ...buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true })], record.meta.baseRepo, { extraEnv: buildMultiboxGitEnv() })
         : Promise.resolve(null),
       { baseRepo: record.meta.baseRepo },
     );
@@ -147,14 +156,14 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
   if (headRef !== null && headRef !== snapshot.headRef) return false;
   if (head !== snapshot.commit && head !== snapshot.head) return false;
   const indexReadyForTarget = await indexIsRestorable(
-    worktreePath, snapshot.indexTree, snapshot.conflictTree, { allowPartialRestore: true },
+    worktreePath, snapshot.indexTree, recordedHeadHistory(record) ? undefined : snapshot.conflictTree, { allowPartialRestore: true },
   );
   if (!indexReadyForTarget && !(await indexIsRestorable(worktreePath, snapshot.tree))) return false;
   if (!guardHeld()) return false;
   if (head === snapshot.commit && snapshot.commit !== snapshot.head) {
     if (headRef !== null || await readWorktreeHeadRef(worktreePath) !== null) return false;
     if (!guardHeld()) return false;
-    await gitExec(['update-ref', '--no-deref', 'HEAD', snapshot.head, snapshot.commit], worktreePath);
+    await gitExec([...restoreGitConfig(record), 'update-ref', '--no-deref', 'HEAD', snapshot.head, snapshot.commit], worktreePath);
   }
   if (!indexReadyForTarget) {
     if (!guardHeld()) return false;
@@ -163,7 +172,7 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
   if (snapshot.headRef && headRef === null) {
     const { stdout: branchHead } = await gitExec(['rev-parse', '--verify', `${snapshot.headRef}^{commit}`], record.meta.baseRepo);
     if (branchHead.trim() !== snapshot.head || !guardHeld()) return false;
-    await gitExec(['switch', '--no-guess', snapshot.headRef.slice('refs/heads/'.length)], worktreePath);
+    await gitExec([...restoreGitConfig(record), 'switch', '--no-guess', snapshot.headRef.slice('refs/heads/'.length)], worktreePath);
     headRef = await readWorktreeHeadRef(worktreePath);
   }
   if (snapshot.headRef !== undefined && headRef !== snapshot.headRef) return false;
@@ -312,7 +321,7 @@ export async function restoreRecordedWorktreeWith(
         if (!legacyGuardHeld()) return false;
         await fs.mkdir(checkoutRoot, { recursive: true });
         if (!legacyGuardHeld()) return false;
-        await gitExec(['worktree', 'add', '--no-checkout', ...(headRef ? [] : ['--detach']), checkout, target], record.meta.baseRepo);
+        await gitExec([...restoreGitConfig(record), 'worktree', 'add', '--no-checkout', ...(headRef ? [] : ['--detach']), checkout, target], record.meta.baseRepo);
       } else if (!checkoutEntries.includes('.git')) {
         return false;
       }
@@ -341,7 +350,9 @@ export async function restoreRecordedWorktreeWith(
     if (head.trim() !== record.snapshot.head) return false;
     if (headRef !== undefined && await readWorktreeHeadRef(worktreePath) !== headRef) return false;
     const allowPartialRestore = record.phase === 'restoring';
-    if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree, record.snapshot.conflictTree, { allowPartialRestore }))) return false;
+    const headHistory = recordedHeadHistory(record);
+    const indexConflict = headHistory ? undefined : record.snapshot.conflictTree;
+    if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree, indexConflict, { allowPartialRestore }))) return false;
     if (record.archive) {
       if (!legacyGuardHeld()) return false;
       await extractRecoveryArchive(record.archive, worktreePath, true);
@@ -375,14 +386,15 @@ export async function restoreRecordedWorktreeWith(
     const { stdout: currentHead } = await gitExec(['rev-parse', 'HEAD'], worktreePath);
     if (currentHead.trim() !== record.snapshot.head) return false;
     if (headRef !== undefined && await readWorktreeHeadRef(worktreePath) !== headRef) return false;
-    if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree, record.snapshot.conflictTree, { allowPartialRestore }))) return false;
-    if (record.snapshot.conflictTree) {
+    if (!(await indexIsRestorable(worktreePath, record.snapshot.indexTree, indexConflict, { allowPartialRestore }))) return false;
+    if (indexConflict) {
       if (!legacyGuardHeld()) return false;
-      await restoreWorktreeConflictState(worktreePath, record.snapshot.indexTree, record.snapshot.conflictTree);
+      await restoreWorktreeConflictState(worktreePath, record.snapshot.indexTree, indexConflict);
     } else {
       if (!legacyGuardHeld()) return false;
       await gitExec(['read-tree', record.snapshot.indexTree], worktreePath);
     }
+    if (headHistory && !(await restoreWorktreeHeadHistory(worktreePath, headHistory, legacyGuardHeld))) return false;
     if (!legacyGuardHeld()) return false;
     await store.set(sessionId, { ...record.meta, sessionId,
       ...(headRef ? { branch: headRef.slice('refs/heads/'.length) } : {}),

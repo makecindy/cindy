@@ -196,10 +196,9 @@ export async function readRecycleRecordFrom(
   }
 }
 
-export async function writeRecycleRecord(record: WorktreeRecycleRecord): Promise<void> {
+export async function writeRecycleRecord(record: WorktreeRecycleRecord, root = recycleJournalRoot()): Promise<void> {
   if (!/^[a-f0-9]{64}$/.test(record.id)) throw new Error('invalid worktree resource id');
   if (!isValidLosslessVerify(record.losslessVerify)) throw new Error('invalid worktree lossless verification manifest');
-  const root = recycleJournalRoot();
   await fs.mkdir(root, { recursive: true });
   await publishJournalLocation(root);
   const removedSnapshot = record.snapshot ?? record.discardedSnapshot;
@@ -211,6 +210,22 @@ export async function writeRecycleRecord(record: WorktreeRecycleRecord): Promise
   }
   await writeRecordFile(path.join(root, `${record.id}.json`), record);
   notifyWorktreeRecycleRecordChanged(record.id);
+}
+
+export async function rollBackUnstartedRemoval(
+  root: string,
+  removing: WorktreeRecycleRecord,
+  previous: WorktreeRecycleRecord | null,
+): Promise<void> {
+  if (!/^[a-f0-9]{64}$/.test(removing.id) || removing.phase !== 'removing'
+    || (previous && previous.id !== removing.id)) throw new Error('invalid worktree removal rollback');
+  const target = path.join(root, removing.id + '.json');
+  if (await fs.readFile(target, 'utf8') !== JSON.stringify(removing)) {
+    throw new Error('worktree removal journal changed before rollback');
+  }
+  if (previous) await writeRecordFile(target, previous);
+  else await fs.unlink(target);
+  notifyWorktreeRecycleRecordChanged(removing.id);
 }
 
 export async function watchRecycleJournal(onChange: () => void, onError: (error: unknown) => void): Promise<() => void> {

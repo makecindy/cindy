@@ -9,6 +9,10 @@ vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
 
+vi.mock('../legacyRuntimeGuard', () => ({
+  withLegacyWorktreeRuntimeGuard: <T>(task: (guardHeld: () => boolean) => Promise<T>) => task(() => true),
+}));
+
 const liveRefsMock = vi.hoisted(() => ({
   paths: new Set<string>() as ReadonlySet<string> | null,
 }));
@@ -34,7 +38,8 @@ import {
   type DiskEntry,
   type HibernateFsOps,
 } from '../hibernateWorktreeCore';
-import { readRecycleRecord } from '../recycleJournal';
+import { newRecycleRecord, readRecycleRecord, writeRecycleRecord } from '../recycleJournal';
+import { recycleManagedWorktree } from '../managedRecycle';
 import { restoreRecordedWorktreeWith } from '../restoreRecoveryCore';
 import type { WorktreeMeta } from '../types';
 import * as store from '../worktreeStore';
@@ -95,11 +100,11 @@ async function createWorktreeFixture(namePrefix = 'wt'): Promise<{
   return { sessionId, repoDir, worktreePath, branch, meta };
 }
 
-async function runHibernate(meta: WorktreeMeta, options?: { requireClean?: boolean }) {
+async function runHibernate(meta: WorktreeMeta, options?: { requireClean?: boolean }, fsOps: HibernateFsOps = fs) {
   return hibernateManagedWorktreeWith(
     meta,
     {
-      fsOps: fs,
+      fsOps,
       ownerId: OWNER_ID,
       assertAdmission: () => {},
       withRuntimeGuard: (task) => task(() => true),
@@ -192,6 +197,51 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect(await runRestore(f.sessionId, f.worktreePath)).toBe(true);
     expect(git(f.worktreePath, 'rev-parse', 'HEAD')).toBe(head2);
     expect(await fs.readFile(path.join(f.worktreePath, 'commit2.txt'), 'utf8')).toBe('round-2\n');
+  }, 20_000);
+
+  it('keeps private Git undo history and its objects through clean hibernation, garbage collection, and restore', async () => {
+    const f = await createWorktreeFixture('git-undo-history');
+    git(f.worktreePath, 'commit', '--allow-empty', '-m', 'recoverable commit');
+    const undoCommit = git(f.worktreePath, 'rev-parse', 'HEAD');
+    git(f.worktreePath, 'reset', '--soft', 'HEAD~1');
+    git(f.repoDir, 'reflog', 'expire', '--expire=all', 'refs/heads/' + f.branch);
+    const gitDir = git(f.worktreePath, 'rev-parse', '--absolute-git-dir');
+    const headLog = await fs.readFile(path.join(gitDir, 'logs', 'HEAD'));
+    const origHead = await fs.readFile(path.join(gitDir, 'ORIG_HEAD'));
+    expect(git(f.worktreePath, 'rev-parse', 'HEAD@{1}', 'ORIG_HEAD')).toBe([undoCommit, undoCommit].join('\n'));
+
+    expect(await runHibernate(f.meta, { requireClean: true })).toMatchObject({ ok: true, dirtyArchived: false });
+    await expect(fs.lstat(f.worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    const interrupted = (await readRecycleRecord(f.worktreePath, f.sessionId))!;
+    interrupted.phase = 'removing';
+    await writeRecycleRecord(interrupted);
+    expect(await recycleManagedWorktree(f.meta, { canRemove: async () => true })).toBe(false);
+    expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toEqual(interrupted);
+    git(f.repoDir, '-c', 'gc.reflogExpire=never', '-c', 'gc.reflogExpireUnreachable=never', 'gc', '--prune=now');
+    expect(await runRestore(f.sessionId, f.worktreePath)).toBe(true);
+
+    const restoredGitDir = git(f.worktreePath, 'rev-parse', '--absolute-git-dir');
+    expect(await fs.readFile(path.join(restoredGitDir, 'logs', 'HEAD'))).toEqual(headLog);
+    expect(await fs.readFile(path.join(restoredGitDir, 'ORIG_HEAD'))).toEqual(origHead);
+    expect(git(f.worktreePath, 'rev-parse', 'HEAD@{1}', 'ORIG_HEAD')).toBe([undoCommit, undoCommit].join('\n'));
+    expect(git(f.worktreePath, 'cat-file', '-t', undoCommit)).toBe('commit');
+    expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+  }, 20_000);
+
+  it('keeps the checkout when its Git volume cannot publish private history without overwriting', async () => {
+    const f = await createWorktreeFixture('history-without-links');
+    const gitDir = git(f.worktreePath, 'rev-parse', '--absolute-git-dir');
+    const logPath = path.join(gitDir, 'logs', 'HEAD');
+    const log = await fs.readFile(logPath);
+    const link = vi.fn(async () => { throw Object.assign(new Error('hard links unsupported'), { code: 'ENOTSUP' }); });
+    expect(await runHibernate(f.meta, undefined, { ...fs, link })).toMatchObject({
+      ok: false, code: 'WORKTREE_UNSUPPORTED_STATE', reason: 'git-history-publication-unsupported',
+    });
+    expect(link).toHaveBeenCalledOnce();
+    expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toBeNull();
+    expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+    expect(await fs.readFile(logPath)).toEqual(log);
+    expect(await fs.readFile(path.join(f.worktreePath, 'README.md'), 'utf8')).toBe('base\n');
   }, 20_000);
 
   it('archives and losslessly restores dirty tracked, staged, untracked, symlink, and executable files, while requireClean refuses cleanly', async () => {
@@ -687,8 +737,46 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect(await readRecycleRecord(fLateWalkIndex.worktreePath, fLateWalkIndex.sessionId)).toBeNull();
   }, 20_000);
 
-  it('aborts and preserves files edited after writing removing journal during post-journal gitdir scan', async () => {
+  it('preserves new HEAD reflog entries written after journaling even when HEAD and checkout bytes did not change', async () => {
+    const f = await createWorktreeFixture('late-undo-history');
+    const gitDir = git(f.worktreePath, 'rev-parse', '--absolute-git-dir');
+    const logPath = path.join(gitDir, 'logs', 'HEAD');
+    const original = await fs.readFile(logPath, 'utf8');
+    const head = git(f.worktreePath, 'rev-parse', 'HEAD');
+    const addition = head + ' ' + head + ' Cindy Test <test@example.invalid> 1800000000 +0000\tlate edit\n';
+    let historyChanged = false;
+    const wrappedFs: HibernateFsOps = {
+      ...fs,
+      readdir: (async (...args: Parameters<typeof fs.readdir>) => {
+        if (!historyChanged && String(args[0]) === gitDir
+          && (await readRecycleRecord(f.worktreePath, f.sessionId))?.phase === 'removing') {
+          await fs.appendFile(logPath, addition);
+          historyChanged = true;
+        }
+        return (fs.readdir as (...a: Parameters<typeof fs.readdir>) => ReturnType<typeof fs.readdir>)(...args);
+      }) as HibernateFsOps['readdir'],
+    };
+    expect(await hibernateManagedWorktreeWith(f.meta, {
+      fsOps: wrappedFs,
+      ownerId: OWNER_ID,
+      assertAdmission: () => {},
+      withRuntimeGuard: (task) => task(() => true),
+      withScheduleFence: (task) => task(),
+      canHibernate: async () => ({ ok: true }),
+    })).toMatchObject({ ok: false, code: 'WORKTREE_BUSY', reason: 'worktree-changed-before-removal' });
+    expect(historyChanged).toBe(true);
+    expect(await fs.readFile(logPath, 'utf8')).toBe(original + addition);
+    expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toBeNull();
+    expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+  }, 20_000);
+
+  it.each([false, true])('preserves edits and allows hibernation to retry after abort (previous record: %s)', async (hasPrevious) => {
     const f = await createWorktreeFixture('post-journal-gitdir-scan-edit');
+    const previous = hasPrevious ? await newRecycleRecord(f.meta) : null;
+    if (previous) {
+      previous.phase = 'restored';
+      await writeRecycleRecord(previous);
+    }
     const gitDir = git(f.worktreePath, 'rev-parse', '--path-format=absolute', '--git-dir');
     let editedDuringPostJournalScan = false;
     const wrappedFs: HibernateFsOps = {
@@ -720,7 +808,12 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     });
     expect((await fs.lstat(f.worktreePath)).isDirectory()).toBe(true);
     expect(await fs.readFile(path.join(f.worktreePath, 'README.md'), 'utf8')).toBe('edited-during-post-journal-scan\n');
-    expect((await readRecycleRecord(f.worktreePath, f.sessionId))?.phase).toBe('removing');
+    expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toEqual(previous);
+    expect(store.get(f.sessionId)).toMatchObject({ path: f.worktreePath, generation: f.meta.generation });
+    expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
+    expect(await runHibernate(f.meta)).toMatchObject({ ok: true, dirtyArchived: true });
+    expect(await runRestore(f.sessionId, f.worktreePath)).toBe(true);
+    expect(await fs.readFile(path.join(f.worktreePath, 'README.md'), 'utf8')).toBe('edited-during-post-journal-scan\n');
   }, 20_000);
 
   it('rejects fallback residual removal when file bytes changed even with backdated mtime, while accepting unmodified subsets', async () => {
@@ -811,6 +904,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
       readdir: (async () => ['README.md']) as unknown as HibernateFsOps['readdir'],
       readlink: fs.readlink,
       open: fs.open,
+      link: fs.link,
       rm: fs.rm,
     };
 
