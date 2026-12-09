@@ -1509,7 +1509,8 @@ describe('scaffoldGhostDir', () => {
         expect(result.files).toContain('ui/page.html');
         expect(getPluginToolUi(packed.manifest)?.resources[0].uri).toBe('ui://interactive-records/v1');
         const page = await fs.promises.readFile(path.join(dir, 'ui/page.html'), 'utf8');
-        expect(page).toContain("import { App } from '@modelcontextprotocol/ext-apps'");
+        expect(page).toContain("import('@modelcontextprotocol/ext-apps')");
+        expect(packed.notices).toBeUndefined();
         let handler: ((message: unknown) => unknown) | undefined;
         const results: Array<{ result: { structuredContent: unknown } }> = [];
         runInNewContext(mainSource, { cindy: { onHostMessage: (callback: typeof handler) => { handler = callback; }, send: (message: typeof results[number]) => { results.push(message); } } });
@@ -2565,6 +2566,35 @@ it('packs the named Host UI author example through the original packer', async (
     ui: { tools: { refresh: { visibility: ['app'] } } },
     host: { views: [{ id: 'board', scope: 'global' }, { id: 'task-board', scope: 'task' }] },
   } } });
+});
+
+it('writes the highest known page minimum only to the archive and preserves an explicit lower version with advice', async () => {
+  const file = 'ui/planner.html';
+  const manifest = { ...GOOD_MANIFEST, schemaVersion: 3, slots: undefined, mcpApps: { ui: {
+    resources: [
+      { uri: 'ui://plain', file, hostFullscreenButton: false },
+      { uri: 'ui://planner', file, initialHeight: 320, assetRoot: 'ui', browserFeatures: ['worker'] },
+    ],
+    tools: { do_thing: { resourceUri: 'ui://planner' } },
+  } } };
+  const source = JSON.stringify(manifest);
+  const dir = await makeSrcDir({ 'ghost.json': source, 'main.js': '', [file]: '<main>Planner</main>' });
+  const packed = await packGhostDir(dir);
+  expect(packed.ok, JSON.stringify(packed)).toBe(true);
+  if (!packed.ok) return;
+  const archive = await JSZip.loadAsync(packed.buf);
+  expect(JSON.parse(await archive.file('ghost.json')!.async('string')).minCindyVersion).toBe('0.1.144-beta');
+  expect(await fs.promises.readFile(path.join(dir, 'ghost.json'), 'utf8')).toBe(source);
+  expect(packed.notices).toEqual(expect.arrayContaining([
+    expect.stringContaining('assetRoot 的首发版本尚未登记'),
+    expect.stringContaining('browserFeatures 的首发版本尚未登记'),
+    expect.stringContaining('ui/planner.html：入口 HTML 中未识别到宿主能力检查（cindy/package-assets、cindy/browser-features）'),
+  ]));
+  await fs.promises.writeFile(path.join(dir, 'ghost.json'), JSON.stringify({ ...manifest, minCindyVersion: PLUGIN_UI_MIN_CINDY_VERSION }));
+  expect(await packGhostDir(dir)).toMatchObject({
+    ok: true, manifest: { minCindyVersion: PLUGIN_UI_MIN_CINDY_VERSION },
+    notices: expect.arrayContaining([expect.stringContaining('initialHeight 从 0.1.144-beta 起可用')]),
+  });
 });
 
 it('packs the shared page, defaults its version floor, and rejects missing HTML or a low floor', async () => {

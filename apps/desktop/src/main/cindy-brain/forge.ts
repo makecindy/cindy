@@ -1,9 +1,9 @@
-import { getPluginToolUi } from '@cindy/plugin-protocol';
+import { getPluginToolUi, pluginPageVersionAdvice } from '@cindy/plugin-protocol';
 import { MCP_APPS_MAX_BYTES } from '../mcp-apps/protocol.js';
 import interactiveExampleManifest from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/static/ghost.json?raw';
 import interactiveExampleMain from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/static/main.js?raw';
 import interactiveExampleHtml from '../../../resources/system-skills/cindy-plugin-creator/references/examples/interactive-pages/static/ui/page.html?raw';
-import { PLUGIN_UI_MIN_CINDY_VERSION, compareCindyVersions, pluginHasToolUi } from '@cindy/plugin-protocol';
+import { PLUGIN_UI_MIN_CINDY_VERSION, compareCindyVersions } from '@cindy/plugin-protocol';
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -118,7 +118,7 @@ function shouldSkip(name: string): boolean {
 }
 
 export type ForgePackResult =
-  | { ok: true; cindyPath: string; manifest: GhostManifest; buf: Buffer }
+  | { ok: true; cindyPath: string; manifest: GhostManifest; buf: Buffer; notices?: string[] }
   | {
       ok: false;
       errorCode:
@@ -746,7 +746,7 @@ async function buildGhostPackage(
   expectedRealDir?: string,
   options?: { authoring: true; iconPng?: Buffer },
 ): Promise<
-  | { ok: true; buf: Buffer; manifest: GhostManifest; manifestRaw: Record<string, unknown> }
+  | { ok: true; buf: Buffer; notices: string[]; manifest: GhostManifest; manifestRaw: Record<string, unknown> }
   | Exclude<ForgePackResult, { ok: true }>
 > {
   try {
@@ -812,12 +812,13 @@ async function buildGhostPackage(
     if (reservedNamespace) {
       return { ok: false, errorCode: 'MANIFEST_INVALID', message: `清单不合格:${reservedNamespace}` };
     }
+    let defaultedPageMinimum = false;
     if (manifestRaw && typeof manifestRaw === 'object' && !Array.isArray(manifestRaw) &&
         'mcpApps' in manifestRaw && manifestRaw.mcpApps && typeof manifestRaw.mcpApps === 'object' &&
         'ui' in manifestRaw.mcpApps &&
         !('minCindyVersion' in manifestRaw)) {
+      defaultedPageMinimum = true;
       manifestRaw = { ...manifestRaw, minCindyVersion: PLUGIN_UI_MIN_CINDY_VERSION };
-      manifestBytes = Buffer.from(`${JSON.stringify(manifestRaw)}\n`, 'utf8');
     }
     const v = validateGhostManifest(manifestRaw);
     if (!v.ok) {
@@ -827,6 +828,19 @@ async function buildGhostPackage(
     if (brokerPortIssue) {
       return { ok: false, errorCode: 'MANIFEST_INVALID', message: `清单不合格:${brokerPortIssue}` };
     }
+    const manifest = v.manifest;
+    const pages = getPluginToolUi(manifest)?.resources;
+    const notices: string[] = [];
+    if (pages && options?.authoring) {
+      const advice = pluginPageVersionAdvice(pages, defaultedPageMinimum ? undefined : manifest.minCindyVersion);
+      if (defaultedPageMinimum) {
+        manifest.minCindyVersion = advice.minimum;
+        manifestRaw = { ...(manifestRaw as Record<string, unknown>), minCindyVersion: advice.minimum };
+        notices.push(`已为安装包填写 minCindyVersion ${advice.minimum}。`);
+      }
+      notices.push(...advice.notices);
+    }
+    if (defaultedPageMinimum) manifestBytes = Buffer.from(`${JSON.stringify(manifestRaw)}\n`, 'utf8');
     if (manifestBytes.byteLength > GHOST_INSTALL_MANIFEST_MAX_BYTES) {
       return {
         ok: false,
@@ -834,8 +848,7 @@ async function buildGhostPackage(
         message: `${GHOST_MANIFEST_FILE} 合成后超过安装器 ${GHOST_INSTALL_MANIFEST_MAX_BYTES} 字节上限`,
       };
     }
-    const manifest = v.manifest;
-    if (pluginHasToolUi(manifest) && (!manifest.minCindyVersion ||
+    if (pages && (!manifest.minCindyVersion ||
         (compareCindyVersions(manifest.minCindyVersion, PLUGIN_UI_MIN_CINDY_VERSION) ?? -1) < 0))
       return { ok: false, errorCode: 'MANIFEST_INVALID', message: `交互页面要求 minCindyVersion >= ${PLUGIN_UI_MIN_CINDY_VERSION}` };
 
@@ -848,7 +861,7 @@ async function buildGhostPackage(
       };
     }
 
-    const uiFiles = new Set((getPluginToolUi(manifest)?.resources ?? []).map(resource => resource.file));
+    const uiFiles = new Set((pages ?? []).map(resource => resource.file));
     const mustExist: string[] = [...uiFiles];
     if (manifest.entry) mustExist.push(manifest.entry);
     if (manifest.node?.entry) {
@@ -1242,6 +1255,19 @@ async function buildGhostPackage(
           message: `总体积超上限(${maxTotalBytes} 字节)`,
         };
       }
+      if (options?.authoring && uiFiles.has(f.rel) && content.byteLength <= MCP_APPS_MAX_BYTES) {
+        const html = content.toString('utf8');
+        const resources = pages?.filter(page => page.file === f.rel) ?? [];
+        const expectedKeys = [
+          ...(resources.some(page => page.assetRoot) ? ['cindy/package-assets'] : []),
+          ...(resources.some(page => page.browserFeatures?.length) ? ['cindy/browser-features'] : []),
+        ];
+        const missingKeys = expectedKeys.filter(key => !html.includes(key));
+        if (!/\b(?:getHostCapabilities|hostCapabilities)\b/.test(html) || missingKeys.length) {
+          const detail = missingKeys.length ? `（${missingKeys.join('、')}）` : '';
+          notices.push(`${f.rel}：入口 HTML 中未识别到宿主能力检查${detail}。请确认缺少所需能力时会降级或提示升级。`);
+        }
+      }
       zip.file(f.rel, content, { ...ZIP_FILE_OPTIONS, unixPermissions });
     }
     if (iconPng !== undefined && !iconSourceEntry) {
@@ -1275,6 +1301,7 @@ async function buildGhostPackage(
       ok: true,
       buf,
       manifest,
+      notices,
       manifestRaw: (manifestRaw ?? {}) as Record<string, unknown>,
     };
   } catch (err) {
@@ -1376,7 +1403,7 @@ export async function packGhostDir(
       message: `写入打包产物失败:${err instanceof Error ? err.message : String(err)}`,
     };
   }
-  return { ok: true, cindyPath, manifest: built.manifest, buf: built.buf };
+  return { ok: true, cindyPath, manifest: built.manifest, buf: built.buf, ...(built.notices.length ? { notices: built.notices } : {}) };
 }
 
 function firstGhostAuthoringIssue(raw: Record<string, unknown>): string | null {

@@ -24,3 +24,4 @@ export * from './reviews.js';
 export * from './taskSession.js';
 export * from './hostCapabilities.js';
 export * from './modelPrices.js';
+export * from './viewCompatibility.js';
