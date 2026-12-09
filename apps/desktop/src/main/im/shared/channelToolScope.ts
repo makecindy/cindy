@@ -57,6 +57,7 @@ export interface FeishuToolScope {
   chatKind: 'direct' | 'group';
   requesterIsOwner: boolean;
   triggerMessageId: string;
+  parentMessageId?: string;
   companion: boolean;
 }
 
@@ -167,6 +168,7 @@ export function readChannelToolScope(args: {
 export function resetChannelToolScopeForTests(): void {
   activeBySession.clear();
   replyMediaBySession.clear();
+  replyFilesBySession.clear();
 }
 
 export type TelegramReplyMediaScope = Pick<TelegramToolScope, 'im' | 'laneUserId'> & {
@@ -197,5 +199,24 @@ export function readTelegramReplyMediaScope(args: {
 }): TelegramReplyMediaScope | null {
   if (!args.sessionId || !args.sessionInstanceId) return null;
   const entry = replyMediaBySession.get(args.sessionId);
+  return entry && entry.sessionInstanceId === args.sessionInstanceId && entry.isActive() ? entry.scope : null;
+}
+
+export interface FeishuReplyFileScope {
+  sendFile(path: string, displayName?: string): Promise<{ ok: boolean; messageId?: string; reason?: string }>;
+}
+const replyFilesBySession = new Map<string, {
+  sessionInstanceId: string; scope: FeishuReplyFileScope; isActive(): boolean;
+}>();
+export function beginFeishuReplyFileScope(args: {
+  sessionId: string; sessionInstanceId: string; scope: FeishuReplyFileScope; isActive(): boolean;
+}): () => void {
+  replyFilesBySession.set(args.sessionId, args);
+  return () => { if (replyFilesBySession.get(args.sessionId) === args) replyFilesBySession.delete(args.sessionId); };
+}
+export function readFeishuReplyFileScope(args: {
+  sessionId?: string; sessionInstanceId?: string;
+}): FeishuReplyFileScope | null {
+  const entry = args.sessionId ? replyFilesBySession.get(args.sessionId) : undefined;
   return entry && entry.sessionInstanceId === args.sessionInstanceId && entry.isActive() ? entry.scope : null;
 }

@@ -457,7 +457,8 @@
     "taskMoved": "L’attività ora continua su {{name}}. Questa copia è di sola lettura.",
     "taskMoving": "Spostamento su {{name}}… L’attività non riceve nuovi messaggi fino al termine dello spostamento.",
     "thinkingShare": "Ragionamento",
-    "preparing": "Preparazione…"
+    "preparing": "Preparazione…",
+    "holdToTalkPlaceholder": "Continua a scrivere o tieni premuto per parlare"
   },
   "shareImage": {
     "title": "Condividi conversazione",
@@ -565,7 +566,8 @@
     "removeRecentDirConfirm": "Vuoi rimuovere “{{name}}” dall’elenco delle cartelle recenti di questo computer? Le attività esistenti e i file sul disco non verranno eliminati.",
     "removeRecentDirAction": "Rimuovi",
     "removeRecentDirFailed": "Impossibile rimuovere la cartella recente",
-    "recentDirRemoved": "Rimossa dalle cartelle recenti"
+    "recentDirRemoved": "Rimossa dalle cartelle recenti",
+    "holdToTalkPlaceholder": "A cosa lavoriamo oggi? Puoi anche tenere premuto per parlare"
   },
   "menu": {
     "moveToProject": "Sposta attività",
@@ -762,7 +764,10 @@
     "usageLimitReachedWithProvider": "Il tuo account {{provider}} ha raggiunto il limite di utilizzo",
     "contextOverflow": "Questa richiesta supera il limite di contesto del modello. Avvia una nuova attività indicando il tuo obiettivo e i dettagli necessari per continuare. Se il testo inserito o gli allegati sono di grandi dimensioni, suddividili in parti più piccole.",
     "acpPluginUpdateInterrupted": "Il plugin del motore si è arrestato per un aggiornamento, interrompendo questa risposta. Puoi continuare in questa attività dopo il riavvio.",
-    "certificateError": "Verifica del certificato non riuscita. Controlla che il nome host dell’URL di base corrisponda al certificato e verifica la catena di certificati e la configurazione di attendibilità delle CA della tua organizzazione."
+    "certificateError": "Verifica del certificato non riuscita. Controlla che il nome host dell’URL di base corrisponda al certificato e verifica la catena di certificati e la configurazione di attendibilità delle CA della tua organizzazione.",
+    "companionModelRequired": "Sul computer principale di questo compagno non è disponibile un modello per i compagni. Su quel computer, scegli un modello attivo in Impostazioni → Provider di modelli → Instradamento intelligente → Modelli per compagni, poi riprova a inviare il messaggio originale.",
+    "upstreamServerError": "Il servizio del provider del modello ha restituito un errore (server_error). La risposta non è stata completata.",
+    "upstreamServerErrorWithProvider": "{{provider}} ha restituito un errore (server_error). La risposta non è stata completata."
   },
   "row": {
     "markRead": "Segna come letto",

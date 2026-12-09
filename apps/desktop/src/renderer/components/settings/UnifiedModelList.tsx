@@ -145,6 +145,19 @@ function canonicalModelKey(provider: ProviderView, agent: AgentKind, id: string)
   return modelCompactionTarget(provider, agent, id).modelId;
 }
 
+function rowContextWindows(row: UnionModelRow, userProvider: boolean) {
+  const windows = new Set<number | null>();
+  for (const member of row.aliasRows ?? [row]) {
+    for (const agent of member.avail) {
+      const model = member.byAgent[agent];
+      if (!model || !isAgentSelectableModel(model, { userProvider })) continue;
+      const limit = model.contextWindowOverride ?? model.contextWindow;
+      windows.add(Number.isFinite(limit) && limit > 0 ? limit : null);
+    }
+  }
+  return [...windows].map(limit => limit?.toLocaleString('en-US') ?? '');
+}
+
 export function buildUnionRows(provider: ProviderView,
   aliasPreferences?: (agent: AgentKind, modelId: string) => SelectionAliasPreferences): UnionModelRow[] {
   const rows: UnionModelRow[] = [];
@@ -1073,12 +1086,14 @@ export function UnifiedModelList({
           </Badge>
         )}
         {!capability && (() => {
+          const windows = rowContextWindows(row, provider.source === 'user');
           const price = facts.priced ? pricePresentationOf(row.avail[0], rep) : null;
           const quote = price?.kind === 'priced' && price.current.source !== 'subscription-reference' ? price.current : null;
           return (
             <>
-              <span data-model-fact="context" className={cn(MODEL_FACT_CLASS, 'w-[84px] [@container(min-width:520px)]:block')}>
-                {typeof rep.contextWindow === 'number' && rep.contextWindow > 0 ? rep.contextWindow.toLocaleString('en-US') : ''}
+              <span data-model-fact="context" title={windows.length > 1 ? windows.map(value => value || '—').join(' / ') : undefined}
+                className={cn(MODEL_FACT_CLASS, 'w-[84px] [@container(min-width:520px)]:block')}>
+                {windows.length > 1 ? '—' : windows[0]}
               </span>
               {facts.priced && (
                 <>

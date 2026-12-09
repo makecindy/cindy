@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readBoundedFileNoFollow, readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
+import {
+  readBoundedFileNoFollow,
+  readBoundedFileNoFollowSync,
+  readBoundedFileNoFollowSyncWithStat,
+} from '../utils/readBoundedFile.js';
 import { isValidPluginNamespace, isValidPluginResourceId } from '@cindy/plugin-protocol';
 import { validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
 
@@ -200,6 +204,7 @@ export interface GhostInstallReceipt {
   companionsCapabilityApproved?: true;
   approvedCindyModelActions?: GhostCindyModelsAction[];
   approvedHarnesses?: string[];
+  approvedByokModelRelay?: string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
@@ -318,8 +323,8 @@ export class GhostInstallReceiptStore {
     return fs.realpathSync(this.rootDir());
   }
 
-  read(id: string): GhostInstallReceiptReadResult {
-    const result = this.readForRecovery(id);
+  read(id: string, observeFile?: (file: string, stat: fs.BigIntStats) => void): GhostInstallReceiptReadResult {
+    const result = this.readForRecovery(id, observeFile);
     if (result.state === 'approved') return result;
     if (result.state === 'missing') return { state: 'legacy-unapproved' };
     return { state: 'invalid', reason: result.reason };
@@ -380,7 +385,10 @@ export class GhostInstallReceiptStore {
     }
   }
 
-  readForRecovery(id: string): GhostInstallReceiptRecoveryReadResult {
+  readForRecovery(
+    id: string,
+    observeFile?: (file: string, stat: fs.BigIntStats) => void,
+  ): GhostInstallReceiptRecoveryReadResult {
     const root = this.rootDir();
     const receiptPath = this.receiptPath(id, root);
     let cacheKey: string | undefined;
@@ -392,11 +400,12 @@ export class GhostInstallReceiptStore {
       }
       const realRoot = fs.realpathSync(root);
       cacheKey = `${realRoot}\0${id}`;
-      const bytes = readBoundedFileNoFollowSync(receiptPath, MAX_RECEIPT_BYTES, {
+      const read = readBoundedFileNoFollowSyncWithStat(receiptPath, MAX_RECEIPT_BYTES, {
         containWithin: realRoot,
         ...(useScratch ? { acquireBuffer: acquireSyncReceiptScratchBuffer } : {}),
       });
-      return this.parseReceiptBytes(id, bytes, cacheKey);
+      if (read) observeFile?.(receiptPath, read.stat);
+      return this.parseReceiptBytes(id, read?.bytes ?? null, cacheKey);
     } catch (error) {
       if (cacheKey) evictParsedReceipt(cacheKey);
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -791,7 +800,7 @@ export class GhostInstallReceiptStore {
     }
   }
 
-  private pendingMutationPath(id: string): string {
+  pendingMutationPath(id: string): string {
     const identity = parsePluginInstallRelId(id);
     if (!identity) throw new Error('invalid ghost id for pending mutation path');
     return path.join(
@@ -1163,6 +1172,14 @@ export function approvedHarnessesField(raw: unknown, manifest: GhostManifest): {
   return approved.length > 0 ? { approvedHarnesses: approved } : {};
 }
 
+export function approvedByokModelRelayField(raw: unknown, manifest: GhostManifest): { approvedByokModelRelay?: string[] } {
+  if (!Array.isArray(raw)) return {};
+  const approved = declaredGhostHarnesses(manifest)
+    .filter(harness => harness.byokModelRelay && raw.includes(harness.id))
+    .map(harness => harness.id);
+  return approved.length ? { approvedByokModelRelay: approved } : {};
+}
+
 export function runtimeDefaultOnField(raw: unknown, manifest: GhostManifest): { approvedRuntimeDefaultOn?: true } {
   return manifest.subscribe?.defaultOn === true && raw === true ? { approvedRuntimeDefaultOn: true } : {};
 }
@@ -1177,6 +1194,7 @@ export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostM
 
 export function createGhostInstallReceipt(input: {
   approvedHarnesses?: readonly string[];
+  approvedByokModelRelay?: readonly string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: readonly string[];
   approvedCindyModelActions?: readonly string[];
@@ -1232,6 +1250,7 @@ export function createGhostInstallReceipt(input: {
     ...(input.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
     ...approvedCindyModelActionsField(input.approvedCindyModelActions, input.manifest),
     ...approvedHarnessesField(input.approvedHarnesses, input.manifest),
+    ...approvedByokModelRelayField(input.approvedByokModelRelay, input.manifest),
     ...runtimeDefaultOnField(input.approvedRuntimeDefaultOn, input.manifest),
     ...approvedFileOpenerExtensionsField(input.approvedFileOpenerExtensions, input.manifest),
     ...(input.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
@@ -1442,6 +1461,7 @@ function validateReceipt(
       ...(value.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
       ...approvedCindyModelActionsField(value.approvedCindyModelActions, manifestResult.manifest),
       ...approvedHarnessesField(value.approvedHarnesses, manifestResult.manifest),
+      ...approvedByokModelRelayField(value.approvedByokModelRelay, manifestResult.manifest),
       ...runtimeDefaultOnField(value.approvedRuntimeDefaultOn, manifestResult.manifest),
       ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),

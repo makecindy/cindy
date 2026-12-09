@@ -27,7 +27,9 @@
     "discountedVsStandard": "Scontato · {{percent}}% in meno rispetto al prezzo standard",
     "contextSuffix": "{{size}} di contesto",
     "fastTag": "Veloce",
-    "hiddenModels": "Nascosti ({{count}})"
+    "hiddenModels": "Nascosti ({{count}})",
+    "nativePermissions": "App locale · Accesso completo",
+    "clientPermissions": "App locale · Solo strumenti dell’app"
   },
   "options": {
     "speed": {

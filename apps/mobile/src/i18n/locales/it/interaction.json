@@ -38,7 +38,13 @@
       "auto": "Un modello AI approva le azioni, il che può richiedere più tempo; confermi tu quando necessario.",
       "bypass": "Le azioni di routine sono consentite direttamente, incluse quelle sui file al di fuori dello spazio di lavoro e i comandi di rete.",
       "plan": "Analizza e pianifica senza modificare i file."
-    }
+    },
+    "trustShareTitle": "Considera attendibile {{name}}",
+    "trustShareTitleWithProvider": "Considera attendibile {{name}} ({{provider}})",
+    "trustShareScope": "Vale solo per questa condivisione sul computer dell’attività. Non verranno più mostrate queste richieste.",
+    "trustShareAction": "Considera attendibile e consenti",
+    "trustShareConfirm": "Tocca di nuovo per considerare attendibile e consentire",
+    "trustShareAccessibility": "Considera attendibile e consenti questa condivisione di {{name}}"
   },
   "planMode": {
     "label": "Modalità piano",

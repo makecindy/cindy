@@ -12,8 +12,8 @@
   "viewLimit": "Ci sono troppe pagine aperte. Scorri un’altra pagina fuori dall’area visibile o comprimila e questa pagina si aprirà automaticamente.",
   "pluginRevoked": "Il plugin è stato disabilitato o modificato. Questa pagina non è più disponibile.",
   "loadFailed": "Impossibile caricare l’app. Controlla la connessione e ricarica.",
-  "updateRequired": "Questo computer non supporta ancora le app MCP. Aggiorna Cindy su quel computer e riprova.",
-  "appName": "App MCP",
+  "updateRequired": "Questo computer non supporta ancora le viste interattive. Aggiorna Cindy su quel computer e riprova.",
+  "appName": "Vista interattiva",
   "cardTitle": "{{title}}",
   "messageSource": "Inviato da $t(mcpApps.appName) “{{name}}”",
   "serverId": "ID del server MCP: {{id}}",
@@ -31,5 +31,6 @@
   "customMcp": "MCP personalizzato",
   "sourceLabel": "Origine",
   "signatureLabel": "Firma",
-  "fullscreen": "Schermo intero"
+  "fullscreen": "Schermo intero",
+  "openOnPluginComputer": "Apri questa pagina sul computer che esegue il plugin."
 }

@@ -209,6 +209,29 @@ describe('inputProjection', () => {
     expect(queuedMessageHasEncodedQuotes({ persistedContent: '{broken' })).toBe(false);
   });
 
+  it('marks only dictated messages; typed queue items and outbox records stay byte-identical', () => {
+    const at = new Date('2026-12-07T00:00:00.000Z');
+    const typed = buildQueuedTextMessage(session(), 'same words', at, 'q-voice');
+    const typedFalse = buildQueuedTextMessage(session(), 'same words', at, 'q-voice', { voiceDictation: false });
+    const dictated = buildQueuedTextMessage(session(), 'same words', at, 'q-voice', { voiceDictation: true });
+
+    expect('voiceDictation' in typed).toBe(false);
+    expect(JSON.stringify(typedFalse)).toBe(JSON.stringify(typed));
+    expect(dictated.voiceDictation).toBe(true);
+    const { voiceDictation: _marker, ...dictatedWithoutMarker } = dictated;
+    expect(dictatedWithoutMarker).toEqual(typed);
+    expect(dictated.persistedContent).toBe(typed.persistedContent);
+    expect(JSON.stringify(dictated.chatMessage)).not.toContain('voiceDictation');
+
+    const outbox = (voiceDictation?: boolean) => buildOutboxItem({
+      clientId: 'q-voice', sessionId: 's1', text: 'same words', permissionModeAtSend: 'ask',
+      readyAttachments: [], claimedUploads: [], ...(voiceDictation === undefined ? {} : { voiceDictation }),
+    });
+    expect(JSON.stringify(outbox(false))).toBe(JSON.stringify(outbox()));
+    expect('voiceDictation' in outbox()).toBe(false);
+    expect(outbox(true).voiceDictation).toBe(true);
+  });
+
   it('carries a companion reply quote from the queued envelope to the rendered message', () => {
     const replyQuote = { clientId: 'reply-1', role: 'assistant' as const, excerpt: 'Ship it on Friday.' };
     const queued = buildQueuedTextMessage(session(), 'Why Friday?', new Date('2026-01-01T00:00:05.000Z'), 'q-reply', { replyQuote });

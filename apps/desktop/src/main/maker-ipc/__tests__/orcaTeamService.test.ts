@@ -1029,6 +1029,7 @@ describe('OrcaTeamService', () => {
     ).resolves.toMatchObject({
       ok: true,
       wakeKind: 'resumed',
+      workerId: 'worker-1', workerSessionId: 'worker-session-1', workerLabel: 'research', workerRole: 'Researcher',
     } satisfies Partial<Extract<SendToWorkerResult, { ok: true }>>);
 
     expect(deps.getWorkerLinkBySessionId).not.toHaveBeenCalled();
@@ -1067,7 +1068,7 @@ describe('OrcaTeamService', () => {
     });
     const base = { callerLeadSessionId: 'lead-1', targetSessionId: 'worker-1', message: '改用方案 B' };
     await expect(service.sendToWorker({ ...base, delivery: 'steer' }))
-      .resolves.toMatchObject({ ok: true, wakeKind: 'steered' });
+      .resolves.toMatchObject({ ok: true, wakeKind: 'steered', workerId: 'worker-1', workerSessionId: 'worker-session-1' });
     expect(deps.dispatchWorkerMessage).toHaveBeenLastCalledWith(expect.objectContaining({ delivery: 'steer' }));
 
     vi.mocked(deps.dispatchWorkerMessage).mockImplementationOnce(async (params) => ({
@@ -1084,6 +1085,7 @@ describe('OrcaTeamService', () => {
       wakeKind: 'queued',
       queuedMessageId: 'client-2',
       steerFallbackReason: 'STEER_UNSUPPORTED',
+      workerId: 'worker-1', workerSessionId: 'worker-session-1',
     });
 
     await service.sendToWorker(base);
@@ -1130,6 +1132,7 @@ describe('OrcaTeamService', () => {
       }),
     ).resolves.toEqual({
       ok: true,
+      workerId: 'worker-1', workerSessionId: 'worker-session-1', workerLabel: 'research', workerRole: 'Researcher',
       agentKind: 'codex',
       queuedMessageId: 'replacement-1',
       stopOutcome: 'requested',
@@ -1396,6 +1399,7 @@ describe('OrcaTeamService', () => {
     ).resolves.toMatchObject({
       ok: true,
       wakeKind: 'resumed',
+      workerId: 'worker-1', workerSessionId: 'worker-session-1', workerLabel: 'research', workerRole: 'Researcher',
     } satisfies Partial<Extract<SendToWorkerResult, { ok: true }>>);
 
     expect(deps.dispatchWorkerMessage).toHaveBeenCalledWith(
@@ -1506,6 +1510,8 @@ describe('OrcaTeamService', () => {
   it.each([
     ['SESSION_RUNNING', 'BUSY'],
     ['SEND_FAILED', 'AGENT_NOT_READY'],
+    ['LAZY_CREATE_FAILED', 'AGENT_NOT_READY'],
+    ['REHYDRATE_FAILED', 'AGENT_NOT_READY'],
   ] as const)(
     'normalizes host dispatch failure %s to public %s for sendToWorker',
     async (hostCode, publicCode) => {
@@ -4965,7 +4971,7 @@ describe('dispatch claim ledger wiring through the production entry', () => {
     });
     await expect(service.sendToWorker({
       callerLeadSessionId: 'lead-1', targetSessionId: 'worker-1', message: '继续',
-    })).resolves.toMatchObject({ ok: false });
+    })).resolves.toEqual({ ok: false, errorCode: 'DELIVERY_UNKNOWN', message: 'delivery unknown' });
     expect(dispatchFactsForTurn('lead-1', 0)).toEqual([]);
   });
 

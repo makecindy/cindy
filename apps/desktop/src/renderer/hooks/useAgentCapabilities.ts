@@ -72,8 +72,10 @@ export interface AgentCapabilities {
   supportsOrcaWorkerAgentDevice?: boolean;
   supportsOrcaWorkerModelGroup?: boolean;
   supportsOrcaWorkerProject?: boolean;
+  supportsOrcaWorkerDialogue?: boolean;
   supportsOrcaAgentRelocation?: boolean;
   supportsOrcaRemoteWorkerAgentRelocation?: boolean;
+  supportsNewMakerAgentDevicePref?: boolean;
   manualCompact?: CapabilityStatus;
   turnPermissionPolicy?: {
     supported: CapabilityStatus;
@@ -217,8 +219,10 @@ function parseAgentCapabilities(value: unknown): AgentCapabilities {
     !isOptionalBoolean(value.supportsOrcaWorkerAgentDevice) ||
     !isOptionalBoolean(value.supportsOrcaWorkerModelGroup) ||
     !isOptionalBoolean(value.supportsOrcaWorkerProject) ||
+    !isOptionalBoolean(value.supportsOrcaWorkerDialogue) ||
     !isOptionalBoolean(value.supportsOrcaAgentRelocation) ||
     !isOptionalBoolean(value.supportsOrcaRemoteWorkerAgentRelocation) ||
+    !isOptionalBoolean(value.supportsNewMakerAgentDevicePref) ||
     !isOptionalCapabilityStatus(value.writableDirs) ||
     !isOptionalCapabilityStatus(value.manualCompact)
   ) {

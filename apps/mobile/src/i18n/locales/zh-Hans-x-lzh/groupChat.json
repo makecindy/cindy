@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "已隐群聊",
+    "empty": "并无已隐群聊",
+    "restore": "复显",
+    "loading": "载入中…",
+    "conflict": "群聊显隐有变，请重试。"
+  },
   "assistant": {
     "actingFor": "{{name}} · 代 {{person}}"
   },
@@ -204,7 +211,8 @@
       "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下载失败，另一些超出本轮数量上限，未能交给 {{name}}。请分批重新发送需要的附件。",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，连君之 Cindy，而后 Cindy 可代君行事（君之电脑今无在线之 Cindy）。",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，请择本群执行之机，既择即续此事。",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 于本群所择之机已离线。"
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 于本群所择之机已离线。",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以只读观项目，此番无以回应。请其所属之人于本群改用其机上之 Codex、Claude Code 或 Pi 模型。"
     }
   },
   "plan": {
@@ -649,6 +657,8 @@
     "nickname": "吾于此群之昵称",
     "nicknameHint": "仅示于此群；留空则用个人昵称。",
     "groupAvatarHint": "仅示于此群，不涉名籍与他群。复预设后用名籍之头像。",
+    "changeGroupPicture": "更群头像",
+    "resetGroupPicture": "显成员头像",
     "companionTitle": "{{name}} 于此群",
     "accessQuestion": "群中他人可如何使用 {{name}}？",
     "accessNoneTitle": "唯君可用",
@@ -678,6 +688,7 @@
     "changeAvatar": "易此群之头像",
     "resetAvatar": "复预设头像",
     "avatarFailed": "此群头像未能更换，请再试。",
+    "groupPictureFailed": "群头像未改，请复试。",
     "inviteLinkNote": "将链接传予友人，彼确认后即加入。",
     "publicAddressHint": "此乃本群公开之址，众人所分享者皆同一链。",
     "copy": "录之",
@@ -749,5 +760,14 @@
     "unknownMember": "群中人",
     "you": "君",
     "formerMember": "已去"
+  },
+  "failureHint": {
+    "title": "复语未遂",
+    "one": "{{name}} 未克作复",
+    "oneAnonymous": "一语未复",
+    "many_one": "{{count}} 语未复",
+    "many_other": "{{count}} 语未复",
+    "inlineMany": "{{names}} 等 {{count}} 伴未克作复",
+    "dismissAll": "尽释"
   }
 }

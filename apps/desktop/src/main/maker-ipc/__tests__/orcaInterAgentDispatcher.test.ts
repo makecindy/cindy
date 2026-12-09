@@ -224,6 +224,20 @@ describe('sender-chosen steering into an active turn', () => {
     targetSessionId: 'target-session', rawContent: 'Completed work', source: 'worker' as const,
     senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'report-test' },
   };
+  it('does not silently queue a BYOK relay startup revocation', async () => {
+    const h = createHarness({
+      useHostSendTransaction: true,
+      sendToSessionInternal: vi.fn(async () => ({
+        ok: false, errorCode: 'AGENT_NOT_READY', message: 'Enterprise BYOK model authorization has expired.',
+      } as const)),
+    });
+    expect(await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(report)).toMatchObject({
+      ok: false, dispatchOutcome: { kind: 'host-send', accepted: false, code: 'SEND_FAILED' },
+    });
+    expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
+    expect(h.deps.sendToSessionInternal).toHaveBeenCalledOnce();
+  });
+
   const steerReport = { ...report, delivery: 'steer' as const };
   async function savedRouteHarness() {
     const sessionId = report.targetSessionId;
@@ -310,7 +324,7 @@ describe('sender-chosen steering into an active turn', () => {
     await h.store.write(h.sessionId, { kind: 'route', selection, options: {} }, previous);
     await h.coordinator.retryLastError(h.sessionId, 'client-1');
     await vi.waitFor(() => expect(h.upstream).toHaveBeenCalledExactlyOnceWith('B', 'client-1'));
-    expect(h.resolve).toHaveBeenLastCalledWith(expect.objectContaining({ selection }));
+    expect(h.resolve).toHaveBeenLastCalledWith(expect.objectContaining({ selection }), undefined);
     expect(h.coordinator.getProjection(h.sessionId).pendingQueue).toHaveLength(0);
     expect(await h.store.read(h.sessionId)).toBeNull();
   });

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { parsePluginInstallationSource } from '@cindy/maker-shared/mcp-apps';
 import { PLUGIN_COLLECTION, parsePluginMobileDeclaration, type PluginConfigurationSummary, type RemoteCollectionItem, type RemoteCollectionDescriptor } from '@cindy/device-link';
 import { ghostContentKeys, ghostFallbackDisplayAuthor, ghostPermissionItems, ghostTrustLabelKey, type GhostSetupAssessment, type InstalledGhost } from '../../shared/ghost.js';
+import { pageBrowserFeatureLines } from '../../shared/ghostPermissionDetail.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { resolvePreferredSystemLocale } from '../../shared/locale.js';
 import { RemoteResourceRegistryError, type RemoteResourceProvider } from '../device-link/remoteResourceRegistry.js';
@@ -116,11 +117,12 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
       if (!ghost) throw new RemoteResourceRegistryError('NOT_FOUND', 'Plugin page is no longer available');
       const item = projectItem(ghost, undefined, await compactIconDataUrlForRemote(ghost.iconDataUrl));
       const locale = resolvePreferredSystemLocale([request.client.locale ?? 'en']);
-      const permissionText = (key: string, args?: Record<string, string>) =>
-        t(`settings.ghosts.perm.${key}`, locale).replace(
+      const localizedText = (key: string, args?: Record<string, string>) =>
+        t(key, locale).replace(
           /\{\{(\w+)\}\}/g,
           (match, name: string) => args?.[name] ?? match,
         );
+      const permissionText = (key: string, args?: Record<string, string>) => localizedText(`settings.ghosts.perm.${key}`, args);
       const permissions = ghostPermissionItems(ghost.manifest)
         .filter((permission) => permission.kind !== 'tool')
         .map((permission) => ({
@@ -132,6 +134,7 @@ export function createPluginResourceProjection(deps: PluginResourceProjection, a
               ? permissionText(permission.detailKey, permission.detailArgs)
               : '',
             permission.detail ?? '',
+            ...(permission.key === 'ui:pages' ? pageBrowserFeatureLines(permission.pageBrowserFeatures, localizedText) : []),
           ]
             .filter(Boolean)
             .join('\n\n'),

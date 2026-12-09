@@ -10,29 +10,34 @@ import { sniffMediaMime } from '../cindy-media/sniffMediaMime.js';
 import { hasLocalTaskImages, localTaskImagePath, taskImageReferences, rewriteTaskImageReferences } from '../cindy-media/taskImageMarkdown.js';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 import type { getDbClient } from '../localDb/client/current.js';
-import { isNetworkOrDevicePath } from './chatServerReplyAttachments.js';
+import { fileRefusedHere } from './chatServerErrors.js';
+import { isNetworkOrDevicePath, missingReplyFile, ReplyFileUnavailable, replyImageLabel, stripReplyImageLinks } from './chatServerReplyAttachments.js';
 
-const imageLabel = (image: { alt: string }) => image.alt.replace(/[\\`*_{}[\]<>#!|]/g, '\\$&');
+const isManagedMediaUrl = (url: string) => /^(cindy-media|xdt-image):\/\//.test(url);
 
 type ReplyImageReference = { url: string; start: number; identifier?: string; video?: boolean };
 
-function componentImageSource(src: string): string {
+function componentImageSource(src: string): string | null {
   if (!/^file:/i.test(src)) return src;
   try {
     const url = new URL(src);
     if (!/^file:\//i.test(src) || !['', 'localhost'].includes(url.hostname)
-      || url.username || url.password || url.search || url.hash) throw new Error('invalid file URL');
+      || url.username || url.password || url.search || url.hash) return null;
     const local = fileURLToPath(url);
-    if (!path.isAbsolute(local) || isNetworkOrDevicePath(local) || local.includes('\0')) throw new Error('invalid local path');
+    if (!path.isAbsolute(local) || isNetworkOrDevicePath(local) || local.includes('\0')) return null;
     return local;
   } catch {
-    throw new Error('ATTACHMENT_UNAVAILABLE');
+    return null;
   }
 }
 
-function replyImageReferences(text: string, parseBlobUrl: ReturnType<typeof createBlobStore>['parseBlobUrl']): ReplyImageReference[] {
+function replyImageReferences(text: string, parseBlobUrl: ReturnType<typeof createBlobStore>['parseBlobUrl']): {
+  refs: ReplyImageReference[];
+  invalidComponentCount: number;
+} {
   const markdown = taskImageReferences(text);
-  return splitRichAnswer(text).flatMap<ReplyImageReference>(part => {
+  let invalidComponentCount = 0;
+  const refs = splitRichAnswer(text).flatMap<ReplyImageReference>(part => {
     if (part.kind === 'markdown') return markdown.filter(ref =>
       ref.start >= part.key && ref.start < part.key + part.source.length);
     const doc = new RichAnswerStream().update(part.source, true);
@@ -43,7 +48,11 @@ function replyImageReferences(text: string, parseBlobUrl: ReturnType<typeof crea
       if (!node) return;
       if (node.kind === 'image') {
         const src = richString(node, 'src');
-        if (src) images.push({ url: componentImageSource(src), start: part.key });
+        if (src) {
+          const normalized = componentImageSource(src);
+          if (normalized) images.push({ url: normalized, start: part.key });
+          else invalidComponentCount++;
+        }
       } else if (node.kind === 'video') {
         const src = richString(node, 'src');
         if (src?.startsWith('cindy-media://') && parseBlobUrl(src)?.ext === '.mp4')
@@ -54,10 +63,15 @@ function replyImageReferences(text: string, parseBlobUrl: ReturnType<typeof crea
     doc.roots.forEach(visit);
     return images;
   });
+  return { refs, invalidComponentCount };
 }
 
 function imageReferenceMarkdown(refs: Array<{ url: string }>): string {
   return refs.map(ref => `![](<${ref.url.replace(/[&<>\\\r\n]/g, char => `&#${char.charCodeAt(0)};`)}>)`).join('\n');
+}
+
+export function hasLocalChatReplyImages(text: string): boolean {
+  return replyImageReferences(text, () => null).refs.some(ref => localTaskImagePath(ref.url) !== null);
 }
 
 export function createChatReplyImagePreparer(ports: {
@@ -66,24 +80,29 @@ export function createChatReplyImagePreparer(ports: {
   db: typeof getDbClient;
 }) {
   return async function prepareChatReplyImages(text: string, sessionId: string, assertCurrent: () => void,
-    authorizedFiles: ChatUploadAttachment[] = [], beforeMediaRead?: () => Promise<void>, relativeImageUrls: string[] = []) {
+    authorizedFiles: ChatUploadAttachment[] = [], beforeMediaRead?: () => Promise<void>,
+    relativeImageUrls: string[] = [], allowLocalImages = true, allowLocalImport = true) {
     assertCurrent();
-    const media = replyImageReferences(text, ports.blobStore.parseBlobUrl);
+    if (!allowLocalImages) {
+      return { attachments: [] as ChatUploadAttachment[], text: stripReplyImageLinks(text) };
+    }
+    const { refs: media, invalidComponentCount } = replyImageReferences(text, ports.blobStore.parseBlobUrl);
     if (media.length && beforeMediaRead) {
       await beforeMediaRead();
       assertCurrent();
     }
-    const originalImages = media.filter(ref => !ref.video);
+    const blockedLocalImages = new Set(allowLocalImport ? [] : media.filter(ref => !ref.video && localTaskImagePath(ref.url)).map(ref => ref.url));
+    let unavailableImages = invalidComponentCount + blockedLocalImages.size;
+    const originalImages = media.filter(ref => !ref.video && !blockedLocalImages.has(ref.url));
     const localSources = new Map<string, string>();
     for (const ref of originalImages) {
       const local = localTaskImagePath(ref.url);
       if (!local || isNetworkOrDevicePath(local) || localSources.has(ref.url)) continue;
-      const real = await fs.realpath(local).catch(() => undefined);
+      const real = await fs.realpath(local).catch(missingReplyFile);
       assertCurrent();
       if (real) localSources.set(ref.url, real);
     }
     const fileOnly = new Map(relativeImageUrls.map(url => [url, url]));
-    const fileOnlyAttachments = new Set<ChatUploadAttachment>();
     const inspected = new Set<string>();
     for (const ref of originalImages) {
       if (!ref.identifier || inspected.has(ref.url)) continue;
@@ -93,26 +112,44 @@ export function createChatReplyImagePreparer(ports: {
       if (!file) continue;
       inspected.add(ref.url);
       if (localTaskImagePath(ref.url)) {
-        if (!file.readBytes) throw new Error('ATTACHMENT_UNAVAILABLE');
-        const bytes = await file.readBytes();
-        assertCurrent();
-        if (sniffMediaMime(bytes)?.startsWith('image/')) continue;
+        if (!file.readBytes) {
+          fileOnly.set(ref.url, ref.url);
+          unavailableImages++;
+          continue;
+        }
+        try {
+          const bytes = await file.readBytes();
+          assertCurrent();
+          if (sniffMediaMime(bytes)?.startsWith('image/')) continue;
+        } catch (error) {
+          assertCurrent();
+          if (!fileRefusedHere(error)) throw error;
+          unavailableImages++;
+        }
       }
       fileOnly.set(ref.url, ref.url);
-      fileOnlyAttachments.add(file);
-      if (fileOnlyAttachments.size > BOT_GROUP_ATTACHMENTS_MAX) throw new Error('ATTACHMENT_UNAVAILABLE');
     }
-    text = rewriteTaskImageReferences(text, fileOnly, imageLabel);
+    text = rewriteTaskImageReferences(text, fileOnly, replyImageLabel);
     let refs = originalImages.filter(ref => !fileOnly.has(ref.url));
     const imageMarkdown = imageReferenceMarkdown(refs);
     let replacements = new Map<string, string>();
+    const stripped = new Map<string, string>();
     if (hasLocalTaskImages(imageMarkdown)) {
-      const imported = await ports.materializeTaskImageTextResult(sessionId, imageMarkdown);
+      const imported = await ports.materializeTaskImageTextResult(sessionId, imageMarkdown, undefined, { requireWorkingDir: true });
       assertCurrent();
-      if (imported.failures.length || hasLocalTaskImages(imported.text)) throw new Error('ATTACHMENT_UNAVAILABLE');
-      refs = taskImageReferences(imported.text);
-      text = rewriteTaskImageReferences(text, imported.replacements);
       replacements = imported.replacements;
+      if (replacements.size) text = rewriteTaskImageReferences(text, replacements);
+      for (const failedUrl of imported.failures) {
+        stripped.set(failedUrl, failedUrl);
+        unavailableImages++;
+      }
+      refs = taskImageReferences(imported.text);
+      for (const ref of refs) {
+        if (localTaskImagePath(ref.url)) {
+          if (!stripped.has(ref.url)) unavailableImages++;
+          stripped.set(ref.url, ref.url);
+        }
+      }
     }
     const sources = new Map<string, Set<string>>();
     for (const ref of originalImages) {
@@ -124,35 +161,57 @@ export function createChatReplyImagePreparer(ports: {
       }
     }
     const attachments: ChatUploadAttachment[] = [];
-    const delivered = new Map<string, string>();
+    const seen = new Set<string>();
     const imageRefs = new Map(refs.map(ref => [ref.url, ref]));
     for (const source of media) {
       const ref = source.video ? source : imageRefs.get(replacements.get(source.url) ?? source.url);
-      if (!ref) continue;
-      if (!/^(cindy-media|xdt-image):\/\//.test(ref.url) || delivered.has(ref.url)) continue;
+      if (!ref || !isManagedMediaUrl(ref.url) || seen.has(ref.url) || stripped.has(ref.url)) continue;
+      seen.add(ref.url);
+      stripped.set(ref.url, ref.url);
       const blob = ports.blobStore.parseBlobUrl(ref.url);
-      if (!blob || attachments.length >= BOT_GROUP_ATTACHMENTS_MAX
-        || !await sessionCanRead(blob.hash, sessionId, ports.db().drizzle)) throw new Error('ATTACHMENT_UNAVAILABLE');
+      if (!blob || attachments.length >= BOT_GROUP_ATTACHMENTS_MAX) {
+        unavailableImages++;
+        continue;
+      }
+      const readable = await sessionCanRead(blob.hash, sessionId, ports.db().drizzle);
       assertCurrent();
+      if (!readable) {
+        unavailableImages++;
+        continue;
+      }
       const image = ports.blobStore.resolveSafe(ref.url);
-      if (source.video ? image.mimeType !== 'video/mp4' : !image.mimeType.startsWith('image/')) throw new Error('ATTACHMENT_UNAVAILABLE');
-      const stat = await fs.stat(image.absPath);
+      if (source.video ? image.mimeType !== 'video/mp4' : !image.mimeType.startsWith('image/')) {
+        unavailableImages++;
+        continue;
+      }
+      const stat = await fs.stat(image.absPath).catch(missingReplyFile);
       assertCurrent();
-      if (!stat.isFile() || stat.size <= 0 || stat.size > 100 * 1024 * 1024) throw new Error('ATTACHMENT_UNAVAILABLE');
+      if (!stat?.isFile() || stat.size <= 0 || stat.size > 100 * 1024 * 1024) {
+        unavailableImages++;
+        continue;
+      }
       attachments.push({ id: ref.url, sourceOffset: source.start, name: path.basename(image.absPath), category: source.video ? 'file' : 'image',
+        omitIfUnavailable: true,
         ...(source.video && { readBytes: async () => {
           assertCurrent();
-          if (!await sessionCanRead(blob.hash, sessionId, ports.db().drizzle)) throw new Error('ATTACHMENT_UNAVAILABLE');
+          if (!await sessionCanRead(blob.hash, sessionId, ports.db().drizzle)) throw new ReplyFileUnavailable();
           assertCurrent();
-          const { buffer } = await ports.blobStore.readFile(ref.url);
+          const { buffer } = await ports.blobStore.readFile(ref.url).catch(error => {
+            assertCurrent();
+            if (fileRefusedHere(error)) throw new ReplyFileUnavailable();
+            throw error;
+          });
           assertCurrent();
-          if (sniffMediaMime(buffer) !== 'video/mp4') throw new Error('ATTACHMENT_UNAVAILABLE');
+          if (sniffMediaMime(buffer) !== 'video/mp4') throw new ReplyFileUnavailable();
           return buffer;
         } }),
         sourcePaths: [...sources.get(ref.url) ?? []],
         mimeType: image.mimeType, size: stat.size, url: ref.url, path: null });
-      delivered.set(ref.url, ref.url);
     }
-    return { attachments, text: rewriteTaskImageReferences(text, delivered, imageLabel) };
-  }
+    return {
+      attachments,
+      text: stripReplyImageLinks(text, stripped),
+      ...(unavailableImages ? { unavailableImages } : {}),
+    };
+  };
 }

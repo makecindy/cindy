@@ -209,7 +209,8 @@
       "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alcuni allegati non sono stati consegnati a {{name}} a causa di un errore di download e del limite degli allegati. Invia di nuovo gli allegati necessari per questa richiesta.",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, collega la tua Cindy così potrà lavorare per te (al momento Cindy non è online su nessuno dei tuoi computer).",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "Scegli il computer che deve gestire questa richiesta per {{name}}.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Il computer {{name}} selezionato per questo gruppo è offline."
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Il computer {{name}} selezionato per questo gruppo è offline.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} non può rispondere qui: il modello in uso non può aprire il progetto in sola lettura. Chi gestisce il compagno può selezionare un modello Codex, Claude Code o Pi sul proprio computer per questo gruppo."
     }
   },
   "plan": {
@@ -698,7 +699,10 @@
     "authorizeTitle": "Consentire a questo gruppo di usare gli strumenti e le informazioni di {{name}}?",
     "toolsHint": "I membri possono usare gli strumenti esistenti e le informazioni private di questo compagno. I risultati sono visibili a tutti. Le regole di approvazione esistenti restano valide. La revoca interrompe le richieste attive, ma non può annullare le azioni completate.",
     "yourTeammate": "Il tuo amico",
-    "thisComputer": "Questo computer"
+    "thisComputer": "Questo computer",
+    "changeGroupPicture": "Cambia foto del gruppo",
+    "resetGroupPicture": "Mostra le foto dei membri",
+    "groupPictureFailed": "Impossibile cambiare la foto del gruppo. Riprova."
   },
   "invitation": {
     "join": "Unisciti al gruppo",
@@ -760,5 +764,22 @@
     "unknownMember": "Membro",
     "you": "Tu",
     "formerMember": "Ex membro"
+  },
+  "hiddenGroups": {
+    "title": "Chat di gruppo nascoste",
+    "empty": "Nessuna chat di gruppo nascosta",
+    "restore": "Mostra di nuovo",
+    "loading": "Caricamento…",
+    "conflict": "La visibilità del gruppo è cambiata. Riprova."
+  },
+  "failureHint": {
+    "title": "Risposta del compagno non riuscita",
+    "one": "{{name}} non ha potuto rispondere",
+    "oneAnonymous": "Il compagno non ha potuto rispondere",
+    "many_one": "{{count}} risposta non riuscita",
+    "many_other": "{{count}} risposte non riuscite",
+    "many_many": "{{count}} risposte non riuscite",
+    "inlineMany": "Non hanno risposto: {{names}} e altri {{count}} compagni",
+    "dismissAll": "Cancella tutto"
   }
 }

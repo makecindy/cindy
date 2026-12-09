@@ -600,7 +600,11 @@
   "learning": {
     "memory": "기억했어요: {{title}}",
     "skillCreated": "스킬 생성: {{title}}",
-    "skillUpdated": "스킬 업데이트: {{title}}"
+    "skillUpdated": "스킬 업데이트: {{title}}",
+    "memoryReads_other": "메모리 {{count}}개를 읽었어요",
+    "memoryScopeUser": "나에 대해",
+    "memoryScopeProject": "프로젝트",
+    "memoryReads_one": "메모리 {{count}}개를 읽었어요"
   },
   "richAnswer": {
     "send": "메시지 보내기",
@@ -806,6 +810,13 @@
     "untitled": "이름 없는 작업",
     "startedOne": "시작한 작업",
     "handedToOne": "넘긴 작업",
+    "orcaHandedTo": "전달 대상:",
+    "orcaSeparator": ", ",
+    "orcaAnd": " 및 ",
+    "orcaUnnamed_one": "이름 없는 Worker {{count}}명",
+    "orcaUnnamed_other": "이름 없는 Worker {{count}}명",
+    "orcaMore": "총 {{count}}명의 Worker",
+    "orcaCollapse": "접기",
     "status": {
       "running": "실행 중",
       "needsAction": "확인 대기 중",

@@ -326,7 +326,10 @@
       "mcpUiDomains": "Domini a cui le pagine possono connettersi: {{domains}}",
       "uiPageAccess": "Pagine: {{pages}}\nDomini a cui le pagine possono connettersi: {{domains}}\nStrumenti che le pagine possono richiamare: {{tools}}",
       "nodeSecretCount": "Il programma Node locale può ricevere {{count}} credenziali memorizzate",
-      "nodeSecretOne": "Il programma Node locale può ricevere una credenziale memorizzata"
+      "nodeSecretOne": "Il programma Node locale può ricevere una credenziale memorizzata",
+      "pageBrowserFeatures": "{{page}}: {{features}}",
+      "pageWorker": "Thread in background",
+      "pageWasm": "WASM"
     },
     "releaseChanged": "La versione disponibile è cambiata. Controlla la versione aggiornata prima di installarla.",
     "releaseChangedTitle": "Versione cambiata",
@@ -579,5 +582,8 @@
   "structuredStatusFailure": "Non riuscito",
   "structuredStatusWaiting": "In attesa",
   "structuredStatusCancelled": "Annullato",
-  "structuredStatusSkipped": "Saltato"
+  "structuredStatusSkipped": "Saltato",
+  "actionSlow": "La rete è lenta. Operazione ancora in corso…",
+  "actionUnconfirmed": "L’ultimo clic non è stato confermato. Puoi riprovare.",
+  "actionRejected": "L’azione non è andata a buon fine. Riprova."
 }

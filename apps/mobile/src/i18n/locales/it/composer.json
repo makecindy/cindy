@@ -127,5 +127,25 @@
     "noMatches": "Nessuna destinazione corrispondente",
     "clearSearch": "Cancella ricerca",
     "loadingDevices": "Caricamento dei computer…"
+  },
+  "holdToTalk": {
+    "releaseToSend": "Rilascia per inviare",
+    "releaseToCancel": "Rilascia per annullare",
+    "releaseToEdit": "Rilascia per modificare",
+    "secondsLeft": "Restano {{seconds}} s",
+    "tapToSend": "Tocca Invia quando hai finito",
+    "tapLimitReached": "Limite di {{seconds}} s raggiunto. Tocca Invia",
+    "cancel": "Annulla",
+    "edit": "Modifica",
+    "send": "Invia",
+    "listening": "In ascolto",
+    "preparing": "Preparazione del riconoscimento vocale…",
+    "accessibilityAction": "Tieni premuto per parlare",
+    "notice": {
+      "notHeard": "Non ho capito. Riprova",
+      "micDenied": "Consenti prima l’accesso al microfono",
+      "unsupported": "Il riconoscimento vocale locale non è disponibile su questo dispositivo",
+      "failed": "Impossibile avviare l’ascolto. Tieni premuto per riprovare"
+    }
   }
 }

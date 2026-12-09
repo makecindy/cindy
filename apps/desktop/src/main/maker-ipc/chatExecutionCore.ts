@@ -74,7 +74,7 @@ export interface ChatExecutionCorePorts {
   readonly directRoomClaims: boolean;
   readonly personalMask: boolean;
   readonly personalMaskTools: boolean;
-  readonly companion?: Pick<CompanionCloudRuntime, 'receivePrivateReport' | 'isDirectRoom' | 'isShadowed' | 'installConfirmed' | 'kickMirror'>;
+  readonly companion?: Pick<CompanionCloudRuntime, 'receivePrivateReport' | 'isDirectRoom' | 'isShadowed' | 'installConfirmed' | 'kickMirror'> & Partial<Pick<CompanionCloudRuntime, 'isLocalOnly'>>;
   mayRunClaimedActor?(actor: Actor): boolean;
   abortClaimedInput?: (sessionId: string, inputClientId: string) => Promise<void>;
   readonly deliverToCanonical?: DeliverToCanonical;
@@ -161,7 +161,7 @@ export interface ChatExecutionRun {
   historyImageBatch?: { sourceSeq: string; media: string[] };
   modelNotice?: string;
   textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean };
-  settlement?: { terminal: BotGroupLaneTerminal; cancelled?: boolean; payload?: Record<string, unknown>; autoQuote?: ReturnType<typeof buildBotGroupQuoteCard>; reply?: { sourceText: string; text: string; attachments: ChatUploadAttachment[] }; fileReply?: Awaited<ReturnType<typeof prepareChatReplyFiles>>; retryAt: number; keepLease?: boolean; refused?: boolean };
+  settlement?: { terminal: BotGroupLaneTerminal; cancelled?: boolean; payload?: Record<string, unknown>; autoQuote?: ReturnType<typeof buildBotGroupQuoteCard>; reply?: { sourceText: string; text: string; attachments: ChatUploadAttachment[]; unavailableImages?: number }; fileReply?: Awaited<ReturnType<typeof prepareChatReplyFiles>>; retryAt: number; keepLease?: boolean; refused?: boolean };
   delivery?: Promise<void>;
   plan?: ServerPlan;
   workspace?: { projectDir?: string | null; workDir: string; branch: string | null; ownerSessionId: string | null };
@@ -173,6 +173,9 @@ export interface ChatExecutionRun {
   releaseToolAuthority?: () => void;
   capabilityNotices?: Map<BotGroupCapabilityNoticeCode, Promise<void>>;
   lifecycle: ReturnType<typeof createChatExecutionLifecycle<BotGroupLaneTerminal>>;
+}
+class ReadOnlyEngineUnsupportedError extends Error {
+  constructor(readonly threadRootId: string | undefined) { super('READ_ONLY_ENGINE_UNSUPPORTED'); }
 }
 const TURN_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 const LANE_SWEEP_MS = 10_000;
@@ -292,7 +295,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
 
   const claimable = (a: Actor) => a.kind === 'bot' && !a.disabled && ports.localBot(a.id)?.status === 'active'
     && !(ports.companionHome && a.homeDeviceId !== ports.selfDeviceId)
-    && !(ports.companionHome && (ports.companion?.isShadowed(a.externalId) || !ports.companion?.installConfirmed(a.externalId)));
+    && !(ports.companionHome && (ports.companion?.isShadowed(a.externalId) || !ports.companion?.installConfirmed(a.externalId)))
+    && !ports.companion?.isLocalOnly?.(a.externalId);
 
   async function updateExecution(run: Running, action: string, extra: Record<string, unknown> = {}) {
     const send = (withExecutor: boolean) => api(`/conversations/${run.execution.conversation_id}/${run.execution.mask_owner_id ? 'mask/' : ''}executions/${run.execution.id}`, 'POST', {
@@ -921,6 +925,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           ...(run.plan?.kind === 'talk' ? { talkPlanId: run.plan.id }
             : run.plan ? { plan: { planId: run.plan.id, workDir: run.workspace?.workDir ?? '', sessionId: run.workspace?.ownerSessionId ?? undefined } } : {}),
           ...(threadRootId ? { threadRootId } : {}) });
+        if (!lane.ok && lane.errorCode === 'READ_ONLY_ENGINE_UNSUPPORTED') throw new ReadOnlyEngineUnsupportedError(threadRootId);
         if (!lane.ok) throw new Error(botGroupRuntimeFailureCode({ code: lane.errorCode, message: lane.message }));
         if (lane.replacedSessionId) void deps.closeLanes?.([lane.replacedSessionId]);
         run.sessionId = lane.sessionId;
@@ -1299,6 +1304,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
       changed(s.room.id);
     } catch (error) {
+      if (error instanceof ReadOnlyEngineUnsupportedError) {
+        await postCapabilityNotice(run, 'READ_ONLY_ENGINE_UNSUPPORTED', error.threadRootId);
+        if (!run.plan) {
+          await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
+          return;
+        }
+      }
       await settleExecution(run, {
         sessionId: run.sessionId,
         activeInputClientId: run.clientId,

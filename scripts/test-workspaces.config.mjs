@@ -120,6 +120,7 @@ const mobileGuardInclude = [
   'src/__tests__/statusBarVcMigration.test.ts',
 ];
 const desktopGuardInclude = [
+  'src/main/file-browser/__tests__/fileBrowserClientMode.guard.test.ts',
   'src/renderer/features/cc-agent/__tests__/sessionSlashDispatch.guard.test.ts',
   'src/main/maker-host/__tests__/hostDesktopSourceContracts.guard.test.ts',
   'src/main/maker-ipc/__tests__/silentStopRegisterWiring.guard.test.ts',
@@ -348,6 +349,7 @@ export default {
             'src/main/bot-import/__tests__/skillArchive.integration.test.ts',
             'src/main/local-model-runtime/__tests__/ollamaInstall.integration.test.ts',
             'src/main/maker-host/__tests__/codexResponsesLifecycle.integration.test.ts',
+            'src/main/maker-host/__tests__/byokModelRelay.integration.test.ts',
             'src/main/maker-host/__tests__/codexSmartNamespace.integration.test.ts',
             'src/main/maker-host/__tests__/codexHostedModelRefusal.integration.test.ts',
             'src/main/maker-host/__tests__/hostPiPackagesParity.integration.test.ts',
