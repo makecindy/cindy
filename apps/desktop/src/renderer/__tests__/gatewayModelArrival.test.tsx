@@ -51,7 +51,6 @@ it.each(['google/gemini-3.8-flash', 'google/gemini-99-pro-preview'])(
     expect(models.pi).toMatchObject({ id, nativeApi: 'google-generative-ai', piApi: 'openai-responses', contextWindow: 1_048_576 });
     expect(comparison.reference).toBe('google-generative-ai');
     expect(comparison.forAgent('pi')).toMatchObject({ outbound: 'openai-responses', mode: 'matching' });
-    // Cindy AI serves Responses and Messages itself; only Cindy's local conversion is compatibility.
     expect(comparison.forAgent('codex')).toMatchObject({ outbound: 'openai-responses', mode: 'matching' });
     expect(comparison.forAgent('claude-code')).toMatchObject({ outbound: 'anthropic-messages', mode: 'matching' });
     expect(pickRecommendedAgent(provider, id, provider.agents)).toBe('pi');
@@ -98,7 +97,6 @@ it('lists downloaded Gateway models in settings and follows catalog defaults unt
   const existing = raw('deepseek/deepseek-current', 'Existing Model');
   download([existing]);
   await migrateModelVisibilityDefaults('arrival-test', 1, [snapshot()]);
-  // A known native family keeps its Pi API; Cindy AI serves Messages too, so Claude Code is not opt-in.
   expect(snapshot().models.pi?.find((m) => m.id === existing.id)).toMatchObject({
     nativeApi: 'openai-completions', piApi: 'openai-completions',
   });
@@ -113,7 +111,6 @@ it('lists downloaded Gateway models in settings and follows catalog defaults unt
   setActiveCatalogChangedListener(changed);
   await act(async () => download([existing, raw('new-labs/future-9', 'Future Model 9')]));
   expect(changed).toHaveBeenCalledTimes(1);
-  // Settings now keeps disabled visibility rows expanded, while picker filtering stays off.
   expect(screen.getByText('Future Model 9')).toBeTruthy();
   expect(screen.getByRole('switch', { name: /Future Model 9/ }).getAttribute('aria-checked')).toBe(
     'true',
@@ -134,8 +131,6 @@ it('lists downloaded Gateway models in settings and follows catalog defaults unt
 });
 
 
-// #12253, unit: render the Settings rows from the stored result of a complete
-// refresh. Gateway arrival tests cannot catch a missing notice after the toast.
 it('keeps a model marked when its provider did not list it at the last refresh', () => {
   const snapshot = (missing: boolean, listedForCodex = false): ProviderView => ({
     ...buildUserProvider({

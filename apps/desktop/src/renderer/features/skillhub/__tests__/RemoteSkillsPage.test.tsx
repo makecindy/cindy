@@ -34,7 +34,6 @@ vi.mock('@/features/cc-agent/NewMakerDraftRoute', () => ({ NEW_MAKER_DRAFT_KEY: 
 vi.mock('@/lib/composerDraftStore', () => ({ plainTextToTiptapDoc: vi.fn(), saveDraft: vi.fn() }));
 vi.mock('@/state/newMakerDraft', () => ({ resetDraftWorkspaceTargets: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
-// Local detail rendering has separate coverage; keep its production controls/executor here.
 vi.mock('../SkillhubDetailView', async () => {
   const { useEffect, useState } = await import('react');
   const { useSkillhubTarget } = await import('../SkillhubTargetContext');
@@ -220,6 +219,19 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('full Skill Hub bound to the selected computer', () => {
+  it('keeps remote read failures in the remote notice without a local scan error', async () => {
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (device, channel, args) => {
+      if (args[0].actionId === 'management:snapshot') throw new Error('remote unavailable');
+      return original(device, channel, args);
+    });
+    render(page());
+    fireEvent.click(screen.getByRole('radio', { name: 'skillhub.home.local' }));
+    await screen.findByText('skillhub.remote.readFailed');
+    expect(screen.queryByText('skillhub.home.scanFailed')).toBeNull();
+    expect(mocks.localScan).not.toHaveBeenCalled();
+  });
+
   it('shows original market cards/categories and target installed state together', async () => {
     render(page());
     await screen.findByText('Public skill');
@@ -237,8 +249,6 @@ describe('full Skill Hub bound to the selected computer', () => {
     expect(requests('snapshot')[0][2][0].input).toEqual({ installedOnly: true });
     expect(mocks.localScan).not.toHaveBeenCalled();
   });
-  // #13632 (unit): the actual Local tab must reread only B's installed snapshot.
-  // Existing tests cover entry reads, not a failed in-place refresh followed by recovery.
   it('refreshes the selected computer without dropping its list or rereading the market', async () => {
     const original = mocks.invoke.getMockImplementation()!;
     const scan = Promise.withResolvers<unknown>();
@@ -277,12 +287,19 @@ describe('full Skill Hub bound to the selected computer', () => {
     expect(screen.queryByText('skillhub.remote.readFailed')).toBeNull();
     expect(mocks.localScan).not.toHaveBeenCalled();
 
+    const late = Promise.withResolvers<unknown>();
+    result = late.promise;
+    fireEvent.click(refreshButton());
     ui.rerender(page('B', false));
+    const offline = mocks.invoke.mock.calls.length;
+    fireEvent.click(refreshButton());
+    await act(async () => late.resolve({ result: snapshot('Stale B'), effects: [] }));
+    expect(mocks.invoke.mock.calls).toHaveLength(offline);
+    expect(screen.queryByText('Stale B installed')).toBeNull();
+    expect(mocks.localScan).not.toHaveBeenCalled();
     expect(refreshButton().disabled).toBe(true);
     expect(screen.getByText('Updated B installed')).toBeTruthy();
   });
-  // A page fixed to a computer it already names (cloud settings) leaves out only the
-  // plain 「正在管理」 notice; offline still shows here.
   it('leaves the plain managing notice to the hosting page and keeps offline', async () => {
     const ui = render(page('B', true, true, true));
     await screen.findByText('Public skill');
@@ -545,6 +562,20 @@ describe('full Skill Hub bound to the selected computer', () => {
     await screen.findByText('C installed');
     await act(async () => finish({ result: snapshot('Late B'), effects: [] }));
     expect(screen.queryByText('Late B installed')).toBeNull();
+  });
+  it('does not offer a refresh request to a Host without skill management', async () => {
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation((device, channel, args) =>
+      channel.endsWith(':manifest') ? { collections: [] } : original(device, channel, args),
+    );
+    render(page());
+    fireEvent.click(screen.getByRole('radio', { name: 'skillhub.home.local' }));
+    await screen.findByText('skillhub.remote.unsupported');
+    const refresh = screen.getByRole('button', { name: 'skillhub.home.refreshLocal' }) as HTMLButtonElement;
+    expect(refresh.disabled).toBe(true);
+    fireEvent.click(refresh);
+    expect(requests('snapshot')).toHaveLength(0);
+    expect(mocks.localScan).not.toHaveBeenCalled();
   });
   it('keeps older Hosts readable without falling back to this computer', async () => {
     const original = mocks.invoke.getMockImplementation()!;

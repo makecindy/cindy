@@ -36,12 +36,6 @@ export function buildWindowsNetworkDriveProbeScript(): string {
   ].join('\n');
 }
 
-// Put the coordinator itself in a private, non-inheritable kill-on-close job
-// BEFORE it creates a child. Children inherit membership, not the job handle:
-// even TerminateProcess / execFileSync's outer timeout closes the last handle
-// and Windows reaps the whole probe tree. No second PowerShell/CIM cleanup
-// process (which can itself time out before killing anything) is required.
-// Nested jobs are supported by the Windows versions supported by Electron.
 const WINDOWS_PROBE_JOB_SOURCE = `
 using System;
 using System.ComponentModel;

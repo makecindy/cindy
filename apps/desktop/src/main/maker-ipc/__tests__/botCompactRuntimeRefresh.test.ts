@@ -113,9 +113,6 @@ describe('Bot compact runtime refresh coordinator', () => {
     })).rejects.toThrow('owner changed');
   });
 
-  // A memory/skill/profile save signals a refresh; when the preflight shows the
-  // runtime epoch is unchanged (e.g. a V2 teammate memory edit, which is not in
-  // the prompt), the live runtime must not be closed and rebuilt.
   it('keeps the live runtime when the preflight reports an unchanged epoch', async () => {
     const calls: string[] = [];
     await expect(replaceBotRuntimeAfterPreflight({
@@ -247,7 +244,6 @@ describe('capability refresh input admission', () => {
     const coordinator = createBotCompactRuntimeRefreshCoordinator({
       hasPendingInteraction: () => hasInteraction,
       refresh: async () => {
-        // The check before entering refresh saw an idle session.
         await replaceBotRuntimeAfterPreflight({
           preflight: async () => { hasInteraction = true; return true; },
           isCurrentOwner: () => true,
@@ -299,7 +295,6 @@ describe('capability refresh input admission', () => {
       await expect(admit()).resolves.toBe('not-bot');
       expect(refresh).not.toHaveBeenCalled();
       expect(preflight).not.toHaveBeenCalled();
-      // The task's normal idle callback can retire the marker without replacing it.
       h.setRunning(false);
       await expect(coordinator.attempt(h.session)).resolves.toBe('not-bot');
       expect(coordinator.hasPending(h.session.id)).toBe(false);
@@ -322,9 +317,6 @@ describe('capability refresh input admission', () => {
     interaction = true;
     await expect(admit()).resolves.toBe('deferred');
     interaction = false;
-    // Regression: a background job used to block every send for as long as it ran.
-    // Input now runs on the current runtime; the refresh (which would close the
-    // runtime and kill the job) stays pending until the session is truly idle.
     h.setBackgroundTasks(1);
     await expect(admit()).resolves.toBe('kept-current-runtime');
     expect(coordinator.hasPending(h.session.id, h.session)).toBe(true);
@@ -394,7 +386,6 @@ describe('capability refresh input admission', () => {
     finish('refreshed');
     await first;
     expect(coordinator.hasPending(h.session.id)).toBe(true);
-    // Closing cancels pending work; the old callback cannot recreate it.
     const second = coordinator.attempt(h.session);
     coordinator.clearForClosedSession(h.session);
     finish('refreshed');
@@ -404,8 +395,6 @@ describe('capability refresh input admission', () => {
   });
 });
 
-// #8952: empty task snapshots do not prove that native follow-up was delivered.
-// Unit, real coordinator/admission; synthetic Session state isolates this gate.
 it('keeps capability refresh pending while a completed background task awaits native follow-up', async () => {
   const h = createSession();
   const refresh = vi.fn(async () => 'refreshed' as const);
@@ -424,7 +413,6 @@ it('keeps capability refresh pending while a completed background task awaits na
   expect(refresh).toHaveBeenCalledOnce();
 });
 
-// #8952: provider activity can arrive while resource preflight awaits.
 it('rechecks native continuation retention immediately before closing after preflight', async () => {
   let release!: (changed: boolean) => void;
   let pending = false;

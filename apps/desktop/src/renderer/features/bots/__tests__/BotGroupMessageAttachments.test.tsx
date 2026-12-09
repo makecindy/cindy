@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Tooltip } from '@/components/ui/tooltip';
 import type { BotGroupAttachment } from '../../../../shared/botGroupChat';
@@ -17,7 +17,6 @@ const image = (id: string, name: string): BotGroupAttachment =>
 const file = (id: string, name: string): BotGroupAttachment =>
   ({ id, name, category: 'text', mimeType: 'text/plain', size: 1, url: null, path: `/tmp/${name}` });
 const view = (attachments: BotGroupAttachment[]) => <Tooltip.Provider><BotGroupMessageAttachments attachments={attachments} align="start" /></Tooltip.Provider>;
-/** The attachment names in the order they appear, read from whatever currently stands in for each. */
 const sequence = (names: string[]) => names
   .map((name) => ({ name, node: screen.queryByAltText(name) ?? screen.getByText(name) }))
   .sort((a, b) => (a.node.compareDocumentPosition(b.node) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
@@ -26,13 +25,24 @@ const sequence = (names: string[]) => names
 afterEach(cleanup);
 
 describe('BotGroupMessageAttachments order', () => {
+  it('opens a clicked HTML attachment in the browser', async () => {
+    const openFileInBrowser = vi.fn().mockResolvedValue({ success: true });
+    vi.stubGlobal('electronAPI', { openFileInBrowser });
+    try {
+      render(view([file('report', 'report.html')]));
+      fireEvent.click(screen.getByRole('button', { name: 'report.html' }));
+      await waitFor(() => expect(openFileInBrowser).toHaveBeenCalledWith('/tmp/report.html'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps two pictures in the sent order while the first is still arriving, then becomes ready or fails', () => {
     const { rerender } = render(view([pending('a', 'a.png', 'loading'), image('b', 'b.png')]));
     expect(sequence(['a.png', 'b.png'])).toEqual(['a.png', 'b.png']);
     const shown = screen.getByAltText('b.png');
     rerender(view([image('a', 'a.png'), image('b', 'b.png')]));
     expect(sequence(['a.png', 'b.png'])).toEqual(['a.png', 'b.png']);
-    // Same key: the picture already on screen is not remounted when its neighbour arrives.
     expect(screen.getByAltText('b.png')).toBe(shown);
     rerender(view([pending('a', 'a.png', 'unavailable'), image('b', 'b.png')]));
     expect(sequence(['a.png', 'b.png'])).toEqual(['a.png', 'b.png']);

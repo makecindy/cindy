@@ -1,6 +1,7 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { cn } from '@/lib/utils';
 import {
   INDEFINITE_SNOOZE_UNTIL,
   taskInboxSection,
@@ -8,9 +9,12 @@ import {
   taskSnoozeUntil,
   type TaskInboxSection,
 } from '@cindy/maker-shared/live-task-priority';
+import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
+import { useAllProjectInfo } from '../hooks/useProjectInfo';
 import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
 import {
   getRemoteSessionActivity,
+  getRemoteTurnInboxPolicy,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
 import {
@@ -18,10 +22,19 @@ import {
   useOfflineInboxIntentsRevision,
 } from '@/features/device-link/offlineInboxIntentsStore';
 import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
+import { useLocalTurnInboxPolicies } from '@/state/agentIslandActivity';
+import {
+  getInflightSilencedSessionIdsSnapshot,
+  subscribeInflightSilencedSessionIds,
+} from '@/lib/silencedSessionDoneStore';
 import type { Session } from '@/lib/ccAgent.types';
+import { makerChatStore, type SessionStatusInfo } from '@/lib/makerChatStore';
+import { randomClearedMood, TaskInboxClearedState } from './TaskInboxClearedState';
 import { SessionEntryRows, type SessionEntryRowsProps } from './SessionEntryList';
+import { SessionAttentionUrgencyProvider } from '../contexts/SessionAttentionUrgencyContext';
 import { SectionCollapse } from './SectionCollapse';
 import { sessionRowKey } from './sessionRowKey';
+import { clearInboxWorkingRows, publishInboxWorkingRows } from './inboxWorkingRegistry';
 import { freezeInboxLayout, snapshotInboxLayout, type FrozenInboxLayout } from './taskInboxPlacement';
 import { EnvironmentHealthStrip } from './EnvironmentHealthStrip';
 import type { EnvironmentHealthAction, EnvironmentHealthAlert } from './environmentHealth';
@@ -33,14 +46,14 @@ import {
 } from '../lib/mainListModel';
 import { sidebarPriorityContext } from '../lib/sidebarPriorityContext';
 
-export type TaskInboxProps = Omit<SessionEntryRowsProps, 'entries'> & {
+export type TaskInboxProps = Omit<SessionEntryRowsProps, 'entries' | 'onAction'> & {
+  localUrgentSessionIds?: ReadonlySet<string>;
+  onAction: (id: string, action: InboxRowAction, session: Session) => ReturnType<SessionEntryRowsProps['onAction']>;
   sessions: readonly Session[];
   now?: number;
   contentFiltered?: boolean;
   priorityContext: MainListPriorityContext;
-  /** A teammate's task is listed only while it needs the user or runs. */
   isTeammateTask?: (session: Session) => boolean;
-  /** Aggregated environment-level health alerts; omitted or empty renders zero vertical footprint. */
   healthAlerts?: readonly EnvironmentHealthAlert[];
   onHealthAlertAction?: (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => void;
   onDismissHealthAlert?: (fingerprint: string) => void;
@@ -56,15 +69,29 @@ const sessionArchivedActivityMs = (session: Session) => {
 const sessionOfflineIntent = (session: Session) =>
   getOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
 
-type InboxRowAction = Parameters<TaskInboxProps['onAction']>[1];
+type InboxRowAction = Parameters<SessionEntryRowsProps['onAction']>[1];
 
-const InboxSessionRow = memo(function InboxSessionRow({ session, onSessionAction, ...rows }: Omit<SessionEntryRowsProps, 'entries' | 'onAction'> & {
+const InboxSessionRow = memo(function InboxSessionRow({ session, remoteRank, onSessionAction, ...rows }: Omit<SessionEntryRowsProps, 'entries' | 'onAction'> & {
   session: Session;
+  remoteRank?: number;
   onSessionAction: (session: Session, action: InboxRowAction) => ReturnType<TaskInboxProps['onAction']>;
 }) {
   const dispatch = useCallback((_id: string, action: InboxRowAction) => onSessionAction(session, action), [session, onSessionAction]);
-  return <SessionEntryRows {...rows} onAction={dispatch} inboxMode entries={[{ kind: 'session', session }]} showFirstDivider={false} />;
+  return <SessionEntryRows {...rows} inboxRemoteRank={remoteRank} onAction={dispatch} inboxMode entries={[{ kind: 'session', session }]} showFirstDivider={false} />;
 });
+
+let pendingInteractionCache: { snapshot: ReadonlyMap<string, SessionStatusInfo>; key: string } | null = null;
+function pendingInteractionKey(): string {
+  const snapshot = makerChatStore.getRunningSnapshot();
+  if (pendingInteractionCache?.snapshot === snapshot) return pendingInteractionCache.key;
+  const ids: string[] = [];
+  for (const [id, info] of snapshot) {
+    if (info.hasPendingAskUser || info.hasPendingPermission || info.hasPendingPlanReview
+      || info.hasPendingPluginSetup || info.hasPendingInputHandoff) ids.push(id);
+  }
+  pendingInteractionCache = { snapshot, key: ids.sort().join('\n') };
+  return pendingInteractionCache.key;
+}
 
 const EMPTY_KEYS: ReadonlySet<string> = new Set();
 
@@ -72,6 +99,7 @@ export function TaskInbox({
   sessions,
   now = Date.now(),
   contentFiltered,
+  localUrgentSessionIds = EMPTY_KEYS,
   priorityContext,
   isTeammateTask,
   healthAlerts,
@@ -81,18 +109,25 @@ export function TaskInbox({
   ...rows
 }: TaskInboxProps) {
   const { t, i18n } = useTranslation();
+  const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
   const followingSessions = useActiveFollowUpSessions(sessions);
-  // The inbox spans more tasks than the regular list (e.g. outside its status filter), so remote
-  // running / unread / waiting phases are read for every inbox task, not only the list's scope.
+  const localInboxPolicies = useLocalTurnInboxPolicies();
+  const inflightSilencedSessions = useSyncExternalStore(
+    subscribeInflightSilencedSessionIds,
+    getInflightSilencedSessionIdsSnapshot,
+  );
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const offlineInboxRevision = useOfflineInboxIntentsRevision();
   void offlineInboxRevision;
-  const inboxContext = useMemo(
-    () => sidebarPriorityContext(priorityContext, sessions,
-      (session) => getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase),
+  const pendingInteractions = useSyncExternalStore(makerChatStore.subscribeAll, pendingInteractionKey);
+  const inboxContext = useMemo(() => {
+    const waiting = new Set(priorityContext.waitingSessionIds);
+    for (const id of pendingInteractions ? pendingInteractions.split('\n') : []) waiting.add(id);
+    return sidebarPriorityContext({ ...priorityContext, waitingSessionIds: waiting }, sessions,
+      (session) => getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase,
+      { projectRemotePhasesById: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表整表远程活动
-    [priorityContext, sessions, remoteActivityRevision],
-  );
+  }, [priorityContext, sessions, pendingInteractions, remoteActivityRevision]);
   const [settlement, setSettlement] = useState<{ viewedId?: string; keys: ReadonlySet<string> }>(
     () => ({ viewedId: rows.activeSessionId, keys: EMPTY_KEYS }),
   );
@@ -109,11 +144,10 @@ export function TaskInbox({
   const handleAction = useCallback(async (session: Session, action: InboxRowAction) => {
     const input = actionInputs.current;
     const id = session.id;
-    if (action !== 'complete') return input.onAction(id, action);
     const key = sessionRowKey(session);
-    setCompleting(previous => new Set(previous).add(key));
+    if (action === 'complete') setCompleting(previous => new Set(previous).add(key));
     try {
-      const result = await input.onAction(id, action);
+      const result = await input.onAction(id, action, session);
       if (result === 'marked-read') {
         if (actionInputs.current.viewedId === input.viewedId) {
           setSettlement(previous => ({
@@ -125,11 +159,13 @@ export function TaskInbox({
       }
       return result;
     } finally {
-      setCompleting(previous => {
-        const next = new Set(previous);
-        next.delete(key);
-        return next;
-      });
+      if (action === 'complete') {
+        setCompleting(previous => {
+          const next = new Set(previous);
+          next.delete(key);
+          return next;
+        });
+      }
     }
   }, []);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
@@ -137,37 +173,59 @@ export function TaskInbox({
   );
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const sortedSessions = useMemo(() => sortSessionsForMainList(sessions, 'recency'), [sessions]);
-  const groups = useMemo(() => {
+  const { groups, workingByRow } = useMemo(() => {
     const result = new Map<TaskInboxSection, Session[]>(SECTIONS.map((key) => [key, []]));
-    // Within a section rows follow time alone, newest activity first: unread or waiting decides the
-    // section, never the order inside it (2026-11-25 user decision).
+    const workingByRow = new Map<string, boolean>();
     for (const session of sortedSessions) {
       if (session.status === 'deleted') continue;
+      const rowKey = sessionRowKey(session);
       const section = taskInboxSection(
         session,
         {
           ...taskInboxSignalsFromRank(
-            settledWhileOpen.has(sessionRowKey(session))
+            settledWhileOpen.has(rowKey)
               ? sessionNaturalPriorityRank(session, inboxContext)
               : sessionPriorityRank(session, inboxContext),
             sessionNaturalPriorityRank(session, inboxContext),
           ),
           following: followingSessions.has(session),
+          quietRun: !session.deviceLinkDeviceId && inflightSilencedSessions.has(session.id),
           teammate: isTeammateTask?.(session) === true,
+          turnInboxPolicy: session.deviceLinkDeviceId
+            ? getRemoteTurnInboxPolicy(session.id, session.deviceLinkDeviceId)
+            : localInboxPolicies.get(session.id),
+          projectMuted: isSessionProjectNotificationsMuted(session, remoteProjectInfo, {
+            localSnapshot: localProjectInfo,
+          }),
         },
         now,
       );
-      // An idle teammate task stays with the teammate, outside the inbox.
+      workingByRow.set(rowKey, section === 'working');
       if (section) result.get(section)!.push(session);
     }
     result.get('snoozed')!.sort((a, b) => taskSnoozeUntil(a) - taskSnoozeUntil(b));
-    // Handled tasks order by explicit handle time (`archivedAt`, falling back to latest activity),
-    // matching the row-end time shown in the Handled section (2026-11-27 user decision).
     result.get('archived')!.sort((a, b) => sessionArchivedActivityMs(b) - sessionArchivedActivityMs(a));
-    // The open task moves like any other (a reply sends it to Working at once); its row does not
-    // scroll the sidebar after it (useScrollActiveRowIntoView).
-    return result;
-  }, [sortedSessions, inboxContext, now, followingSessions, isTeammateTask, settledWhileOpen]);
+    return { groups: result, workingByRow };
+  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies]);
+  const pendingCount = groups.get('inbox')!.length;
+  const lastPendingCount = useRef(pendingCount);
+  const workingRegistryOwnerRef = useRef<object>({});
+  useEffect(() => {
+    publishInboxWorkingRows(workingRegistryOwnerRef.current, workingByRow);
+  }, [workingByRow]);
+  useEffect(() => {
+    const owner = workingRegistryOwnerRef.current;
+    return () => clearInboxWorkingRows(owner);
+  }, []);
+  const entryPlayed = useRef(false);
+  const [clearedMood, setClearedMood] = useState(() => randomClearedMood());
+  useLayoutEffect(() => {
+    if (pendingCount > 0 && lastPendingCount.current === 0) {
+      entryPlayed.current = false;
+      setClearedMood(previous => randomClearedMood(Math.random, previous));
+    }
+    lastPendingCount.current = pendingCount;
+  }, [pendingCount]);
   const rootRef = useRef<HTMLDivElement>(null);
   const hoveredDone = useRef<Element | null>(null);
   const [frozen, setFrozen] = useState<FrozenInboxLayout | null>(null);
@@ -182,14 +240,11 @@ export function TaskInbox({
     }
     const next = snapshotInboxLayout(shown, sessionRowKey);
     if (JSON.stringify([...next]) !== JSON.stringify([...frozen])) setFrozen(next);
-    // Consume once it has moved (or disappeared), never turn a past completion
-    // into permission for future background reordering during the same hover.
     if (explicitMoves.size) {
       const pending = new Set([...explicitMoves].filter(key => next.get('inbox')?.includes(key)));
       if (pending.size !== explicitMoves.size) setExplicitMoves(pending);
     }
   }, [shown, frozen, explicitMoves]);
-  // Removing the hovered button (e.g. completing or archiving its task) can skip mouseout.
   useEffect(() => {
     const button = hoveredDone.current;
     const root = rootRef.current;
@@ -205,10 +260,10 @@ export function TaskInbox({
     observer.observe(root, { subtree: true, childList: true });
     return () => observer.disconnect();
   }, [frozen]);
-  return (
+  const content = (
     <div
       ref={rootRef}
-      className="flex flex-col gap-2 pt-1 pl-3"
+      className="flex flex-col gap-1.5 pt-1 pl-3"
       onMouseOver={(event) => {
         const button = event.target instanceof Element && event.target.closest('button[data-inbox-complete]');
         if (button && button !== hoveredDone.current) {
@@ -232,7 +287,6 @@ export function TaskInbox({
         />
       )}
       {SECTIONS.map((section) => {
-        // Counts stay live; only the rows hold still while hovering Done.
         const live = groups.get(section)!;
         const placed = shown.get(section)!;
         const isVisible = (session: Session) => !completing.has(sessionRowKey(session));
@@ -245,7 +299,10 @@ export function TaskInbox({
             <button
               type="button"
               aria-expanded={!closed}
-              className="flex h-8 w-full items-center gap-1.5 rounded-full px-2 text-xs text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
+              className={cn(
+                'flex h-6 w-full items-center gap-1 rounded-full pl-3 text-11 font-medium tracking-[0.01em] text-[var(--cmd-palette-item-meta)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)]',
+                rows.sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
+              )}
               onClick={() =>
                 setCollapsed((previous) => {
                   const next = new Set(previous);
@@ -255,46 +312,59 @@ export function TaskInbox({
                 })
               }
             >
-              {closed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
               <span>{t(`ccAgent.sidebar.inbox.${section}`)}</span>
-              <span className="ml-auto tabular-nums">{count}</span>
+              {closed ? (
+                <ChevronRight size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
+              ) : (
+                <ChevronDown size={11} strokeWidth={2} className="shrink-0 opacity-75" aria-hidden />
+              )}
+              <span className="ml-auto font-medium tabular-nums">{count}</span>
             </button>
             <SectionCollapse collapsed={closed}>
               {section === 'inbox' && items.length === 0 && (
-                <p className="px-3 py-3 text-xs text-[var(--sidebar-list-muted)]">
-                  {t(contentFiltered ? 'ccAgent.search.noResults' : 'ccAgent.sidebar.inbox.empty')}
-                </p>
+                contentFiltered ? (
+                  <p className="px-3 py-3 text-xs text-[var(--sidebar-list-muted)]">{t('ccAgent.search.noResults')}</p>
+                ) : (
+                  <TaskInboxClearedState key={clearedMood} moodId={clearedMood} entryPlayed={entryPlayed} />
+                )
               )}
-              {visible.map((session) => (
-                <div key={sessionRowKey(session)} className="w-full">
-                  <div className="min-w-0 flex-1">
-                    <InboxSessionRow {...rows} session={session} onSessionAction={handleAction} />
-                    {section === 'snoozed' && (
-                      <div className="px-3 pb-1 text-11 text-[var(--sidebar-list-muted)]">
-                        {session.snoozedUntil === INDEFINITE_SNOOZE_UNTIL
-                          ? t('ccAgent.sidebar.inbox.indefinite')
-                          : new Date(taskSnoozeUntil(session)).toLocaleString(i18n.language)}
-                        {sessionOfflineIntent(session)?.kind === 'snooze' && (
-                          <span>{` · ${t('ccAgent.sidebar.inbox.pendingSync')}`}</span>
+              {visible.length > 0 && (
+                <div className="flex flex-col gap-0.5 pt-0.5">
+                  {visible.map((session) => (
+                    <div key={sessionRowKey(session)} className="w-full">
+                      <div className="min-w-0 flex-1">
+                        <InboxSessionRow {...rows} session={session}
+                          hideInboxActions={rows.hideInboxActions || section === 'working'}
+                          remoteRank={inboxContext.remotePriorityByRow?.get(sessionRowKey(session))}
+                          onSessionAction={handleAction} />
+                        {section === 'snoozed' && (
+                          <div className="px-3 pb-1 text-11 text-[var(--sidebar-list-muted)]">
+                            {session.snoozedUntil === INDEFINITE_SNOOZE_UNTIL
+                              ? t('ccAgent.sidebar.inbox.indefinite')
+                              : new Date(taskSnoozeUntil(session)).toLocaleString(i18n.language)}
+                            {sessionOfflineIntent(session)?.kind === 'snooze' && (
+                              <span>{` · ${t('ccAgent.sidebar.inbox.pendingSync')}`}</span>
+                            )}
+                          </div>
+                        )}
+                        {section === 'archived' && sessionOfflineIntent(session)?.kind === 'complete' && (
+                          <div className="px-3 pb-1 text-11 text-[var(--sidebar-list-muted)]">
+                            {t('ccAgent.sidebar.inbox.pendingArchiveSync')}
+                          </div>
                         )}
                       </div>
-                    )}
-                    {section === 'archived' && sessionOfflineIntent(session)?.kind === 'complete' && (
-                      <div className="px-3 pb-1 text-11 text-[var(--sidebar-list-muted)]">
-                        {t('ccAgent.sidebar.inbox.pendingArchiveSync')}
-                      </div>
-                    )}
-                  </div>
+                    </div>
+                  ))}
+                  {visible.length < items.length && (
+                    <button
+                      type="button"
+                      className="h-7 w-full rounded-full text-xs text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
+                      onClick={() => setExpanded((previous) => new Set(previous).add(section))}
+                    >
+                      {t('ccAgent.sidebar.showAllSessions', { count: items.length })}
+                    </button>
+                  )}
                 </div>
-              ))}
-              {visible.length < items.length && (
-                <button
-                  type="button"
-                  className="h-7 w-full rounded-full text-xs text-[var(--sidebar-list-muted)] hover:bg-sidebar-item-hover"
-                  onClick={() => setExpanded((previous) => new Set(previous).add(section))}
-                >
-                  {t('ccAgent.sidebar.showAllSessions', { count: items.length })}
-                </button>
               )}
             </SectionCollapse>
           </section>
@@ -302,4 +372,5 @@ export function TaskInbox({
       })}
     </div>
   );
+  return <SessionAttentionUrgencyProvider urgentSessionIds={localUrgentSessionIds}>{content}</SessionAttentionUrgencyProvider>;
 }

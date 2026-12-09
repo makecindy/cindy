@@ -108,7 +108,6 @@ describe('usage device options', () => {
     expect(
       hasIncompleteUsageDevices([self, device({ deviceId: 'b', status: 'offline', syncedAt: 1 })]),
     ).toBe(true);
-    // 从未读到的电脑不列出,也不触发「合计可能偏少」。
     const never = device({ deviceId: 'c', status: 'unsupported' });
     expect(hasPeerUsageDevices([self, never])).toBe(false);
     expect(hasIncompleteUsageDevices([self, never])).toBe(false);
@@ -157,7 +156,6 @@ describe('usage device scope across accounts', () => {
     const view = render(<UsageHistorySection />);
     expect(view.getByLabelText('usageHistory.device.ariaLabel')).toBeTruthy();
 
-    // 新账号的首帧还没有 payload(或回退空 payload 不带 devices)。
     state.userId = 'account-b';
     state.history = null;
     view.rerender(<UsageHistorySection />);
@@ -186,7 +184,6 @@ describe('usage device first-load hint', () => {
     view.rerender(<UsageHistorySection />);
     expect(view.queryByText('usageHistory.device.loading')).toBeNull();
 
-    // 之后每分钟的后台同步不再提示。
     state.history = { ...state.history, devicesSyncing: true };
     view.rerender(<UsageHistorySection />);
     expect(view.queryByText('usageHistory.device.loading')).toBeNull();

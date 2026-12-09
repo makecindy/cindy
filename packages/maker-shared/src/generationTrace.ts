@@ -1,33 +1,13 @@
 import type { RateMark } from './runningTokenRateHistory.js';
 
-/**
- * How one finished turn ran, kept with its usage details so the chart shown
- * while it ran can be shown again afterwards. Display only.
- *
- * Both series sit on the turn's generation-time axis (model time, without tool
- * runs and waits) and are capped by the host, so the size does not grow with
- * the length of the turn.
- */
 export interface GenerationTrace {
-  /** Generation time the turn covered. */
   durationMs: number;
-  /** Model requests the turn made. */
   requests: number;
-  /** Speed readings: `[atMs, tokensPerSecond]`. */
   speed: Array<[number, number]>;
-  /** Chart positions whose speed is the settled average of one request. */
   requestRateTimes?: number[];
-  /**
-   * Finished requests: `[atMs, thinkingTokens, requests]`. `thinkingTokens` is -1
-   * when the provider reported no split; `requests` is above 1 once the host
-   * merged neighbours to stay within its cap.
-   */
   marks: Array<[number, number, number]>;
-  /**
-   * Output tokens, reasoning included, of the requests that reported a reasoning
-   * split: what the turn's reasoning is a share of. 0 when none did.
-   */
   reportedOutputTokens: number;
+  reportedThinkingTokens?: number;
 }
 
 const MAX_TRACE_ENTRIES = 512;
@@ -36,7 +16,6 @@ function finiteAtLeast(value: unknown, min: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= min;
 }
 
-/** Parse a trace from an agent event or persisted message data; anything malformed drops it whole. */
 export function normalizeGenerationTrace(value: unknown): GenerationTrace | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
@@ -55,6 +34,13 @@ export function normalizeGenerationTrace(value: unknown): GenerationTrace | unde
     marks.push([entry[0], entry[1], Math.floor(entry[2])]);
   }
   if (marks.length === 0) return undefined;
+  const reportedOutputTokens = finiteAtLeast(raw.reportedOutputTokens, 0) ? raw.reportedOutputTokens : 0;
+  const rawReportedThinking = finiteAtLeast(raw.reportedThinkingTokens, 0)
+    ? Math.floor(raw.reportedThinkingTokens)
+    : undefined;
+  const reportedThinkingTokens = rawReportedThinking !== undefined && reportedOutputTokens > 0
+    ? Math.min(reportedOutputTokens, rawReportedThinking)
+    : undefined;
   return {
     durationMs: raw.durationMs,
     requests: Math.floor(raw.requests),
@@ -63,21 +49,34 @@ export function normalizeGenerationTrace(value: unknown): GenerationTrace | unde
       raw.requestRateTimes.every(t => finiteAtLeast(t, 0))
       ? { requestRateTimes: raw.requestRateTimes as number[] } : {}),
     marks,
-    reportedOutputTokens: finiteAtLeast(raw.reportedOutputTokens, 0) ? raw.reportedOutputTokens : 0,
+    reportedOutputTokens,
+    ...(reportedThinkingTokens !== undefined ? { reportedThinkingTokens } : {}),
   };
 }
 
-/**
- * Whether a stored trace has anything to draw: a speed curve needs two readings,
- * the strokes need a provider that reported its reasoning split. A short turn
- * from a provider that reports none has neither, and gets no chart at all
- * rather than an empty frame.
- */
-export function traceHasChart(trace: GenerationTrace): boolean {
+export function traceThinkingTokens(trace: GenerationTrace): number | null {
+  if (trace.reportedThinkingTokens !== undefined && trace.reportedOutputTokens > 0) {
+    return Math.min(trace.reportedOutputTokens, trace.reportedThinkingTokens);
+  }
+  let sum = 0;
+  let reported = false;
+  for (const mark of trace.marks) {
+    if (mark[1] >= 0) {
+      sum += mark[1];
+      reported = true;
+    }
+  }
+  return reported ? sum : null;
+}
+
+export function traceHasPlot(trace: GenerationTrace): boolean {
   return trace.speed.length > 1 || Boolean(trace.requestRateTimes?.length) || trace.marks.some((mark) => mark[1] >= 0);
 }
 
-/** The marks of a stored trace in the shape the live chart keeps them. */
+export function traceHasChart(trace: GenerationTrace): boolean {
+  return traceHasPlot(trace) || traceThinkingTokens(trace) !== null;
+}
+
 export function traceRateMarks(trace: GenerationTrace): RateMark[] {
   return trace.marks.map(([durationMs, thinkingTokens, requests]) => ({
     durationMs,
@@ -86,18 +85,11 @@ export function traceRateMarks(trace: GenerationTrace): RateMark[] {
   }));
 }
 
-/** One drawn stroke: the requests that finished within one slice of the time axis. */
 export interface ThinkingColumn {
-  /** Slice position, 0-based from the left. */
   column: number;
-  /** Reasoning tokens of those requests; null when none of them reported a split. */
   thinkingTokens: number | null;
 }
 
-/**
- * Group marks into at most `columns` equal slices of `[fromMs, toMs]`, so a turn
- * of any length draws at a fixed width. Marks outside the range are not drawn.
- */
 export function binThinkingMarks(
   marks: readonly RateMark[],
   fromMs: number,
@@ -121,24 +113,14 @@ export function binThinkingMarks(
   return out;
 }
 
-/**
- * Stroke length for a reasoning amount. Square-root scaled so one very long
- * think does not flatten the rest; a request that reported none still leaves
- * `floor`, so a run of answers given without thinking stays visible.
- */
 export function thinkingStrokeLength(tokens: number, maxTokens: number, maxLength: number, floor: number): number {
   if (!(tokens > 0) || !(maxTokens > 0)) return floor;
   return Math.max(floor, Math.sqrt(Math.min(tokens, maxTokens) / maxTokens) * maxLength);
 }
 
-/**
- * Reasoning as a share of output, for display: the one number that compares
- * across turns of different lengths. Null when there is no output to divide by.
- */
 export function formatThinkingShare(thinkingTokens: number, outputTokens: number): string | null {
   if (!(outputTokens > 0) || !(thinkingTokens >= 0)) return null;
   const percent = Math.min(100, (thinkingTokens / outputTokens) * 100);
-  // A sliver of reasoning is not none: keep it apart from a true zero.
   if (percent > 0 && percent < 1) return '<1%';
   return `${Math.round(percent)}%`;
 }

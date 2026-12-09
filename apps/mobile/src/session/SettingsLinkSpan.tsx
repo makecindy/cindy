@@ -2,7 +2,7 @@ import { useRef, type ComponentProps } from 'react';
 import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { navigateRemoteSettings, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 
@@ -13,9 +13,8 @@ export function SettingsLinkSpan({ target, label, style, SpanText = Text }: {
   return <SpanText style={style} accessibilityRole="link" onPress={open}>{label}</SpanText>;
 }
 
-/** Uses the existing device lookup and guarded settings navigation. */
 export function useOpenSettingsLink(target: SettingsNavigationTarget): () => void {
-  const { invoke, readDeviceList } = useDeviceLink();
+  const { invoke, readDeviceList } = useDeviceLinkActions();
   const push = useGuardedPush();
   const { t } = useTranslation();
   const busy = useRef(false);

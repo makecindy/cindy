@@ -3,16 +3,11 @@ import { LIVE_TASK_PRIORITY, taskInboxSection, taskSnoozeUntil } from '@cindy/ma
 import type { Session } from '@/lib/ccAgent.types';
 import { getRemoteSessionActivity, useRemoteSessionActivityRevision } from '@/features/device-link/remoteSessionActivityStore';
 import { sessionNaturalPriorityRank, type MainListPriorityContext } from '../lib/mainListModel';
+import { getStartingSessionIds } from '@/lib/sessionStartingStore';
+import { remoteSidebarPriorityRank } from '../lib/sidebarPriorityContext';
 
-/** The button and inbox rows wake together when a snooze expires. */
-export function useInboxUnread(
-  sessions: readonly Session[],
-  priority: MainListPriorityContext,
-  isTeammateTask: (session: Session) => boolean,
-) {
-  const remoteRevision = useRemoteSessionActivityRevision();
+export function useTaskSnoozeClock(sessions: readonly Session[]): number {
   const [now, setNow] = useState(Date.now);
-  // Only the nearest expiry needs a timer; a focus reconciles time after sleep.
   useEffect(() => {
     const refresh = () => setNow(Date.now());
     const next = Math.min(...sessions.map(taskSnoozeUntil).filter((at) => at > now));
@@ -25,13 +20,24 @@ export function useInboxUnread(
       window.removeEventListener('focus', refresh);
     };
   }, [sessions, now]);
+  return now;
+}
+
+export function useInboxUnread(
+  sessions: readonly Session[],
+  priority: MainListPriorityContext,
+  isTeammateTask: (session: Session) => boolean,
+) {
+  const remoteRevision = useRemoteSessionActivityRevision();
+  const now = useTaskSnoozeClock(sessions);
   const hasUnread = useMemo(() => {
+    const starting = getStartingSessionIds();
     return sessions.some(session => {
       if (session.status === 'deleted') return false;
-      const phase = getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase;
-      const unread = phase
-        ? phase === 'completed'
-        : sessionNaturalPriorityRank(session, priority) === LIVE_TASK_PRIORITY.unread;
+      const rank = session.deviceLinkDeviceId
+        ? remoteSidebarPriorityRank(session, getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase, priority, starting)
+        : sessionNaturalPriorityRank(session, priority);
+      const unread = rank === LIVE_TASK_PRIORITY.unread;
       return unread && taskInboxSection(session, {
         unread, waiting: false, running: false, teammate: isTeammateTask(session),
       }, now) === 'inbox';

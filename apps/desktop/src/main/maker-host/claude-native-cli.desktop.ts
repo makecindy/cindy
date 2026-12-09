@@ -1,4 +1,3 @@
-/** Desktop adapters for the shared official CLI lifecycle. */
 import { getReadyBinaryPath } from '../agent-binaries/index.js';
 import { resolveDesktopOutboundProxy } from './outbound-proxy-resolver.js';
 import { readClaudeCliStatusInWorker } from './claudeCliStatusWorkerClient.js';
@@ -12,6 +11,5 @@ export const { claudeCliNetworkEnv, refreshClaudeCliLoginStatus, readClaudeCliLo
   binaryPath: () => getReadyBinaryPath('claude-code') ?? null,
   resolveOutboundProxy: resolveDesktopOutboundProxy,
   readStatus: readClaudeCliStatusInWorker,
-  // node-pty loads on first use only (see ptyFactory).
   spawnTerminal: (binary, args, options) => defaultPtySpawn(binary, args, options),
 });

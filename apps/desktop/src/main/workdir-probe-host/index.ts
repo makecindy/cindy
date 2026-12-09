@@ -1,5 +1,3 @@
-/** Bounded asynchronous directory probes shared by both process launchers. */
-
 import path from 'node:path';
 
 import { createLogger } from '../logger.js';
@@ -10,7 +8,6 @@ const log = createLogger('workdir-diagnostics');
 
 export const workdirProbeHostClient = new MainProcessWorkdirProbeClient({ log });
 
-/** Bounded filesystem identity probe for local cwd recovery; never expose paths to a controller. */
 async function directoryOperation(dir: string, kind: WorkdirProbeRequest['kind'], isCurrent?: () => boolean) {
   const result = await workdirProbeHostClient.probe(dir, path.resolve(dir), 5_000, kind, isCurrent);
   if (!result.ok)
@@ -41,4 +38,13 @@ export async function realpathWorkingDirectory(dir: string): Promise<string> {
 
 export async function findSimilarWorkingDirectory(dir: string): Promise<string | null> {
   return (await directoryOperation(dir, 'similar')).path ?? null;
+}
+
+export function runBoundedWorkdirOperation<T>(
+  dir: string,
+  key: string | symbol,
+  timeoutMs: number,
+  work: () => Promise<T>,
+): Promise<T> {
+  return workdirProbeHostClient.runBounded(dir, key, timeoutMs, work);
 }

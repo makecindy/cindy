@@ -3,8 +3,6 @@ import { BUNDLED_CATALOG, buildUserProvider, parseModelRegistry, type ProviderPr
 import { presetCandidateRoute, presetModelCandidate, presetSupplementalModels } from '../providerModelCandidates';
 import { presetConnectionRuntime } from '../presetConnectionRuntime';
 
-// Unit: exact supplemental-model evidence through production candidate selection
-// and saved runtime projection. The old wizard only tested per-protocol lists.
 const id = 'deepseek-v4-flash-vision-exp';
 function fixture() {
   const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'deepseek')!);
@@ -41,8 +39,6 @@ describe('supplemental preset candidates', () => {
     expect(presetSupplementalModels(preset, 'claude-code', registry).some(m => m.id === id)).toBe(false);
   });
 
-  // Interface compatibility is not engine membership. A shared inventory must
-  // not add a supplemental model to a non-Pi engine excluded by its exact route.
   it.each([
     ['claude-code', ['codex']], ['claude-code', []],
     ['codex', ['claude-code']], ['codex', []],
@@ -57,7 +53,6 @@ describe('supplemental preset candidates', () => {
     expect(presetModelCandidate(preset, agent, model, registry, route,
       { ...route, requestPath: '/tenant/infer' })).toBeUndefined();
     expect(presetSupplementalModels(preset, agent, registry).some(m => m.id === id)).toBe(false);
-    // Pi membership comes from its own inventory, not Registry's two-engine list.
     expect(presetModelCandidate(preset, 'pi', model, registry, presetCandidateRoute(preset, 'pi')))
       .toMatchObject({ id });
   });
@@ -83,6 +78,67 @@ describe('supplemental preset candidates', () => {
     } }));
     expect(buildUserProvider(saved, { presets: [preset], modelRegistry: registry }).models['claude-code']![0])
       .toMatchObject({ api: 'openai-completions', route: { wireProtocol: 'openai-chat' } });
+  });
+
+  it.each([
+    ['opencode', 'tinsel-alpha-free', 'https://opencode.ai/inference/openai/v1'],
+    ['opencode', 'deepseek-v4.1-flash-ultra-fast', 'https://opencode.ai/inference/openai/v1'],
+    ['opencode-go', 'subq-savant-1.4-free', 'https://opencode.ai/inference/go/openai/v1'],
+    ['opencode-go', 'minimax-m4', 'https://opencode.ai/inference/go/openai/v1'],
+  ] as const)('restores the bundled route for saved %s model %s before its V6 declaration', (presetId, modelId, baseUrl) => {
+    const preset = BUNDLED_CATALOG.presets!.find(p => p.id === presetId)!;
+    const candidate = preset.runtimes.pi!.models.find(model => model.id === modelId)!;
+    const saved = JSON.parse(JSON.stringify({ id: 'saved', name: 'OpenCode', runtimes: {
+      pi: presetConnectionRuntime(preset, 'pi', [candidate]),
+    } }));
+    expect(saved.runtimes.pi.models[0]).not.toHaveProperty('route');
+    const registry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
+    const build = () => buildUserProvider(saved, { presets: [preset], modelRegistry: registry }).models.pi![0];
+    expect(build().route).toEqual({ baseUrl, wireProtocol: candidate.route!.wireProtocol });
+
+    const profileId = 'test-new-opencode-declaration';
+    registry.interfaceProfiles!.push({
+      id: profileId, providerId: presetId, api: 'openai-responses',
+      inputBaseUrls: [saved.runtimes.pi.baseUrl], baseUrl,
+      defaultFor: ['pi'], modelIds: [modelId],
+    });
+    expect(build().selectedInterface?.profileId).toBe(profileId);
+
+    registry.interfaceProfiles!.find(profile => profile.id === profileId)!.retired = true;
+    expect(build()).toMatchObject({ interfaceUnavailable: true });
+    expect(build()).not.toHaveProperty('route');
+    registry.interfaceProfiles!.pop();
+
+    const entry = { id: modelId, name: modelId, status: 'retired' as const, routes: [
+      { providerId: presetId, modelId, agents: ['codex' as const] },
+    ] };
+    registry.models.push(entry);
+    expect(build()).toMatchObject({ interfaceUnavailable: true });
+    expect(build()).not.toHaveProperty('route');
+    registry.models.pop();
+
+    const active = { ...entry, status: 'active' as const };
+    registry.models.push(active);
+    expect(build().route).toEqual({ baseUrl, wireProtocol: candidate.route!.wireProtocol });
+    registry.models.pop();
+
+    registry.models.push(active, { ...active, id: 'duplicate' });
+    expect(build()).toMatchObject({ interfaceUnavailable: true });
+    registry.models.splice(-2);
+
+    registry.models.push({ ...active, routes: [...active.routes, ...active.routes] });
+    expect(build()).toMatchObject({ interfaceUnavailable: true });
+    registry.models.pop();
+
+    registry.interfaceProfiles!.push({
+      id: profileId, providerId: presetId, api: 'openai-responses', retired: true,
+      inputBaseUrls: [saved.runtimes.pi.baseUrl], baseUrl,
+    });
+    expect(build()).toMatchObject({ interfaceUnavailable: true });
+    registry.interfaceProfiles!.pop();
+
+    saved.runtimes.pi.baseUrl = 'https://custom.example/v1';
+    expect(build()).not.toHaveProperty('route');
   });
 
   it('keeps one saved automatic choice live across a default change, while an explicit choice stays pinned', () => {
@@ -123,8 +179,6 @@ describe('supplemental preset candidates', () => {
     expect(presetModelCandidate(preset, 'claude-code', model, undefined, route, route, true)).toBeUndefined();
   });
 
-  // Unit: a V6 registry without Mistral profiles is still legacy for that product.
-  // Filtering its mixed inventory by Chat hides legal Conversations candidates offline.
   it('keeps Pi mixed-API supplements when V6 has no profiles for the product', () => {
     const preset = structuredClone(BUNDLED_CATALOG.presets!.find(p => p.id === 'mistral')!);
     const model = preset.runtimes.pi!.models.find(model => model.api === 'mistral-conversations')!;
@@ -134,8 +188,6 @@ describe('supplemental preset candidates', () => {
       .toEqual(expect.arrayContaining([expect.objectContaining({ id: model.id, execution: { pi: { api: 'mistral-conversations' } } })]));
   });
 
-  // A generic profile preferred for another engine is not the direct source's
-  // default. Exercise the bundled proxy and final runtime projection, not mocks.
   it('keeps direct LiteLLM Pi discovery on Chat when only CC has a preferred profile', () => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'litellm')!;
     const model = { id: 'private-new-model', name: 'Private' };

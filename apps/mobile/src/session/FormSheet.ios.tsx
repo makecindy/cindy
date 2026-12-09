@@ -3,8 +3,8 @@ import { ActivityIndicator, ScrollView, StyleSheet, useWindowDimensions } from '
 import { ScreenStack, ScreenStackItem } from 'react-native-screens';
 import { spacing, useTheme } from '@/theme';
 import type { FormSheetProps } from './FormSheet';
+import { useNativeSheetPresentation } from './nativeModalPresentation';
 
-/** A single native stack owns presentation and touch handling. */
 export function FormSheet({
   visible, title, onClose, onClosed, onShow, preventDismiss = false,
   leadingAction, trailingAction, children, testID,
@@ -14,22 +14,41 @@ export function FormSheet({
   const presented = useRef(false);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
+  const presentation = useNativeSheetPresentation({
+    kind: 'form-sheet',
+    name: testID,
+    visible,
+    awaitDismiss: true,
+  });
   const finishClose = () => {
     if (!presented.current) return;
     presented.current = false;
+    presentation.markDismissed();
     onClosed?.();
   };
   return (
     <ScreenStack style={[styles.anchor, visible && { width, height }]} pointerEvents="box-none"
-      onFinishTransitioning={() => { if (!visible) finishClose(); }}>
+      onFinishTransitioning={() => {
+        if (!visible) {
+          presentation.markDismissed();
+          finishClose();
+        }
+      }}>
       <ScreenStackItem screenId="form-sheet-anchor" activityState={2}
         pointerEvents="none" style={StyleSheet.absoluteFill} headerConfig={{ hidden: true }} />
       {visible ? <ScreenStackItem
           stackPresentation="pageSheet"
           gestureEnabled={!preventDismiss}
           preventNativeDismiss={preventDismiss}
-          onAppear={() => { presented.current = true; onShow?.(); }}
-          onDismissed={() => { if (visibleRef.current) onClose(); finishClose(); }}
+          onAppear={() => { presented.current = true; presentation.markShown(); onShow?.(); }}
+          onDismissed={() => {
+            if (visibleRef.current) {
+              presentation.markCloseRequested();
+              onClose();
+            }
+            presentation.markDismissed();
+            finishClose();
+          }}
           screenId={testID ?? 'form-sheet'}
           activityState={2}
           style={[StyleSheet.absoluteFill, { backgroundColor: colors.surface }]}
@@ -56,7 +75,6 @@ export function FormSheet({
             headerRightBarButtonItems: [{
               type: 'button',
               title: trailingAction.label,
-              // iOS 26 aliases `done` to `prominent`, which fills the glass.
               variant: 'plain',
               accessibilityLabel: trailingAction.accessibilityLabel ?? trailingAction.label,
               identifier: trailingAction.testID,

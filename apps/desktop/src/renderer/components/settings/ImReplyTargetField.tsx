@@ -1,32 +1,29 @@
-/**
- * 个人 IM 机器人卡片里的「谁来回复」: Cindy(按本卡的 Agent / 模型开任务)或某位伙伴。
- *
- * 交给伙伴只改落点, 凭证留在原处: 主人私聊进伙伴的对话, 群 / 话题各一条隐藏任务, 模型、权限与
- * 记忆都来自伙伴, 所以卡片里那几块 Cindy 专用的设置(Agent / 模型、人格、行为)随之收起,
- * 选回 Cindy 原样回来。旧 preload 没有这组接口时整项不显示。
- */
-
-import { useCallback, useEffect, useState } from 'react';
+import { Check, ChevronDown, Plus } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 
+import { Button } from '@/components/ui/button';
+import { SearchInput } from '@/components/ui/search-input';
+import { SelectParts, SELECT_WIDTHS } from '@/components/ui/select';
 import { SettingsRow } from '@/components/ui/settings-rows';
-import { Select, type SelectOption } from '@/components/ui/select';
+import { BotAvatar } from '@/features/bots/BotAvatar';
+import { BotRosterView } from '@/features/bots/BotRosterView';
 import { useBotProfiles, type BotProfile } from '@/features/bots/botStore';
+import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { PersonalReplyTargetChannel } from '../../../shared/botImConnection';
 
 import { imBotSettings } from './ImBotSection.settings-search';
 
-const CINDY_VALUE = 'cindy';
+const TASK_VALUE = 'cindy';
+const NEW_VALUE = '__new-buddy';
+const SEARCH_THRESHOLD = 8;
 
 export interface ImReplyTarget {
-  /** 这台电脑支持「交给伙伴」; 不支持时卡片保持原样。 */
   supported: boolean;
-  /** 当前接手的伙伴; null = Cindy。 */
   companionBotId: string | null;
-  /** 接手伙伴的资料(已删除或还没读到时为 null)。 */
   companion: BotProfile | null;
   pending: boolean;
   change(companionBotId: string | null): Promise<void>;
@@ -55,7 +52,7 @@ export function useImReplyTarget(channel: PersonalReplyTargetChannel): ImReplyTa
     });
     void api.getPersonalReplyTarget!({ channel })
       .then((state) => { if (!cancelled) setCompanionBotId(state.companionBotId); })
-      .catch(() => { /* 读不到按 Cindy 显示; 切换时会报真实原因。 */ });
+      .catch(() => { });
     return () => { cancelled = true; off?.(); };
   }, [channel]);
 
@@ -82,7 +79,6 @@ export function useImReplyTarget(channel: PersonalReplyTargetChannel): ImReplyTa
   return { supported, companionBotId, companion, pending, change };
 }
 
-/** 收起态行尾的摘要: 交给伙伴时替代「Agent · 模型」。 */
 export function replyTargetSummary(target: ImReplyTarget, t: (key: string, options?: Record<string, unknown>) => string): string | null {
   if (!target.supported || !target.companionBotId) return null;
   return t('settings.imBot.replyTarget.summary', {
@@ -90,56 +86,175 @@ export function replyTargetSummary(target: ImReplyTarget, t: (key: string, optio
   });
 }
 
-export function ImReplyTargetField({ target, setting }: { target: ImReplyTarget; setting: keyof typeof imBotSettings }) {
+const ITEM_CLASS = 'relative flex min-h-8 w-full cursor-pointer select-none items-center gap-2.5 rounded-lg py-1.5 pl-2 pr-7 outline-none data-[disabled]:cursor-default data-[disabled]:opacity-60';
+const ITEM_DESCRIPTION = 'whitespace-normal break-words text-12 leading-[1.4] text-[var(--cmd-palette-item-meta)]';
+
+function matches(bot: BotProfile, query: string): boolean {
+  const q = query.trim().toLocaleLowerCase();
+  return !q || bot.name.toLocaleLowerCase().includes(q) || bot.description.toLocaleLowerCase().includes(q);
+}
+
+export function ImReplyTargetField({ target, setting, official = false }: {
+  target: ImReplyTarget;
+  setting: keyof typeof imBotSettings;
+  official?: boolean;
+}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const bots = useBotProfiles();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [creating, setCreating] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const selectable = useMemo(() => bots.filter((bot) => (bot.status ?? 'active') === 'active'), [bots]);
+  const searchable = selectable.length > SEARCH_THRESHOLD;
+  const visible = useMemo(() => selectable.filter((bot) => matches(bot, query)), [selectable, query]);
+  const unavailable = target.companionBotId && !selectable.some((bot) => bot.id === target.companionBotId)
+    ? target.companionBotId
+    : null;
+
+  const onOpenChange = useCallback((next: boolean) => {
+    setOpen(next);
+    if (!next) setQuery('');
+  }, []);
+  useEffect(() => {
+    if (!open || !searchable) return;
+    const frame = requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, [open, searchable]);
+
   if (!target.supported) return null;
 
-  const selectable = bots.filter((bot) => (bot.status ?? 'active') === 'active');
-  const options: SelectOption[] = [
-    { value: CINDY_VALUE, label: t('settings.imBot.replyTarget.cindy') },
-    ...selectable.map((bot) => ({ value: bot.id, label: bot.name })),
-  ];
-  if (target.companionBotId && !selectable.some((bot) => bot.id === target.companionBotId)) {
-    // 接手的伙伴已暂停或被删除: 仍显示当前值, 让用户看得见并能改回。
-    options.push({
-      value: target.companionBotId,
-      label: target.companion?.name ?? t('settings.imBot.replyTarget.missingCompanion'),
-      disabled: true,
-    });
-  }
+  const pick = (value: string) => {
+    onOpenChange(false);
+    if (value === NEW_VALUE) { setCreating(true); return; }
+    const next = value === TASK_VALUE ? null : value;
+    if (next !== target.companionBotId) void target.change(next);
+  };
+  const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Escape') return;
+    event.stopPropagation();
+    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      if (visible[0]) pick(visible[0].id);
+    }
+  };
 
   const name = target.companion?.name ?? t('settings.imBot.replyTarget.missingCompanion');
   const label = t('settings.imBot.replyTarget.label');
+  const value = target.companionBotId ?? TASK_VALUE;
+  const hint = target.companionBotId
+    ? t(official ? 'settings.imBot.replyTarget.companionHintOfficial' : 'settings.imBot.replyTarget.companionHint', { name })
+    : t('settings.imBot.replyTarget.cindyHint');
 
   return (
     <>
       <SettingsRow
         wrap
         title={label}
-        hint={target.companionBotId
-          ? t('settings.imBot.replyTarget.companionHint', { name })
-          : t('settings.imBot.replyTarget.cindyHint')}
+        hint={hint}
         trailing={
-          <Select
-            data-setting-id={imBotSettings[setting].id}
-            label={label}
-            value={target.companionBotId ?? CINDY_VALUE}
-            options={options}
-            width="sm"
-            disabled={target.pending}
-            onValueChange={(value) => void target.change(value === CINDY_VALUE ? null : value)}
-          />
+          <SelectParts.Root value={value} open={open} onOpenChange={onOpenChange} onValueChange={pick} disabled={target.pending}>
+            <SelectParts.Trigger asChild>
+              <Button
+                ref={triggerRef}
+                data-setting-id={imBotSettings[setting].id}
+                pressFeedback={false}
+                variant="secondary"
+                size="lg"
+                aria-label={label}
+                title={target.companionBotId ? t('settings.imBot.replyTarget.summary', { name }) : t('settings.imBot.replyTarget.cindy')}
+                className={cn(SELECT_WIDTHS.sm, 'min-w-0 max-w-full shrink-0 justify-between gap-2 px-3 font-normal [-webkit-app-region:no-drag]')}
+              >
+                {target.companion ? <BotAvatar bot={target.companion} size="xs" /> : null}
+                <span className="min-w-0 flex-1 truncate text-left">
+                  {target.companionBotId ? t('settings.imBot.replyTarget.summary', { name }) : t('settings.imBot.replyTarget.cindy')}
+                </span>
+                <ChevronDown size={14} className="shrink-0" aria-hidden="true" />
+              </Button>
+            </SelectParts.Trigger>
+            <SelectParts.Portal>
+              <SelectParts.Content
+                side="bottom"
+                align="end"
+                className="flex flex-col border border-[var(--border-default)] bg-[var(--surface-elevated)] text-13 text-[var(--text-primary)] shadow-[shadow:var(--shadow-menu)] [-webkit-app-region:no-drag]"
+              >
+                <SelectParts.Viewport className="max-h-[30rem] min-w-0">
+                  <SelectParts.Item value={TASK_VALUE} className={ITEM_CLASS}>
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <SelectParts.ItemText>{t('settings.imBot.replyTarget.cindy')}</SelectParts.ItemText>
+                      <span className={ITEM_DESCRIPTION}>{t('settings.imBot.replyTarget.cindyDescription')}</span>
+                    </span>
+                    <SelectParts.ItemIndicator className="absolute right-2 flex"><Check size={14} aria-hidden="true" /></SelectParts.ItemIndicator>
+                  </SelectParts.Item>
+                  <SelectParts.Separator className="mx-2 my-1 h-px bg-[var(--border-default)]" />
+                  <SelectParts.Group>
+                    <SelectParts.Label className="px-2 pb-1 pt-1.5 text-12 font-medium text-[var(--cmd-palette-item-meta)]">
+                      {t('settings.imBot.replyTarget.group')}
+                    </SelectParts.Label>
+                    {searchable ? (
+                      <div className="sticky top-0 z-10 bg-[var(--surface-elevated)] px-1 pb-1.5 pt-0.5" data-menu-row="skip">
+                        <SearchInput
+                          surface="panel"
+                          inputRef={searchRef}
+                          value={query}
+                          onChange={setQuery}
+                          onKeyDown={onSearchKeyDown}
+                          placeholder={t('settings.imBot.replyTarget.searchPlaceholder', { count: selectable.length })}
+                          aria-label={t('settings.imBot.replyTarget.searchPlaceholder', { count: selectable.length })}
+                        />
+                      </div>
+                    ) : null}
+                    {visible.map((bot) => (
+                      <SelectParts.Item key={bot.id} value={bot.id} className={ITEM_CLASS} title={bot.name}>
+                        <BotAvatar bot={bot} size="sm" />
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="truncate"><SelectParts.ItemText>{bot.name}</SelectParts.ItemText></span>
+                          {bot.description.trim() ? <span className={cn(ITEM_DESCRIPTION, 'line-clamp-2')}>{bot.description.trim()}</span> : null}
+                        </span>
+                        <SelectParts.ItemIndicator className="absolute right-2 flex"><Check size={14} aria-hidden="true" /></SelectParts.ItemIndicator>
+                      </SelectParts.Item>
+                    ))}
+                    {searchable && visible.length === 0 ? (
+                      <div className="px-2 py-1.5 text-12 text-[var(--cmd-palette-item-meta)]" data-menu-row="skip">
+                        {t('settings.imBot.replyTarget.noMatch', { query: query.trim() })}
+                      </div>
+                    ) : null}
+                    {unavailable ? (
+                      <SelectParts.Item value={unavailable} disabled className={ITEM_CLASS}>
+                        <span className="min-w-0 flex-1 truncate"><SelectParts.ItemText>{name}</SelectParts.ItemText></span>
+                        <SelectParts.ItemIndicator className="absolute right-2 flex"><Check size={14} aria-hidden="true" /></SelectParts.ItemIndicator>
+                      </SelectParts.Item>
+                    ) : null}
+                  </SelectParts.Group>
+                  <div className="sticky bottom-0 z-10 bg-[var(--surface-elevated)]">
+                    <SelectParts.Separator className="mx-2 my-1 h-px bg-[var(--border-default)]" />
+                    <SelectParts.Item value={NEW_VALUE} className={cn(ITEM_CLASS, 'text-[var(--cmd-palette-item-meta)] data-[highlighted]:bg-sidebar-item-hover')}>
+                      <span className="flex size-7 shrink-0 items-center justify-center"><Plus size={14} aria-hidden="true" /></span>
+                      <span className="min-w-0 flex-1 truncate"><SelectParts.ItemText>{t('settings.imBot.replyTarget.newBuddy')}</SelectParts.ItemText></span>
+                    </SelectParts.Item>
+                  </div>
+                </SelectParts.Viewport>
+              </SelectParts.Content>
+            </SelectParts.Portal>
+          </SelectParts.Root>
         }
       />
       {target.companion ? (
-        // 交给伙伴后模型、权限与记忆都在伙伴设置里改: 紧跟一行直达。
         <SettingsRow
           title={t('settings.imBot.replyTarget.openCompanion', { name })}
           hint={t('settings.imBot.replyTarget.companionSettingsHint')}
           chevron
           onClick={() => navigate(`/bots/${encodeURIComponent(target.companion!.id)}?settings=1`)}
+        />
+      ) : null}
+      {creating ? (
+        <BotRosterView
+          restoreFocus={() => triggerRef.current?.focus()}
+          onClose={() => setCreating(false)}
+          onCreated={(bot) => { void target.change(bot.id); }}
         />
       ) : null}
     </>

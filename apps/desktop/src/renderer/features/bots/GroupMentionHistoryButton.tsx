@@ -22,7 +22,7 @@ export function GroupMentionHistoryButton({ groupId, onLocate }: Props) {
   const title = t('bots.groupChat.mask.catchup.title');
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverAnchor asChild><span style={WINDOW_NO_DRAG_STYLE}>
-      <ChromeIconButton aria-label={title} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <ChromeIconButton className="focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]" aria-label={title} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
         <AtSign size={15} aria-hidden />
       </ChromeIconButton>
     </span></PopoverAnchor>

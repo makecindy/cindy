@@ -19,7 +19,7 @@ const scanScript = `
       projects: [{ projectRoot, hash }], listed, registryEntries: [], managedSkillRoots: [],
       builtInSkills: [], disabledPaths: [], userDataDir: root, appDataDir: root,
     });
-    console.log(JSON.stringify({ success: true, ...result }));
+    process.stdout.write(JSON.stringify({ success: true, ...result }));
   });
 `;
 
@@ -43,12 +43,10 @@ export default {
   notCovered: 'Desktop IPC/utility-process transport, other engine discovery, account services, market requests and Skill mutations',
   stubs: {
     'src/renderer/contexts/AuthContext': `export const useAuth=()=>({dataOwnerId:'fixture',mode:'local',user:null,isAuthenticated:false});export const useOptionalAuthDeviceId=()=>null;export const useOptionalAuthUser=()=>null;export const useOptionalDataOwnerGeneration=()=>0;`,
-    'src/renderer/hooks/useCCSessions': `export const useCCSessions=()=>({sessions:window.__uiPage.ctx.data.sessions,isLoading:false});`,
+    'src/renderer/hooks/useCCSessions': `export const useCCSessions=()=>({sessions:window.__uiPage.ctx.data.sessions,isLoading:false}); export const useCCSessionsSummary=()=>({hasSessions:window.__uiPage.ctx.data.sessions.length>0,isLoading:false,error:null});`,
     'src/renderer/features/cc-agent/useRegisterCCAgentSidebar': `export const useRegisterCCAgentSidebar=()=>{};`,
     'src/renderer/features/skillhub/hooks/useMarketList': `export const MARKET_PAGE_SIZE=24;export const deriveLocalInstall=()=>undefined;export const useCategoryList=()=>({categories:[]});const noop=()=>{};export const useMarketList=()=>({items:[],loading:false,loadingMore:false,hasMore:false,resolvedScope:'market',resolvedMine:false,setSearchQuery:noop,setSortBy:noop,setCatalogScope:noop,setCategoryFilter:noop,setVisibility:noop,loadMore:noop,reload:noop});`,
     'src/renderer/features/skillhub/hooks/useMarketManagement': `export const useMarketManagement=()=>({});export const MarketManagementDialogs=()=>null;`,
-    // Lazy detail panels import chat/voice modules; recording is outside this
-    // catalogue scenario and its worklet asset requires Vite's full app loader.
     'src/renderer/voice-input/useVoiceInput': `export const useVoiceInput=()=>({});`,
   },
   cases: {
@@ -108,7 +106,6 @@ export default {
           });
           return JSON.parse(stdout);
         });
-        // Replace the bootstrap fixture with a scan of the file we'll actually edit.
         await ui.emit('skills');
         await oldDescription.waitFor();
         assert.equal(await globalSkill.count(), 0);
@@ -124,7 +121,7 @@ export default {
         await ui.capture('scanning');
 
         failure.resolve({ success: false, error: 'Synthetic scan failure' });
-        const error = page.getByRole('alert').filter({ hasText: await ui.t('skillhub.home.refreshLocalFailed') });
+        const error = page.getByRole('alert').filter({ hasText: await ui.t('skillhub.home.scanFailed') });
         await error.waitFor();
         assert.ok(await oldDescription.isVisible());
         await ui.capture('retained-on-error');
@@ -136,7 +133,7 @@ export default {
         await newDescription.waitFor();
         await error.waitFor({ state: 'detached' });
         assert.equal(await oldDescription.count(), 0);
-        assert.equal(requests, 3); // baseline scan, failed refresh, successful retry
+        assert.equal(requests, 3);
       } finally {
         await rm(root, { recursive: true, force: true });
       }

@@ -1,4 +1,3 @@
-// Test-only subprocess: loopback listeners, random credentials, no user data.
 const { randomBytes } = require('node:crypto');
 const dgram = require('node:dgram');
 const Turn = require(process.argv[2]);
@@ -13,11 +12,7 @@ probe.bind(0, '127.0.0.1', () => {
       authMech: 'long-term', credentials: { [username]: credential },
       realm: 'cindy-acceptance.invalid', debugLevel: 'OFF',
     });
-    // node-turn 0.0.6 omits integrity on CHANNEL-BIND success. Chromium keeps
-    // retrying the binding and destroys the allocation after ~40s, even while
-    // ICE consent checks succeed. Fix only the isolated test server's response.
     server.prependListener('channel_bind', (_msg, reply) => reply.addAttribute('message-integrity'));
-    // The pinned fixture's refresh handler uses these historical property names.
     server.defaultLifetime = server.defaultAllocatetLifetime;
     server.maxAllocateTimeout = server.maxAllocateLifetime;
     server.start();
@@ -25,10 +20,7 @@ probe.bind(0, '127.0.0.1', () => {
       for (const type of ['allocate', 'refresh', 'channel_bind', 'create_permission'])
         server.on(type, msg => process.send({ diagnostic: type, time: Date.now(), lifetime: msg.getAttribute('lifetime') }));
     }
-    // This pinned test dependency has no public ready event.
     for (const socket of server.network.sockets) {
-      // Its listening socket only parses STUN, despite advertising channel binding.
-      // Supply UDP ChannelData forwarding for authenticated, live bindings only.
       const stun = socket.listeners('message')[0];
       socket.removeListener('message', stun);
       socket.on('message', (data, remote) => {

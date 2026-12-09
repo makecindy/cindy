@@ -29,8 +29,6 @@ export function supportsHyprlandClipboard(): boolean {
 export function supportsLinuxClipboard(): boolean {
   return isX11Clipboard() || gnomeClipboardReady() || supportsHyprlandClipboard();
 }
-/** Remote transfers require an unlocked compositor. A local in-app copy skips
- * the probe: it is user-initiated, and older Hyprland lacks `solitaryBlockedBy`. */
 interface LockOptions {
   checkLock?: boolean;
 }
@@ -56,8 +54,6 @@ async function read(args: string[], maxBuffer: number, checkLock = true): Promis
       error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
     )
       throw new Error('CLIPBOARD_TOO_LONG');
-    // Empty selection is distinct from failed compositor access. Never propagate
-    // subprocess exceptions: they can include clipboard contents in stdout.
     if (
       error &&
       typeof error === 'object' &&
@@ -146,7 +142,6 @@ async function binary(): Promise<string> {
       await fs.access(target, constants.X_OK);
       return target;
     } catch {
-      /* Build this source. */
     }
     await exec('node', [path.join(source, 'build.mjs'), directory], {
       timeout: 60000,
@@ -163,8 +158,6 @@ async function binary(): Promise<string> {
   return building;
 }
 let writer: ChildProcessWithoutNullStreams | null = null;
-/** Like Electron's clipboard owner, an explicitly copied value survives the
- * remote lease until replacement or app exit. It never observes later copies. */
 export function stopLinuxClipboardWriter(): void {
   writer?.kill();
   writer = null;

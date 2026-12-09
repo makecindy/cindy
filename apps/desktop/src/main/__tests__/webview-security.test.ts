@@ -1,25 +1,13 @@
-/**
- * webview-security 单测 —— 模拟恶意 will-attach-webview 输入,断言 hardener 把
- * 危险开关全部锁死、partition 强制覆盖。
- *
- * 这里只测纯函数 `applyWebviewHardening` —— 不需要起 Electron app,直接构造
- * webPreferences / params 字典喂进去 + 断言。
- *
- * 攻击面覆盖:
- *   1) Renderer 端 `<webview disablewebsecurity webpreferences="nodeIntegration=1,sandbox=0,...">`
- *      → 解析后会变成 webPreferences.nodeIntegration=true / sandbox=false / params.disablewebsecurity="true"。
- *      hardener 必须把它们覆盖回安全值。
- *   2) Renderer 端写 `<webview partition="persist:something-else">` —— hardener 必须强制
- *      覆盖成 BROWSER_PARTITION,避免 guest 跑到隔离不到位的 session。
- *   3) Renderer 端写 `<webview preload="file://..."> ` —— renderer 指定的 preload 一律
- *      不信:传了 commentPreloadPath(生产路径,页面评论注入层)时强制覆写为 main
- *      的值;没传时删除该 key。两个分支都不给恶意 preload 留活路。
- *   4) Renderer 端没指定 partition —— hardener 也要补成 BROWSER_PARTITION。
- */
-
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import type { BrowserWindow, Session, WebContents } from 'electron';
+import {
+  GUEST_SCROLL_LIFECYCLE_CHANNEL,
+  RSB_POPUP_SWIPE_ENABLE_CHANNEL,
+} from '../../shared/navigationGestures';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const nativeSurfaceMocks = vi.hoisted(() => ({
@@ -27,7 +15,6 @@ const nativeSurfaceMocks = vi.hoisted(() => ({
   attribute: vi.fn(),
 }));
 
-// Native capture's focus/frame/lifecycle contract has its own injected tests.
 vi.mock('../nativeTrackpad', () => ({ installNativeTrackpad: vi.fn() }));
 
 vi.mock('../rsb-browser-bridge/native-popup-surfaces', () => ({
@@ -40,10 +27,17 @@ import {
   LOGIN_CAPTCHA_CANCEL_HASH,
   LOGIN_CAPTCHA_PARTITION,
 } from '../../shared/webviewPartition';
-import { getEffectiveAppShortcuts, type AppShortcutId } from '../../shared/appShortcuts';
+import { getEffectiveAppShortcuts } from '../../shared/appShortcuts';
 import { CURRENT_APP_ID } from '../../shared/brandRegion';
 import * as appSessionState from '../appSessionState';
+import * as appShortcuts from '../app-shortcuts/index';
+import { AppShortcutStore } from '../app-shortcuts/AppShortcutStore';
+import { voiceInputDataStore } from '../voice-input/VoiceInputDataStore';
 import { resolveGhostMediaHandoverTarget } from '../cindy-brain/ghostMediaHandoverTargetTracker';
+import {
+  appendGhostPanelSlotToken,
+  GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM,
+} from '../../shared/pluginIdentity';
 import {
   BLANK_POPUP_WINDOW_WEB_PREFERENCES,
   DEFERRED_POPUP_ROUTE_TIMEOUT_MS,
@@ -52,10 +46,12 @@ import {
   setRsbPopupHostResolver,
   setRsbPopupOpenerReportSubscriber,
   RSB_BROWSER_POPUP_CHANNEL,
+  RSB_BROWSER_COMMAND_CHANNEL,
   applyGhostWebviewHardening,
   applyLoginCaptchaWebviewHardening,
   applyWebviewHardening,
   authorizeGhostWebviewAttach,
+  extractGhostPanelSlotAttachMeta,
   hardenLoginCaptchaSession,
   installGhostGuestNavigationHandlers,
   installGhostMediaHandoverSource,
@@ -70,8 +66,6 @@ import {
   setRsbPopupOpenerResolver,
 } from '../webview-security';
 
-// Unit: login return/reload sent YouTube's own URL as Referer and the real
-// embedded player returned 152-4. Exercise the request callback, not source text.
 it('retains app identity on player return without replacing website embed origins', () => {
   const onBeforeSendHeaders = vi.fn();
   const browserSession = { webRequest: { onBeforeSendHeaders } } as unknown as Session;
@@ -98,7 +92,7 @@ describe('applyWebviewHardening', () => {
       nodeIntegrationInWorker: true,
       contextIsolation: false,
       sandbox: false,
-      webviewTag: true, // 嵌套 webview
+      webviewTag: true,
       webSecurity: false,
       allowRunningInsecureContent: true,
       plugins: true,
@@ -110,7 +104,6 @@ describe('applyWebviewHardening', () => {
 
     applyWebviewHardening(webPreferences, params);
 
-    // Codex tY 安全锁字段
     expect(webPreferences.sandbox).toBe(true);
     expect(webPreferences.devTools).toBe(true);
     expect(webPreferences.nodeIntegration).toBe(false);
@@ -123,7 +116,6 @@ describe('applyWebviewHardening', () => {
     expect(webPreferences.plugins).toBe(false);
     expect(webPreferences.disableDialogs).toBe(false);
     expect(webPreferences.disablePopups).toBe(false);
-    // 比 tY 多一步 preload 删除(未传 commentPreloadPath 的回落分支)
     expect('preload' in webPreferences).toBe(false);
   });
 
@@ -151,8 +143,6 @@ describe('applyWebviewHardening', () => {
     expect(webPreferences.preload).toBe('/app/.vite/build/browserCommentPreload.js');
   });
 
-  // Unit: Chromium selects the actual cookie store from WebPreferences, not
-  // only tag params. The old video partition must not survive browser routing.
   it('forces the actual guest cookie store to the browser partition', () => {
     const webPreferences: Record<string, unknown> = { partition: 'cindy-video-embed' };
     const params: Record<string, string> = {
@@ -179,19 +169,14 @@ describe('applyWebviewHardening', () => {
     const params: Record<string, string> = {
       src: 'https://example.com',
       disablewebsecurity: 'true',
-      // 关键攻击向量:`<webview webpreferences="nodeIntegration=1,sandbox=0">`
-      // 字符串 override,绕过 host 锁定。Codex 显式 delete。
       webpreferences: 'nodeIntegration=1,sandbox=0',
     };
 
     applyWebviewHardening(webPreferences, params);
 
     expect('disablewebsecurity' in params).toBe(false);
-    // Keep popup requests observable by setWindowOpenHandler; the handler still
-    // denies native windows and routes the URL into a new RSB tab.
     expect(params.allowpopups).toBe('true');
     expect('webpreferences' in params).toBe(false);
-    // 不相关的 attribute (src) 保留
     expect(params.src).toBe('https://example.com');
   });
 
@@ -217,10 +202,6 @@ describe('applyWebviewHardening', () => {
 
 describe('BLANK_POPUP_WINDOW_WEB_PREFERENCES(popup WebContents 安全集)', () => {
   it('覆盖仓库 BrowserWindow 安全契约的全部显式字段', () => {
-    // docs/dev-rules/electron-security-and-process-boundaries.md 第 3 节:新增
-    // popup WebContents 必须显式配置的清单。少一个字段就是比主窗宽松的例外。
-    // enableBlinkFeatures 的契约是"不设置",
-    // 一并断言不存在。
     expect(BLANK_POPUP_WINDOW_WEB_PREFERENCES).toMatchObject({
       sandbox: true,
       nodeIntegration: false,
@@ -269,6 +250,151 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
   }
 
   it.each([
+    ['darwin', true],
+    ['win32', false],
+  ] as const)('forwards the existing terminal override instead of the palette default on %s', (platform, meta) => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-shortcuts-'));
+    const filePath = join(directory, 'app-shortcuts.v1.json');
+    const store = new AppShortcutStore({ platform, getFilePath: () => filePath });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    try {
+      writeFileSync(filePath, JSON.stringify({
+        version: 1,
+        overrides: {
+          'open-terminal': { code: 'KeyK', meta, ctrl: !meta, alt: false, shift: false },
+        },
+      }));
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+      const event = { preventDefault: vi.fn() };
+
+      guest.emit('before-input-event', event, {
+        type: 'keyDown', code: 'KeyK', meta, control: !meta, alt: false, shift: false,
+      });
+
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'app-shortcut', shortcutId: 'open-terminal',
+      });
+      expect(guest.send).toHaveBeenCalledExactlyOnceWith(GUEST_SCROLL_LIFECYCLE_CHANNEL, {
+        type: 'interrupt',
+      });
+    } finally {
+      storeSpy.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('interrupts guest swipe navigation when before-input-event forwards Alt+ArrowLeft back shortcut', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-back-shortcut-'));
+    const store = new AppShortcutStore({ platform: 'darwin', getFilePath: () => join(directory, 'keys.json') });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    const recording = vi.spyOn(appShortcuts, 'isAppShortcutRecordingActive').mockReturnValue(false);
+    try {
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+
+      const nonShortcutEvent = { preventDefault: vi.fn() };
+      guest.emit('before-input-event', nonShortcutEvent, {
+        type: 'keyDown', key: 'a', code: 'KeyA', meta: false, control: false, alt: false, shift: false,
+      });
+      expect(nonShortcutEvent.preventDefault).not.toHaveBeenCalled();
+      expect(guest.send).not.toHaveBeenCalled();
+
+      const backEvent = { preventDefault: vi.fn() };
+      guest.emit('before-input-event', backEvent, {
+        type: 'keyDown', key: 'ArrowLeft', code: 'ArrowLeft', meta: false, control: false, alt: true, shift: false,
+      });
+
+      expect(backEvent.preventDefault).toHaveBeenCalledOnce();
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'go-back',
+      });
+      expect(guest.send).toHaveBeenCalledExactlyOnceWith(GUEST_SCROLL_LIFECYCLE_CHANNEL, {
+        type: 'interrupt',
+      });
+    } finally {
+      recording.mockRestore();
+      storeSpy.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('forwards only currently bound Buddy keys from a Windows guest outside recording', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-buddy-'));
+    const store = new AppShortcutStore({ platform: 'win32', getFilePath: () => join(directory, 'keys.json') });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    const recording = vi.spyOn(appShortcuts, 'isAppShortcutRecordingActive').mockReturnValue(false);
+    try {
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+      const emit = (code: string) => {
+        const event = { preventDefault: vi.fn() };
+        guest.emit('before-input-event', event, {
+          type: 'rawKeyDown', code, meta: false, control: true, alt: true, shift: false,
+        });
+        return event.preventDefault.mock.calls.length;
+      };
+      const buddy = 'open-companion:synthetic';
+      expect(store.setOverride(buddy, { code: 'KeyJ', meta: false, ctrl: true, alt: true, shift: false })).toBeNull();
+      expect(emit('KeyL')).toBe(0);
+      recording.mockReturnValue(true);
+      expect(emit('KeyJ')).toBe(0);
+      recording.mockReturnValue(false);
+      expect(emit('KeyJ')).toBe(1);
+      store.clearOverride(buddy);
+      expect(emit('KeyJ')).toBe(0);
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'app-shortcut', shortcutId: buddy,
+      });
+    } finally {
+      storeSpy.mockRestore();
+      recording.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a dictation key with voice input and restores the palette after clearing it', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'cindy-guest-shortcuts-'));
+    const store = new AppShortcutStore({
+      platform: 'darwin',
+      getFilePath: () => join(directory, 'app-shortcuts.v1.json'),
+    });
+    const storeSpy = vi.spyOn(appShortcuts, 'getAppShortcutStore').mockReturnValue(store);
+    const voiceSpy = vi.spyOn(voiceInputDataStore, 'getLoadedShortcut').mockReturnValue({
+      code: 'KeyK', key: 'k',
+      modifiers: { meta: true, ctrl: false, alt: false, shift: false, fn: false },
+    });
+    try {
+      const host = makeContents(1);
+      const guest = makeContents(42);
+      installBrowserGuestHandlers(host as never, guest as never);
+      const event = { preventDefault: vi.fn() };
+      const input = {
+        type: 'keyDown', code: 'KeyK', meta: true, control: false, alt: false, shift: false,
+      };
+
+      guest.emit('before-input-event', event, input);
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      expect(host.send).not.toHaveBeenCalled();
+
+      voiceSpy.mockReturnValue(null);
+      guest.emit('before-input-event', event, input);
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+      expect(host.send).toHaveBeenCalledExactlyOnceWith(RSB_BROWSER_COMMAND_CHANNEL, {
+        command: 'app-shortcut', shortcutId: 'command-palette',
+      });
+    } finally {
+      voiceSpy.mockRestore();
+      storeSpy.mockRestore();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
     ['direct URL', 'https://accounts.example.com/oauth'],
     ['about:blank', 'about:blank'],
   ])('adopts Electron pre-created WebContents for %s', (_label, url) => {
@@ -296,8 +422,10 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
 
     const returned = response.createWindow({ webContents: popup as never });
     expect(returned).toBe(popup);
+    popup.emit('dom-ready');
+    expect(popup.send).toHaveBeenCalledWith(RSB_POPUP_SWIPE_ENABLE_CHANNEL);
+    expect(opener.send).not.toHaveBeenCalledWith(RSB_POPUP_SWIPE_ENABLE_CHANNEL);
     expect(nativeSurfaceMocks.create).toHaveBeenCalledWith(host, popup);
-    // Nested popup handler is installed on the adopted child too.
     expect(popup.setWindowOpenHandler).toHaveBeenCalledOnce();
     expect(host.send).toHaveBeenCalledWith(RSB_BROWSER_POPUP_CHANNEL, {
       url,
@@ -307,12 +435,6 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
     expect(popup.close).not.toHaveBeenCalled();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：installBrowserGuestHandlers 的 createWindow 回调；即使 Electron 没给 child WebContents，目标链接仍作为 RSB 标签投递、回调不抛错且 opener 保持打开。
-  // - Bug／规则依据：#7910；Electron 从链接触发的新窗口路径允许 createWindow 收到缺省 guest。
-  // - 现有覆盖缺口：已有测试只传入 Electron 预创建的 popup WebContents。
-  // - 最小失败输入：HTTP(S) window-open 回调后调用 createWindow({})。
-  // - tier：unit；通过生产回调和内存 WebContents fake 观察 host IPC。
   it('routes to a tab when Electron calls createWindow without popup WebContents', () => {
     const host = makeContents(1);
     const opener = makeContents(42);
@@ -336,12 +458,6 @@ describe('installBrowserGuestHandlers(main-owned popup)', () => {
     });
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果：验证同一 createWindow 回调对 about:blank 不抛异常、不创建 native surface，也不向 renderer 投递空白标签。
-  // - Bug／规则依据：#7910；缺少 Electron child WebContents 时，主进程不能因允许的初始空白页退出。
-  // - 现有覆盖缺口：HTTP(S) 缺省 guest 已覆盖；about:blank 分支仍需验证不会被误路由。
-  // - 最小失败输入：about:blank window-open 回调后调用 createWindow({})。
-  // - tier：unit；通过生产回调与内存 WebContents fake 观察 host IPC 和 native surface。
   it('does not route about:blank when Electron omits popup WebContents', () => {
     const host = makeContents(1);
     const opener = makeContents(42);
@@ -399,7 +515,6 @@ describe('applyGhostWebviewHardening(意识面板 webview)', () => {
     expect(webPreferences.webviewTag).toBe(false);
     expect(webPreferences.plugins).toBe(false);
     expect('preload' in webPreferences).toBe(false);
-    // 与浏览器路径的两点差异:分区保留、popup 掐死
     expect(params.partition).toBe('cindy-ghost-owner:cloud:0123456789abcdefabcd:art');
     expect('allowpopups' in params).toBe(false);
     expect('disablewebsecurity' in params).toBe(false);
@@ -407,8 +522,6 @@ describe('applyGhostWebviewHardening(意识面板 webview)', () => {
   });
 
   it('把 Renderer claim 覆盖为 Main 核准的 owner partition', () => {
-    // Electron 在 will-attach-webview 前会把 renderer claim 复制到这里，真实
-    // guest 创建时使用的是 webPreferences.partition，而不是后续的 params。
     const webPreferences: Record<string, unknown> = {
       nodeIntegration: true,
       partition: 'cindy-ghost-same-ghost',
@@ -487,6 +600,36 @@ describe('applyGhostWebviewHardening(意识面板 webview)', () => {
       }) as never),
     ).toBeNull();
     expect(params.partition).toBe('cindy-ghost-same-ghost');
+  });
+
+  it('extracts and strips the internal lease token from ghost params.src while leaving exempt views untokened', () => {
+    const leasedParams: Record<string, string> = {
+      src: appendGhostPanelSlotToken('cindy-ghost://mivo/panel.html?session=s-1', 'gp-42'),
+    };
+    expect(extractGhostPanelSlotAttachMeta(leasedParams)).toEqual({
+      scope: 'task:s-1',
+      slotToken: 'gp-42',
+    });
+    expect(leasedParams.src).toBe('cindy-ghost://mivo/panel.html?session=s-1');
+    expect(leasedParams.src).not.toContain(GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM);
+
+    const exemptParams: Record<string, string> = {
+      src: 'cindy-ghost://mivo/panel.html',
+    };
+    expect(extractGhostPanelSlotAttachMeta(exemptParams)).toEqual({
+      scope: 'view:panel.html',
+      slotToken: undefined,
+    });
+    expect(exemptParams.src).toBe('cindy-ghost://mivo/panel.html');
+
+    const emptyTokenParams: Record<string, string> = {
+      src: `cindy-ghost://mivo/panel.html?${GHOST_PANEL_SLOT_TOKEN_QUERY_PARAM}=`,
+    };
+    expect(extractGhostPanelSlotAttachMeta(emptyTokenParams)).toEqual({
+      scope: 'view:panel.html',
+      slotToken: undefined,
+    });
+    expect(emptyTokenParams.src).toBe('cindy-ghost://mivo/panel.html');
   });
 });
 
@@ -582,7 +725,6 @@ describe('isAllowedLoginCaptchaUrl(captcha 附加/导航白名单)', () => {
     expect(
       isAllowedLoginCaptchaUrl('https://auth.example.com/captcha/turnstile?theme=dark&lang=ja'),
     ).toBe(true);
-    // 路径不精确、origin 不命中、协议降级一律拒
     expect(isAllowedLoginCaptchaUrl('https://auth.example.com/captcha/other')).toBe(false);
     expect(isAllowedLoginCaptchaUrl('https://auth.example.com/')).toBe(false);
     expect(isAllowedLoginCaptchaUrl('https://evil.example.com/captcha/turnstile')).toBe(false);
@@ -599,7 +741,6 @@ describe('isAllowedLoginCaptchaUrl(captcha 附加/导航白名单)', () => {
     ]);
     expect(isAllowedLoginCaptchaUrl('http://localhost:3344/captcha/turnstile')).toBe(true);
     expect(isAllowedLoginCaptchaUrl('http://127.0.0.1:3344/captcha/turnstile')).toBe(true);
-    // 即便 resolver 误列了非 loopback 的 http origin,协议闸仍拒
     expect(isAllowedLoginCaptchaUrl('http://auth.internal:3344/captcha/turnstile')).toBe(false);
   });
 
@@ -980,9 +1121,6 @@ describe('installDeferredPopupRouter', () => {
   });
 
   it('carries opener attribution through to the routed payload when resolvable', async () => {
-    // popup 归属修复:payload 带 openerTabId / openerSessionId 时,renderer 端
-    // 才能把 popup tab 落进发起方 session 的 bucket,而不是用户正在看的 session。
-    // 归属反查现在在 popup 创建时就发起(异步),所以断言要等 promise 落定。
     const { childContents, hostContents, popupWindow } = makePopupHarness();
     setRsbPopupOpenerResolver((id) =>
       id === 42 ? { tabId: 'tab-1', sessionId: 'session-a' } : null,
@@ -1007,8 +1145,6 @@ describe('installDeferredPopupRouter', () => {
   });
 
   it('retains opener attribution even if opener tab is released before real URL arrives', async () => {
-    // Greptile 指出的竞态:about:blank 中转期间 opener tab 被关闭,registry release
-    // 后反查落空,popup 会落进当前活跃会话。修复后在 popup 创建时就捕获归属。
     const { childContents, hostContents, popupWindow } = makePopupHarness();
     let registered: { tabId: string; sessionId: string } | null = {
       tabId: 'tab-1',
@@ -1023,7 +1159,6 @@ describe('installDeferredPopupRouter', () => {
       42,
     );
 
-    // opener tab 在 about:blank → 真实 URL 之间被关闭 / registry release
     registered = null;
 
     childContents.emit('will-navigate', {}, 'https://accounts.example.com/oauth');
@@ -1038,9 +1173,6 @@ describe('installDeferredPopupRouter', () => {
   });
 
   it('defers routing until the opener lands in the registry', async () => {
-    // guest 页面 head 里的同步脚本能在 renderer 的 did-attach report 落库前就
-    // window.open() —— 同步反查必然落空。此时必须等 registry 收到记录再路由,
-    // 否则 popup 会落进"用户正在看的 session"。
     const { childContents, hostContents, popupWindow } = makePopupHarness();
     let registered: { tabId: string; sessionId: string } | null = null;
     setRsbPopupOpenerResolver((id) => (id === 42 ? registered : null));
@@ -1053,11 +1185,9 @@ describe('installDeferredPopupRouter', () => {
     );
 
     childContents.emit('will-navigate', {}, 'https://accounts.example.com/oauth');
-    // 反查还落空 —— 中转窗口已收掉,但 popup 尚未路由给 renderer。
     expect(hostContents.send).not.toHaveBeenCalled();
     expect(popupWindow.close).toHaveBeenCalledTimes(1);
 
-    // report 到达 main(registry 有记录了)→ 等待循环下一轮命中。
     registered = { tabId: 'tab-1', sessionId: 'session-a' };
     await vi.waitFor(() => expect(hostContents.send).toHaveBeenCalledTimes(1));
     expect(hostContents.send).toHaveBeenCalledWith(RSB_BROWSER_POPUP_CHANNEL, {
@@ -1069,8 +1199,6 @@ describe('installDeferredPopupRouter', () => {
   });
 
   it('event-driven wait: report 落地的瞬间完成反查路由,不赌固定窗口', async () => {
-    // 事件驱动档(生产路径):bootstrap 注入 report 订阅钩子后,归属等待不再是
-    // 25ms 轮询 + 1s 硬超时 —— report 到达即命中,晚于 1s 的 report 也不丢归属。
     const { childContents, hostContents, popupWindow } = makePopupHarness();
     let registered: { tabId: string; sessionId: string } | null = null;
     const reportListeners = new Set<(id: number) => void>();
@@ -1089,11 +1217,9 @@ describe('installDeferredPopupRouter', () => {
     childContents.emit('will-navigate', {}, 'https://accounts.example.com/oauth');
     expect(hostContents.send).not.toHaveBeenCalled();
 
-    // 无关 guest 的 report 不触发路由。
     for (const l of [...reportListeners]) l(99);
     expect(hostContents.send).not.toHaveBeenCalled();
 
-    // 目标 guest 的 report 落地(可以远晚于旧的 1s 轮询窗口)→ 立即带归属路由。
     registered = { tabId: 'tab-1', sessionId: 'session-a' };
     for (const l of [...reportListeners]) l(42);
     await vi.waitFor(() => expect(hostContents.send).toHaveBeenCalledTimes(1));
@@ -1103,14 +1229,10 @@ describe('installDeferredPopupRouter', () => {
       openerTabId: 'tab-1',
       openerSessionId: 'session-a',
     });
-    // 路由完成后订阅已退订,不泄漏 listener。
     expect(reportListeners.size).toBe(0);
   });
 
   it('延迟路由发送时按当前宿主形态动态解析 host,不发给捕获时的旧 renderer', async () => {
-    // 归属等待期间用户 detach 侧边栏 / 切视图:捕获的 hostContents 的 Shell 已
-    // 退订(fanOut 不缓冲),发过去就是丢 popup。发送时刻经 host resolver 取当前
-    // renderer(与 tab-op bridge 同源),消息落到活着的订阅者。
     const { childContents, hostContents, popupWindow } = makePopupHarness();
     let registered: { tabId: string; sessionId: string } | null = null;
     const reportListeners = new Set<(id: number) => void>();
@@ -1119,7 +1241,6 @@ describe('installDeferredPopupRouter', () => {
       reportListeners.add(listener);
       return () => reportListeners.delete(listener);
     });
-    // 等待期间宿主形态切换:resolver 现在解析到"新窗口"的 webContents。
     const newHost = {
       isDestroyed: vi.fn(() => false),
       send: vi.fn(),
@@ -1144,17 +1265,9 @@ describe('installDeferredPopupRouter', () => {
       openerTabId: 'tab-1',
       openerSessionId: 'session-a',
     });
-    // 旧 host 不再收到 —— 它的 Shell 已退订,发它就是丢消息。
     expect(hostContents.send).not.toHaveBeenCalled();
   });
 
-  // 测试价值
-  // - 生产入口与可观察结果:installDeferredPopupRouter 经 host resolver 发送 popup;可观察的是 resolver
-  //   收到捕获时的 hostContents,并可据此让「弹出到独立窗口的页签」的 popup 留在那扇窗口 renderer。
-  // - Bug / 规则依据:review「弹出的浏览器页签的 window.open 被改投整栏侧栏,popup 页签无法显示、
-  //   原生 popup surface owner 校验失败」。
-  // - 现有覆盖缺口:现有用例的 resolver 不看捕获的 host。
-  // - 最小失败输入:resolver 对捕获的页签窗口 host 返回其自身,对其它 host 返回侧栏宿主。
   it('把捕获的 hostContents 交给 host resolver,页签窗口的 popup 留在原 renderer', () => {
     const { childContents, hostContents, popupWindow } = makePopupHarness();
     const sidebarHost = {
@@ -1215,7 +1328,6 @@ describe('installDeferredPopupRouter', () => {
     );
     childContents.emit('will-navigate', {}, 'https://accounts.example.com/oauth');
 
-    // 不产生 unhandled rejection,超时兜底后照常无归属路由。
     await vi.advanceTimersByTimeAsync(POPUP_OPENER_EVENT_WAIT_TIMEOUT_MS + 50);
     expect(hostContents.send).toHaveBeenCalledWith(RSB_BROWSER_POPUP_CHANNEL, {
       url: 'https://accounts.example.com/oauth',
@@ -1246,8 +1358,6 @@ describe('installDeferredPopupRouter', () => {
   });
 
   it('routes without attribution once the opener wait times out', async () => {
-    // 永久落空(guest 不属于任何已上报的 RSB tab)时不能把 popup 一直扣着 ——
-    // 有界等待到点后照常路由,只是没有 opener 字段(回落到旧行为)。
     vi.useFakeTimers();
     const { childContents, hostContents, popupWindow } = makePopupHarness();
     setRsbPopupOpenerResolver(() => null);
@@ -1271,7 +1381,6 @@ describe('installDeferredPopupRouter', () => {
   });
 
   it('routes synchronously when no opener resolver is installed', () => {
-    // 启动早期 / 无 RSB bridge 的环境:没有可等的东西,等待只会白白延迟 popup。
     vi.useFakeTimers();
     const { childContents, hostContents, popupWindow } = makePopupHarness();
 
@@ -1292,12 +1401,7 @@ describe('installDeferredPopupRouter', () => {
 });
 
 describe('resolveGuestShortcutAction', () => {
-  // 用 registry 的真实平台默认组合驱动断言 —— 保证「按键 → 动作」映射与
-  // app-shortcuts 单一事实来源不漂移。
-  const combosFor = (platform: string) => {
-    const effective = getEffectiveAppShortcuts({}, platform);
-    return (id: AppShortcutId) => effective.get(id) ?? [];
-  };
+  const combosFor = (platform: string) => getEffectiveAppShortcuts({}, platform);
   const key = (
     code: string,
     mods: Partial<{ meta: boolean; control: boolean; alt: boolean; shift: boolean }> = {},
@@ -1408,8 +1512,6 @@ describe('resolveGuestShortcutAction', () => {
   });
 
   it('close-tab wins over a stale browser-action override colliding on Ctrl+W', () => {
-    // 存量用户可能在 close-tab-or-window 引入之前就把浏览器动作 override 到
-    // Ctrl+W(load 归一化不清洗历史冲突)。撞键时保留键的关 tab 语义必须胜出。
     const effective = getEffectiveAppShortcuts(
       {
         'browser-reload': {
@@ -1425,9 +1527,33 @@ describe('resolveGuestShortcutAction', () => {
     expect(
       resolveGuestShortcutAction(
         key('KeyW', { control: true }),
-        (id) => effective.get(id) ?? [],
+        effective,
       ),
     ).toEqual({ kind: 'command', command: 'close-tab' });
+  });
+
+  it('forwards high-frequency app shortcuts from guest webview while keeping browser/close-tab priority', () => {
+    const macCombos = combosFor('darwin');
+    expect(resolveGuestShortcutAction(key('KeyK', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'command-palette',
+    });
+    expect(resolveGuestShortcutAction(key('KeyE', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'archive-or-complete-task',
+    });
+    expect(resolveGuestShortcutAction(key('Slash', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'shortcut-cheatsheet',
+    });
+    expect(resolveGuestShortcutAction(key('KeyB', { meta: true, shift: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'toggle-right-sidebar',
+    });
+    expect(resolveGuestShortcutAction(key('KeyW', { meta: true }), macCombos)).toEqual({
+      kind: 'command',
+      command: 'close-tab',
+    });
   });
 
   it('returns null for unrelated keys or wrong modifier state', () => {

@@ -13,9 +13,6 @@ vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { reconcileHostConnecti
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { forceRefreshAll: vi.fn(async () => {}) } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
-// Unit: mount the production subscription component, not just its banner.
-// Existing transport/store tests do not catch a missing renderer subscription.
-// No timers, network, accounts or model calls; scenario UI covers actual text.
 let notify: (state: HostConnectionState) => void;
 beforeEach(() => {
   vi.clearAllMocks();

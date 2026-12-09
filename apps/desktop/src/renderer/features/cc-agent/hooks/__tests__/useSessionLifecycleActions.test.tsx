@@ -2,6 +2,8 @@
 
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
+import { clearSessionScroll, readSessionScroll, saveSessionScroll, sessionScrollKey } from '@/lib/sessionScrollStore';
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -19,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   purgeSession: vi.fn(),
   releaseRemoteArchivedTombstone: vi.fn(),
   beginPendingStatus: vi.fn(),
+  applyRemotePatch: vi.fn(),
   completePendingStatus: vi.fn(),
   rollbackPendingStatus: vi.fn(),
   isPendingStatusCurrent: vi.fn(),
@@ -64,6 +67,7 @@ vi.mock('@/lib/makerChatStore', () => ({
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   remoteProjectsStore: {
     beginPendingStatus: mocks.beginPendingStatus,
+    applyPatch: mocks.applyRemotePatch,
     completePendingStatus: mocks.completePendingStatus,
     rollbackPendingStatus: mocks.rollbackPendingStatus,
     isPendingStatusCurrent: mocks.isPendingStatusCurrent,
@@ -156,11 +160,6 @@ beforeEach(() => {
 });
 
 describe('unsent composer draft across archive / restore / delete', () => {
-  // Regression: archive used to call discardDraft like delete, so archive →
-  // restore silently lost the unsent text and deleted the staged attachment
-  // copy, although archive is reversible and asks nothing about the draft.
-  // Real composerDraftStore; unit tier. Failing input before the fix: one
-  // saved draft with a staged `.bin` attachment, then archive.
   const stagedPath = 'C:/cache/chat-attachments/report.bin';
   const saveUnsentDraft = () =>
     saveDraft('session-1', {
@@ -197,9 +196,6 @@ describe('unsent composer draft across archive / restore / delete', () => {
 });
 
 describe('archive uses current state after asynchronous checks', () => {
-  // Regression: remote preflight used to block the optimistic row update.
-  // Unit: a deferred preflight must hide the row before any write/navigation,
-  // then cancellation/failure restores it; a newer intent prevents a late write.
   it.each(['confirm', 'discard', 'cancel', 'fail', 'superseded', 'running'] as const)(
     'updates the remote list during preflight and handles %s', async (outcome) => {
       mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'device-1' });
@@ -319,6 +315,88 @@ describe('archive uses current state after asynchronous checks', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
+  it('archives and restores on the explicit row device when the ID lookup points elsewhere', async () => {
+    mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'other' });
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    const target = { kind: 'device-link', deviceId: 'selected' } as const;
+    await act(async () => {
+      await result.current.runSessionAction('session-1', 'archive', { activeSessionId: null, statusWriteTarget: target });
+      await result.current.unarchiveSession('session-1', target);
+    });
+    expect(mocks.setStatus).toHaveBeenNthCalledWith(1, 'session-1', 'archived', target);
+    expect(mocks.setStatus).toHaveBeenNthCalledWith(2, 'session-1', 'active', target);
+    expect(mocks.beginPendingStatus).toHaveBeenNthCalledWith(1, 'selected', 'session-1', 'archived');
+    expect(mocks.beginPendingStatus).toHaveBeenNthCalledWith(2, 'selected', 'session-1', 'active');
+    expect(mocks.closeSessionQuery).toHaveBeenCalledWith('session-1', 'selected', { onlyIfIdle: true });
+    expect(mocks.purgeSession).not.toHaveBeenCalled();
+  });
+
+  it('closes archived sessions only after setStatus resolves and with onlyIfIdle', async () => {
+    let resolveStatus!: (value: unknown) => void;
+    mocks.setStatus.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveStatus = resolve;
+    }));
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = result.current.runSessionAction('session-1', 'archive', { activeSessionId: null });
+    });
+    expect(mocks.setStatus).toHaveBeenCalledWith('session-1', 'archived', expect.anything());
+    expect(mocks.closeSessionQuery).not.toHaveBeenCalled();
+    await act(async () => {
+      resolveStatus({ id: 'session-1', status: 'archived', pinnedAt: null });
+      await pending;
+    });
+    expect(mocks.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('session-1', undefined, { onlyIfIdle: true });
+  });
+
+  it('does not close the session runtime when archive status write is rejected', async () => {
+    mocks.setStatus.mockRejectedValueOnce(new Error('TASK_RUNNING'));
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    await act(async () => {
+      await result.current.runSessionAction('session-1', 'archive', { activeSessionId: null });
+    });
+    expect(mocks.closeSessionQuery).not.toHaveBeenCalled();
+    expect(mocks.rollbackStatusTransition).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.archiveFailed');
+  });
+
+  it('warns with archiveBlocked.running when the host refuses archive due to active background work', async () => {
+    mocks.setStatus.mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'local-db:sessions:patch-meta': Error: [PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`),
+    );
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    await act(async () => {
+      await result.current.runSessionAction('session-1', 'archive', { activeSessionId: null });
+    });
+    expect(mocks.closeSessionQuery).not.toHaveBeenCalled();
+    expect(mocks.rollbackStatusTransition).toHaveBeenCalledTimes(1);
+    expect(mocks.toastWarning).toHaveBeenCalledWith('ccAgent.sidebar.archiveBlocked.running');
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it.each(['archive', 'delete'] as const)('only clears the selected device bookmark on remote %s', async (action) => {
+    const sessionId = `session-device-scroll-${action}`;
+    const target = { kind: 'device-link', deviceId: 'selected' } as const;
+    const selected = sessionScrollKey(sessionId, target.deviceId);
+    const other = sessionScrollKey(sessionId, 'other');
+    const bookmark = { windowAnchorKey: null, viewportTopKey: 'history', offset: 40, isNearBottom: false };
+    for (const key of [sessionId, selected, other]) saveSessionScroll(key, bookmark);
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    try {
+      await act(async () => {
+        expect(await result.current.runSessionAction(sessionId, action, {
+          activeSessionId: null, statusWriteTarget: target,
+        })).toBe(true);
+      });
+      expect(readSessionScroll(selected)).toBeUndefined();
+      expect(readSessionScroll(sessionId)).toEqual(bookmark);
+      expect(readSessionScroll(other)).toEqual(bookmark);
+    } finally {
+      for (const key of [sessionId, selected, other]) clearSessionScroll(key);
+    }
+  });
+
   it('keeps a route changed while resolving the status write target', async () => {
     mocks.resolveStatusWriteTarget.mockImplementationOnce(async () => {
       window.history.replaceState(null, '', '#/settings');
@@ -347,8 +425,6 @@ describe('archive uses current state after asynchronous checks', () => {
 
 describe('useSessionLifecycleActions archive optimistic ordering', () => {
   it('drops the row before navigating away when the row leaves the list', async () => {
-    // active 桶:store 已把行就地移出,高亮随行消失 → 先让行消失,别把
-    // navigate 的整屏视图切换同步渲染堵在前面。
     const { result } = renderHook(() =>
       useSessionLifecycleActions({ includeArchived: 'active' }),
     );
@@ -393,8 +469,6 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
   });
 
   it('navigates first when the archived row stays visible in the all bucket', async () => {
-    // 'all' 桶:行只是重排到归档段,还在列表里 → 必须先 paint 掉 isActive 高亮,
-    // 否则会看到"归档后的行在新位置还高亮"。
     const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'all' }));
 
     await act(async () => {
@@ -597,7 +671,6 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    // 两次叠加层都已当帧切换,但恢复的写库要等归档那笔结算,被控端按操作顺序落库。
     expect(mocks.beginPendingStatus).toHaveBeenCalledWith('device-1', 'remote-session', 'active');
     expect(mocks.setStatus.mock.calls.map((call) => call[1])).toEqual(['archived']);
 
@@ -671,8 +744,6 @@ describe('useSessionLifecycleActions archive optimistic ordering', () => {
 });
 
 describe('useSessionLifecycleActions delete cache invalidation', () => {
-  // Unit: deleting the last visible task enters the real generic new-task route.
-  // Existing delete tests have no active route and cannot catch a missing default-directory marker.
   it('marks the new-task redirect as generic after deleting the last visible task', async () => {
     window.history.replaceState(null, '', '#/cc-agent/session-1');
     const { result } = renderHook(() => useSessionLifecycleActions({ includeArchived: 'active' }));
@@ -854,8 +925,6 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.unarchiveFailed');
   });
 
-  // 2026-11-27: deleting linked automations chosen in the archive dialog must run only
-  // after the archive write succeeds, pass discardWorktreeChanges through, and toast on failure.
   it('deletes confirmed linked automations only after archive write succeeds, and keeps them on archive failure', async () => {
     const schedules = [
       { id: 'sched-local', name: 'PR #1', deviceId: null, deletable: true },
@@ -863,7 +932,6 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     ];
     const { result } = renderHook(() => useSessionLifecycleActions());
 
-    // 1. Archive succeeds with discard + deleteSchedules.
     await act(async () => {
       await result.current.runSessionAction('session-1', 'archive', {
         activeSessionId: 'session-1',
@@ -882,7 +950,6 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     );
     expect(mocks.toastError).not.toHaveBeenCalled();
 
-    // 2. Archive write fails -> must NOT delete any linked automation.
     mocks.scheduleDelete.mockClear();
     mocks.deviceLinkInvoke.mockClear();
     mocks.toastError.mockClear();
@@ -902,7 +969,6 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
     expect(mocks.deviceLinkInvoke).not.toHaveBeenCalled();
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.archiveFailed');
 
-    // 3. Archive succeeds, but schedule delete fails -> surfaces partial failure toast.
     mocks.toastError.mockClear();
     mocks.scheduleDelete.mockRejectedValueOnce(new Error('scheduler busy'));
 
@@ -918,4 +984,67 @@ describe('useSessionLifecycleActions unarchive convergence', () => {
 
     expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.confirmArchive.deleteScheduleFailed');
   });
+});
+
+it('displays an unconfirmed remote deletion as a warning', async () => {
+  mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'device-1' });
+  mocks.setStatus.mockRejectedValueOnce(new Error('[REMOTE_RESULT_UNKNOWN] Task deletion could not be confirmed'));
+  const { result } = renderHook(() => useSessionLifecycleActions());
+  await act(async () => { await result.current.runSessionAction('session-1', 'delete', { activeSessionId: null }); });
+  expect(mocks.setStatus).toHaveBeenCalledOnce();
+  expect(mocks.purgeSession).not.toHaveBeenCalled();
+  expect(mocks.toastWarning).toHaveBeenCalledWith('ccAgent.sidebar.deleteUnconfirmed');
+  expect(mocks.toastError).not.toHaveBeenCalled();
+});
+
+it('applies a confirmed deletion to the original remote shard without a list read', async () => {
+  mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'device-1' });
+  mocks.setStatus.mockResolvedValueOnce({ id: 'session-1', status: 'deleted' });
+  const { result } = renderHook(() => useSessionLifecycleActions());
+  await act(async () => { await result.current.runSessionAction('session-1', 'delete', { activeSessionId: null }); });
+  expect(mocks.applyRemotePatch).toHaveBeenCalledExactlyOnceWith('device-1', 'session-1', { status: 'deleted' });
+  expect(mocks.refreshSessions).not.toHaveBeenCalled();
+  expect(mocks.toastWarning).not.toHaveBeenCalled();
+  expect(mocks.toastError).not.toHaveBeenCalled();
+});
+
+it('resets saved scroll bookmark on archive and clears it on delete', async () => {
+  const sessionId = 'session-archive-scroll-reset';
+  clearSessionScroll(sessionId);
+  saveSessionScroll(sessionId, {
+    windowAnchorKey: 'msg-early',
+    viewportTopKey: 'msg-early',
+    offset: 120,
+    isNearBottom: false,
+    readingTail: { clientId: 'msg-tail' },
+  });
+  const prevHash = window.location.hash;
+  window.location.hash = `#/cc-agent/${sessionId}`;
+  const { result } = renderHook(() => useSessionLifecycleActions());
+
+  try {
+    await act(async () => {
+      await result.current.runSessionAction(sessionId, 'archive', {
+        activeSessionId: sessionId,
+      });
+    });
+
+    const afterArchive = readSessionScroll(sessionId);
+    expect(afterArchive === undefined || afterArchive.isNearBottom === true).toBe(true);
+  } finally {
+    window.location.hash = prevHash;
+  }
+
+  saveSessionScroll(sessionId, {
+    windowAnchorKey: 'msg-early',
+    viewportTopKey: 'msg-early',
+    offset: 40,
+    isNearBottom: false,
+  });
+  await act(async () => {
+    await result.current.runSessionAction(sessionId, 'delete', {
+      activeSessionId: null,
+    });
+  });
+  expect(readSessionScroll(sessionId)).toBeUndefined();
 });

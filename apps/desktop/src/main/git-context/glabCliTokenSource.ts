@@ -6,7 +6,7 @@ import { isPrHost } from '@cindy/maker-shared';
 
 export type GlabTokenResult =
   | { ok: true; token: string }
-  | { ok: false; reason: 'glab-missing' | 'glab-not-logged-in' | 'no-token' };
+  | { ok: false; reason: 'glab-missing' | 'glab-not-logged-in' | 'no-token'; authExpired?: boolean };
 
 const GLAB_CONFIG_MAX_BYTES = 64 * 1024;
 const GLAB_MAX_CONFIG_HOSTS = 16;
@@ -30,11 +30,6 @@ export function glabConfigPaths(
   return out;
 }
 
-/**
- * Extract HTTPS hostnames declared under top-level `hosts:` in glab's config.yml.
- * Never reads tokens from YAML (modern glab uses OS keyring); callers verify live
- * login state per host via `readTokenDetailed`.
- */
 export function parseGlabConfigHosts(content: string): string[] {
   const lines = content.split(/\r?\n/);
   const hosts: string[] = [];
@@ -95,7 +90,6 @@ function readConfiguredGlabHostsDefault(): string[] {
         if (!seen.includes(host) && seen.length < GLAB_MAX_CONFIG_HOSTS) seen.push(host);
       }
     } catch {
-      // Missing or unreadable config file is normal when glab is not configured.
     }
   }
   return seen;
@@ -147,7 +141,6 @@ export function createGlabCliTokenSource(
     if (inflight.has(host)) return inflight.get(host)!;
     const gen = generation;
     const promise = new Promise<GlabTokenResult>((resolve) => {
-      // CLI overrides must not leak another host's token into this host's lookup.
       const env = Object.fromEntries(
         Object.entries(process.env).filter(
           ([key]) =>
@@ -214,7 +207,7 @@ export function createGlabCliTokenSource(
     },
     rejectToken(host: string) {
       cache.set(host.toLowerCase(), {
-        result: { ok: false, reason: 'glab-not-logged-in' },
+        result: { ok: false, reason: 'glab-not-logged-in', authExpired: true },
         rejected: true,
         until: now() + 30_000,
       });
@@ -242,7 +235,6 @@ export function createGlabCliTokenSource(
 
 export const glabCliTokenSource = createGlabCliTokenSource();
 
-/** CLI cache contains CLI results only. Resolve plugin credentials first for the active owner and exact host, then fall back to local glab. */
 export async function readGitlabStatusToken(
   host: string,
   cli: ReturnType<typeof createGlabCliTokenSource>,
@@ -254,7 +246,7 @@ export async function readGitlabStatusToken(
   const token = (await readPlugin(host))?.trim() || null;
   if (scope !== ownerScope()) return { ok: false, reason: 'no-token' };
   if (token) return { ok: true, token };
-  if (cli.isRejected(host)) return { ok: false, reason: 'glab-not-logged-in' };
+  if (cli.isRejected(host)) return { ok: false, reason: 'glab-not-logged-in', authExpired: true };
   const local = await cli.readTokenDetailed(host);
   if (scope !== ownerScope()) return { ok: false, reason: 'no-token' };
   return local;

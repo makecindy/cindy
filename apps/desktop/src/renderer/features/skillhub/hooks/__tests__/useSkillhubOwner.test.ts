@@ -135,9 +135,10 @@ describe('SkillHub data-owner bootstrap', () => {
     expect(result.current.learnSkillEnabled).toBe(false);
   });
 
-  // #13632 (unit): a successful transport can carry an incomplete scan. An empty
-  // filesystem projection plus one source failure must not replace the last good rows.
-  it('keeps the last list on a manual scan error and recovers without replaying market sync', async () => {
+  it.each([
+    { success: false, error: 'Scan timed out' },
+    { success: true, skills: [], sources: [{ kind: 'skill', scope: 'global', path: '', status: { state: 'error', message: 'Scan timed out' } }] },
+  ])('keeps the last list on a failed manual scan (IPC success: $success)', async (failure) => {
     reset();
     const { result, unmount } = renderHook(useSkillhub);
     const projects = [{ projectRoot: '/project', hash: 'project-hash' }];
@@ -156,10 +157,7 @@ describe('SkillHub data-owner bootstrap', () => {
     expect(result.current.loading).toBe(true);
     expect(result.current.skills).toEqual([previous]);
     expect(scan.mock.calls).toEqual([[{ projects }], [{ projects }]]);
-    await act(async () => failed.resolve({
-      success: true, skills: [],
-      sources: [{ kind: 'skill', scope: 'global', path: '', status: { state: 'error', message: 'Scan timed out' } }],
-    }));
+    await act(async () => failed.resolve(failure));
     expect(result.current).toMatchObject({ skills: [previous], loading: false, error: 'Scan timed out' });
 
     const updated = { ...previous, description: 'After' };
@@ -171,9 +169,6 @@ describe('SkillHub data-owner bootstrap', () => {
     reset();
   });
 
-  // #13670 (renderer integration in the unit tier; no live I/O): the scan-only
-  // case above can't catch stale registry IPC. Run the real store and both sync
-  // hooks across one rename/move while the first ownership reply is pending.
   it.each([
     { operation: 'a folder rename', root: '/home/user/.claude/skills', name: 'renamed-skill' },
     { operation: 'a move that preserves the slug', root: '/home/user/.agents/skills', name: 'published-skill' },
@@ -202,7 +197,6 @@ describe('SkillHub data-owner bootstrap', () => {
       .mockResolvedValueOnce({ success: true, skills: [original] })
       .mockResolvedValueOnce({ success: true, skills: [updated] });
 
-    // Warm the disk store before mounting the cloud consumer so its first request contains the skill.
     reset();
     setSkillhubDataOwner('publisher');
     await act(async () => bootstrapSkillhub());
@@ -226,8 +220,6 @@ describe('SkillHub data-owner bootstrap', () => {
     expect(scan).toHaveBeenCalledTimes(2);
     expect(sync).toHaveBeenCalledTimes(1);
     if (name !== original.name) {
-      // The old slug cannot identify the renamed folder. Even if it reappears at
-      // a new path, a manual refresh alone must not replay cached ownership.
       expect(reconcileMineRegistry).not.toHaveBeenCalled();
       const reappeared = localSkill('/home/user/.agents/skills', original.name);
       scan.mockResolvedValueOnce({ success: true, skills: [reappeared] });
@@ -244,7 +236,6 @@ describe('SkillHub data-owner bootstrap', () => {
         authorId: 'publisher',
       }]);
 
-      // A successful registry write still performs its existing background refresh.
       const registryEntry: StoredInstall = {
         version: '1.0.0', authorId: 'publisher', origin: 'published', folderHash: '', installedAt: 1, updatedAt: 1,
       };
@@ -255,5 +246,19 @@ describe('SkillHub data-owner bootstrap', () => {
       expect(sync).toHaveBeenCalledTimes(2);
       expect(reconcileMineRegistry).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it.each(['background', 'manual'] as const)('publishes partial results and clears their diagnostics after a healthy %s refresh', async (trigger) => {
+    reset();
+    const skill = { id: 'global', name: 'global' } as SkillhubSkill;
+    const sources = [{ kind: 'skill', scope: 'project', path: '/denied',
+      status: { state: 'error', message: 'not owned' } }];
+    scan.mockResolvedValueOnce({ success: true, skills: [skill], sources });
+    const { result } = renderHook(() => useSkillhub());
+    const scanAgain = trigger === 'manual' ? result.current.rescan : refresh;
+    await act(async () => { await scanAgain(); });
+    expect(result.current).toMatchObject({ skills: [skill], sources, error: null });
+    await act(async () => { await scanAgain(); });
+    expect(result.current.sources).toEqual([]);
   });
 });

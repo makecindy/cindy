@@ -5,9 +5,9 @@ import { useTranslation } from 'react-i18next';
 import { ClassicSwipeable, type ClassicSwipeableMethods } from '@/platform/gestureHandler';
 import { iconSize, iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { radius, spacing } from '@/theme/tokens';
-import { useWindowWidth } from '@/platform/windowDimension';
 import { usePaneEdgeInset } from './SessionPaneDivider';
 import type { SwipeRowRegistry } from './swipeRowRegistry';
+import { useTaskRowSwipeWidth } from './useTaskRowSwipeWidth';
 
 type Translation = Parameters<NonNullable<React.ComponentProps<typeof ClassicSwipeable>['renderLeftActions']>>[1];
 type ReadableTranslation = Translation & { __getValue?(): unknown };
@@ -17,8 +17,6 @@ const LEADING_WIDTH = SIZE * 2 + GAP * 3;
 const TRAILING_WIDTH = SIZE + GAP * 2;
 const TWO_ACTION_TRAILING_WIDTH = SIZE * 2 + GAP * 3;
 
-/** Android project headers share task/device-row scroll arbitration, not RNGH's
- * ReanimatedSwipeable (which does not expose a vertical failure threshold). */
 export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
   projectKey, registry, onNewTask, onOpenTasks, onSearch, onSettings, children,
 }: {
@@ -34,7 +32,7 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const trailingWidth = onSettings ? TWO_ACTION_TRAILING_WIDTH : TRAILING_WIDTH;
-  const width = useWindowWidth();
+  const { fullSwipeThreshold, onRowLayout } = useTaskRowSwipeWidth();
   const edgeInset = usePaneEdgeInset();
   const methods = useRef<ClassicSwipeableMethods | null>(null);
   const translation = useRef<ReadableTranslation | null>(null);
@@ -73,15 +71,12 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
   return <ClassicSwipeable ref={methods} testID={`home.projectSwipe.${projectKey}`}
     containerStyle={styles.surface} childrenContainerStyle={styles.surface}
     hitSlop={{ left: -spacing.xl, right: -edgeInset }} overshootLeft={false}
-    // Stretching the trailing pill animates width, which RN's native driver cannot run.
     useNativeAnimations={false}
     onSwipeableOpenStartDrag={() => registry.onRowOpen(rowKey, close)}
     onSwipeableClose={() => registry.onRowClose(rowKey)}
     onSwipeableWillOpen={direction => {
-      // Classic directions name the exposed panel, opposite RNGH3's movement.
-      // Read release position, never the maximum distance reached while dragging.
       const value = translation.current?.__getValue?.();
-      if (direction === 'right' && typeof value === 'number' && -value >= width * 0.55) run(onNewTask);
+      if (direction === 'right' && typeof value === 'number' && -value >= fullSwipeThreshold) run(onNewTask);
     }}
     renderLeftActions={(_progress, offset) => {
       translation.current = offset;
@@ -97,7 +92,7 @@ export const SwipeableProjectHeader = memo(function SwipeableProjectHeader({
         {action(offset, SquarePen, t('devices.list.projectActions.newTask'), () => run(onNewTask))}
       </View>;
     }}>
-    {children}
+    <View onLayout={onRowLayout}>{children}</View>
   </ClassicSwipeable>;
 });
 

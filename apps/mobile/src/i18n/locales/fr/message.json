@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Lire à voix haute",
+    "stopReadAloud": "Arrêter la lecture",
+    "readAloudFailed": "Impossible de lire cette réponse à voix haute",
     "title": "Appel vocal",
     "saved": "Enregistrement sauvegardé",
     "you": "Vous",
@@ -19,7 +22,138 @@
       "accepted": "Transmis à votre ami",
       "failed": "Transmission impossible. Vos paroles ont été conservées.",
       "completed": "Résultat reçu"
+    },
+    "startCall": "Démarrer un appel vocal",
+    "inCallWith": "En appel avec {{name}}",
+    "transcriptEmpty": "Parlez librement — la transcription en direct s’affichera ici.",
+    "transcriptLiveSpeaker": "Vous · Écoute…",
+    "status": {
+      "connecting": "Connexion…",
+      "microphone": "Activation du micro…",
+      "listening": "À l’écoute",
+      "thinking": "Réflexion…",
+      "preparing": "Préparation de la réponse…",
+      "speaking": "Parle",
+      "muted": "Micro coupé",
+      "paused": "Appel en pause",
+      "reconnectingShort": "Reconnexion…",
+      "error": "Appel interrompu"
+    },
+    "hint": {
+      "speakNow": "Parlez à tout moment",
+      "muted": "Micro coupé — appuyez sur le micro pour parler",
+      "tapForMore": "Parlez librement · Touchez pour l'historique et les réglages"
+    },
+    "actions": {
+      "mute": "Couper le micro",
+      "unmute": "Réactiver le micro",
+      "interrupt": "Interrompre",
+      "stopTask": "Arrêter la tâche en cours",
+      "end": "Raccrocher",
+      "reconnect": "Reconnecter",
+      "dismiss": "Fermer",
+      "showTranscript": "Afficher la transcription",
+      "hideTranscript": "Masquer la transcription",
+      "openConversation": "Ouvrir la conversation",
+      "collapse": "Réduire la barre d’appel",
+      "expand": "Développer la barre d’appel",
+      "sendUtterance": "Envoyer maintenant",
+      "more": "Plus"
+    },
+    "notice": {
+      "reconnecting": "Connexion vocale perdue — reconnexion ({{attempt}}/{{max}})…",
+      "pausedInBackground": "Appel mis en pause en arrière-plan. Appuyez sur Reconnecter pour reprendre.",
+      "speakerFiltered": "Autre voix ignorée"
+    },
+    "exit": {
+      "countdown": "Au revoir détecté — fin de l’appel dans {{seconds}} s",
+      "cancel": "Rester en appel"
+    },
+    "error": {
+      "unsupportedNative": "Mettez l’application à jour vers la dernière version installée pour utiliser les appels vocaux en temps réel.",
+      "unsupportedHost": "{{appName}} sur votre ordinateur est trop ancien pour les appels vocaux mobiles. Mettez-le à jour puis réessayez.",
+      "permission": "L’autorisation du microphone est requise. Activez-la dans les réglages système puis réessayez.",
+      "microphone": "Impossible de démarrer le microphone. Vérifiez votre périphérique audio et réessayez.",
+      "busy": "Un autre appel vocal est déjà en cours. Terminez-le d’abord.",
+      "modelUnavailable": "Aucun modèle vocal configuré sur votre ordinateur. Vérifiez Réglages → Voix.",
+      "hostOffline": "Votre ordinateur est hors ligne ou déconnecté. Reconnectez-vous puis réessayez.",
+      "invalidCompanion": "Les appels vocaux ne sont pas disponibles dans cette conversation.",
+      "connection": "Connexion vocale interrompue. Appuyez sur Reconnecter pour réessayer.",
+      "invalidSession": "Cette tâche est indisponible ou ne prend pas en charge l’appel vocal."
+    },
+    "settings": {
+      "title": "Paramètres d’appel vocal",
+      "open": "Ouvrir les paramètres d’appel vocal",
+      "refresh": "Actualiser les modèles vocaux",
+      "close": "Fermer les paramètres d’appel vocal",
+      "cindyProvider": "Cindy AI",
+      "cindyStandard": "Voix en temps réel · Cindy AI",
+      "cindyPro": "Voix en temps réel Pro · Cindy AI",
+      "cindyStandardHint": "Niveau standard · env. {{price}}/min (réponse rapide, facturé à l’usage)",
+      "cindyProHint": "Niveau Pro · env. {{price}}/min (meilleure compréhension, tarif plus élevé à l’usage)",
+      "byokBadge": "Clé API personnelle (BYOK)",
+      "modelSection": "Modèle vocal en temps réel",
+      "protocolSection": "Protocole d’API en temps réel",
+      "voiceSection": "Voix d’appel",
+      "followDefault": "Utiliser la valeur par défaut",
+      "followDefaultHint": "Par défaut : {{model}}",
+      "defaultNone": "Aucun modèle disponible",
+      "modelUnavailable": "Le modèle enregistré est indisponible. Choisissez-en un autre.",
+      "noModelsHint": "Activez Cindy AI ou ajoutez un fournisseur BYOK (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM) dans les paramètres de « {{device}} ».",
+      "byokDesktopHint": "Prend en charge Cindy AI et les fournisseurs BYOK locaux ; ajoutez vos clés API dans Fournisseurs de modèles sur « {{device}} ».",
+      "customVoiceActive": "Voix personnalisée active",
+      "manualVoice": "Saisir un ID de voix manuellement",
+      "manualVoicePlaceholder": "Entrez un ID de voix, ex. marin",
+      "applyVoice": "Enregistrer",
+      "scopeFootnote": "Le modèle et la voix sont enregistrés pour ce compagnon et synchronisés entre mobile et ordinateur.",
+      "nextCallHint": "Les modifications prendront effet lors du prochain appel sans interrompre l’appel en cours.",
+      "offline": "« {{device}} » est hors ligne. Reconnectez-le pour modifier les paramètres vocaux.",
+      "hostUpgrade": "Cindy sur « {{device}} » ne prend pas encore en charge les paramètres vocaux à distance. Mettez l’app de bureau à jour.",
+      "loadFailed": "Impossible de charger les paramètres vocaux. Réessayez.",
+      "saveFailed": "Impossible d’enregistrer. Réessayez.",
+      "retry": "Réessayer",
+      "globalCurrentSection": "Réglages vocaux globaux actuels",
+      "editGlobalVoice": "Modifier les réglages globaux",
+      "voiceFallbackNotice": "La voix personnalisée enregistrée est incompatible avec le modèle global actuel et utilise la voix globale.",
+      "companionModeSection": "Mode de conversation de l’ami",
+      "companionVoiceSection": "Voix de l’ami",
+      "followGlobal": "Suivre le global",
+      "modeRealtime": "Voix temps réel",
+      "modeRealtimeShort": "Audio bidirectionnel faible latence",
+      "modeSpeech": "Synthèse vocale",
+      "modeSpeechShort": "Modèle de chat de la tâche + TTS",
+      "restoreFollowGlobal": "Revenir aux réglages globaux",
+      "companionOverrideFootnote": "Seuls le mode et la voix sont enregistrés ici. Modèles et vitesse se règlent dans les réglages vocaux globaux.",
+      "estimatedPerMinute": "Env. {{price}} / min selon utilisation"
     }
+  },
+  "piSubagentControl": {
+    "open": "Contrôler le sous-Agent",
+    "title": "Sous-Agent",
+    "loading": "Chargement des sous-Agents…",
+    "unavailable": "Historique des sous-Agents indisponible",
+    "loadFailed": "Impossible de charger les sous-Agents",
+    "refreshFailed": "Impossible de charger les sous-Agents",
+    "overview": "Vue d'ensemble",
+    "message": "Envoyer une consigne",
+    "status": {
+      "running": "En cours",
+      "completed": "Terminé",
+      "failed": "Échec",
+      "stopped": "Arrêté",
+      "queued": "En file d'attente"
+    },
+    "resumeHint": "Poursuivre ce sous-Agent…",
+    "followUpHint": "Mettre une suite en file (le résultat renvoyé reste intact)…",
+    "resume": "Reprendre le sous-Agent",
+    "followUp": "Mettre une suite en file",
+    "steer": "Réorienter après les outils en cours",
+    "stop": "Arrêter cette tâche",
+    "upgrade": "La version de l'application sur l'appareil distant est trop ancienne pour prendre en charge cette commande dans les sessions à distance. Veuillez mettre à jour {{appName}} sur cet appareil.",
+    "controlFailed": "Impossible de transmettre la consigne. Vérifiez que le sous-Agent est toujours disponible, puis réessayez.",
+    "childEndedControlHint": "Ce sous-Agent est terminé. Choisissez Vue d'ensemble ou un sous-Agent en cours d'exécution pour envoyer une autre consigne.",
+    "remoteStopUnsupported": "La version de {{appName}} sur l'ordinateur distant est trop ancienne pour arrêter les tâches en arrière-plan depuis ici. Mettez-la à jour et réessayez",
+    "remoteStopUnreachable": "L'ordinateur distant ne répond pas pour le moment : la tâche en arrière-plan n'a donc pas été arrêtée. Réessayez plus tard"
   },
   "renderer": {
     "sourceLocalApp": "Envoyé par l'app locale « {{name}} »",
@@ -182,6 +316,7 @@
     "mediaDeviceLinkHint": "Avant l'ouverture, votre téléphone demande à l'appareil distant d'envoyer ce média.",
     "controlDelete": "Supprimer le message",
     "controlEdit": "Modifier",
+    "editQueuedBatchFollower": "Ce message a été envoyé au même tour que les messages précédents. Revenez au début de ce tour avant de le renvoyer.",
     "controlRewind": "Revenir ici",
     "controlFork": "Démarrer une nouvelle session à partir d'ici",
     "markdownDocAriaLabel": "Corps du message",
@@ -196,6 +331,9 @@
     "groupSentNamed": "Envoyé depuis le groupe « {{name}} »",
     "groupSent": "Envoyé depuis un groupe",
     "sourceGroupId": "ID du groupe : {{id}}",
+    "groupRequestSent": "Du groupe « {{group}} » · {{name}}",
+    "groupThreadSent": "Envoyé par « {{name}} » dans un fil de « {{group}} »",
+    "groupViewChat": "Voir la conversation de groupe",
     "selectText": "Sélectionner le texte",
     "you": "Vous",
     "recentActivity": "Activité récente"
@@ -246,6 +384,8 @@
     "clearError": "Effacer l'erreur",
     "usageLimitAutoContinueAt": "Reprise automatique à {{time}}",
     "usageLimitAutoContinueCancel": "Annuler la reprise",
+    "networkRecoveryAutoContinue": "Reprise automatique au retour du réseau",
+    "networkRecoveryRemoteDeviceAutoContinue": "Reprise automatique à la reconnexion de l’appareil",
     "noRetryContent": "Aucun contenu à renvoyer. Effacez l'erreur et saisissez à nouveau votre message.",
     "piImageInputUnsupported": "La saisie d'images n'est pas activée pour le modèle Pi actuel. Passez à un modèle qui prend en charge les images. Pour un modèle personnalisé, activez « Prend en charge la saisie d'images » dans les paramètres du fournisseur, puis démarrez une nouvelle tâche Pi.",
     "codexResumeNotReady": "Codex ne peut pas reprendre cette tâche pour le moment. Réessayez dans un instant.",
@@ -310,7 +450,7 @@
       "handoffTitleEnglishSource": "Transfert : le résumé du contexte envoyé à la suite de cette conversation (ne fait pas partie de la transcription de la conversation ; affiché uniquement ici)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} jetons économisés",
+      "tokensBeforeAfter": "{{before}} → {{after}} jetons",
       "manual": "Compactage manuel",
       "auto": "Compactage automatique",
       "aria": "Conversation compactée"
@@ -324,6 +464,7 @@
       "failed": "Échec de la reconnexion",
       "neutral": "Se reconnecter",
       "usageReset": "Limite d'utilisation réinitialisée, reprise automatique",
+      "networkRecovered": "Réseau rétabli — repris automatiquement",
       "pending": "Reconnexion…",
       "continuingWithProgress": "Reprise automatique ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Reconnexion {{attempt}}/{{total}}…",
@@ -360,7 +501,13 @@
     "learnFailed": "Impossible de lancer l'apprentissage de skill",
     "learnBusyBody": "Une tâche d'apprentissage est déjà en cours. Réessayez une fois qu'elle sera terminée.",
     "learnFailedBody": "Échec du lancement : {{detail}}",
-    "unknownError": "Erreur inconnue"
+    "unknownError": "Erreur inconnue",
+    "goalNetworkResumed": "Réseau rétabli — reprise de l’objectif",
+    "taskMove": {
+      "moved": "Déplacée de {{from}} vers {{to}}",
+      "modelChanged": "{{from}} n’est pas disponible ici, la suite se fait avec {{to}}",
+      "anotherComputer": "un autre ordinateur"
+    }
   },
   "queuePresentation": {
     "panel": {
@@ -454,7 +601,12 @@
   "learning": {
     "memory": "Mémorisé : {{title}}",
     "skillCreated": "Skill créée : {{title}}",
-    "skillUpdated": "Skill mise à jour : {{title}}"
+    "skillUpdated": "Skill mise à jour : {{title}}",
+    "memoryReads_one": "{{count}} mémoire lue",
+    "memoryReads_other": "{{count}} mémoires lues",
+    "memoryReads_many": "{{count}} mémoires lues",
+    "memoryScopeUser": "À votre sujet",
+    "memoryScopeProject": "Projet"
   },
   "richAnswer": {
     "send": "Envoyer le message",
@@ -468,7 +620,42 @@
     "downloadVideo": "Télécharger la vidéo",
     "openVideoSource": "Ouvrir la vidéo d'origine",
     "calculationUnavailable": "Impossible de calculer cette valeur.",
-    "incomplete": "Une partie du contenu n'a pas pu être affichée."
+    "incomplete": "Une partie du contenu n'a pas pu être affichée.",
+    "run": "Exécuter",
+    "calling": "En cours…",
+    "callDone": "Envoyé",
+    "callUnavailable": "L'action de ce bouton n'est pas disponible. Demandez à l'assistant de la vérifier.",
+    "callFailed": "Échec. Vos saisies sont conservées ; réessayez.",
+    "callNeedsDesktopUpdate": "Mettez à jour Cindy sur l'ordinateur qui exécute cette tâche pour utiliser ce bouton.",
+    "resultTooLarge": "Terminé, mais le résultat est trop volumineux pour s'afficher ici.",
+    "addRow": "Ajouter une ligne",
+    "removeRow": "Supprimer la ligne",
+    "step": {
+      "done": "terminé",
+      "current": "en cours",
+      "pending": "pas commencé",
+      "failed": "refusé"
+    },
+    "expand": "Afficher en plein écran",
+    "close": "Fermer",
+    "showMore": "Tout afficher",
+    "showLess": "Afficher moins",
+    "annotate": {
+      "select": "Sélectionner",
+      "pan": "Déplacer la vue",
+      "point": "Point",
+      "box": "Cadre",
+      "brush": "Pinceau",
+      "arrow": "Flèche",
+      "undo": "Annuler",
+      "redo": "Rétablir",
+      "remove": "Supprimer l'annotation",
+      "zoomIn": "Zoom avant",
+      "zoomOut": "Zoom arrière",
+      "fit": "Ajuster à la vue",
+      "imageUnavailable": "Cette image n'est pas disponible."
+    },
+    "open": "Ouvrir le lien"
   },
   "usageCost": {
     "title": "Détail des coûts",
@@ -617,5 +804,32 @@
       "action1": "Consultez la carte d’erreur ci-dessous pour connaître la cause exacte et voir s’il faut réessayer.",
       "action2": "Cliquez sur « Réessayer » ou envoyez un nouveau message pour poursuivre en vous appuyant sur ce qui est déjà affiché."
     }
+  },
+  "botStartedTasks": {
+    "started": "Tâches lancées",
+    "handedTo": "Tâches confiées",
+    "open": "Ouvrir la tâche « {{title}} »",
+    "untitled": "Tâche sans titre",
+    "startedOne": "Lancée",
+    "handedToOne": "Confiée à",
+    "orcaHandedTo": "Confié à",
+    "orcaSeparator": ", ",
+    "orcaAnd": " et ",
+    "orcaUnnamed_one": "{{count}} Worker sans nom",
+    "orcaUnnamed_many": "{{count}} Workers sans nom",
+    "orcaUnnamed_other": "{{count}} Workers sans nom",
+    "orcaMore": "{{count}} Workers au total",
+    "orcaCollapse": "Afficher moins",
+    "status": {
+      "running": "En cours d'exécution",
+      "needsAction": "Attend votre action",
+      "error": "Erreur",
+      "idle": "Inactive"
+    }
+  },
+  "botTaskLetter": {
+    "replied": "a répondu",
+    "toggle": "Afficher ou masquer la réponse de « {{title}} »",
+    "openTask": "Ouvrir la tâche"
   }
 }

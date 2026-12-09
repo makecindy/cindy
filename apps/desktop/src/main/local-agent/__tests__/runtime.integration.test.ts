@@ -1,9 +1,3 @@
-/**
- * 测试价值：openLocalAgentRuntime 的发送、停止和关闭是授权撤销的最终执行点。
- * 规则：通用 API 撤销后不能再启动或发送；原投影测试没有跨 await 的生命周期覆盖。
- * 最小失败输入：setEffort 或重开会话挂起时并发 send / interrupt / close。
- * tier: integration（只使用系统临时目录与可控原生句柄，无 Electron、模型或账号）。
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -22,11 +16,15 @@ import { LOCAL_AGENT_CLIENT } from '@cindy/maker-core';
 import { createProviderGroupRemoteClient } from '../../provider-group/remoteClient.js';
 import {
   installLocalAgentVisibleSessionHost,
+  localAppToolPolicy,
   takeOverLocalAgentVisibleSession,
 } from '../visibleSessions.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
 import { acquireSendToSessionLock } from '../../maker-ipc/sendToSessionLock.js';
 import { getSessionProvider } from '../../maker-host/session-provider-store.js';
+import { buildUserProvider } from '@cindy/model-providers';
+import { setCustomProviders } from '../../maker-host/active-catalog.js';
+import { getSessionRoutingDescriptor } from '../../maker-host/provider-route.js';
 
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -68,13 +66,17 @@ function handle(id: string) {
     }),
   };
 }
-async function fixture(options: { visible?: boolean; engine?: 'claude-code' | 'pi'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
+async function fixture(options: { opening?: (id: string) => void; released?: (id: string) => void; visible?: boolean; access?: 'none' | 'full'; engine?: 'claude-code' | 'pi' | 'codex'; route?: { deviceId: string; providerId: string }; resolveRoute?: LocalAgentRouteResolver; resume?: string; trackLoad?: Parameters<typeof openLocalAgentRuntime>[6] } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-local-runtime-'));
   cleanups.push(() => fs.rm(directory, { recursive: true, force: true }));
   const first = handle('first');
   const maker = { startLocalAgentSession: vi.fn(async (..._args: any[]) => first) };
   const host = {
-    open: vi.fn(async (_options: any) => first),
+    open: vi.fn(async (opts: { id: string; permissionMode?: string }) => {
+      options.opening?.(opts.id);
+      return first;
+    }),
+    released: vi.fn(options.released),
     persistInput: vi.fn(async (..._args: any[]) => {}),
     close: vi.fn(async (_id: string, session: any) => session.close()),
   };
@@ -99,7 +101,7 @@ async function fixture(options: { visible?: boolean; engine?: 'claude-code' | 'p
         isDefault: true,
         ...(options.route ? { [LOCAL_AGENT_ROUTE]: options.route } : {}),
       },
-      access: 'none',
+      access: options.access ?? 'none',
       tools: [],
       resume: options.resume,
       ...(options.visible ? { visibleSession: { title: 'TapTap', clientId: 'com.taptap.pc' } } : {}),
@@ -125,8 +127,30 @@ async function inputFiles(directory: string) {
 const message = { parts: [{ type: 'text', text: 'hello' }], effort: 'high' };
 
 describe('local client runtime lifecycle', () => {
-  // #12325: the local API skips task creation; Claude's gateway still needs
-  // the selected provider for each request when two sources offer the same model.
+  it('routes the first hidden Codex turn through its selected provider until close', async () => {
+    const upstream = 'https://local-agent.example.invalid/v1';
+    setCustomProviders([buildUserProvider({
+      id: 'provider', name: 'Fixture provider',
+      runtimes: { codex: { baseUrl: upstream, wireProtocol: 'openai-responses', models: [{ id: 'model', name: 'Model' }] } },
+    })]);
+    try {
+      const f = await fixture({ engine: 'codex' });
+      const { sessionId, model } = f.maker.startLocalAgentSession.mock.calls[0][1];
+      let routedUpstream: string | undefined;
+      f.first.send.mockImplementationOnce(async () => {
+        routedUpstream = getSessionRoutingDescriptor(sessionId, 'codex', model)?.upstream;
+        return { accepted: true };
+      });
+      await f.runtime.call('send', message);
+      expect(f.first.send).toHaveBeenCalledTimes(1);
+      expect(routedUpstream).toBe(upstream);
+      expect(resolveLocalAgentClaudeSessionId('first')).toBeNull();
+      await f.runtime.close();
+      expect(getSessionProvider(sessionId)).toBeNull();
+    } finally {
+      setCustomProviders([]);
+    }
+  });
   it('keeps concurrent local Claude provider selections until their own handles close', async () => {
     const [a, b] = await Promise.all(['provider-a', 'provider-b'].map(providerId =>
       fixture({ engine: 'claude-code', resolveRoute: async () => ({ providerId }) }),
@@ -147,8 +171,8 @@ describe('local client runtime lifecycle', () => {
     expect(resolveLocalAgentClaudeSessionId('native-b')).toBe(bId);
   });
 
-  it('clears the old request identity and provider when a Claude instructions rebuild fails', async () => {
-    const f = await fixture({ engine: 'claude-code' });
+  it.each(['claude-code', 'codex'] as const)('clears the old request identity and provider when a %s instructions rebuild fails', async (engine) => {
+    const f = await fixture({ engine });
     const sessionId = f.maker.startLocalAgentSession.mock.calls[0][1].sessionId;
     f.maker.startLocalAgentSession.mockImplementationOnce(async () => {
       expect(resolveLocalAgentClaudeSessionId('first')).toBeNull();
@@ -161,8 +185,6 @@ describe('local client runtime lifecycle', () => {
     expect(resolveLocalAgentClaudeSessionId('first')).toBeNull();
   });
 
-  // PR #7697: local providers skipped their local group. Exercise open/resume
-  // through the runtime and its persisted native resume binding.
   it('uses the local group strategy and retains its selected route on resume', async () => {
     const pick = vi.fn(async () => ({ kind: 'member' as const, label: 'remote', resolved: [],
       member: { key: 'device:remote:member', kind: 'device' as const, agentDeviceId: 'remote',
@@ -202,11 +224,6 @@ describe('local client runtime lifecycle', () => {
     await reopened.runtime.call('send', message);
     expect(trackLoad).toHaveBeenCalledTimes(3);
   });
-  // Review P1: the application bypassed ordinary task bootstrap and therefore
-  // never asked a same-account provider group to select its execution computer.
-  // Exercise the real runtime + group wire parser, including a native resume.
-  // Main's visible-task path must forward the same device route to createSession;
-  // otherwise enabling visibility silently executes a remote model locally.
   it.each([
     ['device', 'b'.repeat(64), 'b'.repeat(64), false],
     ['device', 'c'.repeat(64), undefined, false],
@@ -227,7 +244,6 @@ describe('local client runtime lifecycle', () => {
       : fixture.maker.startLocalAgentSession.mock.calls[index][1];
     const opts = started(f, 0);
     if (visible) expect(opts.agentDeviceId).toBe(expectedDevice);
-    // The group's local member always uses the group's provider id.
     expect(opts.providerId).toBe(kind === 'local' ? 'group-provider' : 'member-provider');
     expect(opts[LOCAL_AGENT_CLIENT]).toMatchObject({ groupAssigned: true, hostToolsOnly: true, mcpName: 'client' });
     expect(opts[LOCAL_AGENT_CLIENT].agentDeviceId).toBe(expectedDevice);
@@ -240,8 +256,6 @@ describe('local client runtime lifecycle', () => {
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(started(f, 1)).toMatchObject({ providerId: opts.providerId, resumeSessionId: 'first' });
     expect(started(f, 1)[LOCAL_AGENT_CLIENT]).toEqual(opts[LOCAL_AGENT_CLIENT]);
-    // Reopening via the server's persisted opaque binding must also stay on B,
-    // even after group strategy/load changes or the member leaves the group.
     const reopened = await fixture({ visible, route: { deviceId: 'a'.repeat(64), providerId: 'group-provider' },
       resolveRoute: resolver, resume: f.runtime.id });
     expect(invoke).toHaveBeenCalledTimes(1);
@@ -298,8 +312,6 @@ describe('local client runtime lifecycle', () => {
     await expect(fixture({ route, resolveRoute, resume: 'local-agent-group-v1:invalid' })).rejects.toMatchObject({ code: 'RESUME_UNAVAILABLE' });
   });
 
-  // Remote application failures must remain actionable without leaking peer diagnostics.
-  // REMOTE_AGENT_SHARE_UNAVAILABLE: an unconfirmed shared-provider list now reports this retryable code (#11889).
   it.each(['REMOTE_AGENT_PEER_TOO_OLD', 'REMOTE_AGENT_SHARE_UNAVAILABLE'])('preserves the %s code when rebuilding an application session', async (code) => {
     const f = await fixture();
     f.maker.startLocalAgentSession.mockRejectedValueOnce(new Error(`[${code}] private peer details`));
@@ -316,8 +328,6 @@ describe('local client runtime lifecycle', () => {
     const answer = await listener({kind:'permission',toolName:'read',metadata:{hostOwnedConfirmation:'shared_provider_credential'}});
     expect(answer).toEqual({kind:'permission',behavior:'deny',reason:'host_interaction_unavailable'});
   });
-  // PR #7684: send persistence coverage did not exercise same-turn input.
-  // A failed image/database write must reject steer before provider delivery.
   it('persists visible steer before delivery and never delivers a failed write', async () => {
     const f = await fixture({ visible: true });
     await f.runtime.call('send', { parts: message.parts });
@@ -337,9 +347,31 @@ describe('local client runtime lifecycle', () => {
     expect(delivered).toHaveBeenCalledOnce();
   });
 
-  // #7631 review P0: the existing visible-session tests only mock persistence.
-  // A Cindy input must await close/handoff and fence all subsequent app input.
-  // Minimal input: one live visible runtime followed by a host takeover (integration).
+  it.each([
+    ['none', 'client-only'],
+    ['full', 'native'],
+  ] as const)('projects the %s tool grant only while the app holds the task', async (access, expected) => {
+    const f = await fixture({ visible: true, access });
+    const id = f.runtime.visibleSessionId!;
+    expect(localAppToolPolicy(id)).toBe(expected);
+    expect(f.host.open.mock.calls[0][0].permissionMode).toBe('bypassPermissions');
+    expect(f.host.close).not.toHaveBeenCalled();
+    await takeOverLocalAgentVisibleSession(id);
+    expect(localAppToolPolicy(id)).toBeNull();
+    expect(f.host.released).toHaveBeenCalledWith(id);
+  });
+
+  it('clears the displayed app control when a visible task fails to finish opening', async () => {
+    let openedId: string | undefined;
+    const released = vi.fn((id: string) => expect(localAppToolPolicy(id)).toBeNull());
+    await expect(fixture({ visible: true, released, opening: id => {
+      openedId = id;
+      expect(localAppToolPolicy(id)).toBe('client-only');
+      throw new Error('open failed after task publication');
+    } })).rejects.toThrow();
+    expect(released).toHaveBeenCalledExactlyOnceWith(openedId);
+  });
+
   it('fences the app before handing the visible task to Cindy', async () => {
     const f = await fixture({ visible: true });
     const entered = deferred(), finish = deferred();
@@ -411,8 +443,6 @@ describe('local client runtime lifecycle', () => {
     expect(f.host.open).toHaveBeenCalledTimes(1);
   });
 
-  // #7631: publishing a task must retain the app tool boundary, save the
-  // original input before dispatch, and close through the task handoff path.
   it('publishes opted-in sessions with durable input and the same app capability', async () => {
     const f = await fixture({ visible: true });
     expect(f.maker.startLocalAgentSession).not.toHaveBeenCalled();

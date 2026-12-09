@@ -1,0 +1,14 @@
+"Start a voice task in ${applicationName}" = "${applicationName}에서 음성 작업 시작";
+"Voice task in ${applicationName}" = "${applicationName} 음성 작업";
+"Dictate a task in ${applicationName}" = "${applicationName}에 음성으로 작업 추가";
+"Talk to ${applicationName}" = "${applicationName}와 대화하기";
+"Start a voice call in ${applicationName}" = "${applicationName}에서 음성 통화 시작";
+"Call my Buddy in ${applicationName}" = "${applicationName} 동반자와 통화";
+"Send a task to ${applicationName}" = "${applicationName}에 작업 보내기";
+"Ask ${applicationName} to work on something" = "${applicationName}에게 작업 맡기기";
+"Check task status in ${applicationName}" = "${applicationName} 작업 상태 확인";
+"What is ${applicationName} working on" = "${applicationName} 작업 현황";
+"Check subscription quota in ${applicationName}" = "${applicationName} 구독 할당량 확인";
+"How much quota is left in ${applicationName}" = "${applicationName} 남은 할당량 확인";
+"Open pending tasks in ${applicationName}" = "${applicationName} 대기 중인 작업 열기";
+"Show ${destination} in ${applicationName}" = "${applicationName}에서 ${destination} 보기";

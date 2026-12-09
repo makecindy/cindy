@@ -1,5 +1,3 @@
-/** Standard tier: exercise the production image reader at cache/network boundaries.
- * Missing coverage: cached reuse, account/turn revocation during awaits, and MIME rejection. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const f = vi.hoisted(() => ({
   snapshot: { client: { drizzle: {} }, userId: 'u', clientEpoch: 1 } as object | null,
@@ -16,6 +14,12 @@ vi.mock('../../../cindy-media/blobStore.desktop', () => ({
   parseBlobUrl: (url: string) => url.startsWith('cindy-media://blobs/'),
   resolveSafe: () => ({ absPath: '/blob/image', hash: 'hash', mimeType: 'image/png' }),
 }));
+vi.mock('../../../cindy-media/blobStore', () => ({
+  createBlobStore: () => ({
+    parseBlobUrl: (url: string) => url.startsWith('cindy-media://blobs/'),
+    resolveSafe: () => ({ absPath: '/blob/image', hash: 'hash', mimeType: 'image/png' }),
+  }),
+}));
 vi.mock('../../../cindy-media/ledger', () => ({ getBlobInfo: f.blobInfo }));
 vi.mock('../../../localDb/client/current', () => ({
   getCurrentDbClientSnapshot: () => f.snapshot,
@@ -28,7 +32,7 @@ vi.mock('../../../hook-control/groupImageBridge', () => ({ readOfficialGroupImag
 vi.mock('node:fs/promises', () => ({ readFile: f.read, stat: f.stat }));
 vi.mock('../groupHistorySearch', () => ({ getGroupHistoryImages: f.images }));
 import { receivedWindowImages } from '../receivedImageHistory';
-import { readGroupHistoryImage } from '../groupHistoryImages';
+import { readGroupHistoryImage } from '../groupHistoryImages.desktop';
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 const lane = { provider: 'telegram-personal:42', chatId: '-1', threadId: '2' };
 function args() {
@@ -97,8 +101,6 @@ describe('history image bytes and account cache', () => {
     expect(input.scope.readImage).not.toHaveBeenCalled();
     expect(f.put).not.toHaveBeenCalled();
   });
-  // #7756 review: eviction between cache lookup and stat/read must be a miss, not
-  // IMAGE_READ_FAILED. Existing reuse coverage has no disappearing file. Tier: unit.
   it.each(['stat', 'read'] as const)('redownloads when eviction races cached %s', async (stage) => {
     f.get.mockResolvedValue({ absPath: '/cache/image', mimeType: 'image/png' });
     f[stage].mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'ENOENT' }));

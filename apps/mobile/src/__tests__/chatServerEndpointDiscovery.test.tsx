@@ -12,15 +12,18 @@ const h = vi.hoisted(() => ({
   history: new Map<string, string>(),
   sockets: [] as any[],
 }));
+vi.mock('expo-file-system', () => ({ Paths: { cache: { uri: 'file:///cache/' } } }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'fixture-generation' }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: async (key: string) => h.storage.get(key) ?? null,
   setItem: async (key: string, value: string) => { h.storage.set(key, value); },
+  mergeItem: async (key: string, value: string) => {
+    h.storage.set(key, JSON.stringify({ ...JSON.parse(h.storage.get(key) ?? '{}'), ...JSON.parse(value) }));
+  },
   getAllKeys: async () => [...h.storage.keys()],
   removeItem: async (key: string) => { h.storage.delete(key); },
 } }));
-// Keep native IO controlled while exercising the real history cache and durable ledger.
 vi.mock('@/session/historyDiskStoreExpo', () => ({ createHistoryDiskIO: () => ({
   files: async () => [...h.history.keys()], read: async (key: string) => h.history.get(key) ?? null,
   write: async (key: string, value: string) => { h.history.set(key, value); },
@@ -89,8 +92,6 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
-// Unit regression from native acceptance: the HTTP adapter read a running topic execution,
-// but the real chat hook projected it away before whole-group settings could confirm its stop.
 it('keeps another topic execution in the real group hook for group-wide settings', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => texts.global })));
   const startup = await import('@/config/clientEndpointStartup');
@@ -115,7 +116,40 @@ it('keeps another topic execution in the real group hook for group-wide settings
   expect(group.state.group.round.speakers).toMatchObject([{ botId, executionId, threadRootId: rootId }]);
 });
 
-// A refreshed list is authoritative for external status even while the snapshot is unavailable.
+it.each([1, 2])('restores acknowledgements for %i of two group failures after immediately leaving the chat', async seen => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => texts.global })));
+  await (await import('@/config/clientEndpointStartup')).runStartupEndpointResolve();
+  const request = h.auth.apiFetch.getMockImplementation()!;
+  const at = '2026-10-09T12:00:00Z';
+  const ids = ['run-a', 'run-b'];
+  h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+    if (path.endsWith('/executions')) return ids.map(id => ({ id, epoch: 1, requester_id: self, status: 'failed', updated_at: at }));
+    return request(path, options);
+  });
+  hooks = await import('@/chat/useChatServer');
+  await render();
+  const phase = () => roster.items[0]?.item.display.teammateActivity?.phase;
+  expect(phase()).toBe('error');
+  await act(async () => {
+    for (const id of ids.slice(0, seen)) group.markFailureRead(`execution-failure:${id}:1`, Date.parse(at));
+    root!.unmount();
+  });
+  const expected = seen === ids.length ? 'idle' : 'error';
+  root = undefined;
+  h.auth.user = { id: 'another-phone-owner' };
+  h.auth.accountGeneration++;
+  await render();
+  expect(phase()).toBe('error');
+  act(() => root!.unmount());
+  root = undefined;
+  h.auth.user = { id: 'phone-owner' };
+  h.auth.accountGeneration++;
+  h.auth.apiFetch.mockRejectedValue(new Error('Offline'));
+  await render();
+  expect(roster.error).toBeTruthy();
+  expect(phase()).toBe(expected);
+});
+
 it('updates cached external badges in both directions after snapshot failure', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => texts.global })));
   await (await import('@/config/clientEndpointStartup')).runStartupEndpointResolve();
@@ -173,9 +207,6 @@ it.each(['cn', 'global'] as const)('release %s discovery feeds HTTP, WS and the 
   });
   const sent = h.auth.apiFetch.mock.calls.find(([path, options]) => path.endsWith('/messages') && options.method === 'POST')!;
   expect(sent[1].body).toEqual({ operationId: 'fixture-operation', content: [{ type: 'text', text: 'fixture' }], mentions: [] });
-  // #8386 missed phone-created shares. Unit: exercise the real hook/client and
-  // endpoint/auth adapter, not just a fake share callback. One reusable invite
-  // must yield a web URL from the phone's realm-specific Share Server.
   const token = 'A'.repeat(43), shareId = 'b'.repeat(32);
   const shareBase = env.getMobileEndpointForRealm(region, 'shareBaseUrl').replace(/\/$/, '');
   const link = `${shareBase}/chat-invite/${shareId}`;
@@ -185,7 +216,6 @@ it.each(['cn', 'global'] as const)('release %s discovery feeds HTTP, WS and the 
   const shared = h.auth.apiFetch.mock.calls.find(([path]) => path === '/api/shares')!;
   expect(shared[1]).toMatchObject({ baseUrl: shareBase, method: 'POST', redirect: 'error',
     body: { kind: 'chat-invite', reference: roomId, token, actorId: self, region, authRealm: region, includeAttribution: true } });
-  // PR #7145: exercise the real group hook/client/HTTP adapter, not only a fake resolver.
   const controller = new AbortController();
   h.auth.apiFetch.mockImplementationOnce(async (_path, options) => {
     expect(options.signal).toBe(controller.signal);
@@ -202,8 +232,6 @@ it.each(['cn', 'global'] as const)('release %s discovery feeds HTTP, WS and the 
   expect(h.auth.apiFetch.mock.calls.every(([, options]) => options.baseUrl === JSON.parse(texts[other]).chatApiBaseUrl)).toBe(true);
   await act(async () => h.sockets.filter(socket => !oldSockets.includes(socket)).forEach(socket => socket.onopen({})));
   expect(h.sockets.at(-1).send).toHaveBeenCalledWith(JSON.stringify({ type: 'auth', token: 'fixture-token:another-phone-owner' }));
-  // Cross-realm account regression: the installed edition owns the public share
-  // origin/region; changing accounts changes authRealm, not that public origin.
   const editionShareBase = JSON.parse(texts[region]).shareBaseUrl.replace(/\/$/, '');
   const editionLink = `${editionShareBase}/chat-invite/${shareId}`;
   h.auth.apiFetch.mockResolvedValueOnce({ token, expiresAt: null, reusable: true })
@@ -243,4 +271,47 @@ it('invalid discovered chat URL blocks startup; a corrected trusted manifest rec
   expect(h.auth.apiFetch).not.toHaveBeenCalled();
   manifest.chatApiBaseUrl = JSON.parse(texts.global).chatApiBaseUrl;
   expect(await startup.runStartupEndpointResolve()).toEqual({ ok: true, source: 'cdn' });
+});
+
+it('logs sanitized code and status when server group sync fails and marks the group offline', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => texts.global })));
+  const startup = await import('@/config/clientEndpointStartup');
+  await startup.runStartupEndpointResolve();
+  const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+  const { ApiError } = await import('@/api/client');
+  const logs: Array<{ level: string; scope: string; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => logs.push({ level, scope, args }));
+  try {
+    hooks = await import('@/chat/useChatServer');
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      options.assertCurrent();
+      if (path.endsWith('/snapshot')) throw new ApiError('RATE_LIMITED', 429, 'sensitive server body for room');
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' } };
+      if (path.startsWith('/v1/conversations?')) return [room];
+      return [];
+    });
+    await render();
+    expect(group.online).toBe(false);
+    const record = logs.find(entry => entry.scope === 'recovery' && entry.args[0] === 'chat-group-sync-failed');
+    expect(record).toBeDefined();
+    expect(record?.level).toBe('warn');
+    expect(record?.args[1]).toMatchObject({ code: 'RATE_LIMITED', status: 429, thread: false });
+    expect(JSON.stringify(record)).not.toContain(roomId);
+    expect(JSON.stringify(record)).not.toContain('sensitive server body');
+
+    logs.length = 0;
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      options.assertCurrent();
+      if (path.endsWith('/snapshot')) throw new Error('raw private message content');
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' } };
+      if (path.startsWith('/v1/conversations?')) return [room];
+      return [];
+    });
+    await act(async () => { group.reload(); });
+    const sanitized = logs.find(entry => entry.scope === 'recovery' && entry.args[0] === 'chat-group-sync-failed');
+    expect(sanitized?.args[1]).toMatchObject({ code: 'CHAT_READ_FAILED', thread: false });
+    expect(JSON.stringify(sanitized)).not.toContain('raw private message');
+  } finally {
+    setMobileDebugSink(undefined);
+  }
 });

@@ -62,8 +62,6 @@ describe('projectAliases localDb helpers', () => {
     const client = createTestDbClient();
     setCurrentDbClient(client, 'test-user');
 
-    // #6916: persisted rename/clear must invalidate remote project lists, not only
-    // local windows. Existing DB cases did not observe the device-link boundary.
     const pushed: unknown[] = [];
     setBroadcastTapListener((channel, payload) => { pushed.push({ channel, payload }); });
     await upsertProjectAlias('local:/repo/app', 'App');
@@ -140,7 +138,37 @@ describe('projectAliases localDb helpers', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  // #6916, unit: remote reads and broadcasts must not cross an account switch while awaiting DB work.
+  it('keeps the alias and sends no change when the queued plugin is disabled', async () => {
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+    await upsertProjectAlias('local:/repo/app', 'Old');
+    send.mockClear();
+    const pushed = vi.fn();
+    setBroadcastTapListener(pushed);
+    const queued = Promise.withResolvers<void>();
+    const dispatch = Promise.withResolvers<void>();
+    const tx = client.tx;
+    client.tx = (async (...[name, args, transfer, preSend]: Parameters<DbClient['tx']>) => {
+      queued.resolve();
+      await dispatch.promise;
+      preSend?.();
+      return tx(name, args, transfer);
+    }) as DbClient['tx'];
+    let enabled = true;
+    const assertCurrent = () => { if (!enabled) throw new Error('Plugin disabled'); };
+    const pending = upsertProjectAlias('local:/repo/app', 'New', process.platform, {
+      client, assertCurrent, preSend: assertCurrent,
+    }).catch((error: Error) => error);
+    await queued.promise;
+    enabled = false;
+    dispatch.resolve();
+
+    expect(await pending).toMatchObject({ message: 'Plugin disabled' });
+    expect(await listProjectAliases()).toEqual([expect.objectContaining({ alias: 'Old' })]);
+    expect(send).not.toHaveBeenCalled();
+    expect(pushed).not.toHaveBeenCalled();
+  });
+
   it('rejects stale reads and suppresses stale rename notifications after an owner switch', async () => {
     const client = createTestDbClient();
     setCurrentDbClient(client, 'test-user');
@@ -186,7 +214,6 @@ describe('projectAliases localDb helpers', () => {
   }
 });
 
-// Project creation is not exercised by alias CRUD/task moves; avoid its platform adapters.
 vi.mock('../../projectCreation.js', () => ({ projectCreationRoot: async () => '/Projects', prepareNewProject: vi.fn() }));
 
 vi.mock('../../projectDirectoryStore.js', () => ({ readProjectDirectories: () => ({}) }));

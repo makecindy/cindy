@@ -73,8 +73,6 @@ function ActiveMainViewNavigationProbe() {
 }
 
 describe('PluginManagementLayout', () => {
-  // Unit, round2 SPEC §1 (G): search replaces the underlined tabs in the accessibility tree
-  // while the same heading and device control remain mounted in their row.
   it('retains the heading and device control while hiding catalog tabs during search', () => {
     const anchor = createRef<HTMLDivElement>();
     const select = vi.fn();
@@ -260,7 +258,6 @@ describe('PluginManagementLayout', () => {
     },
   );
 
-  // Unit: activating the clear control sends an empty query and returns focus to the search field.
   it('clears plugin search and restores input focus from the clear button', () => {
     const onQueryChange = vi.fn();
     render(

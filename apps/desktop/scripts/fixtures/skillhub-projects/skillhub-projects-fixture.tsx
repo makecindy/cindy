@@ -16,8 +16,6 @@ void mountPage({
         success: true,
         manifest: { installs: { '//server/share/hf-parent/.agents/skills/add-feature': { version: '1.2.3' } } },
       }) },
-      // Each requested project supplies the same scenario Skill. The real
-      // collector/store must collapse casing aliases before they reach this API.
       scan: async (params: Parameters<Scan>[0]) => {
         if (fixtureWindow.scanSyntheticSkillFiles) return fixtureWindow.scanSyntheticSkillFiles(params);
         return {

@@ -48,7 +48,6 @@ import { marketLocalCopies } from './lib/marketLocalCopies';
 
 type Detail = { localId?: string; market?: MarketSkill; showingMarket: boolean };
 
-/** The normal Skill pages, with a target-scoped store and fixed remote executors. */
 export function RemoteSkillsPage({
   device,
   online,
@@ -64,10 +63,6 @@ export function RemoteSkillsPage({
   active?: boolean;
   deviceControl?: CatalogDeviceControl;
   onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void;
-  /**
-   * Leaves the notice out while it only says which computer is managed, for a page fixed to that
-   * computer that already names it (cloud settings). Offline, loading and failures still show.
-   */
   hideManagingNotice?: boolean;
 }) {
   const { t } = useTranslation();
@@ -176,7 +171,10 @@ export function RemoteSkillsPage({
       }
     }
   }, [current, device.deviceId, invoke, toSkill, writable]);
-  const rescan = useCallback(() => refresh(true), [refresh]);
+  const rescan = useCallback(async () => {
+    if (!active || !capabilities.management || operation.current) return [];
+    return refresh(true);
+  }, [active, capabilities.management, refresh]);
   const accept = useCallback(
     (next: RemoteSkillReceipt) => {
       if (!current() || next.operationId !== operation.current?.id) return;
@@ -397,7 +395,7 @@ export function RemoteSkillsPage({
       skills,
       projects,
       sources: [],
-      loading: refreshing,
+      loading: !snapshot,
       error: status,
       bootstrapped: !!snapshot,
       learnSkillEnabled: false,
@@ -405,13 +403,14 @@ export function RemoteSkillsPage({
       syncError: null,
       availableUninstalledCount: 0,
     }),
-    [skills, projects, snapshot, refreshing, status],
+    [skills, projects, snapshot, status],
   );
   const target = useMemo<SkillhubTarget>(() => {
     return {
       name: device.name,
       ready: online && capabilities.catalog,
       writable: online && capabilities.management && !operation.current,
+      refreshing,
       state,
       projects,
       api,
@@ -447,6 +446,7 @@ export function RemoteSkillsPage({
     online,
     capabilities,
     api,
+    refreshing,
     rescan,
     refresh,
     current,
@@ -531,7 +531,6 @@ export function RemoteSkillsPage({
   );
 }
 
-/** Source switching and management use the same detail components as this computer. */
 function RemoteSkillDetail({
   detail,
   onChange,
