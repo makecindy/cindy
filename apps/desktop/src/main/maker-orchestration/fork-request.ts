@@ -1,32 +1,21 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
 import { DeviceLinkError } from '@cindy/device-link';
 import {
   extractForkErrorCode, isForkTransportFailure,
-  type ForkRequest, type ForkReceipt, type ForkTarget, type ForkOutcome,
+  type ForkRequest, type ForkReceipt, type ForkTarget,
 } from '@cindy/maker-shared/fork-request';
 import { getDbClient } from '../localDb/client/current';
 import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport';
-import { sessions } from '../localDb/schema';
-import { sessionToCamel } from '../localDb/mapper';
+import { readForkRequestSession } from './forkRequestResult.js';
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context';
 import { assertTaskActionCurrent, taskActionCallerKey } from '../maker-ipc/taskActionAuthorization';
 import { throwIpcError } from '../utils/ipcValidate';
-import { readBoundedFileNoFollow } from '../utils/readBoundedFile';
+import { forkDigest, forkRequestIdentity, readForkRequestRecord, type ForkRequestRecord } from './forkRequestRecord.js';
 import { forkSessionAtMessage } from './fork.desktop.js';
 import type { Session } from '../../renderer/lib/ccAgent.types';
-
-interface RecordV1 {
-  version: 1;
-  fingerprint: string;
-  childId: string;
-  phase: 'preparing' | 'native-write' | 'failed' | 'unknown' | 'complete';
-  snapshot?: string;
-  outcome?: ForkOutcome;
-}
 
 const inFlight = new Map<string, { fingerprint: string; operation: Promise<ForkReceipt<Session>> }>();
 let admitTarget: ((target: ForkTarget, childId: string) => Promise<ForkTarget>) | undefined;
@@ -36,10 +25,6 @@ export function configureForkTargetAdmission(admit: NonNullable<typeof admitTarg
 
 export function forkRequestCapabilities() {
   return { forkRequestVersion: 1, historyHandoff: Boolean(admitTarget) };
-}
-
-function digest(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
 const REMOTE_LINK_UNKNOWN_CODES = new Set([
@@ -72,9 +57,8 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
   if (!owner || isOwnerBoundaryPending()) throwIpcError('PERMISSION_DENIED', 'The task owner is unavailable');
   const client = getDbClient();
   const caller = getDeviceLinkInvokeContext()?.controllerDeviceId ?? taskActionCallerKey() ?? 'renderer';
-  const key = digest([owner, caller, request.requestId]);
+  const { key, fingerprint } = forkRequestIdentity(owner, caller, request);
   const file = ownerScopedPath('fork-requests', `${key}.json`);
-  const fingerprint = digest([request.sourceSessionId, request.messageClientId, request.target ?? null]);
   const assertCurrent = async () => {
     await assertTaskActionCurrent();
     if (activeDataOwnerId() !== owner || ownerGeneration() !== generation || isOwnerBoundaryPending()
@@ -85,43 +69,10 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
     if (running.fingerprint !== fingerprint) throwIpcError('INVALID_PARAMS', 'Fork request does not match its original source, message or target');
     return { state: 'pending' };
   }
-  const read = async (): Promise<RecordV1 | null> => {
-    try {
-      const bytes = await readBoundedFileNoFollow(file, 32_768, { nonBlocking: true, rejectHardLinks: true });
-      if (!bytes) {
-        try { await fs.lstat(file); } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-          throw error;
-        }
-        throwIpcError('PRECONDITION_FAILED', 'The fork receipt cannot be read safely');
-      }
-      const data = bytes.toString('utf8');
-      const record = JSON.parse(data) as RecordV1;
-      if (record.version !== 1 || record.fingerprint !== fingerprint || !record.childId
-        || !['preparing', 'native-write', 'failed', 'unknown', 'complete'].includes(record.phase)) {
-        throwIpcError('INVALID_PARAMS', 'Fork request does not match its original source, message or target');
-      }
-      return record;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw error;
-    }
-  };
-  const result = async (record: RecordV1): Promise<ForkReceipt<Session>> => {
-    await assertCurrent();
-    const [source] = await client.drizzle.select({ id: sessions.id, status: sessions.status }).from(sessions)
-      .where(eq(sessions.id, request.sourceSessionId)).limit(1);
-    if (!source || source.status === 'deleted') throwIpcError('NOT_FOUND', 'Source task is unavailable');
-    const [child] = await client.drizzle.select().from(sessions).where(eq(sessions.id, record.childId)).limit(1);
-    await assertCurrent();
-    if (child) {
-      if (child.parentSessionId !== request.sourceSessionId || child.forkedAtMessageId !== request.messageClientId
-        || child.status === 'deleted') throwIpcError('NOT_FOUND', 'Fork result is unavailable');
-      const counts = await client.queryOne<{ n: number }>('SELECT count(*) AS n FROM messages WHERE session_id = ? AND rewind_at IS NULL', [child.id]);
-      await assertCurrent();
-      return { state: 'complete', session: sessionToCamel({ ...child, messageCount: counts?.n ?? 0 }),
-        outcome: record.outcome ?? (child.sdkSessionId ? 'native' : 'history-handoff') };
-    }
+  const read = () => readForkRequestRecord(file, fingerprint);
+  const result = async (record: ForkRequestRecord): Promise<ForkReceipt<Session>> => {
+    const session = await readForkRequestSession(client, request, record.childId, assertCurrent);
+    if (session) return { state: 'complete', session, outcome: record.outcome ?? (session.sdkSessionId ? 'native' : 'history-handoff') };
     if (record.phase === 'complete') throwIpcError('NOT_FOUND', 'Fork result is unavailable');
     return { state: record.phase === 'failed' ? 'failed' : inFlight.has(key) ? 'pending' : 'unknown' };
   };
@@ -131,7 +82,7 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
   if (existing && existing.phase !== 'failed') return result(existing);
   if (inFlight.has(key)) return { state: 'pending' };
   const operation = (async (): Promise<ForkReceipt<Session>> => {
-    let record: RecordV1 = existing ?? { version: 1, fingerprint, childId: randomUUID(), phase: 'preparing' };
+    let record: ForkRequestRecord = existing ?? { version: 1, fingerprint, childId: randomUUID(), phase: 'preparing' };
     let remoteNativeWriteDispatched = false;
     const write = async () => {
       await assertCurrent();
@@ -169,10 +120,10 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
           } } : {}),
         assertCurrent,
         onPrepared: async snapshot => {
-          if (record.snapshot && record.snapshot !== digest(snapshot)) {
+          if (record.snapshot && record.snapshot !== forkDigest(snapshot)) {
             throwIpcError('PRECONDITION_FAILED', 'Source history changed; choose the fork point again');
           }
-          record.snapshot = digest(snapshot);
+          record.snapshot = forkDigest(snapshot);
           await write();
         },
         beforeNativeWrite: async scope => {
