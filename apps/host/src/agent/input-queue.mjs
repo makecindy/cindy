@@ -35,6 +35,7 @@ import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorke
 import { hasInputDeliveryCancellation, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
+import { readQueueMoveAnchor } from '@cindy/maker-shared/queue';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { normalizeAgentInputClearBoundaryMs, updateQueuedMessageContent } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
@@ -1594,7 +1595,11 @@ export function createInputQueue(deps) {
           }
         });
       },
-      move: (id, clientId, index) => mutate(id, () => coordinator.move(id, clientId, index)),
+      async move(id, clientId, index, options) {
+        const anchor = readQueueMoveAnchor(options);
+        if (anchor === 'invalid') throwIpcError('INVALID_PARAMS', 'beforeClientId or afterClientId must be a single clientId');
+        return mutate(id, () => coordinator.move(id, clientId, index, anchor), parseControlBoundary(id, options));
+      },
       async setHold(id, clientId, options) {
         const expected = readExpectedClearBoundary(options);
         const assertAuthorized = options?.assertAuthorized;

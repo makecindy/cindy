@@ -127,3 +127,8 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 被控端在同账号 `link-accept.capabilities` 追加 `agent-status-binary-only-v1`，表示 `maker:agent:status` 的 `[agentKind, { binaryOnly: true }]` 走只读主体：只读二进制路径，不查认证、不做恢复写。Node Host 声明该位；Desktop 的状态主体已支持该参数，但同账号入站路径未经验证，暂不声明。
 - Node 映射仅在第二参数显式为 `{ binaryOnly: true }` 时向 `/api/agents/status` 转交 `binaryOnly: true`；旧调用、缺参或异型参数照旧取得完整状态。旧 Node 会丢弃该参数，因此控制端只认能力位，不凭 relay `hello-ack` 放行。
 - 控制端按目标 peer、连接与链路代次保存声明；旧端、缺位、异型或未知版本都视为未知，不发状态查询。无新通道、无新 frame，relay 原样透传。
+
+## 队列改序锚点
+
+- `maker:input:move` 沿用原通道与参数顺序，第四个参数 `opts` 追加可选 `beforeClientId` 或 `afterClientId`（二选一，非空字符串），由 `@cindy/maker-shared/queue` 的 `QueueMoveAnchor` 声明，`queueMoveAnchor()` 按客户端当时的队列取被越过的相邻行。新宿主（Desktop 与 Node Host 共用 `AgentInputCoordinator.move`，Node Host 经 `/api/input/move` 的 `opts` 转交）按当前队列解析锚点并忽略 `targetIndex`；锚点已不在队列，或目标位置被新设的暂停点隔开时，返回 `PRECONDITION_FAILED`（消息含 `QUEUE_MOVE_ANCHOR_STALE`）且不改序（不带锚点的旧请求仍按原规则贴着暂停点放置），两个字段同时出现或类型不符返回 `INVALID_PARAMS`。
+- 新客户端仍发送当时正确的 `targetIndex`，旧宿主忽略锚点按序号移动；旧客户端不带锚点，新宿主照旧按序号移动。手机端上下移动以被越过的可见行为锚点，被拒时多一次投影读取刷新队列而不报错；Desktop 渲染层暂不发送。Node Host 收到 `opts` 后同时按 `expectedClearBoundaryMs` 校验，与 Desktop 一致。无新通道、relay 帧或数据库迁移。

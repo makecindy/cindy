@@ -6,6 +6,7 @@ import {
 import { confirmInWindow } from '../mainConfirmation.js';
 import { withScheduledModelDispatch } from '../remote-agent/controller/scheduledModelDispatch.js';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
+import { readQueueMoveAnchor } from '@cindy/maker-shared/queue';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { createBailianPersonalUsageAdapter } from '../maker-host/bailian-personal-usage.desktop.js';
 import { createQianfanPersonalUsageAdapter } from '../maker-host/qianfan-personal-usage.desktop.js';
@@ -25528,9 +25529,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (typeof targetIndex !== 'number' || !Number.isFinite(targetIndex)) {
         throwIpcError('INVALID_PARAMS', 'targetIndex required');
       }
+      const anchor = readQueueMoveAnchor(opts);
+      if (anchor === 'invalid') throwIpcError('INVALID_PARAMS', 'beforeClientId or afterClientId must be a single clientId');
       const sid = requireSessionId(sessionId);
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
-      return inputCoordinator.move(sid, requireClientId(clientId), targetIndex);
+      return inputCoordinator.move(sid, requireClientId(clientId), targetIndex, anchor);
     },
   );
 

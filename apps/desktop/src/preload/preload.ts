@@ -8442,7 +8442,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
         sessionId: string,
         clientId: string,
         targetIndex: number,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        opts?: {
+          expectedClearBoundaryMs?: number | null;
+          beforeClientId?: string;
+          afterClientId?: string;
+        },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:move', sessionId, clientId, targetIndex, opts),
       setExpanded: (

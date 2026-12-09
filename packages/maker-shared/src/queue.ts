@@ -56,6 +56,47 @@ export function mapVisibleQueueTargetIndex(
   return rawIndex >= 0 ? rawIndex : fullQueue.length;
 }
 
+export type QueueMoveAnchor = { beforeClientId: string } | { afterClientId: string };
+
+export const QUEUE_MOVE_ANCHOR_STALE = 'QUEUE_MOVE_ANCHOR_STALE';
+
+export function isQueueMoveAnchorStaleError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return message.includes(QUEUE_MOVE_ANCHOR_STALE);
+}
+
+export function queueMoveAnchor(
+  fullQueue: readonly { clientId: string }[],
+  clientId: string,
+  targetIndex: number,
+): QueueMoveAnchor | undefined {
+  const fromIndex = fullQueue.findIndex((item) => item.clientId === clientId);
+  if (fromIndex < 0 || !Number.isFinite(targetIndex)) return undefined;
+  const insertIndex = Math.max(0, Math.min(Math.trunc(targetIndex), fullQueue.length));
+  if (insertIndex < fromIndex) {
+    const before = fullQueue[insertIndex]?.clientId;
+    return before ? { beforeClientId: before } : undefined;
+  }
+  if (insertIndex > fromIndex + 1) {
+    const after = fullQueue[insertIndex - 1]?.clientId;
+    return after ? { afterClientId: after } : undefined;
+  }
+  return undefined;
+}
+
+export function readQueueMoveAnchor(opts: unknown): QueueMoveAnchor | 'invalid' | undefined {
+  if (!opts || typeof opts !== 'object') return undefined;
+  const hasBefore = 'beforeClientId' in opts && opts.beforeClientId !== undefined;
+  const hasAfter = 'afterClientId' in opts && opts.afterClientId !== undefined;
+  if (!hasBefore && !hasAfter) return undefined;
+  if (hasBefore && hasAfter) return 'invalid';
+  const value = hasBefore
+    ? (opts as { beforeClientId?: unknown }).beforeClientId
+    : (opts as { afterClientId?: unknown }).afterClientId;
+  if (typeof value !== 'string' || value.length === 0) return 'invalid';
+  return hasBefore ? { beforeClientId: value } : { afterClientId: value };
+}
+
 export interface QueueProjectionLike {
   error: string | null;
   errorRetryText: string | null;

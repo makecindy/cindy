@@ -7459,7 +7459,11 @@ interface ElectronAPI {
         sessionId: string,
         clientId: string,
         targetIndex: number,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        opts?: {
+          expectedClearBoundaryMs?: number | null;
+          beforeClientId?: string;
+          afterClientId?: string;
+        },
       ) => Promise<import('../shared/agentInputQueue').AgentInputProjection>;
       setExpanded: (
         sessionId: string,

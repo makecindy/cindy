@@ -136,3 +136,12 @@ test('while held, every other path is refused, typed, before its handler runs; o
   await invoke('/api/sessions/set-model', { sessionId: 'task' });
   assert.ok(calls.length > 0, 'the same path runs once the profile is released');
 });
+
+test('/api/input/move forwards the move options so the queue can resolve a neighbour anchor', async () => {
+  const calls = [];
+  const invoke = createHostService({ input: { move: async (...args) => { calls.push(args); return { ok: true }; } } });
+  const opts = { beforeClientId: 'b', expectedClearBoundaryMs: null };
+  await invoke('/api/input/move', { sessionId: 'task', clientId: 'c', targetIndex: 1, opts });
+  await invoke('/api/input/move', { sessionId: 'task', clientId: 'c', targetIndex: 1 });
+  assert.deepEqual(calls, [['task', 'c', 1, opts], ['task', 'c', 1, undefined]]);
+});
