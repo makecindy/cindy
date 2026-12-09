@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { atomicWriteFileSync } from '../../desktop/src/main/utils/atomicWriteFile.js';
 import { createId } from '@paralleldrive/cuid2';
 import { sql } from 'drizzle-orm';
 import { createMessageClearRecovery } from '../../desktop/src/main/localDb/messageClearRecovery.js';
@@ -17,10 +20,17 @@ import type { AgentMeta } from "../../desktop/src/renderer/lib/ccAgent.types.js"
 import { hostChatAttachments } from "./media-store.js";
 
 export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzle']) {
-  return {
-    rejected: (id: string, clientId: string) => !!db.get(sql`SELECT 1 FROM messages
+  const pending = new Set<string>();
+  const key = (id: string, clientId: string) => JSON.stringify([id, clientId]);
+  const directory = () => {
+    const row = db.get<{ file: string }>(sql`PRAGMA database_list`);
+    if (!row?.file) throw new Error('IM rejection journal requires an owner database');
+    return row.file + '.im-rejections';
+  };
+  const store = {
+    rejected: (id: string, clientId: string) => pending.has(key(id, clientId)) || !!db.get(sql`SELECT 1 FROM messages
       WHERE session_id = ${id} AND client_id = ${clientId} AND role = 'message_tombstone'`),
-    reject(id: string, clientId: string, startedAt?: number) {
+    write(id: string, clientId: string, startedAt?: number) {
       const now = Date.now();
       db.transaction(tx => {
         tx.run(sql`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
@@ -30,7 +40,35 @@ export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzl
           WHERE id = ${id} AND active_turn_started_at = ${startedAt}`);
       });
     },
+    reject(id: string, clientId: string, startedAt?: number) {
+      try { store.write(id, clientId, startedAt); return; } catch {
+        pending.add(key(id, clientId));
+      }
+      const file = join(directory(), createId() + '.json');
+      atomicWriteFileSync(file, JSON.stringify({ id, clientId, startedAt }), { durable: true });
+      const retry = (remaining: number) => {
+        try {
+          store.write(id, clientId, startedAt);
+          pending.delete(key(id, clientId));
+          unlinkSync(file);
+        } catch {
+          if (remaining > 1) setTimeout(() => retry(remaining - 1), 250).unref();
+        }
+      };
+      setTimeout(() => retry(3), 250).unref();
+    },
+    recover() {
+      const dir = directory();
+      if (!statSync(dir, { throwIfNoEntry: false })) return;
+      for (const name of readdirSync(dir).filter(name => name.endsWith('.json'))) {
+        const file = join(dir, name);
+        const { id, clientId, startedAt } = JSON.parse(readFileSync(file, 'utf8'));
+        store.write(id, clientId, startedAt);
+        unlinkSync(file);
+      }
+    },
   };
+  return store;
 }
 
 export function createHostMessageStore(deps: {

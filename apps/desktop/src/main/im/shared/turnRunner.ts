@@ -2455,7 +2455,6 @@ export function createTurnRunner(
         }
         if (runtime.claimQueuedInput) item.queuedFor ??= state.makerSession;
         claimedInputs.delete(item);
-        if (item.claim) delete item.claim.startedAt;
         state.sendQueue.unshift(item);
         log.info(
           `${deferredByMaintenance ? 'maintenance claim expired' : 'SESSION_RUNNING race'} for session=${rowId.slice(-8)} — requeued at head (pendingSends=${state.sendQueue.length})`,
@@ -5565,9 +5564,8 @@ export function createTurnRunner(
     claim.phase = phase;
     try {
       if (phase === 'settled') runtime.rejectClaimedInput?.(item.rowId, claim.clientId, claim.startedAt);
-    } catch (error) {
-      claim.phase = 'claimed';
-      throw error;
+    } catch {
+      log.warn('Could not persist the rejected IM input');
     }
     claimedInputs.delete(item);
     return true;

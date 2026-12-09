@@ -411,7 +411,7 @@ import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engin
 import { createInteractionBroker } from './agent/interactions.mjs';
 import { messageToCamel, sessionToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { readHostSessionList, readHostSession } from './session-reads.js';
-import { createHostMessageStore, createHostMessageRecovery } from './message-store.js';
+import { createHostMessageStore, createHostMessageRecovery, imClaimPersistence } from './message-store.js';
 import { hostReviewPdf } from './assembly/review/pdf.js';
 import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
@@ -1283,6 +1283,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     drizzle: opened.drizzle,
     dispose: async () => { opened.db.close(); },
   });
+  try { imClaimPersistence(client.drizzle).recover(); }
+  catch (error) { await client.dispose(); throw error; }
   sessionStorage = new OwnerSessionStorage({ db: () => client });
   setCurrentDbClient(client, ownerId);
   setHistoryWorkPageReader((sid, onShape) => hostHistoryReader.page(sid, undefined, true, { workLines: true, onShape }));

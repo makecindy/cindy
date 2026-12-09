@@ -4716,7 +4716,8 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     );
   });
 
-  it.each(['between turns', 'during preparation', 'runtime drain', 'session close', 'claimed close', 'persistence close', 'fallback close'])('keeps the queued IM input through maintenance %s', async timing => {
+  it.each(['between turns', 'during preparation', 'runtime drain', 'session close', 'claimed close', 'persistence close', 'fallback close', 'refence'])('keeps the queued IM input through maintenance %s', async scenario => {
+    const timing = scenario === 'refence' ? 'persistence close' : scenario;
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maintenance-im-'));
     const receipt = path.join(dir, 'accepted');
@@ -4729,9 +4730,10 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     runtime.captureNewInput = () => { const current = claim(); return () => { if (!current()) throw Error('MAINTENANCE_RETRY'); }; };
     runtime.claimQueuedInput = () => closed ? undefined : claim();
     let preparations = 0;
-    runtime.prepareDirectTurn = async (_id, check) => {
+    runtime.prepareDirectTurn = async (_id, check, markerWritten) => {
       if (++preparations === 2 && timing === 'during preparation') { entered.resolve(); await resume.promise; }
       check?.();
+      markerWritten?.(1234);
     };
     let failPreparation = false;
     if (timing === 'fallback close') runner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
@@ -4784,6 +4786,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
           closed = false;
           await vi.advanceTimersByTimeAsync(550);
           await entered.promise;
+          if (scenario === 'refence') { fence(); resume.resolve(); await vi.advanceTimersByTimeAsync(1_000); }
         }
         mocks.feishuIm.sendText.mockClear();
         if (timing === 'runtime drain') await getRunner().disposeAllSessions();
@@ -4792,6 +4795,7 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
           expect(reject).toHaveBeenCalledTimes(1);
           expect(rejectedClaim).toHaveBeenCalledTimes(1);
           if (timing === 'persistence close') {
+            if (scenario === 'refence') expect(rejectedClaim.mock.calls[0][2]).toBe(1234);
             expect(savedId).toEqual(expect.any(String));
             expect(rejectedClaim.mock.calls[0].slice(0, 2)).toEqual([h.session.id, savedId]);
           }

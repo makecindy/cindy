@@ -267,11 +267,21 @@ test('a rejected IM claim survives writer loss before or after its message inser
     seed(client, id, 2_000);
     const clientId = id === 'saved' ? 'saved-user' : 'not-yet-inserted';
     assert.ok((await mainCandidates()).some(row => row.sessionId === id));
-    imClaimPersistence(client.drizzle).reject(id, clientId, 2_000);
+    const { default: Database } = await import('better-sqlite3');
+    const file = await client.queryOne<{file: string}>("SELECT file FROM pragma_database_list WHERE name='main'");
+    const lock = new Database(file!.file);
+    await client.exec('PRAGMA busy_timeout=0');
+    if (id === 'saving') lock.exec('BEGIN IMMEDIATE');
+    try {
+      imClaimPersistence(client.drizzle).reject(id, clientId, 2_000);
+      if (id === 'saving') assert.equal(fs.readdirSync(file!.file + '.im-rejections').filter(name => name.endsWith('.json')).length, 1);
+    }
+    finally { lock.close(); }
   }
   await client.dispose();
   const reopened = await open('owner-a');
   const claims = imClaimPersistence(reopened.drizzle);
+  claims.recover();
   const unexpected = () => assert.fail('late persistence must not publish a rejected input');
   const persist = createImUserMessagePersistence({ ...claims, createMessage: unexpected,
     patchMessageAgentMeta: unexpected, broadcastMessageAgentMetaUpdate: unexpected, enqueueDurableWrite: unexpected });
