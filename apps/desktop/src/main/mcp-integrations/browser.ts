@@ -6,6 +6,8 @@ import {
   createBrowserControlRuntime,
   browserUploadDirectory,
   setBrowserControlRuntimeConfig,
+  type BrowserControlRequest,
+  type BrowserControlResult,
   type BrowserProxyRoute,
   type BrowserControlRuntime,
 } from '@cindy/browser-control-runtime';
@@ -29,6 +31,7 @@ import {
 import { browserExperienceStore } from '../browser-recipes/experience.js';
 import {
   buildManagedConfig,
+  customManagedProfileName,
   MANAGED_CDP_PORT,
   MANAGED_PROFILE,
   managedBrowserGuardIdentity,
@@ -52,6 +55,11 @@ import {
   activeManagedProfileName,
 } from './browser-real-profile/index.js';
 import { createBrowserBackendIpcHandlers } from './browser-backend/settings-ipc.js';
+import {
+  isCustomBrowserExecutable,
+  type CustomBrowserStore,
+} from './browser-backend/custom-browser.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import { readCdpBrowserCommandLine, terminateManagedChromePortOwner } from './browser-backend/proxy-auth.js';
 import {
   createUserBrowserLauncher,
@@ -83,6 +91,7 @@ export interface BrowserRuntimePorts {
   recipes: ReturnType<typeof createUserRecipeLoader> & ReturnType<typeof createUserRecipeWriter>;
   secretIo: { readStrict(key: string): string | null; write(key: string, value: string): boolean };
   createEmbeddedBackend(resolveUploadRoots: (sessionId: string) => Promise<string[]>): BrowserBackend;
+  customBrowserStore: CustomBrowserStore | null;
 }
 export async function openManagedBrowserForLogin(
   externalBackend: {
@@ -91,10 +100,13 @@ export async function openManagedBrowserForLogin(
       options?: BrowserBackendCallOptions,
     ) => ReturnType<BrowserControlRuntime['call']>;
   },
-  options?: { assertBeforeStart?: () => void },
+  options?: { assertBeforeStart?: () => void; customBrowser?: boolean },
 ): Promise<void> {
   options?.assertBeforeStart?.();
   const status = await externalBackend.call({ action: 'status' });
+  if (options?.customBrowser && browserOpenForLoginErrorCodeFromData(status.data) === 'CUSTOM_BROWSER_INVALID') {
+    throw new BrowserOpenForLoginError('CUSTOM_BROWSER_INVALID');
+  }
   if (!status.ok) {
     throw new Error(
       status.message === FOREIGN_AGENT_BROWSER_ERROR || status.message?.includes('Another Cindy')
@@ -122,6 +134,7 @@ export async function openManagedBrowserForLogin(
       ) {
         throw new BrowserOpenForLoginError(FOREIGN_AGENT_BROWSER_ERROR);
       }
+      if (options?.customBrowser) throw new BrowserOpenForLoginError('CUSTOM_BROWSER_START_FAILED');
       throw new Error('Agent browser failed to start.');
     }
   }
@@ -136,6 +149,7 @@ const { readBrowserBackendSettings, readBrowserBackendSettingsState, writeBrowse
 const { loadUserBrowserRecipes, userRecipesDir, writeUserRecipe } = ports.recipes;
 const managedLaunch = ports.managedLaunch ?? {};
 const managedPort = managedLaunch.cdpPort ?? MANAGED_CDP_PORT;
+let customBrowser = ports.customBrowserStore?.read() ?? null;
 const createRsbBackend = () => ports.createEmbeddedBackend(id => resolveSessionUploadRoots(id));
 
 
@@ -183,9 +197,11 @@ let lastProxyLaunch: {
 let lastManagedIdentity = {
   useRealProfile: false,
   cdpPort: managedPort,
+  customProfileId: undefined as string | undefined,
 };
 
 function rememberManagedIdentity(opts: ManagedBrowserConfigOptions): void {
+  lastManagedIdentity.customProfileId = opts.customBrowser?.profileId;
   if (typeof opts.useRealProfile === 'boolean') {
     lastManagedIdentity.useRealProfile = opts.useRealProfile;
     if (!opts.useRealProfile && opts.cdpPort === undefined) {
@@ -199,12 +215,13 @@ function rememberManagedIdentity(opts: ManagedBrowserConfigOptions): void {
 
 function currentGuardIdentity(): { cdpHttpUrl: string; managedUserDataDir?: string } {
   const runtimeDir = realProfileRuntimeDir();
-  if (!runtimeDir) {
+  if (!runtimeDir || customBrowser === 'invalid') {
     return { cdpHttpUrl: `http://127.0.0.1:${lastManagedIdentity.cdpPort}` };
   }
   return managedBrowserGuardIdentity({
     runtimeDir,
     useRealProfile: lastManagedIdentity.useRealProfile,
+    customProfileId: lastManagedIdentity.customProfileId,
     cdpPort: lastManagedIdentity.cdpPort,
   });
 }
@@ -216,15 +233,18 @@ function applyManagedConfig(opts: ManagedBrowserConfigOptions): void {
       proxyAllowedHostnames: opts.proxyAllowedHostnames,
     };
   }
-  const merged = { ...managedLaunch, ...lastProxyLaunch, ...opts };
+  const merged = {
+    ...managedLaunch, ...lastProxyLaunch, ...opts,
+    customBrowser: customBrowser === 'invalid' ? undefined : customBrowser ?? undefined,
+  };
   rememberManagedIdentity(merged);
   setBrowserControlRuntimeConfig(buildManagedConfig(merged));
 }
 
-function currentRealProfileLaunchOpts(): {
-  useRealProfile: boolean;
-  cdpPort?: number;
-} {
+function currentManagedProfileOpts(): ManagedBrowserConfigOptions {
+  if (customBrowser) {
+    return { useRealProfile: false, customBrowser: customBrowser === 'invalid' ? undefined : customBrowser };
+  }
   const useRealProfile = readBrowserBackendSettings().useRealProfile === true;
   const remembered = useRealProfile ? readCopiedLoginsCdpPort(realProfileRuntimeDir()) : null;
   return {
@@ -233,8 +253,23 @@ function currentRealProfileLaunchOpts(): {
   };
 }
 
+async function isCustomProfileDirectorySafe(): Promise<boolean> {
+  const runtimeDir = realProfileRuntimeDir();
+  const userDataDir = currentGuardIdentity().managedUserDataDir;
+  if (!runtimeDir || !userDataDir) return false;
+  for (const candidate of [runtimeDir, nodePath.join(runtimeDir, 'browser'), nodePath.dirname(userDataDir), userDataDir]) {
+    try {
+      if (!(await fs.promises.lstat(candidate)).isDirectory()) return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+      break;
+    }
+  }
+  return true;
+}
+
 function wrapManagedRuntime(inner: BrowserControlRuntime) {
-  return wrapRuntimeWithRealProfile(inner, {
+  const standard = wrapRuntimeWithRealProfile(inner, {
     isolatedCdpPort: managedPort,
     isEnabled: () => readBrowserBackendSettings().useRealProfile,
     getRuntimeDir: realProfileRuntimeDir,
@@ -242,6 +277,33 @@ function wrapManagedRuntime(inner: BrowserControlRuntime) {
       applyManagedConfig({ ...lastProxyLaunch, ...opts });
     },
   });
+
+  return {
+    async call(request: BrowserControlRequest, options?: BrowserBackendCallOptions): Promise<BrowserControlResult> {
+      const selected = customBrowser;
+      if (!selected) return standard.call(request, options);
+      const invalid = {
+        reason: 'CUSTOM_BROWSER_INVALID',
+        detectError: 'The selected browser is unavailable. Choose a Chromium browser in local Settings or restore automatic detection.',
+      };
+      if (selected === 'invalid') {
+        if (request.action === 'status') {
+          return { ok: true, action: 'status', status: 200, data: { running: false, ...invalid } };
+        }
+        return { ok: false, action: request.action, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE', message: invalid.detectError, data: invalid };
+      }
+      const routed = request.profile ? request : { ...request, profile: customManagedProfileName(selected.profileId) };
+      if (request.action === 'stop') return inner.call(routed, options);
+      if (await isCustomBrowserExecutable(selected.executablePath) && await isCustomProfileDirectorySafe()) {
+        return inner.call(routed, options);
+      }
+      if (request.action === 'status') {
+        const status = await inner.call(routed);
+        return { ...status, data: { ...status.data as object, detectedBrowser: null, detectedExecutablePath: null, ...invalid } };
+      }
+      return { ok: false, action: request.action, errorCode: 'BROWSER_RUNTIME_UNAVAILABLE', message: invalid.detectError, data: invalid };
+    },
+  };
 }
 
 function createManagedRuntime(route: BrowserProxyRoute): BrowserControlRuntime {
@@ -251,7 +313,7 @@ function createManagedRuntime(route: BrowserProxyRoute): BrowserControlRuntime {
   };
   const merged = {
     ...managedLaunch,
-    ...currentRealProfileLaunchOpts(),
+    ...currentManagedProfileOpts(),
     ...lastProxyLaunch,
   };
   rememberManagedIdentity(merged);
@@ -263,33 +325,18 @@ function createManagedRuntime(route: BrowserProxyRoute): BrowserControlRuntime {
   ) as BrowserControlRuntime;
 }
 
-const initialUseRealProfile = readBrowserBackendSettings().useRealProfile;
-const rememberedCopiedLoginsCdpPort = initialUseRealProfile
-  ? readCopiedLoginsCdpPort(realProfileRuntimeDir())
-  : null;
-lastManagedIdentity = {
-  useRealProfile: initialUseRealProfile === true,
-  cdpPort: rememberedCopiedLoginsCdpPort ?? managedPort,
-};
-
-const directBrowserRuntime = createBrowserControlRuntime({
-  config: buildManagedConfig({
-    ...managedLaunch,
-    proxyServer: undefined,
-    useRealProfile: initialUseRealProfile,
-    ...(rememberedCopiedLoginsCdpPort ? { cdpPort: rememberedCopiedLoginsCdpPort } : {}),
-  }),
-  logSink: browserRuntimeLogSink,
-});
+const directBrowserRuntime = createManagedRuntime({ mode: 'direct' });
 
 const externalChromeBackend = new ExternalChromeBackend(
-  wrapManagedRuntime(directBrowserRuntime),
+  directBrowserRuntime,
   logger,
   {
     createRuntime: createManagedRuntime,
     cdpHttpUrl: () => currentGuardIdentity().cdpHttpUrl,
     managedUserDataDir: () => currentGuardIdentity().managedUserDataDir,
-    managedProfileName: () => activeManagedProfileName(readBrowserBackendSettings().useRealProfile),
+    managedProfileName: () => lastManagedIdentity.customProfileId
+      ? customManagedProfileName(lastManagedIdentity.customProfileId)
+      : activeManagedProfileName(readBrowserBackendSettings().useRealProfile),
     terminateManagedPortOwner: async ({ cdpHttpUrl, cdpPort, userDataDir }) =>
       await terminateManagedChromePortOwner({
         cdpHttpUrl,
@@ -389,7 +436,8 @@ function commitHostBrowserBackendKind(kind: BackendKind, persist: () => Promise<
 }
 
 async function stopExternalRuntimeIfUsed(): Promise<void> {
-  const useRealProfile = readBrowserBackendSettings().useRealProfile;
+  if (customBrowser === 'invalid') return;
+  const useRealProfile = !customBrowser && readBrowserBackendSettings().useRealProfile;
   const patch = managedConfigPatchBeforeStop({
     rememberedCdpPort: useRealProfile ? readCopiedLoginsCdpPort(realProfileRuntimeDir()) : null,
   });
@@ -432,8 +480,42 @@ async function applyBrowserUseRealProfile(enabled: boolean): Promise<boolean> {
 
 function setBrowserUseRealProfile(enabled: boolean): Promise<boolean> {
   return backendController.runLifecycle(() =>
-    browserProfileLifecycleQueue.run(() => applyBrowserUseRealProfile(enabled)),
+    browserProfileLifecycleQueue.run(() => {
+      if (customBrowser) {
+        throwIpcError('PERMISSION_DENIED', 'Custom browsers do not use copied browser logins.');
+      }
+      return applyBrowserUseRealProfile(enabled);
+    }),
   );
+}
+
+function changeCustomBrowser(executablePath: string | null, assertCurrent: () => void): Promise<void> {
+  const store = ports.customBrowserStore;
+  if (!store) throwIpcError('PERMISSION_DENIED', 'The browser selection is available only on this desktop.');
+  return backendController.runLifecycle(() => browserProfileLifecycleQueue.run(async () => {
+    assertCurrent();
+    if ((typeof customBrowser === 'object' && customBrowser?.executablePath === executablePath)
+      || (customBrowser === null && executablePath === null)) return;
+    if (executablePath !== null && !(await isCustomBrowserExecutable(executablePath))) {
+      throwIpcError('CUSTOM_BROWSER_INVALID', 'The selected browser application is not available.');
+    }
+    assertCurrent();
+    try {
+      await stopExternalRuntimeIfUsed();
+    } catch (error) {
+      if (isRealProfileError(error) && error.code === FOREIGN_AGENT_BROWSER_ERROR) {
+        throwIpcError(FOREIGN_AGENT_BROWSER_ERROR, 'Another Cindy is using the agent browser port.');
+      }
+      throwIpcError('STOP_FAILED', 'Could not stop the agent browser before changing applications.');
+    }
+    assertCurrent();
+    try {
+      customBrowser = store.save(executablePath);
+    } catch {
+      throwIpcError('INTERNAL', 'Could not save the browser selection.');
+    }
+    applyManagedConfig({ ...currentManagedProfileOpts(), proxyServer: undefined, proxyAllowedHostnames: undefined });
+  }));
 }
 
 function browserRecipeSecretId(key: string): string {
@@ -483,7 +565,8 @@ function getBrowserMcpDeps(): {
     saveUserRecipe: (input) => writeUserRecipe(input),
     getRuntime: () => backendController,
     resolveProfile: (profile) => resolveBackendProfile(backendController.kind, profile, () =>
-      activeManagedProfileName(readBrowserBackendSettings().useRealProfile)),
+      lastManagedIdentity.customProfileId ? customManagedProfileName(lastManagedIdentity.customProfileId)
+        : activeManagedProfileName(readBrowserBackendSettings().useRealProfile)),
     getBackendScope: () => backendController.getBackendScope(),
     getBackendKind: () => backendController.getCurrentBackendKind(),
     resolveScreenshot: (result) =>
@@ -518,8 +601,10 @@ function getBrowserMcpDeps(): {
 }
 
 async function getBrowserAvailability(): Promise<BrowserAvailability> {
-  const res = await externalBackend.call({ action: 'status' });
-  const useRealProfile = readBrowserBackendSettings().useRealProfile === true;
+  const { res, useRealProfile } = await browserProfileLifecycleQueue.run(async () => ({
+    res: await externalChromeBackend.call({ action: 'status' }),
+    useRealProfile: !customBrowser && readBrowserBackendSettings().useRealProfile === true,
+  }));
   return resolveBrowserAvailability(res.data, {
     useRealProfile,
     resolveRealProfileSource: () => resolveSourceBrowserFromOsAsync().catch(() => null),
@@ -538,8 +623,10 @@ function getBrowserBackendHealth() {
   return browserBackendHealthService.getHealth();
 }
 
-function createBrowserSettingsHandlers<Event>(assertTrusted: (event: Event) => void) {
-
+function createBrowserSettingsHandlers<Event>(
+  assertTrusted: (event: Event) => void,
+  pickCustomBrowser?: (event: Event) => Promise<string | null>,
+) {
   return createBrowserBackendIpcHandlers<Event>({
     assertTrusted,
     getState: () => {
@@ -548,7 +635,10 @@ function createBrowserSettingsHandlers<Event>(assertTrusted: (event: Event) => v
         active: backendController.getCurrentBackendKind(),
         systemDefault: state.defaults.kind,
         isOverride: state.customizedKeys.includes('kind'),
-        useRealProfile: state.value.useRealProfile,
+        useRealProfile: !customBrowser && state.value.useRealProfile,
+        ...(customBrowser ? {
+          customBrowser: { executablePath: customBrowser === 'invalid' ? null : customBrowser.executablePath },
+        } : {}),
       };
     },
     setKind: async (kind) => {
@@ -558,6 +648,11 @@ function createBrowserSettingsHandlers<Event>(assertTrusted: (event: Event) => v
     setUseRealProfile: async (enabled) => {
       return setBrowserUseRealProfile(enabled);
     },
+    ...(ports.customBrowserStore && pickCustomBrowser ? {
+      pickCustomBrowser,
+      setCustomBrowser: changeCustomBrowser,
+      resetCustomBrowser: (assertCurrent: () => void) => changeCustomBrowser(null, assertCurrent),
+    } : {}),
     reset: async () => {
       await backendController.setKind(
         readBrowserBackendSettingsState().defaults.kind,
@@ -572,15 +667,18 @@ function createBrowserSettingsHandlers<Event>(assertTrusted: (event: Event) => v
     },
     getHealth: getBrowserBackendHealth,
     recover: recoverActiveBrowserBackend,
-    probeSourceRead: () => probeOsSourceProfileReadAccess(),
+    probeSourceRead: () => customBrowser ? { readable: false } : probeOsSourceProfileReadAccess(),
     openExtensionStore: () =>
       openExtensionStoreInUserBrowser({ resolveBrowser: () => resolveSourceBrowserFromOs() }),
   });
 }
 
 
-async function openBrowserForLogin(options?: { assertBeforeStart?: () => void }): Promise<void> {
-  return openManagedBrowserForLogin(externalBackend, options);
+function openBrowserForLogin(options?: { assertBeforeStart?: () => void }): Promise<void> {
+  return browserProfileLifecycleQueue.run(() => openManagedBrowserForLogin(externalChromeBackend, {
+    ...options,
+    customBrowser: Boolean(customBrowser),
+  }));
 }
 
 function disposeBrowserRuntime(): Promise<void> {

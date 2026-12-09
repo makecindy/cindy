@@ -6797,12 +6797,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   browserBackend: {
-    getState: (): Promise<{
-      active: 'external' | 'rsb-webview' | 'user-browser';
-      systemDefault: 'external' | 'rsb-webview' | 'user-browser';
-      isOverride: boolean;
-      useRealProfile: boolean;
-    }> => ipcRenderer.invoke('browser-backend:get-state'),
+    getState: (): ReturnType<ElectronAPI['browserBackend']['getState']> =>
+      ipcRenderer.invoke('browser-backend:get-state'),
+    pickCustomBrowser: (): ReturnType<ElectronAPI['browserBackend']['pickCustomBrowser']> =>
+      ipcRenderer.invoke('browser-backend:pick-custom-browser'),
+    resetCustomBrowser: (): ReturnType<ElectronAPI['browserBackend']['resetCustomBrowser']> =>
+      ipcRenderer.invoke('browser-backend:reset-custom-browser'),
     setKind: (kind: 'external' | 'rsb-webview' | 'user-browser'): Promise<unknown> =>
       ipcRenderer.invoke('browser-backend:set-kind', { kind }),
     reset: (): Promise<unknown> => ipcRenderer.invoke('browser-backend:reset'),

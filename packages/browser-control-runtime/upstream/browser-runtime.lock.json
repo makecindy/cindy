@@ -64,6 +64,10 @@
     },
     {
       "file": "extension/src/browser/config.ts",
+      "desc": "carry the host-only direct spawn option into the resolved browser configuration"
+    },
+    {
+      "file": "extension/src/browser/config.ts",
       "desc": "preserve narrow fake-IP SSRF allowances from the host config without enabling general private-network access"
     },
     {
@@ -148,7 +152,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "26b8b974b7dfa0183321568d09f54158dff4690608a493c8f40b087aaae49b29",
+  "contentHash": "4960380849235fc0370d3181322488990b85425264614c9eba9e4c3b023a46b1",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

@@ -38,6 +38,7 @@ export type BrowserConfig = {
   actionTimeoutMs?: number;
   color?: string;
   executablePath?: string;
+  spawnWithoutShell?: boolean;
   headless?: boolean;
   noSandbox?: boolean;
   attachOnly?: boolean;
