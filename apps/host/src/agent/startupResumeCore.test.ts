@@ -67,7 +67,7 @@ async function drain() {
 }
 
 function settledBeforeDrain<T>(result: Promise<T>): Promise<T> {
-  return Promise.race([result, drain().then(() => assert.fail('expected the startup summary to settle'))]);
+  return Promise.race([result, drain().then(() => assert.fail('expected startup recovery to settle'))]);
 }
 
 async function patchArrives(patches: Array<{ sessionId: string; patch: Record<string, unknown> }>, sessionId: string, patch: Record<string, unknown>) {
@@ -584,7 +584,7 @@ test('any disabled answer latches the owner scope against a later batch', { time
   assert.deepEqual(await settledBeforeDrain(first.summary()), { mode: 'disabled', count: 0 });
   undeclared.state.declared = true;
   first.start();
-  await first.settled();
+  await settledBeforeDrain(first.settled());
   assert.deepEqual(await settledBeforeDrain(first.summary()), { mode: 'disabled', count: 0 });
   assert.equal(undeclared.calls.receipt, 0);
 
@@ -595,7 +595,7 @@ test('any disabled answer latches the owner scope against a later batch', { time
   assert.deepEqual(await settledBeforeDrain(second.summary()), { mode: 'disabled', count: 0 });
   fs.writeFileSync(settings, JSON.stringify({ enabled: true }));
   second.start();
-  await second.settled();
+  await settledBeforeDrain(second.settled());
   assert.deepEqual(await settledBeforeDrain(second.summary()), { mode: 'disabled', count: 0 });
   assert.equal(switchedOff.calls.receipt, 0);
   assert.deepEqual(switchedOff.patches, []);
