@@ -132,6 +132,25 @@ test('session action writes require the originating account generation and nativ
   assert.equal(h.changes(), changes);
 });
 
+test('old window actions leave both same-named tasks untouched across account switches', async t => {
+  const h = await fixture(t, 'session-actions');
+  const original = h.stamp();
+  const other = await h.openOtherAccount();
+  h.db.prepare("UPDATE messages SET role='error',content='original' WHERE id='row'").run();
+  other.db.prepare("INSERT INTO sessions(id,title,created_at,updated_at) VALUES (?,'Other',1,1)").run(session);
+  other.db.prepare("INSERT INTO messages(id,client_id,session_id,role,content,created_at) VALUES ('row',?,?,'error','other',2)").run(card,session);
+  for (const activate of [other.activate, other.returnToOriginal]) {
+    activate();
+    await assert.rejects(h.nativeInvoke(dismissAlerts, [session], original), /account changed/i);
+    await assert.rejects(h.nativeInvoke(touchSend, session, 100, original), /account changed/i);
+    for (const [db, content] of [[h.db, 'original'], [other.db, 'other']] as const) {
+      assert.equal(db.prepare("SELECT content FROM messages WHERE id='row'").pluck().get(), content);
+      assert.equal(db.prepare('SELECT user_send_at FROM sessions WHERE id=?').pluck().get(session), null);
+    }
+  }
+  assert.deepEqual(h.events, []);
+});
+
 test('touch rejects an unrepresentable timestamp before any write and advances valid times only once', async t => {
   const h = await fixture(t, 'session-actions');
   const limit = 8_640_000_000_000_000;
@@ -177,6 +196,42 @@ test('confirming the observed error preserves concurrent details and publishes o
       { dismissed: 1, processed: [session], failed: [] });
     assert.deepEqual(JSON.parse((h.row() as { content: string }).content), { message: content, dismissed: true });
   }
+});
+
+test('send time preserves later activity timestamps and reports the three values actually stored', async t => {
+  const h = await fixture(t, 'session-actions');
+  h.db.prepare('UPDATE sessions SET last_activity_at=700,updated_at=800 WHERE id=?').run(session);
+  await h.nativeInvoke(touchSend, session, 300.9, h.stamp());
+  const read = () => h.db.prepare('SELECT user_send_at, last_activity_at, updated_at FROM sessions WHERE id=?').get(session);
+  assert.deepEqual(read(), { user_send_at: 300, last_activity_at: 700, updated_at: 800 });
+  const event = h.events.find(change => change.type === 'session_changed');
+  assert.deepEqual(event?.patch, {
+    userSendAt: new Date(300).toISOString(), lastActivityAt: new Date(700).toISOString(), updatedAt: new Date(800).toISOString(),
+  });
+  const count = h.events.length;
+  await h.nativeInvoke(touchSend, 'missing-task', 600, h.stamp());
+  assert.equal(h.events.length, count);
+  const before = Date.now();
+  await h.nativeInvoke(touchSend, session, h.stamp());
+  const stored = read() as { user_send_at: number };
+  assert.ok(stored.user_send_at >= before && stored.user_send_at <= Date.now());
+});
+
+test('a newer tail or a concurrent confirmation does not redirect a batch to a different error', async t => {
+  const h = await fixture(t, 'session-actions');
+  h.db.prepare("UPDATE messages SET role='error',content='{}' WHERE id='row'").run();
+  h.beforeError(async () => {
+    h.db.prepare("INSERT INTO messages(id,client_id,session_id,role,content,created_at) VALUES ('next','next',?,'error','{}',3)").run(session);
+  });
+  const empty = { dismissed: 0, processed: [], failed: [] };
+  assert.deepEqual(await h.nativeInvoke(dismissAlerts, [session], h.stamp()), empty);
+  assert.equal((h.row() as { content: string }).content, '{}');
+  h.beforeError(async () => {
+    h.db.prepare("UPDATE messages SET content=? WHERE id='next'").run('{"dismissed":true,"detail":"kept"}');
+  });
+  assert.deepEqual(await h.nativeInvoke(dismissAlerts, [session], h.stamp()), empty);
+  assert.equal(h.db.prepare("SELECT content FROM messages WHERE id='next'").pluck().get(), '{"dismissed":true,"detail":"kept"}');
+  assert.equal(h.events.length, 0);
 });
 
 function latch() {
@@ -336,6 +391,17 @@ async function fixture(t: TestContext, family: 'local-db-records' | 'session-act
       route.handle({ channel, caller: 'local-api:' + instanceId, trustedNativeClient, body: { owner, args },
         headers: { [HOST_INSTANCE_HEADER]: instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry(channel)),
           [HOST_IPC_CALLER_DOCUMENT_HEADER]: document } }),
+    async openOtherAccount() {
+      const other = await openOwnerDatabase({ userDataDir: profileDir, ownerId: 'other-account', isPackaged: false,
+        drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+      const second = createDbClientForHandle({ db: other.db, drizzle: other.drizzle });
+      cleanup.after(() => other.db.close());
+      function activate(id: string, target: DbClient) {
+        owner = { dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1 };
+        setCurrentDbClient(target, id);
+      }
+      return { db: other.db, activate: () => activate('other-account', second), returnToOriginal: () => activate(ownerId, client) };
+    },
     nativeInvoke: (channel: string, ...args: unknown[]) => proxy.invoke(entry(channel), args,
       { id: 'window', signal: new AbortController().signal }),
     stamp: () => ({ ...owner }),
