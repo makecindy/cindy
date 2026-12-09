@@ -49,11 +49,6 @@ function remoteFixturePath(localPath: string): string {
   return localPath.replace(/\\/g, '/').replace(/^([A-Z]):/i, (_, drive: string) => '/' + drive.toLowerCase());
 }
 
-function nativeFixturePath(remotePath: string): string {
-  if (!windowsLoopback) return remotePath;
-  return path.win32.normalize(remotePath.replace(/^\/([a-z])(?=\/)/i, '$1:'));
-}
-
 const windowsGitLoopback = [
   'git() {',
   '  if [[ "\${*: -2}" == "rev-parse --show-toplevel" ]]; then',
@@ -152,7 +147,7 @@ function createFakePool(home: string) {
 
 async function fixture(context: TestContext) {
   const t = lifoCleanup(context);
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-6k3-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-6k3-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const dir = (name: string) => { const at = path.join(root, name); fs.mkdirSync(at, { recursive: true }); return at; };
   const write = (file: string, content: string | Buffer) => {
@@ -166,6 +161,7 @@ async function fixture(context: TestContext) {
 
   const repo = dir('remote-repo');
   git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', '--local', 'core.autocrlf', 'false');
   write(path.join(repo, 'tracked.txt'), 'one\ntwo\nthree\n');
   write(path.join(repo, 'docs/guide.md'), '# Guide\n\nhello\n');
   write(path.join(repo, 'logo.png'), Buffer.from(PNG_A, 'base64'));
@@ -233,6 +229,7 @@ async function fixture(context: TestContext) {
   };
 
   const directHost: SshReviewHost = { exec: loopbackExec(home) };
+  const localWorkdirs = new Map([[remoteRepo, repo], [remotePlain, plain]]);
   const directDeps: SshReviewBackendDeps = {
     getSessionRow: defaultScopeResolverDeps().getSessionRow,
     ensureHostReady: async () => {},
@@ -240,7 +237,8 @@ async function fixture(context: TestContext) {
     getFileBrowser: () => ({
       async request(_hostId, method, params) {
         const { workdir, relPath, offset, length } = params as { workdir: string; relPath: string; offset: number; length: number };
-        const localWorkdir = nativeFixturePath(workdir);
+        const localWorkdir = localWorkdirs.get(workdir);
+        assert.ok(localWorkdir, 'Unexpected loopback repository path');
         if (method === 'stat') return statEntry(localWorkdir, relPath);
         const chunk = await readFileChunk(localWorkdir, relPath, offset, length);
         return { dataBase64: chunk.data.toString('base64'), eof: chunk.eof, size: chunk.size, mtimeMs: chunk.mtimeMs };
@@ -545,17 +543,19 @@ test('the one-shot SSH file read stays inside the repository and reads exact byt
     await assert.rejects(cut.request(HOST_ID, mode, params), /read failed/, mode);
   }
 
-  const postOpenProbe = path.join(f.root, 'post-open-probe.sh');
-  fs.writeFileSync(postOpenProbe, '\n'.concat(
+  const postOpenProbe = [
     '[() {\n',
     '  if [[ "$1" == -L ]] && { : <&3; } 2>/dev/null; then printf "%s\\n" post-open-check >&2; return 0; fi\n',
     '  builtin [ "$@"\n',
     '}\n',
-  ));
+  ].join('');
   let sawPostOpenCheck = false;
   const postOpen = createExecReviewFileBrowser({
     async exec(command, opts) {
-      const result = await loopbackExec(f.home, { BASH_ENV: remoteFixturePath(postOpenProbe) })(command, opts);
+      const prefix = "bash -c '";
+      assert.ok(command.startsWith(prefix));
+      const instrumented = prefix + postOpenProbe + command.slice(prefix.length);
+      const result = await loopbackExec(f.home)(instrumented, opts);
       sawPostOpenCheck = result.stderr.includes('post-open-check');
       assert.equal(result.stdout, '');
       return result;
