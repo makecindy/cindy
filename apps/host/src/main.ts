@@ -1827,6 +1827,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       },
       ensureProviderCatalog: () => listProviders({ gateway: currentGateway(), ownerId: runtime.owner }),
       getGhostRosterPrompt: pluginGateway.rosterPrompt,
+      readInstalledPlugins: pluginGateway.installedPlugins,
       resolveLocalMcpDuplicateChoices: ownerMcpDuplicates.resolveLocalMcpDuplicateChoices,
       getManagedSkills: pluginGateway.managedSkills,
       resolveProviderRoute: createProviderRouteResolver({

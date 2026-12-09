@@ -168,6 +168,7 @@ export function createHostPluginGateway(options: GatewayOptions) {
     provider, host, modelContext: apps.mcpAppModelContext, appServerIds: apps.appServerIds,
     rosterPrompt: (ctx: { workingDir?: string }) => (runtime.current() ? gateway.getGhostRosterPrompt(ctx) : ''),
     managedSkills: () => runtime.listManagedSkills(),
+    installedPlugins: () => runtime.availableGhosts().map(ghost => ({ id: ghost.manifest.id, enabled: ghost.enabled })),
     customMcp: {
       getBuiltinMcpServerNames: () => custom.getBuiltinMcpServerNames(),
       listRegistrableCustomMcpServers: () => custom.listRegistrableCustomMcpServers(),
