@@ -33,7 +33,7 @@ async function withTemp(run: (dir: string) => Promise<void>) {
   try {
     await run(dir);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 }
 
