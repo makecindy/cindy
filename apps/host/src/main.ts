@@ -3277,6 +3277,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     ownerLocations,
     readDesktopGroups: () => groupEntry?.listDesktopGroups(),
+    hiddenChatGroups: (input, ctx) => groupEntry?.hiddenChatGroups(input, ctx),
     ...assembleMakerBinaryVersion({
       binaries: harnessBinaries,
       isRuntimeReady: () => runtime.state === 'ready' && agentGraph !== null,
@@ -5345,10 +5346,10 @@ function startDeviceLink(): void {
       subscribeAuth: listener => eventHub.subscribe((event: { type?: string }) => {
         if (event.type === 'auth_changed') listener();
       }),
-      request(route, signal, method, body, actorId, beforeHop, readOnly, prepareHop, beforeDispatch) {
+      request(route, signal, ...options) {
         const endpoint = chatEndpoint();
         if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
-        return chatRequest(endpoint, route, signal, method, body, actorId, beforeHop, readOnly, prepareHop, beforeDispatch);
+        return chatRequest(endpoint, route, signal, ...options);
       },
       changed: groupId => eventHub.publish({
         type: 'group_resource_changed', groupId, ownerStamp: captureDataOwnerBroadcastScope().ownerStamp,
