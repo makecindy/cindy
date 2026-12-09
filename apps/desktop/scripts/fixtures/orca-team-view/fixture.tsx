@@ -15,10 +15,13 @@ import { WorkerTeamMemberFields, type WorkerTeamEditorProps } from '../../../src
 import type { SelectableCompanion } from '../../../src/renderer/features/cc-agent/WorkerFormFields';
 import { useWorkerProjectSelection } from '../../../src/renderer/features/cc-agent/WorkerProjectField';
 import {
+  buildWorkerRequest,
   canCreateWorker,
   createWorkerDraft,
   EMPTY_WORKER_PROJECT_DRAFT,
   restoreWorkerDraft,
+  workerUsesCompanionDefaults,
+  type CreateWorkerForm,
   type WorkerDraftValues,
   type WorkerMemberDraft,
   type WorkerProjectDraft,
@@ -36,6 +39,7 @@ const providerId = 'fixture-codex';
 const models = [
   { id: 'fixture-model', name: 'Fixture Model', contextWindow: 200000, efforts: ['low', 'high'], defaultEffort: 'high' },
   { id: 'fixture-fast', name: 'Fixture Fast', contextWindow: 120000, efforts: ['low', 'high'], defaultEffort: 'low' },
+  { id: 'fixture-buddy', name: 'Fixture Buddy', contextWindow: 120000, efforts: ['low', 'high'], defaultEffort: 'low' },
 ];
 const modelById = new Map(models.map((model) => [model.id, model]));
 const provider = {
@@ -71,15 +75,23 @@ const remoteDevices: readonly WorkerTeamDevice[] = [
 const moreDevices: readonly WorkerTeamDevice[] = ['Linux 服务器', '公司 iMac', 'Windows 测试机', '构建服务器'].map((name, index) => ({
   deviceId: `extra-${index}`, name, platform: null, online: true, supported: true,
 }));
-const localBuddy: SelectableCompanion = {
+const localBuddy: Extract<SelectableCompanion, { kind: 'local' }> = {
   key: 'local:planner', kind: 'local', id: 'planner', name: '日程助手', description: '',
   deviceId: null, deviceName: null, supported: true,
-  bot: { id: 'planner', name: '日程助手', description: '', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet', status: 'active' } as SelectableCompanion['bot'],
-} as SelectableCompanion;
+  bot: {
+    id: 'planner', name: '日程助手', description: '', avatar: 'cindy://avatar/preset/cindy', avatarColor: 'violet',
+    status: 'active', capabilities: { harness: 'codex', model: 'fixture-buddy', providerId, effort: 'low' },
+  } as Extract<SelectableCompanion, { kind: 'local' }>['bot'],
+};
+const extraCompanions = Array.from({ length: 14 }, (_, index) => {
+  const id = `department-${index + 1}`;
+  const name = `Abteilungsübergreifende Planungsassistenz ${index + 1}`;
+  return { ...localBuddy, key: `local:${id}`, id, name, bot: { ...localBuddy.bot, id, name } };
+});
 const roleChoices = ['developer', 'reviewer', 'tester', 'researcher'];
 
 function fixtureDevices(scenario: string): readonly WorkerTeamDevice[] {
-  if (scenario === 'local-only') return [];
+  if (scenario === 'local-only' || scenario === 'many-companions') return [];
   return scenario === 'many' || scenario === 'limit' ? [...remoteDevices, ...moreDevices] : remoteDevices;
 }
 
@@ -117,11 +129,14 @@ function restoreMember(seed: WorkerTeamMemberSeed): WorkerDraftValues {
 }
 
 let submitted: readonly WorkerMemberDraft[] | null = null;
-Object.assign(window, { orcaTeamView: { submitted: () => submitted } });
+let requests: readonly CreateWorkerForm[] | null = null;
+Object.assign(window, { orcaTeamView: { submitted: () => submitted, requests: () => requests } });
 
 function Fixture({ scenario }: { scenario: string }) {
   const { t } = useTranslation();
   const devices = fixtureDevices(scenario);
+  const companions = scenario === 'many-companions' ? extraCompanions : [localBuddy];
+  const getCompanion = (values: WorkerDraftValues) => companions.find(({ key }) => key === values.selectedBotKey) ?? null;
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<WorkerTeamDraft>(() => {
     const base = [{ role: 'reviewer', executionDeviceId: null }];
@@ -135,12 +150,15 @@ function Fixture({ scenario }: { scenario: string }) {
       : scenario === 'limit' ? [...large, { role: 'tester', executionDeviceId: null }]
         : scenario === 'multiple-computers' || scenario === 'selected' || scenario === 'narrow' ? multi
           : scenario === 'local-only' ? multi.map((seed) => ({ ...seed, executionDeviceId: null }))
-            : scenario === 'invalid' ? [...base, { role: 'developer', executionDeviceId: 'office' }]
+            : scenario === 'invalid' ? [...base, { role: 'developer', executionDeviceId: 'mini' }]
               : base;
     return {
       members: seeds.map((seed, index) => ({
         id: `fixture-${index}`,
-        values: workerTeamMemberDraft({ kind: 'worker', ...seed }, restoreMember),
+        values: {
+          ...workerTeamMemberDraft({ kind: 'worker', ...seed }, restoreMember),
+          ...(scenario === 'invalid' && index === 1 ? { model: 'missing-model' } : {}),
+        },
       })),
       pinnedDevices: [],
       customRoles: [],
@@ -165,7 +183,7 @@ function Fixture({ scenario }: { scenario: string }) {
   return (
     <>
       <div className="flex h-screen items-center justify-center bg-[var(--surface)]">
-        <Button onClick={() => setOpen(true)}>{t('orca.createWorker.enableCollabTitle')}</Button>
+        <Button data-testid="open-team-planner" onClick={() => setOpen(true)}>{t('orca.createWorker.enableCollabTitle')}</Button>
       </div>
       <WorkerTeamView
         open={open}
@@ -175,14 +193,14 @@ function Fixture({ scenario }: { scenario: string }) {
         onDraftChange={setDraft}
         devices={devices}
         roles={roleChoices}
-        companions={[localBuddy]}
-        limits={{ activeCount: 0, softLimit: 5, hardLimit: 8 }}
+        companions={companions}
+        limits={{ activeCount: scenario === 'invalid' ? 6 : 0, softLimit: 5, hardLimit: 8 }}
         restoreMember={restoreMember}
         changeRole={applyRole}
         validateMember={(values) => {
-          const companion = values.selectedBotKey === localBuddy.key ? localBuddy : null;
+          const companion = getCompanion(values);
           return canCreateWorker(values, {
-            role: companion?.name ?? values.selectedRole ?? values.customRole,
+            role: companion?.name.slice(0, 32) ?? values.selectedRole ?? values.customRole,
             companion,
             companionLaunch: false,
             companionHasContext: false,
@@ -200,13 +218,33 @@ function Fixture({ scenario }: { scenario: string }) {
         }}
         modelLabel={(values) => modelById.get(values.model)?.name}
         Editor={FixtureEditor}
-        onSubmit={(members) => { submitted = members; }}
+        onSubmit={(members) => {
+          submitted = members;
+          requests = members.map(({ values }) => {
+            const companion = getCompanion(values);
+            return buildWorkerRequest(values, {
+              role: companion?.name.slice(0, 32) ?? values.selectedRole ?? values.customRole,
+              botId: companion?.id,
+              submittedTask: values.initialTask,
+              followingPermission: !values.permissionChosen,
+              executionDevice: devices.find(({ deviceId }) => deviceId === values.executionDeviceId) ?? null,
+              remoteDirMode: values.remoteDirMode,
+              agentLocationSelectable: false,
+              activePluginEngine: null,
+              attachedSourceRoute: null,
+              usingCompanionDefaults: workerUsesCompanionDefaults(values, companion),
+              submitProviderId: values.providerSource,
+              submitEffort: values.effort,
+              currentModelSupportsFast: false,
+            });
+          });
+        }}
       />
     </>
   );
 }
 
-function FixtureEditor({ member, onChange }: WorkerTeamEditorProps) {
+function FixtureEditor({ member, onChange, voiceRef, settlingVoice }: WorkerTeamEditorProps) {
   const { t } = useTranslation();
   const values = member.values;
   const local = values.executionDeviceId === null;
@@ -229,6 +267,8 @@ function FixtureEditor({ member, onChange }: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields
     member={member}
     onChange={onChange}
+    voiceRef={voiceRef}
+    settlingVoice={settlingVoice}
     permission={{
       effectivePermission: values.selectedWorkerPermissionMode,
       resettingPermission: false,
@@ -243,6 +283,7 @@ function FixtureEditor({ member, onChange }: WorkerTeamEditorProps) {
     model={{
       savedModelUnavailable: !modelById.has(values.model),
       selector: {
+        id: 'team-member-model',
         remoteAgent: undefined,
         modelId: values.model,
         effort: values.effort,

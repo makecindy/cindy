@@ -1,4 +1,4 @@
-import { useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useImperativeHandle, useRef, useState, type Dispatch, type Ref, type SetStateAction } from 'react';
 import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
 import { WorkerFormFields, type WorkerFormFieldsProps } from './WorkerFormFields';
 import type { WorkerDraftValues, WorkerMemberDraft } from './workerFormDraft';
@@ -6,7 +6,11 @@ import type { WorkerDraftValues, WorkerMemberDraft } from './workerFormDraft';
 export interface WorkerTeamEditorProps {
   member: WorkerMemberDraft;
   onChange: Dispatch<SetStateAction<WorkerDraftValues>>;
+  voiceRef: Ref<WorkerTeamTaskVoice>;
+  settlingVoice: boolean;
 }
+
+export type WorkerTeamTaskVoice = Pick<ReturnType<typeof useFieldVoiceInput>, 'getState' | 'stop' | 'cancel'>;
 
 interface WorkerTeamMemberFieldsProps extends WorkerTeamEditorProps {
   permission: WorkerFormFieldsProps['permission'];
@@ -16,7 +20,7 @@ interface WorkerTeamMemberFieldsProps extends WorkerTeamEditorProps {
 }
 
 export function WorkerTeamMemberFields({
-  member, onChange, permission, model, moreSettings, feedback,
+  member, onChange, voiceRef, settlingVoice, permission, model, moreSettings, feedback,
 }: WorkerTeamMemberFieldsProps) {
   const taskInputRef = useRef<HTMLTextAreaElement>(null);
   const [expanded, setExpanded] = useState(true);
@@ -28,6 +32,11 @@ export function WorkerTeamMemberFields({
     onChange: onTaskChange,
     active: true,
   });
+  useImperativeHandle(voiceRef, () => ({
+    getState: taskVoice.getState,
+    stop: taskVoice.stop,
+    cancel: taskVoice.cancel,
+  }), [taskVoice.getState, taskVoice.stop, taskVoice.cancel]);
 
   return (
     <WorkerFormFields
@@ -40,7 +49,7 @@ export function WorkerTeamMemberFields({
         taskInputRef,
         taskVoice,
         isSubmitting: false,
-        submittingVoice: false,
+        submittingVoice: settlingVoice,
         onCarrySourceContextChange: (carrySourceContext) => onChange((current) => ({ ...current, carrySourceContext })),
         onTaskChange,
       }}

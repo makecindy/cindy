@@ -16,6 +16,10 @@ export default {
     narrow: { about: 'The template sidebar becomes a dropdown', viewport: { width: 940, height: 760 } },
     selected: { about: 'Only the selected member editor mounts, with More Settings initially open' },
     'add-member': { about: 'Add a Worker, a custom role, or a Buddy from the same picker' },
+    'role-reselect': { about: 'Re-selecting the current role preserves manual settings' },
+    'buddy-model': { about: 'A Buddy starts with its own model and accepts an explicit override' },
+    'many-companions': { about: 'The last long-named Buddy is reachable in a short window', viewport: { width: 360, height: 600 } },
+    keyboard: { about: 'Open by keyboard, keep the dialog during IME composition and restore focus on Escape', viewport: { width: 360, height: 600 } },
     invalid: { about: 'An invalid draft blocks submission even while its editor is unmounted' },
   },
   async ready(page) {
@@ -23,7 +27,12 @@ export default {
   },
   async check(page, ui) {
     const label = await ui.t('orca.createWorker.enableCollabTitle');
-    await page.getByRole('button', { name: label, exact: true }).click();
+    const opener = page.getByTestId('open-team-planner');
+    if (ui.case === 'keyboard') {
+      await page.keyboard.press('Tab');
+      await page.locator('[data-testid="open-team-planner"]:focus').waitFor();
+      await page.keyboard.press('Enter');
+    } else await opener.click();
     const dialog = page.getByRole('dialog', { name: label, exact: true });
     const settings = dialog.getByRole('complementary', { name: await ui.t('orca.teamView.memberSettings') });
     const group = dialog.getByRole('region', { name: await ui.t('orca.teamView.members'), exact: true });
@@ -36,7 +45,18 @@ export default {
     const role = (name) => ui.t('orca.createWorker.templates.' + name + '.name');
     const selectMember = async (name) => group.getByRole('button', { name: await role(name), exact: true }).click();
     const addLabel = await ui.t('orca.teamView.addMember');
-    const add = local.getByRole('button', { name: addLabel, exact: true });
+    const add = (ui.case === 'many-companions' ? group : local).getByRole('button', { name: addLabel, exact: true });
+    const modelTrigger = settings.locator('#team-member-model');
+    const pickModel = async (name) => {
+      await modelTrigger.click();
+      const models = page.getByRole('listbox', { name: await ui.t('newChat.modelSelector.modelListAria') });
+      await models.getByText(name, { exact: true }).click();
+      await models.waitFor({ state: 'hidden' });
+    };
+    const readSubmitted = async () => {
+      await page.waitForFunction(() => window.orcaTeamView.submitted() !== null);
+      return page.evaluate(() => window.orcaTeamView.submitted());
+    };
     const emptyPrompt = settings.getByText(await ui.t('orca.teamView.selectMember'), { exact: true });
     await emptyPrompt.waitFor();
     assert.equal(await task.count(), 0);
@@ -181,10 +201,108 @@ export default {
       return;
     }
 
+    if (ui.case === 'role-reselect') {
+      await selectMember('reviewer');
+      await pickModel('Fixture Model');
+      await task.fill('Keep the manually edited draft.');
+      const roleLabel = await ui.t('orca.createWorker.roleLabel');
+      await settings.getByRole('button', {
+        name: await ui.t('orca.teamView.changeRole', { name: await role('reviewer') }), exact: true,
+      }).click();
+      await page.getByRole('dialog', { name: roleLabel, exact: true })
+        .getByRole('radio', { name: await role('reviewer'), exact: true }).click();
+      await group.getByRole('button', { name: await role('reviewer'), exact: true })
+        .getByText('Fixture Model', { exact: true }).waitFor();
+      await (await start(1)).click();
+      const [member] = await readSubmitted();
+      assert.equal(member.values.model, 'fixture-model');
+      assert.equal(member.values.initialTask, 'Keep the manually edited draft.');
+      return;
+    }
+
+    if (ui.case === 'buddy-model') {
+      const buddy = '日程助手';
+      await group.getByRole('button', { name: await role('reviewer'), exact: true })
+        .getByText('Fixture Fast', { exact: true }).waitFor();
+      await add.click();
+      const picker = page.getByRole('dialog', { name: addLabel, exact: true });
+      await picker.getByRole('radio', { name: buddy, exact: true }).click();
+      await group.getByRole('button', { name: buddy, exact: true }).getByText('Fixture Buddy', { exact: true }).waitFor();
+      assert.match(await modelTrigger.getAttribute('aria-label'), /Fixture Buddy/);
+      await ui.capture('buddy-own-model');
+      await (await start(2)).click();
+      const defaults = await page.evaluate(() => window.orcaTeamView.requests());
+      assert.deepEqual(defaults.map(({ botId, model }) => [botId, model]), [[undefined, 'fixture-fast'], ['planner', 'fixture-buddy']]);
+      await pickModel('Fixture Model');
+      await (await start(2)).click();
+      const override = await page.evaluate(() => window.orcaTeamView.requests().find(({ botId }) => botId === 'planner'));
+      assert.equal(override.model, 'fixture-model');
+      assert.equal(override.providerId, 'fixture-codex');
+      await ui.capture('buddy-model-override');
+      return;
+    }
+
+    if (ui.case === 'many-companions') {
+      await add.click();
+      const picker = page.getByRole('dialog', { name: addLabel, exact: true });
+      const last = picker.getByRole('radio', { name: 'Abteilungsübergreifende Planungsassistenz 14', exact: true });
+      const scrollable = await picker.evaluate((node) => node.scrollHeight > node.clientHeight);
+      assert.equal(scrollable, true);
+      await last.scrollIntoViewIfNeeded();
+      const bounds = await last.boundingBox();
+      assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 600);
+      await ui.capture('last-buddy-in-viewport');
+      await last.click();
+      await group.getByRole('button', { name: 'Abteilungsübergreifende Planungsassistenz 14', exact: true }).waitFor();
+      await (await start(2)).click();
+      const members = await readSubmitted();
+      assert.equal(members[1].values.selectedBotKey, 'local:department-14');
+      return;
+    }
+
+    if (ui.case === 'keyboard') {
+      const reviewer = group.getByRole('button', { name: await role('reviewer'), exact: true });
+      await reviewer.focus();
+      await page.keyboard.press('Enter');
+      await task.focus();
+      await task.dispatchEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, isComposing: true });
+      assert.equal(await task.isVisible(), true);
+      await add.focus();
+      await page.keyboard.press('Enter');
+      const picker = page.getByRole('dialog', { name: addLabel, exact: true });
+      await picker.getByRole('button', { name: await ui.t('orca.createWorker.addRole'), exact: true }).focus();
+      await page.keyboard.press('Enter');
+      const custom = picker.getByRole('textbox', { name: await ui.t('orca.createWorker.roleLabel'), exact: true });
+      await custom.waitFor();
+      await custom.fill('审');
+      await custom.dispatchEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, isComposing: true });
+      assert.equal(await custom.isVisible(), true);
+      assert.equal(await custom.inputValue(), '审');
+      await ui.capture('composition-dialog-open');
+      await page.keyboard.press('Escape');
+      await picker.waitFor({ state: 'hidden' });
+      assert.equal(await dialog.isVisible(), true);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      await page.locator('[data-testid="open-team-planner"]:focus').waitFor();
+      return;
+    }
+
     await selectMember('reviewer');
     await task.waitFor();
     assert.equal(await task.count(), 1);
     assert.equal(await (await start(2)).isDisabled(), true);
     assert.equal(await page.evaluate(() => window.orcaTeamView.submitted()), null);
+    const message = await ui.t('orca.teamView.invalidMember');
+    await dialog.getByRole('status').getByText(message, { exact: true }).waitFor();
+    const developer = group.getByRole('button', { name: await role('developer'), exact: true });
+    assert.equal(await developer.evaluate((node) => document.getElementById(node.getAttribute('aria-describedby'))?.textContent), message);
+    await selectMember('developer');
+    await pickModel('Fixture Model');
+    await selectMember('reviewer');
+    assert.equal(await developer.getAttribute('aria-describedby'), null);
+    await (await start(2)).click();
+    const members = await readSubmitted();
+    assert.equal(members[1].values.model, 'fixture-model');
   },
 };
