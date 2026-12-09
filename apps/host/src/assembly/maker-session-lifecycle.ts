@@ -2,6 +2,9 @@ import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry'
 import { eq, or } from 'drizzle-orm';
 import { sessions as sessionTable } from '../../../desktop/src/main/localDb/schema.js';
 import { getDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { expandLocalHomeWorkingDir } from '../../../desktop/src/main/device-link/remote-workdir-guard.js';
+import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createHostRuntimeSession, type HostRuntimeSessionCreatePorts } from '../agent/create-runtime-session.js';
 import { captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
@@ -44,7 +47,7 @@ export function hostSessionRowPorts(): Required<Pick<HostRuntimeSessionCreatePor
 export const makerSessionLifecycleFamily = {
   family: 'maker-session-lifecycle',
   ports: { runtimeCreatePorts: 'lazy', readHostErrorBinding: 'lazy' },
-  replyChannels: ['maker:create-session', 'maker:persist-turn-error-deferred'],
+  replyChannels: ['maker:create-session', 'maker:resolve-session-workspace-kind', 'maker:persist-turn-error-deferred'],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
   resultFields: { 'maker:create-session': { result: {
     sessionId: 'required', workDir: 'required', agentKind: 'required', capabilities: 'optional',
@@ -68,6 +71,10 @@ export const makerSessionLifecycleFamily = {
         assertReply() { caller.signal.throwIfAborted(); assertOwner(); },
         assertCleanup() { check(); assertOwner(); },
       });
+    },
+    'maker:resolve-session-workspace-kind': async ([directory]) => {
+      const workingDir = normalizeWorkingDirForStorage(expandLocalHomeWorkingDir(directory as string));
+      return (await projectForNewTask(workingDir ?? undefined)).workspaceKind;
     },
     'maker:persist-turn-error-deferred': ([id, error]) =>
       ctx.readHostErrorBinding(id as string, (error as { errorInstanceId?: unknown } | null)?.errorInstanceId) ?? null,

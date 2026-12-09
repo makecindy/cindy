@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -15,7 +15,7 @@ import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } 
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.js';
-import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { createUserSession } from '../../../desktop/src/main/localDb/ipc/createUserSession.js';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.js';
 import { buildDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
@@ -79,7 +79,8 @@ async function fixture(t: TestContext) {
   const input = { id: 'task', agentKind: 'pi', model: 'fixture-model', workspaceKind: 'dialogue', intentStartedAt: 1700000000000 };
   const create = (extra = {}) => bindings['maker:create-session']([{ ...input, ...extra }], caller);
   const read = (instance?: string) => bindings['maker:persist-turn-error-deferred'](['task', { errorInstanceId: instance }]);
-  return { state, controller, live, receipts, owner, ports, input, db, create, read };
+  const resolveKind = (directory: string) => bindings['maker:resolve-session-workspace-kind']([directory]);
+  return { state, controller, live, receipts, owner, ports, input, db, create, read, resolveKind };
 }
 
 test('Host create retries the committed row after engine failure and reply loss', async t => {
@@ -116,6 +117,45 @@ test('Host create reuses the first workspace placement after an engine failure o
   await assert.rejects(f.create({ ...request, workspaceKind: 'project' }), /different task/);
   await assert.rejects(f.create({ ...request, id: 'changed-project', workspaceKind: 'project' }), /membership changed/);
   assert.equal((await f.db.drizzle.select().from(sessions)).length, 1);
+});
+
+test('Host create classifies hand-entered paths like the original create and reuses their project row', async t => {
+  const f = await fixture(t);
+  const home = mkdtempSync(path.join(os.tmpdir(), 'experimental-home-'));
+  const root = path.join(home, '已登记项目');
+  mkdirSync(root);
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  await f.db.drizzle.insert(recentWorkdirs).values({ path: root, lastUsedAt: Date.now() });
+  const homeKey = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+  const previousHome = process.env[homeKey];
+  process.env[homeKey] = home;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env[homeKey];
+    else process.env[homeKey] = previousHome;
+  });
+  const inputs = [
+    [`~/${path.basename(root)}`, 'project'],
+    [`${root}${path.sep}absent${path.sep}..`, 'project'],
+    [`${root}${path.sep}`, 'project'],
+    [path.basename(root), 'dialogue'],
+  ] as const;
+  for (const [index, [workingDir, expected]] of inputs.entries()) {
+    const id = `intent-${index}`;
+    const legacyId = `legacy-${index}`;
+    await f.create({ id: legacyId, workingDir, workspaceKind: undefined, intentStartedAt: undefined });
+    const workspaceKind = await f.resolveKind(workingDir);
+    assert.equal(workspaceKind, expected, workingDir);
+    const request = { id, workingDir, workspaceKind };
+    const first = await f.create(request);
+    assert.deepEqual(await f.create(request), first);
+    const placement = (task: string) => f.db.drizzle.select({ workspaceKind: sessions.workspaceKind,
+      projectDir: sessions.projectDir, workingDir: sessions.workingDir }).from(sessions).where(eq(sessions.id, task));
+    const legacy = await placement(legacyId);
+    assert.equal(legacy[0]?.projectDir, expected === 'project' ? root.split(path.sep).join('/') : null);
+    assert.deepEqual(await placement(id), legacy);
+  }
+  assert.equal(f.state.notifications, inputs.length * 2);
+  assert.equal(f.state.spawns, inputs.length * 2);
 });
 
 test('Host create releases the engine and leaves SDK identity untouched when admission expires during start', async t => {

@@ -7649,6 +7649,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       unavailable: Array<'browser-tabs' | 'desktop-windows'>;
     }> => ipcRenderer.invoke('maker:at-context:list', params),
 
+    resolveWorkspaceKind: (workingDir: string): Promise<'project' | 'dialogue'> =>
+      ipcRenderer.invoke('maker:resolve-session-workspace-kind', workingDir),
+
     createSession: (opts: {
       id?: string;
       agentKind: 'claude-code' | 'codex' | 'pi';

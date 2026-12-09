@@ -20,4 +20,6 @@ export const MAKER_SESSION_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
   { channel: 'maker:persist-turn-error-deferred', contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer',
     access: 'read', params: [text, record, { ...record, optional: true }],
     result: { type: 'string', nullable: true } },
+  { channel: 'maker:resolve-session-workspace-kind', contractVersion: 1, audience: ['local'], sender: 'trusted-main-window-main-frame',
+    access: 'read', params: [text], result: { type: 'string', enum: ['project', 'dialogue'] } },
 ];

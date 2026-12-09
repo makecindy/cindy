@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
-import { projectKeyComparisonKey } from '../../shared/projectKeys';
-import { workingDirComparisonKey } from '../../shared/workingDir';
 import { sessionCreateIntent } from './sessionCreateIntent';
 
 let createOnHost: ReturnType<typeof sessionCreateIntent<SessionInfo>> | undefined;
@@ -14,18 +12,7 @@ function hostCreateIntent() {
     storage: window.sessionStorage,
     scope: () => JSON.stringify([attachedInstance, getDataOwnerGeneration()]),
     newId: () => crypto.randomUUID(),
-    workspaceKind: async directory => {
-      const api = window.electronAPI;
-      const projects = await api.localDb.recentWorkdirs.list();
-      const hidden = new Set(api.sidebarSettings.loadSnapshot().hiddenProjectKeys.map(key => projectKeyComparisonKey(key, api.platform)));
-      const windows = api.platform === 'win32';
-      const dir = workingDirComparisonKey(directory, { windows });
-      return projects.some(project => {
-        const root = workingDirComparisonKey(project.path, { windows });
-        return project.exists && root && dir && !hidden.has(projectKeyComparisonKey(project.path, api.platform))
-          && (dir === root || dir.startsWith(root.endsWith('/') ? root : root + '/'));
-      }) ? 'project' : 'dialogue';
-    },
+    workspaceKind: directory => window.electronAPI.maker.resolveWorkspaceKind(directory),
     digest: async value => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))),
       byte => byte.toString(16).padStart(2, '0')).join(''),
   });
