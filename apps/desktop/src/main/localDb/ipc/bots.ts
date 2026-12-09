@@ -111,6 +111,7 @@ import { getMakerIfReady, validateBotCapabilityAdditions } from '../../maker-hos
 import { getResolvedMainLocale } from '../../i18n.desktop.js';
 import { SUPPORTED_LOCALES, type SupportedLocale } from '../../../shared/locale.js';
 import { normalizeBotWelcomeContext, type BotWelcomeContext } from '../../../shared/botWelcomeContext';
+import { hasCurrentPendingChoice } from '../../maker-ipc/pendingInteractionRegistry.js';
 import { broadcastBotRemoteResourceChanged } from '../../maker-ipc/botRemoteResourceInvalidation.js';
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
 import { privateBotWorkspace, readTeammateProjectMode } from '../../maker-ipc/botWorkspaceRuntime.js';
@@ -428,13 +429,19 @@ async function readProfile(
   const canonicalSessionId = canonicalResolution.canonicalSessionId;
   if (canonicalSessionId) await flushAssistantSamplingMetadata(canonicalSessionId);
   owner.assertCurrent();
-  return readBotProfileProjection({ ...owner, client }, profile, canonicalSessionId, lastReadAt, {
+  const projected = await readBotProfileProjection({ ...owner, client }, profile, canonicalSessionId, lastReadAt, {
     isTurnRunning: isBotTurnRunning,
     readModelChain(config) {
       setBotProjectSkillsDir(owner.userDataDir, botId, readBotProjectMode(config));
       return readEffectiveBotModelChain(config);
     },
   });
+  owner.assertCurrent();
+  return { ...projected, hasPendingChoice: botHasPendingChoice(canonicalSessionId) };
+}
+
+function botHasPendingChoice(sessionId: string | null): boolean {
+  return !!sessionId && hasCurrentPendingChoice(sessionId, getMakerIfReady()?.getSession(sessionId) ?? undefined);
 }
 
 function isBotTurnRunning(id: string): boolean {
@@ -536,6 +543,7 @@ export interface BotRemoteResourceSource {
   avatarColor: string;
   status: string;
   canonicalSessionId?: string;
+  hasPendingChoice?: boolean;
   lastMessagePreview: string | null;
   lastMessageAt: number | null;
   lastMessageRole: BotChatRole | null;
@@ -616,6 +624,7 @@ async function readBotRemoteResourceSource(
     avatarColor: profile.avatarColor,
     status: profile.status,
     canonicalSessionId: canonicalSessionId ?? undefined,
+    hasPendingChoice: botHasPendingChoice(canonicalSessionId),
     lastMessagePreview: latest.preview,
     lastMessageAt: latest.createdAt,
     lastMessageRole: latest.role,
@@ -788,7 +797,7 @@ export function broadcastBotTaskListChanged(botId: string): void {
   sendBotProfileChangedToWindows({ botId, change: 'updated' });
 }
 
-function sendBotProfileChangedToWindows(payload: { botId: string; change: 'created' | 'updated' }): void {
+export function sendBotProfileChangedToWindows(payload: { botId: string; change: 'created' | 'updated' }): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (win.isDestroyed()) continue;
     try {

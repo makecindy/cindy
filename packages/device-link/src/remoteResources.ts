@@ -55,7 +55,7 @@ export interface RemoteResourceDisplay {
   subtitle?: RemoteText;
   preview?: RemoteText;
   generation?: { phase: string; startedAt: number | null };
-  teammateActivity?: { phase: string };
+  teammateActivity?: { phase: string; hasPendingChoice?: boolean };
   timestamp?: number;
   lastReplyAt?: number;
   lastReadAt?: number;

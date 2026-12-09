@@ -328,6 +328,26 @@ const taskReads = () => h.invoke.mock.calls.filter(call => call[1] === 'maker:bo
 const rosterReads = () => h.invoke.mock.calls.filter(call => call[1] === REMOTE_RESOURCE_LIST_CHANNEL).length;
 
 describe('remote roster invalidation', () => {
+  it('refreshes a completed remote conversation when its last choice opens or closes', async () => {
+    let pending = false;
+    h.invoke.mockImplementation(async (device, channel) => {
+      if (channel !== REMOTE_RESOURCE_LIST_CHANNEL) return { ok: true, delegations: [] };
+      const response = collection();
+      Object.assign(response.items[0].display, {
+        teammateActivity: { phase: 'completed', hasPendingChoice: device === 'a' && pending },
+      });
+      return response;
+    });
+    const { result } = renderHook(useRoster);
+    await waitFor(() => expect(result.current).toHaveLength(2));
+    for (const value of [true, false]) {
+      pending = value;
+      act(() => h.push({ deviceId: 'a', channel: REMOTE_RESOURCE_CHANGED_CHANNEL, payload: { collectionId: 'teammates' } }));
+      await waitFor(() => expect(result.current.find(bot => bot.deviceId === 'a')?.hasPendingChoice).toBe(value));
+      expect(result.current.find(bot => bot.deviceId === 'b')?.hasPendingChoice).toBe(false);
+    }
+  });
+
   it('ignores group changes and still refreshes on a payload-less notification', async () => {
     h.devices = [host('a')];
     vi.useFakeTimers();

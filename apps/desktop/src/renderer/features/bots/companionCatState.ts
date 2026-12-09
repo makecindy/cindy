@@ -46,6 +46,7 @@ export function resolveCompanionCatState({
   activity,
   workingPhase,
   online = true,
+  hasPendingChoice = false,
   voiceActive = false,
   typingActive = false,
 }: {
@@ -58,11 +59,16 @@ export function resolveCompanionCatState({
   } | null;
   workingPhase?: WorkingPhase | string | null;
   online?: boolean;
+  hasPendingChoice?: boolean;
   voiceActive?: boolean;
   typingActive?: boolean;
 }): CompanionCatState {
   if (voiceActive) return 'voice';
   if (online === false) return 'offline';
+  if (hasPendingChoice) {
+    if (status === 'error' || activity?.phase === 'error') return 'error';
+    return 'awaiting';
+  }
   if (status === 'awaiting' || activity?.phase === 'needs-interaction') return 'awaiting';
   if (status === 'error' || activity?.phase === 'error') return 'error';
 

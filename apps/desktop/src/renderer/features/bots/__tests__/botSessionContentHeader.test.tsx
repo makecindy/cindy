@@ -208,6 +208,23 @@ describe('BotSessionContentHeader', () => {
     resetSidebarCompanionVisibilityForTest();
   });
 
+  it.each([false, true])('hands an unanswered canonical choice to the header after completion (remote=%s)', remote => {
+    const target = { ...bot, avatar: LIVE_BLACK_CAT_AVATAR, sessionId: 'main', deviceId: remote ? 'desk' : undefined };
+    const project = (hasPendingChoice: boolean) => {
+      if (remote) deviceData.remote = [{ ...remoteCindy, ...target, deviceId: 'desk', hasPendingChoice, teammateActivity: { phase: 'completed' } }];
+      else deviceData.local = [{ ...localCindy, ...target, sessions: [], canonicalSessionId: 'main', lastMessageRole: 'assistant', hasPendingChoice }];
+    };
+    project(true);
+    const key = companionPresenceKey(bot.id, target.deviceId);
+    setSidebarCompanionVisibleForTest(key, true);
+    const view = render(<BotSessionContentHeader bot={target} />);
+    act(() => setSidebarCompanionVisibleForTest(key, false));
+    expect(screen.getByTestId('bot-avatar').dataset.state).toBe('awaiting');
+    project(false);
+    view.rerender(<BotSessionContentHeader bot={target} />);
+    expect(screen.getByTestId('bot-avatar').dataset.state).not.toBe('awaiting');
+  });
+
   it.each([false, true])('keeps a pending routine visible through header handoff (remote=%s)', remote => {
     const deviceId = remote ? 'desk' : undefined;
     const target = { ...bot, deviceId, sessionId: 'main', avatar: LIVE_BLACK_CAT_AVATAR };

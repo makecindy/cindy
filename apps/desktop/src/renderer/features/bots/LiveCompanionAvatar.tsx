@@ -80,6 +80,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
       : undefined;
     const online = remote ? remote.online : true;
     return resolveCompanionCatState({
+      hasPendingChoice: remote?.hasPendingChoice,
       status: mergeWithNestedStatus(status ?? 'idle', nestedSummary),
       activity: directActivity ?? remote?.teammateActivity,
       workingPhase: directActivity?.workingPhase ?? remote?.generation?.phase,
@@ -109,6 +110,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
     : canonicalActivity;
 
   return resolveCompanionCatState({
+    hasPendingChoice: localBot?.hasPendingChoice,
     status: mergeWithNestedStatus(status ?? 'idle', nestedSummary),
     activity,
     workingPhase: activity?.workingPhase,

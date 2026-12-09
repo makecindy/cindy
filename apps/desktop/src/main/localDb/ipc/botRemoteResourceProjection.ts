@@ -95,6 +95,7 @@ function sourceRevision(source: BotRemoteResourceSource): string {
     source.activityAt,
     source.canonicalSessionId ?? '',
     source.needsAttention ? 1 : 0,
+    source.hasPendingChoice ? 1 : 0,
     source.inboxSnooze?.snoozedUntil ?? '',
     source.inboxSnooze?.snoozedAt ?? '',
     source.inboxSnooze?.userSendAt ?? '',
@@ -118,7 +119,7 @@ export function botRemoteCollectionItemFromSource(
     ref: resourceRef(source.id),
     display: {
       title: source.name,
-      teammateActivity: { phase: source.needsAttention ? 'error'
+      teammateActivity: { ...(source.hasPendingChoice ? { hasPendingChoice: true } : {}), phase: source.needsAttention ? 'error'
         : source.lastMessageRole === 'assistant' && source.lastMessageAt === source.lastReplyAt ? 'completed' : 'idle' },
       lastReplyAt: source.lastReplyAt ?? 0,
       ...(source.lastReadAt !== undefined ? { lastReadAt: source.lastReadAt } : {}),

@@ -59,6 +59,14 @@ describe('bot remote resource projection', () => {
     expect(after.revision).not.toBe(before.revision);
   });
 
+  it('projects pending choices across devices independently of turn completion', () => {
+    const closed = botRemoteCollectionItemFromSource(source);
+    const pending = botRemoteCollectionItemFromSource({ ...source, hasPendingChoice: true });
+    expect(pending.display.teammateActivity).toEqual({ ...closed.display.teammateActivity, hasPendingChoice: true });
+    expect(pending.revision).not.toBe(closed.revision);
+    expect(closed.display.teammateActivity).not.toHaveProperty('hasPendingChoice');
+  });
+
   it('carries the conversation snooze and revises the row when it changes', () => {
     const before = botRemoteCollectionItemFromSource(source);
     const inboxSnooze = { snoozedUntil: '2026-11-21T01:00:00.000Z', snoozedAt: '2026-11-20T01:00:00.000Z', userSendAt: null };

@@ -34,6 +34,7 @@ const publish = (next: RemoteBot[]) => {
     try { const value = JSON.stringify(snapshot.map(bot => {
       const cached = { ...bot, online: false };
       delete cached.readAt;
+      delete cached.hasPendingChoice;
       return cached;
     }));
       if (value.length <= 256 * 1024) window.localStorage.setItem(CACHE_PREFIX + owner, value);

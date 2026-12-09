@@ -1462,6 +1462,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
                               sidebarPresenceKey={companionPresenceKey(stripBot.id, 'deviceId' in stripBot ? stripBot.deviceId : undefined)}
                               liveState={resolveCompanionCatState({
                                 status,
+                                hasPendingChoice: stripBot.hasPendingChoice,
                                 activity: stripActivity,
                                 workingPhase: stripWorking,
                                 online: stripOnline,
@@ -1577,6 +1578,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
                 const cindySessionId = local ? canonicalBotSessionId(local) : ('deviceId' in bot ? bot.sessionId : null);
                 const cindyCatState = resolveCompanionCatState({
                   status: cindyRowStatus,
+                  hasPendingChoice: bot.hasPendingChoice,
                   activity: activity ?? otherActivity ?? ('deviceId' in bot ? bot.teammateActivity : undefined),
                   workingPhase:
                     activity?.workingPhase ??
@@ -1725,6 +1727,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
                             sidebarPresenceKey={companionPresenceKey(bot.id, bot.deviceId)}
                             liveState={resolveCompanionCatState({
                               status: remoteRowStatus,
+                              hasPendingChoice: bot.hasPendingChoice,
                               activity: bot.teammateActivity,
                               workingPhase: bot.generation?.phase,
                               online: bot.online,
@@ -1854,6 +1857,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow }: {
                         sidebarPresenceKey={companionPresenceKey(bot.id)}
                         liveState={resolveCompanionCatState({
                           status: localRowStatus,
+                          hasPendingChoice: bot.hasPendingChoice,
                           activity,
                           voiceActive: isCompanionVoiceActive(voiceActiveIds, canonicalBotSessionId(bot), bot.id),
                           typingActive: isCompanionTypingActive(typingActiveIds, canonicalBotSessionId(bot)),

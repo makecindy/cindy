@@ -243,6 +243,23 @@ describe('one Cindy entry across devices', () => {
     description: '', preview: `${deviceName} preview`, activityAt: 1, sessionId: `${deviceId}-chat`, online: true, ...extra,
   });
 
+  it.each(['local', 'remote', 'multi-device'] as const)('holds the %s sidebar cat on an unanswered canonical choice', async owner => {
+    const id = owner === 'multi-device' ? 'cindy-default' : 'mate';
+    const project = (hasPendingChoice: boolean) => {
+      if (owner !== 'remote') mocks.profiles = [{ ...bot({ id, name: 'Mate' }), avatar: LIVE_BLACK_CAT_AVATAR, lastMessageRole: 'assistant', hasPendingChoice }];
+      if (owner !== 'local') mocks.remoteBots = [remote('desk', 'Desk', { id, avatar: LIVE_BLACK_CAT_AVATAR, teammateActivity: { phase: 'completed' }, hasPendingChoice })];
+    };
+    const visible = vi.spyOn(sidebarVisibility, 'useReportSidebarCompanionVisibility').mockReturnValue(true);
+    try {
+      project(true);
+      const view = await renderSidebar();
+      expect(view.container.querySelector('[data-companion-live-cat="awaiting"]')).not.toBeNull();
+      project(false);
+      view.rerender(<TeammatesSection />);
+      expect(view.container.querySelector('[data-companion-live-cat="awaiting"]')).toBeNull();
+    } finally { visible.mockRestore(); }
+  });
+
   it.each(['local', 'remote', 'multi-device'] as const)('reflects a nested pending decision in the %s badge and avatar', async owner => {
     const id = owner === 'multi-device' ? 'cindy-default' : 'mate';
     const rowKey = owner === 'multi-device' ? 'cindy-devices' : owner === 'local' ? 'local:mate' : 'desk:mate';

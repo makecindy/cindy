@@ -54,6 +54,15 @@ afterEach(() => {
 });
 
 describe('resolveCompanionCatState & MCP/plugin tool classification', () => {
+  it('holds an unanswered choice through completion while preserving error and offline states', () => {
+    for (const phase of ['running', 'completed', 'idle']) {
+      expect(resolveCompanionCatState({ hasPendingChoice: true, activity: { phase } })).toBe('awaiting');
+    }
+    expect(resolveCompanionCatState({ hasPendingChoice: true, activity: { phase: 'error' } })).toBe('error');
+    expect(resolveCompanionCatState({ hasPendingChoice: true, online: false })).toBe('offline');
+    expect(resolveCompanionCatState({ hasPendingChoice: false, activity: { phase: 'running' } })).toBe('thinking');
+  });
+
   it('maps companion roster status, workingPhase, tool processing, and online state accurately', () => {
     expect(resolveCompanionCatState({ status: 'idle', online: false })).toBe('offline');
     expect(resolveCompanionCatState({ status: 'awaiting' })).toBe('awaiting');
