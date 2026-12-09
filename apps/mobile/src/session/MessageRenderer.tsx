@@ -33,6 +33,7 @@ import { CompanionLearningFooter } from './CompanionLearningFooter';
 import { MemoryReadsFooter } from './MemoryReadsFooter';
 import { CompanionTaskResultCard } from './CompanionTaskResultCard';
 import {
+  AutomationRequestPill,
   CompanionStartedTasks,
   CompanionTaskLetterOpen,
   CompanionTaskLetterPill,
@@ -4229,8 +4230,21 @@ function MessageBubble({
     canEditInMenu: editInMenu && !editing,
     canRewind,
   }), [readAction, canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
+  const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
+  const isCollapsedAutomation = Boolean(
+    item.message.kind === 'user'
+    && automationOrigin
+    && !editing
+    && !isBotLetter
+    && !item.message.hookSource
+    && !item.message.orcaCard
+    && !item.message.systemCardType,
+  );
+  const [letterExpanded, setLetterExpanded] = useRecyclingState(false);
+  const [automationExpanded, setAutomationExpanded] = useRecyclingState(false);
+  const [automationIdVisible, setAutomationIdVisible] = useRecyclingState(false);
   const actionBar = useMemo(() => buildMessageActionBarPresentation({
-    align: isUser ? 'user' : 'agent',
+    align: isUser && !isBotLetter && !isCollapsedAutomation ? 'user' : 'agent',
     canCopy,
     canEdit,
     canFork,
@@ -4238,11 +4252,9 @@ function MessageBubble({
     hasTime: hasRelativeTime,
     hasTurnCost: !!turnCost || !!turnTokens,
     isStreaming: isStreamingAssistant,
-  }), [canCopy, canEdit, canFork, hasRelativeTime, isStreamingAssistant, isUser, messageMenu.length, turnCost, turnTokens]);
-  const isBotLetter = Boolean(actions.companion && !editing && isCompanionTaskLetterOrigin(item.message));
-  const [letterExpanded, setLetterExpanded] = useRecyclingState(false);
+  }), [canCopy, canEdit, canFork, hasRelativeTime, isBotLetter, isCollapsedAutomation, isStreamingAssistant, isUser, messageMenu.length, turnCost, turnTokens]);
   const threadEligible = !actions.intermediateProcess && actions.companion && actions.companionThreads && clientId && !isStreamingAssistant
-    && !isBotLetter && !!companionReplyQuoteFor(item.message);
+    && !isBotLetter && !isCollapsedAutomation && !!companionReplyQuoteFor(item.message);
   const hasActions = !actions.intermediateProcess && (actionBar.items.length > 0 || canShare || !!threadEligible);
   const reserveActionSlot = !actions.intermediateProcess && !shareSelectionActive
     && !actions.companion
@@ -4612,7 +4624,7 @@ function MessageBubble({
 
   const dispatchRoute = item.message.kind === 'user' ? readMessageDispatchRoute(item.message.source.agentMeta) : undefined;
   const companionActionsNode = hasActions && actions.companion ? (
-    <CompanionMessageActions user={isUser && !isBotLetter} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
+    <CompanionMessageActions user={isUser && !isBotLetter && !isCollapsedAutomation} copied={copyState === 'copied'} copying={copyState === 'copying'} disabled={disabled}
       onCopy={canCopy ? copyMessage : undefined}
       actions={[
         ...(threadEligible ? [{ id: 'thread', title: t(actions.companionThreads?.threads.has(clientId) ? 'groupChat.thread.open' : 'groupChat.thread.create'), image: 'bubble.left.and.bubble.right', disabled: actions.companionThreads?.busy }] : []),
@@ -4663,6 +4675,108 @@ function MessageBubble({
       ) : null}
       {attachmentStripNode}
       {letterExpanded ? companionActionsNode : null}
+      <MessageActionSheet
+        disabledActions={actionBusy ? ['edit', 'rewind', 'delete'] : undefined}
+        items={messageMenu}
+        onAction={selectMenuAction}
+        onClose={() => setActionSheetOpen(false)}
+        visible={historyActive && actionSheetOpen}
+      />
+    </View>
+  ) : isCollapsedAutomation && automationOrigin ? (
+    <View
+      ref={shareableMessage ? handleShareableMessageViewChange : undefined}
+      style={[
+        styles.messageItem,
+        styles.agentMessageItem,
+        actions.companionAvatar ? styles.companionAvatarInset : null,
+      ]}
+      testID="message.automationRequestRow"
+    >
+      <AutomationRequestPill
+        label={automationOriginLabel(automationOrigin)}
+        expanded={automationExpanded}
+        idText={automationOrigin.scheduleId ? t('message.renderer.sourceAutomationId', { id: automationOrigin.scheduleId }) : undefined}
+        onLongPress={automationOrigin.scheduleId ? () => setAutomationIdVisible((visible) => !visible) : undefined}
+        onToggle={() => setAutomationExpanded((value) => !value)}
+      />
+      {!automationExpanded && automationIdVisible && automationOrigin.scheduleId ? (
+        <Text selectable style={styles.automationOriginText} testID="message.automationOriginId">
+          {t('message.renderer.sourceAutomationId', { id: automationOrigin.scheduleId })}
+        </Text>
+      ) : null}
+      {automationExpanded ? (
+        <View style={styles.companionLetterExpanded} testID="message.automationRequestBody">
+          {displayBubbleBody ? (
+            <CompanionTaskLetterText text={displayBubbleBody} selectable={bubbleTextSelectable} style={styles.companionLetterBody} />
+          ) : null}
+          {automationOrigin.scheduleId ? (
+            <Text selectable style={styles.automationOriginText} testID="message.automationOriginId">
+              {t('message.renderer.sourceAutomationId', { id: automationOrigin.scheduleId })}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+      {attachmentStripNode}
+      {automationExpanded ? (
+        companionActionsNode ?? (hasActions ? (
+          <View
+            style={[styles.messageActionBar, styles.agentMessageActionBar]}
+            testID="message.actionBar"
+          >
+            {actionBar.items.map((id) => {
+              if (id === 'time') return timeText;
+              if (id === 'cost') return costText;
+              if (id === 'more') {
+                return (
+                  <NativePullDownMenu
+                    disabled={disabled && !forkBusy}
+                    actions={messageMenu.map((entry) => ({
+                      image: entry.image,
+                      destructive: entry.destructive,
+                      disabled: actionBusy && (entry.id === 'edit' || entry.id === 'rewind' || entry.id === 'delete'),
+                      id: entry.id,
+                      title: entry.label,
+                    }))}
+                    key="more"
+                    onAction={(actionId) => selectMenuAction(actionId as MobileMessageMenuActionId)}
+                  >
+                    <MessageMoreButton
+                      buttonSize={actionBar.buttonSize}
+                      disabled={disabled && !forkBusy}
+                      iconSize={actionBar.iconSize}
+                      onPress={usesNativePullDownMenu() ? () => undefined : openMessageActionMenu}
+                    />
+                  </NativePullDownMenu>
+                );
+              }
+              if (isMessageControlActionId(id)) {
+                return (
+                  <Fragment key={id}>
+                    <MessageControlButton
+                      buttonSize={actionBar.buttonSize}
+                      busy={id === 'fork' && forkBusy}
+                      copyState={copyState}
+                      disabled={disabled || actionBusy || (id === 'copy' && copyState === 'copying') || (id === 'edit' && (editing || batchEditDisabled))}
+                      id={id}
+                      iconSize={actionBar.iconSize}
+                      onPress={() => selectControlAction(id)}
+                    />
+                    {id === 'copy' && canShare ? (
+                      <MessageShareButton
+                        buttonSize={actionBar.buttonSize}
+                        iconSize={actionBar.iconSize}
+                        onPress={() => actions.onEnterShareSelection?.(clientId)}
+                      />
+                    ) : null}
+                  </Fragment>
+                );
+              }
+              return null;
+            })}
+          </View>
+        ) : null)
+      ) : null}
       <MessageActionSheet
         disabledActions={actionBusy ? ['edit', 'rewind', 'delete'] : undefined}
         items={messageMenu}

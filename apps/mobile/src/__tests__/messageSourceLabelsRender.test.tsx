@@ -1053,7 +1053,7 @@ describe("source labels reveal their ids on long press", () => {
     expect(
       longPress(
         [msg("a1", "tick", { origin: { kind: "scheduler", scheduleId: "sch-7", scheduleName: "心跳" } })],
-        "message.automationOrigin",
+        "message.automationRequestPill",
       ),
     ).toContain("自动化 ID：sch-7");
     expect(
@@ -1068,7 +1068,7 @@ describe("source labels reveal their ids on long press", () => {
     const html = render([msg("r1", "tick", { origin: { kind: "scheduler" } })]);
     expect(html).toContain("由自动化发送");
     expect(html).not.toContain("自动化 ID");
-    expect(html).not.toMatch(/data-testid="message.automationOrigin"[^>]*data-hint/);
+    expect(html).not.toMatch(/data-testid="message.automationRequestPill"[^>]*data-hint/);
   });
 });
 
@@ -1666,6 +1666,49 @@ it('renders companion task letters as a collapsible left-aligned pill instead of
     expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-1::task-emoji');
   } finally {
     mounted.unmount();
+  }
+});
+
+it('renders scheduled automation requests as a collapsible left-aligned pill in both companion and regular sessions', () => {
+  const promptText = '每天 08:30 汇总昨天 GitHub 与邮件重点，按紧急度排序并输出三行摘要。';
+  const scheduled = msg(
+    'auto-1',
+    promptText,
+    { origin: { kind: 'scheduler', scheduleId: 'sched-daily', scheduleName: '晨间日报' } },
+  );
+  const companionMounted = mount([scheduled], {
+    companion: true,
+    companionAvatar: <div data-testid="avatar" />,
+  });
+  try {
+    expect(companionMounted.host.querySelector('[data-testid="message.userBubble"]')).toBeNull();
+    const row = companionMounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestRow"]');
+    const pill = companionMounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestPill"]');
+    expect(row?.getAttribute('data-padding-left')).toBe('38');
+    expect(pill?.textContent).toContain('由自动化「晨间日报」发送');
+    expect(companionMounted.host.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+
+    act(() => pill!.click());
+    const body = companionMounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestBody"]');
+    expect(body?.textContent).toContain(promptText);
+    expect(body?.textContent).toContain('自动化 ID：sched-daily');
+
+    act(() => pill!.click());
+    expect(companionMounted.host.querySelector('[data-testid="message.automationRequestBody"]')).toBeNull();
+  } finally {
+    companionMounted.unmount();
+  }
+
+  const regularMounted = mount([scheduled, msg('human-1', '普通用户消息', null)]);
+  try {
+    const row = regularMounted.host.querySelector<HTMLElement>('[data-testid="message.automationRequestRow"]');
+    expect(row).not.toBeNull();
+    expect(row?.getAttribute('data-padding-left')).not.toBe('38');
+    expect(regularMounted.host.querySelector('[data-testid="message.automationRequestPill"]')?.textContent).toContain('由自动化「晨间日报」发送');
+    const humanBubble = regularMounted.host.querySelector<HTMLElement>('[data-testid="message.userBubble"]');
+    expect(humanBubble?.textContent).toContain('普通用户消息');
+  } finally {
+    regularMounted.unmount();
   }
 });
 
