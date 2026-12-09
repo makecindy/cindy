@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { connectedDeviceInvokes, deviceRouteFiles, invokeOwnership, localInvokeUses, preloadOwnershipMethods } from '../host-channel-ownership.mjs';
 
 import {
   HOST_GHOST_MIRRORS_FILE, HOST_IPC_ENTRIES_PREFIX, OWNERSHIP_RULES, hostGhostMirrorChannels, SYNC_LOCAL_DOMAINS,
@@ -126,6 +127,7 @@ test('distinguishes same-name invoke, one-way event, and synchronous mirror regi
 
 test('B rules are final; A rules turn into two-phase C when the handler uses a window API', () => {
   assert.equal(owner({ channel: 'clipboard:copy-text', file: main('bootstrap-electron.ts'), gui: ['clipboard'] }), 'B');
+  assert.equal(owner({ channel: 'worktree:open-multibox-ui', file: main('worktree/index.ts') }), 'B');
   assert.equal(owner({ channel: 'anything', file: main('voice-input/index.ts') }), 'B');
   assert.equal(owner({ channel: 'ghost-page:pick-model', file: main('cindy-brain/x.ts'), perWebContents: true }), 'B');
   const plain = classify({ channel: 'maker:schedule:list', file: main('maker-ipc/register.ts'), gui: [] }, contract);
@@ -1170,4 +1172,112 @@ test('forwarded receiver defaults keep explicit and implicit registrations separ
   assert.deepEqual(result.rows.filter(isWindowClass).map(debtKey).sort(), ['invoke:review:explicit-unknown-window', 'invoke:review:explicit-window']);
   assert.deepEqual(result.rows.filter(isDebt).map(debtKey).sort(), ['invoke:review:default-main', 'invoke:review:undefined-main', 'invoke:review:unknown-default']);
   assert.throws(() => checkDebtBaseline(result.rows, { channels: [] }), /review:default-main/);
+});
+
+test('compatibility and device ownership apply only to the registered invoke key', () => {
+  for (const rule of invokeOwnership) {
+    const row = { channel: rule.key, file: main('example.ts'), kind: 'invoke' };
+    const expected = rule.owner === 'C' ? 'C:device-link' : 'legacy';
+    assert.equal(owner(row), expected, rule.key);
+    assert.notEqual(owner({ ...row, kind: 'event' }), expected, rule.key);
+    assert.notEqual(owner({ ...row, kind: 'event', sync: true }), expected, rule.key);
+    assert.notEqual(owner({ ...row, channel: rule.key + ':next' }), expected);
+    assert.equal(owner(row, new Set(['invoke:' + rule.key])), 'contract');
+  }
+});
+
+test('a renderer consuming an old invoke invalidates compatibility ownership, including a destructured plugin method', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, 'renderer.ts');
+  const source = [
+    'declare const api: { pluginPublisher: { startInstalled(): void; cancel(id: string): void } };',
+    'const { cancel: stop } = api.pluginPublisher;',
+    'stop("transfer");',
+    'const unrelated = { cancel() {}, bindRevoke() {} }; unrelated.cancel(); unrelated.bindRevoke();',
+    'declare const ipc: { invoke(key: string): void; send(key: string): void };',
+    'const key = "maker:" + "bot-delegation:cancel"; ipc.invoke(key); ipc.send(key);',
+    'window.electronAPI.cancelOldDelegation();',
+  ].join('\n');
+  const program = virtualProgram(ts, { [file]: source });
+  const checker = program.getTypeChecker();
+  const preload = ts.createSourceFile('preload.ts',
+    'const bridge = { cancelOldDelegation: () => ipcRenderer.invoke("maker:bot-delegation:cancel") }',
+    ts.ScriptTarget.ESNext, true);
+  const { constValues } = createConstResolver(checker);
+  const methods = preloadOwnershipMethods(ts, [preload], constValues);
+  const issues = localInvokeUses(ts, program.getSourceFile(file), checker, constValues, methods);
+  assert.deepEqual(issues.map(issue => issue.split(': 本机')[0]), ['plugin-publisher:cancel', 'maker:bot-delegation:cancel', 'maker:bot-delegation:cancel']);
+});
+
+test('registerMakerIpc wires the retired bot delegation registrar once', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, main('maker-ipc/register.ts'));
+  const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+  const registrarImport = source.statements.find(statement => ts.isImportDeclaration(statement)
+    && ts.isStringLiteral(statement.moduleSpecifier) && statement.moduleSpecifier.text === './retiredBotDelegationIpc.js');
+  const bindings = registrarImport?.importClause?.namedBindings;
+  assert.ok(bindings && ts.isNamedImports(bindings), 'the production entry imports the retired delegation registrar');
+  const registrar = bindings.elements.find(binding => (binding.propertyName ?? binding.name).text === 'registerRetiredBotDelegationIpc');
+  assert.ok(registrar, 'the production entry imports the registrar function');
+  const entry = source.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === 'registerMakerIpc');
+  assert.ok(entry?.body, 'the production entry has a function body');
+  const calls = entry.body.statements.filter(statement => ts.isExpressionStatement(statement)
+    && ts.isCallExpression(statement.expression) && ts.isIdentifier(statement.expression.expression)
+    && statement.expression.expression.text === registrar.name.text && statement.expression.arguments.length === 0);
+  assert.equal(calls.length, 1, 'registerMakerIpc must call the retired delegation registrar exactly once');
+});
+
+function readConnectedDeviceInvokes(editSource = (_file, text) => text) {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const options = { noResolve: true, noLib: true, types: [], allowJs: true,
+    target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
+  const host = ts.createCompilerHost(options, true);
+  const read = host.readFile;
+  host.readFile = file => {
+    const text = read(file);
+    return text === undefined ? undefined : editSource(path.relative(root, file).split(path.sep).join('/'), text, ts);
+  };
+  const program = ts.createProgram(deviceRouteFiles.map(file => path.join(root, file)), options, host);
+  return connectedDeviceInvokes(ts, file => program.getSourceFile(path.join(root, file)),
+    createConstResolver(program.getTypeChecker()).constValues);
+}
+
+test('device ownership requires the production factory port, shared handler and matching HTTP implementation', () => {
+  const changes = new Map([
+    ['apps/host/src/main.ts', ['remoteWorker: request =>', 'unusedWorker: request =>']],
+    ['apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts', ['registry.handle(MAKER_INVOKE.TEAM_END', 'registry.handle("other-team-action"']],
+    ['apps/host/src/service.mjs', ['await deps.modelGroups.routeNote(', 'await deps.modelGroups.otherAction(']],
+    ['apps/host/src/device-link.ts', ['registry.register(ORCA_REMOTE_WORKER_BRIDGE_CHANNEL', 'registry.register("other-bridge"']],
+  ]);
+  const connected = readConnectedDeviceInvokes((file, text) => {
+    const edit = changes.get(file);
+    if (!edit) return text;
+    assert.ok(text.includes(edit[0]), edit[0]);
+    return text.replace(edit[0], edit[1]);
+  });
+  assert.deepEqual([...connected].sort(), ['local-db:orca-workflows:get-by-lead', 'local-db:sessions:delete-status:v1',
+    'maker:worker:idle', 'maker:worker:list']);
+});
+
+test('removing only the production worker bridge binding invalidates its device ownership', () => {
+  const bridge = 'maker:orca:remote-worker:bridge';
+  const intact = readConnectedDeviceInvokes();
+  assert.ok(intact.has(bridge));
+  const remaining = readConnectedDeviceInvokes((file, text, ts) => {
+    if (file !== 'apps/host/src/main.ts') return text;
+    const source = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true);
+    const binding = findBinding(source);
+    function findBinding(node) {
+      if (ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+        && node.expression.expression.getText(source) === 'ownerOrca.bindRemoteWorkerBridge') return node;
+      return ts.forEachChild(node, findBinding);
+    }
+    assert.ok(binding);
+    return text.slice(0, binding.getStart(source)) + text.slice(binding.end);
+  });
+  intact.delete(bridge);
+  assert.deepEqual(remaining, intact);
 });

@@ -31,6 +31,7 @@ vi.mock('../worktree/runtimeLeases', () => ({
     return checkoutLease.release(...args);
   },
   reclaimOrphanedWorktreeRuntimeLeases: async () => 0,
+  reapAbandonedWorktreeRuntimeLeases: async () => 0,
 }));
 const includeMock = vi.hoisted(() => vi.fn(async () => []));
 

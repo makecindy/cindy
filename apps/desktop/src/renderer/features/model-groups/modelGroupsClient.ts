@@ -39,6 +39,7 @@ import {
   type ModelGroupSessionBindingView,
   type ModelGroupsConfig,
   type ModelGroupSourceRouteEdit,
+  SOURCE_ROUTE_METADATA_FIELDS,
   type ModelGroupSourceRoute,
   type ModelGroupSwitchOffer,
   type ModelGroupTraceEntry,
@@ -203,7 +204,11 @@ function sourceRouteEdits(previous: ModelGroupsConfig, next: ModelGroupsConfig):
     if (route.auto) continue;
     const original = before.get(route.id);
     before.delete(route.id);
-    if (route !== original) edits.push({ id: route.id, change: route.sources === original?.sources ? 'metadata' : 'members' });
+    if (route !== original) edits.push({
+      id: route.id,
+      change: route.sources === original?.sources ? 'metadata' : 'members',
+      ...(original ? { metadataFields: SOURCE_ROUTE_METADATA_FIELDS.filter(key => route[key] !== original[key]) } : {}),
+    });
   }
   for (const id of before.keys()) edits.push({ id, change: 'remove' });
   return edits;

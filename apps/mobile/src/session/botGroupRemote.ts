@@ -256,8 +256,31 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     : null;
   const quote = parseBotGroupQuoteView(record.quote);
   const task = authorKind === 'bot' ? parseBotGroupTaskCardView(record.task) : null;
-  const liveTask = authorKind === 'bot' && record.deleted !== true ? parseBotGroupLiveTaskView(record.liveTask) : null;
-  const process = authorKind === 'bot' && record.deleted !== true ? parseBotGroupProcessRef(record.process) : null;
+  const parseLiveTaskItem = (raw: unknown) => {
+    const view = parseBotGroupLiveTaskView(raw);
+    if (!view) return null;
+    const item = recordOf(raw);
+    return {
+      ...view,
+      ...(item?.openable === true ? { openable: true } : {}),
+      ...(item?.here === true ? { here: true } : {}),
+    };
+  };
+  const liveTasks = authorKind === 'bot' && record.deleted !== true
+    ? Array.isArray(record.liveTasks)
+      ? record.liveTasks.slice(0, 20).flatMap(raw => {
+        const parsed = parseLiveTaskItem(raw);
+        return parsed ? [parsed] : [];
+      })
+      : (() => {
+        const single = parseLiveTaskItem(record.liveTask);
+        return single ? [single] : [];
+      })()
+    : [];
+  const liveTask = liveTasks[0] ?? null;
+  const maskAttribution = parseMaskAttribution(record.maskAttribution);
+  const process = (authorKind === 'bot' || Boolean(maskAttribution)) && record.deleted !== true
+    ? parseBotGroupProcessRef(record.process) : null;
   const runtimeFailureReason = kind === 'notice' && authorKind === 'system'
     ? readBotGroupRuntimeFailureReason(record.runtimeFailureCode, record.runtimeFailureReason) : undefined;
   const runtimeFailureDiagnostic = kind === 'notice' && authorKind === 'system' && isBotGroupRuntimeFailureCode(record.runtimeFailureCode)
@@ -270,7 +293,7 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     ...(typeof record.serverSequence === 'string' && /^\d{1,30}$/.test(record.serverSequence) ? { serverSequence: record.serverSequence } : {}),
     kind,
     authorKind,
-    maskAttribution: parseMaskAttribution(record.maskAttribution),
+    maskAttribution,
     ...(typeof record.isSelf === 'boolean' ? { isSelf: record.isSelf } : {}),
     ...(optionalId(record.threadRootId) ? { threadRootId: optionalId(record.threadRootId) } : {}),
     authorBotId: optionalId(record.authorBotId),
@@ -292,7 +315,7 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     ...(record.deleted === true ? { deleted: true } : {}),
     ...(quote ? { quote } : {}),
     ...(task ? { task } : {}),
-    ...(liveTask ? { liveTask } : {}),
+    ...(liveTask ? { liveTask, liveTasks } : {}),
     ...(process ? { process } : {}),
     attachments: Array.isArray(record.attachments)
       ? record.attachments.slice(0, BOT_GROUP_ATTACHMENTS_MAX).flatMap((raw) => {
