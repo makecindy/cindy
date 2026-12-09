@@ -220,7 +220,9 @@ export function useProviderAccountUsage(
             result:
               previous.identity === identity && previous.result?.status === 'ready'
                 ? { ...previous.result, stale: true, error: 'unknown' }
-                : { status: 'unavailable', error: 'unknown' },
+                : previous.identity === identity && previous.result?.status === 'unavailable' && previous.result.usageKind
+                  ? { status: 'unavailable', error: 'unknown', usageKind: previous.result.usageKind, dashboardUrl: previous.result.dashboardUrl }
+                  : { status: 'unavailable', error: 'unknown' },
             busy: false,
           }));
       } finally {

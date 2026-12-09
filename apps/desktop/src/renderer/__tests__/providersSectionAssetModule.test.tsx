@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import { providerPresetOAuth } from '@cindy/model-providers';
 import { ProviderAccountUsageModule } from '../components/settings/ProviderAccountUsageModule';
+import { readProviderAccountUsage, resetProviderAccountUsageForTest, setAccountUsageFetch, setAccountUsageKeyReader, setAccountUsageNow, setAccountUsageProviderReader } from '../../main/maker-host/provider-account-usage';
+import type { ProviderAccountUsageRequest } from '../../shared/providerAccountUsage';
 
 it('does not show a Copilot quota card while disconnected or suspended', () => {
   const provider = { id: 'copilot-test', source: 'user', connected: false, auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
@@ -252,6 +254,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetProviderAccountUsageForTest();
   vi.clearAllMocks();
 });
 
@@ -402,19 +405,167 @@ it('shows Command Code monthly credits only when the provider reports the grant'
   expect(screen.queryByText('providerAccountUsage.commandCode.creditsLine')).toBeNull();
 });
 
-function renderUsageDetail(routing: ProviderView['routing']) {
+function usageDetailProvider(routing: ProviderView['routing'], id = 'custom-usage-detail'): ProviderView {
   const model = { id: 'qa-model', name: 'QA model', contextWindow: 8192, efforts: [], defaultEffort: null };
-  const provider: ProviderView = {
-    id: 'custom-usage-detail', name: 'Usage detail', source: 'user', connected: true,
-    auth: { method: 'apiKey' }, access: { kind: 'api' }, agents: ['claude-code', 'codex'],
-    models: { 'claude-code': routing['claude-code'] ? [model] : [], codex: routing.codex ? [model] : [] }, routing,
+  return {
+    id, name: 'Usage detail', source: 'user', connected: true,
+    auth: { method: 'apiKey' }, access: { kind: 'api' }, agents: ['claude-code', 'codex', 'pi'],
+    models: { 'claude-code': routing['claude-code'] ? [model] : [], codex: routing.codex ? [model] : [], pi: routing.pi ? [model] : [] }, routing,
   };
-  providersState.providers = [provider];
+}
+
+function renderUsageDetail(routing: ProviderView['routing']) {
+  providersState.providers = [usageDetailProvider(routing)];
   renderSection();
 }
 
 const deepSeekRoute = { upstream: 'https://api.deepseek.com/anthropic', authStrategy: 'api-key-header' } as const;
 const mimoRoute = { upstream: 'https://token-plan-sgp.xiaomimimo.com/v1', authStrategy: 'api-key-header' } as const;
+const openCodeGoRoute = { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' } as const;
+const deepSeekBalanceEndpoint = 'https://api.deepseek.com/user/balance';
+const openCodeGoQuotaEndpoint = 'https://opencode.ai/zen/go/v1/usage';
+
+function deepSeekResponse(total: string) {
+  return new Response(JSON.stringify({ is_available: true, balance_infos: [{ currency: 'CNY', total_balance: total, granted_balance: '0.00', topped_up_balance: total }] }));
+}
+
+function openCodeGoResponse(used: number) {
+  return new Response(JSON.stringify({ usage: { weekly: { percent: used, status: 'ok' } } }));
+}
+
+function connectUsageReader(providers: ProviderView[], fetch: typeof globalThis.fetch, firstHasKey = true) {
+  resetProviderAccountUsageForTest();
+  let now = Date.now();
+  setAccountUsageNow(() => now);
+  setAccountUsageProviderReader(id => providers.find(provider => provider.id === id));
+  setAccountUsageKeyReader((id, agent) => !firstHasKey && agent === 'claude-code' ? null : `fixture-${id}-${agent}`);
+  setAccountUsageFetch(fetch);
+  const read = vi.fn((request: ProviderAccountUsageRequest) => readProviderAccountUsage(request));
+  Object.assign(window.electronAPI.maker, { fetchProviderAccountUsage: read });
+  return { read, elapse: () => { now += 16_000; } };
+}
+
+it.each([
+  { firstHasKey: true, authRejected: false },
+  { firstHasKey: true, authRejected: true },
+  { firstHasKey: false, authRejected: false },
+  { firstHasKey: false, authRejected: true },
+])('renders and refreshes the actual mixed provider (first credential: $firstHasKey, initial rejection: $authRejected)', async ({ firstHasKey, authRejected }) => {
+  const routing = { 'claude-code': deepSeekRoute, pi: openCodeGoRoute };
+  const provider = usageDetailProvider(routing);
+  const requests: Array<{ endpoint: string; keyRole: string }> = [];
+  const { read, elapse } = connectUsageReader([provider], async (input, init) => {
+    const endpoint = String(input);
+    const authorization = new Headers(init?.headers).get('Authorization');
+    requests.push({ endpoint, keyRole: authorization === `Bearer fixture-${provider.id}-claude-code` ? 'claude-code' : authorization === `Bearer fixture-${provider.id}-pi` ? 'pi' : 'unexpected' });
+    if (requests.length === 1 && authRejected) return new Response('{}', { status: 401 });
+    if (endpoint === deepSeekBalanceEndpoint) return deepSeekResponse(requests.length === 1 ? '19.41' : '17.32');
+    if (endpoint === openCodeGoQuotaEndpoint) return openCodeGoResponse(requests.length === 1 ? 25 : 40);
+    throw new Error('unexpected endpoint');
+  }, firstHasKey);
+  renderUsageDetail(routing);
+  const usage = within(await screen.findByTestId('provider-usage-module'));
+  const title = firstHasKey ? 'DeepSeek' : 'OpenCode Go';
+  const refreshLabel = firstHasKey ? 'providerAccountUsage.deepSeek.refresh' : 'providerAccountUsage.kimi.refresh';
+  const otherRefreshLabel = firstHasKey ? 'providerAccountUsage.kimi.refresh' : 'providerAccountUsage.deepSeek.refresh';
+  const otherTitle = firstHasKey ? 'OpenCode Go' : 'DeepSeek';
+  await usage.findByText(authRejected ? 'providerAccountUsage.error.auth' : firstHasKey ? /19\.41/ : '75%');
+  expect(usage.getByText(title)).toBeTruthy();
+  expect(usage.queryByText(otherTitle)).toBeNull();
+  expect(usage.queryByRole('button', { name: otherRefreshLabel })).toBeNull();
+  elapse();
+  fireEvent.click(usage.getByRole('button', { name: refreshLabel }));
+  await usage.findByText(firstHasKey ? /17\.32/ : '60%');
+  expect(usage.getByText(title)).toBeTruthy();
+  expect(usage.queryByText(otherTitle)).toBeNull();
+  expect(usage.queryByRole('button', { name: otherRefreshLabel })).toBeNull();
+  expect(usage.queryByText('providerAccountUsage.deepSeek.lastSuccessfulRead') !== null).toBe(firstHasKey);
+  expect(requests).toEqual(Array.from({ length: 2 }, () => ({ endpoint: firstHasKey ? deepSeekBalanceEndpoint : openCodeGoQuotaEndpoint, keyRole: firstHasKey ? 'claude-code' : 'pi' })));
+  expect(read.mock.calls).toEqual([false, true].map(forceRefresh => [{ providerId: provider.id, forceRefresh }]));
+});
+
+it('keeps a delayed mixed-provider refresh on the original connection after switching providers', async () => {
+  const first = usageDetailProvider({ 'claude-code': deepSeekRoute, pi: openCodeGoRoute }, 'mixed-a');
+  const other = usageDetailProvider({ pi: openCodeGoRoute }, 'go-b');
+  const requests: string[] = [];
+  let finishRefresh!: (response: Response) => void;
+  const { read, elapse } = connectUsageReader([first, other], async input => {
+    const endpoint = String(input);
+    requests.push(endpoint);
+    if (endpoint === deepSeekBalanceEndpoint) return requests.length === 1 ? deepSeekResponse('19.41') : new Promise(resolve => { finishRefresh = resolve; });
+    if (endpoint === openCodeGoQuotaEndpoint) return openCodeGoResponse(40);
+    throw new Error('unexpected endpoint');
+  });
+  const detail = render(<ProviderAccountUsageModule provider={first} />);
+  await screen.findByText(/19\.41/);
+  elapse();
+  fireEvent.click(screen.getByRole('button', { name: 'providerAccountUsage.deepSeek.refresh' }));
+  expect(requests).toEqual([deepSeekBalanceEndpoint, deepSeekBalanceEndpoint]);
+  detail.rerender(<ProviderAccountUsageModule provider={other} />);
+  await screen.findByText('60%');
+  expect(screen.getByText('OpenCode Go')).toBeTruthy();
+  await act(async () => finishRefresh(deepSeekResponse('17.32')));
+  expect(screen.getByText('60%')).toBeTruthy();
+  expect(screen.queryByText(/17\.32/)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'providerAccountUsage.deepSeek.refresh' })).toBeNull();
+  detail.rerender(<ProviderAccountUsageModule provider={first} />);
+  await screen.findByText(/17\.32/);
+  expect(screen.queryByText('60%')).toBeNull();
+  expect(requests).toEqual([deepSeekBalanceEndpoint, deepSeekBalanceEndpoint, openCodeGoQuotaEndpoint]);
+  expect(read.mock.calls).toEqual([
+    [{ providerId: first.id, forceRefresh: false }],
+    [{ providerId: first.id, forceRefresh: true }],
+    [{ providerId: other.id, forceRefresh: false }],
+    [{ providerId: first.id, forceRefresh: false }],
+  ]);
+});
+
+it('keeps the resolved fallback OpenCode Go card after a refresh transport failure', async () => {
+  const routing = { 'claude-code': deepSeekRoute, pi: openCodeGoRoute };
+  const provider = usageDetailProvider(routing);
+  const requests: string[] = [];
+  const { read, elapse } = connectUsageReader([provider], async input => {
+    requests.push(String(input));
+    return requests.length === 1 ? new Response('{}', { status: 401 }) : openCodeGoResponse(40);
+  }, false);
+  renderUsageDetail(routing);
+  const usage = within(await screen.findByTestId('provider-usage-module'));
+  await usage.findByText('providerAccountUsage.error.auth');
+  expect(usage.getByText('OpenCode Go')).toBeTruthy();
+  read.mockRejectedValueOnce(new Error('IPC unavailable'));
+  elapse();
+  fireEvent.click(usage.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' }));
+  await usage.findByText('providerAccountUsage.error.unknown');
+  expect(usage.queryByText('DeepSeek')).toBeNull();
+  expect(usage.getByText('OpenCode Go')).toBeTruthy();
+  expect(usage.queryByRole('button', { name: 'providerAccountUsage.deepSeek.refresh' })).toBeNull();
+  fireEvent.click(usage.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' }));
+  await usage.findByText('60%');
+  expect(requests).toEqual([openCodeGoQuotaEndpoint, openCodeGoQuotaEndpoint]);
+  expect(read.mock.calls).toEqual([false, true, true].map(forceRefresh => [{ providerId: provider.id, forceRefresh }]));
+});
+
+it('uses the fallback card dashboard instead of an unrelated earlier model route before the first reply', async () => {
+  const routing = { 'claude-code': { upstream: 'https://api.kimi.com/v1', authStrategy: 'api-key-header' as const }, pi: deepSeekRoute };
+  const provider = usageDetailProvider(routing);
+  const requests: string[] = [];
+  let finishRead!: (response: Response) => void;
+  connectUsageReader([provider], async input => {
+    requests.push(String(input));
+    return new Promise(resolve => { finishRead = resolve; });
+  });
+  const openExternal = vi.fn(async () => undefined);
+  Object.assign(window.electronAPI, { openExternal });
+  renderUsageDetail(routing);
+  const usage = within(await screen.findByTestId('provider-usage-module'));
+  expect(usage.getByText('DeepSeek')).toBeTruthy();
+  const dashboard = usage.getByRole('button', { name: 'providerAccountUsage.openDashboard' });
+  fireEvent.click(dashboard);
+  await act(async () => finishRead(deepSeekResponse('19.41')));
+  await usage.findByText(/19\.41/);
+  expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://platform.deepseek.com/usage');
+  expect(requests).toEqual([deepSeekBalanceEndpoint]);
+});
 
 it.each(['mixed', 'mimo'] as const)('only refreshes MiMo quota in provider details (%s)', async (routes) => {
   const now = Date.now();
