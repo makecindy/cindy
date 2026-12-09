@@ -140,8 +140,9 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       deps.changed(params.roomId);
     }
     for (const [taskId, entry] of pendingByTask) {
-      for (const [terminal, fromThread] of entry.turns) await noteTurn(terminal, fromThread, true);
-      for (const terminal of entry.answers) await noteAnswer(terminal);
+      const keys = [embeddedKey(params.messageId, taskId)];
+      for (const [terminal, fromThread] of entry.turns) await deliverTurn(keys, terminal, fromThread);
+      for (const terminal of entry.answers) await deliverAnswer(keys, terminal);
       if (!deps.current()) return;
       discardPending(taskId, params.openerTaskId);
     }
@@ -158,25 +159,21 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   const opOf = (kind: 'task-reply' | 'task-result', scopeKey: string, turn: string) =>
     `${kind}:${scopeKey}:${createHash('sha256').update(turn).digest('hex').slice(0, 32)}`.slice(0, 160);
 
-  async function noteTurn(terminal: BotGroupLaneTerminal, fromThread: boolean, replay = false) {
-    if (!deps.current() || !terminal.sessionId) return;
-    if (!replay) await noteAnswer(terminal);
-    const cards = Object.entries(deps.store().read()).filter(([, card]) => card.taskId === terminal.sessionId && mine(card));
-    if (!replay) {
+  function bufferPending(taskId: string, change: (card: ChatPendingTaskCardRecord) => boolean) {
+    try {
       const pending = pendingCards();
-      const waiting = pending[terminal.sessionId];
-      if (waiting && !cards.some(([, card]) => card.openerTaskId === waiting.openerTaskId)) {
-        waiting.turns.push([{ ...terminal, resultText: terminal.resultText.slice(0, MESSAGE_CHARS) }, fromThread]);
-        waiting.turns = waiting.turns.slice(-TURNS_KEPT);
-        deps.store().savePendingCards(pending);
-        return;
-      }
+      const card = pending[taskId];
+      if (card && change(card)) deps.store().savePendingCards(pending);
+    } catch (error) {
+      deps.log?.warn('Pending group task result could not be saved', chatErrorDiagnostic(error));
     }
-    if (!cards.length) return;
+  }
+
+  async function deliverTurn(keys: string[], terminal: BotGroupLaneTerminal, fromThread: boolean) {
     const text = await replyOf(terminal);
     const line = botGroupLiveTaskReplyLine(text);
     const turn = turnOf(terminal);
-    for (const [key] of cards) update(key, card => {
+    for (const key of keys) update(key, card => {
       if (turn && card.turns?.includes(turn)) return card;
       const next: ChatLiveTaskCardRecord = { ...card, lastLine: line || undefined };
       if (!turn) return next;
@@ -184,37 +181,53 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       if (!fromThread && text) next.outbox = [...(card.outbox ?? []), { op: opOf('task-reply', key, turn), kind: 'reply', text }];
       return next;
     });
+  }
+
+  async function noteTurn(terminal: BotGroupLaneTerminal, fromThread: boolean) {
+    if (!deps.current() || !terminal.sessionId) return;
+    await noteAnswer(terminal).catch(error => deps.log?.warn('Group task answer could not be noted', chatErrorDiagnostic(error)));
+    if (!deps.current()) return;
+    const cards = Object.entries(deps.store().read()).filter(([, card]) => card.taskId === terminal.sessionId && mine(card));
+    bufferPending(terminal.sessionId, waiting => {
+      if (cards.some(([, card]) => card.openerTaskId === waiting.openerTaskId)) return false;
+      waiting.turns.push([{ ...terminal, resultText: terminal.resultText.slice(0, MESSAGE_CHARS) }, fromThread]);
+      waiting.turns = waiting.turns.slice(-TURNS_KEPT);
+      return true;
+    });
+    if (!cards.length) return;
+    await deliverTurn(cards.map(([key]) => key), terminal, fromThread);
     void sync(true);
   }
 
-  async function noteAnswer(terminal: BotGroupLaneTerminal) {
-    const turn = turnOf(terminal);
-    if (!turn || !terminal.activeInputClientId) return;
-    const forOpener = () => Object.entries(deps.store().read()).filter(([, card]) => card.openerTaskId === terminal.sessionId && mine(card));
-    const cards = forOpener();
-    const hasPending = Object.values(pendingCards()).some(card => card.openerTaskId === terminal.sessionId);
-    if (!cards.length && !hasPending) return;
-    const sender = await deps.inputSender(terminal.sessionId, terminal.activeInputClientId).catch(() => null);
-    if (!sender || !deps.current()) return;
-    const answered = (hasPending ? forOpener() : cards).filter(([, card]) => card.taskId === sender);
-    if (!answered.length) {
-      const pending = pendingCards();
-      const waiting = pending[sender];
-      if (waiting?.openerTaskId === terminal.sessionId) {
-        waiting.answers.push({ ...terminal, resultText: terminal.resultText.slice(0, MESSAGE_CHARS) });
-        waiting.answers = waiting.answers.slice(-TURNS_KEPT);
-        deps.store().savePendingCards(pending);
-      }
-      return;
-    }
+  async function deliverAnswer(keys: string[], terminal: BotGroupLaneTerminal) {
     const text = await replyOf(terminal);
     if (!text) return;
-    for (const [key] of answered) update(key, card => {
+    const turn = turnOf(terminal);
+    for (const key of keys) update(key, card => {
       const op = opOf('task-result', key, turn);
       return card.outbox?.some(item => item.op === op) || card.answers?.includes(op) ? card
         : { ...card, answers: [...(card.answers ?? []), op].slice(-TURNS_KEPT),
           outbox: [...(card.outbox ?? []), { op, kind: 'result', text, deduplicateRequester: true }] };
     });
+  }
+
+  async function noteAnswer(terminal: BotGroupLaneTerminal) {
+    if (!terminal.activeInputClientId) return;
+    const forOpener = () => Object.entries(deps.store().read()).filter(([, card]) => card.openerTaskId === terminal.sessionId && mine(card));
+    if (!forOpener().length && !Object.values(pendingCards()).some(card => card.openerTaskId === terminal.sessionId)) return;
+    const sender = await deps.inputSender(terminal.sessionId, terminal.activeInputClientId).catch(() => null);
+    if (!sender || !deps.current()) return;
+    const answered = forOpener().filter(([, card]) => card.taskId === sender);
+    if (!answered.length) {
+      bufferPending(sender, waiting => {
+        if (waiting.openerTaskId !== terminal.sessionId) return false;
+        waiting.answers.push({ ...terminal, resultText: terminal.resultText.slice(0, MESSAGE_CHARS) });
+        waiting.answers = waiting.answers.slice(-TURNS_KEPT);
+        return true;
+      });
+      return;
+    }
+    await deliverAnswer(answered.map(([key]) => key), terminal);
     void sync(true);
   }
 

@@ -105,6 +105,26 @@ describe('group task card refresh', () => {
 
     await cards.attach(original);
     expect(stored['original:child']).toEqual(delivered);
+
+    const otherRoom = { ...original, roomId: 'other-room', openerTaskId: 'other-opener', messageId: 'other-reply' };
+    cards.trackPending('child', otherRoom.openerTaskId, 'desktop', null);
+    const resumedReply = { ...reply, activeInputClientId: 'resume-work', resultText: 'Updated draft' };
+    await cards.noteTurn(resumedReply, false);
+    expect(stored['original:child']).toMatchObject({
+      lastLine: 'Updated draft', outbox: expect.arrayContaining([expect.objectContaining({ kind: 'reply', text: 'Updated draft' })]),
+    });
+    expect(journal.readPendingCards().child?.turns).toEqual([[resumedReply, false]]);
+
+    cards.update('original:child', card => ({ ...card, turns: [], outbox: [], lastLine: 'Latest summary' }));
+    const afterDelivery = structuredClone(stored['original:child']);
+    await cards.attach(otherRoom);
+    await cards.attach(otherRoom);
+    expect(stored['original:child']).toEqual(afterDelivery);
+    expect(stored['other-reply:child']).toMatchObject({
+      lastLine: 'Updated draft', allowsTaskReturn: false,
+      outbox: [expect.objectContaining({ kind: 'reply', text: 'Updated draft' })],
+    });
+    expect(journal.readPendingCards()).toEqual({});
   });
 
   it.each([null, 'desktop', 'another-device'])('keeps the return relationship scoped to its creating device (%s)', async deviceId => {
