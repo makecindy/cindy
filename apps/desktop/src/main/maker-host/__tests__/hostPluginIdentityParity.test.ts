@@ -67,11 +67,15 @@ const PLUGINS = {
   slackOfficial: { id: 'slack', namespace: null, market: 'public' },
   accountOfficial: { id: 'cindy-account-fixture', namespace: null, market: 'public', account: true },
   organization: { id: 'skill-fixture', namespace: 'acme', market: 'organization', oidc: true },
+  publicIdentity: { id: 'identity-fixture', namespace: null, market: 'public', oidc: true },
+  adoptedPublicIdentity: { id: 'adopted-fixture', namespace: null, market: 'public', oidc: true, adopted: true },
+  debugIdentity: { id: 'debug-fixture', namespace: 'local', forge: true, oidc: true },
 } as const;
 
 const PARITY_TIMEOUT_MS = 120_000;
 
 const ORG_USER = { id: 'user_1', email: 'member@example.com', membershipKind: 'org', orgId: 'org_1', orgSlug: 'acme' } as User;
+const PERSONAL_USER = { id: 'user_2', email: 'person@example.com', membershipKind: 'personal', orgId: null, orgSlug: null } as User;
 
 describe('plugin identity and managed Skills: desktop production functions and the Node Host read the same', () => {
   const roots: string[] = [];
@@ -104,14 +108,15 @@ describe('plugin identity and managed Skills: desktop production functions and t
         tools: [{ name: 'noop', description: 'fixture tool', parameters: { type: 'object' } }],
         ...('account' in plugin ? { network: { hosts: ['api.example.com'], secrets: [{ key: 'email', label: 'Email',
           source: 'login-email', inject: { header: 'X-User', format: '{value}' } }] } } : {}),
-        ...('oidc' in plugin ? { network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity', label: 'Organization identity',
+        ...('oidc' in plugin ? { network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity', label: 'Cindy identity',
           source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } } : {}),
         skill: { items: [{ dir: 'skills/demo', name: 'demo', description: `Skill of ${plugin.id}` }] } }));
       zip.file('main.js', '// fixture');
       zip.file('skills/demo/SKILL.md', `---\nname: demo\ndescription: Skill of ${plugin.id}\n---\n\nApproved body of ${plugin.id}\n`);
       const archive = path.join(profile, `${name}.cindy`);
       await fs.writeFile(archive, await zip.generateAsync({ type: 'nodebuffer' }));
-      const result = await manager.install(archive, { namespace: plugin.namespace, uiCapabilityApproved: true });
+      const result = await manager.install(archive, { namespace: plugin.namespace, uiCapabilityApproved: true,
+        ...('forge' in plugin ? { installOrigin: 'agent-forge' as const } : {}) });
       if (!('ghost' in result)) throw new Error(JSON.stringify(result));
       const part = installedGhostStoragePart(result.ghost);
       parts[name] = part;
@@ -126,6 +131,7 @@ describe('plugin identity and managed Skills: desktop production functions and t
         ...(plugin.market === 'organization'
           ? { scope: 'organization' as const, organizationId: ORG_USER.orgId, namespace: plugin.namespace }
           : { scope: 'public' as const, organizationId: null, namespace: null }),
+        ...('adopted' in plugin ? { defaultInstall: true, organizationAdopted: true as const } : {}),
         source: 'market', installed: true, updatedAt: '2026-11-13T00:00:00.000Z', rawManifestSha256 });
     }
     const desktop = createDesktop({
@@ -158,6 +164,7 @@ describe('plugin identity and managed Skills: desktop production functions and t
     const { manager, parts, desktop, host, desktopSkills } = await setup(mode, user);
     try {
       const summary: Record<string, unknown> = {};
+      const kinds: Record<string, unknown> = {};
       for (const [name, part] of Object.entries(parts)) {
         const facts = desktop.loadGhostFirstPartyFactsForGhost(part, 'runtime');
         expect(host.identity.loadFirstPartyFacts(part, 'runtime'), name).toEqual(facts);
@@ -170,10 +177,12 @@ describe('plugin identity and managed Skills: desktop production functions and t
         const audience = desktop.resolveConnectionAudienceForGhost(part);
         expect(host.identity.connectionAudience(part), name).toEqual(audience);
         summary[name] = { facts: facts.kind, verified, broker, slackBroker, audience: audience !== null };
+        kinds[name] = audience === null ? null : { kind: (audience as { kind: string }).kind, audience: (audience as { audience: string }).audience,
+          releaseId: (audience as { releaseId?: string }).releaseId };
       }
       const hostSkills = await host.listManagedSkills();
       expect(hostSkills).toEqual(await desktopSkills.listCindyManagedSkills());
-      return { summary, skills: Object.fromEntries(hostSkills.map(skill => [skill.claudeCommandName, skill.cindyOfficial])), parts };
+      return { summary, kinds, skills: Object.fromEntries(hostSkills.map(skill => [skill.claudeCommandName, skill.cindyOfficial])), parts };
     } finally {
       await host.close();
       manager.disposeNotificationIndex();
@@ -181,7 +190,7 @@ describe('plugin identity and managed Skills: desktop production functions and t
   }
 
   it('with account services available (an organization member signed in)', async () => {
-    const { summary, skills, parts } = await compare('cloud', ORG_USER);
+    const { summary, kinds, skills, parts } = await compare('cloud', ORG_USER);
     expect(getAppCapabilities().canUseCindyAccountServices).toBe(true);
     expect(summary).toEqual({
       thirdParty: { facts: 'unavailable', verified: false, broker: false, slackBroker: false, audience: false },
@@ -189,6 +198,16 @@ describe('plugin identity and managed Skills: desktop production functions and t
       slackOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: true, audience: false },
       accountOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: false, audience: false },
       organization: { facts: 'ready', verified: false, broker: true, slackBroker: false, audience: true },
+      publicIdentity: { facts: 'unavailable', verified: false, broker: false, slackBroker: false, audience: true },
+      adoptedPublicIdentity: { facts: 'unavailable', verified: false, broker: false, slackBroker: false, audience: true },
+      debugIdentity: { facts: 'unavailable', verified: false, broker: false, slackBroker: false, audience: false },
+    });
+    expect(kinds).toEqual({
+      thirdParty: null, marketOfficial: null, slackOfficial: null, accountOfficial: null,
+      organization: { kind: 'organization', audience: 'acme:skill-fixture', releaseId: undefined },
+      publicIdentity: { kind: 'public', audience: 'cindy:public:identity-fixture', releaseId: 'release-1' },
+      adoptedPublicIdentity: { kind: 'public', audience: 'cindy:public:adopted-fixture', releaseId: 'release-1' },
+      debugIdentity: null,
     });
     expect(skills).toEqual({
       [`cindy-plugin-${parts.thirdParty}:demo`]: false,
@@ -196,7 +215,32 @@ describe('plugin identity and managed Skills: desktop production functions and t
       [`cindy-plugin-${parts.slackOfficial}:demo`]: false,
       [`cindy-plugin-${parts.accountOfficial}:demo`]: true,
       [`cindy-plugin-${parts.organization}:demo`]: false,
+      [`cindy-plugin-${parts.publicIdentity}:demo`]: false,
+      [`cindy-plugin-${parts.adoptedPublicIdentity}:demo`]: false,
+      [`cindy-plugin-${parts.debugIdentity}:demo`]: false,
     });
+  }, PARITY_TIMEOUT_MS);
+
+  it('with a personal account signed in', async () => {
+    const { summary, kinds, parts } = await compare('cloud', PERSONAL_USER);
+    expect(getAppCapabilities().canUseCindyAccountServices).toBe(true);
+    expect(summary).toEqual({
+      thirdParty: { facts: 'ready', verified: false, broker: false, slackBroker: false, audience: false },
+      marketOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: false, audience: false },
+      slackOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: true, audience: false },
+      accountOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: false, audience: false },
+      organization: { facts: 'ready', verified: false, broker: false, slackBroker: false, audience: false },
+      publicIdentity: { facts: 'ready', verified: true, broker: false, slackBroker: false, audience: true },
+      adoptedPublicIdentity: { facts: 'ready', verified: true, broker: false, slackBroker: false, audience: true },
+      debugIdentity: { facts: 'ready', verified: false, broker: false, slackBroker: false, audience: true },
+    });
+    expect(kinds).toEqual({
+      thirdParty: null, marketOfficial: null, slackOfficial: null, accountOfficial: null, organization: null,
+      publicIdentity: { kind: 'public', audience: 'cindy:public:identity-fixture', releaseId: 'release-1' },
+      adoptedPublicIdentity: { kind: 'public', audience: 'cindy:public:adopted-fixture', releaseId: 'release-1' },
+      debugIdentity: { kind: 'debug', audience: 'cindy:dev:debug-fixture', releaseId: undefined },
+    });
+    expect(parts.debugIdentity).toBe('_ns__local__debug-fixture');
   }, PARITY_TIMEOUT_MS);
 
   it('with account services unavailable (local mode, nobody signed in)', async () => {
@@ -213,6 +257,9 @@ describe('plugin identity and managed Skills: desktop production functions and t
       slackOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: true, audience: false },
       accountOfficial: { facts: 'ready', verified: true, broker: false, slackBroker: false, audience: false },
       organization: { facts: 'ready', verified: false, broker: false, slackBroker: false, audience: false },
+      publicIdentity: { facts: 'ready', verified: true, broker: false, slackBroker: false, audience: false },
+      adoptedPublicIdentity: { facts: 'ready', verified: true, broker: false, slackBroker: false, audience: false },
+      debugIdentity: { facts: 'ready', verified: false, broker: false, slackBroker: false, audience: false },
     });
   }, PARITY_TIMEOUT_MS);
 });
