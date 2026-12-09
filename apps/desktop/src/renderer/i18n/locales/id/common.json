@@ -6020,7 +6020,11 @@
         "userScope": "Tentangmu",
         "userScopeNote": "Berlaku di semua proyek",
         "deleteConfirm": "Cindy tidak akan lagi merujuk ke “{{title}}”.",
-        "changed": "Cindy baru saja memperbarui memori ini"
+        "changed": "Cindy baru saja memperbarui memori ini",
+        "openInSettings": "Lihat di Memori tersimpan",
+        "missing": "Memori ini telah dihapus atau tidak lagi ada.",
+        "remoteUnsupported": "Cindy di komputer ini belum mendukung melihat memori tersimpan dari jarak jauh. Perbarui Cindy di sana untuk melihat dan mengedit memori di sini.",
+        "remoteScopeNote": "Tersimpan di komputer lain"
       },
       "maker": {
         "label": "Cindy",
@@ -14710,6 +14714,8 @@
         "hide": "Hapus dari daftarku",
         "hiddenGroups": "Chat grup tersembunyi",
         "hiddenGroupsEmpty": "Tidak ada chat grup tersembunyi",
+        "checkingRestore": "Obrolan grup mungkin sudah dipulihkan. Memeriksa daftar terbaru…",
+        "restoreUnverified": "Pemulihan obrolan grup belum dapat dikonfirmasi. Coba lagi untuk memuat ulang daftar.",
         "unhide": "Tampilkan",
         "hideNote": "Menghapus obrolan ini dari daftar di semua perangkatmu. Keanggotaan tidak berubah, riwayat tidak dihapus, pekerjaan yang berjalan tidak berhenti, dan anggota lain tidak terpengaruh.",
         "leave": "Keluar dari grup",
