@@ -1,3 +1,4 @@
+import { readPluginRetirement, managePluginLegacyExecution } from '../cindy-brain/index.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -1182,6 +1183,10 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       },
       hostServices: createHostServiceToolExecutor(hostServiceCatalog, { pluginCall: getPluginHostToolCaller, getGhost: findGhostForInstanceId }),
       hostDiagnostics: {
+        managePluginLegacyExecution: async (request, context) => {
+          if (getPluginHostToolCaller()) return { ok: false, errorCode: 'PERMISSION_DENIED', message: '插件不能自行解除执行隔离。' };
+          return withAccountDataAccess(context.sessionId, assertCurrent => managePluginLegacyExecution(request, assertCurrent));
+        },
         getPluginRuntimeStatus: async ({ device, pluginId }, context) => {
           if (getPluginHostToolCaller()) {
             return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: '插件不能读取其他插件的运行态诊断。' };
@@ -1206,6 +1211,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               listInstalledGhosts: () => getGhostManager().list(),
               getNodeDiagnostics: () => getGhostNodeRuntimeBroker().getDiagnosticsSnapshot(),
               getRuntimeStates: getGhostRuntimeStates,
+              readPluginRetirement,
             }, pluginId);
             await assertCurrent();
             return { ...res, scope: 'local' };

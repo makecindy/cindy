@@ -6066,6 +6066,7 @@ export interface GhostPipeHostToolRequest {
 }
 
 export type GhostPipeHostRequest =
+  | { type: 'host-request'; kind: 'lifecycle' }
   | {
       type: 'host-request';
       kind: 'app-context';
@@ -6762,6 +6763,7 @@ export type GhostPipeConfirmResult =
         | 'RATE_LIMITED'
         | 'BUSY'
         | 'UNAVAILABLE'
+        | 'LIFECYCLE_INVALIDATED'
         | 'INTERNAL';
       message: string;
     };

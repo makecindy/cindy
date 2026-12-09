@@ -1,3 +1,4 @@
+import { PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { holdError, holdRefusal, releaseFailure, type ProfileHold } from '../agent/profile-hold.js';
 import { createRequire } from 'node:module';
@@ -362,7 +363,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     legacyKv: kv,
     log,
   });
-  const fsSlot = new GhostFsSlot({ getGhost, dataRootDir: () => root('ghost-fs'),
+  const fsSlot = new GhostFsSlot({ beginOperation: id => retirement.begin(id), getGhost, dataRootDir: () => root('ghost-fs'),
     ownerKey: () => owner, resolvePickedDirectory: getGhostPickedDirectory,
     callInfo: id => current() ? cards.callInfoOf(id) : null,
     inFlightCallInfo: id => current() ? cards.inFlightCallInfoOf(id) : null,
@@ -440,7 +441,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     log,
   });
   const ownerScope = { capture: () => owner, isCurrent: (value: unknown) => value === owner && current(), isStable: (value: unknown) => value === owner && current() };
+  const retirement = new PluginRetirement({
+    scopeOwner: () => current() ? owner : null,
+    identity: id => { const ghost = getGhost(id); return current() && ghost?.approval.state === 'approved'
+      ? { owner, revision: ghost.approval.revision } : null; },
+    invalidate: () => {},
+    revoke: async (id, reason) => { runtime.stop(id); await node.stopAndWait(id, reason); },
+  });
   const disposeRuntimeHostServices = (id: string) => {
+    void retirement.retire(id).catch(() => log.warn('plugin retirement remains unknown', { id }));
     network.disposeGhost(id); fsSlot.disposePlugin(id);
     if (!desktopPause || closed) options.onPluginStopped?.(id);
   };
@@ -450,13 +459,13 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     if (refusal) return Promise.resolve(refusal);
     const signal = delivery.signal;
     hostToolsInFlight.set(id, (hostToolsInFlight.get(id) ?? 0) + 1);
-    return hostToolRequest(id, payload, () => !signal.aborted && isPageCurrent()).finally(() => {
+    return retirement.run(id, () => !signal.aborted && isPageCurrent(), valid => hostToolRequest(id, payload, valid)).finally(() => {
       const left = (hostToolsInFlight.get(id) ?? 1) - 1;
       if (left > 0) hostToolsInFlight.set(id, left);
       else hostToolsInFlight.delete(id);
     });
   });
-  const node = createHostNodeRuntimeBroker(assets.nodeWorker!, { getGhost, ownerScope, startBlockedReason: profileHoldMessage,
+  const node = createHostNodeRuntimeBroker(assets.nodeWorker!, { getGhost, ownerScope, startBlockedReason: id => profileHoldMessage() ?? retirement.admit(id),
     hostToolRequest: requestHostTool, onStopped: disposeRuntimeHostServices,
     onStopSettledLate: () => { void reconcile().catch(error => log.warn('plugin reconcile after late stop failed', { error: String(error) })); },
     readSecret: secret.readGhostSecret, secretSaved: secret.ghostSecretSaved,
@@ -558,6 +567,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         );
       }
       if (request?.type === 'card-update') { cards.handleCardUpdate(id, payload); return Promise.resolve({ ok: true }); }
+      if (request?.type === 'host-request' && request.kind === 'lifecycle') return Promise.resolve(retirement.read(id));
       if (request?.type === 'host-request' && request.kind === 'app-context') return Promise.resolve(options.appContext());
       if (request?.type === 'host-request' && request.kind === 'capabilities') {
         if (options.hostCapabilities) return Promise.resolve(options.hostCapabilities(ghost));
@@ -661,7 +671,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   const runtime = new GhostRuntime({ adapter: sandbox.adapter, log,
     isInstallCurrent: isCurrent,
-    startBlockedReason: () => profileHoldMessage() ?? chromiumFailure?.message ?? null,
+    startBlockedReason: id => profileHoldMessage() ?? chromiumFailure?.message ?? retirement.admit(id),
     onStateChanged: (id, state) => {
       if (state !== 'running' && state !== 'starting') disposeRuntimeHostServices(id);
       dispatcher?.onRuntimeState(id, state); publish('ghosts:runtime-changed', { states: runtime.listStates() });
@@ -885,7 +895,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (snapshot && !snapshot.current()) return;
       deferredRestarts.delete(id);
       authorization.changes.emit(id, { source: 'manifest' });
-      taskPlugins.dropGhost(id); runtime.stop(id); await node.stopAndWait(id); await library.disposeGhost(id); known.delete(id);
+      taskPlugins.dropGhost(id); runtime.stop(id); await retirement.retire(id); await node.stopAndWait(id); await library.disposeGhost(id); known.delete(id);
       assertCurrent();
     }
     syncDeferredRestartCheck();
@@ -950,7 +960,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     delivery.abort();
     for (const id of ids) runtime.stop(id);
     pause.cleanup = cleanPausedPlugins([
-      ...[...ids].map(id => ({ id, kind: 'node' as const, run: () => node.stopAndWait(id) })),
+      ...[...ids].map(id => ({ id, kind: 'node' as const, run: async () => { await retirement.retire(id); await node.stopAndWait(id); } })),
       ...[...ids].map(id => ({ id, kind: 'library' as const, run: () => library.disposeGhost(id) })),
     ]);
     download.abortAll();
@@ -1037,6 +1047,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   async function stopInstallation(key: string, reason?: 'plugin-update') {
     suspended.add(key);
+    await retirement.retire(key, reason);
     taskPlugins.dropGhost(key);
     network.disposeGhost(key);
     const effectiveGhosts = options.manager.list().map(ghost => getGhost(installedGhostStoragePart(ghost)) ?? { ...ghost, enabled: false });
@@ -1401,6 +1412,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   };
   return {
     list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy, cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
+    readPluginRetirement: (id: string) => retirement.read(id),
     captureGitlabCredentialReader,
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {
       assertCurrent();

@@ -1,3 +1,4 @@
+import { PluginRetirement } from '../pluginRetirement.js';
 import { session, utilityProcess } from 'electron';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -3610,6 +3611,48 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     });
     return { broker, spawned, warn };
   }
+
+  it('seals a harness whose proxy preparation completed just before retirement queued process revocation', async () => {
+    let release!: () => void;
+    const prepared = new Promise<undefined>(resolve => { release = () => resolve(undefined); });
+    const spawn = vi.fn(() => { throw Error('old generation must not spawn'); });
+    const ghost = harnessGhost();
+    const broker = new GhostNodeRuntimeBroker({ getGhost: () => ghost,
+      startBlockedReason: id => gate.admit(id), prepareLocalHarnessProxy: () => prepared,
+      spawnChildProcess: spawn });
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+      invalidate() {}, revoke: id => broker.stopAndWait(id) });
+    try {
+      const starting = broker.spawnHarness('node-ghost', 'dsh');
+      const rejected = expect(starting).rejects.toThrow('The plugin changed while the task engine was starting');
+      release();
+      const stopped = gate.retire('node-ghost');
+      await rejected; await stopped;
+      expect(spawn).not.toHaveBeenCalled();
+      expect(gate.read('node-ghost').retirement?.state).toBe('retired');
+    } finally { broker.destroyAll(); }
+  });
+
+  it('retirement waits for the real broker stop path and an accepted host operation together', async () => {
+    const { broker, spawned } = setupHarness(harnessGhost());
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
+      invalidate() {}, revoke: id => broker.stopAndWait(id, 'plugin-update') });
+    gate.admit('node-ghost');
+    try {
+      await broker.spawnHarness('node-ghost', 'dsh');
+      const proc = spawned[0]!.proc;
+      vi.spyOn(proc, 'kill').mockImplementation(() => true);
+      const write = gate.begin('node-ghost');
+      const stopped = gate.retire('node-ghost');
+      await Promise.resolve(); await Promise.resolve();
+      expect(gate.admit('node-ghost')).not.toBeNull();
+      expect(broker.getDiagnosticsSnapshot().byGhost['node-ghost']?.stopped).toBe(true);
+      proc.emit('exit', 0, null);
+      expect(gate.read('node-ghost').retirement?.oldWritesDrained).toBe(false);
+      write.release(); await stopped;
+      expect(gate.read('node-ghost').retirement).toMatchObject({ state: 'retired', channelsRevoked: true, oldWritesDrained: true });
+    } finally { broker.destroyAll(); }
+  });
 
   async function verifySystemRoutes(proxyUrl: string): Promise<void> {
     const upstream = http.createServer();

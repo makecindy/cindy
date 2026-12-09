@@ -14,6 +14,10 @@ export interface HostDiagnosticsLogArgs {
 }
 
 export interface HostDiagnosticsToolCallbacks {
+  managePluginLegacyExecution(
+    args: { action: 'inspect' | 'prepare' | 'release-replacement'; instanceId: string; maintenanceId?: string; replacementRevision?: string },
+    context: LiziMcpSessionContext,
+  ): Promise<Record<string, unknown>>;
   getPluginRuntimeStatus(
     args: { device?: string; pluginId?: string },
     context: LiziMcpSessionContext,
@@ -41,10 +45,30 @@ export function registerHostDiagnosticsTools(
   current: () => LiziMcpSessionContext,
 ): void {
   registry.register({
+    name: 'manage_plugin_legacy_execution', category: 'cindy',
+    description: '本机单实例旧执行维护。inspect只读；prepare须明确维护授权，持久封闭实例准入并清退当前通道，等待系统正常重启；release-replacement须明确授权及已审阅替代版本，校验不同OS启动和精确安装revision后仅放行替代代码，不启动插件、不重放旧调用。历史用户决定与远端结果始终unknown，绝非旧批准恢复。不能用于插件自助解锁或远程设备。',
+    inputShape: {
+      action: z.enum(['inspect', 'prepare', 'release-replacement']),
+      instance_id: z.string().min(1).max(256).describe('精确安装实例键，不接受名称模糊匹配。'),
+      maintenance_id: z.string().uuid().optional().describe('release-replacement必填；取Host只读投影。'),
+      replacement_revision: z.string().min(1).max(512).optional().describe('release-replacement必填；取当前已批准安装的revision，必须不同于准备时的版本。'),
+    },
+    handler: async ({ action, instance_id, maintenance_id, replacement_revision }) => {
+      if (action === 'release-replacement' && (!maintenance_id || !replacement_revision))
+        return errorPayload('INVALID_ARGS', '放行替代版本需要maintenance_id和replacement_revision。');
+      try {
+        return forwardResult(await callbacks.managePluginLegacyExecution({ action, instanceId: instance_id,
+          ...(maintenance_id ? { maintenanceId: maintenance_id } : {}),
+          ...(replacement_revision ? { replacementRevision: replacement_revision } : {}),
+        }, current()));
+      } catch { return errorPayload('MAINTENANCE_FAILED', '维护未完成；请inspect读取Host状态，不能推断旧执行已清退。'); }
+    },
+  });
+  registry.register({
     name: 'get_plugin_runtime_status',
     category: 'cindy',
     description:
-      '只读查看宿主的插件运行态与主日志位置（含启用/批准状态、页面态、Node worker、执行引擎进程数、harnessSpawnBlocked 启动闸状态、logDir 与 currentMainLogPath）。默认查本机（返回 scope="local"）；传 device=<deviceId>（取自 list_machines）可查同账号已授权在线电脑（返回 scope="remote"）。绝不返回凭证或环境变量。',
+      '只读查看宿主的插件运行态与主日志位置（含 lifecycle 只读退出回执（未记录/跨启动保持 unknown，stopped 不代表旧写排空）、启用/批准状态、页面态、Node worker、执行引擎进程数、harnessSpawnBlocked 启动闸状态、logDir 与 currentMainLogPath）。默认查本机（返回 scope="local"）；传 device=<deviceId>（取自 list_machines）可查同账号已授权在线电脑（返回 scope="remote"）。绝不返回凭证或环境变量。',
     inputShape: {
       device: z
         .string()

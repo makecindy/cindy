@@ -218,7 +218,7 @@ it('registers read-only host diagnostics tools under cindy category and forwards
   const getPluginRuntimeStatus = vi.fn(async () => ({ ok: true, scope: 'local', plugins: [] }));
   const readHostLogs = vi.fn(async () => ({ ok: true, scope: 'remote', deviceId: 'mac-mini', entries: [], redacted: true }));
   const server = createXdtHelperMcpServer(
-    { hostDiagnostics: { getPluginRuntimeStatus, readHostLogs } },
+    { hostDiagnostics: { getPluginRuntimeStatus, readHostLogs, managePluginLegacyExecution: async () => ({ ok: false }) } },
     { agentKind: 'codex', workingDir: '', sessionId: 's-diag' },
   );
   try {
@@ -236,6 +236,25 @@ it('registers read-only host diagnostics tools under cindy category and forwards
       .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
     expect(parsePayload(await server.hostTools.call('read_host_logs', { lines: 999 })))
       .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  } finally { await server.close(); }
+});
+
+it('exposes explicit local legacy maintenance with exact arguments and rejects caller certificates', async () => {
+  const managePluginLegacyExecution = vi.fn(async () => ({ ok: true, legacyExecution: { state: 'awaiting-os-restart' } }));
+  const server = createXdtHelperMcpServer({ hostDiagnostics: { managePluginLegacyExecution,
+    getPluginRuntimeStatus: async () => ({}), readHostLogs: async () => ({}),
+  } }, { agentKind: 'codex', workingDir: '', sessionId: 'maintenance-task' });
+  try {
+    const call = (args: Record<string, unknown>) => server.hostTools.call('manage_plugin_legacy_execution', args);
+    expect(parsePayload(await call({ action: 'prepare', instance_id: '_root__anonymous' })))
+      .toMatchObject({ ok: true, legacyExecution: { state: 'awaiting-os-restart' } });
+    expect(managePluginLegacyExecution).toHaveBeenCalledWith({ action: 'prepare', instanceId: '_root__anonymous' },
+      expect.objectContaining({ sessionId: 'maintenance-task' }));
+    expect(parsePayload(await call({ action: 'release-replacement', instance_id: '_root__anonymous' })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(parsePayload(await call({ action: 'prepare', instance_id: '_root__anonymous', retired: true, osBoot: 'forged' })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(managePluginLegacyExecution).toHaveBeenCalledOnce();
   } finally { await server.close(); }
 });
 it('exposes read-only subscription usage to the common validated tool registry', async () => {

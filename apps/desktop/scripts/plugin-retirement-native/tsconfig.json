@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "noEmit": true },
+  "include": ["./*.ts", "./*.tsx", "../../src/renderer/vite-env.d.ts", "../../*.d.ts"]
+}

@@ -1452,6 +1452,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     listInstalledGhosts: () => plugins?.manager.list() ?? [],
     getNodeDiagnostics: () => plugins?.node.getDiagnosticsSnapshot() ?? null,
     getRuntimeStates: () => plugins?.runtimeStates().states ?? {},
+    readPluginRetirement: id => plugins?.readPluginRetirement(id) ?? null,
   }, pluginId);
   const readLocalHostLogs = (options?: Parameters<typeof readHostMainLogTail>[1]) =>
     readHostMainLogTail({ getLogDir }, options);
@@ -1459,6 +1460,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     hasFeishuConnection: () => telegram?.hasFeishuConnection() === true,
     sessionControl: hostSessionControl,
     hostDiagnostics: {
+      managePluginLegacyExecution: async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+        message: '一次性旧执行维护当前仅在本机Desktop提供；Node Host不提供替代证明。' }),
       getPluginRuntimeStatus: async ({ device, pluginId }) => {
         if (!toolOwnerCurrent()) {
           return { ok: false, errorCode: 'NOT_AUTHORIZED', message: 'Host account is not ready.' };
@@ -5274,6 +5277,7 @@ function startDeviceLink(): void {
         listInstalledGhosts: () => plugins?.manager.list() ?? [],
         getNodeDiagnostics: () => plugins?.node.getDiagnosticsSnapshot() ?? null,
         getRuntimeStates: () => plugins?.runtimeStates().states ?? {},
+        readPluginRetirement: id => plugins?.readPluginRetirement(id) ?? null,
       }, pluginId),
       readHostLogs: (options) => readHostMainLogTail({ getLogDir }, options),
     },

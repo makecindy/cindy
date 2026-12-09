@@ -45,7 +45,7 @@ const uiPipe = createGhostProductionCallbacks<{
 }>({ variables: ['executionPipe'], callbacks: { send: ['ipcMain.handle', 'ghost-pipe:send'] } });
 const production = createGhostProductionCallbacks<{
   requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
-}>({ functions: ['requestPluginHostToolCall'] });
+}>({ functions: ['requestPluginHostToolCall', 'requestCurrentPluginHostToolCall'] });
 
 const lifecycle = createGhostProductionCallbacks<{ getGhostRuntime(): GhostRuntime }>({
   functions: ['getGhostRuntime', 'disposePluginRuntimeHostServices'], initialize: 'let runtimeSingleton = null;',
@@ -387,7 +387,7 @@ describe('installed group approval', () => {
 
 const desktopEntry = createGhostProductionCallbacks<{
   requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean): Promise<unknown>;
-}>({ functions: ['requestPluginHostToolCall'] });
+}>({ functions: ['requestPluginHostToolCall', 'requestCurrentPluginHostToolCall'] });
 
 describe('plugin Host tool entry', () => {
   it.each(['owner', 'approval'] as const)('rechecks %s after asynchronous runtime cleanup before returning tool data', async change => {

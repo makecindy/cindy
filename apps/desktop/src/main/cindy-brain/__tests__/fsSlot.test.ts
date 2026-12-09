@@ -1,3 +1,4 @@
+import { PluginRetirement } from '../pluginRetirement.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -156,6 +157,53 @@ describe('GhostFsSlot', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await fs.promises.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it.each(['before-write', 'accepted-write'] as const)('retirement drains real data fs at %s without reviving the old caller', async point => {
+    const { deps } = makeHarness(dataRoot);
+    const reached = deferredSignal(), release = deferredSignal();
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    gate.admit(GHOST_ID);
+    const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
+    const originalMkdir = fs.promises.mkdir, originalWrite = fs.promises.writeFile;
+    const target = path.join(dataRoot, GHOST_ID, 'record.txt');
+    const write = vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (...args) => {
+      if (String(args[0]) === target && point === 'accepted-write') { reached.resolve(); await release.promise; }
+      return originalWrite(...args);
+    });
+    vi.spyOn(fs.promises, 'mkdir').mockImplementation(async (...args) => {
+      const result = await originalMkdir(...args);
+      if (String(args[0]) === path.dirname(target) && point === 'before-write') { reached.resolve(); await release.promise; }
+      return result;
+    });
+    const pending = slot.handleFsRequest(GHOST_ID, { root: 'data', op: 'write', path: 'record.txt', content: 'anonymous' });
+    await reached.promise;
+    const retired = gate.retire(GHOST_ID);
+    expect(gate.admit(GHOST_ID)).not.toBeNull();
+    expect(slot.hasInFlightRequests(GHOST_ID)).toBe(true);
+    expect(gate.read(GHOST_ID).retirement?.oldWritesDrained).toBe(false);
+    release.resolve();
+    expect(await pending).toMatchObject({ ok: false, message: 'PLUGIN_LIFECYCLE_INVALIDATED' });
+    await retired;
+    expect(slot.hasInFlightRequests(GHOST_ID)).toBe(false);
+    expect(gate.read(GHOST_ID).retirement?.oldWritesDrained).toBe(true);
+    if (point === 'before-write') { expect(write).not.toHaveBeenCalled(); expect(fs.existsSync(target)).toBe(false); }
+    else expect(await fs.promises.readFile(target, 'utf8')).toBe('anonymous');
+    expect(gate.admit(GHOST_ID)).toBeNull();
+    expect(await slot.handleFsRequest(GHOST_ID, { root: 'data', op: 'write', path: 'new.txt', content: 'new epoch' })).toMatchObject({ ok: true });
+  });
+
+  it('does not write from an old workdir confirmation after retirement', async () => {
+    const asked = deferredSignal(), answer = deferredSignal();
+    const { deps } = makeHarness(dataRoot, { session: { workingDir: workdir, permissionMode: 'ask', planModeEnabled: false, remoteHostId: null },
+      confirm: async () => { asked.resolve(); await answer.promise; return { confirmed: true }; } });
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    gate.admit(GHOST_ID);
+    const slot = new GhostFsSlot({ ...deps, beginOperation: id => gate.begin(id) });
+    const pending = slot.handleFsRequest(GHOST_ID, { root: 'workdir', op: 'write', callId: 'call-1', path: 'old.txt', content: 'old' });
+    await asked.promise; const retired = gate.retire(GHOST_ID); answer.resolve();
+    expect(await pending).toMatchObject({ ok: false }); await retired;
+    expect(fs.existsSync(path.join(workdir, 'old.txt'))).toBe(false);
   });
 
   it('亲选引用可自主读写列删监听，撤权与根替换立即失效', async () => {

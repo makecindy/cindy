@@ -65,6 +65,7 @@ describe('hostDiagnosticsCore', () => {
     });
 
     const result = await readPluginRuntimeDiagnostics({
+      readPluginRetirement: () => null,
       runtime: 'desktop',
       getAppVersion: () => '0.1.199',
       getLogDir: () => '/tmp/logs',
@@ -106,6 +107,7 @@ describe('hostDiagnosticsCore', () => {
     });
 
     const filtered = await readPluginRuntimeDiagnostics({
+      readPluginRetirement: () => null,
       runtime: 'host',
       getAppVersion: () => '0.1.199',
       getLogDir: () => '/tmp/logs',
@@ -283,6 +285,7 @@ describe('hostDiagnosticsCore', () => {
       } as unknown as InstalledGhost['manifest'],
     });
     const diag = await readPluginRuntimeDiagnostics({
+      readPluginRetirement: () => null,
       runtime: 'desktop',
       getAppVersion: () => '0.1.199',
       getLogDir: () => logDir,
@@ -326,6 +329,7 @@ describe('cross-machine host diagnostics over session handoff channel', () => {
         captureAccess: () => () => undefined,
         hostDiagnostics: {
           getPluginRuntimeStatus: (pluginId) => readPluginRuntimeDiagnostics({
+      readPluginRetirement: () => null,
             runtime: 'desktop',
             getAppVersion: () => '0.1.200',
             getLogDir: () => logDir,

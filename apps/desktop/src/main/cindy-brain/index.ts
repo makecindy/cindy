@@ -1,3 +1,6 @@
+import { PluginLifecycleInvalidated, PluginRetirement } from './pluginRetirement.js';
+import { PluginLegacyMaintenance, legacyMaintenanceStartupTarget } from './pluginLegacyMaintenance.js';
+import { readSchemaMigrationBootIdentity } from '../localDb/schemaMigrationBootIdentity.js';
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { notifyHostRosterChanged } from './hostRosterNotifications.js';
@@ -237,6 +240,14 @@ function getHostToolPollGuard(): PluginHostToolPollGuard {
 }
 
 async function requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean) {
+  try { return await pluginRetirement.run(id, current, valid => requestCurrentPluginHostToolCall(id, payload, valid)); }
+  catch (error) {
+    if (!(error instanceof PluginLifecycleInvalidated)) throw error;
+    return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, errorCode: 'PERMISSION_DENIED' }) }] };
+  }
+}
+
+async function requestCurrentPluginHostToolCall(id: string, payload: unknown, current: () => boolean) {
   let idlePollRequest = false;
   return handlePluginHostToolRequest(id, payload, current, withPluginSchedulerApproval(id, {
     getGhost: findGhostHostToolTargetForInstanceId, owner: getActiveDataOwnerPushStamp,
@@ -2240,7 +2251,7 @@ function getNamespaceMigrationHost(): NamespaceMigrationHost {
       runtimeState: (instanceKey) => runtimeSingleton?.stateOf(instanceKey),
       nodeRuntimeRunning: (instanceKey) => nodeRuntimeBrokerSingleton?.stateOf(instanceKey) === 'running',
       stopRuntime: (instanceKey) => { getGhostRuntime().stop(instanceKey); },
-      stopNodeRuntime: async (instanceKey) => { await stopPluginAppInstance(instanceKey); await getGhostNodeRuntimeBroker().stopAndWait(instanceKey); },
+      stopNodeRuntime: async (instanceKey) => { await stopPluginAppInstance(instanceKey); await pluginRetirement.retire(instanceKey); await getGhostNodeRuntimeBroker().stopAndWait(instanceKey); },
       spawnIfResident: (ghostId) => {
         const ghost = managerSingleton?.list().find((candidate) =>
           candidate.namespaceState === 'pending' &&
@@ -2668,8 +2679,83 @@ export function observePluginEngineTurn(id: string, sessionId?: string): ((sourc
   };
 }
 
+let maintenanceOsBoot: string | null = null;
+const maintenanceOsBootReady = readSchemaMigrationBootIdentity().then(value => { maintenanceOsBoot = value; });
+const pluginLegacyMaintenance = new PluginLegacyMaintenance({
+  startupTarget: legacyMaintenanceStartupTarget(process.argv),
+  osBoot: () => maintenanceOsBoot,
+  context: id => {
+    const session = getActiveAppSession();
+    if (isAppSessionBoundaryPending() || !session.dataOwnerId) return null;
+    const facts = managerSingleton?.readInstalledInstanceTarget(id);
+    const target = facts === undefined ? managerSingleton?.findInstalledInstance(id) : facts;
+    if (target?.approval.state !== 'approved') return null;
+    if (facts ? facts.instanceKey !== id : installedGhostStoragePart(target as InstalledGhost) !== id) return null;
+    return { directory: ownerScopedUserDataPath('plugin-execution-maintenance'),
+      owner: JSON.stringify([session.mode, session.dataOwnerId]), revision: target.approval.revision };
+  },
+});
+
+const pluginRetirement = new PluginRetirement({
+  admissionBlocked: id => pluginLegacyMaintenance.blocked(id),
+  scopeOwner: () => isAppSessionBoundaryPending() ? null : JSON.stringify([activeOwnerScopeKey(), getActiveDataOwnerPushStamp().ownerGeneration]),
+  identity: id => {
+    const facts = managerSingleton?.readInstalledInstanceTarget(id);
+    const target = facts === undefined ? managerSingleton?.findInstalledInstance(id) : facts;
+    if (isAppSessionBoundaryPending() || target?.approval.state !== 'approved') return null;
+    return { owner: JSON.stringify([activeOwnerScopeKey(), getActiveDataOwnerPushStamp().ownerGeneration]), revision: target.approval.revision };
+  },
+  invalidate: id => {
+    getGhostConfirmDialogBridge()?.invalidate(id);
+    getGhostFormDialogBridge()?.invalidate(id);
+    mobilePluginPages?.invalidateConfirmations(id);
+  },
+  revoke: async (id, reason) => {
+    runtimeSingleton?.stop(id);
+    await nodeRuntimeBrokerSingleton?.stopAndWait(id, reason);
+  },
+});
+
+export function readPluginRetirement(id: string) {
+  return { ...pluginRetirement.read(id), legacyExecution: pluginLegacyMaintenance.read(id) };
+}
+
+export async function managePluginLegacyExecution(
+  request: { action: 'inspect' | 'prepare' | 'release-replacement'; instanceId: string; maintenanceId?: string; replacementRevision?: string },
+  assertCurrent: () => Promise<void>,
+) {
+  await assertCurrent();
+  await maintenanceOsBootReady;
+  await assertCurrent();
+  const id = request.instanceId;
+  if (!isGhostInstanceId(id)) throw Error('INVALID_INSTANCE');
+  requireGhostAvailableForActiveSession(id);
+  if (request.action === 'inspect') return { ok: true, legacyExecution: pluginLegacyMaintenance.read(id) };
+  if (request.action === 'release-replacement') {
+    if (!request.maintenanceId || !request.replacementRevision) throw Error('REPLACEMENT_IDENTITY_REQUIRED');
+    return { ok: true, legacyExecution: pluginLegacyMaintenance.releaseReplacement(id, request.maintenanceId, request.replacementRevision) };
+  }
+  const prepared = pluginLegacyMaintenance.prepare(id);
+  let cleanup: 'complete' | 'unknown' = 'unknown';
+  try {
+    getGhostConfirmDialogBridge()?.invalidate(id);
+    getGhostFormDialogBridge()?.invalidate(id);
+    mobilePluginPages?.invalidateConfirmations(id);
+    runtimeSingleton?.stop(id);
+    await pluginRetirement.retire(id);
+    await assertCurrent();
+    await nodeRuntimeBrokerSingleton?.stopAndWait(id);
+    cleanup = 'complete';
+  } catch { log.warn('legacy maintenance cleanup remains unknown', { id }); }
+  await assertCurrent();
+  return { ok: true, legacyExecution: pluginLegacyMaintenance.read(id), maintenanceId: prepared.maintenanceId, cleanup };
+}
+
 function disposePluginRuntimeHostServices(id: string): void {
-  getGhostFormDialogBridge()?.cancelAll(id);
+  void pluginRetirement.retire(id).catch(() => log.warn('plugin retirement remains unknown', { id }));
+  getGhostConfirmDialogBridge()?.invalidate(id);
+  getGhostFormDialogBridge()?.invalidate(id);
+  mobilePluginPages?.invalidateConfirmations(id);
   networkSlotSingleton?.disposeGhost(id);
   fsSlotSingleton?.disposePlugin(id);
   liveScreenHostSingleton?.clearPlugin(id);
@@ -2700,9 +2786,10 @@ export function getGhostRuntime(): GhostRuntime {
     runtimeSingleton = new GhostRuntime({
       adapter: electronSandboxAdapter,
       log,
-      startBlockedReason: (id) => libraryRestartRequiredReason(
-        isValidPluginInstallRelId(id) ? pluginInstallStoragePart(id) : id,
-      ),
+      startBlockedReason: (id) => {
+        const key = isValidPluginInstallRelId(id) ? pluginInstallStoragePart(id) : id;
+        return libraryRestartRequiredReason(key) ?? pluginRetirement.admit(key);
+      },
       onFused: (id) => log.warn('ghost fused after repeated crashes', { id }),
       onStateChanged: (id, state) => {
         const storagePart = isValidPluginInstallRelId(id) ? pluginInstallStoragePart(id) : id;
@@ -3179,7 +3266,7 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
       getGhost: findGhostForInstanceId,
       onActivity: noteGhostInteractiveActivity,
       onAutonomousActivity: noteGhostAutonomousActivity,
-      startBlockedReason: libraryRestartRequiredReason,
+      startBlockedReason: id => libraryRestartRequiredReason(id) ?? pluginRetirement.admit(id),
       onStopSettledLate: (instanceId) => {
         const ghost = findGhostForInstanceId(instanceId);
         if (!ghost) return;
@@ -4723,6 +4810,7 @@ export function getGhostConfirmSlot(): GhostConfirmSlot {
   if (!confirmSlotSingleton) {
     const bridge = ensureGhostConfirmDialogBridge();
     confirmSlotSingleton = new GhostConfirmSlot({
+      beginOperation: id => pluginRetirement.begin(id),
       getGhost: findGhostForInstanceId,
       showConfirm: (params) => params.mobilePageId
         ? (mobilePluginPages?.confirm(params.mobilePageId, params) ?? Promise.reject(new Error('PLUGIN_PAGE_UNAVAILABLE')))
@@ -4867,6 +4955,7 @@ export function getGhostFormSlot(): GhostFormSlot {
         log,
       });
     formSlotSingleton = new GhostFormSlot({
+      beginOperation: id => pluginRetirement.begin(id),
       getGhost: findGhostForInstanceId,
       hasFocusedWindow: () => focusedTrustedWindow() !== null,
       showForm: (params) => bridge.request(params),
@@ -7324,6 +7413,7 @@ export function getGhostStorageService(): HostStorageService {
 export function getGhostFsSlot(): GhostFsSlot {
   if (!fsSlotSingleton) {
     fsSlotSingleton = new GhostFsSlot({
+      beginOperation: id => pluginRetirement.begin(id),
       getGhost: findGhostForInstanceId,
       dataRootDir: () => ownerScopedUserDataPath('ghost-fs'),
       ownerKey: () => JSON.stringify(getActiveDataOwnerPushStamp()),
@@ -8172,6 +8262,7 @@ async function stopGhostNodeRuntimeForUpdate(
   const instanceId = installedGhostStoragePart(previousGhost);
   const broker = getGhostNodeRuntimeBroker();
   try {
+    await pluginRetirement.retire(instanceId, reason);
     await broker.stopAndWait(instanceId, reason);
   } catch (error) {
     broker.whenProcessesExited(instanceId, () => {
@@ -8238,8 +8329,8 @@ async function updateLocalGhostPackageLocked(
     recheckOwner();
     if (isCurrent?.() === false) throwIpcError('PRECONDITION_FAILED', 'Plugin install authorization changed');
     assertGhostEngineInterruptionConsent(consent, previousGhost);
-    runtime.stop(instanceId);
     await stopGhostNodeRuntimeForUpdate(previousGhost, mutationOwner, 'plugin-update');
+    runtime.stop(instanceId);
     try {
       await stopPluginAppInstance(instanceId);
     } catch (error) {
@@ -8804,8 +8895,8 @@ async function installOrUpdateMarketGhostPackageLocked(
     releaseSync = pluginDeviceSync.beginMutation(installedGhostStoragePart(installed));
     expected.beforeRuntimeStopInLock?.();
     assertGhostEngineInterruptionConsent(expected.consent, installed);
-    runtime.stop(installedGhostStoragePart(installed));
     await stopGhostNodeRuntimeForUpdate(installed, mutationOwner, 'plugin-update');
+    runtime.stop(installedGhostStoragePart(installed));
     try {
       await stopPluginAppInstance(installedGhostStoragePart(installed));
     } catch (error) {
@@ -9017,6 +9108,7 @@ async function uninstallGhostAndCleanupLocked(
     releaseSync = pluginDeviceSync.beginMutation(storagePart);
     runtime.stop(storagePart);
     await stopPluginAppInstance(storagePart);
+    await pluginRetirement.retire(storagePart);
     await getGhostNodeRuntimeBroker().stopAndWait(storagePart);
     getGhostAgentSlot().clearGhost(storagePart);
     getGhostErrandSlot().clearGhost(storagePart);
@@ -9191,6 +9283,7 @@ export async function setGhostEnabledForUser(id: string, enabled: boolean, expec
       modelPickerSingleton?.cancel(storagePart);
       getGhostRuntime().stop(storagePart);
       getGhostNodeRuntimeBroker().stop(storagePart);
+      await pluginRetirement.retire(storagePart);
       getGhostSubscriptionGateway().dropGhost(storagePart);
       getGhostAgentSlot().clearGhost(storagePart);
       getGhostErrandSlot().clearGhost(storagePart);
@@ -9707,6 +9800,7 @@ export function registerGhostIpc(
   setGhostKvStore({
     captureTarget: ghostInstallMutationTargetFor,
     isTargetCurrent: (ghostId, expectedTarget) => expectedTarget != null &&
+      !pluginLegacyMaintenance.blocked(ghostId) &&
       ghostInstallMutationTargetFor(ghostId) === expectedTarget,
     read: (ghostId) => (ghostInstalled(ghostId) ? ghostKv.read(ghostId) : {}),
     write: (ghostId, value) => {
@@ -10193,6 +10287,8 @@ export function registerGhostIpc(
     if (!id) throwIpcError('PERMISSION_DENIED', '非意识电子脑上下文');
     requireGhostAvailableForActiveSession(id);
     const type = (payload as { type?: unknown } | null)?.type;
+    if (type === 'host-request' && (payload as { kind?: unknown }).kind === 'lifecycle') return readPluginRetirement(id);
+    if (pluginLegacyMaintenance.blocked(id)) throw new PluginLifecycleInvalidated();
     if (type !== 'host-tool-request') {
       if (
         type === 'ui-state-update' ||
@@ -10207,7 +10303,8 @@ export function registerGhostIpc(
         noteGhostAutonomousActivity(id);
       }
     }
-    const coreResult = executionPipe(id, payload, () => !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id);
+    const coreResult = executionPipe(id, payload, () => !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id &&
+      !pluginLegacyMaintenance.blocked(id));
     if (coreResult !== undefined) return coreResult;
     if (type === 'session-state-request') {
       const owner = ghostOwnerScope.capture();
@@ -11903,7 +12000,8 @@ export function registerGhostIpc(
             const target = findGhostForInstanceId(id);
             const runtimeId = target ? installedGhostStoragePart(target) : id;
             runtime.stop(runtimeId);
-            return { state: runtime.stateOf(runtimeId) };
+            await pluginRetirement.retire(runtimeId);
+            return { state: runtime.stateOf(runtimeId), lifecycle: readPluginRetirement(runtimeId) };
           }
           case 'crash': {
             const target = findGhostForInstanceId(id);

@@ -1,3 +1,4 @@
+import type { PluginRetirementSnapshot } from '../cindy-brain/pluginRetirement.js';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,7 @@ export interface HostDiagnosticsLogOptions {
 }
 
 export interface HostPluginDiagnosticsEntry {
+  lifecycle: PluginRetirementSnapshot | null;
   id: string;
   instanceId: string;
   name: string;
@@ -92,6 +94,7 @@ export interface HostDiagnosticsCoreDeps {
   getMainLogHealth(): LogStreamHealth;
   listInstalledGhosts(): Promise<InstalledGhost[]> | InstalledGhost[];
   getNodeDiagnostics(): GhostNodeRuntimeDiagnosticsSnapshot | null;
+  readPluginRetirement(id: string): PluginRetirementSnapshot | null;
   getRuntimeStates?(): Record<string, GhostRuntimeState>;
   homeDir?: string;
   now?: () => number;
@@ -167,6 +170,7 @@ export async function readPluginRuntimeDiagnostics(
       ?? (Object.prototype.hasOwnProperty.call(pageStates, id) ? pageStates[id] : undefined)
       ?? null;
     plugins.push({
+      lifecycle: deps.readPluginRetirement(instanceId),
       id,
       instanceId,
       name,

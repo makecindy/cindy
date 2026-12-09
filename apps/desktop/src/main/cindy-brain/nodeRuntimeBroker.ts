@@ -1344,6 +1344,7 @@ export class GhostNodeRuntimeBroker {
   private readonly harnessSpawnBlocked = new Set<string>();
 
   resumeHarnesses(ghostId: string): void {
+    if (this.deps.startBlockedReason?.(ghostId)) return;
     this.harnessSpawnBlocked.delete(ghostId);
     this.cancelProcessDrainWaiters(ghostId);
   }
@@ -1420,6 +1421,8 @@ export class GhostNodeRuntimeBroker {
       hostModelProxy?: import('./pluginHarnesses.js').PluginHarnessHostModelProxyConfig;
     },
   ): Promise<NodeWorkerProcess> {
+    const blocked = this.deps.startBlockedReason?.(ghostId);
+    if (blocked) throw new Error(blocked);
     const readGhostSafely = (): InstalledGhost | null => {
       try {
         return this.deps.getGhost(ghostId);
@@ -1495,7 +1498,8 @@ export class GhostNodeRuntimeBroker {
       return !this.destroyed && !this.harnessSpawnBlocked.has(ghostId)
         && (this.stopGeneration.get(ghostId)?.value ?? 0) === generation
         && this.ownerScopeUsable(ghostId, ownerScopeSnapshot)
-        && !!current && harnessIdentity(current) === identity && !!this.resolveHarness(current, harnessId);
+        && !!current && harnessIdentity(current) === identity && !!this.resolveHarness(current, harnessId)
+        && !this.deps.startBlockedReason?.(ghostId);
     };
     let proc: NodeWorkerProcess;
     try {
@@ -1985,6 +1989,8 @@ export class GhostNodeRuntimeBroker {
     const ghostId = GhostNodeRuntimeBroker.instanceId(ghost);
     const installIdentity = nodeInstallIdentity(ghost);
     const assertInstall = (entry?: WorkerEntry) => {
+      const blocked = this.deps.startBlockedReason?.(ghostId);
+      if (blocked) throw new WorkerStartError(blocked, false, true);
       if (this.hasDifferentWorkerInstall(ghostId, installIdentity) ||
         (entry && entry.installIdentity !== installIdentity)) {
         throw new WorkerStartError('插件正在切换版本，请稍后重试', false, true);
