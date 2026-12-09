@@ -30,7 +30,7 @@ sources:
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "docs/faq.md"
 verified: 2026-12-09
-verifiedRevision: 464695ff3cb8799334fcc8fec28f7b03f62918ef
+verifiedRevision: 0d677a10312475adca96d78b650f724dedf5faaf
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.

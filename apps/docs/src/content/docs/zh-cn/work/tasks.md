@@ -30,7 +30,7 @@ sources:
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
   - "docs/faq.md"
 verified: 2026-12-09
-verifiedRevision: 464695ff3cb8799334fcc8fec28f7b03f62918ef
+verifiedRevision: 0d677a10312475adca96d78b650f724dedf5faaf
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
