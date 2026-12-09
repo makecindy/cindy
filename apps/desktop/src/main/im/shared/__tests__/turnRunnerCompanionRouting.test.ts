@@ -923,9 +923,6 @@ describe('turnRunner: connection handed to a companion bot', () => {
     expect(runner.getMakerSessionById('mimi-main')).toBe(switched.session);
   });
 
-  // #13655 (unit): the existing guard test closes the cached instance. After an
-  // external route refresh, runAgentTurn must deliver the triggering input only
-  // to the new engine and finalize its reply in the same Feishu group.
   it.each(['companion guard', 'send lock'] as const)(
     'dispatches once when the %s switches a Feishu lane refreshed outside the runner',
     async (switchAt) => {
@@ -971,7 +968,7 @@ describe('turnRunner: connection handed to a companion bot', () => {
       const handle = streamingHandleStub();
       mocks.im.startStreamingText.mockResolvedValue(handle);
       const adapter = buildFeishuAdapter(
-        { ...mocks.im, getService: () => 'feishu' } as unknown as FeishuIM,
+        { ...mocks.im, getService: () => 'feishu', getOwnerOpenId: () => OWNER } as unknown as FeishuIM,
         fakeAdapter.config,
         { companionBotId: 'bot-mimi' },
       );
