@@ -44,20 +44,24 @@ function isMissingFsError(error: unknown): boolean {
 async function resolveCanonicalComparablePath(
   rawPath: string,
   deadline: number,
-): Promise<{ status: 'ok'; canonicalPath: string; comparablePath: string; hasMissingSuffix: boolean } | { status: 'unavailable' }> {
+): Promise<{ status: 'ok'; canonicalPath: string; comparablePath: string; foldedMissingPath: string | null } | { status: 'unavailable' }> {
   let probe = path.resolve(rawPath);
   const missingSegments: string[] = [];
   for (;;) {
     if (Date.now() >= deadline) return { status: 'unavailable' };
     try {
       const real = await fsp.realpath(probe);
+      missingSegments.reverse();
       const canonicalPath = missingSegments.length > 0
-        ? path.join(real, ...missingSegments.reverse())
+        ? path.join(real, ...missingSegments)
         : real;
       const comparablePath = process.platform === 'win32'
         ? canonicalPath.toLowerCase()
         : canonicalPath;
-      return { status: 'ok', canonicalPath, comparablePath, hasMissingSuffix: missingSegments.length > 0 };
+      const foldedMissingPath = missingSegments.length > 0
+        ? path.join(normalizeComparablePath(real), ...missingSegments.map((segment) => segment.toLowerCase()))
+        : null;
+      return { status: 'ok', canonicalPath, comparablePath, foldedMissingPath };
     } catch (error) {
       if (!isMissingFsError(error)) return { status: 'unavailable' };
       if (Date.now() >= deadline) return { status: 'unavailable' };
@@ -223,6 +227,17 @@ export async function probeMissingExternalWorktree(
       if (Date.now() >= deadline) return 'unavailable';
       const canonicalTarget = await resolveCanonicalComparablePath(resolvedTarget, deadline);
       if (canonicalTarget.status !== 'ok') return 'unavailable';
+      const projectDir = meta?.projectDir;
+      const classifyOrdinary = async (): Promise<ExternalWorktreeProbeResult> => {
+        if (!projectDir?.trim() || !canonicalTarget.foldedMissingPath) return 'ordinary';
+        const canonicalProject = await resolveCanonicalComparablePath(projectDir, deadline);
+        if (canonicalProject.status !== 'ok') return 'unavailable';
+        if (canonicalProject.foldedMissingPath && (
+          canonicalTarget.foldedMissingPath === canonicalProject.foldedMissingPath ||
+          isStrictDescendantComparable(canonicalTarget.foldedMissingPath, canonicalProject.foldedMissingPath)
+        )) return 'unavailable';
+        return 'ordinary';
+      };
 
       if (meta?.worktreePath?.trim()) {
         const wtRoot = path.resolve(meta.worktreePath);
@@ -230,7 +245,8 @@ export async function probeMissingExternalWorktree(
         if (canonicalWt.status !== 'ok') return 'unavailable';
         if (canonicalTarget.comparablePath === canonicalWt.comparablePath) return 'worktree-missing';
         if (isStrictDescendantComparable(canonicalTarget.comparablePath, canonicalWt.comparablePath)) {
-          return await checkWorktreeRootMissing(canonicalWt.canonicalPath, deadline);
+          const result = await checkWorktreeRootMissing(canonicalWt.canonicalPath, deadline);
+          if (result !== 'ordinary') return result;
         }
       }
 
@@ -240,7 +256,7 @@ export async function probeMissingExternalWorktree(
       const canonicalParent2 = path.dirname(canonicalParent1);
       const candidateRepos: string[] = [];
       const seenRepos = new Set<string>();
-      for (const raw of [meta?.projectDir, parent1, parent2, canonicalParent1, canonicalParent2]) {
+      for (const raw of [projectDir, parent1, parent2, canonicalParent1, canonicalParent2]) {
         if (!raw?.trim()) continue;
         const resolved = path.resolve(raw);
         if (path.dirname(resolved) === resolved) continue;
@@ -301,21 +317,13 @@ export async function probeMissingExternalWorktree(
           }
           if (canonicalTarget.comparablePath === canonicalRegistered.comparablePath) return 'worktree-missing';
           if (isStrictDescendantComparable(canonicalTarget.comparablePath, canonicalRegistered.comparablePath)) {
-            return await checkWorktreeRootMissing(canonicalRegistered.canonicalPath, deadline);
+            const result = await checkWorktreeRootMissing(canonicalRegistered.canonicalPath, deadline);
+            if (result !== 'ordinary') return result;
           }
         }
       }
 
-      if (sawIncomplete) return 'unavailable';
-      if (meta?.projectDir?.trim()) {
-        const canonicalProject = await resolveCanonicalComparablePath(meta.projectDir, deadline);
-        if (canonicalProject.status !== 'ok') return 'unavailable';
-        if (canonicalProject.hasMissingSuffix && (
-          canonicalTarget.comparablePath === canonicalProject.comparablePath ||
-          isStrictDescendantComparable(canonicalTarget.comparablePath, canonicalProject.comparablePath)
-        )) return 'unavailable';
-      }
-      return 'ordinary';
+      return sawIncomplete ? 'unavailable' : await classifyOrdinary();
     });
   } catch (error) {
     if (isUnavailableFilesystemError(error)) return 'unavailable';

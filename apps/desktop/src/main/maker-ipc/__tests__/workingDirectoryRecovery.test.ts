@@ -818,17 +818,26 @@ describe('working directory conversation recovery', () => {
     })).toBe('ordinary');
   });
 
-  it.each(['root', 'nested'] as const)('does not recreate the %s directory of a missing project used directly as a worktree', async (location) => {
+  it.each(['root', 'nested', 'inside a surviving worktree', 'case alias'] as const)('does not recreate a missing project used directly as a worktree (%s)', async (location) => {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-ext-wt-missing-project-'));
     roots.push(root);
     const gitDir = path.join(root, 'repo', '.git', 'worktrees', 'selected-project');
-    const projectDir = path.join(root, 'separate', 'projects', 'selected-project');
-    const workingDir = location === 'root' ? projectDir : path.join(projectDir, 'packages', 'app');
+    const parentDir = path.join(root, 'separate', 'projects');
+    const projectDir = path.join(parentDir, 'selected-project');
+    const workingDir = location === 'nested' ? path.join(projectDir, 'packages', 'app')
+      : location === 'case alias' ? path.join(parentDir, 'SELECTED-PROJECT') : projectDir;
     const fallback = path.join(root, 'fallback');
     await fsp.mkdir(gitDir, { recursive: true });
-    await fsp.mkdir(workingDir, { recursive: true });
+    await fsp.mkdir(location === 'nested' ? workingDir : projectDir, { recursive: true });
     await fsp.writeFile(path.join(projectDir, '.git'), `gitdir: ${gitDir}\n`);
     await fsp.writeFile(path.join(gitDir, 'gitdir'), `${path.join(projectDir, '.git')}\n`);
+    if (location === 'inside a surviving worktree') {
+      const outerGitDir = path.join(root, 'outer-repo', '.git', 'worktrees', 'outer');
+      await fsp.mkdir(outerGitDir, { recursive: true });
+      await fsp.writeFile(path.join(parentDir, '.git'), `gitdir: ${outerGitDir}\n`);
+      await fsp.writeFile(path.join(outerGitDir, 'commondir'), '../..\n');
+      await fsp.writeFile(path.join(outerGitDir, 'gitdir'), `${path.join(parentDir, '.git')}\n`);
+    }
     await fsp.rm(projectDir, { recursive: true });
 
     const mkdir = vi.fn((dir: string, opts: { recursive: true }) => fsp.mkdir(dir, opts));
