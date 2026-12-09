@@ -838,12 +838,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return outbound.unpinMessage(messageId);
   }
 
-  /** 显式给消息贴表情回应(不吞错, 返回 reaction_id)。 */
   addReactionStrict(messageId: string, emojiType: string): Promise<string> {
     return outbound.addReactionStrict(messageId, emojiType);
   }
 
-  /** 撤回消息(飞书只允许撤回 bot 自己发的); 失败抛 FeishuApiError。 */
   recallMessage(messageId: string): Promise<void> {
     return outbound.recallMessage(messageId);
   }

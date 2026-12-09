@@ -1,12 +1,3 @@
-/**
- * telegram/chunk.ts — 出站长文本分段。
- * ---------------------------------------------------------------------------
- * Telegram 单条消息上限 4096 字符(按 UTF-16 计, 且是 parse 后的可见文本)。
- * 分段发生在 markdown 源文本上(渲染前), 预算收紧到 3000: HTML 转义与标签
- * 会放大字节数, 预留 ~35% 余量避免渲染后越界; code fence 跨段自动闭合/重开;
- * GFM 表格尽量整张留在同一段, 超出单段容量时按行边界切分并在续段自动补回表头+分隔线。
- */
-
 import { isGfmTableBodyLine, isGfmTableStart, markdownToTelegramHtml } from './markdown.js';
 
 export const TELEGRAM_MESSAGE_LIMIT = 4096;
@@ -85,7 +76,6 @@ function chunkText(text: string, limit: number): string[] {
         i = end;
         continue;
       }
-      // Table exceeds a single chunk: repeat [header, separator] on every continuation chunk.
       const tablePrefix = `${tableTokens[0]!}${tableTokens[1]!}`;
       if (chunkFits(tablePrefix, false, limit)) {
         if (current.length > 0) flush();

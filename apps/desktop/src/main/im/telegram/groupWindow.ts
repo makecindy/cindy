@@ -78,7 +78,6 @@ export async function listTelegramKnownGroups(
   return telegramWindow.listKnownGroups(botId);
 }
 
-/** 读取个人 Telegram 群窗口的本地缓存最近消息(供 cindy_im read_messages 使用)。 */
 export async function readTelegramLocalMessages(args: {
   botId: string;
   chatId: string;

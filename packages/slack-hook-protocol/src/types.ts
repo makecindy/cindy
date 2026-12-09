@@ -989,18 +989,8 @@ export const HOOK_FEATURE_FEISHU_MULTI_APP = 'feishu-multi-app-v1';
 
 export const HOOK_FEATURE_TELEGRAM_QUESTION_OPS = 'telegram-question-ops-v1';
 
-/**
- * Bidirectional capability for desktop-initiated IM outbound messaging over tool.request / tool.response.
- * Both desktop hello.features and server welcome.features must declare this before invoking
- * im.list_targets / im.send_message / im.send_file on Telegram, Feishu or Discord hook lanes.
- */
 export const HOOK_FEATURE_IM_OUTBOUND = 'im-outbound-v1';
 
-/**
- * Extended IM outbound capability adding edit, delete, reaction, pin, read_messages, send_poll,
- * rich send options (reply/silent/format/asDocument), renderedMode and per-target capabilities.
- * Backward compatible with im-outbound-v1: servers declare both features in welcome.features.
- */
 export const HOOK_FEATURE_IM_OUTBOUND_V2 = 'im-outbound-v2';
 
 export const IM_OUTBOUND_TOOL_LIST_TARGETS = 'im.list_targets';

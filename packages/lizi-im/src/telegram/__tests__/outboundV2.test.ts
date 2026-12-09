@@ -1,9 +1,3 @@
-/**
- * unit: tests personal TelegramIM v2 outbound methods (sendOutboundMarkdown with native
- * sendRichMessage + 4xx HTML table fallback + 404 latch + plain mode, edit/delete/react/pin/poll,
- * and strict own-message & cross-chat ID checks). Existing telegramIM.test.ts covers inbound/stream
- * turn flows, not explicit cross-channel outbound v2 operations.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -128,7 +122,6 @@ describe('TelegramIM outbound v2', () => {
     return { im, fake };
   }
 
-  // unit: revoking the caller after the first plain chunk must stop the second provider request.
   it('stops a multi-part send when the caller is revoked', async () => {
     const { im, fake } = await setup();
     const sends = () => fake.calls.filter(call => call.method === 'sendMessage');
@@ -152,7 +145,6 @@ describe('TelegramIM outbound v2', () => {
     expect(rich.renderedMode).toBe('rich_markdown');
     expect(rich.messageIds).toHaveLength(1);
     expect(im.isKnownOwnMessage('-1001', rich.messageId)).toBe(true);
-    // Cross-chat encoded ID must never pass ownership check for another chat.
     expect(im.isKnownOwnMessage('-9999', rich.messageId)).toBe(false);
 
     const richCall = fake.calls.find((c) => c.method === 'sendRichMessage');
@@ -162,7 +154,6 @@ describe('TelegramIM outbound v2', () => {
       rich_message: { markdown: tableMd },
     });
 
-    // 404 on sendRichMessage falls back to HTML <pre> table and latches richSendDisabled.
     fake.queueFailure('sendRichMessage', new TelegramApiError('sendRichMessage', 404, 'Not Found'));
     const fallback = await im.sendOutboundMarkdown('g/-1001', tableMd);
     expect(fallback.renderedMode).toBe('html_fallback');
@@ -170,13 +161,11 @@ describe('TelegramIM outbound v2', () => {
     expect(htmlCall?.params.parse_mode).toBe('HTML');
     expect(String(htmlCall?.params.text)).toContain('<pre>');
 
-    // Subsequent call skips sendRichMessage directly after 404 latch.
     const richCountBefore = fake.calls.filter((c) => c.method === 'sendRichMessage').length;
     const afterLatch = await im.sendOutboundMarkdown('111', '**hello**');
     expect(afterLatch.renderedMode).toBe('html_fallback');
     expect(fake.calls.filter((c) => c.method === 'sendRichMessage').length).toBe(richCountBefore);
 
-    // Explicit plain format preserves whitespace/fences/tables verbatim, chunks strictly at 4096 without splitting surrogates.
     const rawPlain = `  \`\`\`ts\n| A | B |\n| --- | --- |\n| 1 | 2 |\n${'😀'.repeat(2049)}  `;
     const plain = await im.sendOutboundMarkdown('111', rawPlain, { format: 'plain' });
     expect(plain.renderedMode).toBe('plain_text');
@@ -188,7 +177,6 @@ describe('TelegramIM outbound v2', () => {
     }
     expect(plainCalls.map((c) => String(c.params.text)).join('')).toBe(rawPlain);
 
-    // Plain edit exceeding 4096 chars rejects with MESSAGE_TOO_LONG before calling Telegram API.
     const callsBeforeOverflow = fake.calls.length;
     await expect(
       im.editOutboundMessage('-1001', '-1001|201', 'a'.repeat(4097), { format: 'plain' }),

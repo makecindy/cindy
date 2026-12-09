@@ -78,7 +78,6 @@ describe('markdownToTelegramHtml', () => {
     );
   });
 
-  // unit: GFM tables must render as CJK-aligned monospace <pre> blocks in Telegram HTML fallback (and preserve managed images).
   it('renders GFM tables as aligned monospace pre blocks in HTML fallback', () => {
     const md = [
       '| 指标 | 数值 | 状态 |',
@@ -96,7 +95,6 @@ describe('markdownToTelegramHtml', () => {
     expect(html).not.toContain('`42%`');
   });
 
-  // unit: chunkTelegramSource must keep whole GFM tables together and repeat [header, separator] when splitting oversized tables.
   it('preserves whole GFM tables and repeats headers when splitting oversized tables', () => {
     const intro = `${'a'.repeat(2970)}\n\n`;
     const smallTable = ['| Col A | Col B |', '| --- | --- |', '| r1 | v1 |', '| r2 | v2 |'].join('\n');

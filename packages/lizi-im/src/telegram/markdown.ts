@@ -239,7 +239,7 @@ function renderTextSegment(segment: string, imageUrls: string[]): string {
       const cleaned = withoutImages.replace(/[ \t]{2,}/g, ' ').trim();
       if (cleaned.length === 0) {
         i += 1;
-        continue; // 纯图片行整行移除
+        continue;
       }
       rendered.push(renderInline(cleaned));
       i += 1;

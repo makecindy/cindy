@@ -123,8 +123,6 @@ type TelegramReplyParams =
   | { reply_parameters: { message_id: number; allow_sending_without_reply: true } }
   | Record<string, never>;
 
-/** 回挂目标 id → 出站请求参数; null/空 = 不挂回。 */
-/** 编码 messageId(`chatId|msgId`)或原生数字 id → 原生数字 id 字符串; 解不出返回 null。 */
 function nativeMessageIdForChat(expectedChatId: string, value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
@@ -285,7 +283,6 @@ export interface TelegramOutboundMedia {
   fileId?: string;
   caption?: string;
   replyToMessageId?: string;
-  /** 静默发送(不触发接收方通知声)。 */
   disableNotification?: boolean;
 }
 
@@ -338,9 +335,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private readonly connectionRetry = new ConnectionRetry();
   private disposing = false;
   private richSendDisabled = false;
-  /** 本进程内当前 bot 发出过的消息 id(按 `${botId}:${chatId}|${nativeId}` 记账, FIFO 上限 2000)。 */
   private readonly ownOutboundMessageIds = new Set<string>();
-  /** 相册聚合缓冲 — key `${chatId}:${mediaGroupId}`。 */
   private readonly pendingAlbums = new Map<string, PendingAlbum>();
   private readonly albumsInFlight = new Set<PendingAlbum>();
   private readonly pendingForwardBursts = new Map<string, PendingForwardBurst>();
@@ -771,7 +766,6 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const allImageUrls: string[] = [];
     for (const chunk of chunks) {
       const { imageUrls } = markdownToTelegramHtml(chunk);
-      // 点名目标只首条挂回; 后续分段不租借(传 null = 不 lease 也不 commit)。
       const reuseReplyTargetId =
         explicit === undefined ? undefined : firstMessageId === '' ? explicit : null;
       if (imageUrls.length === 0 && !this.richSendDisabled && chunk.trim()) {
@@ -795,13 +789,6 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     return { messageId: firstMessageId };
   }
 
-  /**
-   * 主动外发专用 Markdown 发送(供 `cindy_im` 使用):
-   * - 不消费/干扰入站回合的 reply target 队列;
-   * - 优先走 Telegram Bot API 10.1+ `sendRichMessage` 渲染原生 GFM 表格与 Markdown,
-   *   4xx 优雅降级到带对齐等宽表格的 HTML, 再 400 回落纯文本;
-   * - 返回完整 `messageIds` 与 `renderedMode`, 支持批量撤回与端到端诊断。
-   */
   async sendOutboundMarkdown(
     userId: string,
     markdown: string,
@@ -926,7 +913,6 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     };
   }
 
-  /** 原地编辑 bot 自己发出的消息(HTML 渲染支持对齐表格, 400 回落纯文本)。 */
   async editOutboundMessage(
     chatId: string,
     messageId: string,
@@ -981,7 +967,6 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
   }
 
-  /** 撤回/删除指定消息(调用方须先完成 bot 归属校验)。 */
   async deleteOutboundMessage(chatId: string, messageId: string): Promise<void> {
     const nativeId = nativeMessageIdForChat(chatId, messageId);
     if (!nativeId) throw new Error('INVALID_MESSAGE_ID');
@@ -991,7 +976,6 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     });
   }
 
-  /** 显式给消息贴/移除表情回应(出错直接抛出, 不吞错)。 */
   async setOutboundReaction(
     chatId: string,
     messageId: string,
@@ -1006,7 +990,6 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     });
   }
 
-  /** 置顶或取消置顶消息。 */
   async pinOutboundMessage(
     chatId: string,
     messageId: string,
@@ -1029,7 +1012,6 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     });
   }
 
-  /** 发送 Telegram 原生投票。 */
   async sendOutboundPoll(
     userId: string,
     opts: {
@@ -1062,7 +1044,6 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     };
   }
 
-  /** 本进程内是否记录过由当前 bot 发出的该消息 id。 */
   isKnownOwnMessage(chatId: string, messageId: string): boolean {
     if (!this.botId) return false;
     const nativeId = nativeMessageIdForChat(chatId, messageId);

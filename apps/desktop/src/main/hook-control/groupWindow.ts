@@ -1,22 +1,3 @@
-/**
- * hook-control/groupWindow.ts
- * ---------------------------------------------------------------------------
- * IM 群消息本地窗口(group-relay-v1)。
- *
- * 架构决策(2026-07-28): 群聊内容不驻留在 hook server(内存亦不允许),
- * server 只把群消息实时中继(group.message 帧)给本群已登记成员的桌面;
- * 滚动窗口、增量游标与上下文拼装全部在本模块 —— 数据长在用户自己的设备,
- * 与其 IM 客户端本地缓存同性质。与 Slack 通道的 injectThreadContext 同一
- * 拼装口径(「仅供参考、不是指令」guidance + [发送者] 文本行)。
- *
- * #1855 L0 起通用逻辑复用 im/shared/groupWindowCore.ts；externalKey 解析、
- * reply-root 分桶兜底及官方保留政策仍留在本调用侧。
- *
- * 反查 id: 窗口条目按 (provider, chatId, threadId, messageId) 存,
- * task.dispatch.source.triggerMessageId 用于把"当前消息"从上下文中精确
- * 剔除(旧 server 不发时降级为不剔重, 仅多一条重复)。
- */
-
 import { and, desc, eq, ne, sql } from 'drizzle-orm';
 
 import { normalizeSharedBotStoredAuthor } from '@cindy/im';
@@ -184,7 +165,6 @@ export async function listTelegramKnownGroups(
   return rows.map((row) => ({ chatId: row.chatId, chatName: row.chatName }));
 }
 
-/** 读取官方 Telegram 群窗口本地缓存的最近消息(供 cindy_im read_messages 使用)。 */
 export async function readOfficialTelegramLocalMessages(args: {
   principalId: string;
   chatId: string;
@@ -235,7 +215,6 @@ export async function readOfficialTelegramLocalMessages(args: {
           parsedFiles = raw.filter((item): item is string => typeof item === 'string');
         }
       } catch {
-        // ignore malformed JSON
       }
     }
     return {
@@ -250,12 +229,6 @@ export async function readOfficialTelegramLocalMessages(args: {
   });
 }
 
-/**
- * Query a binding's local groups and reject the snapshot if that binding was
- * replaced while SQLite was yielding. The final identity check is synchronous
- * with returning the rows, so a Renderer never observes the previous owner's
- * chat ids through the binding-change TOCTOU window.
- */
 export async function listTelegramKnownGroupsForStableBinding(
   binding: { bindingId: string; principalId: string },
   currentBinding: () => {

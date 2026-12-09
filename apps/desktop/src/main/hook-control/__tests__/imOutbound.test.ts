@@ -1,9 +1,3 @@
-/**
- * unit: tests neutral-lane im-outbound-v1 capability negotiation, SERVER_TOO_OLD
- * short-circuit, tool.request/tool.response routing across Telegram/Feishu/Discord,
- * and disconnect draining (DELIVERY_UNKNOWN for writes vs HOOK_NOT_CONNECTED for reads).
- * Existing hook-control tests only covered Slack legacy tool.request.
- */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -165,7 +159,6 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
     expect(dc.opts.buildHello().features).toContain(HOOK_FEATURE_IM_OUTBOUND);
     expect(dc.opts.buildHello().features).toContain(HOOK_FEATURE_IM_OUTBOUND_V2);
 
-    // Old Telegram server (no im-outbound-v1) still passes base handshake, but outbound returns SERVER_TOO_OLD.
     tg.opts.onWelcome?.({
       serverName: 'tg-old',
       features: [
@@ -206,7 +199,6 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
     expect(!oldRes.ok && oldRes.error.code).toBe('SERVER_TOO_OLD');
     expect(tg.frames.filter((f) => f.type === 'tool.request')).toHaveLength(0);
 
-    // New Feishu server with im-outbound-v1 completes tool.request -> tool.response round-trip.
     fsLane.opts.onWelcome?.({
       serverName: 'feishu-new',
       features: [
@@ -239,7 +231,6 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
     expect(manager.getOfficialImAvailability().feishu.serverSupportsOutbound).toBe(true);
     expect(manager.getOfficialImAvailability().feishu.serverSupportsOutboundV2).toBe(false);
 
-    // v1-only server rejects v2-only tools locally with SERVER_TOO_OLD without sending a frame.
     const v2TooOld = await manager.callOfficialImTool('feishu', IM_OUTBOUND_TOOL_EDIT_MESSAGE, {
       bindingId: 'fs-b1',
       chatId: 'oc_1',
@@ -269,7 +260,6 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       result: { targets: [{ chatId: 'oc_1', kind: 'group', name: '产品群' }] },
     });
 
-    // Discord with im-outbound-v2 routes v2 tools; disconnect resolves read as HOOK_NOT_CONNECTED and mutations as DELIVERY_UNKNOWN.
     dc.opts.onWelcome?.({
       serverName: 'discord-new',
       features: [

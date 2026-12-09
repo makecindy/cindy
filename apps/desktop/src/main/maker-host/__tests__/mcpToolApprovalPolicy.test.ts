@@ -34,7 +34,6 @@ describe('desktop Claude read-only allowlist', () => {
     for (const toolName of ['call_tool', undefined]) expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_discord', toolName, toolParams: { name: 'send_message', args: { text: 'external' } } })).toBe('prompt-each-time');
   });
 
-  // unit: unified cindy_im must auto-approve target discovery and prompt each time on all 8 mutations/history reads (including Codex calls without toolName).
   it('keeps cindy_im list_targets quiet and prompts each time for writes, read_messages, and unnamed envelopes', () => {
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_im', toolName: 'list_targets' })).toBe('auto-approve');
     for (const toolName of [
@@ -55,9 +54,6 @@ describe('desktop Claude read-only allowlist', () => {
       })).toBe('prompt-each-time');
     }
   });
-  // PR #11126 security: clone/private credentials and directory expansion used to
-  // inherit trusted-server silence. Unit public policy; existing write cases did
-  // not cover project profiles, nested/stringified arguments or missing outer names.
   it('reviews project access for every tool envelope while leaving metadata and reads alone', () => {
     for (const [name, input] of [
       ['create_project', { repository_url: 'https://gitlab.com/team/private', device: 'computer' }],

@@ -3933,7 +3933,6 @@ describe('官方 Discord provider lane', () => {
     const opts = transports[0];
     if (opts === undefined) throw new Error('Discord transport was not created');
     expect(opts.url).toBe('wss://telegram-hook.example.test/discord');
-    // 服务端在 /discord 宣告三项基础能力与可选 im-outbound-v1 / v2。
     expect(opts.buildHello().features).toEqual([
       ...DISCORD_FEATURES,
       HOOK_FEATURE_IM_OUTBOUND,

@@ -1,10 +1,3 @@
-/**
- * Unified cross-platform IM outbound MCP server (`cindy_im`).
- *
- * Pure, Electron-free module: caller authorization, file path authorization, and
- * personal/official IM transport adapters are injected so unit tests run directly
- * without Electron or network access.
- */
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -375,11 +368,6 @@ const DIRECT_IM_SOURCES = new Set([
 
 const OFFICIAL_DM_KEY_RE = /^(telegram|feishu|discord):dm:/;
 
-/**
- * Pure fail-closed caller policy for `cindy_im`.
- * Allows ordinary owner tasks and owner DM IM sessions; blocks group/channel turns
- * (even owner-triggered), non-owner turns, companion tasks, shared guests, and X/Slack lanes.
- */
 export function evaluateImOutboundCallerPolicy(
   facts: ImOutboundCallerFacts,
 ): { allowed: true } | { allowed: false; code: string; message: string } {
@@ -527,10 +515,6 @@ export interface ImOutboundAdapter {
 
 export interface ImOutboundMcpDeps {
   getSessionContext(): LiziMcpSessionContext;
-  /**
-   * Must fail closed on companions, group/channel turns, non-owner turns,
-   * shared guests, missing sessions, stale sessionInstanceId, and account switches.
-   */
   authorizeCaller(context: LiziMcpSessionContext): Promise<{ assertCurrent(): void }>;
   authorizeFile(context: LiziMcpSessionContext, realFilePath: string): Promise<boolean>;
   adapter: ImOutboundAdapter;

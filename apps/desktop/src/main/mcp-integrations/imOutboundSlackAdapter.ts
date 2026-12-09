@@ -1,11 +1,3 @@
-/**
- * Slack adapter for `cindy_im`, backed by the existing `getSlackToolBridge()`
- * (slack-hook-server -> official Slack MCP).
- *
- * Dynamically discovers granted tools per workspace via `listTools` so per-target
- * capabilities accurately reflect the user's OAuth scopes and never assume tools
- * that Slack hasn't exposed.
- */
 import type { SlackToolBridge } from '../hook-control/slackToolBridge.js';
 import type {
   ImOutboundChannelStatus,
@@ -71,7 +63,6 @@ function findTool(
   return undefined;
 }
 
-/** Extract structured JSON payload or raw text from an MCP `tools/call` response. */
 function unwrapMcpCallResult(raw: unknown): {
   isError: boolean;
   text: string;
@@ -148,8 +139,6 @@ function parseSlackChannelsFromResult(
     }
   }
 
-  // Fallback for Slack MCP text-formatted channel listings such as:
-  // "Channel Name: #general\nChannel ID: C01234567" or "- #general (C01234567)"
   if (out.length === 0 && text) {
     const idRe = /\b([CDG][A-Z0-9]{8,15})\b/g;
     const lines = text.split('\n');
@@ -259,7 +248,6 @@ function parseSlackMessagesFromResult(
   }
 
   if (messages.length === 0 && text.trim()) {
-    // Preserve readable text summary when Slack MCP returned formatted prose rather than JSON.
     const ts = parseSlackTimestamp(null, text) ?? 'summary';
     messages.push({
       messageId: ts,
@@ -274,11 +262,24 @@ function parseSlackMessagesFromResult(
   return { messages, nextCursor };
 }
 
+function slackUploadFields(tools: Map<string, SlackMcpToolDef>) {
+  const reserve = tools.get('slack_get_file_upload_url');
+  const complete = tools.get('slack_complete_file_upload');
+  const reserveProps = propNamesOf(reserve);
+  const completeProps = propNamesOf(complete);
+  const filename = ['filename', 'file_name'].find(key => reserveProps.has(key));
+  const length = ['content_length', 'length', 'size'].find(key => reserveProps.has(key));
+  const file = ['file_id', 'files'].find(key => completeProps.has(key));
+  const channel = ['channel_id', 'channel'].find(key => completeProps.has(key));
+  if (!reserve || !complete || !filename || !length || !file || !channel) return null;
+  return { reserve, complete, filename, length, file, channel,
+    caption: ['initial_comment', 'comment'].find(key => completeProps.has(key)),
+    thread: ['thread_ts', 'thread_id'].find(key => completeProps.has(key)) };
+}
+
 function capabilitiesFromSlackTools(tools: Map<string, SlackMcpToolDef>): ImOutboundTargetCapabilities {
   const canSend = Boolean(findTool(tools, ['slack_send_message', 'chat_postMessage']));
-  const canUpload =
-    Boolean(findTool(tools, ['slack_get_file_upload_url'])) &&
-    Boolean(findTool(tools, ['slack_complete_file_upload']));
+  const canUpload = Boolean(slackUploadFields(tools));
   const canEdit = Boolean(findTool(tools, ['slack_update_message', 'slack_edit_message']));
   const canDelete = Boolean(findTool(tools, ['slack_delete_message']));
   const canReact = Boolean(findTool(tools, ['slack_add_reaction', 'slack_remove_reaction']));
@@ -598,23 +599,25 @@ export function createSlackImOutboundHelper(deps: {
       const catalog = await discoverTools(checked.bridge, target.scopeId);
       assertCurrent();
       if (!(catalog instanceof Map)) return { ok: false, ...catalog };
-      const getUrlTool = findTool(catalog, ['slack_get_file_upload_url']);
-      const completeTool = findTool(catalog, ['slack_complete_file_upload']);
-      if (!getUrlTool || !completeTool) {
+      const fields = slackUploadFields(catalog);
+      if (!fields) {
         return {
           ok: false,
           errorCode: 'UNSUPPORTED',
           error: 'Slack file upload requires files:write authorization (use cindy_slack cindy_request_file_upload_access to grant it).',
         };
       }
-      const urlProps = propNamesOf(getUrlTool);
+      const effectiveThread = params.threadId ?? params.replyToMessageId ?? null;
+      if ((params.caption && !fields.caption) || (effectiveThread && !fields.thread)) {
+        return { ok: false, errorCode: 'UNSUPPORTED', error: 'Slack upload tools do not support the requested caption or thread.' };
+      }
       const urlRes = await invokeSlackTool(
         checked.bridge,
         target.scopeId,
-        getUrlTool.name,
+        fields.reserve.name,
         {
-          [pickProp(urlProps, ['filename', 'file_name'])]: params.fileName,
-          [pickProp(urlProps, ['length', 'size'])]: params.bytes.byteLength,
+          [fields.filename]: params.fileName,
+          [fields.length]: params.bytes.byteLength,
         },
         assertCurrent,
       );
@@ -640,22 +643,20 @@ export function createSlackImOutboundHelper(deps: {
       if (!postRes.ok) {
         return { ok: false, errorCode: 'SEND_FAILED', error: `Slack file binary upload failed with HTTP ${postRes.status}.` };
       }
-      const completeProps = propNamesOf(completeTool);
       const completeArgs: Record<string, unknown> = {
-        files: [{ id: fileId, title: params.fileName }],
-        [pickProp(completeProps, ['channel_id', 'channel'])]: target.chatId,
+        [fields.file]: fields.file === 'file_id' ? fileId : [{ id: fileId, title: params.fileName }],
+        [fields.channel]: target.chatId,
       };
-      if (params.caption) {
-        completeArgs[pickProp(completeProps, ['initial_comment', 'comment'])] = params.caption;
+      if (params.caption && fields.caption) {
+        completeArgs[fields.caption] = params.caption;
       }
-      const effectiveThread = params.threadId ?? params.replyToMessageId ?? null;
-      if (effectiveThread) {
-        completeArgs[pickProp(completeProps, ['thread_ts', 'thread_id'])] = effectiveThread;
+      if (effectiveThread && fields.thread) {
+        completeArgs[fields.thread] = effectiveThread;
       }
       const doneRes = await invokeSlackTool(
         checked.bridge,
         target.scopeId,
-        completeTool.name,
+        fields.complete.name,
         completeArgs,
         assertCurrent,
       );

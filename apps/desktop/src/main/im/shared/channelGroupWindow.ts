@@ -1,19 +1,3 @@
-/**
- * main/im/shared/channelGroupWindow.ts
- * ---------------------------------------------------------------------------
- * 个人 IM 渠道的群消息本地窗口 —— 渠道无关的那一层。
- *
- * 存储、游标、预算与栅栏都在 groupWindowCore(与官方 hook 共用); 这里只把
- * 「一个渠道的个人 bot 怎么用这张表」收成一个工厂:
- *   - provider 按 bot 命名空间: `<渠道前缀>:<botContextId>`。换绑不同 bot、或两位伙伴
- *     各自的连接在同一个群里, 窗口互不掺杂; 与官方 hook 的 provider('telegram' 等)
- *     也不重叠。
- *   - 每个渠道一份内存游标热缓存, 持久事实在 hook_group_context_cursors。
- *
- * Telegram 最早落地(telegram/groupWindow.ts 是它的薄封装, 行为不变); 企业微信与钉钉
- * 复用同一张表、同一套游标语义, 只是 provider 前缀不同(见下方两个实例)。
- */
-
 import { and, desc, eq, sql } from 'drizzle-orm';
 
 import { getDbClient } from '../../localDb/client/current';
@@ -54,7 +38,6 @@ export interface ChannelGroupContextArgs {
   historyMediaToolsAvailable?: boolean;
 }
 
-/** 本地群窗口最近消息的只读投影(供 cindy_im read_messages 使用)。 */
 export interface ChannelGroupRecentMessage {
   messageId: string;
   author: string;
@@ -72,7 +55,6 @@ export interface ChannelGroupWindow {
   buildContextPrefix(args: ChannelGroupContextArgs): Promise<GroupContextAssembly>;
   resetCursors(options?: { clearPersisted?: boolean }): Promise<void>;
   listKnownGroups(botId: string): Promise<Array<{ chatId: string; chatName: string | null }>>;
-  /** 读取某群(可选 topic)本地缓存的最近 N 条消息, 按时间升序返回。 */
   readRecentMessages(args: {
     botId: string;
     chatId: string;
@@ -187,7 +169,6 @@ export function createChannelGroupWindow(options: {
               parsedFiles = raw.filter((item): item is string => typeof item === 'string');
             }
           } catch {
-            // ignore malformed JSON
           }
         }
         return {

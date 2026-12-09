@@ -1,11 +1,3 @@
-/**
- * Desktop IM outbound adapters for `cindy_im` MCP server.
- *
- * Bridges:
- *  - Personal bots: telegramIm, feishuIm, discordIm, wecomIm, dingtalkIm, wechatIm
- *  - Official bots: telegram, feishu, discord (via hook-control imOutboundBridge)
- *  - Official Slack: via hook-control slackToolBridge (imOutboundSlackAdapter)
- */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -102,11 +94,6 @@ export function hashPayload(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-/**
- * Bounded process-local TTL idempotency cache for personal bot and Slack write paths.
- * Replays cached success on identical retries, rejects parameter changes on the same key
- * with `IDEMPOTENCY_CONFLICT`, and deduplicates concurrent in-flight retries.
- */
 export class PersonalIdempotencyCache {
   private readonly settled = new Map<string, { fingerprint: string; expiresAt: number; outcome: unknown }>();
   private readonly inflight = new Map<string, { fingerprint: string; promise: Promise<unknown> }>();
@@ -234,11 +221,6 @@ function chunkDiscordPlain(text: string, limit = 1900): string[] {
   return chunks;
 }
 
-/**
- * Materialize verified bytes into a private temp file and re-run `beforeUse()`
- * right after disk I/O (immediately before the IM send) so session/account/bot
- * invalidations during disk staging fail closed.
- */
 export async function withTempFile<T>(
   bytes: Buffer,
   fileName: string,
@@ -466,7 +448,6 @@ function defaultOfficialCapabilities(
 export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
   const idempotency = new PersonalIdempotencyCache();
   const slackHelper = createSlackImOutboundHelper({ getBridge: () => getSlackToolBridge() });
-  /** Bounded cache of personal Feishu reaction IDs keyed by `${appId}:${messageId}:${emoji}`. */
   const feishuReactionIds = new Map<string, string>();
 
   function rememberFeishuReaction(appId: string, messageId: string, emoji: string, reactionId: string): void {
@@ -659,7 +640,6 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
         groups.set(row.chatId, row.chatName?.trim() || null);
       }
     } catch {
-      // ignore local window read failure
     }
     try {
       for (const row of await locallyUsedImChats('telegram', botId)) {
@@ -668,7 +648,6 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
         }
       }
     } catch {
-      // ignore local session read failure
     }
     for (const [chatId, name] of groups) {
       targets.push(
@@ -720,7 +699,6 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
         }
       }
     } catch {
-      // ignore
     }
     for (const [chatId, name] of groups) {
       targets.push(
@@ -824,7 +802,6 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
         groups.set(row.chatId, row.chatName?.trim() || null);
       }
     } catch {
-      // ignore
     }
     try {
       for (const row of await locallyUsedImChats('wecom', botId)) {
@@ -833,7 +810,6 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
         }
       }
     } catch {
-      // ignore
     }
     for (const [chatId, name] of groups) {
       targets.push(
@@ -875,7 +851,6 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
         groups.set(row.chatId, row.chatName?.trim() || null);
       }
     } catch {
-      // ignore
     }
     try {
       for (const row of await locallyUsedImChats('dingtalk', appKey)) {
@@ -884,7 +859,6 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
         }
       }
     } catch {
-      // ignore
     }
     for (const [chatId, name] of groups) {
       targets.push(
@@ -1015,7 +989,6 @@ export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
           if (row.chatName?.trim()) localTgNames.set(row.chatId, row.chatName.trim());
         }
       } catch {
-        // ignore local enrichment errors
       }
     }
 

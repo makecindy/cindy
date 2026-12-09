@@ -172,16 +172,9 @@ export function getDesktopMcpToolApprovalPolicy(
   if (serverName === 'cindy_discord') {
     return toolName === 'status' || toolName === 'list_tools' ? 'auto-approve' : 'prompt-each-time';
   }
-  // Unified IM outbound multiplexes target discovery, cross-channel reads, and external writes.
-  // Target discovery auto-approves; every mutation (send/edit/delete/react/pin/poll), cross-channel
-  // history read (read_messages), and Codex call omitting toolName prompts each time.
   if (serverName === 'cindy_im') {
     return toolName === 'list_targets' ? 'auto-approve' : 'prompt-each-time';
   }
-  // Recipes can write through an authenticated profile or be overridden by L2.
-  // Route the exact invocation through the existing session flow, never trust
-  // caller-supplied access metadata or reuse a server grant. Full Access/Auto/Ask
-  // retain their existing semantics; discovery and ordinary browser actions stay trusted.
   if (serverName === 'cindy_browser') {
     const params = readJsonObject(toolParams);
     if (!toolName && (!params || Object.keys(params).some(key => key !== 'name' && key !== 'args'))) {

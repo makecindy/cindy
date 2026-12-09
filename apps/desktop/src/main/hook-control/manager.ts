@@ -211,22 +211,12 @@ export interface HookControlManager {
     teamId?: string | null,
   ): Promise<HookSlackToolResult>;
   getSlackToolAvailability(): HookSlackToolAvailability;
-  /**
-   * 调用官方 IM 渠道的 im-outbound-v1 工具(tool.request -> tool.response 往返)。
-   * 永不 reject: 本地前置失败、断线、超时与服务端错误一律返回结构化结果。
-   */
   callOfficialImTool(
     provider: OfficialImProvider,
     tool: string,
     args?: Record<string, unknown>,
   ): Promise<HookSlackToolResult>;
-  /** 官方 Telegram / Feishu / Discord 外发可用性快照(供 cindy_im 消费)。 */
   getOfficialImAvailability(): Record<OfficialImProvider, OfficialImProviderAvailability>;
-  /**
-   * 拉取绑定用户的全部目录偏好快照(prefs.get -> prefs.state 往返)。
-   * 未连接 reject HookNotConnectedError; 超时(server 太旧, prefs 帧被丢)
-   * reject HookPrefsTimeoutError。
-   */
   getWorkspacePrefs(): Promise<HookPrefsView>;
   setWorkspacePrefs(
     workspace: string,
@@ -286,7 +276,6 @@ export interface HookSlackToolAvailability {
   bindings: Array<{ teamId: string; teamName: string | null }>;
 }
 
-/** 支持 im-outbound-v1 的官方 IM 渠道。 */
 export type OfficialImProvider = 'telegram' | 'feishu' | 'discord';
 
 export interface OfficialImProviderAvailability {
@@ -294,9 +283,7 @@ export interface OfficialImProviderAvailability {
   enabled: boolean;
   connected: boolean;
   bound: boolean;
-  /** server 在本连接 welcome.features 中宣告了 im-outbound-v1。 */
   serverSupportsOutbound: boolean;
-  /** server 在本连接 welcome.features 中宣告了 im-outbound-v2(编辑/撤回/表情/置顶/读历史/投票)。 */
   serverSupportsOutboundV2: boolean;
   bindings: Array<{
     bindingId: string;
@@ -307,13 +294,6 @@ export interface OfficialImProviderAvailability {
   }>;
 }
 
-/**
- * 连接不在线时的 prefs 读写失败(IPC 层映射 HOOK_NOT_CONNECTED)。
- *
- * provider 记录失败发生在哪条 transport / 服务上: Slack 与 Telegram 各自独立
- * 部署, 复用同一个错误类时必须带上来源, 否则 Telegram 偏好查询失败会被
- * 误诊成 Slack 断线(见 issue #279)。null = 未指定 provider 的通用 Hook 失败。
- */
 export class HookNotConnectedError extends Error {
   readonly provider: HookProvider | null;
   constructor(provider: HookProvider | null = null) {
@@ -465,7 +445,6 @@ interface NeutralProviderLane {
       timer: NodeJS.Timeout;
     }
   >;
-  /** 在途的官方 IM 外发工具往返(im-outbound-v1; requestId -> resolve)。 */
   pendingTools: Map<
     string,
     {
@@ -773,8 +752,6 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     getUrl: getDiscordUrl,
     notConfiguredError: 'Discord service endpoint is not configured',
     requiredFeatures: discordProviderFeatures,
-    // 与 Telegram / 飞书相同: 服务端按 hello.features 判定协商结果, 客户端要求的基础能力必须全部自报。
-    // im-outbound-v1 / v2 为可选增量能力, 不影响旧服务端基础握手。
     helloFeatures: [...discordProviderFeatures, HOOK_FEATURE_IM_OUTBOUND, HOOK_FEATURE_IM_OUTBOUND_V2],
     isEnabled: () => store.get().discordEnabled,
     setEnabled: (enabled) => {
@@ -1015,7 +992,6 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     pending.reject(error);
   }
 
-  /** 单线断线只 fail 本线在途请求, 不波及 Slack 或其它线。 */
   function drainLanePendingTools(lane: NeutralProviderLane): void {
     for (const [, pending] of lane.pendingTools) {
       clearTimeout(pending.timer);
@@ -2180,8 +2156,6 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       msg.type === 'provider.prefs.state' ||
       msg.type === 'provider.behavior.state';
     if (expectedProvider === 'feishu' && msg.type === 'tool.response') {
-      // Card replies and bound cards share Feishu's tool.request/tool.response channel with im-outbound.
-      // Only consume responses owned by cardReplies; let im-outbound responses continue to lane.pendingTools.
       if (cardReplies.result(msg.payload)) return;
     }
     const slackOnly =
@@ -2324,7 +2298,6 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       return;
     }
     if (msg.type === 'tool.response') {
-      // Slack 与官方 IM(im-outbound-v1) 共用 tool.request/tool.response, 按通道隔离 pending 表
       const table = expectedProvider === 'slack' ? pendingTools : lane?.pendingTools;
       const pending = table?.get(msg.payload.replyTo);
       if (table === undefined || pending === undefined) {

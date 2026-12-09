@@ -2209,7 +2209,6 @@ export async function unpinMessage(messageId: string): Promise<void> {
   await callApi({ method: 'DELETE', path: `/open-apis/im/v1/pins/${encodeURIComponent(messageId)}` });
 }
 
-/** 显式添加飞书表情回应(失败直接抛 FeishuApiError, 返回 reaction_id)。 */
 export async function addReactionStrict(messageId: string, emojiType: string): Promise<string> {
   const res = await callApi({
     method: 'POST',
@@ -2223,7 +2222,6 @@ export async function addReactionStrict(messageId: string, emojiType: string): P
   return data.reaction_id;
 }
 
-/** 撤回一条消息; 与 recallOwnMessage 不同, 失败抛 FeishuApiError 让调用方看到原因。 */
 export async function recallMessage(messageId: string): Promise<void> {
   await callApi({ method: 'DELETE', path: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}` });
 }

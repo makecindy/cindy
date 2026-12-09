@@ -1,9 +1,3 @@
-/**
- * unit: tests real MCP protocol (Client <-> InMemoryTransport <-> cindy_im),
- * target_id codec, fail-closed caller authorization policy, descriptor-checked
- * local file reads, all 9 v2 tools + per-channel formatting guidance, personal
- * idempotency cache, withTempFile mid-flight re-verification, and Slack adapter.
- */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,7 +56,6 @@ describe('cindy_im caller authorization policy', () => {
       ).toEqual({ allowed: true });
     }
 
-    // Personal owner DM turn (even when owner-level group history access exists, only lane-level sets hasGroupHistoryAccess)
     expect(
       evaluateImOutboundCallerPolicy({
         sessionRow: { source: 'telegram', status: 'active', feishuOpenId: null, imUserId: '1001', botId: null },
@@ -72,7 +65,6 @@ describe('cindy_im caller authorization policy', () => {
       }),
     ).toEqual({ allowed: true });
 
-    // Official hook owner DM session
     expect(
       evaluateImOutboundCallerPolicy({
         sessionRow: { source: 'telegram', status: 'active', feishuOpenId: null, imUserId: null, botId: null },
@@ -334,7 +326,6 @@ describe('cindy_im MCP server (v2 full surface)', () => {
 
     const targetId = 'official:telegram:bind-1:group:-100888';
 
-    // send_message forwards reply_to_message_id / silent / format and surfaces renderedMode
     const sent = await h.call('send_message', {
       target_id: targetId,
       text: '| A | B |\n| --- | --- |\n| 1 | 2 |',
@@ -351,7 +342,6 @@ describe('cindy_im MCP server (v2 full surface)', () => {
       expect.any(Function),
     );
 
-    // send_message with format='plain' preserves leading/trailing whitespace verbatim
     const plainSent = await h.call('send_message', {
       target_id: targetId,
       text: '  indented plain\n',
@@ -364,7 +354,6 @@ describe('cindy_im MCP server (v2 full surface)', () => {
       expect.any(Function),
     );
 
-    // edit_message (including plain whitespace preservation)
     const edited = await h.call('edit_message', {
       target_id: targetId,
       message_id: 'm-1',
@@ -379,7 +368,6 @@ describe('cindy_im MCP server (v2 full surface)', () => {
       expect.any(Function),
     );
 
-    // delete_message deduplicates single + batch IDs and rejects empty
     const emptyDel = await h.call('delete_message', { target_id: targetId });
     expect(emptyDel.isError).toBe(true);
     expect(emptyDel.body.errorCode).toBe('INVALID_ARGS');
@@ -392,7 +380,6 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     expect(batchDel.isError).toBe(false);
     expect(batchDel.body.deletedIds).toEqual(['m-1', 'm-2', 'm-3']);
 
-    // set_reaction requires emoji when adding, allows empty emoji when removing
     const missingEmoji = await h.call('set_reaction', { target_id: targetId, message_id: 'm-1' });
     expect(missingEmoji.isError).toBe(true);
     expect(missingEmoji.body.errorCode).toBe('INVALID_ARGS');
@@ -405,18 +392,15 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     expect(unReacted.isError).toBe(false);
     expect(unReacted.body.removed).toBe(true);
 
-    // pin_message
     const pinned = await h.call('pin_message', { target_id: targetId, message_id: 'm-1', silent: true });
     expect(pinned.isError).toBe(false);
     expect(pinned.body).toMatchObject({ ok: true, pinned: true });
 
-    // read_messages
     const history = await h.call('read_messages', { target_id: targetId, limit: 15 });
     expect(history.isError).toBe(false);
     expect(history.body.source).toBe('local_cache');
     expect(history.body.messages).toHaveLength(1);
 
-    // send_poll
     const poll = await h.call('send_poll', {
       target_id: targetId,
       question: 'Ship today?',
@@ -427,7 +411,6 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     expect(poll.isError).toBe(false);
     expect(poll.body).toMatchObject({ ok: true, deliveryState: 'sent', messageId: 'p-1', pollId: 'poll-1' });
 
-    // Caller invalidation fails closed
     h.invalidate();
     const revoked = await h.call('list_targets');
     expect(revoked.isError).toBe(true);
@@ -483,7 +466,6 @@ describe('cindy_im MCP server (v2 full surface)', () => {
       expect.any(Function),
     );
 
-    // 64-bit NTFS inode swap above Number.MAX_SAFE_INTEGER must fail closed via bigint stat comparison.
     const realStat = await fs.stat(inside, { bigint: true });
     const statSpy = vi.spyOn(fs, 'stat').mockResolvedValueOnce({
       ...realStat,
@@ -529,7 +511,6 @@ describe('cindy_im MCP server (v2 full surface)', () => {
 });
 
 describe('PersonalIdempotencyCache & withTempFile hardening', () => {
-  // unit: verifies P1 fixes from PR #14772 (personal idempotency replay/conflict + mid-flight re-verification before temp file send).
   it('replays identical retries, rejects conflicting payloads, and retries only definite failures', async () => {
     const cache = new PersonalIdempotencyCache(60_000, 16);
     let calls = 0;
@@ -556,7 +537,6 @@ describe('PersonalIdempotencyCache & withTempFile hardening', () => {
     expect(conflict).toMatchObject({ ok: false, errorCode: 'IDEMPOTENCY_CONFLICT' });
     expect(calls).toBe(1);
 
-    // A lost receipt must not cause a second send on the same key.
     const uncertain = vi.fn(async () => ({ ok: false, errorCode: 'DELIVERY_UNKNOWN' }));
     await cache.run('uncertain', fp1, uncertain);
     expect(await cache.run('uncertain', fp1, uncertain)).toMatchObject({ errorCode: 'DELIVERY_UNKNOWN' });
@@ -585,8 +565,8 @@ describe('PersonalIdempotencyCache & withTempFile hardening', () => {
 });
 
 describe('Slack adapter for cindy_im', () => {
-  // unit: tests dynamic Slack MCP tool discovery, capability projection, send/read/react, and SSRF host validation for file uploads.
   it('discovers Slack tools dynamically, lists channels, sends/reads messages, and blocks untrusted upload hosts', async () => {
+    let uploadUrl = 'https://evil.example.com/upload';
     const callTool = vi.fn(async (tool: string, args?: Record<string, unknown>) => {
       if (tool === 'listTools') {
         return {
@@ -597,8 +577,8 @@ describe('Slack adapter for cindy_im', () => {
               { name: 'slack_send_message', inputSchema: { properties: { channel_id: { type: 'string' }, message: { type: 'string' }, thread_ts: { type: 'string' } } } },
               { name: 'slack_read_channel', inputSchema: { properties: { channel_id: { type: 'string' }, limit: { type: 'number' } } } },
               { name: 'slack_add_reaction', inputSchema: { properties: { channel_id: { type: 'string' }, timestamp: { type: 'string' }, name: { type: 'string' } } } },
-              { name: 'slack_get_file_upload_url', inputSchema: { properties: { filename: { type: 'string' }, length: { type: 'number' } } } },
-              { name: 'slack_complete_file_upload', inputSchema: { properties: { channel_id: { type: 'string' }, files: { type: 'array' } } } },
+              { name: 'slack_get_file_upload_url', inputSchema: { properties: { filename: { type: 'string' }, content_length: { type: 'integer' } } } },
+              { name: 'slack_complete_file_upload', inputSchema: { properties: { channel_id: { type: 'string' }, file_id: { type: 'string' } } } },
             ],
           },
         };
@@ -636,12 +616,17 @@ describe('Slack adapter for cindy_im', () => {
         return { ok: true as const, result: { content: [{ type: 'text', text: '{"ok":true}' }] } };
       }
       if (tool === 'callTool' && args?.name === 'slack_get_file_upload_url') {
+        expect(args.arguments).toEqual({ filename: 'a.txt', content_length: 3 });
         return {
           ok: true as const,
           result: {
-            content: [{ type: 'text', text: JSON.stringify({ upload_url: 'https://evil.example.com/upload', file_id: 'F1' }) }],
+            content: [{ type: 'text', text: JSON.stringify({ upload_url: uploadUrl, file_id: 'F1' }) }],
           },
         };
+      }
+      if (tool === 'callTool' && args?.name === 'slack_complete_file_upload') {
+        expect(args.arguments).toEqual({ channel_id: 'C01234567', file_id: 'F1' });
+        return { ok: true as const, result: { structuredContent: { ok: true, file_id: 'F1' } } };
       }
       return { ok: false as const, error: { code: 'UNKNOWN', message: 'unexpected' } };
     });
@@ -694,7 +679,6 @@ describe('Slack adapter for cindy_im', () => {
     const reacted = await helper.setReaction(target, { messageId: '1700000001.000100', emoji: ':thumbsup:' }, noop);
     expect(reacted).toMatchObject({ ok: true, emoji: 'thumbsup', removed: false });
 
-    // Untrusted upload host must be rejected before calling fetch.
     const badUpload = await helper.sendFile(
       target,
       { bytes: Buffer.from('abc'), fileName: 'a.txt', mimeType: 'text/plain', threadId: null },
@@ -702,5 +686,9 @@ describe('Slack adapter for cindy_im', () => {
     );
     expect(badUpload).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
     expect(fakeFetch).not.toHaveBeenCalled();
+    uploadUrl = 'https://files.slack.com/upload/v1/test';
+    fakeFetch.mockResolvedValue({ ok: true });
+    expect(await helper.sendFile(target, { bytes: Buffer.from('abc'), fileName: 'a.txt', mimeType: 'text/plain', threadId: null }, noop))
+      .toMatchObject({ ok: true, messageId: 'F1' });
   });
 });
