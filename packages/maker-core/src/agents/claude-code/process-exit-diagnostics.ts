@@ -49,7 +49,7 @@ export class ClaudeProcessExitDiagnostics {
       ...(lastRequestId ? [`last request ID: ${lastRequestId}`] : []),
     ];
     return {
-      ...extractNonSecretErrorSignals(message),
+      ...extractNonSecretErrorSignals(sdkExit ? message.slice(sdkExit[0].length) : message),
       sdkError: 'unknown',
       message: `${status} (${details.join(', ')}). Cause unknown.`,
       processExit: {

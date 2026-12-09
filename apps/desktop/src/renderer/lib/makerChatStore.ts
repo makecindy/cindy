@@ -7645,11 +7645,12 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           message?: string;
           errorStatus?: number;
           reason?: string;
+          processExit?: unknown;
         }) ?? {};
       const isAuthError =
         errData.sdkError === 'authentication_failed' ||
         errData.errorStatus === 401 ||
-        /authentication_error|invalid.*api.key|401/i.test(errData.message ?? '');
+        (!errData.processExit && /authentication_error|invalid.*api.key|401/i.test(errData.message ?? ''));
       const isGatewayProxyTokenInvalid =
         errData.reason === GATEWAY_PROXY_TOKEN_INVALID_REASON ||
         isGatewayProxyTokenInvalidError(errData.message ?? '');
