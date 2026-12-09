@@ -1,5 +1,4 @@
 import type { CardCaller } from '../im/feishu/taskCards.js';
-import { withSessionRouteLock } from '../localDb/sessionRouteLock';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
@@ -106,10 +105,9 @@ import { createXMediaRelay } from './xMediaRelay.js';
 
 export interface HookSessionRunner {
   isBusy(sessionId: string): boolean;
-  inspect(sessionId: string, checkArchivedDir?: (dir: string) => boolean): Promise<{
+  inspect(sessionId: string): Promise<{
     workingDir: string | null;
     usable: boolean;
-    resumableArchive?: boolean;
     companionOwned?: boolean;
   } | null>;
   run(req: HookRunRequest): Promise<HookRunOutcome>;
@@ -247,7 +245,6 @@ export interface HookDispatcherDeps {
   abortSession?: (sessionId: string) => Promise<void>;
   stopSessionExplicitly?: (sessionId: string) => Promise<void>;
   archiveSessionRow?: (sessionId: string) => Promise<void>;
-  restoreArchivedSession?: (sessionId: string, options: { routeLockHeld: true }) => Promise<void>;
   resolveInteraction?: (interactionId: string, buttonId: string) => boolean;
   subscribeUiContinuation?: (listener: (sessionId: string, clientId: string) => void) => () => void;
   subscribeChannelTurn?: (listener: (sessionId: string, workingDir: string, phase: 'starting' | 'undispatched', source?: ChannelTurnSource) => void) => () => void;
@@ -2166,26 +2163,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const laneKind = deriveLaneKind(payload.externalKey);
     const laneKey = bindingKey(connectionId, payload.externalKey);
     const namespacedBound = bindings.get(connectionId, payload.externalKey);
-    const inspectForMessage = async (
-      sessionId: string,
-      dirAllowed: (dir: string | null) => boolean,
-    ) => {
-      if (sessionId !== namespacedBound || !deps.restoreArchivedSession) return runner.inspect(sessionId);
-      const canRestoreIn = (dir: string | null) =>
-        !signal?.aborted && isCurrentGeneration(generation) && getConnection(connectionId)?.enabled === true && dirAllowed(dir);
-      return withSessionRouteLock(sessionId, async () => {
-        if (signal?.aborted) return null;
-        const info = await runner.inspect(sessionId, canRestoreIn);
-        if (info?.companionOwned || !info?.resumableArchive || !canRestoreIn(info.workingDir)) return info;
-        await deps.restoreArchivedSession!(sessionId, { routeLockHeld: true });
-        return !signal?.aborted && isCurrentGeneration(generation) ? runner.inspect(sessionId) : null;
-      });
-    };
     const trackedReplacement = staleTakeoverReplacements.get(laneKey);
     const legacyNamespace = connectionId.endsWith(':slack') ? 'slack' : null;
 
     if (payload.sessionId !== null) {
-      const info = await inspectForMessage(payload.sessionId, (dir) => inWhitelistNow(dir) || inDialogueRoot(dir));
+      const info = await runner.inspect(payload.sessionId);
       if (signal?.aborted) return { cancelled: true };
       if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
       if (info?.companionOwned) return { reject: 'workspace_not_allowed' };
@@ -2337,7 +2319,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       bindings.remove(legacyNamespace, payload.externalKey);
     };
     if ((!forceNew || reusesTrackedReplacement) && bound) {
-      const info = await inspectForMessage(bound, inRequestedProject);
+      const info = await runner.inspect(bound);
       if (signal?.aborted) return { cancelled: true };
       if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
       const boundToCompanion = info?.companionOwned === true;

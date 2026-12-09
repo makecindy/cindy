@@ -5,7 +5,7 @@ import {
   botGroupMessageHeadline, botGroupMessageSummaryText, canDeleteBotGroupMessage, chatGroupNotificationPreference,
   groupAssistantNoticeCode, groupAssistantNoticeReason, isBotGroupAssistantNoticeHidden, normalizeBotGroupTopicTitle,
   readBotGroupAssistantNotice, readBotGroupCapabilityNotice,
-  readBotGroupLiveTaskCard, readBotGroupProcessCard, readBotGroupQuote, readBotGroupQuoteCard,
+  readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupProcessCard, readBotGroupQuote, readBotGroupQuoteCard,
   readBotGroupTaskCard, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
   type BotGroupAttachment, type BotGroupChatMode, type BotGroupMemberView, type BotGroupMessageView,
   type BotGroupThreadShareView, type BotGroupTopicPostPermission, type GroupRepository,
@@ -91,7 +91,7 @@ export function createChatIdentityCache<T>(now = Date.now) {
 }
 
 export const taskCardOf = (m: Message) => m.author.kind === 'bot' ? m.content.map(readBotGroupTaskCard).find(Boolean) ?? null : null;
-const liveTaskCardOf = (m: Message) => m.author.kind === 'bot' ? m.content.map(readBotGroupLiveTaskCard).find(Boolean) ?? null : null;
+export const liveTaskCardsOf = (m: Message) => m.author.kind === 'bot' ? readBotGroupLiveTaskCards(m.content) : [];
 export const bodyBlocks = (m: Message) => m.content.filter(b => !readBotGroupProcessCard(b) && (b.namespace !== 'cindy.local-history' || b.data?.activity === true) && !readBotGroupQuoteCard(b)
   && !(m.author.kind === 'bot' && (readBotGroupTaskCard(b) || readBotGroupLiveTaskCard(b))));
 const contentText = (m: Message, forModel: boolean) => m.deleted ? '（消息已删除）' : forModel && readBotGroupCapabilityNotice(m) ? '' : readImportedBotGroupRuntimeFailureCode(m) ? '' : bodyBlocks(m)
@@ -260,8 +260,22 @@ export function createChatGroupProjection(ports: {
       planId: null, files: [], attachments: [], createdAt: Date.parse(m.createdAt) };
     const quote = m.deleted || planCard ? null : readBotGroupQuote(m.content);
     const task = m.deleted || planCard ? null : taskCardOf(m);
-    const liveTask = m.deleted || planCard ? null : liveTaskCardOf(m);
-    const process = !m.deleted && m.author.kind === 'bot' ? m.content.map(readBotGroupProcessCard).find(Boolean) : null;
+    const liveTaskCards = m.deleted || planCard ? [] : liveTaskCardsOf(m);
+    const liveTaskOpenable = Boolean(
+      member?.ownerActorId === selfId
+      || (member && isAssistant(member) && m.actingFor?.actorId === selfId)
+      || (m.authorId === selfId && m.maskAttribution),
+    );
+    const liveTasks = liveTaskCards.map(card => ({
+      ...card,
+      ...(liveTaskOpenable ? { openable: true } : {}),
+      ...(!card.deviceId || card.deviceId === selfDeviceId ? { here: true } : {}),
+    }));
+    const rawProcess = !m.deleted && (m.author.kind === 'bot' || Boolean(m.maskAttribution))
+      ? m.content.map(readBotGroupProcessCard).find(Boolean) ?? null : null;
+    const process = rawProcess && !liveTaskOpenable && rawProcess.startedTasks
+      ? (({ startedTasks: _omitted, ...rest }) => rest)(rawProcess)
+      : rawProcess;
     const topicTitle = !m.deleted && m.threadRootId === null ? normalizeBotGroupTopicTitle(m.title) : null;
     const canDelete = canDeleteBotGroupMessage({
       supportsMessageDelete,
@@ -275,8 +289,7 @@ export function createChatGroupProjection(ports: {
     });
     return { id: m.id, maskAttribution: m.maskAttribution, sequence: Number(m.seq), serverSequence: m.seq, deleted: m.deleted, ...(canDelete ? { canDelete: true } : {}), kind: capabilityNoticeCode ? 'notice' : planCard ? 'plan' : 'message', ...(capabilityNoticeCode ? { capabilityNoticeCode } : {}), authorKind: legacy?.authorKind === 'system' ? 'system' : m.author.kind === 'human' ? 'user' : 'bot',
       isSelf: m.authorId === selfId, threadRootId: m.threadRootId, ...(topicTitle ? { title: topicTitle } : {}), replyCount: m.replyCount ?? 0, reactions: m.reactions ?? [], ...(quote ? { quote } : {}), ...(task ? { task } : {}), ...(process ? { process } : {}),
-      ...(liveTask ? { liveTask: { ...liveTask, ...(member?.ownerActorId === selfId || (member && isAssistant(member) && m.actingFor?.actorId === selfId) ? { openable: true } : {}),
-        ...(!liveTask.deviceId || liveTask.deviceId === selfDeviceId ? { here: true } : {}) } } : {}),
+      ...(liveTasks.length ? { liveTask: liveTasks[0], liveTasks } : {}),
       authorBotId: ports.botId(m.authorId) ?? m.authorId, authorName: legacy?.authorKind === 'system' && typeof legacy.authorName === 'string' ? legacy.authorName
         : member ? memberName(member, ownerMembers) : m.author.name, content: displayText(m),
       mentions: { all: m.mentionAudience === 'humans' || m.mentionAudience === 'everyone', ...(m.mentionAudience === 'bots' || m.mentionAudience === 'everyone' ? { allBots: true } : {}), botIds: (m.mentions ?? []).map(actorId => ports.botId(actorId) ?? actorId) }, noticeCode: null, planId: typeof planCard?.data?.planId === 'string' ? planCard.data.planId : null, files: [], attachments: [], createdAt: Date.parse(m.createdAt) };

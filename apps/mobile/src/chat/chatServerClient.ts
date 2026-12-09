@@ -9,7 +9,7 @@ import type { ChatInviteShares } from './chatInviteShare';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import type { ChatHistory, ChatHistoryBatch } from '@cindy/maker-shared/chat-history';
 import { GROUP_READING_PAGE_SIZE } from '@cindy/maker-shared/bot-group-unread-window';
-import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupFailureAlert, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupLiveTaskCards, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupFailureAlert, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
 import { chatGroupMemberName as memberName, chatGroupOwnerName, botGroupActivityAt, botGroupListMessage, botGroupListTaskTitle, botGroupExecutionFailureBatches, projectBotGroupExecutionFailures, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import i18next from 'i18next';
@@ -82,6 +82,7 @@ export interface ChatMember {
 }
 export interface ChatMessage {
   maskAttribution?: BotGroupMessageView['maskAttribution'];
+  actingFor?: { actorId?: string; name?: string } | null;
   id: string; seq: string; authorId: string; author: { kind: string; name: string };
   createdAt: string; deleted: boolean; threadRootId: string | null; title?: string | null; origin?: string; mentions?: string[]; mentionAudience?: 'humans' | 'bots' | 'everyone';
   replyCount?: number; revision?: number;
@@ -236,7 +237,7 @@ export function chatRejection(error: unknown, status: number, code: string): Rec
   return details && typeof details === 'object' && !Array.isArray(details) ? details as Record<string, unknown> : {};
 }
 const taskCardOf = (message: ChatMessage) => message.author.kind === 'bot' ? message.content.map(readBotGroupTaskCard).find(Boolean) ?? null : null;
-const liveTaskCardOf = (message: ChatMessage) => message.author.kind === 'bot' ? message.content.map(readBotGroupLiveTaskCard).find(Boolean) ?? null : null;
+const liveTaskCardsOf = (message: ChatMessage) => message.author.kind === 'bot' ? readBotGroupLiveTaskCards(message.content) : [];
 const bodyBlocks = (message: ChatMessage) => message.deleted || readImportedBotGroupRuntimeFailureCode(message) ? []
   : message.content.filter(block => !readBotGroupProcessCard(block) && !readBotGroupQuoteCard(block)
     && !(message.author.kind === 'bot' && (readBotGroupTaskCard(block) || readBotGroupLiveTaskCard(block))));
@@ -471,8 +472,21 @@ export function chatGroupView(
     const planCard = planCardOf(message);
     const quote = message.origin === 'system' || planCard ? null : readBotGroupQuote(message.content);
     const task = message.origin === 'system' || planCard ? null : taskCardOf(message);
-    const liveTask = message.origin === 'system' || planCard ? null : liveTaskCardOf(message);
-    const process = !message.deleted && message.origin !== 'system' && message.author.kind === 'bot' ? message.content.map(readBotGroupProcessCard).find(Boolean) : null;
+    const liveTaskCards = message.origin === 'system' || planCard || message.deleted ? [] : liveTaskCardsOf(message);
+    const canOpenOwnTasks = Boolean(
+      member?.ownerActorId === selfId
+      || (member?.assistant === true && message.actingFor?.actorId === selfId)
+      || (message.authorId === selfId && message.maskAttribution),
+    );
+    const liveTasks = liveTaskCards.map(card => ({
+      ...card,
+      ...(canOpenOwnTasks ? { openable: true } : {}),
+    }));
+    const rawProcess = !message.deleted && message.origin !== 'system' && (message.author.kind === 'bot' || Boolean(message.maskAttribution))
+      ? message.content.map(readBotGroupProcessCard).find(Boolean) ?? null : null;
+    const process = rawProcess && !canOpenOwnTasks && rawProcess.startedTasks
+      ? (({ startedTasks: _omitted, ...rest }) => rest)(rawProcess)
+      : rawProcess;
     const title = !message.threadRootId && message.origin !== 'system' ? normalizeBotGroupTopicTitle(message.title) : null;
     const authorMember = member ?? members.find(candidate => candidate.id === message.authorId);
     const messageAuthorKind = message.origin === 'system'
@@ -495,7 +509,7 @@ export function chatGroupView(
       ...(message.maskAttribution ? { maskAttribution: message.maskAttribution } : {}),
       ...(title ? { title } : {}),
       ...(canDelete ? { canDelete: true as const } : {}),
-      ...(task ? { task } : {}), ...(liveTask ? { liveTask } : {}), ...(process ? { process } : {}), threadRootId: message.threadRootId, replyCount: message.replyCount, reactions: message.reactions,
+      ...(task ? { task } : {}), ...(liveTasks.length ? { liveTask: liveTasks[0], liveTasks } : {}), ...(process ? { process } : {}), threadRootId: message.threadRootId, replyCount: message.replyCount, reactions: message.reactions,
       authorKind: message.origin === 'system' ? 'system' : message.author.kind === 'human' ? 'user' : 'bot',
       authorBotId: message.authorId, authorName: requester ? memberName(requester, ownerMembers, selfId) : joinedName !== undefined ? joinedName
         : member ? memberName(member, ownerMembers, selfId) : message.author.name,

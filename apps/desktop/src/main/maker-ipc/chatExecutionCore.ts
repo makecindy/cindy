@@ -7,9 +7,9 @@ import {
   BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, botGroupAssistantClientId, botGroupCardTaskClientId,
   botGroupMessageSummaryText, botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage,
   buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, normalizeBotGroupTopicTitle, readBotGroupExecutionFailure,
-  readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
+  readBotGroupLiveTaskCard, readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
   resolveBotGroupEffectiveThreadRootId,
-  type BotGroupAttachment, type BotGroupCapabilityNoticeCode, type BotGroupExecutionFailureView, type BotGroupLocalFailureDiagnostic,
+  type BotGroupAttachment, type BotGroupCapabilityNoticeCode, type BotGroupExecutionFailureView, type BotGroupLiveTaskView, type BotGroupLocalFailureDiagnostic,
   type BotGroupPlanView, type BotGroupQuoteView, type BotGroupRuntimeFailureCode, type ChatLaneGuestPolicy, type ChatMaskState,
 } from '../../shared/botGroupChat.js';
 import {
@@ -24,14 +24,14 @@ import type { CompanionCloudRuntime } from '../companion-cloud/runtime.js';
 import type { BotGroupChatServiceDeps, BotGroupLaneTerminal, BotGroupStepSettledEvent } from './botGroupChatService.js';
 import { buildPlanStepBrief } from './botGroupDivision.js';
 import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
-import type { GroupToolDenial, GroupToolAuthority } from './botGroupToolAuthorizationCore.js';
+import type { GroupTaskCreated, GroupToolDenial, GroupToolAuthority } from './botGroupToolAuthorizationCore.js';
 import { createChatExecutionLifecycle } from './chatExecutionLifecycle.js';
 import { chatExecutionClaimBody, chatExecutionUpdateBody, ordinaryExecution } from './chatExecutionRequests.js';
 import {
   ChatResponseError, chatErrorDiagnostic, recoverableAuth, retryableResponse,
 } from './chatServerErrors.js';
 import {
-  bodyBlocks, bodyText, chatId as id, isGroupRoom, stripGroupTitleMentions, taskCardOf, titleWords,
+  bodyBlocks, bodyText, chatId as id, isGroupRoom, liveTaskCardsOf, stripGroupTitleMentions, taskCardOf, titleWords,
   type Actor, type ChatRequest, type Member, type Message, type Room, type Snapshot, type createChatGroupProjection,
 } from './chatServerGroupCore.js';
 import { isPermanentMediaDownloadFailure, type ChatUploadAttachment, type createChatMediaCore } from './chatServerMediaCore.js';
@@ -146,6 +146,17 @@ export interface ServerPlan {
   kind?: 'work' | 'talk';
   created_at: string; updated_at: string;
 }
+export interface ChatExecutionStartedTask {
+  taskId: string;
+  deviceId: string | null;
+  title: string;
+  visibility: 'public' | 'owner-only';
+  requesterName: string;
+  botName: string;
+  requesterId: string | null;
+  threadRootId: string | null;
+  quote?: Promise<BotGroupQuoteView | undefined>;
+}
 export interface ChatExecutionRun {
   workingDir?: string;
   executor?: { deviceId: string; sessionId: string; model?: string };
@@ -163,7 +174,27 @@ export interface ChatExecutionRun {
   historyImageBatch?: { sourceSeq: string; media: string[] };
   modelNotice?: string;
   textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean };
-  settlement?: { terminal: BotGroupLaneTerminal; cancelled?: boolean; payload?: Record<string, unknown>; autoQuote?: ReturnType<typeof buildBotGroupQuoteCard>; reply?: { sourceText: string; text: string; attachments: ChatUploadAttachment[]; unavailableImages?: number }; fileReply?: Awaited<ReturnType<typeof prepareChatReplyFiles>>; retryAt: number; keepLease?: boolean; refused?: boolean };
+  startedTasks?: ChatExecutionStartedTask[];
+  attachedTasks?: {
+    views: BotGroupLiveTaskView[];
+    threadRootId: string | null;
+    requesterId: string | null;
+    quote?: BotGroupQuoteView;
+    completeReceipt?: { response: unknown };
+    message?: { messageId: string; revision: number };
+  };
+  settlement?: {
+    terminal: BotGroupLaneTerminal;
+    cancelled?: boolean;
+    payload?: Record<string, unknown>;
+    autoQuote?: ReturnType<typeof buildBotGroupQuoteCard>;
+    settled?: { response: unknown };
+    reply?: { sourceText: string; text: string; attachments: ChatUploadAttachment[]; unavailableImages?: number };
+    fileReply?: Awaited<ReturnType<typeof prepareChatReplyFiles>>;
+    retryAt: number;
+    keepLease?: boolean;
+    refused?: boolean;
+  };
   delivery?: Promise<void>;
   plan?: ServerPlan;
   workspace?: { projectDir?: string | null; workDir: string; branch: string | null; ownerSessionId: string | null };
@@ -184,7 +215,7 @@ const LANE_SWEEP_MS = 10_000;
 const FAILURE_BATCH_CONCURRENCY = 4;
 export const quotedText = (m: Message) => botGroupMessageSummaryText({
   content: bodyBlocks(m).filter(b => b.type !== 'media').map(b => b.text ?? b.fallback ?? '').join('\n'),
-  task: taskCardOf(m) ?? undefined, deleted: m.deleted,
+  task: taskCardOf(m) ?? undefined, liveTasks: liveTaskCardsOf(m), deleted: m.deleted,
 });
 export const quotedAttachments = (m: Message) => m.content.flatMap(b => b.type === 'media' ? [{ name: b.caption?.trim() || '…' }] : []);
 export const quoteAttachments = (count: number, name: string | null) => count ? { attachments: count, ...(name ? { attachmentName: name } : {}) } : {};
@@ -285,9 +316,30 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (failureDiagnostics.size > 1000) failureDiagnostics.delete(failureDiagnostics.keys().next().value!);
   }
 
-  const { cancelExecution, deliverSettlement, settleExecution, stopRunSession } = createChatExecutionSettlement(ports, {
+  const taskCards = createGroupTaskCards({
+    current, store: ports.taskCardStore, deviceId: () => ports.selfDeviceId,
+    post: (roomId, actorId, body) => api<{ id?: string; revision?: number }>(`/conversations/${roomId}/messages`, 'POST', body, actorId),
+    competingMentionLabels: async (roomId, requesterId) => {
+      const members = await api<Member[]>(`/conversations/${roomId}/members`);
+      return members.filter(m => m.state === 'joined' && m.id !== requesterId).flatMap(m =>
+        isAssistant(m) ? [BOT_GROUP_ASSISTANT_NAME] : [memberName(m, members), publicMemberName(m, members),
+          chatGroupHumanDisplayName(m), m.nickname || m.displayName || m.name]);
+    },
+    edit: (roomId, messageId, actorId, body) => api<{ revision?: number }>(`/conversations/${roomId}/messages/${id.parse(messageId)}`, 'PATCH', body, actorId),
+    readMessage: (roomId, messageId) => readMessage(roomId, messageId),
+    refusal: error => error instanceof ChatResponseError
+      ? { final: !retryableResponse(error), retryAt: error.retryAt, gone: [403, 404, 409, 410].includes(error.status) } : { final: false, gone: false },
+    get readTask() { return deps.readGroupTaskStatus; }, storedReply: ports.storedReply,
+    inputSender: ports.inputSender,
+    labels: () => ({ task: t('bots.groupChat.task.label'), untitled: t('bots.groupChat.task.untitled'),
+      states: { running: t('bots.groupChat.task.live.running'), waiting: t('bots.groupChat.task.live.waiting'),
+        idle: t('bots.groupChat.task.live.idle'), failed: t('bots.groupChat.task.live.failed') } }),
+    changed, log: deps.log,
+  });
+
+  const { cancelExecution, deliverSettlement, recoverTaskCards, settleExecution, stopRunSession } = createChatExecutionSettlement(ports, {
     running, textProgress, forgetRun, laneContext, failureCodes, recordLocalFailureDiagnostic,
-    updateExecution, validateExecutionAuthority,
+    updateExecution, validateExecutionAuthority, taskCards,
   });
   function cancelLocalRun(executionId: string, epoch?: number) {
     const run = running.get(executionId);
@@ -348,38 +400,64 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     notices.set(code, pending);
     return pending;
   }
-  const taskCards = createGroupTaskCards({
-    current, store: ports.taskCardStore, deviceId: () => ports.selfDeviceId,
-    post: (roomId, actorId, body) => api<{ id?: string; revision?: number }>(`/conversations/${roomId}/messages`, 'POST', body, actorId),
-    competingMentionLabels: async (roomId, requesterId) => {
-      const members = await api<Member[]>(`/conversations/${roomId}/members`);
-      return members.filter(m => m.state === 'joined' && m.id !== requesterId).flatMap(m =>
-        isAssistant(m) ? [BOT_GROUP_ASSISTANT_NAME] : [memberName(m, members), publicMemberName(m, members),
-          chatGroupHumanDisplayName(m), m.nickname || m.displayName || m.name]);
-    },
-    edit: (roomId, messageId, actorId, body) => api<{ revision?: number }>(`/conversations/${roomId}/messages/${id.parse(messageId)}`, 'PATCH', body, actorId),
-    refusal: error => error instanceof ChatResponseError
-      ? { final: !retryableResponse(error), retryAt: error.retryAt, gone: [403, 404, 409, 410].includes(error.status) } : { final: false, gone: false },
-    get readTask() { return deps.readGroupTaskStatus; }, storedReply: ports.storedReply,
-    inputSender: ports.inputSender,
-    labels: () => ({ task: t('bots.groupChat.task.label'), untitled: t('bots.groupChat.task.untitled'),
-      states: { running: t('bots.groupChat.task.live.running'), waiting: t('bots.groupChat.task.live.waiting'),
-        idle: t('bots.groupChat.task.live.idle'), failed: t('bots.groupChat.task.live.failed') } }),
-    changed, log: deps.log,
-  });
-  async function postTaskCard(run: Running, s: Snapshot, threadRootId: string | undefined, task: { taskId: string; deviceId: string | null; title: string }) {
+  function groupTaskVisibility(run: Running, task: GroupTaskCreated): 'public' | 'owner-only' | 'hidden' {
+    if (run.execution.access_mode === 'chat') return 'hidden';
+    if (task.silent === true || run.execution.mask_owner_id) return 'owner-only';
+    if (task.resumed && taskCards.hasRecentCard(run.execution.conversation_id, task.taskId)) return 'owner-only';
+    return 'public';
+  }
+  function recordStartedTask(run: Running, s: Snapshot, threadRootId: string | undefined, task: GroupTaskCreated) {
+    if (!current() || running.get(run.execution.id) !== run || run.settlement) return;
+    const visibility = groupTaskVisibility(run, task);
+    if (visibility === 'hidden') return;
+    const existing = run.startedTasks?.find(item => item.taskId === task.taskId);
+    if (existing && (existing.visibility === 'public' || visibility !== 'public')) return;
     const { execution } = run;
-    if (execution.mask_owner_id) return;
     const member = (actorId?: string) => s.members.find(m => m.id === actorId);
-    const name = (actorId?: string) => { const m = member(actorId); return m ? publicMemberName(m, s.members) : ''; };
     const requester = member(execution.requester_id);
+    const requesterId = requester?.kind === 'human' && requester.state === 'joined' ? requester.id : null;
+    const returnTarget = { roomId: execution.conversation_id, botId: execution.bot_id, requesterId };
+    if (visibility === 'owner-only') {
+      if (task.resumed) void taskCards.sync(true);
+      else if (!task.deviceId || task.deviceId === ports.selfDeviceId)
+        taskCards.trackPrivateOpener(task.taskId, run.sessionId, task.deviceId ?? ports.selfDeviceId ?? null, returnTarget);
+      run.startedTasks = [...(run.startedTasks ?? []), {
+        taskId: task.taskId,
+        deviceId: task.deviceId ?? ports.selfDeviceId ?? null,
+        title: task.title,
+        visibility: 'owner-only',
+        requesterName: '',
+        botName: '',
+        requesterId: null,
+        threadRootId: threadRootId ?? null,
+      }];
+      return;
+    }
+    const name = (actorId?: string) => { const m = member(actorId); return m ? publicMemberName(m, s.members) : ''; };
     const quote = readMessage(execution.conversation_id, execution.source_message_id).catch(() => undefined)
       .then(source => source && !source.deleted && source.origin !== 'system' ? botGroupQuoteFromMessage({
         ...messageView(source, s.members), ...(member(source.authorId) ? { authorName: name(source.authorId) } : {}), content: quotedText(source), attachments: quotedAttachments(source) }) : undefined);
-    await taskCards.post({ ...task, openerTaskId: run.sessionId, executionId: execution.id, roomId: execution.conversation_id, botId: execution.bot_id,
-      threadRootId: threadRootId ?? null, requesterName: name(execution.requester_id),
+    const nextEntry: ChatExecutionStartedTask = {
+      taskId: task.taskId,
+      deviceId: task.deviceId ?? ports.selfDeviceId ?? null,
+      title: task.title,
+      visibility: 'public',
+      requesterName: name(execution.requester_id),
       botName: name(execution.bot_id) || ports.actors.find(actor => actor.id === execution.bot_id)?.name || '',
-      requesterId: requester?.kind === 'human' && requester.state === 'joined' ? requester.id : null, quote });
+      requesterId,
+      threadRootId: threadRootId ?? null,
+      quote,
+    };
+    const { taskId, deviceId, title, requesterName, botName, threadRootId: replyThread } = nextEntry;
+    taskCards.trackPending(taskId, run.sessionId, deviceId, task.resumed ? null : returnTarget, {
+      ...returnTarget, executionId: execution.id, epoch: execution.epoch, contextSeq: execution.context_seq, threadRootId: replyThread,
+      taskId, deviceId, title, requesterName, botName, state: 'running',
+    });
+    if (existing) {
+      Object.assign(existing, nextEntry);
+      return;
+    }
+    run.startedTasks = [...(run.startedTasks ?? []), nextEntry];
   }
   async function validateExecutionAuthority(run: Running): Promise<void> {
     const execution = run.execution;
@@ -494,6 +572,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const rootId = source.threadRootId;
     const card = taskCards.ofThread(s.room.id, rootId);
     if (!card || card.botId !== execution.bot_id) return false;
+    if (card.embedded) {
+      const root = await readMessage(s.room.id, rootId).catch(() => undefined);
+      if (!root || root.deleted || root.authorId !== card.botId) return false;
+      const attached = root.content.flatMap(block => {
+        const live = readBotGroupLiveTaskCard(block);
+        return live ? [live.taskId] : readBotGroupProcessCard(block)?.startedTasks?.map(task => task.taskId) ?? [];
+      });
+      if (attached.length !== 1 || attached[0] !== card.taskId) return false;
+    }
     const ownerText = source.content.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n');
     const words = ownerText.trim() || (source.content.some(block => block.type === 'media') ? bodyText(source).trim() : '');
     if (!words || !await deps.readGroupTaskStatus(card.taskId).catch(() => null)) return false;
@@ -715,7 +802,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         sourceGroup: { groupId: s.room.id, name: s.room.name, messageId: source.id, ...(threadRootId ? { threadRootId } : {}) },
         isCurrent: () => live() && !run.settlement,
         validate: () => validateExecutionAuthority(run),
-        onTaskCreated: created => void postTaskCard(run, s, threadRootId, created),
+        onTaskCreated: created => recordStartedTask(run, s, threadRootId, created),
       }, run.clientId);
       const topicTitle = normalizeBotGroupTopicTitle(source.title);
       const rawWords = bodyText(source).trim();
@@ -950,7 +1037,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           isCurrent: () => current() && running.get(execution.id) === run && !run.settlement,
           validate: () => validateExecutionAuthority(run),
           onDenied: error => postCapabilityNotice(run, error.temporary ? 'GROUP_AUTHORIZATION_UNAVAILABLE' : 'GROUP_AUTHORIZATION_REQUIRED', threadRootId),
-          onTaskCreated: task => void postTaskCard(run, s, threadRootId, task),
+          onTaskCreated: task => recordStartedTask(run, s, threadRootId, task),
         }, run.clientId);
         if (run.plan && run.workspace?.ownerSessionId) {
           const settings = workspaces().read(s.room.id)!;
@@ -1262,7 +1349,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         guestPolicy === 'ro' ? 'Read-only project access: you may read and search files inside the bound project folders to answer accurately. Do not attempt to modify files or reveal private user data; explain this boundary when asked.'
           : execution.access_mode === 'chat' ? 'Chat-only access: follow your persona, rules, and configured group instructions. Tools and private user files are unavailable; explain this boundary when asked.'
           : toolsOff ? 'Project group: for other group members, tools are off this turn. Project work is done by the requester\'s own Cindy on their computer; say so when asked.'
-          : !incremental ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group; tasks you start show as group cards and post results automatically when done (use `get_task_digest` when asked for progress).' : '',
+          : !incremental ? 'Authorized to use your capabilities here; outputs are visible to the group. Only your final reply reaches the group. Keep quick answers, lookups and coordination in this reply; for substantial standalone work (editing a repository, building/testing, multi-step research, cross-project work, or explicit task handoffs), start or continue a task with `send_to_session` (prefer it over internal subagents for visible work). Tasks you start or resume attach at the bottom of your reply (single-task replies also route thread follow-ups to that task) and post results automatically when done (use `get_task_digest` when asked for progress).' : '',
         ...(execution.access_mode === 'chat' || guestPolicy === 'ro' || incremental ? [] : [
           'To send a file, or an image you made, to the group, link it in your reply as Markdown with a path inside your working directory; it is delivered as a group attachment.',
           'A path outside your working directory is not uploaded and the group cannot see it: copy the file into your working directory first, then link it.',
@@ -1635,6 +1722,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     for (const run of running.values()) void checkLease(run);
   }
 
+  async function syncTaskCards() {
+    await recoverTaskCards();
+    await taskCards.sync();
+  }
+
   return {
     claim, claimable,
     acceptClaim(execution: Execution) {
@@ -1665,13 +1757,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       for (const run of running.values()) if (run.settlement) void deliverSettlement(run);
     },
     renewLeases,
-    syncTaskCards: taskCards.sync,
+    syncTaskCards,
     hasFollowedTaskCards: taskCards.hasFollowedCards,
     isTaskCardOpener: taskCards.isTaskCardOpener,
     taskReturnTarget: taskCards.taskReturnTarget,
     heartbeat() {
       renewLeases();
-      void taskCards.sync();
+      void syncTaskCards();
     },
     checkRoomLeases(roomId: string, mask?: 'own' | 'any') {
       for (const run of running.values()) {

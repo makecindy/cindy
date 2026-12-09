@@ -337,7 +337,9 @@ it.each([
     resource: async () => ({ result: { contents: [{ uri: 'ui://task', mimeType: 'text/html;profile=mcp-app', text: '<html>task</html>' }] } }),
     listen: () => () => {}, close: async () => {},
   } as unknown as AppConnection;
-  const host = new McpAppsHost({ owner: () => owner, config: () => config, readCard,
+  const host = new McpAppsHost({
+    localPluginEnvironment: () => undefined,
+    owner: () => owner, config: () => config, readCard,
     writeCard: vi.fn(), authorizeTool: async () => {}, sendMessage: async () => {}, connection: () => connection });
   try {
     const binding = bindPluginUiResource('renderer:1', 'task-a', 'plugin', 'task', item => host.serverRevision(item), assertScope);

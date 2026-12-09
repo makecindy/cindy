@@ -25,6 +25,21 @@ import { QuotaHoverCard } from '../status/QuotaHoverCard';
 import { buildCopilotUsageCard, buildBailianCodingUsageCard, buildBailianPersonalUsageCard, buildQianfanPersonalUsageCard, buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildMimoTokenPlanUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildStepFunPlanUsageCard } from '../status/usageCardModel';
 import { useProvidersPageApi } from './providersPageApi';
 
+function selectUsageCard(provider: ProviderView | undefined, local: boolean, canConnectQianfan: boolean) {
+  if (local && provider?.connected && !provider.suspended && !provider.removed && isCopilotUsageProvider(provider)) return 'copilot';
+  if (local && canConnectQianfan && isQianfanPersonalProviderView(provider)) return 'qianfan';
+  if (local && isStepFunPlanProvider(provider)) return 'stepFun';
+  if (local && isBailianCodingProviderView(provider)) return 'bailianCoding';
+  if (local && isBailianPersonalProviderView(provider)) return 'bailian';
+  if (local && isMimoTokenPlanProviderView(provider)) return 'mimo';
+  if (isKimiCodingProviderView(provider)) return 'kimi';
+  if (isOpenCodeGoProviderView(provider)) return 'opencodeGo';
+  if (isCommandCodeProviderView(provider)) return 'commandCode';
+  if (hasDeepSeekOfficialRouteView(provider)) return 'deepSeek';
+  if (isZhipuCodingPlanProviderView(provider)) return 'zhipu';
+  return null;
+}
+
 export function ProviderAccountUsageModule({
   provider,
   reader,
@@ -35,17 +50,17 @@ export function ProviderAccountUsageModule({
   const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
-  const copilot = !reader && provider?.connected === true && !provider.suspended && !provider.removed && isCopilotUsageProvider(provider);
-  const stepFun = !reader && isStepFunPlanProvider(provider);
-  const deepSeek = !stepFun && hasDeepSeekOfficialRouteView(provider);
-  const zhipu = !stepFun && isZhipuCodingPlanProviderView(provider);
-  const mimo = !stepFun && !reader && isMimoTokenPlanProviderView(provider);
-  const kimi = !stepFun && isKimiCodingProviderView(provider);
-  const opencodeGo = !stepFun && isOpenCodeGoProviderView(provider);
-  const commandCode = !stepFun && isCommandCodeProviderView(provider);
-  const qianfan = !reader && !!pageApi.maker?.setQianfanQuotaConnection && isQianfanPersonalProviderView(provider);
-  const bailian = !stepFun && !reader && isBailianPersonalProviderView(provider);
-  const bailianCoding = !stepFun && !reader && isBailianCodingProviderView(provider);
+  const card = selectUsageCard(provider, !reader, !!pageApi.maker?.setQianfanQuotaConnection);
+  const copilot = card === 'copilot';
+  const qianfan = card === 'qianfan';
+  const stepFun = card === 'stepFun';
+  const bailianCoding = card === 'bailianCoding';
+  const bailian = card === 'bailian';
+  const mimo = card === 'mimo';
+  const kimi = card === 'kimi';
+  const opencodeGo = card === 'opencodeGo';
+  const commandCode = card === 'commandCode';
+  const deepSeek = card === 'deepSeek';
   const [bailianBusy, setBailianBusy] = useState(false);
   const [bailianFailure, setBailianFailure] = useState<ProviderAccountUsageError | null>(null);
   async function setBailianConnection(action: 'connect' | 'confirm' | 'disconnect', confirmationId?: string) {
@@ -74,9 +89,9 @@ export function ProviderAccountUsageModule({
       setQianfanFailure('unknown');
     } finally { setQianfanBusy(false); }
   }
-  const usage = useProviderAccountUsage(copilot || qianfan || bailianCoding || bailian || deepSeek || zhipu || mimo || kimi || opencodeGo || commandCode || stepFun ? provider : undefined, undefined, null, {}, reader);
+  const usage = useProviderAccountUsage(card ? provider : undefined, undefined, null, {}, reader);
   const dashboardUrl = usage.result?.dashboardUrl ?? getProviderAccountUsageDashboardUrlView(provider);
-  if (!copilot && !qianfan && !bailianCoding && !bailian && !deepSeek && !zhipu && !mimo && !kimi && !opencodeGo && !commandCode && !stepFun) return null;
+  if (!card) return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
   const deepSeekFetchedAt = deepSeek && snapshot?.kind === 'deepseek-balance' ? new Date(snapshot.fetchedAt) : null;
   const showDeepSeekRefreshError = deepSeek && usage.result?.status === 'ready'
