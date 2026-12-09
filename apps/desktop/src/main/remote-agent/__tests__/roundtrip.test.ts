@@ -1,4 +1,4 @@
-import { createPluginGroupSessionRouting } from '../../provider-group/pluginGroupSessionRouting.js';
+import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting } from '../../provider-group/pluginGroupSessionRouting.js';
 import { createProviderGroupDirectory } from '../../provider-group/directory.js';
 import { createProviderGroupRouter } from '../../provider-group/router.js';
 import { normalizeLocalProviderGroupConfig } from '../../../shared/providerGroup.js';
@@ -2140,6 +2140,31 @@ describe('a plugin engine of another computer', () => {
   const start = (host: ReturnType<typeof createRemoteAgentHost>) => startRemoteAgentSession('acp', {
     sessionId: 'plugin-task', workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
   }, makeDeps(host));
+
+  it('starts an ordinary ACP task even if its stale builtin group binding cannot be cleared', async () => {
+    const { host, started } = createPluginEngineHost();
+    const log = { warn: vi.fn() };
+    const writeProviderGroupBinding = vi.fn(async () => { throw new Error('binding write failed'); });
+    const assignPluginGroup = vi.fn(async () => { throw new Error('unexpected group assignment'); });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      expect(await applyPluginGroupAssignmentBeforeStart({ id: 'plugin-task' }, {
+        readProviderGroupBinding: () => ({ providerId: 'anthropic', memberKey: 'local', at: 1 }),
+        writeProviderGroupBinding, log,
+      }, assignPluginGroup)).toBeNull();
+      handle = await start(host);
+      expect(handle.agentKind).toBe('acp');
+      expect(started).toHaveLength(1);
+      expect(writeProviderGroupBinding).toHaveBeenCalledExactlyOnceWith('plugin-task', null);
+      expect(log.warn).toHaveBeenCalledExactlyOnceWith('provider group: failed to clear stale binding before plugin engine start', {
+        sessionId: 'plugin-task', error: 'binding write failed',
+      });
+      expect(assignPluginGroup).not.toHaveBeenCalled();
+    } finally {
+      await handle?.close();
+      await host.dispose();
+    }
+  });
 
   it('refuses an older group execution peer before dispatching an ACP open', async () => {
     const { host, started } = createPluginEngineHost();

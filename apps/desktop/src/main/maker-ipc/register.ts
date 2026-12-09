@@ -276,7 +276,7 @@ import {
   type ProviderGroupTurnErrorHooks,
 } from '../provider-group/service.js';
 import { providerGroupSessionRowReader, readProviderGroupSessionRow as readGroupRouteRow } from '../provider-group/sessionGroupCore.js';
-import { createPluginGroupSessionRouting, type PluginGroupStartContext } from '../provider-group/pluginGroupSessionRouting.js';
+import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting, type PluginGroupStartContext } from '../provider-group/pluginGroupSessionRouting.js';
 import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import { pluginGroupExcludedSession } from '../provider-group/pluginGroupSessionEligibility.js';
 import { PluginGroupStartNotDispatchedError } from '../provider-group/pluginGroupStartFailure.js';
@@ -10198,33 +10198,35 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function applyProviderGroupAssignment(o: CreateOpts, modelGroupStart?: string, historyRecovery = false): Promise<ProviderGroupStartContext | PluginGroupStartContext | null> {
     if (o.agentKind === 'acp') {
-      if (!o.id || !o.model) return null;
-      if (!readProviderGroupBinding(o.id) && (!isPluginGroupProviderId(o.providerId) || !readProviderGroup(o.providerId))) return null;
-      const row = await getSessionRowSnapshotStrict(o.id);
-      const context = getDeviceLinkInvokeContext();
-      const excluded = pluginGroupExcludedSession({
-        row, orcaRole: o.orcaRole, ssh: !!o.remoteHostId,
-        externalApplication: !!o[LOCAL_AGENT_CLIENT], deviceHosted: !!o.deviceHosted,
-        modelGroup: !!modelGroupStart || !!readModelGroupSessionBinding(o.id, { repair: false }),
-        controlledShare: !!context?.sharedTask || (!!context && isScopedPeer(context.controllerDeviceId)) || isSessionSharedTaskActive(o.id),
-        bot: !!o.botRuntimeProfile, review: !!o.reviewMode, historyRecovery,
-      });
-      if (!context?.sharedTask && (!context || !isScopedPeer(context.controllerDeviceId)) && !o.deviceHosted && !o[LOCAL_AGENT_CLIENT]) {
-        const binding = readProviderGroupBinding(o.id);
-        if (binding && (!isPluginGroupProviderId(binding.providerId) || !isPluginGroupProviderId(row?.providerId)
-          || !!modelGroupStart || !!readModelGroupSessionBinding(o.id, { repair: false }))) {
-          await writeProviderGroupBinding(o.id, null);
+      return applyPluginGroupAssignmentBeforeStart(o, { readProviderGroupBinding, writeProviderGroupBinding, log }, async () => {
+        if (!o.id || !o.model) return null;
+        if (!readProviderGroupBinding(o.id) && (!isPluginGroupProviderId(o.providerId) || !readProviderGroup(o.providerId))) return null;
+        const row = await getSessionRowSnapshotStrict(o.id);
+        const context = getDeviceLinkInvokeContext();
+        const excluded = pluginGroupExcludedSession({
+          row, orcaRole: o.orcaRole, ssh: !!o.remoteHostId,
+          externalApplication: !!o[LOCAL_AGENT_CLIENT], deviceHosted: !!o.deviceHosted,
+          modelGroup: !!modelGroupStart || !!readModelGroupSessionBinding(o.id, { repair: false }),
+          controlledShare: !!context?.sharedTask || (!!context && isScopedPeer(context.controllerDeviceId)) || isSessionSharedTaskActive(o.id),
+          bot: !!o.botRuntimeProfile, review: !!o.reviewMode, historyRecovery,
+        });
+        if (!context?.sharedTask && (!context || !isScopedPeer(context.controllerDeviceId)) && !o.deviceHosted && !o[LOCAL_AGENT_CLIENT]) {
+          const binding = readProviderGroupBinding(o.id);
+          if (binding && isPluginGroupProviderId(binding.providerId) && (!isPluginGroupProviderId(row?.providerId)
+            || !!modelGroupStart || !!readModelGroupSessionBinding(o.id, { repair: false }))) {
+            await writeProviderGroupBinding(o.id, null);
+          }
         }
-      }
-      const assignment = await pluginGroupRouting().beforeStart({
-        sessionId: o.id, providerId: o.providerId, agentDeviceId: o.agentDeviceId,
-        resumeSessionId: o.resumeSessionId, model: o.model, excluded,
+        const assignment = await pluginGroupRouting().beforeStart({
+          sessionId: o.id, providerId: o.providerId, agentDeviceId: o.agentDeviceId,
+          resumeSessionId: o.resumeSessionId, model: o.model, excluded,
+        });
+        if (assignment) {
+          o.agentDeviceId = assignment.route.agentDeviceId ?? undefined;
+          o.providerId = assignment.route.providerId;
+        }
+        return assignment;
       });
-      if (assignment) {
-        o.agentDeviceId = assignment.route.agentDeviceId ?? undefined;
-        o.providerId = assignment.route.providerId;
-      }
-      return assignment;
     }
     if (!providerGroupService || !o.id || o.remoteHostId) return null;
     if (typeof o.model !== 'string' || !o.model) return null;

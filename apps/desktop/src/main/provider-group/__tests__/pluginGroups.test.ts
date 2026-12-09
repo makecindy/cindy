@@ -3,7 +3,7 @@ import type { RemoteAgentCaps } from '@cindy/device-link';
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import { normalizeLocalProviderGroupConfig, normalizeProviderGroupConfig, type ProviderGroupMember } from '../../../shared/providerGroup.js';
-import { createPluginGroupSessionRouting } from '../pluginGroupSessionRouting.js';
+import { applyPluginGroupAssignmentBeforeStart, createPluginGroupSessionRouting } from '../pluginGroupSessionRouting.js';
 import { pluginGroupExcludedSession, type PluginGroupSessionRow } from '../pluginGroupSessionEligibility.js';
 import type { ProviderGroupBinding } from '../bindings.js';
 import { PluginGroupStartNotDispatchedError } from '../pluginGroupStartFailure.js';
@@ -160,6 +160,43 @@ describe('local plugin engine computer groups', () => {
     f.readQuota.mockResolvedValue(null);
     f.setRunning();
     expect(await f.pick()).toMatchObject({ kind: 'member', member: { key: remoteKey } });
+  });
+});
+
+describe('plugin engine group start preflight', () => {
+  it('keeps a plugin start eligible to proceed without a group when clearing a stale ordinary binding fails', async () => {
+    const readProviderGroupBinding = vi.fn(() => ({ providerId: 'anthropic', memberKey: 'local', at: 1 }));
+    const writeProviderGroupBinding = vi.fn(async () => { throw new Error('disk unavailable'); });
+    const log = { warn: vi.fn() };
+    const assignPluginGroup = vi.fn(async () => { throw new Error('must not attempt another group write'); });
+    const result = await applyPluginGroupAssignmentBeforeStart(
+      { id: 'task-without-model' }, { readProviderGroupBinding, writeProviderGroupBinding, log }, assignPluginGroup,
+    );
+    expect(result).toBeNull();
+    expect(writeProviderGroupBinding).toHaveBeenCalledExactlyOnceWith('task-without-model', null);
+    expect(log.warn).toHaveBeenCalledExactlyOnceWith('provider group: failed to clear stale binding before plugin engine start', {
+      sessionId: 'task-without-model', error: 'disk unavailable',
+    });
+    expect(assignPluginGroup).not.toHaveBeenCalled();
+  });
+
+  it('retains SSH bindings and sends only plugin group bindings through new assignment', async () => {
+    const readProviderGroupBinding = vi.fn(() => ({ providerId: 'anthropic', memberKey: 'local', at: 1 }));
+    const writeProviderGroupBinding = vi.fn(async () => {});
+    const log = { warn: vi.fn() };
+    const assignPluginGroup = vi.fn(async () => 'assigned');
+    const deps = { readProviderGroupBinding, writeProviderGroupBinding, log };
+    expect(await applyPluginGroupAssignmentBeforeStart({ id: 'ssh-task', remoteHostId: 'ssh' }, deps, assignPluginGroup)).toBeNull();
+    expect(readProviderGroupBinding).not.toHaveBeenCalled();
+    expect(writeProviderGroupBinding).not.toHaveBeenCalled();
+    expect(await applyPluginGroupAssignmentBeforeStart({ id: 'stale-task' }, deps, assignPluginGroup)).toBeNull();
+    expect(writeProviderGroupBinding).toHaveBeenCalledExactlyOnceWith('stale-task', null);
+    expect(assignPluginGroup).not.toHaveBeenCalled();
+    expect(log.warn).not.toHaveBeenCalled();
+    readProviderGroupBinding.mockReturnValue({ providerId: rootId, memberKey: 'local', at: 1 });
+    expect(await applyPluginGroupAssignmentBeforeStart({ id: 'plugin-task' }, deps, assignPluginGroup)).toBe('assigned');
+    expect(writeProviderGroupBinding).toHaveBeenCalledTimes(1);
+    expect(assignPluginGroup).toHaveBeenCalledOnce();
   });
 });
 

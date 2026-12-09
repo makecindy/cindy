@@ -1,5 +1,6 @@
 import { AgentStartupStoppedError } from '@cindy/maker-core';
 import { PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE } from '../plugin-engine-accounts/accountSelectionFailure.js';
+import { isPluginGroupProviderId } from '../../shared/pluginGroupIdentity.js';
 import type { ProviderGroupConfig, ProviderGroupMember, ProviderGroupRebalanceSuggestion } from '../../shared/providerGroup.js';
 import type { ProviderGroupBinding } from './bindings.js';
 import type { ProviderGroupRouter } from './router.js';
@@ -43,6 +44,31 @@ interface Ports {
 
 function routeOf(member: ProviderGroupMember): Route {
   return { agentDeviceId: member.agentDeviceId, providerId: member.providerId };
+}
+
+export async function applyPluginGroupAssignmentBeforeStart<T>(
+  o: { id?: string; remoteHostId?: string | null },
+  deps: {
+    readProviderGroupBinding(id: string): ProviderGroupBinding | null;
+    writeProviderGroupBinding(id: string, binding: null): Promise<void>;
+    log: { warn(message: string, details: { sessionId: string | undefined; error: string }): void };
+  },
+  assignPluginGroup: () => Promise<T>,
+): Promise<T | null> {
+  if (o.remoteHostId) return null;
+  if (o.id) {
+    const binding = deps.readProviderGroupBinding(o.id);
+    if (binding && !isPluginGroupProviderId(binding.providerId)) {
+      await deps.writeProviderGroupBinding(o.id, null).catch((error) => {
+        deps.log.warn('provider group: failed to clear stale binding before plugin engine start', {
+          sessionId: o.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+      return null;
+    }
+  }
+  return assignPluginGroup();
 }
 
 export function createPluginGroupSessionRouting(ports: Ports) {
@@ -165,7 +191,7 @@ export function createPluginGroupSessionRouting(ports: Ports) {
     async beforeStart(input: { sessionId: string; providerId?: string | null; agentDeviceId?: string; resumeSessionId?: string; model: string; excluded: boolean }) {
       const row = await ports.readRow(input.sessionId);
       const binding = ports.readBinding(input.sessionId);
-      if (!row || input.excluded) return null;
+      if (!row || input.excluded || (binding && !isPluginGroupProviderId(binding.providerId))) return null;
       if (binding) {
         if ((input.providerId != null && input.providerId !== row.providerId)
           || (input.agentDeviceId !== undefined && input.agentDeviceId !== row.agentDeviceId)) {
