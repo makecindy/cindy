@@ -7,7 +7,17 @@ export interface HostSessionStopPort {
   resetAutoResume(sessionId: string): void;
   isLive(sessionId: string): boolean;
   abortTurn(sessionId: string): Promise<void>;
+  settlePendingInteractions(sessionId: string): void;
 }
+
+export interface HostDirectAbortReconcilePort {
+  isCurrent(): boolean;
+  isTurnRunning(sessionId: string): boolean;
+  readLiveTurn(sessionId: string): { session: object; generation: number | null } | undefined;
+  reconcileIdle(sessionId: string): void;
+}
+
+export const DIRECT_ABORT_RECONCILE_RETRY_MS = 250;
 
 export type HostSessionAbort = (sessionId: unknown, assertAuthority?: () => void) => Promise<void>;
 
@@ -44,6 +54,47 @@ export function createHostSessionAbort(port: HostSessionStopPort): HostSessionAb
       port.resetAutoResume(sessionId);
       return settleExplicitStop(Promise.resolve(), goalPause);
     }
-    return settleExplicitStop(attemptStopStep(() => port.abortTurn(sessionId)), goalPause);
+    const aborted = attemptStopStep(() => port.abortTurn(sessionId))
+      .finally(() => port.settlePendingInteractions(sessionId));
+    return settleExplicitStop(aborted, goalPause);
+  };
+}
+
+export function createDirectAbortReconcile(port: HostDirectAbortReconcilePort) {
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const cancel = (sessionId: string) => {
+    clearTimeout(timers.get(sessionId));
+    timers.delete(sessionId);
+  };
+  const reconcile = (sessionId: string, boundary: NonNullable<ReturnType<HostDirectAbortReconcilePort['readLiveTurn']>>) => {
+    const current = () => {
+      const live = port.readLiveTurn(sessionId);
+      return port.isCurrent() && live?.session === boundary.session && live.generation === boundary.generation;
+    };
+    if (!current() || !port.isTurnRunning(sessionId)) return;
+    port.reconcileIdle(sessionId);
+    if (!port.isTurnRunning(sessionId)) return;
+    const timer = setTimeout(() => {
+      if (timers.get(sessionId) !== timer) return;
+      timers.delete(sessionId);
+      reconcile(sessionId, boundary);
+    }, DIRECT_ABORT_RECONCILE_RETRY_MS);
+    timer.unref?.();
+    timers.set(sessionId, timer);
+  };
+  return {
+    async around(sessionId: string, abort: () => Promise<void>): Promise<void> {
+      cancel(sessionId);
+      const boundary = port.readLiveTurn(sessionId);
+      try {
+        await abort();
+      } finally {
+        if (boundary) reconcile(sessionId, boundary);
+      }
+    },
+    dispose() {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+    },
   };
 }

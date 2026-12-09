@@ -22,6 +22,7 @@ import { makerCollaborationSettingsFamily } from './maker-collaboration-settings
 import { makerGoalAssembly } from './maker-goal.js';
 import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
+import { makerSessionStopAssembly } from './maker-session-stop.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
 import { ownerLocationResetAssembly } from './owner-location-resets.js';
 import { pluginAuthorFamily } from './plugin-author.js';
@@ -51,6 +52,7 @@ const families = [
   makerGoalAssembly,
   makerProjectAutomationAssembly,
   makerProviderAuthFamily,
+  makerSessionStopAssembly,
   makerSubscriptionPoolFamily,
   ownerLocationResetAssembly,
   pluginAuthorFamily,

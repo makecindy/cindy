@@ -190,6 +190,13 @@ export function createInteractionBroker(deps) {
         resolve: decision => entry.resolve(finalDecision(entry, decision)) };
     },
 
+    settlePendingForSession(sessionId, reason) {
+      for (const entry of [...pending.values()]) {
+        if (entry.binding.sessionId !== sessionId) continue;
+        if (reason === 'session_aborted' && entry.request.kind === 'ask_user_question' && entry.request.delivery === 'async') continue;
+        settle(entry, defaultDecisionForPending(entry.request.kind, reason), reason);
+      }
+    },
     detach,
     dispose() { for (const id of bindings.keys()) detach(id); },
   };
