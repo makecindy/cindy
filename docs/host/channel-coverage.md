@@ -582,8 +582,8 @@
 | `ghosts:unread` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 1 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:update` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:usage-clear` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
-| `ghosts:usage-history` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
-| `ghosts:usage-history-summary` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
+| `ghosts:usage-history` | invoke | contract | — | 0 | `plugin-usage/ipc.ts` 等 2 个文件 |
+| `ghosts:usage-history-summary` | invoke | contract | — | 0 | `plugin-usage/ipc.ts` 等 2 个文件 |
 | `ghosts:usage-summary` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
 | `ghosts:workdir-prefs` | event | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:workdir-prefs` | invoke | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
@@ -764,7 +764,7 @@
 | `local-db:sessions:create` | invoke | contract | — | 1 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:delete-status:v1` | invoke | C-设备互联（两半已接通）（轮询删除回执发给原设备，MCP 和窗口两端均有远端调用；接收器读对应删除回执。 见 apps/desktop/src/main/mcp-integrations/sessionStatusRemote.ts:181、apps/mobile/src/device-link/DeviceLinkContext.tsx:2703、apps/host/src/device-link.ts:1288、apps/host/src/main.ts:5181。） | — | 0 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:discard-unused` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/sessions.ts` |
-| `local-db:sessions:dismiss-pending-alerts` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/sessions.ts` |
+| `local-db:sessions:dismiss-pending-alerts` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
 | `local-db:sessions:error-tail-pending` | invoke | contract | — | 36 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:get` | invoke | contract | — | 32 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:get-many` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
@@ -777,7 +777,7 @@
 | `local-db:sessions:restore-if-archived` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:set-pinned-card-summaries` | invoke | A（任务、消息与输入队列） | — | 1 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:startup-auto-resume-summary` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
-| `local-db:sessions:touchUserSend` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/sessions.ts` |
+| `local-db:sessions:touchUserSend` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
 | `local-db:sessions:update` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` |
 | `local-db:subagent-runs:detail` | invoke | contract | — | 0 | `localDb/ipc/subagentRuns.ts` |
 | `local-db:subagent-runs:list` | invoke | contract | — | 30 | `localDb/ipc/subagentRuns.ts` |
@@ -1264,8 +1264,8 @@
 | `maker:schedule:webhook-rotate-url` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:webhook-set-secret` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
 | `maker:schedule:webhook-status` | invoke | A（自动化） | — | 0 | `maker-ipc/schedule.ts` |
-| `maker:search:cancel` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/search/index.ts` |
-| `maker:search:start` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/search/index.ts` |
+| `maker:search:cancel` | invoke | contract | — | 0 | `file-browser/search/index.ts` |
+| `maker:search:start` | invoke | contract | — | 0 | `file-browser/search/index.ts` |
 | `maker:secondary-window:claim-right-sidebar` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `secondary-windows.ts` |
 | `maker:secondary-window:handoff-right-sidebar` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `secondary-windows.ts` |
 | `maker:secondary-window:presentation-ready` | event | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `secondary-windows.ts` |

@@ -18690,6 +18690,7 @@
       "failures": {
         "gone": "The restore branch no longer exists, so it cannot be restored in the app",
         "noWorktree": "This session has no restorable worktree",
+        "referencesUnverified": "Could not verify whether another task still uses this worktree",
         "gitError": "Git could not recreate this worktree",
         "unknown": "Unknown error"
       },
