@@ -3,6 +3,7 @@ import { AppPreferenceControl } from './components/AppPreferenceControl';
 import { AppWindowSync } from './components/layout/AppWindowSync';
 import { readLocalWorkerCreationSelection } from './state/workerCreationPrefs';
 import { useModelFavoritesHost } from './state/useModelFavoritesHost';
+import { useComposerDraftHost } from './state/useComposerDraftHost';
 import { getDataOwnerGeneration, isDataOwnerPushStampCurrent, subscribeDataOwnerGeneration } from './contexts/dataOwnerGeneration';
 import { RouterProvider } from 'react-router-dom';
 
@@ -180,7 +181,7 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
     permissionMode: draft.newChatDefaultPermissionMode ?? cc.permissionMode,
     fastMode: (draft.fastModeByModel[cc.model] ?? false),
     providerId: cc.providerId ?? null,
-  });
+  }, payload.ownerStamp);
   window.electronAPI.syncNewMakerDraft(payload);
 }
 
@@ -268,6 +269,7 @@ export function App() {
   }, []);
 
   useModelFavoritesHost();
+  useComposerDraftHost();
 
   useEffect(() => {
     let applyingReset = false;

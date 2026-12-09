@@ -457,7 +457,7 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
 
   const hostedStarts = [];
   let resolveHostedStart;
-  const hostedStarted = new Promise((resolve) => { resolveHostedStart = resolve; });
+  let hostedStarted;
   const hostLink = createHostDeviceLink({
     profileDir: profile,
     worktree: {},
@@ -560,90 +560,97 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
   const capsReply = await controller.invoke(hostDeviceId, { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'caps' }] });
   assert.equal(capsReply.ok, true, JSON.stringify(capsReply));
   assert.equal(capsReply.result.pluginEngines, true);
+  assert.equal(capsReply.result.pluginEngineGroupAssigned, true);
   assert.equal(
     capsReply.result.agents.every((a) => a.available === false),
     true,
     `built-in remote agent hosting stays disabled on Node Host: ${JSON.stringify(capsReply.result.agents)}`,
   );
 
-  const openDenied = await controller.invoke(hostDeviceId, {
-    channel: REMOTE_AGENT_CHANNEL,
-    args: [{
-      op: 'open',
-      runId: '00000000-0000-4000-8000-000000000011',
-      agentKind: 'acp',
-      payload: {
-        json: {
-          sessionId: 'remote-task-1',
-          virtualWorkspace: true,
-          options: { model: 'demo-mini', providerId },
-          workspace: { workingDir: '/remote/repo', platform: 'darwin', extraDirs: [], writableDirs: [], shell: 'bash', isGitRepo: false },
-          projectFiles: [],
-          ancestorFiles: [],
-          personal: { files: [] },
-          mcpServers: [],
-        },
-      },
-    }],
-  });
-  assert.equal(openDenied.ok, false, 'disabled model must be refused over remote-agent');
-  assert.match(openDenied.error?.message ?? '', /REMOTE_AGENT_PROVIDER_NOT_ALLOWED|not allowed|disabled|unavailable/i);
-
-  const openAllowed = await controller.invoke(hostDeviceId, {
-    channel: REMOTE_AGENT_CHANNEL,
-    args: [{
-      op: 'open',
-      runId: '00000000-0000-4000-8000-000000000012',
-      agentKind: 'acp',
-      payload: {
-        json: {
-          sessionId: 'remote-task-2',
-          virtualWorkspace: true,
-          options: { model: 'demo-pro', providerId },
-          workspace: { workingDir: '/remote/repo', platform: 'darwin', extraDirs: [], writableDirs: [], shell: 'bash', isGitRepo: false },
-          projectFiles: [],
-          ancestorFiles: [],
-          personal: { files: [] },
-          mcpServers: [],
-        },
-      },
-    }],
-  });
-  assert.equal(openAllowed.ok, true, JSON.stringify(openAllowed));
-  let prewarmRequestId;
-  for (let cursor = 0; !prewarmRequestId;) {
-    const polled = await controller.invoke(hostDeviceId, {
+  for (const groupAssigned of [false, true]) {
+    const openDenied = await controller.invoke(hostDeviceId, {
       channel: REMOTE_AGENT_CHANNEL,
-      args: [{ op: 'poll', runs: [{ runId: '00000000-0000-4000-8000-000000000012', cursor }], waitMs: 5000 }],
+      args: [{
+        op: 'open',
+        runId: groupAssigned ? '00000000-0000-4000-8000-000000000013' : '00000000-0000-4000-8000-000000000011',
+        agentKind: 'acp',
+        payload: {
+          json: {
+            sessionId: groupAssigned ? 'remote-task-group-denied' : 'remote-task-1',
+            virtualWorkspace: true,
+            ...(groupAssigned ? { groupAssigned: true } : {}),
+            options: { model: 'demo-mini', providerId },
+            workspace: { workingDir: '/remote/repo', platform: 'darwin', extraDirs: [], writableDirs: [], shell: 'bash', isGitRepo: false },
+            projectFiles: [],
+            ancestorFiles: [],
+            personal: { files: [] },
+            mcpServers: [],
+          },
+        },
+      }],
     });
-    assert.equal(polled.ok, true, JSON.stringify(polled));
-    const run = polled.result.runs[0];
-    cursor = run.cursor;
-    for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
-      const item = JSON.parse(line);
-      if (item.t === 'request' && item.request?.path === '/cindy/mcp-prewarm') prewarmRequestId = item.requestId;
+    assert.equal(openDenied.ok, false, 'disabled model must be refused over remote-agent');
+    assert.match(openDenied.error?.message ?? '', /REMOTE_AGENT_PROVIDER_NOT_ALLOWED|not allowed|disabled|unavailable/i);
+
+    const allowedRunId = groupAssigned ? '00000000-0000-4000-8000-000000000014' : '00000000-0000-4000-8000-000000000012';
+    hostedStarted = new Promise(resolve => { resolveHostedStart = resolve; });
+    const openAllowed = await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{
+        op: 'open',
+        runId: allowedRunId,
+        agentKind: 'acp',
+        payload: {
+          json: {
+            sessionId: groupAssigned ? 'remote-task-group-allowed' : 'remote-task-2',
+            virtualWorkspace: true,
+            ...(groupAssigned ? { groupAssigned: true } : {}),
+            options: { model: 'demo-pro', providerId },
+            workspace: { workingDir: '/remote/repo', platform: 'darwin', extraDirs: [], writableDirs: [], shell: 'bash', isGitRepo: false },
+            projectFiles: [],
+            ancestorFiles: [],
+            personal: { files: [] },
+            mcpServers: [],
+          },
+        },
+      }],
+    });
+    assert.equal(openAllowed.ok, true, JSON.stringify(openAllowed));
+    let prewarmRequestId;
+    for (let cursor = 0; !prewarmRequestId;) {
+      const polled = await controller.invoke(hostDeviceId, {
+        channel: REMOTE_AGENT_CHANNEL,
+        args: [{ op: 'poll', runs: [{ runId: allowedRunId, cursor }], waitMs: 5000 }],
+      });
+      assert.equal(polled.ok, true, JSON.stringify(polled));
+      const run = polled.result.runs[0];
+      cursor = run.cursor;
+      for (const line of Buffer.from(run.data ?? '', 'base64').toString('utf8').split('\n').filter(Boolean)) {
+        const item = JSON.parse(line);
+        if (item.t === 'request' && item.request?.path === '/cindy/mcp-prewarm') prewarmRequestId = item.requestId;
+      }
     }
+    const prewarmReply = await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'reply', runId: allowedRunId, requestId: prewarmRequestId,
+        payload: { json: { type: 'http', status: 404, headers: [] } } }],
+    });
+    assert.equal(prewarmReply.ok, true, JSON.stringify(prewarmReply));
+    await hostedStarted;
+    assert.equal(hostedStarts.length, groupAssigned ? 2 : 1);
+    assert.equal(hostedStarts.at(-1).kind, 'acp');
+    assert.equal(hostedStarts.at(-1).opts.providerId, providerId);
+    assert.equal(hostedStarts.at(-1).opts.model, 'demo-pro');
+    const pollReply = await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'poll', runs: [{ runId: allowedRunId, cursor: 0 }], waitMs: 5000 }],
+    });
+    assert.equal(pollReply.ok, true, JSON.stringify(pollReply));
+    await controller.invoke(hostDeviceId, {
+      channel: REMOTE_AGENT_CHANNEL,
+      args: [{ op: 'close', runId: allowedRunId, mode: 'close', reason: 'controller-closed' }],
+    });
   }
-  const prewarmReply = await controller.invoke(hostDeviceId, {
-    channel: REMOTE_AGENT_CHANNEL,
-    args: [{ op: 'reply', runId: '00000000-0000-4000-8000-000000000012', requestId: prewarmRequestId,
-      payload: { json: { type: 'http', status: 404, headers: [] } } }],
-  });
-  assert.equal(prewarmReply.ok, true, JSON.stringify(prewarmReply));
-  await hostedStarted;
-  assert.equal(hostedStarts.length, 1);
-  assert.equal(hostedStarts[0].kind, 'acp');
-  assert.equal(hostedStarts[0].opts.providerId, providerId);
-  assert.equal(hostedStarts[0].opts.model, 'demo-pro');
-  const pollReply = await controller.invoke(hostDeviceId, {
-    channel: REMOTE_AGENT_CHANNEL,
-    args: [{ op: 'poll', runs: [{ runId: '00000000-0000-4000-8000-000000000012', cursor: 0 }], waitMs: 5000 }],
-  });
-  assert.equal(pollReply.ok, true, JSON.stringify(pollReply));
-  await controller.invoke(hostDeviceId, {
-    channel: REMOTE_AGENT_CHANNEL,
-    args: [{ op: 'close', runId: '00000000-0000-4000-8000-000000000012', mode: 'close', reason: 'controller-closed' }],
-  });
 });
 
 test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and desktop pause/resume', { timeout: TEST_TIMEOUT_MS }, async (t) => {

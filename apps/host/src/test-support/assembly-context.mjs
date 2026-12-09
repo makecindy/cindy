@@ -28,11 +28,26 @@ export function testAssemblyContext(sources = {}) {
       getStatus() { throw new Error('No Goal runtime configured for this test'); },
       set() { throw new Error('No Goal runtime configured for this test'); },
     },
+    waitForSessionError: () => { throw new Error('No session error store configured for this test'); },
     localDbAdmission: {
       readOwnerStamp: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
       isOwnerBoundaryPending: () => false,
       profileHoldGeneration: () => 0,
       assertWritable: () => { throw new Error('testAssemblyContext: localDbAdmission not configured'); },
+    },
+    companionProfile: {
+      readOwnerStamp: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
+      isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => 0,
+      assertWritable() { throw new Error('No companion write admission configured for this test'); },
+      async readEffectiveBotModelChain() { return []; },
+      async closeSession() {},
+      onChanged() {},
+      log: { warn() {} },
+    },
+    sessionReads: {
+      startupResumeSummary: async () => { throw new Error('No startup resume configured for this test'); },
+      resolveContextWindow: () => null,
     },
     github: {
       owner: () => ({ dataOwnerId: null, ownerGeneration: 0 }),

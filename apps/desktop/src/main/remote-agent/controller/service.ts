@@ -39,7 +39,7 @@ import { hasLinkedProviderShareGuest, noteLinkedProviderShareExecutor } from '..
 import { getRemoteLinkCloseEpoch, isPeerDeliveringBusinessTraffic, notePeerRestartAuthorized, onPeerRestartRecovered, onRemoteLinkClosed, wasPeerRecentlyRestarted } from '../../device-link/index.js';
 import { isTemporaryProviderMetadataFailure } from '../../device-link/providerMetadataContinuity.js';
 import { credentialGrantFor } from '../executor/credentialGrants';
-import type { ExecutorCaptureHooks } from '../executor/executor';
+import type { ExecutorCaptureHooks, ExecutorTaskMedia } from '../executor/executor';
 import type { PdfTextExtractor } from '../executor/files';
 import type { GuardedFetch } from '../executor/webFetch';
 import { RemoteConnectionPool } from './connectionPool';
@@ -88,7 +88,9 @@ export interface DeviceAgentServiceDeps {
   noteOpaqueTurnChange(input: { sessionId: string; provider: 'claude-code' | 'pi' | 'acp'; cwd: string }): void;
   mapEvent?: (kind: AgentKind) => ((event: AgentEvent) => AgentEvent) | undefined;
   extractPdfText?: PdfTextExtractor;
+  readTaskMedia?(sessionId: string, url: string, signal?: AbortSignal): Promise<ExecutorTaskMedia>;
   isGroupAssigned?(sessionId: string): boolean;
+  isPluginGroupAssigned?(sessionId: string, deviceId: string, providerId: string): Promise<boolean>;
   groupSwitch?: {
     takeForOpen(sessionId: string): string | undefined;
     release?(sessionId: string): void;
@@ -267,6 +269,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const sessionId = opts.sessionId;
     const shared = deps.isSharedProviderDevice?.(input.deviceId) === true || !!parseProviderShareAgentDeviceId(input.deviceId);
     const shareId = shared ? parseProviderShareAgentDeviceId(input.deviceId) : null;
+    const pluginGroupAssigned = pluginEngine && !!sessionId && !!opts.providerId
+      && !shared && !isScopedPeer(input.deviceId) && !opts[LOCAL_AGENT_CLIENT]
+      && await deps.isPluginGroupAssigned?.(sessionId, input.deviceId, opts.providerId) === true;
+    requireCurrent();
     const groupSwitch = (!pluginEngine || !!shareId) && sessionId && deps.groupSwitch ? deps.groupSwitch : null;
     const switchToken = groupSwitch && sessionId && !opts.resumeSessionId ? groupSwitch.takeForOpen(sessionId) : undefined;
     if (switchToken && sessionId) {
@@ -788,6 +794,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       pool: poolFor(target),
       rgPath: deps.rgPath(),
       codexPath: () => deps.codexPath?.(),
+      ...(pluginGroupAssigned && target === input.deviceId && !handoffPlacement ? { groupAssigned: true } : {}),
       ...(target !== input.deviceId
         || (!handoffPlacement && (opts[LOCAL_AGENT_CLIENT]?.groupAssigned
           || (!pluginEngine && sessionId && deps.isGroupAssigned?.(sessionId))))
@@ -894,6 +901,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       collectImports: (imports) => collectInstructionImports(imports, collect),
       isGitRepo,
       ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
+      ...(deps.readTaskMedia ? { readTaskMedia: deps.readTaskMedia } : {}),
       mapEvent: kind => {
         const map = (deps.mapEvent ?? remoteAgentEventMapper)(kind);
         if (kind !== 'codex' || !sessionId || !initialShareId || initialAccessEpoch === undefined) return map;

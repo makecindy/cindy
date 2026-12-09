@@ -1,3 +1,4 @@
+import { planMessageDelete } from '../worker/opHandlers/messageDeletePlan.js';
 import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
@@ -43,6 +44,7 @@ import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCor
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
 
 const WORKER_CODE = `
+const planMessageDelete = ${planMessageDelete.toString()};
 const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
 const startDbRequest = ${startDbRequest.toString()};
 const registerPluginPage = ${registerPluginPage.toString()};
@@ -580,6 +582,11 @@ function dispatchTransaction(readyDb, payload) {
       return messageRewindUserAfterClear(readyDb, request.args);
     case 'message.purgeRewoundSchedulerPrompts':
       return messagePurgeRewoundSchedulerPrompts(readyDb, request.args);
+    case 'message.deleteTarget': {
+      const req = asRecord(request.args, 'message.deleteTarget');
+      return planMessageDelete(readyDb, expectString(req.sessionId, 'sessionId'), expectString(req.clientId, 'clientId'),
+        tool => crypto.createHash('sha256').update(tool).digest('hex'), UI_ACTION_TRIGGER_PREFIX)?.target ?? null;
+    }
     case 'message.delete':
       return messageDelete(readyDb, request.args);
     case 'im.deleteBindings':
@@ -798,7 +805,7 @@ function sessionAgentSwitchFallback(readyDb, args) {
   const updatedAt = expectNumber(payload.updatedAt, 'updatedAt');
   return readyDb.transaction(() => {
     const sessionResult = readyDb.prepare(
-      'UPDATE sessions SET sdk_session_id = NULL, updated_at = ? WHERE id = ?',
+      'UPDATE sessions SET sdk_session_id = NULL, context_tokens = 0, updated_at = ? WHERE id = ?',
     ).run(updatedAt, sessionId);
     if (sessionResult.changes !== 1) {
       throw Object.assign(new Error('Session 不存在: ' + sessionId), { code: 'NOT_FOUND' });
@@ -1086,6 +1093,13 @@ function messageDelete(readyDb, args) {
       })();
 
   return readyDb.transaction(() => {
+    const scoped = payload.requestedClientId !== undefined;
+    const proof = scoped ? planMessageDelete(readyDb, sessionId, expectString(payload.requestedClientId, 'requestedClientId'),
+      tool => crypto.createHash('sha256').update(tool).digest('hex'), UI_ACTION_TRIGGER_PREFIX) : null;
+    if (scoped && (!proof || subagentTurnWindow || proof.target.deletedClientIds.length !== clientIds.length
+      || proof.target.deletedClientIds.some((id, index) => id !== clientIds[index]))) {
+      throw Object.assign(new Error('Deletion targets changed'), { code: 'PRECONDITION_FAILED' });
+    }
     const selectTarget = readyDb.prepare(
       "SELECT id, client_id AS clientId, tool_use_id AS toolUseId FROM messages WHERE session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL LIMIT 1",
     );
@@ -1133,6 +1147,7 @@ function messageDelete(readyDb, args) {
         targets.flatMap((target) => target.toolUseId ? [target.toolUseId] : []),
       );
       for (const toolUseId of parentToolUseIds) {
+        if (proof && !proof.allowedTools.has(toolUseId)) continue;
         const linkedRows = selectLinkedSubagents.all(sessionId, toolUseId);
         for (const row of linkedRows) subagentRunIds.add(row.id);
       }
@@ -1169,10 +1184,10 @@ function messageDelete(readyDb, args) {
     // 消息内容已物理清空，普通历史读取因 rewind_at 非空完全不可见。
     const deleteState = readyDb.prepare('DELETE FROM mcp_app_view_states WHERE message_id = ?');
     const scrubTarget = readyDb.prepare(
-      "UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = NULL, agent_kind = NULL, rewind_at = ? WHERE id = ? AND session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL",
+      "UPDATE messages SET role = 'message_tombstone', content = 'null', tool_use_id = NULL, agent_meta = ?, agent_kind = NULL, rewind_at = ? WHERE id = ? AND session_id = ? AND client_id = ? AND role IN ('user', 'assistant', 'tool_use', 'tool_result', 'ask_user', 'plan_review', 'thinking', 'error') AND rewind_at IS NULL",
     );
     for (const target of targets) {
-      const scrubbed = scrubTarget.run(updatedAt, target.id, sessionId, target.clientId);
+      const scrubbed = scrubTarget.run(proof?.evidence.get(target.id) ?? null, updatedAt, target.id, sessionId, target.clientId);
       deleteState.run(target.id);
       if (scrubbed.changes !== 1) {
         throw Object.assign(new Error('Message 删除竞态: ' + target.clientId), {
@@ -2264,7 +2279,7 @@ function forkSession(readyDb, args) {
     for (let i = 0; i < sourceMessages.length; i += 1) {
       const message = sourceMessages[i];
       const ids = newMessageIds[i];
-      insertMessage.run(ids.id, ids.clientId, expectString(newSession.id, 'newSession.id'), message.role, sanitizeForkedMessageContent(message, { detachAgentSwitchSessions, resetHandoffBoundaryClientId }), message.tool_use_id, remapForkedAgentMeta(message.agent_meta, uuidMap, legacyTranscriptParentUuids, toolParentUuids, nativeForkAnchorSessionMap), message.agent_kind, message.created_at - historyTimeOffset);
+      insertMessage.run(ids.id, ids.clientId, expectString(newSession.id, 'newSession.id'), message.role, sanitizeForkedMessageContent(message, { detachAgentSwitchSessions, resetHandoffBoundaryClientId }), message.tool_use_id, remapForkedAgentMeta(message.agent_meta, uuidMap, legacyTranscriptParentUuids, toolParentUuids, nativeForkAnchorSessionMap, message), message.agent_kind, message.created_at - historyTimeOffset);
     }
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
@@ -2445,10 +2460,27 @@ function remapNativeForkAnchorSession(raw, map) {
   return JSON.stringify({ ...parsed, nativeForkAnchor: { ...nativeForkAnchor, sdkSessionId: mapped } });
 }
 
-function remapForkedAgentMeta(raw, map, legacyTranscriptParentUuids = new Set(), toolParentUuids = new Set(), nativeForkAnchorSessionMap = new Map()) {
-  if (!raw || raw === 'null') return raw;
+function forkedOrcaReportId(message, parsedMeta) {
+  if (!message || message.role !== 'user') return null;
+  let body;
+  try { body = JSON.parse(message.content); } catch (_) { return null; }
+  if (!isRecord(body) || body.orcaSource !== 'worker' || typeof body.content !== 'string') return null;
+  const origin = parsedMeta && parsedMeta.origin;
+  if (isRecord(origin) && origin.kind !== 'orca') return null;
+  const existing = parsedMeta && typeof parsedMeta.orcaReportId === 'string' ? parsedMeta.orcaReportId.trim() : '';
+  if (existing) return existing;
+  const clientId = typeof message.client_id === 'string' ? message.client_id.trim() : '';
+  return clientId || null;
+}
+
+function remapForkedAgentMeta(raw, map, legacyTranscriptParentUuids = new Set(), toolParentUuids = new Set(), nativeForkAnchorSessionMap = new Map(), message = undefined) {
+  if (!raw || raw === 'null') {
+    const reportId = message ? forkedOrcaReportId(message, null) : null;
+    return reportId ? JSON.stringify({ orcaReportId: reportId }) : raw;
+  }
   let parsed;
   try { parsed = JSON.parse(raw); } catch (_) { return raw; }
+  if (!isRecord(parsed)) return raw;
   const next = { ...parsed };
   if (typeof next.uuid === 'string' && legacyTranscriptParentUuids.has(next.uuid) && typeof next.parentUuid === 'string' && !next.transcriptParentUuid) {
     next.transcriptParentUuid = next.parentUuid;
@@ -2482,6 +2514,8 @@ function remapForkedAgentMeta(raw, map, legacyTranscriptParentUuids = new Set(),
     const mapped = nativeForkAnchorSessionMap.get(nativeForkAnchor.sdkSessionId);
     if (mapped) next.nativeForkAnchor = { ...nativeForkAnchor, sdkSessionId: mapped };
   }
+  const reportId = message ? forkedOrcaReportId(message, next) : null;
+  if (reportId) next.orcaReportId = reportId;
   return JSON.stringify(next);
 }
 

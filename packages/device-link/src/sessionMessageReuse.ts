@@ -11,6 +11,31 @@ export const messageRecord = (
 ): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
 
+const EMPTY_PLAIN_TEXT_USER_ARRAY_KEYS = new Set([
+  "images",
+  "files",
+  "slashCommandRanges",
+  "pastedTextRanges",
+  "sessionReferences",
+  "agentReferences",
+]);
+
+function isPlainTextUserContentRecord(content: Record<string, unknown>): boolean {
+  if (
+    typeof content.text !== "string" ||
+    content.text.length > MAX_LIST_MESSAGE_CHARS
+  ) {
+    return false;
+  }
+  return Object.entries(content).every(([key, value]) => {
+    if (key === "text") return true;
+    if (EMPTY_PLAIN_TEXT_USER_ARRAY_KEYS.has(key))
+      return Array.isArray(value) && value.length === 0;
+    if (key === "quotesEncoded") return value === false;
+    return false;
+  });
+}
+
 export function isReusableMessage(
   row: unknown,
 ): row is Record<string, unknown> & { id: string } {
@@ -22,9 +47,7 @@ export function isReusableMessage(
     (typeof row.content === "string"
       ? row.content.length <= MAX_LIST_MESSAGE_CHARS
       : messageRecord(row.content) &&
-        typeof row.content.text === "string" &&
-        row.content.text.length <= MAX_LIST_MESSAGE_CHARS &&
-        Object.keys(row.content).every((key) => key === "text"))
+        isPlainTextUserContentRecord(row.content))
   );
 }
 

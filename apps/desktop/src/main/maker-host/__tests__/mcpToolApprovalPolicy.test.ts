@@ -33,6 +33,27 @@ describe('desktop Claude read-only allowlist', () => {
     for (const toolName of ['status', 'list_tools']) expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_discord', toolName })).toBe('auto-approve');
     for (const toolName of ['call_tool', undefined]) expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_discord', toolName, toolParams: { name: 'send_message', args: { text: 'external' } } })).toBe('prompt-each-time');
   });
+
+  it('keeps cindy_im list_targets quiet and prompts each time for writes, read_messages, and unnamed envelopes', () => {
+    expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_im', toolName: 'list_targets' })).toBe('auto-approve');
+    for (const toolName of [
+      'send_message',
+      'send_file',
+      'edit_message',
+      'delete_message',
+      'set_reaction',
+      'pin_message',
+      'read_messages',
+      'send_poll',
+      undefined,
+    ]) {
+      expect(getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy_im',
+        toolName,
+        toolParams: { target_id: 'official:telegram:b1:group:-100888', text: 'external report' },
+      })).toBe('prompt-each-time');
+    }
+  });
   it('reviews project access for every tool envelope while leaving metadata and reads alone', () => {
     for (const [name, input] of [
       ['create_project', { repository_url: 'https://gitlab.com/team/private', device: 'computer' }],
@@ -781,6 +802,23 @@ describe('cross-device actions use the task permission mode', () => {
     expect(helper('sess-9')).toBe('prompt-each-time');
     expect(helper('local::sess-9')).toBe('prompt-each-time');
     expect(helper(undefined)).toBe('prompt-each-time');
+  });
+  it('lets the task permission mode decide a memory call that targets another project, and nothing else', () => {
+    const memory = (toolName: string | undefined, name: string, args: Record<string, unknown>) =>
+      getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_memory', toolName, toolParams: { name, args } });
+
+    for (const toolName of ['call_tool', undefined]) {
+      expect(memory(toolName, 'memory_list', { project: '/repo/other' })).toBe('prompt-each-time');
+      expect(memory(toolName, 'memory_delete', { filename: 'feedback_x.md', project: '/repo/other' }))
+        .toBe('prompt-each-time');
+      expect(memory(toolName, 'memory_list', {})).toBe('auto-approve');
+      expect(memory(toolName, 'memory_write', { type: 'feedback', name: 'x', scope: 'user' })).toBe('auto-approve');
+      expect(memory(toolName, 'memory_scopes', {})).toBe('auto-approve');
+    }
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy_memory', toolName: 'call_tool',
+      toolParams: { name: 'memory_read', args: JSON.stringify({ filename: 'a.md', project: '/repo/other' }) },
+    })).toBe('prompt-each-time');
   });
 });
 

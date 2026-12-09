@@ -243,7 +243,10 @@
     "liveActivityHint": "진행 중인 작업을 잠금 화면과 Dynamic Island에 표시합니다. 알림과는 별도로 설정되며 서로 영향을 주지 않습니다.",
     "liveActivitySystemOff": "iOS 설정에서 {{appName}}의 실시간 현황이 꺼져 있습니다. 표시하려면 설정에서 켜 주세요.",
     "liveActivityOpenSystem": "설정 열기",
-    "liveActivitySaveFailed": "이번 사용 중에는 적용되었지만 저장하지 못했습니다."
+    "liveActivitySaveFailed": "이번 사용 중에는 적용되었지만 저장하지 못했습니다.",
+    "liveUpdates": "실시간 업데이트",
+    "liveUpdatesHint": "진행 중인 작업을 잠금 화면과 상태 표시줄에 표시합니다. 알림과는 별도로 설정되며 서로 영향을 주지 않습니다.",
+    "liveUpdatesSystemOff": "Android 설정에서 {{appName}}의 실시간 업데이트가 꺼져 있습니다. 표시하려면 설정에서 켜 주세요."
   },
   "about": {
     "sectionTitle": "이 휴대폰 정보",
@@ -690,5 +693,10 @@
   },
   "sharing": {
     "title": "공유 및 기프트 카드"
+  },
+  "community": {
+    "sectionTitle": "커뮤니티",
+    "officialGroupLabel": "Cindy 공식 커뮤니티",
+    "officialGroupHint": "Cindy 공식 그룹 채팅에 참여해 팀 및 다른 사용자와 피드백과 활용 팁을 나눠보세요."
   }
 }

@@ -1,0 +1,22 @@
+{
+  "ghosts:activate-browser": "f8be79cd6846c1c3",
+  "ghosts:card:report-height": "b66329a720923625",
+  "ghosts:clear-unread": "5fcd99158eddcf86",
+  "ghosts:control-points:candidates": "42f301988bcd279f",
+  "ghosts:control-points:get": "cf63b2348a8527fb",
+  "ghosts:errand-prefs:set": "d31908fa9598b255",
+  "ghosts:event-sources": "ea1e6eef1df4e9bd",
+  "ghosts:file-opener:get": "d4ba502eb99e4828",
+  "ghosts:file-opener:set": "cc41f8408e6f9692",
+  "ghosts:mark-used": "9df5cc15776fae48",
+  "ghosts:models:list": "11da63386aff74db",
+  "ghosts:readme": "b7b4f5d705569c2c",
+  "ghosts:reload": "fa63b046f174a013",
+  "ghosts:session-focused": "89e6237be35236bd",
+  "ghosts:setup-status": "a274cdb645d141e2",
+  "ghosts:ui-prompts": "252a06943c4b29dd",
+  "ghosts:usage-history": "0b377213f3dbbd1c",
+  "ghosts:usage-history-summary": "330dd0a136040520",
+  "ghosts:workdir-prefs": "b9a68e9663448506",
+  "ghosts:workdir-prefs:set": "42af434bb75b89b0"
+}

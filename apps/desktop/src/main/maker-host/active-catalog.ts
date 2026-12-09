@@ -1981,6 +1981,10 @@ export function setCustomProviderConfigs(configs: CustomProviderConfig[]): void 
   markChanged();
 }
 
+export function getActiveCustomProviderConfigs(): readonly CustomProviderConfig[] | null {
+  return customConfigs;
+}
+
 export function hasCodexApiModelCapabilities(): boolean {
   return codexApiModels !== null;
 }

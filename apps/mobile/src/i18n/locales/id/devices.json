@@ -140,7 +140,7 @@
       "confirm": {
         "title": "Perbarui Cindy di “{{name}}”?",
         "description": "Cindy akan diperbarui dari {{from}} ke {{to}} dan dimulai ulang di perangkat tersebut. Koneksi jarak jauh akan terputus sebentar.",
-        "busyWarning": "Tugas yang sedang berjalan atau pekerjaan latar belakang di perangkat tersebut akan terhenti saat perangkat dimulai ulang.",
+        "busyWarning": "Ada tugas atau pekerjaan latar belakang yang sedang berjalan di perangkat tersebut. Tugas percakapan yang memenuhi syarat akan berlanjut otomatis setelah mulai ulang, sedangkan perintah latar belakang dan pembuatan yang sedang berlangsung akan dihentikan.",
         "linuxPermissionHint": "Instalasi Linux yang dikelola mungkin meminta kata sandi sistem di komputer tujuan.",
         "windowsPermissionHint": "Instalasi di folder yang dilindungi mungkin meminta izin sistem di komputer tujuan.",
         "action": "Perbarui sekarang"

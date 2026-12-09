@@ -58,18 +58,18 @@ describe('resolveMemoryScopeKey — SSH 与空输入旁路', () => {
     expect(await resolveMemoryScopeKey('')).toBe('');
   });
 
-  it('已是 bot: / ssh: 复合键时原样透传且不 spawn git', async () => {
-    let probeCalls = 0;
-    const probe: GitProbe = async () => {
-      probeCalls += 1;
-      throw new Error('should not be called');
-    };
-    await expect(resolveMemoryScopeKey('bot:cindy', null, { execGit: probe })).resolves.toBe('bot:cindy');
-    await expect(
-      resolveMemoryScopeKey('ssh:my-host:%2Fhome%2Fme', null, { execGit: probe }),
-    ).resolves.toBe('ssh:my-host:%2Fhome%2Fme');
-    expect(probeCalls).toBe(0);
-  });
+  it.each(['bot:cindy', 'ssh:my-host:%2Fhome%2Fme', 'user:account'])(
+    '已是复合键 %s 时原样透传且不 spawn git',
+    async (key) => {
+      let probeCalls = 0;
+      const probe: GitProbe = async () => {
+        probeCalls += 1;
+        throw new Error('should not be called');
+      };
+      await expect(resolveMemoryScopeKey(key, null, { execGit: probe })).resolves.toBe(key);
+      expect(probeCalls).toBe(0);
+    },
+  );
 });
 
 const probeFor =
@@ -95,57 +95,49 @@ describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
       throw makeErr();
     };
 
-  it('git 不存在 (ENOENT) → 原样返回', async () => {
-    const probe = failingProbe(() => Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' }));
-    expect(await resolveMemoryScopeKey('/fake/no-git', null, { execGit: probe })).toBe('/fake/no-git');
+  const probeFor =
+    (
+      toplevel: string,
+      gitDir: string,
+      commonDir: string,
+      mainRoot?: string,
+      superproject = '',
+    ): GitProbe =>
+    async (args) => {
+      if (args.includes('worktree')) {
+        if (mainRoot === undefined) throw new Error('worktree list should not be spawned');
+        return `worktree ${mainRoot}\n`;
+      }
+      return `${toplevel}\n${gitDir}\n${commonDir}\n${superproject}\n`;
+    };
+
+  it.each([
+    ['git 不存在 (ENOENT)', () => Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' })],
+    ['非 git 目录 (exit 128)', () => Object.assign(new Error('not a git repository'), { code: 128 })],
+    ['探测超时', () => Object.assign(new Error('timed out'), { killed: true })],
+  ] as const)('%s → 返回本地目录', async (_label, makeErr) => {
+    const cwd = path.resolve('/fake/dir/sub');
+    expect(await resolveMemoryScopeKey(cwd, null, { execGit: failingProbe(makeErr) })).toBe(cwd);
   });
 
-  it('非 git 目录 (exit 128) → 原样返回', async () => {
-    const probe = failingProbe(() => Object.assign(new Error('not a git repository'), { code: 128 }));
-    expect(await resolveMemoryScopeKey('/fake/not-repo', null, { execGit: probe })).toBe(
-      '/fake/not-repo',
-    );
+  it.each([
+    ['普通 clone 的根', '/fake/checkout/.git', '/fake/checkout', path.resolve('/fake/checkout')],
+    ['普通 clone 的子目录', '/fake/checkout/.git', '/fake/checkout/apps/a', path.resolve('/fake/checkout')],
+    ['separate-git-dir checkout 的子目录', '/some/storage/.git', '/fake/checkout/apps/a', path.resolve('/fake/checkout')],
+  ])('%s → 仓库根 (toplevel)', async (_label, gitDir, cwd, expected) => {
+    const probe = probeFor('/fake/checkout', gitDir, gitDir);
+    expect(await resolveMemoryScopeKey(cwd, null, { execGit: probe })).toBe(expected);
   });
 
-  it('探测超时 → 原样返回', async () => {
-    const probe = failingProbe(() => Object.assign(new Error('timed out'), { killed: true }));
-    expect(await resolveMemoryScopeKey('/fake/timeout', null, { execGit: probe })).toBe(
-      '/fake/timeout',
-    );
+  it.each([
+    ['主仓内 submodule', '/main/mod', '/main/.git/modules/mod', '/main', path.resolve('/main')],
+    ['linked worktree 内 submodule', '/wt/mod', '/main/.git/worktrees/wt/modules/mod', '/wt', path.resolve('/main')],
+  ])('%s → 外层项目的主工作树根', async (_label, cwd, gitDir, superproject, expected) => {
+    const probe = probeFor(cwd, gitDir, gitDir, '/main', superproject);
+    expect(await resolveMemoryScopeKey(cwd, null, { execGit: probe })).toBe(expected);
   });
 
-  it('separate-git-dir checkout (gitdir == common-dir 且 basename 为 .git) → 原样返回', async () => {
-    const probe = probeFor('/fake/checkout', '/some/storage/.git', '/some/storage/.git');
-    expect(await resolveMemoryScopeKey('/fake/checkout', null, { execGit: probe })).toBe(
-      '/fake/checkout',
-    );
-  });
-
-  it('主仓内 submodule (gitdir == common-dir + superproject == 主仓根) → 原样返回', async () => {
-    const probe = probeFor(
-      '/main/mod',
-      '/main/.git/modules/mod',
-      '/main/.git/modules/mod',
-      '/main',
-      '/main',
-    );
-    expect(await resolveMemoryScopeKey('/main/mod', null, { execGit: probe })).toBe('/main/mod');
-  });
-
-  it('linked worktree 内 submodule → 主仓 submodule 路径 (Codex #2399 P1)', async () => {
-    const probe = probeFor(
-      '/wt/mod',
-      '/main/.git/worktrees/wt/modules/mod',
-      '/main/.git/worktrees/wt/modules/mod',
-      '/main',
-      '/wt',
-    );
-    expect(await resolveMemoryScopeKey('/wt/mod', null, { execGit: probe })).toBe(
-      path.join(path.resolve('/main'), 'mod'),
-    );
-  });
-
-  it('linked worktree 内二级 submodule 沿 superproject 链归一到主仓 (Codex #2399 P1)', async () => {
+  it('linked worktree 内二级 submodule 沿 superproject 链归到最外层项目的主工作树根 (Codex #2399 P1)', async () => {
     const abs = (p: string) => path.resolve(p);
     const inner = abs('/wt/mod/inner');
     const parentMod = abs('/wt/mod');
@@ -172,31 +164,34 @@ describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
       },
     };
     const probe: GitProbe = async (args, cwd) => {
-      if (args.includes('worktree')) return `worktree ${main}\n`;
+      if (args.includes('worktree')) {
+        if (path.normalize(cwd) !== wt) throw new Error(`worktree list asked at ${cwd}`);
+        return `worktree ${main}\n`;
+      }
       const rec = byCwd[path.normalize(cwd)] ?? byCwd[cwd];
       if (!rec) throw new Error(`unexpected cwd ${cwd}`);
       return `${rec.toplevel}\n${rec.gitDir}\n${rec.commonDir}\n${rec.superproject}\n`;
     };
-    expect(await resolveMemoryScopeKey(inner, null, { execGit: probe })).toBe(
-      path.join(main, 'mod', 'inner'),
+    expect(await resolveMemoryScopeKey(inner, null, { execGit: probe })).toBe(main);
+  });
+
+  it.each([
+    ['bare repo 的 linked worktree', '/fake/repo.git/worktrees/x', '/fake/repo.git', undefined],
+    ['worktree list 取不到主工作树', '/main/.git/worktrees/w', '/main/.git', ''],
+  ])('%s → 该 worktree 自己的根', async (_label, gitDir, commonDir, worktreeList) => {
+    const probe: GitProbe = async (args) => {
+      if (args.includes('worktree')) {
+        if (worktreeList === undefined) throw new Error('worktree list should not be spawned');
+        return `${worktreeList}\n`;
+      }
+      return `/fake/wt\n${gitDir}\n${commonDir}\n`;
+    };
+    expect(await resolveMemoryScopeKey('/fake/wt/apps/a', null, { execGit: probe })).toBe(
+      path.resolve('/fake/wt'),
     );
   });
 
-  it('common-dir 非 <root>/.git 形态 (bare/非常规布局) → 原样返回', async () => {
-    const probe = probeFor('/fake/bare-wt', '/fake/repo.git/worktrees/x', '/fake/repo.git');
-    expect(await resolveMemoryScopeKey('/fake/bare-wt', null, { execGit: probe })).toBe(
-      '/fake/bare-wt',
-    );
-  });
-
-  it('cwd 不在 toplevel 下 (relative 逃逸) → 原样返回', async () => {
-    const probe = probeFor('/totally/other', '/main/.git/worktrees/w', '/main/.git', '/main');
-    expect(await resolveMemoryScopeKey('/fake/escape', null, { execGit: probe })).toBe(
-      '/fake/escape',
-    );
-  });
-
-  it('主仓本身是 separate-git-dir 布局: linked worktree 映射到真实主 checkout', async () => {
+  it('主仓本身是 separate-git-dir 布局: linked worktree 归到真实主 checkout 的根', async () => {
     const probe = probeFor(
       '/fake/wt',
       '/storage/.git/worktrees/w',
@@ -204,16 +199,36 @@ describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
       '/real/checkout',
     );
     expect(await resolveMemoryScopeKey('/fake/wt/apps/a', null, { execGit: probe })).toBe(
-      path.join(path.resolve('/real/checkout'), 'apps', 'a'),
+      path.resolve('/real/checkout'),
     );
   });
 
-  it('worktree list 取不到主仓根 → 原样返回', async () => {
-    const probe: GitProbe = async (args) => {
-      if (args.includes('worktree')) return '\n';
-      return '/fake/wt\n/main/.git/worktrees/w\n/main/.git\n';
-    };
-    expect(await resolveMemoryScopeKey('/fake/wt', null, { execGit: probe })).toBe('/fake/wt');
+  it(
+    '经符号链接进入仓库: 仓库根沿用调用方的路径写法',
+    async () => {
+      const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'scope-resolver-link-')));
+      try {
+        const physicalRepo = path.join(tmp, 'physical', 'repo');
+        await fs.mkdir(path.join(physicalRepo, 'apps', 'a'), { recursive: true });
+        await fs.symlink(path.join(tmp, 'physical'), path.join(tmp, 'link'), 'junction');
+        const gitDir = path.join(physicalRepo, '.git');
+        const probe = probeFor(physicalRepo, gitDir, gitDir);
+        expect(
+          await resolveMemoryScopeKey(path.join(tmp, 'link', 'repo', 'apps', 'a'), null, {
+            execGit: probe,
+          }),
+        ).toBe(path.join(tmp, 'link', 'repo'));
+      } finally {
+        await fs.rm(tmp, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('cwd 与 git 报的仓库根对不上 (物理路径也对不上) → 用 git 报的仓库根', async () => {
+    const probe = probeFor('/totally/other', '/totally/other/.git', '/totally/other/.git');
+    expect(await resolveMemoryScopeKey('/fake/escape', null, { execGit: probe })).toBe(
+      path.resolve('/totally/other'),
+    );
   });
 
   it('同 cwd 重复解析只 spawn 一轮 git (正结果缓存)', async () => {
@@ -235,7 +250,7 @@ describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
     const second = await resolveMemoryScopeKey(abs('/repo/.cindy-worktrees/feat/apps/a'), null, {
       execGit: probe,
     });
-    expect(first).toBe(path.join(abs('/repo'), 'apps', 'a'));
+    expect(first).toBe(path.normalize(abs('/repo')));
     expect(second).toBe(first);
     expect(calls).toBe(2);
   });
@@ -269,6 +284,12 @@ describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
     expect(calls).toBe(4);
   });
 
+  it.skipIf(process.platform !== 'win32')('Windows 仓库根与子目录使用同一种路径分隔符', async () => {
+    const probe = probeFor('C:/repo', 'C:/repo/.git', 'C:/repo/.git');
+    expect(await resolveMemoryScopeKey('C:/repo', null, { execGit: probe })).toBe('C:\\repo');
+    expect(await resolveMemoryScopeKey('C:\\repo\\sub', null, { execGit: probe })).toBe('C:\\repo');
+  });
+
   it.skipIf(process.platform !== 'win32')(
     'Windows 风格路径: git 正斜杠输出 + 反斜杠 cwd 混合归一化',
     async () => {
@@ -281,7 +302,7 @@ describe('resolveMemoryScopeKey — fake probe 回落与缓存', () => {
       const key = await resolveMemoryScopeKey('C:\\repo\\.cindy-worktrees\\feat\\apps\\a', null, {
         execGit: probe,
       });
-      expect(key).toBe('C:\\repo\\apps\\a');
+      expect(key).toBe('C:\\repo');
     },
   );
 });
@@ -412,7 +433,40 @@ describe.skipIf(!gitAvailable())('resolveMemoryScopeKey — 真实 Git smoke', (
     }
   });
 
-  it('linked worktree 子目录 cwd → 主仓根 + 相对子路径', async () => {
-    expect(await resolveMemoryScopeKey(sub)).toBe(path.join(repoRoot, 'apps', 'a'));
+  it('linked worktree 子目录 cwd → 主工作树根', async () => {
+    expect(await resolveMemoryScopeKey(sub)).toBe(repoRoot);
+  });
+
+  it('仓库根带结尾分隔符 → 与从子目录解析出的是同一把钥匙', async () => {
+    expect(await resolveMemoryScopeKey(`${repoRoot}${path.sep}`)).toBe(repoRoot);
+  });
+
+  it('仓库根后面跟着大量连续分隔符: 去干净, 仍是同一把钥匙', async () => {
+    expect(await resolveMemoryScopeKey(`${repoRoot}${path.sep.repeat(20_000)}`)).toBe(repoRoot);
+  });
+
+  it.each([false, true])('Windows 本地路径归一化覆盖 Git 探测失败和无仓库目录（%s）', async (withFailingProbe) => {
+    const plainDir = await fs.mkdtemp(path.join(os.tmpdir(), 'scope-win-alias-'));
+    const location = withFailingProbe ? sub : plainDir;
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      const alias = [location, 'child', '..', '.', ''].join(path.sep);
+      const options = withFailingProbe ? {
+        execGit: async () => { throw new Error('Git unavailable'); },
+      } : undefined;
+      expect(await resolveMemoryScopeKey(alias, null, options)).toBe(location);
+      expect(await resolveMemoryScopeKey(location, null, options)).toBe(location);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      await fs.rm(plainDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Git 探测失败时保留工作目录作用域', async () => {
+    const probe: GitProbe = async () => { throw new Error('git probe timed out'); };
+    const options = { execGit: probe };
+    expect(await resolveMemoryScopeKey(sub, null, options)).toBe(sub);
+    expect(await resolveMemoryScopeKey(sub, null, options)).toBe(sub);
   });
 });

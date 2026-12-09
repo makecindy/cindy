@@ -25,6 +25,7 @@ import {
   type HostWakeRoute,
 } from '../../maker-ipc/channelTurnSignal';
 import { bindRuntimeRecoveryNotice } from '../../im/shared/runtimeRecoveryNotice';
+import { imText } from '../../im/shared/imText';
 import { setMainLocale } from '../../i18n.desktop';
 
 import {
@@ -221,12 +222,12 @@ function makeDispatcher(overrides?: {
   config?: HookConnectionConfig | null;
   prepareWorktree?: HookDispatcherDeps['prepareWorktree'];
   prepareWorktreeTimeoutMs?: HookDispatcherDeps['prepareWorktreeTimeoutMs'];
+  prepareWorktreeAckWaitMs?: HookDispatcherDeps['prepareWorktreeAckWaitMs'];
   buildContextPrefix?: HookDispatcherDeps['buildContextPrefix'];
   collectGroupHistoryImages?: HookDispatcherDeps['collectGroupHistoryImages'];
   dialogue?: HookDispatcherDeps['dialogue'];
   abortSession?: HookDispatcherDeps['abortSession'];
   archiveSessionRow?: HookDispatcherDeps['archiveSessionRow'];
-  restoreArchivedSession?: HookDispatcherDeps['restoreArchivedSession'];
   subscribeUiContinuation?: HookDispatcherDeps['subscribeUiContinuation'];
   subscribeUiSessionIntervention?: HookDispatcherDeps['subscribeUiSessionIntervention'];
   subscribeUiTurnDispatching?: HookDispatcherDeps['subscribeUiTurnDispatching'];
@@ -250,12 +251,12 @@ function makeDispatcher(overrides?: {
     runner,
     prepareWorktree: overrides?.prepareWorktree,
     prepareWorktreeTimeoutMs: overrides?.prepareWorktreeTimeoutMs,
+    prepareWorktreeAckWaitMs: overrides?.prepareWorktreeAckWaitMs,
     buildContextPrefix: overrides?.buildContextPrefix,
     collectGroupHistoryImages: overrides?.collectGroupHistoryImages,
     dialogue: overrides?.dialogue,
     abortSession: overrides?.abortSession,
     archiveSessionRow: overrides?.archiveSessionRow,
-    restoreArchivedSession: overrides?.restoreArchivedSession,
     subscribeUiContinuation: overrides?.subscribeUiContinuation,
     subscribeUiSessionIntervention: overrides?.subscribeUiSessionIntervention,
     subscribeUiTurnDispatching: overrides?.subscribeUiTurnDispatching,
@@ -1716,38 +1717,34 @@ describe('dispatcher 核心语义', () => {
     fr2.finish();
   });
 
-  it.each([null, 'previous'])('Done 后同一绑定接回原任务（指定任务 %s）', async (sessionId) => {
+  it.each([null, 'previous'])('归档后同一绑定新建任务而非复活原任务（指定任务 %s）', async (sessionId) => {
     const bindings = memoryBindings();
     const message = telegramDispatch({ sessionId });
     bindings.set('conn-1', message.externalKey, 'previous');
-    const previous = { workingDir: WS_DIR, usable: false, resumableArchive: true };
+    const previous = { workingDir: WS_DIR, usable: false };
     const fr = fakeRunner({ sessions: { previous } });
-    const { d } = makeDispatcher({
-      runner: fr.runner, bindings,
-      restoreArchivedSession: async () => { previous.usable = true; },
-    });
+    const { d } = makeDispatcher({ runner: fr.runner, bindings });
     const c = collector();
     d.handleDispatch('conn-1', message, c.send);
     await tick();
-    expect(c.last('task.ack')!.payload.sessionId).toBe('previous');
-    expect(fr.calls[0]).toMatchObject({ sessionId: 'previous', isNew: false });
+    expect(c.last('task.ack')!.payload.sessionId).not.toBe('previous');
+    expect(fr.calls[0]).toMatchObject({ isNew: true });
     fr.finish();
     await tick();
   });
 
   it.each([
-    { sessionId: 'takeover', resumableArchive: false },
-    { sessionId: null, resumableArchive: true },
-  ])('等待会话检查时取消，不接管或恢复任务（指定任务 $sessionId）', async ({ sessionId, resumableArchive }) => {
+    { sessionId: 'takeover', usable: true },
+    { sessionId: null, usable: false },
+  ])('等待会话检查时取消，不接管也不新建任务（指定任务 $sessionId）', async ({ sessionId, usable }) => {
     const message = telegramDispatch({ sessionId });
     const bindings = memoryBindings();
     bindings.set('conn-1', message.externalKey, 'previous');
     const fr = fakeRunner();
-    const info = { workingDir: WS_DIR, usable: !resumableArchive, resumableArchive };
+    const info = { workingDir: WS_DIR, usable };
     let finishInspect!: (value: typeof info) => void;
     const inspect = vi.fn(() => new Promise<typeof info>((resolve) => { finishInspect = resolve; }));
-    const restoreArchivedSession = vi.fn(async () => { info.usable = true; });
-    const { d } = makeDispatcher({ runner: { ...fr.runner, inspect }, bindings, restoreArchivedSession });
+    const { d } = makeDispatcher({ runner: { ...fr.runner, inspect }, bindings });
     const c = collector();
 
     d.handleDispatch('conn-1', message, c.send);
@@ -1758,7 +1755,6 @@ describe('dispatcher 核心语义', () => {
     await tick();
 
     expect(bindings.get('conn-1', message.externalKey)).toBe('previous');
-    expect(restoreArchivedSession).not.toHaveBeenCalled();
     expect(fr.calls).toHaveLength(0);
     expect(c.ofType('task.ack')).toEqual([]);
     d.dispose();
@@ -1767,49 +1763,16 @@ describe('dispatcher 核心语义', () => {
   it.each([
     { sessionId: 'other-task', workingDir: WS_DIR },
     { sessionId: null, workingDir: path.resolve('/outside-the-project') },
-  ])('未绑定或已移出项目的归档任务保持归档 ($sessionId)', async ({ sessionId, workingDir }) => {
+  ])('未绑定或已移出项目的归档任务同样创建新任务 ($sessionId)', async ({ sessionId, workingDir }) => {
     const bindings = memoryBindings();
     const message = telegramDispatch({ sessionId });
     bindings.set('conn-1', message.externalKey, 'previous');
-    const archived = { workingDir, usable: false, resumableArchive: true };
+    const archived = { workingDir, usable: false };
     const fr = fakeRunner({ sessions: { previous: archived, 'other-task': archived } });
-    const restoreArchivedSession = vi.fn(async () => { archived.usable = true; });
-    const { d } = makeDispatcher({ runner: fr.runner, bindings, restoreArchivedSession });
+    const { d } = makeDispatcher({ runner: fr.runner, bindings });
     const c = collector();
     d.handleDispatch('conn-1', message, c.send);
     await tick();
-    expect(restoreArchivedSession).not.toHaveBeenCalled();
-    expect(fr.calls[0]).toMatchObject({ isNew: true });
-    fr.finish();
-    await tick();
-  });
-
-  it('Done 回收与新消息同时到达时，在恢复锁内重新检查目录', async () => {
-    setSessionRouteLockImplementation(withSendToSessionLock);
-    const bindings = memoryBindings();
-    const message = telegramDispatch();
-    bindings.set('conn-1', message.externalKey, 'archiving');
-    const previous = { workingDir: WS_DIR, usable: false, resumableArchive: true };
-    const fr = fakeRunner({ sessions: { archiving: previous } });
-    const restoreArchivedSession = vi.fn(async () => { previous.usable = true; });
-    const { d } = makeDispatcher({ runner: fr.runner, bindings, restoreArchivedSession });
-    const c = collector();
-    let finishCleanup!: () => void;
-    let cleanupStarted!: () => void;
-    const started = new Promise<void>((resolve) => { cleanupStarted = resolve; });
-    const cleanup = withSessionRouteLock('archiving', async () => {
-      cleanupStarted();
-      await new Promise<void>((resolve) => { finishCleanup = resolve; });
-      previous.resumableArchive = false;
-    });
-    await started;
-    d.handleDispatch('conn-1', message, c.send);
-    await tick();
-    finishCleanup();
-    await cleanup;
-    await tick(30);
-    expect(restoreArchivedSession).not.toHaveBeenCalled();
-    expect(c.last('task.ack')!.payload.sessionId).not.toBe('archiving');
     expect(fr.calls[0]).toMatchObject({ isNew: true });
     fr.finish();
     await tick();
@@ -4263,6 +4226,335 @@ describe('worktree 并发隔离(prepareWorktree)', () => {
     expect(seenSignal?.aborted).toBe(true);
     expect(c.ofType('task.ack')).toEqual([]);
     expect(fr.calls).toHaveLength(0);
+  });
+
+  it('慢速 worktree 超过 ack 等待窗口时先回 accepted 并持续上报进度，就绪后以同一 sessionId 启动', async () => {
+    vi.useFakeTimers();
+    try {
+      const fr = fakeRunner();
+      let resolvePrepare!: (res: PrepareWorktreeResult) => void;
+      let capturedSessionId: string | undefined;
+      let emitProgress: ((progress: { phase: 'cloning' | 'checkout' | 'refreshing'; percent?: number }) => void) | undefined;
+      const { d, bindings } = makeDispatcher({
+        runner: fr.runner,
+        prepareWorktreeAckWaitMs: 20,
+        prepareWorktree: async (_dir, options) => {
+          capturedSessionId = options?.sessionId;
+          emitProgress = options?.onProgress;
+          return new Promise<PrepareWorktreeResult>((resolve) => {
+            resolvePrepare = resolve;
+          });
+        },
+      });
+      const c = collector();
+
+      d.handleDispatch(
+        'conn-1',
+        dispatch({ requestId: 'r-slow', externalKey: 'feishu:topic:slow-1', source: { im: 'feishu' } }),
+        c.send,
+      );
+      await vi.advanceTimersByTimeAsync(25);
+
+      expect(capturedSessionId).toEqual(expect.any(String));
+      expect(c.last('task.ack')?.payload).toMatchObject({
+        requestId: 'r-slow',
+        result: 'accepted',
+        sessionId: capturedSessionId,
+      });
+      expect(bindings.get('conn-1', 'feishu:topic:slow-1')).toBe(capturedSessionId);
+      expect(fr.calls).toHaveLength(0);
+      expect(c.ofType('turn.progress').map((frame) => frame.payload.text)).toEqual([
+        imText('imBot.text.hook.dispatch.preparingWorktree'),
+      ]);
+
+      await vi.advanceTimersByTimeAsync(4_100);
+      emitProgress?.({ phase: 'cloning', percent: 42 });
+      expect(c.ofType('turn.progress').map((frame) => frame.payload.text)).toEqual([
+        imText('imBot.text.hook.dispatch.preparingWorktree'),
+        imText('imBot.text.hook.dispatch.preparingWorktreeProgress', { percent: 42 }),
+      ]);
+
+      const wt = path.join(WS_DIR, '.cindy-worktrees', 'slow-wt');
+      resolvePrepare({
+        ok: true,
+        sessionId: capturedSessionId!,
+        path: wt,
+        cleanup: async () => {},
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(fr.calls).toHaveLength(1);
+      expect(fr.calls[0]).toMatchObject({
+        isNew: true,
+        sessionId: capturedSessionId,
+        workingDir: wt,
+      });
+      fr.finish();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('worktree 持续上报进度时续期卡死超时；无进度卡死后仍超时回退共享目录', async () => {
+    vi.useFakeTimers();
+    try {
+      const fr = fakeRunner();
+      let resolveFirst!: (res: PrepareWorktreeResult) => void;
+      let firstSessionId: string | undefined;
+      let firstSignal: AbortSignal | undefined;
+      let firstProgress: ((progress: { phase: 'cloning' | 'checkout' | 'refreshing'; percent?: number }) => void) | undefined;
+      let secondSignal: AbortSignal | undefined;
+      let calls = 0;
+      const { d } = makeDispatcher({
+        runner: fr.runner,
+        prepareWorktreeAckWaitMs: 10,
+        prepareWorktreeTimeoutMs: 50,
+        prepareWorktree: async (_dir, options) => {
+          calls += 1;
+          if (calls === 1) {
+            firstSessionId = options?.sessionId;
+            firstSignal = options?.signal;
+            firstProgress = options?.onProgress;
+            return new Promise<PrepareWorktreeResult>((resolve) => {
+              resolveFirst = resolve;
+            });
+          }
+          secondSignal = options?.signal;
+          return new Promise<PrepareWorktreeResult>(() => {});
+        },
+      });
+      const c = collector();
+
+      d.handleDispatch('conn-1', dispatch({ requestId: 'r-alive', externalKey: 'feishu:topic:alive' }), c.send);
+      await vi.advanceTimersByTimeAsync(30);
+      firstProgress?.({ phase: 'cloning', percent: 20 });
+      await vi.advanceTimersByTimeAsync(30);
+      firstProgress?.({ phase: 'cloning', percent: 55 });
+      await vi.advanceTimersByTimeAsync(30);
+      firstProgress?.({ phase: 'cloning', percent: 85 });
+      expect(firstSignal?.aborted).toBe(false);
+
+      const wt = path.join(WS_DIR, '.cindy-worktrees', 'alive-wt');
+      resolveFirst({ ok: true, sessionId: firstSessionId!, path: wt, cleanup: async () => {} });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fr.calls[0]).toMatchObject({ isNew: true, sessionId: firstSessionId, workingDir: wt });
+      fr.finish();
+      await vi.advanceTimersByTimeAsync(0);
+
+      d.handleDispatch('conn-1', dispatch({ requestId: 'r-stalled', externalKey: 'feishu:topic:stalled' }), c.send);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(secondSignal?.aborted).toBe(true);
+      expect(fr.calls[1]).toMatchObject({ isNew: true, workingDir: WS_DIR });
+      fr.finish();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ack 后等待 worktree 期间收到 task.cancel 会中止创建、清理未落库绑定并回 cancelled', async () => {
+    vi.useFakeTimers();
+    try {
+      const fr = fakeRunner();
+      const lateCleanup = vi.fn(async () => {});
+      let seenSignal: AbortSignal | undefined;
+      let resolvePrepare!: (res: PrepareWorktreeResult) => void;
+      const { d, bindings } = makeDispatcher({
+        runner: fr.runner,
+        prepareWorktreeAckWaitMs: 10,
+        prepareWorktree: async (_dir, options) => {
+          seenSignal = options?.signal;
+          return new Promise<PrepareWorktreeResult>((resolve) => {
+            resolvePrepare = resolve;
+          });
+        },
+      });
+      const c = collector();
+
+      d.handleDispatch('conn-1', dispatch({ requestId: 'r-stop', externalKey: 'feishu:topic:stop' }), c.send);
+      await vi.advanceTimersByTimeAsync(15);
+      expect(c.last('task.ack')?.payload.result).toBe('accepted');
+      expect(seenSignal?.aborted).toBe(false);
+
+      d.cancel('conn-1', 'r-stop');
+      expect(seenSignal?.aborted).toBe(true);
+
+      resolvePrepare({
+        ok: true,
+        sessionId: c.last('task.ack')!.payload.sessionId!,
+        path: path.join(WS_DIR, '.cindy-worktrees', 'late-stop'),
+        cleanup: lateCleanup,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(lateCleanup).toHaveBeenCalledTimes(1);
+      expect(fr.calls).toHaveLength(0);
+      expect(bindings.get('conn-1', 'feishu:topic:stop')).toBeNull();
+      expect(c.last('turn.end')?.payload).toMatchObject({
+        requestId: 'r-stop',
+        status: 'cancelled',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('首条消息 ack 后等待 worktree 期间同 key 续发会复用排队；首条被取消时排队消息接管新建', async () => {
+    vi.useFakeTimers();
+    try {
+      const fr = fakeRunner();
+      let calls = 0;
+      let resolveFirst!: (res: PrepareWorktreeResult) => void;
+      const { d } = makeDispatcher({
+        runner: fr.runner,
+        prepareWorktreeAckWaitMs: 10,
+        prepareWorktree: async (_dir, options) => {
+          calls += 1;
+          if (calls === 1) {
+            return new Promise<PrepareWorktreeResult>((resolve) => {
+              resolveFirst = resolve;
+            });
+          }
+          return {
+            ok: true,
+            sessionId: options!.sessionId!,
+            path: path.join(WS_DIR, '.cindy-worktrees', 'promoted-wt'),
+            cleanup: async () => {},
+          };
+        },
+      });
+      const c = collector();
+
+      d.handleDispatch(
+        'conn-1',
+        dispatch({ requestId: 'r-first', externalKey: 'feishu:topic:q1', prompt: 'first' }),
+        c.send,
+      );
+      await vi.advanceTimersByTimeAsync(15);
+      const sessionId = c.last('task.ack')!.payload.sessionId!;
+
+      d.handleDispatch(
+        'conn-1',
+        dispatch({ requestId: 'r-second', externalKey: 'feishu:topic:q1', prompt: 'second' }),
+        c.send,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(c.last('task.ack')?.payload).toMatchObject({
+        requestId: 'r-second',
+        result: 'queued',
+        sessionId,
+      });
+
+      d.cancel('conn-1', 'r-first');
+      resolveFirst({ ok: false, message: 'Worktree creation aborted' });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(c.ofType('turn.end')[0]?.payload).toMatchObject({
+        requestId: 'r-first',
+        status: 'cancelled',
+      });
+      expect(fr.calls).toHaveLength(1);
+      expect(fr.calls[0]).toMatchObject({
+        isNew: true,
+        sessionId,
+        workingDir: path.join(WS_DIR, '.cindy-worktrees', 'promoted-wt'),
+        prompt: 'second',
+      });
+      fr.finish();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('不同仓库的 worktree 预建互不队头阻塞', async () => {
+    const repoB = path.resolve('/repos/other-fast-repo');
+    const config = {
+      ...CONFIG,
+      workspaces: { xdmaker: WS_DIR, fast: repoB },
+    };
+    const fr = fakeRunner();
+    let releaseRepoA!: () => void;
+    const { d } = makeDispatcher({
+      runner: fr.runner,
+      config,
+      prepareWorktree: async (dir, options) => {
+        if (dir === WS_DIR) {
+          await new Promise<void>((resolve) => {
+            releaseRepoA = resolve;
+          });
+        }
+        return {
+          ok: true,
+          sessionId: options?.sessionId ?? 'wt-fast',
+          path: path.join(dir, '.cindy-worktrees', 'wt'),
+          cleanup: async () => {},
+        };
+      },
+    });
+    const c = collector();
+
+    d.handleDispatch(
+      'conn-1',
+      dispatch({ requestId: 'r-a', externalKey: 'feishu:topic:a', workspace: 'xdmaker' }),
+      c.send,
+    );
+    await tick();
+
+    d.handleDispatch(
+      'conn-1',
+      dispatch({ requestId: 'r-b', externalKey: 'feishu:topic:b', workspace: 'fast' }),
+      c.send,
+    );
+    await tick();
+
+    expect(c.ofType('task.ack').map((frame) => frame.payload.requestId)).toEqual(['r-b']);
+    expect(fr.calls).toHaveLength(1);
+    expect(fr.calls[0]?.workingDir).toBe(path.join(repoB, '.cindy-worktrees', 'wt'));
+
+    releaseRepoA();
+    await tick();
+    expect(c.ofType('task.ack').map((frame) => frame.payload.requestId)).toEqual(['r-b', 'r-a']);
+    fr.finish();
+    fr.finish();
+  });
+
+  it('ack 后等待 worktree 期间 deactivateAccount 会中止创建、回收晚到 worktree 并干净 drain', async () => {
+    vi.useFakeTimers();
+    try {
+      const fr = fakeRunner();
+      const lateCleanup = vi.fn(async () => {});
+      let seenSignal: AbortSignal | undefined;
+      let resolvePrepare!: (res: PrepareWorktreeResult) => void;
+      const { d } = makeDispatcher({
+        runner: fr.runner,
+        prepareWorktreeAckWaitMs: 10,
+        prepareWorktree: async (_dir, options) => {
+          seenSignal = options?.signal;
+          return new Promise<PrepareWorktreeResult>((resolve) => {
+            resolvePrepare = resolve;
+          });
+        },
+      });
+      const c = collector();
+
+      d.handleDispatch('conn-1', dispatch({ requestId: 'r-deact-post', externalKey: 'feishu:topic:d2' }), c.send);
+      await vi.advanceTimersByTimeAsync(15);
+      expect(c.last('task.ack')?.payload.result).toBe('accepted');
+
+      const draining = d.deactivateAccount();
+      expect(seenSignal?.aborted).toBe(true);
+      resolvePrepare({
+        ok: true,
+        sessionId: c.last('task.ack')!.payload.sessionId!,
+        path: path.join(WS_DIR, '.cindy-worktrees', 'late-deact'),
+        cleanup: lateCleanup,
+      });
+      await draining;
+
+      expect(lateCleanup).toHaveBeenCalledTimes(1);
+      expect(fr.calls).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

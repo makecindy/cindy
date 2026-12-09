@@ -31,7 +31,7 @@ import {
 } from '../collect';
 import { readRemoteSubscriptions, retainRemoteSubscriptions, REMOTE_RETAIN_MS, type RemoteSeen, type RemoteSubscriptionDeps } from '../remoteSubscriptions';
 import { buildMenubarView, topModels, type MenubarSubscriptionInput } from '../snapshot';
-import { ANTIGRAVITY_LOGO, logoForKind, MENUBAR_HARNESS_LOGOS, monogramLogo, providerLogo } from '../logos';
+import { ANTIGRAVITY_LOGO, logoForKind, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS, monogramLogo, providerLogo } from '../logos';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../strings';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota';
@@ -880,6 +880,71 @@ describe('collectMenubarInputs', () => {
     }));
     expect(agyCollected.routes).toMatchObject([
       { kind: 'custom', id: 'expert', sources: [{ model: { id: 'gemini-4-neon', name: 'Gemini 4 Neon' } }] },
+    ]);
+
+    const remoteAgyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const remoteStudio = { id: 'studio', name: 'Studio' };
+    const remoteAgyAccounts: MenubarSubscriptionInput[] = [
+      {
+        kind: 'subscription',
+        id: `remote:studio:${remoteAgyProviderId}`,
+        providerId: remoteAgyProviderId,
+        family: 'plugin',
+        logoSvg: '',
+        brand: 'Google Gemini',
+        account: 'sub1@huang.co',
+        plan: 'Google AI Ultra',
+        windows: [{ kind: 'week', label: 'Gemini Models · weekly', displayLabel: 'Gemini Models · weekly', models: ['gemini-4-neon'], usedPercent: 100, resetsAtMs: NOW + 3 * 86_400_000, windowMinutes: 10_080 }],
+        credits: null,
+        creditsUnlimited: false,
+        prepaidUsd: null,
+        updatedAtMs: NOW,
+        pooled: true,
+        device: remoteStudio,
+        accountKeys: [`plugin:account:studio:_root__cindy-antigravity-acp:agy:default`],
+      },
+      {
+        kind: 'subscription',
+        id: `remote:studio:${remoteAgyProviderId}:account:sub2`,
+        providerId: remoteAgyProviderId,
+        family: 'plugin',
+        logoSvg: '',
+        brand: 'Google Gemini',
+        account: 'sub2@huang.co',
+        plan: 'Google AI Ultra',
+        windows: [{ kind: 'week', label: 'Gemini Models · weekly', displayLabel: 'Gemini Models · weekly', models: ['gemini-4-neon'], usedPercent: 53, resetsAtMs: NOW + 4 * 86_400_000, windowMinutes: 10_080 }],
+        credits: null,
+        creditsUnlimited: false,
+        prepaidUsd: null,
+        updatedAtMs: NOW,
+        pooled: true,
+        device: remoteStudio,
+        accountKeys: [`plugin:account:studio:_root__cindy-antigravity-acp:agy:sub2`],
+      },
+    ];
+    const remoteRouteConfig: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Google Gemini',
+        strategy,
+        sources: [{ providerId: remoteAgyProviderId, agentDeviceId: 'studio' }],
+      }],
+      routes: [{
+        id: 'expert',
+        name: 'Expert',
+        strategy,
+        candidates: [{ agentKind: 'acp', providerId: remoteAgyProviderId, agentDeviceId: 'studio', model: 'gemini-4-neon' }],
+      }],
+    };
+    const remoteCollected = await collectMenubarInputs(deps({
+      listProviders: async () => [],
+      listPluginEngines: () => [],
+      readRemoteSubscriptions: async () => remoteAgyAccounts,
+      readRoutes: () => remoteRouteConfig,
+    }));
+    expect(remoteCollected.routes).toMatchObject([
+      { kind: 'merged', id: 'auto:antigravity', members: [{ providerId: remoteAgyProviderId, agentDeviceId: 'studio', name: 'Google Gemini' }] },
+      { kind: 'custom', id: 'expert', sources: [{ name: 'Google Gemini', members: [{ providerId: remoteAgyProviderId, agentDeviceId: 'studio', name: 'Google Gemini' }] }] },
     ]);
   });
 
@@ -1989,6 +2054,14 @@ describe('plugin engine quota collection', () => {
     expect(providerLogo('acp-plugin:_root__cindy-antigravity-acp:antigravity', 'Google Gemini')).toBe(
       logoForKind('google', 'Google Gemini'),
     );
+    expect(providerLogo('acp-plugin:legacy:cli', 'Antigravity')).toBe(
+      logoForKind('google', 'Google Gemini'),
+    );
+    expect(providerLogo('byok-custom', 'Custom', undefined, 'mark-claude')).toBe(
+      logoForKind('anthropic', 'Anthropic'),
+    );
+    expect(providerLogo('byok-custom', 'Custom', undefined, 'mark-cindy')).toBe(MENUBAR_CINDY_LOGO);
+    expect(logoForKind('openai-spectrum', 'OpenAI')).toBe(logoForKind('openai', 'OpenAI'));
   });
 
   it('#14509: classifies plugin windows by duration and label, preserving windowMinutes', () => {

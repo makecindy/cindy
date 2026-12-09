@@ -29,13 +29,31 @@ const compiled = ts.transpileModule(`const result = ${expression};`, {
 const Empty = ({ title }: { title: string }) => createElement('p', null, title);
 const Loading = () => createElement('p', null, 'loading');
 
-it.each([
+type EmptyStateCase = [
+  searchQuery: string,
+  status: string,
+  pinned: boolean,
+  expected: string,
+  deviceSections?: boolean,
+  deduped?: boolean,
+  nestedKeys?: string[],
+];
+type ModeCase = [mode: 'tasks' | 'inbox', ...EmptyStateCase];
+
+const emptyStateCases: EmptyStateCase[] = [
   ['', 'idle', true, ''],
   ['needle', 'ready', true, '<p>no matching tasks</p>'],
   ['needle', 'searching', true, '<p>loading</p>'],
   ['', 'idle', false, '<p>no matching tasks</p>'],
   ['', 'idle', false, '', true],
-].flatMap(row => ['tasks', 'inbox'].map(mode => [mode, ...row] as const)))('renders mode=%s query=%s status=%s with pinned=%s', (taskListMode, searchQuery, status, pinned, expected, deviceSections) => {
+];
+
+it.each<ModeCase>([
+  ...emptyStateCases.flatMap(row => (['tasks', 'inbox'] as const).map((mode): ModeCase => [mode, ...row])),
+  ['tasks', '', 'idle', false, '', false, true, ['partner-task']],
+  ['tasks', '', 'idle', false, '<p>no matching tasks</p>', false, true, []],
+  ['inbox', '', 'idle', false, '<p>no matching tasks</p>', false, false, ['partner-task']],
+])('renders mode=%s query=%s status=%s with pinned=%s, expecting %s', (taskListMode, searchQuery, status, pinned, expected, deviceSections, deduped, nestedKeys) => {
   const filteredHome = new Function('taskListMode', 'home', 'inboxHome', 'return ' + displaySource)(
     taskListMode, { pinned: (taskListMode === 'tasks' ? pinned : !pinned) ? [{}] : [] },
     { pinned: (taskListMode === 'inbox' ? pinned : !pinned) ? [{}] : [] },
@@ -44,6 +62,8 @@ it.each([
     createElement, shouldReplaceListWithSearchResults, searchQuery, indexedSearch: { status },
     sharedRows: [], initialHomeLoading: status === 'searching', taskSuggestionsPending: false,
     filteredHome, hasDeviceSections: deviceSections === true, showRemoteGuide: false,
+    dedupeTeammateTasksInHome: deduped === true,
+    nestedTaskKeys: new Set(nestedKeys),
     contentFilterCount: 0, taskSuggestionsMode: null, initialHomeError: false,
     emptyStateTitle: 'no matching tasks', emptyStateCopy: 'adjust search',
     spacing: { xxl: 32 }, windowLayout: { emptyMinHeight: 100, emptyPadding: 16 },

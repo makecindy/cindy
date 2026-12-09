@@ -1,0 +1,247 @@
+import { describe, expect, it } from 'vitest';
+import {
+  COMPOSER_DRAFT_ATTACHMENT_PREUPLOAD_MAX_BYTES,
+  COMPOSER_DRAFT_CHANGED_CHANNEL,
+  COMPOSER_DRAFT_GET_CHANNEL,
+  COMPOSER_DRAFT_LIST_CHANNEL,
+  COMPOSER_DRAFT_MAX_TEXT_BYTES,
+  COMPOSER_DRAFT_MUTATE_CHANNEL,
+  COMPOSER_DRAFT_MUTATE_TIMEOUT_MS,
+  COMPOSER_DRAFT_NEW_SESSION_KEY,
+  COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS,
+  INVOKE_TIMEOUT_OVERRIDES_MS,
+  PUSH_FORWARD_ALLOWLIST,
+  REMOTE_INVOKE_ALLOWLIST,
+  createComposerDraftUnsupportedPeers,
+  isValidComposerDraftBlobUrl,
+  isValidComposerDraftSessionKey,
+  parseComposerDraftChangedEvent,
+  parseComposerDraftGetResult,
+  parseComposerDraftMutateResult,
+  parseComposerDraftMutation,
+  parseComposerDraftRecord,
+  shouldPreuploadComposerDraftAttachment,
+  topicForPush,
+} from '../index.js';
+
+const VALID_BLOB = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+
+describe('composerDraft protocol', () => {
+  it('registers invoke, push, timeout, and sessions topic routing', () => {
+    expect(REMOTE_INVOKE_ALLOWLIST.has(COMPOSER_DRAFT_GET_CHANNEL)).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has(COMPOSER_DRAFT_LIST_CHANNEL)).toBe(true);
+    expect(REMOTE_INVOKE_ALLOWLIST.has(COMPOSER_DRAFT_MUTATE_CHANNEL)).toBe(true);
+    expect(PUSH_FORWARD_ALLOWLIST.has(COMPOSER_DRAFT_CHANGED_CHANNEL)).toBe(true);
+    expect(INVOKE_TIMEOUT_OVERRIDES_MS[COMPOSER_DRAFT_MUTATE_CHANNEL]).toBe(
+      COMPOSER_DRAFT_MUTATE_TIMEOUT_MS,
+    );
+    expect(
+      topicForPush(COMPOSER_DRAFT_CHANGED_CHANNEL, {
+        sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+        op: 'setText',
+        draft: null,
+        revision: 1,
+        updatedAt: 1000,
+      }),
+    ).toBe('sessions');
+  });
+
+  it('validates session keys and blob urls strictly', () => {
+    expect(isValidComposerDraftSessionKey('__new__')).toBe(true);
+    expect(isValidComposerDraftSessionKey('session-abc-123')).toBe(true);
+    expect(isValidComposerDraftSessionKey('')).toBe(false);
+    expect(isValidComposerDraftSessionKey('bot-group:123')).toBe(false);
+    expect(isValidComposerDraftSessionKey('__internal')).toBe(false);
+    expect(isValidComposerDraftSessionKey('bad\nkey')).toBe(false);
+    expect(isValidComposerDraftBlobUrl(VALID_BLOB)).toBe(true);
+    expect(isValidComposerDraftBlobUrl('cindy-media://blobs/short.png')).toBe(false);
+    expect(isValidComposerDraftBlobUrl('file:///etc/passwd')).toBe(false);
+  });
+
+  it('applies preupload size policy for images vs non-image files', () => {
+    expect(
+      shouldPreuploadComposerDraftAttachment('image', COMPOSER_DRAFT_ATTACHMENT_PREUPLOAD_MAX_BYTES * 2),
+    ).toBe(true);
+    expect(
+      shouldPreuploadComposerDraftAttachment('pdf', COMPOSER_DRAFT_ATTACHMENT_PREUPLOAD_MAX_BYTES),
+    ).toBe(true);
+    expect(
+      shouldPreuploadComposerDraftAttachment('video', COMPOSER_DRAFT_ATTACHMENT_PREUPLOAD_MAX_BYTES + 1),
+    ).toBe(false);
+    expect(shouldPreuploadComposerDraftAttachment('file', -1)).toBe(false);
+  });
+
+  it('parses setText, addAttachment, removeAttachment, clear, and importLegacy mutations', () => {
+    const setText = parseComposerDraftMutation({
+      op: 'setText',
+      sessionKey: '__new__',
+      text: 'hello world',
+      richDoc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello world' }] }] },
+      baseRevision: 3,
+      updatedAt: 1000,
+      sourceDeviceId: 'dev-1',
+    });
+    expect(setText).toEqual({
+      op: 'setText',
+      sessionKey: '__new__',
+      text: 'hello world',
+      richDoc: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello world' }] }] },
+      baseRevision: 3,
+      updatedAt: 1000,
+      sourceDeviceId: 'dev-1',
+    });
+
+    const oversized = parseComposerDraftMutation({
+      op: 'setText',
+      sessionKey: '__new__',
+      text: 'x'.repeat(COMPOSER_DRAFT_MAX_TEXT_BYTES / 2 + 1),
+    });
+    expect(oversized).toBeNull();
+
+    const addAtt = parseComposerDraftMutation({
+      op: 'addAttachment',
+      sessionKey: 'sess-1',
+      attachment: {
+        id: 'att-1',
+        name: 'shot.png',
+        mimeType: 'image/png',
+        size: 1234,
+        ext: '.png',
+        category: 'image',
+        mediaUrl: VALID_BLOB,
+      },
+    });
+    expect(addAtt?.op).toBe('addAttachment');
+
+    const badAtt = parseComposerDraftMutation({
+      op: 'addAttachment',
+      sessionKey: 'sess-1',
+      attachment: {
+        id: 'att-1',
+        name: 'shot.png',
+        mimeType: 'image/png',
+        size: 1234,
+        ext: '.png',
+        category: 'image',
+      },
+    });
+    expect(badAtt).toBeNull();
+
+    const removeAtt = parseComposerDraftMutation({
+      op: 'removeAttachment',
+      sessionKey: 'sess-1',
+      attachmentId: 'att-1',
+    });
+    expect(removeAtt).toEqual({
+      op: 'removeAttachment',
+      sessionKey: 'sess-1',
+      attachmentId: 'att-1',
+    });
+
+    const cleared = parseComposerDraftMutation({
+      op: 'clear',
+      sessionKey: '__new__',
+      reason: 'sent',
+      baseRevision: 5,
+      updatedAt: 2000,
+    });
+    expect(cleared).toEqual({
+      op: 'clear',
+      sessionKey: '__new__',
+      reason: 'sent',
+      baseRevision: 5,
+      updatedAt: 2000,
+    });
+
+    const legacy = parseComposerDraftMutation({
+      op: 'importLegacy',
+      entries: [
+        { sessionKey: '__new__', text: 'old', updatedAt: 100 },
+        { sessionKey: 'bad:key', text: 'skip', updatedAt: 100 },
+      ],
+    });
+    expect(legacy).toEqual({
+      op: 'importLegacy',
+      entries: [{ sessionKey: '__new__', text: 'old', updatedAt: 100 }],
+    });
+  });
+
+  it('round-trips records, get/mutate results, and changed events', () => {
+    const draft = parseComposerDraftRecord({
+      sessionKey: 'sess-1',
+      text: 'hi',
+      attachments: [
+        {
+          id: 'att-1',
+          name: 'img.png',
+          mimeType: 'image/png',
+          size: 500,
+          ext: '.png',
+          category: 'image',
+          mediaUrl: VALID_BLOB,
+          addedAt: 123,
+        },
+      ],
+      revision: 4,
+      updatedAt: 456,
+    });
+    expect(draft?.attachments).toHaveLength(1);
+    expect(
+      parseComposerDraftGetResult({ sessionKey: 'sess-1', draft, revision: 4, clearedAt: 100 }),
+    ).toEqual({ sessionKey: 'sess-1', draft, revision: 4, clearedAt: 100 });
+    expect(
+      parseComposerDraftMutateResult({ applied: true, draft, revision: 4 }),
+    ).toEqual({ applied: true, draft, revision: 4 });
+    expect(
+      parseComposerDraftChangedEvent({
+        sessionKey: 'sess-1',
+        op: 'addAttachment',
+        draft,
+        revision: 4,
+        updatedAt: 456,
+      }),
+    ).toEqual({
+      sessionKey: 'sess-1',
+      op: 'addAttachment',
+      draft,
+      revision: 4,
+      updatedAt: 456,
+    });
+  });
+});
+
+describe('composer draft unsupported peer verdicts', () => {
+  it('keeps a legacy peer verdict only within its TTL and peer epoch', () => {
+    let now = 1_000;
+    const peers = createComposerDraftUnsupportedPeers(() => now);
+    peers.add('legacy-mac', 3);
+
+    expect(peers.has('legacy-mac', 3)).toBe(true);
+    now += COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS - 1;
+    expect(peers.has('legacy-mac', 3)).toBe(true);
+    expect(peers.has('legacy-mac', 4)).toBe(false);
+    expect(peers.has('legacy-mac', 3)).toBe(false);
+
+    peers.add('legacy-mac', 4);
+    now += COMPOSER_DRAFT_UNSUPPORTED_PEER_TTL_MS;
+    expect(peers.has('legacy-mac', 4)).toBe(false);
+  });
+
+  it('treats a verdict from the future as expired after a clock rollback', () => {
+    let now = 50_000;
+    const peers = createComposerDraftUnsupportedPeers(() => now);
+    peers.add('legacy-mac');
+    now = 10_000;
+    expect(peers.has('legacy-mac')).toBe(false);
+  });
+
+  it('stays bounded by evicting the oldest verdicts first', () => {
+    const peers = createComposerDraftUnsupportedPeers(() => 0);
+    for (let index = 0; index < 300; index += 1) peers.add(`peer-${index}`);
+
+    expect(peers.has('peer-0')).toBe(false);
+    expect(peers.has('peer-43')).toBe(false);
+    expect(peers.has('peer-44')).toBe(true);
+    expect(peers.has('peer-299')).toBe(true);
+  });
+});

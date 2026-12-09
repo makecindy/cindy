@@ -6,7 +6,17 @@ import { createRoot } from 'react-dom/client';
 import { MediaScrubber } from '@/components/ui/media-scrubber';
 import { GhostMailHistory } from './GhostMailHistory';
 import { GhostCardForm } from './GhostCardForm';
-import { readGhostCardForm, readGhostCardSupersededBy, readMailCard, mailCardStatus, mailSendRemainingFraction, isLegacyMailCard, readGhostCardFormChange, mergeGhostCardFormValues, trackGhostCardFormDelivery, releaseGhostCardFormDelivery, pendingGhostCardFormDelivery, visibleMailAttachments, type MailCardData } from '@cindy/maker-shared/ghost-card-form';
+import { readGhostCardForm, readGhostCardSupersededBy, readMailCard, mailCardStatus, mailSendRemainingFraction, isLegacyMailCard, readGhostCardFormChange, mergeGhostCardFormValues, trackGhostCardFormDelivery, releaseGhostCardFormDelivery, pendingGhostCardFormDelivery, visibleMailAttachments } from '@cindy/maker-shared/ghost-card-form';
+import {
+  GHOST_CARD_PENDING_LABEL_ATTR,
+  ghostCardPendingNotice,
+  normalizeGhostCardPendingLabel,
+  resolveGhostCardBusy,
+  shouldReleaseGhostCardLocalClick,
+  GHOST_CARD_PENDING_LEGACY_MS,
+  type GhostCardBusyState,
+  type GhostCardLocalClick,
+} from '@cindy/maker-shared/ghost-card-action';
 import { openMailCard } from '@/features/right-sidebar/lib/mailPreview';
 import sliderCss from '@/components/ui/slider.css?inline';
 
@@ -31,6 +41,8 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { findInstalledGhostByInstanceId } from '../../../shared/pluginIdentity';
 import {
   getGhostCardEntry,
+  getGhostCardPending,
+  getGhostCardReportSeq,
   getGhostCardSnapshot,
   listSpawnCards,
   noteCardMeasuredHeight,
@@ -39,6 +51,7 @@ import {
   type GhostRemoteCardSource,
 } from '@/cindy-brain/ghostCardStore';
 import { dispatchGhostCardAction } from '@/cindy-brain/ghostCardActions';
+import { applyGhostCardBusyVisual, clearGhostCardBusyMarks } from '@/cindy-brain/ghostCardBusy';
 import { useRemoteCardIdentity } from '@/cindy-brain/useRemoteCardIdentity';
 import { useRemoteMailImages } from '@/cindy-brain/useRemoteMailImages';
 import { RemoteCardModelRequest, useRemoteCardPromptFor } from './RemoteCardPrompt';
@@ -62,7 +75,6 @@ import {
   ghostCardGalleryId,
 } from '@/cindy-brain/ghostCardGallery';
 import {
-  GHOST_CARD_ACTION_INFLIGHT_MS,
   GHOST_CARD_HEIGHT_MAX,
   GHOST_CARD_HEIGHT_MIN,
   isFullWidthGhostCardHtml,
@@ -163,35 +175,6 @@ export function GhostCardPreview({ callId, ghostId, html, sessionId, onEscape, s
     allowExternalLinks={externalLinks} />;
 }
 
-type MailPendingSend = {
-  kind: 'send' | 'now';
-  key: string;
-  initialHtml?: string;
-  fieldsSignature: string;
-  submittedFieldsSignature: string;
-  delivered: boolean;
-  timeoutId: number | null;
-};
-
-function mailFieldsSignature(mail: MailCardData, overrides?: Record<string, string>): string {
-  return JSON.stringify(mail.fields.map((field) => [field.name, overrides?.[field.name] ?? field.value]));
-}
-
-function shouldClearMailPending(pending: MailPendingSend | null, mail: MailCardData | null, html: string): boolean {
-  if (!pending) return false;
-  if (!mail || mail.key !== pending.key || mail.supersededBy) return true;
-  if (pending.kind === 'send') {
-    if (html === pending.initialHtml) return false;
-    pending.initialHtml = undefined;
-    if (['sending', 'sent', 'error', 'unconfirmed', 'deleting', 'deleted'].includes(mail.state)) return true;
-    if (pending.delivered) {
-      const signature = mailFieldsSignature(mail);
-      if (signature !== pending.fieldsSignature && signature !== pending.submittedFieldsSignature) return true;
-    }
-    return false;
-  }
-  return !mail.pendingSend;
-}
 function GhostCardCanvas({
   callId,
   html,
@@ -206,7 +189,6 @@ function GhostCardCanvas({
   persistHeight = true,
   onEscape,
   settingsButtonRef,
-  onMailPendingChange,
 }: {
   callId: string;
   html: string;
@@ -221,7 +203,6 @@ function GhostCardCanvas({
   persistHeight?: boolean;
   onEscape?: () => void;
   settingsButtonRef?: RefObject<HTMLButtonElement | null>;
-  onMailPendingChange?: (pending: boolean) => void;
 }): ReactNode {
   const { t } = useTranslation();
   const tRef = useRef(t);
@@ -247,22 +228,41 @@ function GhostCardCanvas({
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const liveDisposeRef = useRef<(() => void) | null>(null);
   const liveTargetsRef = useRef<HTMLElement[]>([]);
-  const actionLockTimersRef = useRef<Map<HTMLElement, number>>(new Map());
-  const mailPendingSendRef = useRef<MailPendingSend | null>(null);
-  const mailVisualDirtyRef = useRef(false);
-  const [mailPendingKind, setMailPendingKind] = useState<'send' | 'now' | null>(null);
+  const hostPending = useSyncExternalStore(subscribeGhostCards, () => getGhostCardPending(callId));
+  const hostPendingRef = useRef(hostPending);
+  hostPendingRef.current = hostPending;
+  const reportSeq = useSyncExternalStore(subscribeGhostCards, () => getGhostCardReportSeq(callId));
+  const reportSeqRef = useRef(reportSeq);
+  reportSeqRef.current = reportSeq;
+  const [localClick, setLocalClick] = useState<GhostCardLocalClick | null>(null);
+  const inFlightClickRef = useRef<GhostCardLocalClick | null>(null);
+  const busy = resolveGhostCardBusy(localClick, hostPending);
+  const busyRef = useRef<GhostCardBusyState | null>(busy);
+  busyRef.current = busy;
+  const busyKey = busy ? `${busy.actionId}\n${busy.label ?? ''}` : '';
+  const busyAppliedRef = useRef(false);
+  const pendingNotice = busy ? null : ghostCardPendingNotice(hostPending);
   const syncSettingsButtonRef = useRef<((doc: Document) => void) | null>(null);
   const attachClickBridgeRef = useRef<(() => void) | null>(null);
   useEffect(() => () => {
     liveDisposeRef.current?.();
     liveTargetsRef.current = [];
-    actionLockTimersRef.current.forEach((timer) => window.clearTimeout(timer));
-    actionLockTimersRef.current.clear();
-    if (mailPendingSendRef.current?.timeoutId != null) {
-      window.clearTimeout(mailPendingSendRef.current.timeoutId);
-      mailPendingSendRef.current.timeoutId = null;
-    }
   }, []);
+  useEffect(() => {
+    if (!localClick) return;
+    const inFlight = inFlightClickRef.current === localClick;
+    const release = () => {
+      if (shouldReleaseGhostCardLocalClick(localClick, {
+        revision: htmlRef.current, host: hostPendingRef.current, reportedSeq: reportSeqRef.current,
+        now: inFlight ? localClick.startedAt : Date.now(),
+      }))
+        setLocalClick(current => current === localClick ? null : current);
+    };
+    release();
+    if (inFlight) return;
+    const timer = window.setTimeout(release, Math.max(0, localClick.startedAt + GHOST_CARD_PENDING_LEGACY_MS - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [localClick, html, hostPending, reportSeq]);
   const formFields = useMemo(() => readGhostCardForm(html), [html]);
   const mail = useMemo(() => readMailCard(html), [html]);
   const remoteMailImageUrls = useMemo(() => !mail ? [] : [
@@ -286,27 +286,8 @@ function GhostCardCanvas({
   }
   formState.current.values = mergeGhostCardFormValues(formState.current.values, formState.current.base, incoming);
   formState.current.base = incoming;
-  if (shouldClearMailPending(mailPendingSendRef.current, mail, html)) {
-    const current = mailPendingSendRef.current;
-    if (current?.timeoutId != null) window.clearTimeout(current.timeoutId);
-    mailPendingSendRef.current = null;
-    formState.current.busy = false;
-  }
-  const activeMailPendingKind = mailPendingSendRef.current?.kind ?? null;
-  useLayoutEffect(() => {
-    if (mailPendingKind !== activeMailPendingKind) {
-      setMailPendingKind(activeMailPendingKind);
-      if (activeMailPendingKind === null && !formState.current.busy) setFormBusy(false);
-    }
-  }, [mailPendingKind, activeMailPendingKind]);
   useEffect(() => {
-    onMailPendingChange?.(activeMailPendingKind !== null);
-  }, [activeMailPendingKind, onMailPendingChange]);
-  useEffect(() => () => {
-    onMailPendingChange?.(false);
-  }, [onMailPendingChange]);
-  useEffect(() => {
-    if (!mail?.pendingSend || activeMailPendingKind === 'now') return;
+    if (!mail?.pendingSend || busy?.actionId === `mail:now:${mail.key}`) return;
     let animatedFill: HTMLElement | null = null;
     let animation: Animation | undefined;
     const update = () => {
@@ -332,41 +313,13 @@ function GhostCardCanvas({
     update();
     const timer = window.setInterval(update, 250);
     return () => { window.clearInterval(timer); animation?.cancel(); };
-  }, [mail, activeMailPendingKind]);
+  }, [mail, busy?.actionId]);
   useEffect(() => {
     if (!mail) {
       formState.current.busy = false;
       setFormBusy(false);
     }
   }, [html, mail]);
-  const applyMailPendingVisual = useCallback((doc: Document | null | undefined) => {
-    if (!doc || !mailPendingSendRef.current) return;
-    mailVisualDirtyRef.current = true;
-    const status = doc.querySelector<HTMLElement>('body > div:last-child > div:last-child > span');
-    if (status) status.textContent = tRef.current('chat.ghostCall.mailSending');
-    doc.querySelectorAll<HTMLElement>('[data-ghost-action]').forEach((btn) => {
-      btn.setAttribute('aria-disabled', 'true');
-      btn.style.opacity = '0.5';
-      btn.style.pointerEvents = 'none';
-    });
-  }, []);
-  const clearMailPendingSend = useCallback((restoreDoc = false) => {
-    const current = mailPendingSendRef.current;
-    if (current?.timeoutId != null) window.clearTimeout(current.timeoutId);
-    mailPendingSendRef.current = null;
-    setMailPendingKind(null);
-    formState.current.busy = false;
-    setFormBusy(false);
-    if (restoreDoc) {
-      const doc = iframeRef.current?.contentDocument;
-      if (doc?.documentElement && doc.body && doc.head && appliedSrcDocRef.current) {
-        updateGhostCardDocument(doc, appliedSrcDocRef.current, { preserveSubmitLock: false });
-        mailVisualDirtyRef.current = false;
-        syncSettingsButtonRef.current?.(doc);
-        attachClickBridgeRef.current?.();
-      }
-    }
-  }, []);
   const [lightbox, setLightbox] = useState<{ src: string; galleryId?: string } | null>(null);
   const [modelView, setModelView] = useState<{ url: string; poster: string } | null>(null);
   const [promptAsk, setPromptAsk] = useState<{
@@ -570,28 +523,43 @@ function GhostCardCanvas({
     [],
   );
 
-  const clearActionLocks = useCallback(() => {
-    actionLockTimersRef.current.forEach((timer) => window.clearTimeout(timer));
-    actionLockTimersRef.current.clear();
-  }, []);
-  const lockActionEl = useCallback((el: HTMLElement, untilDelivered = false) => {
-    const prevTimer = actionLockTimersRef.current.get(el);
-    if (prevTimer !== undefined) {
-      window.clearTimeout(prevTimer);
-      actionLockTimersRef.current.delete(el);
+  const beginLocalClick = useCallback((el: HTMLElement | null, actionId: string): GhostCardLocalClick => {
+    const label = normalizeGhostCardPendingLabel(el?.getAttribute(GHOST_CARD_PENDING_LABEL_ATTR));
+    const seen = hostPendingRef.current?.clickId;
+    const seenSeq = reportSeqRef.current;
+    const click: GhostCardLocalClick = {
+      actionId, ...(label ? { label } : {}), startedAt: Date.now(), revision: htmlRef.current,
+      ...(seen ? { seenClickId: seen } : {}), ...(seenSeq !== undefined ? { seenSeq } : {}),
+    };
+    inFlightClickRef.current = click;
+    setLocalClick(click);
+    const doc = iframeRef.current?.contentDocument;
+    if (doc) {
+      applyGhostCardBusyVisual(doc, { actionId, ...(label ? { label } : {}), slow: false });
+      busyAppliedRef.current = true;
     }
-    el.setAttribute('aria-disabled', 'true');
-    el.style.opacity = '0.5';
-    el.style.pointerEvents = 'none';
-    if (untilDelivered) return;
-    const timer = window.setTimeout(() => {
-      actionLockTimersRef.current.delete(el);
-      el.removeAttribute('aria-disabled');
-      el.style.opacity = '';
-      el.style.pointerEvents = '';
-    }, GHOST_CARD_ACTION_INFLIGHT_MS);
-    actionLockTimersRef.current.set(el, timer);
+    return click;
   }, []);
+  const endLocalClick = useCallback((click: GhostCardLocalClick) => {
+    if (inFlightClickRef.current === click) inFlightClickRef.current = null;
+    setLocalClick(current => current === click ? null : current);
+  }, []);
+  const deliveredLocalClick = useCallback((click: GhostCardLocalClick) => {
+    if (inFlightClickRef.current !== click) return;
+    inFlightClickRef.current = null;
+    const delivered = { ...click, startedAt: Date.now() };
+    setLocalClick(current => current === click ? delivered : current);
+  }, []);
+  const sendCardClick = useCallback((el: HTMLElement | null, targetCallId: string, actionId: string, prompt?: string) => {
+    const click = beginLocalClick(el, actionId);
+    const mailCard = !!readMailCard(htmlRef.current);
+    const fail = () => {
+      endLocalClick(click);
+      toast.error(tRef.current(mailCard ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
+    };
+    void dispatchGhostCardAction(targetCallId, actionId, prompt !== undefined ? { prompt } : {})
+      .then(result => { if (result.ok) deliveredLocalClick(click); else fail(); }, fail);
+  }, [beginLocalClick, endLocalClick, deliveredLocalClick]);
 
   const attachClickBridge = useCallback(() => {
     const doc = iframeRef.current?.contentDocument;
@@ -692,39 +660,13 @@ function GhostCardCanvas({
           if (!readGhostCardForm(activeHtml) || formState.current.busy) return;
           formState.current.busy = true;
           setFormBusy(true);
-          const activeMail = readMailCard(activeHtml);
-          const mailSubmit = !!activeMail;
-          const isMailSend = Boolean(activeMail && actionId === `mail:send:${activeMail.key}`);
-          let pendingSend: MailPendingSend | null = null;
-          if (isMailSend && activeMail) {
-            if (mailPendingSendRef.current?.timeoutId != null) {
-              window.clearTimeout(mailPendingSendRef.current.timeoutId);
-            }
-            pendingSend = {
-              kind: 'send',
-              key: activeMail.key,
-              initialHtml: activeHtml,
-              fieldsSignature: mailFieldsSignature(activeMail),
-              submittedFieldsSignature: mailFieldsSignature(activeMail, formState.current.values),
-              delivered: false,
-              timeoutId: null,
-            };
-            mailPendingSendRef.current = pendingSend;
-            setMailPendingKind('send');
-            applyMailPendingVisual(iframeRef.current?.contentDocument);
-          } else {
-            lockActionEl(el, mailSubmit);
-          }
-          const unlock = () => {
-            if (pendingSend) {
-              if (mailPendingSendRef.current === pendingSend) clearMailPendingSend(true);
-              return;
-            }
+          const mailSubmit = !!readMailCard(activeHtml);
+          const click = beginLocalClick(el, actionId);
+          const finish = (ok: boolean) => {
             formState.current.busy = false;
             setFormBusy(false);
-            el.removeAttribute('aria-disabled');
-            el.style.opacity = '';
-            el.style.pointerEvents = '';
+            if (ok) deliveredLocalClick(click);
+            else endLocalClick(click);
           };
           const deliveryKey = `${activeCallId}:${editorId}`;
           const delivery = formDelivery.current;
@@ -743,26 +685,11 @@ function GhostCardCanvas({
             }
             return result;
           }).then(result => {
-            if (mailSubmit && !result.ok) toast.error(t('chat.ghostCall.formSyncFailed'));
-            if (pendingSend) {
-              if (!result.ok) {
-                unlock();
-              } else if (mailPendingSendRef.current === pendingSend) {
-                pendingSend.delivered = true;
-                if (shouldClearMailPending(pendingSend, readMailCard(htmlRef.current), htmlRef.current)) {
-                  clearMailPendingSend(true);
-                } else {
-                  pendingSend.timeoutId = window.setTimeout(() => {
-                    if (mailPendingSendRef.current === pendingSend) clearMailPendingSend(true);
-                  }, GHOST_CARD_ACTION_INFLIGHT_MS);
-                }
-              }
-              return;
-            }
-            if (mailSubmit || !result.ok) unlock();
+            if (!result.ok) toast.error(t(mailSubmit ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
+            finish(result.ok);
           }).catch(() => {
-            if (mailSubmit) toast.error(t('chat.ghostCall.formSyncFailed'));
-            unlock();
+            toast.error(t(mailSubmit ? 'chat.ghostCall.formSyncFailed' : 'chat.ghostCall.actionNotSent'));
+            finish(false);
           });
           return;
         }
@@ -807,44 +734,7 @@ function GhostCardCanvas({
           });
           return;
         }
-        const activeMailNow = readMailCard(activeHtml);
-        if (activeMailNow && actionId === `mail:now:${activeMailNow.key}`) {
-          if (mailPendingSendRef.current) return;
-          const pendingNow: MailPendingSend = {
-            kind: 'now',
-            key: activeMailNow.key,
-            fieldsSignature: mailFieldsSignature(activeMailNow),
-            submittedFieldsSignature: mailFieldsSignature(activeMailNow),
-            delivered: false,
-            timeoutId: null,
-          };
-          mailPendingSendRef.current = pendingNow;
-          setMailPendingKind('now');
-          applyMailPendingVisual(iframeRef.current?.contentDocument);
-          void dispatchGhostCardAction(activeCallId, actionId).then((result) => {
-            if (!result.ok) {
-              toast.error(t('chat.ghostCall.formSyncFailed'));
-              if (mailPendingSendRef.current === pendingNow) clearMailPendingSend(true);
-              return;
-            }
-            if (mailPendingSendRef.current === pendingNow) {
-              pendingNow.delivered = true;
-              if (shouldClearMailPending(pendingNow, readMailCard(htmlRef.current), htmlRef.current)) {
-                clearMailPendingSend(true);
-              } else {
-                pendingNow.timeoutId = window.setTimeout(() => {
-                  if (mailPendingSendRef.current === pendingNow) clearMailPendingSend(true);
-                }, GHOST_CARD_ACTION_INFLIGHT_MS);
-              }
-            }
-          }).catch(() => {
-            toast.error(t('chat.ghostCall.formSyncFailed'));
-            if (mailPendingSendRef.current === pendingNow) clearMailPendingSend(true);
-          });
-          return;
-        }
-        lockActionEl(el);
-        void dispatchGhostCardAction(activeCallId, actionId);
+        sendCardClick(el, activeCallId, actionId);
       });
     });
     doc.querySelectorAll<HTMLElement>('button[data-ghost-task-archive]').forEach((el) => {
@@ -910,7 +800,7 @@ function GhostCardCanvas({
     });
     setSessionLinks(previous => previous.length === taskLinks.length && previous.every((el, i) => el === taskLinks[i]) ? previous : taskLinks);
     measureHeight();
-  }, [measureHeight, callId, lockActionEl, bindAudioSlot, allowExternalLinks, html, sessionId, fillPrStatus, t, applyMailPendingVisual, clearMailPendingSend]);
+  }, [measureHeight, callId, bindAudioSlot, allowExternalLinks, html, sessionId, fillPrStatus, t, beginLocalClick, endLocalClick, deliveredLocalClick, sendCardClick]);
   attachClickBridgeRef.current = attachClickBridge;
 
   const cardSrcDoc = buildCardSrcDoc(renderedCardHtml, themeVars);
@@ -928,37 +818,47 @@ function GhostCardCanvas({
     }
   }, [settingsButtonRef]);
   syncSettingsButtonRef.current = syncSettingsButton;
-  const syncCardDocument = useCallback((fromLoad: boolean) => {
+  const syncCardDocument = useCallback((fromLoad: boolean, force = false) => {
     const doc = iframeRef.current?.contentDocument;
     if (!doc?.documentElement || !doc.body || !doc.head) return;
     const isBuiltDoc = Boolean(doc.head.querySelector('meta[http-equiv="Content-Security-Policy"]'));
     const alreadyLoaded = doc.documentElement.dataset.xdtDocLoaded === '1';
-    const preserveMailLock = Boolean(mail && (mailPendingSendRef.current || formState.current.busy));
+    const resync = () => {
+      clearGhostCardBusyMarks(doc);
+      updateGhostCardDocument(doc, cardSrcDoc);
+      busyAppliedRef.current = false;
+    };
     if (fromLoad) {
       doc.documentElement.dataset.xdtDocLoaded = '1';
-      if (isBuiltDoc && (mail || (!alreadyLoaded && cardSrcDoc !== initialDocumentRef.current))) {
-        if (!mail) clearActionLocks();
-        updateGhostCardDocument(doc, cardSrcDoc, { preserveSubmitLock: preserveMailLock });
-        if (!mailPendingSendRef.current) mailVisualDirtyRef.current = false;
-      }
+      if (isBuiltDoc && (mail || (!alreadyLoaded && cardSrcDoc !== initialDocumentRef.current))) resync();
       appliedSrcDocRef.current = cardSrcDoc;
-    } else if (
-      isBuiltDoc &&
-      (alreadyLoaded || mail) &&
-      (appliedSrcDocRef.current !== cardSrcDoc || (mailVisualDirtyRef.current && !mailPendingSendRef.current))
-    ) {
-      if (!mail) clearActionLocks();
-      updateGhostCardDocument(doc, cardSrcDoc, { preserveSubmitLock: preserveMailLock });
-      if (!mailPendingSendRef.current) mailVisualDirtyRef.current = false;
+    } else if (isBuiltDoc && (alreadyLoaded || mail) && (force || appliedSrcDocRef.current !== cardSrcDoc)) {
+      resync();
       appliedSrcDocRef.current = cardSrcDoc;
     }
     syncSettingsButton(doc);
     attachClickBridge();
-    applyMailPendingVisual(doc);
-  }, [mail, cardSrcDoc, clearActionLocks, syncSettingsButton, attachClickBridge, applyMailPendingVisual]);
+    const current = busyRef.current;
+    if (current) {
+      applyGhostCardBusyVisual(doc, current);
+      busyAppliedRef.current = true;
+    }
+  }, [mail, cardSrcDoc, syncSettingsButton, attachClickBridge]);
   useLayoutEffect(() => {
     syncCardDocument(false);
   }, [syncCardDocument]);
+  useLayoutEffect(() => {
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc?.body) return;
+    if (busyRef.current) {
+      applyGhostCardBusyVisual(doc, busyRef.current);
+      busyAppliedRef.current = true;
+      measureHeight();
+    } else if (busyAppliedRef.current) {
+      syncCardDocument(false, true);
+      measureHeight();
+    }
+  }, [busyKey, syncCardDocument, measureHeight]);
 
   useEffect(() => {
     attachClickBridge();
@@ -1004,16 +904,14 @@ function GhostCardCanvas({
   const submitPrompt = (overrideText?: string): void => {
     const text = (overrideText ?? promptText).trim();
     if (!text || !promptAsk) return;
-    const el = promptSourceElRef.current;
-    if (el) lockActionEl(el);
-    void dispatchGhostCardAction(callId, promptAsk.actionId, { prompt: text });
+    sendCardClick(promptSourceElRef.current, callId, promptAsk.actionId, text);
     setPromptAsk(null);
     setPromptText('');
   };
 
   return (
     <div ref={anchorRef} className={formFields && !mailPanel ? 'relative rounded-xl border border-border bg-[var(--surface-elevated)]' : 'relative'}>
-      {formFields ? <GhostCardForm key={formKey} fields={formFields} disabled={formBusy || activeMailPendingKind !== null || ['sent', 'sending', 'unconfirmed', 'deleting', 'deleted'].includes(mail?.state ?? '')}
+      {formFields ? <GhostCardForm key={formKey} fields={formFields} disabled={formBusy || busy !== null || ['sent', 'sending', 'unconfirmed', 'deleting', 'deleted'].includes(mail?.state ?? '')}
         expanded={mailPanel}
         onEnlarge={mail && sessionId && !mailPanel ? () => { void openMailCard(sessionId, callId).catch(() => toast.error(t('chat.ghostCall.formSyncFailed'))); } : undefined}
         readOnly={['sent', 'deleted'].includes(readMailCard(html)?.state ?? '')}
@@ -1072,7 +970,7 @@ function GhostCardCanvas({
             transition: settledOnceRef.current ? 'height 200ms ease' : 'none',
           }}
         />
-        {(running || activeMailPendingKind !== null) && !animatedHtml ? (
+        {running && !animatedHtml ? (
           <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
             <div
               className="ghost-card-sweep absolute inset-y-0 left-0 w-2/5"
@@ -1084,6 +982,14 @@ function GhostCardCanvas({
           </div>
         ) : null}
       </div>
+      {busy?.slow || pendingNotice ? (
+        <div role="status" aria-live="polite" className="px-1 pt-1.5 text-12 leading-snug"
+          style={{ color: pendingNotice?.kind === 'rejected' ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
+          {busy?.slow ? t('chat.ghostCall.actionSlow')
+            : pendingNotice?.kind === 'rejected' ? (pendingNotice.note ?? t('chat.ghostCall.actionRejected'))
+              : t('chat.ghostCall.actionUnconfirmed')}
+        </div>
+      ) : null}
       {sessionLinks.map((element, index) => <GhostCardSessionLink key={index} element={element} />)}
       {gallerySrcs.map((src, imageIndex) => (
         <span
@@ -1224,10 +1130,9 @@ export const GhostToolCard = memo(function GhostToolCard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [callId, cardSnapshot.version],
   );
-  const [mailPending, setMailPending] = useState(false);
   const ownEntry = cardSnapshot.byCallId.get(callId);
   const ownWorking = ownEntry?.status === 'ready' && ownEntry.state === 'working';
-  const effectiveRunning = running || ownWorking || mailPending;
+  const effectiveRunning = running || ownWorking;
 
   const mail = readMailCard(html);
   const legacyMail = isLegacyMailCard(html);
@@ -1339,7 +1244,6 @@ export const GhostToolCard = memo(function GhostToolCard({
         ariaTitle={ariaTitle}
         sessionId={sessionId}
         allowExternalLinks={externalLinks}
-        onMailPendingChange={setMailPending}
       />}
 
       {spawnCards.map((s) => {

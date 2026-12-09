@@ -58,6 +58,9 @@ const BACKGROUND_INVOKE_CHANNELS = new Set([
 
 export function isBackgroundInvoke(channel: string, args?: readonly unknown[]): boolean {
   if (BACKGROUND_INVOKE_CHANNELS.has(channel)) return true;
+  const appOperation = args?.[1];
+  if (channel === 'maker:mcp-apps:v1' && appOperation && typeof appOperation === 'object' &&
+      'op' in appOperation && appOperation.op === 'package-read') return true;
   if (channel === REMOTE_DESKTOP_CHANNEL) {
     const request = args?.[0];
     if (!request || typeof request !== 'object' || Array.isArray(request)) return false;
@@ -218,7 +221,6 @@ export function resolveRemoteInvokeTimeoutMs(
       return REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS;
     if (platform === 'mobile' && request.op === 'heartbeat') return REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS;
   }
-  if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   if (channel === DL_VOICE_CALL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
     const op = (request as { op?: unknown }).op;
     if (op === 'read-segment') return REMOTE_REPLY_SEGMENT_TIMEOUT_MS;
@@ -226,6 +228,7 @@ export function resolveRemoteInvokeTimeoutMs(
     if (op === 'audio' || op === 'ping') return REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS;
     return undefined;
   }
+  if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   if (channel === DL_REMOTE_TERMINAL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
     const op = (request as { op?: unknown }).op;
     if (op === 'open' || op === 'restart') return REMOTE_TERMINAL_OPEN_TIMEOUT_MS;
