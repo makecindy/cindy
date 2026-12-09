@@ -130,7 +130,7 @@ export interface RemotePluginManagementDeps {
     approval: string,
     assertCurrent: () => void,
   ): Promise<void>;
-  uninstall(id: string, approval: string, assertCurrent: () => void): Promise<void>;
+  uninstall(id: string, approval: string, assertCurrent: () => void, fingerprint?: string): Promise<void>;
   advertiseFileInstall?: boolean;
   installShare?(
     snapshot: LocalPluginShareSnapshot,
@@ -676,9 +676,11 @@ export class RemotePluginManagement {
         ? undefined
         : approval(input.expectedInstalledApproval);
     let ghost: InstalledGhost | undefined;
+    let receiptFingerprint: string | undefined;
     if (target) {
       ghost = this.find(target);
       if (installedApproval !== ghostInstallApprovalToken(ghost.approval)) return unavailable();
+      receiptFingerprint = ghost.approval.state === 'invalid' ? ghost.approval.fingerprint : undefined;
     } else if (!agentUninstall && !['install', 'install-file', 'install-share'].includes(kind)) return invalid();
     const pluginId = kind === 'install' ? str(input.pluginId, 1024) : undefined;
     const releaseId = kind === 'install' ? str(input.expectedReleaseId, 1024) : undefined;
@@ -850,7 +852,7 @@ export class RemotePluginManagement {
             }
             break;
           case 'uninstall':
-            await this.deps.uninstall(target!, installedApproval!, assertCurrent);
+            await this.deps.uninstall(target!, installedApproval!, assertCurrent, receiptFingerprint);
             break;
         }
         op.receipt = { operationId: id, phase: 'succeeded' };

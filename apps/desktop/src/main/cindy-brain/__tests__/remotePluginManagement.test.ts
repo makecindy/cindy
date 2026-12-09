@@ -1036,6 +1036,17 @@ describe('remote plugin management receipt boundaries', () => {
     expect((await f.invoke('begin', input, undefined, target)).phase).toBe('succeeded');
     expect(f.deps.uninstall).toHaveBeenCalledTimes(1);
   });
+  it('passes a confirmed corrupt-receipt fingerprint to ordinary uninstall', async () => {
+    const f = fixture();
+    const fingerprint = 'a'.repeat(64);
+    const target = installedGhostStoragePart(f.ghosts[0]);
+    f.ghosts[0].approval = { state: 'invalid', fingerprint };
+    await f.begin('uninstall', 'invalid-receipt');
+    await flush();
+    expect(f.deps.uninstall).toHaveBeenCalledExactlyOnceWith(
+      target, 'invalid', expect.any(Function), fingerprint,
+    );
+  });
   it('keeps a committed receipt across reconnect but invalidates it on owner change or revocation', async () => {
     const f = fixture();
     await f.begin('disable', 'done');

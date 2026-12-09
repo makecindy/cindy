@@ -36,6 +36,7 @@ import { buildSetupPlan } from '../../../desktop/src/main/setup-migration/plan.t
 import { planInputs, plugin, snapshot } from '../../../desktop/src/main/setup-migration/__tests__/fixtures.ts';
 import { createHostClient } from '../../../desktop/src/main/host-delegation.ts';
 import { createHostPluginRuntime } from './runtime.ts';
+import { createHostRemotePluginManagement } from './remote-management.ts';
 
 import { PluginMarketLedger } from '../../../desktop/src/main/plugin-market/ledger.ts';
 import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
@@ -991,7 +992,26 @@ test('remote uninstall revokes a corrupt approval receipt only under the confirm
   const corrupt = f.current();
   assert.equal(ghostInstallApprovalToken(corrupt.approval), 'invalid');
   assert.match((corrupt.approval as { fingerprint?: string }).fingerprint ?? '', /^[a-f0-9]{64}$/);
-  await f.runtime.uninstall(f.id, 'invalid', () => {});
+  const remote = createHostRemotePluginManagement({
+    runtime: f.runtime,
+    capture: () => () => true,
+    captureLink: () => () => true,
+    captureReceipt: () => () => true,
+  });
+  const response = await remote.provider.invoke({ controllerDeviceId: 'peer' } as never, {
+    collectionId: 'plugins', actionId: 'management:begin',
+    client: { protocolVersion: 1, primitives: ['action'] },
+    resourceRef: { collectionId: 'plugins', kind: 'plugin', id: f.id },
+    input: { operationId: 'corrupt-uninstall', kind: 'uninstall', expectedInstalledApproval: 'invalid' },
+  });
+  await remote.drain();
+  const operationId = (response.result as { operationId: string }).operationId;
+  const settled = await remote.provider.invoke({ controllerDeviceId: 'peer' } as never, {
+    collectionId: 'plugins', actionId: 'management:operation',
+    client: { protocolVersion: 1, primitives: ['action'] },
+    input: { operationId },
+  });
+  assert.deepEqual((settled.result as { phase?: string }).phase, 'succeeded');
   await assert.rejects(fs.stat(receiptPath), { code: 'ENOENT' });
   await assert.rejects(fs.stat(receipts.pendingMutationPath(id)), { code: 'ENOENT' });
   await assert.rejects(fs.stat(boot.dir), { code: 'ENOENT' });
