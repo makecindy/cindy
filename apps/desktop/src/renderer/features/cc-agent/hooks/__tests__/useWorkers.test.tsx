@@ -81,7 +81,7 @@ function leadSession(id: string): Session {
 }
 
 describe('useWorkers / worker projection store', () => {
-  let callbacks: Map<string, () => void>;
+  let callbacks: Map<string, (current?: () => boolean) => void>;
 
   beforeEach(() => {
     clearWorkersCache();
@@ -174,6 +174,29 @@ describe('useWorkers / worker projection store', () => {
     expect(mocks.listWorkersByLeads).toHaveBeenCalledTimes(1);
     expect(mocks.listWorkersByLeads).toHaveBeenCalledWith(['lead-1', 'lead-2']);
     expect(mocks.listWorkersByLead).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the pending member notification after coalescing and after scheduling the SQL batch', async () => {
+    vi.useFakeTimers();
+    const release = retainWorkerProjection('changing-lead');
+    await vi.runAllTimersAsync();
+    mocks.listWorkersByLeads.mockClear();
+    let current = true;
+    callbacks.get('changing-lead')!(() => current);
+    current = false;
+    await vi.runAllTimersAsync();
+    expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
+    current = true;
+    callbacks.get('changing-lead')!(() => current);
+    await vi.advanceTimersToNextTimerAsync();
+    current = false;
+    await vi.runAllTimersAsync();
+    expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
+    current = true;
+    callbacks.get('changing-lead')!(() => current);
+    release();
+    await vi.runAllTimersAsync();
+    expect(mocks.listWorkersByLeads).not.toHaveBeenCalled();
   });
 
   it('lists only retained lead projections and broadcasts when the last owner releases', async () => {
