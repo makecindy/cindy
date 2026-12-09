@@ -357,6 +357,19 @@ describe('More plugins', () => {
 });
 
 describe('MarketPluginDetailView', () => {
+  it('shows where the Cindy identity goes only for this computer and never for another device', () => {
+    const identityManifest: GhostManifest = { ...manifest, network: { hosts: ['api.example.com'], secrets: [{
+      key: 'cindy_identity', label: 'Cindy identity', source: 'oidc-token',
+      inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] },
+    }] } };
+    const local = renderDetail({ manifest: identityManifest });
+    expect(screen.getByText('settings.ghosts.perm.identityUseTitle')).toBeTruthy();
+    local.unmount();
+    render(<MemoryRouter><MarketPluginDetailView remote detail={{ ...detail, manifest: identityManifest }}
+      busy={false} onBack={vi.fn()} onIconLoadError={vi.fn()} /></MemoryRouter>);
+    expect(screen.queryByText('settings.ghosts.perm.identityUseTitle')).toBeNull();
+  });
+
   it('keeps the remote marketplace from offering a local review entry', () => {
     render(<MemoryRouter><MarketPluginDetailView remote detail={{ ...detail, ratingStatistics: { average: 4, count: 1 } }}
       busy={false} onBack={vi.fn()} onIconLoadError={vi.fn()} /></MemoryRouter>);

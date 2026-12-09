@@ -49,6 +49,7 @@ vi.mock('@/cindy-brain/GhostSettingsWebview', () => ({
 
 const ownerGeneration = vi.hoisted(() => ({ value: 1 }));
 vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: null }),
   useOptionalAuthUser: () => null,
   useOptionalAuthDeviceId: () => null,
   useOptionalDataOwnerGeneration: () => ownerGeneration.value,
@@ -638,6 +639,18 @@ describe('Ghost plugin detail sections', () => {
     expect(screen.queryByText('read_prompt')).toBeNull();
     expect(screen.getByText('open_board')).toBeTruthy();
   });
+  it.each([false, true])('shows where the Cindy identity goes only for this computer (remote=%s)', remote => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const ghost: InstalledGhost = { enabled: true, dir: '/fixture', approval: { state: 'approved', revision: 'one' },
+      manifest: { schemaVersion: 3, id: 'identity-demo', name: 'Identity Demo', version: '1', kind: 'chip', entry: 'main.js',
+        tools: [], network: { hosts: ['api.example.com'], secrets: [{ key: 'cindy_identity', label: 'Cindy identity',
+          source: 'oidc-token', inject: { header: 'Authorization', format: 'Bearer {value}', hosts: ['api.example.com'] } }] } } };
+    render(<GhostPluginDetailView remote={remote} ghost={ghost} detail={toGhostPluginDetail(ghost)} panelStatus={null}
+      onBack={vi.fn()} onToggle={vi.fn()} onUse={vi.fn()} onUpdate={vi.fn()}
+      onUpdateFromFile={vi.fn()} onUninstall={vi.fn()} toggleDisabled={false} />);
+    expect(Boolean(screen.queryByText('settings.ghosts.perm.identityUseTitle'))).toBe(!remote);
+  });
+
   it.each([false, true])('shows shared counts without personal usage for an installation (remote=%s)', remote => {
     vi.stubGlobal(
       'ResizeObserver',

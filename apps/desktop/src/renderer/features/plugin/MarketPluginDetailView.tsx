@@ -219,7 +219,7 @@ export function MarketPluginDetailView({
             <Button size="sm" onClick={onRetry}>{t('settings.ghosts.remote.retry')}</Button>
           } />
         ) : null}
-        <MarketPluginDetailBody detail={detail} error={manifest ? null : error} showLoading={showLoading} permissions={permissions} />
+        <MarketPluginDetailBody detail={detail} error={manifest ? null : error} showLoading={showLoading} permissions={permissions} remote={remote} />
         {manifest && detail.sourceType === 'server' && detail.installState === 'not-installed' ? (
           <PluginMoreDetails detailId={detail.pluginId} catalog={relatedCatalog}
             onSelect={onOpenRelated && (item => { layout.rememberForward(item.pluginId); onOpenRelated(item); })} />
@@ -233,11 +233,12 @@ export function MarketPluginDetailView({
   );
 }
 
-const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, error, showLoading, permissions }: {
+const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, error, showLoading, permissions, remote }: {
   detail: PluginMarketItem | PluginMarketDetail;
   error?: string | null;
   showLoading: boolean;
   permissions: readonly PluginPermissionFact[];
+  remote: boolean;
 }) {
   const { t } = useTranslation();
   const manifest = !error && 'manifest' in detail ? detail.manifest : undefined;
@@ -278,7 +279,7 @@ const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, er
         </div>
         </>}
       </PluginDetailPermissionRow>
-      <PluginIdentityUseRow manifest={manifest} origin={pluginPresentationOrigin(detail)} organizationAdopted={isOrganizationAdoptedPlugin(detail)} />
+      {!remote ? <PluginIdentityUseRow manifest={manifest} origin={pluginPresentationOrigin(detail)} organizationAdopted={isOrganizationAdoptedPlugin(detail)} /> : null}
       <PluginDetailFactsSection facts={[
         { key: 'version', label: t('settings.ghosts.detail.infoVersion'), value: `v${detail.version}` },
         ...pluginPackageSizeFacts(t, detail),

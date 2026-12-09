@@ -710,7 +710,7 @@ export function GhostPluginDetailView({
 
         <PluginDetailRecord key={`record:${detail.id}`}>
           <PluginPermissionSummary items={permissionFacts} />
-          <PluginIdentityUseRow manifest={ghost?.manifest} origin={presentationOrigin} organizationAdopted={organizationAdopted} />
+          {!remote ? <PluginIdentityUseRow manifest={ghost?.manifest} origin={presentationOrigin} organizationAdopted={organizationAdopted} /> : null}
           {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} /> : null}
           <DetailsSection
             detail={remote ? { ...detail, installDir: null } : detail}
