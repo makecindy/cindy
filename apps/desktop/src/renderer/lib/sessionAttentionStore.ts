@@ -7,9 +7,15 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { isSharedTaskPeer } from '@cindy/device-link';
 
-import { formatRemoteError, isTransientRemoteError, withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
+import {
+  formatRemoteError,
+  isDeviceUnresponsiveRemoteError,
+  isTransientRemoteError,
+  withTransientRemoteRetry,
+} from '@cindy/maker-shared/device-link-contract';
 
 import { getSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
+import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import {
   acknowledgeRemoteSessionActivity,
   acknowledgeSharedTaskCompletion,
@@ -133,6 +139,7 @@ const inflightReceiptSessions = new Map<string, {
   era: number;
   ownsSuppression: boolean;
 }>();
+const receiptFlushSeqByDevice = new Map<string, number>();
 
 const RECEIPT_SUPERSEDED = 'RECEIPT_SUPERSEDED';
 const RECEIPT_TARGET_UNINDEXED = Symbol('RECEIPT_TARGET_UNINDEXED');
@@ -229,6 +236,7 @@ function flushPendingRemoteReceipt(sessionId: string): void {
     pendingRemoteReceipts.delete(sessionId);
     return;
   }
+  if (pending.transportRetry && unresponsiveDevicesStore.has(deviceId)) return;
   const gen = syncGenOf(sessionId);
   if (pending.receiptClass === 'passive') {
     if (!pending.transportRetry && !remoteReceiptReadySessionIds.has(sessionId)) return;
@@ -260,6 +268,7 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
   const invoke = window.electronAPI?.deviceLink?.invoke;
   if (!invoke) return;
   const owner = getDataOwnerGeneration();
+  const flushSeqBefore = receiptFlushSeqByDevice.get(deviceId) ?? 0;
   const active = inflightReceiptSessions.get(sessionId);
   if (active?.ownsSuppression && active.deviceId === deviceId && active.era === attentionEraOf(sessionId)
     && !getRemoteSessionActivity(sessionId, deviceId)) return;
@@ -294,7 +303,11 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
     (err) => {
       if (!releaseInflight()) return;
       if (remoteReceiptTargetState(sessionId, attempt) === 'stale' || String(err).includes(RECEIPT_SUPERSEDED)) return;
-      if (err !== RECEIPT_TARGET_UNINDEXED && !isTransientRemoteError(err)) {
+      if (
+        err !== RECEIPT_TARGET_UNINDEXED &&
+        !isTransientRemoteError(err) &&
+        !isDeviceUnresponsiveRemoteError(err)
+      ) {
         settleActivity?.(formatRemoteError(err).includes('CHANNEL_NOT_ALLOWED'));
         return;
       }
@@ -308,12 +321,16 @@ function sendRemoteReceipt(sessionId: string, receiptClass: RemoteReceiptClass):
         releaseGen: 0,
         transportRetry: { deviceId, era: eraAtSend },
       });
+      if ((receiptFlushSeqByDevice.get(deviceId) ?? 0) !== flushSeqBefore && !unresponsiveDevicesStore.has(deviceId)) {
+        flushPendingRemoteReceipt(sessionId);
+      }
     },
   );
 }
 
 export function flushPendingRemoteReceiptsForDevice(deviceId: string): void {
-  if (!deviceId) return;
+  if (!deviceId || unresponsiveDevicesStore.has(deviceId)) return;
+  receiptFlushSeqByDevice.set(deviceId, (receiptFlushSeqByDevice.get(deviceId) ?? 0) + 1);
   for (const sessionId of [...pendingRemoteReceipts.keys()]) {
     if (getSessionDeviceId(sessionId) === deviceId) {
       flushPendingRemoteReceipt(sessionId);
@@ -435,6 +452,7 @@ subscribeDataOwnerGeneration(() => {
   attentionEraBySession.clear();
   inflightReceiptSessions.clear();
   pendingActivitySigSeen.clear();
+  receiptFlushSeqByDevice.clear();
 });
 
 export function acknowledgeGroupReply(sessionId: string, source: GroupReply): void {
