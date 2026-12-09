@@ -326,7 +326,7 @@ import { RemoteSessionBanner } from './RemoteSessionBanner';
 import { AuxiliaryModelHealthBanner } from './AuxiliaryModelHealthBanner';
 import { WorkingDirectoryTip } from './WorkingDirectoryTip';
 import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
-import { useDeletedSessionExit } from './lib/sessionRemovalNavigation';
+import { useClearSessionRouteIntent, useDeletedSessionExit } from './lib/sessionRemovalNavigation';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
 import {
   commandsForHelpCard,
@@ -1097,26 +1097,14 @@ function CCAgentSessionContent({
       requestId: (current?.requestId ?? 0) + 1,
     }));
   }, []);
+  const clearRouteIntent = useClearSessionRouteIntent();
   const clearSearchJumpState = useCallback(() => {
     if (searchJumpProp !== undefined) {
       onSearchJumpConsumed?.();
       return;
     }
-    navigate(`${location.pathname}${location.search}`, {
-      replace: true,
-      state: {
-        ...((location.state as Record<string, unknown> | null) ?? {}),
-        searchJump: undefined,
-      },
-    });
-  }, [
-    location.pathname,
-    location.search,
-    location.state,
-    navigate,
-    onSearchJumpConsumed,
-    searchJumpProp,
-  ]);
+    clearRouteIntent(location.search, { searchJump: undefined });
+  }, [clearRouteIntent, location.search, onSearchJumpConsumed, searchJumpProp]);
   const [handoffPillDismissed, setHandoffPillDismissed] = useState(false);
   useEffect(() => {
     setHandoffPillDismissed(false);
@@ -3406,14 +3394,9 @@ function CCAgentSessionContent({
       const params = new URLSearchParams(location.search);
       params.delete('worker');
       params.delete('workerAgent');
-      const nextSearch = params.toString();
-      navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, {
-        replace: true,
-        state: {
-          ...((location.state as Record<string, unknown> | null) ?? {}),
-          orcaWorkersReveal: undefined,
-          ...(workerSearchJump ? { searchJump: undefined } : {}),
-        },
+      clearRouteIntent(params.toString(), {
+        orcaWorkersReveal: undefined,
+        ...(workerSearchJump ? { searchJump: undefined } : {}),
       });
     };
     const runAction = async (attempt = 0): Promise<void> => {
@@ -3449,14 +3432,12 @@ function CCAgentSessionContent({
       if (retryTimer !== null) window.clearTimeout(retryTimer);
     };
   }, [
+    clearRouteIntent,
     collabEnabled,
     hasExplicitOrcaWorkersReveal,
     hasWorkerSearchJump,
     isCompactRail,
-    location.pathname,
     location.search,
-    location.state,
-    navigate,
     orcaWorkersReveal,
     ownsRoute,
     rightSidebarCollapsedRecord,

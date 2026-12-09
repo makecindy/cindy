@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { StrictMode } from 'react';
-import { act, cleanup, render as renderView, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { CCAgentIndexRedirect } from '../CCAgentIndexRedirect';
@@ -44,10 +43,6 @@ beforeEach(() => {
 
 function task(id: string, extra: Partial<Session> = {}): Session {
   return { id, status: 'active', source: 'desktop', ...extra } as Session;
-}
-
-function render(element: React.ReactElement) {
-  return renderView(element, { wrapper: MemoryRouter });
 }
 
 function deferred<T>() {

@@ -9,6 +9,20 @@ export function useSessionRemovalOriginKey(): string | undefined {
   return typeof key === 'string' ? key : undefined;
 }
 
+export function useClearSessionRouteIntent() {
+  const router = useContext(UNSAFE_DataRouterContext)?.router;
+  const location = useLocation();
+  const navigate = useNavigate();
+  const origin = useSessionRemovalOriginKey() ?? location.key;
+  return useCallback((search: string, consumed: Record<string, undefined>) => {
+    if (router && (router.state.location.key !== location.key || router.state.navigation.state !== 'idle')) return;
+    navigate({ pathname: location.pathname, search, hash: location.hash }, {
+      replace: true,
+      state: { ...location.state, ...consumed, sessionRemovalOriginKey: origin },
+    });
+  }, [router, location, navigate, origin]);
+}
+
 export function useDeletedSessionExit() {
   const navigate = useNavigate();
   const { key } = useLocation();

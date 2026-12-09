@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, renderHook } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
@@ -85,7 +84,7 @@ function deferred<T>() {
 
 function StartupRoute() {
   useDeviceLinkRemoteProjects();
-  return <MemoryRouter><CCAgentIndexRedirect /></MemoryRouter>;
+  return <CCAgentIndexRedirect />;
 }
 
 function setupStartup() {

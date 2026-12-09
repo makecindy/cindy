@@ -10,8 +10,8 @@ export function callbacksFromSessionModule(file: string) {
     let expression: ts.Node | undefined;
     const visit = (node: ts.Node) => {
       if (ts.isVariableDeclaration(node) && node.name.getText(source) === name &&
-        node.initializer && ts.isCallExpression(node.initializer)) {
-        expression = node.initializer.arguments[0];
+        node.initializer) {
+        expression = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
       }
       ts.forEachChild(node, visit);
     };
