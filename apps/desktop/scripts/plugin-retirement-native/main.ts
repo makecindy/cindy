@@ -67,29 +67,10 @@ export async function run(root: string) {
     callInfo: () => null, inFlightCallInfo: () => null, getSessionSnapshot: async () => null,
     requestWriteConfirm: async () => ({ confirmed: false, reason: 'cancelled' }), writeSaveDeposit: async () => null });
   ipcMain.handle('fixture:resolve', (event, id, confirmed) => { trusted(event); return bridge.resolve(id, confirmed, event.sender.id); });
-  ipcMain.handle('fixture:send', (event, payload) => {
-    trusted(event);
-    if (payload.type === 'host-request' && payload.kind === 'lifecycle') return gate.read('anonymous');
-    throw Error('unsupported fixture request');
-  });
   win.webContents.on('console-message', (_event, _level, message) => { void fs.appendFile(path.join(root, 'renderer.log'), message + '\n'); });
   try {
     await win.loadFile(path.join(root, 'bundle', 'index.html')); await ready;
     assert.deepEqual(await win.webContents.executeJavaScript('({sandboxed:fixture.sandboxed,contextIsolated:fixture.contextIsolated})'), { sandboxed: true, contextIsolated: true });
-    const untouched = await win.webContents.executeJavaScript('cindy.host.lifecycle()');
-    assert.equal(untouched.currentEpoch, null); assert.equal(untouched.retirement, null); checks.push('public-query-no-admission');
-    const prior = await fs.readFile(path.join(root, 'results.json'), 'utf8').then(JSON.parse, () => null);
-    if (prior) {
-      assert.equal(untouched.previousBoot, 'unknown');
-      assert.notEqual(untouched.bootId, prior.receipt.bootId);
-      await gate.retire('anonymous');
-      assert.equal(gate.read('anonymous').retirement, null);
-      await fs.writeFile(path.join(root, 'restart-results.json'), JSON.stringify({
-        priorBoot: prior.receipt.bootId, current: untouched, observedPriorExit: true, processId: process.pid,
-        checks: ['new-process-new-boot', 'same-profile-no-fabricated-retirement', 'unknown-prior-confirm-outcome'],
-      }, null, 2));
-      return;
-    }
     gate.admit('anonymous');
     assert.equal((await runtime.spawn(ghost)).ok, true);
     assert.ok(logic);
@@ -105,7 +86,6 @@ export async function run(root: string) {
     const painted = await win.webContents.executeJavaScript('new Promise((resolve,reject)=>{const start=performance.now();const check=()=>{let node=document.querySelector("[role=alertdialog]");let visible=!!node;while(node){const style=getComputedStyle(node);if(Number(style.opacity)<0.99||style.display==="none"||style.visibility==="hidden")visible=false;node=node.parentElement}if(visible)return requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)));if(performance.now()-start>3000)return reject(Error("dialog not painted"));requestAnimationFrame(check)};check()})');
     assert.equal(painted, true);
     await fs.writeFile(path.join(root, 'confirm-visible.png'), (await win.webContents.capturePage()).toPNG());
-    const activeEpoch = gate.read('anonymous').currentEpoch;
     let releaseWrite!: () => void, reachedWrite!: () => void;
     const writeGate = new Promise<void>(resolve => { releaseWrite = resolve; });
     const reached = new Promise<void>(resolve => { reachedWrite = resolve; });
@@ -118,7 +98,6 @@ export async function run(root: string) {
     await reached;
     const retirement = gate.retire('anonymous');
     await exited;
-    assert.equal(gate.read('anonymous').retirement?.state, 'retiring');
     assert.notEqual(gate.admit('anonymous'), null);
     releaseWrite();
     assert.equal((await oldWrite).ok, false);
@@ -134,13 +113,10 @@ export async function run(root: string) {
     assert.equal(bridge.resolve(requestIds[0]!, true, win.webContents.id), false);
     assert.equal(await win.webContents.executeJavaScript('document.getElementById("draft").value'), 'anonymous draft unchanged');
     assert.equal(win.isFocused(), false);
-    const receipt = await win.webContents.executeJavaScript('cindy.host.lifecycle()');
-    assert.equal(receipt.retirement.epoch, activeEpoch); assert.equal(receipt.retirement.state, 'retired');
     assert.equal(broker.getDiagnosticsSnapshot().byGhost.anonymous?.liveProcessCount ?? 0, 0);
-    checks.push('real-react-confirm-dismissed', 'late-answer-rejected', 'real-broker-child-exit', 'draft-and-focus-preserved', 'public-retirement-receipt');
+    checks.push('real-react-confirm-dismissed', 'late-answer-rejected', 'real-broker-child-exit', 'draft-and-focus-preserved');
     revision = 'anonymous-revision-2'; ghost.approval = { state: 'approved', revision };
     assert.equal(gate.admit('anonymous'), null);
-    assert.notEqual(gate.read('anonymous').currentEpoch, activeEpoch);
     assert.equal((await files.handleFsRequest('anonymous', { root: 'data', op: 'write', path: 'new.txt', content: 'anonymous new generation' })).ok, true);
     assert.equal(await fs.readFile(path.join(root, 'data', 'anonymous', 'new.txt'), 'utf8'), 'anonymous new generation');
     checks.push('new-revision-real-fs-write');
@@ -149,8 +125,8 @@ export async function run(root: string) {
     await win.webContents.executeJavaScript('Array.from(document.querySelectorAll("button")).find(b=>b.textContent==="Cancel").click()');
     assert.deepEqual(await normal, { ok: true, confirmed: false }); checks.push('ordinary-user-cancel-distinct');
     await fs.writeFile(path.join(root, 'confirm-dismissed.png'), (await win.webContents.capturePage()).toPNG());
-    await fs.writeFile(path.join(root, 'results.json'), JSON.stringify({ checks, receipt, native: { processId: process.pid, childProcessId: child.pid, logicWebContentsId: oldSenderId, childExited: true, logicDestroyed: oldLogic.isDestroyed() }, boundaries: {
-      production: ['PluginRetirement', 'GhostConfirmDialogBridge', 'GhostConfirmSlot', 'GhostFsSlot', 'GhostNodeRuntimeBroker', 'GhostConfirmDialogHost', 'ConfirmDialogProvider', 'createGhostPageBridge', 'GhostRuntime'],
+    await fs.writeFile(path.join(root, 'results.json'), JSON.stringify({ checks, native: { processId: process.pid, childProcessId: child.pid, logicWebContentsId: oldSenderId, childExited: true, logicDestroyed: oldLogic.isDestroyed() }, boundaries: {
+      production: ['PluginRetirement', 'GhostConfirmDialogBridge', 'GhostConfirmSlot', 'GhostFsSlot', 'GhostNodeRuntimeBroker', 'GhostConfirmDialogHost', 'ConfirmDialogProvider', 'GhostRuntime'],
       fixture: ['IPC endpoint registration and identity roster', 'anonymous harness child entry', 'isolated preload IPC adapter', 'sandbox adapter and sender map (real BrowserWindow)'],
       notCovered: ['production bootstrap/update installer wiring and Electron sandbox owner mapping', 'previous boot or deployed historical request outcome'],
     } }, null, 2));

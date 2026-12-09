@@ -30,17 +30,14 @@ it('uses the installed receipt and normal disable service to drain a pending con
         ? { owner: 'anonymous', revision: record.approval.revision } : null; },
       scopeOwner: () => 'anonymous', invalidate: key => bridge.invalidate(key), revoke: async () => {},
     });
-    expect(gate.read(id).retirement).toBeNull();
     const slot = new GhostConfirmSlot({ getGhost: key => manager.findInstalledInstance(key) ?? null,
       beginOperation: key => gate.begin(key), showConfirm: params => bridge.request(params) });
     const answer = slot.handleRequest(id, { body: 'Anonymous confirm' });
-    const epoch = gate.read(id).currentEpoch;
     await setPluginEnabled({
       find: key => manager.findInstalledInstance(key), requireAvailable() {},
       notFound: message => { throw Error(message); }, acquire: () => () => {},
       stop: key => gate.retire(key),
       persist: async (key, enabled, revision, check) => {
-        expect(gate.read(id).retirement?.state).toBe('retired');
         expect(await answer).toMatchObject({ ok: false, errorCode: 'LIFECYCLE_INVALIDATED' });
         const result = await manager.setEnabled(key, enabled, revision, check);
         expect(result).toEqual({ ok: true });
@@ -48,9 +45,8 @@ it('uses the installed receipt and normal disable service to drain a pending con
       start() {}, didChange: async () => {},
     }, id, false);
     expect(manager.findInstalledInstance(id)?.enabled).toBe(false);
-    expect(gate.read(id).retirement).toMatchObject({ epoch, revision, state: 'retired' });
-    const restarted = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision }),
-      invalidate() {}, revoke: async () => {} });
-    expect(restarted.read(id)).toMatchObject({ previousBoot: 'unknown', retirement: null });
+    expect(manager.findInstalledInstance(id)?.approval).toMatchObject({ state: 'approved', revision });
+    expect(gate.admit(id)).toBeNull();
+    const next = gate.begin(id); expect(next.current()).toBe(true); next.release();
   } finally { manager.disposeNotificationIndex(); await fs.rm(root, { recursive: true, force: true }); }
 });

@@ -3626,7 +3626,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     const broker = new GhostNodeRuntimeBroker({ getGhost: () => harnessGhost(),
       startBlockedReason: id => gate.admit(id), spawnChildProcess, prepareLocalHarnessProxy });
     try {
-      expect(gate.read('node-ghost').retirement?.state).toBe(state);
       await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toMatchObject({
         name: 'AgentStartupStoppedError', cause: { message: 'PLUGIN_LIFECYCLE_INVALIDATED' },
       });
@@ -3653,7 +3652,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
         startBlockedReason: id => gate.admit(id),
         onStateChanged: (id, state) => {
           reaper.onRuntimeStateChanged(id, state);
-          if (state !== 'running' && state !== 'starting') void gate.retire(id);
         },
       });
       const reaper = new GhostIdleReaper({
@@ -3674,8 +3672,9 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
         expect(broker.hasPendingRequestsFor('node-ghost')).toBe(false);
         for (let sweep = 0; sweep < 2; sweep++) {
           now += 6 * 60_000;
-          expect(reaper.sweep()).toEqual([]);
-          expect(runtime.stateOf('node-ghost')).toBe('running');
+          expect(reaper.sweep()).toEqual(sweep === 0 ? ['node-ghost'] : []);
+          expect(runtime.stateOf('node-ghost')).toBe('off');
+          expect(gate.admit('node-ghost')).toBeNull();
           expect(spawned.every(({ proc }) => !proc.killed)).toBe(true);
         }
         if (stage === 'starting') {
@@ -3689,7 +3688,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
         await gate.retire('node-ghost');
         expect(runtime.stateOf('node-ghost')).toBe('off');
         expect(broker.harnessProcessCount('node-ghost')).toBe(0);
-        expect(gate.read('node-ghost').retirement?.state).toBe('retired');
         await expect(broker.spawnHarness('node-ghost', 'dsh')).rejects.toBeInstanceOf(AgentStartupStoppedError);
       } finally { reaper.dispose(); broker.destroyAll(); }
     },
@@ -3712,7 +3710,6 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       const stopped = gate.retire('node-ghost');
       await rejected; await stopped;
       expect(spawn).not.toHaveBeenCalled();
-      expect(gate.read('node-ghost').retirement?.state).toBe('retired');
     } finally { broker.destroyAll(); }
   });
 
@@ -3731,9 +3728,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       expect(gate.admit('node-ghost')).not.toBeNull();
       expect(broker.getDiagnosticsSnapshot().byGhost['node-ghost']?.stopped).toBe(true);
       proc.emit('exit', 0, null);
-      expect(gate.read('node-ghost').retirement?.oldWritesDrained).toBe(false);
       write.release(); await stopped;
-      expect(gate.read('node-ghost').retirement).toMatchObject({ state: 'retired', channelsRevoked: true, oldWritesDrained: true });
     } finally { broker.destroyAll(); }
   });
 

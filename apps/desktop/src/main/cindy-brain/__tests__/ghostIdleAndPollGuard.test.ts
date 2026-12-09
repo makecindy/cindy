@@ -85,10 +85,10 @@ describe('GhostIdleReaper', () => {
     expect(reaper.sweep()).toEqual([]);
 
     now += 2_000;
-    expect(reaper.sweep()).toEqual(['idle-plugin']);
-    expect(stopped).toEqual(['idle-plugin']);
+    expect(reaper.sweep()).toEqual(['idle-plugin', 'resident-node-plugin']);
+    expect(stopped).toEqual(['idle-plugin', 'resident-node-plugin']);
     expect(states['resident-plugin']).toBe('running');
-    expect(states['resident-node-plugin']).toBe('running');
+    expect(states['resident-node-plugin']).toBe('off');
     expect(states['panel-plugin']).toBe('running');
     expect(states['busy-plugin']).toBe('running');
     expect(states['event-plugin']).toBe('running');

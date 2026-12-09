@@ -182,12 +182,10 @@ describe('GhostFsSlot', () => {
     const retired = gate.retire(GHOST_ID);
     expect(gate.admit(GHOST_ID)).not.toBeNull();
     expect(slot.hasInFlightRequests(GHOST_ID)).toBe(true);
-    expect(gate.read(GHOST_ID).retirement?.oldWritesDrained).toBe(false);
     release.resolve();
     expect(await pending).toMatchObject({ ok: false, message: 'PLUGIN_LIFECYCLE_INVALIDATED' });
     await retired;
     expect(slot.hasInFlightRequests(GHOST_ID)).toBe(false);
-    expect(gate.read(GHOST_ID).retirement?.oldWritesDrained).toBe(true);
     if (point === 'before-write') { expect(write).not.toHaveBeenCalled(); expect(fs.existsSync(target)).toBe(false); }
     else expect(await fs.promises.readFile(target, 'utf8')).toBe('anonymous');
     expect(gate.admit(GHOST_ID)).toBeNull();
@@ -211,7 +209,6 @@ describe('GhostFsSlot', () => {
     expect(bridge.resolve(requestId, { confirmed: true })).toBe(false);
     expect(broadcast.mock.calls.at(-1)?.[1]).not.toHaveProperty('resolvedAs');
     expect(fs.existsSync(path.join(workdir, 'old.txt'))).toBe(false);
-    expect(gate.read(GHOST_ID).retirement?.state).toBe('retired');
   });
 
   it('does not write from an old workdir confirmation after retirement', async () => {

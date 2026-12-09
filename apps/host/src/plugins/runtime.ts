@@ -450,7 +450,6 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     revoke: async (id, reason) => { runtime.stop(id); await node.stopAndWait(id, reason); },
   });
   const disposeRuntimeHostServices = (id: string) => {
-    void retirement.retire(id).catch(() => log.warn('plugin retirement remains unknown', { id }));
     network.disposeGhost(id); fsSlot.disposePlugin(id);
     if (!desktopPause || closed) options.onPluginStopped?.(id);
   };
@@ -568,7 +567,6 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         );
       }
       if (request?.type === 'card-update') { cards.handleCardUpdate(id, payload); return Promise.resolve({ ok: true }); }
-      if (request?.type === 'host-request' && request.kind === 'lifecycle') return Promise.resolve(retirement.read(id));
       if (request?.type === 'host-request' && request.kind === 'app-context') return Promise.resolve(options.appContext());
       if (request?.type === 'host-request' && request.kind === 'capabilities') {
         if (options.hostCapabilities) return Promise.resolve(options.hostCapabilities(ghost));
@@ -1419,7 +1417,6 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   };
   return {
     list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy, cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
-    readPluginRetirement: (id: string) => retirement.read(id),
     captureGitlabCredentialReader,
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {
       assertCurrent();

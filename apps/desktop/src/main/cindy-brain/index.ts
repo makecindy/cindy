@@ -1,6 +1,4 @@
 import { PluginLifecycleInvalidated, PluginRetirement } from './pluginRetirement.js';
-import { PluginLegacyMaintenance, legacyMaintenanceStartupTarget } from './pluginLegacyMaintenance.js';
-import { readSchemaMigrationBootIdentity } from '../localDb/schemaMigrationBootIdentity.js';
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
 import { notifyHostRosterChanged } from './hostRosterNotifications.js';
@@ -2680,25 +2678,7 @@ export function observePluginEngineTurn(id: string, sessionId?: string): ((sourc
   };
 }
 
-let maintenanceOsBoot: string | null = null;
-const maintenanceOsBootReady = readSchemaMigrationBootIdentity().then(value => { maintenanceOsBoot = value; });
-const pluginLegacyMaintenance = new PluginLegacyMaintenance({
-  startupTarget: legacyMaintenanceStartupTarget(process.argv),
-  osBoot: () => maintenanceOsBoot,
-  context: id => {
-    const session = getActiveAppSession();
-    if (isAppSessionBoundaryPending() || !session.dataOwnerId) return null;
-    const facts = managerSingleton?.readInstalledInstanceTarget(id);
-    const target = facts === undefined ? managerSingleton?.findInstalledInstance(id) : facts;
-    if (target?.approval.state !== 'approved') return null;
-    if (facts ? facts.instanceKey !== id : installedGhostStoragePart(target as InstalledGhost) !== id) return null;
-    return { directory: ownerScopedUserDataPath('plugin-execution-maintenance'),
-      owner: JSON.stringify([session.mode, session.dataOwnerId]), revision: target.approval.revision };
-  },
-});
-
 const pluginRetirement = new PluginRetirement({
-  admissionBlocked: id => pluginLegacyMaintenance.blocked(id),
   scopeOwner: () => isAppSessionBoundaryPending() ? null : JSON.stringify([activeOwnerScopeKey(), getActiveDataOwnerPushStamp().ownerGeneration]),
   identity: id => {
     const facts = managerSingleton?.readInstalledInstanceTarget(id);
@@ -2718,44 +2698,7 @@ const pluginRetirement = new PluginRetirement({
   },
 });
 
-export function readPluginRetirement(id: string) {
-  return { ...pluginRetirement.read(id), legacyExecution: pluginLegacyMaintenance.read(id) };
-}
-
-export async function managePluginLegacyExecution(
-  request: { action: 'inspect' | 'prepare' | 'release-replacement'; instanceId: string; maintenanceId?: string; replacementRevision?: string },
-  assertCurrent: () => Promise<void>,
-) {
-  await assertCurrent();
-  await maintenanceOsBootReady;
-  await assertCurrent();
-  const id = request.instanceId;
-  if (!isGhostInstanceId(id)) throw Error('INVALID_INSTANCE');
-  requireGhostAvailableForActiveSession(id);
-  if (request.action === 'inspect') return { ok: true, legacyExecution: pluginLegacyMaintenance.read(id) };
-  if (request.action === 'release-replacement') {
-    if (!request.maintenanceId || !request.replacementRevision) throw Error('REPLACEMENT_IDENTITY_REQUIRED');
-    return { ok: true, legacyExecution: pluginLegacyMaintenance.releaseReplacement(id, request.maintenanceId, request.replacementRevision) };
-  }
-  const prepared = pluginLegacyMaintenance.prepare(id);
-  let cleanup: 'complete' | 'unknown' = 'unknown';
-  try {
-    getGhostGrantConfirmBridge()?.invalidate(id);
-    getGhostConfirmDialogBridge()?.invalidate(id);
-    getGhostFormDialogBridge()?.invalidate(id);
-    mobilePluginPages?.invalidateConfirmations(id);
-    runtimeSingleton?.stop(id);
-    await pluginRetirement.retire(id);
-    await assertCurrent();
-    await nodeRuntimeBrokerSingleton?.stopAndWait(id);
-    cleanup = 'complete';
-  } catch { log.warn('legacy maintenance cleanup remains unknown', { id }); }
-  await assertCurrent();
-  return { ok: true, legacyExecution: pluginLegacyMaintenance.read(id), maintenanceId: prepared.maintenanceId, cleanup };
-}
-
 function disposePluginRuntimeHostServices(id: string): void {
-  void pluginRetirement.retire(id).catch(() => log.warn('plugin retirement remains unknown', { id }));
   getGhostGrantConfirmBridge()?.invalidate(id);
   getGhostConfirmDialogBridge()?.invalidate(id);
   getGhostFormDialogBridge()?.invalidate(id);
@@ -9804,7 +9747,6 @@ export function registerGhostIpc(
   setGhostKvStore({
     captureTarget: ghostInstallMutationTargetFor,
     isTargetCurrent: (ghostId, expectedTarget) => expectedTarget != null &&
-      !pluginLegacyMaintenance.blocked(ghostId) &&
       ghostInstallMutationTargetFor(ghostId) === expectedTarget,
     read: (ghostId) => (ghostInstalled(ghostId) ? ghostKv.read(ghostId) : {}),
     write: (ghostId, value) => {
@@ -10291,8 +10233,6 @@ export function registerGhostIpc(
     if (!id) throwIpcError('PERMISSION_DENIED', '非意识电子脑上下文');
     requireGhostAvailableForActiveSession(id);
     const type = (payload as { type?: unknown } | null)?.type;
-    if (type === 'host-request' && (payload as { kind?: unknown }).kind === 'lifecycle') return readPluginRetirement(id);
-    if (pluginLegacyMaintenance.blocked(id)) throw new PluginLifecycleInvalidated();
     if (type !== 'host-tool-request') {
       if (
         type === 'ui-state-update' ||
@@ -10307,8 +10247,7 @@ export function registerGhostIpc(
         noteGhostAutonomousActivity(id);
       }
     }
-    const coreResult = executionPipe(id, payload, () => !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id &&
-      !pluginLegacyMaintenance.blocked(id));
+    const coreResult = executionPipe(id, payload, () => !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id);
     if (coreResult !== undefined) return coreResult;
     if (type === 'session-state-request') {
       const owner = ghostOwnerScope.capture();
@@ -12005,7 +11944,7 @@ export function registerGhostIpc(
             const runtimeId = target ? installedGhostStoragePart(target) : id;
             runtime.stop(runtimeId);
             await pluginRetirement.retire(runtimeId);
-            return { state: runtime.stateOf(runtimeId), lifecycle: readPluginRetirement(runtimeId) };
+            return { state: runtime.stateOf(runtimeId) };
           }
           case 'crash': {
             const target = findGhostForInstanceId(id);

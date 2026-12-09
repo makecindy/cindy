@@ -87,7 +87,6 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
   },
   send: (payload: unknown): Promise<unknown> => ports.send(payload),
   host: {
-    lifecycle: (): Promise<unknown> => ports.send({ type: 'host-request', kind: 'lifecycle' }),
     capabilities: (): Promise<GhostHostCapabilitiesResult> =>
       ports.send({ type: 'host-request', kind: 'capabilities' }),
     call: (server: string, tool: string, args: Record<string, unknown> = {}, options?: { callId?: string }): Promise<unknown> =>

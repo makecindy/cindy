@@ -18,11 +18,9 @@ const raw = { name: 'raw', setup(b) {
   b.onResolve({ filter: /\?raw$/ }, args => ({ path: path.resolve(args.resolveDir, args.path.slice(0, -4)), namespace: 'raw' }));
   b.onLoad({ filter: /.*/, namespace: 'raw' }, args => ({ contents: fs.readFileSync(args.path, 'utf8'), loader: 'text' }));
 } };
-const legacyAssembly = process.argv.includes('--legacy-assembly');
-const ownerAssembly = legacyAssembly || process.argv.includes('--owner-assembly');
-const mainSource = legacyAssembly ? 'legacyAssembly.ts' : ownerAssembly ? 'ownerAssembly.ts' : 'main.ts';
+const mainSource = 'main.ts';
 const outputs = [];
-for (const [source, output, platform] of [[mainSource, 'main.cjs', 'node'], ['preload.ts', 'preload.cjs', 'node'], ['renderer.tsx', 'renderer.js', 'browser'], ...(ownerAssembly ? [['../../src/preload/ghostPreload.ts', 'ghostPreload.js', 'node']] : [])]) {
+for (const [source, output, platform] of [[mainSource, 'main.cjs', 'node'], ['preload.ts', 'preload.cjs', 'node'], ['renderer.tsx', 'renderer.js', 'browser']]) {
   const result = await build({ entryPoints: [path.join(here, source)], bundle: true, metafile: true, plugins: [raw],
     external: ['electron'], outfile: path.join(bundle, output), platform, format: platform === 'node' ? 'cjs' : 'iife',
     alias: { '@': path.join(repo, 'apps/desktop/src/renderer') }, jsx: 'automatic',
@@ -34,7 +32,7 @@ for (const [source, output, platform] of [[mainSource, 'main.cjs', 'node'], ['pr
 }
 const unexpectedDatabaseInputs = outputs.flatMap(o => o.inputs).filter(p => /main\/localDb\//.test(p) && !/main\/localDb\/(?:schema|schemaMigrationBootIdentity|client\/current)\.ts$/.test(p));
 assert.deepEqual(unexpectedDatabaseInputs, [], 'database initialization input included; refusing launch');
-const forbidden = outputs.flatMap(o => o.inputs).filter(p => /bootstrap-electron|maker-host\/bootstrap|auth-store|accountCredentials/.test(p) || (!ownerAssembly && /main\/localDb\//.test(p)));
+const forbidden = outputs.flatMap(o => o.inputs).filter(p => /bootstrap-electron|maker-host\/bootstrap|auth-store|accountCredentials/.test(p) || /main\/localDb\//.test(p));
 fs.writeFileSync(path.join(root, 'build-audit.json'), JSON.stringify({ outputs, forbidden }, null, 2));
 assert.deepEqual(forbidden, [], 'production startup/account/database module included; refusing launch');
 fs.copyFileSync(path.join(here, 'launch.cjs'), path.join(bundle, 'launch.cjs'));
@@ -42,10 +40,10 @@ fs.writeFileSync(path.join(bundle, 'index.html'), '<!doctype html><html><head><m
 const electron = require('electron');
 const isolation = { sourceCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(),
   diffSha256: createHash('sha256').update(execFileSync('git', ['diff', 'HEAD'], { cwd: repo })).digest('hex'),
-  ownerAssembly, legacyAssembly, sources: Object.fromEntries(['run.mjs', mainSource, 'preload.ts', 'renderer.tsx', 'launch.cjs'].map(f => [f, hash(path.join(here, f))])),
+  sources: Object.fromEntries(['run.mjs', mainSource, 'preload.ts', 'renderer.tsx', 'launch.cjs'].map(f => [f, hash(path.join(here, f))])),
   electron, electronSha256: hash(electron), node: process.execPath, root, profile: path.join(root, 'profile'),
   singleInstanceLockRequested: false, productionBootstrap: false, productionMcp: false, accountProfile: false,
-  network: ownerAssembly ? 'anonymous same-scheme resources only; production scheme policy unchanged' : 'blocked', ports: [], headlessWindows: true, outputs };
+  network: 'blocked', ports: [], headlessWindows: true, outputs };
 fs.writeFileSync(path.join(root, 'isolation.json'), JSON.stringify(isolation, null, 2));
 console.log(root);
 const env = Object.fromEntries(['PATH', 'LANG', 'LC_ALL', 'TMPDIR', 'DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XAUTHORITY']
@@ -58,6 +56,4 @@ async function launch(label) {
   if (code !== 0) throw Error(fs.existsSync(path.join(root, 'failure.txt')) ? fs.readFileSync(path.join(root, 'failure.txt'), 'utf8') : fs.readFileSync(path.join(root, label + '.log'), 'utf8'));
 }
 await launch('electron');
-await launch('restart');
 console.log(fs.readFileSync(path.join(root, 'results.json'), 'utf8'));
-console.log(fs.readFileSync(path.join(root, 'restart-results.json'), 'utf8'));

@@ -41,4 +41,4 @@ if (r.ok && r.confirmed) {
   工作区干不干净)确认前后都要自己再查一遍**——用户点确认和你真动手之间,
   世界可能已经变了。
 
-实例停止、更新或卸载时，尚未完成的确认可返回 `LIFECYCLE_INVALIDATED`。这不是用户拒绝；不要把它记成 `confirmed:false`、重弹或继续旧写入。旧的 `ok:true/confirmed:boolean` 成功形状保持兼容。Host 会封闭旧代次写入并等待已受理操作结算；失效调用即使已落盘也不会再返回成功。通过现有 `get_plugin_runtime_status` 的 `lifecycle`，或插件自身 `cindy.host.lifecycle()` 只读已有回执；`retirement:null`、`unknown` 或跨 Host 启动均不是退出证明。详见仓库 `docs/host/plugin-instance-retirement.md`。
+实例停止、更新或卸载时，尚未完成的确认可返回 `LIFECYCLE_INVALIDATED`。这不是用户拒绝；不要把它记成 `confirmed:false`、重弹或继续旧写入。旧的 `ok:true/confirmed:boolean` 成功形状保持兼容。Host 会封闭旧代次写入并等待已受理操作结算；失效调用即使已落盘也不会再返回成功。不提供公开退出回执，也不证明历史或跨 Host 启动的结果；消费方应保留旧记录的 unknown，不能恢复旧许可。详见仓库 `docs/host/plugin-instance-retirement.md`。

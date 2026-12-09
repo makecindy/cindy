@@ -1,4 +1,3 @@
-import { readPluginRetirement } from '../cindy-brain/index.js';
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
 import {
   registerComposerDraftIpc,
@@ -15490,7 +15489,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         listInstalledGhosts: () => getGhostManager().list(),
         getNodeDiagnostics: () => getGhostNodeRuntimeBroker().getDiagnosticsSnapshot(),
         getRuntimeStates: getGhostRuntimeStates,
-        readPluginRetirement,
       }, pluginId),
       readHostLogs: (options) => readHostMainLogTail({ getLogDir }, options),
     },
