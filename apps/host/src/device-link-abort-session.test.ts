@@ -18,6 +18,7 @@ import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
+import { createHostAtContext } from './ipc-bindings/maker-at-context.js';
 import { createHostDeviceLink } from './device-link.ts';
 import { createEventHub } from './events.mjs';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
@@ -101,6 +102,16 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
   });
   await once(wss, 'listening');
   const url = `ws://127.0.0.1:${(wss.address() as { port: number }).port}`;
+  const catalog = createHostAtContext({
+    registeredRoots: async () => [profile],
+    readSession: async id => id === 'worker' ? { id, agentKind: 'claude-code' } : null,
+    liveSession: id => id === 'worker' ? contextSession : undefined,
+    restoreSession: async () => assert.fail('Unexpected session restore'),
+  });
+  const contextSession = { id: 'worker', agentKind: 'claude-code' as const, getContextUsage: async () => ({
+    categories: [], totalTokens: 7, maxTokens: 10, rawMaxTokens: 10, percentage: 70, gridRows: [],
+    model: 'test', memoryFiles: [], mcpTools: [], agents: [], isAutoCompactEnabled: false, apiUsage: null,
+  }) };
   const host = createHostDeviceLink({
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
     getWsUrl: () => url, getToken: async () => 'synthetic-host', canRegister: () => true,
@@ -108,6 +119,10 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     subscribe: () => () => {},
     createRuntimeSession: async () => { throw new Error('Not part of this test'); },
     closeRuntimeSession: async () => { throw new Error('Not part of this test'); },
+    atContext: (check: () => void) => ({
+      scan: (kind: unknown, request: unknown) => catalog.scan(kind, request, check),
+      usage: (id: unknown, restore: boolean) => catalog.usage(id, restore, check),
+    }),
     abortRuntimeSession: (id: string, assertAuthority: () => void) => queue.abortSession(id, assertAuthority),
     disableShareAvailability: async () => { throw new Error('This fixture owns no standby grants'); },
   } as unknown as Parameters<typeof createHostDeviceLink>[0]);
@@ -133,7 +148,7 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     await until(() => maker.getSession(id)?.isTurnRunning() === true);
     return maker.getSession(id);
   };
-  return { host, maker, queue, goalStops, client, abort, startWorker };
+  return { host, maker, queue, goalStops, client, abort, startWorker, desktop, profile };
 }
 
 test('an authorized same-account controller aborts a Host turn like Desktop main and keeps the queue running', async t => {
@@ -228,4 +243,27 @@ test('a goal pause failure still aborts the turn and then fails the reply, as De
   assert.match(reply.error.message, /goal pause persistence failed/);
   assert.equal(live.aborted, 1);
   assert.equal(getManualInterrupt('worker')?.reason, 'abort_session');
+});
+
+test('same-account @ resources and context usage retain their wire shapes and shared-task scope', async t => {
+  const h = await harness(t);
+  await fs.promises.writeFile(path.join(h.profile, 'fixture.txt'), '');
+  const args = ['pi', { workingDir: h.profile, cap: 1, query: 'fixture.txt' }];
+  const scan = await h.desktop.invoke('host', { channel: 'maker:scan-at-resources', args });
+  assert.deepEqual(scan, { ok: true, result: {
+    success: true, truncated: true, items: [{ type: 'file', name: 'fixture.txt', relPath: 'fixture.txt' }],
+  } });
+  const invoke = (id: string, via = h.desktop, peer = 'host') =>
+    via.invoke(peer, { channel: 'maker:get-context-usage', args: [id] });
+  const usage = await invoke('worker');
+  assert.equal(usage.ok, true, JSON.stringify(usage));
+  assert.ok(usage.result && typeof usage.result === 'object' && 'totalTokens' in usage.result);
+  assert.equal(usage.result.totalTokens, 7);
+  const guest = h.client('guest');
+  await until(() => guest.getStatus() === 'online');
+  await guest.openLink(TASK_HOST, { controllerName: 'guest', protocolVersion: PROTOCOL_VERSION,
+    appVersion: 'test', capabilities: [SHARED_TASK_CAPABILITY] });
+  assert.deepEqual(await invoke('worker', guest, TASK_HOST), usage);
+  assert.equal((await invoke('other', guest, TASK_HOST)).ok, false);
+  assert.equal((await guest.invoke(TASK_HOST, { channel: 'maker:scan-at-resources', args })).ok, false);
 });

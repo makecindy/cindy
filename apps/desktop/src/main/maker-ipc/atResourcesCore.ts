@@ -1,0 +1,65 @@
+import { lstat } from 'node:fs/promises';
+import path from 'node:path';
+import type { AgentKind, ContextUsageData, ScanAtResourcesOptions } from '@cindy/maker-core';
+import { scanProjectAtResources } from '@cindy/maker-core/at-resources';
+import { throwIpcError } from '../utils/ipcValidate.js';
+
+export async function scanAtResourceCatalog(kind: unknown, input: unknown, registeredRoots: () => Promise<string[]>,
+  check: () => void, prepareSkillLinks?: (dir: string) => Promise<unknown>) {
+  check();
+  try {
+    if (kind !== 'claude-code' && kind !== 'pi' && kind !== 'codex') throw new Error('agentKind required');
+    const { workingDir, cap = 2000, query } = (input ?? {}) as ScanAtResourcesOptions;
+    if (typeof workingDir !== 'string' || !path.isAbsolute(workingDir) || workingDir.split(/[\\/]/).includes('..')
+      || !Number.isSafeInteger(cap) || (query !== undefined && typeof query !== 'string')) throw new Error('Invalid resource scan');
+    const roots = await registeredRoots();
+    check();
+    const root = roots.find(candidate => path.isAbsolute(candidate) && path.relative(candidate, workingDir) === '');
+    if (!root) throw new Error('Project directory is not registered');
+    if (prepareSkillLinks && await hasLocalSkillDirectories(root)) {
+      check();
+      await prepareSkillLinks(root);
+    }
+    const result = await scanProjectAtResources(root, kind === 'claude-code', Math.min(2000, Math.max(0, cap)), query, check);
+    check();
+    return { success: true, ...result };
+  } catch (error) {
+    check();
+    return { success: false, error: error instanceof Error ? error.message : String(error), items: [], truncated: false };
+  }
+}
+
+async function hasLocalSkillDirectories(root: string): Promise<boolean> {
+  if (!(await lstat(root)).isDirectory()) return false;
+  for (const name of ['.claude', '.claude/skills', '.agents', '.agents/skills']) {
+    try {
+      if (!(await lstat(path.join(root, name))).isDirectory()) return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+    }
+  }
+  return true;
+}
+
+export interface AtContextSession {
+  readonly id: string;
+  readonly agentKind: AgentKind | 'acp';
+  getContextUsage(): Promise<ContextUsageData>;
+}
+
+export async function readAtContextUsage(session: AtContextSession, assertCurrent: () => void) {
+  assertCurrent();
+  if (!['claude-code', 'pi', 'acp'].includes(session.agentKind)) {
+    throwIpcError('UNSUPPORTED_CAPABILITY', `Agent ${session.agentKind} does not support context usage`);
+  }
+  let result: ContextUsageData;
+  try {
+    result = await session.getContextUsage();
+  } catch (error) {
+    assertCurrent();
+    if (error instanceof Error && error.name === 'NotSupportedError') throwIpcError('UNSUPPORTED_CAPABILITY', error.message);
+    throwIpcError('INTERNAL', error instanceof Error ? error.message : 'context usage query failed');
+  }
+  assertCurrent();
+  return result;
+}

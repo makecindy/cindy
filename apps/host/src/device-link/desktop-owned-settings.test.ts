@@ -70,7 +70,7 @@ async function fixture(t: TestContext, settingsAuthority?: 'host' | 'desktop', s
     canRegister: () => true, profileHold: () => null, deviceDirectory: async () => ['host', 'desk'],
     invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
     createRuntimeSession: async () => ({}), closeRuntimeSession: async () => {},
-    abortRuntimeSession: notInTest, send: notInTest, preparePiSkillRuntime: notInTest, publish: notInTest, onProjectTaskStatus: notInTest,
+    atContext: notInTest, abortRuntimeSession: notInTest, send: notInTest, preparePiSkillRuntime: notInTest, publish: notInTest, onProjectTaskStatus: notInTest,
     assertRemoteInputControlBoundary: notInTest, setExtraDirs: notInTest,
     piSubagent: { control: notInTest, stopDetachedTask: notInTest, getLiveSession: () => undefined },
     isBusyForProjectArchive: () => false, hasPendingInteraction: () => false, isSessionClaimed: async () => false,

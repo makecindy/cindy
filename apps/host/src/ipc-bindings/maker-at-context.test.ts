@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import type { ContextUsageData } from '@cindy/maker-core';
+import { createHostAtContext, type AtContextPorts } from './maker-at-context.js';
+
+const usage: ContextUsageData = {
+  categories: [], totalTokens: 32, maxTokens: 100, rawMaxTokens: 100, percentage: 32,
+  gridRows: [], model: 'fixture', memoryFiles: [], mcpTools: [], agents: [], isAutoCompactEnabled: false, apiUsage: null,
+};
+const check = () => {};
+const session = { id: 'task', agentKind: 'claude-code' as const, getContextUsage: async () => usage };
+const ports: AtContextPorts = {
+  registeredRoots: async () => [], readSession: async id => id === session.id ? session : null,
+  liveSession: () => session, restoreSession: async () => assert.fail('unexpected restore'),
+};
+
+test('scans one registered project, limits the merged response and admits only project agents', async t => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-at-context-'));
+  t.after(() => fs.rm(tmp, { force: true, recursive: true }));
+  const root = path.join(tmp, 'project');
+  const agents = path.join(root, '.claude', 'agents');
+  const other = path.join(tmp, 'other');
+  await fs.mkdir(agents, { recursive: true });
+  await fs.mkdir(other);
+  await fs.writeFile(path.join(other, 'outside.md'), 'outside');
+  await fs.writeFile(path.join(agents, 'review.md'), '---\ndescription: reviews snapshots\n---');
+  await fs.writeFile(path.join(root, 'readme'), 'hello');
+  await fs.symlink(other, path.join(root, 'linked'), 'dir');
+  await fs.symlink(path.join(other, 'outside.md'), path.join(agents, 'linked.md'), 'file');
+  let lookups = 0;
+  const api = createHostAtContext({ ...ports, registeredRoots: async () => { lookups++; return [root]; } });
+  const scan = (kind: string, cap: number, query?: string, workingDir = root) => api.scan(kind, { workingDir, cap, query }, check);
+  const all = await scan('claude-code', 5000);
+  assert.equal(all.success, true);
+  assert.equal(lookups, 1);
+  assert.deepEqual(all.items.map(item => item.relPath), ['.claude/agents/review.md', '.claude', 'readme']);
+  assert.deepEqual((await scan('claude-code', 1, 'snapshots')).items, [all.items[0]]);
+  assert.deepEqual((await scan('pi', 2)).items.map(item => item.relPath), ['.claude', 'readme']);
+  const capped = await scan('claude-code', 1);
+  assert.equal(capped.truncated, true);
+  assert.deepEqual(capped.items, [all.items[0]]);
+  assert.equal((await scan('pi', 1, '', other)).success, false);
+  assert.equal((await scan('pi', 1, '', root + path.sep + '..' + path.sep + 'project')).success, false);
+  await fs.rm(agents, { recursive: true });
+  await fs.symlink(other, agents, 'dir');
+  assert.deepEqual((await scan('claude-code', 10, 'outside')).items, []);
+});
+
+test('hard cap applies to oversized requests', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-at-cap-'));
+  t.after(() => fs.rm(root, { force: true, recursive: true }));
+  for (let first = 0; first < 2001; first += 100) {
+    await Promise.all(Array.from({ length: Math.min(100, 2001 - first) }, (_, i) => fs.writeFile(path.join(root, String(first + i)), '')));
+  }
+  const api = createHostAtContext({ ...ports, registeredRoots: async () => [root] });
+  const result = await api.scan('pi', { workingDir: root, cap: 3000 }, check);
+  assert.equal(result.items.length, 2000);
+  assert.equal(result.truncated, true);
+});
+
+test('usage checks the owner database before looking up runtime and restores by stored task ID', async () => {
+  let live = false;
+  let restores = 0;
+  const api = createHostAtContext({
+    ...ports, liveSession: () => live ? session : undefined,
+    async restoreSession(id, recheck) { recheck(); assert.equal(id, session.id); live = true; restores++; return session; },
+  });
+  await assert.rejects(api.usage('other', true, check), /Session not found/);
+  await assert.rejects(api.usage('task', false, check), /not running/);
+  assert.equal(await api.usage('task', true, check), usage);
+  assert.equal(await api.usage('task', true, check), usage);
+  assert.equal(restores, 1);
+});
+
+test('drops pending context replies after a runtime substitution or owner change', async () => {
+  for (const change of ['runtime', 'owner']) {
+    let current = true;
+    const live = { ...session, getContextUsage: async () => { current = false; return usage; } };
+    const api = createHostAtContext({ ...ports, liveSession: () => current || change === 'owner' ? live : session });
+    await assert.rejects(api.usage('task', false, () => {
+      if (change === 'owner' && !current) throw new Error('owner changed');
+    }), change === 'owner' ? /owner changed/ : /Session changed/);
+  }
+});

@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -192,7 +192,7 @@ async function readMarkdownDescription(
 export async function scanWorkspaceFileResources(
   workingDir: string,
   cap?: number,
-  opts?: { skipRelDirs?: Iterable<string>; query?: string },
+  opts?: { skipRelDirs?: Iterable<string>; query?: string; assertDirectory?: (dir: string) => Promise<void> },
 ): Promise<ScanAtResourcesResult> {
   const max = clampCap(cap);
   const query = normalizeQuery(opts?.query);
@@ -210,7 +210,9 @@ export async function scanWorkspaceFileResources(
     const cur = queue.shift()!;
     let entries: import('node:fs').Dirent[];
     try {
+      await opts?.assertDirectory?.(cur);
       entries = await fs.readdir(cur, { withFileTypes: true });
+      await opts?.assertDirectory?.(cur);
     } catch {
       continue;
     }
@@ -303,6 +305,74 @@ export async function scanClaudeAtResources(
     items: [...agents.items, ...common.items],
     truncated: agents.truncated || common.truncated,
   };
+}
+
+async function readProjectAgentDescription(file: string, checkDirectory: () => Promise<void>) {
+  try {
+    await checkDirectory();
+    const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const actual = await handle.stat({ bigint: true });
+      if (!actual.isFile()) return;
+      await checkDirectory();
+      const expected = await fs.lstat(file, { bigint: true });
+      if (!expected.isFile() || actual.dev !== expected.dev || actual.ino !== expected.ino) return;
+      const buffer = Buffer.alloc(64 * 1024);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      await checkDirectory();
+      return extractDescription(buffer.toString('utf8', 0, bytesRead));
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+export async function scanProjectAtResources(
+  root: string, includeAgents: boolean, cap: number, query: string | undefined, assertCurrent: () => void,
+): Promise<ScanAtResourcesResult> {
+  const physicalRoot = await fs.realpath(root);
+  const rootStat = await fs.lstat(physicalRoot, { bigint: true });
+  const checkRoot = async () => {
+    assertCurrent();
+    const current = await fs.lstat(root, { bigint: true });
+    if (!current.isDirectory() || current.dev !== rootStat.dev || current.ino !== rootStat.ino
+      || await fs.realpath(root) !== physicalRoot) throw new Error('Project root changed');
+  };
+  const checkDirectory = async (dir: string) => {
+    await checkRoot();
+    if (await fs.realpath(dir) !== dir) throw new Error('Project directory changed');
+  };
+  await checkRoot();
+  const agents: AtResourceItem[] = [];
+  const dir = path.join(physicalRoot, '.claude', 'agents');
+  const needle = normalizeQuery(query);
+  if (includeAgents && cap > 0) {
+    let entries: import('node:fs').Dirent[] = [];
+    try {
+      await checkDirectory(dir);
+      const found = await fs.readdir(dir, { withFileTypes: true });
+      await checkDirectory(dir);
+      entries = found.filter(ent => ent.isFile() && ent.name.endsWith('.md')).sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      await checkRoot();
+    }
+    for (const entry of entries) {
+      const file = path.join(dir, entry.name);
+      const name = entry.name.slice(0, -3);
+      const relPath = path.posix.join('.claude/agents', entry.name);
+      const description = await readProjectAgentDescription(file, () => checkDirectory(dir));
+      if (!matchesResourceQuery(name, relPath, needle) && !description?.toLowerCase().includes(needle)) continue;
+      agents.push({ type: 'agent', name, relPath, ...(description ? { description } : {}) });
+      if (agents.length === cap) break;
+    }
+  }
+  const common = await scanWorkspaceFileResources(physicalRoot, cap - agents.length, {
+    skipRelDirs: ['.claude/agents'], query, assertDirectory: checkDirectory,
+  });
+  await checkRoot();
+  return { items: [...agents, ...common.items], truncated: common.truncated };
 }
 
 async function scanClaudeCommandFiles(
