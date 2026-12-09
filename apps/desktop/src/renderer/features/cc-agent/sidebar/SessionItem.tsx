@@ -126,6 +126,7 @@ const SESSION_ROW_INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [r
 
 export function isNestedSessionRowAction(target: EventTarget | null, row: Element): boolean {
   if (!(target instanceof Element)) return false;
+  if (!row.contains(target)) return true;
   const interactive = target.closest(SESSION_ROW_INTERACTIVE_SELECTOR);
   return interactive !== null && interactive !== row;
 }
