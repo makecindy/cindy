@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { collectGeneratedFiles } from '../../../renderer/lib/generatedFiles';
 import { resolveToolFilePath } from '../../../renderer/lib/localPathResolver';
-import { localTaskImagePath } from '../../cindy-media/taskImageMarkdown';
+import { localTaskImagePath, taskImageReferences } from '../../cindy-media/taskImageMarkdown';
 import { collectOutboundAttachments } from '../../hook-control/outbound';
 import { mapClaudeHostedEvent } from '../controller/eventMap';
 import { localText, RemoteEventProjection } from '../controller/eventProjection';
@@ -310,6 +310,35 @@ describe('remote file references on the task computer', () => {
     const imagePath = localTaskImagePath(/\((.+)\)/.exec(text(output[0]))![1]);
     expect(imagePath && path.normalize(imagePath)).toBe(path.join(real, 'a.png'));
     expect(fs.readFileSync(imagePath!, 'utf8')).toBe('image bytes');
+  });
+
+  it.each(['snapshot', 'deltas'])('delivers encoded workspace paths in Markdown destinations via %s', async (delivery) => {
+    const virtual = '/Users/provider/Library/Application Support/Cindy/workspace';
+    const { real, controller } = setup(virtual);
+    const file = 'screen (1).png';
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kDRsAAAAASUVORK5CYII=', 'base64');
+    fs.writeFileSync(path.join(real, file), png);
+    const dest = encodeURI(virtual + '/' + file);
+    const prefix = encodeURI(virtual);
+    const controls = [
+      'https://example.org' + dest, 'cindy-media://blobs/a%20b.png', './a%20b.png', '/unknown/a%20b.png',
+      prefix + '-other/a.png', prefix + '/%2e%2e/out.png', prefix + '/a%2Fb.png', prefix + '/invalid%ZZ.png',
+    ];
+    const tail = controls.map(url => `[keep](${url})`).join('');
+    const reply = `前![a](${dest})![b](<${dest}> "图")[文件](${dest})后${tail}`;
+    const output = await eventsFrom(controller, (delivery === 'snapshot' ? [reply] : [...reply]).map(chunk => ({
+      type: 'text', source: 'codex', data: { text: chunk, isFinal: delivery === 'snapshot' },
+    })));
+    const projected = output.map(text).join('');
+    const images = taskImageReferences(projected);
+    expect(images).toHaveLength(2);
+    for (const image of images) {
+      const local = localTaskImagePath(image.url);
+      expect(local && path.normalize(local)).toBe(path.join(real, file));
+      expect(fs.readFileSync(local!)).toEqual(png);
+    }
+    expect(images[1].title).toBe('图');
+    expect(projected).toBe(`前${images[0].raw}${images[1].raw}[文件](${images[0].url})后${tail}`);
   });
 
   describe.each([['完整回复', true], ['逐字流式', false]])('file:// links with bare spaces (%s)', (_delivery, final) => it.each([
