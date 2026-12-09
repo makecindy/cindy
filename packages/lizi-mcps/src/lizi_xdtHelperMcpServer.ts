@@ -84,6 +84,7 @@ import {
   registerSetSessionContextWindowTool,
   registerGetChatHistoryTool,
   registerGetTaskDigestTool,
+  registerListDispatchedTasksTool,
   registerSearchChatHistoryTool,
   registerSubmitGithubIssueTool,
   registerStartSkillLearningTool,
@@ -736,6 +737,7 @@ function createXdtHelperCore(
     registerSharedTaskProgressTool(registry, historyDeps);
     registerSearchChatHistoryTool(registry, historyDeps);
     registerGetTaskDigestTool(registry, historyDeps);
+    registerListDispatchedTasksTool(registry, historyDeps);
   }
   if (deps.sessionQueue) {
     registerListSessionQueueTool(registry, deps.sessionQueue, () => resolveLiziMcpSessionContext(sessionCtx));

@@ -152,6 +152,22 @@ describe('UsageTracker.getTurnUsage', () => {
     });
   });
 
+  it('settles an interrupted stream once and keeps the newest main request as context', () => {
+    const tracker = new UsageTracker();
+    const estimate = { model: 'model', inputTokens: 500, outputTokens: 0 };
+    const final = { model: 'model', inputTokens: 5, cacheReadTokens: 30, outputTokens: 10 };
+    tracker.upsertApiCallUsage('older', estimate, { streamPrompt: 'provisional' });
+    tracker.upsertApiCallUsage('current', { ...estimate, inputTokens: 80 }, { streamPrompt: 'provisional' });
+    tracker.upsertApiCallUsage('older', final, { streamPrompt: 'final' });
+    tracker.upsertApiCallUsage('child', estimate, { updateContext: false, streamPrompt: 'provisional' });
+    tracker.upsertApiCallUsage('child', final, { updateContext: false, streamPrompt: 'final' });
+    expect(tracker.snapshot().contextTokens).toBe(80);
+    expect(tracker.getRequestMetering().models[0]).toMatchObject({ inputTokens: 10, cacheReadTokens: 60, outputTokens: 20 });
+    tracker.beginTurn();
+    tracker.endTurn();
+    expect(tracker.getRequestMetering().models[0]).toMatchObject({ inputTokens: 90, cacheReadTokens: 60, outputTokens: 20 });
+  });
+
   it('clears request segments at both beginTurn and endTurn boundaries', () => {
     const tracker = new UsageTracker();
     tracker.ingestApiCallUsage({ inputTokens: 10, outputTokens: 1 });
