@@ -98,7 +98,8 @@ function loopbackExec(home: string, env: Record<string, string> = {}) {
       child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
       child.on('error', reject);
       child.on('close', (code, signal) => resolve({ stdout, stderr, exitCode: code, signal, truncated }));
-      child.stdin.end(opts.input ?? '');
+      child.stdin.on('error', reject);
+      child.stdin.end(opts.input || undefined);
     });
   };
 }
@@ -266,6 +267,7 @@ async function fixture(context: TestContext) {
 const json = (value: unknown) => JSON.parse(JSON.stringify(value));
 
 test('every panel read of an SSH session over the Host equals the direct SSH reader on the same repository', async t => {
+  t.mock.method(performance, 'now', () => 0);
   const f = await fixture(t);
   const id = 'session-ssh';
   const cases: Array<[string, Record<string, unknown>, () => Promise<unknown>]> = [
@@ -388,6 +390,7 @@ test('a connection that drops, is replaced or changes account mid-read never ret
 });
 
 test('a connection replaced or an account changed while a dispatched command runs never delivers its answer', async t => {
+  t.mock.method(performance, 'now', () => 0);
   const f = await fixture(t);
   for (const channel of ['git-review:summary', 'git-review:get']) {
     f.fake.state.execs.length = 0;
