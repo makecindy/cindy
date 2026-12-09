@@ -1710,7 +1710,14 @@ describe('server group feature parity', () => {
     expect(continuedSources).toEqual([msgAId, msgBId]);
   });
 
-  it.each(['same message', 'another message', 'plan'])('checks for a remote run of %s before the first edit continuation', async scope => {
+  it.each([
+    { scope: 'same message', editAgain: false },
+    { scope: 'another message', editAgain: false },
+    { scope: 'plan', editAgain: false },
+    { scope: 'same message', editAgain: true },
+    { scope: 'another message', editAgain: true },
+    { scope: 'plan', editAgain: true },
+  ])('checks for a remote run before continuing a delayed edit, scope=$scope editAgain=$editAgain', async ({ scope, editAgain }) => {
     arrange();
     const msgId = execution.source_message_id;
     const message = { id: msgId, seq: '10', authorId: selfId, revision: 1, origin: 'user',
@@ -1724,10 +1731,10 @@ describe('server group feature parity', () => {
       if (path === route && method === 'GET') return { body: message };
       if (path === route && method === 'PATCH') {
         message.content = body.content;
-        message.revision++;
+        const revision = ++message.revision;
         runs[0]!.status = 'cancelled';
-        await patchResponse.promise;
-        return { body: { id: msgId, revision: message.revision } };
+        if (revision === 2) await patchResponse.promise;
+        return { body: { id: msgId, revision } };
       }
       if (path.endsWith('/executions')) return { body: runs };
       if (path === `${route}/continue` && method === 'POST') {
@@ -1743,16 +1750,26 @@ describe('server group feature parity', () => {
     runs.push({ ...execution, id: '40000000-0000-4000-8000-000000000099', status: 'succeeded',
       source_message_id: scope === 'another message' ? '50000000-0000-4000-8000-000000000099' : msgId,
       plan_id: scope === 'plan' ? '60000000-0000-4000-8000-000000000099' : null });
+    if (editAgain) {
+      const next = await service.chatServer!.editMessage!({ groupId: roomId, messageId: msgId,
+        text: 'Edited again', expectedRevision: 2, clientId: 'edit-while-first-response-pending' });
+      expect(next).toEqual(scope === 'same message' ? { ok: true, revision: 3 } : { ok: true, revision: 3, rerun: 'restarted' });
+    }
     patchResponse.resolve();
-    expect(await edit).toEqual({ ok: true, revision: 2, rerun: scope === 'same message' ? 'skipped' : 'restarted' });
+    expect(await edit).toEqual({ ok: true, revision: 2, rerun: editAgain || scope === 'same message' ? 'skipped' : 'restarted' });
     expect(continued).toHaveBeenCalledTimes(scope === 'same message' ? 0 : 1);
   });
 
-  it.each(['patch response', 'continue backoff'])('preserves a newer edit during stale stop-only recovery at %s', async phase => {
+  it.each([
+    { phase: 'patch response', changedText: false },
+    { phase: 'continue backoff', changedText: false },
+    { phase: 'patch response', changedText: true },
+    { phase: 'continue backoff', changedText: true },
+  ])('preserves a newer edit during a stale stop-only save, phase=$phase changedText=$changedText', async ({ phase, changedText }) => {
     arrange();
     const msgId = execution.source_message_id;
     const route = `/conversations/${roomId}/messages/${msgId}`;
-    let message = { id: msgId, seq: '10', authorId: selfId, revision: 2, origin: 'user',
+    let message = { id: msgId, seq: '10', authorId: selfId, author: { kind: 'human', name: 'Me' }, revision: 2, origin: 'user',
       content: [{ type: 'text', text: 'Previous edit' }], createdAt: '2026-10-03T00:00:00Z' };
     const stopRead = Promise.withResolvers<void>();
     const patchResponse = Promise.withResolvers<void>();
@@ -1769,6 +1786,7 @@ describe('server group feature parity', () => {
         return { body: snapshot };
       }
       if (path === route && method === 'PATCH') {
+        if (body.expectedRevision !== message.revision) return { status: 409, body: { error: { code: 'REVISION_CONFLICT' } } };
         message = { ...message, revision: 3, content: body.content };
         if (phase === 'patch response') await patchResponse.promise;
         return { body: { id: msgId, revision: 3 } };
@@ -1781,8 +1799,8 @@ describe('server group feature parity', () => {
       }
       return base(path, method, body);
     });
-    const staleStop = service.chatServer!.editMessage!({ groupId: roomId, messageId: msgId, text: 'Previous edit',
-      expectedRevision: 1, clientId: 'edit-stale-stop', rerunIfActive: false });
+    const staleStop = service.chatServer!.editMessage!({ groupId: roomId, messageId: msgId, text: changedText ? 'Stale edit' : 'Previous edit',
+      expectedRevision: changedText ? 2 : 1, clientId: 'edit-stale-stop', rerunIfActive: false });
     await flush();
     expect(delayRead).toBe(false);
     const newer = service.chatServer!.editMessage!({ groupId: roomId, messageId: msgId, text: 'New edit',
@@ -1791,7 +1809,9 @@ describe('server group feature parity', () => {
     expect(message.revision).toBe(3);
     expect(posts).toBe(phase === 'patch response' ? 0 : 1);
     stopRead.resolve();
-    expect(await staleStop).toMatchObject({ ok: true, unchanged: true });
+    expect(await staleStop).toMatchObject(changedText
+      ? { ok: false, errorCode: 'REVISION_CONFLICT', latestRevision: 3, latestText: 'New edit' }
+      : { ok: true, unchanged: true });
     patchResponse.resolve();
     await vi.advanceTimersByTimeAsync(500);
     expect(await newer).toEqual({ ok: true, revision: 3, rerun: 'restarted' });

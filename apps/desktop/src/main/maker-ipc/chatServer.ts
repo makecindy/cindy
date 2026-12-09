@@ -3326,6 +3326,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         const room = await groupRoom(i.groupId);
         const rerunKey = `${room}:${i.messageId}:${i.clientId}`;
         const msgKey = messageEditKey(room, i.messageId);
+        const stopRerunsThrough = (revision: number) => {
+          markEditRerunHandled(msgKey, revision);
+          retirePendingEditReruns(room, i.messageId, revision + 1);
+        };
         const matchesExecution = (e: Execution) => e.source_message_id === i.messageId && !e.plan_id;
         const inFlightContinuations = (revision: number): Promise<boolean>[] => {
           const pending = Array.from(inFlightManualContinues.get(room) ?? [], done => done.then(source =>
@@ -3552,8 +3556,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
                   });
                 }
                 retirePlanning(room, i.messageId);
-                markEditRerunHandled(msgKey, currentRevision);
-                retirePendingEditReruns(room, i.messageId, currentRevision + 1);
+                stopRerunsThrough(currentRevision);
                 const stop = pendingEditStops.get(rerunKey);
                 if (stop?.revision === currentRevision && await stop.appliesToSource) {
                   const executions = await api<Execution[]>(`/conversations/${room}/executions`);
@@ -3627,8 +3630,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           for (const [key, entry] of pendingEditReruns) {
             if (entry.room !== room || entry.messageId !== i.messageId || entry.targetRevision !== currentRevision
               || entry.phase === 'continuing') continue;
-            if (entry.patchInFlight || ((handledEditRerunRevisions.get(msgKey) ?? 0) < currentRevision
-              && !executions.some(e => !entry.knownExecutionIds.has(e.id)))) {
+            if ((handledEditRerunRevisions.get(msgKey) ?? 0) < currentRevision
+              && !executions.some(e => !entry.knownExecutionIds.has(e.id))) {
               shouldRerun = true;
             } else {
               pendingEditReruns.delete(key);
@@ -3649,9 +3652,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         const roomPatches = inFlightEditPatches.get(room) ?? new Map<Promise<void>, string>();
         roomPatches.set(patchDone, i.messageId);
         inFlightEditPatches.set(room, roomPatches);
-        if (i.rerunIfActive === false) {
-          cancelMessagePendingEditReruns(room, i.messageId);
-        }
+        if (i.rerunIfActive === false) stopRerunsThrough(currentRevision);
         if (continueOpId) {
           pendingEditReruns.set(rerunKey, {
             room,
@@ -3691,6 +3692,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           );
           const alreadySuperseded = (latestObservedEditRevisions.get(msgKey) ?? 0) > patched.revision;
           observeEditRevision(room, i.messageId, patched.revision, continueOpId ? rerunKey : '');
+          if (i.rerunIfActive === false) markEditRerunHandled(msgKey, patched.revision);
           retirePlanning(room, i.messageId);
           settlePatchFlight();
           if (!alreadySuperseded) {
