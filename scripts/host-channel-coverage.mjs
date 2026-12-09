@@ -974,6 +974,7 @@ export function scanIpcRegistrations(program, service, sources) {
 
   function scanProxyInputs() {
     const stable = new Map();
+    const inputUses = new Map();
     function stableInput(decl) {
       if (stable.has(decl)) return stable.get(decl);
       const sf = decl.getSourceFile();
@@ -1005,7 +1006,16 @@ export function scanIpcRegistrations(program, service, sources) {
       const decl = sym?.valueDeclaration;
       if (!decl || seen.has(decl) || !ts.isVariableDeclaration(decl) || !(decl.parent.flags & ts.NodeFlags.Const)) return;
       if (rel(decl.getSourceFile().fileName) === 'packages/maker-shared/src/hostIpcRegistry.ts' && decl.name.text === 'HOST_IPC_ENTRIES') return decl;
-      if (!stableInput(decl)) return;
+      const init = decl.initializer && unwrapExpr(decl.initializer);
+      if (init && (ts.isArrayLiteralExpression(init) || ts.isObjectLiteralExpression(init))) {
+        if (!inputUses.has(decl)) inputUses.set(decl, new Set());
+        const parent = expr.parent;
+        const spread = ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent);
+        const call = spread && ts.findAncestor(parent, ts.isCallExpression);
+        if (!ts.isVariableDeclaration(parent) && (!spread || call && proxyInputs.has(checker.getResolvedSignature(call)?.declaration))) {
+          inputUses.get(decl).add(expr);
+        }
+      } else if (!stableInput(decl)) return;
       return constant(decl.initializer, new Set([...seen, decl]));
     }
 
@@ -1070,6 +1080,16 @@ export function scanIpcRegistrations(program, service, sources) {
         if (value === null) unsupported(call);
         else if (value) entries(value, mode);
         else if (mode === 'entries') registry(call);
+      }
+    }
+    for (const [decl, recognized] of inputUses) {
+      const sf = decl.getSourceFile();
+      for (const ref of service.getReferencesAtPosition(sf.fileName, decl.name.getStart()) ?? []) {
+        if (!sources.includes(ref.fileName)) continue;
+        const use = findNode(program.getSourceFile(ref.fileName), ref.textSpan.start);
+        if (use === decl.name || recognized.has(use)) continue;
+        if (use && ts.isImportSpecifier(use.parent)) continue;
+        unsupported(use ?? decl.name);
       }
     }
   }

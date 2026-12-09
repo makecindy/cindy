@@ -829,6 +829,26 @@ test('proxy call entries incur debt even when the forwarding body stays unchange
   assert.ok(scanDesktopFixture(body.replace('[extra] as const', '[extra]') + 'entries.push(load());', 'host-ipc-proxy.ts').unresolved.length);
 });
 
+test('proxy input lists and entries reject references outside their registration', () => {
+  const source = `
+    function registerHostIpcProxies(opts: { entries: unknown[] }) {}
+    const entry = { channel: 'review:list', ipcKind: 'invoke' };
+    const entries = [entry];
+    registerHostIpcProxies({ entries });
+    registerHostIpcProxies({ entries });
+  `;
+  const scan = extra => scanDesktopFixture(source + extra, 'host-ipc-proxy.ts').unresolved;
+  assert.deepEqual(scan(''), []);
+  for (const escape of [
+    "const alias = entries; alias.push({ channel: 'review:alias-list', ipcKind: 'invoke' });",
+    'const [first] = entries;',
+    'const elsewhere = [...entries];',
+    'const options = { other: entries };',
+    'entries.concat([]);',
+    'send(entry);',
+  ]) assert.ok(scan(escape).length, escape);
+});
+
 test('structural IPC provenance survives two different interfaces and refuses opaque receivers', () => {
   const body = `
     import { ipcMain } from 'electron';
