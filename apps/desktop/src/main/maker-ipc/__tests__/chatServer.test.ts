@@ -7310,6 +7310,36 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deps.dispatch).toHaveBeenCalledOnce();
     });
 
+    it('logs a timed-out availability POST once and dispatches work when the endpoint recovers', async () => {
+      const otherBot = '20000000-0000-4000-8000-000000000002';
+      fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' },
+        { id: 'other-bot', displayName: 'Other', avatar: null, status: 'active' }];
+      const warn = vi.fn();
+      deps.log = { warn };
+      const base = fixture.handle.getMockImplementation()!;
+      let probes = 0;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { workAvailabilityVersion: 1 } } };
+        if (route === '/actors') return { body: [{ id: botId, kind: 'bot', externalId: 'local-bot', name: 'Bot' },
+          { id: otherBot, kind: 'bot', externalId: 'other-bot', name: 'Other' }] };
+        if (route === '/executions/availability') {
+          if (++probes === 1) throw new Error('REQUEST_TIMEOUT');
+          return { body: { items: body.botIds.map((id: string) => ({ botId: id, enabled: true, pending: id === botId })) } };
+        }
+        return base(route, method, body);
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fixture.handle).toHaveBeenCalledWith('/executions/availability', 'POST', { botIds: [botId, otherBot] });
+      expect(warn.mock.calls.filter(([message]) => message === 'Chat work polling failed')).toEqual([
+        ['Chat work polling failed', { phase: 'probe', code: 'REQUEST_TIMEOUT' }],
+      ]);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(probes).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(probes).toBe(2);
+      expect(deps.dispatch).toHaveBeenCalledOnce();
+    });
+
     it('stops probing a companion reported disabled until the registry re-reads it', async () => {
       const otherBot = '20000000-0000-4000-8000-000000000002';
       fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' },
