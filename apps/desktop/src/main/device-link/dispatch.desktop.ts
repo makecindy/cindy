@@ -138,7 +138,7 @@ export const {
         globalGeneration !== remoteControlAccessGeneration() || deviceGeneration !== deviceAccessGeneration(peer) ||
         !isControllerAccessAllowed(peer)) throw new Error('[PERMISSION_DENIED] Member authority changed');
     };
-    return write ? captureMemberWrite(peer, check) : check;
+    return write ? captureMemberWrite(peer, check, readDeviceLinkSettings) : check;
   },
   readUsageWidgetSnapshot: () => {
     if (!usageWidgetReader) throw new Error('Usage overview is not initialized');

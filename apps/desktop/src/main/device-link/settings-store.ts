@@ -1,4 +1,5 @@
-import { captureMemberPolicy } from './memberWriteFence.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { advanceMemberEpochs, captureMemberPolicy } from './memberWriteFence.js';
 import type { withAvailabilityPolicyMutation } from './providerShareAvailabilityPolicy.js';
 
 import type { app } from 'electron';
@@ -12,6 +13,7 @@ import { inspectSettingsFile, isSettingBoolean, isSettingStringList, isSettingsO
 import { DEVICE_LINK_SETTINGS_FILE } from './newProfileDefaults.js';
 
 export interface DeviceLinkSettings {
+  memberEpochs?: Record<string, number>;
   agentNetEnabled?: boolean;
   agentNetOnlyEncrypted?: boolean;
   agentNetChangedBy?: { deviceId: string; deviceName: string; at: number; enabled: boolean } | null;
@@ -74,6 +76,8 @@ function normalize(raw: unknown): DeviceLinkSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
   const r = raw as Record<string, unknown>;
   return {
+    ...(isSettingsObject(r.memberEpochs) ? { memberEpochs: Object.fromEntries(Object.entries(r.memberEpochs)
+      .filter((entry): entry is [string, number] => Number.isSafeInteger(entry[1]) && Number(entry[1]) >= 0)) } : {}),
     agentNetEnabled: r.agentNetEnabled !== false,
     agentNetOnlyEncrypted: r.agentNetOnlyEncrypted === true,
     ...optional('agentNetChangedBy', normalizeAgentNetChange(r.agentNetChangedBy)),
@@ -298,13 +302,13 @@ function prepareSettingsWrite<K extends keyof DeviceLinkSettings>(
   file: string,
   key: K,
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
-  record?: (current: unknown, next: unknown) => void,
+  peer?: string,
 ): () => DeviceLinkSettings[K] {
   const current = readDeviceLinkSettings(true);
   if (cachedUnreadable) throw new Error('device-link settings file is unreadable; refusing to overwrite it');
   const nextValue = updater(current[key]);
-  record?.(current[key], nextValue);
   const next = { ...current, [key]: nextValue };
+  if (key === 'remoteControlEnabled' || key === 'revokedControllers') advanceMemberEpochs(current, next, key, peer);
   return () => {
     const tmp = `${file}.${process.pid}.locked.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf-8');
@@ -320,7 +324,8 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
   peer?: string,
 ): Promise<DeviceLinkSettings[K]> {
-  const policy = captureMemberPolicy(key, peer);
+  const policy = captureMemberPolicy(key, readDeviceLinkSettings);
+  const owner = policy && getCurrentDbClientSnapshot();
   const write = async () => {
     const file = settingsFilePath();
     const unlock = await acquireWriteLock(file);
@@ -330,8 +335,8 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
     }
     let written: DeviceLinkSettings[K];
     try {
-      written = policy ? await policy(record => prepareSettingsWrite(file, key, updater, record))
-        : prepareSettingsWrite(file, key, updater)();
+      if (policy && owner !== getCurrentDbClientSnapshot()) throw new Error('Member settings account changed');
+      written = prepareSettingsWrite(file, key, updater, peer)();
     } finally {
       unlock();
     }
@@ -345,7 +350,12 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   const task = writeChain.then(() => ['remoteControlEnabled', 'disabledControlDeviceIds', 'revokedControllers', 'wolTrustedProxyDeviceIdsByAccount'].includes(key)
     ? withAvailabilityPolicyMutation(undefined, write) : write());
   writeChain = task.catch(() => undefined);
-  return task;
+  return policy ? task.then(async value => {
+    try { await policy(); } catch (cause) {
+      throw new Error('[MEMBER_POLICY_PUBLISHED] Device settings saved; database alignment failed', { cause });
+    }
+    return value;
+  }) : task;
 }
 
 function writeDeviceLinkSetting<K extends keyof DeviceLinkSettings>(

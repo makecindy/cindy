@@ -165,13 +165,14 @@ export function ControlledBanner({
       confirmText: t('settings.remoteControl.revokeConfirm.confirm'),
     });
     if (!ok) return;
+    const pending = toast.loading(t('localAgent.revoking'));
     try {
       await window.electronAPI.deviceLink.revoke(target.deviceId);
       toast.success(t('settings.remoteControl.toast.revoked'));
     } catch (err) {
       log.warn('revoke failed', err);
       toast.error(t('settings.remoteControl.toast.revokeFailed'));
-    }
+    } finally { toast.dismiss(pending); }
   };
   const onViewControllers = () => {
     navigate('/settings?tab=remote-control');

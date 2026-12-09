@@ -7,9 +7,9 @@ import { setDataOwnerGeneration, __testing as ownerTesting } from '@/contexts/da
 import { useDeviceLinkSettings } from '../useDeviceLinkSettings';
 
 const translate = vi.hoisted(() => (key: string) => key);
-const effects = vi.hoisted(() => ({ removeDevice: vi.fn(), success: vi.fn(), error: vi.fn() }));
+const effects = vi.hoisted(() => ({ removeDevice: vi.fn(), loading: vi.fn(() => 'pending'), dismiss: vi.fn(), success: vi.fn(), error: vi.fn() }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: { removeDevice: effects.removeDevice } }));
-vi.mock('@/lib/toast', () => ({ toast: { success: effects.success, error: effects.error } }));
+vi.mock('@/lib/toast', () => ({ toast: { loading: effects.loading, dismiss: effects.dismiss, success: effects.success, error: effects.error } }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: translate }),
@@ -38,6 +38,19 @@ afterEach(() => {
 });
 
 describe('useDeviceLinkSettings ownership state', () => {
+  it('keeps a revocation pending until the target confirms it', async () => {
+    const done = deferred<void>();
+    Object.assign(window, { electronAPI: { deviceLink: { revoke: () => done.promise } } });
+    const { result } = renderHook(() => useDeviceLinkSettings(false));
+    let operation: Promise<void>;
+    act(() => { operation = result.current.revoke('phone'); });
+    expect(effects.loading).toHaveBeenCalledWith('localAgent.revoking');
+    expect(effects.success).not.toHaveBeenCalled();
+    await act(async () => { done.resolve(); await operation; });
+    expect(effects.dismiss).toHaveBeenCalledWith('pending');
+    expect(effects.success).toHaveBeenCalledWith('settings.remoteControl.toast.revoked');
+  });
+
   it('keeps a newer ownership push when the initial getState snapshot resolves late', async () => {
     type State = Awaited<ReturnType<typeof window.electronAPI.deviceLink.getState>>;
     const state = deferred<State>();

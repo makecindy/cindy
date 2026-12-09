@@ -1518,7 +1518,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         if (!generation || deps.getOrca?.() !== generation || (write && deps.profileHoldGeneration?.() !== hold))
           throwIpcError('PRECONDITION_FAILED', 'Member operation ownership changed');
       };
-      return write ? captureMemberWrite(peer, assertAccess) : assertAccess;
+      return write ? captureMemberWrite(peer, assertAccess, settings.readDeviceLinkSettings) : assertAccess;
     },
     sameAccountCapabilities: () => [
       ...(deps.getOrca?.() ? [ORCA_MEMBER_WRITE_V1] : []),

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomUUID } from 'node:crypto';
+import type { DeviceLinkSettings } from './settings-store.js';
 import type Database from 'better-sqlite3';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 
@@ -17,15 +17,21 @@ export function memberFenceVersion(db: Database.Database, peerKey: string): stri
   return JSON.stringify(rows);
 }
 
-export function captureMemberWrite(peer: string, check: () => void): MemberAccess {
+export function captureMemberWrite(peer: string, check: () => void, read: () => DeviceLinkSettings): MemberAccess {
   const access = getCurrentDbClientSnapshot()?.client.withMemberDatabase;
   const peerKey = peerPrefix + peer;
   try {
     if (!access) throw new Error('[PRECONDITION_FAILED] Member database unavailable');
-    const version = access(db => memberFenceVersion(db, peerKey));
+    check();
+    const policy = read();
+    if (!policy.remoteControlEnabled || policy.revokedControllers.includes(peer)) throw new Error('[PERMISSION_DENIED] Member access revoked');
+    const version = access(db => { alignMemberPolicy(db, read); return memberFenceVersion(db, peerKey); });
     return Object.assign(() => {
       check();
-      if (access(db => memberFenceVersion(db, peerKey)) !== version)
+      const current = read();
+      if (!current.remoteControlEnabled || current.revokedControllers.includes(peer) ||
+        current.memberEpochs?.[globalKey] !== policy.memberEpochs?.[globalKey] ||
+        current.memberEpochs?.[peerKey] !== policy.memberEpochs?.[peerKey] || access(db => memberFenceVersion(db, peerKey)) !== version)
         throw new Error('[PERMISSION_DENIED] Member authority changed');
     }, { fence: { peerKey, version } });
   } catch (error) { return () => { throw error; }; }
@@ -35,34 +41,56 @@ export function assertMemberFence(db: Database.Database, fence: MemberFence, rea
   if (readVersion(db, fence.peerKey) !== fence.version) throw new Error('[PERMISSION_DENIED] Member authority changed');
 }
 
-export function captureMemberPolicy(key: string, peer?: string) {
+export function advanceMemberEpochs(current: DeviceLinkSettings, next: DeviceLinkSettings, key: string, peer?: string) {
+  const epochs = { ...current.memberEpochs };
+  const changed = key === 'remoteControlEnabled' ? [globalKey] : [...new Set([
+    ...current.revokedControllers.filter(id => !next.revokedControllers.includes(id)),
+    ...next.revokedControllers.filter(id => !current.revokedControllers.includes(id)), ...(peer ? [peer] : []),
+  ])].map(id => peerPrefix + id);
+  for (const scope of changed) epochs[scope] = (epochs[scope] ?? 0) + 1;
+  next.memberEpochs = epochs;
+}
+
+function alignMemberPolicy(db: Database.Database, read: () => DeviceLinkSettings) {
+  const marker = 'orca-member:projection';
+  const stored = db.prepare('SELECT value FROM migration_meta WHERE key=?').pluck();
+  const signature = (p: DeviceLinkSettings) => JSON.stringify([p.remoteControlEnabled, p.revokedControllers, p.memberEpochs]);
+  if (stored.get(marker) === signature(read())) return;
+  const update = db.transaction(() => {
+    const p = read(), revision = signature(p);
+    if (stored.get(marker) === revision) return;
+    const put = db.prepare('INSERT OR REPLACE INTO migration_meta(key,value) VALUES (?,?)');
+    db.prepare("DELETE FROM migration_meta WHERE key GLOB 'orca-member:controller:*'").run();
+    const record = (key: string, allowed: boolean) => put.run(key, (allowed ? 'allow:' : 'deny:') + (p.memberEpochs?.[key] ?? 0));
+    record(globalKey, p.remoteControlEnabled);
+    const denied = new Set(p.revokedControllers.map(id => peerPrefix + id));
+    for (const key of new Set([...Object.keys(p.memberEpochs ?? {}), ...denied]))
+      if (key.startsWith(peerPrefix)) record(key, !denied.has(key));
+    put.run(marker, revision);
+  });
+  const timeout = db.pragma('busy_timeout', { simple: true }) as number;
+  db.pragma('busy_timeout=0');
+  try { update.immediate(); } finally { db.pragma('busy_timeout=' + timeout); }
+}
+
+const aligning = new WeakMap<object, Promise<void>>();
+export function captureMemberPolicy(key: string, read: () => DeviceLinkSettings) {
   if (key !== 'remoteControlEnabled' && key !== 'revokedControllers') return;
   const owner = getCurrentDbClientSnapshot();
-  if (!owner) return; // No signed-in member writer. Settings still apply on sign-in.
-  return async <T>(prepare: (record: (current: unknown, next: unknown) => void) => () => T): Promise<T> => {
-    const deadline = Date.now() + 3000;
-    for (;;) {
-      if (owner !== getCurrentDbClientSnapshot() || !owner.client.withMemberDatabase)
-        throw new Error('[PRECONDITION_FAILED] Member database changed');
-      try {
-        const persist = owner.client.withMemberDatabase(db => db.transaction(() => prepare((current, next) => {
-          const put = db.prepare('INSERT OR REPLACE INTO migration_meta(key,value) VALUES (?,?)');
-          const record = (id: string, allow: boolean) => put.run(id, (allow ? 'allow:' : 'deny:') + randomUUID());
-          if (key === 'remoteControlEnabled') record(globalKey, next === true);
-          else {
-            const before = new Set(current as string[]), after = new Set(next as string[]);
-            const affected = new Set([...before, ...after]);
-            if (peer) affected.add(peer);
-            for (const id of affected) {
-              if (id === peer || before.has(id) !== after.has(id)) record(peerPrefix + id, !after.has(id));
-            }
-          }
-        })).immediate());
-        return persist();
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'SQLITE_BUSY' || Date.now() >= deadline) throw error;
-        await new Promise(resolve => setTimeout(resolve, 10));
+  return () => {
+    if (!owner) return;
+    const pending = aligning.get(owner);
+    if (pending) return pending;
+    const sync = async () => {
+      for (let delay = 10; ; delay = Math.min(500, delay * 2)) {
+        if (!owner.client.withMemberDatabase) throw new Error('[PRECONDITION_FAILED] Member database unavailable');
+        try { owner.client.withMemberDatabase(db => alignMemberPolicy(db, read)); return; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'SQLITE_BUSY') throw error; }
+        await new Promise(resolve => setTimeout(resolve, delay));
       }
-    }
+    };
+    const job = sync().finally(() => aligning.delete(owner));
+    aligning.set(owner, job);
+    return job;
   };
 }
