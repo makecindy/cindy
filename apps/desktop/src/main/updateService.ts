@@ -72,6 +72,7 @@ import {
   SCHEDULED_RELAUNCH_COUNTDOWN_MS,
   scheduledRelaunchSettingKey,
   stepScheduledRelaunch,
+  sleptDuringScheduledRelaunchCountdown,
   type ScheduledRelaunchArm,
 } from './updateScheduledRelaunch';
 import { promptScheduledRelaunch } from './updateScheduledRelaunchPrompt';
@@ -586,6 +587,7 @@ async function runScheduledRelaunch(): Promise<void> {
   scheduledRelaunchPromptKey = startedKey;
   try {
     log.info('scheduled relaunch countdown started for update v%s', readyVersion ?? '<unknown>');
+    const countdownStartedAtMs = Date.now();
     const outcome = await promptScheduledRelaunch({
       window: getScheduledRelaunchPromptWindow(),
       countdownMs: SCHEDULED_RELAUNCH_COUNTDOWN_MS,
@@ -593,6 +595,10 @@ async function runScheduledRelaunch(): Promise<void> {
     });
     if (outcome === 'skip-today' || outcome === 'aborted') {
       log.info('scheduled relaunch not applied today (%s)', outcome);
+      return;
+    }
+    if (outcome === 'countdown-elapsed' && sleptDuringScheduledRelaunchCountdown(countdownStartedAtMs, Date.now())) {
+      log.info('scheduled relaunch not applied today — the computer slept during the countdown');
       return;
     }
     if (currentScheduledRelaunchKey() !== startedKey) {
