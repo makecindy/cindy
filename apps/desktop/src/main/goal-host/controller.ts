@@ -874,7 +874,7 @@ export class GoalController {
     if (turn.editing?.generation !== generation) {
       turn.editing = { generation, gate: createGoalEditBoundary(
         () => this.turns.get(sessionId) === turn,
-        () => isCurrent() && turn.reservation === reservation,
+        () => isCurrent() && (reservation === undefined || turn.reservation === reservation),
         () => this.stopSession(sessionId),
       ) };
     }

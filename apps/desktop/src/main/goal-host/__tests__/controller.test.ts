@@ -5282,3 +5282,66 @@ describe('GoalController disposal', () => {
     expect(h.session.sends).toHaveLength(0);
   });
 });
+
+it('settles a reservation acquired after a dispatch-window edit', async () => {
+  const dispatchEntered = Promise.withResolvers<void>();
+  const releaseDispatch = Promise.withResolvers<void>();
+  let reservation: { session: FakeSession; generation: number; settled: Promise<void> } | undefined;
+  let observe: ((event: AgentEvent) => void) | undefined;
+  const local = makeController({
+    beforeDispatchUserTurn: async () => {
+      dispatchEntered.resolve();
+      await releaseDispatch.promise;
+    },
+    withGoalTurn: (_id, signal, dispatch) => dispatch(
+      local.session, signal, () => {}, () => {},
+      (generation, listener) => {
+        reservation = { session: local.session, generation, settled: Promise.resolve() };
+        observe = listener;
+        return reservation;
+      },
+    ),
+  });
+  const send = vi.spyOn(local.session, 'send').mockImplementation(async (message, rawOpts) => {
+    const opts = rawOpts as {
+      origin?: { kind?: string };
+      onDispatching?: () => void;
+      onTurnReserved?: (generation: number) => void;
+    } | undefined;
+    local.session.sends.push({
+      content: typeof message === 'string' ? message : message.content,
+      originKind: opts?.origin?.kind,
+    });
+    opts?.onDispatching?.();
+    opts?.onTurnReserved?.(1);
+    return { accepted: true };
+  });
+  try {
+    await local.storage.set(seededGoal({ turnsUsed: 1 }));
+    const starting = local.controller.setGoal({ sessionId: 's1', objective: 'old objective' });
+    await dispatchEntered.promise;
+    await local.controller.updateGoal('s1', { objective: 'new objective' });
+    releaseDispatch.resolve();
+    await starting;
+    expect(reservation).toBeDefined();
+    observe?.({
+      type: 'done',
+      data: { usage: { promptTokens: 1, completionTokens: 1 } },
+      turnOrigin: { kind: 'goal', goalSessionId: 's1' },
+      sessionTurnGeneration: 1,
+      sessionInstanceId: undefined,
+      turnScope: 'turn',
+    } as AgentEvent);
+    await tick();
+    await tick();
+    expect(await local.storage.get('s1')).toMatchObject({
+      status: 'active', turnsUsed: 2, objective: 'new objective',
+    });
+    expect(local.session.sends).toHaveLength(2);
+    expect(local.session.sends[1]?.content).toContain('new objective');
+  } finally {
+    releaseDispatch.resolve();
+    send.mockRestore();
+    await local.controller.dispose();
+  }
+});
