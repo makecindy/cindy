@@ -1,5 +1,4 @@
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
-import { assertProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { listAtResourceProjectRoots } from '../../../desktop/src/main/maker-ipc/atResourceProjectRoots.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -38,18 +37,18 @@ export function assembleAtContext(ctx: HostAssemblyContext, request?: HostIpcHan
       if (!request || !ownerId) return service.scan(kind, input, check);
       const findWorktree = (dir: string, guard: () => void) => findAtResourceWorktree(ctx.profileDir, dir, ownerId,
         id => sessions.readSession(id, { allowInactive: true }), guard);
-      const worktree: { root?: ProjectRootIdentity } = {};
+      const worktree: { grant?: NonNullable<Awaited<ReturnType<typeof findAtResourceWorktree>>> } = {};
       const localService = createHostAtContext({ ...sessions, async registeredRoots(dir, guard) {
         const projects = await listAtResourceProjectRoots(dir, guard);
         if (projects.length) return projects;
-        const root = await findWorktree(dir, guard);
-        if (!root) return [];
-        worktree.root = root;
-        return [root];
+        const grant = await findWorktree(dir, guard);
+        if (!grant) return [];
+        worktree.grant = grant;
+        return [grant.root];
       } });
       const result = await localService.scan(kind, input, check);
-      if (result.success && worktree.root) {
-        const root = worktree.root;
+      if (result.success && worktree.grant) {
+        const grant = worktree.grant;
         const checkReply = () => {
           request.signal.throwIfAborted();
           request.assertCallerAuthorized?.();
@@ -58,14 +57,9 @@ export function assembleAtContext(ctx: HostAssemblyContext, request?: HostIpcHan
           }
           checkDatabase();
         };
-        const recheck = async () => {
-          if (!await findWorktree(root.path, checkReply)) throwIpcError('PERMISSION_DENIED', 'Worktree registration changed');
-          await assertProjectRoot(root);
-          checkReply();
-          return checkReply;
-        };
+        const recheck = () => grant.prepareReply(checkReply);
         if (request.checkBeforeReply) request.checkBeforeReply(recheck);
-        else await recheck();
+        else (await recheck())();
       }
       return result;
     },

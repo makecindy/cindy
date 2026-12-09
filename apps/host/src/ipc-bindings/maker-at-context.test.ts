@@ -133,9 +133,30 @@ test('local Host rechecks the worktree grant at delivery without blocking comple
   assert.ok(reply.prepare);
   fixture.hold();
   assert.doesNotThrow(await reply.prepare());
+  const finalize = await reply.prepare();
   await fs.rm(fixture.registry);
-  await assert.rejects(reply.prepare(), { code: 'PERMISSION_DENIED' });
+  assert.throws(finalize, { code: 'PERMISSION_DENIED' });
 });
+
+for (const change of ['removed', 'retargeted'] as const) {
+  test('local Host rejects a worktree grant ' + change + ' during reply preparation', async t => {
+    const fixture = await worktreeFixture(t);
+    const reply: { prepare?: () => Promise<() => void> } = {};
+    const result = await fixture.scan(fixture.tree, true, prepare => { reply.prepare = prepare; });
+    assert.equal(result.success, true, result.error);
+    assert.ok(reply.prepare);
+    const next = fixture.registry + '.next';
+    const newPath = fixture.tree + '-new';
+    await fs.mkdir(newPath);
+    await fs.writeFile(next, JSON.stringify({ worktrees: change === 'removed' ? {} : {
+      [fixture.meta.sessionId]: { ...fixture.meta, path: newPath },
+    } }));
+    fixture.onSessionRead(() => fs.rename(next, fixture.registry));
+    const finalize = await reply.prepare();
+    assert.ok((await fs.stat(path.join(fixture.tree, 'readme.txt'))).isFile());
+    assert.throws(finalize, { code: 'PERMISSION_DENIED' });
+  });
+}
 
 test('scans one registered project, limits the merged response and admits only project agents', async t => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-at-context-'));
