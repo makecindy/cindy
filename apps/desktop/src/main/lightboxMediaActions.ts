@@ -258,11 +258,33 @@ function resolveLocalSourceOrThrow(
 
 async function fetchRemoteBytes(
   source: Extract<LightboxMediaSource, { kind: 'http' | 'remote-media' }>,
-  deps: LightboxMediaDeps,
+  deps: Pick<LightboxMediaDeps, 'fetchRemoteImage' | 'fetchRemoteMediaImage'>,
 ): Promise<{ buffer: Buffer; mimeType?: string }> {
   return source.kind === 'http'
     ? deps.fetchRemoteImage(source.url)
     : deps.fetchRemoteMediaImage(source.url);
+}
+
+export async function prepareSessionImageBytes(
+  source: Extract<LightboxMediaSource, { kind: 'data' | 'http' | 'remote-media' }>,
+  deps: Pick<LightboxMediaDeps, 'fetchRemoteImage' | 'fetchRemoteMediaImage' | 'now'>,
+) {
+  const bytes =
+    source.kind === 'http' || source.kind === 'remote-media'
+      ? await fetchRemoteBytes(source, deps)
+      : { buffer: decodeDataImageOrThrow(source.base64), mimeType: source.mimeType };
+  const mimeType =
+    source.kind === 'data'
+      ? source.mimeType
+      : bytes.mimeType && CACHEABLE_IMAGE_MIMES.has(bytes.mimeType)
+        ? bytes.mimeType
+        : sniffImageMime(bytes.buffer);
+  if (!mimeType || !CACHEABLE_IMAGE_MIMES.has(mimeType)) {
+    throwIpcError('INVALID_PARAMS', '该图片格式暂不支持发送到对话');
+  }
+  const ext = extForMimeType(mimeType);
+  const name = suggestSaveFileName(source, null, deps.now());
+  return { buffer: bytes.buffer, mimeType, ext, name };
 }
 
 export function createLightboxMediaHandlers(deps: LightboxMediaDeps): LightboxMediaHandlers {
@@ -430,29 +452,15 @@ export function createLightboxMediaHandlers(deps: LightboxMediaDeps): LightboxMe
       }
 
       try {
-        const bytes =
-          source.kind === 'http' || source.kind === 'remote-media'
-            ? await fetchRemoteBytes(source, deps)
-            : { buffer: decodeDataImageOrThrow(source.base64), mimeType: source.mimeType };
-        const mimeType =
-          source.kind === 'data'
-            ? source.mimeType
-            : bytes.mimeType && CACHEABLE_IMAGE_MIMES.has(bytes.mimeType)
-              ? bytes.mimeType
-              : sniffImageMime(bytes.buffer);
-        if (!mimeType || !CACHEABLE_IMAGE_MIMES.has(mimeType)) {
-          throwIpcError('INVALID_PARAMS', '该图片格式暂不支持发送到对话');
-        }
-        const ext = extForMimeType(mimeType);
-        const name = suggestSaveFileName(source, null, deps.now());
+        const { buffer, mimeType, ext, name } = await prepareSessionImageBytes(source, deps);
         const cached = await deps.cacheImageFromBuffer({
           sessionId,
-          buffer: bytes.buffer,
+          buffer,
           mimeType,
           suggestedName: name,
           lifecycle: 'draft',
         });
-        return { url: cached.url, name, ext, mimeType, size: bytes.buffer.byteLength };
+        return { url: cached.url, name, ext, mimeType, size: buffer.byteLength };
       } catch (err) {
         rethrowIfIpcError(err);
         throwIpcError('INTERNAL', err instanceof Error ? err.message : String(err));

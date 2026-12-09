@@ -1689,6 +1689,9 @@ importers:
 
   packages/maker-shared:
     dependencies:
+      '@cindy/device-link':
+        specifier: workspace:*
+        version: link:../device-link
       marked:
         specifier: ^16.4.2
         version: 16.4.2
