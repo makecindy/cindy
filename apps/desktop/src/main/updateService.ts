@@ -538,12 +538,7 @@ async function requestAutoRelaunch(
     lastAutoRelaunchBlockReason = null;
     autoRelaunchInProgress = true;
     log.info('auto relaunch conditions met (%s), applying update v%s', reason, readyVersion ?? '<unknown>');
-    const shouldProceed = () => !(policy === 'scheduled' ? holdScheduledRelaunchForSleep('apply') : isSleepWorkHeld());
-    if (policy === 'idle') {
-      void executeRelaunch(theme, { deferIfSubagentActive: true, shouldProceed });
-    } else {
-      void executeRelaunch(theme, { shouldProceed });
-    }
+    void executeRelaunch(theme, { autoPolicy: policy });
     return { accepted: true };
   } finally {
     autoRelaunchDecisionDepth = Math.max(0, autoRelaunchDecisionDepth - 1);
@@ -1782,7 +1777,7 @@ function executeUpdateLinux(debPath: string, installation: LinuxUserInstallation
 
 interface RelaunchOptions {
   shouldProceed?: () => boolean;
-  deferIfSubagentActive?: boolean;
+  autoPolicy?: AutoRelaunchPolicy;
 }
 
 async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOptions): Promise<void> {
@@ -1898,7 +1893,7 @@ async function executeRelaunchUnguarded(
   }
 
   const subagentGate = await reclaimSubagentRunnersForRelaunch({
-    deferIfActive: options?.deferIfSubagentActive,
+    deferIfActive: options?.autoPolicy === 'idle',
   });
   if (subagentGate === 'deferred') {
     log.info(
@@ -1919,7 +1914,11 @@ async function executeRelaunchUnguarded(
     return;
   }
 
-  if (options?.shouldProceed && !options.shouldProceed()) {
+  const autoPolicy = options?.autoPolicy;
+  const sleepHeld = autoPolicy === 'scheduled'
+    ? holdScheduledRelaunchForSleep('apply')
+    : autoPolicy !== undefined && isSleepWorkHeld();
+  if (sleepHeld || (options?.shouldProceed && !options.shouldProceed())) {
     log.info('executeRelaunch() cancelled by caller condition; patch remains staged');
     isRelaunching = false;
     autoRelaunchInProgress = false;
