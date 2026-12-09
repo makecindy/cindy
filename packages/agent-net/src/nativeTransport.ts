@@ -6,6 +6,7 @@ import {
   type PeerChannel, type PeerChannelResetItem, type PeerChannelSendGuard, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
   type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason,
 } from './types.js';
+import { selectRelayServerAddress } from './doh.js';
 import { PathRouter, type PathRouteEvent } from './pathRouter.js';
 import { concatBytes, decodeUtf8, fromBase64Url, keyHex, toBase64Url, utf8 } from './portableBytes.js';
 import { AGENT_NET_WEBRTC_CONTROL_MAX_BYTES, AgentNetWebRtcOverlay, type AgentNetRtcPeerPort } from './webrtcOverlay.js';
@@ -162,6 +163,7 @@ export class NativeTransport implements Transport {
   private relayCredentials: object | null | undefined = undefined;
   private relaySyncedServer: string | undefined;
   private relayUdpUp = false;
+  private relayUdpPreferAlternate = false;
   private relayUdpFor: object | null = null;
   private relayUdpSince = now();
   private relayUdpWaiters: Array<() => void> = [];
@@ -200,7 +202,8 @@ export class NativeTransport implements Transport {
           onLog: options.onLog,
         })
       : null;
-    this.relayUdpServer = options.resolveUdpServer ? undefined : options.relayUdpServer;
+    const hasUdpResolver = Boolean(options.resolveUdpServer || options.resolveUdpServerCandidates);
+    this.relayUdpServer = hasUdpResolver ? undefined : options.relayUdpServer;
     this.relayUdpName = options.relayUdpServer;
     this.stunServers = (options.stunServers ?? []).slice(0, MAX_STUN_SERVERS);
     this.localAddresses = addresses;
@@ -241,7 +244,7 @@ export class NativeTransport implements Transport {
       const initial = typeof addresses === 'function' ? await addresses().catch((): string[] => []) : addresses;
       const transport = new NativeTransport(engine, options, identity, initial, enhanced ? read : null, enhanced);
       await transport.synchronizeAdmission();
-      if (options.resolveUdpServer) void transport.resolveUdpServers();
+      if (options.resolveUdpServer || options.resolveUdpServerCandidates) void transport.resolveUdpServers();
       else await transport.startStun(transport.stunServers);
       if (identity.udpPort) transport.refreshPortMap(identity.udpPort, true);
       if (transport.waits) transport.drive(); else transport.schedule();
@@ -364,9 +367,13 @@ export class NativeTransport implements Transport {
   }
   async configureUdpServer(server: string, extraStunServers: readonly string[] = []): Promise<void> {
     if (this.closed || !this.enhanced) return;
+    const sameName = this.relayUdpName === server;
     this.relayUdpName = server;
-    this.relayUdpServer = await this.resolveUdpServer(server);
+    const candidates = await this.resolveUdpServerCandidates(server);
     if (this.closed) return;
+    const next = selectRelayServerAddress(sameName ? (this.relayUdpServer ?? null) : null, candidates, false) ?? server;
+    if (!sameName || next !== this.relayUdpServer) this.relayUdpPreferAlternate = false;
+    this.relayUdpServer = next;
     this.wake();
     await this.configureStunServers([this.relayUdpServer, ...extraStunServers]);
   }
@@ -375,7 +382,7 @@ export class NativeTransport implements Transport {
     const unique = [...new Set(servers.map(s => s.trim()).filter(Boolean))].slice(0, MAX_STUN_SERVERS);
     if (!unique.length) return;
     const generation = ++this.stunGeneration;
-    const resolved = this.options.resolveUdpServer
+    const resolved = this.options.resolveUdpServer || this.options.resolveUdpServerCandidates
       ? await Promise.all(unique.map(server => this.resolveUdpServer(server)))
       : unique;
     if (this.closed || generation !== this.stunGeneration) return;
@@ -383,11 +390,14 @@ export class NativeTransport implements Transport {
     await this.startStun(this.stunServers);
   }
   private async resolveUdpServers(): Promise<void> {
-    if (!this.options.resolveUdpServer) return;
+    if (!this.options.resolveUdpServer && !this.options.resolveUdpServerCandidates) return;
     const generation = this.stunGeneration;
-    const [relay, stun] = await Promise.all([this.relayUdpName ? this.resolveUdpServer(this.relayUdpName) : undefined,
-      Promise.all(this.stunServers.map(server => this.resolveUdpServer(server)))]);
+    const [relayCandidates, stun] = await Promise.all([
+      this.relayUdpName ? this.resolveUdpServerCandidates(this.relayUdpName) : undefined,
+      Promise.all(this.stunServers.map(server => this.resolveUdpServer(server))),
+    ]);
     if (this.closed) return;
+    const relay = relayCandidates ? selectRelayServerAddress(this.relayUdpServer ?? null, relayCandidates, false) ?? undefined : undefined;
     this.relayUdpServer ??= relay;
     this.wake();
     if (generation === this.stunGeneration) {
@@ -395,20 +405,51 @@ export class NativeTransport implements Transport {
       await this.startStun(this.stunServers);
     }
     if (!this.udpRefresh && this.relayUdpName && !this.closed) {
-      this.udpRefresh = setInterval(() => { void this.refreshUdpServer(); }, UDP_SERVER_REFRESH_MS);
+      this.udpRefresh = setInterval(() => { void this.refreshUdpServer(false); }, UDP_SERVER_REFRESH_MS);
       (this.udpRefresh as { unref?: () => void }).unref?.();
     }
   }
-  private resolveUdpServer(server: string): Promise<string> {
-    const resolve = this.options.resolveUdpServer;
-    return resolve ? resolve(server).catch(() => server) : Promise.resolve(server);
+  private async resolveUdpServer(server: string): Promise<string> {
+    if (this.options.resolveUdpServer) {
+      return this.options.resolveUdpServer(server).catch(() => server);
+    }
+    if (this.options.resolveUdpServerCandidates) {
+      const candidates = await this.resolveUdpServerCandidates(server);
+      return candidates[0] ?? server;
+    }
+    return server;
   }
-  private async refreshUdpServer(): Promise<void> {
-    if (this.closed || !this.relayUdpName || !this.options.resolveUdpServer) return;
-    const next = await this.resolveUdpServer(this.relayUdpName);
-    if (this.closed || next === this.relayUdpServer) return;
+  private async resolveUdpServerCandidates(server: string): Promise<string[]> {
+    const resolveAll = this.options.resolveUdpServerCandidates;
+    if (resolveAll) {
+      const raw = await resolveAll(server).catch(() => [] as string[]);
+      const unique = [...new Set(raw.map(entry => entry.trim()).filter(Boolean))];
+      if (unique.length > 0) return unique;
+      return this.options.resolveUdpServer
+        ? [await this.options.resolveUdpServer(server).catch(() => server)]
+        : [server];
+    }
+    return [await this.resolveUdpServer(server)];
+  }
+  private async refreshUdpServer(networkChange = false): Promise<void> {
+    if (this.closed || !this.relayUdpName || (!this.options.resolveUdpServer && !this.options.resolveUdpServerCandidates)) return;
+    let next: string | null;
+    if (this.options.resolveUdpServerCandidates) {
+      const candidates = await this.resolveUdpServerCandidates(this.relayUdpName);
+      if (this.closed) return;
+      if (!networkChange && this.relayUdpUp && this.relayUdpServer && candidates.length === 1) return;
+      const staleDown = !this.relayUdpUp && this.relayCredentials !== null && now() - this.relayUdpSince >= RELAY_UDP_DIAL_WAIT_MS;
+      const preferAlternate = !this.relayUdpUp && (this.relayUdpPreferAlternate || staleDown);
+      next = selectRelayServerAddress(this.relayUdpServer ?? null, candidates, preferAlternate);
+    } else {
+      if (!networkChange && this.relayUdpUp && this.relayUdpServer) return;
+      next = await this.resolveUdpServer(this.relayUdpName);
+    }
+    if (this.closed || !next || next === this.relayUdpServer) return;
     const previous = this.relayUdpServer;
     this.relayUdpServer = next;
+    this.relayUdpPreferAlternate = false;
+    this.relayUdpSince = now();
     this.wake();
     const stun = [next, ...this.stunServers.filter(server => server !== previous && server !== next)].slice(0, MAX_STUN_SERVERS);
     this.stunServers = stun;
@@ -509,9 +550,9 @@ export class NativeTransport implements Transport {
     const suspension = this.route?.udpSuspension;
     return suspension ? { via: 'websocket', rttMs: null, udpSuspension: suspension } : { via: 'websocket', rttMs: null };
   }
-  relayStalled(): void {
+  relayStalled(peerId?: string): void {
     if (this.closed || !this.supports('relay-udp-health')) return;
-    void this.call({ op: 'relayStalled' }).catch(() => undefined);
+    void this.call({ op: 'relayStalled', ...(peerId ? { peer: peerId } : {}) }).catch(() => undefined);
     this.wake();
   }
   networkChanged(): void {
@@ -539,7 +580,7 @@ export class NativeTransport implements Transport {
     }
     for (const channel of this.channels.values()) channel.onLocalNetworkChanged();
     this.wake();
-    void this.refreshUdpServer();
+    void this.refreshUdpServer(true);
     if (!this.readAddresses || this.refreshingAddresses) return;
     this.refreshingAddresses = true;
     void this.readAddresses().then(addresses => {
@@ -739,9 +780,18 @@ export class NativeTransport implements Transport {
         this.options.relay?.uplink.send(deviceId, packet.data);
       }
     }
-    this.relayUdpUp = result.relayUdp === true && this.relayUdpFor === this.relayCredentials;
+    const nextRelayUdpUp = result.relayUdp === true && this.relayUdpFor === this.relayCredentials;
+    if (this.relayUdpUp && !nextRelayUdpUp && this.relayUdpFor === this.relayCredentials) {
+      this.relayUdpPreferAlternate = true;
+    } else if (nextRelayUdpUp) {
+      this.relayUdpPreferAlternate = false;
+    }
+    this.relayUdpUp = nextRelayUdpUp;
     if (this.relayUdpUp) for (const done of [...this.relayUdpWaiters]) done();
-    if (result.relayRoute !== undefined) this.route = readRoute(result.relayRoute);
+    if (result.relayRoute !== undefined) {
+      this.route = readRoute(result.relayRoute);
+      if (this.route?.udpSuspension) this.relayUdpPreferAlternate = true;
+    }
     const traffic = this.options.udpTraffic;
     if (traffic && Array.isArray(result.udpTraffic) && result.udpTraffic.every(value => Number.isSafeInteger(value) && value >= 0)) {
       Atomics.store(traffic, 0, BigInt(result.udpTraffic[0])); Atomics.store(traffic, 1, BigInt(result.udpTraffic[1]));

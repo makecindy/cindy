@@ -54,11 +54,13 @@ export function resolveHostDelegation(input: {
 }
 
 export interface HostClient {
+  readonly instanceId?: string;
   request(path: string, body?: unknown, signal?: AbortSignal): Promise<unknown>;
 }
 
 export function createHostClient(config: HostDelegationConfig): HostClient {
   return {
+    instanceId: config.instanceId,
     async request(path, body, signal) {
       const response = await fetch(`${config.baseUrl}${path}`, {
         method: 'POST',
@@ -73,6 +75,9 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       });
       const text = await response.text();
       if (!response.ok) {
+        if (path === '/api/ghosts/roster-changed') {
+          throw Object.assign(new Error('Host refused the roster change'), { status: response.status });
+        }
         if ((path === '/api/auth/state' || path === '/control/attachment') && response.status === 401) {
           throw new HostEventAuthorizationError('Host authorization is required');
         }
@@ -129,11 +134,23 @@ export const HOST_CLIENT_CAPABILITIES = {
 
 export const HOST_ATTACHMENT_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY] } as const;
 
-export async function readHostCapabilities(client: HostClient): Promise<ReadonlySet<string>> {
+export async function readHostCapability(client: HostClient, name: string): Promise<boolean | undefined> {
   try {
-    const body = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION) as { capabilities?: unknown } | null;
+    const reply = await client.request('/control/attachment', null, AbortSignal.timeout(5000)) as { capabilities?: unknown; protocol?: unknown } | null;
+    if (Array.isArray(reply?.capabilities)) return reply.capabilities.includes(name);
+    if (reply?.protocol === 1 && reply.capabilities === undefined) return false;
+  } catch { }
+}
+
+export async function readHostCapabilities(
+  client: HostClient, onAttachment?: (capabilities: ReadonlySet<string>, instanceId?: string) => void,
+): Promise<ReadonlySet<string>> {
+  try {
+    const body = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION) as { capabilities?: unknown; instanceId?: unknown } | null;
     const offered = Array.isArray(body?.capabilities) ? body.capabilities : [];
-    return new Set(offered.filter((item): item is string => typeof item === 'string'));
+    const capabilities = new Set(offered.filter((item): item is string => typeof item === 'string'));
+    onAttachment?.(capabilities, typeof body?.instanceId === 'string' ? body.instanceId : undefined);
+    return capabilities;
   } catch {
     return new Set();
   }

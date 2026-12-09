@@ -114,6 +114,9 @@
     },
     "openDashboard": "Open DeepSeek usage dashboard",
     "deepSeek": {
+      "refresh": "Refresh balance",
+      "lastSuccessfulRead": "Last successful check: {{time}}",
+      "refreshFailed": "Refresh failed. Showing the previous balance.",
       "balanceLine": "Balance {{total}} (topped up {{toppedUp}} / granted {{granted}})",
       "chipBalance": "Balance {{balance}}",
       "unavailable": "This DeepSeek account is currently not available for spending. Open the usage dashboard to check the account."
@@ -12416,6 +12419,7 @@
         "hook-generation": "Automation scripts",
         "automation-verification": "Import verification",
         "plugin-text": "Plugin text",
+        "decisions": "Decision models",
         "voice-dialogue": "Voice conversations",
         "voice-exit": "Voice exit decisions",
         "voice-refinement": "Voice refinement",
@@ -14041,7 +14045,15 @@
         "placeholderQueueRunning": "What you say goes to {{name}}, who’s speaking…",
         "tooManyAttachments": "Too many attachments. The limit is {{max}} per message.",
         "attachmentsFailed": "Attachments not sent. Check that the files still exist, or remove them and try again.",
-        "folderNotSupported": "Folders can’t be attached. Choose the files inside instead."
+        "folderNotSupported": "Folders can’t be attached. Choose the files inside instead.",
+        "topicPlaceholder": "Start a new topic…",
+        "topicTitlePlaceholder": "Topic title (optional)",
+        "topicTitleLabel": "Topic title",
+        "addTopicTitle": "Add topic title",
+        "removeTopicTitle": "Remove topic title",
+        "topicPostManagersOnly": "Only the group owner and admins can start new topics. Open any existing topic to join the discussion.",
+        "newTopic": "New topic",
+        "closeNewTopic": "Close topic composer"
       },
       "outbox": {
         "sending": "Sending…",
@@ -14079,7 +14091,11 @@
         "planDone_one": "The step is done",
         "planDone_other": "All {{count}} steps are done",
         "planDoneGeneric": "Work split finished",
-        "endTalk": "End"
+        "endTalk": "End",
+        "deleteMessage": "Delete",
+        "deleteMessageTitle": "Delete this message?",
+        "deleteMessageHint": "This removes the message for everyone in the group.",
+        "deleteMessageFailed": "Could not delete the message."
       },
       "notice": {
         "memberJoined": "{{name}} joined the group",
@@ -14209,7 +14225,11 @@
         "lastOwner": "Transfer ownership or dissolve this group before leaving.",
         "allBotsMentionDisabled": "The group owner has not enabled @all buddies.",
         "allHumansMentionForbidden": "Only the group owner and admins can @everyone.",
-        "turnAlreadyStarted": "This buddy has already started and cannot be skipped"
+        "turnAlreadyStarted": "This buddy has already started and cannot be skipped",
+        "topicPostForbidden": "Only the group owner and admins can start new topics.",
+        "threadShareForbidden": "Topic replies cannot be shared to the main timeline in topic mode.",
+        "topicRootDeleted": "This topic was deleted. New replies are disabled.",
+        "messageDeleteForbidden": "You cannot delete this message."
       },
       "organizer": "Organizer",
       "plan": {
@@ -14682,7 +14702,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Topic mode",
+          "topicMode": "Topic mode",
+          "topicModeHint": "Each main post starts a topic, and replies stay inside that topic. Group owner and admins can switch anytime.",
+          "topicModeSwitchTitle": "Switch to topic mode?",
+          "topicModeSwitchHint": "To avoid unwanted auto-replies in large groups, replies without @mentions will switch to @mentioned only. You can change this anytime in group settings.",
+          "topicModeSwitchConfirm": "Switch to topic mode",
+          "topicPostPermission": "Who can start new topics",
+          "topicPostPermissionAll": "All members",
+          "topicPostPermissionManagers": "Owner and admins only",
+          "topicPostPermissionAllHint": "All group members can start new topics.",
+          "topicPostPermissionManagersHint": "Only the group owner and admins can start new topics; other members can still reply inside existing topics.",
+          "replyModeTopicAllNote": "In topic mode, unmentioned auto-replies apply only to new topic posts; replies inside topics still require an @mention or quote."
         }
       },
       "lifecycle": {
@@ -14721,6 +14753,11 @@
         "many_other": "{{count}} failed replies",
         "inlineMany": "{{names}} and {{count}} buddies failed to reply",
         "dismissAll": "Clear all"
+      },
+      "topicCard": {
+        "replyTopic": "Reply to topic",
+        "expand": "Expand",
+        "collapse": "Collapse"
       }
     },
     "joined": {
@@ -16183,7 +16220,9 @@
           "telegramOfficialBot": "Telegram official bot"
         },
         "dispatch": {
-          "dirUnmapped": "This task's directory no longer belongs to any project, so this message was not run. Add its directory as a project in the sidebar, then send it again."
+          "dirUnmapped": "This task's directory no longer belongs to any project, so this message was not run. Add its directory as a project in the sidebar, then send it again.",
+          "preparingWorktree": "Preparing worktree…",
+          "preparingWorktreeProgress": "Preparing worktree ({{percent}}%)…"
         }
       },
       "wecom": {

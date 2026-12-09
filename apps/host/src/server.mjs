@@ -152,7 +152,7 @@ export function createHostServer(input) {
         send(response, 200, { protocol: 1, instanceId: deps.instanceId, pid: health.pid,
           ready: health.runtime?.state === 'ready', remoteReady: health.remote?.status === 'online',
           clientHandoffReady: health.clientHandoffReady === true,
-          capabilities: ['ghosts-mirrors', 'ghosts-composer-list', ...(startupResume ? [HOST_STARTUP_RESUME_CAPABILITY] : [])] });
+          capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', ...(startupResume ? [HOST_STARTUP_RESUME_CAPABILITY] : [])] });
         return;
       }
       if (request.method === 'POST' && url.pathname === HOST_IPC_MANIFEST_PATH) {

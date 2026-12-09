@@ -4,6 +4,7 @@ export interface SocketUplink {
   readonly kind: 'agent-net';
   readonly devices: DeviceView[];
   readonly notifications?: boolean;
+  readonly relayRttMs?: number | null;
   probeRelay?(): void;
   readonly delegations?: Delegation[];
   readonly delegationRequests?: DelegationRequest[];

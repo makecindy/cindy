@@ -205,14 +205,14 @@ describe('IM slash commands', () => {
     expect(mocks.sendInteractiveCard.mock.calls[0]?.[2]?.threadTs).toBeUndefined();
   });
 
-  it('rotates and resets only the originating topic for /new', async () => {
+  it('rotates and creates a fresh task only for the originating topic on /new', async () => {
     const rotateCompanionLane = vi.fn(async () => 'unbound' as const);
     const turnRunner = makeTurnRunner({ rotateCompanionLane });
     const { handlers, repo } = makeHarness({ turnRunner });
     await handlers.handleSlashCommand('/new', { botContextId: 'bot', userId: 'owner', scopeKey: 'topic' });
     expect(rotateCompanionLane).toHaveBeenCalledWith('bot', 'owner', 'topic');
     expect(repo.prepareNewSession).toHaveBeenCalledWith('bot', 'owner', 'topic');
-    expect(repo.findActiveSession).toHaveBeenCalledWith('bot', 'owner', 'topic');
+    expect(repo.createFreshSession).toHaveBeenCalledWith('bot', 'owner', 'topic', defaultRow, null);
     expect(mocks.sendMarkdownText).toHaveBeenCalledWith('owner', ui.slash.new, { threadTs: 'topic' });
   });
 
