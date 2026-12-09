@@ -440,6 +440,57 @@ describe('plugin target queries and delivery', () => {
     expect(f.create).toHaveBeenCalledWith('plugin', 'chosen', expect.any(String), 'New task', route, expect.any(Function));
     expect(f.send.mock.calls[0]?.[1]).toBe(f.create.mock.calls[0]?.[2]);
   });
+  it('advertises remote routes for project task creation independently of delegation', async () => {
+    const f = fixture();
+    expect(await f.call({ kind: 'capabilities' })).toMatchObject({ remoteRoutes: true,
+      delegation: { execution: false } });
+  });
+  it.each([
+    { agentDeviceId: 'other-computer' },
+    { agentDeviceId: 'share:provider' },
+    { modelGroup: 'src:shared-model' },
+    { agentDeviceId: 'share:provider', modelGroup: 'src:shared-model' },
+  ])('preserves the complete project model selection %j across creation and replay', async selection => {
+    const f = fixture();
+    const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: 'high', fastMode: false, ...selection };
+    const request = { ...f.request, target: { kind: 'project', id: 'chosen' }, route };
+    const result = await f.call(request);
+    expect(f.create.mock.calls[0]?.[4]).toEqual(route);
+    const restarted = new PluginTargetSlot();
+    restarted.adapter = f.slot.adapter;
+    expect(await restarted.handle('plugin', structuredClone(request), f.guard)).toEqual(result);
+    expect(f.create).toHaveBeenCalledOnce();
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+  it.each([
+    { agentDeviceId: 'share:provider' },
+    { modelGroup: 'src:shared-model' },
+  ])('rejects changing model source or group %j on an existing request', async selection => {
+    const f = fixture();
+    const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: '', fastMode: false };
+    const request = { ...f.request, target: { kind: 'project', id: 'chosen' }, route };
+    await f.call(request);
+    const restarted = new PluginTargetSlot();
+    restarted.adapter = f.slot.adapter;
+    await expect(restarted.handle('plugin', { ...request, route: { ...route, ...selection } }, f.guard))
+      .rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
+    expect(f.create).toHaveBeenCalledOnce();
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+  it.each([
+    { agentDeviceId: null }, { agentDeviceId: '' }, { agentDeviceId: 'local' },
+    { agentDeviceId: 'other computer' }, { agentDeviceId: 'x'.repeat(129) },
+    { modelGroup: null }, { modelGroup: '' }, { modelGroup: ' ' },
+    { modelGroup: 'x'.repeat(129) }, { modelGroup: 'group\0id' },
+  ])('rejects invalid project model source or group %j before reserving a request', async selection => {
+    const f = fixture();
+    const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: '', fastMode: false, ...selection };
+    await expect(f.call({ ...f.request, target: { kind: 'project', id: 'chosen' }, route }))
+      .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(receipts.size).toBe(0);
+    expect(f.create).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
   it('carries screenshot bytes once and rejects a changed attachment on the same receipt', async () => {
     const f = fixture();
     const base64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64');

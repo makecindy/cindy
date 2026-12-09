@@ -7,7 +7,7 @@ import type {
   PluginTargetRequest,
   PluginTargetView,
 } from '../../shared/pluginTargets.js';
-import { isPluginTaskPermissionMode, type PluginTaskPermissionMode, type PluginTaskRoute } from '../../shared/pluginTasks.js';
+import { isPluginTaskAgentDeviceId, isPluginTaskPermissionMode, type PluginTaskPermissionMode, type PluginTaskRoute } from '../../shared/pluginTasks.js';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { validPluginMessageContext } from '../../shared/pluginMessage.js';
 import { getActiveDataOwnerPushStamp, activeOwnerScopeKey } from '../appSessionState.js';
@@ -126,7 +126,7 @@ export class PluginTargetSlot {
     const request = raw as PluginTargetRequest;
     if (!request || !['capabilities', 'list', 'resolve', 'send', 'get', 'cancel'].includes(request.kind))
       return fail('INVALID_PARAMS');
-    if (request.kind === 'capabilities') return { delegation: { version: 1, execution: this.supportsDelegationExecution(), targetKinds: ['bot'], delivery: ['queue'], receiptQuery: true, settled: true } };
+    if (request.kind === 'capabilities') return { remoteRoutes: true, delegation: { version: 1, execution: this.supportsDelegationExecution(), targetKinds: ['bot'], delivery: ['queue'], receiptQuery: true, settled: true } };
     const resolve = async (target: PluginTargetRef): Promise<PluginTargetView> => {
       const candidates = await adapter.candidates(target.kind);
       authorized();
@@ -214,6 +214,8 @@ export class PluginTargetSlot {
       const route = request.route;
       if (
         target.kind !== 'project' || !route || !['cc', 'codex', 'pi', 'acp'].includes(route.agentKind) ||
+        (route.agentDeviceId !== undefined && !isPluginTaskAgentDeviceId(route.agentDeviceId)) ||
+        (route.modelGroup !== undefined && (!keyString(route.modelGroup) || route.modelGroup.length > 128 || !route.modelGroup.trim())) ||
         !keyString(route.providerId) || (route.agentKind === 'acp' && (!route.providerId.startsWith('acp-plugin:') || route.fastMode !== false)) ||
         typeof route.model !== 'string' || !route.model.trim() ||
         route.model.length > 256 || typeof route.effort !== 'string' || route.effort.length > 32 ||
@@ -223,6 +225,8 @@ export class PluginTargetSlot {
     const route = request.route && {
       agentKind: request.route.agentKind, providerId: request.route.providerId,
       model: request.route.model, effort: request.route.effort, fastMode: request.route.fastMode,
+      ...(request.route.agentDeviceId !== undefined ? { agentDeviceId: request.route.agentDeviceId } : {}),
+      ...(request.route.modelGroup !== undefined ? { modelGroup: request.route.modelGroup } : {}),
     };
     return withParsedPluginMessageAttachments(request.attachments, async images => {
       const contentIdentity = [target.kind, target.id, request.text, request.title, route, delivery,
