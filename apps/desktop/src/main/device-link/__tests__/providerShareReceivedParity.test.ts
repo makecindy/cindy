@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { PARITY_ENDPOINT, PARITY_SCENARIOS, PARITY_START_MS, createParityServer, runParityScenario, type ParityServer } from './providerShareReceivedParity';
+import {
+  DESKTOP_ACCESS_FAILURE_SCENARIOS, PARITY_ENDPOINT, PARITY_SCENARIOS, PARITY_START_MS, createParityServer, runAccessFailureScenario, runParityScenario,
+  type ParityServer,
+} from './providerShareReceivedParity';
+import { ACCESS_FAILURE_GOLDEN } from './providerShareAccessFailureGolden';
 import { PARITY_GOLDEN } from './providerShareReceivedParityGolden';
 import * as guest from '../providerShareGuest';
 import { providerShareApi as api } from '../providerShareApi';
 
-const state = vi.hoisted(() => ({ server: null as null | { fetch: typeof fetch }, files: new Map<string, string>(), owner: 'parity-owner-0' }));
+const state = vi.hoisted(() => ({ server: null as null | { fetch: typeof fetch }, files: new Map<string, string>(), owner: 'parity-owner-0',
+  events: [] as string[] }));
 
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn() {}, error() {}, debug() {} }) }));
 vi.mock('node:fs', () => ({ default: {
@@ -70,7 +75,9 @@ vi.mock('../providerShareCrossRegion.js', () => ({
 }));
 vi.mock('../providerShareGuestPrefs.js', () => ({ captureProviderShareGuestPrefsRemoval: () => async () => {},
   isProviderShareCredentialConsentSkipped: () => false, pruneProviderShareGuestPrefs: () => {} }));
-vi.mock('../providerMetadataContinuity.js', () => ({ invalidateProviderMetadataContinuity: () => {} }));
+vi.mock('../providerMetadataContinuity.js', () => ({ invalidateProviderMetadataContinuity: (target: string, options?: { keepDenialNotifications?: true }) => {
+  state.events.push('invalidate ' + target + (options?.keepDenialNotifications ? ' keep' : ''));
+} }));
 vi.mock('../providerShareAvailabilityBackoff.js', () => ({ resetStandbyCatalogBackoff: () => {} }));
 
 let server: ParityServer;
@@ -80,7 +87,8 @@ beforeEach(() => {
   state.files.clear();
   state.owner = 'parity-owner-' + ++owners;
   vi.useFakeTimers({ now: PARITY_START_MS, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] });
-  server = createParityServer();
+  state.events.length = 0;
+  server = createParityServer(state.events);
   state.server = server;
 });
 
@@ -104,4 +112,29 @@ it.each(PARITY_SCENARIOS)('the desktop received-share stack with Agent-Net off m
   }, server);
   if (process.env.CINDY_PARITY_PRINT === '1') console.log('PARITY ' + JSON.stringify([name, trace]));
   expect(trace).toEqual(PARITY_GOLDEN[name]);
+});
+
+it.each(DESKTOP_ACCESS_FAILURE_SCENARIOS)('the desktop access-failure entry keeps its epoch, invalidation, notification and GET order: %s', async name => {
+  vi.setSystemTime(PARITY_START_MS + 1_000_000 * (DESKTOP_ACCESS_FAILURE_SCENARIOS.indexOf(name) + 1));
+  const off = guest.onProviderShareReceivedChanged(changed => { state.events.push('notify ' + changed); });
+  let offStop = () => {};
+  try {
+    const trace = await runAccessFailureScenario(name, {
+      start: async () => { guest.startProviderShareGuest({ changed: () => {}, settled: () => {} }); await settle(); },
+      refresh: () => guest.refreshReceivedShares('parity'),
+      listDirect: () => api.listReceived().catch(error => error),
+      advance: ms => { vi.setSystemTime(Date.now() + ms); },
+      settle,
+      snapshot: () => guest.getReceivedSharesSnapshot(),
+      list: options => guest.getReceivedShares(options),
+      accessEpoch: guest.providerShareAccessEpoch,
+      accessFailure: shareId => guest.noteProviderShareAccessFailure(shareId),
+      stopOnDenial: () => { offStop = guest.onProviderShareReceivedChanged(changed => { if (changed) guest.stopProviderShareGuest(); }); },
+    }, server, state.events);
+    if (process.env.CINDY_PARITY_PRINT === '1') console.log('ACCESS ' + JSON.stringify([name, trace]));
+    expect(trace).toEqual(ACCESS_FAILURE_GOLDEN[name]);
+  } finally {
+    off();
+    offStop();
+  }
 });

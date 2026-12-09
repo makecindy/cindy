@@ -395,6 +395,7 @@ function OwnRemotePluginEngineQuota({ entry }: { entry: OwnRemotePluginEngine })
       accounts.map((item) => item.account),
       engine.providerId,
       nowMs,
+      engine.name,
     );
     const shareById = new Map(
       (remotePool?.members ?? []).map((member) => [member.id, member.sharePercent]),

@@ -293,6 +293,8 @@ export interface AgentInputQueuedMessage {
         senderMessageClientId?: string;
         autoBridge?: true;
         autoBridgeBatchCount?: number;
+        reportSummary?: string;
+        reportOutcome?: 'done' | 'failed' | 'blocked';
       }
     | {
         kind: 'scheduler';
@@ -601,6 +603,7 @@ export function updateQueuedMessageContent(
   } else {
     delete merged.agentReferences;
   }
+  if (next.voiceDictation === true) merged.voiceDictation = true;
   const nextMentions = next.mentions ?? entry.mentions;
   if (nextMentions && nextMentions.length > 0) merged.mentions = nextMentions;
   else delete merged.mentions;

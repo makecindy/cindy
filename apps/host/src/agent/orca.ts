@@ -5,7 +5,7 @@ import path from 'node:path';
 
 import type { Maker } from '@cindy/maker-core';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
-import { parseOrcaCollaborationSettings, DEFAULT_ORCA_COLLABORATION_SETTINGS } from '@cindy/maker-shared/orca-team';
+import { readHostCollaborationSettings } from '../../../desktop/src/main/maker-host/collaborationSettingsCore.js';
 import type { ProviderView } from '@cindy/model-providers';
 import { and, eq, gte, isNull } from 'drizzle-orm';
 
@@ -168,23 +168,15 @@ export function createHostOrca(ports: HostOrcaPorts) {
   let permissionMode = resolveOrcaWorkerPermissionMode(undefined);
   let permissionGeneration = -1;
   let permissionAlignment: { generation: number; done: Promise<void> } | null = null;
-  const collabSettings = createAsyncJsonSettings({
-    filePath: () => path.join(ports.profileDir, 'collaboration-settings.json'),
-    defaults: () => DEFAULT_ORCA_COLLABORATION_SETTINGS,
-    normalize: parseOrcaCollaborationSettings,
-    log,
-    label: 'Collaboration settings',
-  });
-  let settings = DEFAULT_ORCA_COLLABORATION_SETTINGS;
+  const readSettings = () => readHostCollaborationSettings(ports.profileDir);
   async function initialize() {
     const heldAtStart = ports.input.isHeldForDesktop();
     const generation = ports.input.profileHoldGeneration();
-    const [override, collaboration] = await Promise.all([permissions.read(), collabSettings.read()]);
+    const override = await permissions.read();
     if (!heldAtStart && !ports.input.isHeldForDesktop() && ports.input.profileHoldGeneration() === generation) {
       permissionMode = resolveOrcaWorkerPermissionMode(override);
       permissionGeneration = generation;
     }
-    settings = collaboration;
     if (current()) store.setRemoteWorkerStatusProvider(remoteWorkers.workerStatusProjection);
   }
 
@@ -604,7 +596,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     getActiveTeamByLead: store.getActiveTeamByLead,
     listWorkersByLead: store.listWorkersByLead,
     isActiveWorkerStatus: store.isActiveWorkerStatus,
-    readCollaborationSettings: () => settings,
+    readCollaborationSettings: readSettings,
     getLeadSessionRow: async id => {
       const row = await getSessionRowSnapshotStrict(id);
       if (!row || (row.workspaceKind !== 'project' && row.workspaceKind !== 'dialogue')) return null;
@@ -909,10 +901,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
       updateWorker: team.updateWorker,
       logInfo: (message, fields) => log.info(message, fields),
     });
-    registry.handle(MAKER_INVOKE.COLLABORATION_SETTINGS_GET, () => ({
-      ...settings, defaults: DEFAULT_ORCA_COLLABORATION_SETTINGS, customizedKeys: [],
-      isCustomized: false,
-    }));
+    registry.handle(MAKER_INVOKE.COLLABORATION_SETTINGS_GET, readSettings);
     registry.handle(ORCA_EXECUTION_DEVICES_CHANNEL, async () => ({ devices: await remoteWorkers.listExecutionDevices() }));
     for (const [channel, read] of [
       ['local-db:orca-workflows:get-by-lead', store.getTeamByLeadSession],

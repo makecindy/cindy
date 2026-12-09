@@ -17,6 +17,7 @@ import { realtimeCustomVoiceConnection, realtimeModels, resolveRealtimeConnectio
 import { realtimeHeaders, realtimeSocketUrl } from './realtimeProtocol.js';
 import { ipcMain, webContents, type IpcMainInvokeEvent } from 'electron';
 import type { AsrProvider, AudioGate } from '@cindy/voice-input-core';
+import { isScopedPeer } from '@cindy/device-link';
 import { isLoopbackProviderUrl, storedCustomProviderId } from '@cindy/model-providers';
 import {
   normalizeCompanionVoiceOverride,
@@ -62,6 +63,10 @@ import {
   configureOpeningGreetingAudioCacheDir,
 } from './realtimeSession.js';
 import { RemoteVoiceCallBridge } from './remoteBridge.js';
+import {
+  DesktopRemoteVoiceClient,
+  type DesktopRemoteVoiceTransport,
+} from './remoteClient.js';
 import { SpeechError } from './speechError.js';
 import { resolveSpeechConnection, resolveSpeechConnectionForRequest, speechModels, type SpeechCatalogDeps } from './models.js';
 import {
@@ -111,9 +116,15 @@ export function getVoiceSettingsHostApi(): VoiceSettingsHostApi | null {
 }
 
 let remoteVoiceBridge: RemoteVoiceCallBridge | null = null;
+let configuredRemoteVoiceTransport: DesktopRemoteVoiceTransport | null = null;
 let greetingCacheInvalidationBound = false;
 export function getRemoteVoiceCallBridge(): RemoteVoiceCallBridge | null {
   return remoteVoiceBridge;
+}
+export function configureDesktopRemoteVoiceTransport(
+  transport: DesktopRemoteVoiceTransport | null,
+): void {
+  configuredRemoteVoiceTransport = transport;
 }
 
 function readVoiceCallStatusUpdate(raw: unknown): VoiceCallStatusUpdate | null {
@@ -143,6 +154,12 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
         ? bot.id.trim()
         : ''
       : boundedString(bot.id, 'botId', 256);
+    let deviceId: string | undefined;
+    if (bot.deviceId !== undefined && bot.deviceId !== '') {
+      const candidate = boundedString(bot.deviceId, 'deviceId', 256).trim();
+      if (isScopedPeer(candidate)) throwIpcError('INVALID_PARAMS', 'Invalid deviceId');
+      deviceId = candidate;
+    }
     return {
       type: 'start',
       sessionId,
@@ -150,6 +167,8 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
         id,
         name: boundedString(bot.name, 'botName', 256),
         ...(isSession ? { kind: 'session' as const } : {}),
+        ...(deviceId ? { deviceId } : {}),
+        ...(deviceId ? optional('deviceName', 256) : {}),
         ...optional('projectName', 256),
         ...optional('templateId', 256),
         ...optional('avatar', 4_096),
@@ -184,6 +203,7 @@ export function registerVoiceConversationIpc(deps: {
   hasDictation(): boolean;
   getSettings(): VoiceInputSettings;
   updateSettings(patch: Partial<VoiceInputSettings>): VoiceInputSettings;
+  getRemoteTransport?(): DesktopRemoteVoiceTransport | null;
 }): VoiceConversationDictationCoordinator {
   configureOpeningGreetingAudioCacheDir(() =>
     !isAppSessionBoundaryPending() && hasCommittedOwner()
@@ -395,6 +415,21 @@ export function registerVoiceConversationIpc(deps: {
     log,
   });
   remoteVoiceBridge = remoteBridge;
+  const remoteClient = new DesktopRemoteVoiceClient({
+    getTransport: () => deps.getRemoteTransport?.() ?? configuredRemoteVoiceTransport,
+    hasDictation: deps.hasDictation,
+    isBusy: () => service.isBusy(),
+    isAccountChanging: () => isAppSessionBoundaryPending(),
+    owner: () => (isAppSessionBoundaryPending() ? 'changing-account' : activeOwnerScopeKey()),
+    createAudioGate: deps.createAudioGate,
+    emit: (sender, event) => {
+      const target = webContents.fromId(sender);
+      if (target && !target.isDestroyed()) target.send('voice-conversation:event', event);
+    },
+    log,
+    onAppSessionInvalidated:
+      typeof onAppSessionInvalidated === 'function' ? onAppSessionInvalidated : undefined,
+  });
   const catalogRequests = new Map<number, { id: string; controller: AbortController }>();
   const observed = new Set<number>();
   const observe = (event: IpcMainInvokeEvent): void => {
@@ -405,6 +440,7 @@ export function registerVoiceConversationIpc(deps: {
       catalogRequests.get(sender)?.controller.abort();
       catalogRequests.delete(sender);
       void service.end(sender);
+      void remoteClient.end(sender);
       voiceCallCoordinator.windowGone(sender);
     };
     event.sender.once('destroyed', () => {
@@ -437,6 +473,12 @@ export function registerVoiceConversationIpc(deps: {
           throwIpcError('VOICE_QUOTA_EXCEEDED', 'Voice conversation quota exhausted.');
         if (error instanceof Error && error.message === 'busy')
           throwIpcError('VOICE_CONVERSATION_BUSY', 'Another voice session is using the microphone.');
+        if (error instanceof Error && error.message === 'remote_model_unavailable')
+          throwIpcError('VOICE_MODEL_UNAVAILABLE', 'Voice conversation model is not configured on the host.');
+        if (error instanceof Error && error.message === 'remote_unsupported_host')
+          throwIpcError('VOICE_UNSUPPORTED_HOST', 'The remote computer does not support voice calls.');
+        if (error instanceof Error && error.message === 'remote_host_offline')
+          throwIpcError('VOICE_HOST_OFFLINE', 'The remote computer is offline.');
         throwIpcError('PRECONDITION_FAILED', 'Voice conversation is unavailable.');
       }
     });
@@ -617,9 +659,13 @@ export function registerVoiceConversationIpc(deps: {
     }
     return globalVoicePreference(deps.updateSettings(updateGlobalOpeningGreeting(enabled)));
   });
-  handle('play-opening-greeting', (event, id) =>
-    service.playOpeningGreeting(event.sender.id, boundedString(id, 'callId', 64)),
-  );
+  handle('play-opening-greeting', (event, id) => {
+    const callId = boundedString(id, 'callId', 64);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.playOpeningGreeting(event.sender.id, callId);
+    }
+    return service.playOpeningGreeting(event.sender.id, callId);
+  });
   handle('set-companion-override', (_event, rawBotId, rawOverride) =>
     preferenceBot(rawBotId, (botId) => {
       const override =
@@ -660,7 +706,11 @@ export function registerVoiceConversationIpc(deps: {
   }));
   handle('realtime-question', (event, id, pending) => {
     if (typeof pending !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid question state');
-    service.setRealtimeQuestion(event.sender.id, boundedString(id, 'callId', 64), pending);
+    const callId = boundedString(id, 'callId', 64);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.setRealtimeQuestion(event.sender.id, callId, pending);
+    }
+    service.setRealtimeQuestion(event.sender.id, callId, pending);
   });
   handle('set-preference', (_event, raw, value, sentencePlayback) =>
     writePreference(raw, value, sentencePlayback),
@@ -680,6 +730,27 @@ export function registerVoiceConversationIpc(deps: {
     handle(operation, async (event, raw) => {
       if (isAppSessionBoundaryPending()) throw new Error('changing_account');
       const value = requireObject(raw);
+      if (operation === 'start' && value.remote === true) {
+        const deviceId = boundedString(value.deviceId, 'deviceId', 256).trim();
+        if (isScopedPeer(deviceId)) throw new Error('remote_unsupported_host');
+        const botId =
+          value.botId === undefined || value.botId === ''
+            ? undefined
+            : boundedString(value.botId, 'botId', 256);
+        const locale =
+          value.locale === undefined || value.locale === ''
+            ? undefined
+            : boundedString(value.locale, 'locale', 64);
+        observe(event);
+        return remoteClient.start(event.sender.id, {
+          remote: true,
+          deviceId,
+          callId: boundedString(value.callId, 'callId', 64),
+          ...(botId ? { botId } : {}),
+          sessionId: boundedString(value.sessionId, 'sessionId', 256),
+          ...(locale ? { locale } : {}),
+        });
+      }
       const selection = value.mode === 'realtime' && operation === 'start'
         ? normalizeRealtimeVoiceSelection(value) : normalizeVoiceConversationSelection(value);
       if (!selection) throwIpcError('INVALID_PARAMS', 'Invalid speech selection');
@@ -718,9 +789,14 @@ export function registerVoiceConversationIpc(deps: {
           value.inputGeneration < 0)
       )
         return;
+      const callId = boundedString(value.callId, 'callId', 64);
+      if (remoteClient.ownsCall(event.sender.id, callId)) {
+        remoteClient.audio(event.sender.id, callId, value.pcm, value.inputGeneration);
+        return;
+      }
       service.audio(
         event.sender.id,
-        boundedString(value.callId, 'callId', 64),
+        callId,
         value.pcm,
         undefined,
         value.inputGeneration,
@@ -731,12 +807,21 @@ export function registerVoiceConversationIpc(deps: {
   handle('promote-turn', (event, id, inputId) => service.promoteTurn(event.sender.id, boundedString(id, 'callId', 64), boundedString(inputId, 'inputId', 128)));
   handle('submit-turn', (event, id, inputId, text, forceHandoff) => {
     if (typeof forceHandoff !== 'boolean') throw new Error('invalid_handoff');
-    return service.submitTurn(event.sender.id, boundedString(id, 'callId', 64),
-      boundedString(inputId, 'inputId', 128), boundedString(text, 'text', 32000), forceHandoff);
+    const callId = boundedString(id, 'callId', 64);
+    const turnId = boundedString(inputId, 'inputId', 128);
+    const utterance = boundedString(text, 'text', 32000);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.submitTurn(event.sender.id, callId, turnId, utterance);
+    }
+    return service.submitTurn(event.sender.id, callId, turnId, utterance, forceHandoff);
   });
-  handle('finish-utterance', (event, id) =>
-    service.finishUtterance(event.sender.id, boundedString(id, 'callId', 64)),
-  );
+  handle('finish-utterance', (event, id) => {
+    const callId = boundedString(id, 'callId', 64);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.finishUtterance(event.sender.id, callId);
+    }
+    return service.finishUtterance(event.sender.id, callId);
+  });
   handle('classify-exit', (event, id, utteranceId, inputGeneration) => {
     if (
       typeof inputGeneration !== 'number' ||
@@ -754,7 +839,11 @@ export function registerVoiceConversationIpc(deps: {
   handle('set-input-muted', (event, id, muted) => {
     if (typeof muted !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid microphone state');
     if (!muted && isAppSessionBoundaryPending()) throw new Error('changing_account');
-    return service.setInputMuted(event.sender.id, boundedString(id, 'callId', 64), muted);
+    const callId = boundedString(id, 'callId', 64);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.setInputMuted(event.sender.id, callId, muted);
+    }
+    return service.setInputMuted(event.sender.id, callId, muted);
   });
   handle('call-status', (event) => {
     observe(event);
@@ -774,7 +863,13 @@ export function registerVoiceConversationIpc(deps: {
       log.warn('IPC operation failed', { operation: 'call-publish' });
     }
   });
-  handle('end', (event, id) => service.end(event.sender.id, boundedString(id, 'callId', 64)));
+  handle('end', async (event, id) => {
+    const callId = boundedString(id, 'callId', 64);
+    await Promise.all([
+      service.end(event.sender.id, callId),
+      remoteClient.end(event.sender.id, callId),
+    ]);
+  });
   handle('interrupt', (event, id, raw, throughResponse) => {
     if (throughResponse !== undefined && (typeof throughResponse !== 'number' || !Number.isSafeInteger(throughResponse) || throughResponse < 0 || throughResponse > 2_000))
       throwIpcError('INVALID_PARAMS', 'Invalid response position');
@@ -785,7 +880,16 @@ export function registerVoiceConversationIpc(deps: {
         throwIpcError('INVALID_PARAMS', 'Invalid playback position');
       position = { itemId: boundedString(value.itemId, 'itemId', 128), playedMs: value.playedMs };
     }
-    service.interrupt(event.sender.id, boundedString(id, 'callId', 64), position, throughResponse as number | undefined);
+    const callId = boundedString(id, 'callId', 64);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.interrupt(
+        event.sender.id,
+        callId,
+        position,
+        throughResponse as number | undefined,
+      );
+    }
+    service.interrupt(event.sender.id, callId, position, throughResponse as number | undefined);
   });
   handle('speak', (event, raw) => {
     const value = requireObject(raw);
@@ -799,13 +903,14 @@ export function registerVoiceConversationIpc(deps: {
       value.streaming === true,
     );
   });
-  handle('read-speech', (event, id, requestId) =>
-    service.readSpeech(
-      event.sender.id,
-      boundedString(id, 'callId', 64),
-      boundedString(requestId, 'requestId', 128),
-    ),
-  );
+  handle('read-speech', (event, id, requestId) => {
+    const callId = boundedString(id, 'callId', 64);
+    const reqId = boundedString(requestId, 'requestId', 128);
+    if (remoteClient.ownsCall(event.sender.id, callId)) {
+      return remoteClient.readSpeech(event.sender.id, callId, reqId);
+    }
+    return service.readSpeech(event.sender.id, callId, reqId);
+  });
   if (
     process.env.XDT_ISOLATED === '1' &&
     process.env.CINDY_VOICE_BENCHMARK_IPC === '1' &&
@@ -951,8 +1056,14 @@ export function registerVoiceConversationIpc(deps: {
     });
   }
   return {
-    canSuspendForDictation: () => service.canSuspendForDictation(),
-    suspendForDictation: () => service.suspendForDictation(),
-    resumeFromDictation: () => service.resumeFromDictation(),
+    canSuspendForDictation: () =>
+      remoteClient.isBusy()
+        ? remoteClient.canSuspendForDictation()
+        : service.canSuspendForDictation(),
+    suspendForDictation: () =>
+      remoteClient.isBusy() ? remoteClient.suspendForDictation() : service.suspendForDictation(),
+    resumeFromDictation: async () => {
+      await Promise.all([service.resumeFromDictation(), remoteClient.resumeFromDictation()]);
+    },
   };
 }
