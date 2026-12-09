@@ -2,13 +2,22 @@ import assert from 'node:assert/strict';
 import { mkdirSync, renameSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { scanAtResourceCatalog } from '../../../desktop/src/main/maker-ipc/atResourcesCore.js';
 import { projectSkillLinkWrites } from '../../../desktop/src/main/maker-host/projectSkillLinkWrites.js';
 import { prepareSharedProjectSkillLinks } from '../../../desktop/src/main/maker-host/shared-global-skills.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import type { ContextUsageData } from '@cindy/maker-core';
+import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { assembleAtContext } from '../assembly/maker-at-context.js';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { createHostAtContext, type AtContextPorts } from './maker-at-context.js';
 
 const usage: ContextUsageData = {
@@ -21,6 +30,112 @@ const ports: AtContextPorts = {
   registeredRoots: async () => [], readSession: async id => id === session.id ? session : null,
   liveSession: () => session, restoreSession: async () => assert.fail('unexpected restore'),
 };
+
+async function worktreeFixture(context: TestContext) {
+  const profileDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-at-worktree-')));
+  const ownerId = 'at-worktree-owner';
+  const sqlite = new Database(':memory:');
+  const client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  context.after(async () => {
+    clearCurrentDbClient(client);
+    configureHostOwner({ userDataDir: profileDir, ownerId: null });
+    sqlite.close();
+    await fs.rm(profileDir, { force: true, recursive: true });
+  });
+  sqlite.exec('CREATE TABLE recent_workdirs(path TEXT, last_used_at INTEGER)');
+  configureHostOwner({ userDataDir: profileDir, ownerId });
+  setCurrentDbClient(client, ownerId);
+  const tree = path.join(profileDir, 'repo', '.cindy-worktrees', 'task');
+  const registry = path.join(profileDir, 'worktrees.json');
+  const agents = path.join(tree, '.claude', 'agents');
+  await fs.mkdir(agents, { recursive: true });
+  await fs.writeFile(path.join(tree, 'readme.txt'), 'worktree note');
+  await fs.writeFile(path.join(agents, 'review.md'), ['---', 'description: Reviews snapshots', '---', ''].join('\n'));
+  const meta = { sessionId: 'recorded-task', path: tree, name: 'task', baseRepo: path.join(profileDir, 'repo'),
+    branch: 'cindy/task', sourceBranch: 'main', createdAt: new Date().toISOString(), ownerStamp: { dataOwnerId: ownerId } };
+  const write = (entry: unknown = meta) => fs.writeFile(registry, JSON.stringify({ worktrees: { [meta.sessionId]: entry } }));
+  let state: string | null = 'active';
+  let held = false;
+  let onRead: (() => Promise<void>) | undefined;
+  const ctx = testAssemblyContext({
+    profileDir,
+    localDbAdmission: {
+      readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => Number(held),
+      assertWritable() { if (held) throw new Error('Profile held'); },
+    },
+    atContext: {
+      ...ports,
+      async readSession(id: string) {
+        await onRead?.();
+        return id === meta.sessionId && state ? { ...session, id, status: state } : null;
+      },
+    },
+  });
+  const scan = (workingDir = tree, local = true, checkBeforeReply?: HostIpcHandlerContext['checkBeforeReply']) => assembleAtContext(ctx, local ? {
+    caller: 'local', owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal, checkBeforeReply,
+  } : undefined).scan('claude-code', { workingDir });
+  await write();
+  return { profileDir, tree, registry, meta, scan, write, setState: (value: string | null) => { state = value; },
+    hold: () => { held = true; },
+    onSessionRead: (callback: () => Promise<void>) => { onRead = callback; } };
+}
+
+test('local Host suggests files and project agents from a live worktree owned by the account', async t => {
+  const fixture = await worktreeFixture(t);
+  const result = await fixture.scan();
+  assert.equal(result.success, true, result.error);
+  assert.deepEqual(result.items.map(item => item.relPath), ['.claude/agents/review.md', '.claude', 'readme.txt']);
+  assert.equal((await fixture.scan(fixture.tree, false)).success, false);
+});
+
+test('local Host rejects a worktree stamped for a different account', async t => {
+  const fixture = await worktreeFixture(t);
+  await fixture.write({ ...fixture.meta, ownerStamp: { dataOwnerId: 'different-owner' } });
+  assert.equal((await fixture.scan()).success, false);
+});
+
+test('local Host rejects worktree paths without a valid live registration', async t => {
+  const fixture = await worktreeFixture(t);
+  const outside = path.join(fixture.profileDir, 'outside');
+  await fs.mkdir(outside);
+  assert.equal((await fixture.scan(outside)).success, false, 'unregistered directory');
+  assert.equal((await fixture.scan(path.join(fixture.tree, '.claude'))).success, false, 'registered tree subdirectory');
+  for (const status of ['archived', 'deleted', null]) {
+    fixture.setState(status);
+    assert.equal((await fixture.scan()).success, false, 'session status: ' + status);
+  }
+  fixture.setState('active');
+  await fixture.write({ ...fixture.meta, ownerStamp: null });
+  assert.equal((await fixture.scan()).success, false, 'malformed record');
+  await fixture.write();
+  await fs.rename(fixture.registry, fixture.registry + '.bak');
+  assert.equal((await fixture.scan()).success, false, 'deleted registration is not restored from backup');
+  await fs.writeFile(fixture.registry, 'unreadable registry JSON');
+  assert.equal((await fixture.scan()).success, false, 'invalid registry file');
+  await fixture.write();
+  await fs.rename(fixture.tree, fixture.tree + '-original');
+  await fs.symlink(outside, fixture.tree, 'junction');
+  assert.equal((await fixture.scan()).success, false, 'registered path now points outside the checkout');
+});
+
+test('local Host discards worktree suggestions when registration is removed during the query', async t => {
+  const fixture = await worktreeFixture(t);
+  fixture.onSessionRead(async () => fs.rm(fixture.registry, { force: true }));
+  await assert.rejects(fixture.scan(), { code: 'PERMISSION_DENIED' });
+});
+
+test('local Host rechecks the worktree grant at delivery without blocking completed reads on hold', async t => {
+  const fixture = await worktreeFixture(t);
+  const reply: { prepare?: () => Promise<() => void> } = {};
+  const result = await fixture.scan(fixture.tree, true, prepare => { reply.prepare = prepare; });
+  assert.equal(result.success, true, result.error);
+  assert.ok(reply.prepare);
+  fixture.hold();
+  assert.doesNotThrow(await reply.prepare());
+  await fs.rm(fixture.registry);
+  await assert.rejects(reply.prepare(), { code: 'PERMISSION_DENIED' });
+});
 
 test('scans one registered project, limits the merged response and admits only project agents', async t => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-at-context-'));
