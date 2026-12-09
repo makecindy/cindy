@@ -14659,6 +14659,34 @@ describe('AgentInputCoordinator queue mutations', () => {
       .toBe('pi remove npm:context-mode');
   });
 
+  it.each([
+    { name: 'dictation added to typed text', original: undefined, replacement: true, expected: true },
+    { name: 'an edit to existing dictation', original: true, replacement: undefined, expected: true },
+    { name: 'a typed edit to typed text', original: undefined, replacement: undefined, expected: undefined },
+  ] as const)('dispatches a queued edit with the right dictation marker for $name', async ({
+    original, replacement, expected,
+  }) => {
+    const h = createHarness();
+    const sid = 'queued-dictation-edit';
+    const clientId = 'edited-input';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    h.coordinator.enqueue(sid, makeItem(clientId, 'Original text', { voiceDictation: original }));
+    await flush();
+
+    h.coordinator.updateContentWithResult(
+      sid, clientId, makeItem(clientId, 'Edited text', { voiceDictation: replacement }),
+    );
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    const dispatched = h.sendToAgent.mock.calls[0]?.[3]?.persistUserMessage;
+    expect(dispatched).toBeDefined();
+    expect(dispatched?.voiceDictation).toBe(expected);
+  });
+
   it('replaces pending row content (text + files) in place while pinning identity fields', async () => {
     const h = createHarness();
     const sid = 'edit-content';

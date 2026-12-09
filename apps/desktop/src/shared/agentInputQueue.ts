@@ -594,6 +594,7 @@ export function updateQueuedMessageContent(
         : {}),
     },
   };
+  if (next.voiceDictation === true) merged.voiceDictation = true;
   if (next.files && next.files.length > 0) merged.files = next.files;
   else delete merged.files;
   if (next.agentReferences && next.agentReferences.length > 0) {
