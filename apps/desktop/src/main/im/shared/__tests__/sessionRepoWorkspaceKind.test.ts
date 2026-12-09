@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { eq } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMainLocale } from '../../../i18n.desktop';
@@ -49,7 +50,10 @@ vi.mock('../../defaultSessionSettings', () => ({
 let db: ReturnType<typeof drizzle>;
 const account = vi.hoisted(() => ({ current: {} as object }));
 vi.mock('../../../localDb/client/current', () => ({
-  getDbClient: () => ({ drizzle: db }),
+  getDbClient: () => ({
+    drizzle: db,
+    tx: async (name: string, args: unknown) => tx(db.$client, { name, args }),
+  }),
   getCurrentDbClientSnapshot: () => account.current,
 }));
 
@@ -58,7 +62,8 @@ import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 
 bindImRuntimeFixture({ sessionCreated: broadcastSessionCreated, sessionPatched: broadcastSessionPatched });
 
-const { sessions } = await import('../../../localDb/schema');
+const { imBindings, sessions, sharedTaskEvents } = await import('../../../localDb/schema');
+const { tx } = await import('../../../localDb/worker/opHandlers/tx');
 const { createImSessionRepo } = await import('../sessionRepo');
 const { switchSessionWorkingDir } = await import('../sessionRepo');
 import type { ImOrchestratorConfig, ImSessionNamespace } from '../types';
@@ -75,8 +80,8 @@ const ns = {
   extraInsertColumns: (bot: string, user: string) => ({ imBotContextId: bot, imUserId: user }),
 } as unknown as ImSessionNamespace;
 
-function createTableSql(): string {
-  const config = getTableConfig(sessions);
+function createTableSql(table: Parameters<typeof getTableConfig>[0]): string {
+  const config = getTableConfig(table);
   const cols = config.columns.map((col) => {
     const parts = [`"${col.name}"`, col.getSQLType()];
     if (col.primary) parts.push('PRIMARY KEY');
@@ -111,13 +116,46 @@ async function kindOf(id: string): Promise<string> {
 
 beforeEach(() => {
   const raw = new Database(':memory:');
-  raw.exec(createTableSql());
+  raw.exec(createTableSql(sessions));
   db = drizzle(raw);
 });
 
 
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
+
+it('同一飞书话题按发送者查找和轮换任务', async () => {
+  db.$client.exec(createTableSql(imBindings));
+  db.$client.exec(createTableSql(sharedTaskEvents));
+  db.$client.exec(
+    'CREATE UNIQUE INDEX shared_task_events_revision_idx ON shared_task_events (shared_task_id, kind, revision)',
+  );
+  const r = createImSessionRepo({ agentKind: 'claude-code' } as ImOrchestratorConfig, {
+    ...ns,
+    source: 'feishu',
+    sessionIdFor: (bot, user, topic) => `feishu_${bot}_${user}/${topic}`,
+    extraInsertColumns: (bot, user, topic) => ({
+      feishuBotAppId: bot,
+      feishuOpenId: topic,
+      imUserId: user,
+    }),
+  });
+  const topic = 'feishu-topic:om_topic:omt_thread:oc_chat';
+  const alice = await r.createSession('bot1', 'ou_alice', topic);
+
+  expect(await r.peekSession('bot1', 'ou_bob', topic)).toBeNull();
+  const bob = await r.createSession('bot1', 'ou_bob', topic);
+  expect(bob.id).not.toBe(alice.id);
+  expect((await r.findActiveSession('bot1', 'ou_alice', topic))?.id).toBe(alice.id);
+  expect((await r.findActiveSession('bot1', 'ou_bob', topic))?.id).toBe(bob.id);
+
+  const rotated = await r.createFreshSession!('bot1', 'ou_bob', topic);
+  expect(rotated.previous?.id).toBe(bob.id);
+  expect((await r.findActiveSession('bot1', 'ou_bob', topic))?.id).toBe(rotated.current.id);
+  expect((await r.findActiveSession('bot1', 'ou_alice', topic))?.id).toBe(alice.id);
+  expect(db.select({ status: sessions.status }).from(sessions).where(eq(sessions.id, bob.id)).get())
+    .toEqual({ status: 'archived' });
+});
 
 describe('workspaceKind 在复活 / upsert 冲突时的归属', () => {
   it('`/project` 切出去的行归档后不被 findActiveSession 复活，原行保持项目归属', async () => {

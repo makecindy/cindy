@@ -137,6 +137,7 @@ export function createImSessionRepo(
         eq(sessions.source, ns.source),
         eq(sessions.feishuBotAppId, markers.feishuBotAppId),
         eq(sessions.feishuOpenId, markers.feishuOpenId),
+        typeof markers.imUserId === 'string' ? eq(sessions.imUserId, markers.imUserId) : undefined,
         eq(sessions.status, 'active'),
       );
     }
