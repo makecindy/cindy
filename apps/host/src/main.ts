@@ -3112,6 +3112,14 @@ const hostAssemblyContext = createHostAssemblyContext({
   backgroundTaskControl: { piSubagent: piSubagentControl, readSources: hostBackgroundTaskReadSources({
     maker: () => agentGraph?.maker, db: getDbClient, homeDir: os.homedir,
   }) },
+  chatEmbedding: {
+    userDataDir: getUserDataDir,
+    context: () => ({
+      mode: getActiveAppSession().mode, isAuthenticated: account.authenticated,
+      userId: accountUser?.id ?? null, membershipKind: accountUser?.membershipKind ?? null,
+    }),
+    logPersistError: (message, error) => hostLog.error(message, { error: error instanceof Error ? error.message : String(error) }),
+  },
   claudeOAuth: hostClaudeOAuthPorts({
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     refresh: async maxAgeMs => { await providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },

@@ -114,6 +114,9 @@
     },
     "openDashboard": "DeepSeek-Nutzungsübersicht öffnen",
     "deepSeek": {
+      "refresh": "Guthaben aktualisieren",
+      "lastSuccessfulRead": "Letzte erfolgreiche Abfrage: {{time}}",
+      "refreshFailed": "Aktualisierung fehlgeschlagen. Das bisherige Guthaben wird angezeigt.",
       "balanceLine": "Guthaben {{total}} (aufgeladen {{toppedUp}} / gewährt {{granted}})",
       "chipBalance": "Guthaben {{balance}}",
       "unavailable": "Dieses DeepSeek-Konto kann derzeit nicht für Ausgaben verwendet werden. Öffne die Nutzungsübersicht, um das Konto zu prüfen."
@@ -6433,6 +6436,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "Die semantische Chat-Indizierung ist in diesem Modus nicht verfügbar. Deine Einstellung bleibt gespeichert.",
         "label": "Semantische Chat-Indexierung aktivieren",
         "description": "Neue Nachrichten und semantische Suchanfragen werden an das Vektormodell (voyage-4) gesendet, um Vektoren zu erstellen. Nachrichtenvektoren werden in einem lokalen Index gespeichert. Nur Nachrichten, die nach der Aktivierung dieser Einstellung erstellt wurden, werden indiziert. Vorhandener Chatverlauf wird nicht aufgefüllt."
       },
@@ -12416,6 +12420,7 @@
         "hook-generation": "Automatisierungsskripte",
         "automation-verification": "Importprüfung",
         "plugin-text": "Plugin-Text",
+        "decisions": "Entscheidungsmodelle",
         "voice-dialogue": "Sprachgespräche",
         "voice-exit": "Entscheidungen zum Gesprächsende",
         "voice-refinement": "Überarbeitung von Sprachtext",
@@ -14041,7 +14046,15 @@
         "placeholderQueueRunning": "Deine Nachricht geht an {{name}}, der gerade spricht…",
         "tooManyAttachments": "Zu viele Anhänge. Maximal {{max}} pro Nachricht.",
         "attachmentsFailed": "Anhänge nicht gesendet. Prüfe, ob die Dateien noch vorhanden sind, oder entferne sie und versuch es erneut.",
-        "folderNotSupported": "Ordner können nicht angehängt werden. Wähle stattdessen die enthaltenen Dateien."
+        "folderNotSupported": "Ordner können nicht angehängt werden. Wähle stattdessen die enthaltenen Dateien.",
+        "topicPlaceholder": "Neues Thema starten…",
+        "topicTitlePlaceholder": "Thementitel (optional)",
+        "topicTitleLabel": "Thementitel",
+        "addTopicTitle": "Thementitel hinzufügen",
+        "removeTopicTitle": "Thementitel entfernen",
+        "topicPostManagersOnly": "Nur Gruppenbesitzer und Admins können neue Themen starten. Öffne ein vorhandenes Thema, um mitzudiskutieren.",
+        "newTopic": "Neues Thema",
+        "closeNewTopic": "Eingabefeld schließen"
       },
       "outbox": {
         "sending": "Wird gesendet…",
@@ -14079,7 +14092,11 @@
         "planDone_one": "Der Schritt ist erledigt",
         "planDone_other": "Alle {{count}} Schritte sind erledigt",
         "planDoneGeneric": "Arbeitsaufteilung abgeschlossen",
-        "endTalk": "Beenden"
+        "endTalk": "Beenden",
+        "deleteMessage": "Löschen",
+        "deleteMessageTitle": "Diese Nachricht löschen?",
+        "deleteMessageHint": "Die Nachricht wird für alle Mitglieder in der Gruppe entfernt.",
+        "deleteMessageFailed": "Nachricht konnte nicht gelöscht werden."
       },
       "notice": {
         "memberJoined": "{{name}} ist der Gruppe beigetreten",
@@ -14209,7 +14226,11 @@
         "lastOwner": "Übertrage die Inhaberschaft oder löse diese Gruppe auf, bevor du sie verlässt.",
         "allBotsMentionDisabled": "Der Gruppeninhaber hat @Alle Freunde noch nicht aktiviert.",
         "allHumansMentionForbidden": "Nur der Gruppeninhaber und Admins können @Alle verwenden.",
-        "turnAlreadyStarted": "Dieser Freund hat bereits begonnen und kann nicht übersprungen werden"
+        "turnAlreadyStarted": "Dieser Freund hat bereits begonnen und kann nicht übersprungen werden",
+        "topicPostForbidden": "Nur Gruppenbesitzer und Admins können neue Themen erstellen.",
+        "threadShareForbidden": "Im Themenmodus können Antworten nicht in den Hauptverlauf geteilt werden.",
+        "topicRootDeleted": "Dieses Thema wurde gelöscht. Neue Antworten sind nicht mehr möglich.",
+        "messageDeleteForbidden": "Du kannst diese Nachricht nicht löschen."
       },
       "organizer": "Organisator",
       "plan": {
@@ -14682,7 +14703,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Themenmodus",
+          "topicMode": "Themenmodus",
+          "topicModeHint": "Jeder Hauptbeitrag startet ein Thema und Antworten bleiben darin. Gruppenbesitzer und Admins können jederzeit wechseln.",
+          "topicModeSwitchTitle": "Zum Themenmodus wechseln?",
+          "topicModeSwitchHint": "Um unnötige Antworten in großen Gruppen zu vermeiden, wird die Einstellung auf „Nur bei @Erwähnung“ umgestellt. Du kannst dies jederzeit ändern.",
+          "topicModeSwitchConfirm": "In Themenmodus wechseln",
+          "topicPostPermission": "Wer neue Themen starten darf",
+          "topicPostPermissionAll": "Alle Mitglieder",
+          "topicPostPermissionManagers": "Nur Besitzer und Admins",
+          "topicPostPermissionAllHint": "Alle Gruppenmitglieder können neue Themen starten.",
+          "topicPostPermissionManagersHint": "Nur Gruppenbesitzer und Admins können neue Themen starten; andere Mitglieder können in bestehenden Themen antworten.",
+          "replyModeTopicAllNote": "Im Themenmodus gelten automatische Antworten ohne @Erwähnung nur für neue Themenbeiträge; Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat."
         }
       },
       "lifecycle": {
@@ -14721,6 +14754,11 @@
         "many_other": "{{count}} fehlgeschlagene Antworten",
         "inlineMany": "{{names}} und {{count}} Begleiter konnten nicht antworten",
         "dismissAll": "Alle löschen"
+      },
+      "topicCard": {
+        "replyTopic": "Auf Thema antworten",
+        "expand": "Erweitern",
+        "collapse": "Einklappen"
       }
     },
     "joined": {
@@ -20557,15 +20595,15 @@
         "removedArchived": "Aufgaben, die ins Archiv verschoben werden: {{count}}.",
         "removeAndArchive": "Projekt entfernen und Aufgaben archivieren",
         "removeKeepFiles": "Anheftung, eigener Name und Symbol werden entfernt. Dateien und Ordner bleiben erhalten.",
-        "showFiles": "Aufgabendateien in der Seitenleiste anzeigen",
+        "showFiles": "Aufgabendateien anzeigen",
         "archivedAll": "Alle Aufgaben archivieren",
         "unarchiveAll": "Alle Aufgaben wiederherstellen",
-        "openInFinder": "Projektordner im Finder öffnen",
-        "openInExplorer": "Projektordner im Explorer öffnen",
-        "openInFileManager": "Projektordner im Dateimanager öffnen",
+        "openInFinder": "Im Finder öffnen",
+        "openInExplorer": "Im Datei-Explorer öffnen",
+        "openInFileManager": "Im Dateimanager öffnen",
         "newInDirectory": "Neue Sitzung in diesem Verzeichnis",
         "copyDeepLink": "Projektlink kopieren",
-        "search": "Sitzungen in diesem Projekt durchsuchen"
+        "search": "Sitzungen durchsuchen"
       },
       "deepLink": {
         "copied": "Link kopiert",

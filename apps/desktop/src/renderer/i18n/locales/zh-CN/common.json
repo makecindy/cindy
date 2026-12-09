@@ -114,6 +114,9 @@
     },
     "openDashboard": "打开 DeepSeek 用量页",
     "deepSeek": {
+      "refresh": "刷新余额",
+      "lastSuccessfulRead": "上次成功查询：{{time}}",
+      "refreshFailed": "刷新失败，当前显示上次查到的余额。",
       "balanceLine": "余额 {{total}}（充值 {{toppedUp}} / 赠送 {{granted}}）",
       "chipBalance": "余额 {{balance}}",
       "unavailable": "DeepSeek 账户当前无法用于消费，请打开用量页确认账户状态。"
@@ -6371,6 +6374,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "当前模式无法建立对话语义索引。你的开关设置会保留。",
         "label": "启用对话记录语义索引",
         "description": "新消息和语义搜索查询会发送给向量模型（voyage-4）生成向量；消息向量保存在本机索引中。仅索引启用后的消息，不会为既有对话记录补建索引。"
       },
@@ -12353,6 +12357,7 @@
         "hook-generation": "自动化脚本",
         "automation-verification": "导入校验",
         "plugin-text": "插件文本请求",
+        "decisions": "决策模型",
         "voice-dialogue": "语音对话",
         "voice-exit": "语音退出判断",
         "voice-refinement": "语音润色",
@@ -13972,7 +13977,15 @@
         "placeholderQueueRunning": "说的话会带给正在说的{{name}}…",
         "tooManyAttachments": "附件太多了，一条消息最多 {{max}} 个",
         "attachmentsFailed": "附件没能发出去，请检查文件是否还在，或移除后重试",
-        "folderNotSupported": "文件夹不能作为附件，请选择其中的文件"
+        "folderNotSupported": "文件夹不能作为附件，请选择其中的文件",
+        "topicPlaceholder": "发布新话题…",
+        "topicTitlePlaceholder": "话题标题（可选）",
+        "topicTitleLabel": "话题标题",
+        "addTopicTitle": "添加话题标题",
+        "removeTopicTitle": "移除话题标题",
+        "topicPostManagersOnly": "仅群主和管理员可发布新话题，点进已有话题即可参与讨论。",
+        "newTopic": "新建话题",
+        "closeNewTopic": "收起发帖框"
       },
       "outbox": {
         "sending": "发送中…",
@@ -14010,7 +14023,11 @@
         "planDone_one": "{{count}} 步都做完了",
         "planDone_other": "{{count}} 步都做完了",
         "planDoneGeneric": "分工做完了",
-        "endTalk": "结束"
+        "endTalk": "结束",
+        "deleteMessage": "删除",
+        "deleteMessageTitle": "删除这条消息？",
+        "deleteMessageHint": "删除后群内所有成员都将不再看到这条消息的内容。",
+        "deleteMessageFailed": "删除消息失败。"
       },
       "notice": {
         "memberJoined": "{{name}} 加入了群聊",
@@ -14140,7 +14157,11 @@
         "lastOwner": "请先转让群主或解散群聊，再退出。",
         "allBotsMentionDisabled": "群主尚未开启 @所有伙伴。",
         "allHumansMentionForbidden": "仅群主和管理员可以 @所有人。",
-        "turnAlreadyStarted": "这位伙伴已开始执行，不能跳过"
+        "turnAlreadyStarted": "这位伙伴已开始执行，不能跳过",
+        "topicPostForbidden": "仅群主和管理员可以发布新话题。",
+        "threadShareForbidden": "话题模式下不支持将话题回复贴回主群。",
+        "topicRootDeleted": "原话题已删除，无法继续回复。",
+        "messageDeleteForbidden": "无权删除这条消息。"
       },
       "organizer": "负责人",
       "plan": {
@@ -14613,7 +14634,19 @@
               "pausedNotice": "已连续回复群友 {{count}} 次，当前暂停回复群友。",
               "resume": "恢复"
             }
-          }
+          },
+          "topicModeSection": "话题模式",
+          "topicMode": "话题模式",
+          "topicModeHint": "主时间线每条消息作为一个话题，所有讨论留在对应话题内。群主和管理员可随时切换。",
+          "topicModeSwitchTitle": "切换为话题模式？",
+          "topicModeSwitchHint": "为避免大群产生过多自动回复，切换后将同时把无 @ 接话改为「只有被 @ 的回答」。后续可随时在群管理中调整。",
+          "topicModeSwitchConfirm": "切为话题模式",
+          "topicPostPermission": "谁可以发布新话题",
+          "topicPostPermissionAll": "所有成员",
+          "topicPostPermissionManagers": "仅群主和管理员",
+          "topicPostPermissionAllHint": "所有群成员都可以发布新话题。",
+          "topicPostPermissionManagersHint": "仅群主和管理员可发布新话题；其他成员仍可在已有话题内回复。",
+          "replyModeTopicAllNote": "话题模式下，无 @ 自动回复仅对新话题首帖生效；话题内追问仍需 @ 或引用伙伴。"
         }
       },
       "lifecycle": {
@@ -14652,6 +14685,11 @@
         "many_other": "{{count}} 条回复失败",
         "inlineMany": "{{names}} 等 {{count}} 位伙伴未能回复",
         "dismissAll": "全部清除"
+      },
+      "topicCard": {
+        "replyTopic": "回复话题",
+        "expand": "展开",
+        "collapse": "收起"
       }
     },
     "joined": {
@@ -20446,15 +20484,15 @@
         "removedArchived": "{{count}} 个任务将移入「已归档」。",
         "removeAndArchive": "移除项目并归档任务",
         "removeKeepFiles": "项目的置顶、自定义名称和图标会清除。电脑上的文件和文件夹会保留。",
-        "showFiles": "在侧边栏查看任务文件",
+        "showFiles": "查看任务文件",
         "archivedAll": "归档所有任务",
         "unarchiveAll": "恢复所有任务",
-        "openInFinder": "在访达中打开项目文件夹",
-        "openInExplorer": "在文件资源管理器中打开项目文件夹",
-        "openInFileManager": "在文件管理器中打开项目文件夹",
+        "openInFinder": "在访达中打开",
+        "openInExplorer": "在资源管理器中打开",
+        "openInFileManager": "在文件管理器中打开",
         "newInDirectory": "在此目录新建任务",
         "copyDeepLink": "复制项目链接",
-        "search": "在项目内搜索任务"
+        "search": "搜索任务"
       },
       "deepLink": {
         "copied": "链接已复制",

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -236,7 +237,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
       <GroupThreadTabBody state={{ groupId, rootId: 'alpha' }} ctx={{ ...ctx, tabId: 'alpha' }} />
       <GroupThreadTabBody state={{ groupId, rootId: 'bravo' }} ctx={{ ...ctx, tabId: 'bravo' }} />
       <GroupThreadTabBody active={false} state={{ groupId, rootId: 'charlie' }} ctx={{ ...ctx, tabId: 'charlie' }} />
-    </>);
+    </>, { wrapper: ConfirmDialogProvider });
     expect(getBotGroup).toHaveBeenCalledTimes(1);
     expect(onBotGroupChanged).toHaveBeenCalledTimes(1);
     const notify = onBotGroupChanged.mock.calls[0]![0];
@@ -534,6 +535,7 @@ describe('RightSidebar topic tabs (group & companion DM)', () => {
           setCloseInterceptor: () => () => {},
         }}
       />,
+      { wrapper: ConfirmDialogProvider },
     );
 
     await waitFor(() => expect(getBotGroup).toHaveBeenCalledTimes(1));

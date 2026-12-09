@@ -4163,7 +4163,7 @@ test('remote Pi skill preparation refuses an owner route with an unverified wind
   assert.equal((await r.selectFromPhone(id, 'display-only')).body.pendingUntilSend, true);
   await assert.rejects(r.h.queue.preparePiSkillRuntime(id, r.db.root, {
     applyPendingOwnerSelection: true, expectedPiModel: 'display-only',
-  }), { code: 'PRECONDITION_FAILED' });
+  }), { code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
   assert.equal(r.row(id).model, 'big');
   assert.equal(r.row(id).sdk_session_id, 'native-pi-prewarm-native');
   assert.equal(runtime.model, 'big');

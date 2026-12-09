@@ -142,7 +142,6 @@ import {
   useOrcaLeadWorkerAttention,
   useSessionAttentionKindsWithOrcaLeads,
 } from './lib/orcaLeadWorkerAttention';
-import { patchDraft as patchNewMakerDraft } from '@/state/newMakerDraft';
 import {
   consumePendingProjectFocus,
   markProjectLocated,
@@ -388,7 +387,7 @@ import {
   loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { resolveDialogueDeviceTarget, type DialogueDeviceTarget } from './lib/dialogueCreateTarget';
-import { makeDialogueNewMakerRouteState } from './lib/newMakerRouteState';
+import { makeDialogueNewMakerRouteState, makeProjectNewMakerRouteState } from './lib/newMakerRouteState';
 import { makeGenericNewMakerRouteState } from './lib/genericNewMakerRouteState';
 import {
   isNewWindowClickModifier,
@@ -401,9 +400,6 @@ const perfLog = createLogger('perf/session-switch');
 
 const EMPTY_DEVICE_LAMP_SESSIONS: readonly Session[] = [];
 
-function makeNewMakerRouteState(workspacePrompt: 'generic' | 'dialogue') {
-  return { workspacePrompt };
-}
 
 function buildSearchResultTaskMenu(
   searchLiveSessionByKey: ReadonlyMap<string, Session>,
@@ -2823,13 +2819,14 @@ function ExpandedView({
           workingDir: project.workingDir,
         },
       );
-      patchNewMakerDraft({
-        workingDir: project.workingDir,
-        remoteHostId: project.deviceLinkDeviceId ? null : project.remoteHostId,
-        deviceLinkDeviceId: project.deviceLinkDeviceId ?? null,
-        deviceLinkDeviceName: project.deviceLinkDeviceName ?? null,
+      navigate('/cc-agent/new', {
+        state: makeProjectNewMakerRouteState({
+          deviceId: project.deviceLinkDeviceId ?? null,
+          deviceName: project.deviceLinkDeviceName ?? null,
+          remoteHostId: project.deviceLinkDeviceId ? null : project.remoteHostId,
+          workingDir: project.workingDir,
+        }),
       });
-      navigate('/cc-agent/new', { state: makeNewMakerRouteState('dialogue') });
     });
 
   const [creatingProject, setCreatingProject] = useState<{
@@ -3615,13 +3612,30 @@ function ExpandedView({
                 : `local:${directory}`,
             );
             handleClearSelection();
-            patchNewMakerDraft({
-              workingDir: directory,
-              remoteHostId: null,
-              deviceLinkDeviceId: creatingProject.target?.deviceId ?? null,
-              deviceLinkDeviceName: creatingProject.target?.deviceName ?? null,
+            const targetDeviceId = creatingProject.target?.deviceId ?? null;
+            if (targetDeviceId) {
+              evictDeviceGitSafetySettings(targetDeviceId);
+              void Promise.all([
+                prefetchDeviceCapabilities(targetDeviceId),
+                prefetchDeviceProviders(targetDeviceId),
+                prefetchDeviceGitSafetySettings(targetDeviceId),
+              ]);
+            }
+            rememberDeviceTaskWorkspace(
+              getDataOwnerGeneration().dataOwnerId,
+              targetDeviceId,
+              {
+                remoteHostId: null,
+                workingDir: directory,
+              },
+            );
+            navigate('/cc-agent/new', {
+              state: makeProjectNewMakerRouteState({
+                deviceId: targetDeviceId,
+                deviceName: creatingProject.target?.deviceName ?? null,
+                workingDir: directory,
+              }),
             });
-            navigate('/cc-agent/new', { state: makeNewMakerRouteState('dialogue') });
           }}
         />
       )}

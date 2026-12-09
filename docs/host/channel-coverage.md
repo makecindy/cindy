@@ -827,9 +827,9 @@
 | `maker:bot-read-state` | invoke | A（伙伴与 IM） | — | 4 | `maker-ipc/register.ts` |
 | `maker:browser:open-for-login` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:browser:status` | invoke | contract | — | 1 | `maker-ipc/register.ts` 等 2 个文件 |
-| `maker:chat-embedding:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 2 | `bootstrap-electron.ts` |
-| `maker:chat-embedding:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
-| `maker:chat-embedding:set` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `maker:chat-embedding:get` | invoke | contract | — | 2 | `bootstrap-electron.ts` |
+| `maker:chat-embedding:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
+| `maker:chat-embedding:set` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:chat-file:cancel` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
 | `maker:chat-file:download` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
 | `maker:chat-file:fetch` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
