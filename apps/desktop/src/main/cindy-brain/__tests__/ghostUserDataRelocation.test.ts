@@ -313,7 +313,7 @@ it('completes source replacement and another plugin uninstall without reversing 
   const updating = manager.update(packageFile, { namespace: 'acme', sourceStateArchiveId: archive,
     expectedInstalledApproval: ghostInstallApprovalToken(manager.list().find(ghost => ghost.manifest.id === from)?.approval) });
   await started;
-  const source = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+  const source = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const uninstall = source.indexOf('async function uninstallGhostAndCleanupLocked(');
   const start = source.indexOf('    let packageRemoved = false;', uninstall);
   const cleanup = source.indexOf("      reportRemoval?.({ kind: 'uninstall' });", start);
