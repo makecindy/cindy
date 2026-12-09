@@ -310,7 +310,7 @@ function harnessIdentity(ghost: InstalledGhost): string {
 }
 
 function nodeInstallIdentity(ghost: InstalledGhost): string {
-  return JSON.stringify([ghost.dir, ghostInstallApprovalToken(ghost.approval), ghost.manifest]);
+  return JSON.stringify([ghost.dir, ghostInstallApprovalToken(ghost.approval), ghost.manifest.version, ghost.manifest.node]);
 }
 
 interface StartingChildProcEntry {
@@ -612,11 +612,13 @@ export class GhostNodeRuntimeBroker {
     }
     this.stoppedGhosts.delete(ghostId);
     const requestGeneration = this.stopGeneration.get(ghostId)?.value ?? 0;
+    const requestManifest = JSON.stringify(ghost.manifest);
     const requestStillCurrent = (): boolean => {
       const current = this.deps.getGhost(ghostId);
       return !this.destroyed && current?.enabled === true
         && (this.stopGeneration.get(ghostId)?.value ?? 0) === requestGeneration
         && nodeInstallIdentity(current) === requestInstall
+        && JSON.stringify(current.manifest) === requestManifest
         && !this.hasDifferentWorkerInstall(instanceId, requestInstall);
     };
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
