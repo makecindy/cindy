@@ -35,12 +35,13 @@ export interface PrivateReviewAction {
 }
 
 type Finish = Extract<ReviewRunStep, { step: 'finish' }>;
-interface DrainedRun {
+interface LocalReviewRun {
   revision: number;
-  closed: Promise<boolean>;
+  readonly inactive: boolean | Promise<boolean>;
+  discardResult(): void;
   result(): Finish | undefined;
 }
-const drainedByDatabase = new WeakMap<object, Map<string, DrainedRun>>();
+const runsByDatabase = new WeakMap<object, Map<string, LocalReviewRun>>();
 const runKey = (r: ReviewStartReceipt) => JSON.stringify([r.sourceSessionId, r.operationId, r.originalToken]);
 
 function capture(ports: PrivateReviewPorts, owner: HostIpcOwnerStamp) {
@@ -53,9 +54,9 @@ function capture(ports: PrivateReviewPorts, owner: HostIpcOwnerStamp) {
   };
   const tx = (args: ReviewStartTransaction, guard = assertCurrent) =>
     snapshot.client.tx<ReviewStartReceipt | null>('reviewStart.receipt', args, undefined, guard);
-  const drained = drainedByDatabase.get(snapshot) ?? new Map<string, DrainedRun>();
-  drainedByDatabase.set(snapshot, drained);
-  return { assertCurrent, tx, ownerScope: snapshot.userId, drained };
+  const runs = runsByDatabase.get(snapshot) ?? new Map<string, LocalReviewRun>();
+  runsByDatabase.set(snapshot, runs);
+  return { assertCurrent, tx, ownerScope: snapshot.userId, runs };
 }
 
 export function createPrivateReviewRun(ports: PrivateReviewPorts, action: PrivateReviewAction, signal?: AbortSignal) {
@@ -69,8 +70,11 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
   const ownerGeneration = action.owner.ownerGeneration;
   let closing: Promise<boolean> | undefined;
   let closedByRun = false;
+  let generation = 0;
+  let stopWatching: (() => void) | undefined;
   let displaced = false;
   let finish: Finish | undefined;
+  const discardResult = () => { finish = undefined; stopWatching?.(); };
   let accepted = false;
   let unresolved = false;
   const canSettle = () => {
@@ -79,8 +83,8 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
   };
   const sameRuntime = () => {
     const current = ports.currentSession(childId);
-    if (maker !== ports.runtime.getAgentGraph()?.maker || (runtime && current !== runtime && !(closedByRun && !current))) displaced = true;
-    return !!maker && !displaced;
+    if (maker !== ports.runtime.getAgentGraph()?.maker || (runtime && !closedByRun && current !== runtime)) displaced = true;
+    return !!maker && !displaced && (!runtime || generation === 1);
   };
   const check = () => {
     captured.assertCurrent();
@@ -101,10 +105,11 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
       command = { ...command, status: 'failed', result: '', failureCode: 'reviewer-closed' };
     const mutation = { ...key, action: 'transition' as const, token: receipt.originalToken, revision: receipt.revision, command };
     const next = command.step === 'finish' && (command.status === 'completed' || command.result) ? await tx(mutation) : await (terminal ? captured.tx : tx)(mutation);
+    if (command.step === 'finish') discardResult();
     if (!next && terminal) return;
     if (!next) throw new Error('Review receipt changed');
     receipt = next;
-    if (!receipt.holderToken) captured.drained.delete(runKey(receipt));
+    if (!receipt.holderToken) captured.runs.delete(runKey(receipt));
   };
   const control = createReviewStartHandler({
     assertCaller: check, captureSourceAccessGuard: () => async () => check(), waitUntilReady: async () => check(),
@@ -112,12 +117,21 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
     prepareRun: action.prepare, warn: ports.warn, drainPersistQueue: ports.drain, readReviewerResult: ports.readResult,
     async acquireSourceLease({ owner, createdAt }) {
       receipt = await tx({ ...key, action: 'reserveNew', owner, createdAt, childId, messageId: randomUUID() });
+      if (receipt) captured.runs.set(runKey(receipt), {
+        discardResult,
+        get revision() { return receipt?.revision ?? -1; },
+        get inactive() { return !unresolved && (generation > 1 || (closing?.catch(() => false) ?? false)); },
+        result() {
+          try { action.assertSource(); } catch { return; }
+          if (sameRuntime() && ownerGeneration === ports.admission.readOwnerStamp().ownerGeneration) return finish;
+        },
+      });
       return receipt !== null;
     },
     async releaseSourceLease() {
       if (!receipt || !canSettle()) return;
       if (receipt.phase === 'reserved') {
-        if (await captured.tx({ ...key, action: 'abandonReservation', revision: receipt.revision, token: receipt.originalToken })) captured.drained.delete(runKey(receipt));
+        if (await captured.tx({ ...key, action: 'abandonReservation', revision: receipt.revision, token: receipt.originalToken })) captured.runs.delete(runKey(receipt));
       } else if (receipt.holderToken) await step({ step: 'release' });
     },
     async createSourceCard({ meta, sourceAgentKind }) {
@@ -136,12 +150,17 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
       } };
       const create = () => {
         if (ports.currentSession(childId)) throw new Error('Reviewer runtime already exists');
+        if (!maker?.on) throw new Error('Review runtime generation unavailable');
+        stopWatching = maker.on(event => {
+          if (event.type === 'session:created' && event.session.id === childId) generation += 1;
+        });
         return createHostSessionUnderLock(privatePorts, {
           agentKind: opts.agentKind, model: opts.model, workingDir: opts.workingDir, workspaceKind: opts.workspaceKind,
           title: opts.title, fastMode: opts.fastMode, extraDirs: opts.extraDirs, effort: opts.effort, providerId: opts.providerId,
         }, childId, { assertCurrent: check, signal }, { parentId: sourceSessionId, readPaths });
       };
       const result = await withSendToSessionLock(childId, create, undefined, signal).catch(async error => {
+        stopWatching?.();
         if (error instanceof HostSessionCreationFailure && error.row === 'unknown') {
           unresolved = true;
           check();
@@ -151,8 +170,10 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
         }
         throw error;
       });
-      if (result.row !== 'inserted' || !result.createdRuntime || result.createdRuntime !== result.runtime)
+      if (result.row !== 'inserted' || !result.createdRuntime || result.createdRuntime !== result.runtime) {
+        stopWatching?.();
         throw new Error('Reviewer creation is not owned by this run');
+      }
       runtime = result.createdRuntime;
       try { check(); } catch (error) {
         await maker?.closeSessionIfCurrent?.(runtime, 'runtime-refresh');
@@ -181,12 +202,6 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
         closedByRun = owned && closed;
         return closed || runtime.getStatus() === 'closed';
       })();
-      if (receipt?.holderToken && !unresolved) captured.drained.set(runKey(receipt), {
-        revision: receipt.revision, closed: closing, result() {
-          try { action.assertSource(); } catch { return; }
-          if (sameRuntime() && ownerGeneration === ports.admission.readOwnerStamp().ownerGeneration) return finish;
-        },
-      });
       await closing;
     },
   }, id => 'host-review-card:' + id);
@@ -212,33 +227,39 @@ export function createPrivateReviewRun(ports: PrivateReviewPorts, action: Privat
 
 export async function reconcilePrivateReview(ports: PrivateReviewPorts, owner: HostIpcOwnerStamp,
   sourceSessionId: string, operationId: string) {
-  const { tx, assertCurrent, ownerScope, drained } = capture(ports, owner);
+  const { tx, assertCurrent, ownerScope, runs } = capture(ports, owner);
   const key = { ownerScope, sourceSessionId, operationId };
   let row = await tx({ ...key, action: 'read' });
   const original = row?.ownerJson && readReviewRunOwner(JSON.parse(row.ownerJson));
   if (!row || !original) return row;
   const id = runKey(row);
   const terminal = ['completed', 'failed', 'interrupted'].includes(row.phase);
-  const local = original.processId === ports.processOwner.processId && original.instanceId === ports.processOwner.instanceId ? drained.get(id) : undefined;
-  if (local) {
-    if (!await local.closed || (!terminal && local.revision !== row.revision)) return row;
-  } else {
+  const own = original.processId === ports.processOwner.processId && original.instanceId === ports.processOwner.instanceId;
+  const evidence = own ? runs.get(id) : undefined;
+  if (evidence && !terminal && evidence.revision !== row.revision) return row;
+  const local = evidence && await evidence.inactive ? evidence : undefined;
+  const started = own && ['linked', 'accepted', 'dispatch-intent'].includes(row.phase);
+  if (!local && !started && !(own && terminal)) {
     if (original.processId === ports.processOwner.processId && !ports.isRetiredAndDrained?.(original.instanceId)) return row;
     if (await reviewRunOwnerStatus(original, ports.processOwner) !== 'ended') return row;
   }
   assertCurrent();
   if (!terminal) {
     const result = local?.result();
-    const command: ReviewRunStep = result ?? (local
-      ? { step: 'finish', status: 'failed', result: '', failureCode: 'interrupted', completedAt: Date.now() }
+    const childId = row.childId;
+    const command: ReviewRunStep = result ? { ...result } : (local || started
+      ? { step: 'finish', status: 'failed', result: '', failureCode: 'interrupted', completedAt: Date.now(), inactiveChildOnly: !local && !!ports.currentSession(childId) }
       : { step: 'recover', completedAt: Date.now() });
     row = await tx({ ...key, action: 'transition', revision: row.revision, token: row.originalToken, command }, () => {
       assertCurrent();
-      if (result && local?.result() !== result) throw new Error('Review result no longer current');
+      if (command.step === 'finish' && started && !local) command.inactiveChildOnly = !!ports.currentSession(childId);
+      if (result && local?.result() !== result) Object.assign(command, { status: 'failed', result: '', failureCode: 'reviewer-closed' });
     });
+    if (!row) return tx({ ...key, action: 'read' });
+    evidence?.discardResult();
   }
-  if (!row?.holderToken) return row;
+  if (!row.holderToken) return row;
   const released = await tx({ ...key, action: 'transition', revision: row.revision, token: row.originalToken, command: { step: 'release' } });
-  if (released) drained.delete(id);
+  if (released) runs.delete(id);
   return released;
 }

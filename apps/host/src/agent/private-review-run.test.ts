@@ -195,6 +195,7 @@ test('document cancellation ends at prompt acceptance and a replaced reviewer or
   const db = new Database(file);
   t.after(() => db.close());
   for (const [point, expected, sent] of [
+    ['busy-replace-alive','failed',1], ['busy-replace-closed','failed',1], ['hold-terminal-archived','failed',1], ['hold-terminal-missing','failed',1], ['hold-terminal-deleted','failed',1],
     ['busy-terminal','completed',1], ['cancel-before','failed',0], ['hold-terminal','completed',1], ['cancel-after','completed',1],
     ['replaced','failed',0], ['stale','failed',1], ['replaced-at-publish','failed',1], ['replaced-at-commit','failed',1],
   ] as const) {
@@ -207,7 +208,7 @@ test('document cancellation ends at prompt acceptance and a replaced reviewer or
       { content: string; agent_meta: string };
     assert.equal(JSON.parse(card.agent_meta).reviewRun.status, expected);
     if (expected === 'completed') assert.equal(card.content, 'Finding in the fixture');
-    if (point.startsWith('replaced-at-')) assert.equal(card.content, '');
+    if (point.startsWith('replaced-at-') || point.startsWith('busy-replace') || point.startsWith('hold-terminal-')) assert.equal(card.content, '');
     if (point === 'stale') {
       assert.equal(card.content, 'Finding in the fixture');
       assert.equal(JSON.parse(card.agent_meta).reviewRun.failureCode, 'artifact-changed');

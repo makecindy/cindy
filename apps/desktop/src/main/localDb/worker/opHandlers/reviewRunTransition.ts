@@ -6,7 +6,7 @@ export type ReviewRunStep =
   | { step: 'link' }
   | { step: 'accept'; prompt: string; basis: { version: 1; [field: string]: unknown } }
   | { step: 'dispatch' }
-  | { step: 'finish'; status: 'completed' | 'failed'; result: string; completedAt: number; failureCode?: ReviewRunMeta['failureCode']; error?: string }
+  | { step: 'finish'; status: 'completed' | 'failed'; inactiveChildOnly?: boolean; result: string; completedAt: number; failureCode?: ReviewRunMeta['failureCode']; error?: string }
   | { step: 'recover'; completedAt: number }
   | { step: 'release' };
 
@@ -49,7 +49,11 @@ export function transitionReviewRun(db: Database.Database, r: ReviewStartReceipt
       phase = 'dispatch-intent';
     }
   } else {
-    if (cmd.step === 'finish' && cmd.status === 'completed' && (r.phase !== 'dispatch-intent' || meta?.reviewerSessionId !== r.childId || !childExists())) return false;
+    if (cmd.step === 'finish') {
+      if (cmd.inactiveChildOnly && childExists()) return false;
+      if (cmd.status === 'completed' && (r.phase !== 'dispatch-intent' || meta?.reviewerSessionId !== r.childId)) return false;
+      if ((cmd.status === 'completed' || cmd.result) && !childExists()) cmd = { ...cmd, status: 'failed', result: '', failureCode: 'reviewer-closed' };
+    }
     phase = cmd.step === 'finish' ? cmd.status : 'interrupted';
     if (r.phase !== 'reserved' && card && meta) {
       const terminalMeta: ReviewRunMeta = { ...meta, completedAt: cmd.completedAt,

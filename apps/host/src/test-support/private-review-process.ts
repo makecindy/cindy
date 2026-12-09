@@ -56,7 +56,8 @@ async function main() {
   const write = db.tx.bind(db);
   const abort = new AbortController();
   let replaced = false;
-  let busyOnce = pause === 'busy-terminal';
+  let busyOnce = pause.startsWith('busy-');
+  let replacement = false;
   const released = Promise.withResolvers<void>();
   db.tx = (async (...args: Parameters<typeof db.tx>) => {
     const command = args[1] as { action?: string; command?: { step: string } };
@@ -67,6 +68,16 @@ async function main() {
       locker.exec('BEGIN IMMEDIATE');
       sqlite.pragma('busy_timeout=30');
       try { return await write(...args); } finally { locker.close(); }
+    }
+    if (pause.startsWith('busy-replace') && command.command?.step === 'finish' && !replacement) {
+      if (maker.getSession(childId)) throw new Error('Original reviewer has not closed');
+      replacement = true;
+      const next = await maker.createSession({ ...opts, parentSessionId: source });
+      if (maker.getSession(childId) !== next) throw new Error('Replacement was not registered');
+      if (pause === 'busy-replace-closed') {
+        await maker.closeSessionIfCurrent(next, 'runtime-refresh');
+        if (maker.getSession(childId)) throw new Error('Replacement has not closed');
+      }
     }
     const out = await write(...args);
     if (args[0] === 'reviewStart.receipt' && out) {
@@ -100,7 +111,7 @@ async function main() {
       await checkpoint('inserted');
       return { id: childId + '-native', agentKind: 'pi', model: 'fixture', setInteractionResolver() {},
         isTurnRunning: () => false, async close() { closed.resolve(); },
-        async *events() { yield await terminal.promise; await closed.promise; },
+        async *events() { if (replacement) await new Promise(() => {}); yield await terminal.promise; await closed.promise; },
         async send() {
           logEvent('prompt');
           await checkpoint('received');
@@ -115,7 +126,7 @@ async function main() {
   const ports = { processOwner, userDataDir: profile, runtime, currentSession: (id: string) => replaced ? undefined : maker.getSession(id),
     admission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false, profileHoldGeneration: () => holdGeneration, assertWritable() {} },
     readResult: async () => {
-      if (pause === 'hold-terminal') holdGeneration += 2;
+      if (pause.startsWith('hold-terminal')) holdGeneration += 2;
       if (pause === 'replaced-at-publish') replaced = true;
       return 'Finding in the fixture\n<review-findings count="1"/>';
     }, drain: async () => {}, warn(message: string, fields: unknown) { console.error(message, fields); } };
@@ -137,10 +148,13 @@ async function main() {
     if (pause === 'owner') owner.ownerGeneration += 2;
     if (pause === 'hold') holdGeneration += 2;
     const observed = await run.start().catch(error => {
-      if (pause !== 'hold-terminal' || error.code !== 'PRECONDITION_FAILED') throw error;
+      if (!pause.startsWith('hold-terminal') || error.code !== 'PRECONDITION_FAILED') throw error;
     });
-    if (pause === 'hold-terminal') {
+    if (pause.startsWith('hold-terminal')) {
       await closed.promise;
+      if (pause === 'hold-terminal-archived') await db.tx('sessions.setStatus', { sessionIds: [childId], status: 'archived', closeSharedTasks: true });
+      if (pause === 'hold-terminal-deleted') sqlite.prepare("UPDATE sessions SET status='deleted' WHERE id=?").run(childId);
+      if (pause === 'hold-terminal-missing') sqlite.prepare('DELETE FROM sessions WHERE id=?').run(childId);
       await reconcilePrivateReview(ports, owner, source, operationId);
     }
     if (mode === 'observe') { process.send!({ phase: observed && observed.phase }); return; }
@@ -173,7 +187,7 @@ async function main() {
     });
     await start(undefined, { sourceSessionId: source });
   }
-  if (pause === 'replaced-at-commit' || pause === 'busy-terminal') {
+  if (pause === 'replaced-at-commit' || pause.startsWith('busy-')) {
     // Keep the synthetic participant alive while the terminal-card retry is pending.
     process.channel!.ref();
     await released.promise;
