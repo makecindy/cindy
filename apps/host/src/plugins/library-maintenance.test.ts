@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,10 +23,10 @@ import { createLibraryDbCore, type SqliteDatabaseConstructor } from '../../../de
 import { LibrarySqlService } from '../../../desktop/src/main/cindy-brain/librarySqlService.ts';
 import { LibraryStagingStore } from '../../../desktop/src/main/cindy-brain/libraryStaging.ts';
 import { LibraryVault } from '../../../desktop/src/main/cindy-brain/libraryVault.ts';
-import { GhostLibrarySlot, type GhostLibrarySlotDeps } from '../../../desktop/src/main/cindy-brain/librarySlot.ts';
+import { GhostLibrarySlot, libraryBlobRelPath, type GhostLibrarySlotDeps } from '../../../desktop/src/main/cindy-brain/librarySlot.ts';
 import { createLibraryDrainEndpoint, holdBothLibrarySlots } from '../../../desktop/src/main/cindy-brain/libraryDrain.ts';
 import {
-  authorizeLibraryWindow, DesktopLibraryWindows, type LibraryDocument, type LibraryWindowPorts,
+  authorizeLibraryWindow, DesktopLibraryWindows, type LibraryDocument, type LibraryReadonlyTarget, type LibraryWindowPorts,
 } from '../../../desktop/src/main/cindy-brain/libraryWindowRoute.ts';
 
 const desktopRequire = createRequire(new URL('../../../desktop/package.json', import.meta.url));
@@ -56,7 +57,7 @@ async function installation(t: TestContext, customParent?: string) {
   parent.disposeNotificationIndex();
   const manager = createHostGhostManager(options);
   t.after(() => manager.disposeNotificationIndex());
-  const ghost = manager.list().find(item => installedGhostStoragePart(item) === id);
+  let ghost = manager.list().find(item => installedGhostStoragePart(item) === id);
   assert.ok(ghost?.enabled);
   assert.equal(ghost.approval?.state, 'approved');
   assert.equal(ghostInstallApprovalToken(ghost.approval), ghostInstallApprovalToken(result.ghost.approval));
@@ -69,7 +70,7 @@ async function installation(t: TestContext, customParent?: string) {
   }
   let now = 1000;
   const deps: GhostLibrarySlotDeps = {
-    getGhost: key => key === id ? ghost : null,
+    getGhost: key => key === id ? ghost! : null,
     bindingStore,
     getDefaultRoot: library, captureOwnerScope: () => 'owner',
     createVault: d => new LibraryVault(d), createSqlService: d => new LibrarySqlService(d),
@@ -87,13 +88,28 @@ async function installation(t: TestContext, customParent?: string) {
     hostInstance: 'original-host', connection: 'original-connection', pluginId: id, installation: ghost.dir,
     approval: ghostInstallApprovalToken(ghost.approval), generation: 7, libraryGeneration: opened.libraryGeneration!,
     libraryIdentity: opened.libraryIdentity! };
-  return { root, id, deps, doc, source: path.join(customParent ? path.join(customParent, id) : library(id), 'work.bin') };
+  const replaceApproval = () => {
+    assert.ok(ghost);
+    ghost = { ...ghost, approval: { state: 'approved', revision: randomUUID() } };
+    return ghostInstallApprovalToken(ghost.approval);
+  };
+  return { root, id, deps, doc, replaceApproval,
+    source: path.join(customParent ? path.join(customParent, id) : library(id), 'work.bin') };
 }
 
-async function routed(t: TestContext, customParent?: string) {
+async function routed(t: TestContext, customParent?: string, assembly: 'desktop' | 'split' | 'combined' | 'no-revoke' = 'desktop') {
   const f = await installation(t, customParent);
   const desktop = new DesktopLibraryWindows();
-  const endpoint = createLibraryDrainEndpoint(f.deps, atGeneration, desktop);
+  const revokedTargets: LibraryReadonlyTarget[] = [];
+  const deps: GhostLibrarySlotDeps = { ...f.deps };
+  if (assembly === 'split' || assembly === 'combined') {
+    deps.invalidateLibraryReadonly = target => {
+      revokedTargets.push(target);
+      if (assembly === 'split') desktop.invalidateLibraryReadonly(target);
+    };
+  }
+  const endpoint = createLibraryDrainEndpoint(deps, atGeneration,
+    assembly === 'desktop' || assembly === 'combined' ? desktop : undefined);
   const destination = path.join(f.root, 'export.bin');
   const state = { current: true, focused: true, grant: '', clipboard: Buffer.alloc(0), revealed: [] as string[],
     dialogs: [] as string[], writes: 0, cancelled: false };
@@ -114,18 +130,18 @@ async function routed(t: TestContext, customParent?: string) {
       return { isGranted: () => state.grant === root, revoke: () => { state.grant = ''; } };
     },
   };
-  const dispatch = (request: Record<string, unknown>, change?: (doc: LibraryDocument) => LibraryDocument) => {
+  const dispatch = (request: Record<string, unknown>, change?: (doc: LibraryDocument) => LibraryDocument, doc = f.doc) => {
     const pipe = createGhostExecutionPipe({ dispatcher: unused, download: unused, node: unused, files: unused,
-      fetch: unused, warn: unused, library: async (id, payload) => desktop.request(f.doc, request, ports, ticket => {
+      fetch: unused, warn: unused, library: async (id, payload) => desktop.request(doc, request, ports, ticket => {
         const window = authorizeLibraryWindow(ticket, captured => {
-          assert.deepEqual(captured, f.doc);
+          assert.deepEqual(captured, doc);
           ports.assertCurrent();
         }, (target, action) => desktop.deliver({ ...target, document: change?.(target.document) ?? target.document }, action));
         return endpoint.library(id, payload, window);
       }) });
     return pipe(f.id, { type: 'library-request', ...request }, () => state.current)!;
   };
-  return { ...f, endpoint, desktop, ports, destination, state, dispatch };
+  return { ...f, endpoint, desktop, ports, destination, state, dispatch, revokedTargets };
 }
 
 test('an approved installation reopens its artwork and routes native effects to the requesting document', async t => {
@@ -555,8 +571,72 @@ test('a stale library session revokes the routed window grant before returning u
 test('readonly invalidation does not revoke a newer library epoch', async t => {
   const f = await routed(t);
   assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly: boolean }).authorizedReadonly, true);
-  f.desktop.invalidateLibraryReadonly(f.id, f.doc.owner, f.doc.libraryIdentity, f.doc.libraryGeneration - 1);
+  f.desktop.invalidateLibraryReadonly({ ...f.doc, libraryGeneration: f.doc.libraryGeneration - 1 });
   assert.equal(f.state.grant, path.dirname(f.source));
+});
+
+test('a corrupt library fails staging release, retains the staged bytes and revokes the existing grant', async t => {
+  const customParent = path.join(profile(t), 'custom');
+  const f = await routed(t, customParent);
+  const open = await f.dispatch({ op: 'open' });
+  assert.ok(open && typeof open === 'object' && 'authorizedReadonly' in open && open.authorizedReadonly);
+  assert.equal(f.state.grant, path.dirname(f.source));
+  const body = Buffer.from(png, 'base64');
+  const sha256 = createHash('sha256').update(body).digest('hex');
+  const relative = libraryBlobRelPath(sha256, 'png');
+  const begin = await f.endpoint.library(f.id, { op: 'staging.begin', taskId: 'corrupt-library',
+    sourceRevision: 'revision', totalBytes: body.length, sha256, mime: 'image/png', recovery: {} });
+  assert.ok(begin.ok && 'op' in begin && begin.op === 'staging.begin', JSON.stringify(begin));
+  const stagingId = begin.stagingId;
+  assert.ok((await f.endpoint.library(f.id, { op: 'staging.chunk', stagingId, seq: 1, content: png, encoding: 'base64' })).ok);
+  assert.ok((await f.endpoint.library(f.id, { op: 'staging.commit', stagingId })).ok);
+  assert.ok((await f.endpoint.library(f.id, { op: 'write', path: relative, content: png, encoding: 'base64' })).ok);
+  fs.writeFileSync(path.join(path.dirname(f.source), '.cindy-library', 'meta.json'), '{}');
+  const failure = await f.endpoint.library(f.id, { op: 'staging.release', stagingId, path: relative, sha256,
+    bytes: body.length, libraryGeneration: f.doc.libraryGeneration, libraryIdentity: f.doc.libraryIdentity });
+  assert.ok(!failure.ok && failure.errorCode === 'LIBRARY_UNAVAILABLE', JSON.stringify(failure));
+  assert.equal(f.state.grant, '');
+  const retained = await f.endpoint.library(f.id, { op: 'staging.read', stagingId });
+  assert.ok(retained.ok && 'op' in retained && retained.op === 'staging.read');
+  assert.equal(retained.content, png);
+});
+
+for (const assembly of ['split', 'combined'] as const) {
+  test(`closing a stale session revokes the real grant and calls the supplied port in ${assembly} assembly`, async t => {
+    const root = profile(t);
+    const customParent = path.join(root, 'custom');
+    const f = await routed(t, customParent, assembly);
+    assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly: boolean }).authorizedReadonly, true);
+    assert.equal(f.state.grant, path.dirname(f.source));
+    fs.renameSync(customParent, path.join(root, 'offline'));
+    const status = await f.endpoint.library(f.id, { op: 'status' });
+    assert.ok(status.ok && 'op' in status && status.op === 'status' && status.state === 'unavailable');
+    assert.equal(f.state.grant, '');
+    assert.deepEqual(f.revokedTargets, [{ pluginId: f.id, owner: f.doc.owner, installation: f.doc.installation,
+      approval: f.doc.approval, libraryIdentity: f.doc.libraryIdentity, libraryGeneration: f.doc.libraryGeneration }]);
+  });
+}
+
+test('an endpoint without a readonly revocation port does not issue a routed grant', async t => {
+  const f = await routed(t, undefined, 'no-revoke');
+  assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly: boolean }).authorizedReadonly, false);
+  assert.equal(f.state.grant, '');
+});
+
+test('closing an older approval revokes its grant without cancelling the first open under the replacement approval', async t => {
+  const f = await routed(t, undefined, 'combined');
+  assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly: boolean }).authorizedReadonly, true);
+  const approval = f.replaceApproval();
+  const doc = { ...f.doc, approval, document: 'replacement-document' };
+  let firstFocusCheck = true;
+  f.ports.isFocused = () => {
+    if (firstFocusCheck) assert.equal(f.state.grant, '');
+    firstFocusCheck = false;
+    return true;
+  };
+  assert.equal((await f.dispatch({ op: 'open' }, undefined, doc) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+  assert.equal(f.state.grant, path.dirname(f.source));
+  assert.deepEqual(f.revokedTargets.map(target => target.approval), [f.doc.approval]);
 });
 
 test('the serving slot checks the library epoch and owner before any native effect', async t => {

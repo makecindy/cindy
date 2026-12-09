@@ -18,6 +18,15 @@ export interface LibraryDocument {
   readonly window: string;
 }
 
+export type LibraryReadonlyTarget = Pick<LibraryDocument,
+  'pluginId' | 'installation' | 'approval' | 'libraryIdentity' | 'libraryGeneration'> & { owner: string | null };
+
+function matchesLibraryTarget(document: LibraryDocument, target: LibraryReadonlyTarget): boolean {
+  return document.pluginId === target.pluginId && document.owner === target.owner &&
+    document.installation === target.installation && document.approval === target.approval &&
+    document.libraryIdentity === target.libraryIdentity && document.libraryGeneration === target.libraryGeneration;
+}
+
 type Artifact = { root: string; original: string; file: string; identity: string };
 type WindowAction =
   | { op: 'reveal'; relative: string; artifact: Artifact }
@@ -109,14 +118,12 @@ export class DesktopLibraryWindows {
   private grant: { requestId: string; document: LibraryDocument; handle: LibraryReadonlyGrant } | undefined;
   private latestGrant: symbol | undefined;
 
-  invalidateLibraryReadonly(pluginId: string, owner: string | null, libraryIdentity: string, libraryGeneration: number) {
-    const matches = (document: LibraryDocument) => document.pluginId === pluginId && document.owner === owner &&
-      document.libraryIdentity === libraryIdentity && document.libraryGeneration === libraryGeneration;
+  invalidateLibraryReadonly(target: LibraryReadonlyTarget) {
     for (const [requestId, entry] of this.pending) {
-      if (matches(entry.document)) this.revokeAttempt(requestId, entry.document);
+      if (matchesLibraryTarget(entry.document, target)) this.revokeAttempt(requestId, entry.document);
     }
     const grant = this.grant;
-    if (grant && matches(grant.document)) this.revokeAttempt(grant.requestId, grant.document);
+    if (grant && matchesLibraryTarget(grant.document, target)) this.revokeAttempt(grant.requestId, grant.document);
   }
 
   invalidateInstallation(pluginId: string) {
@@ -263,11 +270,10 @@ export function authorizeLibraryWindow(ticket: LibraryWindowTicket, assertCurren
     return reference;
   };
   return {
-    assertTarget(owner: string | null, pluginId: string, installation: string, approval: string, identity: string, generation: number) {
+    assertTarget(target: LibraryReadonlyTarget) {
       const doc = captured.document;
       assertCurrent(doc);
-      if (doc.owner !== owner || doc.pluginId !== pluginId || doc.installation !== installation || doc.approval !== approval ||
-          doc.libraryIdentity !== identity || doc.libraryGeneration !== generation) throw new Error('Library window target changed');
+      if (!matchesLibraryTarget(doc, target)) throw new Error('Library window target changed');
     },
     async reveal(file: string, relative: string, root: string) {
       await route({ op: 'reveal', relative, artifact: artifact(file,root) });
