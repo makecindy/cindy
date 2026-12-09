@@ -5971,6 +5971,7 @@
       "use": {
         "title": "使うコンピュータ",
         "summaryDirect": "{{count}} 台で直接使用",
+        "summaryDirectOne": "{{device}} で直接使用",
         "summaryVia": "{{count}} 台が {{device}} 経由",
         "summaryOff": "{{count}} 台は使わない",
         "unknownComputer": "削除されたコンピュータ",
@@ -5990,7 +5991,10 @@
           "unreachable": "接続できない",
           "servingClosed": "未開放",
           "offline": "オフライン",
-          "viaUnavailable": "そのコンピュータは今使えません"
+          "viaUnavailable": "そのコンピュータは今使えません",
+          "needsUpdate": "アップデートが必要",
+          "viaOffline": "{{device}} はオフライン",
+          "viaNotOpen": "{{device}} は未開放"
         },
         "cannotDirect": {
           "api": "このコンピュータには設定とキーがありません。移行アシスタントでコピーできます",
@@ -19731,6 +19735,11 @@
         "badgeDefault": "既定",
         "badgeAuto": "自動",
         "badgeFollow": "連動"
+      },
+      "providerUse": {
+        "offline": "{{device}} はオフライン",
+        "notOpen": "{{device}} は未開放",
+        "unavailable": "{{device}} は現在利用できません"
       }
     },
     "permissionSelector": {
@@ -30486,6 +30495,7 @@
       "standby": "今回は選ばれませんでした",
       "standbyQuota": "残り {{left}}%、リセットは {{reset}} のため温存",
       "off": "このルートではオフ",
+      "notUsedHere": "このコンピューターでは使わない",
       "unavailable": "未接続、またはこのモデルは今選べません",
       "limited": "クォータを使い切りました",
       "limitedUntil": "クォータを使い切りました。{{reset}} に回復",

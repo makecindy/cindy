@@ -6110,6 +6110,7 @@
       "use": {
         "title": "Uso nos seus computadores",
         "summaryDirect": "{{count}} direto",
+        "summaryDirectOne": "Direto em {{device}}",
         "summaryVia": "{{count}} por meio de {{device}}",
         "summaryOff": "{{count}} sem usar",
         "unknownComputer": "Computador removido",
@@ -6129,7 +6130,10 @@
           "unreachable": "Não foi possível conectar",
           "servingClosed": "Não aberto",
           "offline": "Offline",
-          "viaUnavailable": "Esse computador não pode oferecê-lo agora"
+          "viaUnavailable": "Esse computador não pode oferecê-lo agora",
+          "needsUpdate": "Atualização necessária",
+          "viaOffline": "{{device}} offline",
+          "viaNotOpen": "{{device}} não aberto"
         },
         "cannotDirect": {
           "api": "Este computador não tem a configuração e a chave. Copie-as com o Assistente de Migração.",
@@ -20068,6 +20072,11 @@
         "badgeDefault": "Padrão",
         "badgeAuto": "Auto",
         "badgeFollow": "Segue"
+      },
+      "providerUse": {
+        "offline": "{{device}} offline",
+        "notOpen": "{{device}} não aberto",
+        "unavailable": "{{device}} indisponível"
       }
     },
     "permissionSelector": {
@@ -31091,6 +31100,7 @@
       "standby": "Não foi escolhida desta vez",
       "standbyQuota": "Restam {{left}}% da cota, que só é redefinida {{reset}}, por isso fica reservada para depois",
       "off": "Desativada nesta rota",
+      "notUsedHere": "Não usado neste computador",
       "unavailable": "Sem conexão, ou este modelo não pode ser escolhido agora",
       "limited": "Sem cota",
       "limitedUntil": "Sem cota até {{reset}}",

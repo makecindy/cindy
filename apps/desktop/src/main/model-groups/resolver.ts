@@ -163,6 +163,7 @@ export interface ModelGroupResolverDeps {
   locations?(): Promise<{ locations: readonly { agentDeviceId: string }[] }>;
   remoteViews?(agentDeviceId: string): Promise<{ views: ProviderView[]; stale: boolean }>;
   remoteWaitMs?: number;
+  providerUseFor?(providerId: string, agentDeviceId?: string | null): { mode: 'direct' } | { mode: 'via'; via: string } | { mode: 'off' } | null;
   scope(): string;
   recordDecision?(selection: ModelGroupResolveRequest['selection'], result: ModelGroupResolveResult): void;
   reportUnavailableRemoteSources?(reasons: readonly ModelGroupRemoteUnavailableReason[]): void;
@@ -336,12 +337,59 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     return true;
   }
 
+  function applyProviderUse(
+    route: ModelGroupRoute,
+    enabled: boolean,
+    failoverCovers?: ReadonlyMap<string, readonly string[]>,
+  ): { route: ModelGroupRoute; notUsedHere: ReadonlySet<number> } {
+    const notUsedHere = new Set<number>();
+    if (!enabled || !deps.providerUseFor) return { route, notUsedHere };
+    const candidates = route.candidates.map((candidate, index) => {
+      if (candidate.off || failoverCovers?.has(modelGroupCandidateKey(candidate))) return candidate;
+      const decision = deps.providerUseFor!(candidate.providerId, candidate.agentDeviceId);
+      if (!decision) return candidate;
+      if (decision.mode === 'off') {
+        notUsedHere.add(index);
+        return candidate;
+      }
+      if (decision.mode === 'via') {
+        const next = { ...candidate, agentDeviceId: decision.via };
+        delete next.accountId;
+        return next;
+      }
+      if (candidate.agentDeviceId) {
+        const next = { ...candidate };
+        delete next.agentDeviceId;
+        return next;
+      }
+      return candidate;
+    });
+    return { route: { ...route, candidates }, notUsedHere };
+  }
+
+  function withFailoversNotUsedHere(
+    route: ModelGroupRoute,
+    notUsedHere: ReadonlySet<number>,
+    failoverCovers: ReadonlyMap<string, readonly string[]> | undefined,
+  ): ReadonlySet<number> {
+    if (notUsedHere.size === 0 || !failoverCovers?.size) return notUsedHere;
+    const unusedKeys = new Set([...notUsedHere].map((index) => modelGroupCandidateKey(route.candidates[index])));
+    const next = new Set(notUsedHere);
+    route.candidates.forEach((candidate, index) => {
+      const covered = failoverCovers.get(modelGroupCandidateKey(candidate));
+      if (covered?.length && covered.every((key) => unusedKeys.has(key))) next.add(index);
+    });
+    return next;
+  }
+
   function remoteReads(
     route: ModelGroupRoute,
     continuingSourceKey?: string,
     skipKeys?: ReadonlySet<string>,
+    notUsedHere?: ReadonlySet<number>,
   ) {
-    const candidates = route.candidates.filter(candidate => {
+    const candidates = route.candidates.filter((candidate, index) => {
+      if (notUsedHere?.has(index)) return false;
       const key = modelGroupCandidateKey(candidate);
       if (skipKeys?.has(key)) return false;
       return !candidate.off || key === continuingSourceKey;
@@ -392,6 +440,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     freshQuota = false,
     boundQuotaSource?: ModelGroupCandidateFactsOptions['boundQuotaSource'],
     failoverCovers?: ReadonlyMap<string, readonly string[]>,
+    notUsedHere?: ReadonlySet<number>,
   ) {
     const now = deps.now();
     const agents = deps.agents();
@@ -403,13 +452,14 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     const localViewsById = new Map(views.map((view) => [view.id, view]));
     const deferredFailoverKeys = new Set<string>();
     if (failoverCovers && failoverCovers.size > 0) {
-      for (const candidate of route.candidates) {
+      for (const [index, candidate] of route.candidates.entries()) {
+        if (notUsedHere?.has(index)) continue;
         const key = modelGroupCandidateKey(candidate);
         const covered = failoverCovers.get(key);
         if (!covered?.length || key === continuingSourceKey || candidate.off) continue;
         const anyLocalLooksHealthy = covered.some((localKey) => {
           const localIdx = candidateIndexByKey.get(localKey);
-          if (localIdx === undefined) return false;
+          if (localIdx === undefined || notUsedHere?.has(localIdx)) return false;
           const localCandidate = route.candidates[localIdx];
           if (localCandidate.off) return false;
           if (routeSourceCooldownUntil(qualityScope, localCandidate, now) !== null) return false;
@@ -419,7 +469,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         if (anyLocalLooksHealthy) deferredFailoverKeys.add(key);
       }
     }
-    const remote = remoteReads(route, continuingSourceKey, deferredFailoverKeys);
+    const remote = remoteReads(route, continuingSourceKey, deferredFailoverKeys, notUsedHere);
     const hasRemote = remote !== null;
     const hasSshCodex = Boolean(
       sshHostId && deps.sshCodexViews && route.candidates.some(
@@ -649,6 +699,22 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     const inspectCandidate = async (
       candidate: ModelGroupCandidate, index: number, refreshed = false,
     ): Promise<ModelGroupCandidateFacts> => {
+      if (notUsedHere?.has(index)) {
+        const engine = candidate.agentKind === 'acp'
+          ? localPluginEngines.find((item) => item.key === pluginEngineKeyFromProviderId(candidate.providerId))
+          : undefined;
+        const view = candidate.agentKind === 'acp' ? undefined : views.find((item) => item.id === candidate.providerId);
+        const modelName = candidate.agentKind === 'acp'
+          ? engine?.models.find((item) => item.id === candidate.model)?.displayName
+          : view?.models[builtinAgentOf(candidate.agentKind)]?.find((item) => item.id === candidate.model)?.name;
+        return {
+          available: false,
+          skipWhy: 'notUsedHere',
+          modelName: modelName ?? candidate.model,
+          sourceName: engine?.name ?? view?.name ?? candidate.providerId,
+          windows: null,
+        };
+      }
       const candidateKey = modelGroupCandidateKey(candidate);
       const coveredFailover = failoverCovers?.get(candidateKey);
       if (deferredFailoverKeys.has(candidateKey)) {
@@ -1040,9 +1106,14 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     if (autoSwitchCandidate && !modelGroupAutoSwitchFor(config, request.selection)) {
       return { outcome: 'unavailable', groupName, trace: [] };
     }
+    const applied = applyProviderUse(
+      target.route,
+      !request.sshHostId && !limits?.readOnlyLocal && !request.remoteInvocableOnly,
+    );
     const augmented = !request.sshHostId && !limits?.readOnlyLocal && !request.remoteInvocableOnly && deps.augmentFailoverRoute
-      ? deps.augmentFailoverRoute(target.route, config)
-      : { route: target.route, failoverCovers: undefined };
+      ? deps.augmentFailoverRoute(applied.route, config)
+      : { route: applied.route, failoverCovers: undefined };
+    const notUsedHere = withFailoversNotUsedHere(augmented.route, applied.notUsedHere, augmented.failoverCovers);
     const excludeCandidate = limits?.excludeCandidate;
     const route = location || acceptLocalModel || autoSwitchCandidate || excludeCandidate
       ? {
@@ -1076,6 +1147,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         false,
         undefined,
         augmented.failoverCovers,
+        notUsedHere,
       ),
       usesStrategy(route, 'expiring') && deps.usageProfile
         ? Promise.resolve(deps.usageProfile({ dryRun: request.dryRun === true })).catch(() => null)
@@ -1197,8 +1269,18 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     context?: ModelGroupResolveRequest['context'],
     options?: ModelGroupCandidateFactsOptions,
   ): Promise<ModelGroupCandidateFacts[]> {
+    const applied = applyProviderUse(route, !options?.sshHostId && !options?.remoteInvocableOnly, options?.failoverCovers);
+    const appliedKeys = new Map(route.candidates.map((candidate, index) =>
+      [modelGroupCandidateKey(candidate), modelGroupCandidateKey(applied.route.candidates[index])]));
+    const appliedKey = (key: string) => appliedKeys.get(key) ?? key;
+    const failoverCovers = options?.failoverCovers
+      && new Map([...options.failoverCovers].map(([key, covered]) => [key, covered.map(appliedKey)]));
+    const notUsedHere = withFailoversNotUsedHere(applied.route, applied.notUsedHere, failoverCovers);
+    const continuingSourceKey = options?.continuingSourceKey && appliedKey(options.continuingSourceKey);
+    const boundQuotaSource = options?.boundQuotaSource
+      && { ...options.boundQuotaSource, key: appliedKey(options.boundQuotaSource.key) };
     const inspected = await inspect(
-      route,
+      applied.route,
       await deps.views(),
       context,
       options?.cachedQuota === true,
@@ -1206,16 +1288,17 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       options?.sshHostId,
       false,
       false,
-      options?.continuingSourceKey,
+      continuingSourceKey,
       options?.freshQuota === true,
-      options?.boundQuotaSource,
-      options?.failoverCovers,
+      boundQuotaSource,
+      failoverCovers,
+      notUsedHere,
     );
-    const needsImage = context?.hasImages === true && (route.strategy === 'expiring' || !!route.exceptions?.some((item) => item.when.type === 'image'));
-    const continuingIdx = options?.continuingSourceKey
-      ? route.candidates.findIndex((candidate) => modelGroupCandidateKey(candidate) === options.continuingSourceKey)
+    const needsImage = context?.hasImages === true && (route.strategy === 'expiring' || !!applied.route.exceptions?.some((item) => item.when.type === 'image'));
+    const continuingIdx = continuingSourceKey
+      ? applied.route.candidates.findIndex((candidate) => modelGroupCandidateKey(candidate) === continuingSourceKey)
       : -1;
-    return inspected.settlePending(
+    const facts = await inspected.settlePending(
       { now: deps.now(), needsImage, context },
       {
         skipBudgetWhenCurrentWins: false,
@@ -1224,6 +1307,10 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         continuingIdx,
       },
     );
+    return facts.map((fact, index) => {
+      const covered = fact.sameAccountFailoverFor && options?.failoverCovers?.get(modelGroupCandidateKey(route.candidates[index]));
+      return covered ? { ...fact, sameAccountFailoverFor: covered } : fact;
+    });
   }
 
   function dispose(): void {

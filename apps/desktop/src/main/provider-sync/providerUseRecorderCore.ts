@@ -37,6 +37,7 @@ export interface ProviderUseRecorderPorts {
   remoteAccess?: {
     allowed(fact: LocalProviderFact): boolean;
     set(fact: LocalProviderFact, enabled: boolean): Promise<void>;
+    depended?(fact: LocalProviderFact): boolean;
   };
   log: {
     info(message: string, meta?: Record<string, unknown>): void;
@@ -350,15 +351,41 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
     const claimed = new Set<string>();
     const applies: Array<{ fact: LocalProviderFact; choice: ProviderUseChoice; done(): void }> = [];
     const serving: Array<{ fact: LocalProviderFact; recorded: RecordedEntry; direct: boolean }> = [];
+    const knownLocal: Array<{ key: string; fact: LocalProviderFact }> = [];
     for (const fact of facts) {
       const id = recordId(fact);
       present.add(id);
       let entry = mine.entries.get(id);
       if (!entry) {
-        if (fact.kind === 'api' || fact.presence === 'known') continue;
+        if (fact.kind === 'api') continue;
         const keys = localProviderEntryKeys(fact, deviceId);
         if (!keys) {
-          skip(fact, 'key');
+          if (fact.presence !== 'known') skip(fact, 'key');
+          continue;
+        }
+        if (fact.presence === 'known') {
+          const listed = own(view.index.entries, keys.natural);
+          if (!listed || listed.deleted || listed.kind !== fact.kind) continue;
+          if (!claimed.has(keys.natural)) {
+            claimed.add(keys.natural);
+            knownLocal.push({ key: keys.natural, fact });
+            statuses[keys.natural] = fact.status;
+            const cell = registered ? own(own(view.table.cells, keys.natural), deviceId) : undefined;
+            if (cell && !cell.unsupported && cell.mode !== 'direct' && ports.applyLocal) {
+              const wanted = normalizeChoice(cell, deviceId);
+              if (!sameChoice(normalizeChoice(fact.use, deviceId), wanted)) {
+                const knownEntry: RecordedEntry = { key: keys.natural, kind: fact.kind };
+                applies.push({
+                  fact,
+                  choice: wanted,
+                  done: () => {
+                    knownEntry.choice = wanted;
+                    mine.entries.set(id, knownEntry);
+                  },
+                });
+              }
+            }
+          }
           continue;
         }
         entry = { key: keys.natural, kind: fact.kind };
@@ -486,8 +513,14 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
         const auto = recorded.auto;
         try {
           if (demand.deviceIds.length === 0) {
-            if (auto?.opened && allowed) await access.set(fact, false);
-            if (auto) delete recorded.auto;
+            if (auto?.opened && allowed) {
+              if (!access.depended?.(fact)) {
+                await access.set(fact, false);
+                delete recorded.auto;
+              }
+            } else if (auto) {
+              delete recorded.auto;
+            }
           } else if (demand.latest > (auto?.seen ?? 0)) {
             if (!allowed) await access.set(fact, true);
             recorded.auto = { opened: !allowed || auto?.opened === true, seen: demand.latest };
@@ -505,6 +538,9 @@ export function createProviderUseRecorder(ports: ProviderUseRecorderPorts): Prov
     ports.sync.reportStatus(statuses);
 
     const nextLocal = new Map<string, ProviderUseLocalEntry>();
+    for (const { key, fact } of knownLocal) {
+      nextLocal.set(key, { localId: fact.localId, kind: fact.kind, autoOpened: false });
+    }
     for (const fact of facts) {
       const recorded = mine.entries.get(recordId(fact));
       if (recorded && claimed.has(recorded.key)) {

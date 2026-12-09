@@ -5971,6 +5971,7 @@
       "use": {
         "title": "用於何機",
         "summaryDirect": "{{count}} 機直用",
+        "summaryDirectOne": "{{device}} 直用",
         "summaryVia": "{{count}} 機借 {{device}} 用",
         "summaryOff": "{{count}} 機不用",
         "unknownComputer": "已去之機",
@@ -5990,7 +5991,10 @@
           "unreachable": "不通",
           "servingClosed": "未開",
           "offline": "離線",
-          "viaUnavailable": "彼機今不可用"
+          "viaUnavailable": "彼機今不可用",
+          "needsUpdate": "須更版本",
+          "viaOffline": "{{device}} 離線",
+          "viaNotOpen": "{{device}} 未開放"
         },
         "cannotDirect": {
           "api": "此機無其配置與密鑰，可以遷移助理錄之",
@@ -19731,6 +19735,11 @@
         "badgeDefault": "常例",
         "badgeAuto": "自擇",
         "badgeFollow": "從"
+      },
+      "providerUse": {
+        "offline": "{{device}} 離線",
+        "notOpen": "{{device}} 未開放",
+        "unavailable": "{{device}} 今不可用"
       }
     },
     "permissionSelector": {
@@ -30486,6 +30495,7 @@
       "standby": "此番未及",
       "standbyQuota": "限額尚餘 {{left}}%，{{reset}} 方重設，姑留之",
       "off": "已於此路停用",
+      "notUsedHere": "此機不用",
       "unavailable": "未連線，或此模型今不可擇",
       "limited": "限額已盡",
       "limitedUntil": "限額已盡，{{reset}} 復",

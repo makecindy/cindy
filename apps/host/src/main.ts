@@ -3671,6 +3671,7 @@ const hostModelGroups = createHostModelGroups({
   onBindingChanged: (sessionId) => runtimeSelection.broadcastBindingProjection(sessionId),
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
   profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  providerUseFor: (providerId, agentDeviceId) => hostProviderUse?.decisionFor(providerId, agentDeviceId) ?? null,
 });
 let hostWorktreeLifecycle: HostWorktreeLifecycle | null = null;
 let hostWorktreeProvisioning: HandoffProvisioningService | null = null;
@@ -7298,6 +7299,14 @@ function startDeviceLink(): void {
         hostProviderSettings.broadcastProviderChanged();
       },
       remoteAllowed: fact => remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(fact.localId) === true,
+      remoteDepended: fact => {
+        if (hostProviderGroups.readProviderGroup(fact.localId) !== null) return true;
+        for (const group of Object.values(hostProviderGroups.listProviderGroups())) {
+          if ((group.localAccountIds ?? []).includes(fact.localId)) return true;
+          if (group.members.some(member => member.kind === 'local' && member.providerId === fact.localId)) return true;
+        }
+        return false;
+      },
       async setRemoteAllowed(fact, enabled) {
         assertHostIpcWritable();
         if (!remoteProviderAccessStore) throw new Error('HOST_NOT_READY');
@@ -7311,6 +7320,7 @@ function startDeviceLink(): void {
         }),
         onProviderDisableChange(() => listener()),
         onPluginEnginesChanged(listener),
+        hostProviderGroups.onProviderGroupChanged(() => listener()),
         remoteProviderAccessStore?.onRemoteProviderAccessChanged(() => listener()),
       ];
       return () => { for (const off of offs) off?.(); };
@@ -7819,7 +7829,10 @@ function startDeviceLink(): void {
         .from(sessionTable).where(eq(sessionTable.id, sessionId)).limit(1);
       return !!row;
     },
-    createRuntimeSession: (input, check) => createHostRuntimeSession(runtimeCreatePorts(), input, { assertCurrent: check }, true),
+    createRuntimeSession: async (input, check) => {
+      if (!companionAssembly?.runtime()) await hostProviderUse?.refreshBeforeTask();
+      return createHostRuntimeSession(runtimeCreatePorts(), input, { assertCurrent: check }, true);
+    },
     send: (sessionId, message, createOpts, sendOpts) => inputQueue.send(sessionId, message, createOpts, sendOpts),
     withInputAttempt: maintenance.withInputAttempt,
     captureNewInput: maintenance.captureAdmission,

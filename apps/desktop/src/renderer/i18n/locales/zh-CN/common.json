@@ -5971,6 +5971,7 @@
       "use": {
         "title": "在哪些电脑上用",
         "summaryDirect": "{{count}} 台直接用",
+        "summaryDirectOne": "{{device}} 直接用",
         "summaryVia": "{{count}} 台经 {{device}} 用",
         "summaryOff": "{{count}} 台不用",
         "unknownComputer": "已移除的电脑",
@@ -5990,7 +5991,10 @@
           "unreachable": "连不上",
           "servingClosed": "没开放",
           "offline": "离线",
-          "viaUnavailable": "那台现在用不了"
+          "viaUnavailable": "那台现在用不了",
+          "needsUpdate": "需要更新",
+          "viaOffline": "{{device}} 离线",
+          "viaNotOpen": "{{device}} 已不开放"
         },
         "cannotDirect": {
           "api": "这台没有它的配置和密钥，可以用迁移助理复制过来",
@@ -19731,6 +19735,11 @@
         "badgeDefault": "默认",
         "badgeAuto": "自动",
         "badgeFollow": "跟随"
+      },
+      "providerUse": {
+        "offline": "{{device}} 离线",
+        "notOpen": "{{device}} 没有开放",
+        "unavailable": "{{device}} 现在用不了"
       }
     },
     "permissionSelector": {
@@ -30488,6 +30497,7 @@
       "standby": "这次没轮到",
       "standbyQuota": "还剩 {{left}}% 配额，{{reset}} 才重置，先留着",
       "off": "已在这个路由里停用",
+      "notUsedHere": "这台电脑不用",
       "unavailable": "没有连接，或这个模型现在不可选",
       "limited": "配额用完了",
       "limitedUntil": "配额用完了，{{reset}} 恢复",

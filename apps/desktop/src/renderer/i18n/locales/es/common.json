@@ -6110,6 +6110,7 @@
       "use": {
         "title": "Uso en tus computadoras",
         "summaryDirect": "{{count}} directo",
+        "summaryDirectOne": "Directo en {{device}}",
         "summaryVia": "{{count}} a través de {{device}}",
         "summaryOff": "{{count}} sin usar",
         "unknownComputer": "Computadora eliminada",
@@ -6129,7 +6130,10 @@
           "unreachable": "Sin conexión con el servicio",
           "servingClosed": "No abierto",
           "offline": "Sin conexión",
-          "viaUnavailable": "Esa computadora no puede ofrecerlo ahora"
+          "viaUnavailable": "Esa computadora no puede ofrecerlo ahora",
+          "needsUpdate": "Actualización requerida",
+          "viaOffline": "{{device}} sin conexión",
+          "viaNotOpen": "{{device}} no abierto"
         },
         "cannotDirect": {
           "api": "Esta computadora no tiene su configuración ni su clave. Cópialas con el Asistente de migración.",
@@ -20068,6 +20072,11 @@
         "badgeDefault": "Predet.",
         "badgeAuto": "Auto",
         "badgeFollow": "Sigue"
+      },
+      "providerUse": {
+        "offline": "{{device}} sin conexión",
+        "notOpen": "{{device}} no abierto",
+        "unavailable": "{{device}} no disponible"
       }
     },
     "permissionSelector": {
@@ -31090,6 +31099,7 @@
       "standby": "Esta vez no le toca",
       "standbyQuota": "Le queda un {{left}}% de cuota y no se restablece hasta el {{reset}}, así que se reserva",
       "off": "Desactivada en esta ruta",
+      "notUsedHere": "No se usa en esta computadora",
       "unavailable": "Sin conexión, o este modelo no se puede elegir ahora",
       "limited": "Cuota agotada",
       "limitedUntil": "Cuota agotada hasta el {{reset}}",

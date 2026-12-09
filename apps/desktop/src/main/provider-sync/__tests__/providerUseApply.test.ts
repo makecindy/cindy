@@ -4,7 +4,10 @@ import { createAccountPreferences } from '../../account-preferences/accountPrefe
 import { providerIdDigest, type LocalProviderFact } from '../localProviderFacts.js';
 import { createProviderSync } from '../providerSyncCore.js';
 import { createProviderUseRecorder } from '../providerUseRecorderCore.js';
-import { buildProviderUseView, providerListingAllowed, setProviderUseCell } from '../providerUseViewCore.js';
+import { buildProviderUseView, providerListingAllowed, providerUseDecisionFor, setProviderUseCell } from '../providerUseViewCore.js';
+import { createModelGroupResolver } from '../../model-groups/resolver.js';
+import type { ModelGroupsConfig } from '../../../shared/modelGroups.js';
+import type { ProviderView } from '@cindy/model-providers';
 import type { ProviderUseSetCellInput } from '../../../shared/providerUseView.js';
 import { chatServer, disk, type Session } from './providerSyncFixtures.js';
 
@@ -36,6 +39,7 @@ function computer(server: Server, id: string) {
     applied: [] as Array<{ localId: string; choice: ProviderUseChoice }>,
     busy: false,
     access: new Map<string, boolean>(),
+    depended: new Set<string>(),
     accessSets: [] as Array<{ localId: string; enabled: boolean }>,
   };
   const recorder = createProviderUseRecorder({
@@ -52,6 +56,7 @@ function computer(server: Server, id: string) {
     },
     remoteAccess: {
       allowed: (fact) => local.access.get(fact.localId) === true,
+      depended: (fact) => local.depended.has(fact.localId),
       async set(fact, enabled) {
         local.accessSets.push({ localId: fact.localId, enabled });
         local.access.set(fact.localId, enabled);
@@ -89,6 +94,7 @@ function computer(server: Server, id: string) {
       return setProviderUseCell(ports, { entryKey: ANTHROPIC, ...input });
     },
     listing: (requester: string, localId = 'anthropic') => providerListingAllowed(ports, requester, localId),
+    decision: (localId = 'anthropic', agentDeviceId?: string | null) => providerUseDecisionFor(ports, localId, agentDeviceId),
     view: () => buildProviderUseView(ports),
   };
 }
@@ -215,6 +221,27 @@ describe('opening this computer to the ones that use a provider through it', () 
     await studio.told(providerUseColumnKey(LAPTOP));
     expect(studio.local.accessSets.at(-1)).toEqual({ localId: 'anthropic', enabled: true });
   });
+
+  it('keeps auto-opened remote use open while a share or group depends on it, then closes once clear', async () => {
+    const { studio, laptop } = await pair();
+    await laptop.set({ deviceId: LAPTOP, choice: { mode: 'via', via: STUDIO } });
+    await studio.told(providerUseColumnKey(LAPTOP));
+    expect(studio.local.access.get('anthropic')).toBe(true);
+
+    studio.local.depended.add('anthropic');
+    await laptop.set({ deviceId: LAPTOP, choice: { mode: 'off' } });
+    await studio.told(providerUseColumnKey(LAPTOP));
+    expect(studio.local.access.get('anthropic')).toBe(true);
+    expect(studio.local.accessSets).toEqual([{ localId: 'anthropic', enabled: true }]);
+
+    studio.local.depended.delete('anthropic');
+    await studio.changed(studio.local.providers);
+    expect(studio.local.access.get('anthropic')).toBe(false);
+    expect(studio.local.accessSets).toEqual([
+      { localId: 'anthropic', enabled: true },
+      { localId: 'anthropic', enabled: false },
+    ]);
+  });
 });
 
 describe('changing the table by hand', () => {
@@ -281,5 +308,101 @@ describe('what this computer offers to another one', () => {
     expect(studio.listing('phone-3')).toBe(true);
     expect(studio.listing(LAPTOP, 'something-else')).toBe(true);
     expect(providerListingAllowed({ ...studio.ports, use: { running: () => false } }, LAPTOP, 'anthropic')).toBe(true);
+  });
+
+  it('tracks an unlogged builtin already in the account list and applies explicit table choices', async () => {
+    const server = chatServer();
+    const studio = computer(server, STUDIO);
+    studio.start();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+
+    const laptop = computer(server, LAPTOP);
+    laptop.local.providers = [
+      { localId: 'anthropic', kind: 'builtin', name: 'Anthropic', family: 'anthropic', presence: 'known', use: { mode: 'direct' }, status: 'needs-login' },
+    ];
+    laptop.start();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+
+    const view = laptop.view();
+    const entry = view.entries.find((item) => item.key === ANTHROPIC);
+    expect(entry?.localProviderId).toBe('anthropic');
+    expect(entry?.cells[LAPTOP]?.mode).toBe('via');
+    expect(entry?.cells[LAPTOP]?.via).toEqual([STUDIO]);
+    expect(laptop.decision('anthropic')).toEqual({ mode: 'via', via: STUDIO });
+
+    await studio.told(providerUseColumnKey(LAPTOP), 'providers.use.v1');
+    await expect(studio.set({ deviceId: LAPTOP, choice: { mode: 'off' } })).resolves.toEqual({ status: 'saved' });
+    await laptop.told(providerUseColumnKey(LAPTOP));
+    expect(laptop.local.applied).toEqual([{ localId: 'anthropic', choice: { mode: 'off' } }]);
+    expect(laptop.decision('anthropic')).toEqual({ mode: 'off' });
+  });
+});
+
+describe('smart routing follows the provider use table', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(START);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const modelProvider = (id: string, connected: boolean, remoteInvocationEnabled = false): ProviderView => ({
+    id,
+    name: id,
+    source: id === 'anthropic' ? 'builtin' : 'custom',
+    connected,
+    agents: ['claude-code'],
+    auth: { method: id === 'anthropic' ? 'oauth' : 'apiKey', authenticated: connected },
+    models: {
+      'claude-code': [{ id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', defaultEnabled: true }],
+    },
+    routing: {
+      'claude-code': { enabled: true, upstream: 'https://example.invalid' },
+    },
+    ...(remoteInvocationEnabled ? { remoteInvocationEnabled: true } : {}),
+  } as unknown as ProviderView);
+
+  it('routes a local candidate through another computer when the table says via, and skips with notUsedHere when off', async () => {
+    const config: ModelGroupsConfig = {
+      routes: [{
+        id: 'route-1',
+        name: 'Smart',
+        strategy: 'order',
+        candidates: [
+          { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6' },
+          { agentKind: 'cc', providerId: 'my-relay', model: 'claude-sonnet-4-6' },
+        ],
+      }],
+    };
+    let decision: { mode: 'direct' } | { mode: 'via'; via: string } | { mode: 'off' } | null = { mode: 'via', via: STUDIO };
+    const resolver = createModelGroupResolver({
+      config: () => config,
+      views: async () => [modelProvider('anthropic', false), modelProvider('my-relay', true)],
+      agents: () => ['claude-code'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      locations: async () => ({ locations: [{ agentDeviceId: STUDIO }] }),
+      remoteViews: async () => ({ views: [modelProvider('anthropic', true, true)], stale: false }),
+      providerUseFor: (providerId) => (providerId === 'anthropic' ? decision : null),
+      scope: () => 's1',
+      now: () => START,
+    });
+
+    const viaResult = await resolver.resolve({ selection: { type: 'route', id: 'route-1' }, dryRun: true });
+    expect(viaResult.outcome).toBe('routed');
+    if (viaResult.outcome === 'routed') {
+      expect(viaResult.route).toMatchObject({ providerId: 'anthropic', agentDeviceId: STUDIO });
+    }
+    expect(config.routes[0]!.candidates[0]!.agentDeviceId).toBeUndefined();
+
+    decision = { mode: 'off' };
+    const offResult = await resolver.resolve({ selection: { type: 'route', id: 'route-1' }, dryRun: true });
+    expect(offResult.outcome).toBe('routed');
+    if (offResult.outcome === 'routed') {
+      expect(offResult.route).toMatchObject({ providerId: 'my-relay' });
+      expect(offResult.route.agentDeviceId).toBeUndefined();
+      expect(offResult.trace[0]).toMatchObject({ providerId: 'anthropic', state: 'skipped', why: 'notUsedHere' });
+    }
   });
 });

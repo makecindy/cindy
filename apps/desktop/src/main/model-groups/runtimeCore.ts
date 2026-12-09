@@ -100,6 +100,7 @@ export interface ModelGroupRuntimePorts {
     captureSourceStatus?: (views: readonly ModelGroupPluginSourceView[]) => void,
     options?: { background?: boolean },
   ): Promise<readonly PluginEngineView[]>;
+  providerUseFor?: ModelGroupResolverDeps['providerUseFor'];
   pricing?(): Promise<{ gateway: ModelPricingCatalog | null; reference: ModelPricingCatalog | null }>;
   listSshCodexProviders?(hostId: string): Promise<ProviderView[]>;
   readSession(sessionId: string): Promise<ModelGroupSwitchOfferSessionRow | null>;
@@ -494,6 +495,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     locations: ports.locations ? () => ports.locations!() : undefined,
     remoteViews: ports.remoteViews ? (agentDeviceId) => ports.remoteViews!(agentDeviceId) : undefined,
     remotePluginEngines: ports.remotePluginEngines ? (agentDeviceId) => ports.remotePluginEngines!(agentDeviceId) : undefined,
+    providerUseFor: ports.providerUseFor ? (providerId, agentDeviceId) => ports.providerUseFor!(providerId, agentDeviceId) : undefined,
     scope: () => ports.scope(),
     now,
     pricing: ports.pricing ? () => ports.pricing!() : undefined,

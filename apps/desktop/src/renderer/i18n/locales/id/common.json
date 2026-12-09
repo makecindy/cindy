@@ -6019,6 +6019,7 @@
       "use": {
         "title": "Dipakai di komputer Anda",
         "summaryDirect": "{{count}} langsung",
+        "summaryDirectOne": "Langsung di {{device}}",
         "summaryVia": "{{count}} lewat {{device}}",
         "summaryOff": "{{count}} tidak dipakai",
         "unknownComputer": "Komputer yang dihapus",
@@ -6038,7 +6039,10 @@
           "unreachable": "Tidak bisa terhubung",
           "servingClosed": "Belum dibuka",
           "offline": "Offline",
-          "viaUnavailable": "Komputer itu tidak bisa menyediakannya sekarang"
+          "viaUnavailable": "Komputer itu tidak bisa menyediakannya sekarang",
+          "needsUpdate": "Perlu pembaruan",
+          "viaOffline": "{{device}} offline",
+          "viaNotOpen": "{{device}} tidak dibuka"
         },
         "cannotDirect": {
           "api": "Komputer ini tidak punya pengaturan dan kuncinya. Salin dengan Asisten Migrasi.",
@@ -19801,6 +19805,11 @@
         "badgeDefault": "Bawaan",
         "badgeAuto": "Otomatis",
         "badgeFollow": "Mengikuti"
+      },
+      "providerUse": {
+        "offline": "{{device}} offline",
+        "notOpen": "{{device}} tidak dibuka",
+        "unavailable": "{{device}} tidak tersedia"
       }
     },
     "permissionSelector": {
@@ -30608,6 +30617,7 @@
       "standby": "Tidak dipilih kali ini",
       "standbyQuota": "Sisa kuota {{left}}%, baru di-reset {{reset}}, jadi disimpan dulu",
       "off": "Nonaktif di mode ini",
+      "notUsedHere": "Tidak digunakan di komputer ini",
       "unavailable": "Belum tersambung, atau model ini tidak bisa dipilih saat ini",
       "limited": "Kuota habis",
       "limitedUntil": "Kuota habis, pulih {{reset}}",

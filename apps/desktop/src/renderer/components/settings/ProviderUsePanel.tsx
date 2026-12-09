@@ -11,6 +11,7 @@ import type {
   ProviderUseViewDevice,
   ProviderUseViewEntry,
 } from '../../../shared/providerUseView';
+import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { Select, type SelectOption } from '@/components/ui/select';
@@ -32,6 +33,12 @@ type Translate = ReturnType<typeof useTranslation>['t'];
 
 interface ShownDevice extends ProviderUseViewDevice {
   online: boolean;
+  needsUpdate?: true;
+}
+
+function isMobilePlatform(platform: string | null | undefined): boolean {
+  const value = (platform ?? '').trim().toLowerCase();
+  return value === 'ios' || value === 'android';
 }
 
 export function useShownProviderUseDevices(view: ProviderUseView | null): ShownDevice[] {
@@ -40,11 +47,28 @@ export function useShownProviderUseDevices(view: ProviderUseView | null): ShownD
   return useMemo(() => {
     if (!view) return [];
     const known = new Map((list ?? []).map((device) => [device.deviceId, device]));
-    return view.devices.flatMap((device) => {
+    const seenIds = new Set<string>();
+    const registered: ShownDevice[] = view.devices.flatMap((device) => {
       const seen = known.get(device.deviceId);
       if (!device.self && authoritative && list && !seen) return [];
+      seenIds.add(device.deviceId);
       return [{ ...device, online: device.self || seen?.online === true }];
     });
+    const outdated: ShownDevice[] = [];
+    for (const device of list ?? []) {
+      if (device.isSelf || seenIds.has(device.deviceId)) continue;
+      if (isProviderShareAgentDeviceId(device.deviceId) || isMobilePlatform(device.platform)) continue;
+      outdated.push({
+        deviceId: device.deviceId,
+        name: device.name,
+        platform: device.platform ?? 'unknown',
+        self: false,
+        addedAt: Number.MAX_SAFE_INTEGER,
+        online: device.online,
+        needsUpdate: true,
+      });
+    }
+    return [...registered, ...outdated];
   }, [view, list, authoritative]);
 }
 
@@ -53,13 +77,14 @@ function nameOf(devices: readonly ShownDevice[], deviceId: string, t: Translate)
 }
 
 export function providerUseSummary(entry: ProviderUseViewEntry, devices: readonly ShownDevice[], t: Translate): string {
-  let direct = 0;
+  const directDevices: ShownDevice[] = [];
   let off = 0;
   const via = new Map<string, number>();
   for (const device of devices) {
+    if (device.needsUpdate) continue;
     const cell = entry.cells[device.deviceId];
     if (!cell) continue;
-    if (cell.mode === 'direct') direct += 1;
+    if (cell.mode === 'direct') directDevices.push(device);
     else if (cell.mode === 'off') off += 1;
     else {
       const through = cell.via[0];
@@ -68,7 +93,11 @@ export function providerUseSummary(entry: ProviderUseViewEntry, devices: readonl
     }
   }
   const parts: string[] = [];
-  if (direct) parts.push(t('settings.providers.use.summaryDirect', { count: direct }));
+  if (directDevices.length === 1) {
+    parts.push(t('settings.providers.use.summaryDirectOne', { device: directDevices[0]!.name }));
+  } else if (directDevices.length > 1) {
+    parts.push(t('settings.providers.use.summaryDirect', { count: directDevices.length }));
+  }
   for (const [deviceId, count] of via) {
     parts.push(t('settings.providers.use.summaryVia', { count, device: nameOf(devices, deviceId, t) }));
   }
@@ -76,8 +105,25 @@ export function providerUseSummary(entry: ProviderUseViewEntry, devices: readonl
   return parts.join(' · ');
 }
 
-function statusText(cell: ProviderUseViewCell | undefined, device: ShownDevice, t: Translate): string | null {
-  if (!device.online) return t('settings.providers.use.status.offline');
+function baseStatusText(
+  entry: ProviderUseViewEntry,
+  cell: ProviderUseViewCell | undefined,
+  device: ShownDevice,
+  devices: readonly ShownDevice[],
+  t: Translate,
+): string | null {
+  if (device.needsUpdate) return t('settings.providers.use.status.needsUpdate');
+  if (cell?.mode === 'via' && cell.via[0]) {
+    const targetId = cell.via[0];
+    const target = devices.find((other) => other.deviceId === targetId);
+    const targetName = target?.name ?? t('settings.providers.use.unknownComputer');
+    if (target && !target.online) return t('settings.providers.use.status.viaOffline', { device: targetName });
+    if (entry.cells[targetId]?.status === 'serving-closed') {
+      return t('settings.providers.use.status.viaNotOpen', { device: targetName });
+    }
+    if (cell.issue === 'via-unavailable') return t('settings.providers.use.status.viaUnavailable');
+    return null;
+  }
   if (cell?.issue === 'via-unavailable') return t('settings.providers.use.status.viaUnavailable');
   switch (cell?.status) {
     case 'ready': return t('settings.providers.use.status.ready');
@@ -85,9 +131,29 @@ function statusText(cell: ProviderUseViewCell | undefined, device: ShownDevice, 
     case 'needs-key': return t('settings.providers.use.status.needsKey');
     case 'not-installed': return t('settings.providers.use.status.notInstalled');
     case 'unreachable': return t('settings.providers.use.status.unreachable');
-    case 'serving-closed': return t('settings.providers.use.status.servingClosed');
+    case 'serving-closed': {
+      const hasViaDependent = devices.some((other) => !other.needsUpdate
+        && other.deviceId !== device.deviceId
+        && entry.cells[other.deviceId]?.mode === 'via'
+        && entry.cells[other.deviceId]?.via.includes(device.deviceId));
+      return t(hasViaDependent ? 'settings.providers.use.status.servingClosed' : 'settings.providers.use.status.ready');
+    }
     default: return null;
   }
+}
+
+function statusText(
+  entry: ProviderUseViewEntry,
+  cell: ProviderUseViewCell | undefined,
+  device: ShownDevice,
+  devices: readonly ShownDevice[],
+  t: Translate,
+): string | null {
+  const base = baseStatusText(entry, cell, device, devices, t);
+  if (!device.online) {
+    return base ? `${t('settings.providers.use.status.offline')} · ${base}` : t('settings.providers.use.status.offline');
+  }
+  return base;
 }
 
 function cannotDirectReason(entry: ProviderUseViewEntry, devices: readonly ShownDevice[], t: Translate): string {
@@ -153,10 +219,28 @@ function ProviderUseDeviceRow({ entry, device, devices, busy, onChoose }: {
 }) {
   const { t } = useTranslation();
   const cell = entry.cells[device.deviceId];
-  const status = statusText(cell, device, t);
+  const status = statusText(entry, cell, device, devices, t);
+  if (device.needsUpdate) {
+    return (
+      <div
+        data-testid="provider-use-device"
+        data-device-id={device.deviceId}
+        data-needs-update="true"
+        className="flex min-h-10 items-center gap-3 py-1.5"
+      >
+        <div className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-13 text-[var(--text-primary)]">{device.name}</span>
+          {status ? <span className="truncate text-12 text-[var(--text-tertiary)]">{status}</span> : null}
+        </div>
+        <span className="shrink-0 text-12 text-[var(--text-tertiary)]">
+          {t('settings.providers.use.status.needsUpdate')}
+        </span>
+      </div>
+    );
+  }
   const value = choiceValue(cell);
   const viaOptions: SelectOption[] = devices
-    .filter((other) => other.deviceId !== device.deviceId && entry.cells[other.deviceId]?.mode === 'direct')
+    .filter((other) => !other.needsUpdate && other.deviceId !== device.deviceId && entry.cells[other.deviceId]?.mode === 'direct')
     .map((other) => ({
       value: `via:${other.deviceId}`,
       label: t('settings.providers.use.choice.via', { device: other.name }),
@@ -271,12 +355,16 @@ export function ProviderUseViaNote({ provider, entry, view, signIn }: {
   const devices = useShownProviderUseDevices(view);
   const self = view.selfDeviceId ? entry.cells[view.selfDeviceId] : undefined;
   const waiting = useRef(false);
+  const prevConnected = useRef(provider.connected);
   useEffect(() => {
-    if (!waiting.current || !provider.connected || !view.selfDeviceId) return;
+    const justConnected = !prevConnected.current && provider.connected;
+    prevConnected.current = provider.connected;
+    if (!view.selfDeviceId || !provider.connected) return;
+    if (!waiting.current && !(justConnected && self?.mode === 'via')) return;
     waiting.current = false;
     void setProviderUseCell({ entryKey: entry.key, deviceId: view.selfDeviceId, choice: { mode: 'direct' } })
       .catch(() => undefined);
-  }, [provider.connected, entry.key, view.selfDeviceId]);
+  }, [provider.connected, entry.key, view.selfDeviceId, self?.mode]);
   if (!self || self.mode !== 'via' || !self.via[0]) return null;
   const device = nameOf(devices, self.via[0], t);
   const canSignIn = entry.kind === 'builtin' && !provider.connected && signIn;
@@ -332,11 +420,12 @@ export function ProviderUseElsewhereGroup({ view, selectedKey, onOpen }: {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const devices = useShownProviderUseDevices(view);
-  const shownIds = new Set(devices.map((device) => device.deviceId));
+  const shownIds = new Set(devices.filter((device) => !device.needsUpdate).map((device) => device.deviceId));
   const self = view.selfDeviceId;
   const elsewhere = view.entries.filter((entry) => !entry.localProviderId
     && (!self || entry.cells[self]?.mode !== 'via')
-    && Object.entries(entry.cells).some(([deviceId, cell]) => shownIds.has(deviceId) && cell.mode !== 'off'));
+    && Object.entries(entry.cells).some(([deviceId, cell]) => shownIds.has(deviceId)
+      && (cell.mode !== 'off' || cell.status !== undefined)));
   const holdsSelection = selectedKey !== null && elsewhere.some((entry) => entry.key === selectedKey);
   useEffect(() => {
     if (holdsSelection) setOpen(true);

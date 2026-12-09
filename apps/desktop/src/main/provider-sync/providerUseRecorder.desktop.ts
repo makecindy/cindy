@@ -2,6 +2,8 @@ import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionStable } 
 import { createDesktopAccountPreferences } from '../account-preferences/accountPreferences.desktop.js';
 import { getDeviceId } from '../authManager.js';
 import { getLocalDeviceDisplayName } from '../device-link/index.js';
+import { delegatedProviderShareLeases } from '../device-link/providerShareDelegatedAccess.js';
+import { getProviderShareHostCompleteSnapshot, onProviderShareHostChanged } from '../device-link/providerShareHost.js';
 import { accountProviderReadinessBarrier } from '../maker-host/account-provider-readiness-barrier.js';
 import { getActiveCustomProviderConfigs, onActiveCatalogChanged } from '../maker-host/active-catalog.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
@@ -16,6 +18,7 @@ import {
 } from '../maker-host/remote-provider-access-store.js';
 import { listPluginEngineViews, onPluginEnginesChanged } from '../maker-ipc/pluginEnginesIpc.js';
 import { ownerScopedPath } from '../ownerContext.js';
+import { listProviderGroups, onProviderGroupChanged, readProviderGroup } from '../provider-group/store.js';
 import type {
   ProviderUseSetCellInput,
   ProviderUseSetCellResult,
@@ -25,7 +28,7 @@ import { onLocalProvidersChanged } from './localProviderChanges.js';
 import { createLocalProviderReader } from './localProviderFacts.js';
 import { applyProviderUseLocally } from './localProviderUseApply.js';
 import { createLocalProvidersLoaded } from './localProvidersLoaded.js';
-import { setProviderListingGate } from './providerListingGate.js';
+import { setProviderListingGate, setProviderUseDecisionGate } from './providerListingGate.js';
 import {
   desktopProviderSync,
   desktopProviderSyncAccount,
@@ -40,7 +43,13 @@ import {
 import { createProviderSyncSwitch, providerSyncForcedByEnv } from './providerSyncSwitchCore.js';
 import { createProviderUse } from './providerUseCore.js';
 import { createProviderUseRecorder } from './providerUseRecorderCore.js';
-import { buildProviderUseView, providerListingAllowed, setProviderUseCell } from './providerUseViewCore.js';
+import {
+  buildProviderUseView,
+  providerListingAllowed,
+  providerUseDecisionFor,
+  setProviderUseCell,
+  type ProviderUseRoutingDecision,
+} from './providerUseViewCore.js';
 
 const log = desktopMakerLogger.child('provider-use');
 const VIEW_CHANGE_DELAY_MS = 150;
@@ -106,6 +115,18 @@ const desktopProviderUseRecorder = createProviderUseRecorder({
   },
   remoteAccess: {
     allowed: (fact) => isRemoteProviderInvocationAllowed(fact.localId),
+    depended(fact) {
+      if (readProviderGroup(fact.localId) !== null) return true;
+      for (const group of Object.values(listProviderGroups())) {
+        if ((group.localAccountIds ?? []).includes(fact.localId)) return true;
+        if (group.members.some((member) => member.kind === 'local' && member.providerId === fact.localId)) return true;
+      }
+      const shares = getProviderShareHostCompleteSnapshot();
+      if (shares === null) return true;
+      const self = getDeviceId();
+      if (shares.some((share) => share.providerId === fact.localId && (!self || share.hostDeviceId === self))) return true;
+      return delegatedProviderShareLeases().some((item) => item.lease.access.providerId === fact.localId);
+    },
     async set(fact, enabled) {
       await setRemoteProviderInvocationEnabled(fact.localId, enabled);
       log.info('remote access followed the table', { kind: fact.kind, enabled });
@@ -127,6 +148,8 @@ const desktopProviderUse = createProviderUse({
       onProviderDisableChange(changed),
       onRemoteProviderAccessChanged(changed),
       onPluginEnginesChanged(changed),
+      onProviderGroupChanged(changed),
+      onProviderShareHostChanged(changed),
       onAppSessionStable(() => desktopProviderUseResumed(false)),
     ];
     return () => { for (const off of offs) off(); };
@@ -143,6 +166,7 @@ const viewPorts = {
 
 desktopProviderSyncSwitch.subscribe(viewChanged);
 setProviderListingGate((requesterDeviceId, providerId) => desktopProviderListingAllowed(requesterDeviceId, providerId));
+setProviderUseDecisionGate((providerId, agentDeviceId) => desktopProviderUseFor(providerId, agentDeviceId));
 desktopProviderSync.subscribe(viewChanged);
 desktopProviderUse.onRunningChange(viewChanged);
 
@@ -179,4 +203,11 @@ export function onDesktopProviderUseViewChanged(listener: () => void): () => voi
 
 export function desktopProviderListingAllowed(requesterDeviceId: string, providerId: string): boolean {
   return providerListingAllowed(viewPorts, requesterDeviceId, providerId);
+}
+
+export function desktopProviderUseFor(
+  providerId: string,
+  agentDeviceId?: string | null,
+): ProviderUseRoutingDecision | null {
+  return providerUseDecisionFor(viewPorts, providerId, agentDeviceId);
 }

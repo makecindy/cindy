@@ -5971,6 +5971,7 @@
       "use": {
         "title": "사용하는 컴퓨터",
         "summaryDirect": "{{count}}대 직접 사용",
+        "summaryDirectOne": "{{device}}에서 직접 사용",
         "summaryVia": "{{count}}대 {{device}} 경유",
         "summaryOff": "{{count}}대 사용 안 함",
         "unknownComputer": "제거된 컴퓨터",
@@ -5990,7 +5991,10 @@
           "unreachable": "연결할 수 없음",
           "servingClosed": "열려 있지 않음",
           "offline": "오프라인",
-          "viaUnavailable": "그 컴퓨터는 지금 사용할 수 없음"
+          "viaUnavailable": "그 컴퓨터는 지금 사용할 수 없음",
+          "needsUpdate": "업데이트 필요",
+          "viaOffline": "{{device}} 오프라인",
+          "viaNotOpen": "{{device}} 원격 사용 닫힘"
         },
         "cannotDirect": {
           "api": "이 컴퓨터에는 설정과 키가 없습니다. 마이그레이션 도우미로 복사할 수 있습니다",
@@ -19731,6 +19735,11 @@
         "badgeDefault": "기본",
         "badgeAuto": "자동",
         "badgeFollow": "따름"
+      },
+      "providerUse": {
+        "offline": "{{device}} 오프라인",
+        "notOpen": "{{device}} 원격 사용 닫힘",
+        "unavailable": "{{device}} 현재 사용 불가"
       }
     },
     "permissionSelector": {
@@ -30486,6 +30495,7 @@
       "standby": "이번에는 선택되지 않음",
       "standbyQuota": "할당량이 {{left}}% 남았고 {{reset}}에야 초기화되어 남겨 둠",
       "off": "이 라우트에서 꺼짐",
+      "notUsedHere": "이 컴퓨터에서 사용 안 함",
       "unavailable": "연결되지 않았거나 지금 이 모델을 선택할 수 없음",
       "limited": "할당량을 다 씀",
       "limitedUntil": "할당량을 다 씀, {{reset}}에 회복",

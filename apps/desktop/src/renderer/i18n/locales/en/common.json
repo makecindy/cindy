@@ -6033,6 +6033,7 @@
       "use": {
         "title": "Used on your computers",
         "summaryDirect": "{{count}} direct",
+        "summaryDirectOne": "Direct on {{device}}",
         "summaryVia": "{{count}} through {{device}}",
         "summaryOff": "{{count}} off",
         "unknownComputer": "Removed computer",
@@ -6052,7 +6053,10 @@
           "unreachable": "Can’t connect",
           "servingClosed": "Not open",
           "offline": "Offline",
-          "viaUnavailable": "That computer can’t serve it now"
+          "viaUnavailable": "That computer can’t serve it now",
+          "needsUpdate": "Update required",
+          "viaOffline": "{{device}} offline",
+          "viaNotOpen": "{{device}} not open"
         },
         "cannotDirect": {
           "api": "This computer doesn’t have its settings and key. Copy them over with the Migration Assistant.",
@@ -19856,6 +19860,11 @@
         "badgeDefault": "Default",
         "badgeAuto": "Auto",
         "badgeFollow": "Following"
+      },
+      "providerUse": {
+        "offline": "{{device}} offline",
+        "notOpen": "{{device}} not open",
+        "unavailable": "{{device}} unavailable"
       }
     },
     "permissionSelector": {
@@ -30697,6 +30706,7 @@
       "standby": "Not picked this time",
       "standbyQuota": "{{left}}% of its quota is left and does not reset until {{reset}}, so it is kept for later",
       "off": "Off in this route",
+      "notUsedHere": "Not used on this computer",
       "unavailable": "Not connected, or this model cannot be selected now",
       "limited": "Out of quota",
       "limitedUntil": "Out of quota until {{reset}}",

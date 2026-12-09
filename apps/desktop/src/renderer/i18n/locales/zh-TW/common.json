@@ -5971,6 +5971,7 @@
       "use": {
         "title": "在哪些電腦上用",
         "summaryDirect": "{{count}} 台直接用",
+        "summaryDirectOne": "{{device}} 直接用",
         "summaryVia": "{{count}} 台經 {{device}} 用",
         "summaryOff": "{{count}} 台不用",
         "unknownComputer": "已移除的電腦",
@@ -5990,7 +5991,10 @@
           "unreachable": "連不上",
           "servingClosed": "沒開放",
           "offline": "離線",
-          "viaUnavailable": "那台現在用不了"
+          "viaUnavailable": "那台現在用不了",
+          "needsUpdate": "需要更新",
+          "viaOffline": "{{device}} 離線",
+          "viaNotOpen": "{{device}} 已不開放"
         },
         "cannotDirect": {
           "api": "這台沒有它的設定和金鑰，可以用遷移助理複製過來",
@@ -19731,6 +19735,11 @@
         "badgeDefault": "預設",
         "badgeAuto": "自動",
         "badgeFollow": "跟隨"
+      },
+      "providerUse": {
+        "offline": "{{device}} 離線",
+        "notOpen": "{{device}} 未開放",
+        "unavailable": "{{device}} 目前無法使用"
       }
     },
     "permissionSelector": {
@@ -30485,6 +30494,7 @@
       "standby": "這次沒輪到",
       "standbyQuota": "還剩 {{left}}% 配額，{{reset}} 才重設，先留著",
       "off": "已在這個路由裡停用",
+      "notUsedHere": "這台電腦不用",
       "unavailable": "沒有連線，或這個模型現在不可選",
       "limited": "配額用完了",
       "limitedUntil": "配額用完了，{{reset}} 恢復",

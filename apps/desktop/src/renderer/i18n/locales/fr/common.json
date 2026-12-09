@@ -6110,6 +6110,7 @@
       "use": {
         "title": "Utilisé sur vos ordinateurs",
         "summaryDirect": "{{count}} en direct",
+        "summaryDirectOne": "Direct sur {{device}}",
         "summaryVia": "{{count}} via {{device}}",
         "summaryOff": "{{count}} désactivé(s)",
         "unknownComputer": "Ordinateur retiré",
@@ -6129,7 +6130,10 @@
           "unreachable": "Connexion impossible",
           "servingClosed": "Non ouvert",
           "offline": "Hors ligne",
-          "viaUnavailable": "Cet ordinateur ne peut pas le fournir pour l’instant"
+          "viaUnavailable": "Cet ordinateur ne peut pas le fournir pour l’instant",
+          "needsUpdate": "Mise à jour requise",
+          "viaOffline": "{{device}} hors ligne",
+          "viaNotOpen": "{{device}} non ouvert"
         },
         "cannotDirect": {
           "api": "Cet ordinateur n’a pas sa configuration ni sa clé. Copiez-les avec l’Assistant de migration.",
@@ -20068,6 +20072,11 @@
         "badgeDefault": "Défaut",
         "badgeAuto": "Auto",
         "badgeFollow": "Suivi"
+      },
+      "providerUse": {
+        "offline": "{{device}} hors ligne",
+        "notOpen": "{{device}} non ouvert",
+        "unavailable": "{{device}} indisponible"
       }
     },
     "permissionSelector": {
@@ -31090,6 +31099,7 @@
       "standby": "Ce n'est pas son tour",
       "standbyQuota": "Il lui reste {{left}} % de quota, réinitialisé seulement le {{reset}} : elle est gardée pour plus tard",
       "off": "Désactivée dans cette route",
+      "notUsedHere": "Non utilisé sur cet ordinateur",
       "unavailable": "Non connectée, ou ce modèle ne peut pas être choisi pour l'instant",
       "limited": "Quota épuisé",
       "limitedUntil": "Quota épuisé jusqu'au {{reset}}",

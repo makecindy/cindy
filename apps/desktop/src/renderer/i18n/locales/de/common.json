@@ -6033,6 +6033,7 @@
       "use": {
         "title": "Auf deinen Computern",
         "summaryDirect": "{{count}} direkt",
+        "summaryDirectOne": "Direkt auf {{device}}",
         "summaryVia": "{{count}} über {{device}}",
         "summaryOff": "{{count}} aus",
         "unknownComputer": "Entfernter Computer",
@@ -6052,7 +6053,10 @@
           "unreachable": "Keine Verbindung",
           "servingClosed": "Nicht freigegeben",
           "offline": "Offline",
-          "viaUnavailable": "Dieser Computer kann ihn gerade nicht bereitstellen"
+          "viaUnavailable": "Dieser Computer kann ihn gerade nicht bereitstellen",
+          "needsUpdate": "Update erforderlich",
+          "viaOffline": "{{device}} offline",
+          "viaNotOpen": "{{device}} nicht freigegeben"
         },
         "cannotDirect": {
           "api": "Auf diesem Computer fehlen Einstellungen und Schlüssel. Übertrage sie mit dem Migrationsassistenten.",
@@ -19858,6 +19862,11 @@
         "badgeDefault": "Standard",
         "badgeAuto": "Auto",
         "badgeFollow": "Folgt"
+      },
+      "providerUse": {
+        "offline": "{{device}} offline",
+        "notOpen": "{{device}} nicht freigegeben",
+        "unavailable": "{{device}} nicht verfügbar"
       }
     },
     "permissionSelector": {
@@ -30699,6 +30708,7 @@
       "standby": "Diesmal nicht an der Reihe",
       "standbyQuota": "Noch {{left}} % Kontingent, Zurücksetzung erst am {{reset}} – wird aufgespart",
       "off": "In dieser Route deaktiviert",
+      "notUsedHere": "Auf diesem Computer nicht verwendet",
       "unavailable": "Nicht verbunden, oder dieses Modell ist gerade nicht wählbar",
       "limited": "Kontingent aufgebraucht",
       "limitedUntil": "Kontingent aufgebraucht bis {{reset}}",

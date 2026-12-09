@@ -13,6 +13,9 @@ import type {
   ProviderUseViewCell,
   ProviderUseViewEntry,
 } from '../../shared/providerUseView.js';
+import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { providerIdDigest } from './localProviderFacts.js';
 import type { ProviderSync, ProviderSyncSnapshot } from './providerSyncCore.js';
 import type { ProviderSyncSwitch } from './providerSyncSwitchCore.js';
 import type { ProviderUse } from './providerUseCore.js';
@@ -169,4 +172,78 @@ export function providerListingAllowed(
   const effective = effectiveProviderUse(factsOf(snapshot), key, requesterDeviceId);
   if (effective.source !== 'cell') return true;
   return effective.mode === 'via' && effective.via.includes(self);
+}
+
+export type ProviderUseRoutingDecision =
+  | { mode: 'direct' }
+  | { mode: 'via'; via: string }
+  | { mode: 'off' };
+
+function lookupEntryKeyForProvider(
+  snapshot: ProviderSyncSnapshot,
+  local: ReadonlyMap<string, { localId: string }>,
+  providerId: string,
+  agentDeviceId?: string | null,
+): string | null {
+  const live = (key: string) => {
+    const entry = own(snapshot.index.entries, key);
+    return entry && !entry.deleted ? key : null;
+  };
+  if (!agentDeviceId) {
+    for (const [entryKey, item] of local) {
+      if (item.localId === providerId) return live(entryKey);
+    }
+  }
+  const pluginKey = pluginEngineKeyFromProviderId(providerId);
+  if (pluginKey) {
+    const split = pluginKey.indexOf(':');
+    if (split > 0) {
+      const ghostId = pluginKey.slice(0, split);
+      const harnessId = pluginKey.slice(split + 1);
+      const key = `plugin:${providerIdDigest('plugin', ghostId)}:${providerIdDigest('engine', harnessId)}`;
+      const found = live(key);
+      if (found) return found;
+    }
+  }
+  const digest = providerIdDigest('provider', providerId);
+  if (agentDeviceId) {
+    const candidates = [
+      `${digest}~${agentDeviceId}`,
+      `${digest}@${agentDeviceId}`,
+      `sub:${agentDeviceId}:${digest}`,
+      digest,
+    ];
+    for (const candidate of candidates) {
+      const found = live(candidate);
+      if (found) return found;
+    }
+  } else {
+    const found = live(digest);
+    if (found) return found;
+  }
+  if (agentDeviceId) {
+    for (const [entryKey, item] of local) {
+      if (item.localId === providerId) return live(entryKey);
+    }
+  }
+  return null;
+}
+
+export function providerUseDecisionFor(
+  ports: Pick<ProviderUseViewPorts, 'sync' | 'recorder' | 'use' | 'deviceId'>,
+  providerId: string,
+  agentDeviceId?: string | null,
+): ProviderUseRoutingDecision | null {
+  if (!ports.use.running()) return null;
+  if (agentDeviceId && isProviderShareAgentDeviceId(agentDeviceId)) return null;
+  const self = ports.deviceId();
+  if (!self) return null;
+  const snapshot = ports.sync.snapshot();
+  if (snapshot.phase !== 'ready' || snapshot.unsupported) return null;
+  const entryKey = lookupEntryKeyForProvider(snapshot, ports.recorder.local(), providerId, agentDeviceId);
+  if (!entryKey) return null;
+  const effective = effectiveProviderUse(factsOf(snapshot), entryKey, self);
+  if (effective.mode === 'direct') return { mode: 'direct' };
+  if (effective.mode === 'via' && effective.via[0]) return { mode: 'via', via: effective.via[0] };
+  return { mode: 'off' };
 }

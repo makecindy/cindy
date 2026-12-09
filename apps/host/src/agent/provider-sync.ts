@@ -22,7 +22,11 @@ import {
 import { createProviderSyncSwitch, providerSyncForcedByEnv } from '../../../desktop/src/main/provider-sync/providerSyncSwitchCore.js';
 import { createProviderUse } from '../../../desktop/src/main/provider-sync/providerUseCore.js';
 import { createProviderUseRecorder } from '../../../desktop/src/main/provider-sync/providerUseRecorderCore.js';
-import { providerListingAllowed } from '../../../desktop/src/main/provider-sync/providerUseViewCore.js';
+import {
+  providerListingAllowed,
+  providerUseDecisionFor,
+  type ProviderUseRoutingDecision,
+} from '../../../desktop/src/main/provider-sync/providerUseViewCore.js';
 import type { ProviderUseChoice } from '@cindy/model-providers/provider-use';
 
 type ChatRequest = (
@@ -107,11 +111,14 @@ export interface HostProviderUse {
   resumed(missed: boolean): void;
   notifyPreferenceChanged(key: string): void;
   listingAllowed(requesterDeviceId: string, providerId: string): boolean;
+  decisionFor(providerId: string, agentDeviceId?: string | null): ProviderUseRoutingDecision | null;
+  refreshBeforeTask(): Promise<void>;
 }
 
 export interface HostProviderUseLocal {
   apply(fact: LocalProviderFact, choice: ProviderUseChoice): Promise<void>;
   remoteAllowed(fact: LocalProviderFact): boolean;
+  remoteDepended?(fact: LocalProviderFact): boolean;
   setRemoteAllowed(fact: LocalProviderFact, enabled: boolean): Promise<void>;
 }
 
@@ -166,6 +173,7 @@ export function createHostProviderUse(ports: {
       applyLocal: (fact: LocalProviderFact, choice: ProviderUseChoice) => local.apply(fact, choice),
       remoteAccess: {
         allowed: (fact: LocalProviderFact) => local.remoteAllowed(fact),
+        ...(local.remoteDepended ? { depended: (fact: LocalProviderFact) => local.remoteDepended!(fact) } : {}),
         set: (fact: LocalProviderFact, enabled: boolean) => local.setRemoteAllowed(fact, enabled),
       },
     } : {}),
@@ -187,6 +195,22 @@ export function createHostProviderUse(ports: {
       requesterDeviceId,
       providerId,
     ),
+    decisionFor: (providerId, agentDeviceId) => providerUseDecisionFor(
+      { sync: ports.sync, recorder, use, deviceId },
+      providerId,
+      agentDeviceId,
+    ),
+    async refreshBeforeTask() {
+      if (!use.running()) return;
+      try {
+        await Promise.race([
+          ports.sync.sync(),
+          new Promise<void>((resolve) => setTimeout(resolve, 2_000).unref?.()),
+        ]);
+      } catch {
+        ports.log.warn('provider use could not refresh before task');
+      }
+    },
     resumed(missed) {
       try {
         use.resumed(missed);
