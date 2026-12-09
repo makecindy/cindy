@@ -329,7 +329,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const imeDeferredTextKeys = new Map<string, string>();
   const imeCommittedTextByKey = new Map<string, JSONContent | null>();
   let imeSettleTimer: ReturnType<typeof setTimeout> | null = null;
-  let reconcileLocalAfterIme: ((keys: ReadonlyMap<string, string>) => void) | undefined;
+  let imePreexistingEdit: string | undefined;
+  let reconcileLocalAfterIme: ((keys: ReadonlyMap<string, string>, preserve?: string) => void) | undefined;
   let deferredIncomingEvents: Array<{
     event: ComposerDraftChangedEvent;
     remoteDeviceId?: string;
@@ -1135,7 +1136,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }
 
   async function reconcileLocalList(ownerId: string, prefix: string, generation: number, recovering: boolean,
-    resumed?: { listed: ComposerDraftListResult; imeKeys: ReadonlyMap<string, string> },
+    resumed?: { listed: ComposerDraftListResult; imeKeys: ReadonlyMap<string, string>; preserve?: string },
   ): Promise<void> {
     if (!isOwnerGenerationCurrent(ownerId, generation)) return;
     const ticket = ++listTicket;
@@ -1145,9 +1146,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const listed = resumed?.listed ?? await window.electronAPI!.composerDraft!.list();
       if (ticket !== listTicket || window.document !== documentAtRequest || !isOwnerGenerationCurrent(ownerId, generation)) return;
       if (imeComposing || imeSettleTimer !== null) {
-        reconcileLocalAfterIme = (imeKeys) => {
+        reconcileLocalAfterIme = (imeKeys, preserve) => {
           if (ticket === listTicket && window.document === documentAtRequest) {
-            void reconcileLocalList(ownerId, prefix, generation, recovering, { listed, imeKeys });
+            void reconcileLocalList(ownerId, prefix, generation, recovering, { listed, imeKeys, preserve });
           }
         };
         return;
@@ -1157,6 +1158,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       for (const draft of listed.drafts) {
         const localKey = fromHostDraftSessionKey(draft.sessionKey);
         const key = prefix + localKey;
+        if (key === resumed?.preserve) continue;
         const replay = pendingLocalTextReplayByKey.get(key);
         const replaySnapshot = replay?.snapshot ?? readPersistedLocalComposerDraftReplay(key);
         const revKey = hostRevisionKey(key);
@@ -1208,6 +1210,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       for (const [sessionKey, clearedAt] of Object.entries(listed.clearedBySessionKey ?? {})) {
         const localKey = fromHostDraftSessionKey(sessionKey);
         const key = prefix + localKey;
+        if (key === resumed?.preserve) continue;
         const replay = pendingLocalTextReplayByKey.get(key)?.snapshot ?? readPersistedLocalComposerDraftReplay(key);
         if (!live.has(sessionKey) && localListTarget(localKey, replay?.clearedAt === clearedAt && listed.revision >= replay.revision)) {
           reconcileTombstone(localKey, listed.revision, clearedAt, recovering);
@@ -1417,29 +1420,43 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
   }
 
+  function captureRemoteDebounce(localKey: string, text: JSONContent | null): (() => boolean) | undefined {
+    const route = editRoutes.get(scopedKey(localKey));
+    if (route?.target.kind !== 'remote') return;
+    const { target } = route, generation = ownerGeneration;
+    const matches = () => route === textRoute(localKey) && (target.sessionKey !== localKey ||
+      !adapter.resolveRemoteSessionDeviceId || adapter.resolveRemoteSessionDeviceId(localKey) === target.deviceId);
+    const committed = imeComposing || imeSettleTimer !== null ? imeCommittedTextByKey.get(scopedKey(localKey)) : text;
+    return committed === undefined || !matches() ? undefined : () => {
+      if (generation !== ownerGeneration || matches()) return false;
+      void pushText(localKey, committed, { route, capturedRemote: true });
+      return true;
+    };
+  }
+
   async function pushText(
     localKey: string,
     latestTextDoc: JSONContent | null,
-    { allowDuringIme = false, route, replay }: { allowDuringIme?: boolean; route?: TextRoute; replay?: PendingLocalTextReplay } = {},
+    { allowDuringIme = false, route, replay, capturedRemote = false }: { allowDuringIme?: boolean; route?: TextRoute; replay?: PendingLocalTextReplay; capturedRemote?: boolean } = {},
   ): Promise<void> {
     pruneLocalTextReplays();
     const key = scopedKey(localKey);
     const currentRoute = textRoute(localKey);
     route ??= editRoutes.get(key) ?? currentRoute;
     const ownerAtStart = adapter.getActiveOwnerId();
-    if (!route || route !== currentRoute || !ownerAtStart) return;
+    if (!route || (capturedRemote ? route.target.kind !== 'remote' : route !== currentRoute) || !ownerAtStart) return;
     const { target } = route;
     const generation = ownerGeneration;
     const pendingReplay = target.kind === 'local' ? pendingLocalTextReplayByKey.get(key) : undefined;
     if (replay && pendingReplay !== replay) return;
     const flightKey = target.kind === 'local' ? key : hostRevisionKey(key, target.deviceId);
     let textDoc = latestTextDoc;
-    if (!allowDuringIme && (imeComposing || imeSettleTimer !== null)) {
+    if (!capturedRemote && !allowDuringIme && (imeComposing || imeSettleTimer !== null)) {
       imeDeferredTextKeys.set(key, localKey);
       if (reconcileLocalAfterIme || pendingReplay || !imeCommittedTextByKey.has(key)) return;
       textDoc = imeCommittedTextByKey.get(key) ?? null;
       if (isTextSynced(key, textDoc)) return;
-    } else {
+    } else if (!capturedRemote) {
       imeDeferredTextKeys.delete(key);
     }
     const plain = composerDocumentToPlainText(textDoc);
@@ -1499,7 +1516,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           return;
         }
       }
-      if (route !== textRoute(localKey)) return;
+      if (capturedRemote && target.kind === 'remote' ? route.peerEpoch !== remotePeerEpochAtRequest(target.deviceId) : route !== textRoute(localKey)) return;
       const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
       const lastRevision = lastRevisionByKey.get(revKey);
       const baseRevision = pendingReplay ? Math.max(lastRevision ?? 0, pendingReplay.snapshot.revision) : lastRevision;
@@ -1525,7 +1542,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           pendingReplay.blockedByLiveRecord = (lastRevisionByKey.get(revKey) ?? 0) > res.revision;
           retainLocalTextReplay(key, pendingReplay, pendingReplay.snapshot.text, pendingReplay.snapshot.updatedAt);
         }
-        if (route === textRoute(localKey)) {
+        if (!capturedRemote && route === textRoute(localKey)) {
           lastSyncedTextByKey.set(key, plain);
           lastSyncedRichByKey.set(key, richKey);
         }
@@ -1544,7 +1561,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             remaining ? remaining.updatedAt : updatedAt,
           );
         }
-      } else if (res.draft && route === textRoute(localKey)) {
+      } else if (res.draft && !capturedRemote && route === textRoute(localKey)) {
         if (target.kind === 'remote') {
           const latest = dirtyRemoteTextByKey.get(key);
           if (latest && latest.plain === plain && latest.richKey === richKey) {
@@ -1888,7 +1905,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (localKey && adapter.getActiveOwnerId()) {
         const key = scopedKey(localKey);
         adapter.flushEditor(localKey);
-        imeCommittedTextByKey.set(key, adapter.getDraftSnapshot(localKey).text);
+        const { text, hasPendingLocalTextTimer } = adapter.getDraftSnapshot(localKey);
+        imeCommittedTextByKey.set(key, text);
+        imePreexistingEdit = hasPendingLocalTextTimer && localTextEditedAt.has(key) ? key : undefined;
         imeDeferredTextKeys.set(key, localKey);
       }
       return;
@@ -1936,21 +1955,23 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function releaseImeHold({ leaveToPendingTimer }: { leaveToPendingTimer: boolean }): void {
     cancelImeSettle();
+    const preserve = imePreexistingEdit;
+    imePreexistingEdit = undefined;
     if (reconcileLocalAfterIme && !imeComposing) {
       const pending = new Map(imeDeferredTextKeys);
       const edited = [...pending].flatMap(([key, localKey]) => {
         adapter.flushEditor(localKey);
         const { text } = adapter.getDraftSnapshot(localKey);
         const before = imeCommittedTextByKey.get(key) ?? null;
-        return JSON.stringify(text) === JSON.stringify(before) ||
-          (!composerDocumentToPlainText(text) && !composerDocumentToPlainText(before))
+        return key !== preserve && (JSON.stringify(text) === JSON.stringify(before) ||
+          (!composerDocumentToPlainText(text) && !composerDocumentToPlainText(before)))
           ? [] : [{ localKey, text, route: editRoutes.get(key) ?? textRoute(localKey) }];
       });
       imeDeferredTextKeys.clear();
       imeCommittedTextByKey.clear();
       const reconcile = reconcileLocalAfterIme;
       reconcileLocalAfterIme = undefined;
-      reconcile(pending);
+      reconcile(pending, preserve);
       for (const { localKey, text, route } of edited) {
         if (!route || route !== textRoute(localKey)) continue;
         markLocalTextEdit(localKey);
@@ -2135,6 +2156,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     listStatus = 'initializing';
     deferredIncomingEvents = [];
     reconcileLocalAfterIme = undefined;
+    imePreexistingEdit = undefined;
     imeComposing = false;
     imeDeferredTextKeys.clear();
     imeCommittedTextByKey.clear();
@@ -2163,6 +2185,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     onRemoteNewSessionDraftCleared,
     observeRemoteDevicePresence,
     recheckLocalReplayRoutes,
+    captureRemoteDebounce,
     forgetRemoteDevicePresence,
     markRemoteDeviceReconnected,
     resetOwnerState,

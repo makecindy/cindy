@@ -37,12 +37,16 @@ import {
 } from '@/lib/messageAttachmentPayload';
 import {
   flushComposerDraftPersistence,
+  getDraft,
+  markComposerDraftTextEdited,
   mergeIncomingAttachments,
+  recheckLocalComposerDraftReplayRoutes,
   registerDraftFlush,
   resetComposerDraftSyncForTest,
   saveDraft,
   setComposerDraftImeComposing,
   setComposerDraftOwner,
+  setComposerDraftRemoteSessionResolver,
 } from '@/lib/composerDraftStore';
 import { isRemoteMediaUrl, parseRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 
@@ -526,6 +530,75 @@ describe('composerDraftSyncBridge', () => {
       bridge.resetForTest();
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  describe('window persistence before composition or route changes', () => {
+    const key = 'replay-session';
+    const edit = (text: string) => {
+      markComposerDraftTextEdited(key);
+      saveDraft(key, { text: plainTextToComposerDocument(text), attachments: [] }, { silent: true, textEditAlreadyRecorded: true });
+    };
+    const recoverC = async (listed: Awaited<ReturnType<ReturnType<typeof createComposerDraftStore>['list']>>) => {
+      const base = listed.drafts[0]!;
+      const text = plainTextToComposerDocument('C')!, now = Date.now();
+      writePersistedLocalComposerDraftReplay(ownerPrefix, ownerPrefix + key, {
+        v: 1, text, confirmedRevision: base.revision, revision: base.revision - 1, clearedAt: now, updatedAt: now,
+      });
+      localList.mockResolvedValue(listed);
+      localMutate.mockRejectedValueOnce(new Error('write did not commit'));
+      setComposerDraftOwner(ownerId);
+      await vi.waitFor(() => expect(getDraft(key)?.text).toEqual(text));
+    };
+    afterEach(() => {
+      setComposerDraftOwner(null);
+      setComposerDraftRemoteSessionResolver(undefined);
+      resetComposerDraftSyncForTest();
+    });
+    it('writes the explicit clear made before a cancelled composition without restoring C', async () => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-drafts-core-ime-'));
+      try {
+        const makeStore = () => createComposerDraftStore({ resolveOwnerScope: () => ownerId, resolveFilePath: () => path.join(dir, 'drafts.json') });
+        const store = makeStore();
+        const context = { caller: 'local' } as const;
+        for (const text of ['A', 'B']) await store.mutate({ op: 'setText', sessionKey: key, text }, context);
+        const listed = await store.list();
+        const notify = observeHostConnection();
+        await recoverC(listed);
+        const pendingList = Promise.withResolvers<typeof listed>();
+        localList.mockReturnValueOnce(pendingList.promise);
+        localMutate.mockImplementation((mutation) => store.mutate(mutation, context));
+        notify({ status: 'connected', connection: 2, recovery: 1 });
+        edit('');
+        setComposerDraftImeComposing(true, key);
+        edit('pinyin');
+        pendingList.resolve(listed);
+        await pendingList.promise;
+        edit('');
+        setComposerDraftImeComposing(false);
+        await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
+        await localMutate.mock.results[1]?.value;
+        expect((await makeStore().list()).drafts).toEqual([]);
+        expect(localMutate.mock.calls.map(([mutation]) => mutation.text)).toEqual(['C', '']);
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
+    it.each([0, 650])('delivers the remote debounce once when returning to local after %i ms', async (delay) => {
+      const listed = { drafts: [{ sessionKey: key, text: 'B', revision: 3, updatedAt: Date.now(), attachments: [] }], revision: 3 };
+      await recoverC(listed);
+      const setRoute = (device: string | null) => {
+        setComposerDraftRemoteSessionResolver(() => device);
+        recheckLocalComposerDraftReplayRoutes();
+      };
+      remoteInvoke.mockResolvedValue({ applied: true, revision: 4, draft: null });
+      setRoute('mac-mini');
+      edit('D');
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      setRoute(null);
+      await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
+      expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ text: 'D' })]);
+      expect(localMutate.mock.calls.map(([mutation]) => mutation.text)).toEqual(['C', 'C']);
+    });
   });
 
   it('does not defer the new account’s recovery behind the old account’s composition', async () => {
