@@ -21,6 +21,8 @@ import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createWorkerChangePublisher, workerChangeOwner } from '../agent/orcaWorkerIndex.js';
 import { orcaWorkerIndexAssembly as family } from '../assembly/orca-worker-index.js';
+import { createInputQueue } from '../agent/input-queue.mjs';
+import { createHostWriteAdmission } from '../agent/profile-hold.js';
 import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
@@ -34,7 +36,7 @@ const token = 'fixture';
 const instanceId = 'orca-fixture';
 const latch = () => Promise.withResolvers<void>();
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, hold?: ReturnType<typeof createInputQueue>) {
   const t = lifoCleanup(context);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-member-index-'));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
@@ -57,7 +59,9 @@ async function fixture(context: TestContext) {
   db.insert(orcaWorkers).values(['worker', 'second'].map((id, i) =>
     ({ id, teamId: 'team', sessionId: id, ...dates, createdAt: 1 + i }))).run();
   const hub = createEventHub();
-  const admission = { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false };
+  const write = createHostWriteAdmission(() => hold?.profileHoldReason() ?? null, () => false);
+  const admission = { assertWritable: write.assertWritable, profileHoldGeneration: () => hold?.profileHoldGeneration() ?? 0,
+    readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false };
   const assembly = testAssemblyContext({ localDbAdmission: admission });
   const bound = family.bind(assembly);
   let entered = () => {};
@@ -173,6 +177,46 @@ test('negotiated native events deliver one targeted refresh and an untagged gene
   assert.deepEqual(await replay(headers), { type: 'host_event_hidden', seq: 1 });
 });
 
+test('first ready catches up the window that read before the stream and leaves a later mount at one read', async t => {
+  const f = await fixture(t);
+  const open = latch(), ready = latch(), drained = latch();
+  const refresh = createOrcaMemberRefresh(getActiveDataOwnerPushStamp, () => assert.fail('unexpected replay'));
+  const mounts = () => {
+    const signal = new AbortController().signal;
+    const read = f.windowRead();
+    const reads: Promise<unknown>[] = [];
+    const load = () => {
+      refresh.observeListRead(['lead'], signal, leads => {
+        assert.deepEqual(leads, ['lead']);
+        load();
+      });
+      const result = read(single, 'lead').then(rows => (rows as { status: string }[])[0].status);
+      reads.push(result);
+      return result;
+    };
+    return { load, reads };
+  };
+  const early = mounts();
+  const bridge = startHostEventBridge({ baseUrl: f.baseUrl, token, instanceId, owner: getActiveDataOwnerPushStamp,
+    orcaMemberRefresh: refresh, beforeEvents: () => open.promise,
+    onConnectionState: state => { if (state.status === 'connected') ready.resolve(); },
+    broadcast: event => { if ((event as { type: string }).type === 'drain') drained.resolve(); },
+  });
+  try {
+    assert.equal(await early.load(), 'idle');
+    f.db.update(orcaWorkers).set({ status: 'running' }).run();
+    f.change('lead');
+    open.resolve();
+    await ready.promise;
+    const late = mounts();
+    assert.equal(await late.load(), 'running');
+    f.hub.publish({ type: 'drain' });
+    await drained.promise;
+    assert.deepEqual(await Promise.all(early.reads), ['idle', 'running']);
+    assert.deepEqual(await Promise.all(late.reads), ['running']);
+  } finally { open.resolve(); bridge(); }
+});
+
 test('after an invalidation the third member read still joins the blocked second SELECT', async t => {
   const f = await fixture(t);
   const left = f.windowRead(), right = f.windowRead();
@@ -234,14 +278,16 @@ test('overlapping member batches select only missing leads and release failed qu
 });
 
 test('completed Host member reads check the original document and owner immediately before window delivery', async t => {
-  const f = await fixture(t);
+  const queue = createInputQueue({ getMaker: () => null, hub: { publish() {} } });
+  t.after(() => queue.dispose());
+  const f = await fixture(t, queue);
   for (const read of [f.windowRead(), f.windowRead()]) {
     for (const key of [team, single, batch]) {
       for (const transition of ['switch', 'return', 'pending', 'navigate', 'hold']) {
         const ready = latch(), deliver = latch(), controller = new AbortController();
         let owner: ReturnType<typeof getActiveDataOwnerPushStamp> | null = getActiveDataOwnerPushStamp();
         const value = deliverOrcaMemberRead(() => owner, controller.signal, async () => {
-          const result = await read(key, key === batch ? ['lead'] : 'worker');
+          const result = await read(key, key === batch ? ['lead'] : key === team ? 'worker' : 'lead');
           ready.resolve();
           await deliver.promise;
           return result;
@@ -251,8 +297,19 @@ test('completed Host member reads check the original document and owner immediat
         if (transition === 'return') owner = { ...owner!, ownerGeneration: owner!.ownerGeneration + 2 };
         if (transition === 'pending') owner = null;
         if (transition === 'navigate') controller.abort();
+        if (transition === 'hold') {
+          const generation = queue.profileHoldGeneration();
+          queue.holdForDesktop('fixture Desktop owns the profile');
+          assert.equal(queue.profileHoldGeneration(), generation + 1);
+          assert.equal(queue.isHeldForDesktop(), true);
+        }
         deliver.resolve();
-        if (transition === 'hold') await value;
+        if (transition === 'hold') {
+          const result = await value;
+          if (key === team) assert.equal((result as { id: string }).id, 'team');
+          else assert.equal((key === batch ? (result as { lead: unknown[] }).lead : result as unknown[]).length, 2);
+          assert.equal(await queue.releaseDesktopHold(), true);
+        }
         else await assert.rejects(value, transition === 'navigate' ? /abort/i : /OWNER_CHANGED/);
       }
     }
