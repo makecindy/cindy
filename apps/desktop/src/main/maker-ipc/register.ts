@@ -106,13 +106,14 @@ import {
   type VoiceVisibleSessionRow,
 } from './voiceSessionController.js';
 import { getAuthState, getDeviceId } from '../authManager.js';
-import { buildBotMemoryScopeKey, SessionCreationCleanupPendingError } from '@cindy/maker-core';
+import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
 import { getTeamByWorkerSession } from '../localDb/orcaTeamStore';
 import { readWorkerProjectContext, createWorkerWorktree, rememberWorkerProject, probeWorkerProject, resolveWorkerWorktreeSourceSelection, getWorkerOwnedWorktree } from './orcaWorkerProject';
 import type { WorkerWorktreeRequest } from '../../shared/orca-worker-project';
 import { captureAgentRequest as captureRequest, ownerChannelInputEvidence, setForwardedRequestLocaleReader, type CapturedAgentRequest, type DelegationTarget } from './forwardedRequest.js';
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
+import { sharedNativeSessionNeedsAccountIndexScrub } from '../im/shared/channelSessionLanes.js';
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged, loadAcknowledgedBotReadState } from './botReadStateStore.js';
@@ -451,6 +452,7 @@ import { accessChatDisplayCache } from './chatDisplayCache.js';
 import { accessBotGroupOutbox, commandBotGroupOutbox, sendCoordinatedBotGroupMessage, setBotGroupOutboxPublisher } from './botGroupOutboxStorage.js';
 import { createBotReadStateIpc, createBotWindowAccess } from './botReadStateLocalIpc.js';
 import { createBotReadStateStorage } from './botReadStateStorage.js';
+import { createMakerMemoryEntriesService, registerMakerMemoryEntriesIpc } from './makerMemoryEntriesService.js';
 import { isSecondaryAppWindow } from '../secondary-windows.js';
 import { createBotGroupOutboxIpc } from './botGroupOutboxIpc.js';
 import {
@@ -15309,7 +15311,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       | { getPromptIndex?: (scopeKey: string) => Promise<string> }
       | undefined;
     if (typeof mem?.getPromptIndex === 'function') {
-      return (await mem.getPromptIndex('user:global').catch(() => '')) ?? '';
+      return (await mem.getPromptIndex(USER_MEMORY_SCOPE_KEY).catch(() => '')) ?? '';
     }
     return '';
   });
@@ -22411,6 +22413,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }, sessionId);
   contextOverflowRolloverHolder = createContextOverflowRollover({
     sendToSessionHint: confirmedSendToSessionHint,
+    needsSharedAccountIndexRebuild: (id, row) =>
+      sharedNativeSessionNeedsAccountIndexScrub(id, row, isSessionSharedTaskActive(id)),
     hasExternalRecoveryOwner: (sessionId) =>
       isHeadlessGhostSetupTurn(sessionId) || !!bindingStore.findByTarget(sessionId),
     getSessionRow: readContextRecoverySession,
@@ -26589,20 +26593,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   );
 
   ipcMain.handle(MAKER_INVOKE.MEMORY_GET, async (_e, agentKind: unknown) => {
-    if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi') {
+    if (agentKind !== 'claude-code' && agentKind !== 'codex') {
       throwIpcError(
         'INVALID_PARAMS',
-        `agentKind required (claude-code | codex | pi), got ${String(agentKind)}`,
+        `agentKind required (claude-code | codex), got ${String(agentKind)}`,
       );
     }
     return maker.getAgentMemoryStatus(agentKind);
   });
 
   const updateNativeMemorySetting = async (agentKind: unknown, enabled: unknown, guard?: AppSettingsWriteGuard) => {
-    if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi') {
+    if (agentKind !== 'claude-code' && agentKind !== 'codex') {
       throwIpcError(
         'INVALID_PARAMS',
-        `agentKind required (claude-code | codex | pi), got ${String(agentKind)}`,
+        `agentKind required (claude-code | codex), got ${String(agentKind)}`,
       );
     }
     if (typeof enabled !== 'boolean') {
@@ -26636,10 +26640,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(MAKER_INVOKE.MEMORY_SET, async (_e, agentKind: unknown, enabled: unknown) => { return updateNativeMemorySetting(agentKind, enabled); });
 
   ipcMain.handle(MAKER_INVOKE.MEMORY_RESET, async (_e, agentKind: unknown) => {
-    if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi') {
+    if (agentKind !== 'claude-code' && agentKind !== 'codex') {
       throwIpcError(
         'INVALID_PARAMS',
-        `agentKind required (claude-code | codex | pi), got ${String(agentKind)}`,
+        `agentKind required (claude-code | codex), got ${String(agentKind)}`,
       );
     }
     log.info('memory:reset', { agentKind });
@@ -26681,9 +26685,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await maker.makerMemory?.syncNativeAgentsOff(['claude-code']);
         } else {
           await maker.setAgentMemory('claude-code', settings.claudeCode);
-        }
-        if (maker.listAvailableAgents().includes('pi')) {
-          await maker.setAgentMemory('pi', settings.pi);
         }
         return memorySettingsWire();
       },
@@ -26741,6 +26742,28 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertTrustedAppRendererEvent(event);
     const { getGlobalMemoryTidyCoordinator } = await import('./globalMemoryTidyRuntime.js');
     return getGlobalMemoryTidyCoordinator().run({ manual: true });
+  });
+
+  registerMakerMemoryEntriesIpc(ipcMain, {
+    service: createMakerMemoryEntriesService({
+      getManager: () => {
+        if (!maker.makerMemory) throwIpcError('MAKER_MEMORY_NOT_READY', 'maker memory not initialized');
+        return maker.makerMemory;
+      },
+      resolveTaskScopeKey: async (workingDir, remoteHostId) =>
+        maker.makerMemory?.memoryScopesFor(await resolveMemoryScopeKey(workingDir, remoteHostId)).project ?? null,
+      captureOwner: () => {
+        const scope = activeOwnerScopeKey();
+        const assertCurrent = () => {
+          if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope) {
+            throwIpcError('PRECONDITION_FAILED', '账号已切换，请在当前账号重试');
+          }
+        };
+        assertCurrent();
+        return { assertCurrent };
+      },
+    }),
+    assertTrustedSender: assertTrustedAppRendererEvent,
   });
 
   ipcMain.handle(MAKER_INVOKE.RUN, () => {

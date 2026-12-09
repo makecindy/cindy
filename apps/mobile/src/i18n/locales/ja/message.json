@@ -600,7 +600,11 @@
   "learning": {
     "memory": "記憶しました：{{title}}",
     "skillCreated": "スキルを作成：{{title}}",
-    "skillUpdated": "スキルを更新：{{title}}"
+    "skillUpdated": "スキルを更新：{{title}}",
+    "memoryReads_other": "{{count}} 件のメモリを読み込みました",
+    "memoryScopeUser": "あなたについて",
+    "memoryScopeProject": "プロジェクト",
+    "memoryReads_one": "{{count}} 件のメモリを読み込みました"
   },
   "richAnswer": {
     "send": "メッセージを送信",

@@ -19,6 +19,7 @@ import {
   buildMemoryScopeKey,
   memoryScopeDirName,
   parseBotMemoryScopeKey,
+  USER_MEMORY_SCOPE_KEY,
   type Logger,
   type MemoryRecord,
 } from '@cindy/maker-core';
@@ -39,7 +40,7 @@ const noopLogger: Logger = {
 
 const BOT_ID = 'bot-release-helper';
 const OTHER_BOT_ID = 'bot-note-taker';
-const PROJECT_DIR = path.join(path.sep, 'repo', 'cindy');
+const PROJECT_DIR = path.resolve(path.sep, 'repo', 'cindy');
 
 const LEARNED_SLUG_PREFIX = 'learned-';
 
@@ -50,15 +51,15 @@ let databases: DatabaseCtor.Database[];
 let ownerAvailable = true;
 let memoryEnabled = true;
 
-function createManager(independentBots = false): MakerMemoryManager {
+function createManager(botHome = false): MakerMemoryManager {
   return new MakerMemoryManager({
     basePath: root,
     resolveBasePath: () => (ownerAvailable ? root : null),
     ownerScopeKey: () => (ownerAvailable ? 'local:owner-a:1' : 'local:none:1'),
     reloadEnabled: () => memoryEnabled,
     initialEnabled: memoryEnabled,
-    ...(independentBots ? {
-      isIndependentScope: (scopeKey: string) => parseBotMemoryScopeKey(scopeKey) !== null,
+    isIndependentScope: (scopeKey: string) => parseBotMemoryScopeKey(scopeKey) !== null,
+    ...(botHome ? {
       resolveStorageDir: (scopeKey: string) => {
         const botId = parseBotMemoryScopeKey(scopeKey);
         return botId ? path.join(root, 'bots', botId, 'memories') : null;
@@ -239,6 +240,7 @@ describe('Cindy Bot 记忆全链(形成 → 存 → 取 → 用 → 删)', () =>
     expect(existsSync(botDir)).toBe(true);
     expect(existsSync(projectDir)).toBe(false);
     expect(await readdir(botDir)).toEqual(expect.arrayContaining(['user_chris-cadence.md']));
+    expect(existsSync(path.join(root, 'user-memory'))).toBe(false);
 
     const projectStore = await manager.getStore(buildMemoryScopeKey(PROJECT_DIR));
     expect(await projectStore.list()).toEqual([]);
@@ -432,7 +434,7 @@ describe('Cindy Bot 记忆全链(形成 → 存 → 取 → 用 → 删)', () =>
     expect((await botMemoryList(OTHER_BOT_ID)).map((r) => r.slug)).toEqual(['shared-slug']);
   });
 
-  it('回归:ctx 丢了 memoryScopeKey 就会写进项目记忆(这正是修好的那条缝)', async () => {
+  it('回归:ctx 丢了 memoryScopeKey 就会写进 Cindy 自己的记忆(这正是修好的那条缝)', async () => {
     const session = await connectBotSession({ agentKind: 'pi', sessionId: 'session-legacy' });
     try {
       await modelWritesMemory(session.client, {
@@ -446,8 +448,10 @@ describe('Cindy Bot 记忆全链(形成 → 存 → 取 → 用 → 删)', () =>
       await session.cleanup();
     }
     expect(await botMemoryList(BOT_ID)).toEqual([]);
+    const userStore = await manager.getStore(USER_MEMORY_SCOPE_KEY);
+    expect((await userStore.list()).map((r) => r.slug)).toEqual(['stray']);
     const projectStore = await manager.getStore(buildMemoryScopeKey(PROJECT_DIR));
-    expect((await projectStore.list()).map((r) => r.slug)).toEqual(['stray']);
+    expect(await projectStore.list()).toEqual([]);
   });
 
   it('未登录:owner 未就绪时不静默落临时目录,而是明确报 MAKER_MEMORY_NOT_READY', async () => {
@@ -494,5 +498,398 @@ describe('Cindy Bot 记忆全链(形成 → 存 → 取 → 用 → 删)', () =>
       await back.cleanup();
     }
     expect((await botMemoryList(BOT_ID)).map((r) => r.slug)).toEqual(['signed-in']);
+  });
+});
+
+describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
+  let session: Awaited<ReturnType<typeof connectBotSession>>;
+
+  beforeEach(async () => {
+    session = await connectBotSession({ agentKind: 'codex', sessionId: 'project-task' });
+  });
+  afterEach(async () => {
+    await session.cleanup();
+  });
+
+  async function call(name: string, args: Record<string, unknown>): Promise<Envelope> {
+    return parseEnvelope(
+      await session.client.callTool({ name: 'call_tool', arguments: { name, args } }),
+    );
+  }
+  const data = (envelope: Envelope) => (envelope as { data: Record<string, unknown> }).data;
+  const entry = (type: string, name: string, extra: Record<string, unknown> = {}) => ({
+    type, name, title: `title ${name}`, description: `about ${name}`, body: `body of ${name}`, ...extra,
+  });
+  async function stored(): Promise<{ user: string[]; project: string[] }> {
+    const filenames = async (scopeKey: string) =>
+      (await (await manager.getStore(scopeKey)).list()).map((r) => r.filename);
+    return {
+      user: await filenames(USER_MEMORY_SCOPE_KEY),
+      project: await filenames(buildMemoryScopeKey(PROJECT_DIR)),
+    };
+  }
+
+  it('写:user 类默认进账号级,其余默认进项目,显式 scope 优先;list / search 标出每条在哪一份', async () => {
+    expect(data(await call('memory_write', entry('user', 'nickname')))).toMatchObject({ scope: 'user' });
+    expect(data(await call('memory_write', entry('feedback', 'repo-style')))).toMatchObject({ scope: 'project' });
+    expect(data(await call('memory_write', entry('feedback', 'everywhere-style', { scope: 'user' }))))
+      .toMatchObject({ scope: 'user' });
+
+    expect(await stored()).toEqual({
+      user: ['feedback_everywhere-style.md', 'user_nickname.md'],
+      project: ['feedback_repo-style.md'],
+    });
+
+    const listed = data(await call('memory_list', {})) as unknown as Array<{ scope: string; filename: string }>;
+    expect(listed.map((r) => `${r.scope}:${r.filename}`).sort()).toEqual([
+      'project:feedback_repo-style.md',
+      'user:feedback_everywhere-style.md',
+      'user:user_nickname.md',
+    ]);
+    const { hits } = data(await call('memory_search', { query: 'style' })) as unknown as {
+      hits: Array<{ scope: string; filename: string }>;
+    };
+    expect(hits.map((h) => `${h.scope}:${h.filename}`).sort()).toEqual([
+      'project:feedback_repo-style.md',
+      'user:feedback_everywhere-style.md',
+    ]);
+  });
+
+  it('updates and consolidates indexed filenames and aliases in their existing scope', async () => {
+    await call('memory_write', entry('feedback', 'style', { scope: 'user' }));
+    for (const name of ['style', 'feedback_style', 'feedback_style.md']) {
+      expect(data(await call('memory_write', entry('feedback', name, { mode: 'update', body: name }))))
+        .toMatchObject({ filename: 'feedback_style.md', scope: 'user' });
+    }
+    await call('memory_write', entry('feedback', 'source'));
+    expect(data(await call('memory_consolidate', {
+      sources: ['feedback_source.md'], target: entry('feedback', 'feedback_style.md'),
+    }))).toMatchObject({ filename: 'feedback_style.md', scope: 'user' });
+    expect(await stored()).toEqual({ user: ['feedback_style.md'], project: [] });
+  });
+
+  it('新建时带回这份记忆里最近 24 小时保存的其它条目; 更新、另一份记忆、更早的条目不带', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-11-16T00:00:00.000Z'));
+      await call('memory_write', entry('feedback', 'old-rule'));
+      vi.setSystemTime(new Date('2026-11-18T00:41:00.000Z'));
+      await call('memory_write', entry('feedback', 'report-tmpdir'));
+      await call('memory_write', entry('feedback', 'everywhere', { scope: 'user' }));
+
+      vi.setSystemTime(new Date('2026-11-18T04:01:00.000Z'));
+      const created = data(await call('memory_write', entry('feedback', 'report-locale')));
+      expect(created.savedRecently).toEqual([{ filename: 'feedback_report-tmpdir.md', title: 'title report-tmpdir' }]);
+
+      const updated = data(await call('memory_write', entry('feedback', 'report-locale', { mode: 'update' })));
+      expect(updated).not.toHaveProperty('savedRecently');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe('传 project 操作另一个项目的记忆', () => {
+    const OTHER = buildMemoryScopeKey(path.resolve(path.sep, 'repo', 'other'));
+    const seedOther = async () => {
+      const other = await manager.getStore(OTHER);
+      await other.write(entry('feedback', 'reply-in-chinese', { body: 'other project copy' }) as never);
+      await other.write(entry('project', 'only-here') as never);
+    };
+    const otherFiles = async () => (await (await manager.getStore(OTHER)).list()).map((r) => r.filename);
+
+    it('memory_scopes 列出「关于你」和每个有记忆的项目, 只给位置和条数', async () => {
+      await seedOther();
+      await call('memory_write', entry('feedback', 'repo-style'));
+      expect(data(await call('memory_scopes', {}))).toEqual([
+        { kind: 'user', project: null, count: 0, current: false },
+        { kind: 'project', project: buildMemoryScopeKey(PROJECT_DIR), count: 1, current: true },
+        { kind: 'project', project: OTHER, count: 2, current: false },
+      ]);
+    });
+
+    it('列出、读取、把一条通用偏好并进「关于你」、删除, 都落在指定的那个项目上', async () => {
+      await seedOther();
+      await call('memory_write', entry('feedback', 'repo-style'));
+
+      const listed = data(await call('memory_list', { project: OTHER })) as unknown as Array<{ scope: string; filename: string }>;
+      expect(listed.map((r) => `${r.scope}:${r.filename}`)).toEqual([
+        'project:feedback_reply-in-chinese.md', 'project:project_only-here.md',
+      ]);
+      expect(data(await call('memory_read', { filename: 'project_only-here.md', project: OTHER })))
+        .toMatchObject({ scope: 'project', body: expect.stringContaining('body of only-here') });
+
+      expect(data(await call('memory_consolidate', {
+        sources: ['feedback_reply-in-chinese.md'], target: entry('feedback', 'reply-in-chinese'), scope: 'user', project: OTHER,
+      }))).toMatchObject({ scope: 'user', filename: 'feedback_reply-in-chinese.md' });
+      expect(await otherFiles()).toEqual(['project_only-here.md']);
+
+      expect(data(await call('memory_delete', { filename: 'project_only-here.md', project: OTHER })))
+        .toEqual({ deleted: 'project_only-here.md', scope: 'project' });
+      expect(await otherFiles()).toEqual([]);
+      expect(await stored()).toEqual({ user: ['feedback_reply-in-chinese.md'], project: ['feedback_repo-style.md'] });
+    });
+
+    it('不是账号下有记忆的项目: 拒绝, 不为任意路径打开存储', async () => {
+      await seedOther();
+      const stray = buildMemoryScopeKey(path.resolve(path.sep, 'somewhere', 'else'));
+      expect(await call('memory_list', { project: stray })).toMatchObject({ ok: false, code: 'NOT_FOUND' });
+      expect(await call('memory_write', { ...entry('feedback', 'planted'), project: stray }))
+        .toMatchObject({ ok: false, code: 'NOT_FOUND' });
+      expect(existsSync(path.join(root, 'maker-memory', memoryScopeDirName(stray)))).toBe(false);
+      expect(await call('memory_list', { project: buildBotMemoryScopeKey(BOT_ID) }))
+        .toMatchObject({ ok: false, code: 'NOT_FOUND' });
+    });
+
+    it('伙伴任务: 看不到用户有哪些项目, 也换不到别的项目', async () => {
+      await seedOther();
+      const bot = await connectBotSession({
+        agentKind: 'claude-code', sessionId: 'bot-session', memoryScopeKey: buildBotMemoryScopeKey(BOT_ID),
+      });
+      try {
+        for (const [name, args] of [['memory_scopes', {}], ['memory_list', { project: OTHER }]] as const) {
+          expect(parseEnvelope(await bot.client.callTool({ name: 'call_tool', arguments: { name, args } })), name)
+            .toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+        }
+      } finally {
+        await bot.cleanup();
+      }
+    });
+  });
+
+  it('读 / 删不传 scope:两份都找,跟着文件所在的那一份走', async () => {
+    await call('memory_write', entry('user', 'nickname'));
+    await call('memory_write', entry('feedback', 'repo-style'));
+
+    expect(data(await call('memory_read', { filename: 'user_nickname.md' })))
+      .toMatchObject({ scope: 'user', body: expect.stringContaining('body of nickname') });
+    expect(data(await call('memory_read', { filename: 'feedback_repo-style.md' })))
+      .toMatchObject({ scope: 'project', body: expect.stringContaining('body of repo-style') });
+
+    expect(data(await call('memory_delete', { filename: 'user_nickname.md' })))
+      .toEqual({ deleted: 'user_nickname.md', scope: 'user' });
+    expect(await stored()).toEqual({ user: [], project: ['feedback_repo-style.md'] });
+  });
+
+  it('两份里有同名文件:不传 scope 报 INVALID_PARAMS 且什么都不动,指明 scope 后照常', async () => {
+    await call('memory_write', entry('feedback', 'style', { body: 'project copy' }));
+    await call('memory_write', entry('feedback', 'style', { body: 'user copy', scope: 'user' }));
+
+    for (const tool of ['memory_read', 'memory_delete']) {
+      expect(await call(tool, { filename: 'feedback_style.md' }), tool)
+        .toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+    }
+    expect(await stored()).toEqual({ user: ['feedback_style.md'], project: ['feedback_style.md'] });
+
+    expect(data(await call('memory_read', { filename: 'feedback_style.md', scope: 'user' })))
+      .toMatchObject({ scope: 'user', body: expect.stringContaining('user copy') });
+  });
+
+  it('合并:来源在另一份记忆里时,合并成功后从那一份删掉', async () => {
+    await call('memory_write', entry('feedback', 'concise-here'));
+    await call('memory_write', entry('feedback', 'concise-everywhere', { scope: 'user' }));
+
+    const merged = await call('memory_consolidate', {
+      sources: ['feedback_concise-here.md', 'feedback_concise-everywhere.md'],
+      target: entry('user', 'concise'),
+    });
+    expect(data(merged)).toMatchObject({ scope: 'user', filename: 'user_concise.md' });
+    expect([...(data(merged).deletedSources as string[])].sort()).toEqual([
+      'feedback_concise-everywhere.md', 'feedback_concise-here.md',
+    ]);
+    expect(await stored()).toEqual({ user: ['user_concise.md'], project: [] });
+  });
+
+  it('跨范围合并:另一份里的来源在读取后被并发修改时,保留新版来源而不删除', async () => {
+    await call('memory_write', entry('feedback', 'concise-here', { body: 'old project note' }));
+    await call('memory_write', entry('feedback', 'concise-everywhere', { scope: 'user', body: 'old user note' }));
+
+    const userStore = await manager.getStore(USER_MEMORY_SCOPE_KEY);
+    const projectStore = await manager.getStore(buildMemoryScopeKey(PROJECT_DIR));
+    const origConsolidate = userStore.consolidate.bind(userStore);
+    const spy = vi.spyOn(userStore, 'consolidate').mockImplementationOnce(async (opts) => {
+      await projectStore.write({
+        ...entry('feedback', 'concise-here', { body: 'newer concurrent project note' }),
+        type: 'feedback',
+        mode: 'update',
+      });
+      return origConsolidate(opts);
+    });
+
+    try {
+      const merged = await call('memory_consolidate', {
+        sources: ['feedback_concise-here.md', 'feedback_concise-everywhere.md'],
+        target: entry('user', 'concise', { body: 'merged old content' }),
+      });
+      expect(data(merged)).toMatchObject({
+        scope: 'user',
+        filename: 'user_concise.md',
+        deletedSources: ['feedback_concise-everywhere.md'],
+        retainedSources: ['feedback_concise-here.md'],
+      });
+      expect(await stored()).toEqual({ user: ['user_concise.md'], project: ['feedback_concise-here.md'] });
+      expect(data(await call('memory_read', { filename: 'feedback_concise-here.md', scope: 'project' })))
+        .toMatchObject({ body: expect.stringContaining('newer concurrent project note') });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('合并的目标在两份里都有同名文件:不传 scope 报 INVALID_PARAMS 且什么都不动,指明 scope 后照常', async () => {
+    await call('memory_write', entry('feedback', 'style', { body: 'project copy' }));
+    await call('memory_write', entry('feedback', 'style', { body: 'user copy', scope: 'user' }));
+    await call('memory_write', entry('feedback', 'extra', { body: 'extra' }));
+
+    const args = { sources: ['feedback_extra.md'], target: entry('feedback', 'style', { body: 'merged' }) };
+    expect(await call('memory_consolidate', args)).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+    expect(await stored()).toEqual({ user: ['feedback_style.md'], project: ['feedback_extra.md', 'feedback_style.md'] });
+    expect(data(await call('memory_read', { filename: 'feedback_style.md', scope: 'user' })))
+      .toMatchObject({ body: expect.stringContaining('user copy') });
+
+    expect(data(await call('memory_consolidate', { ...args, scope: 'project' })))
+      .toMatchObject({ scope: 'project', filename: 'feedback_style.md' });
+    expect(await stored()).toEqual({ user: ['feedback_style.md'], project: ['feedback_style.md'] });
+  });
+
+  it('memory_read 支持无歧义 _/- 分隔符容错, 同会话未变更去重且支持 force:true 与修改后自动失效', async () => {
+    await call('memory_write', entry('feedback', 'response-style', { scope: 'user', body: 'first version' }));
+
+    const first = data(await call('memory_read', { filename: 'feedback_response_style.md' }));
+    expect(first).toMatchObject({
+      filename: 'feedback_response-style.md',
+      scope: 'user',
+      body: 'first version',
+    });
+
+    const second = data(await call('memory_read', { filename: 'feedback_response-style.md' }));
+    expect(second).toMatchObject({
+      unchanged: true,
+      filename: 'feedback_response-style.md',
+      scope: 'user',
+    });
+    expect(second.body).toBeUndefined();
+
+    const forced = data(await call('memory_read', { filename: 'feedback_response-style.md', force: true }));
+    expect(forced).toMatchObject({
+      filename: 'feedback_response-style.md',
+      body: 'first version',
+    });
+    expect(forced.unchanged).toBeUndefined();
+
+    await call('memory_write', entry('feedback', 'response-style', {
+      scope: 'user', mode: 'update', body: 'second version',
+    }));
+    const updated = data(await call('memory_read', { filename: 'feedback_response-style.md' }));
+    expect(updated).toMatchObject({
+      filename: 'feedback_response-style.md',
+      body: 'second version',
+    });
+    expect(updated.unchanged).toBeUndefined();
+
+    const otherSession = await connectBotSession({ agentKind: 'codex', sessionId: 'other-project-task' });
+    try {
+      const otherRead = data(parseEnvelope(await otherSession.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'memory_read', args: { filename: 'feedback_response-style.md' } },
+      })));
+      expect(otherRead).toMatchObject({ filename: 'feedback_response-style.md', body: 'second version' });
+      expect(otherRead.unchanged).toBeUndefined();
+    } finally {
+      await otherSession.cleanup();
+    }
+  });
+
+  it('memory_search 支持按 scope (user / project) 精确过滤', async () => {
+    await call('memory_write', entry('feedback', 'repo-alpha', { body: 'shared-keyword in project' }));
+    await call('memory_write', entry('feedback', 'user-alpha', { scope: 'user', body: 'shared-keyword in user' }));
+
+    const userOnly = data(await call('memory_search', { query: 'shared-keyword', scope: 'user' })) as unknown as {
+      hits: Array<{ scope: string; filename: string }>;
+    };
+    expect(userOnly.hits.map((h) => `${h.scope}:${h.filename}`)).toEqual(['user:feedback_user-alpha.md']);
+
+    const projectOnly = data(await call('memory_search', { query: 'shared-keyword', scope: 'project' })) as unknown as {
+      hits: Array<{ scope: string; filename: string }>;
+    };
+    expect(projectOnly.hits.map((h) => `${h.scope}:${h.filename}`)).toEqual(['project:feedback_repo-alpha.md']);
+  });
+
+  it('memory_search preserves the store ranking with and without a scope filter', async () => {
+    await call('memory_write', entry('feedback', 'full', { body: '登录' + '填充内容'.repeat(400) + '缓存' }));
+    await call('memory_write', entry('feedback', 'partial', { title: '登录速查', body: '登录项' }));
+    await call('memory_write', entry('feedback', 'phrase', { scope: 'user', body: '登录 缓存' }));
+
+    const query = '登录 缓存';
+    const scoped = data(await call('memory_search', { query, scope: 'project', limit: 2 })) as unknown as {
+      hits: Array<{ filename: string; score: number }>;
+    };
+    expect(scoped.hits.map((hit) => hit.filename)).toEqual(['feedback_full.md', 'feedback_partial.md']);
+    expect(scoped.hits[0]!.score).toBeGreaterThan(scoped.hits[1]!.score);
+    expect(data(await call('memory_search', { query, limit: 2 }))).toMatchObject({
+      hits: [{ filename: 'feedback_phrase.md' }, { filename: 'feedback_full.md' }],
+    });
+  });
+
+  it('冷项目上只读工具与写 user 记忆都不会建空项目目录, 非法文件名仍报 INVALID_PARAMS', async () => {
+    const projectDirPath = path.join(root, 'maker-memory', memoryScopeDirName(buildMemoryScopeKey(PROJECT_DIR)));
+
+    expect(data(await call('memory_list', {}))).toEqual([]);
+    expect(data(await call('memory_search', { query: 'nothing' }))).toEqual({ hits: [], count: 0 });
+    expect(await call('memory_read', { filename: 'project_missing.md' })).toMatchObject({ ok: false, code: 'NOT_FOUND' });
+    expect(await call('memory_read', { filename: '../secret.md' })).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+    expect(await call('memory_read', { filename: 'badname' })).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+    expect(await call('memory_delete', { filename: 'project_missing.md' })).toMatchObject({ ok: false, code: 'NOT_FOUND' });
+    expect(data(await call('memory_scopes', {}))).toEqual([{ kind: 'user', project: null, count: 0, current: false }]);
+    expect(data(await call('memory_write', entry('user', 'only-account')))).toMatchObject({ scope: 'user' });
+
+    expect(existsSync(projectDirPath)).toBe(false);
+  });
+
+  it('Orca Worker 会话对长期记忆只读 (读/搜正常, 写/删/合并均拒), Orca Lead 照常可写', async () => {
+    await call('memory_write', entry('user', 'tone', { body: 'keep concise' }));
+    await call('memory_write', entry('project', 'rule', { body: 'use vitest' }));
+
+    const worker = await connectBotSession({
+      agentKind: 'codex',
+      sessionId: 'orca-worker-1',
+      vendorOptions: { orcaRole: 'worker' },
+    });
+    const workerCall = async (name: string, args: Record<string, unknown>) =>
+      parseEnvelope(await worker.client.callTool({ name: 'call_tool', arguments: { name, args } }));
+    try {
+      expect((data(await workerCall('memory_list', {})) as unknown as unknown[]).length).toBe(2);
+      expect(data(await workerCall('memory_read', { filename: 'user_tone.md' }))).toMatchObject({ body: 'keep concise' });
+      expect((data(await workerCall('memory_search', { query: 'vitest' })) as { count: number }).count).toBe(1);
+
+      expect(await workerCall('memory_write', entry('project', 'worker-temp'))).toMatchObject({
+        ok: false, code: 'INVALID_PARAMS', message: expect.stringContaining('Orca worker'),
+      });
+      expect(await workerCall('memory_write', entry('user', 'worker-user'))).toMatchObject({
+        ok: false, code: 'INVALID_PARAMS',
+      });
+      expect(await workerCall('memory_delete', { filename: 'project_rule.md' })).toMatchObject({
+        ok: false, code: 'INVALID_PARAMS',
+      });
+      expect(await workerCall('memory_consolidate', {
+        sources: ['project_rule.md'], target: entry('project', 'merged'),
+      })).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+      expect(await stored()).toEqual({ user: ['user_tone.md'], project: ['project_rule.md'] });
+    } finally {
+      await worker.cleanup();
+    }
+
+    const lead = await connectBotSession({
+      agentKind: 'codex',
+      sessionId: 'orca-lead-1',
+      vendorOptions: { orcaRole: 'lead' },
+    });
+    try {
+      const leadWrite = parseEnvelope(await lead.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'memory_write', args: entry('project', 'lead-decision') },
+      }));
+      expect(leadWrite.ok).toBe(true);
+    } finally {
+      await lead.cleanup();
+    }
   });
 });

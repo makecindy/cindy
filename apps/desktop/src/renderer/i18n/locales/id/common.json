@@ -5979,6 +5979,17 @@
       "migrationPending": "Pengaturan memori sedang menunggu migrasi.",
       "title": "Memori",
       "description": "Menyediakan memori per ruang kerja. Setelah mengubah pengaturan, biasanya perlu sesi Agent baru agar berlaku; kalau memori tidak normal, klik “Reset” atau matikan.",
+      "entries": {
+        "open": "Lihat Memori",
+        "title": "Memori Tersimpan",
+        "description": "Memori di bagian “Tentangmu” berlaku di semua proyek. Memori proyek hanya berlaku di repositori atau folder proyek tersebut. Perubahan dan penghapusan berlaku pada sesi Agent berikutnya.",
+        "disabledNotice": "Memori Cindy dinonaktifkan sehingga memori tidak dibaca atau disimpan. Kamu tetap bisa melihat, mengedit, dan menghapus memori yang tersimpan.",
+        "scope": "Pilih memori yang ingin dilihat",
+        "userScope": "Tentangmu",
+        "userScopeNote": "Berlaku di semua proyek",
+        "deleteConfirm": "Cindy tidak akan lagi merujuk ke “{{title}}”.",
+        "changed": "Cindy baru saja memperbarui memori ini"
+      },
       "maker": {
         "label": "Cindy",
         "description": "Memori dikelola per entri Agent, bukan per model; dalam direktori kerja yang sama, tugas Claude Code dan Codex dapat berbagi memori.",
@@ -6008,10 +6019,6 @@
         "codex": {
           "label": "Codex",
           "description": "Semua model yang dipakai lewat entri Codex berbagi memori yang sama."
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "Menyimpan ringkasan kompresi tugas panjang ke memori Cindy untuk dipakai tugas Pi berikutnya."
         }
       },
       "agent": {
@@ -14870,7 +14877,9 @@
     "learning": {
       "memory": "Diingat: {{title}}",
       "skillCreated": "Skill dibuat: {{title}}",
-      "skillUpdated": "Skill diperbarui: {{title}}"
+      "skillUpdated": "Skill diperbarui: {{title}}",
+      "memoryReads_other": "Membaca {{count}} memori",
+      "memoryScopeProject": "Proyek"
     },
     "cloud": {
       "homeLabel": "Komputer utama",

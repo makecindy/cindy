@@ -275,7 +275,6 @@ import { SYSTEM_PROMPT_APPEND as MAKER_CODEX_SYSTEM_PROMPT_APPEND } from './syst
 import { nativeAutoReviewContinuationConfig } from './native-auto-review-policy.js';
 import { sendCodexApprovalFeedback } from './approval-feedback.js';
 import { loadMemoryContext } from '../../memory/context.js';
-import { MemoryFlushController } from '../../memory/flush-controller.js';
 import { resolveMemoryScopeKey } from '../../memory/scope-resolver.js';
 import { CODEX_AGENT_COMMANDS } from './commands.js';
 import {
@@ -3520,7 +3519,6 @@ assertRouteCurrent();
 
     let makerMemoryRules = '';
     let makerMemoryIndex = '';
-    let memoryFlushController: MemoryFlushController | null = null;
     const makerMemoryFlag = reviewMode
       ? false
       : opts.makerMemoryEnabled ?? this.deps.runtimeConfig.makerMemoryEnabled ?? false;
@@ -3544,7 +3542,6 @@ assertRouteCurrent();
       scopeKey: string;
       rules: string;
       index: string;
-      flushController: MemoryFlushController | null;
     }> | null = null;
     if (makerMemoryEnabled && makerMemory) {
       if (startup.signal.aborted) {
@@ -3572,17 +3569,12 @@ assertRouteCurrent();
           }
         }
         if (memoryPrepAbort.signal.aborted || startup.signal.aborted) {
-          return { scopeKey, rules: '', index: '', flushController: null };
+          return { scopeKey, rules: '', index: '' };
         }
         try {
           const memoryContext = await loadMemoryContext({
             manager: makerMemory, scopeKey, hosted: !!hosted,
             snapshot: opts.makerMemoryIndexSnapshot, projectDirectory: opts.makerMemoryProjectDir,
-          });
-          const flushController = new MemoryFlushController({
-            logger: log.child('memory-flush'),
-            workdir: scopeKey,
-            agentKind: 'codex',
           });
           log.debug('maker memory loaded for session', {
             rulesBytes: memoryContext.rules.length,
@@ -3592,13 +3584,12 @@ assertRouteCurrent();
             scopeKey,
             rules: memoryContext.rules,
             index: memoryContext.index,
-            flushController,
           };
         } catch (e) {
           log.warn('maker memory load failed at session start (skipping injection)', {
             error: String(e),
           });
-          return { scopeKey, rules: '', index: '', flushController: null };
+          return { scopeKey, rules: '', index: '' };
         }
       })();
       this.inFlightMemoryPreps.add(prepPromise);
@@ -4184,7 +4175,6 @@ assertRouteCurrent();
       if (sdkSessionId) this.deliveredTeammateInstructions.delete(sdkSessionId);
       nativeRecovery?.publish('codex', 'contextCompaction', {});
       compactionStormTracker.noteCompaction();
-      memoryFlushController?.onCompactBoundary();
     };
     const handledCollabTerminalItemIds = new Set<string>();
     const deferredTerminalTurnCompletions = new Map<string, TurnCompletedParams>();
@@ -6667,7 +6657,6 @@ assertRouteCurrent();
         memoryScopeKey = prepared.scopeKey;
         makerMemoryRules = prepared.rules;
         makerMemoryIndex = prepared.index;
-        memoryFlushController = prepared.flushController;
       } catch (error) {
         releaseHostBindingLeaseIfNeeded();
         throw error;
@@ -11882,10 +11871,6 @@ assertRouteCurrent();
             && hadRequestThisTurn && totalInput > 0 && totalInput !== previousContextTokens;
           if (contextChanged || (last.outputTokens > 0 && (translatorRt.generationPendingToolIds.size > 0 || settledReading))) pushStatus(lastStatusText);
           else maybePushUsageRefresh();
-          if (memoryFlushController) {
-            const snap = usageTracker.snapshot();
-            memoryFlushController.onUsageUpdate(snap.contextTokens, snap.contextWindow);
-          }
         } else {
           log.debug('ignoring duplicate or out-of-order Codex usage snapshot', {
             threadId: params.threadId,

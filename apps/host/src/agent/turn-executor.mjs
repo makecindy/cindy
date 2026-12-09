@@ -258,6 +258,10 @@ export function createTurnExecutor(deps) {
     history.flushAssistantBlock(sessionId, agentMeta);
     const consumed = history.consumeLastAssistantPersistId(sessionId);
     if (usageSlot) usageSlot.consumed = consumed;
+    if (event.turnScope !== 'background') {
+      const boundSession = bindings.get(sessionId)?.session;
+      if (boundSession) deps.memoryReceipts?.sealTurn(boundSession, event, consumed);
+    }
     history.flushOrphanToolResults(sessionId, agentMeta);
     sealLastReply(sessionId, history, event.type !== 'done', event);
     history.preserveTurnPersistStateForBackground(sessionId);
@@ -284,6 +288,7 @@ export function createTurnExecutor(deps) {
     history.flushAssistantBlock(sessionId);
     const consumed = history.consumeLastAssistantPersistId(sessionId);
     if (usageSlot) usageSlot.consumed = consumed;
+    if (turn.session) deps.memoryReceipts?.sealTurn(turn.session, event, consumed);
     history.flushOrphanToolResults(sessionId, event?.agentMeta ?? null);
     sealLastReply(sessionId, history, Boolean(error), event);
     if (error && !recoveryOwnsError) {
@@ -619,6 +624,7 @@ export function createTurnExecutor(deps) {
         }
         if (event.type === 'status' && event.data?.isRunning === true
           && !(event.source === 'codex' && event.data?.manualCompact === true)) {
+          deps.memoryReceipts?.observeTurn(session, event.sessionTurnGeneration, history);
           deps.turnNotificationRegistry?.bindProjectKey?.(
             sessionId,
             sessionHostProjectKey({
@@ -660,6 +666,7 @@ export function createTurnExecutor(deps) {
           rawTurn && rawTurn.status !== 'completed' ? 'partial' : 'complete');
       }
       if (turn.changeRecordStarted && isTerminalTurnErrorEvent(event)) void finalizeTurnChangeSet(sessionId, null, 'partial');
+      deps.memoryReceipts?.observeEvent(session, event, history);
       const stream = history.event(session, event);
       const steps = autoResumeStepDeps();
       if (steps) noteAutoResumeProgress(steps, session, event);
