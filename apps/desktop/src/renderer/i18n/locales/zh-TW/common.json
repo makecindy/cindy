@@ -5973,7 +5973,11 @@
         "userScope": "關於你",
         "userScopeNote": "在每個專案裡都生效",
         "deleteConfirm": "Cindy 之後不會再參考「{{title}}」。",
-        "changed": "Cindy 剛更新了這條記憶"
+        "changed": "Cindy 剛更新了這條記憶",
+        "openInSettings": "在記憶頁中查看",
+        "missing": "這條記憶已被刪除或不再存在。",
+        "remoteUnsupported": "這台電腦上的 Cindy 版本暫不支援遠端查看已存記憶，更新後即可直接查看與編輯。",
+        "remoteScopeNote": "位於另一台電腦"
       },
       "maker": {
         "label": "Cindy",
@@ -15493,6 +15497,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "用戶端模式下無法使用夥伴私聊話題。",
       "newReply": "有新回覆",
       "you": "你",
       "rootNotLoaded": "原訊息不在已載入的紀錄裡",

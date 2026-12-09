@@ -604,7 +604,15 @@
     "memoryReads_other": "{{count}} 件のメモリを読み込みました",
     "memoryScopeUser": "あなたについて",
     "memoryScopeProject": "プロジェクト",
-    "memoryReads_one": "{{count}} 件のメモリを読み込みました"
+    "memoryReads_one": "{{count}} 件のメモリを読み込みました",
+    "memoryHostUnsupported": "このコンピューターの Cindy は保存した記憶のリモート閲覧にまだ対応していません。コンピューター側を更新するとここから閲覧・編集できます。",
+    "memoryDeleteTitle": "この記憶を削除しますか？",
+    "memoryDeleteConfirm": "Cindy は今後「{{title}}」を参照しません。",
+    "memoryTitleLabel": "タイトル",
+    "memoryBodyLabel": "内容",
+    "memoryTypeFeedback": "あなたの要望",
+    "memoryTypeProject": "プロジェクト",
+    "memoryTypeReference": "参考"
   },
   "richAnswer": {
     "send": "メッセージを送信",

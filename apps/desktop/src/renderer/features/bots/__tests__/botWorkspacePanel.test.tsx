@@ -808,6 +808,28 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     fireEvent.click(screen.getByTestId('bot-glance-subtab-memory'));
     expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ activeSubTab: 'memory' }));
   });
+
+  it('lets the wallpaper show through the overview, channels, memory and Level-2 detail roots', () => {
+    h.sessions = [makeSession({ id: 't-1', title: 'Investigate Safari tap', userSendAt: '2026-12-06T09:40:00Z' })];
+    const panel = (state: { activeSubTab?: 'overview' | 'channels' | 'memory'; selectedTaskId?: string }) => (
+      <UnavailableWorktreeProvider>
+        <BotGlanceTabBody state={{ botId: 'bot-1', botName: 'Cindy', ...state }} ctx={ctx} active shellVisible={false} />
+      </UnavailableWorktreeProvider>
+    );
+    const view = render(panel({ activeSubTab: 'overview' }));
+    const rootIsWallpaperSurface = () => view.container.firstElementChild?.classList.contains('app-wallpaper-surface');
+
+    expect(view.container.firstElementChild).toBe(screen.getByTestId('bot-glance-panel'));
+    expect(rootIsWallpaperSurface()).toBe(true);
+    for (const activeSubTab of ['channels', 'memory'] as const) {
+      view.rerender(panel({ activeSubTab }));
+      expect(screen.queryByTestId('bot-glance-panel')).toBeNull();
+      expect(rootIsWallpaperSurface()).toBe(true);
+    }
+    view.rerender(panel({ activeSubTab: 'overview', selectedTaskId: 't-1' }));
+    expect(rootIsWallpaperSurface()).toBe(true);
+    expect(screen.getByTestId('bot-glance-task-detail').classList.contains('app-wallpaper-surface')).toBe(true);
+  });
 });
 
 describe('BotSidebarNestedTasks', () => {

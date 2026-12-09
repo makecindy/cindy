@@ -243,7 +243,10 @@
     "liveActivityHint": "Show sessions in progress on the Lock Screen and in the Dynamic Island. This is separate from notifications; turning one off doesn’t affect the other.",
     "liveActivitySystemOff": "Live Activities for {{appName}} are turned off in iOS Settings. Turn them on there to see sessions.",
     "liveActivityOpenSystem": "Open Settings",
-    "liveActivitySaveFailed": "Applied for now, but it couldn’t be saved."
+    "liveActivitySaveFailed": "Applied for now, but it couldn’t be saved.",
+    "liveUpdates": "Live Updates",
+    "liveUpdatesHint": "Show ongoing sessions on the Lock Screen and in the status bar. This is separate from notifications; turning one off doesn’t affect the other.",
+    "liveUpdatesSystemOff": "Live Updates for {{appName}} are turned off in Android Settings. Turn them on there to see sessions."
   },
   "about": {
     "sectionTitle": "About This Phone",

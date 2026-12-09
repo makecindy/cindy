@@ -243,7 +243,10 @@
     "liveActivityHint": "Menampilkan tugas yang sedang berjalan di Layar Terkunci dan Dynamic Island. Diatur terpisah dari notifikasi; mematikan salah satunya tidak memengaruhi yang lain.",
     "liveActivitySystemOff": "Aktivitas Langsung untuk {{appName}} dimatikan di Pengaturan iOS. Nyalakan di sana untuk melihat tugas.",
     "liveActivityOpenSystem": "Buka Pengaturan",
-    "liveActivitySaveFailed": "Pengaturan berlaku untuk sementara, tetapi tidak dapat disimpan."
+    "liveActivitySaveFailed": "Pengaturan berlaku untuk sementara, tetapi tidak dapat disimpan.",
+    "liveUpdates": "Pembaruan Langsung",
+    "liveUpdatesHint": "Menampilkan tugas yang sedang berjalan di Layar Terkunci dan bilah status. Diatur terpisah dari notifikasi; mematikan salah satunya tidak memengaruhi yang lain.",
+    "liveUpdatesSystemOff": "Pembaruan Langsung untuk {{appName}} dimatikan di Pengaturan Android. Nyalakan di sana untuk melihat tugas."
   },
   "about": {
     "sectionTitle": "Tentang ponsel ini",
