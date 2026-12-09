@@ -1762,7 +1762,7 @@ async function createWorktreeInner(
   }
 }
 
-export const REMOVAL_PREVIEW_BUDGET_MS = 2_000;
+export const REMOVAL_PREVIEW_BUDGET_MS = 5_000;
 
 export interface RemovalPreviewOptions {
   budgetMs?: number;
