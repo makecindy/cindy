@@ -41,7 +41,7 @@ import type { SwipeRowRegistry } from './swipeRowRegistry';
 import { useTeammateCreateController } from './TeammateCreateController';
 import { useTeammateEntries, useTeammateRowRenderer, type TeammateListEntry } from './TeammateList';
 import { useBuddySets } from './useBuddySets';
-import { BuddySetGroups } from './BuddySetGroups';
+import { BuddySetGroups, toBuddySetRosterRow } from './BuddySetGroups';
 import { BuddySetSheet } from './BuddySetSheet';
 import { mobileBuddySetCopy, type BuddySetCandidate } from './buddySetCopy';
 import { cloudCompanionRoute } from './teammateNavigation';
@@ -140,19 +140,25 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const [buddySets, updateBuddySets, buddySetsStatus, retryBuddySets, buddySetsSaveFailed, retrySaveBuddySets] = useBuddySets(navigation.owner);
   const buddySetCopy = mobileBuddySetCopy(t);
   const [buddySetEdit, setBuddySetEdit] = useState<{ visible: boolean; buddySetId: string | null }>({ visible: false, buddySetId: null });
+  const effectiveCindyIds = useMemo(
+    () => cindyTeammateIds ?? new Set(cloud.cindyIds ?? []),
+    [cloud.cindyIds, cindyTeammateIds],
+  );
   const buddySetCandidates = useMemo<BuddySetCandidate[]>(() => {
-    const bots = entries
-      .filter((entry): entry is TeammateListEntry & { kind: 'bot' } => entry.kind === 'bot')
-      .map((entry) => ({
-        id: `bot:${entry.row.key}`,
+    const bots = entries.flatMap((entry) => {
+      const { id, kind } = toBuddySetRosterRow(entry, effectiveCindyIds);
+      if (kind !== 'buddy') return [];
+      return [{
+        id,
         name: resolveRemoteText(entry.row.item.display.title, i18n.language),
         deviceId: entry.row.host.deviceId,
         deviceName: entry.row.host.deviceName,
-      }));
+      }];
+    });
     const deviceNameSources = bots.map(({ deviceId, deviceName }) => ({ deviceId, name: deviceName }));
     const labels = buddySetMemberLabels(bots, ({ deviceId, name }) => deviceDisplayName(deviceId, name, deviceNameSources));
     return bots.map(({ id, name }) => ({ id, name, ...labels.get(id) }));
-  }, [entries, i18n.language]);
+  }, [entries, effectiveCindyIds, i18n.language]);
   const openTeammate = (row: HostedRemoteCollectionItem) => {
     const actor = cloudActor(row);
     if (actor) { Keyboard.dismiss(); push(cloudCompanionRoute(row, actor.id, i18n.language)); }
@@ -163,10 +169,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const effectiveCloudIds = useMemo(
     () => cloudTeammateIds ?? new Set(cloud.actors.filter(actor => actor.kind === 'bot').map(actor => actor.externalId)),
     [cloud.actors, cloudTeammateIds],
-  );
-  const effectiveCindyIds = useMemo(
-    () => cindyTeammateIds ?? new Set(cloud.cindyIds ?? []),
-    [cloud.cindyIds, cindyTeammateIds],
   );
   const teammateKeyForRow = useCallback(
     (row: HostedRemoteCollectionItem) =>
@@ -595,6 +597,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       {!entries.length ? (<>
         {hasBuddySets && !showStrip ? <BuddySetGroups
           entries={[]}
+          cindyIds={effectiveCindyIds}
           buddySets={buddySets}
           onChange={updateBuddySets}
           onEditSet={(buddySetId) => setBuddySetEdit({ visible: true, buddySetId })}
@@ -632,6 +635,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       : <DisclosureItem exit>
         <BuddySetGroups
           entries={showAll ? entries : preview}
+          cindyIds={effectiveCindyIds}
           buddySets={buddySets}
           onChange={updateBuddySets}
           onEditSet={(buddySetId) => setBuddySetEdit({ visible: true, buddySetId })}

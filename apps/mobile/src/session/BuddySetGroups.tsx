@@ -8,7 +8,6 @@ import {
   type BuddyRosterRow,
   type BuddySetsState,
 } from '@cindy/maker-shared/buddy-sets';
-import { resolveRemoteText } from '@cindy/device-link';
 import { Text } from '@/components/AppText';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
@@ -16,15 +15,21 @@ import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { DisclosureItem } from './listDisclosureTransition';
 import { mobileBuddySetCopy } from './buddySetCopy';
 import type { TeammateListEntry } from './TeammateList';
+import { isCindyTeammate } from './teammateTaskSource';
 
 interface RosterItem extends BuddyRosterRow {
   entry: TeammateListEntry;
-  name: string;
   index: number;
 }
 
-export function BuddySetGroups({ entries, buddySets, onChange, onEditSet, renderRow, query, runDisclosure, prepareDisclosure, exitTailFrom, tailTestID }: {
+export function toBuddySetRosterRow(entry: TeammateListEntry, cindyIds?: ReadonlySet<string>): BuddyRosterRow {
+  const kind = entry.kind === 'group' ? 'group' : isCindyTeammate(entry.row.item.ref.id, cindyIds) ? 'device' : 'buddy';
+  return { id: `${entry.kind}:${entry.row.key}`, kind };
+}
+
+export function BuddySetGroups({ entries, cindyIds, buddySets, onChange, onEditSet, renderRow, query, runDisclosure, prepareDisclosure, exitTailFrom, tailTestID }: {
   entries: readonly TeammateListEntry[];
+  cindyIds?: ReadonlySet<string>;
   buddySets: BuddySetsState;
   onChange: (next: BuddySetsState | ((current: BuddySetsState) => BuddySetsState)) => void;
   onEditSet: (buddySetId: string) => void;
@@ -35,18 +40,16 @@ export function BuddySetGroups({ entries, buddySets, onChange, onEditSet, render
   exitTailFrom?: number;
   tailTestID?: string;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const copy = mobileBuddySetCopy(t);
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
 
   const roster = useMemo<RosterItem[]>(() => entries.map((entry, index) => ({
+    ...toBuddySetRosterRow(entry, cindyIds),
     entry,
     index,
-    id: `${entry.kind}:${entry.row.key}`,
-    kind: entry.kind === 'bot' ? 'buddy' : 'group',
-    name: resolveRemoteText(entry.row.item.display.title, i18n.language),
-  })), [entries, i18n.language]);
+  })), [entries, cindyIds]);
   const partition = useMemo(() => partitionBuddyRoster(roster, buddySets), [roster, buddySets]);
 
   const renderRows = (rows: RosterItem[], tailID?: string) => {

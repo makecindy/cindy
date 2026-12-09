@@ -513,6 +513,27 @@ it('keeps buddy-set read and save retries visible when only the header is shown'
   expect(h.retrySaveBuddySets).toHaveBeenCalledOnce();
 });
 
+it('keeps Cindy identities out of the picker and visible despite stale buddy-set memberships', async () => {
+  const original = roster.items;
+  const row = (id: string, title: string) => ({ ...item, key: `host:${id}`,
+    item: { ...item.item, ref: { ...item.item.ref, id }, display: { title } } });
+  roster.items = [
+    row('cindy-default', 'Built-in Cindy'),
+    row('cloud-cindy', 'Cloud Cindy'),
+    row('bot', 'Cindy'),
+  ];
+  try {
+    h.buddySets = { version: 1, sets: [{ buddySetId: 'set-1', name: 'Trio', collapsed: true,
+      buddyIds: roster.items.map(entry => `bot:${entry.key}`) }] };
+    await render(0, { cindyTeammateIds: new Set(['cloud-cindy']) });
+
+    expect(Array.from(node.querySelectorAll('[data-testid="row.bot"]'), entry => entry.textContent)).toEqual([
+      'Built-in Cindy', 'Cloud Cindy',
+    ]);
+    expect(h.buddySetCandidates).toEqual([{ id: 'bot:host:bot', name: 'Cindy' }]);
+  } finally { roster.items = original; }
+});
+
 it('distinguishes same-name buddy-set candidates within and across computers', async () => {
   const original = roster.items;
   const row = (id: string, deviceId: string, name: string) => ({ ...item,
