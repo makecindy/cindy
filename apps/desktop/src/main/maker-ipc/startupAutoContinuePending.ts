@@ -49,12 +49,12 @@ export class StartupAutoContinuePending {
     return true;
   }
 
-  decide(scope: string, sessionIds: readonly string[]): void {
+  decide(scope: string, sessionIds: readonly string[], extend = false): void {
     if (scope !== this.deps.currentScope()) return;
     this.ensureScope();
     if (!this.enabled || this.scope !== scope) return;
     if (!this.deciding) {
-      if (this.decisionTimedOut) {
+      if (this.decisionTimedOut || extend) {
         for (const sessionId of sessionIds) {
           if (!this.batch.has(sessionId)) this.batch.set(sessionId, { phase: 'scheduled', interruption: null, resolvedThrough: 0 });
         }

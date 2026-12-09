@@ -45,7 +45,7 @@ export interface StartupResumeCorePorts {
   isDeclared(): boolean;
   canStart(): boolean;
   listCandidates(): Promise<StartupResumeCandidate[]>;
-  listStartupCandidates(isCurrent: () => boolean): Promise<StartupResumeCandidate[]>;
+  listStartupCandidates(group: StartupResumeGroup, isCurrent: () => boolean): Promise<StartupResumeCandidate[]>;
   readInterruption(sessionId: string): Promise<number | null>;
   publishPatch(sessionId: string, patch: Record<string, unknown>): void;
   setTimer(fn: () => void, delayMs: number): unknown;
@@ -67,12 +67,14 @@ export interface HostStartupResumeSources {
 }
 
 type Kind = 'online' | 'offline';
+type StartupResumeGroup = 'ordinary' | 'companion';
 
 interface Batch {
   readonly scope: string;
   readonly db: unknown;
   deciding: boolean;
-  runner: StartupInterruptedAutoResumeRunner | null;
+  readonly runners: StartupInterruptedAutoResumeRunner[];
+  readonly reconciled: Set<string>;
   readonly kinds: Map<string, Kind>;
   readonly covered: Map<string, string>;
   readonly unknown: Set<string>;
@@ -83,6 +85,7 @@ interface Batch {
   readonly failures: Map<string, number>;
   readonly abandoned: Set<string>;
   waiters: Array<() => void>;
+  ordinarySummary: StartupResumeSummary;
   summary: Promise<StartupResumeSummary>;
 }
 
@@ -91,11 +94,14 @@ const NONE: StartupResumeSummary = { mode: 'none', count: 0 };
 
 export async function listHostInterruptedCandidates(
   isShadowed: ((botId: string) => boolean) | null,
-  includeBots = true,
+  group: StartupResumeGroup | 'all' = 'all',
 ): Promise<StartupResumeCandidate[]> {
-  const rows = await listInterruptedResumeCandidateRows(({ botId, role, profileStatus }) =>
-    includeBots && botSessionInputBlockReason({ source: 'bot', role, profileStatus }) === null
-    && !(isShadowed && isShadowedCompanionSession({ role, botId }, isShadowed)));
+  const rows = await listInterruptedResumeCandidateRows(
+    ({ botId, role, profileStatus }) => group !== 'ordinary'
+      && botSessionInputBlockReason({ source: 'bot', role, profileStatus }) === null
+      && !(isShadowed && isShadowedCompanionSession({ role, botId }, isShadowed)),
+    group !== 'companion',
+  );
   return rows.map(row => ({
     sessionId: row.sessionId,
     interruptedAt: row.interruptedAt,
@@ -114,12 +120,12 @@ export function hostStartupResumePorts(sources: HostStartupResumeSources): Start
     isDeclared: () => sources.isDeclared(),
     canStart: () => sources.canStart(),
     listCandidates: () => listHostInterruptedCandidates(sources.companionShadow()),
-    async listStartupCandidates(isCurrent) {
+    async listStartupCandidates(group, isCurrent) {
+      if (group === 'ordinary') return listHostInterruptedCandidates(null, group);
       const pending = await listInterruptedPendingRows({ includeBotTasks: true });
-      if (!isCurrent()) return [];
-      if (!pending.some(row => row.botTask)) return listHostInterruptedCandidates(null, false);
+      if (!isCurrent() || !pending.some(row => row.botTask)) return [];
       const shadow = await sources.waitForCompanionShadow();
-      return isCurrent() ? listHostInterruptedCandidates(shadow, shadow !== null) : [];
+      return isCurrent() && shadow ? listHostInterruptedCandidates(shadow, group) : [];
     },
     readInterruption: async sessionId => (await listInterruptedPendingRows({ sessionId }))[0]?.startedAt ?? null,
     publishPatch: (sessionId, patch) => sources.publish({ type: 'session_changed', sessionId, patch }),
@@ -252,17 +258,19 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
     return false;
   };
 
-  const reconcile = async (b: Batch): Promise<StartupResumeCandidate[]> => {
+  const reconcile = async (b: Batch, group: StartupResumeGroup): Promise<StartupResumeCandidate[]> => {
     let candidates: StartupResumeCandidate[] = [];
     while (await writable(b)) {
       const generation = ports.holdGeneration();
       const canRead = () => isCurrent(b) && !ports.isHeld() && ports.holdGeneration() === generation;
-      candidates = await ports.listStartupCandidates(canRead);
+      candidates = await ports.listStartupCandidates(group, canRead);
       if (canRead()) break;
     }
     const fresh: StartupResumeCandidate[] = [];
     for (const row of candidates) {
       if (!isCurrent(b)) break;
+      if (b.reconciled.has(row.sessionId)) continue;
+      b.reconciled.add(row.sessionId);
       try {
         const receipt = await dispatcher!.receipt(row.sessionId);
         if (!receipt) fresh.push(row);
@@ -287,8 +295,9 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
   };
 
   const restoreMarkers = async (b: Batch) => {
-    markers.decide(b.scope, [...b.restored]);
-    for (const sessionId of b.restored) {
+    const restored = [...b.restored];
+    b.restored.clear();
+    for (const sessionId of restored) {
       let startedAt: number | null = null;
       try {
         startedAt = await ports.readInterruption(sessionId);
@@ -317,10 +326,16 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
     return offline > 0 ? { mode: 'waiting-network', count: offline } : NONE;
   };
 
-  const run = async (b: Batch): Promise<StartupResumeSummary> => {
+  const runGroup = async (b: Batch, group: StartupResumeGroup): Promise<StartupResumeSummary> => {
+    let decided = false;
+    const decide = (scheduled: readonly string[] = []) => {
+      if (decided || (group === 'ordinary' && b.reconciled.size === 0)) return;
+      decided = true;
+      markers.decide(b.scope, [...b.restored, ...scheduled], group === 'companion');
+    };
     const runner = new StartupInterruptedAutoResumeRunner({
       isAutoResumeEnabled: enabled,
-      listCandidates: () => reconcile(b),
+      listCandidates: () => reconcile(b, group),
       isEligible: sessionId => dispatcher!.isEligible(sessionId),
       isAutoResumeStopped: sessionId => dispatcher!.isStopped(sessionId),
       probeConnectivity: () => dispatcher!.probeConnectivity(),
@@ -329,7 +344,7 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
       parkForNetworkRecovery: sessionId => attempt(b, sessionId, 'offline'),
       onBatchScheduled: sessionIds => {
         for (const sessionId of sessionIds) b.kinds.set(sessionId, 'online');
-        markers.decide(b.scope, [...b.restored, ...sessionIds]);
+        decide(sessionIds);
       },
       onDispatchSettled: (sessionId, continued) => {
         if (continued || b.unknown.has(sessionId)) markers.noteDispatched(sessionId);
@@ -339,7 +354,7 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
       clearTimer: handle => ports.clearTimer(handle),
       log: (message, fields) => ports.log(message, fields),
     });
-    b.runner = runner;
+    b.runners.push(runner);
     try {
       return summarize(b, await runner.run());
     } catch (error) {
@@ -347,12 +362,25 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
       return NONE;
     } finally {
       try {
-        if (isCurrent(b)) await restoreMarkers(b);
+        if (isCurrent(b)) {
+          decide();
+          await restoreMarkers(b);
+        }
       } catch (error) {
         ports.log('startup resume restored markers failed', { error: error instanceof Error ? error.message : String(error) });
-      } finally {
-        b.deciding = false;
       }
+    }
+  };
+
+  const run = async (b: Batch): Promise<StartupResumeSummary> => {
+    try {
+      const ordinary = await runGroup(b, 'ordinary');
+      b.ordinarySummary = ordinary;
+      if (!isCurrent(b) || ordinary.mode === 'disabled') return ordinary;
+      const combined = await runGroup(b, 'companion');
+      return combined.mode === 'disabled' || combined.mode === 'none' ? ordinary : combined;
+    } finally {
+      b.deciding = false;
     }
   };
 
@@ -360,7 +388,7 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
     const b = batch;
     batch = null;
     if (!b) return;
-    b.runner?.cancel();
+    for (const runner of b.runners) runner.cancel();
     markers.cancel();
     for (const handle of b.rechecks.values()) ports.clearTimer(handle);
     b.rechecks.clear();
@@ -371,10 +399,10 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
     if (!enabled() || !ports.isDeclared() || !ports.canStart() || latched.has(ports.scope()) || current()) return;
     cancel();
     const b: Batch = {
-      scope: ports.scope(), db: ports.db(), deciding: true, runner: null,
+      scope: ports.scope(), db: ports.db(), deciding: true, runners: [], reconciled: new Set(),
       kinds: new Map(), covered: new Map(), unknown: new Set(), itemIds: new Map(), restored: new Set(),
       reconciledUnknown: new Set(), rechecks: new Map(), failures: new Map(), abandoned: new Set(),
-      waiters: [], summary: Promise.resolve(NONE),
+      waiters: [], ordinarySummary: NONE, summary: Promise.resolve(NONE),
     };
     if (b.db === null) return;
     batch = b;
@@ -382,10 +410,15 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
     for (const started of [...starts]) started(b);
   };
 
-  const withinBudget = (work: Promise<StartupResumeSummary>): Promise<StartupResumeSummary> => {
+  const withinBudget = (pendingBatch: Batch | Promise<Batch>): Promise<StartupResumeSummary> => {
+    let observed: Batch | undefined;
+    const work = Promise.resolve(pendingBatch).then(b => {
+      observed = b;
+      return b.summary;
+    });
     let handle: unknown;
     const timeout = new Promise<StartupResumeSummary>(resolve => {
-      handle = ports.setTimer(() => resolve(NONE), STARTUP_RESUME_SUMMARY_WAIT_MS);
+      handle = ports.setTimer(() => resolve(observed && isCurrent(observed) ? observed.ordinarySummary : NONE), STARTUP_RESUME_SUMMARY_WAIT_MS);
     });
     return Promise.race([work, timeout]).finally(() => ports.clearTimer(handle));
   };
@@ -415,7 +448,7 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
       const scope = ports.scope();
       const b = current();
       if (b) {
-        const reply = await withinBudget(b.summary);
+        const reply = await withinBudget(b);
         if (reply.mode === 'disabled') latched.add(scope);
         return reply;
       }
@@ -425,7 +458,7 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
       }
       const waiting = nextBatch(scope);
       try {
-        const reply = await withinBudget(waiting.batch.then(started => started.summary));
+        const reply = await withinBudget(waiting.batch);
         if (reply.mode === 'disabled') latched.add(scope);
         return reply;
       } finally {
@@ -436,13 +469,13 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
       const b = current();
       if (!b) return;
       await b.summary;
-      await b.runner?.whenDispatchesSettled();
+      await Promise.all(b.runners.map(runner => runner.whenDispatchesSettled()));
     },
     async candidates(): Promise<StartupResumeCandidate[]> {
       const rows = await ports.listCandidates();
       const b = current();
       if (!b) return rows;
-      return rows.filter(({ sessionId }) => !(b.deciding || (!b.abandoned.has(sessionId) && (b.runner?.isCovering(sessionId)
+      return rows.filter(({ sessionId }) => !(b.deciding || (!b.abandoned.has(sessionId) && (b.runners.some(runner => runner.isCovering(sessionId))
         || b.covered.has(sessionId) || b.unknown.has(sessionId)))));
     },
     isAutoContinuePending(sessionId: string, startedAt: number): boolean {

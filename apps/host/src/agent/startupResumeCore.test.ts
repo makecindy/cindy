@@ -761,6 +761,43 @@ test('an early declaration waits for the companion authority before dispatch or 
   assert.equal(core.receiptId('shadowed'), null);
 });
 
+test('a mixed startup batch releases an ordinary receipt once while the companion authority is pending', async (t) => {
+  const { root, open } = await fixture(t);
+  const client = await open('owner-a');
+  seed(client, 'ordinary', 1_000);
+  seed(client, 'companion', 2_000);
+  client.drizzle.update(sessions).set({ source: 'bot' }).where(eq(sessions.id, 'companion')).run();
+  client.drizzle.insert(botProfiles).values({ id: 'bot', displayName: 'companion', status: 'active', createdAt: 1, updatedAt: 1 }).run();
+  client.drizzle.insert(botSessionLinks).values({ id: 'link', botId: 'bot', sessionId: 'companion', role: 'canonical', createdAt: 1 }).run();
+  const h = harness(root, new Map([
+    ['ordinary', { kind: 'queued', id: 'queued-ordinary' }],
+    ['companion', { kind: 'queued', id: 'queued-companion' }],
+  ]));
+  const refreshing = Promise.withResolvers<void>();
+  const shadow = Promise.withResolvers<(botId: string) => boolean>();
+  h.state.waitForCompanionShadow = () => {
+    refreshing.resolve();
+    return shadow.promise;
+  };
+  const core = h.create();
+  t.after(() => core.cancel());
+  core.start();
+  const summary = core.summary();
+  await refreshing.promise;
+  assert.deepEqual(h.calls.released, ['ordinary']);
+  assert.equal(h.calls.receipt, 1);
+  h.timers.flushSummaryBudget();
+  assert.deepEqual(await summary, { mode: 'resumed', count: 1 });
+  h.state.companionShadow = () => () => false;
+  shadow.resolve(h.state.companionShadow()!);
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 2 });
+  await core.settled();
+  assert.deepEqual(h.calls.released, ['ordinary', 'companion']);
+  assert.equal(h.calls.receipt, 2);
+  assert.deepEqual(h.calls.resume, []);
+  assert.equal(core.isAutoContinuePending('ordinary', 1_000), true);
+});
+
 test('a restored continuation whose interruption ends before its marker is read leaves no lasting pending marker', async (t) => {
   const { root, open } = await fixture(t);
   const client = await open('owner-a');
