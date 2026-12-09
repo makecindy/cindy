@@ -1223,4 +1223,69 @@ describe('composerDraftSyncBridge', () => {
     );
     expect(activeText.get(key)).toEqual(secondMentionDoc);
   });
+
+  it('skips redundant remote pushText when text is already synced or hydrated empty', async () => {
+    const key = remoteNewMakerDraftKey('mac-mini');
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    remoteInvoke.mockImplementation(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+        return { sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY, draft: null, revision: 0 };
+      }
+      if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+        const mut = args[0] as { op: string; text?: string; richDoc?: Record<string, unknown> | null };
+        return {
+          applied: true,
+          revision: 1,
+          draft: {
+            sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+            text: mut.text ?? '',
+            ...(mut.richDoc ? { richDoc: mut.richDoc, richDocText: mut.text ?? '' } : {}),
+            attachments: [],
+            revision: 1,
+            updatedAt: 1000,
+          },
+        };
+      }
+      return { applied: true, draft: null, revision: 1 };
+    });
+
+    await bridge.syncRemoteDraft('mac-mini', COMPOSER_DRAFT_NEW_SESSION_KEY);
+    remoteInvoke.mockClear();
+
+    await bridge.pushText(key, null);
+    expect(remoteInvoke).not.toHaveBeenCalled();
+
+    const helloDoc = plainTextToComposerDocument('hello remote');
+    activeText.set(key, helloDoc);
+    await bridge.pushText(key, helloDoc);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    await bridge.pushText(key, helloDoc);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] offline'));
+    const editedDoc = plainTextToComposerDocument('edited offline');
+    activeText.set(key, editedDoc);
+    await bridge.pushText(key, editedDoc);
+    expect(remoteInvoke).toHaveBeenCalledTimes(2);
+
+    activeText.set(key, helloDoc);
+    await bridge.pushText(key, helloDoc);
+    expect(remoteInvoke).toHaveBeenCalledTimes(3);
+  });
+
+  it('clears dirty remote state when empty pushText receives applied=false with draft=null', async () => {
+    const key = remoteNewMakerDraftKey('mac-mini');
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+    remoteInvoke.mockResolvedValue({ applied: false, draft: null, revision: 0 });
+    await bridge.pushText(key, null);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+
+    await bridge.pushText(key, null);
+    expect(remoteInvoke).toHaveBeenCalledTimes(1);
+  });
 });

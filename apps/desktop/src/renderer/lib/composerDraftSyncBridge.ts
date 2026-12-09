@@ -969,6 +969,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           applyClearEvent(sessionKey, parsed.revision, deviceId);
         } else {
           lastRevisionByKey.set(revKey, Math.max(prevRev, parsed.revision));
+          if (!dirtyRemoteTextByKey.has(key)) {
+            lastSyncedTextByKey.set(key, '');
+            lastSyncedRichByKey.set(key, 'null');
+          }
         }
       }
     } catch (err) {
@@ -994,6 +998,15 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const updatedAt = Date.now();
 
     if (target.kind === 'remote') {
+      if (
+        !dirtyRemoteTextByKey.has(key) &&
+        !pendingRemoteClearsByKey.has(key) &&
+        !inFlightTextByKey.has(key) &&
+        lastSyncedTextByKey.get(key) === plain &&
+        lastSyncedRichByKey.get(key) === richKey
+      ) {
+        return;
+      }
       dirtyRemoteTextByKey.set(key, {
         ownerId: ownerAtStart,
         localKey,
@@ -1081,6 +1094,24 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           'setText',
           target.kind === 'remote' ? target.deviceId : undefined,
         );
+      } else if (plain.trim().length === 0) {
+        lastSyncedTextByKey.set(key, plain);
+        lastSyncedRichByKey.set(key, richKey);
+        if (target.kind === 'remote') {
+          const latest = dirtyRemoteTextByKey.get(key);
+          if (latest && latest.plain === plain && latest.richKey === richKey) {
+            dirtyRemoteTextByKey.delete(key);
+          }
+          const remaining = dirtyRemoteTextByKey.get(key);
+          persistRemoteSnapshot(
+            key,
+            localKey,
+            target.deviceId,
+            target.sessionKey,
+            remaining ? remaining.textDoc : null,
+            remaining ? remaining.updatedAt : updatedAt,
+          );
+        }
       }
     } catch (err) {
       log.debug('pushText failed', { localKey, error: String(err) });

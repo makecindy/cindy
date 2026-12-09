@@ -101,11 +101,39 @@ const ATTACHED_FILE_SNAPSHOT_KEYS = [
   'stagedPathShared',
 ] as const;
 
+const SYNCED_ATTACHED_FILE_REMOTE_KEYS = [
+  'mcpAppResourceKey',
+  'remoteTargetDeviceId',
+  'remoteMediaUrl',
+  'remoteStagedPath',
+  'remoteMaterializedSourceUrl',
+  'remoteMaterializedSourcePath',
+] as const;
+
 export function areAttachedFileSnapshotsEqual(left: AttachedFile, right: AttachedFile): boolean {
   return (
     ATTACHED_FILE_SNAPSHOT_KEYS.every((key) => left[key] === right[key]) &&
     JSON.stringify(left.annotationStrokes ?? null) ===
       JSON.stringify(right.annotationStrokes ?? null)
+  );
+}
+
+function areSyncedAttachedFilesEqual(left: AttachedFile, right: AttachedFile): boolean {
+  return (
+    areAttachedFileSnapshotsEqual(left, right) &&
+    SYNCED_ATTACHED_FILE_REMOTE_KEYS.every((key) => left[key] === right[key]) &&
+    JSON.stringify(left.annotationRegions ?? null) ===
+      JSON.stringify(right.annotationRegions ?? null)
+  );
+}
+
+function areSyncedAttachmentListsEqual(
+  left: readonly AttachedFile[],
+  right: readonly AttachedFile[],
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((item, index) => areSyncedAttachedFilesEqual(item, right[index]!))
   );
 }
 
@@ -303,18 +331,34 @@ const syncBridge = createComposerDraftSyncBridge({
       syncDraftUrlsToMain();
       return;
     }
-    const nextAttachments =
+    const existingAttachments = existing?.attachments ?? [];
+    const candidateAttachments =
       update.attachments !== undefined
         ? update.preserveLocalOnlyAttachments
           ? mergeIncomingAttachments(
-              existing?.attachments ?? [],
+              existingAttachments,
               update.attachments,
               update.targetDeviceId,
             )
           : update.attachments
-        : (existing?.attachments ?? []);
-    const nextText = update.text !== undefined ? update.text : (existing?.text ?? null);
+        : existingAttachments;
+    const attachmentsUnchanged =
+      existing !== undefined &&
+      areSyncedAttachmentListsEqual(existingAttachments, candidateAttachments);
+    const nextAttachments = attachmentsUnchanged ? existingAttachments : candidateAttachments;
+    const existingText = existing?.text ?? null;
+    const nextText = update.text !== undefined ? update.text : existingText;
+    const normalizedExistingText =
+      existingText && tiptapDocHasContent(existingText) ? existingText : null;
+    const normalizedNextText = nextText && tiptapDocHasContent(nextText) ? nextText : null;
+    const textUnchanged =
+      existing !== undefined &&
+      (normalizedNextText === normalizedExistingText ||
+        JSON.stringify(normalizedNextText) === JSON.stringify(normalizedExistingText));
     if (update.text !== undefined) cancelPersistDraft(key);
+    if (existing !== undefined && textUnchanged && attachmentsUnchanged) {
+      return;
+    }
     const nextDraft: ComposerDraft = {
       ...(existing ?? { text: null, attachments: [] }),
       text: nextText,

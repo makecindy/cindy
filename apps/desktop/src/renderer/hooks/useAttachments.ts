@@ -113,6 +113,13 @@ function mergeAttachmentsById(
   return [...existing, ...incoming.filter((file) => !knownIds.has(file.id))];
 }
 
+function haveSameAttachmentRefs(
+  left: readonly AttachedFile[],
+  right: readonly AttachedFile[],
+): boolean {
+  return left.length === right.length && left.every((file, index) => file === right[index]);
+}
+
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -318,6 +325,8 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     return () => {
       if (!isAttachmentDraftScopeActive(draftScope)) return;
       const existing = getComposerDraft(storageKey);
+      if (!existing && attachmentsRef.current.length === 0) return;
+      if (existing && haveSameAttachmentRefs(existing.attachments, attachmentsRef.current)) return;
       saveComposerDraft(
         storageKey,
         {
@@ -343,11 +352,12 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       if (!isDataOwnerGenerationCurrent(dataOwner)) return;
       const draft = getComposerDraft(storageKey);
       const next = draft?.attachments ?? [];
-      const unchanged = next.length === observed.length
-        && next.every((file, index) => file === observed[index]);
+      const unchanged = haveSameAttachmentRefs(next, observed);
       observed = next;
       if (!external && unchanged) return;
-      if (next === attachmentsRef.current) return;
+      if (next === attachmentsRef.current || haveSameAttachmentRefs(next, attachmentsRef.current)) {
+        return;
+      }
       attachmentsRef.current = next;
       setAttachments(next);
     };
@@ -368,6 +378,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     if (attachments !== attachmentsRef.current) return;
     const existing = getComposerDraft(storageKey);
     if (!existing && attachments.length === 0) return;
+    if (existing && haveSameAttachmentRefs(existing.attachments, attachments)) return;
     saveComposerDraft(
       storageKey,
       {
