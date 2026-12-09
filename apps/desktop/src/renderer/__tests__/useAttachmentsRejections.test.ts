@@ -121,7 +121,7 @@ describe('useAttachments inline rejections', () => {
     expect(result.current.attachments).toEqual([]);
     act(() => discardDraft('plugin-attachment'));
   });
-  it('applies an in-flight plugin result to the draft of the newly selected device', async () => {
+  it.each(['without pre-upload', 'with pre-upload'] as const)('applies an in-flight plugin result after switching devices %s', async preUpload => {
     enableAttachmentProvider();
     const pending = deferred<unknown>(); plugins.call.mockReturnValue(pending.promise);
     const { result, rerender, unmount } = renderHook(
@@ -131,17 +131,32 @@ describe('useAttachments inline rejections', () => {
     await act(async () => { await result.current.addFiles(fileListOf([{ name: 'input.pdf', size: 5 }])); });
     expect(getDraft('plugin-device-A')?.attachments.map(file => file.name)).toEqual(['input.pdf']);
     act(() => {
+      if (preUpload === 'with pre-upload') {
+        const draft = getDraft('plugin-device-A')!;
+        saveDraft('plugin-device-A', { ...draft, attachments: draft.attachments.map(file => ({
+          ...file,
+          remoteTargetDeviceId: 'previous-device',
+          remoteStagedPath: '/remote/input.pdf',
+          remoteMaterializedSourcePath: file.path,
+        })) }, { silent: true });
+      }
       moveDraftToSession('plugin-device-A', 'plugin-device-B', {
         type: 'doc',
         content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Typed before switching' }] }],
       });
       rerender({ key: 'plugin-device-B' });
     });
-    await act(async () => pending.resolve({ handled: true, text: 'Extracted text' }));
+    const moved = result.current.attachments[0];
+    expect(moved?.name).toBe('input.pdf');
+    expect(moved).not.toHaveProperty('remoteTargetDeviceId');
+    expect(moved).not.toHaveProperty('remoteStagedPath');
+    await act(async () => pending.resolve({ handled: true, text: 'Extracted text', files: [
+      { name: 'result.txt', path: '/cache/result.txt.bin', size: 1, mimeType: 'text/plain' },
+    ] }));
     expect(plugins.call).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action' }));
     expect(JSON.stringify(getDraft('plugin-device-B')?.text)).toContain('Typed before switching');
     expect(JSON.stringify(getDraft('plugin-device-B')?.text)).toContain('Extracted text');
-    expect(getDraft('plugin-device-B')?.attachments ?? []).toEqual([]);
+    expect(getDraft('plugin-device-B')?.attachments.map(file => file.name)).toEqual(['result.txt']);
     unmount();
     clearDraft('plugin-device-A');
     clearDraft('plugin-device-B');
@@ -253,9 +268,10 @@ describe('useAttachments inline rejections', () => {
     expect(cleanupStaged).toHaveBeenCalledWith(['/cache/output.txt.bin']);
     act(() => discardDraft(key));
   });
-  it('preserves saved image annotations when the attachment provider finishes late', async () => {
+  it.each(['in place', 'after a device switch'] as const)('preserves saved image annotations %s when the attachment provider finishes late', async placement => {
     enableAttachmentProvider(['.png']);
-    const key = 'plugin-late-annotation';
+    const sourceKey = 'plugin-late-annotation-source';
+    const key = placement === 'in place' ? sourceKey : 'plugin-late-annotation-target';
     const pending = deferred<unknown>();
     plugins.call.mockImplementation((_session, input) => input.op === 'plugin-action' ? pending.promise : Promise.resolve({}));
     const cleanupImages = vi.fn(async () => {});
@@ -263,9 +279,16 @@ describe('useAttachments inline rejections', () => {
       cacheImageFromPath: vi.fn(async () => ({ url: 'cindy-media://blobs/photo.png' })),
       cleanupCachedImages: cleanupImages,
     });
-    const { result } = renderHook(() => useAttachments(key));
+    const { result, rerender } = renderHook(
+      ({ draftKey }: { draftKey: string }) => useAttachments(sourceKey, draftKey),
+      { initialProps: { draftKey: sourceKey } },
+    );
     await act(async () => { await result.current.addFiles(fileListOf([{ name: 'photo.png', size: 5 }])); });
-    expect(plugins.call).toHaveBeenCalledWith(key, expect.objectContaining({ op: 'plugin-action' }));
+    expect(plugins.call).toHaveBeenCalledWith(sourceKey, expect.objectContaining({ op: 'plugin-action' }));
+    if (key !== sourceKey) act(() => {
+      moveDraftToSession(sourceKey, key, null);
+      rerender({ draftKey: key });
+    });
     const id = result.current.attachments[0].id;
     act(() => result.current.updateFile(id, { annotationStrokes: [{ points: [{ x: 0.1, y: 0.2 }, { x: 0.3, y: 0.4 }] }] }));
     const annotated = result.current.attachments[0];

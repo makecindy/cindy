@@ -811,6 +811,7 @@ const REMOTE_MATERIALIZATION_KEYS = [
   'remoteMaterializedSourceUrl',
   'remoteMaterializedSourcePath',
 ] as const;
+const remoteMaterializationKeySet: ReadonlySet<keyof AttachedFile> = new Set(REMOTE_MATERIALIZATION_KEYS);
 
 function existsOnlyOnRemoteDevice(file: AttachedFile): boolean {
   if (!file.remoteTargetDeviceId) return false;
@@ -819,9 +820,17 @@ function existsOnlyOnRemoteDevice(file: AttachedFile): boolean {
 }
 
 function withoutRemoteMaterialization(file: AttachedFile): AttachedFile {
+  if (!REMOTE_MATERIALIZATION_KEYS.some(key => key in file)) return file;
   const next = { ...file };
   for (const key of REMOTE_MATERIALIZATION_KEYS) delete next[key];
-  return REMOTE_MATERIALIZATION_KEYS.some(key => key in file) ? next : file;
+  return next;
+}
+
+export function isSameAttachmentPluginInput(original: AttachedFile, current: AttachedFile): boolean {
+  if (original === current) return true;
+  if (original.id !== current.id) return false;
+  const keys = [...Object.keys(original), ...Object.keys(current)] as (keyof AttachedFile)[];
+  return keys.every(key => remoteMaterializationKeySet.has(key) || original[key] === current[key]);
 }
 
 export function trackPendingDraftAttachment(sessionId: string) {

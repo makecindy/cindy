@@ -25,6 +25,7 @@ import {
   getDraft as getComposerDraft,
   flushDraft,
   isDraftDiscardTokenCurrent,
+  isSameAttachmentPluginInput,
   saveDraft as saveComposerDraft,
   subscribeDraft as subscribeComposerDraft,
   subscribeDraftContent,
@@ -270,7 +271,8 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     const currentFiles = ({ storageKey, liveScope, active } = getAttachmentDestination(scope)) =>
       !active ? [] : liveScope ? attachmentsRef.current : storageKey ? getComposerDraft(storageKey)?.attachments ?? [] : [];
     for (const file of files) {
-      const current = () => currentFiles().includes(file);
+      const findCurrentFile = (items = currentFiles()) => items.find(item => isSameAttachmentPluginInput(file, item));
+      const current = () => findCurrentFile() !== undefined;
       if (!current()) continue;
       const controller = new AbortController();
       const followedKeys = new Set<string>();
@@ -305,16 +307,18 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         const { storageKey: targetKey, liveScope } = destination;
         if (output.text && !targetKey) throw new Error('MCP_APP_DRAFT_UNAVAILABLE');
         if (targetKey) { flushDraft(targetKey); assertPluginUiDraftWritable(targetKey); }
-        if (!current()) continue;
-        const next = currentFiles(destination).filter(item => item.id !== file.id).concat(replacements);
+        const items = currentFiles(destination);
+        const currentFile = findCurrentFile(items);
+        if (!currentFile || controller.signal.aborted) continue;
+        const next = items.filter(item => item !== currentFile).concat(replacements);
         const draft = targetKey ? getComposerDraft(targetKey) : undefined;
         const text = output.text ? insertComposerDocumentForRestore(plainTextToComposerDocument(output.text),
           draft?.text ?? plainTextToComposerDocument(''), draft?.text?.content?.length ?? 0).document : draft?.text ?? null;
         stop();
         if (liveScope) { attachmentsRef.current = next; setAttachments(next); }
         if (targetKey) saveComposerDraft(targetKey, { ...draft, text, attachments: next });
-        cleanupStagedChatAttachmentFiles([file]);
-        cleanupRemovedCachedImage(file.cacheUrlShared ? undefined : file);
+        cleanupStagedChatAttachmentFiles([currentFile]);
+        cleanupRemovedCachedImage(currentFile.cacheUrlShared ? undefined : currentFile);
         output = null;
       } catch {
         const { liveScope } = getAttachmentDestination(scope);
