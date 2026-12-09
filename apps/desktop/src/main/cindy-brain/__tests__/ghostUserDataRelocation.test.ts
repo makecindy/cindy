@@ -314,24 +314,52 @@ it('completes source replacement and another plugin uninstall without reversing 
     expectedInstalledApproval: ghostInstallApprovalToken(manager.list().find(ghost => ghost.manifest.id === from)?.approval) });
   await started;
   const source = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
-  const start = source.indexOf('    const uninstallTasks = pluginTaskUninstaller;');
-  const libraryDispose = source.indexOf(
-    'await getGhostLibrarySlot().disposeGhost(storagePart);',
-    start,
-  );
-  const end = source.lastIndexOf('    try {', libraryDispose);
-  expect(start).toBeGreaterThan(0);
-  expect(libraryDispose).toBeGreaterThan(start);
-  expect(end).toBeGreaterThan(start);
-  const code = ts.transpileModule(`return (async () => { ${source.slice(start, end)} })();`, {
+  const uninstall = source.indexOf('async function uninstallGhostAndCleanupLocked(');
+  const start = source.indexOf('    let packageRemoved = false;', uninstall);
+  const cleanup = source.indexOf("      reportRemoval?.({ kind: 'uninstall' });", start);
+  const cleanupStart = source.lastIndexOf('    try {', cleanup);
+  const cleanupEnd = source.indexOf('      try {\n        await getGhostLibrarySlot().disposeGhost(storagePart);', cleanup);
+  expect(uninstall).toBeGreaterThan(0);
+  expect(start).toBeGreaterThan(uninstall);
+  expect(cleanupStart).toBeGreaterThan(start);
+  expect(cleanup).toBeGreaterThan(cleanupStart);
+  expect(cleanupEnd).toBeGreaterThan(cleanup);
+  const code = ts.transpileModule(`return (async () => {
+    let releaseSync;
+    ${source.slice(start, cleanupStart)}
+    ${source.slice(cleanup, cleanupEnd)}
+    if (removalFailure) throw removalFailure.error;
+  })();`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const remove = new Function('pluginTaskUninstaller', 'storagePart', 'manager', 'relId', 'throwUninstallError', 'currentPluginUsageService', 'log', 'options', 'ghost', 'getPluginSessionCleanupKey', 'reportRemoval', code);
   const detach = vi.fn(async () => {});
   const log = { warn: vi.fn() };
-  const removing = remove((id: string, callback: () => Promise<void>) => service.withUninstall(id, callback),
-    '_root__other', manager, '_ns/_root/other', (failure: { reason: string }) => { throw new Error(failure.reason); },
-    () => ({ detach }), log, {}, {}, () => undefined, undefined);
+  const noOp = () => undefined;
+  const dependencies = {
+    manager,
+    storagePart: '_root__other',
+    relId: '_ns/_root/other',
+    pluginTaskUninstaller: (id: string, callback: () => Promise<void>) => service.withUninstall(id, callback),
+    throwUninstallError: (failure: { reason: string }) => { throw new Error(failure.reason); },
+    currentPluginUsageService: () => ({ detach }),
+    log,
+    ghost: {},
+    options: undefined,
+    marketTarget: undefined,
+    withLedger: undefined,
+    reportRemoval: undefined,
+    getPluginSessionCleanupKey: noOp,
+    getBotAuthorizationService: noOp,
+    pluginDeviceSync: { beginMutation: () => noOp },
+    runtime: { stop: noOp },
+    stopPluginAppInstance: noOp,
+    getGhostNodeRuntimeBroker: () => ({ stopAndWait: noOp }),
+    getGhostAgentSlot: () => ({ clearGhost: noOp }),
+    getGhostErrandSlot: () => ({ clearGhost: noOp }),
+    getGhostSubscriptionGateway: () => ({ dropGhost: noOp }),
+  };
+  const remove = new Function(...Object.keys(dependencies), code);
+  const removing = remove(...Object.values(dependencies));
   await new Promise<void>(resolve => setImmediate(resolve));
   finish();
   const [updated] = await Promise.all([updating, removing]);
