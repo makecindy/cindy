@@ -10,7 +10,7 @@ import {
   type PeerLinkConnectionMethod, type PeerLinkDeviceLinkTransportMethod, type PeerLinkMergedMethod, type PeerLinkRoutedMethod, type PeerLinks,
 } from './peerLinks.js';
 
-type Routed = Pick<PeerLinks, PeerLinkRoutedMethod>;
+type Routed = Pick<PeerLinks, PeerLinkRoutedMethod | 'hasBackgroundTransferPressure' | 'hasPendingInvokeResult'>;
 type Owned = Pick<PeerLinks, PeerLinkConnectionMethod | PeerLinkDeviceLinkTransportMethod>;
 
 function delegate(connection: DeviceLinkClient, names: readonly (PeerLinkConnectionMethod | PeerLinkDeviceLinkTransportMethod)[]): Owned {
@@ -246,6 +246,9 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     hasPendingRequestsTo: (dst) => links.hasPendingRequestsTo(dst) || target.hasPendingRequestsTo(dst),
     isOutboundExplicitlyClosed: (dst) => (links.knowsOutbound(dst) ? links.isOutboundExplicitlyClosed(dst) : target.isOutboundExplicitlyClosed(dst)),
     getPeerLinkGeneration: (dst) => (links.ownsGeneration(dst) ? links.getPeerLinkGeneration(dst) : target.getPeerLinkGeneration(dst)),
+    hasBackgroundTransferPressure: (dst) => links.ownsInbound(dst) ||
+      (target.hasBackgroundTransferPressure?.(dst) ?? true),
+    hasPendingInvokeResult: (dst, id) => target.hasPendingInvokeResult?.(dst, id) ?? false,
     getReliableSendQueueDepth: (dst) => (links.ownsInbound(dst) ? links.getReliableSendQueueDepth(dst) : target.getReliableSendQueueDepth(dst)),
     hasReliableSendProgress: (dst) => (links.ownsInbound(dst)
       ? links.hasReliableSendProgress(dst)

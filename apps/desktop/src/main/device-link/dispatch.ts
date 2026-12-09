@@ -28,6 +28,10 @@ import type { TaskTagRequest } from '@cindy/maker-shared';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import {
   AGENT_NET_SWITCH_CHANNEL,
+  ViewPackageBlockQueue,
+  isViewPackageBlockRequest,
+  isBackgroundInvoke,
+  waitForViewPackageTransfer,
   DEVICE_REMOTE_SETTINGS_CHANNEL,
   PEER_APP_UPDATE_CHANNEL,
   WOL_WAKE_CHANNEL,
@@ -1406,6 +1410,7 @@ let outboxProgressClient: PeerLinks | null = null;
 const pendingOutboxProgressPeers = new Set<string>();
 let outboxProgressMicrotaskScheduled = false;
 const remoteInvokeLinkEpoch = new Map<string, number>();
+const viewPackageBlocks = new ViewPackageBlockQueue();
 const remoteInvokeInstance = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 let remoteInvokeClearGeneration = 0;
 let remoteTerminalAuthEpoch = 0;
@@ -3451,7 +3456,10 @@ async function handleFrame(client: PeerLinks, env: Envelope): Promise<void> {
     case 'invoke':
       if (!src || !env.id) return;
       wakePeerPushStages(src);
-      await handleInvoke(client, src, env.id, env.payload as InvokePayload);
+      const payload = env.payload as InvokePayload | undefined;
+      if (payload && isViewPackageBlockRequest(payload.channel, payload.args))
+        await handleViewPackageBlock(client, src, env.id, payload);
+      else await handleInvoke(client, src, env.id, payload);
       return;
     default:
       return;
@@ -3670,12 +3678,61 @@ function handleLinkOpen(
   log.info(`control link opened by ${shortId(src)} (${name})`);
 }
 
+function packageSendPressured(client: PeerLinks, src: string): boolean {
+  if (client.hasBackgroundTransferPressure?.(src) !== false) return true;
+  for (const invoke of inFlightRemoteInvokeResults.values()) {
+    if (invoke.channel && isInteractiveInvoke(invoke.channel)) return true;
+  }
+  for (const result of remoteInvokeResultOutbox.values()) {
+    if (result.channel && !isBackgroundInvoke(result.channel, result.args)) return true;
+  }
+  return false;
+}
+
+async function handleViewPackageBlock(client: PeerLinks, src: string, id: string, payload: InvokePayload): Promise<void> {
+  const epoch = remoteInvokeLinkEpoch.get(src) ?? 0;
+  const canReply = () => activeClient === client && (remoteInvokeLinkEpoch.get(src) ?? 0) === epoch &&
+    isSameAccountController(src) && readDeviceLinkSettings().remoteControlEnabled && !isControllerRevoked(src);
+  const isCurrent = () => canReply() && viewPackagesEnabled();
+  if (!canReply()) return;
+  if (!viewPackagesEnabled()) {
+    sendInvokeResultSafe(client, src, id, { ok: false,
+      error: { code: 'IPC_ERROR', message: 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY' } }, payload.channel, payload.args);
+    return;
+  }
+  const key = `${src}\u0000${id}`;
+  try {
+    if (!client.hasPendingInvokeResult || !client.hasReliableSendProgress(src))
+      throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'view package requires reliable transport');
+    await viewPackageBlocks.enqueue({
+      peer: src, requestId: id, isCurrent, isPressured: () => packageSendPressured(client, src),
+      run: async signal => {
+        try {
+          await handleInvoke(client, src, id, payload, signal);
+          while (isCurrent() && (remoteInvokeResultOutbox.has(key) || client.hasPendingInvokeResult!(src, id)))
+            await waitForViewPackageTransfer(4, signal);
+        } finally {
+          if (signal.aborted || !isCurrent()) removeRemoteInvokeResultOutboxEntry(key);
+        }
+      },
+    });
+  } catch (error) {
+    if (!canReply()) return;
+    const code = error instanceof DeviceLinkError ? error.code : 'BACKPRESSURE';
+    if (!client.hasPendingInvokeResult?.(src, id))
+      sendInvokeResultSafe(client, src, id, { ok: false, error: { code, message: 'view package block deferred' } },
+        payload.channel, payload.args);
+  }
+}
+
 async function handleInvoke(
   client: PeerLinks,
   src: string,
   requestId: string,
   payload: PeerInvokePayload | undefined,
+  packageSignal?: AbortSignal,
 ): Promise<void> {
+  if (packageSignal?.aborted) return;
   const cacheKey = `${src}\u0000${requestId}`;
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const payloadJson = JSON.stringify(payload) ?? '';
@@ -3995,6 +4052,12 @@ async function handleInvoke(
       remoteListingFlights.delete(listingKey);
     }
   }
+  if (packageSignal && result.ok) {
+    while (packageSendPressured(client, src) && (remoteInvokeLinkEpoch.get(src) ?? 0) === invokeLinkEpoch)
+      await waitForViewPackageTransfer(12 + Math.floor(Math.random() * 12), packageSignal);
+    if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) return;
+  }
+  if (packageSignal?.aborted) return;
   const accepted = sendInvokeResultSafe(
     client,
     src,
@@ -4506,15 +4569,18 @@ function trySendInvokeResult(
   let sendGuard = terminalSendGuard;
   if (candidate.ok && isMcpAppPackageInvoke(channel, args)) {
     const packageGuard = viewPackageReplyGuard(candidate.result);
+    const blockSignal = viewPackageBlocks.signalFor(src, requestId);
     const linkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
     const isAuthorized = () => (remoteInvokeLinkEpoch.get(src) ?? 0) === linkEpoch &&
       isSameAccountController(src) && readDeviceLinkSettings().remoteControlEnabled &&
-      !isControllerRevoked(src) && packageGuard?.() === true;
+      !isControllerRevoked(src) && !blockSignal?.aborted && packageGuard?.() === true;
     const denied: InvokeResultPayload = { ok: false, error: {
       code: 'IPC_ERROR', message: 'MCP_APP_VIEW_UNAVAILABLE',
     } };
-    if (isAuthorized()) sendGuard = { isAuthorized, revokedPayload: denied };
-    else candidate = denied;
+    if (isAuthorized()) {
+      if (blockSignal && packageSendPressured(client, src)) return { sent: false, result: candidate };
+      sendGuard = { isAuthorized, revokedPayload: denied };
+    } else candidate = denied;
   }
   try {
     if (sendGuard) client.sendInvokeResult(src, requestId, candidate, sendGuard);

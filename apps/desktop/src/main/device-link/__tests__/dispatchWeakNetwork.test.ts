@@ -2639,3 +2639,39 @@ it('fences a delayed code package reply and never keeps its bytes in the complet
   expect(__testing.sendInvokeResultSafe(client, 'phone', 'retry', result, channel, args)).toBe(true);
   expect(sendInvokeResult.mock.calls[1]?.[2]).toMatchObject({ ok: false, error: { message: 'MCP_APP_VIEW_UNAVAILABLE' } });
 });
+
+it('holds the next device’s package read until the current reply is acknowledged while serving foreground calls', async () => {
+  const channel = 'maker:mcp-apps:v1';
+  let awaitingAck = true;
+  const client = Object.assign(mkClient(), {
+    onFrame: vi.fn((_frame: (env: Envelope) => void) => () => {}),
+    hasPendingInvokeResult: (_peer: string, id: string) => id === 'block-one' && awaitingAck,
+    hasReliableSendProgress: () => true,
+    hasBackgroundTransferPressure: () => false,
+  });
+  vi.stubEnv('CINDY_ENABLE_VIEW_PACKAGES', '1');
+  invokeRegistry.register(channel, () => guardViewPackageReply({ offset: 0, data: 'YWJj' }, () => true));
+  invokeRegistry.register('fs:stat-path', () => ({ exists: true, isDirectory: false }));
+  const unwire = wireInboundDispatch(client as never);
+  try {
+    const frame = client.onFrame.mock.calls[0][0];
+    const args = ['task', { op: 'package-read', viewId: 'view', ticket: 'ticket', offset: 0 }];
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-one', id: 'block-one', payload: { channel, args } });
+    await vi.advanceTimersByTimeAsync(0);
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'block-two', payload: { channel, args } });
+    frame({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'phone-two', id: 'stat',
+      payload: { channel: 'fs:stat-path', args: ['/workspace/a.txt'] } });
+    await vi.advanceTimersByTimeAsync(32);
+    expect(client.sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual(['block-one', 'stat']);
+    expect(client.sendInvokeResult.mock.calls[0][2]).toMatchObject({ ok: true, result: { data: 'YWJj' } });
+    awaitingAck = false;
+    await vi.advanceTimersByTimeAsync(32);
+    expect(client.sendInvokeResult.mock.calls.map(([, id]) => id)).toEqual(['block-one', 'stat', 'block-two']);
+  } finally {
+    awaitingAck = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    unwire();
+    invokeRegistry.reset();
+    vi.unstubAllEnvs();
+  }
+});
