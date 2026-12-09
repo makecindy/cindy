@@ -2273,6 +2273,7 @@ export interface SessionChatState {
   activeTurnRetryText: string | null;
   errorRetryText: string | null;
   errorCanContinue?: boolean;
+  errorInstanceId?: string;
   errorPersistId: string | null;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
@@ -3782,16 +3783,23 @@ function enterView(sessionId: string): () => void {
   return () => leaveView(sessionId);
 }
 
+function hostErrorReceiptRequired(sessionId: string): boolean {
+  return window.electronAPI?.hostClientMode === true && !isRemoteSessionSticky(sessionId);
+}
+
 function persistTurnErrorDeferredTracked(
   sessionId: string,
   errData: Record<string, unknown> | null,
   agentMeta: AgentMeta | null = null,
 ): void {
+  const instance = hostErrorReceiptRequired(sessionId) ? errData?.errorInstanceId : undefined;
   const epoch = _liveErrorEpoch.get(sessionId) ?? 0;
   const pending: Promise<string | undefined> = makerApiFor(sessionId)
     .input.persistTurnErrorDeferred(sessionId, errData, agentMeta)
     .then((persistId) => {
-      const id = typeof persistId === 'string' && persistId ? persistId : undefined;
+      const current = !hostErrorReceiptRequired(sessionId) || (typeof instance === 'string' &&
+        sessions.get(sessionId)?.errorInstanceId === instance && (_liveErrorEpoch.get(sessionId) ?? 0) === epoch);
+      const id = current && typeof persistId === 'string' && persistId ? persistId : undefined;
       if (id) {
         if ((_liveErrorEpoch.get(sessionId) ?? 0) !== epoch) {
           const stale = _staleDeferredErrorPersistIds.get(sessionId) ?? new Set();
@@ -3825,9 +3833,14 @@ function bindLiveErrorPersistId(sessionId: string, persistId: string, epoch?: nu
   }));
 }
 
-function applyErrorPersistedDirtySignal(sessionId: string, persistId?: string): void {
+function applyErrorPersistedDirtySignal(sessionId: string, persistId?: string, instance?: unknown): void {
   const state = sessions.get(sessionId);
   if (!state) return;
+  if (hostErrorReceiptRequired(sessionId)) {
+    if (state.errorInstanceId && instance === state.errorInstanceId && persistId) bindLiveErrorPersistId(sessionId, persistId);
+    else if (state.historyLoaded) setState(sessionId, s => ({ ...s, historyLoaded: false }));
+    return;
+  }
   if (
     persistId &&
     !state.errorPersistId &&
@@ -4178,7 +4191,8 @@ function setState(
       || !liveErrorTextMatchesRow(next.error, prev.error, next.errorReason ?? undefined))))) {
     next = { ...next, errorCanContinue: false };
   }
-  if (prev.error !== next.error) {
+  if (!next.error && next.errorInstanceId) next = { ...next, errorInstanceId: undefined };
+  if (prev.error !== next.error || prev.errorInstanceId !== next.errorInstanceId) {
     if (next.error) next = { ...next, sharedTaskRecoveryAcknowledged: undefined };
     _liveErrorEpoch.set(sessionId, (_liveErrorEpoch.get(sessionId) ?? 0) + 1);
   }
@@ -4438,6 +4452,9 @@ function applyInputProjection(
   opts: { supersedeQueries?: boolean } = {},
 ): void {
   if (!projection.sessionId) return;
+  const currentError = sessions.get(projection.sessionId)?.errorInstanceId;
+  if (hostErrorReceiptRequired(projection.sessionId) && projection.error && currentError &&
+      currentError !== projection.errorInstanceId) return;
   const snapshot = isRemoteSessionSticky(projection.sessionId) ? projection.queueSnapshot : undefined;
   const previous = sessions.get(projection.sessionId)?.remoteQueueSnapshot;
   if (snapshot && previous?.host === snapshot.host && previous.sequence >= snapshot.sequence) return;
@@ -4691,7 +4708,11 @@ function applyInputProjection(
       recoverableError,
       errorRetryText: projection.errorRetryText,
       errorCanContinue: projection.errorCanContinue === true,
-      errorPersistId: !projection.error
+      ...(hostErrorReceiptRequired(projection.sessionId) ? { errorInstanceId: projection.errorInstanceId } : {}),
+      errorPersistId: hostErrorReceiptRequired(projection.sessionId)
+        ? (projection.error && projection.errorInstanceId
+          ? projection.errorPersistId ?? (s.errorInstanceId === projection.errorInstanceId ? s.errorPersistId : null) : null)
+        : !projection.error
         ? null
         : projection.errorPersistId !== undefined
           ? (typeof projection.errorPersistId === 'string' && projection.errorPersistId.length > 0
@@ -6087,7 +6108,9 @@ export function handleStreamEvent(
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError ? null : (outputLimit ?? null),
         recoverableError: null,
         errorRetryText: derivedRetryText ?? preservedRetryText,
-        errorPersistId:
+        ...(hostErrorReceiptRequired(event.sessionId) ? { errorInstanceId:
+          (event.data as { errorInstanceId?: string } | undefined)?.errorInstanceId } : {}),
+        errorPersistId: hostErrorReceiptRequired(event.sessionId) ? null :
           isPlannedUpgradeClose || suppressAutoResumeBroadcastError
             ? null
             : typeof event.persistId === 'string' && event.persistId
@@ -9001,11 +9024,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       ) {
         return;
       }
-      const p = raw as { sessionId?: string; persistId?: string } | null;
+      const p = raw as { sessionId?: string; persistId?: string; errorInstanceId?: string } | null;
       if (!p?.sessionId) return;
       applyErrorPersistedDirtySignal(
         p.sessionId,
-        typeof p.persistId === 'string' ? p.persistId : undefined,
+        typeof p.persistId === 'string' ? p.persistId : undefined, p.errorInstanceId,
       );
     },
     'local-db-session-error-persisted',
@@ -15000,7 +15023,7 @@ function disposeLiveErrorPersist(sessionId: string): Promise<boolean> {
   if (pending) {
     return pending.then((id) => (id ? markLiveErrorRowDisposed(sessionId, id) : false));
   }
-  if (!state?.error) return Promise.resolve(false);
+  if (!state?.error || hostErrorReceiptRequired(sessionId)) return Promise.resolve(false);
   const tailRowId = getLiveErrorMessageClientId(state);
   const persistPromise = tailRowId ? markLiveErrorRowDisposed(sessionId, tailRowId) : Promise.resolve(false);
   _disposedLiveErrorIntents.set(sessionId, {
@@ -15045,10 +15068,11 @@ function markLiveErrorRowDisposed(sessionId: string, clientId: string): Promise<
 
 export function getLiveErrorMessageClientId(
   state: Pick<SessionChatState, 'error' | 'errorPersistId' | 'historyLoaded' | 'messages' | 'disposedErrorPersistId'>,
+  sessionId?: string,
 ): string | null {
   if (!state.error) return null;
   if (state.errorPersistId) return state.errorPersistId;
-  if (!state.historyLoaded) return null;
+  if (!state.historyLoaded || (sessionId && hostErrorReceiptRequired(sessionId))) return null;
   const tail = findErrorTailMessage(state.messages, state.disposedErrorPersistId);
   return tail && isUndisposedErrorRowFor(tail, state.error, state.disposedErrorPersistId)
     ? tail.clientId
@@ -15174,7 +15198,7 @@ function retryLastError(
   const preRetryRecovery = clickedState?.inputRecovery ?? null;
   const clickedErrorRow = clickedState?.error
     ? clickedState.errorPersistId ?? currentPendingErrorRow(sessionId)
-      ?? getLiveErrorMessageClientId(clickedState)
+      ?? (hostErrorReceiptRequired(sessionId) ? null : getLiveErrorMessageClientId(clickedState))
     : null;
   const incarnation = sessionIncarnations.get(sessionId);
   const preRetryQueueHeadClientId =

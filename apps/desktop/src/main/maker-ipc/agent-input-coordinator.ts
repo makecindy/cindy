@@ -643,6 +643,7 @@ interface SessionInputState {
     recoveryClientId?: string;
   } | null;
   errorReason: string | null;
+  errorInstanceId?: string;
   errorPersistBinding: { message: string; persistId: string } | null;
   errorCanContinue: boolean;
   toolLoop: AgentInputToolLoopDetails | null;
@@ -988,9 +989,10 @@ function recordPendingTerminalEvent(active: ActiveTurn, event: ActiveTurnTermina
 }
 
 function clearErrorProjectionSignals(
-  state: Pick<SessionInputState, 'errorReason' | 'errorPersistBinding' | 'toolLoop' | 'outputLimit' | 'errorCanContinue'>,
+  state: Pick<SessionInputState, 'errorReason' | 'errorInstanceId' | 'errorPersistBinding' | 'toolLoop' | 'outputLimit' | 'errorCanContinue'>,
 ): void {
   state.errorReason = null;
+  state.errorInstanceId = undefined;
   state.errorPersistBinding = null;
   state.toolLoop = null;
   state.outputLimit = null;
@@ -998,9 +1000,10 @@ function clearErrorProjectionSignals(
 }
 
 function setErrorProjectionSignals(
-  state: Pick<SessionInputState, 'errorReason' | 'toolLoop' | 'outputLimit' | 'errorCanContinue'>,
+  state: Pick<SessionInputState, 'errorReason' | 'errorInstanceId' | 'toolLoop' | 'outputLimit' | 'errorCanContinue'>,
   signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
 ): void {
+  state.errorInstanceId = signals?.errorInstanceId;
   state.errorReason =
     typeof signals?.reason === 'string' && signals.reason.length > 0 ? signals.reason : null;
   state.toolLoop = parseAgentInputToolLoopDetails(signals?.toolLoop) ?? null;
@@ -5287,6 +5290,7 @@ export class AgentInputCoordinator {
       queueEditLocks: [...state.queueEditLocks],
       queueAbortPending: state.queueAbortPending,
       error,
+      ...(turnError && state.errorInstanceId ? { errorInstanceId: state.errorInstanceId } : {}),
       ...(turnError && state.errorPersistBinding?.message === turnError
         ? { errorPersistId: state.errorPersistBinding.persistId }
         : {}),
@@ -9351,7 +9355,7 @@ export class AgentInputCoordinator {
     return state.pendingQueue.find(item => item.clientId === recovery.clientId);
   }
 
-  abandonAutoResume(sessionId: string, message?: string, attemptToken?: number, persistId?: string): void {
+  abandonAutoResume(sessionId: string, message?: string, attemptToken?: number, persistId?: string, errorInstanceId?: string): void {
     const state = this.getState(sessionId);
     if (attemptToken !== undefined && state.autoResumeAttemptToken !== attemptToken) {
       return;
@@ -9368,6 +9372,7 @@ export class AgentInputCoordinator {
     if (surfacedMessage) {
       state.error = message ?? null;
       clearErrorProjectionSignals(state);
+      state.errorInstanceId = errorInstanceId;
       if (state.recovery && this.reconnectRecoveries.has(state.recovery)) state.errorReason = 'codex_reconnect_stalled';
     }
     const canBindPersistId = Boolean(

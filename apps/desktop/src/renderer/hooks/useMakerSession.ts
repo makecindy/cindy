@@ -1,5 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
+import { sessionCreateIntent } from './sessionCreateIntent';
+
+let createOnHost: ReturnType<typeof sessionCreateIntent<SessionInfo>> | undefined;
+
+let attachedInstance: string | undefined;
+
+function hostCreateIntent() {
+  return createOnHost ??= sessionCreateIntent<SessionInfo>({
+    storage: window.sessionStorage,
+    scope: () => JSON.stringify([attachedInstance, getDataOwnerGeneration()]),
+    newId: () => crypto.randomUUID(),
+    digest: async value => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))),
+      byte => byte.toString(16).padStart(2, '0')).join(''),
+  });
+}
+
 interface MakerEvent {
   type: string;
   data: unknown;
@@ -40,7 +57,7 @@ export interface UseMakerSession {
 }
 
 interface MakerApi {
-  createSession: (opts: CreateSessionParams & { title?: string }) => Promise<SessionInfo>;
+  createSession: (opts: CreateSessionParams & { title?: string; id?: string; intentStartedAt?: number; intentScope?: { instance?: string; dataOwnerId: string | null; ownerGeneration: number } }) => Promise<SessionInfo>;
   send: (sid: string, message: { type: 'user'; content: unknown }) => Promise<MakerSendResult>;
   abortSession: (sid: string) => Promise<void>;
   closeSession: (sid: string) => Promise<void>;
@@ -69,6 +86,12 @@ export function useMakerSession(): UseMakerSession {
 
   const api = getMakerApi();
   const isReady = api !== null;
+
+  useEffect(() => {
+    if (window.electronAPI.hostClientMode) return window.electronAPI.hostConnection?.onStateChanged(state => {
+      attachedInstance = state.status === 'connected' ? state.instanceId : undefined;
+    });
+  }, []);
 
   useEffect(() => {
     if (!api) return;
@@ -110,13 +133,21 @@ export function useMakerSession(): UseMakerSession {
     setError(null);
     setEvents([]);
     eventIdRef.current = 0;
+    const owner = getDataOwnerGeneration();
     try {
-      const info = await api.createSession({ ...params, title: 'Maker Experimental' });
+      const opts = { ...params, title: 'Maker Experimental' };
+      if (window.electronAPI.hostClientMode && (!owner.dataOwnerId || !attachedInstance))
+        throw new Error('[PRECONDITION_FAILED] Host session is not ready');
+      const intentScope = { instance: attachedInstance, dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
+      const info = window.electronAPI.hostClientMode
+        ? await hostCreateIntent()(opts, (id, intentStartedAt) => api.createSession({ ...opts, id, intentStartedAt, intentScope }))
+        : await api.createSession(opts);
+      if (window.electronAPI.hostClientMode && !isDataOwnerGenerationCurrent(owner)) return;
       sessionIdRef.current = info.sessionId;
       setSession(info);
       setStatus('active');
     } catch (e) {
-      setError(String(e));
+      if (!window.electronAPI.hostClientMode || isDataOwnerGenerationCurrent(owner)) setError(String(e));
       throw e;
     }
   }, [api]);

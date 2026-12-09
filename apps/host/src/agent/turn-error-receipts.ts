@@ -1,0 +1,27 @@
+import { randomUUID } from 'node:crypto';
+
+export class HostTurnErrorReceipts {
+  private readonly current = new WeakMap<object, { instance: string; persistId?: string }>();
+
+  observe(session: object): string {
+    const entry = { instance: randomUUID() };
+    this.current.set(session, entry);
+    return entry.instance;
+  }
+
+  clear(session: object): void {
+    this.current.delete(session);
+  }
+
+  commit(session: object | undefined, instance: unknown, persistId: string): boolean {
+    const entry = session && this.current.get(session);
+    if (!entry || entry.instance !== instance || !persistId) return false;
+    entry.persistId = persistId;
+    return true;
+  }
+
+  read(session: object | undefined, instance: unknown): string | undefined {
+    const entry = session && this.current.get(session);
+    return entry && entry.instance === instance ? entry.persistId : undefined;
+  }
+}

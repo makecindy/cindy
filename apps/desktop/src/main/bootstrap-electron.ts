@@ -2015,6 +2015,7 @@ function installHostClientMode(): boolean {
       if (!win.isDestroyed()) win.webContents.send(channel, ...args);
     }
   };
+  let connectedInstance = delegation.instanceId;
   let hostConnectionState: HostConnectionState | null = null;
   const refreshWindowBindings = (disconnected = false) => {
     for (const win of BrowserWindow.getAllWindows()) {
@@ -2062,6 +2063,7 @@ function installHostClientMode(): boolean {
       const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
       const auth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
       if (!signal.aborted) {
+        connectedInstance = instanceId;
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
         await applyHostAuthStateImpl(auth);
         if (!ownerWillChange && auth.dataOwnerId !== null) {
@@ -2074,8 +2076,8 @@ function installHostClientMode(): boolean {
     onConnectionState: (state) => {
       const wasConnected = hostConnectionState?.status === 'connected';
       const recovered = state.recovery > (hostConnectionState?.recovery ?? 0);
-      hostConnectionState = state;
-      sendToAllWindows('host-client:connection', state);
+      hostConnectionState = { ...state, instanceId: connectedInstance };
+      sendToAllWindows('host-client:connection', hostConnectionState);
       if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
         hostTerminalClient.recover();
       }

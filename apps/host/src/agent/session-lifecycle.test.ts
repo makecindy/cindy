@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import type { Maker, Session } from '@cindy/maker-core';
+import { eq } from 'drizzle-orm';
+import { configureHostOwner } from './claude-auth.mjs';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { hostSessionRowPorts, makerSessionLifecycleFamily } from '../assembly/maker-session-lifecycle.js';
+import { createHostSessionUnderLock, type HostRuntimeSessionCreatePorts } from './create-runtime-session.js';
+import { createHostMessageStore } from '../message-store.js';
+import { clearCurrentDbClient, setCurrentDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { createUserSession } from '../../../desktop/src/main/localDb/ipc/createUserSession.js';
+import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.js';
+import { buildDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
+import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
+import { HostTurnErrorReceipts } from './turn-error-receipts.js';
+import { createHostEventPersistence } from './event-persistence.js';
+
+async function fixture(t: TestContext) {
+  const profile = mkdtempSync(path.join(os.tmpdir(), 'host-create-receipt-'));
+  const owner = { dataOwnerId: 'fixture-owner', ownerGeneration: 1 };
+  configureHostOwner({ userDataDir: profile, ownerId: owner.dataOwnerId });
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({ userDataDir: profile, ownerId: owner.dataOwnerId,
+    isPackaged: false, drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  const db = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle });
+  setCurrentDbClient(db, owner.dataOwnerId);
+  t.after(() => { clearCurrentDbClient(db); opened.db.close(); rmSync(profile, { recursive: true, force: true }); });
+  setSessionOpeningModelAdmission(async body => body);
+  const state = { holds: 0, spawns: 0, notifications: 0, starts: 0, failStart: false,
+    beforeInsert() {}, beforeStart() {}, afterStart() {}, afterInsert() {} };
+  const controller = new AbortController();
+  const caller = { caller: 'local' as const, owner: { ...owner }, signal: controller.signal };
+  const live = new Map<string, Session>();
+  const maker: Pick<Maker, 'createSession' | 'closeSessionIfCurrent'> = {
+    async createSession(opts, _signal, observer) {
+      state.starts++;
+      state.beforeStart();
+      observer?.assertStartCurrent();
+      if (state.failStart) throw new Error('engine offline');
+      const existing = live.get(opts.id!);
+      if (existing) return existing;
+      const session = { id: opts.id, agentKind: opts.agentKind, workDir: opts.workingDir, capabilities: {} } as Session;
+      live.set(session.id, session);
+      observer?.onCreated(session);
+      state.spawns++;
+      state.afterStart();
+      return session;
+    },
+    async closeSessionIfCurrent(session) {
+      if (live.get(session.id) === session) live.delete(session.id);
+      return 'closed';
+    },
+  };
+  const receipts = new HostTurnErrorReceipts();
+  const ports: HostRuntimeSessionCreatePorts = { ...hostSessionRowPorts(), getAgentGraph: () => ({ maker }),
+    isPiSelectionInvalid: () => false, assertProviderExecutionSupported() {}, admitLocalRoute: async () => {},
+    serverDeps: { async createSession(body, guard) {
+      return createUserSession(body, { senderId: 0, userDataDir: profile,
+        assertCurrent: guard?.assertCurrent,
+        assertBeforeInsert() { state.beforeInsert(); guard?.beforeInsert(); },
+        didInsert() { guard?.didInsert(); state.afterInsert(); },
+        notifyPluginSessionCreated() { state.notifications++; },
+      });
+    } },
+  };
+  const ctx = testAssemblyContext({ localDbAdmission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false,
+    profileHoldGeneration: () => state.holds, assertWritable() {} },
+    runtimeCreatePorts: () => ports, readHostErrorBinding: (id: string, instance: unknown) => receipts.read(live.get(id), instance),
+  });
+  const bindings = makerSessionLifecycleFamily.bind(ctx);
+  const input = { id: 'task', agentKind: 'pi', model: 'fixture-model', workspaceKind: 'dialogue', intentStartedAt: 1700000000000 };
+  const create = (extra = {}) => bindings['maker:create-session']([{ ...input, ...extra }], caller);
+  const read = (instance?: string) => bindings['maker:persist-turn-error-deferred'](['task', { errorInstanceId: instance }]);
+  return { state, controller, live, receipts, owner, ports, input, db, create, read };
+}
+
+test('Host create retries the committed row after engine failure and reply loss', async t => {
+  const f = await fixture(t);
+  f.state.failStart = true;
+  await assert.rejects(f.create(), /engine offline/);
+  assert.equal((await f.db.drizzle.select().from(sessions)).length, 1);
+  f.state.failStart = false;
+  const first = await f.create();
+  assert.deepEqual(await f.create(), first);
+  assert.equal(f.state.spawns, 1);
+  assert.equal(f.state.notifications, 1);
+  const underLock = () => createHostSessionUnderLock(f.ports, f.input, f.input.id, { assertCurrent() {} });
+  assert.equal((await withSendToSessionLock(f.input.id, underLock)).row, 'existing');
+  await f.db.drizzle.update(sessions).set({ source: 'review' }).where(eq(sessions.id, f.input.id));
+  await assert.rejects(f.create(), /different task/);
+  assert.equal(f.state.starts, 4);
+});
+
+test('Host create checks full hold cycles and account changes at each write boundary', async t => {
+  const f = await fixture(t);
+  const dir = buildDialogueWorkspaceDir(f.input.id, f.input.intentStartedAt);
+  f.state.beforeInsert = () => f.controller.abort(new Error('caller left'));
+  await assert.rejects(f.create(), /caller left/);
+  assert.equal(existsSync(dir), false);
+  assert.equal(f.state.starts, 0);
+  assert.equal((await f.db.drizzle.select().from(sessions)).length, 0);
+});
+
+test('Host create preserves partial insert ownership and rejects a hold before spawn', async t => {
+  const f = await fixture(t);
+  const failed = new Error('lost insert reply');
+  f.state.afterInsert = () => { throw failed; };
+  await assert.rejects(createHostSessionUnderLock(f.ports, f.input, f.input.id, { assertCurrent() {} }),
+    (e: Error & { row?: string }) => e.row === 'inserted' && e.cause === failed);
+  f.state.beforeStart = () => { f.state.holds += 2; };
+  await assert.rejects(f.create(), /ownership changed/);
+  assert.equal(f.state.spawns, 0);
+  f.state.beforeStart = () => {};
+  f.state.afterStart = () => { f.owner.ownerGeneration += 2; };
+  await assert.rejects(f.create(), /OWNER_CHANGED/);
+  assert.equal(f.live.size, 0);
+});
+
+test('Host prepared dialogue inserts once without starting an engine', async t => {
+  const f = await fixture(t);
+  const result = await f.create({ deferRuntimeStart: true });
+  assert.ok('session' in result && result.session?.id === f.input.id);
+  assert.equal(f.state.starts, 0);
+  assert.equal(f.state.notifications, 1);
+});
+
+test('Host deferred error reads only the matching producer after the durable write', async t => {
+  const f = await fixture(t);
+  await f.create();
+  const session = f.live.get('task')!;
+  const writing = Promise.withResolvers<void>();
+  const allow = Promise.withResolvers<void>();
+  let writes = 0;
+  const write = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish() {} });
+  const history = createHostEventPersistence({ isCurrent: () => true, publish() {}, onPersistenceError(error) { throw error; },
+    bindErrorReceipt: (id, instance, persisted) => f.receipts.commit(f.live.get(id), instance, persisted),
+    persistMessage: async (...args) => { writes++; writing.resolve(); await allow.promise; return write(...args); },
+  });
+  const first = f.receipts.observe(session);
+  const message = 'same error';
+  const a = history.onTurnErrorEvent('task', { message, errorInstanceId: first }, null);
+  await writing.promise;
+  const second = f.receipts.observe(session);
+  assert.equal(f.read(second), null);
+  allow.resolve();
+  await history.drain();
+  assert.equal(f.read(first), null);
+  assert.equal(f.read(second), null);
+  assert.equal(writes, 1);
+  assert.equal(history.onTurnErrorEvent('task', { message, errorInstanceId: second }, null), a);
+  assert.equal(f.read(second), null);
+  const b = history.onTurnErrorEvent('task', { message, errorInstanceId: second }, { requestId: 'second-turn' });
+  await history.drain();
+  assert.ok(b && b !== a);
+  assert.deepEqual([f.read(second), f.read(second), f.read()], [b, b, null]);
+  assert.equal(writes, 2);
+  f.live.delete('task');
+  assert.equal(f.read(second), null);
+});

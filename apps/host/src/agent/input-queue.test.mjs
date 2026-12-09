@@ -201,6 +201,36 @@ function createHarness(overrides = {}) {
   return { maker, events, persisted, queue, onHubEvent };
 }
 
+test('a terminal stream error can be queried only after its own writer commits', { timeout: 30_000 }, async t => {
+  const writing = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const published = Promise.withResolvers();
+  const h = createHarness({ async persistMessage(_id, row) {
+    if (row.role === 'error') { writing.resolve(); await release.promise; }
+  } });
+  t.after(() => h.queue.dispose());
+  const id = 'observed-failure';
+  const off = h.onHubEvent(e => { if (e.type === 'error_persisted') published.resolve(e); });
+  t.after(off);
+  await enqueue(h, id, { clientId: 'input', text: 'hello' });
+  const runtime = h.maker.getSession(id);
+  runtime.emit({ type: 'error', data: { message: 'provider failed', isTerminal: true },
+    sessionTurnGeneration: runtime.generation, sessionInstanceId: runtime.instanceId });
+  try {
+    await writing.promise;
+    const instance = h.events.find(e => e.type === 'error' && e.sessionId === id)?.event.data.errorInstanceId;
+    assert.equal(typeof instance, 'string');
+    assert.equal(h.queue.readErrorBinding(id, instance), undefined);
+    release.resolve();
+    const committed = await published.promise;
+    assert.equal(committed.errorInstanceId, instance);
+    assert.equal(h.queue.readErrorBinding(id, instance), committed.persistId);
+    assert.equal(h.queue.projection(id).errorInstanceId, instance);
+    assert.equal(h.queue.projection(id).errorPersistId, committed.persistId);
+    assert.equal(h.queue.readErrorBinding(id, 'another-error'), undefined);
+  } finally { release.resolve(); }
+});
+
 test('companion resource refresh retires the old runtime on the next send', { timeout: 30_000 }, async t => {
   const h = createHarness();
   t.after(() => h.queue.dispose());

@@ -90,11 +90,12 @@ export interface MessagePersistencePorts {
     sessionId: string,
     persistId: string,
     ownerScope: ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope> | null,
+    errorInstanceId?: string,
   ) => void;
 }
 
 type TurnErrorData = Partial<Record<
-  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff'
+  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff' | 'errorInstanceId'
   | keyof TurnStallDiagnostics,
   unknown
 >>;
@@ -2991,6 +2992,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     flushAssistantBlock(sessionId, agentMeta);
     enqueueTurnErrorRow(sessionId, persistId, {
       content: buildTurnErrorContent(sessionId, data, message),
+      errorInstanceId: typeof data?.errorInstanceId === 'string' ? data.errorInstanceId : undefined,
       agentMeta: agentMeta ?? lastAgentMetaBySession.get(sessionId) ?? null,
       agentKind: getSessionDbAgentKind(sessionId) ?? undefined,
       orderedAt: capturedAt,
@@ -3032,6 +3034,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       agentMeta: AgentMeta | null;
       agentKind: 'cc' | 'codex' | 'pi' | 'acp' | undefined;
       orderedAt: number;
+      errorInstanceId?: string;
       turnStartedAt: number;
       blockCreatedAt?: number;
     },
@@ -3066,7 +3069,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         { shouldBroadcast: () => false },
       );
       if (!isOwnerScopeCurrent(ownerScope)) return;
-      deps.onErrorPersisted(sessionId, persistId, ownerScope);
+      if (row.errorInstanceId) deps.onErrorPersisted(sessionId, persistId, ownerScope, row.errorInstanceId);
+      else deps.onErrorPersisted(sessionId, persistId, ownerScope);
     });
   }
 

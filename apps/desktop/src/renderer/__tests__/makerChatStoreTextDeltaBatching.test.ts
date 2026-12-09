@@ -4158,6 +4158,23 @@ describe('makerChatStore text delta batching', () => {
     expect(messageService.dismissError).not.toHaveBeenCalled();
   });
 
+  it('Host error receipts cannot attach an old projection or dirty row to a newer equal-text error', () => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const error = 'worker turn failed';
+    const emit = (errorInstanceId: string) => onEvent?.({
+      sessionId: SESSION_ID, event: { type: 'error', source: 'claude-code', data: { isTerminal: true, message: error, errorInstanceId } },
+    });
+    emit('first');
+    emit('second');
+    onInputProjection?.({ ...projection(SESSION_ID, { error }), errorInstanceId: 'first', errorPersistId: 'row-a' });
+    for (const detail of [{ errorInstanceId: 'first' }, {}]) {
+      onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'row-a', ...detail });
+      expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({ errorInstanceId: 'second', errorPersistId: null });
+    }
+    onErrorPersisted?.({ sessionId: SESSION_ID, persistId: 'row-b', errorInstanceId: 'second' });
+    expect(makerChatStore.getSnapshot(SESSION_ID).errorPersistId).toBe('row-b');
+  });
+
   async function closeSameTextErrorBeforeItPersists(
     message: string,
     extra: Partial<AgentInputProjection> = {},

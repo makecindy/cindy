@@ -318,11 +318,12 @@ export function createInputQueue(deps) {
     }
     function project(value) {
       const error = states.get(value.sessionId)?.persistenceError;
-      if (!error) return value;
+      if (!error) return value.error ? { ...value,
+        errorPersistId: executor.readErrorBinding(value.sessionId, value.errorInstanceId) ?? null } : value;
       const releaseError = profileHold && !ownerStopping &&
         (profileHold === drainingHold || typeof profileHold.reason !== 'string');
       const message = releaseError ? releaseFailure().message : error;
-      return { ...value, error: message, queuePaused: true };
+      return { ...value, error: message, errorInstanceId: undefined, errorPersistId: null, queuePaused: true };
     }
     function publish(value) {
       if (isCurrent()) deps.hub?.publish({ type: 'input_projection', sessionId: value.sessionId, projection: project(value) });
@@ -986,6 +987,8 @@ export function createInputQueue(deps) {
         await check(); assertCurrent(); return session;
       }),
       enqueueDurableWrite: (id, label, fn) => command(id, () => executor.enqueueDurableWrite(id, label, fn)),
+      readErrorBinding: (id, instance) => isCurrent() && !states.get(id)?.persistenceError
+        ? executor.readErrorBinding(id, instance) : undefined,
       projection: id => project(coordinator.getProjection(id)),
       async getProjection(id) {
         if (closing && profileHold && !ownerStopping && states.has(id)) {

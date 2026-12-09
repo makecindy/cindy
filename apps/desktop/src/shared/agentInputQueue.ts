@@ -373,6 +373,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   queueEditLocks: string[];
   queueAbortPending: boolean;
   error: string | null;
+  errorInstanceId?: string;
   errorPersistId?: string | null;
   errorReason?: string | null;
   reconnectHandoff?: ReconnectHandoff;

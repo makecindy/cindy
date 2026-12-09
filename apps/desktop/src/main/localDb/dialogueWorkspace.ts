@@ -30,17 +30,19 @@ export function buildDialogueWorkspaceDir(sessionId: string, nowMs: number): str
   );
 }
 
-export function ensureDialogueWorkspaceDir(sessionId: string, nowMs: number): string {
+export function ensureDialogueWorkspaceDir(sessionId: string, nowMs: number,
+  onLeafCreated?: (dir: string, identity: fs.BigIntStats) => void): string {
   const { directory, isCustomized } = readDialogueWorkspaceSettings();
   const dayDir = path.join(directory, dialogueWorkspaceDayKey(nowMs));
   const dir = path.join(dayDir, sessionId);
-  if (!isCustomized) {
+  if (!isCustomized && !onLeafCreated) {
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   }
   for (const child of [dayDir, dir]) {
     try {
-      fs.mkdirSync(child);
+      fs.mkdirSync(child, { recursive: child === dayDir && !isCustomized });
+      if (child === dir && onLeafCreated) onLeafCreated(child, fs.lstatSync(child, { bigint: true }));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !fs.statSync(child).isDirectory()) throw error;
     }

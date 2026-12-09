@@ -62,6 +62,7 @@ import { isForegroundRunningStatus, noteAutoResumeProgress, noteForegroundTurnSt
   settleAutoResumeAttemptOnTerminalError } from '../../../desktop/src/main/maker-ipc/sessionEventAutoResumeSteps.ts';
 import { applySessionRuntimeOverrideForStart } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 import { isSuccessfulAssistantReplyDoneData } from '../../../desktop/src/main/cindy-brain/assistantReplyHook.ts';
+import { HostTurnErrorReceipts } from './turn-error-receipts.ts';
 import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.ts';
 
 const makerKind = kind => kind === 'cc' ? 'claude-code' : kind;
@@ -80,6 +81,7 @@ export function createTurnExecutor(deps) {
   const pendingExclusiveTurns = new Map();
 
   const histories = new Map();
+  const errorReceipts = new HostTurnErrorReceipts();
   const bindings = new Map();
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
@@ -143,6 +145,8 @@ export function createTurnExecutor(deps) {
     if (!history) {
       history = createHostEventPersistence({ getOwner: deps.getOwner, isCurrent: deps.isCurrent,
         persistMessage: deps.persistMessage, publish: event => deps.hub.publish(event),
+        bindErrorReceipt: (id, instance, persistId) => deps.isCurrent() &&
+          errorReceipts.commit(deps.getMaker()?.getSession(id), instance, persistId),
         getOrcaTeam: () => deps.getOrca?.()?.team,
         onPersistenceError: error => {
           const turn = turns.get(id);
@@ -460,7 +464,7 @@ export function createTurnExecutor(deps) {
         session?.resumedFromNativeSession === true ||
         autoResumeStepDeps()?.interruptedTurnAutoResumeGuard.hasObservedProgress?.(sessionId) === true,
     });
-    deps.handTerminal(sessionId, 'error', message, signals, meta);
+    deps.handTerminal(sessionId, 'error', message, { ...signals, errorInstanceId: event.data?.errorInstanceId }, meta);
     return true;
   }
 
@@ -582,6 +586,14 @@ export function createTurnExecutor(deps) {
         if (routeStandaloneTextEvent(standalonePorts, session, event, history.onStandaloneTextEvent)) return;
         const opusPlanErrorData = claudeOpusPlanTerminalErrorData({ log }, session, event);
         if (opusPlanErrorData) event = { ...event, data: opusPlanErrorData };
+      }
+      const currentGeneration = event.sessionTurnGeneration === undefined ||
+        event.sessionTurnGeneration === session.getTurnGeneration();
+      if (prepared && currentGeneration && event.turnScope !== 'background' && isTerminalTurnErrorEvent(event)) {
+        const data = typeof event.data === 'object' && event.data ? event.data : { message: event.message ?? event.data };
+        event = { ...event, data: { ...data, errorInstanceId: errorReceipts.observe(session) } };
+      } else if (prepared && currentGeneration && event.type === 'status' && isForegroundRunningStatus(event.data, event)) {
+        errorReceipts.clear(session);
       }
       if (prepared) noteAutoResumeEventBeforeTerminal(session, event);
       const handedOver = prepared && handTerminalToCoordinator(sessionId, event, session);
@@ -1517,6 +1529,9 @@ export function createTurnExecutor(deps) {
     behindDurableWrites,
     enqueueDurableWrite(id, label, fn) { return historyFor(id).enqueueDurableWrite(label, fn); },
     autoResumeHistory: id => historyFor(id),
+    readErrorBinding(id, instance) {
+      return deps.isCurrent() ? errorReceipts.read(deps.getMaker()?.getSession(id), instance) : undefined;
+    },
     persistTerminalSendError(id, message, inputClientId) {
       const history = historyFor(id);
       const persistId = history.onTurnErrorEvent(id, {

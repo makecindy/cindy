@@ -39,6 +39,7 @@ import type { AgentMeta } from "../../../desktop/src/renderer/lib/ccAgent.types.
 export function createHostEventPersistence(deps: {
   getOwner?: () => CurrentDbClientSnapshot | null;
   isCurrent: () => boolean;
+  bindErrorReceipt?(id: string, instance: string, persistId: string): boolean;
   getOrcaTeam?: () => import("../../../desktop/src/main/maker-ipc/orcaTeamService.js").OrcaTeamService | undefined;
   persistMessage: MessagePersistencePorts["createDbMessage"];
   publish: (event: unknown) => void;
@@ -235,8 +236,10 @@ export function createHostEventPersistence(deps: {
       broadcastMessageRow(sessionId, messageToCamel(row), scope);
       return true;
     },
-    onErrorPersisted: (sessionId, persistId) =>
-      publish({ type: "error_persisted", sessionId, persistId }),
+    onErrorPersisted: (sessionId, persistId, _scope, instance) => {
+      const bound = instance && deps.bindErrorReceipt?.(sessionId, instance, persistId);
+      publish({ type: "error_persisted", sessionId, persistId, ...(bound ? { errorInstanceId: instance } : {}) });
+    },
   });
   const media = new Set<Promise<void>>();
   const persistence = {
