@@ -891,6 +891,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Passer à {{label}} et continuer",
+    "pluginSwitchUnavailable": "Cet ordinateur n’est plus disponible. Réessaie.",
     "management": {
       "note": "Gestion du groupe d'ordinateurs sur {{device}}. Les modifications sont enregistrées sur cet ordinateur ; gardez-le en ligne.",
       "unsupported": "La version de Cindy sur l'ordinateur qui héberge ce groupe ne prend pas encore en charge la gestion à distance. Mettez d'abord à jour Cindy sur cet ordinateur."

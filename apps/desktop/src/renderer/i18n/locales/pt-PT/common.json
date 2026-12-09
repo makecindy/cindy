@@ -891,6 +891,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Mudar para {{label}} e continuar",
+    "pluginSwitchUnavailable": "Este computador já não está disponível. Tenta novamente.",
     "management": {
       "note": "A gerir o grupo de computadores em {{device}}. As alterações são guardadas nesse computador; mantenha-o online.",
       "unsupported": "A versão do Cindy no computador com este grupo ainda não suporta gestão remota. Atualize primeiro o Cindy nesse computador."

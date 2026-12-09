@@ -877,6 +877,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "切換到群組中的 {{label}} 繼續",
+    "pluginSwitchUnavailable": "這台電腦暫時無法使用，請重試。",
     "management": {
       "note": "正在管理 {{device}} 上的電腦組。修改會儲存到那台電腦，請保持它在線。",
       "unsupported": "此供應商組所在電腦的 Cindy 版本暫不支援遠端管理。請先更新那台電腦上的 Cindy。"

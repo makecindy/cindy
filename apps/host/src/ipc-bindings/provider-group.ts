@@ -1,4 +1,5 @@
 import type { HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { isPluginGroupProviderId } from '../../../desktop/src/shared/pluginGroupIdentity.js';
 import { effectiveSourceIdForModel, type ProviderView } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
 import {
@@ -12,7 +13,7 @@ import {
   readProviderGroupSessionGroup,
   remoteGroupMemberKey,
   type ProviderGroupMemberLocator,
-  type ProviderGroupSessionRow,
+  type ProviderGroupSessionRouteRow,
 } from '../../../desktop/src/main/provider-group/sessionGroupCore.js';
 import type { ProviderGroupConfig, ProviderGroupLocalCommand, ProviderGroupView } from '../../../desktop/src/shared/providerGroup.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -49,7 +50,7 @@ export const PROVIDER_GROUP_REPLY_SCOPE: HostReplyScopeClaim = {
 export interface ProviderGroupHostReadDeps {
   groups: HostProviderGroupStore;
   readProviderGroupBinding(sessionId: string): { providerId: string; memberKey: string; groupDeviceId?: string | null } | null;
-  readSessionRow(sessionId: string): Promise<ProviderGroupSessionRow | null>;
+  readSessionRow(sessionId: string): Promise<ProviderGroupSessionRouteRow | null>;
   listProviderViews(): Promise<ProviderView[]>;
   localDeviceId(): string | null;
   ownerKey(): string;
@@ -117,7 +118,10 @@ export function createProviderGroupHostReadDeps(deps: ProviderGroupHostReadDeps)
         ? { memberKeyOf: (providerId, row) => remoteGroupMemberKey(locator, groupDeviceId, providerId, row) }
         : { memberKeyOf: (providerId, row) => localGroupMemberKey(locator, providerId, row) },
     }, sessionId),
-    rebalanceSuggestion: async () => null,
+    rebalanceSuggestion: async sessionId => {
+      if (isPluginGroupProviderId(deps.readProviderGroupBinding(sessionId)?.providerId)) return unsupported();
+      return null;
+    },
     rebalanceDecision: unsupported,
     rebalancePreference: unsupported,
     changed: unsupported,
