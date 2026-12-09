@@ -111,7 +111,9 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
   'worktree:cleanup-candidates': {
     result: {
       baseRepo: 'required', items: 'required', totalIdleBytes: 'required',
-      safeReclaimableBytes: 'required', isMacOs: 'required',
+      safeReclaimableBytes: 'required', isMacOs: 'required', usesMultibox: 'optional',
+      diskFreeBytes: 'optional', diskTotalBytes: 'optional', mainBranch: 'optional',
+      defaultBranch: 'optional',
     } satisfies ResultFields<WorktreeCleanupCandidatesResponse>,
     'result.items[]': {
       path: 'required', name: 'required', branch: 'optional', managed: 'required', category: 'required',
@@ -561,6 +563,9 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
         if (getCurrentDbClientSnapshot() !== admission.client) throw new HostIpcOwnerScopeChangedError();
       });
       const { ok, snapshotApplied, reason } = result;
+      if (reason === 'references-unverified') {
+        throwIpcError('WORKTREE_REFERENCES_UNVERIFIED', 'Could not verify worktree references');
+      }
       return { ok, ...(snapshotApplied === undefined ? {} : { snapshotApplied }), ...(reason ? { reason } : {}) };
     }),
     'worktree:restore-status': async (args, ctx) => {

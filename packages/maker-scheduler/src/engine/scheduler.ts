@@ -10,6 +10,7 @@ import type {
   SchedulerEvent,
   ScheduleFireSource,
   SchedulerInflightRun,
+  SchedulerInflightRunAttribution,
   SchedulerInflightRunPolicy,
   SchedulerRuntimeSnapshot,
   SchedulerWaitingSchedule,
@@ -22,8 +23,14 @@ import type {
   ScheduleWebhookTrigger,
   ScheduleWebhookTriggerInput,
   ScheduleRunTrigger,
+  WorktreeWorkingDirFence,
 } from '../types.js';
-import { normalizePreRunPlugin, normalizeScheduleGroupDelivery, SCRIPT_CAPABILITIES } from '../types.js';
+import {
+  normalizePreRunPlugin,
+  normalizeScheduleGroupDelivery,
+  SCRIPT_CAPABILITIES,
+  WORKTREE_HIBERNATING_DEFER_REASON,
+} from '../types.js';
 import {
   classifyPersistentPrecheckHookFailure,
   computePersistentPrecheckBackoffMs,
@@ -424,6 +431,9 @@ interface ReplanWriteReceipt {
 interface InflightAttempt extends SchedulerInflightRun {
   precheckOnly?: boolean;
   bypassExecutionSlotGate?: boolean;
+  scheduleAttributed?: boolean;
+  targetSessionId?: string;
+  workingDir?: string;
   degradedPrUrls?: Set<string> | true;
   completionNotificationRequested?: boolean;
   lastLongRunningLogAt?: number;
@@ -559,6 +569,8 @@ export class Scheduler extends EventEmitter {
   private readonly inFlightGuardReads = new Map<string, { read: Promise<Schedule | null>; generation: number }>();
   private inFlightSweep: { sweep: Promise<void>; generation: number } | undefined;
   private readonly invalidScheduleIds = new Set<string>();
+  private readonly workingDirFences = new Set<WorktreeWorkingDirFence>();
+  private readonly pendingScheduleWrites = new Set<Promise<unknown>>();
 
   constructor(opts: SchedulerOptions) {
     super();
@@ -1355,6 +1367,9 @@ export class Scheduler extends EventEmitter {
       executionMode: schedule.executionMode ?? 'agent',
       slotWaitMs: Math.max(0, now - (schedule.nextFireAt ?? now)),
       phase: 'claiming',
+      scheduleAttributed: true,
+      ...(schedule.targetSessionId ? { targetSessionId: schedule.targetSessionId } : {}),
+      ...(schedule.workingDir ? { workingDir: schedule.workingDir } : {}),
       ...(this.usesPrecheckPool(schedule) ? { precheckOnly: true } : {}),
     });
     this.automaticDispatchSchedules.set(runId, schedule);
@@ -1408,7 +1423,7 @@ export class Scheduler extends EventEmitter {
         return;
       }
     }
-    this.updateInflightAttempt(runId, 'persisting');
+    this.updateInflightAttempt(runId, 'persisting', schedule);
     const firedAt = this.clock.now();
     const initialRun: ScheduleRun = {
       id: runId,
@@ -1502,6 +1517,11 @@ export class Scheduler extends EventEmitter {
         await this.validateTargetSession?.(schedule.targetSessionId, 'fire', schedule);
       }
       assertAgentContext?.();
+      if (this.isRunFenced({ targetSessionId: schedule.targetSessionId, workingDir: schedule.workingDir })) {
+        deferred = true;
+        deferRetryMs = 5_000;
+        deferReason = WORKTREE_HIBERNATING_DEFER_REASON;
+      } else {
       const result = await this.runner.fire(schedule, {
         timed: true,
         runId,
@@ -1542,6 +1562,7 @@ export class Scheduler extends EventEmitter {
       deferReason = result.deferReason;
       skipped = result.skipped ?? false;
       if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
+      }
       }
     } catch (err) {
       runError = err instanceof Error ? err.message : String(err);
@@ -2008,6 +2029,9 @@ export class Scheduler extends EventEmitter {
       runId,
       source: 'run-now',
       phase: 'loading',
+      scheduleAttributed: loaded !== undefined,
+      ...(loaded?.targetSessionId ? { targetSessionId: loaded.targetSessionId } : {}),
+      ...(loaded?.workingDir ? { workingDir: loaded.workingDir } : {}),
       ...(precheckOnly ? { precheckOnly: true } : {}),
       ...(manualAdmissionBypass ? { bypassExecutionSlotGate: true } : {}),
     });
@@ -2038,7 +2062,14 @@ export class Scheduler extends EventEmitter {
         await this.storage.updateRun(run.id, { status: 'interrupted', errorMsg: 'app restarted' });
         throw new Error('scheduler stopped while resuming interrupted run');
       }
-      this.beginInflightAttempt({ scheduleId: run.scheduleId, runId: run.id, source: 'run-now', phase: 'loading' });
+      this.beginInflightAttempt({
+        scheduleId: run.scheduleId,
+        runId: run.id,
+        source: 'run-now',
+        phase: 'loading',
+        scheduleAttributed: false,
+        targetSessionId: sessionId,
+      });
       this.buildOnTurnActive(run.id)(sessionId);
       const completion = this.runNowInner(run.scheduleId, run.id, undefined, run, runner, assertFireContext)
         .finally(() => {
@@ -2068,7 +2099,7 @@ export class Scheduler extends EventEmitter {
     const enterPrecheck = !recovery && this.usesPrecheckPool(schedule);
     const attempt = this.inflightAttempts.get(runId);
     if (enterPrecheck && attempt) attempt.precheckOnly = true;
-    this.updateInflightAttempt(runId, 'persisting', schedule);
+    this.updateInflightAttempt(runId, 'persisting', schedule, recovery?.sessionId);
     const firedAt = recovery?.firedAt ?? this.clock.now();
     const initialRun: ScheduleRun = {
       id: runId,
@@ -2164,6 +2195,15 @@ export class Scheduler extends EventEmitter {
         await this.validateTargetSession?.(targetSessionId, 'fire', schedule);
       }
       assertAgentContext?.();
+      if (this.isRunFenced({
+        targetSessionId,
+        workingDir: schedule.workingDir,
+        expectedPreRunWorkingDir: options?.expectedSchedule?.effectiveWorkingDir,
+      })) {
+        deferred = true;
+        deferRetryMs = 5_000;
+        deferReason = WORKTREE_HIBERNATING_DEFER_REASON;
+      } else {
       const result = await runner.fire(schedule, {
         runId,
         firedAt,
@@ -2206,6 +2246,7 @@ export class Scheduler extends EventEmitter {
       deferReason = result.deferReason;
       skipped = result.skipped ?? false;
       if (result.nextCheckAt !== undefined) nextCheckAt = result.nextCheckAt;
+      }
       }
     } catch (err) {
       if (recovery && !continuationAccepted && !this.abandonedRuns.has(runId)) throw err;
@@ -2497,7 +2538,8 @@ export class Scheduler extends EventEmitter {
     }
     this.assertScheduleAvailable?.(schedule);
     await this.validateModelSelection?.(schedule);
-    const inserted = await this.storage.insert(schedule);
+    this.assertWorkingDirNotFenced(schedule);
+    const inserted = await this.trackScheduleWrite(() => this.storage.insert(schedule));
     this.schedulesWithKnownCleanCheck.add(id);
     if (inserted.status === 'active') this.activeSchedules.set(id, inserted);
     this.emitScheduleChanged(id, inserted);
@@ -2725,7 +2767,8 @@ export class Scheduler extends EventEmitter {
       updates.nextFireAt = undefined;
       if (nextSchedule.status === 'active') updates.status = 'expired';
     }
-    const updated = await this.storage.update(id, updates, existing);
+    this.assertWorkingDirNotFenced(nextSchedule);
+    const updated = await this.trackScheduleWrite(() => this.storage.update(id, updates, existing));
     if (!updated) return this.updateUnlocked(id, patch, expected);
     this.resetPersistentPrecheck(id);
     this.refreshAutomaticDispatchSchedules(updated);
@@ -2923,6 +2966,59 @@ export class Scheduler extends EventEmitter {
         this.scheduleMutationTails.delete(id);
       }
     }
+  }
+
+  getInflightRunAttributions(): readonly SchedulerInflightRunAttribution[] {
+    return [...this.inflightAttempts.values()].map((attempt) => ({
+      runId: attempt.runId,
+      scheduleId: attempt.scheduleId,
+      phase: attempt.phase,
+      scheduleAttributed: attempt.scheduleAttributed === true,
+      ...(attempt.targetSessionId ? { targetSessionId: attempt.targetSessionId } : {}),
+      ...(attempt.workingDir ? { workingDir: attempt.workingDir } : {}),
+    }));
+  }
+
+  async withWorkingDirFence<T>(fence: WorktreeWorkingDirFence, run: () => Promise<T>): Promise<T> {
+    this.workingDirFences.add(fence);
+    try {
+      const pending = [...this.pendingScheduleWrites];
+      if (pending.length > 0) await Promise.allSettled(pending);
+      return await run();
+    } finally {
+      this.workingDirFences.delete(fence);
+    }
+  }
+
+  private assertWorkingDirNotFenced(schedule: Pick<Schedule, 'workingDir'>): void {
+    if (!schedule.workingDir || this.workingDirFences.size === 0) return;
+    for (const fence of this.workingDirFences) {
+      if (fence.matchesWorkingDir(schedule.workingDir)) {
+        throw new Error('Worktree is currently hibernating; retry after hibernation finishes');
+      }
+    }
+  }
+
+  private isRunFenced(target: {
+    targetSessionId?: string;
+    workingDir?: string;
+    expectedPreRunWorkingDir?: string;
+  }): boolean {
+    if (this.workingDirFences.size === 0) return false;
+    for (const fence of this.workingDirFences) {
+      if (target.targetSessionId && fence.targetSessionId === target.targetSessionId) return true;
+      if (target.workingDir && fence.matchesWorkingDir(target.workingDir)) return true;
+      if (target.expectedPreRunWorkingDir && fence.matchesWorkingDir(target.expectedPreRunWorkingDir)) return true;
+    }
+    return false;
+  }
+
+  private trackScheduleWrite<T>(write: () => Promise<T>): Promise<T> {
+    const promise = write();
+    this.pendingScheduleWrites.add(promise);
+    return promise.finally(() => {
+      this.pendingScheduleWrites.delete(promise);
+    });
   }
 
   getRuntimeSnapshot(): SchedulerRuntimeSnapshot {
@@ -3280,6 +3376,9 @@ export class Scheduler extends EventEmitter {
     input: Omit<SchedulerInflightRun, 'startedAt' | 'lastProgressAt'> & {
       precheckOnly?: boolean;
       bypassExecutionSlotGate?: boolean;
+      scheduleAttributed?: boolean;
+      targetSessionId?: string;
+      workingDir?: string;
     },
   ): void {
     if (this.inflightAttempts.has(input.runId)) {
@@ -3306,6 +3405,7 @@ export class Scheduler extends EventEmitter {
     runId: string,
     phase: ScheduleRunPhase,
     schedule?: Schedule,
+    overrideTargetSessionId?: string,
   ): void {
     const current = this.inflightAttempts.get(runId);
     if (!current) return;
@@ -3313,6 +3413,9 @@ export class Scheduler extends EventEmitter {
     if (schedule) {
       current.scheduleName = schedule.name;
       current.executionMode = schedule.executionMode ?? 'agent';
+      current.scheduleAttributed = true;
+      current.targetSessionId = overrideTargetSessionId ?? schedule.targetSessionId;
+      current.workingDir = schedule.workingDir;
     }
   }
 

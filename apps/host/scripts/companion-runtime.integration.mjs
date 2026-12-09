@@ -363,6 +363,8 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
     scriptBroker: { async call() { assert.fail('The companion plan only runs a pre-run check'); } },
     async bootstrapSession() { assert.fail('The pre-run check must skip before creating a task'); },
     restoreArchivedSessionForSend: async () => {},
+    getManagedWorktreeReadinessForSession: async (_id, dir) =>
+      lstat(dir).then((stat) => (stat.isDirectory() ? 'ready' : 'retry'), () => 'retry'),
     listProviders: async () => [],
     agents: () => ['pi'],
     quietArchive: { lastUserActionAt: () => 0, isBusy: () => false, hasPendingInput: () => false, publish() {} },

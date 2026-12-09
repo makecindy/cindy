@@ -464,6 +464,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     agentLocation,
     prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
     readyWaitMs: 50,
+    getManagedWorktreeReadinessForSession: async (_id, dir) =>
+      fs.stat(dir).then((stat) => (stat.isDirectory() ? 'ready' : 'retry'), () => 'retry'),
     teammateProjects: {
       readModelChain: async () => [buddyRoute],
       async captureHome(id) {

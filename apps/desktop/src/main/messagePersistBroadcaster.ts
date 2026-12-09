@@ -403,24 +403,24 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   function noteSessionClearBoundary(
     sessionId: string,
     clearedAt: string | number | null | undefined,
-  ): void {
+  ): boolean {
     if (clearedAt === null || clearedAt === undefined) {
       clearBoundaryBySession.delete(sessionId);
-      return;
+      return false;
     }
     const parsed = typeof clearedAt === 'number' ? clearedAt : new Date(clearedAt).getTime();
-    if (!Number.isFinite(parsed)) return;
+    if (!Number.isFinite(parsed)) return false;
     const current = clearBoundaryBySession.get(sessionId);
-    if (current === undefined || parsed > current) {
-      assistantItemPersistIds.delete(sessionId);
-      pendingSamplingItems.delete(sessionId);
-      clearSessionThinkingSnapshots(sessionId);
-      clearBoundaryBySession.set(sessionId, parsed);
-      sealedAssistantLateFinalBySession.delete(sessionId);
-      lastBoundaryFlushedAssistantBySession.delete(sessionId);
-      clearPluginProgressState(sessionId);
-      clearAgentTaskPersistState(sessionId);
-    }
+    if (current !== undefined && parsed <= current) return false;
+    assistantItemPersistIds.delete(sessionId);
+    pendingSamplingItems.delete(sessionId);
+    clearSessionThinkingSnapshots(sessionId);
+    clearBoundaryBySession.set(sessionId, parsed);
+    sealedAssistantLateFinalBySession.delete(sessionId);
+    lastBoundaryFlushedAssistantBySession.delete(sessionId);
+    clearPluginProgressState(sessionId);
+    clearAgentTaskPersistState(sessionId);
+    return true;
   }
 
   function backgroundTurnPredatesSessionClear(sessionId: string, turnStartedAt: unknown): boolean {
@@ -2966,15 +2966,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return persistTurnError(sessionId, data, agentMeta, { reservedPersistId });
   }
 
-  function recordStartupError(sessionId: string, message: string, requestId: string): void {
-    persistTurnError(sessionId, { message }, { requestId }, { standalone: true });
+  function recordStartupError(sessionId: string, message: string, requestId: string, category?: { source: string; reason: string }): void {
+    persistTurnError(sessionId, { message }, { requestId }, { standalone: true, category });
   }
 
   function persistTurnError(
     sessionId: string,
     data: TurnErrorData | null | undefined,
     agentMeta: AgentMeta | null,
-    { reservedPersistId, standalone = false }: { reservedPersistId?: string; standalone?: boolean },
+    { reservedPersistId, standalone = false, category }: { reservedPersistId?: string; standalone?: boolean; category?: { source: string; reason: string } },
   ): string | undefined {
     const message = typeof data?.message === 'string' ? redactSensitiveText(data.message) : '';
     if (!message) return undefined;
@@ -3005,7 +3005,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const blockCreatedAt = standalone ? undefined : assistantBlocks.get(sessionId)?.createdAt;
     if (!standalone) flushAssistantBlock(sessionId, agentMeta);
     enqueueTurnErrorRow(sessionId, persistId, {
-      content: buildTurnErrorContent(sessionId, data, message),
+      content: { ...buildTurnErrorContent(sessionId, data, message), ...category },
       agentMeta: agentMeta ?? lastAgentMetaBySession.get(sessionId) ?? null,
       agentKind: getSessionDbAgentKind(sessionId) ?? undefined,
       orderedAt: capturedAt,

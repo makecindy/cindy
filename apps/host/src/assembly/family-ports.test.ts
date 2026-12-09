@@ -4,7 +4,7 @@ import { createHostAssemblyContext, type HostAssemblySources } from './context.t
 
 test('context construction and repeated access preserve each family source read', () => {
   const reads: string[] = [];
-  const eager = ['profileDir', 'backgroundTaskControl', 'chatEmbedding', 'github', 'goal', 'imBindings', 'ownerLocationResets'] as const;
+  const eager = ['profileDir', 'backgroundTaskControl', 'chatEmbedding', 'github', 'goal', 'imBindings', 'messageTurn', 'ownerLocationResets', 'sessionStop'] as const;
   const values = Object.fromEntries(eager.map(key => [key, { key }]));
   const sources = new Proxy({} as HostAssemblySources, {
     get(_target, key: string) { reads.push(key); return values[key]; },

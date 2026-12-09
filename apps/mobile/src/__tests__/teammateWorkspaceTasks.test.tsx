@@ -25,6 +25,7 @@ vi.mock('@/session/SessionRightSpinner', () => ({
   SessionRightSpinner: ({ testID }: any) => el('span', { 'data-testid': testID }),
 }));
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }),
 }));
 vi.mock('@/components/AppText', () => ({
@@ -59,6 +60,7 @@ const {
 const { HomeTeammateNestedTasks, HomeTeammatesStripActiveTasks } = await import(
   '@/session/HomeTeammateTasks'
 );
+const { createHomeTaskContentPredicate } = await import('@/session/homeContentFilters');
 
 const BOT_WS = '/Users/chris/.config/Cindy/owners/owner-1/bots/cindy-default/workspace';
 
@@ -525,6 +527,84 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     const expired = classifyAt(Date.parse('2026-12-06T18:00:00Z'));
     expect(expired.byGroupId.get('group-1')?.sidebarTasks.map(({ session }) => session.id)).toContain('group-cindy-snoozed');
     expect(expired.claimedSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(true);
+    expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-main')).toBe(true);
+    expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-child')).toBe(true);
+    expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(true);
+    expect(grouped.groupAssistantSessionKeys.has('mac-1:partner-group-child')).toBe(false);
 
+    const hidePartners = createHomeTaskContentPredicate({
+      projects: 'all',
+      vendor: 'all',
+      lastActivity: 'all',
+      teammates: 'none',
+    }, now);
+    expect(hidePartners(
+      { session: groupMain, lastActivityAt: groupMain.lastActivityAt ?? '' },
+      () => undefined,
+      () => grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-main'),
+    )).toBe(false);
+    expect(hidePartners(
+      { session: groupChild, lastActivityAt: groupChild.lastActivityAt ?? '' },
+      () => undefined,
+      () => grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-child'),
+    )).toBe(false);
+    expect(hidePartners(
+      {
+        session: makeSession({
+          id: 'group-direct-child',
+          title: 'Direct group child',
+          createdBySession: { kind: 'session', sessionId: 'group-cindy-main', groupId: 'group-1' },
+        }),
+        lastActivityAt: new Date(now).toISOString(),
+      },
+      () => undefined,
+      () => false,
+    )).toBe(false);
+    expect(hidePartners(
+      { session: makeSession({ id: 'own-1', title: 'Own' }), lastActivityAt: new Date(now).toISOString() },
+      () => undefined,
+      () => false,
+    )).toBe(true);
+  });
+
+  it('splits mobile nested partner tasks into inbox and working sections with independent 4-row folds', async () => {
+    const oldInbox = Array.from({ length: 5 }, (_, index) =>
+      makeSession({
+        id: `m-inbox-${index + 1}`,
+        title: `Mobile inbox ${index + 1}`,
+        lastActivityAt: `2026-12-0${index + 1}T09:00:00Z`,
+      }),
+    );
+    const liveWorking = makeSession({
+      id: 'm-working-1',
+      title: 'Mobile running task',
+      lastActivityAt: '2026-12-06T11:55:00Z',
+    });
+    const summary = classifyMobileTeammateTasks(
+      [...oldInbox, liveWorking],
+      {
+        runningSessionIds: new Set([liveWorking.id]),
+        getLiveActivity: () => null,
+      },
+      Date.parse('2026-12-06T12:00:00Z'),
+    );
+
+    await act(async () => {
+      root.render(
+        el(HomeTeammateNestedTasks, {
+          teammateKey: 'mac-1:bot-1',
+          summary,
+          expanded: true,
+          lastPartner: true,
+          onOpenTask: vi.fn(),
+        }),
+      );
+    });
+    const inboxSection = container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.inbox"]');
+    const workingSection = container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.working"]');
+    expect(inboxSection).not.toBeNull();
+    expect(workingSection).not.toBeNull();
+    expect(inboxSection?.querySelectorAll('[data-testid^="home.teammateTask."]')).toHaveLength(4);
+    expect(workingSection?.querySelector('[data-testid="home.teammateTask.m-working-1"]')).not.toBeNull();
   });
 });
