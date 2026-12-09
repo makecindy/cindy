@@ -181,6 +181,10 @@ export const OWNERSHIP_RULES = [
   { owner: 'A', reason: '自动化', channel: /^maker:schedule/ },
   { owner: 'A', reason: 'Orca', channel: /^(maker:(orca|worker|team|mark-orca|sync-worker)|local-db:orca)/ },
   { owner: 'A', reason: '伙伴与 IM', channel: /^(maker:(bot|companion|im-)|local-db:bots|binding:|botImConnection|telegramBot|wechatBot|feishuBot|discordBot|dingtalkBot|wecomBot|wecomGroupNotification|desktop:cc-prefs|companion-import)/, module: /^(im|bot-import)\b/ },
+  {
+    owner: 'C', sub: 'two-phase-connected', channel: /^auth:initialize$/,
+    reason: 'Desktop 完成窗口启动并调用 Host 的 /api/auth/refresh，账号权威在 Host；两半已接通，不再执行一次 initialize',
+  },
   { owner: 'A', reason: '账号与凭据', channel: /^(auth:|safe-storage|builtin-api-key|plugin-oauth|maker:(api-key|claude-oauth|xai-oauth|auth:|subscription))/ },
   { owner: 'A', reason: '供应商与模型', channel: /^(maker:(provider|model|usage|local-model|llamacpp|sync-provider|auxiliary-model|subagent-model|claude-session-route)|provider-group|provider-share|model-favorites|model-access)/ },
   { owner: 'A', reason: '插件、技能与 MCP', channel: /^(ghosts:|ghost-pipe|forge-oidc|maker:(plugins|plugin-setup|mcp|runtime-plugins|pi-packages)|plugin-market|plugin-publisher|plugin-contributions|skillhub)/ },
@@ -1501,12 +1505,13 @@ export function moduleGroup(file) {
 }
 
 const CATEGORIES = ['contract', 'client', 'A', 'B', 'W', 'S', 'R', 'C'];
-const SUBS = ['S:local', 'S:mirror', 'C:backend', 'C:two-phase', 'C:window', 'C:special'];
+const SUBS = ['S:local', 'S:mirror', 'C:backend', 'C:two-phase', 'C:two-phase-connected', 'C:window', 'C:special'];
 export const SUB_LABELS = {
   'S:local': '同步·本地（窗口读 profile：界面设置与首帧提示）',
   'S:mirror': '同步·数据归 Host（需窗口缓存镜像）',
   'C:backend': 'C-后台',
   'C:two-phase': 'C-两段式（窗口做界面动作，数据调 Host）',
+  'C:two-phase-connected': 'C-两段式（两半已接通）',
   'C:window': 'C-窗口本地',
   'C:special': 'C-专项设计（安全边界）',
 };
@@ -1767,8 +1772,8 @@ export function renderMarkdown(summary) {
   push('| **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host |');
   push(`| 　S·本地 | ${SUB_LABELS['S:local']} |`, `| 　S·镜像 | ${SUB_LABELS['S:mirror']} |`);
   push('| **R** | 回执通道：主进程向界面要数据，界面回执；先不排期 |');
-  push('| **C** | 跨两边，按处理方式分四种 |');
-  for (const key of ['C:backend', 'C:two-phase', 'C:window', 'C:special']) push(`| 　${SUB_LABELS[key]} | |`);
+  push('| **C** | 跨两边。两段式按接通状态区分，只有待接通的两段式计入 Host 待办 |');
+  for (const key of SUBS.filter((key) => key.startsWith('C:'))) push(`| 　${SUB_LABELS[key]} | |`);
   push('');
   push('**真正要 Host 做的 = A + C-后台 + C-两段式中需 Host 处理的通道。** 同步通道（S）与回执通道（R）单列，不在 A 里；C-窗口本地与 C-专项设计不计入。'
     + '**窗口类** = B + W + S·本地 + C-窗口本地 + C-两段式的纯窗口半段，客户端模式下应由窗口本地照常处理。', '');

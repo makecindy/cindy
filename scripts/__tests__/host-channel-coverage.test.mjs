@@ -97,6 +97,20 @@ test('classifies contract and client-mode channels before ownership', () => {
   assert.equal(owner({ channel: 'host-client:retry', file: main('bootstrap-electron.ts'), enclosing: 'installHostClientMode' }), 'client');
 });
 
+test('completed auth initialization is two-phase and adds no pending Host work', () => {
+  const file = main('bootstrap-electron.ts');
+  const registrations = ['auth:initialize', 'companion-import'].map(channel => ({
+    channel, kind: 'invoke', file, line: 1, gui: ['dialog'],
+  }));
+  const summary = summarize({ registrations, unresolved: [], contract: new Set() });
+  const auth = summary.rows.find(row => row.channel === 'auth:initialize');
+  assert.equal(auth.category, 'C');
+  assert.equal(auth.sub, 'two-phase-connected');
+  assert.equal(isHostWork(auth), false);
+  assert.equal(summary.hostWork.cTwoPhase, 1);
+  assert.equal(summary.hostWork.total, 1);
+});
+
 test('distinguishes same-name invoke, one-way event, and synchronous mirror registrations', () => {
   const workdir = { channel: 'ghosts:workdir-prefs', file: main('cindy-brain/index.ts') };
   const focused = { channel: 'ghosts:session-focused', file: main('cindy-brain/sessionFocusIpc.ts') };
@@ -508,6 +522,11 @@ test('real host channel contract resolves every desktopChannel, including Object
   const { constValues } = createConstResolver(program.getTypeChecker());
   const { values, unresolved } = collectContractChannels(program.getSourceFile(file), 'desktopChannel', constValues);
   assert.deepEqual(unresolved, []);
+  for (const channel of ['terminal:list-available-shells', 'terminal:get-default-shell-pref']) {
+    assert.ok(values.includes('invoke:' + channel), channel);
+  }
+  assert.ok(!values.includes('invoke:terminal:set-default-shell-pref'));
+  assert.ok(!values.includes('invoke:auth:initialize'));
   for (const action of ['get-state', 'set-kind', 'set-use-real-profile', 'reset', 'get-health', 'recover',
     'probe-source-read', 'open-extension-store']) {
     assert.ok(values.includes(`invoke:browser-backend:${action}`), `missing browser-backend:${action}`);

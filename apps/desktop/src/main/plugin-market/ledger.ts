@@ -37,6 +37,7 @@ export interface PluginMarketInstallationRecord {
   namespace?: string | null;
   source: 'market' | 'legacy-adopted' | 'git-market' | 'local-market';
   defaultInstall?: boolean;
+  organizationAdopted?: true;
   installed: boolean;
   updatedAt: string;
   sourceKey?: string;
@@ -57,6 +58,14 @@ export interface PluginMarketInstallationRecord {
     rawManifestSha256: string;
     approval?: string;
   };
+}
+
+export function withOrganizationAdopted(
+  record: PluginMarketInstallationRecord, organizationAdopted: boolean,
+): PluginMarketInstallationRecord {
+  const copy = { ...record };
+  delete copy.organizationAdopted;
+  return organizationAdopted ? { ...copy, organizationAdopted: true } : copy;
 }
 
 function withoutRemoteOperationBinding(record: PluginMarketInstallationRecord): PluginMarketInstallationRecord {
@@ -247,6 +256,7 @@ function validRecord(value: unknown): value is PluginMarketInstallationRecord {
       record.source === 'git-market' ||
       record.source === 'local-market') &&
     (record.defaultInstall === undefined || typeof record.defaultInstall === 'boolean') &&
+    (record.organizationAdopted === undefined || record.organizationAdopted === true) &&
     typeof record.installed === 'boolean' &&
     typeof record.updatedAt === 'string' &&
     (record.sourceKey === undefined || typeof record.sourceKey === 'string') &&
@@ -576,7 +586,8 @@ export class PluginMarketLedger {
     if (!current) return false;
     const expected = record.serverRoot === undefined && current.serverRoot
       ? { ...record, serverRoot: current.serverRoot } : record;
-    if (!sameInstallationRecord(current, { ...expected, defaultInstall: current.defaultInstall })) return false;
+    if (!sameInstallationRecord(current, withOrganizationAdopted(
+      { ...expected, defaultInstall: current.defaultInstall }, current.organizationAdopted === true))) return false;
     this.markRemovedRecord(current, userId);
     return true;
   }
@@ -738,6 +749,16 @@ export class PluginMarketLedger {
     if (!current || !current.installed || !SERVER_SOURCES.has(current.source) ||
         current.defaultInstall === defaultInstall || !sameInstallationRecord(current, expected)) return false;
     data.installations[pluginLedgerRecordKey(current)] = { ...current, defaultInstall };
+    this.write(data);
+    return true;
+  }
+
+  updateOrganizationAdopted(expected: PluginMarketInstallationRecord, organizationAdopted: boolean): boolean {
+    const data = this.read();
+    const current = data.installations[pluginLedgerRecordKey(expected)];
+    if (!current || !current.installed || !SERVER_SOURCES.has(current.source) || current.scope !== 'public' ||
+        (current.organizationAdopted === true) === organizationAdopted || !sameInstallationRecord(current, expected)) return false;
+    data.installations[pluginLedgerRecordKey(current)] = withOrganizationAdopted(current, organizationAdopted);
     this.write(data);
     return true;
   }

@@ -44,7 +44,7 @@ import {
   type SharedProviderCredentialTrustInfo,
 } from '../../../shared/providerShareCredentialConsent';
 import { credentialGrantPermission, type CredentialGrantRecord } from '../executor/credentialGrants';
-import { RemoteExecutor, type ExecutorCaptureHooks } from '../executor/executor';
+import { RemoteExecutor, type ExecutorCaptureHooks, type ExecutorTaskMedia } from '../executor/executor';
 import type { PdfTextExtractor } from '../executor/files';
 import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../executor/gate';
 import { GitCredentialHistory } from '../executor/gitCredentials';
@@ -175,6 +175,7 @@ export interface StartRemoteAgentDeps {
   }): Promise<RemoteAgentWireImportFile[]>;
   isGitRepo(workingDir: string): Promise<boolean>;
   extractPdfText?: PdfTextExtractor;
+  readTaskMedia?(sessionId: string, url: string, signal?: AbortSignal): Promise<ExecutorTaskMedia>;
   ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
   backgroundContinuation?: RemoteExecBackgroundContinuation;
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
@@ -552,6 +553,9 @@ async function prepareAndStartRemoteAgentSession(
       });
     },
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
+    ...(pluginEngine && opts.sessionId && deps.readTaskMedia
+      ? { readTaskMedia: (url, mediaSignal) => deps.readTaskMedia!(opts.sessionId!, url, mediaSignal) }
+      : {}),
     ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
     confirm: async (action, signal, credential) => {
       if (credentialConsent && credential) {

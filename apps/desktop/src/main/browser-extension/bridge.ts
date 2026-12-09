@@ -69,6 +69,12 @@ export interface BrowserExtensionTrustedClient {
   publicKey?: string;
 }
 
+export interface BrowserLaunchHint extends BrowserExtensionTrustedClient {
+  browser: 'chrome' | 'edge';
+  publicKey: string;
+  nativeBound: boolean;
+}
+
 export interface BrowserExtensionClientInfo {
   id: string;
   browser: 'chrome' | 'edge' | 'safari';
@@ -104,6 +110,7 @@ export interface BrowserExtensionRelayNotice {
 }
 
 export interface BrowserExtensionBridgeOptions {
+  onLaunchHintChanged?(hint: BrowserLaunchHint | null): void;
   ghostId: string;
   installedVersion: string;
   extensionIds: readonly string[];
@@ -135,6 +142,7 @@ interface Client {
   seen: number;
   publicKey: string | null;
   authenticated: boolean;
+  provenFamily?: Client['browser'];
   challenge: { value: string; expires: number; publicKey: string } | null;
   session: string | null;
   trusted: boolean;
@@ -232,6 +240,7 @@ function normalizeTaskId(value: unknown): string | undefined {
 }
 
 export class BrowserExtensionBridge {
+  private launchHint: BrowserLaunchHint | null = null;
   private readonly policy: BrowserExtensionPolicy = defaultBrowserExtensionPolicy();
   private pins: BrowserExtensionTrustedClient[] = [];
   private readonly nativeBindings = new Map<string, string>();
@@ -266,6 +275,42 @@ export class BrowserExtensionBridge {
 
   get listeningPort(): number {
     return this.port;
+  }
+
+  restoreLaunchHint(value: unknown): void {
+    if (!value || typeof value !== 'object') return;
+    const hint = value as Partial<BrowserLaunchHint>;
+    if ((hint.browser === 'edge' || hint.browser === 'chrome') &&
+        typeof hint.id === 'string' && typeof hint.publicKey === 'string' &&
+        typeof hint.nativeBound === 'boolean' && typeof hint.extensionId === 'string' &&
+        this.knownIds.has(hint.extensionId) && hint.origin === 'chrome-extension://' + hint.extensionId) {
+      this.launchHint = hint as BrowserLaunchHint;
+    }
+  }
+
+  preferredLaunchBrowser(): 'edge' | 'chrome' | undefined {
+    const hint = this.launchHint;
+    if (!hint) return undefined;
+    if (hint.nativeBound && this.options.nativeToken) return hint.browser;
+    return this.pins.some(pin => pin.id === hint.id && pin.origin === hint.origin &&
+      pin.extensionId === hint.extensionId && pin.publicKey === hint.publicKey) ? hint.browser : undefined;
+  }
+
+  private rememberLaunchHint(client: Client, family: Client['browser'] | undefined): void {
+    if (client.version !== BROWSER_EXTENSION_WIRE_VERSION || !this.official(client) ||
+        !client.publicKey || !this.authenticatedCredential(client)) return;
+    const previous = this.launchHint;
+    if (previous && previous.id !== client.id && this.connected().some(c =>
+      c.id === previous.id && c.publicKey === previous.publicKey && c.origin === previous.origin)) return;
+    const next = family === 'chrome' || family === 'edge' ? {
+      browser: family, id: client.id, extensionId: client.extensionId, origin: client.origin,
+      publicKey: client.publicKey, nativeBound: this.nativeBindings.get(client.id) === client.publicKey,
+    } : null;
+    if (previous?.id === next?.id && previous?.publicKey === next?.publicKey &&
+        previous?.browser === next?.browser && previous?.nativeBound === next?.nativeBound &&
+        previous?.origin === next?.origin) return;
+    this.launchHint = next;
+    this.options.onLaunchHintChanged?.(next);
   }
 
   private compatible(version: string): boolean {
@@ -632,6 +677,7 @@ export class BrowserExtensionBridge {
         );
       }
       this.nativeBindings.set(c.id, c.publicKey as string);
+      this.rememberLaunchHint(c, c.provenFamily);
       return this.send(res, { ok: true });
     }
     const extensionId = this.header(req, 'x-my-browser-extension');
@@ -724,6 +770,7 @@ export class BrowserExtensionBridge {
         this.clientTaskIds.delete(client.id);
         client.publicKey = publicKey;
         client.authenticated = false;
+        client.provenFamily = undefined;
         client.challenge = null;
         client.session = null;
       }
@@ -735,6 +782,8 @@ export class BrowserExtensionBridge {
         this.verifyProof(publicKey, client.challenge.value, proof)
       ) {
         client.authenticated = true;
+        client.provenFamily = family;
+        this.rememberLaunchHint(client, family);
       }
       client.challenge = publicKey
         ? {

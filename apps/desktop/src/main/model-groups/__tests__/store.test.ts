@@ -23,10 +23,8 @@ import {
   type ModelGroupsConfig,
 } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
-import { modelGroupSettingsWrite } from '../../../shared/modelGroupSettingsWrite.js';
-import { createModelGroupHandlers } from '../handlersCore.js';
 import { createModelGroupRuntime } from '../runtimeCore.js';
-import { readModelGroupsConfig, readModelGroupsConfigForSelected, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../store.js';
+import { hasModelGroup, readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from '../store.js';
 
 const ROUTE = { id: 'r1', name: 'R', strategy: 'order' as const, candidates: [{ agentKind: 'codex' as const, providerId: 'a', model: 'gpt' }] };
 
@@ -60,50 +58,13 @@ afterEach(() => {
 });
 
 describe('model groups store', () => {
-  it('keeps configured membership through settings renames and persists explicit source edits', async () => {
+  it('distinguishes an existing group from a deleted group without resolving its fallback model', () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
-    const whole = { providerId: 'openai' };
-    const accountA = { ...whole, accountId: 'acct-a' };
-    const accountB = { ...whole, accountId: 'acct-b' };
-    const manual = { id: 'pool', name: 'Pool', strategy: 'order' as const, sources: [whole] };
-    const pinned = { ...manual, id: 'pinned', sources: [accountA] };
-    const handlers = createModelGroupHandlers({
-      isDeviceLink: () => false, deviceLinkOrigin: () => undefined,
-      runtime: () => ({ refreshAutoModelGroupRoutes: async () => {}, autoModelPriorities: async () => undefined }),
-    } as Parameters<typeof createModelGroupHandlers>[0]);
-    const catalog = (paused: boolean) => setModelGroupSourceCatalog({
-      localAccounts: new Map([['openai', [{ id: 'acct-a', label: 'A' }, { id: 'acct-b', label: 'B', paused }]]]),
-      views: [providerView('openai', 'gpt')], agents: ['codex'], available: () => true,
-    });
-    handlers.set({ routes: [], sourceRoutes: [manual, pinned] });
-    catalog(true);
-    let view = await handlers.get();
-    const sources = (id: string) => view.sourceRoutes?.find(route => route.id === id)?.sources;
-    const disk = () => (JSON.parse(fs.readFileSync(paths.file, 'utf8')) as ModelGroupsConfig).sourceRoutes!;
-    const save = (next: ModelGroupsConfig) => { view = handlers.set(modelGroupSettingsWrite(view, next)); };
-    expect(sources('pool')).toEqual([accountA]);
-    save({ routes: view.routes });
-    expect(disk().map(route => route.sources)).toEqual([[whole], [accountA]]);
-    for (const id of ['pool', 'pinned']) {
-      save({ ...view, sourceRoutes: view.sourceRoutes!.map(route => route.id === id ? { ...route, name: id } : route) });
-      expect(disk().find(route => route.id === id)?.name).toBe(id);
-      expect(disk().map(route => route.sources)).toEqual([[whole], [accountA]]);
-    }
-    save({ ...view, autoName: { 'auto:openai': 'Office' } });
-    save({ ...view, autoName: {} });
-    catalog(false);
-    view = await handlers.get();
-    expect(sources('pool')).toEqual([accountA, accountB]);
-    expect(sources('pinned')).toEqual([accountA]);
-    for (const members of [[accountB], [accountB, accountA], [accountA], []]) {
-      save({ ...view, sourceRoutes: view.sourceRoutes!.map(route => route.id === 'pool' ? { ...route, sources: members } : route) });
-      expect(disk().find(route => route.id === 'pool')?.sources).toEqual(members);
-    }
-    const staleRename = modelGroupSettingsWrite(view, { ...view, sourceRoutes: view.sourceRoutes!.map(route =>
-      route.id === 'pool' ? { ...route, name: 'Renamed' } : route) });
-    handlers.set({ routes: [], sourceRoutes: [manual, pinned, { ...manual, id: 'other' }] });
-    handlers.set(staleRename);
-    expect(disk().map(route => [route.id, route.sources])).toEqual([['pool', [whole]], ['pinned', [accountA]], ['other', [whole]]]);
+    writeModelGroupsConfig({ routes: [ROUTE] });
+    expect(hasModelGroup('r1')).toBe(true);
+    expect(hasModelGroup('missing')).toBe(false);
+    writeModelGroupsConfig({ routes: [] });
+    expect(hasModelGroup('r1')).toBe(false);
   });
 
   it('reloads newly discovered local models after model catalog invalidation', async () => {
@@ -203,6 +164,22 @@ describe('model groups store', () => {
     editRoute(({ autoSwitch: _was, ...rest }) => rest);
     expect(readModelGroupsConfig().routes.map(modelGroupAutoSwitchOn)).toEqual([true, true]);
     expect(JSON.stringify(JSON.parse(fs.readFileSync(paths.file, 'utf8')))).not.toContain('autoSwitch');
+  });
+
+  it('applies explicit settings member edits, creates and removals by id while keeping unedited routes', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const route = { id: 'edit', name: 'Pool', strategy: 'order' as const, sources: [{ providerId: 'fixture' }] };
+    const pinned = { ...route, sources: [{ providerId: 'fixture', accountId: 'slot-a' }] };
+    const removed = { ...route, id: 'remove' };
+    const added = { ...pinned, id: 'new' };
+    const elsewhere = { ...route, id: 'added-in-another-window' };
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [route, removed, elsewhere] });
+    const saved = writeModelGroupsConfig({ routes: [], sourceRoutes: [added, pinned] }, [], [
+      { id: removed.id, change: 'remove' },
+      { id: pinned.id, change: 'members' },
+      { id: added.id, change: 'members' },
+    ]);
+    expect(saved.sourceRoutes).toEqual([pinned, elsewhere, added]);
   });
 
   it('keeps the exceptions of an automatic provider route on disk', () => {

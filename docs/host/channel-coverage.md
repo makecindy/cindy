@@ -22,9 +22,10 @@
 | 　S·本地 | 同步·本地（窗口读 profile：界面设置与首帧提示） |
 | 　S·镜像 | 同步·数据归 Host（需窗口缓存镜像） |
 | **R** | 回执通道：主进程向界面要数据，界面回执；先不排期 |
-| **C** | 跨两边，按处理方式分四种 |
+| **C** | 跨两边。两段式按接通状态区分，只有待接通的两段式计入 Host 待办 |
 | 　C-后台 | |
 | 　C-两段式（窗口做界面动作，数据调 Host） | |
+| 　C-两段式（两半已接通） | |
 | 　C-窗口本地 | |
 | 　C-专项设计（安全边界） | |
 
@@ -91,6 +92,7 @@
 | A | 自动化 | `^maker:schedule` | — |
 | A | Orca | <code>^(maker:(orca&#124;worker&#124;team&#124;mark-orca&#124;sync-worker)&#124;local-db:orca)</code> | — |
 | A | 伙伴与 IM | <code>^(maker:(bot&#124;companion&#124;im-)&#124;local-db:bots&#124;binding:&#124;botImConnection&#124;telegramBot&#124;wechatBot&#124;feishuBot&#124;discordBot&#124;dingtalkBot&#124;wecomBot&#124;wecomGroupNotification&#124;desktop:cc-prefs&#124;companion-import)</code> | <code>^(im&#124;bot-import)&#92;b</code> |
+| C-两段式（两半已接通） | Desktop 完成窗口启动并调用 Host 的 /api/auth/refresh，账号权威在 Host；两半已接通，不再执行一次 initialize | `^auth:initialize$` | — |
 | A | 账号与凭据 | <code>^(auth:&#124;safe-storage&#124;builtin-api-key&#124;plugin-oauth&#124;maker:(api-key&#124;claude-oauth&#124;xai-oauth&#124;auth:&#124;subscription))</code> | — |
 | A | 供应商与模型 | <code>^(maker:(provider&#124;model&#124;usage&#124;local-model&#124;llamacpp&#124;sync-provider&#124;auxiliary-model&#124;subagent-model&#124;claude-session-route)&#124;provider-group&#124;provider-share&#124;model-favorites&#124;model-access)</code> | — |
 | A | 插件、技能与 MCP | <code>^(ghosts:&#124;ghost-pipe&#124;forge-oidc&#124;maker:(plugins&#124;plugin-setup&#124;mcp&#124;runtime-plugins&#124;pi-packages)&#124;plugin-market&#124;plugin-publisher&#124;plugin-contributions&#124;skillhub)</code> | — |
@@ -206,7 +208,7 @@
 | `auth:get-captcha-challenge-url` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `auth:get-login-state` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `auth:has-persisted-session-hint-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·账号提示：只读 profile 里的首帧提示（事件流连上之前就要回答），登录状态仍以 Host 为准） | 窗口本地照常处理 | 4 | `orgSplashCache.ts` |
-| `auth:initialize` | invoke | A（账号与凭据） | — | 2 | `bootstrap-electron.ts` |
+| `auth:initialize` | invoke | C-两段式（两半已接通）（Desktop 完成窗口启动并调用 Host 的 /api/auth/refresh，账号权威在 Host；两半已接通，不再执行一次 initialize） | — | 2 | `bootstrap-electron.ts` |
 | `auth:logout` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `auth:qr-handoff:create` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `auth:qr-handoff:decide` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
@@ -595,6 +597,7 @@
 | `git-review:image-preview` | invoke | contract | — | 0 | `git-review/ipc.ts` 等 2 个文件 |
 | `git-review:markdown-preview` | invoke | contract | — | 0 | `git-review/ipc.ts` 等 2 个文件 |
 | `git-review:open-file` | invoke | C-两段式（窗口做界面动作，数据调 Host）（git 与工作树，但处理函数用到窗口 API：shell；窗口做界面动作，数据那一半调 Host） | — | 0 | `git-review/ipc.ts` |
+| `git-review:open-target` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `git-review:push` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
 | `git-review:remote-op` | invoke | A（git 与工作树） | — | 0 | `git-review/device-op.ts` |
 | `git-review:stage-all` | invoke | A（git 与工作树） | — | 0 | `git-review/ipc.ts` |
@@ -824,9 +827,9 @@
 | `maker:bot-read-state` | invoke | A（伙伴与 IM） | — | 4 | `maker-ipc/register.ts` |
 | `maker:browser:open-for-login` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:browser:status` | invoke | contract | — | 1 | `maker-ipc/register.ts` 等 2 个文件 |
-| `maker:chat-embedding:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 2 | `bootstrap-electron.ts` |
-| `maker:chat-embedding:reset` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
-| `maker:chat-embedding:set` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `maker:chat-embedding:get` | invoke | contract | — | 2 | `bootstrap-electron.ts` |
+| `maker:chat-embedding:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
+| `maker:chat-embedding:set` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:chat-file:cancel` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
 | `maker:chat-file:download` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
 | `maker:chat-file:fetch` | invoke | C-后台（任务范围内的文件操作：换窗口时不能断，网页和手机也要用，路径授权跟着运行时） | — | 0 | `file-browser/index.ts` |
@@ -987,7 +990,7 @@
 | `maker:im-default-settings:get` | invoke | contract | — | 6 | `bootstrap-electron.ts` |
 | `maker:im-default-settings:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:im-default-settings:set` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
-| `maker:images:retry` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:images:retry` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:input:cancel-usage-limit-wait` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:clear-error` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:clear-session` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
@@ -1327,11 +1330,11 @@
 | `maker:worker:switch-focus` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
 | `maker:worker:update` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaWorkerControlHandlers.ts` |
 | `maker:working-status` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/workingStatus.ts` |
-| `maker:write-plan-file` | invoke | contract | — | 0 | `maker-ipc/plan-write.ts` |
+| `maker:write-plan-file` | invoke | contract | — | 0 | `maker-ipc/plan-write.ts` 等 2 个文件 |
 | `maker:xai-oauth:cancel` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `maker:xai-oauth:login` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `maker:xai-oauth:logout` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
-| `media:cache-for-session` | invoke | contract | — | 0 | `lightboxMediaIpc.ts` |
+| `media:cache-for-session` | invoke | contract | — | 0 | `lightboxMediaIpc.ts` 等 2 个文件 |
 | `media:copy-png-to-clipboard` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `media:copy-to-clipboard` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `media:open-with-default-app` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `lightboxMediaIpc.ts` |
@@ -1671,8 +1674,8 @@
 | `telegramBot:set-persona` | invoke | A（伙伴与 IM） | — | 0 | `im/host.ts` |
 | `terminal:create` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
 | `terminal:dispose` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
-| `terminal:get-default-shell-pref` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 1 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
-| `terminal:list-available-shells` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 1 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
+| `terminal:get-default-shell-pref` | invoke | contract | — | 1 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
+| `terminal:list-available-shells` | invoke | contract | — | 1 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
 | `terminal:read` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
 | `terminal:resize` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
 | `terminal:restart` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |

@@ -2,6 +2,7 @@ import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import type { StoredSessionModelChoice } from '../localDb/sessionModelChoice.js';
 import {
   MODEL_GROUP_LIMITS,
+  SOURCE_ROUTE_METADATA_FIELDS,
   modelGroupAccountId,
   modelGroupAgentDeviceId,
   modelGroupCandidateKey,
@@ -18,7 +19,6 @@ import {
   type ModelGroupSessionBindingView,
 } from '../../shared/modelGroups.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
-import { applySourceRouteChanges } from '../../shared/modelGroupSettingsWrite.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -35,7 +35,7 @@ import {
   type ModelGroupSessionTarget,
   type PendingModelGroupTarget,
 } from './sessionBindings.js';
-import { MODEL_GROUPS_KEPT_FIELDS, readModelGroupsConfig, readModelGroupsConfigForSelected, readStoredModelGroupsConfig, writeModelGroupsConfig } from './store.js';
+import { MODEL_GROUPS_KEPT_FIELDS, readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from './store.js';
 
 export interface ModelGroupHandlersPorts {
   runtime(): ModelGroupRuntime;
@@ -116,16 +116,15 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     set(raw: unknown, assertLocal?: () => void) {
       assertLocalOnly(assertLocal);
       if (!raw || typeof raw !== 'object') throwIpcError('INVALID_PARAMS', 'model groups config must be an object');
-      let config = raw;
-      if ('sourceRouteChanges' in raw) {
-        const changes = raw.sourceRouteChanges;
-        if (!changes || typeof changes !== 'object' || Array.isArray(changes) || 'sourceRoutes' in raw) {
-          throwIpcError('INVALID_PARAMS', 'invalid source route changes');
-        }
-        config = { ...raw, sourceRoutes: applySourceRouteChanges(readStoredModelGroupsConfig().sourceRoutes ?? [], changes) };
+      const edits = 'sourceRouteEdits' in raw ? raw.sourceRouteEdits : undefined;
+      if (edits !== undefined && (!Array.isArray(edits) || !edits.every(edit =>
+        edit && typeof edit.id === 'string' && ['metadata', 'members', 'remove'].includes(edit.change)
+        && (edit.metadataFields === undefined || (Array.isArray(edit.metadataFields)
+          && edit.metadataFields.every((key: unknown) => SOURCE_ROUTE_METADATA_FIELDS.some(field => field === key))))))) {
+        throwIpcError('INVALID_PARAMS', 'invalid source route edits');
       }
-      const keep = MODEL_GROUPS_KEPT_FIELDS.filter((key) => !Object.hasOwn(config, key));
-      return writeModelGroupsConfig(normalizeModelGroupsConfig(config), keep);
+      const keep = MODEL_GROUPS_KEPT_FIELDS.filter((key) => !Object.hasOwn(raw, key));
+      return writeModelGroupsConfig(normalizeModelGroupsConfig(raw), keep, edits);
     },
 
     async resolve(raw: unknown, assertLocal?: () => void) {

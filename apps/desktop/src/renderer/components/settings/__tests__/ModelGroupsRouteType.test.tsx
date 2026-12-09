@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MODEL_GROUP_LIMITS, normalizeModelGroupsConfig, type ModelGroupsConfig } from '../../../../shared/modelGroups';
-import { applySourceRouteChanges, type ModelGroupSettingsWrite } from '../../../../shared/modelGroupSettingsWrite';
 
 const h = vi.hoisted(() => ({
   config: { routes: [] } as ModelGroupsConfig,
@@ -122,13 +121,6 @@ vi.mock('@/features/model-groups/modelGroupsClient', async () => {
 import { refreshModelGroups, saveModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { ModelGroupsSection } from '../ModelGroupsSection';
 
-const applyWrite = (next: ModelGroupSettingsWrite) => normalizeModelGroupsConfig({
-  ...next, sourceRoutes: [
-    ...applySourceRouteChanges(h.config.sourceRoutes?.filter(route => !route.auto) ?? [], next.sourceRouteChanges ?? {}),
-    ...(h.config.sourceRoutes?.filter(route => route.auto) ?? []),
-  ],
-});
-
 beforeEach(() => {
   h.config = { routes: [] };
   h.listeners.clear();
@@ -143,8 +135,8 @@ beforeEach(() => {
     electronAPI: {
       modelGroups: {
         get: async () => h.config,
-        set: vi.fn(async (next: ModelGroupSettingsWrite) => {
-          h.config = applyWrite(next);
+        set: vi.fn(async (next: ModelGroupsConfig) => {
+          h.config = normalizeModelGroupsConfig(next);
           for (const listener of h.listeners) listener();
           return h.config;
         }),
@@ -477,7 +469,7 @@ describe('ModelGroupsSection route type selector', () => {
     let finishSave!: () => void;
     set.mockImplementationOnce((next) => new Promise((resolve) => {
       finishSave = () => {
-        h.config = applyWrite(next);
+        h.config = normalizeModelGroupsConfig(next);
         for (const listener of h.listeners) listener();
         resolve(h.config);
       };
