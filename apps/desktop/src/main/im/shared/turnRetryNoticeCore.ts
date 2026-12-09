@@ -394,7 +394,7 @@ export function createTurnRetryNotices(
     ].join('\n');
   }
 
-  function terminalErrorText(data: unknown, options?: QuotaFailureNoticeOptions): string {
+  function terminalErrorNotice(data: unknown, options?: QuotaFailureNoticeOptions): string | null {
     if (data && typeof data === 'object' && 'reason' in data && data.reason === 'output-limit') {
       const details = parseOutputLimitDetails((data as { outputLimit?: unknown }).outputLimit);
       const usage = details
@@ -431,8 +431,12 @@ export function createTurnRetryNotices(
         && (data.reason === 'UPSTREAM_OVERLOADED' || data.reason === 'acp-overloaded')
         ? imText('imBot.text.shared.retry.overloadFailed')
         : null) ??
-      message
+      null
     );
+  }
+
+  function terminalErrorText(data: unknown, options?: QuotaFailureNoticeOptions): string {
+    return terminalErrorNotice(data, options) ?? terminalErrorRecord(data).message;
   }
 
   return {
@@ -445,6 +449,7 @@ export function createTurnRetryNotices(
     subscriptionAccountErrorNotice,
     quotaFailureNotice,
     remoteAgentFailureNotice,
+    terminalErrorNotice,
     terminalErrorText,
   };
 }

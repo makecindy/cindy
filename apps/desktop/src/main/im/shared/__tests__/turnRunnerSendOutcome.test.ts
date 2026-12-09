@@ -3047,8 +3047,10 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   ])('records one safe cold startup failure and accepts the next send (%s)', async (message, reason) => {
     mocks.getMaker.mockReturnValue(createMakerCreateSessionFailureHarness(new Error(message)));
     await runDefaultTurn();
+    const notice = String(mocks.feishuIm.sendText.mock.calls[0]?.[1]);
     expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith('feishu-session',
-      expect.objectContaining({ source: 'session.wire', reason }));
+      { source: 'session.wire', reason, message: notice });
+    if (reason === 'sign_in_required') expect(notice).toContain('登录');
     expect(mocks.feishuIm.sendText).toHaveBeenCalledTimes(1);
     expect(JSON.stringify([mocks.persistDispatchError.mock.calls, mocks.feishuIm.sendText.mock.calls,
       mocks.logger.error.mock.calls])).not.toContain('PROMPT_SECRET');
@@ -8176,7 +8178,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           beforeProviderStart: async () => undefined,
         });
         expect(mocks.persistDispatchError).toHaveBeenCalledExactlyOnceWith(baseOfflineRow.id,
-          expect.objectContaining({ source: 'session.remote-auth', reason: 'remote_agent_offline' }));
+          expect.objectContaining({ source: 'session.remote-auth', reason: 'remote_agent_offline', message: expect.stringContaining('离线') }));
         expect(dispatch.kind).toBe('rejected');
         if (dispatch.kind === 'rejected') {
           expect(dispatch.reason).toBe('remote_agent_offline');

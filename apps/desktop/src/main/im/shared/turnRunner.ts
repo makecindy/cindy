@@ -159,12 +159,14 @@ import {
 } from './turnActivity';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare.js';
 import {
+  extractRemoteAgentErrorCode,
   isQuotaExhaustionFailure,
   isRemoteAgentFailure,
   openAiSubscriptionReconnectNotice,
   subscriptionAccountErrorNotice,
   countsAsInTurnOverloadRetry,
   remoteAgentFailureLogReason,
+  terminalErrorNotice,
   terminalErrorText,
   turnRetryNotice,
   type QuotaFailureNoticeOptions,
@@ -1238,7 +1240,7 @@ export function createTurnRunner(
           log.error(`${channel} remote authorization failed before dispatch`, {
             kind: 'session-dispatch', source, sessionId: hashLogSessionId(row.id), reason,
           });
-          if (!args.protectedContent) await recordDispatchError(row.id, source, reason);
+          if (!args.protectedContent) await recordDispatchError(row.id, source, reason, auth.remoteError);
           if (!preWire.isCurrent()) return abortBeforeWiring();
           if (args.queueMode === 'internal') {
             const consumed = (await args.onEarlyReject?.(reason, friendlyRemote)) ?? false;
@@ -4005,14 +4007,6 @@ export function createTurnRunner(
     sessionId: string,
     fallback?: { modelLabel?: string | null; agentDeviceId?: string | null },
   ): Promise<string | null> {
-    const rawInput =
-      errData instanceof Error
-        ? errData.message
-        : typeof errData === 'string'
-          ? errData
-          : errData && typeof errData === 'object' && 'message' in errData && (errData as { message?: unknown }).message != null
-            ? String((errData as { message?: unknown }).message)
-            : String(errData);
     const needsContext = isQuotaExhaustionFailure(errData) || isRemoteAgentFailure(errData);
     const context = needsContext ? await resolveSessionErrorContext(sessionId) : {};
     let fallbackDeviceLabel: string | null = null;
@@ -4034,8 +4028,7 @@ export function createTurnRunner(
       surface: 'personal',
       supportsModelCommand: richIm !== null,
     };
-    const formatted = terminalErrorText(errData, noticeOptions);
-    return formatted !== rawInput ? formatted : null;
+    return terminalErrorNotice(errData, noticeOptions);
   }
 
   async function handleSendPreDispatchFailure(
@@ -4074,7 +4067,9 @@ export function createTurnRunner(
     if (index >= 0) {
       state.queue.splice(index, 1);
     }
-    if (failure.recordFailure) await recordDispatchError(state.makerSession.id, failure.source, failure.category ?? failure.reason);
+    if (failure.recordFailure) {
+      await recordDispatchError(state.makerSession.id, failure.source, failure.category ?? failure.reason, failure.rawError);
+    }
     await completeTurnCallbackAfterAck(failure.turn);
     if (failure.turn.queueMode === 'internal') {
       try {
@@ -4188,7 +4183,7 @@ export function createTurnRunner(
     log.error(`${channel} ${stage} failed before dispatch`, {
       kind: 'session-dispatch', source, sessionId: hashLogSessionId(row.id), reason, error: normalized.error,
     });
-    if (!args.protectedContent && !unavailable) await recordDispatchError(row.id, source, reason);
+    if (!args.protectedContent && !unavailable) await recordDispatchError(row.id, source, reason, err);
     if (!isCurrent()) return { kind: 'rejected', reason: 'aborted' };
     if (args.queueMode === 'internal') {
       try {
@@ -4205,9 +4200,13 @@ export function createTurnRunner(
     });
   }
 
-  async function recordDispatchError(sessionId: string, source: string, reason: string): Promise<void> {
+  async function recordDispatchError(sessionId: string, source: string, reason: string, error: unknown): Promise<void> {
     try {
-      await runtime.persistDispatchError(sessionId, { source, reason, message: dispatchFailureNotice(reason) });
+      const remoteCode = extractRemoteAgentErrorCode(error);
+      const message = terminalErrorNotice(remoteCode ? `[${remoteCode}]` : error, {
+        surface: 'personal', supportsModelCommand: richIm !== null,
+      }) ?? dispatchFailureNotice(reason);
+      await runtime.persistDispatchError(sessionId, { source, reason, message });
     } catch {
       log.warn('IM dispatch error could not be persisted', { sessionId: hashLogSessionId(sessionId), source, reason });
     }
