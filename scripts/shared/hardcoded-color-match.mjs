@@ -488,7 +488,7 @@ function markdownLinkLabels(source, { plainMarkdown = false } = {}) {
       let lineEnd = source.indexOf('\\n', lineStart);
       if (lineEnd < 0) lineEnd = source.length;
       const line = source.slice(lineStart, lineEnd);
-      const marker = /^\\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+      const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
       if (marker) {
         if (!inFence) { inFence = true; fence = marker[0].repeat(marker.length); }
         else if (marker[0] === fence[0] && marker.length >= fence.length) inFence = false;
