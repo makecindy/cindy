@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { connect } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { readHostEndpoint } from '../src/control.mjs';
+import { releaseCommand, verifyPackagedHost } from './host-package-launch.ts';
+import { lifecycleAccount } from './host-package-lifecycle-fixture.ts';
+import { verifyExitTree, verifyStopReceipt, verifyStoppedStatus, verifySessionReadback } from './host-package-process-tree.ts';
+import { holdOriginal, startProcessTrace } from './host-package-windows-observer.ts';
+
+const run = promisify(execFile);
+const app = fileURLToPath(new URL('..', import.meta.url));
+const worker = fileURLToPath(new URL('./host-package-lifecycle-worker.ts', import.meta.url));
+type Endpoint = { pid: number; instanceId: string; baseUrl: string };
+type WorkerReceipt = { role: string; pid: number; port: number; nonce: string };
+type Status = Endpoint & { running: boolean; runtime?: { state: string; owner: string } };
+
+async function until<T>(name: string, read: () => Promise<T | undefined>) {
+  const limit = performance.now() + 45_000;
+  do {
+    const result = await read();
+    if (result !== undefined) return result;
+    await delay(75);
+  } while (performance.now() < limit);
+  throw new Error('Deadline expired: ' + name);
+}
+
+async function listenerGone(base: string) {
+  const socket = connect(Number(new URL(base).port), '127.0.0.1');
+  try {
+    await once(socket, 'connect', { signal: AbortSignal.timeout(3000) });
+    return undefined;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ECONNREFUSED') throw e;
+    return true;
+  } finally { socket.destroy(); }
+}
+
+async function lifecycle(root: string, dir: string, region: 'global' | 'cn', record: (stage: string, detail?: unknown) => void) {
+  record('isolated-login');
+  const nonce = randomUUID();
+  const node = path.join(root, 'bin', 'node.exe');
+  const cwd = path.join(dir, 'working directory');
+  await mkdir(cwd);
+  const { profile, owner, env, close } = await lifecycleAccount(dir, root, region);
+  const challenge = async (target: WorkerReceipt, url = '/') => {
+    const query = new URLSearchParams({ nonce, challenge: randomUUID() });
+    const response = await fetch(`http://127.0.0.1:${target.port}${url}?${query}`, { redirect: 'error', signal: AbortSignal.timeout(3000) });
+    assert.deepEqual(await response.json(), { pid: target.pid, role: target.role, nonce, challenge: query.get('challenge') });
+  };
+  const ready = (role: string) => until(role, async () => {
+    let text;
+    try { text = await readFile(path.join(cwd, role + '.json'), 'utf8'); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return; throw e; }
+    const r: WorkerReceipt = JSON.parse(text);
+    assert.equal(r.nonce, nonce); assert.equal(r.role, role);
+    await challenge(r);
+    return r;
+  });
+  const startWorker = (role: string) => {
+    const child = spawn(node, ['--experimental-strip-types', worker, role, cwd, nonce], { cwd, env, windowsHide: true, stdio: 'ignore' });
+    child.unref();
+    return once(child, 'close', { signal: AbortSignal.timeout(180_000) });
+  };
+  const cli = (command: ['stop'] | ['status', '--json']) => releaseCommand(root, command, cwd, env);
+  const status = async (): Promise<Status> => JSON.parse(await cli(['status', '--json']));
+  const supervisor = async () => {
+    const { stdout } = await run(process.execPath, ['--import', 'tsx', 'scripts/host-package-background.ts', root, profile],
+      { cwd: app, env, timeout: 55_000, windowsHide: true });
+    return JSON.parse(stdout) as Endpoint & { launcherPid: number; started: boolean };
+  };
+  const attach = async () => {
+    const h = await supervisor();
+    assert.equal(h.started, true);
+    const endpoint: Endpoint = readHostEndpoint(profile);
+    assert.equal(endpoint.pid, h.pid); assert.equal(endpoint.instanceId, h.instanceId);
+    verifyPackagedHost(root, h.pid, h.launcherPid);
+    await until('synthetic writer ready', async () => {
+      const s = await status();
+      assert.equal(s.pid, h.pid); assert.equal(s.instanceId, h.instanceId); assert.equal(s.baseUrl, endpoint.baseUrl);
+      assert.ok(!['error', 'blocked'].includes(s.runtime?.state ?? ''));
+      if (s.runtime?.state === 'ready') { assert.equal(s.runtime.owner, owner); return true; }
+    });
+    const token = (await readFile(path.join(profile, 'host-api-token'), 'utf8')).trim();
+    const api = async (route: string, body: unknown) => {
+      const res = await fetch(endpoint.baseUrl + '/api/' + route, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+        headers: { authorization: 'Bearer ' + token, 'x-cindy-host-instance': h.instanceId, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      assert.ok(res.ok, `${route} returned ${res.status}`);
+      return res.json();
+    };
+    const auth = await api('auth/state', {});
+    assert.equal(auth.dataOwnerId, owner); assert.equal(auth.canEnterApp, true);
+    assert.ok(Number.isSafeInteger(auth.ownerGeneration));
+    return { ...endpoint, launcherPid: h.launcherPid, api, stamp: { dataOwnerId: owner, ownerGeneration: auth.ownerGeneration } };
+  };
+  const stop = async (h: Endpoint) => {
+    const before = await status();
+    assert.equal(before.running, true); assert.equal(before.pid, h.pid); assert.equal(before.instanceId, h.instanceId);
+    const stdout = await cli(['stop']);
+    verifyStopReceipt(stdout);
+    record('stop-accepted', { pid: h.pid, instance: h.instanceId, receipt: 'Cindy Host is stopping.' });
+    await until('original endpoint removed', async () => readHostEndpoint(profile) === null ? true : undefined);
+    await until('original listener closed', () => listenerGone(h.baseUrl));
+    verifyStoppedStatus(await status());
+    record('endpoint-revoked', { instance: h.instanceId, running: false, listener: 'refused' });
+  };
+
+  let outside: WorkerReceipt | undefined;
+  let outsideExit: Promise<unknown[]> | undefined;
+  record('arm-process-observer');
+  const trace = await startProcessTrace(dir, env).catch(async e => { await close(); throw e; });
+  try {
+    outsideExit = startWorker('unrelated');
+    void outsideExit.catch(() => {});
+    outside = await ready('unrelated');
+    const u = await holdOriginal(outside.pid, env);
+    record('prove-trace-ready');
+    const preflight = await startProcessTrace(dir, env);
+    try {
+      const exit = startWorker('preflight');
+      const [control, probeChild] = await Promise.all([ready('preflight'), ready('preflight-leaf')]);
+      const [original, nested] = await Promise.all([holdOriginal(control.pid, env), holdOriginal(probeChild.pid, env)]);
+      await challenge(probeChild, '/exit');
+      assert.equal(await nested.exited, 0);
+      await challenge(control, '/exit');
+      assert.equal((await exit)[0], 0);
+      assert.equal(await original.exited, 0);
+      verifyExitTree(await preflight.seal(u.identity.pid), original.identity, [nested.identity], u.identity, [[nested.identity, original.identity]]);
+    } finally { await preflight.close(); }
+    record('start-h0');
+    const h = await attach();
+    const [launcher, host] = await Promise.all([holdOriginal(h.launcherPid, env), holdOriginal(h.pid, env)]);
+    record('reattach');
+    const attached = await supervisor();
+    assert.equal(attached.started, false); assert.equal(attached.pid, h.pid); assert.equal(attached.instanceId, h.instanceId);
+    record('persist-session');
+    const title = 'Managed stop ' + randomUUID();
+    const { id } = await h.api('sessions/create', { title, workingDir: cwd, agentKind: 'pi' });
+    assert.ok(typeof id === 'string' && id);
+    const readSeed = async (instance: typeof h) => {
+      const result = await instance.api('sessions/get', { sessionId: id, owner: instance.stamp });
+      verifySessionReadback(result, instance.stamp, id, title);
+    };
+    await readSeed(h);
+    record('create-terminal-descendants');
+    const terminal = 'tree-' + nonce;
+    await h.api('terminal/create', { id: terminal, cwd, shellPref: 'cmd', owner: h.stamp });
+    const quoted = (s: string) => { assert.doesNotMatch(s, /["%!\r\n]/); return '"' + s + '"'; };
+    const command = [quoted(node), '--experimental-strip-types', quoted(worker), 'parent', quoted(cwd), nonce].join(' ');
+    await h.api('terminal/write', { id: terminal, data: command + '\r', owner: h.stamp });
+    const [parent, leaf] = await Promise.all([ready('parent'), ready('leaf')]);
+    const [p, l] = await Promise.all([holdOriginal(parent.pid, env), holdOriginal(leaf.pid, env)]);
+    await Promise.all([challenge(outside), challenge(parent), challenge(leaf)]);
+    record('stop-h0');
+    await stop(h);
+    const [hostCode, launcherCode] = await Promise.all([host.exited, launcher.exited, p.exited, l.exited]);
+    assert.equal(hostCode, 0); assert.equal(launcherCode, 0);
+    record('seal-and-consume-h0');
+    const members = verifyExitTree(await trace.seal(u.identity.pid), launcher.identity, [host.identity,p.identity,l.identity],
+      u.identity, [[host.identity,launcher.identity],[p.identity,host.identity],[l.identity,p.identity]]);
+    await challenge(outside);
+    record('start-h1');
+    const h1Trace = await startProcessTrace(dir, env);
+    try {
+      const next = await attach();
+      const [h1, wrapper] = await Promise.all([holdOriginal(next.pid, env), holdOriginal(next.launcherPid, env)]);
+      assert.notDeepEqual(h1.identity, host.identity); assert.notEqual(next.instanceId, h.instanceId);
+      record('read-original-session', { instance: next.instanceId, pid: next.pid });
+      await readSeed(next);
+      await challenge(outside);
+      record('stop-h1');
+      await stop(next);
+      assert.deepEqual(await Promise.all([h1.exited, wrapper.exited]), [0,0]);
+      verifyExitTree(await h1Trace.seal(u.identity.pid), wrapper.identity, [h1.identity], u.identity, [[h1.identity,wrapper.identity]]);
+    } finally { await h1Trace.close(); }
+    await challenge(outside, '/exit');
+    outside = undefined;
+    assert.equal((await outsideExit)[0], 0);
+    assert.equal(await u.exited, 0);
+    return { h0: host.identity, members, endpointsWithdrawn: 2, originalSessionRead: true, unrelatedSurvived: true };
+  } finally {
+    await trace.close();
+    if (outside) await challenge(outside, '/exit').catch(() => {});
+    await close();
+  }
+}
+
+if (import.meta.main) {
+  assert.equal(process.platform, 'win32'); assert.equal(process.arch, 'x64');
+  assert.equal(process.env.GITHUB_ACTIONS, 'true');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'Cindy managed stop '));
+  const artifact = process.env.LIFECYCLE_RECEIPT;
+  assert.ok(artifact && path.isAbsolute(artifact));
+  const candidate = JSON.parse(await readFile(artifact, 'utf8'));
+  assert.equal(candidate.runId, process.env.GITHUB_RUN_ID);
+  assert.equal(candidate.commit, process.env.GITHUB_SHA);
+  assert.equal(candidate.target, 'win32-x64'); assert.match(candidate.sha256, /^[0-9a-f]{64}$/);
+  assert.ok(['global','cn'].includes(candidate.region));
+  assert.equal(candidate.region, process.env.DESKTOP_REGION);
+  const dest = path.join(process.env.RUNNER_TEMP!, 'windows-lifecycle.json');
+  const timeline: { ms: number; stage: string; detail?: unknown }[] = [];
+  const record = (stage: string, detail?: unknown) => timeline.push({ ms: Math.round(performance.now()), stage, detail });
+  const metadata = { commit: candidate.commit, region: candidate.region, sha256: candidate.sha256,
+    runId: candidate.runId, target: candidate.target, os: os.release(), timeline };
+  try {
+    const receipt = await lifecycle(candidate.root, dir, candidate.region, record);
+    await writeFile(dest, JSON.stringify({ status: 'passed', ...metadata, ...receipt }));
+    await rm(dir, { recursive: true, force: true });
+  } catch (e) {
+    await writeFile(dest, JSON.stringify({ status: 'failed', ...metadata,
+      reason: e instanceof Error ? e.name : 'unknown' }));
+    throw e;
+  }
+}

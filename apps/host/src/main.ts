@@ -2,6 +2,7 @@ import './boot-env.js';
 import './boot-settings.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
+import { finishHostShutdown } from './finish-host-shutdown.ts';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import {confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
@@ -5864,23 +5865,17 @@ const stop = () => {
     },
     dispose: async () => { await disposeOwnerRuntime(); },
   });
-  void (async () => {
+  void finishHostShutdown(boundary, errors, stopHostSystemProxySettings, () => {
+    server.closeAllConnections();
     try {
-      errors.push(...(await boundary).errors);
-      try { await stopHostSystemProxySettings(); } catch (error) { errors.push(error); }
-      if (errors.length) throw new AggregateError(errors, 'Host shutdown did not complete cleanly');
-    } finally {
-      server.closeAllConnections();
-      try {
-        commitVolatileAppSession('signed-out', null, true);
-        releaseOwnerBoundary();
-        hostModelGroups.dispose();
-        workdirProbeHostClient.dispose();
-        runtimeLease?.release();
-        releaseService();
-      } finally { process.removeListener('exit', releaseService); }
-    }
-  })().catch((error) => {
+      commitVolatileAppSession('signed-out', null, true);
+      releaseOwnerBoundary();
+      hostModelGroups.dispose();
+      workdirProbeHostClient.dispose();
+      runtimeLease?.release();
+      releaseService();
+    } finally { process.removeListener('exit', releaseService); }
+  }).catch((error) => {
     console.error('cindy-host shutdown failed:', error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   });

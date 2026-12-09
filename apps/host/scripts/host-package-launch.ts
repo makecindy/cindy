@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
-type HostCommand = ['serve'] | ['status', '--json'];
+type HostCommand = ['serve'] | ['stop'] | ['status', '--json'];
 const windows = process.platform === 'win32';
 
 export function releaseLauncher(dir: string, args: HostCommand) {
@@ -15,6 +16,14 @@ export function releaseLauncher(dir: string, args: HostCommand) {
     args: ['/d', '/v:off', '/s', '/c', `""${cmd}" ${args.join(' ')}"`],
     windowsVerbatimArguments: true,
   };
+}
+
+export async function releaseCommand(dir: string, args: ['stop'] | ['status', '--json'], cwd: string, env: NodeJS.ProcessEnv) {
+  const entry = releaseLauncher(dir, args);
+  const { stdout } = await promisify(execFile)(entry.command, entry.args, {
+    cwd, env, encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: entry.windowsVerbatimArguments, timeout: 15_000,
+  });
+  return stdout;
 }
 
 export function readProcessIdentity(pid: number) {

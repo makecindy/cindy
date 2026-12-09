@@ -13,7 +13,8 @@ import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
 import { deriveLinuxOsCryptKey } from '../src/credentials/oscrypt.mjs';
 import { createCredentialStore } from '../src/credentials/store.mjs';
 import { readHostEndpoint, readHostProcessStatus, requestHostStop } from '../src/control.mjs';
-import { readProcessIdentity, releaseLauncher, verifyPackagedHost } from './host-package-launch.ts';
+import { readProcessIdentity, releaseCommand, releaseLauncher, verifyPackagedHost } from './host-package-launch.ts';
+import { verifyStopReceipt } from './host-package-process-tree.ts';
 
 const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy host lifecycle '));
 const appDir = fileURLToPath(new URL('..', import.meta.url));
@@ -25,29 +26,30 @@ const env = { ...process.env, CINDY_HOST_DATA_DIR: profile, CINDY_HOST_APP_DATA_
 env.HOME = path.join(profile, 'home');
 env.USERPROFILE = env.HOME;
 await fs.mkdir(env.HOME);
+if (windows) {
+  env.APPDATA = path.join(env.HOME, 'Roaming');
+  env.LOCALAPPDATA = path.join(env.HOME, 'Local');
+  await Promise.all([env.APPDATA, env.LOCALAPPDATA].map(dir => fs.mkdir(dir)));
+}
 for (const key of ['CINDY_HOST_OWNER', 'CINDY_HOST_OWNER_KEY', 'CINDY_HOST_API', 'CINDY_HOST_INSTANCE',
   'CINDY_PERSONAL_MONITOR_DIR', 'CINDY_PERSONAL_GENERATION', 'ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH']) delete env[key];
 const children = new Set();
 let background;
+let releaseStopAttempted = false;
 async function stopBackground() {
-  assert.deepEqual(await requestHostStop(profile), { stopping: true });
+  if (windows && releaseDir) {
+    const endpoint = readHostEndpoint(profile);
+    assert.equal(endpoint?.instanceId, background.instanceId);
+    assert.equal(endpoint?.pid, background.pid);
+    releaseStopAttempted = true;
+    verifyStopReceipt(await releaseCommand(releaseDir, ['stop'], profile, env));
+  } else assert.deepEqual(await requestHostStop(profile), { stopping: true });
   const deadline = Date.now() + 10_000;
   while (readHostEndpoint(profile) && Date.now() < deadline) await delay(25);
   assert.equal(readHostEndpoint(profile), null, 'Host must release its profile before removing the fixture');
   if (background?.identity) {
     while (readProcessIdentity(background.pid) && Date.now() < deadline) await delay(50);
     assert.equal(readProcessIdentity(background.pid), null, 'Background Host must exit after managed stop');
-  }
-  background = null;
-}
-
-async function cleanupWindowsBackground() {
-  const current = readProcessIdentity(background.pid);
-  if (current) {
-    assert.deepEqual(current, background.identity, 'Only the owned background Host can be cleaned up');
-    await promisify(execFile)('taskkill.exe', ['/pid', String(background.launcherPid), '/t', '/f'],
-      { timeout: 10_000, windowsHide: true });
-    assert.equal(readProcessIdentity(background.pid), null, 'Background process survived fixture cleanup');
   }
   background = null;
 }
@@ -290,13 +292,9 @@ try {
   console.log(`PASS: ${releaseDir ? 'installed' : 'source'} Host foreground start, duplicate exclusion, authenticated managed stop and restart`);
   if (!windows) console.log('PASS: POSIX SIGTERM shutdown');
   console.log('PASS: background Host survives supervisor exit and reattaches to the same process and instance');
-  if (windows && releaseDir) {
-    await cleanupWindowsBackground();
-    console.log('PENDING (7F): Windows background managed stop and process-tree exit; forced cleanup does not count');
-  } else {
-    await stopBackground();
-    console.log('PASS: background managed stop');
-  }
+  await stopBackground();
+  console.log(windows && releaseDir ? 'PASS: background launcher acknowledged stop and Host exited; tree qualification runs separately'
+    : 'PASS: background managed stop');
 } finally {
   clearTimeout(deadline);
   if (stageStarted) timings.set(stageStarted.name, performance.now() - stageStarted.time);
@@ -307,8 +305,7 @@ try {
     ? Promise.resolve() : once(child, 'exit'));
   await Promise.all(remaining.map(terminateLauncher));
   await Promise.all(exits);
-  if (background && windows && releaseDir) await cleanupWindowsBackground();
-  else if (background) {
+  if (background && !releaseStopAttempted) {
     const owned = background;
     try { await stopBackground(); }
     catch (error) {
@@ -319,6 +316,6 @@ try {
       throw error;
     }
   }
-  await fs.rm(profile, { recursive: true, force: true });
+  if (!background) await fs.rm(profile, { recursive: true, force: true });
   assert.equal(timedOut, false, 'Lifecycle exceeded its deadline');
 }
