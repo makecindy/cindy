@@ -707,7 +707,6 @@ it.each(['missing callback', 'failed callback', 'success without exit'] as const
     expect(JSON.parse(await readFile(`${started.logPath}.meta.json`, 'utf8'))).toMatchObject({ state: 'running' });
     expect(service.getStatusSnapshot().pendingReports).toHaveLength(0);
     expect(service.getStatusSnapshot().entries).toHaveLength(0);
-    // Exercise a real stop even if Windows cannot confirm the tree operation.
     kill.mockImplementation((pid, child, callback) => {
       realKill(pid, child, delivered => callback?.(process.platform === 'win32' ? false : delivered));
     });
@@ -719,7 +718,6 @@ it.each(['missing callback', 'failed callback', 'success without exit'] as const
     expect(report).not.toContain('观察中断');
     if (process.platform === 'win32') expect(report).toContain('进程树终止未确认');
     pendingCallback?.(true);
-    // Re-disposal must not target a PID whose root already exited.
     await service.dispose();
     expect(kill).toHaveBeenCalledTimes(2);
   } finally {

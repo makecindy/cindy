@@ -41,7 +41,25 @@ The normal stop and crash recovery paths need the same ownership invariant: a ge
 - Linux: cgroup v2 is a candidate containment scope. The `populated` state of its hierarchy can establish emptiness when scope identity, initial assignment and absence of future admission are established. A systemd user scope may provide management without a new Cindy daemon, but delegation, manager availability and scope removal semantics must be verified. A failed lookup is not release evidence.
 - macOS: POSIX process groups support best-effort cleanup, not immutable descendant containment. launchd job management does not by itself supply an equivalent proof. Keep same-boot recovery unconfirmed without a stronger mechanism; retain existing system-reboot recovery.
 
+The current POSIX normal-stop implementation confirms process-group disappearance, not complete descendant containment. This is a weaker guarantee than the Windows Job release check. It must not be used as historical release evidence.
+
+An existing independent lifetime owner is only a candidate if it is already running, has the same user ownership boundary and can survive the scheduler host's failure. Holding a Job handle passively changes kill-on-close semantics; the owner must be responsible for termination and confirmation. If both owners fail before release is recorded, the historical lease must remain unconfirmed. Neither service status nor a missing scope name provides a release receipt.
+
 Avoid adding periodic historical PID scans or persistent heartbeats as substitutes for release evidence. Platform enhancements should produce release facts at the process ownership boundary, using the existing lease CAS for takeover.
+
+### Reusing script automation
+
+The existing script automation is language-neutral. `script-runner.ts` launches a configured command and manages the `cindy-script/1` protocol; `python-client` is a client library for that protocol, not the process owner. Its resident event loop handles cooperative script shutdown, but cannot establish that arbitrary descendants have exited after a host failure.
+
+Reuse the automation runtime's language-neutral lifecycle contract for background commands and resident scripts. Do not require a Python interpreter or an extra Python wrapper for arbitrary background commands. Command approval, raw log capture and durable delivery to the originating session remain distinct from scheduled script RPC and run history. Python scripts that already implement the automation protocol can keep using the existing client without another wrapper.
+
+A common implementation language does not make kernel containment or historical release evidence portable. Keep platform-specific evidence below the shared lifecycle contract rather than duplicating business logic or treating cooperative protocol completion as resource release.
+
+### Resource acceptance
+
+Measure the same workload before and after the ownership change, with identical platform, Node/Electron version and schedule counts. Record idle and active host memory, CPU time, handle count (or file descriptors), process count, stop latency, database writes and WAL growth. Include natural completion, normal stop, host failure and repeated execution; check that completed generations retain no live handles or timers. Report external observer overhead separately. Native smoke tests establish behavior on test processes; their absolute process memory and elapsed time do not establish product overhead or cross-host recovery.
+
+The acceptance target is no new always-running process, no historical PID polling and no persistent heartbeat writes. A resource budget cannot substitute for a verified release fact.
 
 ## Host IPC compatibility
 
