@@ -309,6 +309,33 @@ describe('agent-facing Composer projection', () => {
     expect(parseBotReferenceHref('cindy://bot/a/b')).toBeNull();
   });
 
+  it('preserves private Bot direct-message routing without exposing its main session', () => {
+    const href = buildBotReferenceHref('bot-private-1');
+    const wire = `[Private Bot](${href})`;
+    const projected = projectAgentFacingText({
+      text: wire,
+      agentReferences: [{
+        kind: 'bot',
+        start: 0,
+        end: wire.length,
+        href,
+        botId: 'bot-private-1',
+        name: 'Private Bot',
+        hostSnapshot: {
+          availability: 'ready',
+          activity: 'idle',
+          activeDelegations: 0,
+          contactRoute: 'bot-direct-message',
+          mainSessionId: 'private-bot-main',
+        },
+      }],
+    });
+
+    expect(projected).toContain('call send_to_agent once with target_id "bot-private-1"');
+    expect(projected).not.toContain('send_to_session');
+    expect(projected).not.toContain('private-bot-main');
+  });
+
   // 测试价值：近况里点一条待办 → 引用 chip 带上稳定 Todo ID，伙伴不必按标题猜是哪一条。
   // 协议：wire 文本只留 `[标题](cindy://bot-todo/<bot>/<todo>)`，模型看到结构化块；坏链接整条丢弃。
   it('projects a teammate Todo reference by its stable id and drops malformed links', () => {
