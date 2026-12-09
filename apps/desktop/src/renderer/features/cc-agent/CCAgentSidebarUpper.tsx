@@ -281,6 +281,7 @@ import {
 import { SessionEntryList } from './sidebar/SessionEntryList';
 import { getInboxWorkingRow } from './sidebar/inboxWorkingRegistry';
 import { sessionRowKey } from './sidebar/sessionRowKey';
+import type { TaskInboxProps } from './sidebar/TaskInbox';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
@@ -3230,9 +3231,16 @@ function ExpandedView({
       handleActionClick(id, action, undefined, session),
   );
 
-  const handlePartnerTaskComplete = useStableCallback((session: Session) =>
-    handleActionClick(session.id, 'complete', undefined, session, false),
-  );
+  const inboxCompletionSettlementRef = useRef<NonNullable<TaskInboxProps['completionSettlementRef']>['current']>(null);
+  const handlePartnerTaskComplete = useStableCallback(async (session: Session) => {
+    const settle = inboxCompletionSettlementRef.current;
+    const viewedId = activeSessionIdRef.current;
+    const result = await handleActionClick(session.id, 'complete', undefined, session, false);
+    if (result === 'marked-read' && settle === inboxCompletionSettlementRef.current) {
+      settle?.(session, viewedId);
+    }
+    return result;
+  });
 
   const taskListModeRef = useRef(taskListMode);
   taskListModeRef.current = taskListMode;
@@ -3888,6 +3896,7 @@ function ExpandedView({
                   inboxLocalUrgentSessionIds={inboxLocalUrgentSessionIds}
                   inboxPriorityContext={inboxPriorityContext}
                   onInboxAction={handleInboxAction}
+                  inboxCompletionSettlementRef={inboxCompletionSettlementRef}
                   isInboxTeammateTask={isInboxTeammateTask}
                   inboxHealthAlerts={inboxEnvironmentHealth.alerts}
                   onInboxHealthAlertAction={inboxEnvironmentHealth.onAction}
