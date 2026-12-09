@@ -171,8 +171,6 @@ export interface OrcaCollaborationSettings {
   workerIdleReleaseMinutes: number;
 }
 
-export const ORCA_COLLABORATION_WORKER_LIMIT_MAX = 20;
-
 export const DEFAULT_ORCA_COLLABORATION_SETTINGS: OrcaCollaborationSettings = {
   workerSoftLimit: 5,
   workerHardLimit: 8,

@@ -1,6 +1,6 @@
-import { ORCA_COLLABORATION_WORKER_LIMIT_MAX } from '@cindy/maker-shared/orca-team';
 import { z } from 'zod';
 import { ORCA_WORKER_PERMISSION_MODES } from '../../shared/orca-worker-permission-mode';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import type { OrcaTeamFavorite, OrcaTeamFavoriteMember, OrcaTeamFavoriteWriteResult } from './orcaTeamFavorites.types';
 import { persistentWorkerRoleOwnerKey } from './workerCreationPrefs';
@@ -9,6 +9,7 @@ export type { OrcaTeamFavorite, OrcaTeamFavoriteMember, OrcaTeamFavoriteWriteRes
 
 const STORAGE_PREFIX = 'cindy.orcaTeamFavorites:';
 const STORAGE_VERSION = 1;
+const MAX_V1_FAVORITE_MEMBERS = 20;
 const CHANGE_EVENT = 'cindy:orca-team-favorites-changed';
 const log = createLogger('OrcaTeamFavorites');
 
@@ -38,7 +39,7 @@ const memberSchema = z.object({
 const nameSchema = z.string().trim().min(1).max(MAX_ORCA_TEAM_FAVORITE_NAME_LENGTH);
 const favoriteInputSchema = z.object({
   name: nameSchema,
-  members: z.array(memberSchema).min(1).max(ORCA_COLLABORATION_WORKER_LIMIT_MAX),
+  members: z.array(memberSchema).min(1).max(MAX_V1_FAVORITE_MEMBERS),
 });
 const favoriteSchema = favoriteInputSchema.extend({
   id: z.string().min(1),
@@ -46,6 +47,7 @@ const favoriteSchema = favoriteInputSchema.extend({
 });
 
 function storageKey(ownerId: string | null): string | null {
+  if (ownerId === null) return null;
   const scope = persistentWorkerRoleOwnerKey(ownerId);
   return scope === null ? null : `${STORAGE_PREFIX}${scope}`;
 }
@@ -108,12 +110,15 @@ async function mutateFavorites<T>(
   ownerId: string | null,
   mutate: (favorites: OrcaTeamFavorite[]) => OrcaTeamFavoriteWriteResult<T>,
 ): Promise<OrcaTeamFavoriteWriteResult<T>> {
+  const owner = getDataOwnerGeneration();
   const key = storageKey(ownerId);
   if (key === null) return { ok: false, reason: 'storage-unavailable' };
+  if (ownerId !== owner.dataOwnerId) return { ok: false, reason: 'owner-changed' };
 
   let result: OrcaTeamFavoriteWriteResult<T>;
   try {
     result = await navigator.locks.request(key, () => {
+      if (!isDataOwnerGenerationCurrent(owner)) return { ok: false, reason: 'owner-changed' };
       const storage = window.localStorage;
       const favorites = readFavorites(storage, key);
       if (favorites === null) return { ok: false, reason: 'unsupported-version' };
@@ -125,7 +130,10 @@ async function mutateFavorites<T>(
     return { ok: false, reason: 'storage-unavailable' };
   }
 
-  if (result.ok) window.dispatchEvent(new CustomEvent(CHANGE_EVENT, { detail: key }));
+  if (result.ok) {
+    if (!isDataOwnerGenerationCurrent(owner)) return { ok: false, reason: 'owner-changed' };
+    window.dispatchEvent(new CustomEvent(CHANGE_EVENT, { detail: key }));
+  }
   return result;
 }
 

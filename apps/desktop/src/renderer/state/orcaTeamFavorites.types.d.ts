@@ -17,4 +17,6 @@ export interface OrcaTeamFavorite {
 
 export type OrcaTeamFavoriteWriteResult<T> =
   | { ok: true; value: T }
+  /** The result belongs to an earlier account generation. A write may already have completed for that account. */
+  | { ok: false; reason: 'owner-changed' }
   | { ok: false; reason: 'limit' | 'not-found' | 'invalid-input' | 'storage-unavailable' | 'unsupported-version' };
