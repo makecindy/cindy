@@ -268,7 +268,7 @@ test('a rejected IM claim survives writer loss before or after its message inser
     seed(client, id, 2_000);
     const clientId = id === 'saved' ? 'saved-user' : 'not-yet-inserted';
     const store = imClaimPersistence(client.drizzle);
-    store.claim(id, clientId, 'SESSION_CLOSED');
+    store.claim(id, clientId);
     let startedAt: number | undefined;
     await markSessionTurnStartedDurable(id, () => {}, value => { startedAt = value; }, true);
     assert.equal((await client.queryOne<{at: number | null}>('SELECT active_turn_started_at AS at FROM sessions WHERE id=?', [id]))?.at, null);
@@ -278,7 +278,7 @@ test('a rejected IM claim survives writer loss before or after its message inser
     if (id === 'saving') lock.exec('BEGIN IMMEDIATE');
     try {
       const start = performance.now();
-      store.reject(id, clientId, startedAt);
+      store.reject(id, clientId, startedAt, { code: 'missing_auth', message: 'Authentication required' });
       assert.ok(performance.now() - start < 200);
     }
     finally { lock.close(); }
@@ -288,7 +288,9 @@ test('a rejected IM claim survives writer loss before or after its message inser
   const claims = imClaimPersistence(reopened.drizzle);
   claims.recover();
   claims.recover();
-  assert.equal((await reopened.query("SELECT id FROM messages WHERE role='error'")).length, 2);
+  const errors = await reopened.query<{ session_id: string; content: string }>("SELECT session_id, content FROM messages WHERE role='error' ORDER BY session_id");
+  assert.deepEqual(errors.map(row => JSON.parse(row.content).code), ['missing_auth', 'SESSION_CLOSED']);
+  assert.equal(JSON.parse(errors[0].content).message, 'Authentication required');
   const unexpected = () => assert.fail('late persistence must not publish a rejected input');
   const persist = createImUserMessagePersistence({ ...claims, createMessage: unexpected,
     patchMessageAgentMeta: unexpected, broadcastMessageAgentMetaUpdate: unexpected, enqueueDurableWrite: unexpected });

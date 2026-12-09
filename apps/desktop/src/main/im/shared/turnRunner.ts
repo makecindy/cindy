@@ -579,7 +579,7 @@ export function createTurnRunner(
     item: QueuedSend,
     send: (prepare: () => Promise<void>) => Promise<T>,
   ): Promise<T> {
-    const prepared: { abandon?: () => Promise<void> } = {};
+    const prepared: { abandon?: (dispatched?: boolean) => Promise<void> } = {};
     let accepted = false;
     try {
       const result = await send(async () => {
@@ -591,7 +591,7 @@ export function createTurnRunner(
       return result;
     } finally {
       if (!accepted && prepared.abandon) {
-        try { await prepared.abandon(); }
+        try { await prepared.abandon(item.claim?.phase === 'dispatched'); }
         catch { log.warn('Could not settle an undispatched IM turn'); }
       }
     }
@@ -1879,9 +1879,9 @@ export function createTurnRunner(
           blocked = await deps.companion.prepareSend(rowId, permissionWait.signal);
         }
         if (blocked) {
-          if (!transitionClaim(item, 'settled')) return { kind: 'rejected', reason: 'SESSION_CLOSED' };
-          item.queuedFor = undefined;
           const text = ui.agent.companionUnavailable?.(blocked) ?? ui.agent.runtimeError(blocked);
+          if (!settleClaim(item, 'companion_unavailable', text)) return { kind: 'rejected', reason: 'SESSION_CLOSED' };
+          item.queuedFor = undefined;
           if (item.turn.queueMode === 'internal') {
             const consumed = (await item.onEarlyReject?.('companion_unavailable', text)) ?? false;
             if (!consumed) {
@@ -1952,14 +1952,12 @@ export function createTurnRunner(
         ) {
           const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(landed), undefined, authCheckDeps());
           if (!auth.ok) {
-            if (!transitionClaim(item, 'settled')) return { kind: 'rejected', reason: 'SESSION_CLOSED' };
-            item.queuedFor = undefined;
             const attached = state.attached || !!state.botLane;
             const authStatus = { ...auth, agentKind: landed.agentKind as AgentKind, model: landed.model };
+            const text = ui.agent.authMissing?.({ ...authStatus, attached }) ?? ui.agent.apiKeyMissing;
+            if (!settleClaim(item, 'missing_auth', text)) return { kind: 'rejected', reason: 'SESSION_CLOSED' };
+            item.queuedFor = undefined;
             if (item.turn.queueMode === 'internal') {
-              const text =
-                ui.agent.authMissing?.({ ...authStatus, attached }) ??
-                ui.agent.apiKeyMissing;
               const consumed = (await item.onEarlyReject?.('missing_auth', text)) ?? false;
               if (!consumed) await replyMissingAuth(userId, authStatus, item.turn.scopeKey, attached);
             }
@@ -2429,6 +2427,7 @@ export function createTurnRunner(
         const i = state.queue.indexOf(item.turn);
         if (i >= 0) state.queue.splice(i, 1);
         if (state.detachDrainPromise) {
+          settleClaim(item, 'session_detaching', ui.agent.sendInternalError('session_detaching'));
           await completeTurnCallbackAfterAck(item.turn);
           if (
             item.turn.queueMode === 'internal' &&
@@ -2602,7 +2601,7 @@ export function createTurnRunner(
     } finally {
       if (item.turn.permissionWait === permissionWait) item.turn.permissionWait = undefined;
       releaseAgentSwitchLock();
-      if (claimedInputs.has(item)) transitionClaim(item, 'settled');
+      if (claimedInputs.has(item) && item.turn.terminalKind === 'aborted') settleClaim(item, 'aborted', ui.agent.stopDone(0));
     }
   }
 
@@ -2852,7 +2851,7 @@ export function createTurnRunner(
         ? next.prePersistedUserMessage.clientId : next.turn.turnId, phase: 'claimed' };
       try {
         if (!runtime.persistQueuedClaim) throw new Error('IM claim storage unavailable');
-        claim.dispatch ??= runtime.persistQueuedClaim(next.rowId, claim.clientId, ui.agent.sendInternalError('SESSION_CLOSED'));
+        claim.dispatch ??= runtime.persistQueuedClaim(next.rowId, claim.clientId);
       } catch {
         state.sendQueue.shift();
         void rejectRetiredInput(next);
@@ -2872,6 +2871,7 @@ export function createTurnRunner(
     state.sendQueue.shift();
     void dispatchQueuedSend(state, userId, next).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
+      if (claimedInputs.has(next)) settleClaim(next, normalizeSendError(err, 'session.send').reason);
       log.error(`dispatchQueuedSend threw (queued path): ${msg}`);
     });
   }
@@ -4147,7 +4147,8 @@ export function createTurnRunner(
     },
   ): Promise<void> {
     const item = failure.turn.overloadRetryItem;
-    if (!failure.claimSettled && item?.claim && item.claim.phase !== 'dispatched' && !transitionClaim(item, 'settled')) return;
+    if (!failure.claimSettled && item?.claim?.phase === 'settled') return;
+    const claimed = item?.claim?.phase === 'claimed';
     userId = failure.turn.userId;
     log.error(`${channel} session send failed before dispatch`, {
       kind: 'session-dispatch',
@@ -4167,10 +4168,10 @@ export function createTurnRunner(
     if (index >= 0) {
       state.queue.splice(index, 1);
     }
-    if (failure.recordFailure) {
+    if (failure.recordFailure && !claimed) {
       await recordDispatchError(state.makerSession.id, failure.source, failure.category ?? failure.reason, failure.rawError, failure.turn.recordTopicError);
     }
-    await completeTurnCallbackAfterAck(failure.turn);
+    if (!claimed) await completeTurnCallbackAfterAck(failure.turn);
     if (failure.turn.queueMode === 'internal') {
       try {
         const policyUnsupported = failure.reason.startsWith('TURN_PERMISSION_POLICY_UNSUPPORTED');
@@ -4182,7 +4183,7 @@ export function createTurnRunner(
         const movedNotice = taskMoveImNotice(state.makerSession.id);
         const friendlyError =
           !movedNotice && !policyUnsupported && failure.rawError !== undefined
-            ? await formatPersonalImFailureMessage(failure.rawError, state.makerSession.id)
+            ? await formatPersonalImFailureMessage(failure.rawError, state.makerSession.id).catch(() => null)
             : null;
         const message = movedNotice
           ?? (policyUnsupported && unsupportedCopy
@@ -4194,6 +4195,10 @@ export function createTurnRunner(
               : failure.recordFailure || failure.reason === 'unknown_startup_failure'
                 ? dispatchFailureNotice(failure.category ?? failure.reason)
                 : imText('imBot.text.shared.turn.agentStartFailed', { reason: failure.reason })));
+        if (claimed) {
+          if (!settleClaim(item, failure.reason, message)) return;
+          await completeTurnCallbackAfterAck(failure.turn);
+        }
         const consumed =
           (await failure.onEarlyReject?.(failure.reason, message)) ?? false;
         if (!consumed) {
@@ -5572,17 +5577,24 @@ export function createTurnRunner(
     if (claim.phase !== 'claimed') return false;
     if (phase === 'dispatched') claim.dispatch?.(claim.startedAt);
     claim.phase = phase;
-    try {
-      if (phase === 'settled') runtime.rejectClaimedInput?.(item.rowId, claim.clientId, claim.startedAt);
-    } catch {
-      log.warn('Could not persist the rejected IM input');
-    }
     claimedInputs.delete(item);
     return true;
   }
 
+  function settleClaim(item: QueuedSend, code: string, message = dispatchFailureNotice(code)): boolean {
+    if (!transitionClaim(item, 'settled')) return false;
+    const claim = item.claim;
+    try {
+      if (claim) runtime.rejectClaimedInput?.(item.rowId, claim.clientId, claim.startedAt, { code, message });
+    } catch {
+      log.warn('Could not persist the rejected IM input');
+    }
+    return true;
+  }
+
   function rejectRetiredInput(item: QueuedSend): Promise<void> {
-    if (!transitionClaim(item, 'settled')) return Promise.resolve();
+    const text = ui.agent.sendInternalError('SESSION_CLOSED');
+    if (!settleClaim(item, 'SESSION_CLOSED', text)) return Promise.resolve();
     const { turn } = item;
     turn.terminalKind = 'error';
     turn.terminalErrorCode = 'SESSION_CLOSED';
@@ -5596,7 +5608,6 @@ export function createTurnRunner(
     const timer = setTimeout(cancel, 5_000);
     pendingQueueNotices.add(cancel);
     const notify = async () => {
-      const text = ui.agent.sendInternalError('SESSION_CLOSED');
       if (!await item.onEarlyReject?.('SESSION_CLOSED', text) && pendingQueueNotices.has(cancel)) {
         await im.sendText(turn.userId, text, { threadTs: turn.scopeKey, replyToMessageId: turn.userMessageId ?? undefined });
       }

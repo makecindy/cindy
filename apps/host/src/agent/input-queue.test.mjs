@@ -10034,6 +10034,19 @@ test('maintenance refuses IM and Hook direct markers under the send lock', async
   assert.equal(starts, 0);
 });
 
+test('releasing a queued IM reservation ends only a dispatched turn', async t => {
+  const ended = [];
+  const h = createHarness({ markEnded: id => ended.push(id) });
+  t.after(() => h.queue.dispose());
+  const session = await h.maker.createSession({ id: 'queued-im', agentKind: 'claude-code', workingDir: os.tmpdir() });
+  h.queue.wireHostSession(session);
+  for (const dispatched of [false, true]) {
+    const abandon = await h.queue.beginImTurnUnderSendLock(session.id, () => {}, () => {});
+    await abandon(dispatched);
+    assert.deepEqual(ended, dispatched ? [session.id] : []);
+  }
+});
+
 test('maintenance refuses an MCP card after the first boundary read spans a fence', async t => {
   const maintenance = createMaintenanceDrain(idleMaintenanceSources(), () => {});
   const reading = Promise.withResolvers();

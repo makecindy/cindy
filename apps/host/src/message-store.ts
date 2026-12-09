@@ -1,3 +1,4 @@
+import { imText } from '../../desktop/src/main/im/shared/imText.js';
 import { createId } from '@paralleldrive/cuid2';
 import { sql } from 'drizzle-orm';
 import { createMessageClearRecovery } from '../../desktop/src/main/localDb/messageClearRecovery.js';
@@ -27,10 +28,10 @@ export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzl
     finally { db.run(sql.raw('PRAGMA busy_timeout = ' + previous)); }
   };
   const store = {
-    claim(id: string, clientId: string, message: string) {
+    claim(id: string, clientId: string) {
       const receipt = createId();
       withoutLockWait(() => db.run(sql`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
-        VALUES (${receipt}, ${id}, ${prefix + clientId}, 'message_tombstone', ${JSON.stringify({ message, code: 'SESSION_CLOSED', isTerminal: true })}, ${Date.now()}, 1)`));
+        VALUES (${receipt}, ${id}, ${prefix + clientId}, 'message_tombstone', '{}', ${Date.now()}, 1)`));
       return (startedAt?: number) => withoutLockWait(() => db.transaction(tx => {
         if (!startedAt || !tx.run(sql`DELETE FROM messages WHERE id = ${receipt} AND ${claimed}`).changes) throw new Error('SESSION_CLOSED');
         tx.run(sql`UPDATE sessions SET active_turn_started_at = ${startedAt} WHERE id = ${id}`);
@@ -38,28 +39,27 @@ export function imClaimPersistence(db: CurrentDbClientSnapshot['client']['drizzl
     },
     rejected: (id: string, clientId: string) => pending.has(key(id, clientId)) || !!db.get(sql`SELECT 1 FROM messages
       WHERE session_id = ${id} AND client_id = ${clientId} AND role = 'message_tombstone'`),
-    write(id: string, clientId: string, startedAt?: number) {
+    write(id: string, clientId: string, failure: { code: string; message: string }) {
       const now = Date.now();
       db.transaction(tx => {
         tx.run(sql`INSERT INTO messages (id, session_id, client_id, role, content, created_at, rewind_at)
           SELECT ${createId()}, id, ${clientId}, 'message_tombstone', '{}', ${now}, ${now} FROM sessions WHERE id = ${id}
           ON CONFLICT(session_id, client_id) DO UPDATE SET role = 'message_tombstone', rewind_at = excluded.rewind_at`);
-        tx.run(sql`UPDATE messages SET role = 'error', rewind_at = NULL WHERE session_id = ${id} AND client_id = ${prefix + clientId} AND ${claimed}`);
-        if (startedAt !== undefined) tx.run(sql`UPDATE sessions SET last_turn_ended_at = MAX(${startedAt}, COALESCE(last_turn_ended_at, 0))
-          WHERE id = ${id} AND active_turn_started_at = ${startedAt}`);
+        tx.run(sql`UPDATE messages SET role = 'error', content = ${JSON.stringify({ ...failure, isTerminal: true })}, rewind_at = NULL WHERE session_id = ${id} AND client_id = ${prefix + clientId} AND ${claimed}`);
       });
     },
-    reject(id: string, clientId: string, startedAt?: number) {
+    reject(id: string, clientId: string, _startedAt: number | undefined, failure: { code: string; message: string }) {
       const input = key(id, clientId);
       pending.add(input);
       try {
-        withoutLockWait(() => store.write(id, clientId, startedAt));
+        withoutLockWait(() => store.write(id, clientId, failure));
         pending.delete(input);
       } catch { createLogger('im:claims').warn('IM rejection deferred to owner startup'); }
     },
     recover() {
       const rows = withoutLockWait(() => db.all<{ session_id: string; client_id: string }>(sql`SELECT session_id, client_id FROM messages WHERE ${claimed}`));
-      for (const row of rows) store.reject(row.session_id, row.client_id.slice(prefix.length));
+      for (const row of rows) store.reject(row.session_id, row.client_id.slice(prefix.length), undefined,
+        { code: 'SESSION_CLOSED', message: imText('logic.errors.sessionClosedMidTurn') });
     },
   };
   return store;

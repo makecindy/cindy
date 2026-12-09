@@ -1425,7 +1425,7 @@ export function createTurnExecutor(deps) {
       turns.get(id)?.learnTerminal?.resolve(false);
       turns.get(id)?.learnEnd?.resolve(false);
       turns.set(id, turn);
-      const abandon = async () => {
+      const abandon = async (dispatched = false) => {
         if (turns.get(id) !== turn || turn.session !== session
           || (!assertAdmission && turn.generation !== generation)) return;
         const live = deps.getMaker()?.getSession(id);
@@ -1433,6 +1433,12 @@ export function createTurnExecutor(deps) {
         if (assertMarkerCurrent) settleGitBaseline(id, turn, 'discard');
         if (!turn.running || turn.terminal) {
           confirmLearnDrain(turn, session, histories.get(id), 'abandoned');
+          return;
+        }
+        if (markerWritten && !dispatched) {
+          historyFor(id).resetTurnPersistState(id);
+          turns.delete(id);
+          deps.onImReservationReleased?.(id);
           return;
         }
         try { (assertMarkerCurrent ?? assertAdmission)?.(); }
