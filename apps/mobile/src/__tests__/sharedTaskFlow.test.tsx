@@ -703,3 +703,59 @@ it.each([
   expect(element.textContent).toContain(expectedKey);
   expect(element.textContent).not.toContain('sharedTask.retry');
 });
+
+it('blocks legacy task entry before api.get fails with AGENT_NET_SHARING_ROUTE_REQUIRED and still explains encrypted-only mode on fallback fetch error', async () => {
+  const joinedTask = { sharedTaskId: 'legacy-shared', sessionId: 'task', title: 'Legacy task', ownerAccountId: 'other', hostDeviceId: 'desktop', sessionSource: 'chat' };
+  h.params = { mode: 'manage' };
+  h.api.list.mockResolvedValue([joinedTask]);
+  h.api.get.mockRejectedValue(new Error('AGENT_NET_SHARING_ROUTE_REQUIRED'));
+  h.api.transportBlockReason.mockReturnValue('only-encrypted-blocks-legacy');
+  await render();
+  await click('sharedTask.joinedTab');
+  await click('sharedTask.enterTask');
+  expect(h.api.get).not.toHaveBeenCalled();
+  expect(h.link.openLink).not.toHaveBeenCalled();
+  expect(element.textContent).toContain('sharedTask.onlyEncryptedBlocksLegacy');
+  expect(element.textContent).not.toContain('sharedTask.agentNetRequired');
+  expect(element.textContent).toContain('sharedTask.openConnectionSettings');
+
+  h.api.transportBlockReason.mockReturnValue(null);
+  await click('sharedTask.enterTask');
+  expect(h.api.get).toHaveBeenCalledWith('legacy-shared');
+  expect(element.textContent).toContain('sharedTask.onlyEncryptedBlocksLegacy');
+  expect(element.textContent).not.toContain('sharedTask.agentNetRequired');
+  expect(element.textContent).toContain('sharedTask.openConnectionSettings');
+});
+
+it('explains Agent-Net blocker instead of invitationUnavailable when joining a legacy-schema host without sessionSource while Agent-Net is off', async () => {
+  h.params = {};
+  h.store.getSessions.mockReturnValue([]);
+  h.api.list.mockResolvedValue([]);
+  h.api.join.mockResolvedValue({ sharedTaskId: 'shared', memberId: 'member', status: 'joined', created: true });
+  h.api.get.mockResolvedValue({ ...detail, ownerAccountId: 'other', sessionSource: undefined });
+  h.api.transportBlockReason.mockReturnValue('agent-net-disabled');
+  h.link.openLink.mockRejectedValue({ code: 'DEVICE_LINK_NOT_CONNECTED' });
+  await render();
+  await fill('sharedTask.invitation', invitationLink);
+  await click('sharedTask.join');
+  expect(h.link.openLink).not.toHaveBeenCalled();
+  expect(element.textContent).toContain('sharedTask.agentNetRequired');
+  expect(element.textContent).not.toContain('sharedTask.invitationUnavailable');
+  expect(element.textContent).toContain('sharedTask.openConnectionSettings');
+});
+
+it('still leaves and reports invitationUnavailable when joining a hidden cindy-make shared task', async () => {
+  h.params = {};
+  h.store.getSessions.mockReturnValue([]);
+  h.api.list.mockResolvedValue([]);
+  h.api.join.mockResolvedValue({ sharedTaskId: 'shared', memberId: 'member', status: 'joined', created: true });
+  h.api.get.mockResolvedValue({ ...detail, ownerAccountId: 'other', sessionSource: 'cindy-make' });
+  h.api.leave.mockResolvedValue({ memberId: 'member', status: 'left' });
+  h.api.transportBlockReason.mockReturnValue('agent-net-disabled');
+  await render();
+  await fill('sharedTask.invitation', invitationLink);
+  await click('sharedTask.join');
+  expect(h.api.leave).toHaveBeenCalledWith('shared');
+  expect(element.textContent).toContain('sharedTask.invitationUnavailable');
+  expect(element.textContent).not.toContain('sharedTask.agentNetRequired');
+});

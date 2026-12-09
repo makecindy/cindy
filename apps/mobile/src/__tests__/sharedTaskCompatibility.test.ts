@@ -65,7 +65,7 @@ describe('shared-task compatibility errors', () => {
     ['DEVICE_OFFLINE', 'sharedTask.hostOffline', false],
     ['REMOTE_DISABLED', 'sharedTask.hostRemoteDisabled', false],
     ['AGENT_NET_SHARING_RETIRED', 'sharedTask.agentNetRequired', true],
-    ['AGENT_NET_SHARING_ROUTE_REQUIRED', 'sharedTask.agentNetRequired', true],
+    ['AGENT_NET_SHARING_ROUTE_REQUIRED', 'sharedTask.onlyEncryptedBlocksLegacy', true],
     ['AGENT_NET_ENCRYPTED_IDENTITY_REQUIRED', 'sharedTask.agentNetIdentityRequired', true],
     ['AGENT_NET_IDENTITY_REFUSED', 'sharedTask.agentNetIdentityRequired', true],
     ['AGENT_NET_SHARING_SERVICES_UNAVAILABLE', 'sharedTask.connectionFailed', false],

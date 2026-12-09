@@ -13,7 +13,8 @@ export function sharedTaskErrorKey(error: unknown, context: 'join' | 'operation'
   if (code === 'ACCESS_REVOKED' || code === 'DEVICE_LINK_ACCESS_REVOKED') return 'sharedTask.unavailable';
   if (code === 'DEVICE_OFFLINE') return 'sharedTask.hostOffline';
   if (code === 'REMOTE_DISABLED') return 'sharedTask.hostRemoteDisabled';
-  if (code === 'AGENT_NET_SHARING_RETIRED' || code === 'AGENT_NET_SHARING_ROUTE_REQUIRED') return 'sharedTask.agentNetRequired';
+  if (code === 'AGENT_NET_SHARING_RETIRED') return 'sharedTask.agentNetRequired';
+  if (code === 'AGENT_NET_SHARING_ROUTE_REQUIRED') return 'sharedTask.onlyEncryptedBlocksLegacy';
   if (code === 'AGENT_NET_ENCRYPTED_IDENTITY_REQUIRED' || code === 'AGENT_NET_IDENTITY_REFUSED') return 'sharedTask.agentNetIdentityRequired';
   if (code === 'NETWORK_UNAVAILABLE' || code === 'NETWORK_ERROR' || code === 'NOT_CONNECTED' || code === 'DEVICE_LINK_NOT_CONNECTED' || code === 'AGENT_NET_SHARING_SERVICES_UNAVAILABLE') return 'sharedTask.connectionFailed';
   if (code === 'REQUEST_TIMEOUT' || code === 'INVOKE_TIMEOUT' || code === 'DEVICE_LINK_TIMEOUT') return 'sharedTask.requestTimedOut';
