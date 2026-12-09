@@ -12,6 +12,7 @@ import { remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useAttachments } from '@/hooks/useAttachments';
 import {
+  markRemoteDraftDeviceReconnected,
   plainTextToTiptapDoc,
   resetComposerDraftSyncForTest,
   saveDraft,
@@ -52,14 +53,27 @@ describe('remote draft sync loop regression with useAttachments', () => {
   });
 
   it.each([
-    { offlineAtPaste: false },
-    { offlineAtPaste: true },
-  ])('syncs an image without looping setText or re-notifying listeners (offline at paste: $offlineAtPaste)', async ({ offlineAtPaste }) => {
+    { recovery: 'online' },
+    { recovery: 'reopen' },
+    { recovery: 'reconnect' },
+    { recovery: 'reconnect before upload rejects' },
+    { recovery: 'remove before reconnect' },
+    { recovery: 'remote clear before reconnect' },
+  ] as const)('syncs an image without looping setText or re-notifying listeners ($recovery)', async ({ recovery }) => {
+    const isReconnect = recovery !== 'online' && recovery !== 'reopen';
     const remoteListeners = new Set<(push: { deviceId: string; channel: string; payload: unknown }) => void>();
-    let remoteRecord: ComposerDraftRecord | null = null;
-    let nextRev = 1;
+    let remoteRecord: ComposerDraftRecord | null = isReconnect ? {
+      sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+      text: 'already synced',
+      attachments: [],
+      revision: 1,
+      updatedAt: 1000,
+    } : null;
+    let nextRev = 2;
+    let remoteClearRevision: number | undefined;
     const setTextCalls: string[] = [];
-    let failAttachmentUpload = offlineAtPaste;
+    let failAttachmentUpload = recovery !== 'online';
+    let rejectInitialUpload: (() => void) | undefined;
     let attachmentUploads = 0;
 
     const remoteInvoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
@@ -67,7 +81,8 @@ describe('remote draft sync loop regression with useAttachments', () => {
         return {
           sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
           draft: remoteRecord,
-          revision: remoteRecord?.revision ?? 0,
+          revision: remoteRecord?.revision ?? remoteClearRevision ?? 0,
+          ...(remoteClearRevision === undefined ? {} : { clearedAt: remoteClearRevision * 1000 }),
         };
       }
       if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
@@ -86,7 +101,14 @@ describe('remote draft sync loop regression with useAttachments', () => {
         };
         if (mut.op === 'addAttachment' && mut.attachment) {
           attachmentUploads += 1;
-          if (failAttachmentUpload) throw new Error('Device offline');
+          if (failAttachmentUpload) {
+            if (recovery === 'reconnect before upload rejects') {
+              await new Promise<never>((_, reject) => {
+                rejectInitialUpload = () => reject(new Error('Device offline'));
+              });
+            }
+            throw new Error('Device offline');
+          }
           const rev = nextRev++;
           const materialized = {
             ...mut.attachment,
@@ -197,11 +219,30 @@ describe('remote draft sync loop regression with useAttachments', () => {
     });
 
     expect(attachmentUploads).toBe(1);
-    if (offlineAtPaste) {
+    if (recovery !== 'online') {
       expect(composer.result.current.attachments[0]?.remoteMediaUrl).toBeUndefined();
-      composer.unmount();
-      failAttachmentUpload = false;
-      composer = mountComposer();
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      expect(setTextCalls).toEqual([]);
+      if (recovery === 'reopen') {
+        composer.unmount();
+        failAttachmentUpload = false;
+        composer = mountComposer();
+      } else {
+        if (recovery === 'remove before reconnect') {
+          await act(async () => { composer.result.current.removeFile(composer.result.current.attachments[0]!.id); });
+        }
+        if (recovery === 'remote clear before reconnect') {
+          remoteClearRevision = nextRev++;
+          remoteRecord = null;
+        }
+        failAttachmentUpload = false;
+        await act(async () => {
+          markRemoteDraftDeviceReconnected('other-device');
+          expect(attachmentUploads).toBe(1);
+          markRemoteDraftDeviceReconnected(deviceId);
+          rejectInitialUpload?.();
+        });
+      }
     }
 
     for (let step = 0; step < 8; step += 1) {
@@ -212,8 +253,13 @@ describe('remote draft sync loop regression with useAttachments', () => {
       });
     }
 
-    expect(composer.result.current.attachments[0]?.remoteMediaUrl).toBe(remoteMediaUrl);
-    expect(attachmentUploads).toBe(offlineAtPaste ? 2 : 1);
+    expect(remoteInvoke.mock.calls.every(([targetDevice]) => targetDevice === deviceId)).toBe(true);
+    const shouldKeepImage = recovery !== 'remove before reconnect' && recovery !== 'remote clear before reconnect';
+    const expectedUploads = recovery === 'online' || !shouldKeepImage ? 1 : 2;
+    expect(composer.result.current.attachments.map((file) => file.remoteMediaUrl))
+      .toEqual(shouldKeepImage ? [remoteMediaUrl] : []);
+    await act(async () => { markRemoteDraftDeviceReconnected(deviceId); });
+    expect(attachmentUploads).toBe(expectedUploads);
     expect(setTextCalls).toEqual([]);
     const eventsAfterImage = draftEvents.mock.calls.length;
     const rendersAfterImage = renderCount;
@@ -231,7 +277,7 @@ describe('remote draft sync loop regression with useAttachments', () => {
     }
 
     expect(setTextCalls).toEqual(['ship fix']);
-    expect(attachmentUploads).toBe(offlineAtPaste ? 2 : 1);
+    expect(attachmentUploads).toBe(expectedUploads);
     expect(draftEvents.mock.calls.length).toBe(eventsAfterImage);
     expect(renderCount).toBe(rendersAfterImage);
 

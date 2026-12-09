@@ -256,7 +256,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const queuedLocalTextByKey = new Map<string, JSONContent | null>();
   const inFlightAddIdsByKey = new Map<string, Set<string>>();
   const cancelledAddIdsByKey = new Map<string, Set<string>>();
-  const inFlightAttachmentIds = new Set<string>();
+  const inFlightAttachmentAdds = new Map<string, Promise<void> | null>();
   const unsupportedRemoteDevices = new Set<string>();
   const hydratedOwners = new Set<string>();
   const remoteNewSessionClearedListeners = new Set<() => void>();
@@ -916,7 +916,29 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
   }
 
-  async function syncRemoteDraft(deviceId: string, sessionKey: string): Promise<void> {
+  function getPendingAttachmentUpload(
+    file: AttachedFile,
+    target: DraftSyncTarget,
+    synced: ReadonlyMap<string, string> | undefined,
+  ) {
+    const signature = attachmentSignature(file);
+    if (synced?.get(file.id) === signature) return null;
+    const input = toHostAttachmentInput(file, target);
+    return input ? { input, signature } : null;
+  }
+
+  function hasPendingRemoteAttachments(localKey: string, target: DraftSyncTarget): boolean {
+    const synced = syncedAttachmentIdsByKey.get(scopedKey(localKey));
+    return adapter.getDraftSnapshot(localKey).attachments.some((file) =>
+      getPendingAttachmentUpload(file, target, synced) !== null,
+    );
+  }
+
+  async function syncRemoteDraft(
+    deviceId: string,
+    sessionKey: string,
+    retryAttachments = false,
+  ): Promise<void> {
     const ownerAtStart = adapter.getActiveOwnerId();
     if (!deviceId || !ownerAtStart) return;
     if (unsupportedRemoteDevices.has(deviceId)) return;
@@ -974,6 +996,17 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             lastSyncedRichByKey.set(key, 'null');
           }
         }
+      }
+      if (
+        !retryAttachments ||
+        !isOwnerGenerationCurrent(ownerAtStart, generation) ||
+        !isClearEpochCurrent(key, clearEpochAtGet)
+      ) {
+        return;
+      }
+      const target = resolveTarget(localKey);
+      if (target?.kind === 'remote' && target.deviceId === deviceId && hasPendingRemoteAttachments(localKey, target)) {
+        void syncAttachmentDiff(localKey, adapter.getDraftSnapshot(localKey).attachments);
       }
     } catch (err) {
       if (isChannelNotAllowedError(err)) {
@@ -1244,13 +1277,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
 
     for (const file of attachments) {
-      const sig = attachmentSignature(file);
-      if (prevMap.get(file.id) === sig) continue;
-      const input = toHostAttachmentInput(file, target);
-      if (!input) continue;
-      const flightKey = `${key}\u0000${file.id}\u0000${sig}`;
-      if (inFlightAttachmentIds.has(flightKey)) continue;
-      inFlightAttachmentIds.add(flightKey);
+      const upload = getPendingAttachmentUpload(file, target, prevMap);
+      if (!upload) continue;
+      const flightKey = `${key}\u0000${file.id}\u0000${upload.signature}`;
+      if (inFlightAttachmentAdds.has(flightKey)) continue;
+      if (target.kind === 'remote') knownRemoteDeviceByKey.set(key, target.deviceId);
+      inFlightAttachmentAdds.set(flightKey, null);
       let activeIds = inFlightAddIdsByKey.get(key);
       if (!activeIds) {
         activeIds = new Set();
@@ -1263,10 +1295,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         if (cancelledOnStart.size === 0) cancelledAddIdsByKey.delete(key);
       }
       const baseRevision = lastRevisionByKey.get(revKey);
-      void invokeMutate(target, {
+      const flight = invokeMutate(target, {
         op: 'addAttachment',
         sessionKey: target.sessionKey,
-        attachment: input,
+        attachment: upload.input,
         ...(baseRevision !== undefined ? { baseRevision } : {}),
         updatedAt: Date.now(),
       })
@@ -1291,7 +1323,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
           if (!res.applied) return;
           const map = syncedAttachmentIdsByKey.get(key) ?? new Map<string, string>();
-          map.set(file.id, sig);
+          map.set(file.id, upload.signature);
           syncedAttachmentIdsByKey.set(key, map);
           if (target.kind === 'remote' && res.attachment) {
             adapter.tagAttachmentMaterialized(localKey, file.id, {
@@ -1304,16 +1336,22 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           }
         })
         .catch((err) => {
-          if (target.kind === 'local' && cancelledAddIdsByKey.get(key)?.has(file.id)) {
+          if (
+            target.kind === 'local' &&
+            isOwnerGenerationCurrent(ownerAtStart, generation) &&
+            isClearEpochCurrent(key, clearEpochAtStart) &&
+            cancelledAddIdsByKey.get(key)?.has(file.id)
+          ) {
             clearCancelledAndPendingRemoval(file.id);
           }
           log.debug('addAttachment sync failed', { localKey, id: file.id, error: String(err) });
         })
         .finally(() => {
-          inFlightAttachmentIds.delete(flightKey);
+          if (inFlightAttachmentAdds.get(flightKey) !== flight) return;
+          inFlightAttachmentAdds.delete(flightKey);
           const idPrefix = `${key}\u0000${file.id}\u0000`;
           let stillActive = false;
-          for (const activeFlight of inFlightAttachmentIds) {
+          for (const activeFlight of inFlightAttachmentAdds.keys()) {
             if (activeFlight.startsWith(idPrefix)) {
               stillActive = true;
               break;
@@ -1327,6 +1365,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             }
           }
         });
+      inFlightAttachmentAdds.set(flightKey, flight);
     }
   }
 
@@ -1450,7 +1489,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     }
 
-    for (const [key, info] of targets.entries()) {
+    const ownerPrefix = adapter.getOwnerPrefix();
+    for (const [key, knownDeviceId] of knownRemoteDeviceByKey) {
+      if (knownDeviceId !== deviceId || !key.startsWith(ownerPrefix) || targets.has(key)) continue;
+      const localKey = key.slice(ownerPrefix.length);
+      const target = resolveTarget(localKey);
+      if (target?.kind !== 'remote' || target.deviceId !== deviceId) continue;
+      if (hasPendingRemoteAttachments(localKey, target)) {
+        targets.set(key, { localKey, sessionKey: target.sessionKey });
+      }
+    }
+
+    for (const [key, info] of targets) {
+      const clearEpochAtReconnect = clearEpochByKey.get(key) ?? 0;
       void flushRemotePendingForKey(
         key,
         info.localKey,
@@ -1459,9 +1510,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         ownerAtStart,
         generation,
       )
-        .then((ok) => {
-          if (!ok || !isOwnerGenerationCurrent(ownerAtStart, generation)) return;
-          return syncRemoteDraft(deviceId, info.sessionKey);
+        .then(async (ok) => {
+          if (!ok) return;
+          const inFlightAdds = [...inFlightAttachmentAdds]
+            .filter(([flightKey]) => flightKey.startsWith(`${key}\u0000`))
+            .map(([, flight]) => flight);
+          if (inFlightAdds.length > 0) await Promise.all(inFlightAdds);
+          if (!isOwnerGenerationCurrent(ownerAtStart, generation) || !isClearEpochCurrent(key, clearEpochAtReconnect)) return;
+          return syncRemoteDraft(deviceId, info.sessionKey, true);
         })
         .catch(() => undefined);
     }
@@ -1484,7 +1540,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     queuedLocalTextByKey.clear();
     inFlightAddIdsByKey.clear();
     cancelledAddIdsByKey.clear();
-    inFlightAttachmentIds.clear();
+    inFlightAttachmentAdds.clear();
     unsupportedRemoteDevices.clear();
     hydratedOwners.clear();
     deferredIncomingEvents = [];
