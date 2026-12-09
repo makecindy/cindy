@@ -735,8 +735,14 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     expect(reloaded.readEstimate('plugin:antigravity:agy:default', capacityGroupPoolKey('Gemini'), { nowMs: now + 3_000 }))
       .toMatchObject({ status: 'warming', fullUsd: null, sampleCount: 0 });
     expect(reloaded.readPoolRecords('plugin:antigravity:agy:default').every((rec) => rec.planTier === 'ultra')).toBe(true);
+    expect(reloaded.readPoolRecords('plugin:antigravity:agy:default').every((rec) => rec.active === null)).toBe(true);
+
+    observePluginEngineCapacityQuota('antigravity:agy', 'default', pluginUsage(70, 90, now + 2_000), now + 3_500, reloaded, { plan: 'Google AI Pro' });
+    expect(reloaded.readPoolRecords('plugin:antigravity:agy:default').every((rec) => rec.planTier === 'ultra')).toBe(true);
+    expect(reloaded.readPoolRecords('plugin:antigravity:agy:default').every((rec) => rec.active === null)).toBe(true);
 
     observePluginEngineCapacityQuota('antigravity:agy', 'default', pluginUsage(97, 97, now + 4_000), now + 4_000, reloaded, { plan: 'Google AI Ultra' });
+    expect(reloaded.readPoolRecords('plugin:antigravity:agy:default').every((rec) => rec.active?.baselineUsedPercent === 3)).toBe(true);
     observePluginEngineCapacityQuota('antigravity:agy', 'default', pluginUsage(70, 90, now + 2_000), now + 5_000, reloaded, { plan: 'Google AI Pro' });
     expect(reloaded.readPoolRecords('plugin:antigravity:agy:default').every((rec) => rec.planTier === 'ultra')).toBe(true);
 

@@ -41,6 +41,7 @@ export interface SubscriptionCapacityPoolRecord {
   windowMinutes: number;
   percentPrecision?: 'integer';
   planTier?: string;
+  planTierUpdatedAtMs?: number;
   active: SubscriptionCapacityActiveWindow | null;
   samples: SubscriptionCapacitySample[];
   updatedAtMs: number;
@@ -403,18 +404,44 @@ export function reconcileObservedPlanTier(
   return { planTier: incoming, changed: true };
 }
 
+export function capacityRecordFloorAtMs(record: SubscriptionCapacityPoolRecord | undefined): number {
+  if (!record) return -Infinity;
+  return Math.max(
+    record.active?.lastObservedAtMs ?? -Infinity,
+    record.active?.lastTurnAtMs ?? -Infinity,
+    typeof record.planTierUpdatedAtMs === 'number' && Number.isFinite(record.planTierUpdatedAtMs)
+      ? record.planTierUpdatedAtMs
+      : -Infinity,
+  );
+}
+
 export function reconcileCapacityRecordPlanTier(
   record: SubscriptionCapacityPoolRecord,
   incomingTier: string | null | undefined,
+  atMs?: number,
 ): { record: SubscriptionCapacityPoolRecord; changed: boolean; samplesCleared: boolean } {
+  const validAtMs = typeof atMs === 'number' && Number.isFinite(atMs) ? atMs : undefined;
+  if (validAtMs !== undefined && validAtMs < capacityRecordFloorAtMs(record)) {
+    return { record, changed: false, samplesCleared: false };
+  }
   const { planTier, changed } = reconcileObservedPlanTier(record.planTier, incomingTier);
   if (changed) {
+    const watermark = validAtMs !== undefined
+      ? Math.max(
+          typeof record.planTierUpdatedAtMs === 'number' && Number.isFinite(record.planTierUpdatedAtMs)
+            ? record.planTierUpdatedAtMs
+            : -Infinity,
+          validAtMs,
+        )
+      : record.planTierUpdatedAtMs;
     return {
       record: {
         ...record,
         ...(planTier ? { planTier } : {}),
+        ...(typeof watermark === 'number' && Number.isFinite(watermark) ? { planTierUpdatedAtMs: watermark } : {}),
         active: null,
         samples: [],
+        updatedAtMs: validAtMs !== undefined ? Math.max(record.updatedAtMs, validAtMs) : record.updatedAtMs,
       },
       changed: true,
       samplesCleared: record.samples.length > 0,
@@ -472,9 +499,15 @@ export function observeCapacityQuota(
       : null;
   const atMs = input.atMs;
 
-  if (record?.active && atMs < Math.max(record.active.lastObservedAtMs, record.active.lastTurnAtMs ?? 0)) {
+  if (record && atMs < capacityRecordFloorAtMs(record)) {
     return { sampleEmitted: false, record };
   }
+
+  const planTierUpdatedAtMs = planTierUpdate.changed ? atMs : record?.planTierUpdatedAtMs;
+  const planTierUpdatedAtField =
+    typeof planTierUpdatedAtMs === 'number' && Number.isFinite(planTierUpdatedAtMs)
+      ? { planTierUpdatedAtMs }
+      : {};
 
   const windowLengthChanged =
     record !== undefined &&
@@ -509,6 +542,7 @@ export function observeCapacityQuota(
         windowMinutes,
         ...precisionField,
         ...planTierField,
+        ...planTierUpdatedAtField,
         active: freshActive(),
         samples: existingSamples,
         updatedAtMs: atMs,
@@ -527,6 +561,7 @@ export function observeCapacityQuota(
         windowMinutes,
         ...precisionField,
         ...planTierField,
+        ...planTierUpdatedAtField,
         active: freshActive(),
         samples: existingSamples,
         updatedAtMs: atMs,
@@ -605,6 +640,7 @@ export function observeCapacityQuota(
       windowMinutes,
       ...precisionField,
       ...planTierField,
+      ...planTierUpdatedAtField,
       active: nextActive,
       samples: nextSamples,
       updatedAtMs: Math.max(record.updatedAtMs, atMs),
@@ -921,6 +957,12 @@ export function parseSubscriptionCapacityFile(raw: unknown): SubscriptionCapacit
       typeof item.planTier === 'string' && item.planTier.trim()
         ? item.planTier.trim().slice(0, 64)
         : undefined;
+    const planTierUpdatedAtMs =
+      typeof item.planTierUpdatedAtMs === 'number' &&
+      Number.isFinite(item.planTierUpdatedAtMs) &&
+      item.planTierUpdatedAtMs > 0
+        ? item.planTierUpdatedAtMs
+        : undefined;
 
     pools[key] = {
       accountScopeKey: item.accountScopeKey.trim(),
@@ -931,6 +973,7 @@ export function parseSubscriptionCapacityFile(raw: unknown): SubscriptionCapacit
       windowMinutes,
       ...(item.percentPrecision === 'integer' ? { percentPrecision: 'integer' as const } : {}),
       ...(planTier ? { planTier } : {}),
+      ...(planTierUpdatedAtMs !== undefined ? { planTierUpdatedAtMs } : {}),
       active,
       samples: samples.slice(-CAPACITY_MAX_SAMPLES_PER_POOL),
       updatedAtMs,

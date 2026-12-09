@@ -102,15 +102,7 @@ export class SubscriptionCapacityStore {
     let samplesCleared = false;
     for (const [key, record] of Object.entries(file.pools)) {
       if (!key.startsWith(prefix) && record.accountScopeKey !== accountScopeKey) continue;
-      if (
-        typeof atMs === 'number' &&
-        Number.isFinite(atMs) &&
-        record.active &&
-        atMs < Math.max(record.active.lastObservedAtMs, record.active.lastTurnAtMs ?? 0)
-      ) {
-        continue;
-      }
-      const next = reconcileCapacityRecordPlanTier(record, planTier);
+      const next = reconcileCapacityRecordPlanTier(record, planTier, atMs);
       if (!next.changed) continue;
       file.pools[key] = next.record;
       changed = true;
@@ -231,6 +223,7 @@ function didRecordChange(
   if (prev.poolLabel !== next.poolLabel) return true;
   if (prev.percentPrecision !== next.percentPrecision) return true;
   if (prev.planTier !== next.planTier) return true;
+  if (prev.planTierUpdatedAtMs !== next.planTierUpdatedAtMs) return true;
   if (!prev.active !== !next.active) return true;
   if (!prev.active || !next.active) return false;
   return (

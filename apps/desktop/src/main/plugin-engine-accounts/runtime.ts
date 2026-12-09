@@ -116,6 +116,7 @@ interface StatusSnapshot {
   failed: boolean;
   confirmedPlan?: { email: string; plan: string };
   quotaLogin?: QuotaLogin;
+  lastQuotaIdentity?: string;
   at: number;
   requestedAt: number;
 }
@@ -584,15 +585,31 @@ async function readStatus(
       snapshot.confirmedPlan = { email: status.identity.email, plan: status.plan };
     }
     const priorLogin = previous?.quotaLogin;
+    const priorIdentity = previous?.lastQuotaIdentity ?? priorLogin?.identity;
     const reportedIdentity = quotaAccountIdentity(snapshot.status);
     snapshot.quotaLogin = snapshot.failed || (reportedIdentity && priorLogin?.identity === reportedIdentity)
       ? priorLogin : reportedIdentity ? { identity: reportedIdentity } : undefined;
+    snapshot.lastQuotaIdentity = reportedIdentity ?? priorIdentity;
     const identityChanged = priorLogin !== snapshot.quotaLogin;
     if (identityChanged && priorLogin) priorLogin.recent = undefined;
     state.status.set(key, snapshot);
     const poolAccount = effectivePluginEnginePool(ref.engineKey).accounts.find(entry => entry.id === accountId);
+    const identity = displayIdentity(snapshot.status);
+    const mismatch = Boolean(
+      poolAccount?.reloginIdentity
+      && snapshot.status?.state === 'signed-in'
+      && !signedInFor(snapshot, poolAccount),
+    );
+    const switchedQuotaIdentity = Boolean(priorIdentity && reportedIdentity && priorIdentity !== reportedIdentity);
+    const switchedPersistedIdentity = Boolean(
+      !poolAccount?.reloginIdentity
+      && poolAccount?.lastConfirmedIdentity
+      && snapshot.status?.state === 'signed-in'
+      && identity
+      && poolAccount.lastConfirmedIdentity.toLowerCase() !== identity.toLowerCase(),
+    );
     let capacityCleared = false;
-    if (priorLogin && reportedIdentity && priorLogin.identity !== reportedIdentity) {
+    if (!mismatch && (switchedQuotaIdentity || switchedPersistedIdentity)) {
       capacityCleared = clearPluginEngineAccountCapacity(ref.engineKey, accountId);
     } else {
       const capacityPlan = planForCapacity(snapshot, poolAccount);
@@ -636,7 +653,6 @@ async function readStatus(
         invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
         await readUsage(state, ref, accountId, true);
       })().catch(() => {});
-    const identity = displayIdentity(snapshot.status);
     if (snapshot.status?.state === 'signed-in' && identity) void rememberIdentity(ref.engineKey, accountId, identity);
     return snapshot;
   });

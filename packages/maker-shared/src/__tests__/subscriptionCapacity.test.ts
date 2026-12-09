@@ -653,11 +653,48 @@ describe('subscriptionCapacity', () => {
     const downgraded = reconcileCapacityRecordPlanTier(
       refined.record,
       normalizeCapacityObservedPlanTier('claude', 'max_5x'),
+      BASE_MS + 50_000,
     );
     expect(downgraded.changed).toBe(true);
     expect(downgraded.samplesCleared).toBe(true);
     expect(downgraded.record.planTier).toBe('max-5x');
+    expect(downgraded.record.planTierUpdatedAtMs).toBe(BASE_MS + 50_000);
+    expect(downgraded.record.active).toBeNull();
     expect(downgraded.record.samples).toHaveLength(0);
+
+    const parsedDowngraded = parseSubscriptionCapacityFile({
+      version: 1,
+      pools: { 'anthropic:default|weekly': downgraded.record },
+    }).pools['anthropic:default|weekly']!;
+    expect(parsedDowngraded.planTierUpdatedAtMs).toBe(BASE_MS + 50_000);
+
+    const staleAfterClear = observeCapacityQuota(parsedDowngraded, {
+      accountScopeKey: 'anthropic:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usedPercent: 10,
+      resetsAtMs: RESET_MS,
+      windowMinutes: WEEK_MINUTES,
+      atMs: BASE_MS + 40_000,
+      planTier: 'max-20x',
+    });
+    expect(staleAfterClear.record.active).toBeNull();
+    expect(staleAfterClear.record.planTier).toBe('max-5x');
+
+    const staleReconcile = reconcileCapacityRecordPlanTier(parsedDowngraded, 'max-20x', BASE_MS + 40_000);
+    expect(staleReconcile.changed).toBe(false);
+    expect(staleReconcile.record.planTier).toBe('max-5x');
+
+    const freshAfterClear = observeCapacityQuota(parsedDowngraded, {
+      accountScopeKey: 'anthropic:default',
+      poolKey: CAPACITY_WEEKLY_POOL_KEY,
+      usedPercent: 45,
+      resetsAtMs: RESET_MS,
+      windowMinutes: WEEK_MINUTES,
+      atMs: BASE_MS + 60_000,
+      planTier: 'max-5x',
+    });
+    expect(freshAfterClear.record.active?.baselineUsedPercent).toBe(45);
+    expect(freshAfterClear.record.planTier).toBe('max-5x');
   });
 
   it('drops stale lower-tier samples after two consecutive upward-shifted samples without falsely triggering on single spikes, model shifts, or downward pollution', () => {

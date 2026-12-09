@@ -3570,6 +3570,71 @@ it.each([
   expect(store.readEstimate(accountScopeKey, poolKey)?.status).toBe(expected);
 });
 
+it('keeps live Codex usage planType ahead of unrefreshed auth planType so capacity does not oscillate', async () => {
+  vi.useFakeTimers();
+  try {
+    const baseNow = Date.UTC(2026, 11, 9, 12, 0, 0);
+    vi.setSystemTime(baseNow);
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+    let usedPercent = 10;
+    let usagePlan: string | undefined = 'plus';
+    const resetsAt = Math.floor(baseNow / 1000) + 86_400;
+    h.read.mockImplementation(async () => ({
+      authenticated: true, identity: 'upgrade@example.test', plan: 'plus', planType: 'plus',
+    }));
+    h.tokens.mockImplementation(async () => ({ chatgptAccountId: 'ws-upgrade', canDispatch: () => true }));
+    h.usage.mockImplementation(async () => ({
+      ...(usagePlan ? { codexPlan: usagePlan } : {}),
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex', updatedAt: Date.now(), primary: null,
+            secondary: { usedPercent, windowMinutes: 10_080, resetsAt },
+          },
+        },
+      },
+    }));
+
+    const store = getSubscriptionCapacityStore();
+    const accountScopeKey = codexCapacityAccountKey('default');
+    const poolKey = 'weekly';
+    store.clearAccount(accountScopeKey);
+
+    await readSubscriptionPool('openai');
+    vi.setSystemTime(baseNow + 1_000);
+    store.recordTurn({ accountScopeKey, poolKey, usd: 12, tokens: 100_000, cacheReadTokens: 0, atMs: Date.now() });
+    vi.setSystemTime(baseNow + 2_000);
+    usedPercent = 30;
+    await refreshSubscriptionPool('openai', true);
+    expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'ready', fullUsd: 60 });
+
+    usagePlan = undefined;
+    vi.setSystemTime(baseNow + 3_000);
+    const lease = await acquireSubscriptionAccount('openai', undefined, []);
+    try {
+      observeSubscriptionAccountUsage(lease!.account, {
+        limitId: 'codex', planType: 'pro',
+        secondary: { usedPercent: 5, windowMinutes: 10_080, resetsAt },
+      });
+    } finally {
+      lease?.release();
+    }
+    expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'warming', fullUsd: null });
+    expect(store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === poolKey)?.planTier).toBe('pro');
+
+    vi.setSystemTime(baseNow + 4_000);
+    store.recordTurn({ accountScopeKey, poolKey, usd: 120, tokens: 1_000_000, cacheReadTokens: 0, atMs: Date.now() });
+    vi.setSystemTime(baseNow + 5_000);
+    usedPercent = 25;
+    await refreshSubscriptionPool('openai', true);
+    expect(store.readEstimate(accountScopeKey, poolKey)).toMatchObject({ status: 'ready', fullUsd: 600 });
+    expect(store.readPoolRecords(accountScopeKey).find((r) => r.poolKey === poolKey)?.planTier).toBe('pro');
+    store.clearAccount(accountScopeKey);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe('Claude account renewal', () => {
   const firstExpiry = '2030-02-01T00:00:00.000Z';
   const secondExpiry = '2030-01-05T00:00:00.000Z';

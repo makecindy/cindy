@@ -163,6 +163,7 @@ type Usage = {
   codexCredits?: NonNullable<SubscriptionAccountUsage['codex']>['credits'];
   codexResetCreditExpiries?: readonly number[];
   codexPlan?: string;
+  codexUsagePlan?: string;
 };
 interface AccountSnapshot {
   accountKey?: string;
@@ -423,7 +424,7 @@ async function persistUsage(state: OwnerRuntime, provider: SubscriptionProvider,
   } else if (provider === 'openai' && info.usage.codexUsage) {
     observeCodexCapacityQuota(id, {
       ...info.usage.codexUsage,
-      planType: info.auth.planType ?? info.auth.plan ?? info.usage.codexPlan,
+      planType: info.usage.codexUsagePlan ?? info.auth.planType ?? info.auth.plan ?? info.usage.codexPlan,
     }, observedAt);
   }
   await writeStoredAccountUsage(provider, id, payload, () => accountStillPresent(state, provider, id)
@@ -879,7 +880,8 @@ export function observeSubscriptionAccountUsage(
             : cached.usage?.claudeUsage,
         }
       : { ...cached.usage, codexUsage,
-        ...(typeof codexEvent?.planType === 'string' ? { codexPlan: codexEvent.planType } : {}),
+        ...(typeof codexEvent?.planType === 'string'
+          ? { codexPlan: codexEvent.planType, codexUsagePlan: codexEvent.planType } : {}),
       };
   const plan = usage.codexPlan;
   const planChanged = plan && (plan !== cached.auth.plan || plan !== cached.auth.planType);
@@ -1324,6 +1326,13 @@ async function snapshot(
         const plan = auth.plan ?? usage?.codexPlan
           ?? (earlySnapshot && eventDuringRead ? latest?.usage?.codexPlan : undefined);
         const planType = auth.planType ?? plan;
+        const preservedCodexUsagePlan = usage && 'codexUsagePlan' in usage ? usage.codexUsagePlan : undefined;
+        const codexUsagePlan = provider === 'openai'
+          ? (eventDuringRead ? latest?.usage?.codexUsagePlan : undefined)
+            ?? (readSucceeded
+              ? usage?.codexPlan ?? (sameAccount(current) ? current?.usage?.codexUsagePlan : undefined)
+              : preservedCodexUsagePlan)
+          : undefined;
         if (earlySnapshot) {
           earlySnapshot.auth.plan = plan;
           earlySnapshot.auth.planType = planType;
@@ -1332,7 +1341,9 @@ async function snapshot(
           ...(accountKey ? { accountKey } : {}),
           ...(codexImageAuth ? { codexImageAuth } : {}),
           auth: earlySnapshot?.auth ?? { ...auth, plan, ...(provider === 'openai' ? { planType } : {}) },
-          usage: provider === 'openai' && usage ? { ...usage, codexPlan: planType } : usage,
+          usage: provider === 'openai' && usage
+            ? { ...usage, codexPlan: planType, ...(codexUsagePlan ? { codexUsagePlan } : {}) }
+            : usage,
           ...(storedLoginResets ? { storedLoginResets } : {}),
           ...(storedLoginResetsSeq !== undefined ? { storedLoginResetsSeq } : {}),
           at: Date.now(),
