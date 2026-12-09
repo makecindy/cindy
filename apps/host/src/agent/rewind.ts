@@ -136,7 +136,6 @@ export function createHostRewind(ports: HostRewindPorts) {
         title: row.title ?? undefined,
         remoteHostId: row.remoteHostId ?? undefined,
         agentDeviceId: row.agentDeviceId ?? undefined,
-        orcaRole: row.orcaRole as CreateSessionOptions['orcaRole'],
       });
       const ready = await start.checkWorkDirExists(sessionId, createOpts.workingDir, agentKind, createOpts.remoteHostId);
       assertResumeAllowed();
