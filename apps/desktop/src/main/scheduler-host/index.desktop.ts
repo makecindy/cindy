@@ -1,5 +1,6 @@
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
+import { hasModelGroup } from '../model-groups/store.js';
 import { app } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
@@ -96,6 +97,7 @@ function isSchedulePrWebhookHealthy(schedule: Schedule): boolean {
 }
 
 const desktop = createSchedulerHost<StartSchedulerDeps>({
+  modelGroupExists: groupId => hasModelGroup(groupId),
   createStorage: getDb => new DrizzleScheduleStorage(getDb),
   createRunners(deps, storage) {
     const notifier = new DesktopNotifier({

@@ -7599,6 +7599,36 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deps.dispatch).toHaveBeenCalledOnce();
     });
 
+    it('logs a timed-out availability POST once and dispatches work when the endpoint recovers', async () => {
+      const otherBot = '20000000-0000-4000-8000-000000000002';
+      fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' },
+        { id: 'other-bot', displayName: 'Other', avatar: null, status: 'active' }];
+      const warn = vi.fn();
+      deps.log = { warn };
+      const base = fixture.handle.getMockImplementation()!;
+      let probes = 0;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { workAvailabilityVersion: 1 } } };
+        if (route === '/actors') return { body: [{ id: botId, kind: 'bot', externalId: 'local-bot', name: 'Bot' },
+          { id: otherBot, kind: 'bot', externalId: 'other-bot', name: 'Other' }] };
+        if (route === '/executions/availability') {
+          if (++probes === 1) throw new Error('REQUEST_TIMEOUT');
+          return { body: { items: body.botIds.map((id: string) => ({ botId: id, enabled: true, pending: id === botId })) } };
+        }
+        return base(route, method, body);
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fixture.handle).toHaveBeenCalledWith('/executions/availability', 'POST', { botIds: [botId, otherBot] });
+      expect(warn.mock.calls.filter(([message]) => message === 'Chat work polling failed')).toEqual([
+        ['Chat work polling failed', { phase: 'probe', code: 'REQUEST_TIMEOUT' }],
+      ]);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(probes).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(probes).toBe(2);
+      expect(deps.dispatch).toHaveBeenCalledOnce();
+    });
+
     it('stops probing a companion reported disabled until the registry re-reads it', async () => {
       const otherBot = '20000000-0000-4000-8000-000000000002';
       fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' },
@@ -9191,6 +9221,186 @@ describe('Chat Server result delivery and refresh', () => {
       const scopes = vi.mocked(socket.send).mock.calls.map(([raw]) => JSON.parse(String(raw)))
         .filter(m => m.type === 'subscribe' && String(m.scope).startsWith('conversation:')).map(m => m.scope);
       expect(scopes).toEqual([`conversation:${roomId}`]);
+    });
+  });
+
+  describe('topic mode governance, optional title, delete authority, and execution routing', () => {
+    const ownerId = '30000000-0000-4000-8000-0000000000aa';
+    const adminId = '30000000-0000-4000-8000-0000000000ab';
+    const peerId = '30000000-0000-4000-8000-0000000000ac';
+    const rootMsgId = '70000000-0000-4000-8000-0000000000b1';
+    const replyMsgId = '70000000-0000-4000-8000-0000000000b2';
+    const ownerMsgId = '70000000-0000-4000-8000-0000000000b3';
+    const sysMsgId = '70000000-0000-4000-8000-0000000000b4';
+
+    const makeMember = (id: string, kind: 'human' | 'bot', name: string, role: 'owner' | 'admin' | 'member', ownerActorId = id) => ({
+      id, kind, name, state: 'joined', role, displayName: name, avatar: null, nickname: null,
+      ownerActorId, ownerName: name, guestAccess: 'chat', accessRevision: 1,
+    });
+    const makeMessage = (id: string, seq: number, authorId: string, extra: Record<string, unknown> = {}) => ({
+      id, seq: String(seq), authorId, origin: 'user', deleted: false, threadRootId: null,
+      createdAt: new Date(Date.UTC(2026, 9, 4, 0, seq)).toISOString(),
+      author: { kind: authorId === botId ? 'bot' : 'human', name: authorId },
+      content: [{ type: 'text', text: `body ${id}` }], ...extra,
+    });
+
+    it('projects optional title, topic settings, and role-scoped canDelete when server advertises capabilities', async () => {
+      const members = [
+        makeMember(ownerId, 'human', 'Owner', 'owner'),
+        makeMember(selfId, 'human', 'AdminSelf', 'admin'),
+        makeMember(peerId, 'human', 'Peer', 'member'),
+        makeMember(botId, 'bot', 'Bot', 'member', selfId),
+      ];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic', topic_post_permission: 'managers' };
+      const msgs = [
+        makeMessage(ownerMsgId, 1, ownerId, { title: '  Launch Checklist  ' }),
+        makeMessage(rootMsgId, 2, peerId, { title: 'Peer Topic' }),
+        makeMessage(replyMsgId, 3, botId, { threadRootId: rootMsgId }),
+        makeMessage(sysMsgId, 4, ownerId, { origin: 'system', content: [{ type: 'text', text: 'system notice' }] }),
+      ];
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupMessageDelete: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [...msgs].reverse(), cursor: '4' } };
+        if (route.endsWith('/executions')) return { body: [{ ...execution, source_message_id: rootMsgId }] };
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: [msgs[3], msgs[1], msgs[0]] };
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}` && method === 'DELETE') return { body: { deleted: true } };
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      const detail = await service.getGroup(roomId);
+      if (!detail.ok) throw new Error('Expected group detail');
+      expect(detail.group.supportsTopicMode).toBe(true);
+      expect(detail.group.supportsMessageDelete).toBe(true);
+      expect(detail.group.chatMode).toBe('topic');
+      expect(detail.group.topicPostPermission).toBe('managers');
+      expect(detail.group.round.speakers).toEqual([expect.objectContaining({ sourceMessageId: rootMsgId, threadRootId: rootMsgId })]);
+      const byId = new Map(detail.group.messages.map(m => [m.id, m]));
+      expect(byId.get(ownerMsgId)?.title).toBe('Launch Checklist');
+      expect(byId.get(ownerMsgId)?.canDelete).toBeUndefined();
+      expect(byId.get(rootMsgId)?.canDelete).toBe(true);
+      expect(byId.get(sysMsgId)?.canDelete).toBeUndefined();
+
+      const deleted = await service.chatServer!.manage({ groupId: roomId, action: { type: 'deleteMessage', messageId: rootMsgId } });
+      expect(deleted).toEqual({ ok: true });
+      expect(fixture.handle.mock.calls.some(([r, m]) => r === `/conversations/${roomId}/messages/${rootMsgId}` && m === 'DELETE')).toBe(true);
+    });
+
+    it('rejects main-feed topic posts from non-managers when managers-only and rejects shareToMain in topic mode', async () => {
+      const members = [
+        makeMember(ownerId, 'human', 'Owner', 'owner'),
+        makeMember(selfId, 'human', 'MemberSelf', 'member'),
+        makeMember(botId, 'bot', 'Bot', 'member', selfId),
+      ];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic', topic_post_permission: 'managers' };
+      const rootMsg = makeMessage(rootMsgId, 1, ownerId);
+      const replyMsg = makeMessage(replyMsgId, 2, botId, { threadRootId: rootMsgId });
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupMessageDelete: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [replyMsg, rootMsg], cursor: '2' } };
+        if (route.endsWith('/members')) return { body: members };
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: [rootMsg] };
+        if (route.endsWith(`/messages/${replyMsgId}`) && method === 'GET') return { body: replyMsg };
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      await service.getGroup(roomId);
+      const postResult = await service.sendMessage({
+        groupId: roomId,
+        text: 'Can I start a topic?',
+        title: 'Blocked Topic',
+        mentions: { all: false, botIds: [] },
+        clientId: 'client-topic-blocked',
+      });
+      expect(postResult).toMatchObject({ ok: false, errorCode: 'TOPIC_POST_FORBIDDEN' });
+
+      const shareResult = await service.chatServer!.shareToMain({ groupId: roomId, messageId: replyMsgId });
+      expect(shareResult).toMatchObject({ ok: false, errorCode: 'THREAD_SHARE_FORBIDDEN' });
+    });
+
+    it('forwards normalized optional title on topic root send and blocks topic-mode update when server lacks capability', async () => {
+      const members = [
+        makeMember(selfId, 'human', 'AdminSelf', 'admin'),
+        makeMember(adminId, 'human', 'Admin2', 'admin'),
+      ];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic', topic_post_permission: 'all' };
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: {} } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [], cursor: '0' } };
+        if (route === `/conversations/${roomId}/messages` && method === 'POST') return { body: { id: rootMsgId, seq: '1' } };
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      expect(await service.updateGroup({ groupId: roomId, chatMode: 'topic' })).toMatchObject({ ok: false, errorCode: 'CHAT_UNAVAILABLE' });
+
+      const sent = await service.sendMessage({
+        groupId: roomId,
+        text: 'Weekly update details',
+        title: '  Weekly   Status \n Update ',
+        mentions: { all: false, botIds: [] },
+        clientId: 'client-topic-title',
+      });
+      expect(sent.ok).toBe(true);
+      const postCall = fixture.handle.mock.calls.find(([r, m]) => r === `/conversations/${roomId}/messages` && m === 'POST');
+      expect(postCall?.[2]).toMatchObject({ title: 'Weekly Status Update' });
+    });
+
+    it('routes companion replies for a topic root post into threadRootId = source.id without mainGroupContext leakage', async () => {
+      const topicRoom = { ...room(roomId), chat_mode: 'topic', topic_post_permission: 'all', response_mode: 'mentioned' };
+      const topicRoot = makeMessage(rootMsgId, 1, selfId, {
+        title: 'Release Plan',
+        content: [{ type: 'text', text: '@Bot please summarize' }],
+        mentions: [botId],
+      });
+      const mainNoise = makeMessage(ownerMsgId, 2, ownerId, { content: [{ type: 'text', text: 'UNRELATED_MAIN_TOPIC' }] });
+      let delivered = false;
+      fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route === '/executions/claim') {
+          const next = delivered ? null : {
+            ...execution,
+            source_message_id: rootMsgId,
+            target_thread_root_id: rootMsgId,
+            context_seq: '2',
+          };
+          delivered = true;
+          return { body: { execution: next } };
+        }
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: topicRoom,
+              members: [makeMember(selfId, 'human', 'Me', 'owner'), makeMember(botId, 'bot', 'Bot', 'member', selfId)],
+              messages: [mainNoise, topicRoot],
+              cursor: '2',
+            },
+          };
+        }
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}` && method === 'GET') return { body: topicRoot };
+        if (route === `/conversations/${roomId}/messages` && method === 'POST') return { body: { id: replyMsgId, seq: '3' } };
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      await vi.advanceTimersByTimeAsync(2_000);
+      const laneCall = vi.mocked(deps.ensureLane).mock.calls[0]?.[0];
+      expect(laneCall?.threadRootId).toBe(rootMsgId);
+      expect(laneCall?.topic).toMatchObject({ text: 'Release Plan' });
+      const dispatchCall = vi.mocked(deps.dispatch).mock.calls[0]?.[0];
+      expect(dispatchCall).toBeDefined();
+      expect(dispatchCall!.message).toContain('Release Plan');
+      expect(dispatchCall!.message).not.toContain('UNRELATED_MAIN_TOPIC');
+      await service.settleLaneTurn({
+        sessionId: dispatchCall!.targetSessionId,
+        activeInputClientId: dispatchCall!.clientId ?? null,
+        outcome: 'done',
+        resultText: 'Summary inside topic',
+      });
+      const completed = fixture.handle.mock.calls.find(([r, m, body]) => r === `/conversations/${roomId}/executions/${execution.id}` && m === 'POST' && body?.action === 'complete');
+      expect(completed?.[2]).toMatchObject({ action: 'complete', content: expect.arrayContaining([expect.objectContaining({ type: 'text', text: 'Summary inside topic' })]) });
     });
   });
 });

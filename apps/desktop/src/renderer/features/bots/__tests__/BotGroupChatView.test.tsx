@@ -363,14 +363,14 @@ function renderView() {
   return render(groupView());
 }
 
-it('renders a private task entry inside the personal reply bubble', async () => {
-  const group = detail({ serverBacked: true });
+it.each([false, true])('renders a private task entry inside the personal reply (topic mode: %s)', async topicMode => {
+  const group = detail({ serverBacked: true, ...(topicMode ? { chatMode: 'topic', topicPostPermission: 'all' } : {}) });
   group.messages = [msg({ isSelf: true, content: '我来处理',
     process: { groupId: group.id, executionId: 'exec', sessionId: 'opener', clientId: 'turn', startedTasks: [{ taskId: 'private-task' }] },
   })];
   mocks.getBotGroup.mockResolvedValue({ ok: true, group });
   renderView();
-  const bubble = await screen.findByTestId('bot-group-self-bubble');
+  const bubble = await screen.findByTestId(topicMode ? 'bot-group-topic-card' : 'bot-group-self-bubble');
   expect(within(bubble).getByTestId('bot-group-task-entries').textContent).toBe('private-task');
 });
 
@@ -2383,6 +2383,18 @@ describe('BotGroupChatView', () => {
     expect((preview as HTMLTextAreaElement).value).toBe(text);
     expect((preview as HTMLTextAreaElement).readOnly).toBe(true);
     expect(document.querySelector('[data-bot-group-message-id="long-bot"]')?.textContent).toContain('line 23');
+  });
+
+  it('restores a title-only topic draft when returning to the group', async () => {
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode: 'topic', topicPostPermission: 'all' }) });
+    const view = renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+    fireEvent.change(screen.getByTestId('bot-group-topic-title-input'), { target: { value: 'Draft headline' } });
+    view.unmount();
+    expect(getDraftPresence(botGroupAttachmentScope('g1'))).toBe(true);
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+    expect((screen.getByTestId('bot-group-topic-title-input') as HTMLInputElement).value).toBe('Draft headline');
   });
 
   it('keeps surrounding text and restores the complete folded draft', async () => {

@@ -114,6 +114,9 @@
     },
     "openDashboard": "DeepSeek 사용량 페이지 열기",
     "deepSeek": {
+      "refresh": "잔액 새로고침",
+      "lastSuccessfulRead": "마지막으로 조회한 시간: {{time}}",
+      "refreshFailed": "새로고침에 실패했습니다. 이전 잔액을 표시합니다.",
       "balanceLine": "잔액 {{total}} (충전 {{toppedUp}} / 무료 지급 {{granted}})",
       "chipBalance": "잔액 {{balance}}",
       "unavailable": "이 DeepSeek 계정은 현재 사용할 수 없습니다. 사용량 페이지에서 계정을 확인하세요."
@@ -3424,7 +3427,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "로컬 시간({{timeZone}}) 기준으로 지정 시간대 내 유휴 상태이며 실행 중인 작업이 없을 때만 자동 업데이트합니다.",
       "autoUpdateWindowAnytime": "시간 제한 없음 (유휴 시 업데이트)",
       "autoUpdateWindowDailyRange": "매일 {{range}}",
-      "autoUpdateWindowSavedToast": "자동 업데이트 시간대가 저장되었습니다"
+      "autoUpdateWindowSavedToast": "자동 업데이트 시간대가 저장되었습니다",
+      "scheduledRelaunchConfirm": "켜기",
+      "scheduledRelaunchLabel": "정해진 시간에 업데이트 강제 설치",
+      "scheduledRelaunchDescription": "설정한 시간에 다운로드된 업데이트가 있으면 1분 전에 알린 뒤 재시작해 설치합니다. 유휴 상태나 작업 완료를 기다리지 않습니다.",
+      "scheduledRelaunchEnabledToast": "업데이트 강제 설치 예약을 켰습니다",
+      "scheduledRelaunchDisabledToast": "업데이트 강제 설치 예약을 껐습니다",
+      "scheduledRelaunchConfirmTitle": "정해진 시간에 업데이트를 강제로 설치할까요?",
+      "scheduledRelaunchConfirmDescription": "켜면 설정한 시간(기본값: 매일 {{time}}, 변경 가능)에 다운로드된 업데이트가 있을 경우, 컴퓨터를 사용 중이거나 작업이 실행 중이어도 {{appName}}가 1분 전에 알린 뒤 재시작해 설치합니다. 알림에서 오늘은 건너뛸 수 있습니다. 실행 중인 작업은 재시작 후 자동으로 이어지지만, 백그라운드 명령과 생성 중인 콘텐츠 등은 중단됩니다. 이 옵션은 이 컴퓨터의 설정에서만 끌 수 있습니다.",
+      "scheduledRelaunchTimeLabel": "설치 시간",
+      "scheduledRelaunchTimeSavedToast": "설치 시간을 저장했습니다",
+      "scheduledRelaunchDaysLabel": "반복",
+      "scheduledRelaunchDaysDescription": "하루 이상 선택하세요.",
+      "scheduledRelaunchDaysSavedToast": "반복 요일을 저장했습니다",
+      "scheduledRelaunchTimeDescription": "이 컴퓨터의 시간을 기준으로 합니다. 하루 이상 선택하세요. 절전 모드 등으로 시간을 놓치면 다음 선택한 요일까지 기다립니다.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "이 컴퓨터의 시간({{timeZone}})을 기준으로 합니다. 하루 이상 선택하세요. 절전 모드 등으로 시간을 놓치면 다음 선택한 요일까지 기다립니다."
     },
     "apiKey": {
       "showKey": "키 표시",
@@ -6357,6 +6374,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "이 모드에서는 대화 의미 색인을 만들 수 없습니다. 설정은 유지됩니다.",
         "label": "채팅 기록 의미 색인 활성화",
         "description": "새 메시지와 의미 검색 쿼리는 벡터 생성을 위해 벡터 모델(voyage-4)로 전송됩니다. 메시지 벡터는 로컬 색인에 저장됩니다. 활성화 후 생성된 메시지만 색인되며 기존 채팅 기록은 소급하여 색인되지 않습니다."
       },
@@ -12339,6 +12357,7 @@
         "hook-generation": "자동화 스크립트",
         "automation-verification": "가져오기 검증",
         "plugin-text": "플러그인 텍스트",
+        "decisions": "의사결정 모델",
         "voice-dialogue": "음성 대화",
         "voice-exit": "음성 종료 판단",
         "voice-refinement": "음성 텍스트 다듬기",
@@ -13234,6 +13253,12 @@
       "enableDescription": "업데이트 다운로드가 끝난 뒤 이 컴퓨터가 10분 동안 유휴 상태이고 실행 중인 작업이 없으면 {{appName}}이(가) 자동으로 다시 시작해 설치합니다.",
       "disableDescription": "다운로드된 업데이트는 직접 다시 시작할 때까지 설치되지 않습니다.",
       "settingsHint": "\"설정 → 정보\"에서 언제든지 변경할 수 있습니다."
+    },
+    "scheduledRelaunch": {
+      "title": "업데이트 설치를 위해 재시작합니다",
+      "message": "{{appName}}가 1분 후 재시작해 업데이트를 설치합니다. 실행 중인 작업은 재시작 후 자동으로 이어집니다.",
+      "restartNow": "지금 재시작",
+      "skipToday": "오늘은 건너뛰기"
     }
   },
   "sidebar": {
@@ -13952,7 +13977,15 @@
         "placeholderQueueRunning": "보내는 말은 지금 말하고 있는 {{name}} 님에게 전달됩니다…",
         "tooManyAttachments": "첨부 파일이 너무 많습니다. 메시지 하나에 최대 {{max}}개까지 보낼 수 있습니다",
         "attachmentsFailed": "첨부 파일을 보내지 못했습니다. 파일이 아직 있는지 확인하거나, 제거한 후 다시 시도하세요",
-        "folderNotSupported": "폴더는 첨부할 수 없습니다. 폴더 안의 파일을 선택하세요"
+        "folderNotSupported": "폴더는 첨부할 수 없습니다. 폴더 안의 파일을 선택하세요",
+        "topicPlaceholder": "새 토픽 작성…",
+        "topicTitlePlaceholder": "토픽 제목 (선택)",
+        "topicTitleLabel": "토픽 제목",
+        "addTopicTitle": "토픽 제목 추가",
+        "removeTopicTitle": "토픽 제목 제거",
+        "topicPostManagersOnly": "그룹 소유자와 관리자만 새 토픽을 작성할 수 있습니다. 기존 토픽을 열어 대화에 참여할 수 있습니다.",
+        "newTopic": "새 토픽",
+        "closeNewTopic": "작성창 닫기"
       },
       "outbox": {
         "sending": "전송 중…",
@@ -13990,7 +14023,11 @@
         "planDone_one": "{{count}}단계를 모두 마쳤습니다",
         "planDone_other": "{{count}}단계를 모두 마쳤습니다",
         "planDoneGeneric": "역할 분담을 마쳤습니다",
-        "endTalk": "끝내기"
+        "endTalk": "끝내기",
+        "deleteMessage": "삭제",
+        "deleteMessageTitle": "이 메시지를 삭제할까요?",
+        "deleteMessageHint": "그룹의 모든 멤버에게서 이 메시지가 삭제됩니다.",
+        "deleteMessageFailed": "메시지를 삭제하지 못했습니다."
       },
       "notice": {
         "memberJoined": "{{name}} 님이 그룹에 참여했습니다",
@@ -14120,7 +14157,11 @@
         "lastOwner": "나가기 전에 소유권을 이전하거나 그룹을 해산하세요.",
         "allBotsMentionDisabled": "그룹 소유자가 모든 동반자 멘션을 켜지 않았습니다.",
         "allHumansMentionForbidden": "그룹 소유자와 관리자만 @모두를 사용할 수 있습니다.",
-        "turnAlreadyStarted": "이 동반자는 이미 실행을 시작하여 건너뛸 수 없습니다"
+        "turnAlreadyStarted": "이 동반자는 이미 실행을 시작하여 건너뛸 수 없습니다",
+        "topicPostForbidden": "그룹 소유자와 관리자만 새 토픽을 작성할 수 있습니다.",
+        "threadShareForbidden": "토픽 모드에서는 답글을 메인 타임라인에 공유할 수 없습니다.",
+        "topicRootDeleted": "원래 토픽이 삭제되어 더 이상 답글을 남길 수 없습니다.",
+        "messageDeleteForbidden": "이 메시지를 삭제할 권한이 없습니다."
       },
       "organizer": "담당자",
       "plan": {
@@ -14593,7 +14634,19 @@
               "pausedNotice": "연속 {{count}}회 답변하여 멤버 답변이 일시정지되었습니다.",
               "resume": "재개"
             }
-          }
+          },
+          "topicModeSection": "토픽 모드",
+          "topicMode": "토픽 모드",
+          "topicModeHint": "메인 타임라인의 각 글이 하나의 토픽이 되며 모든 답글은 해당 토픽 안에 모입니다. 그룹 소유자와 관리자는 언제든 전환할 수 있습니다.",
+          "topicModeSwitchTitle": "토픽 모드로 전환할까요?",
+          "topicModeSwitchHint": "대규모 그룹의 불필요한 자동 응답을 줄이기 위해 멘션 없는 응답이 @멘션 시에만 응답으로 함께 변경됩니다. 나중에 언제든 바꿀 수 있습니다.",
+          "topicModeSwitchConfirm": "토픽 모드로 전환",
+          "topicPostPermission": "새 토픽 작성 권한",
+          "topicPostPermissionAll": "모든 멤버",
+          "topicPostPermissionManagers": "소유자 및 관리자만",
+          "topicPostPermissionAllHint": "모든 그룹 멤버가 새 토픽을 작성할 수 있습니다.",
+          "topicPostPermissionManagersHint": "그룹 소유자와 관리자만 새 토픽을 작성할 수 있으며, 다른 멤버는 기존 토픽에 답글을 남길 수 있습니다.",
+          "replyModeTopicAllNote": "토픽 모드에서는 멘션 없는 자동 응답이 새 토픽 첫 글에만 적용되며, 토픽 내 추가 대화는 @멘션 또는 인용이 필요합니다."
         }
       },
       "lifecycle": {
@@ -14632,6 +14685,11 @@
         "many_other": "답변 실패 {{count}}건",
         "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다",
         "dismissAll": "모두 지우기"
+      },
+      "topicCard": {
+        "replyTopic": "토픽에 답글",
+        "expand": "펼치기",
+        "collapse": "접기"
       }
     },
     "joined": {
@@ -20426,15 +20484,15 @@
         "removedArchived": "작업 {{count}}개가 보관함으로 이동합니다.",
         "removeAndArchive": "프로젝트 제거 및 작업 보관",
         "removeKeepFiles": "프로젝트 고정, 사용자 지정 이름과 아이콘이 해제됩니다. 파일과 폴더는 유지됩니다.",
-        "showFiles": "사이드바에서 작업 파일 보기",
+        "showFiles": "작업 파일 보기",
         "archivedAll": "모든 작업 보관",
         "unarchiveAll": "모든 작업 보관 해제",
-        "openInFinder": "Finder에서 프로젝트 폴더 열기",
-        "openInExplorer": "파일 탐색기에서 프로젝트 폴더 열기",
-        "openInFileManager": "파일 관리자에서 프로젝트 폴더 열기",
+        "openInFinder": "Finder에서 열기",
+        "openInExplorer": "파일 탐색기에서 열기",
+        "openInFileManager": "파일 관리자에서 열기",
         "newInDirectory": "이 디렉터리에서 새 세션",
         "copyDeepLink": "프로젝트 링크 복사",
-        "search": "이 프로젝트에서 세션 검색"
+        "search": "세션 검색"
       },
       "deepLink": {
         "copied": "링크를 복사했습니다",

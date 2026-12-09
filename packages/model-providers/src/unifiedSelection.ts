@@ -239,7 +239,7 @@ export function recommendedAgentForModel(
   return pickRecommendedAgent(provider, modelId, candidates);
 }
 
-export interface UnifiedAgentCapability extends Pick<CatalogModel, 'displayPricing' | 'currency' | 'costDiscount' | 'thinkingToggle'> {
+export interface UnifiedAgentCapability extends Pick<CatalogModel, 'displayPricing' | 'currency' | 'costDiscount' | 'thinkingToggle' | 'contextWindowOverride'> {
   agent: AgentKind;
   wireModelId: string;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
@@ -299,6 +299,7 @@ function capabilityOf(
     supportsUltrafastMode: agent === 'codex' && model.supportsUltrafastMode === true,
     ...(agent === 'pi' && model.thinkingToggle !== undefined ? { thinkingToggle: model.thinkingToggle } : {}),
     contextWindow: model.contextWindow,
+    ...(model.contextWindowOverride !== undefined ? { contextWindowOverride: model.contextWindowOverride } : {}),
     contextWindowVerified: model.contextWindowVerified === true,
   };
 }
