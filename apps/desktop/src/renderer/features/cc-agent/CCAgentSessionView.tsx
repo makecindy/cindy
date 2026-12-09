@@ -1397,6 +1397,7 @@ function CCAgentSessionContent({
     });
   }, [remoteDeviceId, remoteModelMemoryScopeKey]);
 
+  const exitDeletedSession = useDeletedSessionExit();
   useRemoteSessionExit({
     sessionId,
     storeRemoteDeviceId,
@@ -1404,6 +1405,7 @@ function CCAgentSessionContent({
     mirroredSession: sessionFromList,
     remoteConn,
     ownsWindowRoute,
+    onDeleted: exitDeletedSession,
     onToastEnded: () => {
       toast.warning(t('settings.devices.toast.remoteSessionEnded'));
     },
@@ -1442,7 +1444,6 @@ function CCAgentSessionContent({
     return unsub;
   }, [sessionId]);
 
-  const exitDeletedSession = useDeletedSessionExit();
   useEffect(() => {
     if (!sessionId) return;
     if (session?.status === 'deleted') {
