@@ -724,41 +724,31 @@ import { finalizePlainPreview, messageToCamel, setSessionRuntimeProjector } from
 import { visibleMessageText, visibleMessageTextForConversationSearch } from '../localDb/conversationSearch.pure.js';
 import { buildReviewPrompt } from '../reviewer/reviewPrompt.js';
 import { resolveReviewScope, withSessionReviewWorkspace } from '../git-review/scopeResolver.js';
-import { selectReviewWorkspace, shouldSelectReviewWorkspace } from '../reviewer/reviewWorkspaceSelection.js';
+import { selectReviewWorkspace } from '../reviewer/reviewWorkspaceSelection.js';
 import {
   additionalReviewRepositoriesAreCurrent,
   loadAdditionalReviewRepositories,
   resolveReviewRepoRoot,
-  type LoadedReviewRepository,
-  type SkippedReviewRepository,
 } from '../reviewer/reviewAdditionalRepositories.js';
 import {
-  listReviewHistoricalAttachments,
-  loadReviewEvidence,
+  desktopReviewEvidence,
   readReviewContextFingerprint,
+  resolveReviewArtifactPath,
   reviewBranchBaselineIsCurrent,
   reviewWorkspaceFingerprintIsCurrent,
-  resolveReviewArtifactPath,
-  SensitiveReviewPathError,
-} from '../reviewer/reviewEvidence.js';
-import {
-  authorizeReviewExplicitArtifacts,
-  ReviewArtifactAuthorizationError,
-  type ReviewArtifactConfirmationItem,
-} from '../reviewer/reviewArtifactAuthorization.js';
+} from '../reviewer/reviewEvidence.desktop.js';
+import { prepareReviewEvidence, rethrowReviewPreparationError, verifyReviewSource } from '../reviewer/reviewPreparationCore.js';
+import type { ReviewArtifactConfirmationItem } from '../reviewer/reviewArtifactAuthorization.js';
 import { confirmReviewArtifacts } from '../reviewer/confirmReviewArtifacts.js';
 import { configureOutboundReviewPreparation } from './reviewOutboundInput.js';
 import { assertRemoteBotInvocationAllowed } from '../device-link/remoteBotSessionBoundary.js';
-import {
-  cleanupOrphanedReviewArtifactSnapshots,
-  prepareStableReviewArtifactSnapshots,
-} from '../reviewer/reviewArtifactSnapshot.js';
+import { cleanupOrphanedReviewArtifactSnapshots } from '../reviewer/reviewArtifactSnapshot.js';
 import {
   fingerprintReviewArtifacts,
   ReviewArtifactFingerprintChangedError,
   ReviewArtifactFingerprintLimitError,
 } from '../reviewer/reviewArtifactFingerprint.js';
-import { reviewChangeSetContentPaths, usableReviewChangeSet } from '../reviewer/reviewEvidenceSafety.js';
+import { reviewChangeSetContentPaths } from '../reviewer/reviewEvidenceSafety.js';
 import { enforceReviewCreateOptions } from '../reviewer/reviewSessionPolicy.js';
 import { reviewSourceIdentityMatches } from '../reviewer/reviewSourceIdentity.js';
 import { buildReviewSessionTitle } from '../reviewer/reviewSessionTitle.js';
@@ -1613,7 +1603,6 @@ import { registerMakerSessionSendHandler } from './sessionSendHandler.js';
 import {
   registerReviewStartHandler,
   ReviewPreconditionError,
-  type ReviewFailureReason,
 } from './reviewStartHandler.js';
 import { registerStopAgentTaskHandler } from './stopAgentTaskHandler.js';
 import { createPiSubagentControl } from './piSubagentControlCore.js';
@@ -11999,120 +11988,50 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         );
       }
 
-      let evidence!: Awaited<ReturnType<typeof loadReviewEvidence>>;
-      let primaryRepoRoot: string | null = null;
-      let additionalRepositories: LoadedReviewRepository[] = [];
-      let skippedRepositories: SkippedReviewRepository[] = [];
-      let uncheckedTaskDirs = 0;
-      let workspaceSelected = false;
-      let historyCaptureIncomplete = false;
-      let sourceArtifactFingerprint = '';
-      let authorizedArtifactPaths: string[] = [];
-      let cleanupPreparedArtifacts: (() => Promise<void>) | null = null;
       let cleanupRemoteAttachments: (() => Promise<void>) | null = null;
       let acceptRemoteAttachments: (() => void) | null = null;
-      try {
-        if (isDeviceLinkInvoke() && request.attachments.length) {
-          const remote = await prepareRemoteReviewAttachments(
-            request, reviewerSessionId, materializeQueuedOssAttachmentsDeferred,
-          );
-          request.attachments = remote.attachments;
-          acceptRemoteAttachments = remote.onAccepted;
-          cleanupRemoteAttachments = remote.cleanup;
-          cleanupPreparedArtifacts = remote.cleanup;
-        }
-        const prepareEvidence = async () => {
-          const historicalAttachments = await listReviewHistoricalAttachments(source.id);
-          const explicitArtifactGrant = await authorizeReviewExplicitArtifacts({
-            workingDir: sourceWorkingDir,
-            focus: request.focus,
-            attachments: [...request.attachments, ...historicalAttachments],
-            resolvePath: resolveReviewArtifactPath,
-            confirm: (items) => confirmReviewExternalArtifacts(event as IpcMainInvokeEvent, items),
-          });
-          authorizedArtifactPaths = explicitArtifactGrant.paths;
-          const prepared = await prepareStableReviewArtifactSnapshots({
-            workingDir: sourceWorkingDir,
-            grant: explicitArtifactGrant,
-            owner: reviewRunOwner,
-            prepare: (snapshotGrant) =>
-              inReviewWorkspace(() => loadReviewEvidence({
-                sourceSessionId: source.id,
-                workingDir: sourceWorkingDir,
-                focus: request.focus,
-                attachments: request.attachments,
-                explicitArtifactGrant: snapshotGrant,
-              })),
-          });
-          cleanupPreparedArtifacts = async () => {
-            try {
-              await prepared.cleanup();
-            } finally {
-              await cleanupRemoteAttachments?.();
-            }
-          };
-          evidence = prepared.value;
-          sourceArtifactFingerprint = prepared.fingerprint;
-        };
-        await prepareEvidence();
-        primaryRepoRoot = await resolveReviewRepoRoot(sourceWorkingDir);
-        const additional = await loadAdditionalReviewRepositories({
-          sourceSessionId: source.id,
-          primaryRoot: primaryRepoRoot ?? sourceWorkingDir,
-          touchedDirs: await listSessionTouchedDirsLive(source.id),
+      if (isDeviceLinkInvoke() && request.attachments.length) {
+        const remote = await prepareRemoteReviewAttachments(
+          request, reviewerSessionId, materializeQueuedOssAttachmentsDeferred,
+        ).catch(rethrowReviewPreparationError);
+        request.attachments = remote.attachments;
+        acceptRemoteAttachments = remote.onAccepted;
+        cleanupRemoteAttachments = remote.cleanup;
+      }
+      const {
+        evidence,
+        workingDir: preparedWorkingDir,
+        primaryRepoRoot,
+        additionalRepositories,
+        skippedRepositories,
+        uncheckedTaskDirs,
+        workspaceSelected,
+        historyCaptureIncomplete,
+        sourceArtifactFingerprint,
+        authorizedArtifactPaths,
+        cleanup: cleanupPreparedArtifacts,
+      } = await prepareReviewEvidence({
+        sourceSessionId: source.id,
+        workingDir: sourceWorkingDir,
+        focus: request.focus,
+        attachments: request.attachments,
+        deviceLinkInvoke: isDeviceLinkInvoke(),
+        releaseInputAttachments: cleanupRemoteAttachments,
+      }, {
+        evidence: desktopReviewEvidence,
+        owner: reviewRunOwner,
+        confirmArtifacts: (items) => confirmReviewExternalArtifacts(event as IpcMainInvokeEvent, items),
+        selectWorkspace: (workingDir) => selectReviewWorkspace(event as IpcMainInvokeEvent, workingDir),
+        inReviewWorkspace: (workingDir, task) => withSessionReviewWorkspace(source.id, workingDir, task),
+        resolveRepoRoot: (dir) => resolveReviewRepoRoot(dir),
+        listTouchedDirs: (sourceSessionId) => listSessionTouchedDirsLive(sourceSessionId),
+        loadAdditionalRepositories: (input) => loadAdditionalReviewRepositories({
+          ...input,
+          evidence: desktopReviewEvidence,
           warn: (message, fields) => log.warn(message, { sourceSessionId: source.id, ...fields }),
-        });
-        additionalRepositories = additional.repos;
-        skippedRepositories = additional.skipped;
-        uncheckedTaskDirs = additional.uncheckedDirs;
-        if (
-          additionalRepositories.length === 0 &&
-          shouldSelectReviewWorkspace(evidence, isDeviceLinkInvoke())
-        ) {
-          const selectedDir = await selectReviewWorkspace(event as IpcMainInvokeEvent, sourceWorkingDir);
-          if (!selectedDir) throwIpcError('MUTATION_CANCELLED', 'Review workspace selection cancelled');
-          workspaceSelected = true;
-          if (path.resolve(selectedDir) !== path.resolve(sourceWorkingDir)) {
-            await cleanupPreparedArtifacts?.();
-            sourceWorkingDir = selectedDir;
-            await prepareEvidence();
-          }
-        }
-        const historicalChangeSet = evidence.changeSet;
-        evidence.changeSet = usableReviewChangeSet(evidence.changeSet, sourceWorkingDir, {
-          hasGitBaseline: !!evidence.workspaceFingerprint,
-          hasExplicitArtifacts: evidence.artifacts.length > 0 || workspaceSelected,
-        });
-        historyCaptureIncomplete = !!historicalChangeSet && !evidence.changeSet;
-        if (workspaceSelected) evidence.changeSet = null;
-      } catch (error) {
-        await cleanupPreparedArtifacts?.();
-        if (
-          error instanceof ReviewArtifactAuthorizationError ||
-          error instanceof SensitiveReviewPathError
-        ) {
-          throwIpcError('PERMISSION_DENIED', error.message);
-        }
-        throw error;
-      }
-      if (
-        evidence.context.length === 0 &&
-        !evidence.workspace?.dirty &&
-        !evidence.branch &&
-        !evidence.changeSet &&
-        evidence.artifacts.length === 0 &&
-        additionalRepositories.length === 0 &&
-        !request.focus &&
-        !workspaceSelected
-      ) {
-        await cleanupPreparedArtifacts?.();
-        throwIpcError(
-          'INVALID_PARAMS',
-          evidence.branchUnavailableReason
-            ? `Review could not load this branch's changes (${evidence.branchUnavailableReason})`
-            : 'The current task has no reviewable content yet',
-        );
-      }
+        }),
+      });
+      sourceWorkingDir = preparedWorkingDir;
       let builtPrompt: ReturnType<typeof buildReviewPrompt>;
       try {
         builtPrompt = buildReviewPrompt({
@@ -12251,6 +12170,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               .limit(1);
             return currentSource ?? null;
           };
+          const sourceVerification = {
+            sourceIdentityMatches: async () =>
+              reviewSourceIdentityMatches(source, await readCurrentSourceIdentity()),
+            sourceHasActiveTurn: () => sourceHasActiveTurn(source.id),
+            readContextFingerprint: () => readReviewContextFingerprint(source.id),
+            workspaceFingerprintIsCurrent: () => inReviewWorkspace(() => reviewWorkspaceFingerprintIsCurrent(
+              source.id,
+              evidence.workspaceFingerprint,
+            )),
+            branchBaselineIsCurrent: () =>
+              inReviewWorkspace(() => reviewBranchBaselineIsCurrent(source.id, evidence.branch)),
+            additionalRepositoriesAreCurrent: () =>
+              additionalReviewRepositoriesAreCurrent(source.id, additionalRepositories, desktopReviewEvidence),
+            authorizedArtifactsAreCurrent: () =>
+              artifactFingerprintIsCurrent(authorizedArtifactPaths, sourceArtifactFingerprint),
+            completeArtifactsAreCurrent: () => completeArtifactFingerprintIsCurrent(),
+          };
 
           return {
             message: reviewMessage as UserMessage,
@@ -12271,136 +12207,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               makerMemoryEnabled: false,
               ...(readRoots.size > 0 ? { extraDirs: [...readRoots] } : {}),
             }),
-            verifyBeforeStart: async (): Promise<ReviewFailureReason | null> => {
-              if (!reviewSourceIdentityMatches(source, await readCurrentSourceIdentity())) {
-                return {
-                  code: 'source-workspace-changed',
-                  message:
-                    'The source task workspace changed before Review started. Run /review again in the current workspace.',
-                };
-              }
-              if (
-                (await sourceHasActiveTurn(source.id)) ||
-                (await readReviewContextFingerprint(source.id)) !== evidence.contextFingerprint
-              ) {
-                return {
-                  code: 'source-conversation-changed',
-                  message:
-                    'The task conversation changed before Review started. Run /review again for the current context.',
-                };
-              }
-              if (
-                !(await inReviewWorkspace(() => reviewWorkspaceFingerprintIsCurrent(
-                  source.id,
-                  evidence.workspaceFingerprint,
-                )))
-              ) {
-                return {
-                  code: 'source-files-changed',
-                  message:
-                    'The task files changed before Review started. Run /review again for the current result.',
-                };
-              }
-              if (!(await inReviewWorkspace(() => reviewBranchBaselineIsCurrent(source.id, evidence.branch)))) {
-                return {
-                  code: 'source-files-changed',
-                  message:
-                    'The branch comparison base changed before Review started. Run /review again for the current result.',
-                };
-              }
-              if (!(await additionalReviewRepositoriesAreCurrent(source.id, additionalRepositories))) {
-                return {
-                  code: 'source-files-changed',
-                  message:
-                    'Files in another reviewed repository changed before Review started. Run /review again for the current result.',
-                };
-              }
-              if (
-                !(await artifactFingerprintIsCurrent(
-                  authorizedArtifactPaths,
-                  sourceArtifactFingerprint,
-                ))
-              ) {
-                return {
-                  code: 'artifact-changed',
-                  message:
-                    'A review artifact changed before Review started. Run /review again for the current result.',
-                };
-              }
-              if (!(await completeArtifactFingerprintIsCurrent())) {
-                return {
-                  code: 'artifact-changed',
-                  message:
-                    'A review artifact changed before Review started. Run /review again for the current result.',
-                };
-              }
-              return null;
-            },
-            verifyBeforePublish: async (): Promise<ReviewFailureReason | null> => {
-              if (!reviewSourceIdentityMatches(source, await readCurrentSourceIdentity())) {
-                return {
-                  code: 'source-workspace-changed',
-                  message:
-                    'The source task workspace changed while Review was running. Run /review again in the current workspace.',
-                };
-              }
-              if (
-                (await sourceHasActiveTurn(source.id)) ||
-                (await readReviewContextFingerprint(source.id)) !== evidence.contextFingerprint
-              ) {
-                return {
-                  code: 'source-conversation-changed',
-                  message:
-                    'The task conversation changed while Review was running. Run /review again for the current context.',
-                };
-              }
-              if (
-                !(await inReviewWorkspace(() => reviewWorkspaceFingerprintIsCurrent(
-                  source.id,
-                  evidence.workspaceFingerprint,
-                )))
-              ) {
-                return {
-                  code: 'source-files-changed',
-                  message:
-                    'The task files changed while Review was running. Run /review again for the current result.',
-                };
-              }
-              if (!(await inReviewWorkspace(() => reviewBranchBaselineIsCurrent(source.id, evidence.branch)))) {
-                return {
-                  code: 'source-files-changed',
-                  message:
-                    'The branch comparison base changed while Review was running. Run /review again for the current result.',
-                };
-              }
-              if (!(await additionalReviewRepositoriesAreCurrent(source.id, additionalRepositories))) {
-                return {
-                  code: 'source-files-changed',
-                  message:
-                    'Files in another reviewed repository changed while Review was running. Run /review again for the current result.',
-                };
-              }
-              if (
-                !(await artifactFingerprintIsCurrent(
-                  authorizedArtifactPaths,
-                  sourceArtifactFingerprint,
-                ))
-              ) {
-                return {
-                  code: 'artifact-changed',
-                  message:
-                    'A review artifact changed while Review was running. Run /review again for the current result.',
-                };
-              }
-              if (!(await completeArtifactFingerprintIsCurrent())) {
-                return {
-                  code: 'artifact-changed',
-                  message:
-                    'A review artifact changed while Review was running. Run /review again for the current result.',
-                };
-              }
-              return null;
-            },
+            verifyBeforeStart: () =>
+              verifyReviewSource('start', evidence.contextFingerprint, sourceVerification),
+            verifyBeforePublish: () =>
+              verifyReviewSource('publish', evidence.contextFingerprint, sourceVerification),
           };
         },
       };
