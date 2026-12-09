@@ -46,6 +46,10 @@ function skipJsxClosingTag(source, start, end = source.length) {
   return cursor < end && source[cursor] === '>' ? cursor + 1 : -1;
 }
 
+function isSafeInlineMarkdownFormatTag(tag) {
+  return /^<\/?(?:em|strong|b|i|code|s|del|ins|sup|sub|small|mark|span)\s*>$/i.test(tag);
+}
+
 function skipJsxOpeningTag(source, start, end, ranges) {
   if (start >= end || source[start] !== '<') return -1;
   let cursor = start + 1;
@@ -93,7 +97,14 @@ function looksLikeGenericArrow(source, afterTag) {
   let cursor = afterTag;
   while (/\s/.test(source[cursor] ?? '')) cursor++;
   if (source[cursor] !== '(') return false;
-  const close = closeParen(source, cursor);
+  let depth = 0;
+  let close = -1;
+  const scanEnd = Math.min(source.length, cursor + 4096);
+  for (let probe = cursor; probe < scanEnd; probe++) {
+    if (source[probe] === '<' && source[probe + 1] === '/') return false;
+    if (source[probe] === '(') depth++;
+    else if (source[probe] === ')' && --depth === 0) { close = probe; break; }
+  }
   if (close < 0) return false;
   cursor = close + 1;
   while (/\s/.test(source[cursor] ?? '')) cursor++;
@@ -235,15 +246,15 @@ function markdownLinksInText(source, start, end, { jsxExpressions = false } = {}
     if (ch === '<') {
       const closingTagEnd = skipJsxClosingTag(source, cursor, end);
       if (closingTagEnd >= 0) {
-        opens.length = 0;
+        const tag = source.slice(cursor, closingTagEnd);
+        if (!isSafeInlineMarkdownFormatTag(tag)) opens.length = 0;
         cursor = closingTagEnd;
         continue;
       }
       const openingTagEnd = skipJsxOpeningTag(source, cursor, end, ranges);
       if (openingTagEnd >= 0) {
-        // Each HTML attribute is its own text region; never pair a label across
-        // attributes or through executable/style text between them.
-        opens.length = 0;
+        const tag = source.slice(cursor, openingTagEnd);
+        if (!isSafeInlineMarkdownFormatTag(tag)) opens.length = 0;
         cursor = openingTagEnd;
         continue;
       }
@@ -526,6 +537,7 @@ function markdownLinkLabels(source, { plainMarkdown = false } = {}) {
   let i = 0;
   let previousToken = null;
   let jsxDepth = 0;
+  let inScriptElement = false;
   const controlParenStack = [];
 
   const setToken = (kind, text) => {
@@ -539,9 +551,19 @@ function markdownLinkLabels(source, { plainMarkdown = false } = {}) {
       continue;
     }
 
+    if (inScriptElement && ch === '<') {
+      const scriptClose = skipJsxClosingTag(source, i, source.length);
+      if (scriptClose >= 0 && /^<\/script\s*>$/i.test(source.slice(i, scriptClose))) {
+        inScriptElement = false;
+        i = scriptClose;
+        setToken('value');
+        continue;
+      }
+    }
+
     // JSX/HTML tags delimit raw text nodes. Link labels in those nodes are
     // prose even though they are not wrapped in a JavaScript string literal.
-    if (ch === '<') {
+    if (ch === '<' && !inScriptElement) {
       const tagEnd = skipJsxClosingTag(source, i, source.length);
       if (tagEnd >= 0) {
         if (jsxDepth > 0) jsxDepth--;
@@ -556,6 +578,13 @@ function markdownLinkLabels(source, { plainMarkdown = false } = {}) {
       }
       const openingTagEnd = skipJsxOpeningTag(source, i, source.length, ranges);
       if (openingTagEnd >= 0) {
+        const openingTag = source.slice(i, openingTagEnd);
+        if (/^<script(?:\s[^>]*)?>$/i.test(openingTag)) {
+          inScriptElement = true;
+          i = openingTagEnd;
+          setToken('operator');
+          continue;
+        }
         // `Array.of<string>(...)` resembles a JSX opening tag lexically, but
         // the parenthesized call immediately after `>` proves it is a type
         // argument list. Keep scanning as JavaScript so strings stay isolated.
