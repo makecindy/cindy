@@ -601,13 +601,13 @@ export function BotGroupComposer({
     }
     if (filesWithPath.length > 0) void attachmentState.addFiles(filesWithPath);
     if (handled) { event.preventDefault(); return; }
-    if (sending || voice.isBusy) return;
+    if (sending || voice.isBusy || richText) return;
     const pasted = event.clipboardData.getData('text/plain');
     const start = textareaRef.current?.selectionStart ?? text.length;
     const end = textareaRef.current?.selectionEnd ?? start;
-    const folds = !richText && isLongPasteText(pasted);
+    const folds = isLongPasteText(pasted);
     const next = text.slice(0, start) + pasted + text.slice(end);
-    const measured = richText || folds ? next.length : pasted.replace(/\r\n?/g, '\n').length + next.length - pasted.length;
+    const measured = folds ? next.length : pasted.replace(/\r\n?/g, '\n').length + next.length - pasted.length;
     const overLimit = thread && measured > BOT_GROUP_MESSAGE_MAX_CHARS;
     if (overLimit) toast.warning(t('bots.groupChat.composer.tooLong', { max: BOT_GROUP_MESSAGE_MAX_CHARS }));
     if (folds) {
@@ -800,6 +800,7 @@ export function BotGroupComposer({
             placeholder={placeholder} maxLength={thread ? BOT_GROUP_MESSAGE_MAX_CHARS : undefined}
             onChange={(value, edit) => { mention.onChange(value, edit); groupMask?.participate(); }}
             onKeyDown={handleInputKeyDown} onPaste={handlePaste}
+            onPasteTooLong={() => toast.warning(t('bots.groupChat.composer.tooLong', { max: BOT_GROUP_MESSAGE_MAX_CHARS }))}
             onFocus={mention.textareaProps.onFocus} onBlur={mention.textareaProps.onBlur} onSelect={mention.textareaProps.onSelect}
             ariaProps={{ 'aria-autocomplete': mention.textareaProps['aria-autocomplete'],
               'aria-controls': mention.textareaProps['aria-controls'], 'aria-activedescendant': mention.textareaProps['aria-activedescendant'] }}

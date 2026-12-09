@@ -2,6 +2,11 @@ import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 export type BotGroupInitialPaste = { before: string; text: string; selected: string; after: string };
 
+export type BotGroupMappedEdit = {
+  caret: number;
+  mapRange: (start: number, end: number) => number | undefined;
+};
+
 export type BotGroupTextInput = Pick<
   HTMLTextAreaElement,
   'value' | 'selectionStart' | 'selectionEnd' | 'maxLength' | 'focus' | 'setSelectionRange'

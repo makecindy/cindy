@@ -7,7 +7,7 @@ import Text from '@tiptap/extension-text';
 import HardBreak from '@tiptap/extension-hard-break';
 import History from '@tiptap/extension-history';
 import Placeholder from '@tiptap/extension-placeholder';
-import { Selection, TextSelection } from '@tiptap/pm/state';
+import { Selection, TextSelection, type EditorState } from '@tiptap/pm/state';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { useTranslation } from 'react-i18next';
 import {
@@ -24,7 +24,6 @@ import {
   handleStructuredListBackspace,
 } from '@/components/new-chat/ComposerListNodes';
 import { getComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
-import { normalizeComposerDocumentJSON } from '@/lib/composerListDocument';
 import {
   countPasteLines,
   isLongPasteText,
@@ -33,19 +32,51 @@ import {
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
 import { botGroupDraftDoc } from './botGroupAttachments';
 import { BOT_GROUP_COMPOSER_INPUT } from './botGroupComposerChrome';
-import type { BotGroupInitialPaste, BotGroupTextInput } from './botGroupTextInput';
+import type { BotGroupInitialPaste, BotGroupMappedEdit, BotGroupTextInput } from './botGroupTextInput';
 import {
   botGroupClipboardText,
   botGroupEditorText,
+  botGroupInlineText,
   botGroupListDoc,
   botGroupTextOffset,
   botGroupUnchangedChips,
   locateBotGroupTextPosition,
+  mapBotGroupTextRange,
+  normalizeBotGroupEditorDoc,
 } from './botGroupEditorText';
 
 function positionAt(doc: PMNode, offset: number): number {
   const { pos, insideChip } = locateBotGroupTextPosition(doc, offset);
   return pos + (insideChip?.size ?? 0);
+}
+
+function listPasteTransaction(state: EditorState, text: string) {
+  const { doc, selection, schema } = state;
+  const wholeDocument = selection.from <= Selection.atStart(doc).from && selection.to >= Selection.atEnd(doc).to;
+  const { $from, $to } = selection;
+  const wholeItems = $from.depth >= 3 && $to.depth >= 3 &&
+    $from.node(-1).type === schema.nodes.listItem && $to.node(-1).type === schema.nodes.listItem &&
+    $from.start(-2) === $to.start(-2) &&
+    $from.index(-1) === 0 && $from.parentOffset === 0 &&
+    $to.index(-1) === $to.node(-1).childCount - 1 && $to.parentOffset === $to.parent.content.size;
+  if (!wholeDocument && !wholeItems) return null;
+  const parsed = botGroupListDoc(text);
+  if (!parsed) return null;
+  const content = schema.nodeFromJSON(parsed).content;
+  if (wholeDocument) {
+    const tr = state.tr.replaceWith(0, doc.content.size, content);
+    return tr.setSelection(Selection.atEnd(tr.doc));
+  }
+  const incoming = content.firstChild!;
+  if (content.childCount === 1) {
+    const list = $from.node(-2);
+    if (list.type === incoming.type && list.attrs.marker === incoming.attrs.marker && list.attrs.separator === incoming.attrs.separator) {
+      const start = $from.before(-1);
+      const tr = state.tr.replaceWith(start, $to.after(-1), incoming.content);
+      return tr.setSelection(Selection.near(tr.doc.resolve(start + incoming.content.size), -1));
+    }
+  }
+  return null;
 }
 
 export function BotGroupTextEditor({
@@ -62,6 +93,7 @@ export function BotGroupTextEditor({
   onChange,
   onKeyDown,
   onPaste,
+  onPasteTooLong,
   onFocus,
   onBlur,
   onSelect,
@@ -77,9 +109,10 @@ export function BotGroupTextEditor({
   label: string;
   placeholder: string;
   maxLength?: number;
-  onChange: (text: string, edit: { start: number; end: number; caret: number }) => void;
+  onChange: (text: string, edit: BotGroupMappedEdit) => void;
   onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
   onPaste: (event: React.ClipboardEvent<HTMLDivElement>) => void;
+  onPasteTooLong: () => void;
   onFocus: () => void;
   onBlur: () => void;
   onSelect: () => void;
@@ -87,8 +120,8 @@ export function BotGroupTextEditor({
 }) {
   const { t } = useTranslation();
   const editable = !disabled && !readOnly;
-  const latest = useRef({ onChange, onSelect, maxLength, editable, placeholder });
-  latest.current = { onChange, onSelect, maxLength, editable, placeholder };
+  const latest = useRef({ onChange, onPasteTooLong, onSelect, maxLength, editable, placeholder });
+  latest.current = { onChange, onPasteTooLong, onSelect, maxLength, editable, placeholder };
   const [edit, setEdit] = useState<{ pos: number; text: string } | null>(null);
   const [pasteReady, setPasteReady] = useState(!initialPaste);
   const initialSelection = useRef(initialListSelection);
@@ -100,18 +133,9 @@ export function BotGroupTextEditor({
   const chipDoc = (text: string): JSONContent => ({
     type: 'doc', content: [{ type: 'paragraph', content: [chipNode(text)] }],
   });
-  const plainNodes = (text: string): JSONContent[] =>
-    text
-      .split('\n')
-      .flatMap((line, i) => [
-        ...(i ? [{ type: 'hardBreak' }] : []),
-        ...(line ? [{ type: 'text', text: line }] : []),
-      ]);
   const [content] = useState(() => initialPaste
     ? botGroupDraftDoc(initialPaste.before + initialPaste.selected + initialPaste.after)
-    : foldRestoredValue
-      ? chipDoc(value)
-      : botGroupListDoc(value) ?? botGroupDraftDoc(value));
+    : botGroupListDoc(value) ?? (foldRestoredValue ? chipDoc(value) : botGroupDraftDoc(value)));
   const editor = useEditor({
     immediatelyRender: true,
     editable,
@@ -186,57 +210,31 @@ export function BotGroupTextEditor({
         const text = event.clipboardData?.getData('text/plain');
         if (!text || event.defaultPrevented) return false;
         event.preventDefault();
-        if (
-          latest.current.maxLength >= 0 &&
-          botGroupEditorText(view.state.doc).length -
-            (botGroupTextOffset(view.state.doc, view.state.selection.to) -
-              botGroupTextOffset(view.state.doc, view.state.selection.from)) +
-            text.length >
-            latest.current.maxLength
-        )
-          return true;
-        if (isLongPasteText(text))
-          view.dispatch(
-            view.state.tr.replaceSelectionWith(
-              view.state.schema.nodes.pastedTextChip.create({ text, display: labelFor(text) }),
-            ),
-          );
-        else {
-          const { doc, selection, schema } = view.state;
-          if (selection.from <= Selection.atStart(doc).from && selection.to >= Selection.atEnd(doc).to) {
-            const list = botGroupListDoc(text);
-            if (list) {
-              const tr = view.state.tr.replaceWith(0, doc.content.size, schema.nodeFromJSON(list).content);
-              view.dispatch(tr.setSelection(Selection.atEnd(tr.doc)));
-              return true;
-            }
-          }
-          const nodes: PMNode[] = [];
-          text.split('\n').forEach((line, i) => {
-            if (i) nodes.push(view.state.schema.nodes.hardBreak.create());
-            if (line) nodes.push(view.state.schema.text(line));
-          });
-          const slice = view.state.schema.nodes.paragraph.create(null, nodes).content;
-          view.dispatch(
-            view.state.tr.replaceWith(view.state.selection.from, view.state.selection.to, slice),
-          );
-        }
+        const { state } = view;
+        const listPaste = listPasteTransaction(state, text);
+        const tr = listPaste ?? (isLongPasteText(text)
+          ? state.tr.replaceSelectionWith(state.schema.nodeFromJSON(chipNode(text)))
+          : state.tr.replaceWith(
+            state.selection.from, state.selection.to,
+            state.schema.nodeFromJSON({ type: 'paragraph', content: botGroupInlineText(text) }).content,
+          ));
+        const { maxLength, onPasteTooLong } = latest.current;
+        if (maxLength >= 0 && botGroupEditorText(tr.doc).length > maxLength) onPasteTooLong();
+        else view.dispatch(tr);
         return true;
       },
     },
-    onUpdate: ({ editor: current, transaction }) => {
-      const next = botGroupEditorText(current.state.doc);
+    onUpdate: ({ editor: current, transaction, appendedTransactions }) => {
+      const { doc, selection } = current.state;
+      const next = botGroupEditorText(doc);
       if (latest.current.maxLength >= 0 && next.length > latest.current.maxLength) {
         current.commands.setContent(transaction.before.toJSON(), { emitUpdate: false });
         return;
       }
-      if (next === botGroupEditorText(transaction.before)) return;
-      const start = transaction.before.content.findDiffStart(current.state.doc.content) ?? 1;
-      const end = transaction.before.content.findDiffEnd(current.state.doc.content)?.a ?? start;
+      const transactions = [transaction, ...appendedTransactions];
       latest.current.onChange(next, {
-        start: botGroupTextOffset(transaction.before, start),
-        end: botGroupTextOffset(transaction.before, end),
-        caret: botGroupTextOffset(current.state.doc, current.state.selection.from),
+        mapRange: (start, end) => mapBotGroupTextRange(transactions, doc, start, end),
+        caret: botGroupTextOffset(doc, selection.from),
       });
     },
     onSelectionUpdate: () => latest.current.onSelect(),
@@ -293,7 +291,9 @@ export function BotGroupTextEditor({
     const doc = editor.state.doc;
     const current = botGroupEditorText(doc);
     if (current !== value) {
-      const restored = foldRestoredValue ? chipDoc(value) : !current ? botGroupListDoc(value) : null;
+      const restored = !current || foldRestoredValue
+        ? botGroupListDoc(value) ?? (foldRestoredValue ? chipDoc(value) : null)
+        : null;
       if (restored) {
         editor.commands.setContent(restored, { emitUpdate: false });
         return;
@@ -314,10 +314,10 @@ export function BotGroupTextEditor({
       const keepChipText = (text: string): JSONContent[] =>
         isLongPasteText(text)
           ? [chipNode(text)]
-          : plainNodes(text);
+          : botGroupInlineText(text);
       const replacement = [
         ...keepChipText(from.insideChip?.text.slice(0, from.insideChip.offset) ?? ''),
-        ...plainNodes(value.slice(start, value.length - tail)),
+        ...botGroupInlineText(value.slice(start, value.length - tail)),
         ...keepChipText(to.insideChip?.text.slice(to.insideChip.offset) ?? ''),
       ];
       const fragment = editor.schema.nodeFromJSON({
@@ -332,13 +332,11 @@ export function BotGroupTextEditor({
       const inline: JSONContent[] = [];
       let offset = 0;
       for (const chip of botGroupUnchangedChips(doc, start, end, value.length - current.length)) {
-        inline.push(...plainNodes(value.slice(offset, chip.start)), chip.node.toJSON());
+        inline.push(...botGroupInlineText(value.slice(offset, chip.start)), chip.node.toJSON());
         offset = chip.start + chip.length;
       }
-      inline.push(...plainNodes(value.slice(offset)));
-      editor.commands.setContent(normalizeComposerDocumentJSON({
-        type: 'doc', content: [{ type: 'paragraph', content: inline }],
-      }), { emitUpdate: false });
+      inline.push(...botGroupInlineText(value.slice(offset)));
+      editor.commands.setContent(normalizeBotGroupEditorDoc(inline), { emitUpdate: false });
     }
   });
   return (

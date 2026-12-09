@@ -567,6 +567,11 @@ export default {
         element.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: data }));
         return data.getData('text/plain');
       });
+      const pastePlainText = text => input.evaluate((element, value) => {
+        const data = new DataTransfer();
+        data.setData('text/plain', value);
+        element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+      }, text);
       for (const [marker, nextMarker, tag, style, lines] of [
         ['7. ', '8. ', 'ol', 'decimal', ['第一项', '第二项']],
         ['- ', '- ', 'ul', 'disc', ['无序第一项', '无序第二项']],
@@ -584,17 +589,27 @@ export default {
           await input.press('Shift+ArrowLeft');
           assert.equal(await copyPlainText(), lines[1].slice(-1));
         }
+        await items.last().locator('p').evaluate(element => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        });
+        const itemText = await copyPlainText();
+        assert.equal(itemText, `${nextMarker}${lines[1]}`);
+        await pastePlainText(itemText);
+        assert.deepEqual(await items.allTextContents(), lines);
+        await pastePlainText('\n\n续行');
         await input.press('ControlOrMeta+A');
         const copied = await copyPlainText();
-        const listText = `${marker}${lines[0]}\n${nextMarker}${lines[1]}`;
-        const previousList = tag === 'ul' ? '7. 第一项\n8. 第二项\n' : '';
+        const indent = ' '.repeat(nextMarker.length);
+        const listText = `${marker}${lines[0]}\n${nextMarker}${lines[1]}\n${indent}\n${indent}续行`;
+        const previousList = tag === 'ul' ? '7. 第一项\n8. 第二项\n   \n   续行\n' : '';
         assert.equal(copied, previousList + listText);
-        await input.evaluate((element, text) => {
-          const data = new DataTransfer();
-          data.setData('text/plain', text);
-          element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
-        }, copied);
-        assert.deepEqual(await items.allTextContents(), lines);
+        await pastePlainText(copied);
+        assert.deepEqual(await items.allTextContents(), [lines[0], `${lines[1]}续行`]);
+        assert.equal(await items.last().locator('br').count(), 2);
         if (tag === 'ol') assert.equal(await input.locator('ol').getAttribute('start'), '7');
         await input.press('Shift+Enter');
         await input.press('Shift+Enter');
