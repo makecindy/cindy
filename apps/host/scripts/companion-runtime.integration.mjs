@@ -51,6 +51,7 @@ import { mergeCompanionsInto } from '../../desktop/src/main/companion-cloud/merg
 import { runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { createHostMessageStore } from '../src/message-store.ts';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { hostSchedulerWorkingDirectoryPorts } from '../src/agent/working-directory.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 
 const until = async (check, reason, timeoutMs = 5000) => {
@@ -356,6 +357,8 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
       },
     },
     profileHold: () => input.profileHoldReason(),
+    profileHoldGeneration: () => input.profileHoldGeneration(),
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => input.workingDirectoryRecovery()),
     schedulerQueue: () => input.schedulerQueue(),
     scriptBroker: { async call() { assert.fail('The companion plan only runs a pre-run check'); } },
     async bootstrapSession() { assert.fail('The pre-run check must skip before creating a task'); },

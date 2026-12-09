@@ -29,6 +29,7 @@ import {
   saveDraft as saveComposerDraft,
   subscribeDraft as subscribeComposerDraft,
   subscribeDraftContent,
+  syncDraftAttachments,
   trackPendingDraftAttachment,
   type ComposerDraftDiscardToken,
 } from '@/lib/composerDraftStore';
@@ -130,6 +131,13 @@ function mergeAttachmentsById(
 ): AttachedFile[] {
   const knownIds = new Set(existing.map((file) => file.id));
   return [...existing, ...incoming.filter((file) => !knownIds.has(file.id))];
+}
+
+function haveSameAttachmentRefs(
+  left: readonly AttachedFile[],
+  right: readonly AttachedFile[],
+): boolean {
+  return left.length === right.length && left.every((file, index) => file === right[index]);
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -367,6 +375,8 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     return () => {
       if (!isAttachmentDraftScopeActive(draftScope)) return;
       const existing = getComposerDraft(storageKey);
+      if (!existing && attachmentsRef.current.length === 0) return;
+      if (existing && haveSameAttachmentRefs(existing.attachments, attachmentsRef.current)) return;
       saveComposerDraft(
         storageKey,
         {
@@ -392,18 +402,22 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
       if (!isDataOwnerGenerationCurrent(dataOwner)) return;
       const draft = getComposerDraft(storageKey);
       const next = draft?.attachments ?? [];
-      const unchanged = next.length === observed.length
-        && next.every((file, index) => file === observed[index]);
+      const unchanged = haveSameAttachmentRefs(next, observed);
       observed = next;
       if (!external && unchanged) return;
-      if (next === attachmentsRef.current) return;
+      if (next === attachmentsRef.current || haveSameAttachmentRefs(next, attachmentsRef.current)) {
+        return;
+      }
       attachmentsRef.current = next;
       setAttachments(next);
     };
     const unsubscribeExternal = subscribeComposerDraft(storageKey, () => refresh(true));
     const unsubscribeContent = subscribeDraftContent(storageKey, () => refresh(false));
+    if (observed.length > 0 && isAttachmentDraftScopeActive({ storageKey, dataOwner, discardToken })) {
+      syncDraftAttachments(storageKey);
+    }
     return () => { unsubscribeExternal(); unsubscribeContent(); };
-  }, [dataOwner, storageKey]);
+  }, [dataOwner, discardToken, storageKey]);
 
   const lastSyncedDraftScopeRef = useRef<AttachmentDraftScope | undefined>(undefined);
   useEffect(() => {
@@ -417,6 +431,7 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     if (attachments !== attachmentsRef.current) return;
     const existing = getComposerDraft(storageKey);
     if (!existing && attachments.length === 0) return;
+    if (existing && haveSameAttachmentRefs(existing.attachments, attachments)) return;
     saveComposerDraft(
       storageKey,
       {

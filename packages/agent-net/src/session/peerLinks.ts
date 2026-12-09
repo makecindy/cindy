@@ -26,6 +26,8 @@ export type PeerLinkDeviceLinkTransportMethod = typeof PEER_LINK_DEVICE_LINK_TRA
 
 export type PeerLinks = Pick<DeviceLinkClient,
   PeerLinkRoutedMethod | PeerLinkMergedMethod | PeerLinkConnectionMethod | PeerLinkDeviceLinkTransportMethod> & {
+  hasBackgroundTransferPressure?(dst: string): boolean;
+  hasPendingInvokeResult?(dst: string, requestId: string): boolean;
   connectionFor(peer: string): PeerLinks;
   crossAccountConnection(): PeerLinks;
   getPeerLinkCounters?(peer: string): {
