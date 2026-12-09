@@ -88,6 +88,7 @@ interface PendingRemoteClearEntry {
   baseRevision?: number;
   clearedAt: number;
   latestRecord?: ComposerDraftRecord;
+  request?: Promise<boolean>;
 }
 
 interface DirtyRemoteTextEntry {
@@ -624,6 +625,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (pending.ownerId !== ownerId || !isOwnerGenerationCurrent(ownerId, generation)) {
       return false;
     }
+    pending.request ??= sendPendingRemoteClear(key, pending, ownerId, generation).finally(() => {
+      pending.request = undefined;
+    });
+    return pending.request;
+  }
+
+  async function sendPendingRemoteClear(
+    key: string,
+    pending: PendingRemoteClearEntry,
+    ownerId: string,
+    generation: number,
+  ): Promise<boolean> {
     if (unsupportedRemoteDevices.has(pending.deviceId)) {
       pendingRemoteClearsByKey.delete(key);
       persistRemoteSnapshot(key, pending.localKey, pending.deviceId, pending.sessionKey);
@@ -643,8 +656,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         },
       );
       if (!isOwnerGenerationCurrent(ownerId, generation)) return false;
-      if (pendingRemoteClearsByKey.get(key) !== pending) return true;
       if (!res) {
+        if (pendingRemoteClearsByKey.get(key) !== pending) return true;
         if (unsupportedRemoteDevices.has(pending.deviceId)) {
           pendingRemoteClearsByKey.delete(key);
           persistRemoteSnapshot(key, pending.localKey, pending.deviceId, pending.sessionKey);

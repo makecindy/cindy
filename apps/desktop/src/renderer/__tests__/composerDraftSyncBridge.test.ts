@@ -892,6 +892,7 @@ describe('composerDraftSyncBridge', () => {
       },
     });
 
+    expect(clearResolvers).toHaveLength(1);
     expect(composerDocumentToPlainText(activeText.get(key) ?? null)).toBe('next message after clear');
 
     for (const resolve of clearResolvers) {
@@ -899,6 +900,9 @@ describe('composerDraftSyncBridge', () => {
     }
     await clearPromise;
     await pushTextPromise;
+    expect(remoteInvoke).toHaveBeenCalledWith('mac-mini', COMPOSER_DRAFT_MUTATE_CHANNEL, [
+      expect.objectContaining({ op: 'setText', baseRevision: 2, text: 'next message after clear' }),
+    ]);
 
     remotePushCb?.({
       deviceId: 'mac-mini',
