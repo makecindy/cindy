@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, useSyncExternalStore } 
 import type { LucideIcon } from 'lucide-react';
 import { useSelectedSourceIconScheme } from '@/hooks/useSelectedSourceIconScheme';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { getNativeWindowHidden } from '@/lib/hiddenAnimationGate';
 
 export const PluginNavIconVisibilityContext = createContext(true);
 
@@ -16,14 +17,16 @@ interface Props {
 }
 
 function windowForeground() {
-  return document.visibilityState !== 'hidden' && document.hasFocus();
+  return document.hasFocus() && !(getNativeWindowHidden() ?? (document.visibilityState === 'hidden'));
 }
 
 function subscribeForeground(notify: () => void) {
   window.addEventListener('focus', notify);
   window.addEventListener('blur', notify);
   document.addEventListener('visibilitychange', notify);
+  const offHidden = window.electronAPI?.onWindowHiddenChange?.(notify);
   return () => {
+    offHidden?.();
     window.removeEventListener('focus', notify);
     window.removeEventListener('blur', notify);
     document.removeEventListener('visibilitychange', notify);
