@@ -454,7 +454,7 @@ describe('Chat Server result delivery and refresh', () => {
     const sourceId = '30000000-0000-4000-8000-000000000022';
     const sourceRoute = `/conversations/${roomId}/messages/${sourceId}`;
     fixture.handle.mockImplementation(route => {
-      if (route.startsWith('/conversations?')) return { body: [room(roomId)] };
+      if (route.startsWith('/conversations?')) return { body: [{ ...room(roomId), head: '1' }] };
       if (route.endsWith('/executions')) return { body: [{ ...execution, source_message_id: sourceId, requester_id: selfId, status: 'failed',
         updated_at: '2026-10-03T00:02:00Z', failure_code: 'RUNTIME_TIMEOUT' }] };
       if (route.endsWith('/snapshot')) return { body: { ...response(route).body, reads: [{ thread_key: 'main', read_seq: '1' }] } };
@@ -462,8 +462,9 @@ describe('Chat Server result delivery and refresh', () => {
       return response(route);
     });
 
-    const listed = await service.listGroups();
+    expect(await service.listGroups()).toMatchObject({ ok: true, groups: [{ teammateActivity: { phase: 'error' } }] });
     const opened = await service.getGroup(roomId);
+    const listed = await service.listGroups();
     const expected = { id: roomId, serverUnread: { count: 0 }, teammateActivity: { phase: 'idle' }, failureAlerts: [] };
     expect.soft(listed).toMatchObject({ ok: true, groups: [expected] });
     expect.soft(opened).toMatchObject({ ok: true, group: expected });
@@ -506,10 +507,10 @@ describe('Chat Server result delivery and refresh', () => {
       return response(route);
     });
 
+    const first = await service.getGroup(roomId);
     const list = await service.listGroups();
     expect(list).toMatchObject({ ok: true, groups: [{ teammateActivity: { phase: 'error' },
       failureAlerts: [{ sourceMessageId: offWindowMsgId, threadRootId: rootMsgId }] }] });
-    const first = await service.getGroup(roomId);
     const second = await service.getGroup(roomId);
     expect(offWindowFetches).toBe(1);
     expect(missingFetches).toBe(1);
@@ -546,6 +547,8 @@ describe('Chat Server result delivery and refresh', () => {
     let sourceMode: 'busy' | 'ok' | 'deleted' = 'busy';
     let sourceFetches = 0;
     fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: Array.from({ length: 9 }, (_, i) =>
+        room(`10000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`)) };
       if (route.endsWith('/executions')) return { body: [failRow] };
       if (route.endsWith(`/messages/${offWindowMsgId}`)) {
         sourceFetches += 1;
@@ -564,6 +567,9 @@ describe('Chat Server result delivery and refresh', () => {
       return response(route);
     });
 
+    const coldList = await service.listGroups();
+    expect(coldList.ok && coldList.groups).toHaveLength(9);
+    expect(sourceFetches).toBe(0);
     const first = await service.getGroup(roomId);
     expect(first.ok && first.group.failureAlerts).toEqual([]);
     expect(first.ok && first.group.metadataRetryAt).toBeGreaterThan(Date.now());
@@ -591,6 +597,33 @@ describe('Chat Server result delivery and refresh', () => {
     const afterReset = await service.getGroup(roomId);
     expect(sourceFetches).toBeGreaterThan(fetchesBeforeReset);
     expect(afterReset.ok && afterReset.group.failureAlerts).toEqual([]);
+  });
+
+  it('discards a late missing-source response after a room reset', async () => {
+    const sourceId = '30000000-0000-4000-8000-000000000041';
+    const started = Promise.withResolvers<void>();
+    const delayed = Promise.withResolvers<{ status: number; body: { error: { code: string } } }>();
+    let sourceReads = 0;
+    fixture.handle.mockImplementation(route => {
+      if (route.endsWith('/executions')) return { body: [{ ...execution, source_message_id: sourceId, requester_id: selfId,
+        status: 'failed', failure_code: 'RUNTIME_TIMEOUT', updated_at: '2026-10-03T00:02:00Z' }] };
+      if (route.endsWith(`/messages/${sourceId}`)) {
+        if (++sourceReads === 1) { started.resolve(); return delayed.promise; }
+        return { body: { id: sourceId, seq: '1', authorId: selfId, author: { kind: 'human' }, threadRootId: null,
+          createdAt: '2026-10-03T00:01:00Z', content: [{ type: 'text', text: 'Recovered source' }] } };
+      }
+      return response(route);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    const request = service.getGroup(roomId);
+    await started.promise;
+    fixture.sockets.at(-1)!.emit('message', JSON.stringify({ type: 'scope_error', scope: `conversation:${roomId}`,
+      error: { code: 'RESET_REQUIRED' } }));
+    delayed.resolve({ status: 404, body: { error: { code: 'NOT_FOUND' } } });
+    const expected = { ok: true, group: { teammateActivity: { phase: 'error' }, failureAlerts: [{ sourceMessageId: sourceId }] } };
+    expect(await request).toMatchObject(expected);
+    expect(await service.getGroup(roomId)).toMatchObject(expected);
+    expect(sourceReads).toBe(2);
   });
 
   it.each([false, true])('ignores peer-only failures and clears exact acknowledgements (legacy timestamp: %s)', async legacyTimestamp => {

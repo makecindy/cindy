@@ -1521,6 +1521,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         } else if (event.type === 'scope_error' && event.scope.startsWith('conversation:')) {
           const roomId = event.scope.slice(13);
           if (event.error?.code === 'RESET_REQUIRED' && resetRetries.has(roomId)) return;
+          invalidate(roomId);
           displayHistory.forget(roomId);
           clearRoomFailureSources(roomId);
           await history()?.clear(roomId);
@@ -2552,6 +2553,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }).slice(0, 20);
     const missingFailureSources = new Set<string>();
     const deferredFailureSources = new Set<string>();
+    let sourceLookupInvalidated = false;
     let failureSourceRetryAt = 0;
     const recordFailureSourceRetryAt = (retryAt: number) => {
       if (retryAt > 0 && (!failureSourceRetryAt || retryAt < failureSourceRetryAt)) failureSourceRetryAt = retryAt;
@@ -2581,13 +2583,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           sourceMessages.set(sourceId, cached.message);
           continue;
         }
-        if (missingSources.length < 10) missingSources.push(sourceId);
+        if (!summaryOnly && missingSources.length < 10) missingSources.push(sourceId);
       }
       await settleBounded(missingSources, 4, async sourceId => {
         const cacheKey = `${roomId}\0${sourceId}`;
         const localHistory = history();
         if (localHistory) {
           const fromHistory = await localHistory.message<Message>(roomId, sourceId).catch(() => undefined);
+          if (!detailIsCurrent()) { sourceLookupInvalidated = true; return; }
           if (fromHistory) {
             cacheFailureSource(cacheKey, { message: fromHistory, historyGeneration: cacheGeneration });
             sourceMessages.set(sourceId, fromHistory);
@@ -2595,11 +2598,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           }
         }
         try {
-          const fetched = await request<Message>(`/conversations/${id.parse(roomId)}/messages/${id.parse(sourceId)}`);
+          const fetched = await api<Message>(`/conversations/${id.parse(roomId)}/messages/${id.parse(sourceId)}`);
+          if (!detailIsCurrent()) { sourceLookupInvalidated = true; return; }
           if (fetched?.id !== sourceId || !Array.isArray(fetched.content)) throw new Error('INVALID_CHAT_RESPONSE');
           cacheFailureSource(cacheKey, { message: fetched, historyGeneration: cacheGeneration });
           sourceMessages.set(sourceId, fetched);
         } catch (error) {
+          if (!detailIsCurrent()) { sourceLookupInvalidated = true; return; }
           if (error instanceof ChatResponseError && [403, 404, 410].includes(error.status)) {
             cacheFailureSource(cacheKey, { message: undefined, missing: true });
             missingFailureSources.add(sourceId);
@@ -2612,9 +2617,14 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           sourceMessages.set(sourceId, undefined);
         }
       });
+      if (sourceLookupInvalidated) {
+        if (attempt >= 2 || !current()) throw new Error('CHAT_HISTORY_CHANGED');
+        return detail(roomId, options, summaryOnly, attempt + 1, readFailureAcknowledgements);
+      }
+      if (missingSources.length && detailIsCurrent()) changed(roomId, true, false);
     }
     const resolvedFailureSources = [...sourceMessages.values()].filter((m): m is Message => !!m);
-    const failureSourceIds = executions.flatMap(row => row.status === 'failed' && !row.plan_id && row.source_message_id && relevantFailure(row)
+    const failureSourceIds = summaryOnly ? [] : executions.flatMap(row => row.status === 'failed' && !row.plan_id && row.source_message_id && relevantFailure(row)
       && !missingFailureSources.has(row.source_message_id) && !deferredFailureSources.has(row.source_message_id)
       ? [row.source_message_id] : []);
     const failureSources = threads.sources(roomId, failureSourceIds, [...s.messages, ...mainChat, ...page, ...resolvedFailureSources]);
