@@ -7,6 +7,8 @@ import { remoteProjectAliases } from '@/features/device-link/remoteProjectAliase
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { ConversationSearchProvider, useConversationSearchContext } from '../conversationSearchContext';
+import { useConversationSearchLockRelease } from '../ConversationSearchBox';
+import type { ProjectNode as ProjectNodeData } from '../../lib/projectGrouping';
 
 const fixture = vi.hoisted(() => ({
   catalogKey: 'device:cloud:/repo/empty',
@@ -101,6 +103,29 @@ it.each(['remove', 'hide'])('clears a lock when the only catalog-backed project 
   act(() => remoteProjectsStore.setRecentWorkdirs('cloud', next));
   expect(view.result.current.allKnownProjects).toEqual([]);
   expect(fixture.search.clearLock).toHaveBeenCalledTimes(1);
+});
+
+it('releases a removed catalog-backed lock from a fresh search surface', () => {
+  remoteProjectsStore.setRecentWorkdirs('cloud', [row('/repo/empty')]);
+  const inline = renderHook(() => useConversationSearchLockRelease());
+  const rail = renderHook(() => useConversationSearchLockRelease());
+  const visibleProjects = [
+    { projectKey: fixture.catalogKey, isPersistentRemote: true },
+  ] as unknown as ProjectNodeData[];
+
+  expect(inline.result.current({
+    lockedProjectKey: fixture.catalogKey,
+    visibleProjects,
+    machineSelection: ['cloud'],
+  })).toBe(false);
+
+  act(() => remoteProjectsStore.setRecentWorkdirs('cloud', []));
+
+  expect(rail.result.current({
+    lockedProjectKey: fixture.catalogKey,
+    visibleProjects: [],
+    machineSelection: ['cloud'],
+  })).toBe(true);
 });
 
 it.each(['lock', 'selection'] as const)('retains the Windows UNC search %s after the first task changes its representative spelling', mode => {

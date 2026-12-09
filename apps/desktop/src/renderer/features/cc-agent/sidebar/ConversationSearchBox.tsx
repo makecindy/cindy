@@ -6,9 +6,11 @@ import { PluginSessionIcon } from './PluginSessionIcon';
 import { TaskTagDots } from '@/features/task-tags/TaskTags';
 import { parseConversationSearchQuery, setConversationSearchAll } from '@cindy/maker-shared/conversation-search';
 import {
+  getCatalogBackedLockKey,
   getSearchDraft,
   getSearchMatchAll,
   getSearchProjectScope,
+  setCatalogBackedLockKey,
   setSearchDraft,
   setSearchMatchAll,
   setSearchProjectScope,
@@ -153,7 +155,6 @@ type Option<T extends string> = {
 
 export function useConversationSearchLockRelease() {
   const catalogs = useRemoteRecentWorkdirs();
-  const previouslyCatalogBacked = useRef<string | null>(null);
   const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI.platform);
   return useCallback((args: {
     lockedProjectKey: string;
@@ -164,8 +165,8 @@ export function useConversationSearchLockRelease() {
     const match = args.visibleProjects.find(
       project => projectKeyComparisonKey(project.projectKey, projectKeyScope) === lockKey,
     );
-    const tracked = lockKey !== null && previouslyCatalogBacked.current === lockKey;
-    previouslyCatalogBacked.current = (tracked || match?.isPersistentRemote) ? lockKey : null;
+    const tracked = lockKey !== null && getCatalogBackedLockKey() === lockKey;
+    setCatalogBackedLockKey((tracked || match?.isPersistentRemote) ? lockKey : null);
     return shouldReleaseConversationSearchLock({
       ...args, localPlatform: projectKeyScope, authoritativeRemoteCatalogs: tracked ? catalogs : undefined,
     });
