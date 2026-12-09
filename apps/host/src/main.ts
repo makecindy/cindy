@@ -403,6 +403,7 @@ import { createInteractionBroker } from './agent/interactions.mjs';
 import { messageToCamel, sessionToCamel } from '../../desktop/src/main/localDb/mapper.ts';
 import { readHostSessionList, readHostSession } from './session-reads.js';
 import { createHostMessageStore, createHostMessageRecovery } from './message-store.js';
+import { hostReviewPdf } from './assembly/review/pdf.js';
 import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
@@ -5506,7 +5507,7 @@ const stop = () => {
         remoteDaemonBridge.dispose();
         remoteDaemonBridge = null;
       }
-      const settled = await Promise.allSettled([startup, authRefreshFlight, requestsDrained]);
+      const settled = await Promise.allSettled([startup, authRefreshFlight, requestsDrained, hostReviewPdf.dispose()]);
       errors.push(...settled.filter(result => result.status === 'rejected').map(result => result.reason));
       try { reapCodexToolTreesSync(); }
       catch (error) { console.error('cindy-host codex tool tree reap failed:', error instanceof Error ? error.message : String(error)); }

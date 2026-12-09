@@ -26,7 +26,9 @@ export function createReadOnlyReviewBackend(
 
   function guarded<T extends GitRunOptions>(args: readonly string[], opts: T): T {
     admission.assertCurrent();
-    assertReadOnlyRemoteGitArgs(args, opts);
+    const readsHeadEntries = args[0] === 'ls-tree' && args[1] === '-z' && args[2] === 'HEAD' &&
+      args[3] === '--' && args.length > 4 && args.slice(4).every(arg => arg.startsWith(':(top,literal)'));
+    if (!readsHeadEntries || opts.extraEnv) assertReadOnlyRemoteGitArgs(args, opts);
     const remainingMs = Math.floor(deadlineAtMs - performance.now());
     if (remainingMs <= 0) throwIpcError('INTERNAL', 'Git review read exceeded its time budget');
     return {

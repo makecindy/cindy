@@ -1,4 +1,4 @@
-import './pdfNodeDomPolyfills.js';
+import './pdfNodeDomPolyfills.ts';
 
 import 'pdfjs-dist/legacy/build/pdf.worker.mjs';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';

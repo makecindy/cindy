@@ -56,3 +56,23 @@ export type ReviewPdfUtilityResponse =
       result: ReviewPdfTextProcessResult | ReviewPdfInspectProcessResult;
     }
   | { kind: 'result'; id: string; ok: false; error: string };
+
+export function isReviewPdfTextProcessResult(
+  value: unknown,
+  maxChars: number,
+  maxPages: number,
+): value is ReviewPdfTextProcessResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    Array.isArray(record.sections) &&
+    record.sections.every((section) => typeof section === 'string') &&
+    record.sections.join('\n\n').length <= maxChars &&
+    Number.isSafeInteger(record.pagesInspected) &&
+    Number(record.pagesInspected) >= 0 &&
+    Number(record.pagesInspected) <= maxPages &&
+    Number.isSafeInteger(record.numPages) &&
+    Number(record.numPages) >= Number(record.pagesInspected) &&
+    typeof record.clipped === 'boolean'
+  );
+}
