@@ -182,6 +182,7 @@ export interface BotGroupChatServiceDeps {
   onChatMessageNotification?: (payload: import('./chatMessageNotifications.js').ChatMessageNotification, current: () => boolean) => void;
   onChatGroupAttention?: (groupId: string, input: import('../agent-island/groupChat.js').AgentIslandGroupChatInput | null, current: () => boolean) => void;
   onAccountPreferenceChanged?: (key: string) => void;
+  onAccountChangesResumed?: (missed: boolean) => void;
   readGroupFailureAcknowledgements?: () => Readonly<Record<string, number>>;
   onGroupFailureAcknowledged?: (listener: (groupIds: readonly string[]) => void) => () => void;
   companionCloud?: import('../companion-cloud/runtime.js').CompanionCloudHost;
@@ -2142,6 +2143,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
 }
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
+  captureTaskReturn?(taskId: string, openerTaskId: string, botId: string): import('./botAuthorizationService.js').BotAuthorizationInputGuard | null;
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
   agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };

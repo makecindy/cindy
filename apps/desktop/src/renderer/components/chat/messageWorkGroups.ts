@@ -18,7 +18,7 @@ import type { GeneratedFileRef } from '@/lib/generatedFiles';
 import type { TurnChangeSetSummary } from '../../../shared/turnChangeSet';
 import type { TodoItem } from './TodoListCard';
 import type { ToolMediaItem } from './AgentActionRow';
-import type { BotStartedTask } from './BotStartedTasks';
+import type { BotStartedTask, ReplyAccessPrompt } from './BotStartedTasks';
 
 export type MessageRenderItem = {
   type: 'message';
@@ -101,6 +101,7 @@ export type RenderItem =
       type: 'bot_started_tasks';
       key: string;
       tasks: BotStartedTask[];
+      replyAccess?: readonly ReplyAccessPrompt[];
     }
   | {
       type: 'tool_media';
@@ -117,6 +118,10 @@ export type RenderItem =
       settled: boolean;
       resultTsMs?: number;
       media?: ToolMediaItem[];
+      html?: string;
+      placement?: string;
+      dataGhostPlacement?: string;
+      ghostCardPlacement?: string;
     }
   | WorkGroupRenderItem;
 
@@ -183,7 +188,7 @@ function isDeliveryProseItem(it: RenderItem): boolean {
   );
 }
 
-function isAssistantAnswerCandidate(it: RenderItem): it is MessageRenderItem {
+export function isAssistantAnswerCandidate(it: RenderItem): it is MessageRenderItem {
   return (
     it.type === 'message' &&
     it.message.role === 'assistant' &&

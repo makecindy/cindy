@@ -759,7 +759,9 @@
     "certificateError": "A verificação do certificado falhou. Verifica se o nome do anfitrião do URL base corresponde ao certificado, bem como a cadeia de certificados e a configuração de confiança da CA da tua organização.",
     "networkUnreachable": "Erro de rede: o serviço está temporariamente inacessível.",
     "networkUnreachableRetry": "Erro de rede: o serviço está temporariamente inacessível. Toca em «Tentar novamente».",
+    "upstreamServerError": "O serviço do fornecedor de modelos devolveu um erro (server_error). Esta resposta não foi concluída.",
     "upstreamStatusError": "O serviço do fornecedor de modelos devolveu um erro (HTTP {{status}}). Esta resposta não foi concluída.",
+    "upstreamServerErrorWithProvider": "O serviço de {{provider}} devolveu um erro (server_error). Esta resposta não foi concluída.",
     "upstreamStatusErrorWithProvider": "O serviço de {{provider}} devolveu um erro (HTTP {{status}}). Esta resposta não foi concluída.",
     "modelAccessDenied": "A tua conta atual do fornecedor de modelos não tem acesso a este modelo. Muda de modelo ou confirma as permissões.",
     "modelAccessDeniedWithProvider": "A tua conta {{provider}} não tem acesso a este modelo. Muda de modelo ou confirma as permissões de acesso.",
@@ -1040,6 +1042,8 @@
     "restore": "Repor predefinições"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Mudar para {{label}} e continuar",
+    "pluginSwitchUnavailable": "Este computador já não está disponível. Tenta novamente.",
     "title": "Continuar em {{label}}?",
     "body": "Para usar a quota de todas as contas de forma equilibrada, envie esta mensagem a partir de {{label}} ({{quota}}). O contexto desta conversa será levado para o outro computador. As mensagens mais antigas poderão ser condensadas e o histórico completo continuará disponível.",
     "quota": "{{left}}% restante",

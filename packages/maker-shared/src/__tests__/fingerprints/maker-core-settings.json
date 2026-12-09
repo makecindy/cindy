@@ -1,0 +1,11 @@
+{
+  "maker:git-safety:get": "2448cdd9b94fe15e",
+  "maker:git-safety:reset": "f5e26a3943a014d5",
+  "maker:git-safety:set": "693f1a219c7ba11b",
+  "maker:session-runtime-fallback:get": "5d6d963faf33b1aa",
+  "maker:session-runtime-fallback:reset": "fb53e85fe7df2f3b",
+  "maker:session-runtime-fallback:set": "d3b1fccf233795fa",
+  "maker:silent-encrypted-retry:get": "5f92ec46a6a2d3e5",
+  "maker:silent-encrypted-retry:reset": "a12ca518bd949bb6",
+  "maker:silent-encrypted-retry:set": "c42a726aaca7a6cb"
+}

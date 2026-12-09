@@ -754,7 +754,9 @@
     "certificateError": "证书验证失败，请检查基础 URL 的主机名是否与证书匹配，以及证书链和企业 CA 信任配置",
     "networkUnreachable": "网络异常，服务暂时不可达。",
     "networkUnreachableRetry": "网络异常，服务暂时不可达，可点按「重试」。",
+    "upstreamServerError": "模型供应商服务返回异常（server_error），本次回复未完成。",
     "upstreamStatusError": "模型供应商服务返回异常（HTTP {{status}}），本次回复未完成。",
+    "upstreamServerErrorWithProvider": "{{provider}} 服务返回异常（server_error），本次回复未完成。",
     "upstreamStatusErrorWithProvider": "{{provider}} 服务返回异常（HTTP {{status}}），本次回复未完成。",
     "modelAccessDenied": "当前模型供应商账号无权访问此模型。请切换模型，或向供应商确认模型访问权限",
     "modelAccessDeniedWithProvider": "当前 {{provider}} 账号无权访问此模型。请切换模型，或确认模型访问权限",
@@ -1031,6 +1033,8 @@
     "restore": "恢复默认"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "切到组里的 {{label}} 继续",
+    "pluginSwitchUnavailable": "这台电脑暂不可用，请重试。",
     "title": "换到 {{label}} 继续？",
     "body": "为了均匀用完各账号的配额，建议这条消息换到 {{label}} 发送（{{quota}}）。换过去时会带上这段对话的上下文，较早的内容可能会压缩，原记录仍保留。",
     "quota": "还剩 {{left}}%",

@@ -10,6 +10,7 @@ import { providerRoutingForModel } from '../maker-host/provider-route.js';
 import { createLogger } from '../logger.js';
 import {
   hasRestoredCodexQuota,
+  isStartupInterruptedAutoResumeEnabled,
   probeWaitingHostConnectivity,
   readLocalSubscriptionTaskUsageLimit,
   acquirePendingAgentSwitchForDirectSend,
@@ -76,6 +77,13 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
     isSessionInTurn,
     ensureInputReady: ensureGoalInputReady,
     isInputBlocked: isGoalInputBlocked,
+    shouldAutoResumeDormantGoal: async (sessionId) => {
+      if (!isStartupInterruptedAutoResumeEnabled()) return false;
+      if (isSessionSharedTaskActive(sessionId)) return false;
+      const row = await getSessionRowSnapshot(sessionId);
+      if (!row || row.status !== 'active' || row.hiddenAt != null || !row.workingDir) return false;
+      return await ensureGoalInputReady(sessionId) && !isSessionSharedTaskActive(sessionId);
+    },
     stopActiveGoalTurn: stopActiveGoalTurnForClear,
     beforeDispatchUserTurn: deps.beforeDispatchUserTurn,
     onUndispatchedUserTurn: deps.onUndispatchedUserTurn,

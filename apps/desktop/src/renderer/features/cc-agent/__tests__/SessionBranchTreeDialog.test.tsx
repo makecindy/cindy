@@ -14,7 +14,11 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }));
 vi.mock('@/lib/makerTransport', () => ({ makerApiFor: () => mocks }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: mocks }));
-vi.mock('@/lib/composerDraftStore', () => ({ saveDraft: mocks.saveDraft, plainTextToTiptapDoc: (text: string) => text }));
+vi.mock('@/lib/composerDraftStore', () => ({
+  saveDraft: mocks.saveDraft,
+  plainTextToTiptapDoc: (text: string) => text,
+  clearComposerVoiceDictation: vi.fn(),
+}));
 vi.mock('@/lib/orcaSessionIdentity', () => ({ resolveSessionRoute: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), warning: vi.fn() } }));
 

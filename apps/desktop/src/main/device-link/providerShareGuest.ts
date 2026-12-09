@@ -38,10 +38,15 @@ import {
   stopProviderShareCrossRegion,
 } from './providerShareCrossRegion.js';
 import { captureProviderShareGuestPrefsRemoval, isProviderShareCredentialConsentSkipped, pruneProviderShareGuestPrefs } from './providerShareGuestPrefs.js';
+import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
 import { invalidateProviderMetadataContinuity } from './providerMetadataContinuity.js';
 import { resetStandbyCatalogBackoff } from './providerShareAvailabilityBackoff.js';
 import { hasAgentNetProviderGuestRoute } from './agentNetSharing.js';
-import { createProviderShareGuestCore, type ProviderShareGuestPendingRequest } from './providerShareGuestCore.js';
+import {
+  createProviderShareGuestCore,
+  parseProviderShareAgentDeviceId,
+  type ProviderShareGuestPendingRequest,
+} from './providerShareGuestCore.js';
 
 export {
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
@@ -112,8 +117,10 @@ export const {
   onReceivedShareCatalogChanged,
   onProviderSharePeerRestart,
   getConfirmedReceivedShareIds,
+  assertReceivedShareNotRemoved,
   isReceivedShareExplicitlyLeft,
   findReceivedShare,
+  receivedShareCredentialTrustInfo,
   skipsReceivedShareCredentialConsent,
   findReceivedShareForExecution,
   resolveRemoteAgentTarget,
@@ -128,6 +135,18 @@ export const {
   providerShareDirectoryRegion,
   getReceivedSharesSnapshot,
 } = guest;
+
+export async function trustReceivedShareCredentialConsent(agentDeviceId: string): Promise<void> {
+  const rt = guest.requireSession();
+  const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
+  if (shareId === null) throwIpcError('NOT_FOUND', 'This shared provider is no longer available');
+  const share = receivedShareCredentialTrustInfo(agentDeviceId) ? findReceivedShare(shareId) : null;
+  if (!share || !rt.current()) throwIpcError('NOT_FOUND', 'This shared provider is no longer available');
+  await setProviderShareCredentialConsentFromIpc(shareId, providerShareDirectoryRegion(share), true);
+  if (!rt.current() || !skipsReceivedShareCredentialConsent(agentDeviceId)) {
+    throwIpcError('INTERNAL', 'Failed to save provider share credential consent');
+  }
+}
 
 export async function resolveProviderShareLink(input: string | ProviderShareInvitationIntent): Promise<ResolvedLink> {
   const v2 = typeof input === 'string' ? resolveAgentNetProviderShareLink(input) : null;

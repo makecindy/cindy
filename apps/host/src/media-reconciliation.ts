@@ -6,6 +6,7 @@ import { mediaRefs } from '../../desktop/src/main/localDb/schema.js';
 import type { LedgerDb } from '../../desktop/src/main/cindy-media/ledger.js';
 import { reconcileBlobs, summarizeReconciliation } from '../../desktop/src/main/cindy-media/storageReadCore.js';
 import { hostBlobStore } from './media-store.js';
+import { getHostProtectedDraftMediaUrlsSync } from './agent/composer-drafts.js';
 import { ownerDatabasePath } from './profile-path.mjs';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from './runtime-lock.js';
 
@@ -117,6 +118,12 @@ export async function reconcileHostMedia(profileDir: string, ownerId: string, db
   const hashOf = (file: { absPath: string }) => path.basename(file.absPath).slice(0, 64);
   const candidates = new Set(report.orphanFiles.map(hashOf));
   const referenced = candidates.size ? knownMediaReferences(profileDir, ownerId, db, candidates) : new Set<string>();
+  if (referenced) {
+    for (const url of getHostProtectedDraftMediaUrlsSync()) {
+      const parsed = hostBlobStore.parseBlobUrl(url);
+      if (parsed?.hash) referenced.add(parsed.hash);
+    }
+  }
   const orphanFiles = referenced
     ? report.orphanFiles.filter(file => !file.hardlinked && !referenced.has(hashOf(file)))
     : [];

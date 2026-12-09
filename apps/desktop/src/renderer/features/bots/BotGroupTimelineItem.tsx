@@ -5,7 +5,7 @@ import { canMentionBotGroupMember, groupShareSpeaker } from '@cindy/maker-shared
 import { InlineReferenceChip } from '@/components/chat/InlineReferenceChip';
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
 import { countPasteLines, isLongPasteText } from '@/components/new-chat/longPasteText';
-import type { BotGroupAuthorKind } from '@cindy/maker-shared/botGroupChat';
+import type { BotGroupAuthorKind, BotGroupExecutionFailureView } from '@cindy/maker-shared/botGroupChat';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import {
   memo,
@@ -73,7 +73,7 @@ import {
 } from './BotGroupPlan';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { BotGroupQuoteBlock } from './BotGroupQuote';
-import { BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
+import { BotGroupInlineFailureNote, BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
 import { BotGroupLiveTaskCard, BotGroupTaskCard } from './BotGroupTaskCard';
 import type { BotGroupTimelineMessage } from './BotGroupTimelineModel';
 import { type ChatReactionReads, useChatReactions } from './useChatReactions';
@@ -277,7 +277,7 @@ export function BotGroupNameTag({ children, title }: { children: ReactNode; titl
 export function BotGroupDateDivider({ timestamp, locale, timelineDay }: { timestamp: number; locale: string; timelineDay: number }) {
   return (
     <div data-testid="bot-group-date-divider" className="mt-6 flex select-none justify-center first:mt-0">
-      <span className="text-11 leading-4 text-[var(--text-tertiary)]">
+      <span className="text-12 leading-[1.667] text-[var(--text-tertiary)]">
         {formatBotTimelineDate(timestamp, locale, timelineDay)}
       </span>
     </div>
@@ -339,6 +339,7 @@ export interface BotGroupTimelineItemProps {
   onOpenThread?: (messageId: string, focusMessageId?: string) => void;
   menuActions?: Parameters<typeof ChatMessageHoverActions>[0]['menuActions'];
   footer?: ReactNode;
+  runtimeFailures?: readonly BotGroupExecutionFailureView[];
   onChanged: (messageId: string) => void;
   highlighted?: boolean;
   focusable?: boolean;
@@ -389,7 +390,7 @@ function Row({ message, highlighted, focusable, entering, block, children, first
 
 function SystemLine({ children, testId }: { children: ReactNode; testId?: string }) {
   return (
-    <div data-testid={testId} className="flex select-none items-center gap-3 text-12 text-[var(--text-tertiary)]">
+    <div data-testid={testId} className="flex select-none items-center gap-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
       <span aria-hidden className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
       {children}
       <span aria-hidden className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
@@ -496,6 +497,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           <BotGroupRuntimeFailureNotice
             groupId={props.failureReadGroupId} noticeId={message.id} updatedAt={message.createdAt}
             name={name}
+            member={members.find(candidate => candidate.botId === message.authorBotId)}
             code={message.runtimeFailureCode}
             reason={message.runtimeFailureReason}
             diagnostic={message.runtimeFailureDiagnostic}
@@ -513,7 +515,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
     const key = botGroupNoticeKey(message.noticeCode, message.planId !== null);
     return (
       <Row {...rowProps} block="system">
-        <p className="select-none text-center text-12 leading-5 text-[var(--text-tertiary)]">{key ? t(key, { name }) : message.content}</p>
+        <p className="select-none text-center text-12 leading-[1.667] text-[var(--text-tertiary)]">{key ? t(key, { name }) : message.content}</p>
       </Row>
     );
   }
@@ -553,6 +555,21 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
     <BotGroupThreadPreview message={message} members={members}
       onOpen={() => props.onOpenThread!(message.id)} />
   ) : null;
+  const inlineFailure = !message.pending && !message.deleted && props.runtimeFailures?.length ? (
+    <BotGroupInlineFailureNote members={members} groupId={props.failureReadGroupId} sourceCreatedAt={message.createdAt} failures={props.runtimeFailures} align={self && !thread ? 'end' : 'start'} />
+  ) : null;
+  const threadOrFailureRow = threadPreview && inlineFailure ? (
+    <div
+      data-testid="bot-group-thread-failure-row"
+      className={cn(
+        'flex max-w-full flex-wrap items-center gap-x-3 gap-y-1',
+        self && !thread ? 'w-full justify-between' : 'justify-start',
+      )}
+    >
+      {threadPreview}
+      {inlineFailure}
+    </div>
+  ) : (threadPreview ?? inlineFailure);
   const shareBody = share ? <>
     <p className="flex select-none items-center gap-1 text-12 text-[var(--text-tertiary)]">
       <CornerDownRight size={12} aria-hidden />{sending ? t('bots.groupChat.timeline.sending') : botGroupThreadShareLabel(share, t)}</p>
@@ -664,7 +681,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
               {!share && !hasText && !hasAttachments ? <div className="relative">{quote}{actions}</div> : null}
               {!share && reactions}
             </div>
-            {threadPreview}
+            {threadOrFailureRow}
             {props.footer}
             {message.outbox ? <BotGroupOutboxStatus entry={message.outbox} readOnly={props.readOnly} /> : null}
             {sending && !message.outbox && !share ? <span className="sr-only">{t('bots.groupChat.timeline.sending')}</span> : null}
@@ -891,7 +908,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             </ChatBubble>
             {thread ? reactions : null}
           </div>
-          {threadPreview}
+          {threadOrFailureRow}
           {props.footer}
           {thread && message.outbox ? <BotGroupOutboxStatus entry={message.outbox} readOnly={props.readOnly} align="start" /> : null}
           {thread && sending && !message.outbox && !share ? <span className="sr-only">{t('bots.groupChat.timeline.sending')}</span> : null}

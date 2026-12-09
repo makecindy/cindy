@@ -128,7 +128,7 @@ export interface ListingCoalesceExecutionContext {
   payload: InvokePayload;
   timeoutMs: number;
   canRerouteBeforeWrite?: () => boolean;
-  recheckBeforeRetry(): void;
+  recheckBeforeRetry(options?: { preSendOnly?: boolean }): void;
   setUnderlyingControls(controls: ListingUnderlyingControls): void;
 }
 
@@ -336,8 +336,8 @@ export class RemoteListingReadCoalescer {
         payload: ensureFreshSessionListPayload(flight.basePayload, flight.requireFresh),
         timeoutMs: initialWireTimeoutMs,
         canRerouteBeforeWrite: reroute,
-        recheckBeforeRetry: () => {
-          const surviving = this.recheckWaitersForRetry(flight);
+        recheckBeforeRetry: (options) => {
+          const surviving = this.recheckWaitersForRetry(flight, options?.preSendOnly !== true);
           if (surviving.length === 0) throw new ListingFlightAllCancelledError();
         },
         setUnderlyingControls: (controls) => {
@@ -573,13 +573,13 @@ export class RemoteListingReadCoalescer {
     return active;
   }
 
-  private recheckWaitersForRetry(flight: ListingFlight): ListingWaiter[] {
+  private recheckWaitersForRetry(flight: ListingFlight, checkBeforeDispatch: boolean): ListingWaiter[] {
     const active: ListingWaiter[] = [];
     for (const waiter of flight.waiters) {
       if (waiter.settled) continue;
       try {
         waiter.preSend?.();
-        waiter.beforeDispatch?.();
+        if (checkBeforeDispatch) waiter.beforeDispatch?.();
         active.push(waiter);
       } catch (err) {
         this.clearWaiterTimer(waiter);

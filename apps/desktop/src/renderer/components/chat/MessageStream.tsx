@@ -71,6 +71,11 @@ import {
 } from './messageWorkGroups';
 export { groupWorkRuns } from './messageWorkGroups';
 export type { RenderItem, WorkChildItem } from './messageWorkGroups';
+import {
+  computePinnedScrollTop,
+  shouldResetTurnTopOverride,
+} from '@cindy/maker-shared/turn-top-anchor';
+import { selectLatestTurnReplySpanFromRenderItems } from './turnTopAnchorDesktop';
 import { useTranslation } from 'react-i18next';
 import { richAnswerMediaSources } from '@cindy/maker-shared/rich-answer';
 import {
@@ -287,7 +292,7 @@ function hasNestedScrollableAncestorThatCanScrollDown(
 import { UserMessage } from './UserMessage';
 import { AssistantMessage, assistantDisplayContent } from './AssistantMessage';
 import { MessageSourceLabels } from './MessageSourceLabels';
-import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks } from './BotStartedTasks';
+import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks, collectReplyAccessPrompts } from './BotStartedTasks';
 import { BotMessageTimelineHeader } from './BotMessageTimelineHeader';
 import { AskUserQuestionBubble, toAskQuestionContextMessages } from './AskUserQuestionBubble';
 import {
@@ -603,18 +608,18 @@ function ForkOriginMarker({
 }) {
   const { t } = useTranslation();
   return (
-    <div data-render-item-key={renderItemKey} className="flex items-center gap-4 py-3">
-      <div className="h-px flex-1 bg-[var(--border-default)]" />
+    <div data-render-item-key={renderItemKey} className="flex select-none items-center gap-3 py-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
+      <div className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
       <button
         type="button"
         onClick={onClick}
         disabled={!onClick}
-        className="group inline-flex shrink-0 items-center gap-2 bg-transparent p-0 text-13 font-medium leading-5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] hover:underline hover:underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-default disabled:text-[var(--text-tertiary)] disabled:hover:no-underline"
+        className="group inline-flex shrink-0 items-center gap-1.5 bg-transparent p-0 text-12 font-medium leading-[1.667] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] hover:underline hover:underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-default disabled:text-[var(--text-tertiary)] disabled:hover:no-underline"
       >
-        <GitFork size={15} strokeWidth={2} className="shrink-0" aria-hidden="true" />
+        <GitFork size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
         <span>{t('chat.forkOrigin.label')}</span>
       </button>
-      <div className="h-px flex-1 bg-[var(--border-default)]" />
+      <div className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
     </div>
   );
 }
@@ -622,12 +627,12 @@ function ForkOriginMarker({
 function HistoryClearedMarker() {
   const { t } = useTranslation();
   return (
-    <div className="flex items-center gap-4 py-3" role="status">
-      <div className="h-px flex-1 bg-[var(--border-default)]" />
-      <span className="shrink-0 text-12 text-[var(--text-tertiary)]">
+    <div className="flex select-none items-center gap-3 py-3 text-12 leading-[1.667] text-[var(--text-tertiary)]" role="status">
+      <div className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
+      <span className="shrink-0">
         {t('settings.about.storage.dbSlimmingHistoryCleared')}
       </span>
-      <div className="h-px flex-1 bg-[var(--border-default)]" />
+      <div className="h-px min-w-6 flex-1 bg-[var(--border-default)]" />
     </div>
   );
 }
@@ -1757,8 +1762,10 @@ export function buildRenderItems(
     const slice = originalTurnSlice(lo, hi);
     if (!opts?.suppressStartedTasks) {
       const startedTasks = collectBotStartedTasks(slice);
-      if (startedTasks.length > 0) {
-        items.push({ type: 'bot_started_tasks', key: `started-tasks-${messages[lo].clientId}`, tasks: startedTasks });
+      const replyAccess = collectReplyAccessPrompts(slice);
+      if (startedTasks.length > 0 || replyAccess.length) {
+        items.push({ type: 'bot_started_tasks', key: `started-tasks-${messages[lo].clientId}`, tasks: startedTasks,
+          ...(replyAccess.length ? { replyAccess } : {}) });
       }
     }
     const generatedByPath = new Map<string, GeneratedFileRef>();
@@ -1944,6 +1951,7 @@ export function buildRenderItems(
           hideRowForCard = true;
           if (entry?.status === 'ready') {
             if (readGhostCardSupersededBy(entry.html)) return;
+            const isTurnEnd = isTurnEndGhostCardHtml(entry.html);
             const cardItem: Extract<RenderItem, { type: 'ghost_card' }> = {
               type: 'ghost_card',
               key: `ghostcard-${msg.clientId}`,
@@ -1952,6 +1960,10 @@ export function buildRenderItems(
               tool: toolFromInput,
               toolCall: msg,
               settled: true,
+              html: entry.html,
+              placement: isTurnEnd ? 'turn-end' : 'inline',
+              dataGhostPlacement: isTurnEnd ? 'turn-end' : undefined,
+              ghostCardPlacement: isTurnEnd ? 'turn-end' : 'inline',
               resultTsMs:
                 typeof msg.toolUseId === 'string'
                   ? resultTsByToolUseId.get(msg.toolUseId)
@@ -1990,6 +2002,7 @@ export function buildRenderItems(
         claimedLiveCallIds.add(live.callId);
         hideRowForCard = true;
         if (readGhostCardSupersededBy(liveEntry.html)) { suppressMediaForCard = true; return; }
+        const isTurnEnd = isTurnEndGhostCardHtml(liveEntry.html);
         const liveCardItem: Extract<RenderItem, { type: 'ghost_card' }> = {
           type: 'ghost_card',
           key: `ghostcard-${msg.clientId}`,
@@ -1998,6 +2011,10 @@ export function buildRenderItems(
           tool: toolFromInput,
           toolCall: msg,
           settled: false,
+          html: liveEntry.html,
+          placement: isTurnEnd ? 'turn-end' : 'inline',
+          dataGhostPlacement: isTurnEnd ? 'turn-end' : undefined,
+          ghostCardPlacement: isTurnEnd ? 'turn-end' : 'inline',
         };
         queueGhostCardItem(liveCardItem, liveEntry.html);
         ghostCardItemByCallId.set(live.callId, liveCardItem);
@@ -3447,8 +3464,40 @@ export function MessageStream({
     },
     [],
   );
+  const bottomPaddingRef = useRef(bottomPadding);
+  bottomPaddingRef.current = bottomPadding;
   const allRenderItemsRef = useRef(allRenderItems);
   allRenderItemsRef.current = allRenderItems;
+  const hasTerminalError = useMemo(() => {
+    let lastUserIdx = -1;
+    for (let i = allRenderItems.length - 1; i >= 0; i--) {
+      const it = allRenderItems[i];
+      if (it.type === 'message' && it.message.role === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    return allRenderItems.slice(Math.max(0, lastUserIdx)).some(
+      (it) => it.type === 'message' && it.message.role === 'error',
+    );
+  }, [allRenderItems]);
+  const latestTurnReplySpan = useMemo(
+    () => selectLatestTurnReplySpanFromRenderItems(allRenderItems),
+    [allRenderItems],
+  );
+  const latestTurnReplyKey = latestTurnReplySpan?.startKey ?? null;
+  const latestTurnReplySpanRef = useRef(latestTurnReplySpan);
+  latestTurnReplySpanRef.current = latestTurnReplySpan;
+  const latestTurnReplyKeyRef = useRef<string | null>(null);
+  const explicitBottomOverrideKeyRef = useRef<string | null>(null);
+  const turnTopAnchoredKeyRef = useRef<string | null>(null);
+  const [isTurnTopAnchored, setIsTurnTopAnchored] = useState(false);
+  if (hasTerminalError && latestTurnReplyKey) {
+    explicitBottomOverrideKeyRef.current = latestTurnReplyKey;
+  } else if (shouldResetTurnTopOverride(latestTurnReplyKeyRef.current, latestTurnReplyKey)) {
+    explicitBottomOverrideKeyRef.current = null;
+  }
+  latestTurnReplyKeyRef.current = latestTurnReplyKey;
   const refreshHiddenChildViewportAnchor = useCallback(() => {
     const snapshot = lastViewportTopRef.current;
     const clientId = snapshot?.messageClientId;
@@ -3771,6 +3820,12 @@ export function MessageStream({
     restoringRef.current = false;
     isNearBottomRef.current = false;
     setIsNearBottom(false);
+    if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof setIsTurnTopAnchored !== 'undefined') {
+      setIsTurnTopAnchored(false);
+    }
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
       setFirstVisibleItemKey(targetKey);
       setAnchoredForwardItems(RENDER_WINDOW_FIRST_PAINT_ITEMS);
@@ -3999,6 +4054,15 @@ export function MessageStream({
       if (!el) return;
       const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
       if (distanceFromBottom <= REPIN_AT_BOTTOM_PX) {
+        if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
+          explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+        }
+        if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+          turnTopAnchoredKeyRef.current = null;
+        }
+        if (typeof setIsTurnTopAnchored !== 'undefined') {
+          setIsTurnTopAnchored(false);
+        }
         isNearBottomRef.current = true;
         setIsNearBottom(true);
         setUnreadKeys(NO_UNREAD_KEYS);
@@ -4367,6 +4431,12 @@ export function MessageStream({
 
   const unpinAutoFollowForUserUpIntent = useCallback(() => {
     restoringRef.current = false;
+    if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof setIsTurnTopAnchored !== 'undefined') {
+      setIsTurnTopAnchored(false);
+    }
     if (!isNearBottomRef.current) return;
     bumpSendFollowCancelGeneration(sessionId);
     isNearBottomRef.current = false;
@@ -4377,6 +4447,15 @@ export function MessageStream({
     restoringRef.current = false;
     if (!windowCoversEndRef.current) return;
     if (isNearBottomRef.current) return;
+    if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
+      explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+    }
+    if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof setIsTurnTopAnchored !== 'undefined') {
+      setIsTurnTopAnchored(false);
+    }
     if (contentRef.current) contentRef.current.style.minHeight = '';
     isNearBottomRef.current = true;
     setIsNearBottom(true);
@@ -4489,6 +4568,12 @@ export function MessageStream({
   const beginChipJump = useCallback(
     (target: Omit<ChipJumpTarget, 'generation'>) => {
       restoringRef.current = false;
+      if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+        turnTopAnchoredKeyRef.current = null;
+      }
+      if (typeof setIsTurnTopAnchored !== 'undefined') {
+        setIsTurnTopAnchored(false);
+      }
       if (chipJumpClearTimerRef.current !== null) {
         window.clearTimeout(chipJumpClearTimerRef.current);
       }
@@ -4807,6 +4892,96 @@ export function MessageStream({
     const el = scrollRef.current;
     if (!el) return;
     if (scrollbarDragStartTopRef.current != null) return;
+
+    const span = latestTurnReplySpanRef.current;
+    const latestReplyKey = span?.startKey ?? latestTurnReplyKeyRef.current;
+    const allowTopAnchor =
+      Boolean(latestReplyKey) &&
+      explicitBottomOverrideKeyRef.current !== latestReplyKey &&
+      el.clientHeight > 0;
+    let anchorTopInContent: number | null = null;
+    let replyHeightPx: number | null = null;
+    if (allowTopAnchor && itemsRef.current && span) {
+      const startEl = findRenderItemElement(itemsRef.current, span.startKey);
+      if (startEl) {
+        const startRect = startEl.getBoundingClientRect();
+        if (startRect.height > 0) {
+          const endEl =
+            span.endKey !== span.startKey
+              ? findRenderItemElement(itemsRef.current, span.endKey)
+              : null;
+          const endRect = endEl ? endEl.getBoundingClientRect() : null;
+          const spanHeight =
+            endRect && endRect.height > 0
+              ? Math.max(startRect.height, endRect.bottom - startRect.top)
+              : startRect.height;
+          replyHeightPx = spanHeight;
+          anchorTopInContent =
+            startRect.top - el.getBoundingClientRect().top + el.scrollTop;
+        }
+      }
+    }
+    const pinned = computePinnedScrollTop({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      anchorTopInContent,
+      replyHeightPx,
+      bottomOverlayPx: bottomPaddingRef.current,
+      allowTopAnchor,
+    });
+
+    if (pinned.anchoredAtTop) {
+      if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+        turnTopAnchoredKeyRef.current = latestReplyKey;
+      }
+      const generation = beginProgrammaticScroll();
+      suppressScrollbarActivation(el);
+      el.scrollTop = pinned.scrollTop;
+      isNearBottomRef.current = false;
+      setIsNearBottom(false);
+      if (typeof setIsTurnTopAnchored !== 'undefined') {
+        setIsTurnTopAnchored(true);
+      }
+      if (fromLayout) reconcileMessageViewport();
+      else syncMessageViewport();
+      const applyAnchoredReplyTopSnapshot = () => {
+        if (!span || !itemsRef.current) {
+          refreshViewportAnchor();
+          return;
+        }
+        const startTarget = findRenderItemElement(itemsRef.current, span.startKey);
+        if (!startTarget || !el) {
+          refreshViewportAnchor();
+          return;
+        }
+        const startTargetRect = startTarget.getBoundingClientRect();
+        const containerRect = el.getBoundingClientRect();
+        const rootCId = readViewportChildAnchorClientId(startTarget);
+        lastViewportTopRef.current = {
+          viewportTopKey: span.startKey,
+          offset: containerRect.top - startTargetRect.top,
+          ...(rootCId ? { messageClientId: rootCId, messageOffset: containerRect.top - startTargetRect.top } : {}),
+        };
+      };
+      applyAnchoredReplyTopSnapshot();
+      requestAnimationFrame(() => {
+        if (finishProgrammaticScroll(generation) === false && !isNearBottomRef.current) {
+          if (turnTopAnchoredKeyRef.current !== null && span) {
+            applyAnchoredReplyTopSnapshot();
+          } else {
+            refreshViewportAnchor();
+          }
+        }
+      });
+      return;
+    }
+
+    if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof setIsTurnTopAnchored !== 'undefined') {
+      setIsTurnTopAnchored(false);
+    }
     const generation = beginProgrammaticScroll();
     suppressScrollbarActivation(el);
     if (messageViewportRef.current) {
@@ -4825,8 +5000,30 @@ export function MessageStream({
   pinToBottomRef.current = pinToBottom;
 
   useLayoutEffect(() => {
+    if (
+      turnTopAnchoredKeyRef.current !== null &&
+      (latestTurnReplyKey !== turnTopAnchoredKeyRef.current || hasTerminalError)
+    ) {
+      if (hasTerminalError) {
+        explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+      }
+      turnTopAnchoredKeyRef.current = null;
+      setIsTurnTopAnchored(false);
+      isNearBottomRef.current = true;
+      setIsNearBottom(true);
+      pinToBottom(true);
+    }
+  }, [hasTerminalError, latestTurnReplyKey, pinToBottom]);
+  useLayoutEffect(() => {
     if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
     prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
+    explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+    if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof setIsTurnTopAnchored !== 'undefined') {
+      setIsTurnTopAnchored(false);
+    }
     cancelFocusJump({ consumeDeferredDelete: true });
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
@@ -4857,6 +5054,15 @@ export function MessageStream({
   const scrollToBottomSmooth = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
+    if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
+      explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+    }
+    if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof setIsTurnTopAnchored !== 'undefined') {
+      setIsTurnTopAnchored(false);
+    }
     if (contentRef.current) contentRef.current.style.minHeight = '';
     restoringRef.current = false;
     cancelFocusJump({ consumeDeferredDelete: true });
@@ -4954,10 +5160,18 @@ export function MessageStream({
     syncMessageViewport,
   ]);
 
+  const initialUnreadSeededRef = useRef(false);
+
   useEffect(() => {
     const prev = prevMessageIdsRef.current;
     const currentIds = new Set<string>();
     for (const m of messages) currentIds.add(m.clientId);
+
+    if (!initialUnreadSeededRef.current) {
+      initialUnreadSeededRef.current = true;
+      prevMessageIdsRef.current = currentIds;
+      return;
+    }
 
     const { keys: addedKeys, supersedes } = collectUnreadKeys({
       prevIds: prev,
@@ -5506,7 +5720,26 @@ export function MessageStream({
       ) {
         bumpSendFollowCancelGeneration(sessionId);
       }
+      if (Math.abs(delta) > SCROLL_DIRECTION_DEAD_ZONE_PX && !effectiveNearBottom) {
+        if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+          turnTopAnchoredKeyRef.current = null;
+        }
+        if (typeof setIsTurnTopAnchored !== 'undefined') {
+          setIsTurnTopAnchored(false);
+        }
+      }
       if (effectiveNearBottom !== isNearBottomRef.current) {
+        if (effectiveNearBottom) {
+          if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
+            explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+          }
+          if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+            turnTopAnchoredKeyRef.current = null;
+          }
+          if (typeof setIsTurnTopAnchored !== 'undefined') {
+            setIsTurnTopAnchored(false);
+          }
+        }
         isNearBottomRef.current = effectiveNearBottom;
         setIsNearBottom(effectiveNearBottom);
         if (effectiveNearBottom) {
@@ -5678,6 +5911,12 @@ export function MessageStream({
       restoringRef.current = false;
       isNearBottomRef.current = false;
       setIsNearBottom(false);
+      if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+        turnTopAnchoredKeyRef.current = null;
+      }
+      if (typeof setIsTurnTopAnchored !== 'undefined') {
+        setIsTurnTopAnchored(false);
+      }
       railJumpSeqRef.current += 1;
       setRailJumpRequest({ id: clientId, seq: railJumpSeqRef.current });
     },
@@ -5693,6 +5932,12 @@ export function MessageStream({
       return;
     }
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
+      if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+        turnTopAnchoredKeyRef.current = null;
+      }
+      if (typeof setIsTurnTopAnchored !== 'undefined') {
+        setIsTurnTopAnchored(false);
+      }
       setFirstVisibleItemKey(targetKey);
       setAnchoredForwardItems(RENDER_WINDOW_FIRST_PAINT_ITEMS);
       return;
@@ -5704,6 +5949,12 @@ export function MessageStream({
     ) as HTMLElement | null;
     if (!el) return;
     lastAppliedRailJumpRef.current = railJumpRequest.seq;
+    if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      turnTopAnchoredKeyRef.current = null;
+    }
+    if (typeof setIsTurnTopAnchored !== 'undefined') {
+      setIsTurnTopAnchored(false);
+    }
     beginChipJump({
       clientId: railJumpRequest.id,
       selector: 'message',
@@ -6005,7 +6256,7 @@ export function MessageStream({
                     }
 
                     if (item.type === 'bot_started_tasks') {
-                      const tasks = <BotStartedTasks tasks={item.tasks} hostSessionId={sessionId} />;
+                      const tasks = <BotStartedTasks tasks={item.tasks} replyAccess={item.replyAccess} hostSessionId={sessionId} />;
                       return botReplyColumnSpacer
                         ? withAssistantAvatar(botReplyColumnSpacer, tasks, item.key)
                         : <div key={item.key} data-render-item-key={item.key}>{tasks}</div>;
@@ -6291,7 +6542,7 @@ export function MessageStream({
             />
 
             <JumpToBottomChip
-              visible={showJumpDown && unreadCount === 0 && !isNearBottom}
+              visible={(showJumpDown || isTurnTopAnchored) && unreadCount === 0 && !isNearBottom}
               onClick={scrollToBottomSmooth}
               bottomOffset={indicatorBottomOffset}
             />
@@ -6542,11 +6793,13 @@ const MessageItem = memo(function MessageItem({
             failedSamplingAttempt={message.failedSamplingAttempt}
             ghostReplyPending={message.ghostReplyPending}
             simplifiedBotConversation={simplifiedBotConversation}
-            botLearning={message.botLearning}
+            botLearning={simplifiedBotConversation || sessionSource !== 'bot' ? message.botLearning : undefined}
+            memoryReads={simplifiedBotConversation || sessionSource !== 'bot' ? message.memoryReads : undefined}
             botStarterOptions={message.botStarterOptions}
             starterOptionsLocked={starterOptionsLocked}
             botTaskResults={message.turnCompleted === true ? message.botTaskResults : undefined}
             botStartedTasks={message.botStartedTasks}
+            replyAccess={message.replyAccess}
           />
         </>,
       );
