@@ -249,7 +249,7 @@ function WorkerInformationFixture({ narrow, offline }: { narrow: boolean; offlin
         remoteSessionId: 'actual-regression',
         deviceName: 'Mac mini',
         reachable: !offline,
-        workingDir: null,
+        workingDir: '/projects/model-routing',
       },
     },
   ];
