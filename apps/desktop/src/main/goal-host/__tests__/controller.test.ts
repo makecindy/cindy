@@ -1959,9 +1959,7 @@ describe('GoalController', () => {
       verdictJson: '```json\n{"goal_status":"continue","reason":"keep going"}\n```',
       tokens: 25,
     });
-    await vi.waitFor(async () => {
-      expect((await local.storage.get('s1'))?.turnsUsed).toBe(1);
-    });
+    expect((await local.storage.get('s1'))?.turnsUsed).toBe(0);
     releaseMarker();
 
     await expect(updatePromise).resolves.toMatchObject({
@@ -2003,13 +2001,11 @@ describe('GoalController', () => {
         '```json\n{"goal_status":"continue","reason":"clarified","refined_objective":"refined by turn"}\n```',
       tokens: 25,
     });
-    await vi.waitFor(async () => {
-      expect((await local.storage.get('s1'))?.objective).toBe('refined by turn');
-      expect(refinedMarkerCalls).toBe(1);
-    });
+    expect((await local.storage.get('s1'))?.turnsUsed).toBe(0);
     releaseRequestedMarker();
 
     await expect(updatePromise).rejects.toBeInstanceOf(GoalUpdateSupersededError);
+    expect(refinedMarkerCalls).toBe(1);
     expect(await local.storage.get('s1')).toMatchObject({
       objective: 'refined by turn',
       turnsUsed: 1,
@@ -4431,10 +4427,7 @@ describe('GoalController', () => {
       verdictJson: '```json\n{"goal_status":"continue","reason":"finished concurrently"}\n```',
       tokens: 25,
     });
-    await vi.waitFor(async () => {
-      expect((await local.storage.get('s1'))?.turnsUsed).toBe(1);
-    });
-
+    expect((await local.storage.get('s1'))?.turnsUsed).toBe(0);
     releaseLimitWrite();
     await expect(limitUpdate).resolves.toMatchObject({
       status: 'budgetLimited',

@@ -1,6 +1,8 @@
 import { createViewStateStorage, reconcileDeletedTaskViewState } from '../../../mcp-apps/viewStateStore.js';
 import { viewStateSnapshot } from '../../../mcp-apps/viewState.js';
 import fs from 'node:fs';
+import { writeGoalEdit } from '../../../goal-host/writeGoalEdit.js';
+import type { GoalState } from '../../../goal-host/types.js';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -276,6 +278,38 @@ interface TestSessionRow {
 }
 
 describe('db worker tx handlers', () => {
+  it.each([false, true])('commits a goal edit and its history together across reopen (inline=%s)', async useInlineWorker => {
+    await withClient(async (client, reopen) => {
+      await seedSession(client, 's1');
+      await client.exec(`CREATE TABLE session_goals (
+        session_id TEXT PRIMARY KEY, objective TEXT, status TEXT, budget_tokens INTEGER, max_turns INTEGER,
+        no_progress_limit INTEGER, turns_used INTEGER, tokens_used INTEGER, no_progress_streak INTEGER,
+        usage_reset_at INTEGER, network_first_failed_at INTEGER, network_online_attempts INTEGER,
+        last_reason TEXT, agent_kind TEXT, started_at INTEGER, updated_at INTEGER)`);
+      await client.exec(`INSERT INTO session_goals VALUES
+        ('s1', 'old', 'active', NULL, 10, NULL, 3, 11, 0, NULL, NULL, 0, NULL, 'codex', 1, 1)`);
+      const expected: GoalState = {
+        sessionId: 's1', objective: 'old', status: 'active', budgetTokens: null, maxTurns: 10,
+        noProgressLimit: null, turnsUsed: 3, tokensUsed: 11, noProgressStreak: 0, usageResetAt: null,
+        networkFirstFailedAt: null, networkOnlineAttempts: 0, lastReason: null, agentKind: 'codex',
+        startedAt: 1, updatedAt: 1,
+      };
+      const edit = { expected, normalized: { objective: 'new', maxTurns: 2 }, clientId: 'edit', at: 2 };
+      const write = () => writeGoalEdit(client, edit, () => {});
+      await client.exec("CREATE TRIGGER refuse_history BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'refused history'); END");
+      await expect(write()).rejects.toThrow('refused history');
+      const goal = 'SELECT objective, status, max_turns FROM session_goals';
+      expect(await client.queryOne(goal)).toEqual({ objective: 'old', status: 'active', max_turns: 10 });
+      expect(await client.query('SELECT client_id FROM messages')).toEqual([]);
+      await client.exec('DROP TRIGGER refuse_history');
+      await expect(write()).resolves.toMatchObject({ result: { retireTurn: true } });
+      await expect(write()).rejects.toThrow('Goal changed');
+      const reopened = await reopen();
+      expect(await reopened.queryOne(goal)).toEqual({ objective: 'new', status: 'budgetLimited', max_turns: 2 });
+      expect(await reopened.query('SELECT client_id FROM messages')).toEqual([{ client_id: 'edit' }]);
+    }, { useInlineWorker });
+  });
+
   it.each([false, true])('persists bounded authority through the real worker transport (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await seedSession(client, 'authority');

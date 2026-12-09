@@ -8,7 +8,6 @@ export interface GoalEditArgs {
   message: MessageInsertArgs | null;
 }
 
-// All dependencies are passed explicitly because the inline worker embeds this function.
 export function runGoalEditTransaction(
   db: Database.Database,
   { edit, message }: GoalEditArgs,

@@ -297,6 +297,7 @@ export function decideNextGoalState(prev: GoalCounters, outcome: TurnOutcome): G
 }
 
 interface TurnAccumulator {
+  editTerminal?: Promise<void>;
   editing?: { generation: number; gate: ReturnType<typeof createGoalEditBoundary> };
   reservation?: GoalTurnReservation;
   terminalSubmitted?: boolean;
@@ -738,6 +739,10 @@ export class GoalController {
         }
       }
       const committed = await this.commitEdit(operationBoundary, state, normalized);
+      if (operationBoundary.editTerminal) {
+        await operationBoundary.editTerminal;
+        return reconcileLifecycleChange();
+      }
       const changed = committed.state;
       if (entryChanged() && !(committed.retireTurn && !this.turns.has(sessionId))) {
         return reconcileLifecycleChange();
@@ -801,12 +806,16 @@ export class GoalController {
     const generation = turn.generation;
     const reservation = turn.reservation;
     const isCurrent = () => !this.disposed && !this.disposing && this.turns.get(sessionId) === turn
-      && turn.generation === generation && turn.reservation === reservation;
+      && turn.generation === generation;
     const assertCurrent = () => { if (!isCurrent()) throw new GoalUpdateSupersededError(); };
     const commit = this.deps.commitEdit;
     if (!commit) throw new Error('Goal edit storage is unavailable');
     if (turn.editing?.generation !== generation) {
-      turn.editing = { generation, gate: createGoalEditBoundary(isCurrent, () => this.stopSession(sessionId)) };
+      turn.editing = { generation, gate: createGoalEditBoundary(
+        () => this.turns.get(sessionId) === turn,
+        () => isCurrent() && turn.reservation === reservation,
+        () => this.stopSession(sessionId),
+      ) };
     }
     const operation = turn.editing.gate.edit(() => commit(
       { expected, normalized, clientId: randomUUID(), at: this.now() }, assertCurrent,
@@ -1672,7 +1681,14 @@ export class GoalController {
         await this.finalizeTurn(sessionId, event, errored);
       }
     };
-    const finish = () => turn.editing?.generation === generation ? turn.editing.gate.done(settle) : settle();
+    const finish = () => {
+      if (turn.editing?.generation !== generation) return settle();
+      const completion = turn.editing.gate.done(settle);
+      turn.editTerminal = completion;
+      return completion.finally(() => {
+        if (turn.editTerminal === completion) turn.editTerminal = undefined;
+      });
+    };
     const submit = () => {
       if (reservation && this.deps.afterTurnPersistence) this.deps.afterTurnPersistence(reservation, finish);
       else void finish();
