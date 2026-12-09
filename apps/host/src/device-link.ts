@@ -280,6 +280,10 @@ export interface HostDeviceLinkPorts {
   createRuntimeSession(input: unknown): Promise<unknown>;
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
   abortRuntimeSession: HostSessionAbort;
+  rewind?: {
+    preview(sessionId: unknown, clientId: unknown, assertAccess: () => void): Promise<unknown>;
+    commit(sessionId: unknown, clientId: unknown, opts: unknown, assertAccess: () => void): Promise<unknown>;
+  };
   send(sessionId: string, message: unknown, createOpts?: unknown, sendOpts?: unknown): Promise<unknown>;
   assertRemoteInputControlBoundary(sessionId: string, opts: unknown): Promise<MainOwnedInputBoundaryStamp>;
   setExtraDirs(sessionId: string, dirs: string[]): Promise<string[] | { dirs: string[] } | void>;
@@ -1330,6 +1334,28 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertSessionDeleteAccess();
     return runDeviceLinkInvokeContext({ ...caller, assertSessionDeleteAccess }, update);
   });
+  if (deps.rewind) {
+    const rewind = deps.rewind;
+    const rewindAccess = (write: boolean) => {
+      const caller = getDeviceLinkInvokeContext();
+      const assertAccess = caller && captureControllerAccess(caller.controllerDeviceId, write);
+      return () => {
+        assertCurrent();
+        assertAccess?.();
+        if (write) refuseWhileHeld();
+      };
+    };
+    registry.register(MAKER_INVOKE.REWIND_PREVIEW, async ([sessionId, clientId]) => {
+      const assertAccess = rewindAccess(false);
+      assertAccess();
+      return rewind.preview(sessionId, clientId, assertAccess);
+    });
+    registry.register(MAKER_INVOKE.REWIND_COMMIT, async ([sessionId, clientId, opts]) => {
+      const assertAccess = rewindAccess(true);
+      assertAccess();
+      return rewind.commit(sessionId, clientId, opts, assertAccess);
+    });
+  }
   registry.register(PROJECT_ARCHIVE_CHANNEL, ([input]) => {
     if ((input as { operation?: unknown } | null)?.operation === 'apply') refuseWhileHeld();
     return runProjectArchive(input, true, {

@@ -32,6 +32,7 @@ export interface CodexFileRestoreExecutionResult {
 }
 
 interface CodexFileRestoreExecutorDeps {
+  assertWriteAllowed?: () => void;
   gitExec: (args: readonly string[], cwd?: string) => Promise<GitExecResult>;
   createRollbackId: () => string;
   createShadowSavepoint: (
@@ -46,6 +47,7 @@ interface CodexFileRestoreExecutorDeps {
 }
 
 export interface CodexFileRestoreLockedRollbackHooks<T> {
+  assertWriteAllowed?: () => void;
   commitThreadRollback: (execution: CodexFileRestoreExecutionResult | null) => Promise<T>;
   onCompensationError?: (error: unknown, execution: CodexFileRestoreExecutionResult) => void;
 }
@@ -85,13 +87,16 @@ export async function executeCodexFileRestorePlanWithThreadRollback<T>(
   }
 
   return enqueueGitRepoWrite(plan.repoRoot, async () => {
-    const fileRestore = await executeCodexFileRestorePlanLocked(plan, deps);
+    hooks.assertWriteAllowed?.();
+    const guardedDeps = { ...deps, assertWriteAllowed: hooks.assertWriteAllowed };
+    const fileRestore = await executeCodexFileRestorePlanLocked(plan, guardedDeps);
     try {
       return { fileRestore, threadRollback: await hooks.commitThreadRollback(fileRestore) };
     } catch (err) {
+      hooks.assertWriteAllowed?.();
       if (fileRestore.restoredFiles.length > 0 || fileRestore.deletedFiles.length > 0) {
         try {
-          await compensateCodexFileRestoreExecutionLocked(fileRestore, sessionId, deps);
+          await compensateCodexFileRestoreExecutionLocked(fileRestore, sessionId, guardedDeps);
         } catch (compErr) {
           hooks.onCompensationError?.(compErr, fileRestore);
         }
@@ -122,6 +127,7 @@ async function executeCodexFileRestorePlanLocked(
 
   await ensureNoActiveGitOperation(plan.repoRoot, d);
 
+  d.assertWriteAllowed?.();
   let preRollback: ShadowSavepointResult;
   try {
     preRollback = await d.createShadowSavepoint(plan.repoRoot, {
@@ -178,6 +184,7 @@ async function executeCodexFileRestorePlanLocked(
   try {
     applied = await makeWorktreeMatchCommit(plan.repoRoot, plan.baselineCommit, affectedPaths, d);
   } catch (err) {
+    d.assertWriteAllowed?.();
     await makeWorktreeMatchCommit(plan.repoRoot, preRollbackCommit, affectedPaths, d).catch(
       (healErr) => {
         log.warn('[file-restore] self-heal after failed restore also failed', {
@@ -194,6 +201,7 @@ async function executeCodexFileRestorePlanLocked(
     return base;
   }
 
+  d.assertWriteAllowed?.();
   const rollbackCommit = await d
     .createShadowMarker(plan.repoRoot, {
       sessionId: plan.sessionId,
@@ -240,6 +248,7 @@ async function compensateCodexFileRestoreExecutionLocked(
   } catch (err) {
     throw toRewindGitFailed(err);
   }
+  d.assertWriteAllowed?.();
   await d
     .createShadowMarker(execution.repoRoot, {
       sessionId,
@@ -298,6 +307,7 @@ async function makeWorktreeMatchCommit(
   deps: CodexFileRestoreExecutorDeps,
 ): Promise<WorktreeApplyResult> {
   const pathspecs = paths.map((p) => `:(literal)${p}`);
+  deps.assertWriteAllowed?.();
   const worktreeTree = await deps.writeWorktreeTree(repoRoot, paths);
 
   const toRestore: string[] = [];
@@ -365,21 +375,24 @@ async function makeWorktreeMatchCommit(
   }
 
   for (const { realAbs } of deletions) {
+    deps.assertWriteAllowed?.();
     await fs.rm(realAbs, { recursive: true, force: true }).catch((err: unknown) => {
       if ((err as NodeJS.ErrnoException).code === 'ENOTDIR') return;
       throw err;
     });
-    await pruneEmptyParents(repoReal, realAbs);
+    await pruneEmptyParents(repoReal, realAbs, deps.assertWriteAllowed);
   }
 
   if (toRestore.length > 0) {
     for (const { realAbs } of collisionsToClear) {
+      deps.assertWriteAllowed?.();
       await fs.rm(realAbs, { recursive: true, force: true });
     }
     await withPathspecFile(
       toRestore.map((p) => `:(literal)${p}`),
-      (pathspecFile) =>
-        deps.gitExec(
+      (pathspecFile) => {
+        deps.assertWriteAllowed?.();
+        return deps.gitExec(
           [
             'restore',
             `--source=${targetCommit}`,
@@ -389,7 +402,8 @@ async function makeWorktreeMatchCommit(
             '--pathspec-file-nul',
           ],
           repoRoot,
-        ),
+        );
+      },
     );
   }
 
@@ -460,9 +474,10 @@ async function resolveRealPathInsideRepo(
   return { kind: 'ok', realAbs: path.join(parentReal, path.basename(absPath)) };
 }
 
-async function pruneEmptyParents(repoReal: string, realFilePath: string): Promise<void> {
+async function pruneEmptyParents(repoReal: string, realFilePath: string, assertWriteAllowed?: () => void): Promise<void> {
   let dir = path.dirname(realFilePath);
   while (dir !== repoReal && dir.startsWith(repoReal + path.sep)) {
+    assertWriteAllowed?.();
     try {
       await fs.rmdir(dir);
     } catch {

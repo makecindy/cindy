@@ -1516,6 +1516,14 @@ export function createTurnExecutor(deps) {
     },
     behindDurableWrites,
     enqueueDurableWrite(id, label, fn) { return historyFor(id).enqueueDurableWrite(label, fn); },
+    async drainSessionPersistence(id) {
+      const history = historyFor(id);
+      await history.drain();
+      if (history.hasFailedWrites()) {
+        throwIpcError('PRECONDITION_FAILED', 'Pending failed history writes must succeed before rewind');
+      }
+    },
+    setLastAssistantTranscriptUuid(id, uuid) { historyFor(id).setLastAssistantTranscriptUuid(id, uuid); },
     autoResumeHistory: id => historyFor(id),
     persistTerminalSendError(id, message, inputClientId) {
       const history = historyFor(id);

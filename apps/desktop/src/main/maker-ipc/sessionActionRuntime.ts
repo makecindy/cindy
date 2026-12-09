@@ -22,12 +22,13 @@ export function createSessionActionRuntime<Row extends StoredSession, Live>(deps
   holdsPendingRewind(live: Live): boolean;
 }) {
   const restored = new Map<string, Live>();
-  const prepare = async (sessionId: string, action: SessionRuntimeAction): Promise<Live | null> => {
+  const prepare = async (sessionId: string, action: SessionRuntimeAction, assertAccess?: () => void): Promise<Live | null> => {
     const generation = deps.ownerGeneration();
     const assertCurrent = () => {
       if (deps.ownerGeneration() !== generation) {
         throwIpcError('PRECONDITION_FAILED', 'Account changed while preparing task history');
       }
+      assertAccess?.();
     };
     return withSendToSessionLock(sessionId, async () => {
       assertCurrent();
