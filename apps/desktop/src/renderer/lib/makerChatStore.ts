@@ -7911,7 +7911,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         _capUnopenedSessionMessages(sessionId, latestState);
       }
     }
-    if (persistDeferredAfterDispatch) {
+    const errorData = event.type === 'error' ? event.data as Record<string, unknown> | null : null;
+    const instance = errorData?.errorInstanceId;
+    const syntheticReceipt = errorData?.reason === 'silent-stop-exhausted' && hostErrorReceiptRequired(sessionId)
+      && typeof instance === 'string' && sessions.get(sessionId)?.errorInstanceId === instance;
+    if (persistDeferredAfterDispatch || syntheticReceipt) {
       persistTurnErrorDeferredTracked(
         sessionId,
         event.data as Record<string, unknown> | null,

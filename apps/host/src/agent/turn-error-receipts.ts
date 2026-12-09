@@ -9,7 +9,7 @@ export function nextHostProjectionVersion() {
 }
 
 export class HostTurnErrorReceipts {
-  private readonly current = new WeakMap<object, { instance: string; reservation?: { row: string; owner: HostIpcOwnerStamp }; persistId?: string }>();
+  private readonly current = new WeakMap<object, { instance: string; reservation?: { row: string; owner: HostIpcOwnerStamp }; persistId?: string; committedOwner?: HostIpcOwnerStamp }>();
 
   observe(session: object): string {
     const entry = { instance: randomUUID() };
@@ -26,10 +26,11 @@ export class HostTurnErrorReceipts {
     return Boolean(entry && entry.instance === instance);
   }
 
-  commit(session: object | undefined, instance: unknown, persistId: string): boolean {
+  commit(session: object | undefined, instance: unknown, persistId: string, owner?: HostIpcOwnerStamp): boolean {
     const entry = session && this.current.get(session);
     if (!entry || entry.instance !== instance || !persistId) return false;
     entry.persistId = persistId;
+    entry.committedOwner = owner;
     return true;
   }
 
@@ -46,8 +47,9 @@ export class HostTurnErrorReceipts {
       ? entry.reservation.row : undefined;
   }
 
-  read(session: object | undefined, instance: unknown): string | undefined {
+  read(session: object | undefined, instance: unknown, owner?: HostIpcOwnerStamp): string | undefined {
     const entry = session && this.current.get(session);
-    return entry && entry.instance === instance ? entry.persistId : undefined;
+    return entry && entry.instance === instance && (!entry.committedOwner || (owner && matchesHostIpcOwnerStamp(entry.committedOwner, owner)))
+      ? entry.persistId : undefined;
   }
 }

@@ -10052,6 +10052,64 @@ test('silent stop: once the continuations are spent the turn pauses with the 继
   assert.deepEqual(r.turnEnds(), [doneAt], 'written once, at the stopped turn\'s end');
 });
 
+for (const outcome of ['committed', 'write rejected', 'owner changed']) {
+  test('silent stop: the banner receipt matches only its SQLite row (' + outcome + ')', { timeout: 30_000 }, async original => {
+    const t = lifoCleanup(original);
+    const db = await recoveryDatabase(t);
+    await db.createTask('s');
+    let ownerGeneration = 0;
+    const readOwnerStamp = () => {
+      const stamp = getActiveDataOwnerPushStamp();
+      return { ...stamp, ownerGeneration: stamp.ownerGeneration + ownerGeneration };
+    };
+    const r = await silentStopHarness(t, { queue: {
+      getOwner: getCurrentDbClientSnapshot, readOwnerStamp,
+      async persistMessage(id, row, options) {
+        if (row.content?.reason !== 'silent-stop-exhausted') return db.persistMessage(id, row, options);
+        assert.deepEqual(db.errorRows(id), []);
+        if (outcome === 'write rejected') throw new Error('fixture write failed');
+        const persisted = await db.persistMessage(id, row, options);
+        if (outcome === 'owner changed') ownerGeneration++;
+        return persisted;
+      },
+    } });
+    const sequence = [];
+    t.after(r.h.onHubEvent(event => {
+      if (event.type === 'input_projection' || (event.type === 'error' && event.data?.reason === 'silent-stop-exhausted')) sequence.push(event);
+    }));
+    for (const [segment, value] of ['one', 'two', 'three'].entries()) {
+      if (segment) t.mock.timers.tick(6_000);
+      await r.turn(value);
+      await r.decide();
+      if (segment < 2) await r.sent(segment + 2);
+    }
+    await settleUntil(() => !r.h.queue.projection('s').turnInProgress, 'the turn ends');
+    const error = r.streamed().find(event => event.type === 'error' && event.data?.reason === 'silent-stop-exhausted');
+    if (outcome === 'owner changed') {
+      assert.equal(error, undefined);
+      assert.equal(db.errorRows('s').length, 1);
+      return;
+    }
+    assert.ok(error);
+    const instance = error.data.errorInstanceId;
+    if (outcome === 'write rejected') {
+      assert.equal(instance, undefined);
+      assert.deepEqual(db.errorRows('s'), []);
+      return;
+    }
+    assert.equal(typeof instance, 'string');
+    const banner = sequence.findIndex(event => event.type === 'error');
+    assert.ok(banner >= 0);
+    assert.deepEqual(sequence.slice(banner + 1).filter(event => event.type === 'input_projection' && !event.projection.error)
+      .map(event => event.projection.hostProjectionVersion?.sequence), []);
+    const [row] = db.errorRows('s');
+    assert.equal(r.h.queue.readErrorBinding('s', instance), row.client_id);
+    assert.equal(r.h.queue.readErrorBinding('s', error.data.message), undefined);
+    ownerGeneration++;
+    assert.equal(r.h.queue.readErrorBinding('s', instance), undefined);
+  });
+}
+
 test('silent stop: a decision that fails before its settle still ends the turn, and the next input runs', async t => {
   const r = await silentStopHarness(t, { failBanner: true });
   await r.turn('one');

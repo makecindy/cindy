@@ -734,7 +734,8 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     },
     onError: input.onError,
     onEvent: payload => {
-      if ((payload?.type === 'input_projection' || payload?.type === 'message_created') && Object.hasOwn(payload, 'ownerStamp')) {
+      if ((payload?.type === 'input_projection' || payload?.type === 'message_created' || payload?.type === 'error')
+        && Object.hasOwn(payload, 'ownerStamp')) {
         const owner = input.owner?.();
         if (!owner?.dataOwnerId || !subscribedOwner || !matchesHostIpcOwnerStamp(payload.ownerStamp, subscribedOwner)
           || !matchesHostIpcOwnerStamp(payload.ownerStamp, owner)) return;

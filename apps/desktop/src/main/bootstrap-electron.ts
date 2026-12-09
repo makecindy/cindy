@@ -2343,6 +2343,10 @@ function installHostClientMode(): boolean {
         .catch(() => console.warn('[host-platform] owner transition unavailable'));
     },
     broadcast: (payload) => {
+      if (payload && typeof payload === 'object' && 'type' in payload && payload.type === 'error' && 'ownerStamp' in payload) {
+        sendStampedSessionEvent(MAKER_PUSH.EVENT, payload, payload.ownerStamp);
+        return;
+      }
       sendToAllWindows(MAKER_PUSH.EVENT, payload);
     },
     onSettingsChanged: (domain, value) => {

@@ -208,7 +208,7 @@ test('rechecks the owner after subscribing and before reporting ready', { timeou
   assert.deepEqual(owner, authoritative);
 });
 
-for (const type of ['input_projection', 'message_created']) {
+for (const type of ['input_projection', 'message_created', 'error']) {
 test('Desktop fences stamped ' + type + ' to its owner and subscription', { timeout: 5000 }, async t => {
   let owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
   let stream;
@@ -228,7 +228,10 @@ test('Desktop fences stamped ' + type + ' to its owner and subscription', { time
     baseUrl: 'http://127.0.0.1:' + server.address().port, token: 'fixture-only', instanceId: 'fixture-host',
     owner: () => owner,
     onError: done.reject,
-    broadcast: event => { if (event.type === 'fixture_fence') done.resolve(); },
+    broadcast: event => {
+      if (event.type === 'fixture_fence') done.resolve();
+      if (event.type === 'error') deliver(event);
+    },
     onConnectionState: state => {
       if (state.status === 'connected') project('current', owner);
     },

@@ -4176,6 +4176,29 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).errorPersistId).toBe('row-b');
   });
 
+  it.each(['committed', 'write failed'] as const)('dismisses only the receipt row for a synthetic Host error (%s)', async (outcome) => {
+    Object.assign(window.electronAPI, { hostClientMode: true });
+    const receipt = Promise.withResolvers<string>();
+    const message = '检测到空响应，自动续跑已暂停。';
+    if (outcome === 'committed') input.persistTurnErrorDeferred.mockReturnValueOnce(receipt.promise);
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'claude-code', data: {
+      isTerminal: true, message, reason: 'silent-stop-exhausted',
+      ...(outcome === 'committed' ? { errorInstanceId: 'first' } : {}),
+    } } });
+    const dismissed = makerChatStore.clearError(SESSION_ID);
+    onEvent?.({ sessionId: SESSION_ID, event: { type: 'error', source: 'claude-code', data: {
+      isTerminal: true, message, errorInstanceId: 'second',
+    } } });
+    receipt.resolve('first-row');
+    await expect(dismissed).resolves.toBe(outcome === 'committed');
+    expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({ errorInstanceId: 'second', errorPersistId: null });
+    if (outcome === 'committed') expect(messageService.dismissError).toHaveBeenCalledExactlyOnceWith(SESSION_ID, 'first-row');
+    else {
+      expect(input.persistTurnErrorDeferred).not.toHaveBeenCalled();
+      expect(messageService.dismissError).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['native', 'coordinator'] as const)('dismisses an unbound %s error through its Host recovery ID', async (source) => {
     Object.assign(window.electronAPI, { hostClientMode: true });
     const message = 'ordinary terminal error';

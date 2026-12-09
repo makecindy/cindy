@@ -16,12 +16,14 @@ import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNo
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { resolveAgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
+import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
 import { assertHostTaskExecutionSupported as assertSupported, isScheduledDeviceAgentTask, prepareHostUserMessage } from './send-preflight.ts';
 import { createHostLearnInvocationCapture } from './learn-capture.ts';
 import { createHostEventPersistence } from './event-persistence.ts';
 import { createHostContextRecovery } from './context-recovery.ts';
 import { createHostSilentStop } from './silent-stop.ts';
+import { surfaceSilentStopFailureWithPorts } from '../../../desktop/src/main/maker-ipc/silentStopFailure.ts';
 import { createHostWorkingDirectory } from './working-directory.ts';
 import { clearSealedCodexPlanState, readCodexPlanState } from '../../../desktop/src/main/localDb/codexPlanState.ts';
 import { buildCompletedPlanGuardNote, buildPlanReconcileNote } from '../../../desktop/src/main/maker-ipc/planReconcile.ts';
@@ -111,7 +113,7 @@ export function createTurnExecutor(deps) {
     isProfileHeld: () => deps.isProfileHeld?.() === true,
     isStopping: () => deps.isStoppingRuntime() === true,
     writeRow: (id, message, options) => behindDurableWrites(id, `silent-stop-row:${id}`, () => deps.persistMessage(id, message, options)),
-    publishFailure: (id, turn, data) => publishAgentEvent(deps.hub, id, { type: 'error', data, source: 'claude-code' }, turnStreamFields(turn)),
+    surfaceFailure: surfaceSilentStopFailure,
     isTurnCurrent: (id, turn) => turns.get(id) === turn,
     isAwaitingDecision: (id, turn) => turns.get(id) === turn && turn.silentStopPending === true && !turn.terminal,
     adoptGeneration: (turn, generation) => {
@@ -133,6 +135,38 @@ export function createTurnExecutor(deps) {
     log,
   }) : null;
   const turnStreamFields = turn => ({ inputClientId: turn.clientId, ...(turn.resumeOf ? { autoResumeOf: turn.resumeOf } : {}) });
+  async function surfaceSilentStopFailure(id, turn, cause) {
+    const session = turn.session;
+    const ownerStamp = deps.readOwnerStamp?.();
+    const generation = session?.getTurnGeneration();
+    const current = () => deps.isCurrent() && turns.get(id) === turn && !turn.abortRequested
+      && deps.getMaker()?.getSession(id) === session && session?.getTurnGeneration() === generation
+      && (!deps.readOwnerStamp || (ownerStamp?.dataOwnerId && matchesHostIpcOwnerStamp(deps.readOwnerStamp(), ownerStamp)));
+    if (!current() || turn.terminal) return;
+    const instance = session && ownerStamp?.dataOwnerId ? errorReceipts.observe(session) : undefined;
+    const stillCurrent = () => current() && (!instance || errorReceipts.has(session, instance));
+    await surfaceSilentStopFailureWithPorts(id, cause, {
+      createDbMessage: (_id, row, options) => behindDurableWrites(id, `silent-stop-row:${id}`, () => {
+        const canWrite = () => stillCurrent() && !turn.terminal && !deps.isProfileHeld?.() && !deps.isStoppingRuntime();
+        if (!canWrite()) return;
+        return deps.persistMessage(id, row, { ...options, assertCommit: () => {
+          if (!canWrite()) throwIpcError('PRECONDITION_FAILED', 'Silent-stop failure was superseded');
+        } });
+      }),
+      broadcast: (data, persistId) => {
+        if (!stillCurrent() || turn.terminal) return;
+        turn.publishSilentStopFailure = () => {
+          if (!stillCurrent()) return false;
+          const committed = instance && persistId && errorReceipts.commit(session, instance, persistId, ownerStamp);
+          publishAgentEvent(deps.hub, id, { type: 'error', source: 'claude-code', data: {
+            ...data, hostProjectionVersion: nextHostProjectionVersion(), ...(committed ? { errorInstanceId: instance } : {}),
+          } }, { ...turnStreamFields(turn), ...(ownerStamp?.dataOwnerId ? { ownerStamp } : {}) });
+          return true;
+        };
+      },
+      log,
+    });
+  }
   const pendingFailedTurnAssistantPersistId = new Map();
   function autoResumeStepDeps() {
     const autoResume = deps.getAutoResume?.();
@@ -436,6 +470,13 @@ export function createTurnExecutor(deps) {
     turn.silentStopPending = false;
     if (turn.resumeOf !== undefined) deps.resumeAnswered?.(sessionId, turn.resumeOf);
     void finish(sessionId, turn).then(() => {
+      const publishFailure = turn.publishSilentStopFailure;
+      turn.publishSilentStopFailure = undefined;
+      let surfaced = false;
+      if (reason === 'exhausted' && publishFailure) {
+        try { surfaced = publishFailure(); }
+        catch { log.warn('Silent-stop failure publication failed'); }
+      }
       if (deps.isCurrent()) {
         for (const listener of silentStopSettled.listeners('task:' + sessionId)) {
           try {
@@ -445,7 +486,7 @@ export function createTurnExecutor(deps) {
           }
         }
       }
-      if (reason === 'exhausted' || turn.abortRequested || turn.interruptedByShutdown
+      if (surfaced || turn.abortRequested || turn.interruptedByShutdown
         || typeof turn.clientId !== 'string' || !deps.isCurrent()) return;
       deps.hub.publish({ type: 'input_receipt', sessionId, ...turnStreamFields(turn), clientId: turn.clientId, status: 'recorded' });
     }, () => {});
@@ -1565,7 +1606,7 @@ export function createTurnExecutor(deps) {
       ?? errorReceipts.reservedRow(histories.get(id), instance, ownerStamp),
     readErrorBinding(id, instance) {
       if (!deps.isCurrent() || !instance) return undefined;
-      return errorReceipts.read(deps.getMaker()?.getSession(id), instance) ??
+      return errorReceipts.read(deps.getMaker()?.getSession(id), instance, deps.readOwnerStamp?.()) ??
         (deps.isCoordinatorErrorCurrent(id, instance) ? errorReceipts.read(histories.get(id), instance) : undefined);
     },
     persistTerminalSendError(id, message, inputClientId) {
