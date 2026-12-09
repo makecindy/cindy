@@ -76,6 +76,7 @@ function failedCreation(
     case 'REMOTE_AGENT_DEVICE_UNREACHABLE':
     case 'UNSUPPORTED_CAPABILITY':
     case 'DEVICE_LINK_CHANNEL_NOT_ALLOWED':
+    case 'DEVICE_LINK_CONTROL_DISABLED':
     case 'DEVICE_LINK_VERSION_MISMATCH':
       return failure('not-created', 'DEVICE_UNAVAILABLE');
     case 'DEVICE_LINK_REMOTE_DISABLED':

@@ -246,6 +246,21 @@ describe('remote Orca request phases', () => {
   ] as const;
 
   describe.each(operations)('$kind', ({ kind, channel, request }) => {
+    it('reports a local control refusal as definitely not created', async () => {
+      const { invoke } = stubIpc();
+      const cause = new Error('[DEVICE_LINK_CONTROL_DISABLED] device control is disabled locally');
+      invoke.mockRejectedValueOnce(cause);
+
+      await expect(request()).resolves.toEqual({
+        status: 'not-created',
+        leadSessionId: remote.leadSessionId,
+        error: { code: 'DEVICE_UNAVAILABLE', ipcCode: 'DEVICE_LINK_CONTROL_DISABLED', cause },
+      });
+      expect(invoke.mock.calls.map(([, requested]) => requested)).toEqual([
+        kind === 'enable' ? 'maker:get-capabilities' : channel,
+      ]);
+    });
+
     it.each([
       ['NOT_FOUND', 'NOT_FOUND'],
       ['DEVICE_LINK_REMOTE_DISABLED', 'DEVICE_UNAVAILABLE'],
