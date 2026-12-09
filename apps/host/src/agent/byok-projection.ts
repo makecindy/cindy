@@ -94,8 +94,10 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
     async getStatus() {
       return await ready() ? structuredClone(status) : { state: 'failed' as const, providers: [] };
     },
-    async getDisplayProviders() {
-      return await ready() ? structuredClone(providers) : [];
+    async getDisplayProviders(onUnavailable?: () => void) {
+      const fresh = await ready();
+      if (status.state === 'failed') onUnavailable?.();
+      return fresh ? structuredClone(providers) : [];
     },
     async sync() {
       throwIpcError('PRECONDITION_FAILED', 'Enterprise provider sync requires exclusive profile write access');

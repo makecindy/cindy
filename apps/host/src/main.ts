@@ -1151,7 +1151,7 @@ const usageRecording = createHostUsageRecording({
   }),
 });
 const listProviders = createProviderCatalog({
-  readProviders: connected => providerConfig?.publicViews(connected) ?? Promise.resolve([]),
+  readProviders: (connected, onByokUnavailable) => providerConfig?.publicViews(connected, { onByokUnavailable }) ?? Promise.resolve([]),
   readProviderOrder,
   readModelVisibilityOverrides: providers => getModelVisibilityMirrorSnapshot(providers, true),
   readDisabledProviders: () => readModelDisableOverrides().disabledProviders ?? {},
@@ -1326,7 +1326,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const harnessBinaryPaths = await harnessBinaries.resolve();
   warnIfNoAgentBinaries(harnessBinaryPaths);
   providerConfig = createHostProviderConfig({ profileDir: dataDir, ownerId, credentials,
-    readByokDisplayProviders: async () => { refreshByokOwner(); return byokProjection?.getDisplayProviders() ?? []; },
+    readByokDisplayProviders: async onUnavailable => { refreshByokOwner(); return byokProjection?.getDisplayProviders(onUnavailable) ?? []; },
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
     gatewayConnected: () => Boolean(currentGateway()),

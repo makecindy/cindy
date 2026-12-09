@@ -82,7 +82,7 @@ export interface BuiltinApiKeyWriter {
 
 export function createHostProviderConfig(options: { profileDir: string; ownerId: string; openExternal(url: string): Promise<void>;
   gatewayConnected?(): boolean; getCodexBinary?(): string | null; getClaudeBinary?(): string | null; publish?(channel: string, payload: unknown): void;
-  readByokDisplayProviders?(): Promise<import('@cindy/model-providers').ProviderView[]>;
+  readByokDisplayProviders?(onUnavailable?: () => void): Promise<import('@cindy/model-providers').ProviderView[]>;
   getRemoteProviderInvocationEnabled?(providerId: string): boolean;
   isProfileHeld?(): boolean;
   profileHoldGeneration?(): number;
@@ -297,7 +297,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         capabilityEvidence: result.capabilityEvidence, unverifiedXdMediaKinds: result.unverifiedXdMediaKinds });
       await list();
     },
-    async publicViews(gatewayConnected = false, viewOptions: { readOnly?: boolean } = {}) {
+    async publicViews(gatewayConnected = false, viewOptions: { readOnly?: boolean; onByokUnavailable?: () => void } = {}) {
       const readOnly = () => viewOptions.readOnly === true || profileHeld();
       await list({ migrate: !readOnly() });
       const hasGrokLogin = (id?: string) => (readOnly() ? grok.hasGrokOAuthLoginReadOnly(id) : grok.hasGrokOAuthLogin(id));
@@ -339,7 +339,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         builtinApiKeyConnected: id => safeRead('built-in key', () => isBuiltinApiKeyProviderId(id) && Boolean(builtinStore.get(id)?.trim()), false),
       });
       const views = await service.listProviders({ allowSideEffects: false }); check();
-      const display = await options.readByokDisplayProviders?.() ?? [];
+      const display = await options.readByokDisplayProviders?.(viewOptions.onByokUnavailable) ?? [];
       check();
       const ids = new Set(views.map(provider => provider.id));
       return [...views, ...display.filter(provider => !ids.has(provider.id))].map(provider => {

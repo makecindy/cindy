@@ -48,6 +48,7 @@ const NETWORK_RECOVERY_DELAYS_MS = [...RECOVERY_DELAYS_MS, ...Array<number>(10).
 let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
 let recoveryAttempt = 0;
 let recoveryOwners = 0;
+let byokRetryAt = 0;
 
 function cancelRecovery(): void {
   clearTimeout(recoveryTimer);
@@ -67,10 +68,21 @@ function scheduleRecovery(owner: DataOwnerGeneration, network: boolean): void {
   }, delays[recoveryAttempt]);
 }
 
+function scheduleByokRecovery(owner: DataOwnerGeneration): void {
+  if (recoveryTimer !== undefined || !recoveryOwners || document.visibilityState !== 'visible') return;
+  recoveryTimer = setTimeout(() => {
+    recoveryTimer = undefined;
+    if (isDataOwnerGenerationCurrent(owner) && document.visibilityState === 'visible') void refreshSnapshot();
+  }, Math.max(0, byokRetryAt - Date.now()));
+}
+
 function failed(owner: DataOwnerGeneration, reason: LocalCatalogFailureReason): void {
   if (!isDataOwnerGenerationCurrent(owner)) return;
   setLocalCatalogFailure(owner, reason);
-  if (reason !== 'preferences-corrupt') scheduleRecovery(owner, reason === 'catalog-unavailable');
+  if (reason === 'catalog-unavailable' && getCachedProvidersSnapshot()?.byokReadUnavailable) {
+    byokRetryAt = Date.now() + 60_000;
+    scheduleByokRecovery(owner);
+  } else if (reason !== 'preferences-corrupt') scheduleRecovery(owner, reason === 'catalog-unavailable');
 }
 
 function isUnavailableSubscription(provider: ProvidersSnapshot['providers'][number]): boolean {
@@ -106,6 +118,10 @@ export function startLocalCatalogRecovery(): () => void {
     if (document.visibilityState !== 'visible') return;
     const owner = getDataOwnerGeneration();
     const snapshot = getCachedProvidersSnapshot();
+    if (snapshot?.byokReadUnavailable && snapshot.ownerGeneration === owner.generation) {
+      scheduleByokRecovery(owner);
+      return;
+    }
     if (getLocalCatalogFailure() || (owner.dataOwnerId && (!snapshot
       || snapshot.ownerGeneration !== owner.generation || hasUnavailableSubscription(snapshot)))) void refreshLocalCatalogSnapshot();
   };
@@ -120,7 +136,9 @@ export function startLocalCatalogRecovery(): () => void {
   window.addEventListener('focus', retry);
   window.addEventListener('online', onOnline);
   document.addEventListener('visibilitychange', onVisible);
-  if (hasUnavailableSubscription(getCachedProvidersSnapshot())) scheduleRecovery(getDataOwnerGeneration(), true);
+  const cached = getCachedProvidersSnapshot();
+  if (cached?.byokReadUnavailable && cached.ownerGeneration === getDataOwnerGeneration().generation) scheduleByokRecovery(getDataOwnerGeneration());
+  else if (hasUnavailableSubscription(cached)) scheduleRecovery(getDataOwnerGeneration(), true);
   return () => {
     recoveryOwners -= 1;
     window.removeEventListener('focus', retry);
@@ -187,7 +205,10 @@ async function refreshSnapshot(): Promise<boolean> {
       commitLocalCapabilitiesSnapshot(capabilitiesGeneration, capabilities);
       commitProvidersSnapshot(providersGeneration, providers);
       setLocalCatalogFailure(owner, null);
-      if (hasUnavailableSubscription(providers)) scheduleRecovery(owner, true);
+      if (providers.byokReadUnavailable) {
+        byokRetryAt = Date.now() + 60_000;
+        scheduleByokRecovery(owner);
+      } else if (hasUnavailableSubscription(providers)) scheduleRecovery(owner, true);
       else recoveryAttempt = 0;
       if (recovered) requestNetworkRestoredRefresh();
       return true;
