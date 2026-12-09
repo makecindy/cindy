@@ -53,7 +53,7 @@ function profile(t: TestContext, close?: () => void) {
   return root;
 }
 
-async function installation(t: TestContext, close?: () => void) {
+async function installation(t: TestContext, { customParent, close }: { customParent?: string; close?: () => void } = {}) {
   const root = profile(t, close);
   const options = { userDataDir: root, ownerId: LOCAL_DATA_OWNER_ID };
   configureGhostSnapshotProcess(createSnapshotProcess);
@@ -73,11 +73,16 @@ async function installation(t: TestContext, close?: () => void) {
   assert.equal(ghost.approval?.state, 'approved');
   assert.equal(ghostInstallApprovalToken(ghost.approval), ghostInstallApprovalToken(result.ghost.approval));
   const library = (key: string) => path.join(root, 'library', key);
+  const bindingStore = new LibraryBindingStore({ getFile: () => path.join(root, 'bindings.json'),
+    getManagedRoots: () => [root], getDefaultRoot: library });
+  if (customParent) {
+    const configured = await bindingStore.setBinding(id, customParent);
+    assert.ok(configured.ok, JSON.stringify(configured));
+  }
   let now = 1000;
   const deps: GhostLibrarySlotDeps = {
     getGhost: key => key === id ? ghost : null,
-    bindingStore: new LibraryBindingStore({ getFile: () => path.join(root, 'bindings.json'),
-      getManagedRoots: () => [root], getDefaultRoot: library }),
+    bindingStore,
     getDefaultRoot: library, captureOwnerScope: () => 'owner',
     createVault: d => new LibraryVault(d), createSqlService: d => new LibrarySqlService(d),
     workerScriptPath: unused, betterSqliteModulePath: unused, getDiskFreeBytes: async () => 1024 ** 4,
@@ -94,11 +99,11 @@ async function installation(t: TestContext, close?: () => void) {
     hostInstance: 'original-host', connection: 'original-connection', pluginId: id, installation: ghost.dir,
     approval: ghostInstallApprovalToken(ghost.approval), generation: 7, libraryGeneration: opened.libraryGeneration!,
     libraryIdentity: opened.libraryIdentity! };
-  return { root, id, deps, doc, source: path.join(library(id), 'work.bin') };
+  return { root, id, deps, doc, source: path.join(customParent ? path.join(customParent, id) : library(id), 'work.bin') };
 }
 
-async function routed(t: TestContext) {
-  const f = await installation(t);
+async function routed(t: TestContext, customParent?: string) {
+  const f = await installation(t, { customParent });
   const desktop = new DesktopLibraryWindows();
   const endpoint = createLibraryDrainEndpoint(f.deps, atGeneration, desktop);
   const destination = path.join(f.root, 'export.bin');
@@ -544,6 +549,28 @@ test('a grant must exist in the original session and leaving the document revoke
   assert.equal(await check(), false);
 });
 
+test('a stale library session revokes the routed window grant before returning unavailable', async t => {
+  const root = profile(t);
+  const customParent = path.join(root, 'custom');
+  const f = await routed(t, customParent);
+  assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly: boolean }).authorizedReadonly, true);
+  assert.equal(f.state.grant, path.dirname(f.source));
+  fs.renameSync(customParent, path.join(root, 'offline'));
+  const status = await f.endpoint.library(f.id, { op: 'status' });
+  assert.ok(status.ok && 'op' in status && status.op === 'status');
+  assert.equal(status.state, 'unavailable');
+  assert.equal(status.reason, 'disk-missing');
+  assert.equal(status.authorizedReadonly, false);
+  assert.equal(f.state.grant, '');
+});
+
+test('readonly invalidation does not revoke a newer library epoch', async t => {
+  const f = await routed(t);
+  assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly: boolean }).authorizedReadonly, true);
+  f.desktop.invalidateLibraryReadonly(f.id, f.doc.owner, f.doc.libraryIdentity, f.doc.libraryGeneration - 1);
+  assert.equal(f.state.grant, path.dirname(f.source));
+});
+
 test('the serving slot checks the library epoch and owner before any native effect', async t => {
   const f = await routed(t);
   for (const wrong of [{ libraryGeneration: -1 }, { owner: 'other-owner' }]) {
@@ -559,7 +586,7 @@ test('the serving slot checks the library epoch and owner before any native effe
 async function recoveryFixture(t: TestContext, thirdBinding?: 'nested' | 'alias' | 'sibling' | 'parent-step',
   recoverServingInstallation = false) {
   let openOperations: LibraryOperationStore | undefined;
-  const fixture = await installation(t, () => openOperations?.[Symbol.dispose]());
+  const fixture = await installation(t, { close: () => openOperations?.[Symbol.dispose]() });
   const writer = { ownerId: 'owner', generation: 7, contentRoot: fixture.root };
   const from = recoverServingInstallation ? fixture.id : 'previous-painter';
   const to = 'new-painter';

@@ -164,6 +164,7 @@ class GhostLibraryRequestCancelled extends Error {}
 export interface GhostLibrarySlotDeps {
   getGhost(id: string): InstalledGhost | null;
   routedWindows?: boolean;
+  invalidateLibraryReadonly?(ghostId: string, owner: string | null, identity: string, generation: number): void;
   assertAdmitted?(ghostId: string): void;
   prepareRequest?(ghostId: string): Promise<void> | undefined;
   bindingStore: LibraryBindingStore;
@@ -610,6 +611,7 @@ export class GhostLibrarySlot {
   ): Promise<void> {
     session.drift = reason;
     if (this.extraDirOpenerGhostId === ghostId) this.extraDirOpenerGhostId = null;
+    this.invalidateRoutedReadonly(session);
     await this.syncAgentReadonlyExtraDir(ghostId, null);
   }
 
@@ -705,6 +707,10 @@ export class GhostLibrarySlot {
         && (state === 'ready' || state === 'readonly'),
       ...this.epochFields(session),
     };
+  }
+
+  private invalidateRoutedReadonly(session: GhostLibrarySession): void {
+    this.deps.invalidateLibraryReadonly?.(session.ghostId, session.ownerScopeKey, session.identity, session.generation);
   }
 
   private epochFields(
@@ -993,6 +999,7 @@ export class GhostLibrarySlot {
       if (epoch.ghostId === ghostId) this.writeEpochByStream.delete(streamId);
     }
     const teardown = (async () => {
+      this.invalidateRoutedReadonly(session);
       const sqlClosed = await session.sql.dispose().then(() => true, () => false);
       await session.vault.invalidate(sqlClosed).catch(() => {});
       if (this.extraDirGrant?.ghostId === ghostId) {
@@ -1013,6 +1020,8 @@ export class GhostLibrarySlot {
       assertCurrent?.();
       if (this.sessions.get(id) !== session) throw new Error('Library session changed during close');
     };
+    assertSession();
+    this.invalidateRoutedReadonly(session);
     await session.sql.disposeStrict(signal);
     await session.vault.invalidateStrict();
     assertSession();
@@ -1228,6 +1237,7 @@ export class GhostLibrarySlot {
             return { ...drifted, ...this.handshakeFields(session, 'unavailable') } as GhostPipeLibraryResult;
           }
         }
+        if (r.state === 'unavailable') this.invalidateRoutedReadonly(session);
         this.extraDirOpenerGhostId = ghostId;
         let authorizedReadonly: boolean | undefined;
         if (this.deps.routedWindows) authorizedReadonly = r.state !== 'unavailable' && (await window?.readonly(vault.getRootDir()) ?? false);
@@ -1243,6 +1253,7 @@ export class GhostLibrarySlot {
         const r = await vault.status();
         this.assertRequestCurrent(ghostId, session.requestTarget, session);
         if (!r.ok) return vaultFail(r);
+        if (r.state === 'unavailable') this.invalidateRoutedReadonly(session);
         let authorizedReadonly: boolean | undefined = this.deps.routedWindows ? false : undefined;
         if (this.extraDirOpenerGhostId === ghostId) {
           if (this.deps.routedWindows) authorizedReadonly = r.state !== 'unavailable' && (await window?.readonly(vault.getRootDir()) ?? false);

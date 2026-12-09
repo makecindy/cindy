@@ -23,7 +23,8 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps, isCurrent
   const assertAdmitted = (id: string) => {
     if (held.has(id)) throw new Error('Library is held for maintenance');
   };
-  const slot = new GhostLibrarySlot({ ...deps, assertAdmitted, routedWindows: true });
+  const slot = new GhostLibrarySlot({ ...deps, assertAdmitted, routedWindows: true,
+    invalidateLibraryReadonly: (...target) => windows?.invalidateLibraryReadonly(...target) });
   function run<T>(id: string, work: () => Promise<T>): Promise<T> {
     assertAdmitted(id);
     const jobs = pending.get(id) ?? new Set();
