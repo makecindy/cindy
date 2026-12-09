@@ -17002,7 +17002,7 @@ describe('Bot subscription startup admission', () => {
       setAvailable: () => { backup = true; } };
   }
 
-  it.each(['recover', 'exhaust', 'stop', 'withdraw', 'switch', 'edit', 'remote', 'unknown-exit', 'cleanup-pending', 'switch-during-preparation', 'switch-before-provider'] as const)(
+  it.each(['recover', 'exhaust', 'stop', 'withdraw', 'switch', 'edit', 'remote', 'unknown-exit', 'cleanup-pending', 'switch-during-preparation', 'switch-before-provider', 'send-after-edit', 'send-after-edited-wait'] as const)(
     'restores the original local ACP shared-service startup input: %s', async mode => {
       vi.useFakeTimers();
       try {
@@ -17029,6 +17029,16 @@ describe('Bot subscription startup admission', () => {
         if (mode === 'withdraw') h.coordinator.remove(h.sid, h.item.clientId);
         if (mode === 'switch') recordUserSessionRuntimeMutation(h.sid);
         if (mode === 'edit') h.coordinator.setInteractionLock(h.sid, 'editing', true);
+        if (mode === 'send-after-edit' || mode === 'send-after-edited-wait') {
+          h.coordinator.updateText(h.sid, h.item.clientId, 'edited original');
+          if (mode === 'send-after-edited-wait') await vi.advanceTimersByTimeAsync(2_000);
+          expect(h.session.send).not.toHaveBeenCalled();
+          h.coordinator.enqueue(h.sid, makeItem('next', 'next message'));
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(h.onAcceptedQueuedMessage.mock.calls.map(([, item]) => item.clientId)).toEqual(['next']);
+          expect(h.session.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: 'next message' }), expect.anything());
+          return;
+        }
         if (mode === 'recover') h.coordinator.enqueue(h.sid, makeItem('next', 'next message'));
         await vi.advanceTimersByTimeAsync(20_000);
         if (mode === 'switch-during-preparation' || mode === 'switch-before-provider') {

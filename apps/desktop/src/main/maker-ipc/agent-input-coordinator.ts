@@ -1236,7 +1236,7 @@ export class AgentInputCoordinator {
     epoch: number; queueHead: AgentInputRecovery; detached: object | null; error: string; id: string;
   }>();
   private readonly workerSubscriptionRetryUsed = new WeakSet<AgentInputQueuedMessage>();
-  private readonly localAcpStartupRetryUsed = new WeakSet<AgentInputQueuedMessage>();
+  private readonly localAcpStartupRetries = new WeakMap<AgentInputQueuedMessage, NonNullable<AgentInputRecovery>>();
   private readonly localAcpRetryGenerations = new WeakMap<AgentInputQueuedMessage, number>();
   private readonly voiceDictationNoteAppliedItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly remoteAccountFallbackUsed = new WeakSet<AgentInputQueuedMessage>();
@@ -4250,6 +4250,8 @@ export class AgentInputCoordinator {
   }
 
   private preserveRestoredQueueProvenance(current: AgentInputQueuedMessage, replacement: AgentInputQueuedMessage): AgentInputQueuedMessage {
+    const retry = this.localAcpStartupRetries.get(current);
+    if (retry && current !== replacement) this.queueHeadWaits.delete(retry);
     const requiresPersistence = requiresOrcaReportPersistence(current);
     delete replacement.orcaReportDelivery;
     if (requiresPersistence) replacement.orcaReportDeliveryFence = true;
@@ -6891,14 +6893,14 @@ export class AgentInputCoordinator {
       if (retryGeneration !== undefined && sessionRuntimeGenerationMatches(sessionId, retryGeneration)
         && routeUnchanged && !latest.queueAbortPending && !latest.queuePaused && !latest.autoResumePending
         && !item.orcaReportDelivery && !isAutomaticOriginItem(item)
-        && latest.pendingQueue[0] === item && !this.localAcpStartupRetryUsed.has(item)) {
+        && latest.pendingQueue[0] === item && !this.localAcpStartupRetries.has(item)) {
         const recovery = latest.recovery;
         const route = latest.queuedRoute;
-        this.localAcpStartupRetryUsed.add(item);
+        this.localAcpStartupRetries.set(item, recovery);
         this.queueHeadWaits.set(recovery, null);
         const timer = setTimeout(() => {
-          if (this.states.get(sessionId)?.recovery !== recovery || latest.pendingQueue[0] !== item) return;
-          if (latest.queuedRoute !== route || !sessionRuntimeGenerationMatches(sessionId, retryGeneration)
+          if (this.states.get(sessionId)?.recovery !== recovery) return;
+          if (latest.pendingQueue[0] !== item || latest.queuedRoute !== route || !sessionRuntimeGenerationMatches(sessionId, retryGeneration)
             || this.deps.mayStartQueuedDispatch?.(sessionId) === false
             || this.explainDrainBlockGate(sessionId, latest, recovery) !== null) {
             this.queueHeadWaits.delete(recovery);
