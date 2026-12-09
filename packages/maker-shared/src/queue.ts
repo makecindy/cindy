@@ -1,3 +1,4 @@
+import { sanitizeSourceMessageClientId } from './messageSource.js';
 import { asyncQuestionReplyDisplayText, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId } from './interaction.js';
 import { isRemoteExecBackgroundWakeupClientId, syntheticTriggerKind } from './syntheticTrigger.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
@@ -21,6 +22,20 @@ export function isQueueEffectivelyPaused(state: {
 
 export function isHiddenPendingQueueClientId(clientId: unknown): boolean {
   return isAnsweredAsyncQuestionClientId(clientId) || isRemoteExecBackgroundWakeupClientId(clientId);
+}
+
+export interface SessionQueueBlock {
+  code: 'NOT_FOUND';
+  queuedMessageId: string;
+  nextAction: 'list_session_queue';
+}
+
+export function visibleSessionQueueBlock(value: unknown): SessionQueueBlock | undefined {
+  if (!value || typeof value !== 'object' || !('code' in value) || value.code !== 'NOT_FOUND'
+    || !('nextAction' in value) || value.nextAction !== 'list_session_queue' || !('queuedMessageId' in value)) return;
+  const id = sanitizeSourceMessageClientId(value.queuedMessageId);
+  if (!id || id !== value.queuedMessageId || isHiddenPendingQueueClientId(id)) return;
+  return { code: 'NOT_FOUND', queuedMessageId: id, nextAction: 'list_session_queue' };
 }
 
 export function mapVisibleQueueTargetIndex(

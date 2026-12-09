@@ -2,7 +2,7 @@ import { projectHandoffPreview, type HandoffCoverage } from '../../maker-ipc/age
 import { commitContextRebuildWithPorts } from '../contextRebuildPersistence.js';
 import { rebroadcastAgentSwitchBoundaryWith } from '../agentSwitchRows.js';
 import { parseAgentMetaRecord, patchMessageAgentMetaWithResultRow, findVisibleToolUseMessageByAliasesRow,
-  writeMessageContentRow, rollbackAssistantMessageRow, readVisiblePiUserEntry } from '../messageMutations.js';
+  writeMessageContentRow, rollbackAssistantMessageRow, readVisiblePiUserEntry, writeWindowMessageAgentMeta } from '../messageMutations.js';
 import type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 export type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 import { broadcastSubagentRunsInvalidated } from './subagentRuns.js';
@@ -89,7 +89,7 @@ import { hasTaskChangeListener, publishTaskChange } from '../taskEvents.js';
 import { createMessageClearRecovery } from '../messageClearRecovery.js';
 import { markLatestAgentHandoffConsumedWithPorts } from '../agentHandoffPendingQueries.js';
 
-export { listMessagesForAgentHandoff, readAutoReviewHistoryPage } from '../agentHandoffHistory.js';
+export { listMessagesForAgentHandoff, readAgentHandoffHistoryPage, readAutoReviewHistoryPage } from '../agentHandoffHistory.js';
 export { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../contextRebuildQueries.js';
 export { findForkParentSessionId, findPendingAgentHandoff, findPendingForkOrigin } from '../agentHandoffPendingQueries.js';
 
@@ -600,7 +600,10 @@ export function registerMessageIpc(
     }
 
     const ipcMeta = b.agentMeta ? { ...(b.agentMeta as Record<string, unknown>) } : null;
-    if (ipcMeta) delete ipcMeta.autoReviewUserText;
+    if (ipcMeta) {
+      delete ipcMeta.autoReviewUserText;
+      delete ipcMeta.botOpening;
+    }
     return createMessage(sid, {
       clientId: cid,
       role: b.role as MessageRole,
@@ -616,16 +619,7 @@ export function registerMessageIpc(
     async (_e, sessionId: unknown, clientId: unknown, agentMeta: unknown) => {
       const sid = requireString(sessionId, 'sessionId');
       const cid = requireString(clientId, 'clientId');
-      if (agentMeta !== null && (typeof agentMeta !== 'object' || Array.isArray(agentMeta))) {
-        throwIpcError('INVALID_PARAMS', 'agentMeta 必须是对象或 null');
-      }
-      const ipcMeta = agentMeta ? { ...(agentMeta as Record<string, unknown>) } : null;
-      if (ipcMeta) delete ipcMeta.autoReviewUserText;
-      const serialized = ipcMeta ? JSON.stringify(ipcMeta) : null;
-      await getDbClient().drizzle.update(messages).set({ agentMeta: sql`CASE
-        WHEN json_valid(${messages.agentMeta}) AND json_type(${messages.agentMeta}, '$.autoReviewUserText') IN ('text', 'object')
-        THEN json_set(${serialized ?? '{}'}, '$.autoReviewUserText', json_extract(${messages.agentMeta}, '$.autoReviewUserText'))
-        ELSE ${serialized} END` }).where(and(eq(messages.sessionId, sid), eq(messages.clientId, cid)));
+      await writeWindowMessageAgentMeta(getDbClient(), sid, cid, agentMeta);
     },
   );
 

@@ -63,7 +63,13 @@
       "auto": "AI 모델이 작업을 승인하므로 추가 대기 시간이 생길 수 있습니다. 필요한 경우 사용자가 확인합니다.",
       "bypass": "일반 작업은 바로 허용하며, 작업 공간 밖의 파일과 네트워크 명령도 사용할 수 있습니다.",
       "plan": "파일을 변경하지 않고 분석과 계획만 합니다."
-    }
+    },
+    "trustShareTitle": "{{name}}님 신뢰",
+    "trustShareTitleWithProvider": "{{name}}님 ({{provider}}) 신뢰",
+    "trustShareScope": "작업이 실행 중인 컴퓨터의 이 공유에 적용되어 이후 확인을 생략합니다.",
+    "trustShareAction": "신뢰하고 허용",
+    "trustShareConfirm": "다시 탭하여 신뢰하고 허용",
+    "trustShareAccessibility": "{{name}}님의 이 공유를 신뢰하고 허용"
   },
   "planMode": {
     "label": "플랜 모드",

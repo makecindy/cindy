@@ -196,6 +196,15 @@ export {
   type TeammateProjectToolDeps,
 } from './teammate_projects.js';
 export {
+  registerListDispatchedTasksTool,
+  boundDispatchedTasks,
+  toDispatchedTaskWire,
+  DISPATCHED_TASKS_MAX_ROWS,
+  type DispatchedTaskHostRow,
+  type DispatchedTaskWire,
+  type ListDispatchedTasksToolDeps,
+} from './list_dispatched_tasks.js';
+export {
   registerGetTaskDigestTool,
   boundTaskDigest,
   TASK_DIGEST_MAX_BYTES,

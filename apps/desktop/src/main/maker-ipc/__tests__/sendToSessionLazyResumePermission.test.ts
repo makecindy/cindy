@@ -50,7 +50,11 @@ import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../gh
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
 import { providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
-import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
+import { prependNoteToWireUserMessage } from '../agentHandoff.js';
+import { buildWireMessageSourceNote } from '../messageSourceNote.js';
+import { shouldPrependMobileClientPromptNote } from '../mobileClientPromptNote.js';
+import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
+import { buildSessionCreatedBy, parseSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import { toGroupTaskFile } from '../groupTaskFiles.js';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(
@@ -165,7 +169,7 @@ const loadBotTaskDispatch = new Function(
   remoteExecWake: (input: { sessionId: string; clientId: string; message: string; assertDispatchCurrent(): void }) => Promise<{ ok: boolean }>;
   enqueueGroupMessage: (input: Record<string, unknown>) => Promise<void>;
   sendToSessionInternal: (input: Record<string, unknown>) => Promise<OrcaInterAgentSendToSessionInternalResult>;
-  sendToSession: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
+  sendToSession: (input: Record<string, unknown>, fromSessionTool?: true) => Promise<{ ok: boolean; wakeKind?: string }>;
   ensureGroupAssistantSession: (input: { title: string; projectDir: null }) => Promise<{ ok: boolean; sessionId?: string }>;
   groupDispatch: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
   dispatchBotSessionMessage: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
@@ -281,6 +285,8 @@ function botTaskDispatchHarness(
     getDbClient: () => dbClient,
     getCurrentDbClientSnapshot: () => dbClient,
     buildSessionCreatedBy,
+    parseSessionCreatedBy,
+    readGroupToolSource: () => undefined,
     serializeSessionCreatedBy,
     normalizeAutoTitle,
     checkWorktreeBaseRefArg,
@@ -291,11 +297,15 @@ function botTaskDispatchHarness(
     messages: {},
     sessions: {},
     botSessionLinks: {},
+    botProfiles: {},
     isShadowedCompanionSession: () => false,
     isCompanionShadowed: () => false,
     SHADOWED_COMPANION_INPUT_MESSAGE: 'shadowed',
     and: noop,
     eq: noop,
+    ne: noop,
+    inArray: noop,
+    isNull: noop,
     log: { info: noop, warn: noop, debug: noop, error: noop },
     createId: () => 'generated-client-id',
     permissionModeOrAsk,
@@ -649,6 +659,67 @@ it('advances an accepted send_to_session with a dispatcher without touching huma
 });
 
 describe('external handoff to hidden group lanes', () => {
+  it('queues a verified card task return through the session tool without inheriting owner claims', async () => {
+    const guard = { validate: vi.fn(async () => undefined), assertCurrent: vi.fn() };
+    const captureTaskReturn = vi.fn(() => guard);
+    const source = { getStatus: () => 'active', remoteHostId: undefined };
+    const links = {};
+    let table: unknown;
+    const dbChain = { from: (value: unknown) => { table = value; return dbChain; }, where: () => dbChain,
+      limit: async () => table === links ? [{ role: 'group', botId: 'companion' }] : [] };
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      getDbClient: () => ({ drizzle: { select: () => dbChain } }), botSessionLinks: links,
+      botGroupChatServiceHolder: { captureTaskReturn },
+      sessionQueueOriginForDispatcher,
+      readSenderIdentity: async () => ({ dispatcherSessionTitle: 'Card task', dispatcherMessageClientId: 'child-turn' }),
+      isDeviceLinkInvoke: () => false,
+      maker: { getSession: (id: string) => id === 'source' ? source : undefined,
+        getSessionMeta: async () => ({ id: 'child', agentKind: 'codex' }) },
+      captureSessionAgentRequest: async () => ({ message: 'Finished', autoReviewUserText: { kind: 'agent-request',
+        request: { sessionId: 'owner', clientId: 'owner-request', delegatedText: 'Deploy' } } }),
+      withPluginTaskService: async () => undefined,
+    });
+    expect(await h.sendToSession({ targetSessionId: 'child', dispatcherSessionId: 'source', message: 'Finished' }, true))
+      .toMatchObject({ ok: true, wakeKind: 'queued' });
+    expect(captureTaskReturn).toHaveBeenCalledWith('source', 'child', 'companion');
+    expect(guard.validate).toHaveBeenCalled();
+    expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledWith(expect.objectContaining({
+      targetSessionId: 'child', authorizationGuard: expect.any(Object),
+      autoReviewUserText: { kind: 'agent-request' },
+      origin: { kind: 'session', senderSessionId: 'source', senderSessionTitle: 'Card task', senderMessageClientId: 'child-turn', displayText: 'Finished' },
+    }));
+    expect(h.sentTo).toEqual([]);
+  });
+
+  it.each(['unrelated', 'revoked', 'source-replaced', 'explicit-origin', 'remote-source', 'not-session-tool'] as const)
+  ('keeps the group gate closed for %s returns', async mode => {
+    let sourceCurrent = true;
+    const source = { getStatus: () => 'active', remoteHostId: mode === 'remote-source' ? 'remote' : undefined };
+    const proof = { assertCurrent: vi.fn(), validate: vi.fn(async () => {
+      if (mode === 'source-replaced') sourceCurrent = false;
+      if (mode === 'revoked') throw new Error('revoked');
+    }) };
+    const links = {};
+    let table: unknown;
+    const dbChain = { from: (value: unknown) => { table = value; return dbChain; }, where: () => dbChain,
+      limit: async () => table === links ? [{ role: 'group', botId: 'companion' }] : [] };
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      getDbClient: () => ({ drizzle: { select: () => dbChain } }), botSessionLinks: links,
+      botGroupChatServiceHolder: { captureTaskReturn: () => mode === 'unrelated' ? null : proof },
+      isDeviceLinkInvoke: () => false,
+      maker: { getSession: (id: string) => id === 'source' && sourceCurrent ? source : undefined,
+        getSessionMeta: async () => ({ id: 'child', agentKind: 'codex' }) },
+      captureSessionAgentRequest: async () => ({ message: 'Finished', autoReviewUserText: { kind: 'agent-request' } }),
+      withPluginTaskService: async () => undefined,
+    });
+    expect(await h.sendToSession({ targetSessionId: 'child', dispatcherSessionId: 'source', message: 'Finished',
+      ...(mode === 'explicit-origin' ? { origin: { kind: 'session', senderSessionId: 'owner' } } : {}) },
+      mode === 'not-session-tool' ? undefined : true)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+    expect(h.sentTo).toEqual([]);
+    expect(h.bootstrapped).toEqual([]);
+  });
+
   function groupHarness(live: boolean, overrides: Record<string, unknown> = {}) {
     const sync = vi.fn(async () => undefined);
     const persist = vi.fn(async () => undefined);
@@ -2160,6 +2231,7 @@ describe('sendToSessionInternal create non-escalating permission inheritance', (
       const openSessionCalls: Array<Record<string, unknown>> = [];
       const dbChain = {
         from: () => dbChain,
+        innerJoin: () => dbChain,
         where: () => dbChain,
         limit: async () => [{ id: 'source', title: 'Source', permissionMode: sourceMode, effort: 'medium', fastMode: false, providerId: 'anthropic' }],
       };
@@ -2202,6 +2274,232 @@ describe('sendToSessionInternal create non-escalating permission inheritance', (
       expect(h.bootstrapped[0]?.permissionMode).toBe(sourceMode);
     },
   );
+
+  it('attaches initiatorSessionId to a newly created live session before first dispatch and keeps it for follow-up sends', async () => {
+    const wireMessages: string[] = [];
+    const liveSessions: Record<string, Record<string, unknown>> = {};
+    const dbChain = {
+      from: () => dbChain,
+      innerJoin: () => dbChain,
+      where: () => dbChain,
+      limit: async () => [{ id: 'source', title: 'Source', permissionMode: 'auto', effort: 'medium', fastMode: false, providerId: 'anthropic' }],
+    };
+    const updateChain = {
+      set: () => updateChain,
+      where: async () => undefined,
+    };
+    const h = botTaskDispatchHarness(
+      { 'created-task': { permissionMode: 'auto', planModeEnabled: false } },
+      liveSessions,
+      {
+        getDbClient: () => ({ drizzle: { select: () => dbChain, update: () => updateChain } }),
+        buildWireMessageSourceNote,
+        shouldPrependMobileClientPromptNote,
+        prependNoteToWireUserMessage,
+        readSenderIdentity: async (sessionId: string) => ({ title: sessionId === 'source' ? 'Initiator' : 'Other' }),
+        sessionQueueOriginForDispatcher,
+        openSession: async (input: { body: Record<string, unknown> }, run: (row: Record<string, unknown>, assertCurrent: () => void) => Promise<unknown>) => {
+          const row = { id: 'created-task', ...input.body };
+          const value = await run(row, () => {});
+          return { row, value };
+        },
+        bootstrapSession: async () => {
+          const session = {
+            id: 'created-task',
+            agentKind: 'claude-code',
+            isTurnRunning: () => false,
+            getStatus: () => 'active',
+            hasRecyclableProjectResourceDrift: () => false,
+            getCurrentTurnOrigin: () => undefined,
+            sendToSessionHint: { agentKind: 'claude-code' as const, supportsRemote: true },
+            send: async (message: unknown, opts: SessionSendOptions) => {
+              wireMessages.push(typeof message === 'string' ? message : JSON.stringify(message));
+              await opts.onAccepted?.(new AbortController().signal);
+              opts.onDispatching?.();
+              return { accepted: true };
+            },
+          };
+          liveSessions['created-task'] = session;
+          return { session };
+        },
+        broadcastSessionCreated: () => {},
+        readClaudeApiKey: () => 'fixture-key',
+        getProviderRoutingContext: async () => ({
+          availability: { 'claude-code': [{ id: 'anthropic', name: 'Anthropic', models: ['claude-opus-fixture'] }], codex: [], pi: [] },
+          resolveDefaultProviderIdForModel: () => 'anthropic',
+        }),
+        maker: {
+          getSession: (id: string) => liveSessions[id],
+          getSessionMeta: async (id: string) => ({
+            id,
+            agentKind: 'claude-code',
+            workDir: `/tmp/fixture/${id}`,
+            projectDir: null,
+            workspaceKind: 'dialogue',
+            model: 'claude-opus-fixture',
+            remoteHostId: null,
+          }),
+          getCapabilities: () => ({ availableModels: [{ id: 'claude-opus-fixture' }] }),
+        },
+      },
+    );
+
+    const created = await h.sendToSessionInternal({
+      dispatcherSessionId: 'source',
+      message: 'Investigate flaky CI',
+      title: 'CI Check',
+    });
+    expect(created).toMatchObject({ ok: true, wakeKind: 'created', targetSessionId: 'created-task' });
+    expect(liveSessions['created-task']?.sendToSessionHint).toMatchObject({ initiatorSessionId: 'source' });
+    expect(wireMessages[0]).toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
+
+    const followUp = await h.sendToSessionInternal({
+      dispatcherSessionId: 'source',
+      targetSessionId: 'created-task',
+      message: 'Also check Windows logs',
+    });
+    expect(followUp).toMatchObject({ ok: true });
+    expect(wireMessages[1]).toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
+
+    const thirdParty = await h.sendToSessionInternal({
+      dispatcherSessionId: 'other-task',
+      targetSessionId: 'created-task',
+      message: 'FYI from sibling task',
+    });
+    expect(thirdParty).toMatchObject({ ok: true });
+    expect(wireMessages[2]).not.toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
+  });
+
+  it('wraps ACP readSendToSessionHint with initiatorSessionId for local initiators and excludes bot initiators', async () => {
+    const runScenario = async (opts: {
+      dispatcherSessionId: string;
+      botId?: string;
+      helperInitiallyEnabled: boolean;
+    }) => {
+      const wireMessages: string[] = [];
+      let helperEnabled = opts.helperInitiallyEnabled;
+      const liveSessions: Record<string, Record<string, unknown>> = {};
+      let selectCalls = 0;
+      const dbChain = {
+        from: () => dbChain,
+        innerJoin: () => dbChain,
+        where: () => dbChain,
+        limit: async () => {
+          selectCalls += 1;
+          if (selectCalls === 1) {
+            return [{
+              id: opts.dispatcherSessionId,
+              title: 'Source',
+              permissionMode: 'auto',
+              effort: 'medium',
+              fastMode: false,
+              providerId: 'anthropic',
+            }];
+          }
+          return opts.botId ? [{ botId: opts.botId, botName: 'Buddy' }] : [];
+        },
+      };
+      const updateChain = { set: () => updateChain, where: async () => undefined };
+      const h = botTaskDispatchHarness(
+        { 'created-acp': { permissionMode: 'auto', planModeEnabled: false } },
+        liveSessions,
+        {
+          getDbClient: () => ({ drizzle: { select: () => dbChain, update: () => updateChain } }),
+          buildWireMessageSourceNote,
+          shouldPrependMobileClientPromptNote,
+          prependNoteToWireUserMessage,
+          readSenderIdentity: async () => ({ title: 'Initiator' }),
+          sessionQueueOriginForDispatcher,
+          openSession: async (input: { body: Record<string, unknown> }, run: (row: Record<string, unknown>, assertCurrent: () => void) => Promise<unknown>) => {
+            const row = { id: 'created-acp', ...input.body };
+            const value = await run(row, () => {});
+            return { row, value };
+          },
+          bootstrapSession: async () => {
+            const session = {
+              id: 'created-acp',
+              agentKind: 'acp',
+              isTurnRunning: () => false,
+              getStatus: () => 'active',
+              hasRecyclableProjectResourceDrift: () => false,
+              getCurrentTurnOrigin: () => undefined,
+              sendToSessionHint: helperEnabled ? { agentKind: 'acp' as const, supportsRemote: false } : undefined,
+              readSendToSessionHint: async () => (helperEnabled ? { agentKind: 'acp' as const, supportsRemote: false } : undefined),
+              send: async (message: unknown, sendOpts: SessionSendOptions) => {
+                wireMessages.push(typeof message === 'string' ? message : JSON.stringify(message));
+                await sendOpts.onAccepted?.(new AbortController().signal);
+                sendOpts.onDispatching?.();
+                return { accepted: true };
+              },
+            };
+            liveSessions['created-acp'] = session;
+            return { session };
+          },
+          broadcastSessionCreated: () => {},
+          readClaudeApiKey: () => 'fixture-key',
+          getProviderRoutingContext: async () => ({
+            availability: { 'claude-code': [{ id: 'anthropic', name: 'Anthropic', models: ['claude-opus-fixture'] }], codex: [], pi: [] },
+            resolveDefaultProviderIdForModel: () => 'anthropic',
+          }),
+          maker: {
+            getSession: (id: string) => liveSessions[id],
+            getSessionMeta: async (id: string) => ({
+              id,
+              agentKind: 'claude-code',
+              workDir: `/tmp/fixture/${id}`,
+              projectDir: null,
+              workspaceKind: 'dialogue',
+              model: 'claude-opus-fixture',
+              remoteHostId: null,
+            }),
+            getCapabilities: () => ({ availableModels: [{ id: 'claude-opus-fixture' }] }),
+          },
+        },
+      );
+
+      const created = await h.sendToSessionInternal({
+        dispatcherSessionId: opts.dispatcherSessionId,
+        message: 'Check ACP task',
+        title: 'ACP Check',
+      });
+      expect(created).toMatchObject({ ok: true, wakeKind: 'created', targetSessionId: 'created-acp' });
+      return {
+        live: liveSessions['created-acp'] as {
+          sendToSessionInitiatorId?: string;
+          sendToSessionHint?: Record<string, unknown>;
+          readSendToSessionHint?: () => Promise<Record<string, unknown> | undefined>;
+        },
+        wireMessages,
+        setHelperEnabled: (value: boolean) => { helperEnabled = value; },
+        sendFollowUp: () => h.sendToSessionInternal({
+          dispatcherSessionId: opts.dispatcherSessionId,
+          targetSessionId: 'created-acp',
+          message: 'Follow up',
+        }),
+      };
+    };
+
+    const localInitiallyOff = await runScenario({ dispatcherSessionId: 'source', helperInitiallyEnabled: false });
+    expect(localInitiallyOff.live.sendToSessionInitiatorId).toBe('source');
+    expect(await localInitiallyOff.live.readSendToSessionHint?.()).toBeUndefined();
+    expect(localInitiallyOff.wireMessages[0]).not.toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
+
+    localInitiallyOff.setHelperEnabled(true);
+    expect(await localInitiallyOff.live.readSendToSessionHint?.()).toEqual({
+      agentKind: 'acp',
+      supportsRemote: false,
+      initiatorSessionId: 'source',
+    });
+    await localInitiallyOff.sendFollowUp();
+    expect(localInitiallyOff.wireMessages[1]).toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
+
+    localInitiallyOff.setHelperEnabled(false);
+    expect(await localInitiallyOff.live.readSendToSessionHint?.()).toBeUndefined();
+
+    const botInit = await runScenario({ dispatcherSessionId: 'source', botId: 'bot-1', helperInitiallyEnabled: true });
+    expect(botInit.live.sendToSessionInitiatorId).toBeUndefined();
+    expect(await botInit.live.readSendToSessionHint?.()).toEqual({ agentKind: 'acp', supportsRemote: false });
+  });
 });
 
 describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
@@ -2411,4 +2709,23 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
     expect(runModelGroup).not.toHaveBeenCalled();
     expect(h.sentTo).toEqual([]);
   });
+});
+
+it('queues a host refusal receipt once and absorbs a replay after it is persisted', async () => {
+  const known = new Set<string>();
+  const persisted = new Set<string>();
+  const enqueue = vi.fn(async ({ clientId }: { clientId: string }) => { known.add(clientId); });
+  const h = botTaskDispatchHarness({ creator: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
+    getPersistedInputClientIds: async () => persisted,
+    awaitAgentInputQueueSnapshotPersistence: async () => {},
+    inputCoordinator: { ensureQueueRestored: async () => {}, hasKnownClientId: (_id: string, key: string) => known.has(key) },
+    enqueueSendToSessionMessage: enqueue,
+  });
+  const receipt = { targetSessionId: 'creator', clientId: 'teammate-refusal:fixture',
+    forceQueue: true, message: 'Synthetic stopped task', silent: true };
+  for (let i = 0; i < 2; i++) expect(await h.sendToSessionInternal(receipt)).toMatchObject({ok:true, wakeKind:'queued'});
+  known.clear();
+  persisted.add(receipt.clientId);
+  expect(await h.sendToSessionInternal(receipt)).toMatchObject({ok:true, wakeKind:'queued'});
+  expect(enqueue).toHaveBeenCalledTimes(1);
 });

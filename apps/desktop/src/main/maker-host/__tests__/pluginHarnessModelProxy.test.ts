@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId } from '@cindy/maker-core';
-import type { CustomProviderConfig } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, type CustomProviderConfig } from '@cindy/model-providers';
+import { presetConnectionRuntime } from '../../../shared/presetConnectionRuntime.js';
 
 import {
   pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
 } from '../../../shared/pluginEngines.js';
 import { parsePluginEngineProviderId } from '../../plugin-engine-accounts/ids.js';
+import { getBaseOfficialCatalog, setActiveCatalog } from '../active-catalog.js';
 import {
   createPluginHarnessModelProxyOpener,
   openPluginHarnessModelProxy,
@@ -15,6 +17,56 @@ import {
 } from '../pluginHarnessModelProxy.js';
 
 describe('pluginHarnessModelProxy', () => {
+  it('routes a saved OpenCode Go model through Responses and rechecks the same route before forwarding', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'opencode-go')!;
+    const modelId = 'subq-savant-1.4-free';
+    const model = preset.runtimes.pi!.models.find(item => item.id === modelId)!;
+    const config: CustomProviderConfig = JSON.parse(JSON.stringify({
+      id: 'saved-opencode-go', name: preset.name, runtimes: { pi: presetConnectionRuntime(preset, 'pi', [model]) },
+    }));
+    const resolve = (requestedModel: string, protocol: 'openai-responses' | 'anthropic-messages') =>
+      resolveHostModelProxyRoute(
+        { hostProviderId: config.id, modelId: requestedModel, supportedProtocols: [protocol] },
+        {
+          isXaiSubscriptionProviderId: () => false,
+          hasGrokOAuthLogin: () => false,
+          getGrokAccessToken: async () => '',
+          getCustomProvider: async () => config,
+          readCustomProviderKey: () => 'fixture-key',
+        },
+      );
+    const route = await resolve(modelId, 'openai-responses');
+    expect(route).toMatchObject({
+      protocol: 'openai-responses',
+      upstreamBaseUrl: 'https://opencode.ai/inference/go/openai/v1',
+      upstreamModelId: modelId,
+    });
+    await expect(route.assertAuthorized?.()).resolves.toBeUndefined();
+
+    config.runtimes.pi!.baseUrl = 'https://custom.example/v1';
+    await expect(route.assertAuthorized?.()).rejects.toThrow('endpoint changed');
+
+    const previousCatalog = getBaseOfficialCatalog();
+    const modelRegistry = structuredClone(BUNDLED_CATALOG.modelRegistry!);
+    modelRegistry.interfaceProfiles!.push({
+      id: 'relay-chat', providerId: 'fixture-relay', api: 'openai-completions',
+      inputBaseUrls: ['https://relay.example'], baseUrl: 'https://relay.example/v1',
+      defaultFor: ['claude-code'], modelIds: ['relay-model'],
+    });
+    config.runtimes['claude-code'] = {
+      catalogPresetId: 'fixture-relay', baseUrl: 'https://relay.example', wireProtocol: 'anthropic-messages',
+      models: [{ id: 'relay-model', name: 'Relay model' }],
+    };
+    setActiveCatalog({ ...BUNDLED_CATALOG, modelRegistry });
+    try {
+      await expect(resolve('relay-model', 'anthropic-messages')).resolves.toMatchObject({
+        protocol: 'anthropic-messages', upstreamBaseUrl: 'https://relay.example',
+      });
+    } finally {
+      setActiveCatalog(previousCatalog);
+    }
+  });
+
   it('enforces ephemeral bearer auth, pins model id, injects live credentials, and streams SSE', async () => {
     const forwarded: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
     let authorized = true;

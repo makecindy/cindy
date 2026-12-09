@@ -14,7 +14,7 @@ import { createGhostPageHandler } from '../../../desktop/src/main/cindy-brain/ru
 import { handleGhostSecretsRequest } from '../../../desktop/src/main/cindy-brain/runtime/ghostSecretsEndpoint.js';
 import { handleGhostModelsRequest } from '../../../desktop/src/main/cindy-brain/runtime/ghostModelsEndpoint.js';
 import { handleGhostHarnessesRequest } from '../../../desktop/src/main/cindy-brain/runtime/ghostHarnessesEndpoint.js';
-import { configurePluginHarnessRegistry, PLUGIN_USAGE_WORKER_FAILURE, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
+import { configurePluginHarnessRegistry, countRunningPluginEngineTurns, PLUGIN_USAGE_WORKER_FAILURE, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { pluginEngineAccountRoot } from '../../../desktop/src/main/plugin-engine-accounts/paths.js';
 import { forgetPluginEngineAccountsOfPlugin } from '../../../desktop/src/main/plugin-engine-accounts/store.js';
 import { checkGhostSecret } from '../../../desktop/src/main/cindy-brain/runtime/ghostSecretCheck.js';
@@ -26,8 +26,10 @@ import { LibrarySqlService } from '../../../desktop/src/main/cindy-brain/library
 import { LibraryStagingStore } from '../../../desktop/src/main/cindy-brain/libraryStaging.js';
 import { GhostNetworkSlot } from '../../../desktop/src/main/cindy-brain/networkSlot.js';
 import { GhostCardService } from '../../../desktop/src/main/cindy-brain/cardService.js';
+import { MailCardService } from '../../../desktop/src/main/cindy-brain/mailCards.js';
+import { createMailDraftRecordStore } from '../../../desktop/src/main/cindy-brain/mailRecordStore.js';
 import { sanitizeGhostCardHtml } from '../../../desktop/src/main/cindy-brain/cardSanitizer.js';
-import { upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
+import { getGhostCard, listGhostCardsBySession, upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { trackCardPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { resolveGhostFsSessionSnapshot } from '../../../desktop/src/main/maker-ipc/ghostFsSessionSnapshot.js';
 import { recordGhostCallMedia } from '../../../desktop/src/main/cindy-brain/ghostMediaLedger.js';
@@ -138,6 +140,15 @@ interface PluginRuntimeOptions {
   chromium?: HostChromiumReadiness;
   chromiumExecutable?: string;
   assets?: Awaited<ReturnType<typeof prepareHostPluginAssets>>;
+  scheduleDeferredRestartCheck?(check: () => void): () => void;
+}
+
+const DEFERRED_RESTART_CHECK_MS = 5_000;
+
+function scheduleDeferredRestartCheckEvery(check: () => void): () => void {
+  const timer = setInterval(check, DEFERRED_RESTART_CHECK_MS);
+  timer.unref();
+  return () => clearInterval(timer);
 }
 
 export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
@@ -156,6 +167,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const pending = new Set<Promise<unknown>>();
   const known = new Map<string, string>();
   const suspended = new Set<string>();
+  const deferredRestarts = new Set<string>();
+  const hostToolsInFlight = new Map<string, number>();
+  let stopDeferredRestartCheck: (() => void) | null = null;
+  let deferredRestartQueued = false;
   const newDeliveryController = () => {
     const controller = new AbortController();
     setMaxListeners(0, controller.signal);
@@ -268,6 +283,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const kv = createGhostKvStore({ getRootDir: () => root('ghost-kv'), log });
   const models = createGhostKvStore({ getRootDir: () => root('ghost-published-models'), log });
   const harnesses = createGhostKvStore({ getRootDir: () => root('ghost-published-harnesses'), log });
+  const mailRecords = createMailDraftRecordStore({ getRootDir: () => root('ghost-mail-records'), log });
   const identityLookup = {
     getGhostManager: () => options.manager,
     isGhostAvailableForActiveSession: (id: string) => isGhostAvailableForSessionIn(options.manager, id),
@@ -332,6 +348,19 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (current()) trackCardPrRefs(row);
     },
     broadcast: payload => { if (current()) publish('ghosts:card-updated', payload); }, log,
+  });
+  const mailCards = new MailCardService({
+    cards,
+    read: async callId => (activeOwnerScopeKey() === owner ? getGhostCard(callId) : null),
+    list: async sessionId => (activeOwnerScopeKey() === owner ? listGhostCardsBySession(sessionId) : []),
+    persist: async row => {
+      if (activeOwnerScopeKey() !== owner) throw new Error('PLUGIN_OWNER_CHANGED');
+      await upsertGhostCard(row);
+    },
+    broadcast: payload => { if (current()) publish('ghosts:card-updated', payload); },
+    records: mailRecords,
+    legacyKv: kv,
+    log,
   });
   const fsSlot = new GhostFsSlot({ getGhost, dataRootDir: () => root('ghost-fs'),
     ownerKey: () => owner, resolvePickedDirectory: getGhostPickedDirectory,
@@ -420,7 +449,12 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const refusal = pluginPauseFailure();
     if (refusal) return Promise.resolve(refusal);
     const signal = delivery.signal;
-    return hostToolRequest(id, payload, () => !signal.aborted && isPageCurrent());
+    hostToolsInFlight.set(id, (hostToolsInFlight.get(id) ?? 0) + 1);
+    return hostToolRequest(id, payload, () => !signal.aborted && isPageCurrent()).finally(() => {
+      const left = (hostToolsInFlight.get(id) ?? 1) - 1;
+      if (left > 0) hostToolsInFlight.set(id, left);
+      else hostToolsInFlight.delete(id);
+    });
   });
   const node = createHostNodeRuntimeBroker(assets.nodeWorker!, { getGhost, ownerScope, startBlockedReason: profileHoldMessage,
     hostToolRequest: requestHostTool, onStopped: disposeRuntimeHostServices,
@@ -444,7 +478,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const cleanupUninstalledData = createGhostUninstallDataCleanup({
     withCredentialMutation: (id, remove) => authorization.withMutationLock(id, remove),
     removeSecrets: id => secret.removeGhostSecrets(id, { requireRemoved: true }),
-    stores: () => ({ kv, 'published-models': models, 'published-harnesses': harnesses }),
+    stores: () => ({ kv, 'published-models': models, 'published-harnesses': harnesses, 'mail-records': mailRecords }),
     removeDownloads: (id, check) => download.removePlugin(id, undefined, undefined, check),
     privateFiles: id => root('ghost-fs', id),
     removeHandoff: (id, check) => handoff.removeInstance(id, check),
@@ -508,6 +542,20 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (request?.type === 'event-verdict') {
         taskPlugins.getGhostSubscriptionGateway().handleVerdict(id, payload);
         return Promise.resolve({ ok: true });
+      }
+      if (request?.type === 'mail-draft-update' || request?.type === 'mail-draft-read' || request?.type === 'mail-draft-records') {
+        const liveGhost = getGhost(id);
+        if (!liveGhost?.enabled || (liveGhost.manifest as { mail?: unknown }).mail !== true) {
+          return Promise.resolve({ ok: false });
+        }
+        const isMailCurrent = () => !signal.aborted && canWritePluginProjection() && isCurrent(ghost);
+        return track(
+          request.type === 'mail-draft-read'
+            ? mailCards.restore(id, payload, isMailCurrent)
+            : request.type === 'mail-draft-records'
+              ? mailCards.handleRecords(id, payload, isMailCurrent)
+              : mailCards.handle(id, payload, isMailCurrent),
+        );
       }
       if (request?.type === 'card-update') { cards.handleCardUpdate(id, payload); return Promise.resolve({ ok: true }); }
       if (request?.type === 'host-request' && request.kind === 'app-context') return Promise.resolve(options.appContext());
@@ -766,6 +814,40 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }
     }
   }
+  function isPluginBusy(id: string): boolean {
+    return dispatcher.hasPendingCallsFor(id)
+      || countRunningPluginEngineTurns(id) > 0
+      || node.hasPendingRequestsFor(id)
+      || network.hasInFlightRequests(id)
+      || fsSlot.hasInFlightRequests(id)
+      || handoff.isBusy(id)
+      || (hostToolsInFlight.get(id) ?? 0) > 0;
+  }
+  function shouldDeferRestart(id: string): boolean {
+    const next = getGhost(id);
+    return !!next && next.approval.state === 'approved' && isCurrent(next)
+      && identityLookup.isGhostAvailableForActiveSession(id)
+      && node.stateOf(id) === 'running' && runtime.stateOf(id) === 'off'
+      && isPluginBusy(id);
+  }
+  function syncDeferredRestartCheck(): void {
+    if (deferredRestarts.size === 0) {
+      stopDeferredRestartCheck?.();
+      stopDeferredRestartCheck = null;
+      return;
+    }
+    stopDeferredRestartCheck ??= (options.scheduleDeferredRestartCheck ?? scheduleDeferredRestartCheckEvery)(() => {
+      if (deferredRestartQueued || [...deferredRestarts].every(id => shouldDeferRestart(id))) return;
+      deferredRestartQueued = true;
+      void reconcile()
+        .catch(error => log.warn('plugin restart after busy deferral failed', { error: String(error) }))
+        .finally(() => { deferredRestartQueued = false; });
+    });
+  }
+  function clearDeferredRestarts(): void {
+    deferredRestarts.clear();
+    syncDeferredRestartCheck();
+  }
   async function reconcileInstalled() {
     assertCurrent();
     if (desktopPause) return;
@@ -780,16 +862,27 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     reconcilePluginHarnesses(effectiveGhosts);
     for (const [id, previous] of known) {
       if (desktopPause) return;
-      if (previous === revision(getGhost(id))) continue;
+      if (previous === revision(getGhost(id))) {
+        deferredRestarts.delete(id);
+        continue;
+      }
+      if (shouldDeferRestart(id)) {
+        if (!deferredRestarts.has(id)) log.info('plugin restart deferred while busy', { id });
+        deferredRestarts.add(id);
+        continue;
+      }
+      deferredRestarts.delete(id);
       authorization.changes.emit(id, { source: 'manifest' });
       taskPlugins.dropGhost(id); runtime.stop(id); await node.stopAndWait(id); await library.disposeGhost(id); known.delete(id);
       assertCurrent();
     }
+    syncDeferredRestartCheck();
     await sandbox.revokeStale();
     assertCurrent();
     for (const ghost of ghosts) {
       const id = installedGhostStoragePart(ghost);
       if (desktopPause) return;
+      if (deferredRestarts.has(id)) continue;
       if (!known.has(id)) await authorization.reconcile(ghost);
       assertCurrent(); known.set(id, revision(ghost));
       if (!restoring) startResident(ghost);
@@ -823,6 +916,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const ids = new Set([...known.keys(), ...Object.keys(runtime.listStates())]);
     const pause = { reason, signal: delivery.signal, cleanup: Promise.resolve<CleanupJob[]>([]), resuming: false };
     desktopPause = pause;
+    clearDeferredRestarts();
     delivery.abort();
     for (const id of ids) runtime.stop(id);
     pause.cleanup = cleanPausedPlugins([
@@ -1222,6 +1316,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   async function dispose() {
     closed = true; stopSignal.abort(); runtime.destroyAll();
+    clearDeferredRestarts();
     stopGithubSetupOnOwnerChange();
     if (activeRuntimeProbe === runtimeProbe) {
       activeRuntimeProbe = null;
@@ -1275,7 +1370,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     };
   };
   return {
-    list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, cards, library, fsSlot, storage, network, secret, node, authorization,
+    list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, isPluginBusy, cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
     captureGitlabCredentialReader,
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {
       assertCurrent();
@@ -1309,6 +1404,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     isAvailableForSessionReadOnly: (id: string, roster?: readonly InstalledGhost[]) => current()
       && isGhostAvailableForSessionIn(options.manager, id, { readOnly: true, roster }),
     ownerId: options.ownerId,
+    readScheduleGhosts() {
+      if (!current()) return null;
+      const states = options.manager.readRegisteredGhostStates();
+      return current() ? states : null;
+    },
     profileDir: options.profileDir,
     root,
     appContext: options.appContext,

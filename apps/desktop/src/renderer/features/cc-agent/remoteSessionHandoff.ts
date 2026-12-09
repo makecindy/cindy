@@ -1,14 +1,50 @@
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { isExplicitRemoteNotFoundError } from './remotePrecreatedWorktree';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+} from '@/contexts/dataOwnerGeneration';
+import {
+  createRemoteSessionWithPrecreatedWorktree,
+  isExplicitRemoteNotFoundError,
+  isRemotePrecreatedWorktreeCleanupPendingError,
+  precreateRemoteDraftWorktree,
+} from './remotePrecreatedWorktree';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
-import type { AttachedFile } from '@/lib/fileTypes';
+import type { AttachedFile, MentionedResource } from '@/lib/fileTypes';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { createLogger } from '@/lib/logger';
-import { markSessionStarting } from '@/lib/sessionStartingStore';
+import { clearSessionStarting, markSessionStarting } from '@/lib/sessionStartingStore';
+import {
+  clearDraftAndNotify,
+  flushDraft,
+  getDraft as getComposerDraft,
+  restoreRemoteOptimisticDraft,
+  saveDraft as saveComposerDraft,
+} from '@/lib/composerDraftStore';
+import { plainTextToComposerDocument } from '@/lib/composerListDocument';
+import { resolveTaskWorktreeName } from '@/lib/worktreeModelNaming';
+import { patchDraft, setProjectWorktreePreference } from '@/state/newMakerDraft';
+import {
+  completePendingRemoteCreation,
+  failPendingRemoteCreation,
+  fromOutboxAttachments,
+  getPendingRemoteCreation,
+  hasPendingRemoteCreation,
+  isRemoteOutboxPersistenceAvailable,
+  markPendingRemoteCreationHostStarted,
+  recordPendingRemoteCreation,
+  toOutboxAttachments,
+  updatePendingRemoteCreationAttachments,
+  updatePendingRemoteCreationWorktree,
+  waitForRemoteCreationReconnect,
+} from '@/lib/desktopRemoteOutbox';
+import type {
+  DesktopRemoteOutboxCreationRecord,
+  DesktopRemoteOutboxWorktreeIntent,
+} from '../../../main/maker-host/remoteOutboxStoreCore';
 
 import { buildProvisionalRemoteSession, type DeviceLinkCreateArgs } from './deviceLinkCreateArgs';
 
@@ -23,6 +59,9 @@ export interface RemoteSessionHandoffParams {
   nowIso: string;
   logTag: string;
   markFirstSend?: boolean;
+  worktree?: DesktopRemoteOutboxWorktreeIntent;
+  mentions?: MentionedResource[];
+  collabOptions?: Record<string, unknown>;
 }
 
 export function commitRemoteSessionHandoff(p: RemoteSessionHandoffParams): void {
@@ -54,10 +93,57 @@ export function previewRemoteCreation(p: RemoteSessionHandoffParams, title: stri
   markSessionStarting(p.remoteSessionId);
   if (title) remoteProjectsStore.setPendingTitlePreview(p.remoteSessionId, title, Boolean(normalizeAutoTitle(message.content)));
   remoteProjectsStore.setPendingFirstSend(p.remoteSessionId, p.nowIso);
+  recordPendingRemoteCreation({
+    deviceId: p.deviceId,
+    deviceName: p.deviceName,
+    sessionId: p.remoteSessionId,
+    clientId: message.clientId,
+    title: title ?? '',
+    createArgs: { ...p.createArgs } as Record<string, unknown>,
+    firstMessage: {
+      clientId: message.clientId,
+      content: message.content,
+      createdAt: message.createdAt ?? p.nowIso,
+      model: p.createArgs.model,
+      effort: p.createArgs.effort ?? undefined,
+      workingDir: p.workDir ?? p.createArgs.workingDir,
+      attachments: toOutboxAttachments(files),
+      ...(p.mentions?.length ? { mentions: p.mentions } : {}),
+      ...(message.quotesEncoded ? { quotesEncoded: true } : {}),
+      ...(message.agentReferences?.length ? { agentReferences: message.agentReferences } : {}),
+      ...(message.pastedTextRanges?.length ? { pastedTextRanges: message.pastedTextRanges } : {}),
+      ...(message.slashCommandRanges !== undefined
+        ? { slashCommandRanges: message.slashCommandRanges }
+        : {}),
+      permissionModeAtSend: p.createArgs.permissionMode,
+      ...(p.createArgs.planMode !== undefined ? { planModeAtSend: p.createArgs.planMode } : {}),
+    },
+    ...(p.worktree ? { worktree: p.worktree } : {}),
+    ...(p.collabOptions ? { collabOptions: p.collabOptions } : {}),
+  });
   const preview = buildTaskCreationPreview(p.remoteSessionId, p.workDir, p.createArgs, p.nowIso, title, message, files);
   remoteProjectsStore.setCreationPreview({
     ...preview,
     row: { ...preview.row, deviceLinkDeviceId: p.deviceId, deviceLinkDeviceName: p.deviceName, deviceLinkConnectionStatus: 'connected' },
+  });
+}
+
+export function updateRemoteCreationPrecreatedWorktree(
+  sessionId: string,
+  update: {
+    createdPath: string;
+    recoveryKey: string;
+    createdAt?: number;
+    createArgs?: DeviceLinkCreateArgs;
+  },
+): void {
+  updatePendingRemoteCreationWorktree(sessionId, {
+    createdPath: update.createdPath,
+    recoveryKey: update.recoveryKey,
+    ...(update.createdAt !== undefined ? { createdAt: update.createdAt } : {}),
+    ...(update.createArgs
+      ? { createArgs: { ...update.createArgs } as Record<string, unknown> }
+      : {}),
   });
 }
 
@@ -75,6 +161,7 @@ export function buildTaskCreationPreview(id: string, workDir: string | undefined
 
 export function updateRemoteCreationAttachments(id: string, files: AttachedFile[],
   store: Pick<typeof remoteProjectsStore, 'getCreationPreview' | 'setCreationPreview'> = remoteProjectsStore): void {
+  updatePendingRemoteCreationAttachments(id, files);
   const preview = store.getCreationPreview(id);
   if (!preview) return;
   const { imageAttachments, fileAttachments } = buildUserMessageAttachmentPayload(files);
@@ -113,20 +200,382 @@ export async function createRemoteSessionForPreview(
     retryTargets.get(owner)?.delete(id);
     return { sessionId: id, workDir: row.workingDir };
   };
-  if (retry) {
-    try { return await probe(); }
-    catch (error) { if (!isExplicitRemoteNotFoundError(error)) throw error; }
-  }
-  let result: { sessionId?: string; workDir?: string } | null;
-  try {
-    result = await invoke('maker:create-session', [args]) as typeof result;
-  } catch (error) {
-    if (isTransientRemoteError(error)) {
-      try { return await probe(); } catch { }
+  let shouldProbeFirst = retry;
+  let backoffMs = 3_000;
+  while (true) {
+    try {
+      if (shouldProbeFirst) {
+        try { return await probe(); }
+        catch (error) { if (!isExplicitRemoteNotFoundError(error)) throw error; }
+      }
+      let result: { sessionId?: string; workDir?: string } | null;
+      try {
+        result = await invoke('maker:create-session', [args]) as typeof result;
+      } catch (error) {
+        if (isTransientRemoteError(error)) {
+          try { return await probe(); } catch { }
+        }
+        throw error;
+      }
+      if (result?.sessionId !== id) throw new Error('Remote host did not confirm the requested task');
+      retryTargets.get(owner)?.delete(id);
+      return { sessionId: id, workDir: result.workDir };
+    } catch (error) {
+      const pending = getPendingRemoteCreation(id);
+      if (
+        isTransientRemoteError(error) &&
+        pending &&
+        hasPendingRemoteCreation(id) &&
+        isRemoteOutboxPersistenceAvailable() &&
+        isDataOwnerGenerationCurrent(owner)
+      ) {
+        markPendingRemoteCreationHostStarted(id);
+        const action = await waitForRemoteCreationReconnect(id, pending.deviceId, backoffMs);
+        if (action === 'cancelled' || !isDataOwnerGenerationCurrent(owner)) throw error;
+        backoffMs = Math.min(backoffMs * 2, 15_000);
+        shouldProbeFirst = true;
+        continue;
+      }
+      throw error;
     }
-    throw error;
   }
-  if (result?.sessionId !== id) throw new Error('Remote host did not confirm the requested task');
-  retryTargets.get(owner)?.delete(id);
-  return { sessionId: id, workDir: result.workDir };
+}
+
+export async function resumePersistedRemoteCreation(
+  record: DesktopRemoteOutboxCreationRecord,
+  dispatchFirstMessage: (input: {
+    deviceId: string;
+    sessionId: string;
+    workingDir: string;
+    createArgs: DeviceLinkCreateArgs;
+    firstMessage: DesktopRemoteOutboxCreationRecord['firstMessage'];
+    files: AttachedFile[] | undefined;
+    collabOptions?: Record<string, unknown>;
+  }) => Promise<boolean>,
+  options?: {
+    onEditAfterFailureNavigate?: (sessionId: string) => void;
+  },
+): Promise<void> {
+  const owner = getDataOwnerGeneration();
+  const effectiveCreateArgs: DeviceLinkCreateArgs = {
+    ...(record.createArgs as unknown as DeviceLinkCreateArgs),
+  };
+  const files = fromOutboxAttachments(record.firstMessage.attachments);
+  const nowIso = record.firstMessage.createdAt;
+  const message: ChatMessage = {
+    clientId: record.firstMessage.clientId,
+    role: 'user',
+    content: record.firstMessage.content,
+    createdAt: nowIso,
+    isPendingPersist: true,
+    ...(record.firstMessage.quotesEncoded ? { quotesEncoded: true } : {}),
+    ...(record.firstMessage.agentReferences
+      ? { agentReferences: record.firstMessage.agentReferences as ChatMessage['agentReferences'] }
+      : {}),
+    ...(record.firstMessage.pastedTextRanges
+      ? { pastedTextRanges: record.firstMessage.pastedTextRanges as ChatMessage['pastedTextRanges'] }
+      : {}),
+    ...(record.firstMessage.slashCommandRanges !== undefined
+      ? {
+          slashCommandRanges:
+            record.firstMessage.slashCommandRanges as ChatMessage['slashCommandRanges'],
+        }
+      : {}),
+  };
+  previewRemoteCreation(
+    {
+      deviceId: record.deviceId,
+      deviceName: record.deviceName,
+      remoteSessionId: record.sessionId,
+      workDir:
+        record.worktree?.createdPath ??
+        record.firstMessage.workingDir ??
+        effectiveCreateArgs.workingDir,
+      createArgs: effectiveCreateArgs,
+      nowIso,
+      logTag: 'resumed remote outbox creation',
+      ...(record.worktree ? { worktree: record.worktree } : {}),
+      ...(record.firstMessage.mentions?.length
+        ? { mentions: record.firstMessage.mentions as MentionedResource[] }
+        : {}),
+      ...(record.collabOptions ? { collabOptions: record.collabOptions } : {}),
+    },
+    record.title || null,
+    message,
+    files,
+  );
+  const invoke = window.electronAPI?.deviceLink?.invoke;
+  if (!invoke) return;
+  const invokeRemote = (channel: string, args: unknown[]) => invoke(record.deviceId, channel, args);
+  const isCurrentOwner = () => isDataOwnerGenerationCurrent(owner);
+
+  const isRetryableWorktreeError = (error: unknown): boolean =>
+    isTransientRemoteError(error) ||
+    (isRemotePrecreatedWorktreeCleanupPendingError(error) && error.failureKind === 'offline');
+
+  const createWithPrecreatedWorktreeWithRetry = async (
+    worktreePath: string,
+    recoveryKey: string,
+    createdAt?: number,
+  ): Promise<{ sessionId: string; workDir: string }> => {
+    effectiveCreateArgs.workingDir = worktreePath;
+    let shouldProbeFirst = Boolean(record.hostCreateStarted);
+    let backoffMs = 3_000;
+    while (true) {
+      try {
+        if (shouldProbeFirst) {
+          try {
+            const row = (await invokeRemote('local-db:sessions:get', [record.sessionId])) as {
+              id?: string;
+              workingDir?: string;
+              status?: string;
+            };
+            if (row?.id === record.sessionId && row.status === 'active' && row.workingDir) {
+              return { sessionId: record.sessionId, workDir: row.workingDir };
+            }
+          } catch (probeErr) {
+            if (!isExplicitRemoteNotFoundError(probeErr)) throw probeErr;
+          }
+        }
+        const sessionId = await createRemoteSessionWithPrecreatedWorktree({
+          deviceId: record.deviceId,
+          deviceName: record.deviceName,
+          sessionId: record.sessionId,
+          path: worktreePath,
+          recoveryKey,
+          ...(owner.dataOwnerId ? { dataOwnerId: owner.dataOwnerId } : {}),
+          ...(createdAt !== undefined ? { createdAt } : {}),
+          createArgs: effectiveCreateArgs,
+          invoke: invokeRemote,
+          isCurrent: isCurrentOwner,
+        });
+        return { sessionId, workDir: worktreePath };
+      } catch (error) {
+        if (
+          isRetryableWorktreeError(error) &&
+          hasPendingRemoteCreation(record.sessionId) &&
+          isRemoteOutboxPersistenceAvailable() &&
+          isCurrentOwner()
+        ) {
+          markPendingRemoteCreationHostStarted(record.sessionId);
+          const action = await waitForRemoteCreationReconnect(
+            record.sessionId,
+            record.deviceId,
+            backoffMs,
+          );
+          if (action === 'cancelled' || !isCurrentOwner()) throw error;
+          backoffMs = Math.min(backoffMs * 2, 15_000);
+          shouldProbeFirst = true;
+          continue;
+        }
+        throw error;
+      }
+    }
+  };
+
+  try {
+    let created: { sessionId: string; workDir?: string };
+    if (record.worktree?.enabled) {
+      if (record.worktree.createdPath) {
+        created = await createWithPrecreatedWorktreeWithRetry(
+          record.worktree.createdPath,
+          record.worktree.recoveryKey,
+          record.worktree.createdAt,
+        );
+      } else if (
+        record.worktree.baseRepo &&
+        record.worktree.supportsRecoveryKeyDiscard === true
+      ) {
+        let backoffMs = 3_000;
+        let precreated: { path: string; recoveryKey: string; createdAt: number };
+        while (true) {
+          try {
+            const res = await precreateRemoteDraftWorktree({
+              deviceId: record.deviceId,
+              deviceName: record.deviceName,
+              sessionId: record.sessionId,
+              dataOwnerId: owner.dataOwnerId,
+              baseRepo: record.worktree.baseRepo,
+              name: record.worktree.name ?? '',
+              sourceBranch: record.worktree.sourceBranch ?? 'HEAD',
+              resolveName: async (name) => {
+                try {
+                  return await resolveTaskWorktreeName(record.firstMessage.content, name);
+                } catch {
+                  return name;
+                }
+              },
+              makeRecoveryKey: () => record.worktree?.recoveryKey || `${record.sessionId}-${Date.now()}`,
+              invoke: invokeRemote,
+              isCurrent: isCurrentOwner,
+              progress: {
+                start: () => undefined,
+                named: () => undefined,
+                end: () => undefined,
+              },
+            });
+            if (res.ok) {
+              precreated = res;
+              break;
+            }
+            if (
+              isTransientRemoteError(res.error.message) &&
+              hasPendingRemoteCreation(record.sessionId) &&
+              isRemoteOutboxPersistenceAvailable() &&
+              isCurrentOwner()
+            ) {
+              const action = await waitForRemoteCreationReconnect(
+                record.sessionId,
+                record.deviceId,
+                backoffMs,
+              );
+              if (action === 'cancelled' || !isCurrentOwner()) {
+                throw new Error(res.error.message);
+              }
+              backoffMs = Math.min(backoffMs * 2, 15_000);
+              continue;
+            }
+            throw new Error(res.error.message);
+          } catch (err) {
+            if (
+              isRetryableWorktreeError(err) &&
+              hasPendingRemoteCreation(record.sessionId) &&
+              isRemoteOutboxPersistenceAvailable() &&
+              isCurrentOwner()
+            ) {
+              const action = await waitForRemoteCreationReconnect(
+                record.sessionId,
+                record.deviceId,
+                backoffMs,
+              );
+              if (action === 'cancelled' || !isCurrentOwner()) throw err;
+              backoffMs = Math.min(backoffMs * 2, 15_000);
+              continue;
+            }
+            throw err;
+          }
+        }
+        effectiveCreateArgs.workingDir = precreated.path;
+        updateRemoteCreationPrecreatedWorktree(record.sessionId, {
+          createdPath: precreated.path,
+          recoveryKey: precreated.recoveryKey,
+          createdAt: precreated.createdAt,
+          createArgs: effectiveCreateArgs,
+        });
+        created = await createWithPrecreatedWorktreeWithRetry(
+          precreated.path,
+          precreated.recoveryKey,
+          precreated.createdAt,
+        );
+      } else {
+        throw new Error('Worktree creation cannot resume automatically without precreation support');
+      }
+    } else {
+      created = await createRemoteSessionForPreview(
+        effectiveCreateArgs,
+        record.sessionId,
+        invokeRemote,
+        Boolean(record.hostCreateStarted),
+      );
+    }
+    if (!isDataOwnerGenerationCurrent(owner) || !hasPendingRemoteCreation(record.sessionId)) return;
+    const workDir =
+      created.workDir ?? record.firstMessage.workingDir ?? effectiveCreateArgs.workingDir ?? '';
+    commitRemoteSessionHandoff({
+      deviceId: record.deviceId,
+      deviceName: record.deviceName,
+      remoteSessionId: record.sessionId,
+      workDir,
+      createArgs: effectiveCreateArgs,
+      nowIso,
+      logTag: 'resumed remote outbox creation',
+      markFirstSend: true,
+    });
+    let accepted = false;
+    if (workDir) {
+      accepted = await dispatchFirstMessage({
+        deviceId: record.deviceId,
+        sessionId: record.sessionId,
+        workingDir: workDir,
+        createArgs: effectiveCreateArgs,
+        firstMessage: record.firstMessage,
+        files,
+        ...(record.collabOptions ? { collabOptions: record.collabOptions } : {}),
+      });
+    }
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    if (!accepted) {
+      const text =
+        record.firstMessage.content.trim().length > 0
+          ? plainTextToComposerDocument(record.firstMessage.content)
+          : null;
+      const attachments = files ? [...files] : [];
+      if (text || attachments.length > 0) {
+        flushDraft(record.sessionId);
+        restoreRemoteOptimisticDraft(record.sessionId, {
+          clientId: record.firstMessage.clientId,
+          text,
+          attachments,
+          browserComments: [],
+        });
+      }
+      remoteProjectsStore.clearPendingTitlePreview(record.sessionId);
+      remoteProjectsStore.clearPendingFirstSend(record.sessionId);
+    }
+    remoteProjectsStore.clearCreationPreview(record.sessionId);
+    completePendingRemoteCreation(record.sessionId);
+  } catch (err) {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    log.warn('resumed persisted remote creation failed', {
+      sessionId: record.sessionId,
+      error: String(err),
+    });
+    clearSessionStarting(record.sessionId);
+    remoteProjectsStore.clearPendingTitlePreview(record.sessionId);
+    remoteProjectsStore.clearPendingFirstSend(record.sessionId);
+    const preview = remoteProjectsStore.getCreationPreview(record.sessionId);
+    if (!preview) {
+      failPendingRemoteCreation(record.sessionId);
+      return;
+    }
+    const editAfterFailure = () => {
+      if (
+        !isDataOwnerGenerationCurrent(owner) ||
+        !remoteProjectsStore.getCreationPreview(record.sessionId)
+      ) {
+        return;
+      }
+      if (!record.worktree?.enabled) {
+        rememberRemoteCreationRetry(record.sessionId, record.deviceId, effectiveCreateArgs);
+      }
+      const recoveredKey = `remote-create-draft-${record.sessionId}`;
+      flushDraft(record.sessionId);
+      const followup = getComposerDraft(record.sessionId);
+      if (followup) saveComposerDraft(recoveredKey, followup);
+      restoreRemoteOptimisticDraft(recoveredKey, {
+        clientId: record.firstMessage.clientId,
+        text: record.firstMessage.content
+          ? plainTextToComposerDocument(record.firstMessage.content)
+          : null,
+        attachments: files ?? [],
+        browserComments: [],
+      });
+      clearDraftAndNotify(record.sessionId, { reason: 'sent' });
+      const restoreWorkingDir = record.worktree?.workingDir ?? effectiveCreateArgs.workingDir ?? '';
+      if (record.worktree?.enabled && restoreWorkingDir) {
+        setProjectWorktreePreference(restoreWorkingDir, true);
+      }
+      patchDraft({
+        workingDir: restoreWorkingDir,
+        deviceLinkDeviceId: record.deviceId,
+        deviceLinkDeviceName: record.deviceName,
+        extraDirs: effectiveCreateArgs.extraDirs ?? [],
+        writableDirs: effectiveCreateArgs.writableDirs ?? [],
+      });
+      remoteProjectsStore.clearCreationPreview(record.sessionId);
+      failPendingRemoteCreation(record.sessionId);
+      options?.onEditAfterFailureNavigate?.(record.sessionId);
+    };
+    remoteProjectsStore.setCreationPreview({ ...preview, editAfterFailure });
+  }
 }

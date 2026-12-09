@@ -624,7 +624,9 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     if (this.pendingReconcile) return this.pendingReconcile;
     const sessionAtStart = getActiveAppSession();
     const run = this.runReconcileWithSystemCodex()
-      .then(() => this.claimDetectedCodexOAuthBinding(sessionAtStart))
+      .then((reconciledReleaseSnapshot) =>
+        this.claimDetectedCodexOAuthBinding(sessionAtStart, reconciledReleaseSnapshot),
+      )
       .finally(() => {
         if (this.pendingReconcile === run) this.pendingReconcile = null;
       });
@@ -632,7 +634,10 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     return run;
   }
 
-  private claimDetectedCodexOAuthBinding(sessionAtStart: ActiveAppSession): void {
+  private claimDetectedCodexOAuthBinding(
+    sessionAtStart: ActiveAppSession,
+    markSharedSystemCredential = false,
+  ): void {
     if (this.pendingLogin || this.loginCancellationOpen) return;
     const authPath = path.join(this.codexHome, 'auth.json');
     if (
@@ -685,6 +690,15 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       });
     }
     if (!claimed) return;
+    if (markSharedSystemCredential) {
+      try {
+        markNativeProviderAuthSharedSystemCredential('openai');
+      } catch (err) {
+        log.warn('codex OAuth shared credential provenance mark failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
     try {
       const result = this.onOAuthBindingClaimed?.();
       if (result) {
@@ -707,14 +721,14 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     await this.reconcileWithSystemCodex();
   }
 
-  private async runReconcileWithSystemCodex(): Promise<void> {
+  private async runReconcileWithSystemCodex(): Promise<boolean> {
     this.sharedAuthLinkUnavailable = false;
     if (!app.isPackaged && process.env.XDT_ISOLATED_AUTH === '1') {
       if (!this.trustedDevOAuthWriteOverride()) {
         log.warn('isolated-auth: ignored untrusted cleanup request');
-        return;
+        return false;
       }
-      if (this.isolatedAuthSanitized) return;
+      if (this.isolatedAuthSanitized) return false;
       const isolatedMyAuth = path.join(this.codexHome, 'auth.json');
       try {
         await fsp.rm(isolatedMyAuth, { force: true });
@@ -725,7 +739,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
           error: err instanceof Error ? err.message : String(err),
         });
       }
-      return;
+      return false;
     }
     this.ensureInvalidationMarkerLoaded();
     const reconcileOwner = getActiveAppSession();
@@ -740,13 +754,13 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         !!getActiveInvalidatedSystemCodexAuthMarker(this.codexHome, systemAuth, myAuth)
       : false;
 
-    if (!existsSync(systemAuth)) return;
+    if (!existsSync(systemAuth)) return false;
 
     if (markerActive) {
       if (!this.devOAuthWritesBlocked() && marker && !marker.unprovenCredentialAttribution) {
         removeLegacyCodexAuthAlias(systemAuth, myAuth);
       }
-      return;
+      return false;
     }
     if (this.suppressSystemCodexReconcile) {
       this.suppressSystemCodexReconcile = false;
@@ -758,7 +772,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
 
     if (codexAuthPathsShareEntry(systemAuth, myAuth)) {
       this.lastKnownCodexCredentialScope = 'system-shared';
-      return;
+      return false;
     }
 
     const topology = await inspectCodexAuthLink(systemAuth, myAuth);
@@ -778,10 +792,10 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
           });
           throw snapshot.error ?? new Error('Failed to detach Release auth snapshot');
         }
-        return;
+        return true;
       }
       this.lastKnownCodexCredentialScope = 'system-shared';
-      return;
+      return false;
     }
 
     const hasLocalEntry = topology.linkType !== 'missing';
@@ -800,11 +814,11 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       log.info('keeping explicitly authorized instance-isolated Codex auth', {
         ownerMatchesActive: explicitIsolatedOwner === getActiveAppSession().dataOwnerId,
       });
-      return;
+      return false;
     }
 
     const sysAccount = await readCodexAccountId(systemAuth);
-    if (!sysAccount && topology.linkType !== 'hardlink') return;
+    if (!sysAccount && topology.linkType !== 'hardlink') return false;
 
     const myAccount = hasLocalEntry ? await readCodexAccountId(myAuth) : null;
     if (legacyExplicitOwner && myAccount && myAccount !== sysAccount) {
@@ -816,7 +830,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         provenanceMigrated: migrated,
         ownerMatchesActive: legacyExplicitOwner === getActiveAppSession().dataOwnerId,
       });
-      return;
+      return false;
     }
 
     if (
@@ -826,23 +840,24 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       if (legacyExplicitOwner) {
         migrateLegacyExplicitNativeProviderAuthToInstanceIsolated('openai', legacyExplicitOwner);
       }
-      return;
+      return false;
     }
 
-    if (hasLocalEntry) {
+    if (this.pendingLogin || this.loginCancellationOpen) return false;
+
+    const warnOrphanRepairCandidate = () => {
       credPathLog.warn('unproven Codex auth is an orphan repair candidate', {
         linkType: topology.linkType,
         accountMatch: myAccount ? myAccount === sysAccount : 'unknown',
         dryRunCandidate: true,
       });
-    }
-
-    if (this.pendingLogin || this.loginCancellationOpen) return;
+    };
 
     await fsp.mkdir(this.codexHome, { recursive: true }).catch(() => undefined);
     if (this.shouldSnapshotReleaseCodexAuth(systemAuth, myAuth)) {
       const authorization = captureNativeProviderAuthorizationGeneration('openai');
       const revoked = isNativeProviderAuthRevoked('openai');
+      let authorizationChanged = false;
       const assertCurrent = () => {
         const owner = getActiveAppSession();
         if (isAppSessionBoundaryPending() || owner.dataOwnerId !== reconcileOwner.dataOwnerId
@@ -853,6 +868,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
           || getSystemCodexAuthPath() !== systemAuth
           || !this.shouldSnapshotReleaseCodexAuth(systemAuth, myAuth)
           || getActiveInvalidatedSystemCodexAuthMarker(this.codexHome, systemAuth, myAuth)) {
+          authorizationChanged = true;
           throw new Error('Release auth snapshot authorization changed');
         }
       };
@@ -860,7 +876,14 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         systemAuth, myAuth, process.platform, undefined, assertCurrent,
       );
       if (snapshot.kind === 'copied') assertCurrent();
-      if (hasLocalEntry && !topology.healthy && !snapshot.unchanged) {
+      const unprovenOrphanReplacement =
+        hasLocalEntry &&
+        !topology.healthy &&
+        !wasSharedLegacyCredential &&
+        !authorizationChanged &&
+        !snapshot.unchanged;
+      if (unprovenOrphanReplacement) {
+        warnOrphanRepairCandidate();
         this.lastOrphanRepair = snapshot.kind === 'copied' ? 'relinked' : 'failed';
       }
       if (snapshot.kind === 'copied') {
@@ -873,7 +896,10 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         });
         throw snapshot.error ?? new Error('Failed to copy Release auth snapshot');
       }
-      return;
+      return true;
+    }
+    if (hasLocalEntry) {
+      warnOrphanRepairCandidate();
     }
     const { kind, error, linkType } = await relinkSharedCodexAuth(systemAuth, myAuth);
     if (hasLocalEntry && !topology.healthy) {
@@ -907,6 +933,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         });
         break;
     }
+    return false;
   }
 
   async ensureGlobalCodexAssets(): Promise<void> {
@@ -1090,8 +1117,9 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     if (options?.credentialMode === 'provider-oauth') {
       return { authenticated: true, identity: 'Provider OAuth · Proxy', authSource: 'api-key' };
     }
+    let reconciled = false;
     if (this.oauthInvalidatedReason) {
-      await this.clearStaleInvalidationIfSystemCodexChanged();
+      reconciled = await this.clearStaleInvalidationIfSystemCodexChanged();
     }
     if (this.oauthInvalidatedReason) {
       return {
@@ -1101,7 +1129,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       };
     }
 
-    if (!options?.skipReconcile) {
+    if (!options?.skipReconcile && !reconciled) {
       await this.reconcileWithSystemCodex();
     }
     if (options?.credentialMode === 'oauth-bearer') {
@@ -1111,7 +1139,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
           ? { ...rawLocalState, credentialScope: this.readCodexCredentialScope() }
           : rawLocalState;
       if (localState.authenticated) {
-        const accessToken = await this.getAccessToken();
+        const accessToken = await this.readDefaultAccessToken({ skipReconcile: true });
         if (accessToken) return this.withCodexRecoveryRequirement(localState);
       }
       if (this.oauthRecoveryRequiredReason) return this.codexRecoveryRequiredErrorState();
@@ -1157,11 +1185,11 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     return sharedLinkReason ? { ...localState, errorReason: sharedLinkReason } : localState;
   }
 
-  private async clearStaleInvalidationIfSystemCodexChanged(): Promise<void> {
-    if (!this.oauthInvalidatedReason) return;
+  private async clearStaleInvalidationIfSystemCodexChanged(): Promise<boolean> {
+    if (!this.oauthInvalidatedReason) return false;
     const persistedMarker = readInvalidatedSystemCodexAuthMarker(this.codexHome);
     const marker = persistedMarker ?? this.memoryOnlyInvalidatedSystemCredential;
-    if (!marker) return;
+    if (!marker) return false;
     const systemAuthPath = getSystemCodexAuthPath();
     const localAuthPath = path.join(this.codexHome, 'auth.json');
     if (persistedMarker) {
@@ -1175,11 +1203,11 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
         if (!this.devOAuthWritesBlocked() && !persistedMarker.unprovenCredentialAttribution) {
           removeLegacyCodexAuthAlias(systemAuthPath, localAuthPath);
         }
-        return;
+        return false;
       }
     } else {
-      if (!currentSystemCodexAuthMarker(systemAuthPath, marker.reason)) return;
-      if (markerMatchesCurrentSystemCodexAuth(marker, systemAuthPath)) return;
+      if (!currentSystemCodexAuthMarker(systemAuthPath, marker.reason)) return false;
+      if (markerMatchesCurrentSystemCodexAuth(marker, systemAuthPath)) return false;
     }
     this.oauthInvalidatedReason = null;
     this.oauthInvalidatedCredentialScope = undefined;
@@ -1188,6 +1216,7 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     this.devReadOnlyDetached = false;
     this.suppressSystemCodexReconcile = false;
     await this.reconcileWithSystemCodex();
+    return true;
   }
 
   private withCodexRecoveryRequirement(state: AuthState): AuthState {
@@ -1999,10 +2028,11 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     if (options?.credentialMode === 'gateway-key') {
       return env;
     }
+    let reconciled = false;
     if (this.oauthInvalidatedReason) {
-      await this.clearStaleInvalidationIfSystemCodexChanged();
+      reconciled = await this.clearStaleInvalidationIfSystemCodexChanged();
     }
-    if (!this.oauthInvalidatedReason) {
+    if (!this.oauthInvalidatedReason && !reconciled) {
       await this.reconcileWithSystemCodex();
     }
     return env;
@@ -2051,15 +2081,17 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     return readCodexOneShotCredsFromDisk(providerId);
   }
 
-  async getAccessToken(providerId?: string): Promise<string | null> {
-    if (providerId && providerId !== 'openai') return readCodexOneShotCredsFromDisk(providerId)?.accessToken ?? null;
+  private async readDefaultAccessToken(options?: { skipReconcile?: boolean }): Promise<string | null> {
     this.ensureInvalidationMarkerLoaded();
-    if (this.oauthInvalidatedReason) {
-      await this.clearStaleInvalidationIfSystemCodexChanged();
+    let reconciled = false;
+    if (!options?.skipReconcile && this.oauthInvalidatedReason) {
+      reconciled = await this.clearStaleInvalidationIfSystemCodexChanged();
     }
     if (this.devReadOnlyDetached) return null;
     if (this.oauthInvalidatedReason) return null;
-    await this.reconcileWithSystemCodex();
+    if (!options?.skipReconcile && !reconciled) {
+      await this.reconcileWithSystemCodex();
+    }
     if (!isNativeProviderAuthBound('openai')) return null;
     const authPath = path.join(this.codexHome, 'auth.json');
     if (shouldSuppressLocalCodexAuth(this.codexHome, authPath)) return null;
@@ -2074,15 +2106,23 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
     }
   }
 
+  async getAccessToken(providerId?: string): Promise<string | null> {
+    if (providerId && providerId !== 'openai') return readCodexOneShotCredsFromDisk(providerId)?.accessToken ?? null;
+    return this.readDefaultAccessToken();
+  }
+
   async getAccountId(providerId?: string): Promise<string | null> {
     if (providerId && providerId !== 'openai') return readCodexOneShotCredsFromDisk(providerId)?.accountId ?? null;
     this.ensureInvalidationMarkerLoaded();
+    let reconciled = false;
     if (this.oauthInvalidatedReason) {
-      await this.clearStaleInvalidationIfSystemCodexChanged();
+      reconciled = await this.clearStaleInvalidationIfSystemCodexChanged();
     }
     if (this.devReadOnlyDetached) return null;
     if (this.oauthInvalidatedReason) return null;
-    await this.reconcileWithSystemCodex();
+    if (!reconciled) {
+      await this.reconcileWithSystemCodex();
+    }
     if (!isNativeProviderAuthBound('openai')) return null;
     const authPath = path.join(this.codexHome, 'auth.json');
     if (shouldSuppressLocalCodexAuth(this.codexHome, authPath)) return null;

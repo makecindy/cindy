@@ -1687,14 +1687,14 @@ describe('SessionCard visual cases', () => {
       );
 
     it.each(['text', 'list', 'card'] as const)(
-      '%s: 沿用收件箱显示（默认无项目图标、无项目名与自动化标识）且不显示稍后处理／完成按钮',
+      '%s: 收件箱置顶行默认显示项目图标、无项目名与自动化标识，且不显示稍后处理／完成按钮',
       (variant) => {
         mocks.boundSchedulesBySession.set(pinnedProjectTask.id, [
           scheduleForCase(pinnedProjectTask.id, 'active'),
         ]);
-        const { container } = renderVariant(variant, { inboxMode: true, hideInboxActions: true });
+        const { container } = renderVariant(variant, { inboxMode: true, hideInboxActions: true, pinnedRow: true });
 
-        expect(container.querySelector('[data-project-monogram]')).toBeNull();
+        expect(container.querySelector('[data-project-monogram]')).not.toBeNull();
         expect(container.querySelector('[data-project-source]')).toBeNull();
         expect(container.querySelector('.lucide-timer')).toBeNull();
         expect(screen.queryByRole('button', { name: '查看自动化任务' })).toBeNull();
@@ -1906,8 +1906,9 @@ describe('SessionCard visual cases', () => {
           sourceLabel: 'Cindy',
           inboxMode: false,
           isRunning: true,
+          pinnedRow: true,
         });
-        expect(defaultRunningView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
+        expect(defaultRunningView.container.querySelector('[data-project-icon-running="true"]')).not.toBeNull();
         expect(defaultRunningView.container.querySelectorAll('[data-sidebar-right-status="running"]')).toHaveLength(1);
         defaultRunningView.unmount();
 

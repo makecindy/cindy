@@ -34,9 +34,13 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
   boundaryPending: boolean;
   applyMirrorPush?: (channel: string, payload: unknown, ownerStamp: unknown) => true | void;
 }): number {
+  const scopedRecentWorkdirs = input.channel === 'local-db:recent-workdirs:changed' && input.ownerStamp !== undefined;
   if ((input.channel.startsWith('ghosts:') || input.channel === 'maker:bot-group:changed'
-    || input.channel === 'maker:bot-profile:changed')
+    || input.channel === 'maker:bot-profile:changed' || scopedRecentWorkdirs)
     && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
+  const learn = input.channel === 'learn:event';
+  if (learn && (input.boundaryPending || !input.activeOwner.dataOwnerId
+    || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   if (input.applyMirrorPush?.(input.channel, input.payload, input.ownerStamp)) return 0;
   let payload = input.payload;
   if (input.channel === 'ghosts:errand-prefs-changed') {
@@ -48,7 +52,7 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
   let delivered = 0;
   for (const window of input.windows) {
     if (!input.isTrusted(window)) continue;
-    if (input.ownerStamp !== undefined) window.webContents.send(input.channel, payload, input.ownerStamp);
+    if (!learn && input.ownerStamp !== undefined) window.webContents.send(input.channel, payload, input.ownerStamp);
     else window.webContents.send(input.channel, payload);
     delivered += 1;
   }

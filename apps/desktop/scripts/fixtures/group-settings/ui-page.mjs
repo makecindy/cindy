@@ -18,6 +18,7 @@ export default {
     'unregistered-folder': { about: 'Group management shows how to add an unregistered folder', data: { role: 'owner', unregisteredFolder: true } },
     computer: { about: 'A member chooses the computer for their own group Cindy', data: { role: 'member', assistant: 'on', computers: true } },
     'member-invites': { about: 'Owner manages friend invitations; members can still invite their own teammates', data: { role: 'owner', memberInvites: true } },
+    'topic-mode': { about: 'Owner enables Topic Mode from replyMode=all via atomic confirmation and configures topicPostPermission', data: { role: 'owner', topicMode: true } },
     default: { about: 'Owner: 群管理 with 解散, member menus, invite menu with both items', data: { role: 'owner' } },
     dismissal: { about: 'Scrim and × close, nested layers stay isolated, Escape backs out of subpages, reopening clears route state', data: { role: 'owner' } },
     admin: { about: 'Admin: 群管理 without 解散, cannot manage the owner', data: { role: 'admin' } },
@@ -29,6 +30,8 @@ export default {
     dissolved: { about: 'Dissolved group: no invite, no personal sections', data: { role: 'member', dissolved: true } },
     'many-teammates': { about: '邀请伙伴 with 30 spare teammates: search and scrolling', data: { role: 'owner', spare: 30 } },
     'group-cindy': { about: 'Server with the group Cindy, on: its switch, 「Cindy 回答」, organizer under 分工, Cindy in 成员 without a menu', data: { role: 'owner', assistant: 'on' } },
+    'group-picture': { about: 'Owner sees the group picture with a camera badge on it', data: { role: 'owner', picture: true } },
+    'group-picture-editor': { about: 'Admin opens 更换群头像 from the group avatar', data: { role: 'admin' } },
     'group-cindy-off': { about: 'The group Cindy switched off: 没有 @ 人的时候 reads as before', data: { role: 'owner', assistant: 'off' } },
   },
   async ready(page) { await page.getByRole('dialog').waitFor(); },
@@ -65,12 +68,47 @@ export default {
       await ui.capture('choose-computer');
       return;
     }
+    if (ui.case === 'group-picture' || ui.case === 'group-picture-editor') {
+      const change = dialog.getByRole('button', { name: await t('changeGroupPicture') });
+      await change.waitFor();
+      if (ui.case === 'group-picture') {
+        await dialog.locator('img').first().waitFor();
+        await ui.capture('group-picture');
+        return;
+      }
+      await change.click();
+      await page.getByText(await t('groupPictureHint')).waitFor();
+      await ui.capture('group-picture-editor');
+      return;
+    }
     if (ui.case === 'member-invites') {
       await manage.click();
       const toggle = dialog.getByRole('switch', { name: await ui.t('bots.groupChat.settings.allowMemberInvites') });
       await toggle.waitFor();
       assert.equal(await toggle.getAttribute('aria-checked'), 'true');
       await ui.capture('member-invites');
+      return;
+    }
+    if (ui.case === 'topic-mode') {
+      await manage.click();
+      const topicSwitch = dialog.getByRole('switch', { name: await t('topicMode') });
+      await topicSwitch.waitFor();
+      assert.equal(await topicSwitch.getAttribute('aria-checked'), 'false');
+      await topicSwitch.click();
+      const confirmTitle = page.getByText(await t('topicModeSwitchTitle'));
+      await confirmTitle.waitFor();
+      await ui.capture('topic-mode-confirm');
+      await page.getByRole('button', { name: await t('topicModeSwitchConfirm') }).click();
+      await page.waitForFunction(
+        label => {
+          const el = [...document.querySelectorAll('[role="switch"]')].find(node => node.getAttribute('aria-label') === label);
+          return el?.getAttribute('aria-checked') === 'true';
+        },
+        await t('topicMode'),
+      );
+      const postPerm = dialog.getByText(await t('topicPostPermission'));
+      await postPerm.waitFor();
+      await ui.capture('topic-mode-enabled');
       return;
     }
     if (ui.case === 'dismissal') {

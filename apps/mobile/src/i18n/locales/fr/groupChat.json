@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Discussions de groupe masquées",
+    "empty": "Aucune discussion de groupe masquée",
+    "restore": "Afficher",
+    "loading": "Chargement…",
+    "conflict": "La visibilité du groupe a changé. Réessayez."
+  },
   "assistant": {
     "actingFor": "{{name}} · pour {{person}}"
   },
@@ -88,7 +95,14 @@
     "placeholderPlanProposed": "Pour changer qui fait quoi, dites-le simplement…",
     "placeholderPlanWaiting": "Vous voulez que {{name}} modifie quelque chose ? Dites-le simplement…",
     "placeholderPlanRunning": "Ce que vous dites est transmis à {{name}}, qui y travaille…",
-    "send": "Envoyer"
+    "send": "Envoyer",
+    "topicPlaceholder": "Lancer un nouveau sujet…",
+    "titlePlaceholder": "Ajouter un titre (facultatif)",
+    "addTitle": "Ajouter un titre",
+    "removeTitle": "Retirer le titre",
+    "managersOnlyTopicNotice": "Seuls le propriétaire du groupe et les administrateurs peuvent créer un sujet. Ouvrez un sujet existant pour répondre.",
+    "newTopic": "Nouveau sujet",
+    "closeNewTopic": "Fermer la zone de saisie"
   },
   "timeline": {
     "newMessages_one": "{{count}} nouveau message",
@@ -139,6 +153,16 @@
         "summary": "{{name}} n’a pas commencé le traitement dans le délai d’attente. Cette demande est terminée.",
         "advice": "Demandez au propriétaire de l’ami de vérifier que Cindy fonctionne et que son ordinateur est connecté au réseau.",
         "details": "Une fois Cindy et le réseau rétablis, renvoyez le message."
+      }
+    },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Vérifiez dans les paramètres du groupe sur quel ordinateur fonctionne l’assistant.",
+        "details": "Si vous avez envoyé la demande, vérifiez dans les paramètres du groupe quel ordinateur vous avez choisi pour l’assistant. Sur cet ordinateur, choisissez un modèle disponible ou un routage intelligent dans Nouvelle tâche, puis réessayez dans un nouveau sujet."
+      },
+      "unknown": {
+        "advice": "Vérifiez quel membre devait répondre.",
+        "details": "Vérifiez quel membre devait répondre et si son modèle est disponible, puis renvoyez le message."
       }
     },
     "runtimeFailure": {
@@ -200,15 +224,16 @@
     },
     "runtimeFailureSetupHint": "Pour changer le modèle ou les paramètres, utilisez l'ordinateur sur lequel cet ami s'exécute.",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} n’a pas pu exécuter cet outil : l’autorisation du groupe a expiré ou ne permet pas cette action. Le propriétaire de l’ami peut renouveler la demande dans ce groupe.",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "L’autorisation de groupe de {{name}} n’a pas pu être vérifiée ; cet outil n’a donc pas été exécuté. Réessayez une fois la connexion rétablie.",
-      "ATTACHMENTS_UNAVAILABLE": "Certaines pièces jointes n’ont pas été transmises à {{name}} en raison d’un échec de téléchargement ou de la limite de pièces jointes. Renvoyez celles nécessaires à cette demande.",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "Certaines pièces jointes n’ont pas été transmises à {{name}} en raison d’un échec de téléchargement. Renvoyez celles nécessaires à cette demande.",
-      "ATTACHMENTS_LIMIT_REACHED": "Certaines pièces jointes n’ont pas été transmises à {{name}} en raison de la limite de pièces jointes. Renvoyez celles nécessaires à cette demande.",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Certaines pièces jointes n’ont pas été transmises à {{name}} en raison d’un échec de téléchargement et de la limite de pièces jointes. Renvoyez celles nécessaires à cette demande.",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, connectez votre Cindy pour que Cindy puisse travailler pour vous (aucun de vos Cindy n'est en ligne pour le moment).",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, choisissez un ordinateur pour ce groupe afin de poursuivre cette demande.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "L’ordinateur choisi par {{name}} pour ce groupe est hors ligne."
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} n’a pas pu exécuter cette action, car l’autorisation du groupe a expiré ou ne le permet pas.\nLa personne propriétaire du compagnon peut relancer la demande dans ce groupe.",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "Impossible de vérifier l’autorisation du groupe pour {{name}} ; cette action n’a pas été exécutée.\nRéessayez une fois la connexion rétablie.",
+      "ATTACHMENTS_UNAVAILABLE": "Certaines pièces jointes n’ont pas été transmises à {{name}} suite à un échec de téléchargement ou à la limite atteinte.\nRenvoyez les fichiers nécessaires.",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "Certaines pièces jointes n’ont pas pu être téléchargées pour {{name}}.\nRenvoyez les fichiers nécessaires.",
+      "ATTACHMENTS_LIMIT_REACHED": "La limite de pièces jointes a été dépassée et certaines n’ont pas été transmises à {{name}}.\nEnvoyez les fichiers restants en plusieurs fois.",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Certaines pièces jointes n’ont pas pu être téléchargées et d’autres dépassaient la limite pour {{name}}.\nRenvoyez-les en plus petits lots.",
+      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} n’a aucun Cindy en ligne sur un ordinateur pour le moment.\nOuvrez et connectez Cindy sur votre ordinateur, puis réessayez.",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} n’a pas encore choisi d’ordinateur pour ce groupe.\nSélectionnez un ordinateur pour poursuivre automatiquement cette demande.",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "L’ordinateur choisi par {{name}} pour ce groupe est hors ligne.\nReconnectez Cindy sur cet ordinateur ou choisissez-en un autre.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} ne peut pas répondre ici : son modèle actuel ne permet pas d’ouvrir le projet en lecture seule. Le propriétaire de l’ami peut, pour ce groupe, passer à un modèle Codex, Claude Code ou Pi sur son ordinateur."
     }
   },
   "plan": {
@@ -359,7 +384,17 @@
       "noneHint": "Désactivez toutes les alertes système de ce groupe. Les messages non lus sont conservés.",
       "saving": "Enregistrement…",
       "saveFailed": "Impossible d’enregistrer les notifications. Réessayez."
-    }
+    },
+    "topicModeSection": "Mode sujets",
+    "topicMode": "Mode sujets",
+    "topicModeHint": "Organise le fil principal par sujets. Les réponses restent dans chaque sujet et ne peuvent pas être partagées dans le fil principal.",
+    "topicModeSwitchTitle": "Activer le mode sujets ?",
+    "topicModeSwitchMessage": "La réponse automatique est réglée sur « Tous les amis répondent ». Activer le mode sujets passe aussi ce réglage sur « Sur @mention ».",
+    "topicModeSwitchConfirm": "Activer le mode sujets",
+    "topicPostPermission": "Qui peut créer des sujets",
+    "topicPostPermissionAll": "Tous les membres",
+    "topicPostPermissionManagers": "Propriétaire du groupe et administrateurs uniquement",
+    "replyModeTopicAllNote": "En mode sujets, la réponse automatique s’applique uniquement aux nouveaux sujets du fil principal. Dans un sujet, une @mention ou une citation reste nécessaire."
   },
   "errors": {
     "memberLimit": "Une conversation de groupe nécessite de 2 à 6 amis",
@@ -389,7 +424,11 @@
     "allHumansMentionForbidden": "Seuls le propriétaire du groupe et les administrateurs peuvent utiliser @tous.",
     "turnAlreadyStarted": "Cet ami a déjà commencé et ne peut plus être ignoré",
     "stopOwnershipUnknown": "Impossible d’arrêter une partie du travail, car son demandeur n’a pas pu être vérifié.",
-    "nothingToStop": "Il n’y a aucun travail en cours à arrêter."
+    "nothingToStop": "Il n’y a aucun travail en cours à arrêter.",
+    "topicPostForbidden": "Seuls le propriétaire du groupe et les administrateurs peuvent créer un sujet.",
+    "threadShareForbidden": "Le partage d’une réponse vers le fil principal n’est pas disponible en mode sujets.",
+    "topicRootDeleted": "Ce sujet a été supprimé et n’accepte plus de réponses.",
+    "messageDeleteForbidden": "Vous n’avez pas l’autorisation de supprimer ce message."
   },
   "followUp": {
     "next": "Plan · Étape suivante",
@@ -514,7 +553,14 @@
       "card": "Carte"
     },
     "selectText": "Sélectionner le texte",
-    "repliedToTopic": "A répondu au sujet"
+    "repliedToTopic": "A répondu au sujet",
+    "rootDeletedReadOnly": "Le sujet d’origine a été supprimé. Les réponses existantes restent en lecture seule.",
+    "deleteMessage": "Supprimer le message",
+    "deleteMessageTitle": "Supprimer ce message ?",
+    "deleteMessageBody": "Ce message sera définitivement supprimé pour tous les membres du groupe.",
+    "deleteTopicTitle": "Supprimer ce sujet ?",
+    "deleteTopicMessage": "Le sujet d’origine sera définitivement supprimé. Les réponses existantes resteront en lecture seule.",
+    "deleteMessageConfirm": "Supprimer"
   },
   "mask": {
     "toolAccess": "Accès aux outils",
@@ -659,6 +705,8 @@
     "nickname": "Mon nom dans ce groupe",
     "nicknameHint": "Affiché uniquement ici. Laissez vide pour utiliser le nom de votre profil.",
     "groupAvatarHint": "Affiché uniquement dans ce groupe. Votre compte et les autres groupes restent inchangés. Réinitialisez pour utiliser l’avatar de votre compte.",
+    "changeGroupPicture": "Changer la photo du groupe",
+    "resetGroupPicture": "Afficher les photos des membres",
     "companionTitle": "{{name}} dans ce groupe",
     "accessQuestion": "Comment les autres membres peuvent-ils utiliser {{name}} ?",
     "accessNoneTitle": "Vous uniquement",
@@ -688,6 +736,7 @@
     "changeAvatar": "Modifier ma photo dans ce groupe",
     "resetAvatar": "Utiliser la photo par défaut",
     "avatarFailed": "Impossible de modifier votre photo dans ce groupe. Réessayez.",
+    "groupPictureFailed": "Impossible de changer la photo du groupe. Réessayez.",
     "inviteLinkNote": "Envoyez le lien à un ami. Il rejoindra le groupe après confirmation.",
     "publicAddressHint": "Voici le lien public du groupe. Tous les membres partagent le même.",
     "copy": "Copier",
@@ -760,5 +809,20 @@
     "unknownMember": "Membre",
     "you": "Vous",
     "formerMember": "Ancien membre"
+  },
+  "failureHint": {
+    "title": "Réponses échouées",
+    "one": "{{name}} n’a pas pu répondre",
+    "oneAnonymous": "1 réponse échouée",
+    "many_one": "{{count}} réponse échouée",
+    "many_many": "{{count}} réponses échouées",
+    "many_other": "{{count}} réponses échouées",
+    "inlineMany": "{{names}} et {{count}} compagnons n’ont pas pu répondre",
+    "dismissAll": "Tout effacer"
+  },
+  "topicCard": {
+    "replyTopic": "Répondre au sujet",
+    "expand": "Déplier",
+    "collapse": "Replier"
   }
 }

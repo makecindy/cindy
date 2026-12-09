@@ -16,6 +16,7 @@ export type ScheduleRunPhase =
   | 'loading'
   | 'claiming'
   | 'persisting'
+  | 'precheck'
   | 'running'
   | 'queued'
   | 'cancelling'
@@ -54,6 +55,8 @@ export interface SchedulerRuntimeSnapshot {
   inFlight: number;
   slotsInUse: number;
   maxConcurrentRuns: number;
+  prechecksInUse?: number;
+  maxConcurrentPrechecks?: number;
   inFlightRuns: SchedulerInflightRun[];
   waitingSchedules: SchedulerWaitingSchedule[];
   deferredSchedules?: SchedulerDeferredSchedule[];
@@ -210,6 +213,7 @@ export interface PluginAutomationHostCheck {
 export interface PreRunHookRunResult {
   automationHost?: PluginAutomationHostCheck;
   checkSucceeded?: true;
+  nextCheckAt?: number;
   transientQuiet?: true;
   prCheckDiagnosis?: unknown;
   status: PreRunHookRunStatus;
@@ -258,6 +262,7 @@ export interface Schedule {
   effort?: string;
   modelGroup?: string;
   fastMode?: boolean | 'ultrafast';
+  modelSelectionWarning?: string;
   workspaceKind: ScheduleWorkspaceKind;
   workingDir?: string;
   inheritedProjectDir?: string;

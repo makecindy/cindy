@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AgentNetSessionLinks, SESSION_INVOKE_REPLAY, SessionPeer, agentNetSessionLane, routeSessionPeers, type AgentNetSessionLinksOptions, type SessionLane } from '@cindy/agent-net';
-import { DeviceLinkError, DeviceLinkUnsentInvokeError, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
+import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DeviceLinkError, DeviceLinkUnsentInvokeError, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
   type InvokePayload, type InvokeResultPayload } from '@cindy/device-link';
 import WebSocket from 'ws';
 import { createRelayFixture } from '../../../../../../scripts/device-link/relayFixture';
@@ -2053,6 +2053,137 @@ describe('AgentNetSessionLinks', () => {
       expect(primaryOpens).toBe(1);
       expect(performance.now() - startedAt).toBeLessThanOrEqual(3_100);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports canSendPush false during Agent-Net SESSION_REPLACED inbound grace and when underlying Device Link is explicitly closed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const sockets = new Map<string, { emit(event: string, ...args: unknown[]): void }>();
+    const makeSocket = (selfId: string) => {
+      const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+      const emit = (event: string, ...args: unknown[]) => {
+        for (const cb of handlers.get(event) ?? []) cb(...args);
+      };
+      sockets.set(selfId, { emit });
+      return {
+        send(text: string) {
+          const env = JSON.parse(text) as Envelope;
+          if (env.kind === 'hello') {
+            queueMicrotask(() => {
+              emit('message', JSON.stringify({
+                v: 1,
+                kind: 'hello-ack',
+                payload: { serverProtocolVersion: 1, userId: 'u1', deviceId: selfId, serverTime: Date.now() },
+              }));
+            });
+            return;
+          }
+          if (env.dst) {
+            const peer = sockets.get(env.dst);
+            if (peer) {
+              queueMicrotask(() => {
+                peer.emit('message', JSON.stringify({ ...env, src: selfId }));
+              });
+            }
+          }
+        },
+        close() {},
+        on(event: string, cb: (...args: any[]) => void) {
+          const list = handlers.get(event) ?? [];
+          list.push(cb);
+          handlers.set(event, list);
+        },
+      };
+    };
+
+    const hostTarget = new DeviceLinkClient({
+      getWsUrl: () => 'wss://relay.test',
+      getToken: async () => 'tok-h',
+      getHello: () => ({
+        deviceId: 'a-host',
+        deviceName: 'Host',
+        platform: 'darwin',
+        appVersion: '1.0.0',
+        remoteControlEnabled: true,
+        busy: false,
+      }),
+      createWebSocket: () => {
+        const ws = makeSocket('a-host');
+        setTimeout(() => sockets.get('a-host')?.emit('open'), 0);
+        return ws;
+      },
+    });
+    const { links, sessions, connect } = pair();
+    const routedHost = routeSessionPeers(hostTarget, links.host);
+    answerOnSession(links.host);
+
+    try {
+      hostTarget.start();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(hostTarget.getStatus()).toBe('online');
+
+      const opened = links.controller.openLink('a-host', openPayload);
+      await vi.advanceTimersByTimeAsync(0);
+      await opened;
+      expect(routedHost.canSendPush('b-controller')).toBe(true);
+
+      sessions.host!.dispose('SESSION_REPLACED');
+      sessions.controller!.dispose('SESSION_REPLACED');
+      expect(routedHost.canSendPush('b-controller')).toBe(false);
+
+      connect();
+      const reopened = links.controller.openLink('a-host', openPayload);
+      await vi.advanceTimersByTimeAsync(0);
+      await reopened;
+      expect(routedHost.canSendPush('b-controller')).toBe(true);
+
+      hostTarget.onFrame((env) => {
+        if (env.kind === 'link-open' && env.src && env.id) {
+          hostTarget.sendLinkAccept(env.src, env.id, { appVersion: '1.0.0', allowlistHash: 'h' });
+        }
+      });
+      sockets.get('a-host')?.emit('message', JSON.stringify({
+        v: 1,
+        kind: 'link-open',
+        id: 'dl-open-1',
+        src: 'c-closed-peer',
+        payload: {
+          controllerName: 'ClosedPeer',
+          protocolVersion: 1,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+          transportStreamId: 'closed-stream',
+          transportBaseSeq: 1,
+        },
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(routedHost.canSendPush('c-closed-peer')).toBe(true);
+
+      hostTarget.closeLink('c-closed-peer', 'user');
+      expect(routedHost.canSendPush('c-closed-peer')).toBe(false);
+      expect(routedHost.canSendPush('b-controller')).toBe(true);
+
+      sockets.get('a-host')?.emit('message', JSON.stringify({
+        v: 1,
+        kind: 'link-open',
+        id: 'dl-open-2',
+        src: 'c-closed-peer',
+        payload: {
+          controllerName: 'ClosedPeer',
+          protocolVersion: 1,
+          appVersion: '1.0.0',
+          capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT],
+          transportStreamId: 'closed-stream-2',
+          transportBaseSeq: 1,
+        },
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(routedHost.canSendPush('c-closed-peer')).toBe(true);
+    } finally {
+      hostTarget.stop();
+      links.host.stop();
+      links.controller.stop();
       vi.useRealTimers();
     }
   });

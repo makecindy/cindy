@@ -427,6 +427,7 @@
     "discardQueueEdit": "Batalkan perubahan pesan antrean",
     "savingHint": "Sedang menyimpan perubahan; tunggu sampai selesai.",
     "composerPlaceholder": "Tulis pesan jarak jauh",
+    "holdToTalkPlaceholder": "Lanjut mengobrol, atau tahan untuk bicara",
     "openSessionMenu": "Buka menu sesi",
     "searchTitle": "Cari di sesi ini",
     "searchPlaceholder": "Cari pesan di sesi ini",
@@ -478,6 +479,7 @@
     "workspaceProject": "Proyek",
     "selectProject": "Pilih proyek",
     "composerPlaceholder": "Hari ini mau mengerjakan apa, ya~",
+    "holdToTalkPlaceholder": "Hari ini mau mengerjakan apa? Atau tahan untuk bicara",
     "voiceSelectDeviceFirst": "Pilih perangkat sebelum memakai input suara.",
     "creatingSession": "Membuat sesi…",
     "slowSend": {
@@ -754,7 +756,9 @@
     "certificateError": "Verifikasi sertifikat gagal. Periksa apakah hostname URL dasar cocok dengan sertifikat, serta rantai sertifikat dan konfigurasi kepercayaan CA organisasi kamu.",
     "networkUnreachable": "Kesalahan jaringan: layanan untuk sementara tidak dapat dijangkau.",
     "networkUnreachableRetry": "Kesalahan jaringan: layanan untuk sementara tidak dapat dijangkau. Ketuk Coba lagi untuk mencoba kembali.",
+    "upstreamServerError": "Layanan penyedia model mengembalikan galat (server_error). Balasan ini tidak selesai.",
     "upstreamStatusError": "Layanan penyedia model mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
+    "upstreamServerErrorWithProvider": "{{provider}} mengembalikan galat (server_error). Balasan ini tidak selesai.",
     "upstreamStatusErrorWithProvider": "{{provider}} mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
     "modelAccessDenied": "Akun penyedia modelmu saat ini tidak punya akses ke model ini. Ganti model atau verifikasi akses ke penyedia.",
     "modelAccessDeniedWithProvider": "Akun {{provider}}-mu tidak punya akses ke model ini. Ganti model atau periksa akses model.",
@@ -791,6 +795,7 @@
     "taskAlreadyCreated": "Sesi ini sudah ada di komputer. Pesan tersimpan akan dilanjutkan di sesi itu."
   },
   "remoteError": {
+    "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Pilih model dengan jendela konteks yang sudah diketahui, atau atur jendela model ini di komputer tempat tugas berjalan lalu pilih kembali modelnya. Setelah itu, kirim ulang pesan.",
     "REMOTE_AGENT_GROUP_FULL": "Semua akun atau komputer yang dapat menjalankan tugas ini sudah mencapai batas konkurensi. Tunggu tugas yang berjalan selesai, atau naikkan batasnya di pengaturan penyedia.",
     "SUBSCRIPTION_ACCOUNTS_FULL": "Semua akun atau komputer yang dapat menjalankan tugas ini sudah mencapai batas konkurensi. Tunggu tugas yang berjalan selesai, atau naikkan batasnya di pengaturan penyedia.",
     "SSH_HARNESS_SWITCH_UNSUPPORTED": "Tugas SSH ini belum bisa mengganti Harness. Pilih model di Harness-nya saat ini, atau buat tugas SSH baru dengan Harness yang dibutuhkan.",
@@ -1031,6 +1036,8 @@
     "restore": "Pulihkan default"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Beralih ke {{label}} dan lanjutkan",
+    "pluginSwitchUnavailable": "Komputer ini tidak lagi tersedia. Coba lagi.",
     "title": "Lanjutkan di {{label}}?",
     "body": "Agar kuota setiap akun terpakai merata, sebaiknya pesan ini dikirim dari {{label}} ({{quota}}). Beberapa giliran obrolan terakhir dan ringkasannya ikut terbawa; detail yang lebih lama mungkin tidak tersimpan.",
     "quota": "Sisa {{left}}%",

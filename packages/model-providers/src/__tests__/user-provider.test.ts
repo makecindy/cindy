@@ -16,6 +16,34 @@ import type { ModelRegistry } from "../modelAccessBean.js";
 import { BUNDLED_CATALOG } from "../catalog.js";
 import { providerCatalogId } from "../provider-identity.js";
 
+it('projects registered and declared capabilities on a Responses relay without changing its upstream IDs', () => {
+  const models = [
+    { id: 'gpt-6.2-sol', name: 'Registered alias' },
+    { id: 'openai/gpt-6.2-sol', name: 'Registered base' },
+    { id: 'cpa-private', name: 'Opaque alias' },
+    { id: 'cpa-declared', name: 'Declared', discoveredMetadata: {
+      efforts: ['low', 'high'] as ('low' | 'high')[], supportsFastMode: true,
+    } },
+    { id: 'cpa-disabled', name: 'Disabled', discoveredMetadata: { efforts: [], supportsFastMode: false } },
+  ];
+  const runtime = { baseUrl: 'https://relay.invalid/v1', wireProtocol: 'openai-responses' as const, models };
+  const view = buildUserProvider({ id: 'relay', name: 'Relay', auth: { method: 'none' },
+    runtimes: { codex: runtime, pi: runtime, 'claude-code': runtime },
+  }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
+  for (const agent of ['codex', 'claude-code', 'pi'] as const) {
+    const rows = view.models[agent]!;
+    expect(rows.map(model => model.id)).toEqual(models.map(model => model.id));
+    for (const model of rows.slice(0, 2)) {
+      expect(model.efforts).toContain('xhigh');
+      expect(model.supportsFastMode).not.toBe(true);
+    }
+    expect(rows[2].efforts).toEqual([]);
+    expect(rows[2].supportsFastMode).toBeUndefined();
+    expect(rows[3]).toMatchObject({ efforts: ['low', 'high'], supportsFastMode: true });
+    expect(rows[4]).toMatchObject({ efforts: [], supportsFastMode: false });
+  }
+});
+
 describe('native subscription instances', () => {
   it('retired independent Claude accounts stay listed but serve no agent', () => {
     const account = buildUserProvider({

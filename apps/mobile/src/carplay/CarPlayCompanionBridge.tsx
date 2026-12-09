@@ -20,6 +20,7 @@ import {
   type CarPlayTranscriptPayload,
   type Connection,
 } from './native';
+import { useCarPlayEnabled } from './useCarPlayEnabled';
 import { selectCarPlayCompanion } from './companion';
 import {
   buildCarPlayCompanionRow,
@@ -171,6 +172,7 @@ function classifyResolveError(error: unknown): string {
 }
 
 export function CarPlayCompanionBridge() {
+  const enabled = useCarPlayEnabled();
   const api = useChatClient();
   const link = useDeviceLink();
   const latest = useRef(link);
@@ -182,7 +184,7 @@ export function CarPlayCompanionBridge() {
   }, [link.presenceVersion, link.lastPresenceSnapshot]);
 
   useEffect(() => {
-    if (MOBILE_VISUAL_MOCK_ENABLED || !native?.enabled) return;
+    if (MOBILE_VISUAL_MOCK_ENABLED || !enabled || !native) return;
     const car = native;
     const scope = `carplay:${api.owner}:${randomUUID()}`;
     const key = `cindy:carplay:companion:v1:${api.realm}:${api.userId}`;
@@ -830,7 +832,7 @@ export function CarPlayCompanionBridge() {
       connection.remove();
       void car.detach(scope).catch(() => undefined);
     };
-  }, [api]);
+  }, [api, enabled]);
 
   return null;
 }

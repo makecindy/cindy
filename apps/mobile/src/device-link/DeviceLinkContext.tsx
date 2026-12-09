@@ -41,6 +41,7 @@ import {
   isBotGroupViewTopic,
   sharedTaskTopics,
   SHARED_TASK_CAPABILITY,
+  SHARED_TASK_EXTENDED_GUESTS_CAPABILITY,
   DeviceLinkError,
   CONTROLLER_CAPABILITY_MAKER_EVENT_BATCH_V1,
   CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1,
@@ -72,9 +73,12 @@ import {
   PROVIDER_GROUP_CHANGED_CHANNEL,
   PROTOCOL_VERSION,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
+  COMPOSER_DRAFT_CHANGED_CHANNEL,
+  parseComposerDraftChangedEvent,
   parseRemoteResourceChangedPayload,
   parseRemoteVoiceCallPushPayload,
   parseRemoteTerminalPushPayload,
+  type ComposerDraftChangedEvent,
   type DeviceLinkConnectionIssue,
   type DeviceLinkStatus,
   type DeviceView,
@@ -199,6 +203,7 @@ import {
   invalidateScheduleIndexesAfterLinkRecovery,
 } from '@/session/scheduleIndex';
 import { isTransientRemoteError } from '@/device-link/remoteRetry';
+import { useMobileRemoteReadRecovery } from '@/session/useMobileRemoteReadRecovery';
 import {
   runSessionMessagesSnapshotSingleFlight,
   runSessionPendingInteractionsSnapshotSingleFlight,
@@ -429,6 +434,15 @@ export function subscribeRemoteProjectAliasesChanged(listener: (deviceId: string
 export function subscribeRemoteFavoritesChanged(listener: (deviceId: string) => void): () => void {
   remoteFavoritesChangedListeners.add(listener);
   return () => { remoteFavoritesChangedListeners.delete(listener); };
+}
+const remoteComposerDraftChangedListeners = new Set<
+  (deviceId: string, event: ComposerDraftChangedEvent) => void
+>();
+export function subscribeRemoteComposerDraftChanged(
+  listener: (deviceId: string, event: ComposerDraftChangedEvent) => void,
+): () => void {
+  remoteComposerDraftChangedListeners.add(listener);
+  return () => { remoteComposerDraftChangedListeners.delete(listener); };
 }
 const remoteOrcaWorkerChangedListeners = new Set<(deviceId: string, leadSessionId: string) => void>();
 export function subscribeRemoteOrcaWorkerChanged(
@@ -786,6 +800,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     }
   }, [bumpAvailabilityVersion]);
   const [connectionEpoch, setConnectionEpoch] = useState(0);
+  const [readRecoveryForegroundVersion, setReadRecoveryForegroundVersion] = useState(0);
   const connectionEpochRef = useRef(0);
   const crossAccountEpochRef = useRef(0);
   const scopedEpochsRef = useRef(new WeakMap<PeerLinks, number>());
@@ -1483,7 +1498,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const getAccessToken = auth.getAccessToken;
     const connectionOptions: Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> = {
       getHello: () => ({
-        capabilities: [SHARED_TASK_CAPABILITY],
+        capabilities: [SHARED_TASK_CAPABILITY, SHARED_TASK_EXTENDED_GUESTS_CAPABILITY],
         deviceName: normalizeAgentNetReportedName(mobileDeviceName(), `Cindy ${Platform.OS}`),
         platform: Platform.OS,
         app: 'cindy',
@@ -2312,6 +2327,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         diagnostics.foreground();
         const resumingFromBackground = backgroundReleaseInFlightRef.current;
         backgroundReleaseInFlightRef.current = false;
+        setReadRecoveryForegroundVersion(version => version + 1);
         backgroundConnection.active();
         if (client.getStatus() === 'online') recoverNetwork(true);
         if (sessionUpgrade && sessionLinks) {
@@ -2755,6 +2771,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     capturePresenceAvailabilityEpoch(deviceAvailabilityEpochsRef.current, deviceId)
   ), []);
 
+  const getReadRecoveryGeneration = useCallback((deviceId: string) => {
+    const client = clientRef.current;
+    if (!client || !canUsePeerData(client, deviceId) || revokedDevicesStore.has(deviceId)
+      || client.isOutboundExplicitlyClosed(deviceId) || presenceAvailableByDeviceRef.current.get(deviceId) === false) return undefined;
+    return JSON.stringify([connectionEpochFor(deviceId), getDevicePresenceEpoch(deviceId)]);
+  }, [connectionEpochFor, getDevicePresenceEpoch]);
+  useMobileRemoteReadRecovery(invoke, getReadRecoveryGeneration,
+    JSON.stringify([status, connectionEpoch, crossAccountState.status, crossAccountState.connectionEpoch, availabilityVersion, readRecoveryForegroundVersion]));
+
   const sharedTaskConnection = useMemo<DeviceLinkConnectionState>(() => (
     clientRef.current && clientRef.current.crossAccountConnection() !== clientRef.current
       ? crossAccountState : { status, connectionEpoch, connectionIssue }
@@ -2964,6 +2989,13 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
   }
   if (push.channel === 'maker:model-favorites:changed') {
     for (const listener of remoteFavoritesChangedListeners) listener(env.src);
+    return;
+  }
+  if (push.channel === COMPOSER_DRAFT_CHANGED_CHANNEL) {
+    const parsed = parseComposerDraftChangedEvent(push.payload);
+    if (parsed) {
+      for (const listener of remoteComposerDraftChangedListeners) listener(env.src, parsed);
+    }
     return;
   }
   if (push.channel === PROJECT_ALIASES_CHANGED_CHANNEL) {

@@ -152,9 +152,8 @@ function HandoffFilesBody({
           </Tip>
         </div>
       </div>
-      <p className="mt-2 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.handoff.description')}</p>
-
       <SettingsCard className="mt-4">
+        <p className="plugin-wallpaper-note px-4 pt-4 text-13 leading-[1.54] text-[var(--text-secondary)] last:pb-4">{t('settings.ghosts.handoff.description')}</p>
         {failed ? (
           <p className="p-4 text-13 text-[var(--warning-fg)]">{t('settings.ghosts.handoff.loadFailed')}</p>
         ) : files === null ? null : files.length === 0 ? (

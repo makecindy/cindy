@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import childProcess, { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -11,7 +12,8 @@ import {
 } from '../../../desktop/src/main/remote-ssh/sshHostPrefsCore.ts';
 import { renderCindyKnownHosts } from '../../../desktop/src/main/ssh-access/knownHostsFile.ts';
 import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
-import { sshDirectoryPaths, withSshDirectoryWriteLease } from './directory-write-lease.ts';
+import { directoryChainsAreLocal, prepareWindowsVolumeCheck } from './directory-local-filesystem.ts';
+import { checkSshDirectoryLocation, sshDirectoryPaths, withSshDirectoryWriteLease } from './directory-write-lease.ts';
 
 const logger = { warn() {} };
 
@@ -20,12 +22,13 @@ function fixture(t) {
   const homeDir = path.join(root, 'home');
   const profileDir = path.join(root, 'one');
   const other = path.join(root, 'two');
-  for (const dir of [path.join(homeDir, '.ssh'), profileDir, other]) fs.mkdirSync(dir, { recursive: true });
+  const stateDir = path.join(homeDir, '.cindy', '.locks');
+  for (const dir of [path.join(homeDir, '.ssh'), profileDir, other, stateDir]) fs.mkdirSync(dir, { recursive: true });
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   let generation = 0;
   let launchGeneration = 0;
   const options = {
-    homeDir, profileDir,
+    homeDir, profileDir, accountInfo: () => ({ homedir: homeDir }),
     captureWriteAdmission() {
       const captured = generation;
       return () => {
@@ -43,7 +46,7 @@ function fixture(t) {
     },
   };
   return {
-    homeDir, profileDir, other, options,
+    homeDir, profileDir, other, stateDir, options,
     files: sshDirectoryPaths(profileDir, homeDir),
     revokeWrite: () => generation++,
     revokeFence: () => launchGeneration++,
@@ -76,25 +79,238 @@ test('SSH directory: default off and a clear scan cannot replace launch exclusio
     { reason: 'disabled' });
   await assert.rejects(withSshDirectoryWriteLease({ ...f.options, captureLaunchFence: () => null }, reject),
     { reason: 'disabled' });
-  assert.deepEqual(fs.readdirSync(path.dirname(f.files.userConfig)), []);
+  const sshDir = path.dirname(f.files.userConfig);
+  await assert.rejects(withSshDirectoryWriteLease({
+    ...f.options, accountInfo: () => ({ homedir: sshDir }),
+  }, reject), { reason: 'unavailable' });
+  assert.deepEqual(fs.readdirSync(sshDir), []);
   assert.deepEqual(fs.readdirSync(f.profileDir), []);
 });
 
-test('SSH directory: profiles in the same HOME contend across processes and a released lease expires', async t => {
+test('SSH directory: physical ancestor blocks state and profile aliases inside SSH', async t => {
+  const f = fixture(t);
+  const sshDir = fs.realpathSync(path.dirname(f.files.userConfig));
+  const nested = path.join(sshDir, 'inside');
+  fs.mkdirSync(nested);
+  const linkAlias = path.join(path.dirname(f.homeDir), 'inside-alias');
+  fs.symlinkSync(nested, linkAlias, 'junction');
+  const aliases = [linkAlias];
+  if (process.platform === 'darwin') {
+    const dataPath = path.join('/System/Volumes/Data', nested);
+    if (fs.existsSync(dataPath) && fs.realpathSync(dataPath) !== nested) {
+      const stat = fs.statSync(nested, { bigint: true });
+      const alias = fs.statSync(dataPath, { bigint: true });
+      assert.deepEqual([alias.dev, alias.ino], [stat.dev, stat.ino]);
+      aliases.push(dataPath);
+      t.diagnostic('APFS Data-volume alias exercised');
+    }
+  }
+  const published = [];
+  const link = fsp.link;
+  t.mock.method(fsp, 'link', async (source, target) => {
+    published.push(target);
+    return link(source, target);
+  });
+  for (const dir of aliases) {
+    const invalidOptions = [
+      { ...f.options, accountInfo: () => ({ homedir: dir }) },
+      { ...f.options, profileDir: dir },
+    ];
+    for (const options of invalidOptions) {
+      const settled = await Promise.allSettled([withSshDirectoryWriteLease(options, async lease => {
+        await lease.commitPreferences(patch('probe', { autoConnect: true }), logger);
+      })]);
+      assert.deepEqual(published, []);
+      assert.equal(settled[0]?.status, 'rejected');
+      assert.equal(settled[0]?.reason.reason, 'unavailable');
+      assert.deepEqual(fs.readdirSync(sshDir, { recursive: true }), ['inside']);
+    }
+  }
+});
+
+test('SSH directory: independent network mounts cannot prove physical separation', async t => {
+  const outcomes = [];
+  for (const location of ['stateDir', 'profileDir']) {
+    const f = fixture(t);
+    const sshDir = fs.realpathSync(path.dirname(f.files.userConfig));
+    const alias = fs.realpathSync(f[location]);
+    const stat = fs.statSync;
+    const statfs = fs.statfsSync;
+    const link = fsp.link;
+    let publications = 0;
+    const identity = t.mock.method(fs, 'statSync', (file, options) => {
+      const value = stat(file, options);
+      if (file !== alias || !options?.bigint) return value;
+      return Object.assign(Object.create(value), { dev: value.dev + 17n, ino: value.ino + 29n });
+    });
+    const filesystem = t.mock.method(fs, 'statfsSync', (file, options) => {
+      const value = statfs(file, options);
+      if (file !== sshDir && file !== alias) return value;
+      return { ...value, type: options?.bigint ? 0x6969n : 0x6969 };
+    });
+    const publish = t.mock.method(fsp, 'link', async (source, target) => {
+      publications++;
+      return link(source, target);
+    });
+    try {
+      const result = await withSshDirectoryWriteLease(f.options, async () => 'admitted')
+        .catch(error => error.reason);
+      outcomes.push({ location, result, publications });
+    } finally {
+      publish.mock.restore();
+      filesystem.mock.restore();
+      identity.mock.restore();
+    }
+  }
+  assert.deepEqual(outcomes, [
+    { location: 'stateDir', result: 'unavailable', publications: 0 },
+    { location: 'profileDir', result: 'unavailable', publications: 0 },
+  ]);
+});
+
+test('SSH directory: incomplete ancestor or filesystem evidence is unavailable before publication', async t => {
+  const stat = fs.statSync;
+  const statfs = fs.statfsSync;
+  const f = fixture(t);
+  const ancestor = fs.realpathSync(path.dirname(f.homeDir));
+  const published = t.mock.method(fsp, 'link', () => assert.fail('Unexpected lock publication'));
+  const fail = Object.assign(new Error('fixture metadata unavailable'), { code: 'EIO' });
+  const modes = ['ancestor error', 'zero inode'];
+  if (process.platform !== 'darwin') modes.push('unproven cross-device');
+  if (process.platform !== 'win32') modes.push('type error', 'unknown type');
+  for (const mode of modes) {
+    const identity = t.mock.method(fs, 'statSync', (file, options) => {
+      if (file === ancestor && options?.bigint && mode === 'ancestor error') throw fail;
+      const value = stat(file, options);
+      if (file === ancestor && options?.bigint && mode === 'zero inode') {
+        return Object.assign(Object.create(value), { ino: 0n });
+      }
+      if (file === fs.realpathSync(f.stateDir) && options?.bigint && mode === 'unproven cross-device') {
+        return Object.assign(Object.create(value), { dev: value.dev + 17n });
+      }
+      return value;
+    });
+    const filesystem = t.mock.method(fs, 'statfsSync', (file, options) => {
+      if (file === ancestor && mode === 'type error') throw fail;
+      const value = statfs(file, options);
+      if (file === ancestor && mode === 'unknown type') return { ...value, type: 0n };
+      return value;
+    });
+    try {
+      await assert.rejects(withSshDirectoryWriteLease(f.options, () => assert.fail('Unexpected lease')),
+        { reason: 'unavailable' }, mode);
+    } finally {
+      filesystem.mock.restore();
+      identity.mock.restore();
+    }
+  }
+  assert.equal(published.mock.callCount(), 0);
+});
+
+for (const platform of ['linux', 'darwin']) {
+  test(`SSH directory: independent local volumes for state and profile on ${platform}`, async t => {
+    const f = fixture(t);
+    const state = '/state';
+    const physical = new Map([[path.dirname(f.files.userConfig), '/ssh'], [f.stateDir, state], [f.profileDir, '/profile']]);
+    t.mock.method(fs, 'realpathSync', file => physical.get(file) ?? file);
+    const inodes = new Map([['/', 1n], ['/ssh', 2n], [state, 3n], ['/profile', 4n]]);
+    const stat = file => ({ dev: file === state ? 2050n : 2049n, ino: inodes.get(file), isDirectory: () => true });
+    t.mock.method(fs, 'statSync', stat);
+    t.mock.method(fs, 'statfsSync', file => ({ type: platform === 'darwin' ? 26n : file === state ? 0x01021994n : 0xef53n }));
+    t.mock.method(fs, 'readFileSync', () => '1 0 8:1 / / rw - ext4 /dev/test rw\n2 1 8:2 / /state rw - tmpfs tmpfs rw\n');
+    const location = await checkSshDirectoryLocation(f.options, platform);
+    location.assertCurrent();
+  });
+}
+
+test('SSH directory: Darwin accepts HFS+ and APFS filesystem types', t => {
+  const root = { path: '/', dev: 1n, ino: 2n };
+  let type;
+  t.mock.method(fs, 'statfsSync', () => ({ type }));
+  for (const [signature, expected] of [[25n, true], [26n, true], [17n, false]]) {
+    type = signature;
+    assert.equal(directoryChainsAreLocal([[root]], 'darwin'), expected);
+  }
+});
+
+test('SSH directory: Linux mount evidence distinguishes filesystem names and subdirectory mounts', t => {
+  let mountType = 'ext4';
+  let mountRoot = '/';
+  let magic = 0xef53n;
+  t.mock.method(fs, 'readFileSync', (file) => {
+    assert.equal(file, '/proc/self/mountinfo');
+    return `1 0 8:1 ${mountRoot} / rw - ${mountType} /dev/fixture rw\n`;
+  });
+  t.mock.method(fs, 'statfsSync', () => ({ type: magic }));
+  const directories = [[{ path: '/profile', dev: 2049n, ino: 12n }, { path: '/', dev: 2049n, ino: 2n }]];
+  for (const [type, signature] of [
+    ['ext4', 0xef53n], ['xfs', 0x58465342n], ['btrfs', 0x9123683en], ['tmpfs', 0x01021994n],
+  ]) {
+    mountType = type;
+    magic = signature;
+    assert.equal(directoryChainsAreLocal(directories, 'linux'), true, type);
+  }
+  mountType = 'ext3';
+  magic = 0xef53n;
+  assert.equal(directoryChainsAreLocal(directories, 'linux'), false);
+  mountType = 'ext4';
+  mountRoot = '/mounted-subdirectory';
+  assert.equal(directoryChainsAreLocal(directories, 'linux'), false);
+});
+
+test('SSH directory: one asynchronous Windows volume query per operation and none during rechecks', async t => {
+  const root = { path: 'C:\\', dev: 0xfedcba98n, ino: 2n };
+  const state = { path: 'C:\\state', dev: root.dev, ino: 3n };
+  const other = { path: 'D:\\', dev: 2n, ino: 2n };
+  const chains = [[state, root], [root], [other]];
+  const result = 'C: FEDC-BA98\r\nD: 00000002\r\n';
+  let finish;
+  t.mock.method(childProcess, 'execFileSync', () => assert.fail('Unexpected synchronous Windows volume query'));
+  const query = t.mock.method(childProcess, 'execFile', (_file, _args, options, callback) => {
+    assert.deepEqual(JSON.parse(options.env.CINDY_SSH_PROBE_DRIVES), ['C:', 'D:']);
+    assert.equal(options.windowsHide, true);
+    assert.equal(options.timeout, 5000);
+    finish = callback;
+  });
+  const pending = prepareWindowsVolumeCheck(chains);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(query.mock.callCount(), 1);
+  finish(null, result);
+  const verify = await pending;
+  for (let i = 0; i < 3; i++) assert.equal(verify(chains), true);
+  assert.equal(verify([[{ ...state, dev: 2n }, root]]), false);
+  assert.equal(verify([[{ ...root, dev: 3n }]]), false);
+  assert.equal(verify([[{ ...root, path: '\\\\server\\share\\' }]]), false);
+  assert.equal(query.mock.callCount(), 1);
+  for (const [error, output] of [[new Error('timeout'), ''], [null, 'C: 12345678\nD: 00000002'],
+    [null, 'C: FEDCBA98'], [null, 'unknown']]) {
+    const next = prepareWindowsVolumeCheck(chains);
+    finish(error, output);
+    await assert.rejects(next);
+  }
+  assert.equal(query.mock.callCount(), 5);
+});
+
+test('SSH directory: one OS account serializes independent SSH homes and profiles across processes', async t => {
   const f = fixture(t);
   let expired;
   await withSshDirectoryWriteLease(f.options, async lease => {
     expired = lease;
+    const sshDir = path.dirname(f.files.userConfig);
+    assert.deepEqual(fs.readdirSync(sshDir), []);
+    assert.deepEqual(fs.readdirSync(f.stateDir), ['ssh-directory-writer.lock']);
+    const secondHome = path.join(path.dirname(f.homeDir), 'other-home');
+    fs.mkdirSync(path.join(secondHome, '.ssh'), { recursive: true });
     const contender = await child(t, `
-      const [, moduleUrl, homeDir, profileDir] = process.argv;
+      const [, moduleUrl, homeDir, profileDir, accountHome] = process.argv;
       const { withSshDirectoryWriteLease } = await import(moduleUrl);
       try {
         await withSshDirectoryWriteLease({
-          homeDir, profileDir, captureWriteAdmission: () => () => {},
+          homeDir, profileDir, accountInfo: () => ({ homedir: accountHome }), captureWriteAdmission: () => () => {},
           captureLaunchFence: () => ({ profileDirs: [], assertCurrent() {} }),
         }, async () => process.send('entered'));
       } catch (error) { process.send(error.reason); }
-    `, [new URL('./directory-write-lease.ts', import.meta.url).href, f.homeDir, f.other]);
+    `, [new URL('./directory-write-lease.ts', import.meta.url).href, secondHome, f.other, f.homeDir]);
     assert.equal(contender.message, 'busy');
     await contender.exited;
     lease.assertCurrent();

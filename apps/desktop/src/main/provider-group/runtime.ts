@@ -1,3 +1,4 @@
+import { desktopPluginGroupPorts } from './pluginGroupRuntime.desktop.js';
 import { app } from 'electron';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -34,6 +35,7 @@ import { createGroupContinuityClient } from './continuityClient.js';
 export type { ProviderGroupOwnerScope } from './runtimeCore.js';
 
 const runtime = createProviderGroupRuntime({
+  pluginGroups: desktopPluginGroupPorts(),
   ownerKey: () => activeOwnerScopeKey(),
   isBoundaryPending: () => isAppSessionBoundaryPending(),
   onSubscriptionAccountsChanged: (listener) => onSubscriptionAccountsChanged(listener),
@@ -45,6 +47,7 @@ const runtime = createProviderGroupRuntime({
   readSubscriptionPoolModelAvailability: (...args) => readSubscriptionPoolModelAvailability(...args),
   getReceivedShares: (...args) => getReceivedShares(...args),
   providerShareAccessEpoch: (shareId) => providerShareAccessEpoch(shareId),
+  captureCatalogAccess: null,
   listLocalProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   localDeviceName: () => deviceName(),
   localAppVersion: () => app.getVersion(),

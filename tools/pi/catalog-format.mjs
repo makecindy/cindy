@@ -51,6 +51,18 @@ export function toCindyProviderModel(row) {
       thinkingLevelMap: { ...row.thinkingLevelMap, minimal: null },
     };
   }
+  if (
+    row.reasoning === true &&
+    ['openrouter', 'vercel-ai-gateway'].includes(row.provider) &&
+    ['tencent/hy4', 'tencent/hy4-flash', 'tencent/hy4-preview'].includes(row.id)
+  ) {
+    row = {
+      ...row,
+      defaultEffort: 'high',
+      thinkingLevelMap: { ...row.thinkingLevelMap, minimal: null, low: null, medium: null,
+        high: 'high', xhigh: null, max: null },
+    };
+  }
   const mimoEndpoints = {
     xiaomi: 'https://api.xiaomimimo.com/v1',
     'xiaomi-token-plan-cn': 'https://token-plan-cn.xiaomimimo.com/v1',

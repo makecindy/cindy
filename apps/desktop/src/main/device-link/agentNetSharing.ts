@@ -34,7 +34,8 @@ import { readDeviceLinkSettings } from './settings-store.desktop.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { bindLinkedProviderShares, ensureLinkedProviderShares, linkedProviderShareRouteViews,
   linkedProviderShareSessionSocket, stopLinkedProviderShares } from './agentNetLinkedShares.js';
-import { createProviderShareApi, PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
+import { createProviderShareApi, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
+import { isTransientProviderListFailure, remainingAuthorityGraceMs } from './providerShareListAuthority.js';
 import { createLogger } from '../logger.js';
 import { ProviderShareListUnavailableError, publishProviderShareAuthorityObservation } from './providerShareListContinuity.js';
 import { wakeProviderShareDelegationRechecks } from './providerShareDelegationChecks.js';
@@ -74,32 +75,13 @@ interface TransportBackoffControl {
   wakeRenew?: () => void;
 }
 interface ProviderListHealth {
+  directoryScope?: string;
   revision: number;
   evidenceRevision?: number;
   invalidatedRevision?: number;
   confirmed?: { wall: number; mono: number; expired?: true };
   failed?: { wall: number; mono: number };
   failures: number;
-}
-
-function remainingAuthorityGraceMs(
-  confirmed: ProviderListHealth['confirmed'],
-  at?: { wall: number; mono: number },
-): number {
-  if (!confirmed || confirmed.expired) return 0;
-  const remaining = Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
-    - Math.max(0, (at?.wall ?? Date.now()) - confirmed.wall, (at?.mono ?? performance.now()) - confirmed.mono));
-  if (remaining === 0) confirmed.expired = true;
-  return remaining;
-}
-
-function isTransientProviderListFailure(error: unknown): boolean {
-  const row = error as { status?: number; statusCode?: number; httpStatus?: number; code?: string; name?: string; message?: string } | null | undefined;
-  const status = row?.statusCode ?? row?.status ?? row?.httpStatus;
-  if (status === 401 || status === 403) return false;
-  return error instanceof TypeError || row?.name === 'TimeoutError' || row?.name === 'AbortError'
-    || row?.message === 'AGENT_NET_DIRECTORY_DEADLINE' || row?.code === 'NETWORK_ERROR' || row?.code === 'RATE_LIMITED'
-    || status === 0 || status === 408 || status === 429 || status !== undefined && status >= 500 && status < 600;
 }
 
 type Kind = AgentNetSharingInvitation['kind'];
@@ -150,6 +132,36 @@ interface Session {
 }
 let session: Session | null = null;
 let providerAuthority: Pick<Session, 'lists' | 'providerListHealth' | 'unqueriedFailures'> & { key: string } | undefined;
+let unreadableVaultScope: string | null = null;
+const vaultUnreadableListeners = new Set<() => void>();
+function notifyVaultUnreadableChanged(): void {
+  for (const listener of [...vaultUnreadableListeners]) {
+    try { listener(); } catch { }
+  }
+}
+export function onAgentNetSharingVaultUnreadableChange(listener: () => void): () => void {
+  vaultUnreadableListeners.add(listener);
+  return () => { vaultUnreadableListeners.delete(listener); };
+}
+export function agentNetSharingVaultUnreadable(): boolean {
+  return unreadableVaultScope !== null && unreadableVaultScope === activeOwnerScopeKey();
+}
+function noteSharingVaultUnreadable(): void {
+  const scope = activeOwnerScopeKey();
+  if (!scope || unreadableVaultScope === scope) return;
+  unreadableVaultScope = scope;
+  notifyVaultUnreadableChanged();
+}
+function clearSharingVaultUnreadable(): void {
+  if (unreadableVaultScope === null) return;
+  unreadableVaultScope = null;
+  notifyVaultUnreadableChanged();
+}
+export function isAgentNetSharingVaultUnreadableError(error: unknown): boolean {
+  return error instanceof Error
+    && (error.message === 'AGENT_NET_SHARING_VAULT_UNREADABLE'
+      || error.message === 'AGENT_NET_SHARING_VAULT_UNAVAILABLE');
+}
 type ScopedConnectionOptions = Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'>;
 let binding: { client: RoutedDeviceLinkClient; options: ScopedConnectionOptions; session: Session;
   selection: string; pins: Map<string, () => void>; via: Map<string, 'primary' | 'blocked' | { connection: string }>; stop(): void } | null = null;
@@ -243,28 +255,60 @@ function owner(forgettingRelayId?: string): Session {
     transportControls: new Map(), hostOnline: new Map(), guestStatus: new Map() };
   return session;
 }
+class VaultDecryptError extends Error {
+  constructor() {
+    super('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  }
+}
+function decryptVaultFile(file: string, version: RouteVersion): VaultFile {
+  if (!fs.existsSync(file)) return { version, seed: randomBytes(32).toString('base64url'), routes: [] };
+  if (!secureStorageAvailable() || fs.statSync(file).size > 2 * 1024 * 1024) throw new Error('AGENT_NET_SHARING_VAULT_UNAVAILABLE');
+  let saved: VaultFile;
+  try { saved = JSON.parse(safeStorage.decryptString(Buffer.from(fs.readFileSync(file, 'utf8'), 'base64'))); }
+  catch { throw new VaultDecryptError(); }
+  if (saved?.version !== version || !seedValid(saved.seed) || !Array.isArray(saved.routes)
+    || saved.routes.length > 1024
+    || saved.services !== undefined && (!Array.isArray(saved.services) || saved.services.length > 1024)) {
+    throw new VaultDecryptError();
+  }
+  return saved;
+}
+function readVaultFile(
+  file: string,
+  version: RouteVersion,
+  outgoing = false,
+  forgettingRelayId?: string,
+): VaultFile {
+  const saved = decryptVaultFile(file, version);
+  const validRoutes = (routes: AgentNetSharingRoute[]) =>
+    routes.every(route => route?.v === version && routeValid(route, outgoing, true, forgettingRelayId));
+  if (!validRoutes(saved.routes) || saved.services !== undefined && !validRoutes(saved.services)) {
+    throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
+  }
+  return saved;
+}
 function readVault(
   outgoing = false,
   forgettingRelayId?: string,
 ): Pick<Session, 'files' | 'vault' | 'prunedRemovedRelays'> {
   const files = { 2: relayDataPath('agent-net', 'sharing-v2.enc'), 3: relayDataPath('agent-net', 'sharing-v3.enc') };
-  const read = (version: RouteVersion): VaultFile => {
-    const file = files[version];
-    if (!fs.existsSync(file)) return { version, seed: randomBytes(32).toString('base64url'), routes: [] };
-    if (!secureStorageAvailable() || fs.statSync(file).size > 2 * 1024 * 1024) throw new Error('AGENT_NET_SHARING_VAULT_UNAVAILABLE');
-    let saved: VaultFile;
-    try { saved = JSON.parse(safeStorage.decryptString(Buffer.from(fs.readFileSync(file, 'utf8'), 'base64'))); }
-    catch { throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE'); }
-    const validRoutes = (routes: AgentNetSharingRoute[]) =>
-      Array.isArray(routes) && routes.length <= 1024
-      && routes.every(route => route?.v === version && routeValid(route, outgoing, true, forgettingRelayId));
-    if (saved?.version !== version || !seedValid(saved.seed) || !validRoutes(saved.routes)
-      || saved.services !== undefined && !validRoutes(saved.services)) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
-    return saved;
-  };
-  const legacy = read(2), local = read(3);
+  let legacy: VaultFile;
+  let local: VaultFile;
+  try {
+    legacy = readVaultFile(files[2], 2, outgoing, forgettingRelayId);
+    local = readVaultFile(files[3], 3, outgoing, forgettingRelayId);
+    const combined = [...legacy.routes, ...local.routes];
+    if (new Set(combined.map(r => keyOf(r.kind, r.resourceId))).size !== combined.length) {
+      throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
+    }
+  } catch (error) {
+    if (!outgoing && error instanceof VaultDecryptError) {
+      noteSharingVaultUnreadable();
+    }
+    throw error;
+  }
+  if (!outgoing && unreadableVaultScope === activeOwnerScopeKey()) clearSharingVaultUnreadable();
   const rawRoutes = [...legacy.routes, ...local.routes];
-  if (new Set(rawRoutes.map(r => keyOf(r.kind, r.resourceId))).size !== rawRoutes.length) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
   const prunedRemovedRelays = new Map<string, Set<RouteVersion>>();
   const keepIfNotRemoved = (route: AgentNetSharingRoute): boolean => {
     if (!isRemovedPrivateHostRoute(route, outgoing)) return true;
@@ -277,6 +321,33 @@ function readVault(
   const routes = rawRoutes.filter(keepIfNotRemoved);
   const services = [...(legacy.services ?? []), ...(local.services ?? [])].filter(keepIfNotRemoved);
   return { files, vault: { seeds: { 2: legacy.seed, 3: local.seed }, routes, services }, prunedRemovedRelays };
+}
+export function backupUnreadableAgentNetSharingVaults(): number {
+  if (!getCurrentUserId() || !getAuthState().isAuthenticated || isAppSessionBoundaryPending() || !secureStorageAvailable()) {
+    return 0;
+  }
+  const files: Record<RouteVersion, string> = {
+    2: relayDataPath('agent-net', 'sharing-v2.enc'),
+    3: relayDataPath('agent-net', 'sharing-v3.enc'),
+  };
+  let backedUp = 0;
+  for (const version of [2, 3] as const) {
+    const file = files[version];
+    if (!fs.existsSync(file)) continue;
+    try {
+      decryptVaultFile(file, version);
+    } catch (error) {
+      if (!(error instanceof VaultDecryptError)) continue;
+      const backup = `${file}.unreadable-${Date.now()}-${randomBytes(4).toString('hex')}.bak`;
+      fs.renameSync(file, backup);
+      backedUp++;
+    }
+  }
+  if (backedUp > 0 || unreadableVaultScope === activeOwnerScopeKey()) {
+    stopAgentNetSharing();
+    clearSharingVaultUnreadable();
+  }
+  return backedUp;
 }
 function save(state: Session, vault: Vault, version: RouteVersion): void {
   state.guard();
@@ -554,7 +625,19 @@ export function retireAgentNetSharingGuest(kind: Kind, resourceId: string): void
   if (route?.memberId && !route.retired) remember(owner(), { ...route, retired: true });
 }
 export function forgetAgentNetProviderShareMember(memberId: string, route: AgentNetSharingRoute | null): void {
-  const state = owner(), key = providerListKey(true, route), cached = state.lists.get(key);
+  const key = providerListKey(true, route);
+  let state: Session;
+  try { state = owner(); }
+  catch (error) {
+    if (route === null && agentNetAllowsLegacy() && isAgentNetSharingVaultUnreadableError(error)) {
+      const authority = providerAuthority?.key === providerAuthorityOwnerKey() ? providerAuthority : undefined;
+      const cached = authority?.lists.get(key);
+      if (cached) authority!.lists.set(key, cached.filter(row => (row as { memberId?: string })?.memberId !== memberId));
+      return;
+    }
+    throw error;
+  }
+  const cached = state.lists.get(key);
   if (cached) state.lists.set(key, cached.filter(row => (row as { memberId?: string })?.memberId !== memberId));
   for (const read of state.providerListReads) if (read.key === key) read.departedMembers.add(memberId);
 }
@@ -791,7 +874,12 @@ export async function checkAgentNetProviderExecutor(
   expectedGeneration?: string,
 ) {
   if (!readDeviceLinkSettings().agentNetEnabled && !session?.vault.routes.some(r => r.kind === 'provider-share' && r.resourceId === input.shareId)) return null;
-  const state = owner();
+  let state: Session;
+  try { state = owner(); }
+  catch (error) {
+    if (agentNetAllowsLegacy() && isAgentNetSharingVaultUnreadableError(error)) return null;
+    throw error;
+  }
   let pinned = state.vault.routes.find(r => r.kind === 'provider-share' && r.resourceId === input.shareId);
   if (pinned && !readDeviceLinkSettings().agentNetEnabled) {
     if (isExecutorAccountProviderRoute(pinned) && agentNetAllowsLegacy()
@@ -900,7 +988,12 @@ export function agentNetProviderExecutorProof(input: SharingExecutorInput, pinGe
   if (isAppSessionBoundaryPending() || !getAuthState().isAuthenticated
     || !readDeviceLinkSettings().agentNetEnabled || input.executorDeviceId !== getDeviceId()) return null;
   const peer = providerShareGuestPeer(input.shareId, input.memberId, input.guestDeviceId);
-  const route = agentNetSharingRoute('provider-share', input.shareId);
+  let route: AgentNetSharingRoute | null;
+  try { route = agentNetSharingRoute('provider-share', input.shareId); }
+  catch (error) {
+    if (agentNetAllowsLegacy() && isAgentNetSharingVaultUnreadableError(error)) return null;
+    throw error;
+  }
   if (route?.retired || route?.memberId) return null;
   const active = currentAgentNetClient();
   const live = route ? owner().sockets.get(connectionKey(route)) : undefined;
@@ -939,9 +1032,17 @@ export function waitAgentNetProviderExecutorProof(
 ): Promise<ReturnType<typeof agentNetProviderExecutorProof>> | null {
   if (signal?.aborted || isAppSessionBoundaryPending() || !getAuthState().isAuthenticated
     || !readDeviceLinkSettings().agentNetEnabled || input.executorDeviceId !== getDeviceId()) return null;
-  const route = agentNetSharingRoute('provider-share', input.shareId);
-  if (route?.retired || route?.memberId) return null;
-  const capturedOwner = owner(), selection = agentNetSelectionKey();
+  let route: AgentNetSharingRoute | null;
+  let capturedOwner: Session;
+  try {
+    route = agentNetSharingRoute('provider-share', input.shareId);
+    if (route?.retired || route?.memberId) return null;
+    capturedOwner = owner();
+  } catch (error) {
+    if (agentNetAllowsLegacy() && isAgentNetSharingVaultUnreadableError(error)) return null;
+    throw error;
+  }
+  const selection = agentNetSelectionKey();
   const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
   const assertCurrent = () => {
     capturedOwner.guard();
@@ -1022,7 +1123,12 @@ export function hasAgentNetProviderShareInLists(shareId: string): boolean {
 
 export function hasAgentNetProviderGuestRoute(shareId: string, memberId: string, ownerDeviceId: string): boolean {
   if (isAppSessionBoundaryPending() || !getAuthState().isAuthenticated || !getCurrentUserId()) return false;
-  const state = owner();
+  let state: Session;
+  try { state = owner(); }
+  catch (error) {
+    if (isAgentNetSharingVaultUnreadableError(error)) return false;
+    throw error;
+  }
   const route = state.vault.routes.find(row => row.kind === 'provider-share' && row.resourceId === shareId);
   if (!route || route.retired || route.memberId !== memberId || route.hostDeviceId !== ownerDeviceId
     || !state.unavailableProviderOrigins.has(providerListKey(true, route))) return false;
@@ -1141,10 +1247,212 @@ export function captureAgentNetProviderShareMemberCommit(memberId: string, route
   };
 }
 
+async function listLegacyProviderSharesWithoutVault(
+  received: boolean,
+  legacy: () => Promise<unknown>,
+  requested: { wall: number; mono: number },
+): Promise<unknown> {
+  const account = getCurrentUserId(), key = activeOwnerScopeKey(), auth = getClientEndpoint('authApiBaseUrl');
+  const selection = agentNetSelectionKey(), endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
+  if (!account || !getAuthState().isAuthenticated || isAppSessionBoundaryPending()) {
+    throw new Error('AGENT_NET_OWNER_CHANGED');
+  }
+  const assertListScope = () => {
+    if (!getAuthState().isAuthenticated || getCurrentUserId() !== account || activeOwnerScopeKey() !== key
+      || isAppSessionBoundaryPending() || getClientEndpoint('authApiBaseUrl') !== auth
+      || agentNetSelectionKey() !== selection || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) {
+      throw new Error('AGENT_NET_OWNER_CHANGED');
+    }
+  };
+  const authorityKey = providerAuthorityOwnerKey();
+  if (providerAuthority?.key !== authorityKey) {
+    providerAuthority = { key: authorityKey, lists: new Map(), providerListHealth: new Map(), unqueriedFailures: new Map() };
+  }
+  const authority = providerAuthority;
+  const path = '/api/device-link/provider-shares' + (received ? '/received' : '');
+  const legacyKey = providerListKey(received);
+  const unavailableSources = new Set<string>([path + '[vault-unreadable]']);
+  const unavailableAgentNetIds = new Set<string>();
+  for (const [sourceKey, items] of authority.lists) {
+    if (!sourceKey.startsWith(path + '[')) continue;
+    unavailableSources.add(sourceKey);
+    for (const item of items) unavailableAgentNetIds.add((item as { shareId: string }).shareId);
+  }
+  for (const [sourceKey, health] of authority.providerListHealth) {
+    if (!sourceKey.startsWith(path + '[')) continue;
+    unavailableSources.add(sourceKey);
+    if (health.confirmed) {
+      const nextRevision = health.revision + 1;
+      authority.providerListHealth.set(sourceKey, {
+        ...health,
+        confirmed: undefined,
+        failed: health.failed ?? requested,
+        failures: health.failures + 1,
+        revision: nextRevision,
+        evidenceRevision: nextRevision,
+      });
+    }
+  }
+  const currentHealth = authority.providerListHealth.get(legacyKey) ?? { failures: 0, revision: 0 };
+  currentHealth.revision++;
+  authority.providerListHealth.set(legacyKey, currentHealth);
+  const revision = currentHealth.revision;
+  const throttleOwner = directoryThrottleMembershipOf(key);
+  const previous = authority.lists.get(legacyKey) ?? [];
+  let result: PromiseSettledResult<unknown[]>;
+  const deadline = directoryRetryDeadline(throttleOwner, legacyKey);
+  if (deadline) {
+    result = { status: 'rejected', reason: { status: 429 } };
+  } else {
+    try {
+      assertListScope();
+      const value = await legacy();
+      assertListScope();
+      const parser = createProviderShareApi({
+        captureScope: () => ({ isCurrent: () => { assertListScope(); return true; } }),
+        request: async () => value,
+      });
+      const rows = received ? await parser.listReceived() : await parser.listOwned();
+      assertListScope();
+      result = { status: 'fulfilled', value: rows };
+    } catch (reason) {
+      assertListScope();
+      const failure = reason as { status?: number; statusCode?: number; code?: string; retryAt?: number } | null | undefined;
+      const status = failure?.statusCode ?? failure?.status;
+      if (status !== 401 && status !== 403 && (status === 429 || failure?.code === 'RATE_LIMITED')) {
+        const retryAt = failure?.retryAt;
+        recordDirectoryRetryDeadline(
+          throttleOwner,
+          legacyKey,
+          typeof retryAt === 'number' && Number.isFinite(retryAt) ? retryAt : Date.now() + 60_000,
+        );
+      }
+      result = { status: 'rejected', reason };
+    }
+  }
+  assertListScope();
+  const latestHealth = authority.providerListHealth.get(legacyKey) ?? currentHealth;
+  if (revision < (latestHealth.evidenceRevision ?? 0)) {
+    result = { status: 'rejected', reason: new Error('AGENT_NET_PROVIDER_LIST_SUPERSEDED') };
+  }
+  const health: ProviderListHealth = { ...latestHealth };
+  if (result.status === 'fulfilled') {
+    health.confirmed = { wall: requested.wall, mono: requested.mono };
+    health.failed = undefined;
+    health.failures = 0;
+    health.evidenceRevision = revision;
+    authority.lists.set(legacyKey, result.value);
+  } else {
+    health.failed ??= requested;
+    health.failures++;
+    if (!isTransientProviderListFailure(result.reason)) {
+      health.confirmed = undefined;
+      health.evidenceRevision = revision;
+    }
+    providerListLog.warn('provider share authority read failed', {
+      source: 'device-link',
+      received,
+      failureDurationMs: Math.max(0, Date.now() - health.failed.wall, performance.now() - health.failed.mono),
+      retainedSnapshot: remainingAuthorityGraceMs(health.confirmed) > 0,
+    });
+  }
+  authority.providerListHealth.set(legacyKey, health);
+  const requestedBudget = remainingAuthorityGraceMs(health.confirmed, requested);
+  const remaining = Math.min(remainingAuthorityGraceMs(health.confirmed), requestedBudget);
+  const legacyUsable = remaining > 0;
+  const unconfirmedCommit = (health.invalidatedRevision ?? 0) > (health.evidenceRevision ?? 0);
+  const legacyFailed = Boolean(health.failed || unconfirmedCommit);
+  const legacyConfirmed = legacyUsable && !legacyFailed;
+  const authorityCurrent = (sourceKey?: string) => {
+    try { assertListScope(); } catch { return false; }
+    if (providerAuthority !== authority) return false;
+    if (sourceKey !== undefined && sourceKey !== legacyKey) return false;
+    return authority.providerListHealth.get(legacyKey) === health;
+  };
+  const refused = new Set<string>(unavailableAgentNetIds);
+  if (!legacyUsable) {
+    unavailableSources.add(legacyKey);
+    for (const item of authority.lists.get(legacyKey) ?? []) refused.add((item as { shareId: string }).shareId);
+  }
+  publishProviderShareAuthorityObservation({
+    received,
+    shareIds: refused,
+    unavailableSources,
+    incomplete: true,
+    isCurrent: authorityCurrent,
+    ...(received && result.status === 'rejected' && legacyUsable
+      ? { retainedShareIds: new Set(previous.map(item => (item as { shareId: string }).shareId)) }
+      : {}),
+  });
+  if (result.status === 'fulfilled') {
+    const snapshot = {
+      sourceKey: legacyKey,
+      confirmedAt: health.confirmed,
+      previousShareIds: new Set(previous.map(item => (item as { shareId: string }).shareId)),
+    };
+    publishProviderShareAuthorityObservation({
+      received,
+      shareIds: new Set(),
+      incomplete: true,
+      isCurrent: authorityCurrent,
+      ...(received
+        ? { receivedList: { ...snapshot, shares: result.value as ProviderShareReceived[] } }
+        : { owned: { ...snapshot, shares: result.value as ProviderShareOwned[] } }),
+    });
+  }
+  if (result.status === 'rejected' && !authority.lists.has(legacyKey)) {
+    throw new ProviderShareListUnavailableError([...refused], authorityCurrent, 'AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
+  }
+  const rows = new Map<string, unknown>();
+  const rowSources = new Map<string, string>();
+  const unavailable = new Set<string>(unavailableAgentNetIds);
+  const retained = new Set<string>();
+  const shareBudgets: { shareId: string; remainingMs: number }[] = [];
+  const items = authority.lists.get(legacyKey) ?? [];
+  for (const item of items) {
+    const row = item as { shareId: string };
+    if (rows.has(row.shareId) || rows.size >= 10_000) {
+      const ids = new Set([...rows.keys(), ...items.map(value => (value as { shareId: string }).shareId), ...unavailableAgentNetIds]);
+      publishProviderShareAuthorityObservation({ received, shareIds: ids, unavailableSources, incomplete: true, isCurrent: authorityCurrent });
+      throw new ProviderShareListUnavailableError([...ids], authorityCurrent);
+    }
+    rows.set(row.shareId, item);
+    rowSources.set(row.shareId, legacyKey);
+    shareBudgets.push({ shareId: row.shareId, remainingMs: legacyUsable ? requestedBudget : 0 });
+    if (legacyFailed) retained.add(row.shareId);
+    if (!legacyUsable) unavailable.add(row.shareId);
+  }
+  assertListScope();
+  let retryAfterMs = 60_000;
+  if (!health.failed && unconfirmedCommit) retryAfterMs = Math.min(retryAfterMs, 5_000);
+  if (health.failed) retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, Math.max(0, health.failures - 1)));
+  return {
+    shares: [...rows.values()],
+    unavailableShareIds: [...unavailable],
+    shareBudgets,
+    authorityCurrent,
+    authoritySource: (shareId: string) => rowSources.get(shareId),
+    authorityConfirmed: (sourceKey: string) => sourceKey === legacyKey && legacyConfirmed,
+    authorityIncomplete: true,
+    retainedShareIds: [...retained],
+    retryAfterMs,
+  };
+}
+
 export async function listAgentNetProviderShares(received: boolean, legacy: () => Promise<unknown>): Promise<unknown> {
   const requested = { wall: Date.now(), mono: performance.now() };
-  const state = owner(), selected = selectedAgentNetSharingRoute('provider-share');
+  let state: Session;
+  try {
+    state = owner();
+  } catch (error) {
+    if (received && isAgentNetSharingVaultUnreadableError(error) && agentNetAllowsLegacy()) {
+      return listLegacyProviderSharesWithoutVault(true, legacy, requested);
+    }
+    throw error;
+  }
+  const selected = selectedAgentNetSharingRoute('provider-share');
   const selection = agentNetSelectionKey(), endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
+  const directoryScope = JSON.stringify([selection, endpoint]);
   const assertListScope = () => {
     state.guard();
     if (session !== state || agentNetSelectionKey() !== selection || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) {
@@ -1272,6 +1580,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     values[i] = result;
     const health = { ...currentHealth };
     if (result.status === 'fulfilled') {
+      health.directoryScope = directoryScope;
       health.confirmed = { wall: requested.wall, mono: requested.mono }; health.failed = undefined; health.failures = 0;
       health.evidenceRevision = revisions[i];
     } else {
@@ -1312,7 +1621,11 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
         ...known.filter(route => source.route && listIdentityKey(route) === listIdentityKey(source.route)).map(route => route.resourceId),
       ]) };
       publishProviderShareAuthorityObservation({ received, shareIds: new Set(), incomplete: !remaining, isCurrent,
-        ...(received ? { receivedList: { ...snapshot, shares: result.value as ProviderShareReceived[] } }
+        ...(received ? { receivedList: { ...snapshot, shares: result.value as ProviderShareReceived[],
+          previouslyListedShareIds: currentHealth.directoryScope === directoryScope
+            ? new Set(previous.map(item => (item as ProviderShareReceived).shareId)) : undefined,
+          previousConfirmation: currentHealth.directoryScope === directoryScope && !currentHealth.failed
+            && (currentHealth.invalidatedRevision ?? 0) <= (currentHealth.evidenceRevision ?? 0) ? currentHealth.confirmed : undefined } }
           : { owned: { ...snapshot, shares: result.value as ProviderShareOwned[] } }),
       });
     }
@@ -1906,5 +2219,8 @@ export function stopAgentNetSharing(): void {
   stopLinkedProviderShares();
   if (session) retire(session);
   session = null;
-  if (!getAuthState().isAuthenticated || isAppSessionBoundaryPending()) providerAuthority = undefined;
+  if (!getAuthState().isAuthenticated || isAppSessionBoundaryPending()) {
+    providerAuthority = undefined;
+    clearSharingVaultUnreadable();
+  }
 }

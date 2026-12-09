@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Hidden group chats",
+    "empty": "No hidden group chats",
+    "restore": "Unhide",
+    "loading": "Loading…",
+    "conflict": "The group’s visibility changed. Try again."
+  },
   "assistant": {
     "actingFor": "{{name}} · for {{person}}"
   },
@@ -86,7 +93,14 @@
     "placeholderPlanProposed": "To change who does what, just say so…",
     "placeholderPlanWaiting": "Want {{name}} to change something? Just say so…",
     "placeholderPlanRunning": "What you say goes to {{name}}, who’s working on it…",
-    "send": "Send"
+    "send": "Send",
+    "topicPlaceholder": "Start a new topic…",
+    "titlePlaceholder": "Add a title (optional)",
+    "addTitle": "Add title",
+    "removeTitle": "Remove title",
+    "managersOnlyTopicNotice": "Only the group owner and admins can start new topics. Open an existing topic to reply.",
+    "newTopic": "New topic",
+    "closeNewTopic": "Close topic composer"
   },
   "timeline": {
     "newMessages_one": "{{count}} new message",
@@ -132,79 +146,90 @@
     "stepUnavailable": "{{name}} is unavailable and can’t do this step",
     "runtimeFailureReason": {
       "unclaimed_timeout": {
-        "summary": "{{name}} did not start processing within the waiting period. This request has ended.",
-        "advice": "Ask the buddy’s owner to check that Cindy is running and the network is connected on its computer.",
+        "summary": "{{name}} didn’t start processing in time, so this request ended.",
+        "advice": "Ask the buddy’s owner to check that Cindy is running and online on its computer.",
         "details": "Once Cindy and the network are working again, send the message again."
+      }
+    },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Check the group assistant’s execution computer in group settings.",
+        "details": "If you sent the request, check the execution computer in group settings. On that computer, choose an available model or smart route in New task, then try a new topic."
+      },
+      "unknown": {
+        "advice": "Check which member was replying.",
+        "details": "Identify which member was replying and check that its model is available before resending."
       }
     },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}} can’t reply: the buddy’s device has reached its remote session limit.",
-        "advice": "Ask the buddy’s owner to archive unused sessions.",
-        "details": "Ask the buddy’s owner to archive unused sessions, or ask the remote computer’s owner to raise the limit in Remote & sharing."
+        "summary": "{{name}} can’t reply right now because its device reached the remote task limit.",
+        "advice": "Ask the buddy’s owner to archive unused tasks, or ask the remote computer’s owner to raise the limit in Remote & sharing.",
+        "details": "Ask the buddy’s owner to archive unused tasks, or ask the remote computer’s owner to raise the limit in Remote & sharing."
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}} can’t reply: the remote computer has reached its total remote session limit.",
-        "advice": "Ask the remote computer’s owner to release unused sessions or raise the limit.",
-        "details": "Ask that computer’s owner to release unused sessions or raise the limit in Remote & sharing."
+        "summary": "{{name}} can’t reply right now because the remote computer reached its total task limit.",
+        "advice": "Ask that computer’s owner to free up unused tasks or raise the limit in Remote & sharing.",
+        "details": "Ask that computer’s owner to free up unused tasks or raise the limit in Remote & sharing."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
-        "summary": "{{name}} could not reply: the current model does not support images.",
-        "advice": "Choose an image-capable model.",
-        "details": "Choose an image-capable model."
+        "summary": "{{name}} can’t reply because the current model doesn’t support images.",
+        "advice": "Switch to an image-capable model and try again.",
+        "details": "Switch to an image-capable model and try again."
       },
       "MODEL_UNAVAILABLE": {
-        "summary": "{{name}} could not reply: no model is available.",
-        "advice": "Choose an available model in buddy settings.",
-        "details": "Choose a connected, available model in the buddy settings, then send your message again."
+        "summary": "{{name}} can’t reply because no model is available.",
+        "advice": "Choose a connected model in buddy settings, then try again.",
+        "details": "Choose a connected model in buddy settings, then try again."
       },
       "AUTH_REQUIRED": {
-        "summary": "{{name}} could not reply: the model connection needs authentication.",
-        "advice": "Reconnect the model provider.",
-        "details": "Reconnect the model provider in Settings, then send your message again."
+        "summary": "{{name}} can’t reply because the model connection needs re-authentication.",
+        "advice": "Reconnect the model provider in Settings, then try again.",
+        "details": "Reconnect the model provider in Settings, then try again."
       },
       "RATE_LIMITED": {
-        "summary": "{{name}} could not reply: too many model requests.",
-        "advice": "Send your message again later.",
-        "details": "Send your message again later, or choose another available model."
+        "summary": "{{name}} can’t reply right now because of too many requests.",
+        "advice": "Try again in a moment, or switch to another available model.",
+        "details": "Try again in a moment, or switch to another available model."
       },
       "UPSTREAM_OVERLOADED": {
-        "summary": "{{name}} couldn’t reply: the model service is temporarily overloaded.",
-        "advice": "Send your message again later.",
-        "details": "Try sending again later, or choose another available model."
+        "summary": "{{name}} can’t reply right now because the model service is busy.",
+        "advice": "Try again in a moment, or switch to another available model.",
+        "details": "Try again in a moment, or switch to another available model."
       },
       "QUOTA_EXCEEDED": {
-        "summary": "{{name}} could not reply: the model usage limit was reached.",
-        "advice": "Check the quota or choose another model.",
-        "details": "Check the provider quota, or choose another available model."
+        "summary": "{{name}} can’t reply because the model usage limit was reached.",
+        "advice": "Check the provider’s quota, or switch to another available model.",
+        "details": "Check the provider’s quota, or switch to another available model."
       },
       "NETWORK_ERROR": {
-        "summary": "{{name}} could not reply: the network connection failed.",
-        "advice": "Check your network or proxy.",
-        "details": "Check your network or proxy, then send your message again."
+        "summary": "{{name}} can’t reply because the network connection failed.",
+        "advice": "Check your network or proxy settings, then try again.",
+        "details": "Check whether the device running this group member can reach the model provider."
       },
       "RUNTIME_TIMEOUT": {
-        "summary": "{{name}} did not reply before the timeout.",
-        "advice": "Send your message again.",
-        "details": "Send your message again, or choose another available model."
+        "summary": "{{name}} timed out before replying.",
+        "advice": "Try sending again, or switch to another available model.",
+        "details": "Try sending again, or switch to another available model."
       },
       "RUNTIME_ERROR": {
-        "summary": "{{name}} could not reply this time.",
-        "advice": "Send your message again.",
-        "details": "Send your message again. If it still fails, check the logs and report the issue."
+        "summary": "{{name}} couldn’t reply this time.",
+        "advice": "Try sending your message again.",
+        "details": "If it keeps failing, send feedback and include when the error occurred."
       }
     },
     "runtimeFailureSetupHint": "To change the model or settings, use the computer where this buddy runs.",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} could not run this tool: group authorization has expired or does not allow this action. The buddy’s owner can make the request again in this group.",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "Group authorization for {{name}} could not be verified, so this tool did not run. Try again after the connection recovers.",
-      "ATTACHMENTS_UNAVAILABLE": "Some attachments were not delivered to {{name}} because of a download failure or attachment limit. Resend the attachments needed for this request.",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "Some attachments were not delivered to {{name}} because of a download failure. Resend the attachments needed for this request.",
-      "ATTACHMENTS_LIMIT_REACHED": "Some attachments were not delivered to {{name}} because of the attachment limit. Resend the attachments needed for this request.",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Some attachments were not delivered to {{name}} because of a download failure and the attachment limit. Resend the attachments needed for this request.",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, connect your Cindy so Cindy can work for you (none of your computers has Cindy online right now).",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "Choose the computer that should handle this request for {{name}}.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "The computer {{name}} selected for this group is offline."
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} couldn’t run this action because group authorization expired or isn’t allowed.\nHave the buddy’s owner start the request again in this group.",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "Couldn’t verify group authorization for {{name}}, so this action didn’t run.\nTry again once the connection recovers.",
+      "ATTACHMENTS_UNAVAILABLE": "Some attachments weren’t delivered to {{name}} due to a download failure or the attachment limit.\nSend the needed attachments again.",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "Some attachments failed to download and weren’t delivered to {{name}}.\nSend the needed attachments again.",
+      "ATTACHMENTS_LIMIT_REACHED": "This turn hit the attachment limit, so some attachments weren’t delivered to {{name}}.\nSend the remaining attachments in another message.",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Some attachments failed to download and others exceeded the limit, so they weren’t delivered to {{name}}.\nSend the needed attachments again in smaller batches.",
+      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} doesn’t have Cindy online on any computer right now.\nOpen and connect Cindy on your computer, then try again.",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} hasn’t selected a computer for this group yet.\nChoose a computer and this request will continue automatically.",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "The computer {{name}} selected for this group is offline.\nBring Cindy online on that computer, or choose another one.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} can’t reply here: its current model can’t open the project read-only. The buddy’s owner can switch it, for this group, to a Codex, Claude Code or Pi model on their own computer."
     }
   },
   "plan": {
@@ -352,7 +377,17 @@
     "allowMemberMentionAll": "Allow all members to @everyone",
     "allowMemberMentionAllHint": "When on, all members can @everyone; when off, only the group owner and admins can. Only the group owner and admins can change this.",
     "allowMentionAllBots": "Allow @all buddies",
-    "allowMentionAllBotsHint": "Only the group owner can change this. Buddies may all reply; use with care in large groups. AI replies on your behalf are independent."
+    "allowMentionAllBotsHint": "Only the group owner can change this. Buddies may all reply; use with care in large groups. AI replies on your behalf are independent.",
+    "topicModeSection": "Topic Mode",
+    "topicMode": "Topic Mode",
+    "topicModeHint": "Organizes the group feed into topics. Replies stay inside each topic and cannot be shared back to the main feed.",
+    "topicModeSwitchTitle": "Turn on Topic Mode?",
+    "topicModeSwitchMessage": "Auto-reply is set to “All buddies reply”. Turning on Topic Mode also switches it to “Only @Mentioned Reply” to keep discussions focused.",
+    "topicModeSwitchConfirm": "Turn On Topic Mode",
+    "topicPostPermission": "Who can start new topics",
+    "topicPostPermissionAll": "Everyone",
+    "topicPostPermissionManagers": "Group owner and admins only",
+    "replyModeTopicAllNote": "In Topic Mode, auto-reply applies only to new topics on the main feed. Replies inside a topic still require an @mention or quote."
   },
   "errors": {
     "memberLimit": "A group chat needs 2–6 buddies",
@@ -382,7 +417,11 @@
     "allHumansMentionForbidden": "Only the group owner and admins can @everyone.",
     "turnAlreadyStarted": "This buddy has already started and cannot be skipped",
     "stopOwnershipUnknown": "Could not stop some work because its requester could not be verified.",
-    "nothingToStop": "There is no active work to stop."
+    "nothingToStop": "There is no active work to stop.",
+    "topicPostForbidden": "Only the group owner and admins can start new topics.",
+    "threadShareForbidden": "Sharing replies to the main feed is unavailable in Topic Mode.",
+    "topicRootDeleted": "This topic was deleted and no longer accepts replies.",
+    "messageDeleteForbidden": "You do not have permission to delete this message."
   },
   "followUp": {
     "next": "Plan · Next step",
@@ -504,7 +543,14 @@
       "card": "Card"
     },
     "selectText": "Select text",
-    "repliedToTopic": "Replied to topic"
+    "repliedToTopic": "Replied to topic",
+    "rootDeletedReadOnly": "The original topic was deleted. Past replies remain read-only.",
+    "deleteMessage": "Delete message",
+    "deleteMessageTitle": "Delete this message?",
+    "deleteMessageBody": "This message will be permanently removed for everyone in the group.",
+    "deleteTopicTitle": "Delete this topic?",
+    "deleteTopicMessage": "The original topic will be permanently removed. Existing replies remain read-only.",
+    "deleteMessageConfirm": "Delete"
   },
   "mask": {
     "toolAccess": "Tool access",
@@ -649,6 +695,8 @@
     "nickname": "My name in this group",
     "nicknameHint": "Only shown here. Leave empty to use your profile name.",
     "groupAvatarHint": "Only shown in this group. Your account and other groups stay unchanged. Reset to use your account avatar.",
+    "changeGroupPicture": "Change group photo",
+    "resetGroupPicture": "Show members' photos",
     "companionTitle": "{{name}} in this group",
     "accessQuestion": "How can other members use {{name}}?",
     "accessNoneTitle": "Only you",
@@ -678,6 +726,7 @@
     "changeAvatar": "Change your group photo",
     "resetAvatar": "Use default photo",
     "avatarFailed": "Couldn't change your group photo. Try again.",
+    "groupPictureFailed": "Couldn't change the group photo. Try again.",
     "inviteLinkNote": "Send the link to a friend. They join after confirming.",
     "publicAddressHint": "This is the group's public link. Every member shares the same one.",
     "copy": "Copy",
@@ -749,5 +798,19 @@
     "unknownMember": "Member",
     "you": "You",
     "formerMember": "Former member"
+  },
+  "failureHint": {
+    "title": "Buddy failed to reply",
+    "one": "{{name}} couldn’t reply",
+    "oneAnonymous": "Buddy couldn’t reply",
+    "many_one": "{{count}} failed reply",
+    "many_other": "{{count}} failed replies",
+    "inlineMany": "{{names}} and {{count}} buddies failed to reply",
+    "dismissAll": "Clear all"
+  },
+  "topicCard": {
+    "replyTopic": "Reply to topic",
+    "expand": "Expand",
+    "collapse": "Collapse"
   }
 }

@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as botProfileFolder from '../botProfileFolder.js';
 
 vi.mock('drizzle-orm', () => ({
   and: () => ({}),
@@ -93,6 +94,24 @@ describe('saveBotSkillForSession', () => {
       .toMatchObject({ ok: false });
     expect(requestRefresh).not.toHaveBeenCalled();
   });
+
+  it.each(['MIGRATION_BUSY', 'MIGRATION_LOCK_UNAVAILABLE'])('refuses skill access on %s and allows retry after migration succeeds', async (message) => {
+    const deps = { ...depsFor('bot-1'), requestRefresh: vi.fn(async () => true) };
+    const migration = vi.spyOn(botProfileFolder, 'migrateBotSkillsIntoProfileFolder');
+    try {
+      migration.mockRejectedValue(new Error(message));
+      expect(await saveBotSkillForSession(SAVE, deps)).toMatchObject({ ok: false, message });
+      expect(deps.requestRefresh).not.toHaveBeenCalled();
+      expect(await listBotSkillsForSession({ callerSessionId: SAVE.callerSessionId }, deps)).toMatchObject({ ok: false, message });
+      await expect(readBotSkillForBot('bot-1', 'weekly-report', deps)).rejects.toThrow(message);
+    } finally {
+      migration.mockRestore();
+    }
+    expect(await readBotSkillForBot('bot-1', 'weekly-report', deps)).toBeNull();
+    expect(await saveBotSkillForSession(SAVE, deps)).toMatchObject({ ok: true, created: true });
+    expect((await readBotSkillForBot('bot-1', 'weekly-report', deps))?.body).toBe(SAVE.body);
+  });
+
   it('tells the model the skill only takes effect next session', async () => {
     const result = await saveBotSkillForSession(SAVE, depsFor('bot-1'));
 

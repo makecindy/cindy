@@ -38,6 +38,17 @@ const h = vi.hoisted(() => ({
   identityRefused: false,
   identityRefusalReason: null as string | null,
   identityRefusedListener: null as (() => void) | null,
+  identityUnreadable: false,
+  reenrollmentApprovalRequired: false,
+  sharingVaultUnreadable: false,
+  sharingVaultUnreadableListener: null as (() => void) | null,
+  secureStorage: true,
+  backupOfficialIdentity: vi.fn(async () => true),
+  backupSharingVaults: vi.fn(() => 1),
+  clearLocalIdentityRefusal: vi.fn(),
+  noteIdentityRefused: vi.fn(),
+  noteReenrollmentApprovalRequired: vi.fn(),
+  rejoinOfficialAgentNet: vi.fn(async (): Promise<'rejoined' | 'skipped'> => 'rejoined'),
   rejoin: vi.fn(async (): Promise<{ agentNet: 'rejoined' | 'skipped' | 'failed' | 'requires-approval' }> => ({ agentNet: 'rejoined' })),
 }));
 
@@ -66,7 +77,18 @@ vi.mock('../../utils/ipcValidate.js', () => ({ throwIpcError: (code: string) => 
 vi.mock('../invoke-context.js', () => ({ getDeviceLinkInvokeContext: () => null }));
 vi.mock('../deviceName.js', () => ({ deviceName: () => 'Test computer' }));
 vi.mock('../providerShareApi.js', () => ({ providerShareLinkApp: () => 'cindy' }));
-vi.mock('../agentNetSharing.js', () => ({ forgetAgentNetSharingRelay: h.forgetSharingRelay }));
+vi.mock('../agentNetSharing.js', () => ({
+  forgetAgentNetSharingRelay: h.forgetSharingRelay,
+  agentNetSharingVaultUnreadable: () => h.sharingVaultUnreadable,
+  backupUnreadableAgentNetSharingVaults: h.backupSharingVaults,
+  onAgentNetSharingVaultUnreadableChange: (listener: () => void) => {
+    h.sharingVaultUnreadableListener = listener;
+    return () => {};
+  },
+}));
+vi.mock('../agentNetOfficial.js', () => ({
+  backupUnreadableOfficialAgentNetIdentity: h.backupOfficialIdentity,
+}));
 vi.mock('../settings-store.desktop.js', () => {
   const read = (): Record<string, unknown> => ({ keepAwake: true, agentNetEnabled: h.agentNetEnabled, agentNetOnlyEncrypted: h.onlyEncrypted, ...h.switchSettings });
   const waitForCommit = async (key: string) => {
@@ -127,7 +149,7 @@ vi.mock('../selfHostedRelayConfig.js', () => ({
     return active ? { ...active, credential, signingSeed: 'A'.repeat(43) } : null;
   },
   activeRelayOrigin: () => h.config.get(h.owner)?.active?.origin ?? null,
-  secureStorageAvailable: () => true, installSelfHostedRelayRouting: vi.fn(),
+  secureStorageAvailable: () => h.secureStorage, installSelfHostedRelayRouting: vi.fn(),
   relayDataPath: () => 'in-memory-relay-data',
   readHostNotificationBridgeConfig: () => undefined,
 }));
@@ -152,6 +174,12 @@ vi.mock('../agentNetRuntime.js', () => ({
   onAgentNetRemoved: (listener: () => void) => { h.removedListener = listener; return () => {}; },
   agentNetIdentityRefused: () => h.identityRefused,
   agentNetIdentityRefusalReason: () => h.identityRefusalReason,
+  agentNetIdentityUnreadable: () => h.identityUnreadable,
+  agentNetReenrollmentApprovalRequired: () => h.reenrollmentApprovalRequired,
+  clearAgentNetLocalIdentityRefusal: h.clearLocalIdentityRefusal,
+  noteAgentNetIdentityRefused: h.noteIdentityRefused,
+  noteAgentNetReenrollmentApprovalRequired: h.noteReenrollmentApprovalRequired,
+  rejoinOfficialAgentNet: h.rejoinOfficialAgentNet,
   onAgentNetIdentityRefusedChange: (listener: () => void) => { h.identityRefusedListener = listener; return () => {}; },
 }));
 
@@ -205,6 +233,17 @@ beforeEach(async () => {
   h.identityRefused = false;
   h.identityRefusalReason = null;
   h.identityRefusedListener = null;
+  h.identityUnreadable = false;
+  h.reenrollmentApprovalRequired = false;
+  h.sharingVaultUnreadable = false;
+  h.sharingVaultUnreadableListener = null;
+  h.secureStorage = true;
+  h.backupOfficialIdentity.mockReset(); h.backupOfficialIdentity.mockResolvedValue(true);
+  h.backupSharingVaults.mockReset(); h.backupSharingVaults.mockReturnValue(1);
+  h.clearLocalIdentityRefusal.mockReset();
+  h.noteIdentityRefused.mockReset();
+  h.noteReenrollmentApprovalRequired.mockReset();
+  h.rejoinOfficialAgentNet.mockReset(); h.rejoinOfficialAgentNet.mockResolvedValue('rejoined');
   h.rejoin.mockReset(); h.rejoin.mockResolvedValue({ agentNet: 'rejoined' });
   vi.useFakeTimers();
   vi.clearAllMocks();
@@ -922,4 +961,74 @@ it('exposes agentNetIdentityRefused and reason in getState() and reacts to refus
   h.identityRefusedListener?.();
   expect(getState().agentNetIdentityRefused).toBeUndefined();
   expect(getState().agentNetIdentityRefusedReason).toBeUndefined();
+});
+
+it('exposes agentNetLocalCredentialsUnreadable and backs up unreadable credentials on explicit reset command', async () => {
+  h.agentNetEnabled = true;
+  h.identityRefused = true;
+  h.identityRefusalReason = 'AGENT_NET_IDENTITY_UNREADABLE';
+  h.identityUnreadable = true;
+  h.sharingVaultUnreadable = true;
+  h.sharingVaultUnreadableListener?.();
+
+  expect(getState()).toMatchObject({
+    agentNetIdentityRefused: true,
+    agentNetIdentityRefusedReason: 'identity-unreadable',
+    agentNetLocalCredentialsUnreadable: { identity: true, sharingVault: true },
+  });
+
+  h.secureStorage = false;
+  expect(getState().agentNetLocalCredentialsUnreadable).toBeUndefined();
+  await expect(command({ type: 'reset-unreadable-agent-net-credentials' })).rejects.toThrow(
+    'CREDENTIAL_STORAGE_UNAVAILABLE',
+  );
+  expect(h.backupOfficialIdentity).not.toHaveBeenCalled();
+  expect(h.backupSharingVaults).not.toHaveBeenCalled();
+
+  h.secureStorage = true;
+  h.backupOfficialIdentity.mockImplementationOnce(async () => {
+    h.identityUnreadable = false;
+    return true;
+  });
+  h.backupSharingVaults.mockImplementationOnce(() => {
+    h.sharingVaultUnreadable = false;
+    return 1;
+  });
+  h.clearLocalIdentityRefusal.mockImplementationOnce(() => {
+    h.identityRefused = false;
+    h.identityRefusalReason = null;
+  });
+
+  const result = await command({ type: 'reset-unreadable-agent-net-credentials' });
+  expect(result.error).toBeUndefined();
+  expect(result.credentialReset).toBe('rejoined');
+  expect(result.state.agentNetLocalCredentialsUnreadable).toBeUndefined();
+  expect(result.state.agentNetIdentityRefused).toBeUndefined();
+  expect(h.backupOfficialIdentity).toHaveBeenCalledTimes(1);
+  expect(h.backupSharingVaults).toHaveBeenCalledTimes(1);
+  expect(h.clearLocalIdentityRefusal).toHaveBeenCalledTimes(1);
+  expect(h.rejoinOfficialAgentNet).toHaveBeenCalledWith({ force: true });
+  expect(h.restart).toHaveBeenCalledTimes(1);
+
+  h.onlyEncrypted = true;
+  h.identityUnreadable = true;
+  h.backupOfficialIdentity.mockImplementationOnce(async () => {
+    h.identityUnreadable = false;
+    return true;
+  });
+  h.backupSharingVaults.mockReturnValueOnce(0);
+  h.rejoinOfficialAgentNet.mockRejectedValueOnce(
+    Object.assign(new Error('approval required'), { code: 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL' }),
+  );
+  h.noteReenrollmentApprovalRequired.mockImplementationOnce(() => {
+    h.reenrollmentApprovalRequired = true;
+  });
+
+  const approvalResult = await command({ type: 'reset-unreadable-agent-net-credentials' });
+  expect(approvalResult.credentialReset).toBe('requires-approval');
+  expect(approvalResult.state.agentNetLocalCredentialsUnreadable).toBeUndefined();
+  expect(approvalResult.state.agentNetIdentityRefused).toBe(true);
+  expect(approvalResult.state.agentNetIdentityRefusedReason).toBe('reenrollment-approval');
+  expect(h.noteReenrollmentApprovalRequired).toHaveBeenCalledTimes(1);
+  expect(h.noteIdentityRefused).toHaveBeenCalledWith('DEVICE_REENROLLMENT_REQUIRES_APPROVAL');
 });

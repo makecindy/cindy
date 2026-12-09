@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
-  BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID,
+  BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, chatGroupLaneRouteKey,
   readBotGroupLiveTaskCard,
 } from '@cindy/maker-shared/botGroupChat';
 import { REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
@@ -17,7 +17,7 @@ import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { botProfiles, botProfileVersions } from '../../../desktop/src/main/localDb/schema.ts';
+import { botProfiles, botProfileVersions, botSessionLinks, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.ts';
 import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshotState, getPersistedInputClientIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
@@ -32,6 +32,9 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostMessageStore } from '../message-store.ts';
 import { createHostGroupEntry } from './group-entry.ts';
+import { createHostCompanionStart } from './companion-start.ts';
+import { botGroupAttachmentsPath } from '../../../desktop/src/main/maker-ipc/botGroupWorkDir.ts';
+import { buildReviewReadGrants, confineReadOnlyMessageContent } from '../../../../packages/maker-core/src/agents/shared/review-read-scope.ts';
 import { createHostGroupChatRequest } from './group-chat-request.ts';
 import { createHostServerApi } from '../server-api.ts';
 import { createHostServer } from '../server.mjs';
@@ -1407,6 +1410,50 @@ test('returns a child task result to group Cindy after the group lease ends', as
   assert.equal(f.messages.filter(message => message.content.some(block => block.text === '@Owner The review passed')).length, 1);
 });
 
+test('Host companion startup confines read-only guest attachments to the current group', async t => {
+  const f = await fixture(t);
+  const ownerRoot = ownerScopedUserDataPath();
+  const workingDir = path.join(ownerRoot, 'test-project');
+  mkdirSync(workingDir, { recursive: true });
+  const id = randomUUID();
+  await f.database.drizzle.insert(sessions).values({
+    id, source: 'bot', workingDir, projectDir: workingDir, createdAt: t0, updatedAt: t0,
+  }).run();
+  await f.database.drizzle.insert(botSessionLinks).values({
+    id: randomUUID(), sessionId: id, botId: f.actor.externalId, role: 'group', createdAt: t0,
+    routeKey: chatGroupLaneRouteKey(f.scope.id, { mode: 'tools', revision: 1, guestPolicy: 'ro' }),
+  }).run();
+  const companion = createHostCompanionStart({
+    getMaker: () => f.maker(), memoryIndex: async () => '', getUserName: () => 'Fixture',
+    providers: () => [], managedSkills: async () => [], builtinNames: () => new Set(),
+    customServers: async () => [], authority: () => true, groupLaneAdmission: () => () => {},
+    reconcile: async () => assert.fail('Group startup must use its own admission'),
+  });
+  const opts = { id, agentKind: 'cc', workingDir, model: 'stored-model', extraDirs: [ownerRoot], writableDirs: [ownerRoot] };
+  const admission = await companion.prepare(id, opts);
+  assert.ok(admission);
+  await companion.hydrate(id, opts, admission);
+  assert.equal(opts.readOnlyTools, true);
+  assert.deepEqual(opts.writableDirs, []);
+
+  const groupDir = botGroupAttachmentsPath(ownerRoot, f.scope.id);
+  const otherDir = botGroupAttachmentsPath(ownerRoot, randomUUID());
+  assert.deepEqual(opts.extraDirs, [groupDir]);
+  mkdirSync(otherDir, { recursive: true });
+  const groupFile = path.join(groupDir, 'group.txt');
+  const otherFile = path.join(otherDir, 'private.txt');
+  writeFileSync(groupFile, 'current group attachment');
+  writeFileSync(otherFile, 'another group attachment');
+
+  const grants = await buildReviewReadGrants(workingDir, opts.extraDirs);
+  const content = await confineReadOnlyMessageContent([
+    { type: 'file', path: groupFile },
+    { type: 'file', path: otherFile },
+  ], workingDir, grants);
+  assert.deepEqual(content.filter(block => block.type === 'file').map(block => block.path), [realpathSync(groupFile)]);
+  assert.match(content[1].text, /1 attachment\(s\) omitted/);
+});
+
 test('keeps a live group receipt and chat-only permissions across a context rebuild', async t => {
   const resume = Promise.withResolvers();
   let claimed = false;
@@ -1634,7 +1681,7 @@ test('refreshes local bot_profiles on companion materialization after actor.chan
 });
 
 test('discovers newly materialized local companion even before actor.changed arrives', async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, { loopback: true });
   const earlyActorId = randomUUID();
   const earlyBotId = 'early-materialized-buddy';
   const earlyActor = { id: earlyActorId, kind: 'bot', externalId: earlyBotId, name: 'Early buddy', homeDeviceId: hostId };
@@ -1644,6 +1691,8 @@ test('discovers newly materialized local companion even before actor.changed arr
   await f.database.drizzle.insert(botProfileVersions).values({ id: randomUUID(), botId: earlyBotId, version: 1, createdAt: t0 }).run();
   f.refreshExecution();
   await f.advance(500);
+  await until(() => f.requests.some(({ route, body }) =>
+    route === '/executions/availability' && body.botIds.includes(earlyActorId)), 'early companion in the execution directory');
   await f.send('Reach early materialized buddy', [earlyBotId]);
   await f.advance(500);
   const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'early companion claims work');

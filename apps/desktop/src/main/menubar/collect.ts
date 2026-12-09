@@ -322,7 +322,12 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
   }
 
   const routes = routeConfig
-    ? menubarRouteInputs(routeConfig, { providers, pluginEngines, modelName: (id) => modelNames.get(usageModelIdentity(id)) ?? null })
+    ? menubarRouteInputs(routeConfig, {
+        providers,
+        pluginEngines,
+        sources: [...sources, ...currentRemote],
+        modelName: (id) => modelNames.get(usageModelIdentity(id)) ?? null,
+      })
     : [];
   return {
     sources,

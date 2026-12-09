@@ -120,8 +120,8 @@ export async function withRepoWorktreeQueue<T>(
     throw createAbortError(signal.reason);
   }
 
-  options?.onQueueAcquired?.();
   try {
+    options?.onQueueAcquired?.();
     return await fn(release);
   } finally {
     release();

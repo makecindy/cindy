@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { desktopClientBuildEnv } from '../../../scripts/shared/client-endpoint-build-env.mjs';
+import { HOST_PACKAGE_RENDERER_CONFIG } from './host-package-inputs.ts';
+
+const repo = fileURLToPath(new URL('../../..', import.meta.url));
+const host = path.join(repo, 'apps/host');
+const regions = ['cn', 'global'] as const;
+const platform = process.platform;
+const target = `${platform}-${process.arch}`;
+
+type Region = typeof regions[number];
+type Release = { region: Region; version: string; arch: string; platform: string; environment?: string };
+type Archive = { region: Region; version: string; file: string; sha256: string; inventorySha256: string };
+type PackageIndex = { commit: string; target: string; label: string; archives: Archive[] };
+
+const readJson = async <T>(file: string): Promise<T> => JSON.parse(await readFile(file, 'utf8'));
+const run = (cmd: string, args: string[], cwd: string, env = process.env) =>
+  execFileSync(cmd, args, { cwd, env, stdio: 'inherit', windowsHide: true });
+
+async function sha256(file: string) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+function packageName(label: string, region: Region) {
+  assert.match(label, /^(?:unversioned|\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/);
+  return `cindy-host-${label}-${target}-${region}`;
+}
+
+async function checkRelease(dir: string, region: Region) {
+  const release = await readJson<Release>(path.join(dir, 'release.json'));
+  assert.equal(release.region, region);
+  assert.equal(release.platform, process.platform);
+  assert.equal(release.arch, process.arch);
+  assert.equal(release.environment, undefined);
+  assert.ok(release.version);
+  return release;
+}
+
+async function build(output: string, commit: string) {
+  const manifestPath = path.join(repo, 'apps/desktop/package.json');
+  const tag = process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && process.env.GITHUB_REF_TYPE === 'tag'
+    ? process.env.GITHUB_REF_NAME : undefined;
+  if (tag !== undefined) assert.match(tag, /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, 'Expected a release tag v<version>');
+  const label = tag?.slice(1) ?? 'unversioned';
+  const pnpm = process.env.npm_execpath;
+  assert.ok(pnpm, 'Run package:ci via pnpm');
+  if (tag) {
+    const manifest = await readJson<{ version: string }>(manifestPath);
+    manifest.version = label;
+    await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  }
+
+  const vecFile = platform === 'linux' ? 'vec0.so' : platform === 'darwin' ? 'vec0.dylib' : 'vec0.dll';
+  const vec = path.join(repo, 'apps/desktop/native/sqlite-vec', target, vecFile);
+  if (platform === 'linux') {
+    assert.equal((await readFile(vec)).subarray(0, 4).toString('hex'), '7f454c46', 'sqlite-vec must be an ELF binary');
+  } else if (platform === 'darwin') {
+    run('lipo', ['-verify_arch', 'arm64', vec], repo);
+  } else {
+    const binary = await readFile(vec);
+    assert.equal(binary.subarray(0, 2).toString(), 'MZ', 'sqlite-vec must be a PE binary');
+    const header = binary.readUInt32LE(0x3c);
+    assert.equal(binary.readUInt32LE(header), 0x4550, 'sqlite-vec PE signature');
+    assert.equal(binary.readUInt16LE(header + 4), 0x8664, 'sqlite-vec must target x64');
+  }
+
+  const archives: Archive[] = [];
+  await mkdir(output, { recursive: true });
+  const buildEnv = { ...process.env, NODE_ENV: 'production', NODE_OPTIONS: '--max-old-space-size=8192' };
+  for (const region of regions) {
+    const name = packageName(label, region);
+    const dir = path.join(output, name);
+    const endpointOptions = { allowEnvOverride: false, authRegion: region };
+    run(process.execPath, [pnpm, '--filter', 'desktop', 'exec', 'vite', 'build', '--config', path.posix.basename(HOST_PACKAGE_RENDERER_CONFIG)], repo, {
+      ...buildEnv, ...desktopClientBuildEnv(endpointOptions),
+    });
+    run(process.execPath, ['scripts/build.mjs', '--region', region, '--output', dir], host, buildEnv);
+    const release = await checkRelease(dir, region);
+    if (tag) assert.equal(release.version, label);
+    const file = `${name}.tar.gz`;
+    const archive = path.join(output, file);
+    const flags = platform === 'linux' ? ['--sort=name', '--owner=0', '--group=0', '--numeric-owner'] : [];
+    run('tar', [...flags, '-czf', file, name], output);
+    archives.push({ region, version: release.version, file, sha256: await sha256(archive),
+      inventorySha256: await sha256(path.join(dir, 'SHA256SUMS.json')) });
+    await rm(dir, { recursive: true });
+  }
+  const index: PackageIndex = { target, commit, label, archives };
+  await writeFile(path.join(output, 'host-package-index.json'), JSON.stringify(index, null, 2) + '\n');
+  await writeFile(path.join(output, 'SHA256SUMS'), formatArchiveChecksums(archives));
+  await appendFile(process.env.GITHUB_OUTPUT!, `artifact=cindy-host-${label}-${target}\n`);
+  await appendFile(process.env.GITHUB_STEP_SUMMARY!, [
+    `### Cindy Host ${label} for ${target}`, '', `Commit \`${commit}\`.`, '',
+    '| Package | Archive SHA-256 | Inventory SHA-256 |', '| --- | --- | --- |',
+    ...archives.map(a => `| \`${a.file}\` | ${a.sha256} | ${a.inventorySha256} |`), '',
+  ].join('\n'));
+}
+
+function formatArchiveChecksums(archives: Archive[]) {
+  return archives.map(archive => `${archive.sha256}  ${archive.file}\n`).join('');
+}
+
+async function verifyInventory(dir: string, archive: Archive) {
+  const inventory = path.join(dir, 'SHA256SUMS.json');
+  assert.ok((await lstat(inventory)).isFile(), 'SHA256SUMS.json must be a regular file');
+  assert.equal(await sha256(inventory), archive.inventorySha256, 'Inventory digest');
+  const expected = new Map(Object.entries(await readJson<Record<string, string>>(inventory)));
+  async function visit(folder: string) {
+    for (const entry of await readdir(folder, { withFileTypes: true })) {
+      const full = path.join(folder, entry.name);
+      if (entry.isDirectory()) await visit(full);
+      else if (full !== inventory) {
+        assert.ok(entry.isFile(), `Unexpected entry: ${full}`);
+        const relative = path.relative(dir, full).split(path.sep).join('/');
+        assert.equal(await sha256(full), expected.get(relative), `Inventory: ${relative}`);
+        expected.delete(relative);
+      }
+    }
+  }
+  await visit(dir);
+  assert.equal(expected.size, 0, 'Inventory contains missing files');
+}
+
+export async function unpackVerifiedHostPackages(output: string, temporary: string, commit: string) {
+  const index = await readJson<PackageIndex>(path.join(output, 'host-package-index.json'));
+  assert.equal(index.target, target);
+  assert.equal(index.commit, commit);
+  assert.deepEqual(index.archives.map(a => a.region), regions);
+  assert.ok((await readFile(path.join(output, 'SHA256SUMS'), 'utf8')) === formatArchiveChecksums(index.archives),
+    'SHA256SUMS does not match the archive index');
+  const releaseDirs = new Map<Region, string>();
+  for (const archive of index.archives) {
+    const name = packageName(index.label, archive.region);
+    assert.equal(archive.file, `${name}.tar.gz`);
+    const file = path.join(output, archive.file);
+    assert.equal(await sha256(file), archive.sha256, 'Archive digest');
+    const regionRoot = await mkdtemp(path.join(temporary, `${archive.region} release `));
+    run('tar', ['-xzf', file], regionRoot);
+    const entries = await readdir(regionRoot, { withFileTypes: true });
+    assert.ok(entries.length === 1 && entries[0].name === name && entries[0].isDirectory(),
+      `Unexpected archive root for ${archive.region}: expected only ${name}`);
+    const dir = path.join(regionRoot, name);
+    await verifyInventory(dir, archive);
+    const release = await checkRelease(dir, archive.region);
+    assert.equal(release.version, archive.version);
+    releaseDirs.set(archive.region, dir);
+  }
+  return releaseDirs;
+}
+
+async function smoke(output: string, commit: string) {
+  const temporary = await mkdtemp(path.join(await realpath(os.tmpdir()), 'cindy host archive '));
+  try {
+    const home = path.join(temporary, 'home');
+    await mkdir(home);
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, TSX_DISABLE_CACHE: '1', LANG: 'zh_CN.UTF-8', XDT_DISABLE_MODELS_FETCH: '1',
+      HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9',
+      NO_PROXY: '127.0.0.1,localhost', NODE_USE_ENV_PROXY: '1' };
+    for (const key of ['LC_ALL', 'LC_CTYPE', 'XDT_OFFICIAL_SHARED_PROFILE', 'SSH_AUTH_SOCK',
+      'http_proxy', 'https_proxy', 'all_proxy', 'ALL_PROXY', 'no_proxy', 'NODE_OPTIONS', 'NODE_PATH',
+      'CINDY_HOST_REGION', 'CINDY_HOST_ENDPOINT_DIR', 'VITE_CINDY_AUTH_REGION']) delete env[key];
+    for (const [region, dir] of await unpackVerifiedHostPackages(output, temporary, commit)) {
+      env[`CINDY_TEST_HOST_RELEASE_${region.toUpperCase()}`] = dir;
+    }
+    env.CINDY_TEST_HOST_RELEASE = env.CINDY_TEST_HOST_RELEASE_GLOBAL;
+    run(process.execPath, ['scripts/release-region.e2e.mjs'], host, env);
+    run(process.execPath, ['--import', 'tsx', '--import', './src/loaders/register-raw.mjs', 'scripts/ipc-route.e2e.mjs'], host, env);
+    run(process.execPath, ['--import', 'tsx', 'scripts/lifecycle.e2e.mjs'], host, env);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main) {
+  const output = process.env.HOST_OUT ?? (process.env.RUNNER_TEMP && path.join(process.env.RUNNER_TEMP, 'host-release'));
+  const mode = process.argv[2];
+  assert.ok(mode === 'build' || mode === 'smoke', 'Expected build or smoke');
+  assert.ok(target === 'linux-x64' || target === 'darwin-arm64' || target === 'win32-x64', 'Unsupported package target');
+  assert.equal(target, process.env.HOST_TARGET, 'Run on the native target');
+  assert.ok(output && path.isAbsolute(output), 'HOST_OUT must be an absolute path');
+  const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  if (mode === 'build') await build(output, commit);
+  else await smoke(output, commit);
+}

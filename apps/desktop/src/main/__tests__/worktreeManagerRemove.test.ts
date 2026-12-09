@@ -358,7 +358,7 @@ describe('removeWorktreeForSession', () => {
       { canRemove: async () => true },
     )).resolves.toEqual({ status: 'preserved', reason: 'live-reference' });
 
-    expect(reclaimOrphanedRuntimeLeasesMock).toHaveBeenCalledWith(meta.path);
+    expect(reclaimOrphanedRuntimeLeasesMock).toHaveBeenCalledWith(meta.path, undefined);
     expect(storeMap.has(meta.sessionId)).toBe(true);
     expect(gitExecMock).not.toHaveBeenCalledWith(['worktree', 'remove', meta.path], BASE_REPO);
   });
@@ -876,7 +876,7 @@ describe('removeWorktreeForSession', () => {
       }),
     ).resolves.toMatchObject({ status: 'discarded' });
 
-    expect(reclaimOrphanedRuntimeLeasesMock).toHaveBeenCalledWith(meta.path);
+    expect(reclaimOrphanedRuntimeLeasesMock).toHaveBeenCalledWith(meta.path, undefined);
     expect(storeMap.has(meta.sessionId)).toBe(false);
   });
 
@@ -898,14 +898,18 @@ describe('removeWorktreeForSession', () => {
         if (args[0] === 'symbolic-ref') {
           throw new Error('fatal: not a git repository');
         }
+        if (args[0] === 'rev-parse') return { stdout: 'abc123\n', stderr: '' };
+        if (args[0] === 'rev-list') return { stdout: '0\n', stderr: '' };
         return { stdout: '', stderr: '' };
       });
 
-      await expect(manager.discardPrecreatedWorktree(missingMeta.sessionId, missingMeta.path)).resolves.toMatchObject({
+      await expect(manager.discardPrecreatedWorktree(missingMeta.sessionId, missingMeta.path)).resolves.toEqual({
         status: 'discarded',
+        branchDeleted: false,
       });
       expect(storeMap.has(missingMeta.sessionId)).toBe(false);
       expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'prune'], base);
+      expect(gitExecMock.mock.calls.some(([args]) => args[0] === 'update-ref')).toBe(false);
 
       await expect(manager.discardPrecreatedWorktree(existingMeta.sessionId, existingMeta.path)).resolves.toEqual({
         status: 'preserved',

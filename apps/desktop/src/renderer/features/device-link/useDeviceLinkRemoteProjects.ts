@@ -55,6 +55,10 @@ import {
   registerControlledCatalogPushWatcher,
 } from '@/hooks/useControlledModelLocations';
 import {
+  applyDeviceLinkStateSnapshot,
+  retainDeviceLinkConnectionState,
+} from '@/features/cc-agent/hooks/useRemoteSessionConnection';
+import {
   CONTROLLED_MODEL_CATALOG_CHANGED,
   isModelCatalogSourceChange,
   parseModelCatalogKey,
@@ -84,6 +88,8 @@ import {
   subscribeOfflineInboxIntents,
 } from './offlineInboxIntentsStore';
 import { replayOfflineInboxIntentsForDevice } from './offlineInboxReplay';
+import { flushPendingRemoteReceiptsForDevice } from '@/lib/sessionAttentionStore';
+import { flushPendingRemoteScheduleRunReads } from '../scheduler/lib/scheduleRunReadSync';
 
 const log = createLogger('device-link-remote-projects');
 
@@ -564,6 +570,8 @@ export function useDeviceLinkRemoteProjects(
           await prefetchRemotePluginEngines(deviceId);
           if (!canBootstrap(deviceId, lifecycleEpoch)) return;
         }
+        flushPendingRemoteReceiptsForDevice(deviceId);
+        void flushPendingRemoteScheduleRunReads(deviceId);
         if (windowRole === 'main') {
           void makerChatStore.prefetchRemoteHistories(deviceId);
           void replayOfflineInboxIntentsForDevice(deviceId);
@@ -963,10 +971,12 @@ export function useDeviceLinkRemoteProjects(
       }
     });
 
+    const offConnectionState = retainDeviceLinkConnectionState({ hydrate: false });
     const initialDirectoryRead = window.electronAPI.deviceLink
       .getState()
       .then((state) => {
         if (disposed) return;
+        applyDeviceLinkStateSnapshot(state);
         if (!linkStatusPushSeen) linkOnline = state.linkStatus === 'online';
         if (!linkStatusPushSeen) directDataDevices = new Set(state.directDataDeviceIds ?? []);
         if (!linkStatusPushSeen && !linkOnline) {
@@ -1315,6 +1325,7 @@ export function useDeviceLinkRemoteProjects(
       offPresence();
       offRemotePush();
       offControlledCatalogWatcher();
+      offConnectionState();
       offStatus();
       offDirectoryInvalidated?.();
       offAccessRevoked();

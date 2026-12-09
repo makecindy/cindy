@@ -192,6 +192,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   markAssistantTurnCompleted: effects.fn('markAssistantTurnCompleted'),
   markAssistantTurnFailed: effects.fn('markAssistantTurnFailed'),
   clearCodexPlanRowsForSession: effects.fn('clearCodexPlanRowsForSession'),
+  persistAcpPlanTerminal: effects.fn('persistAcpPlanTerminal'),
   persistCodexPlanOnDone: effects.fn('persistCodexPlanOnDone'),
   persistCodexPlanOnTerminalError: effects.fn('persistCodexPlanOnTerminalError'),
   preserveTurnPersistStateForBackground: effects.fn('preserveTurnPersistStateForBackground'),
@@ -1411,6 +1412,18 @@ describe('production Session event pipeline', () => {
       }
     },
   );
+
+  it('lets ACP settle only the plan owned by the terminal event', async () => {
+    const h = harness(undefined, 'acp');
+    try {
+      const previous = event('done', { acpPlanTurnId: 'previous', stopReason: 'end_turn' }, { source: undefined });
+      h.emit(previous);
+      expect(effects.fn('persistAcpPlanTerminal')).toHaveBeenCalledWith('task', expect.objectContaining(previous));
+      expect(effects.fn('clearCodexPlanRowsForSession')).not.toHaveBeenCalled();
+    } finally {
+      await h.dispose();
+    }
+  });
 
   it('preserves ordinary Pi text without the Host recovery marker', async () => {
     const h = harness();
@@ -2909,6 +2922,44 @@ describe('usage through the production event pipeline', () => {
           turnDurationMs: 4100,
           trace,
         }),
+      }));
+    } finally {
+      await h.dispose();
+    }
+  });
+
+  it('persists quoted ACP usage as the task estimate without counting unquoted prompts as spend', async () => {
+    const h = harness(undefined, 'acp');
+    const usage = { inputTokens: 10_000, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 };
+    const receipt = event('done', {
+      type: 'acp/prompt_end',
+      usage: { ...usage, inputTokens: 30_000 },
+      usageParts: [
+        { usage, usageModel: 'unquoted' },
+        { usage, usageModel: 'gemini-4-neon', usagePrice: { currency: 'USD', inputPerMtok: 2 } },
+        { usage, usageModel: 'second', usagePrice: { currency: 'CNY', inputPerMtok: 7 } },
+      ],
+    }, { sessionTurnGeneration: 1 });
+    try {
+      effects.fn('consumeLastAssistantPersistId').mockReturnValueOnce('acp-assistant-row');
+      h.emit(receipt);
+      h.emit(receipt);
+      await microtasks();
+
+      const usd = expect.objectContaining({ amount: 0.02, currency: 'USD', kind: 'value-estimate' });
+      const cny = expect.objectContaining({ amount: expect.closeTo(0.07), currency: 'CNY', kind: 'value-estimate' });
+      expect(effects.fn('recordSchedulerTurnCost')).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId: 'task',
+        clientId: 'acp-assistant-row',
+        money: usd,
+        estimatedAmounts: [usd, cny],
+        requireMessage: true,
+        turnUsageDetails: expect.objectContaining({ inputTokens: 30_000, totalTokens: 30_000 }),
+      }));
+      expect(effects.fn('recordModelTurnUsage')).toHaveBeenCalledTimes(3);
+      expect(effects.fn('recordSessionTurnSpend')).not.toHaveBeenCalled();
+      expect(effects.fn('recordTurnUsageOnMessage')).not.toHaveBeenCalledWith(expect.objectContaining({
+        turnUsageDetails: expect.objectContaining({ totalTokens: 30_000 }),
       }));
     } finally {
       await h.dispose();
@@ -5202,4 +5253,19 @@ describe('fallback turn-start git snapshots', () => {
       await h.dispose();
     }
   });
+});
+
+it('reports only a top-level product safety refusal to the teammate receipt handler', async () => {
+  const h = harness(undefined, 'acp');
+  const notify = vi.fn(async () => {});
+  Object.assign(h.dependencies, { onTeammateTaskRefused: notify });
+  const data = { reason: 'provider-safety-refusal', message: 'Synthetic stop', isTerminal: true };
+  try {
+    h.emit(event('error', { ...data, reason: 'turn-failed' }));
+    h.emit(event('error', { ...data, isTerminal: false }));
+    h.emit(event('error', data, { turnScope: 'background' }));
+    expect(notify).not.toHaveBeenCalled();
+    h.emit(event('error', data));
+    expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({sessionId:'task', instanceId:h.session.instanceId}));
+  } finally { await h.dispose(); }
 });

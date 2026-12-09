@@ -433,6 +433,66 @@ describe('native task invitation helper', () => {
 });
 
 describe('task host sharedTask lifecycle', () => {
+  it.each(['get', 'close'] as const)('restores a healthy later share when the first %s fails and retries the failed share', async operation => {
+    const other = { ...detail(), sharedTaskId: 'other-share', sessionId: 'other-session' };
+    const failure = new Error('first share unavailable');
+    records.set('sharedTask', { sharedTaskId: 'sharedTask', sessionId: 'session', terminal: operation === 'close',
+      snapshot: operation === 'close' ? null : parseSharedTaskSnapshot(detail()) });
+    records.set('other-share', { sharedTaskId: other.sharedTaskId, sessionId: other.sessionId,
+      terminal: false, snapshot: parseSharedTaskSnapshot(other) });
+    api.list.mockResolvedValue([detail(), other]);
+    api.get.mockImplementation(async id => {
+      if (id === 'sharedTask' && operation === 'get') throw failure;
+      return id === 'sharedTask' ? detail() : other;
+    });
+    if (operation === 'close') api.close.mockRejectedValueOnce(failure);
+    await expect(host.restore()).rejects.toBe(failure);
+    expect(canRead()).toBe(false);
+    expect(host.capturePeer(sharedTaskGuestPeer('other-share', 'member-a', 'phone-a'))?.isCurrent()).toBe(true);
+    expect(await executeSharedTaskAccountCommand({ action: 'owned' }, api, 'owner', {
+      hostedIds: () => host.activeSharedTaskIds(),
+    })).toMatchObject([{ sharedTaskId: 'sharedTask', local: false }, { sharedTaskId: 'other-share', local: true }]);
+    expect(records.get('sharedTask')?.terminal).toBe(operation === 'close');
+    api.get.mockImplementation(async id => id === 'sharedTask' ? detail() : other);
+    await host.restore();
+    expect(canRead()).toBe(operation === 'get');
+    expect(host.activeSharedTaskIds()).toContain('other-share');
+    if (operation === 'close') expect(api.close.mock.calls).toEqual([['sharedTask'], ['sharedTask']]);
+    await expect(executeSharedTaskAccountCommand({ action: 'close', sharedTaskId: 'other-share' }, api, 'owner', {
+      hostedIds: () => host.activeSharedTaskIds(), closeHosted: id => host.close(id),
+    })).resolves.toEqual({ closed: ['other-share'], failed: [] });
+  });
+
+  it.each(['reject', 'resolve'] as const)('stops before the next share when the owner changes during a %s detail response', async outcome => {
+    const other = { ...detail(), sharedTaskId: 'other-share', sessionId: 'other-session' };
+    api.list.mockResolvedValue([detail(), other]);
+    api.get.mockImplementation(async () => {
+      current = false;
+      if (outcome === 'reject') throw new Error('connection lost');
+      return detail();
+    });
+    await expect(host.restore()).rejects.toThrow('generation changed');
+    expect(api.get).toHaveBeenCalledExactlyOnceWith('sharedTask');
+    expect(records.size).toBe(0);
+  });
+
+  it('keeps a later task terminal when its boundary closes while the first share fails', async () => {
+    const other = { ...detail(), sharedTaskId: 'other-share', sessionId: 'other-session' };
+    records.set('other-share', { sharedTaskId: other.sharedTaskId, sessionId: other.sessionId,
+      terminal: false, snapshot: parseSharedTaskSnapshot(other) });
+    api.list.mockResolvedValue([detail(), other]);
+    const failure = new Error('first share unavailable');
+    api.get.mockImplementation(async () => {
+      await host.closeLocallyForBoundary('other-session');
+      throw failure;
+    });
+    await expect(host.restore()).rejects.toBe(failure);
+    expect(records.get('other-share')?.terminal).toBe(true);
+    expect(api.close).toHaveBeenCalledExactlyOnceWith('other-share');
+    expect(api.get).toHaveBeenCalledExactlyOnceWith('sharedTask');
+    expect(host.capturePeer(sharedTaskGuestPeer('other-share', 'member-a', 'phone-a'))).toBeNull();
+  });
+
   it('preserves an unavailable share and still reconciles another authority that closed its share', async () => {
     await host.open('session');
     const other = { ...detail(), sharedTaskId: 'other-share', sessionId: 'other-session' };

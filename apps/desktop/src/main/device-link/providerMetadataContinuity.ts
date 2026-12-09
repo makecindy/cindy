@@ -15,9 +15,12 @@ import {
   CONTROLLED_MODEL_CATALOG_CHANNEL,
   CONTROLLED_MODEL_CATALOG_CHANGED,
   MODEL_CATALOG_READ_CHANNELS,
+  isLiveShareCatalogRead,
   modelCatalogKey,
   parseModelCatalogKey,
 } from '../../shared/controlledModelCatalog.js';
+
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 
 const log = createLogger('device-link:metadata');
 const READ_CHANNELS = new Set<string>(MODEL_CATALOG_READ_CHANNELS);
@@ -30,6 +33,7 @@ interface ResolvedMetadataRead {
   hostTarget?: string;
   channel: string;
   freshEligible: boolean;
+  liveShareCatalog?: boolean;
 }
 
 function isShareGroupStatusRead(channel: string, args: unknown[]): boolean {
@@ -60,13 +64,17 @@ function resolveMetadataRead(target: string, channel: string, args: unknown[]): 
       || !Array.isArray(request.args)) {
       return null;
     }
+    const liveShareCatalog = isProviderShareAgentDeviceId(request.agentDeviceId)
+      && isLiveShareCatalogRead(request.channel, request.args);
     const routedTarget = modelCatalogKey(request.agentDeviceId, target);
     if (!routedTarget || routedTarget === request.agentDeviceId) return null;
     return {
       target: routedTarget,
       hostTarget: target,
       channel: request.channel,
-      freshEligible: FRESH_WINDOW_CHANNELS.has(request.channel) && !isShareGroupStatusRead(request.channel, request.args),
+      freshEligible: !liveShareCatalog && FRESH_WINDOW_CHANNELS.has(request.channel)
+        && !isShareGroupStatusRead(request.channel, request.args),
+      liveShareCatalog,
     };
   }
   return null;
@@ -617,7 +625,7 @@ async function readProviderMetadataOnce(
   }
   capturedScope.remainingTrustMs = (value: unknown): number => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return 0;
-    return readProviderMetadataContinuity(value)?.remainingMs ?? 0;
+    return resolved.liveShareCatalog ? 0 : (readProviderMetadataContinuity(value)?.remainingMs ?? 0);
   };
   if (freshEligible && !options?.ownFreshness) capturedScope.freshForMs = REMOTE_CATALOG_FRESH_MS;
   let failure: InvokeResultPayload | undefined;

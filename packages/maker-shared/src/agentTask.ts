@@ -205,6 +205,7 @@ export interface AgentTaskUpdate {
   workflowName?: string;
   model?: string | null;
   reasoningEffort?: string;
+  observedThinking?: string | null;
   receiverThreadIds?: string[];
   workflowProgress?: WorkflowProgressEntry[];
   createdAt?: string;
@@ -311,6 +312,13 @@ export function isClaudeSubagentToolName(toolName: string | undefined): boolean 
   return toolName === 'Agent' || toolName === 'Task';
 }
 
+export const PI_SUBAGENT_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+export function commonObservedThinking(tasks: readonly { observedThinking?: string | null }[]): string | null {
+  const level = tasks[0]?.observedThinking;
+  return level && tasks.every(task => task.observedThinking === level) ? level : null;
+}
+
 export const PI_SUBAGENT_TOOL_NAME = 'subagent';
 export const PI_SUBAGENT_RUNTIME_TOOL_NAME = 'cindy_subagent';
 
@@ -369,6 +377,8 @@ export function normalizeAgentTaskUpdate(
       : typeof raw.model === 'string' && raw.model
         ? { model: raw.model }
         : {}),
+    ...(raw.observedThinking === null || typeof raw.observedThinking === 'string'
+      ? { observedThinking: raw.observedThinking } : {}),
     ...(typeof raw.reasoningEffort === 'string' && raw.reasoningEffort ? { reasoningEffort: raw.reasoningEffort } : {}),
     ...(Array.isArray(raw.receiverThreadIds)
       ? { receiverThreadIds: raw.receiverThreadIds.filter((id): id is string => typeof id === 'string') }
