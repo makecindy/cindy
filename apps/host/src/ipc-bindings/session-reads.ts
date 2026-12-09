@@ -1,5 +1,6 @@
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { listInterruptedAwaitingAnswerSessionIds } from '../../../desktop/src/main/localDb/interruptedResumeCandidates.js';
 import { projectSessionBatch, readSessionBatch, resolveSessionReferences } from '../../../desktop/src/main/localDb/sessionBatchReads.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { ContextWindowSession } from '../../../desktop/src/shared/sessionContextWindow.js';
@@ -14,15 +15,16 @@ export interface HostSessionReadPorts {
 
 export const SESSION_READ_CHANNELS = [
   'local-db:sessions:get-many', 'local-db:sessions:resolve-references', 'local-db:sessions:startup-auto-resume-summary',
+  'local-db:sessions:interrupted-awaiting-answer',
 ] as const;
 
-function ownerDb(ctx: HostIpcHandlerContext) {
+function ownerClient(ctx: HostIpcHandlerContext) {
   const snapshot = getCurrentDbClientSnapshot();
   if (!snapshot || snapshot.userId !== ctx.owner.dataOwnerId) {
     throwIpcError('PRECONDITION_FAILED', 'The session database is not ready');
   }
   ctx.registerReplyCheck?.(() => getCurrentDbClientSnapshot() === snapshot);
-  return snapshot.client.drizzle;
+  return snapshot.client;
 }
 
 const unique = (value: unknown) => [...new Set(value as string[])];
@@ -32,13 +34,14 @@ export function createSessionReadBindings(ports: HostSessionReadPorts) {
     async 'local-db:sessions:get-many'([value], ctx) {
       const ids = unique(value);
       if (!ids.length) return [];
-      return projectSessionBatch(await readSessionBatch(ownerDb(ctx), ids), ports.resolveContextWindow);
+      return projectSessionBatch(await readSessionBatch(ownerClient(ctx).drizzle, ids), ports.resolveContextWindow);
     },
     async 'local-db:sessions:resolve-references'([value], ctx) {
       const ids = unique(value);
       if (!ids.length) return [];
-      return resolveSessionReferences(ownerDb(ctx), ids);
+      return resolveSessionReferences(ownerClient(ctx).drizzle, ids);
     },
+    'local-db:sessions:interrupted-awaiting-answer': (_, ctx) => listInterruptedAwaitingAnswerSessionIds(ownerClient(ctx)),
     'local-db:sessions:startup-auto-resume-summary': () => ports.startupResumeSummary(),
   } satisfies Record<(typeof SESSION_READ_CHANNELS)[number], HostIpcBinding>;
 }

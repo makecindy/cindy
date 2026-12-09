@@ -1,6 +1,7 @@
 import { and, desc, eq, gt, gte, inArray, isNull, sql } from 'drizzle-orm';
 
 import { getDbClient } from './client/current';
+import type { DbClient } from './client/DbClient';
 import { listInterruptedPendingRows, type InterruptedBotTaskLink } from './sessionActiveTurn';
 import { messages } from './schema';
 import { interruptedAskCardState, isBlockingAskUserToolName } from '../../shared/interruptedTurn';
@@ -46,8 +47,7 @@ function readAskResolvedAt(agentMeta: string | null): number | null {
   return typeof acceptedAt === 'number' ? acceptedAt : null;
 }
 
-async function hasAgentWorkAfter(sessionId: string, after: number): Promise<boolean> {
-  const db = getDbClient().drizzle;
+async function hasAgentWorkAfter(db: DbClient['drizzle'], sessionId: string, after: number): Promise<boolean> {
   const rows = await db
     .select({ role: messages.role, content: messages.content })
     .from(messages)
@@ -67,9 +67,10 @@ async function hasAgentWorkAfter(sessionId: string, after: number): Promise<bool
 
 export async function findInterruptedAwaitingAnswerSessionIds(
   rows: readonly { sessionId: string; startedAt: number }[],
+  client?: DbClient,
 ): Promise<Set<string>> {
   if (rows.length === 0) return new Set();
-  const db = getDbClient().drizzle;
+  const db = (client ?? getDbClient()).drizzle;
   const matches = await Promise.all(
     rows.map(async ({ sessionId, startedAt }) => {
       const [card] = await db
@@ -90,10 +91,15 @@ export async function findInterruptedAwaitingAnswerSessionIds(
       if (state === 'settled') return null;
       if (state === 'open') return sessionId;
       const resolvedAt = readAskResolvedAt(card.agentMeta);
-      return resolvedAt !== null && (await hasAgentWorkAfter(sessionId, resolvedAt)) ? null : sessionId;
+      return resolvedAt !== null && (await hasAgentWorkAfter(db, sessionId, resolvedAt)) ? null : sessionId;
     }),
   );
   return new Set(matches.filter((id): id is string => id !== null));
+}
+
+export async function listInterruptedAwaitingAnswerSessionIds(client: DbClient): Promise<string[]> {
+  const rows = await listInterruptedPendingRows({ client });
+  return [...await findInterruptedAwaitingAnswerSessionIds(rows, client)];
 }
 
 export async function listInterruptedResumeCandidateRows(

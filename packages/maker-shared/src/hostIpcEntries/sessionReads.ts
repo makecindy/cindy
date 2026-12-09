@@ -7,6 +7,8 @@ const ids = (maxItems: number) => [{ type: 'array', items: { type: 'string', non
 
 export const SESSION_READS_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'local-db:sessions:get-many', params: ids(32), result: { type: 'array', items: { type: 'json' } } },
+  { ...read, channel: 'local-db:sessions:interrupted-awaiting-answer', params: [],
+    result: { type: 'array', items: { type: 'string' } } },
   { ...read, channel: 'local-db:sessions:resolve-references', params: ids(200),
     result: { type: 'array', items: { type: 'object', properties: {
       sessionId: { type: 'string' },
