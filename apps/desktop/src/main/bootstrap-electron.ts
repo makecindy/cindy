@@ -1576,6 +1576,14 @@ function hostDelegation(): HostDelegationConfig | null {
 const hostClientMode = hostDelegation() !== null;
 let syncHostMirrorOwner: ((auth: authManager.AuthState) => void) | null = null;
 let hostGhostComposerRead: ReturnType<typeof createHostGhostComposerRead> | undefined;
+function sendStampedSessionEvent(channel: string, payload: unknown, stamp: unknown) {
+  if (!isDataOwnerPushStamp(stamp) || !stamp.dataOwnerId || isAppSessionBoundaryPending()
+    || authManager.getAuthState().ownerBoundaryPending || !matchesHostIpcOwnerStamp(stamp, projectWindowOwnerStamp())) return;
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, payload, stamp);
+  }
+}
+
 function projectWindowOwnerStamp() {
   if (!hostClientMode) return getActiveDataOwnerPushStamp();
   const { dataOwnerId, ownerGeneration } = authManager.getAuthState();
@@ -1706,6 +1714,7 @@ function installHostClientMode(): boolean {
   const installed = registerHostDelegatedIpc(delegatedIpcDeps);
   const hostIpcLog = createLogger('host-ipc');
   const ipcProxy = createHostIpcProxy({
+    isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
     preconditionMessage: () => t('ipcError.PRECONDITION_FAILED'),
     readUiLocale: getResolvedMainLocale,
     baseUrl: delegation.baseUrl,
@@ -2290,6 +2299,10 @@ function installHostClientMode(): boolean {
       }
     },
     onSessionChanged: (event: any) => {
+      if (event?.sessionAction === true) {
+        sendStampedSessionEvent('local-db:sessions:patched', { sessionId: event.sessionId, patch: event.patch }, event.ownerStamp);
+        return;
+      }
       if (event?.action === 'create') {
         sendToAllWindows('local-db:sessions:created', {
           sessionId: event.sessionId,
@@ -2303,6 +2316,10 @@ function installHostClientMode(): boolean {
       }
     },
     onMessageCreated: (event: any) => {
+      if (event?.sessionAction === true) {
+        sendStampedSessionEvent('local-db:messages:created', { sessionId: event.sessionId, message: event.message }, event.ownerStamp);
+        return;
+      }
       sendToAllWindows('local-db:messages:created', { sessionId: event?.sessionId, message: event?.message });
     },
     onMessageDeleted: event => sendToAllWindows('local-db:messages:deleted', event),

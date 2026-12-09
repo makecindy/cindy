@@ -6350,8 +6350,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:sessions:update', id, patch),
       archiveLinkedSideChat: (id: string, parentId: string): Promise<unknown> =>
         ipcRenderer.invoke('local-db:sessions:patch-meta', id, { status: 'archived', archiveSideChatParentId: parentId }),
-      touchUserSend: (id: string, atMs?: number): Promise<void> =>
-        ipcRenderer.invoke('local-db:sessions:touchUserSend', id, atMs),
+      touchUserSend: (id: string, atMs: number | undefined, owner: DataOwnerPushStamp): Promise<void> =>
+        ipcRenderer.invoke('local-db:sessions:touchUserSend', id, Number.isFinite(atMs) ? atMs : undefined, owner),
       setPinnedCardSummaries: (enabled: boolean): Promise<void> =>
         ipcRenderer.invoke('local-db:sessions:set-pinned-card-summaries', enabled),
       interruptedPending: (): Promise<string[]> =>
@@ -6366,9 +6366,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       errorTailPending: (): Promise<string[]> =>
         ipcRenderer.invoke('local-db:sessions:error-tail-pending'),
       dismissPendingAlerts: (
-        sessionIds: string[],
+        sessionIds: string[], owner: DataOwnerPushStamp,
       ): Promise<{ dismissed: number; processed: string[]; failed: string[] }> =>
-        ipcRenderer.invoke('local-db:sessions:dismiss-pending-alerts', sessionIds),
+        ipcRenderer.invoke('local-db:sessions:dismiss-pending-alerts', sessionIds, owner),
       ackInterrupted: (id: string): Promise<void> =>
         ipcRenderer.invoke('local-db:sessions:ack-interrupted', id),
     },

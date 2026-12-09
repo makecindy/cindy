@@ -743,7 +743,7 @@
 | `local-db:sessions:create` | invoke | contract | — | 1 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:delete-status:v1` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:discard-unused` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/sessions.ts` |
-| `local-db:sessions:dismiss-pending-alerts` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/sessions.ts` |
+| `local-db:sessions:dismiss-pending-alerts` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
 | `local-db:sessions:error-tail-pending` | invoke | contract | — | 36 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:get` | invoke | contract | — | 32 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:get-many` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
@@ -756,7 +756,7 @@
 | `local-db:sessions:restore-if-archived` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:set-pinned-card-summaries` | invoke | A（任务、消息与输入队列） | — | 1 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:startup-auto-resume-summary` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
-| `local-db:sessions:touchUserSend` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/sessions.ts` |
+| `local-db:sessions:touchUserSend` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
 | `local-db:sessions:update` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` |
 | `local-db:subagent-runs:detail` | invoke | contract | — | 0 | `localDb/ipc/subagentRuns.ts` |
 | `local-db:subagent-runs:list` | invoke | contract | — | 30 | `localDb/ipc/subagentRuns.ts` |
