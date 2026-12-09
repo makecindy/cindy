@@ -688,6 +688,7 @@ function resolveLinewiseList(
 ): LinewiseListContent | null {
   let depth = -1;
   let listStart = -1;
+  let sourceIndex = 0;
   let from = 0;
   let to = 0;
   let list: ProseMirrorNode | null = null;
@@ -701,6 +702,7 @@ function resolveLinewiseList(
       depth = $block.depth;
       listStart = $block.start(depth - 1);
       list = $block.node(depth - 1);
+      sourceIndex = $block.index(depth - 1);
       from = $block.before(depth);
     } else if ($block.depth !== depth || $block.start(depth - 1) !== listStart) {
       return null;
@@ -714,7 +716,10 @@ function resolveLinewiseList(
   return {
     items,
     listType: list.type.name,
-    listAttrs: list.attrs,
+    listAttrs:
+      list.type.name === 'orderedList'
+        ? { ...list.attrs, start: Number(list.attrs.start) + sourceIndex }
+        : list.attrs,
   };
 }
 
