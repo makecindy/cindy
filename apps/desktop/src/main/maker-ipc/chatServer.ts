@@ -3276,9 +3276,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         mentions: z.object({ all: z.boolean(), allBots: z.boolean().optional(), botIds: z.array(z.string()).max(100) }),
         attachments: z.array(z.unknown()).max(BOT_GROUP_ATTACHMENTS_MAX).optional(),
       }).refine(value => value.text.length > 0 || !!value.attachments?.length).parse(input);
-      i.groupId = await groupRoom(i.groupId);
+      i.groupId = await resolveGroup(i.groupId);
       const key = JSON.stringify(i);
       let post = postedThreads.get(key);
+      const undirectedRoom = !post && namesNobody(i.mentions) ? (await recentSnapshot(i.groupId, true)).room : undefined;
+      if (!undirectedRoom && !verifiedGroups.has(i.groupId)) await groupSnapshot(i.groupId);
       if (!post && i.mentions.all && supportsMemberMentionAll) {
         const snap = await recentSnapshot(i.groupId);
         const selfMember = snap.members.find(m => m.id === selfId);
@@ -3286,7 +3288,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }
       if (!post && i.mentions.allBots
         && (!supportsMentionAudiences || !(await recentSnapshot(i.groupId)).room.allow_mention_all_bots)) throw new Error('ALL_BOTS_MENTION_DISABLED');
-      const recipients = post?.body.mentions ?? await mentionIds(i.groupId, i.mentions, i.rootId);
+      const recipients = post?.body.mentions ?? (undirectedRoom?.chat_mode === 'topic' ? [] : await mentionIds(i.groupId, i.mentions, i.rootId));
       const prepared = !post && i.attachments?.length
         ? await deps.prepareAttachments?.({ groupId: i.groupId, attachments: i.attachments }) : undefined;
       if (!post && i.attachments?.length && (!prepared || !prepared.ok)) {
