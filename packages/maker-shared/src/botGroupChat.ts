@@ -288,6 +288,8 @@ export function canStopBotGroupPlan(plan: { creator_id: string; steps?: Array<{ 
     && plan.steps.every(step => ['done', 'skipped'].includes(step.status) || canStop(step.botId, plan.creator_id));
 }
 
+export type BotGroupLiveTaskItem = BotGroupLiveTaskView & { openable?: boolean; here?: boolean };
+
 export interface BotGroupMessageView {
   process?: BotGroupProcessRef;
   maskAttribution?: { self: ChatMaskIdentity; companion: ChatMaskIdentity; sourceMessageId: string };
@@ -299,7 +301,8 @@ export interface BotGroupMessageView {
   replyCount?: number;
   quote?: BotGroupQuoteView;
   task?: BotGroupTaskCardView;
-  liveTask?: BotGroupLiveTaskView & { openable?: boolean; here?: boolean };
+  liveTask?: BotGroupLiveTaskItem;
+  liveTasks?: BotGroupLiveTaskItem[];
   reactions?: Array<{ emoji: string; count: number; me: boolean }>;
   id: string;
   sequence: number;

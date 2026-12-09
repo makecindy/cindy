@@ -3412,6 +3412,45 @@ describe('scheduled forced relaunch', () => {
     }
   });
 
+  it('does not restart when the computer went back to sleep before the countdown finished', async () => {
+    promptScheduledRelaunch.mockImplementation(async () => {
+      vi.setSystemTime(new Date(2026, 11, 8, 8, 30, 0));
+      return 'countdown-elapsed';
+    });
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunch: EVERY_DAY_AT_THREE });
+    try {
+      expect(await service.checkForUpdate(updateManifest())).toBe('ready');
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => {
+        expect(logInfo).toHaveBeenCalledWith(
+          'scheduled relaunch not applied today — the computer slept during the countdown',
+        );
+      });
+      expect(promptScheduledRelaunch).toHaveBeenCalledOnce();
+      expect(spawnProcess).not.toHaveBeenCalled();
+      expect(service.getUpdateStatus()).toBe('ready');
+    } finally {
+      service.stopUpdateService();
+    }
+  });
+
+  it('still restarts when the user chooses Restart Now after the computer slept during the countdown', async () => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    promptScheduledRelaunch.mockImplementation(async () => {
+      vi.setSystemTime(new Date(2026, 11, 8, 8, 30, 0));
+      return 'restart-now';
+    });
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunch: EVERY_DAY_AT_THREE });
+    try {
+      expect(await service.checkForUpdate(updateManifest())).toBe('ready');
+      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.waitFor(() => { expect(spawnProcess).toHaveBeenCalledOnce(); });
+    } finally {
+      service.stopUpdateService();
+      exitSpy.mockRestore();
+    }
+  });
+
   it('does not catch up when the computer slept across the scheduled time, even briefly', async () => {
     const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunch: EVERY_DAY_AT_THREE });
     try {

@@ -111,23 +111,35 @@ try {
       contract: init.headers[HOST_IPC_CONTRACT_HEADER] });
     return fetch(url, init);
   };
-  let owner = signedOut();
+  const sessionActionArgs = new Map([
+    ['local-db:sessions:dismiss-pending-alerts', [['e2e-session']]],
+    ['local-db:sessions:touchUserSend', ['e2e-session']],
+  ]);
+  const desktopOwner = { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1, canEnterApp: true };
+  let currentOwner = signedOut();
   const pinnedProxy = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, fetch: recording,
-    readOwner: () => owner, applyAuthState: () => undefined, log: message => logs.push(message) });
+    readOwner: () => currentOwner, applyAuthState: () => undefined, log: message => logs.push(message) });
   for (const entry of HOST_IPC_ENTRIES) {
-    if (entry.channel === 'maker:chat-server:hiddenGroups') {
-      const listArgs = [{ type: 'list' }];
-      const sentBefore = sent.length;
-      await assert.rejects(pinnedProxy.invoke(entry, listArgs), { code: 'OWNER_CHANGED' }, entry.channel);
-      await assert.rejects(pinnedProxy.invoke(entry, [{ type: 'restore', id: 'fixture-room', revision: 1 }]),
-        { code: 'OWNER_CHANGED' }, entry.channel);
-      assert.equal(sent.length, sentBefore, 'signed-out hidden group calls never reach the Host');
-      owner = { dataOwnerId: 'e2e-account', ownerGeneration: 1, canEnterApp: true };
-      await assert.rejects(pinnedProxy.invoke(entry, listArgs), { code: 'PRECONDITION_FAILED' }, entry.channel);
-      owner = signedOut();
-      continue;
+    const sessionArgs = sessionActionArgs.get(entry.channel);
+    const hiddenGroups = entry.channel === 'maker:chat-server:hiddenGroups';
+    const args = hiddenGroups ? [{ type: 'list' }] : sessionArgs ? [...sessionArgs, desktopOwner] : undefined;
+    if (args) {
+      const requestsBefore = sent.length;
+      await assert.rejects(pinnedProxy.invoke(entry, args), { code: 'OWNER_CHANGED' }, entry.channel);
+      if (hiddenGroups) {
+        await assert.rejects(pinnedProxy.invoke(entry, [{ type: 'restore', id: 'fixture-room', revision: 1 }]),
+          { code: 'OWNER_CHANGED' }, entry.channel);
+      }
+      assert.equal(sent.length, requestsBefore, entry.channel);
+      currentOwner = desktopOwner;
+      try {
+        await assert.rejects(pinnedProxy.invoke(entry, args), { code: 'PRECONDITION_FAILED' }, entry.channel);
+      } finally {
+        currentOwner = signedOut();
+      }
+    } else {
+      await assert.rejects(pinnedProxy.invoke(entry, ['e2e-session']), { code: 'PRECONDITION_FAILED' }, entry.channel);
     }
-    await assert.rejects(pinnedProxy.invoke(entry, ['e2e-session']), { code: 'PRECONDITION_FAILED' }, entry.channel);
   }
   const upgradedScheduleChannels = new Set([
     'maker:schedule:create', 'maker:schedule:get', 'maker:schedule:list',
