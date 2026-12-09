@@ -3,6 +3,7 @@ import { lstat, opendir, realpath } from 'node:fs/promises';
 import * as path from 'node:path';
 import { isStrictBase64Chars } from '@cindy/maker-shared';
 import type { GhostLibraryErrorReason } from '../../shared/ghost.js';
+import { durableOwnerScopeKey } from './ghostOwnerScope.js';
 import { relocateLibraryMetaOwner } from './libraryBinding.js';
 
 import {
@@ -275,11 +276,6 @@ function receiptOf(record: DurableRecord): LibraryStagingReceipt {
   };
 }
 
-function durableOwnerScopeKey(scopeKey: string): string {
-  const parsed = /^(local|cloud|signed-out):(.+):(\d+)$/.exec(scopeKey);
-  return parsed ? `${parsed[1]}:${parsed[2]}` : scopeKey;
-}
-
 function sameDurableOwner(persisted: unknown, live: string): boolean {
   return typeof persisted === 'string' && durableOwnerScopeKey(persisted) === durableOwnerScopeKey(live);
 }
@@ -414,11 +410,12 @@ export async function assertLibraryStagingRelocatable(
   };
   for await (const entry of await opendir(tasks)) {
     assertCurrent();
-    if (!UUID.test(entry.name)) continue;
+    if (!UUID.test(entry.name)) throw new Error('staging task owner scope is unproven');
     if (!entry.isDirectory()) throw new Error('staging task path is not a directory');
     const taskDir = path.join(tasks, entry.name);
     const taskStat = await lstat(taskDir, { bigint: true });
     if (!taskStat.isDirectory()) throw new Error('staging task path is not a directory');
+    let hasScopeEvidence = false;
     for (const [file, parse] of stagingRelocationRecords(entry.name)) {
       const raw = await readBoundedFileNoFollow(path.join(root, file), 256 * 1024, {
         containWithin: canonicalRoot, nonBlocking: true, rejectHardLinks: true, verifyContentStability: true,
@@ -430,6 +427,14 @@ export async function assertLibraryStagingRelocatable(
       if (raw === undefined) continue;
       if (!raw) throw new Error('staging relocation record could not be verified');
       parseStagingRelocationRecord(raw.toString('utf8'), parse, entry.name, fromId, toId, ownerScopeKey);
+      hasScopeEvidence = true;
+    }
+    if (!hasScopeEvidence) {
+      const task = await opendir(taskDir);
+      try {
+        if (await task.read()) throw new Error('staging task owner scope is unproven');
+        assertCurrent();
+      } finally { await task.close(); }
     }
     await assertUnchanged(taskDir, taskStat);
   }

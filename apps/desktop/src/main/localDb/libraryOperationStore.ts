@@ -93,13 +93,18 @@ export class LibraryOperationStore implements Disposable {
 
   recovery(journal: string) {
     this.checkOwner();
-    return this.db.prepare('SELECT * FROM library_operation WHERE owner=? AND journal=?')
-      .get(this.owner,journal) as RecordedOperation | undefined;
+    return this.db.prepare(`SELECT *,
+      json_extract(CASE WHEN json_valid(evidence) THEN evidence END,'$.ownerScopeKey') AS ownerScopeKey,
+      json_extract(CASE WHEN json_valid(evidence) THEN evidence END,'$.bindingEvidence') AS bindingEvidence
+      FROM library_operation WHERE owner=? AND journal=?`)
+      .get(this.owner,journal) as (RecordedOperation & { ownerScopeKey: string | null; bindingEvidence: string | null }) | undefined;
   }
 
-  acceptRecovery(journal: string, request: LibraryOperationRequest, evidence: string | null, preparedId?: string) {
+  acceptRecovery(journal: string, request: LibraryOperationRequest, ownerScopeKey: string, bindingEvidence: string | null,
+    preparedId?: string) {
     this.checkOwner();
     const encoded = serializeRequest(request);
+    const evidence = JSON.stringify({ ownerScopeKey,bindingEvidence });
     const row = this.recovery(journal);
     if (row) {
       if ((preparedId && preparedId !== row.id) || row.request !== encoded || row.evidence !== evidence) throw new Error('Library recovery evidence changed');
@@ -131,10 +136,11 @@ export class LibraryOperationStore implements Disposable {
     if (!changed) throw new Error('Library operation is no longer pending');
   }
 
-  nextCommittedCleanup(): string | undefined {
+  nextCommittedCleanup(ownerScopeKey: string): string | undefined {
     this.checkOwner();
     const row = this.db.prepare(`SELECT id FROM library_operation WHERE owner=? AND journal IS NOT NULL
-      AND result IS NOT NULL AND json_extract(result,'$.status')='committed' ORDER BY id LIMIT 1`).get(this.owner);
+      AND json_extract(CASE WHEN json_valid(evidence) THEN evidence END,'$.ownerScopeKey')=?
+      AND result IS NOT NULL AND json_extract(result,'$.status')='committed' ORDER BY id LIMIT 1`).get(this.owner,ownerScopeKey);
     return (row as {id: string} | undefined)?.id;
   }
 
@@ -143,10 +149,13 @@ export class LibraryOperationStore implements Disposable {
       .run(this.owner,this.now() - RETENTION_MS);
   }
 
-  finishCleanup(id: string) {
+  finishCleanup(id: string, ownerScopeKey: string) {
     this.checkOwner();
-    this.db.prepare('UPDATE library_operation SET journal=NULL,evidence=NULL WHERE owner=? AND id=? AND result IS NOT NULL')
-      .run(this.owner,id);
+    const changed = this.db.prepare(`UPDATE library_operation SET journal=NULL,evidence=NULL WHERE owner=? AND id=?
+      AND journal IS NOT NULL AND result IS NOT NULL AND json_extract(result,'$.status')='committed'
+      AND json_extract(CASE WHEN json_valid(evidence) THEN evidence END,'$.ownerScopeKey')=?`)
+      .run(this.owner,id,ownerScopeKey).changes;
+    if (!changed) throw new Error('Library cleanup evidence is missing or belongs to another owner scope');
     this.pruneExpired();
   }
 

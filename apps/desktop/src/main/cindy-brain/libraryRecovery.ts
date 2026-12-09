@@ -8,6 +8,7 @@ import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
 import { assertLibraryMetaOwner, isLibraryBindingRecord, isLibraryOwnerId, relocateLibraryMetaOwner, syncDirectory,
   type LibraryBindingFileData } from './libraryBinding.js';
+import { durableOwnerScopeKey } from './ghostOwnerScope.js';
 import { holdBothLibrarySlots } from './libraryDrain.js';
 import { isLegacyLibraryReattachJournal, type LegacyLibraryReattachJournal } from './libraryLegacyReattach.js';
 import { type LibraryOperationRequest, type LibraryOperationStore } from '../localDb/libraryOperationStore.js';
@@ -243,11 +244,13 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
   const j = pair?.journal;
   const pending = view.data.pendingRelocation;
   const anchor = view.reattachStamp ?? hash(JSON.stringify(pending));
+  const durableScope = durableOwnerScopeKey(ownerScopeKey);
   const previous = deps.operations.recovery(anchor);
+  if (previous) requireEvidence(previous.ownerScopeKey === durableScope);
   let p = pending;
   if (j?.oldLocation === 'custom' && !p) {
-    requireEvidence(previous?.result && previous.evidence && JSON.parse(previous.result).status === 'committed');
-    p = JSON.parse(previous.evidence) as Pending;
+    requireEvidence(previous?.result && typeof previous.bindingEvidence === 'string' && JSON.parse(previous.result).status === 'committed');
+    p = JSON.parse(previous.bindingEvidence) as Pending;
   }
   const from = j?.fromId ?? p!.fromGhostId;
   const to = j?.toId ?? p!.toGhostId;
@@ -329,7 +332,7 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
     }
   }
   check();
-  const op = deps.operations.acceptRecovery(anchor,request,p ? JSON.stringify(p) : null,witnessed?.operationId);
+  const op = deps.operations.acceptRecovery(anchor,request,durableScope,p ? JSON.stringify(p) : null,witnessed?.operationId);
   if (op.committed) requireEvidence(!moves.length && !beforeCommit);
   if (!op.committed) {
     for (const move of moves) {
@@ -367,7 +370,7 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
   }
   if (j) await clearReattach();
   check();
-  deps.operations.finishCleanup(op.id);
+  deps.operations.finishCleanup(op.id,durableScope);
   return op.id;
 }
 
@@ -377,14 +380,15 @@ export function beginLibraryRecovery(deps: RecoveryPorts, discovered: View) {
   if (!ownerScopeKey) return null;
   const isCurrent = () => equal(writer,deps.currentWriter()) && deps.captureOwnerScope() === ownerScopeKey;
   if (!discovered.ids.length) {
-    const id = deps.operations.nextCommittedCleanup();
+    const durableScope = durableOwnerScopeKey(ownerScopeKey);
+    const id = deps.operations.nextCommittedCleanup(durableScope);
     if (!id) return null;
     const check = () => requireEvidence(isCurrent());
     return { finish: (signal?: AbortSignal) => withCrossProcessLock(deps.bindingFile + '.lock',
       { label: 'library-binding', waitMs: 0, beforeAttempt: check },async status => {
         requireEvidence(status.held && !(await discoverLibraryRecovery(deps)).ids.length);
         check();
-        deps.operations.finishCleanup(id);
+        deps.operations.finishCleanup(id,durableScope);
         return id;
       },signal) };
   }

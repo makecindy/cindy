@@ -869,8 +869,8 @@ test('durable operation outcomes survive reopen, owner changes and later operati
   assert.deepEqual(store.getOutcome(first,request),{ status: 'committed', generation: 1 });
   now += 7 * 24 * 3600_000;
   assert.equal(store.getOutcome(first,request),'unknown');
-  store.finishCleanup(second);
-  assert.throws(() => store.accept(first,request));
+  using pruned = open();
+  assert.throws(() => pruned.accept(first,request));
   owner = 'new';
   assert.throws(() => store.getOutcome(first,request));
   using other = open();
@@ -918,8 +918,8 @@ for (const phase of ['before','after'] as const) {
   });
 }
 
-test('default recovery uses its accepted operation and checks both source identities before moving either', async t => {
-  const { deps, source, from, to } = await recoveryFixture(t);
+async function stagedDefaultRecovery(t: TestContext) {
+  const { deps, fixture, source, from, to } = await recoveryFixture(t);
   deps.readIdentity = readLibraryDirectoryIdentity;
   const library = deps.defaultRoot(from);
   fs.mkdirSync(path.dirname(library), { recursive: true });
@@ -951,6 +951,12 @@ test('default recovery uses its accepted operation and checks both source identi
   const operationId = deps.operations.prepare(request);
   const write = (proof: typeof exactSource) => fs.writeFileSync(deps.reattachFile,
     JSON.stringify({ version: 3, journal, source: { ...proof,operationId } }));
+  return { deps, fixture, from, to, library, staging, stagingStore, stagingId, identify, exactSource, request, operationId, write };
+}
+
+test('default recovery uses its accepted operation and checks both source identities before moving either', async t => {
+  const { deps, from, to, library, staging, stagingStore, stagingId, identify, exactSource, request, operationId, write } =
+    await stagedDefaultRecovery(t);
   const recover = async () => beginLibraryRecovery(deps,await discoverLibraryRecovery(deps))!.finish();
   write(exactSource);
   await assert.rejects(recover(),/accepted operation/);
@@ -995,6 +1001,50 @@ test('default recovery uses its accepted operation and checks both source identi
     assert.ok(tasks.ok,JSON.stringify(tasks));
     assert.ok(tasks.items.some(task => task.stagingId === stagingId));
   } finally { await newStaging.disposeStrict(); }
+});
+
+function recoveryDiskSnapshot(root: string): unknown[] {
+  return fs.readdirSync(root).sort().flatMap((name): unknown[] => {
+    const file = path.join(root,name);
+    const stat = fs.lstatSync(file,{ bigint: true });
+    const identity = [stat.dev,stat.ino];
+    if (stat.isDirectory()) return [[name,identity,recoveryDiskSnapshot(file)]];
+    if (stat.isSymbolicLink()) return [[name,identity,fs.readlinkSync(file)]];
+    return [[name,identity,createHash('sha256').update(fs.readFileSync(file)).digest('hex')]];
+  });
+}
+
+test('recovery refuses blob-only staging without changing the profile', async t => {
+  const { deps, fixture, from, to, library, staging, stagingId, exactSource, request, operationId, write } =
+    await stagedDefaultRecovery(t);
+  assert.equal(deps.operations.accept(operationId,request),'execute');
+  write(exactSource);
+  const task = path.join(staging,'tasks',stagingId);
+  const blob = path.join(task,'blob.bin');
+  fs.unlinkSync(path.join(task,'manifest.json'));
+  fs.rmSync(path.join(task,'intent.json'),{ force: true });
+  assert.deepEqual(fs.readdirSync(task),['blob.bin']);
+  assert.deepEqual(fs.readFileSync(blob),content);
+  const installedLocks = tryAcquirePluginStorageLock(deps.writer,deps.currentWriter,{ installRelIds:[from,to] });
+  assert.ok(installedLocks);
+  installedLocks.release();
+  const view = await discoverLibraryRecovery(deps);
+  const before = recoveryDiskSnapshot(fixture.root);
+  for (const scope of ['cloud:owner:7',deps.captureOwnerScope()]) {
+    const recovery = beginLibraryRecovery({ ...deps, captureOwnerScope: () => scope },view);
+    assert.ok(recovery);
+    await assert.rejects(recovery.finish(),/staging task owner scope is unproven/);
+    assert.deepEqual(recoveryDiskSnapshot(fixture.root),before);
+    assert.equal(deps.operations.recovery(view.reattachStamp!),undefined);
+    assert.equal(deps.operations.getOutcome(operationId,request),'unknown');
+  }
+  fs.unlinkSync(blob);
+  assert.deepEqual(fs.readdirSync(task),[]);
+  assert.equal(await beginLibraryRecovery(deps,view)!.finish(),operationId);
+  assert.equal(fs.existsSync(library),false);
+  assert.deepEqual(fs.readFileSync(path.join(deps.defaultRoot(to),'art.bin')),content);
+  assert.equal(fs.existsSync(deps.stagingRoot(from)),false);
+  assert.deepEqual(fs.readdirSync(path.join(deps.stagingRoot(to),'tasks',stagingId)),[]);
 });
 
 for (const arrangement of ['nested','alias','sibling','parent-step'] as const) {
@@ -1065,6 +1115,13 @@ test('restart retires committed evidence left after journal removal without repe
   using reopened = open();
   let ownerScopeKey: string | null = null;
   const cleanup = { ...deps, operations: reopened, captureOwnerScope: () => ownerScopeKey };
+  ownerScopeKey = 'cloud:owner:7';
+  const foreign = beginLibraryRecovery(cleanup,empty);
+  if (foreign) await foreign.finish();
+  assert.deepEqual(reopened.recovery(view.reattachStamp!),original,'foreign scope must retain the original cleanup evidence');
+  assert.throws(() => reopened.finishCleanup(original.id,'cloud:owner'),/another owner scope/);
+  assert.deepEqual(reopened.recovery(view.reattachStamp!),original);
+  ownerScopeKey = null;
   assert.equal(beginLibraryRecovery(cleanup,empty),null,'cleanup requires an active owner scope');
   ownerScopeKey = deps.captureOwnerScope();
   const stale = beginLibraryRecovery(cleanup,empty)!;
@@ -1077,7 +1134,8 @@ test('restart retires committed evidence left after journal removal without repe
     await assert.rejects(stale.finish(),/evidence/);
     assert.deepEqual(reopened.recovery(view.reattachStamp!),original);
   } finally { switchScope.mock.restore(); }
-  ownerScopeKey = deps.captureOwnerScope();
+  deps.writer.generation++;
+  ownerScopeKey = 'local:owner:8';
   const restart = beginLibraryRecovery(cleanup,empty);
   assert.ok(restart,'orphaned SQLite evidence must have a cleanup entry');
   assert.equal(await restart.finish(),original.id);
