@@ -891,6 +891,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Mudar para {{label}} e continuar",
+    "pluginSwitchUnavailable": "Este computador já não está disponível. Tenta novamente.",
     "management": {
       "note": "A gerir o grupo de computadores em {{device}}. As alterações são guardadas nesse computador; mantenha-o online.",
       "unsupported": "A versão do Cindy no computador com este grupo ainda não suporta gestão remota. Atualize primeiro o Cindy nesse computador."
@@ -3286,8 +3288,8 @@
       },
       "social": {
         "title": "Ligue-se ao Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Junte-se à comunidade",
+        "officialGroupLabel": "Comunidade Cindy",
+        "officialGroupDescription": "Adira ao grupo oficial no Cindy",
         "xLabel": "X",
         "xDescription": "Acompanhar novidades",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -13071,7 +13073,11 @@
       "collapseAllAria": "Recolher todos os ficheiros",
       "fileCount_many": "{{count}} ficheiros",
       "unmodifiedLines_many": "{{count}} linhas não modificadas",
-      "touchCountAria_many": "Editado {{count}} vezes"
+      "touchCountAria_many": "Editado {{count}} vezes",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "A impressão digital deste servidor ainda não foi confirmada. Liga-te uma vez em Ligação remota, nas Definições, e confirma a impressão digital; depois volta aqui para rever as alterações.",
+        "SSH_PASSPHRASE_REQUIRED": "A chave deste servidor precisa da frase de acesso. Liga-te uma vez em Ligação remota, nas Definições, e introduz a frase de acesso; depois volta aqui para rever as alterações."
+      }
     },
     "subagents": {
       "running": "Em execução",

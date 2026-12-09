@@ -877,6 +877,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "切到组里的 {{label}} 继续",
+    "pluginSwitchUnavailable": "这台电脑暂不可用，请重试。",
     "management": {
       "note": "正在管理 {{device}} 上的电脑组。修改会保存到那台电脑，请保持它在线。",
       "unsupported": "建组电脑的 Cindy 版本暂不支持远程管理。请先更新那台电脑上的 Cindy。"
@@ -3200,8 +3202,8 @@
       },
       "social": {
         "title": "和 Cindy 联系",
-        "discordLabel": "Discord",
-        "discordDescription": "加入社区",
+        "officialGroupLabel": "Cindy 反馈交流群",
+        "officialGroupDescription": "在 Cindy 内加入官方群聊",
         "xLabel": "X",
         "xDescription": "关注动态",
         "xiaohongshuLabel": "小红书",
@@ -12890,7 +12892,11 @@
       "touchCountAria_one": "已修改 {{count}} 次",
       "touchCountAria_other": "已修改 {{count}} 次",
       "expandAllAria": "展开所有文件",
-      "collapseAllAria": "收起所有文件"
+      "collapseAllAria": "收起所有文件",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "还没确认这台服务器的指纹。请先在设置的「远程连接」里连接一次并确认指纹，再回来查看改动。",
+        "SSH_PASSPHRASE_REQUIRED": "这台服务器用的密钥需要 passphrase。请先在设置的「远程连接」里连接一次并输入 passphrase，再回来查看改动。"
+      }
     },
     "subagents": {
       "running": "运行中",

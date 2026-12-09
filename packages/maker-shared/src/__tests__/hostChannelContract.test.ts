@@ -55,6 +55,14 @@ it('preserves the steer projection while accepting legacy Host replies', () => {
   expect(entry.map?.({ ok: false })).toBe(false);
 });
 
+it('forwards the steer options so a queued row can be steered on Host', () => {
+  const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:steer')!;
+  const item = { clientId: 'c', text: 'go' };
+  expect(entry.body?.(['s', item, { removeFromQueue: true, expectedClearBoundaryMs: 42 }]))
+    .toEqual({ sessionId: 's', item, options: { removeFromQueue: true, expectedClearBoundaryMs: 42 } });
+  expect(entry.body?.(['s', item])).toEqual({ sessionId: 's', item });
+});
+
 it('forwards the remote control options for set-hold, like remove', () => {
   const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:input:set-hold')!;
   expect(entry.body?.(['s', 'c', { expectedClearBoundaryMs: 42 }]))

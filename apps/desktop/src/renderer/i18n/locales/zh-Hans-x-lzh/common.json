@@ -877,6 +877,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "移至组中 {{label}} 续行",
+    "pluginSwitchUnavailable": "此机暂不可用，请复试。",
     "management": {
       "note": "方理 {{device}} 上之机组。所改将存于彼机，请保其在线。",
       "unsupported": "立组之机上之 Cindy 版本，暂不支持远程管理。请先更新彼机之 Cindy。"
@@ -3200,8 +3202,8 @@
       },
       "social": {
         "title": "与 Cindy 通音",
-        "discordLabel": "Discord",
-        "discordDescription": "入社区",
+        "officialGroupLabel": "Cindy 议事群",
+        "officialGroupDescription": "于 Cindy 中入官群论道",
         "xLabel": "X",
         "xDescription": "观动态",
         "xiaohongshuLabel": "小红书",
@@ -12890,7 +12892,11 @@
       "touchCountAria_one": "已改 {{count}} 次",
       "touchCountAria_other": "已改 {{count}} 次",
       "expandAllAria": "尽展诸卷",
-      "collapseAllAria": "尽收诸卷"
+      "collapseAllAria": "尽收诸卷",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "此服务器之指纹尚未确认。请先于设置「远程连接」中连之一次并确认指纹，再归而观其改动。",
+        "SSH_PASSPHRASE_REQUIRED": "此服务器所用之密钥需 passphrase。请先于设置「远程连接」中连之一次并输 passphrase，再归而观其改动。"
+      }
     },
     "subagents": {
       "running": "方行",

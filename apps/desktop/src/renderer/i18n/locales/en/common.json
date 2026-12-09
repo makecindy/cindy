@@ -881,6 +881,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Switch to {{label}} and continue",
+    "pluginSwitchUnavailable": "This computer is no longer available. Try again.",
     "management": {
       "note": "Managing the computer group on {{device}}. Changes are saved on that computer; keep it online.",
       "unsupported": "The Cindy version on the computer with this group does not support remote management yet. Update Cindy on that computer first."
@@ -3238,8 +3240,8 @@
       },
       "social": {
         "title": "Connect with Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Join the community",
+        "officialGroupLabel": "Cindy Community",
+        "officialGroupDescription": "Join the official feedback group",
         "xLabel": "X",
         "xDescription": "Follow updates",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -12956,7 +12958,11 @@
       "touchCountAria_one": "Edited {{count}} time",
       "touchCountAria_other": "Edited {{count}} times",
       "expandAllAria": "Expand all files",
-      "collapseAllAria": "Collapse all files"
+      "collapseAllAria": "Collapse all files",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "This server’s fingerprint hasn’t been confirmed yet. Connect to it once in Remote Connection settings and confirm the fingerprint, then come back to review the changes.",
+        "SSH_PASSPHRASE_REQUIRED": "The key for this server needs its passphrase. Connect to it once in Remote Connection settings and enter the passphrase, then come back to review the changes."
+      }
     },
     "subagents": {
       "running": "Running",

@@ -877,6 +877,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "移至組中 {{label}} 續行",
+    "pluginSwitchUnavailable": "此機暫不可用，請復試。",
     "management": {
       "note": "方理 {{device}} 上之機組。所改將存於彼機，請保其在線。",
       "unsupported": "立組之機上之 Cindy 版本，暫不支援遠端管理。請先更新彼機之 Cindy。"
@@ -3200,8 +3202,8 @@
       },
       "social": {
         "title": "與 Cindy 通音",
-        "discordLabel": "Discord",
-        "discordDescription": "入社群",
+        "officialGroupLabel": "Cindy 議事群",
+        "officialGroupDescription": "於 Cindy 中入官群論道",
         "xLabel": "X",
         "xDescription": "觀動態",
         "xiaohongshuLabel": "小紅書",
@@ -12890,7 +12892,11 @@
       "touchCountAria_one": "已改 {{count}} 次",
       "touchCountAria_other": "已改 {{count}} 次",
       "expandAllAria": "盡展諸卷",
-      "collapseAllAria": "盡收諸卷"
+      "collapseAllAria": "盡收諸卷",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "此伺服器之指紋尚未確認。請先於設定「遠端連線」中連之一次並確認指紋，再歸而觀其變更。",
+        "SSH_PASSPHRASE_REQUIRED": "此伺服器所用之金鑰需 passphrase。請先於設定「遠端連線」中連之一次並輸 passphrase，再歸而觀其變更。"
+      }
     },
     "subagents": {
       "running": "方行",

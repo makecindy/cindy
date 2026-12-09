@@ -881,6 +881,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Beralih ke {{label}} dan lanjutkan",
+    "pluginSwitchUnavailable": "Komputer ini tidak lagi tersedia. Coba lagi.",
     "management": {
       "note": "Mengelola grup penyedia di {{device}}. Perubahan disimpan di komputer itu; jaga agar tetap online.",
       "unsupported": "Versi Cindy di komputer pembuat grup belum mendukung pengelolaan jarak jauh. Perbarui Cindy di komputer itu dulu."
@@ -3235,8 +3237,8 @@
       },
       "social": {
         "title": "Terhubung dengan Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Bergabung ke komunitas",
+        "officialGroupLabel": "Komunitas Cindy",
+        "officialGroupDescription": "Gabung grup resmi di Cindy",
         "xLabel": "X",
         "xDescription": "Ikuti kabar terbaru",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -12941,7 +12943,11 @@
       "touchCountAria_one": "Diubah {{count}} kali",
       "touchCountAria_other": "Diubah {{count}} kali",
       "expandAllAria": "Bentangkan semua berkas",
-      "collapseAllAria": "Ciutkan semua berkas"
+      "collapseAllAria": "Ciutkan semua berkas",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "Fingerprint server ini belum dikonfirmasi. Hubungkan sekali lewat “Koneksi jarak jauh” di Pengaturan dan konfirmasi fingerprint-nya, lalu kembali ke sini untuk melihat perubahan.",
+        "SSH_PASSPHRASE_REQUIRED": "Kunci untuk server ini memerlukan passphrase. Hubungkan sekali lewat “Koneksi jarak jauh” di Pengaturan dan masukkan passphrase-nya, lalu kembali ke sini untuk melihat perubahan."
+      }
     },
     "subagents": {
       "running": "Berjalan",

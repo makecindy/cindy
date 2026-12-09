@@ -10,6 +10,7 @@ import { requestBotRuntimeEpochRefresh } from './botRuntimeEpochRefreshSignal.js
 import { and, eq, or } from 'drizzle-orm';
 
 import { migrateBotSkillsIntoProfileFolder } from './botProfileFolder.js';
+import { BotSkillMigrationAdmissionError } from './botSkillMigrationAdmission.js';
 import { readTeammateProjectMode } from './botWorkspaceRuntime.js';
 import {
   BotSkillStoreError,
@@ -98,7 +99,12 @@ async function skillHomeOf(
     dir,
     botId,
     deps.userDataDir ? undefined : getUserDataDir(),
-  ).catch(() => {});
+    () => assertOwnerBoundary(deps, boundary),
+  ).catch(error => {
+    assertOwnerBoundary(deps, boundary);
+    if (error instanceof BotSkillMigrationAdmissionError
+      || (error instanceof Error && /^MIGRATION_(BUSY|LOCK_UNAVAILABLE)$/.test(error.message))) throw error;
+  });
   const readProjectMode = deps.readProjectMode ?? (deps.userDataDir ? undefined : readTeammateProjectMode);
   if (readProjectMode) {
     const projectMode = await readProjectMode(botId).catch(() => null);

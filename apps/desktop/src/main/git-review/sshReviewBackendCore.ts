@@ -348,7 +348,7 @@ export async function withSessionReviewExecution<T>(
     await deps.ensureHostReady(row.remoteHostId);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    const code = /\[(SSH_[A-Z_]+)\]/.exec(message)?.[1] ?? 'SSH_CONNECT_FAILED';
+    const code = /\[(SSH_[A-Z_]+|PRECONDITION_FAILED|OWNER_CHANGED)\]/.exec(message)?.[1] ?? 'SSH_CONNECT_FAILED';
     throw new Error(`[${code}] SSH workspace review could not connect to the remote host`);
   }
   const context: SshReviewContext = {
