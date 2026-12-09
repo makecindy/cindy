@@ -344,7 +344,14 @@ describe('group task card refresh', () => {
       expect.objectContaining({ namespace: 'cindy.work-record' }),
     ]);
 
-    const singleMessageId = '70000000-0000-4000-8000-000000000022';
+    const mixedMessageId = '70000000-0000-4000-8000-000000000022';
+    await cards.attach({
+      messageId: mixedMessageId, revision: 1, roomId: 'room', botId: 'bot', threadRootId: null,
+      openerTaskId: 'opener', requesterId: 'req-1', tasks: [viewA, { ...viewB, deviceId: 'remote-device' }],
+    });
+    expect(cards.ofThread('room', mixedMessageId)).toBeNull();
+
+    const singleMessageId = '70000000-0000-4000-8000-000000000023';
     await cards.attach({
       messageId: singleMessageId, revision: 1, roomId: 'room', botId: 'bot', threadRootId: null,
       openerTaskId: 'opener', requesterId: 'req-1', tasks: [viewA],

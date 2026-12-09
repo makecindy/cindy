@@ -37,7 +37,7 @@ interface SettlementState {
   taskCards: Pick<ReturnType<typeof createGroupTaskCards>, 'attach' | 'cardBlock' | 'discardPending'>;
 }
 
-function parseSettledMessage(response: unknown): { messageId: string; revision: number } | null {
+function parseSettledMessage(response: unknown, receipt: 'message' | 'execution'): { messageId: string; revision: number } | null {
   if (!response || typeof response !== 'object' || Array.isArray(response)) return null;
   const row = response as Record<string, unknown>;
   const nested = row.message && typeof row.message === 'object' && !Array.isArray(row.message)
@@ -45,7 +45,7 @@ function parseSettledMessage(response: unknown): { messageId: string; revision: 
   const nestedExecution = row.execution && typeof row.execution === 'object' && !Array.isArray(row.execution)
     ? row.execution as Record<string, unknown> : null;
   const rawId = nested?.id ?? row.messageId ?? row.resultMessageId ?? row.result_message_id
-    ?? nestedExecution?.result_message_id ?? (Array.isArray(row.content) ? row.id : undefined);
+    ?? nestedExecution?.result_message_id ?? (receipt === 'message' || Array.isArray(row.content) ? row.id : undefined);
   if (typeof rawId !== 'string' || !rawId) return null;
   const rawRev = nested?.revision ?? row.revision;
   const revision = typeof rawRev === 'number' && Number.isInteger(rawRev) && rawRev > 0 ? rawRev : 1;
@@ -379,8 +379,8 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
                 content: views.map(taskCards.cardBlock),
                 mentions: [],
                 ...(threadRootId ? { threadRootId } : {}),
-              }, run.execution.bot_id))
-            : parseSettledMessage(pending.settled.response) ?? await findSettledMessage(run, threadRootId, taskIds);
+              }, run.execution.bot_id), 'message')
+            : parseSettledMessage(pending.settled.response, 'execution') ?? await findSettledMessage(run, threadRootId, taskIds);
           if (settledMessage && current() && running.get(run.execution.id) === run) {
             await taskCards.attach({
               messageId: settledMessage.messageId,

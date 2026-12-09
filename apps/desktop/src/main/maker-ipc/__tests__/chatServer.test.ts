@@ -2902,7 +2902,7 @@ describe('Chat Server result delivery and refresh', () => {
     expect(taskCardStore.value[`${replyId}:task-1`]).toMatchObject({ summary: 'Done quickly', outbox: [] });
   });
 
-  it('publishes accepted public tasks together after a failed opening turn', async () => {
+  it.each(['direct', 'wrapped'])('tracks accepted public tasks after a failed opening turn with a %s message receipt', async shape => {
     const replyId = '70000000-0000-4000-8000-000000000020';
     const posts: Array<Record<string, unknown>> = [];
     fixture.handle.mockImplementation((route, method, body) => {
@@ -2913,7 +2913,8 @@ describe('Chat Server result delivery and refresh', () => {
       }
       if (route === `/conversations/${roomId}/messages` && method === 'POST') {
         posts.push(body);
-        return { body: { message: { id: replyId, revision: 1 } } };
+        const receipt = { id: replyId, revision: 2 };
+        return { body: shape === 'direct' ? receipt : { message: receipt } };
       }
       return response(route);
     });
@@ -2927,6 +2928,8 @@ describe('Chat Server result delivery and refresh', () => {
     expect(posts[0]?.content).toEqual(['task-a', 'task-b'].map(taskId =>
       expect.objectContaining({ namespace: 'cindy.task', data: expect.objectContaining({ taskId }) })));
     expect(Object.keys(taskCardStore.value)).toEqual([`${replyId}:task-a`, `${replyId}:task-b`]);
+    expect(Object.values(taskCardStore.value)).toEqual([expect.objectContaining({ revision: 2, allowsTaskReturn: true }),
+      expect.objectContaining({ revision: 2, allowsTaskReturn: true })]);
   });
 
   it('attaches multiple tasks, allows NO_REPLY with public tasks, hides silent tasks from public blocks, and avoids duplicating resumed cards', async () => {

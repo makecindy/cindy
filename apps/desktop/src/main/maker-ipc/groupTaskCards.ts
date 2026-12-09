@@ -438,9 +438,9 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     taskReturnTarget,
     ofThread(roomId: string, rootId: string): ChatLiveTaskCardRecord | null {
       const matches = Object.entries(deps.store().read())
-        .filter(([key, card]) => messageIdOf(key, card) === rootId && card.roomId === roomId && mine(card))
-        .map(([, card]) => card);
-      return matches.length === 1 ? matches[0]! : null;
+        .filter(([key, card]) => messageIdOf(key, card) === rootId && card.roomId === roomId);
+      const only = matches.length === 1 ? matches[0]?.[1] : undefined;
+      return only && mine(only) ? only : null;
     },
   };
 }
