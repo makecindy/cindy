@@ -179,35 +179,12 @@ export function clearMigratedPersistedComposerDrafts(
   }
 }
 
-export interface PersistedLocalComposerDraftReplay extends StoredComposerDraft {
-  clearedAt: number;
-  revision: number;
-  confirmedRevision?: number;
-}
-
-function parseLocalReplay(raw: string, now: number): PersistedLocalComposerDraftReplay | null {
-  const draft = parseStored(raw) as PersistedLocalComposerDraftReplay | null;
-  return draft && Number.isSafeInteger(draft.revision) && draft.revision > 0 &&
-    (draft.confirmedRevision === undefined ||
-      (Number.isSafeInteger(draft.confirmedRevision) && draft.confirmedRevision > draft.revision)) &&
-    Number.isFinite(draft.clearedAt) && draft.updatedAt >= draft.clearedAt &&
-    now - draft.updatedAt <= COMPOSER_DRAFT_TTL_MS ? draft : null;
-}
-
-export function readPersistedLocalComposerDraftReplay(key: string): PersistedLocalComposerDraftReplay | null {
-  try {
-    const raw = storage()?.getItem(LOCAL_REPLAY_STORAGE_PREFIX + key);
-    return raw ? parseLocalReplay(raw, Date.now()) : null;
-  } catch {
-    return null;
-  }
-}
-
 export function writePersistedLocalComposerDraftReplay(
   ownerPrefix: string,
   key: string,
-  replay: PersistedLocalComposerDraftReplay,
+  replay: StoredComposerDraft,
 ): boolean {
+  if (!key.startsWith(ownerPrefix)) return false;
   try {
     const store = storage();
     if (!store) return false;
@@ -216,33 +193,28 @@ export function writePersistedLocalComposerDraftReplay(
     const currentKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
     const previousRaw = store.getItem(currentKey);
     if (previousRaw === raw) return true;
-    const now = Date.now();
-    const previous = previousRaw ? parseLocalReplay(previousRaw, now) : null;
+    const previous = previousRaw ? parseStored(previousRaw) : null;
     if (previous && previous.updatedAt > replay.updatedAt) return false;
     store.setItem(currentKey, raw);
-    const prefix = LOCAL_REPLAY_STORAGE_PREFIX + ownerPrefix;
-    const entries: Array<{ key: string; updatedAt: number }> = [];
-    for (let index = 0; index < store.length; index += 1) {
-      const candidate = store.key(index);
-      if (!candidate?.startsWith(prefix) || candidate === currentKey) continue;
-      const stored = store.getItem(candidate);
-      entries.push({ key: candidate, updatedAt: stored ? parseLocalReplay(stored, now)?.updatedAt ?? 0 : 0 });
-    }
-    entries.sort((left, right) => right.updatedAt - left.updatedAt);
-    for (const [index, entry] of entries.entries()) {
-      if (!entry.updatedAt || index >= COMPOSER_DRAFT_MAX_ENTRIES - 1) store.removeItem(entry.key);
-    }
     return true;
   } catch {
     return false;
   }
 }
 
-export function removePersistedLocalComposerDraftReplay(key: string, replay: PersistedLocalComposerDraftReplay): void {
+export function captureLocalComposerDraftStaging(key: string, text: JSONContent | null): (() => void) | undefined {
   try {
     const store = storage();
     const storageKey = LOCAL_REPLAY_STORAGE_PREFIX + key;
-    if (store?.getItem(storageKey) === JSON.stringify(replay)) store.removeItem(storageKey);
+    const raw = store?.getItem(storageKey);
+    const staged = raw && parseStored(raw);
+    if (!store || !staged || JSON.stringify(staged.text) !== JSON.stringify(text ?? { type: 'doc', content: [] })) return;
+    return () => {
+      try {
+        if (store.getItem(storageKey) === raw) store.removeItem(storageKey);
+      } catch {
+      }
+    };
   } catch {
     return;
   }

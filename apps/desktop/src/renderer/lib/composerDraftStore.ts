@@ -369,20 +369,12 @@ export function setComposerDraftRemoteSessionResolver(
   remoteSessionDeviceResolver = resolver;
 }
 
-export function recheckLocalComposerDraftReplayRoutes(): void {
-  syncBridge.recheckLocalReplayRoutes();
-}
-
 export function syncRemoteComposerDraft(deviceId: string, sessionKey: string): Promise<void> {
   return syncBridge.syncRemoteDraft(deviceId, sessionKey);
 }
 
 export function setComposerDraftImeComposing(active: boolean, sessionId?: string | null): void {
   syncBridge.setImeComposing(active, sessionId);
-}
-
-export function markComposerDraftTextEdited(sessionId: string): void {
-  syncBridge.markLocalTextEdit(sessionId);
 }
 
 export function onRemoteNewSessionDraftCleared(listener: () => void): () => void {
@@ -699,7 +691,7 @@ export function subscribeDraftPresence(sessionId: string, handler: DraftListener
 export function saveDraft(
   sessionId: string,
   draft: ComposerDraft,
-  opts?: { silent?: boolean; preserveRemoteOptimisticRecovery?: boolean; textEditAlreadyRecorded?: boolean },
+  opts?: { silent?: boolean; preserveRemoteOptimisticRecovery?: boolean },
 ): void {
   saveDraftAtKey(sessionId, draftKey(sessionId), draft, opts);
 }
@@ -719,7 +711,7 @@ export function captureDraftRecoveryScope(sessionId: string) {
 
 function saveDraftAtKey(
   sessionId: string, key: string, draft: ComposerDraft,
-  opts?: { silent?: boolean; preserveRemoteOptimisticRecovery?: boolean; textEditAlreadyRecorded?: boolean },
+  opts?: { silent?: boolean; preserveRemoteOptimisticRecovery?: boolean },
 ): void {
   if (!opts?.silent && !opts?.preserveRemoteOptimisticRecovery) {
     remoteOptimisticRecoveries.delete(key);
@@ -741,10 +733,9 @@ function saveDraftAtKey(
   const { builtInSkillIntent: _previousIntent, ...withoutIntent } = withQuotes;
   const permissionModeOverride = withoutIntent.permissionModeOverride ?? drafts.get(key)?.permissionModeOverride;
   const nextDraft = permissionModeOverride === undefined ? withoutIntent : { ...withoutIntent, permissionModeOverride };
-  const previousText = drafts.get(key)?.text ?? null;
-  if (!opts?.textEditAlreadyRecorded && key === draftKey(sessionId) && previousText !== nextDraft.text &&
-      JSON.stringify(previousText) !== JSON.stringify(nextDraft.text ?? null)) {
-    markComposerDraftTextEdited(sessionId);
+  if (key === draftKey(sessionId) && isHostComposerDraftBridgeAvailable() &&
+      JSON.stringify(drafts.get(key)?.text ?? null) !== JSON.stringify(nextDraft.text ?? null)) {
+    syncBridge.stageLocalTextEdit(sessionId, nextDraft.text ?? null);
   }
   drafts.set(key, intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
     ? { ...nextDraft, builtInSkillIntent: intent }

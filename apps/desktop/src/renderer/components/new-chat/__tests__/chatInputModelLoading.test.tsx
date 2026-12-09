@@ -20,7 +20,7 @@ import * as providerMemory from '@/state/providerModelMemory';
 import * as draftMemory from '@/state/newMakerDraft';
 import { getEffortChangeCoordinator } from '../effortChangeQueue';
 import {
-  clearDraft, getDraft as getComposerDraft, plainTextToTiptapDoc, resetComposerDraftSyncForTest,
+  appendBrowserCommentToDraft, clearDraft, getDraft as getComposerDraft, plainTextToTiptapDoc, resetComposerDraftSyncForTest,
   saveDraft as saveComposerDraft, setComposerDraftOwner,
 } from '@/lib/composerDraftStore';
 import { remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
@@ -203,81 +203,58 @@ const props = {
   hideRuntimeControls: true, showFolderPicker: false, disableAutofocus: true,
 };
 
-it.each(['untouched', 'new text', 'same text rewritten', 'duplicate revision after rewrite', 'unsaved over live record'] as const)(
-  'reconciles a missed clear in the mounted input after reconnect: %s', async edit => {
-    const key = 'reconnected-local-draft-' + edit.replaceAll(' ', '-');
+it.each(['reopen', 'browser comment', 'confirmed edit', 'rejected edit', 'remote push'] as const)(
+  'keeps the staged copy out of the mounted editor and ordinary saves: %s', async action => {
+    const key = 'staging-only-' + action.replaceAll(' ', '-');
+    const owner = 'staging-only-owner';
+    const storageKey = 'cindy.localComposerDraftReplay.v1:owner:' + owner + ':' + key;
     const previousOwner = getDataOwnerGeneration();
-    type State = import('@cindy/maker-shared/host-event-stream').HostConnectionState;
-    const listeners = new Set<(state: State) => void>();
-    let cleared = false;
-    const list = vi.fn(async () => ({
-      drafts: cleared && edit !== 'unsaved over live record' ? [] : [
-        { sessionKey: key, text: 'old', attachments: [], revision: 1, updatedAt: 100 },
-      ],
-      revision: cleared ? 2 : 1,
-      clearedBySessionKey: cleared && edit !== 'unsaved over live record' ? { [key]: 200 } : {},
-    }));
-    const mutate = vi.fn(async (mutation: { op: string; baseRevision?: number }) =>
-      mutation.op === 'setText' && mutation.baseRevision === 2
-        ? { applied: true, revision: 3, draft: null }
-        : { applied: false, revision: 2, draft: null, clearedAt: 200 });
+    const hostRecord = { sessionKey: key, text: 'A', attachments: [], revision: 5, updatedAt: 100 };
+    const list = vi.fn(async () => ({ drafts: [hostRecord], revision: 5 }));
+    const mutate = vi.fn(async (mutation: { text: string; richDoc: object }) => action === 'confirmed edit'
+      ? { applied: true, revision: 6, draft: { ...hostRecord, text: mutation.text, richDocText: mutation.text, richDoc: mutation.richDoc, revision: 6 } }
+      : { applied: false, revision: 5, draft: hostRecord });
     let changed: ((event: unknown) => void) | undefined;
     const composerDraft = { list, mutate, onChanged(listener: (event: unknown) => void) { changed = listener; return noOp; } };
-    const rewritten = edit === 'same text rewritten' || edit === 'duplicate revision after rewrite';
-    const hostConnection = {
-      onStateChanged(listener: (state: State) => void) {
-        listeners.add(listener);
-        listener({ status: 'connected', connection: 1, recovery: 0 });
-        return () => listeners.delete(listener);
-      },
-    };
     window.electronAPI = new Proxy(api, { get: (target, name) =>
-      name === 'composerDraft' ? composerDraft : name === 'hostClientMode' ? true :
-        name === 'hostConnection' ? hostConnection : Reflect.get(target, name) });
+      name === 'composerDraft' ? composerDraft : Reflect.get(target, name) });
+    localStorage.setItem(storageKey, JSON.stringify({ v: 1, text: plainTextToTiptapDoc('B'), updatedAt: Date.now() }));
     vi.useFakeTimers();
-    setDataOwnerGeneration('local-draft-reconnect');
+    setDataOwnerGeneration(owner);
     try {
-      await act(async () => { setComposerDraftOwner('local-draft-reconnect'); });
+      await act(async () => { setComposerDraftOwner(owner); });
       render(<ChatInput {...props} sessionId={key} draftKey={key} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
       h.editor!.view.setProps({ handleScrollToSelection: () => true });
-      expect(h.editor!.getText()).toBe('old');
-      for (const listener of listeners) listener({ status: 'disconnected', connection: 1, recovery: 0 });
-      cleared = true;
-      if (edit !== 'untouched') {
-        act(() => {
-          h.editor!.commands.setContent('new');
-          if (rewritten) h.editor!.commands.setContent('old');
-        });
-        if (rewritten || edit === 'unsaved over live record') {
-          await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-        }
+      expect(h.editor!.getText()).toBe('A');
+      if (action === 'browser comment') {
+        act(() => appendBrowserCommentToDraft(key, {
+          id: 'test-comment', markerNumber: 1, pageUrl: 'https://example.com', comment: 'Only an annotation',
+          target: { kind: 'region', point: { x: 1, y: 1 }, viewport: { width: 100, height: 100 }, region: null,
+            selectedText: null, immediate: false, targetTag: '', targetLabel: '', targetRole: '', targetSelector: '',
+            targetPath: '', nearbyText: '', themeVariant: 'light', designBaseline: null, markerNumber: 1 },
+          screenshot: { id: 'test-shot', name: 'test.png', path: 'clipboard://test-shot', mimeType: 'image/png', ext: '.png', size: 1, category: 'image' },
+        }));
+        expect(getComposerDraft(key)?.browserComments?.[0]?.id).toBe('test-comment');
+      } else if (action === 'confirmed edit' || action === 'rejected edit') {
+        act(() => { h.editor!.commands.setContent('C'); });
+      } else if (action === 'remote push') {
+        const draft = { ...hostRecord, text: 'D', revision: 6, updatedAt: Date.now() };
+        act(() => changed?.({ ...draft, op: 'setText', sourceDeviceId: 'other-device', draft }));
       }
-      if (edit === 'duplicate revision after rewrite') {
-        const draft = { sessionKey: key, text: 'old', revision: 1, updatedAt: 100, attachments: [] };
-        expect(changed).toBeDefined();
-        act(() => changed!({ ...draft, op: 'setText', draft }));
-      }
-      await act(async () => {
-        for (const listener of listeners) listener({ status: 'connected', connection: 2, recovery: 1 });
-      });
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-      const expected = edit === 'untouched' ? '' : rewritten ? 'old' : 'new';
-      expect(h.editor!.getText()).toBe(expected);
-      expect(list).toHaveBeenCalledTimes(2);
-      if (edit !== 'unsaved over live record') {
-        if (edit === 'new text') {
-          expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: 'new', baseRevision: 1 }));
-        } else {
-          expect(mutate).not.toHaveBeenCalled();
-        }
-        cleanup();
-        await act(async () => { resetComposerDraftSyncForTest(); setComposerDraftOwner('local-draft-reconnect'); });
-        render(<ChatInput {...props} sessionId={key} draftKey={key} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
-        expect(h.editor!.getText()).toBe(expected);
+      if (action === 'confirmed edit' || action === 'rejected edit') {
+        expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: 'C', baseRevision: 5 }));
+      } else {
+        expect(mutate).not.toHaveBeenCalled();
       }
+      const staged = localStorage.getItem(storageKey);
+      if (action === 'confirmed edit') expect(staged).toBeNull();
+      else expect(JSON.parse(staged!).text).toEqual(plainTextToTiptapDoc(action === 'rejected edit' ? 'C' : 'B'));
+      if (action === 'remote push') expect(h.editor!.getText()).toBe('D');
     } finally {
       cleanup();
       resetComposerDraftSyncForTest();
+      localStorage.removeItem(storageKey);
       setComposerDraftOwner(previousOwner.dataOwnerId);
       setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
     }
