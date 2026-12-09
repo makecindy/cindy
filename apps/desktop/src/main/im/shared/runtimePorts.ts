@@ -46,6 +46,7 @@ export interface ImRuntimePorts {
       tryChannelModelGroupOverloadFallback?: typeof sessionControl.tryChannelModelGroupOverloadFallback;
     };
   persistUserMessage: typeof persistence.persistUserMessage;
+  recordStartupError(sessionId: string, message: string, requestId: string): void;
   readAutoReviewHistory?(sessionId: string): Promise<AutoReviewHistory>;
   enqueueDurableWrite<T>(sessionId: string, label: string, write: () => Promise<T>): Promise<T>;
   redactToolInputForUntrustedBoundary: typeof durableWrites.redactToolInputForUntrustedBoundary;

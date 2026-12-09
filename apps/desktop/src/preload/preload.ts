@@ -3301,18 +3301,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
     defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
+    scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
     unattendedInstallSupported?: boolean;
     timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-get'),
   setAutoUpdateSettings: (settings: {
     autoRelaunchOnIdle?: boolean;
     autoUpdateWindow?: { startHour: number; durationHours: number } | null;
+    scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
   }): Promise<{
     autoRelaunchOnIdle: boolean;
     autoUpdateWindow?: { startHour: number; durationHours: number } | null;
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
     defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
+    scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
     unattendedInstallSupported?: boolean;
     timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-set', settings),
@@ -3322,6 +3325,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     isCustomized?: boolean;
     defaultAutoRelaunchOnIdle?: boolean;
     defaultAutoUpdateWindow?: { startHour: number; durationHours: number } | null;
+    scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
     unattendedInstallSupported?: boolean;
     timeZone?: string;
   }> => ipcRenderer.invoke('update-auto-settings-reset'),
@@ -8245,12 +8249,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
       enabled: boolean;
       isCustomized?: boolean;
       defaultEnabled?: boolean;
+      available?: boolean;
+      configuredEnabled?: boolean;
     }> => ipcRenderer.invoke('maker:chat-embedding:get'),
     onChatEmbeddingChanged: fanOutMakerChatEmbeddingChanged,
     chatEmbeddingSet: (
       enabled: boolean,
       owner: { dataOwnerId: string | null; ownerGeneration: number },
-    ): Promise<{ enabled: boolean; isCustomized: boolean; defaultEnabled: boolean }> =>
+    ): Promise<{ enabled: boolean; isCustomized: boolean; defaultEnabled: boolean; available?: boolean; configuredEnabled?: boolean }> =>
       ipcRenderer.invoke('maker:chat-embedding:set', enabled, owner),
     chatEmbeddingReset: (owner: {
       dataOwnerId: string | null;
@@ -8259,6 +8265,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       enabled: boolean;
       isCustomized: boolean;
       defaultEnabled: boolean;
+      available?: boolean;
+      configuredEnabled?: boolean;
     }> => ipcRenderer.invoke('maker:chat-embedding:reset', owner),
 
     gitSafetyGet: (): Promise<{
