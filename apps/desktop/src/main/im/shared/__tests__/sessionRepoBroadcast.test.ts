@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => {
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     insertConflict,
     insertValues: vi.fn(() => ({ onConflictDoUpdate: insertConflict })),
-    selectLimit: vi.fn<() => Promise<Array<{ title?: string | null }>>>(async () => []),
+    selectLimit: vi.fn<() => Promise<Array<Partial<ImSessionRow> & { status?: string }>>>(async () => []),
     updateSet: vi.fn(),
     updateWhere: vi.fn(() => ({ returning: async () => [{ id: 'slack-bot-user' }] })),
     webContentsSend: vi.fn(),
@@ -184,8 +184,9 @@ describe('sessionRepo.createSession broadcast', () => {
     expect(mocks.updateSet).not.toHaveBeenCalled();
   });
 
-  it('resolveSessionTitle 只对新建行生效 — 复活行保留历史标题不回调解析器', async () => {
-    mocks.selectLimit.mockResolvedValueOnce([{ title: '[飞书·群名·简介] abc123' }]);
+  it('复用活跃任务时保留现有标题', async () => {
+    const activeRow = { ...preparedRow, status: 'active' };
+    mocks.selectLimit.mockResolvedValueOnce([activeRow]).mockResolvedValueOnce([activeRow]);
     const resolveSessionTitle = vi.fn<
       (userId: string, scopeKey?: string) => Promise<string | null>
     >(async () => '[飞书·群] 产品交流群');
@@ -195,6 +196,7 @@ describe('sessionRepo.createSession broadcast', () => {
     });
     mocks.updateSet.mockClear();
     await repo.createSession('bot', 'user', undefined, preparedRow);
+    expect(mocks.insertValues).not.toHaveBeenCalled();
     expect(resolveSessionTitle).not.toHaveBeenCalled();
     expect(mocks.updateSet).not.toHaveBeenCalled();
   });

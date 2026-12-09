@@ -8,7 +8,8 @@ import {
 } from '../../../shared/agentIsland';
 import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
-import { useTaskCreatorIndex, useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
+import { useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
+import { useTaskCreatorIndexWithGroupTasks } from '@/features/bots/useBotWorkspaceData';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import type { RemoteBot } from '@/features/bots/remoteBotRoster';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
@@ -30,7 +31,7 @@ import {
   createSidebarVisibilityMatcher,
   type SidebarVisibilityContext,
 } from '@/features/cc-agent/lib/sidebarTaskFilters';
-import { useCCSessions } from '@/hooks/useCCSessions';
+import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
@@ -149,7 +150,7 @@ function remoteActivityInput(activity: RemoteSessionActivity): Pick<
 }
 
 export function useAgentIslandRemoteSessionsSync(): void {
-  const { sessions: localSessions } = useCCSessions({ includeArchived: 'active' });
+  const localSessions = useCCSessionsAllStatuses();
   const remoteSessions = useRemoteProjectSessions();
   const remoteBots = useRemoteBots();
   const selection = useEffectiveSelectedMachineId();
@@ -206,7 +207,8 @@ export function useAgentIslandRemoteSessionsSync(): void {
     return keys;
   }, [pinnedOrder]);
 
-  const taskCreatorIndex = useTaskCreatorIndex();
+  const taskCreatorSessions = useMemo(() => [...localSessions, ...remoteSessions], [localSessions, remoteSessions]);
+  const taskCreatorIndex = useTaskCreatorIndexWithGroupTasks(taskCreatorSessions);
   const creatorOptions = useTaskCreatorOptions();
   const teammatesElsewhere = useCompanionCloud().demotedBotIds;
   const [snoozeTick, setSnoozeTick] = useState(0);
