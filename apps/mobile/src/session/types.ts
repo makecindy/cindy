@@ -89,6 +89,8 @@ export interface RemoteSession {
     deviceName?: string;
     botId?: string;
     botName?: string;
+    groupId?: string;
+    groupName?: string;
   } | null;
   parentSessionId?: string | null;
   forkedAtMessageId?: string | null;
@@ -232,6 +234,7 @@ export interface QueuedRemoteMessage {
   userName?: string;
   uiLanguage?: string;
   classicalStyle?: string;
+  voiceDictation?: true;
   createOpts: {
     agentKind: 'claude-code' | 'codex' | 'pi';
     workingDir: string;

@@ -148,6 +148,16 @@
         "details": "Une fois Cindy et le réseau rétablis, renvoyez le message."
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Vérifiez dans les paramètres du groupe sur quel ordinateur fonctionne l’assistant.",
+        "details": "Si vous avez envoyé la demande, vérifiez dans les paramètres du groupe quel ordinateur vous avez choisi pour l’assistant. Sur cet ordinateur, choisissez un modèle disponible ou un routage intelligent dans Nouvelle tâche, puis réessayez dans un nouveau sujet."
+      },
+      "unknown": {
+        "advice": "Vérifiez quel membre devait répondre.",
+        "details": "Vérifiez quel membre devait répondre et si son modèle est disponible, puis renvoyez le message."
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}} ne peut pas répondre : l'appareil de l’ami a atteint sa limite de sessions à distance.",
@@ -215,7 +225,8 @@
       "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Certaines pièces jointes n’ont pas été transmises à {{name}} en raison d’un échec de téléchargement et de la limite de pièces jointes. Renvoyez celles nécessaires à cette demande.",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, connectez votre Cindy pour que Cindy puisse travailler pour vous (aucun de vos Cindy n'est en ligne pour le moment).",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, choisissez un ordinateur pour ce groupe afin de poursuivre cette demande.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "L’ordinateur choisi par {{name}} pour ce groupe est hors ligne."
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "L’ordinateur choisi par {{name}} pour ce groupe est hors ligne.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} ne peut pas répondre ici : son modèle actuel ne permet pas d’ouvrir le projet en lecture seule. Le propriétaire de l’ami peut, pour ce groupe, passer à un modèle Codex, Claude Code ou Pi sur son ordinateur."
     }
   },
   "plan": {

@@ -1444,4 +1444,18 @@ it('gates sync cursors on delivery receipts, preserves state on read timeout, tr
   });
   await vi.advanceTimersByTimeAsync(700);
   expect(call.nativeReconnectContext().liveSessionState?.inFlightHandoffs).toBeUndefined();
+
+  call.nativeTurn('u-replayed', 'user', '待重放的用户发言', true);
+  expect(call.hasCompletedNativeUserTurn('u-replayed')).toBe(true);
+  expect(
+    call.nativeReconnectContext({ excludeTurnId: 'u-replayed' }).callResumeTurns?.map((t) => t.content),
+  ).not.toContain('待重放的用户发言');
+  expect(
+    call.nativeReconnectContext().callResumeTurns?.map((t) => t.content),
+  ).toContain('待重放的用户发言');
+  call.beginNativeTurn('u-replayed', 'user');
+  expect(call.sidecarUserTurn('asr-after-replay', '重连后的下一句')).toBe(true);
+  expect(
+    call.nativeReconnectContext().callResumeTurns?.map((t) => t.content),
+  ).toContain('重连后的下一句');
 });

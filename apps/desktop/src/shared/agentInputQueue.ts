@@ -307,6 +307,7 @@ export interface AgentInputQueuedMessage {
         senderMessageClientId?: string;
         displayText: string;
         senderSessionTitle?: string;
+        replyUnavailable?: true;
         senderBotId?: string;
         senderBotName?: string;
         groupThread?: MessageSourceGroupThread;
@@ -317,6 +318,7 @@ export interface AgentInputQueuedMessage {
   uiLanguage?: string;
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
+  voiceDictation?: true;
   sourceDevice?: MessageSourceDevice;
   sourcePlugin?: MessageSourcePlugin;
   agentOmitsTriggerPrefix?: true;
@@ -599,6 +601,7 @@ export function updateQueuedMessageContent(
   } else {
     delete merged.agentReferences;
   }
+  if (next.voiceDictation === true) merged.voiceDictation = true;
   const nextMentions = next.mentions ?? entry.mentions;
   if (nextMentions && nextMentions.length > 0) merged.mentions = nextMentions;
   else delete merged.mentions;

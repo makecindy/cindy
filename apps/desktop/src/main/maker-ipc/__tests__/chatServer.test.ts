@@ -1436,7 +1436,7 @@ describe('Chat Server result delivery and refresh', () => {
       expect(result.group.messages[0]).toMatchObject({ kind: 'message', authorKind: 'user' });
       expect(result.group.messages[0].runtimeFailureCode).toBeUndefined();
     } else {
-      expect(result.group.messages[0]).toMatchObject({ kind: 'notice', authorKind: 'system', authorName: 'Bot', runtimeFailureCode: 'AUTH_REQUIRED', content: '' });
+      expect(result.group.messages[0]).toMatchObject({ kind: 'notice', authorKind: 'system', authorBotId: null, authorName: 'Bot', runtimeFailureCode: 'AUTH_REQUIRED', content: '' });
       expect(JSON.stringify(result.group.messages)).not.toContain('cindy-runtime-error:');
     }
   });
@@ -3154,6 +3154,20 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deps.abortLane).not.toHaveBeenCalled();
     });
 
+    it.each(['main', 'topic'])('reports only the public model failure when starting a new %s group assistant task', async scope => {
+      deps.ensureGroupAssistantSession = vi.fn(async () => ({ ok: false as const, errorCode: 'MODEL_UNAVAILABLE', message: 'private route details' }));
+      const root = message(1, peerId, 'Topic');
+      history.push(root, message(5, selfId, '@Cindy hello', { threadRootId: scope === 'topic' ? root.id : null }));
+      queue.push(request(5));
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(deps.ensureGroupAssistantSession).toHaveBeenCalledOnce();
+      expect(deps.dispatch).not.toHaveBeenCalled();
+      const failures = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
+      expect(failures).toHaveLength(1);
+      expect(failures[0]![2]).toMatchObject({ detail: 'cindy-runtime-error:MODEL_UNAVAILABLE' });
+      expect(JSON.stringify(failures[0][2])).not.toContain('private route details');
+    });
+
     it('names the substitute model even when the task settles before dispatch returns', async () => {
       deps.ensureGroupAssistantSession = vi.fn(async () => ({ ok: true as const, sessionId: 'group-task-1', created: true, modelFallback: { name: 'GPT Local' } }));
       deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Room', state: 'idle' as const, model: 'GPT Local' }));
@@ -4344,6 +4358,48 @@ describe('Chat Server result delivery and refresh', () => {
     expect(failures).toHaveLength(1);
     expect(failures[0][2]).toMatchObject({ detail: `cindy-runtime-error:${failureCode}` });
     expect(JSON.stringify(failures)).not.toContain('private preparation details');
+  });
+
+  it.each([
+    ['conversation', 'complete'],
+    ['work', 'fail'],
+    ['talk', 'fail'],
+  ] as const)('explains an unsupported read-only engine and settles %s with %s', async (kind, action) => {
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    deps.ensureLane = vi.fn(async () => ({ ok: false as const, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' as const, message: 'engine detail' }));
+    deps.onStepSettled = vi.fn();
+    if (kind !== 'conversation') {
+      const planId = '70000000-0000-4000-8000-000000000001';
+      const plan = { id: planId, kind, revision: 1, source_message_id: execution.source_message_id,
+        request_text: 'Read the project', organizer_id: botId, creator_id: selfId, status: 'running', current_step: 0,
+        steps: [{ position: 0, botId, botName: 'Bot', task: 'Read', status: 'running' }],
+        created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+      fixture.handle.mockImplementation((route, _method, body) => {
+        if (body?.action === 'fail') plan.status = 'waiting';
+        if (route === '/executions/claim') {
+          const next = claimed ? null : { ...execution, plan_id: planId, plan_step: 0 };
+          claimed = true;
+          return { body: { execution: next } };
+        }
+        if (route.includes('/plans')) return { body: [plan] };
+        return response(route);
+      });
+    }
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deps.dispatch).not.toHaveBeenCalled();
+    const notices = fixture.handle.mock.calls.filter(([route, method, body]) => route === `/conversations/${roomId}/messages` && method === 'POST'
+      && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice'));
+    expect(notices).toHaveLength(1);
+    expect(notices[0][2]).toMatchObject({
+      operationId: `capability:${execution.id}:${execution.epoch}:READ_ONLY_ENGINE_UNSUPPORTED`,
+      content: [{ type: 'card', namespace: 'cindy.capability-notice', data: { code: 'READ_ONLY_ENGINE_UNSUPPORTED' } }],
+    });
+    const settlements = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail' || body?.action === 'complete');
+    expect(settlements.map(([, , body]) => body.action)).toEqual([action]);
+    expect(JSON.stringify(settlements)).not.toContain('engine detail');
+    if (kind !== 'conversation') {
+      expect(deps.onStepSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: 'failed', planDone: false }), undefined);
+    }
   });
 
   it.each(['failure', 'success'] as const)('starts attachment downloads only after lane preparation: %s', async (outcome) => {
@@ -7442,6 +7498,35 @@ describe('Chat Server result delivery and refresh', () => {
           expect(fixture.sockets).toHaveLength(2);
         } finally { random.mockRestore(); }
       });
+    });
+
+    it('says when the account change stream is back, and whether what it missed can be replayed', async () => {
+      const resumed = vi.fn();
+      const changedKeys = vi.fn();
+      deps.onAccountChangesResumed = resumed;
+      deps.onAccountPreferenceChanged = changedKeys;
+      const socket = await live();
+      expect(resumed.mock.calls).toEqual([[false]]);
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '42',
+        changes: [{ type: 'preference.changed', entityId: 'providers.index.v1' }, { type: 'preference.changed' }] }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(changedKeys.mock.calls).toEqual([['providers.index.v1']]);
+      expect(resumed).toHaveBeenCalledOnce();
+
+      socket.emit('close');
+      await vi.advanceTimersByTimeAsync(500);
+      const next = fixture.sockets.at(-1)!;
+      Object.defineProperty(next, 'readyState', { value: 1 });
+      next.emit('message', JSON.stringify({ type: 'ready' }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed.mock.calls).toEqual([[false], [false]]);
+      next.emit('message', JSON.stringify({ type: 'scope_error', scope: `actor:${selfId}`, error: { code: 'CURSOR_AHEAD' } }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resumed.mock.calls).toEqual([[false], [false], [true]]);
+      next.emit('message', JSON.stringify({ type: 'scope_error', scope: `actor:${selfId}`, error: { code: 'RESET_REQUIRED', details: { head: '99' } } }));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(next.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `actor:${selfId}`, after: '99' }));
+      expect(resumed.mock.calls).toEqual([[false], [false], [true], [true]]);
     });
 
     it('claims for several owned companions at once', async () => {

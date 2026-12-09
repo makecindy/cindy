@@ -242,7 +242,7 @@ export function createChatGroupProjection(ports: {
     const legacy = m.origin === 'import' ? m.content.find(b => b.namespace === 'cindy.local-history')?.data : undefined;
     const runtimeFailureCode = readImportedBotGroupRuntimeFailureCode(m);
     if (runtimeFailureCode) return { id: m.id, sequence: Number(m.seq), serverSequence: m.seq, kind: 'notice', authorKind: 'system', isSelf: false,
-      authorBotId: ports.botId(m.authorId) ?? m.authorId, authorName: typeof legacy?.authorName === 'string' ? legacy.authorName : '',
+      authorBotId: null, authorName: typeof legacy?.authorName === 'string' ? legacy.authorName : '',
       content: '', threadRootId: m.threadRootId, replyCount: 0, reactions: [], mentions: { all: false, botIds: [] },
       noticeCode: runtimeFailureCode === 'RUNTIME_TIMEOUT' ? 'member-timeout' : 'member-failed', runtimeFailureCode,
       planId: null, files: [], attachments: [], createdAt: Date.parse(m.createdAt) };

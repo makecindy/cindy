@@ -65,6 +65,13 @@ export default {
       about: 'Send numbered multiline prose through the group composer and read it after its receipt',
       data: { ...base, messages: 0, sendStatus: true, sidebar: false },
     },
+    'model-recovery': {
+      about: 'Recovery for a group assistant, a same-name buddy and an unidentified historical notice',
+      data: { ...base, sidebar: false, modelFailures: true, members: [
+        { botId: 'a', name: 'Cindy', actorKind: 'bot', assistant: true },
+        { botId: 'b', name: 'Cindy', actorKind: 'bot' },
+      ] },
+    },
     'remote-limits': {
       about: '#6835: lane-unavailable notices show device and total task limits with recovery advice',
       viewport: { width: 720, height: 700 },
@@ -609,6 +616,19 @@ export default {
       await receipt('ok');
       await outbox.waitFor({ state: 'detached' });
       assert.equal(await input.inputValue(), 'Keep this new draft');
+      return;
+    }
+    if (ui.case === 'model-recovery') {
+      const recovery = target => ui.t(`bots.groupChat.notice.modelUnavailableRecovery.${target}`);
+      const timeline = page.getByTestId('bot-group-timeline');
+      await timeline.getByText(await recovery('unknown'), { exact: false }).waitFor();
+      await page.getByTestId('bot-group-inline-failure').click();
+      const details = page.getByTestId('bot-group-inline-failure-popover');
+      await details.waitFor();
+      for (const [index, target] of ['assistant', 'buddy'].entries()) {
+        assert.ok((await details.locator('p').nth(index).innerText()).includes(await recovery(target)));
+      }
+      await ui.capture('model-recovery');
       return;
     }
     if (ui.case === 'remote-limits') {

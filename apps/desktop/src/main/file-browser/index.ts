@@ -1,6 +1,6 @@
 import { readRemoteDeviceFile } from '../device-link/fileAccess';
 
-import { app, ipcMain, BrowserWindow, type WebContents } from 'electron';
+import { app, ipcMain, BrowserWindow, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import {
   createFile,
   createFolder,
@@ -29,6 +29,7 @@ import { discardPeerAttachment, takePeerAttachment } from '../device-link/peerAt
 import { parseRemoteAttachmentRef } from '../device-link/remoteAttachment.js';
 import { getRemoteSshPool } from '../remote-ssh/index.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 import {
   fetchRemoteFileToCache,
   deviceSshCachePathIdentity,
@@ -137,6 +138,7 @@ interface RenameEntryArgs extends RemoteRoutedArgs {
 interface StatArgs extends RemoteRoutedArgs {
   workdir: string;
   relPath: string;
+  canonicalDirectory?: boolean;
 }
 
 interface WatchArgs extends RemoteRoutedArgs {
@@ -451,6 +453,36 @@ function beginChatTransfer(wc: WebContents, requestId: unknown) {
   };
 }
 
+export interface FileBrowserTreeIpcOptions {
+  readonly hostClientMode?: boolean;
+}
+
+const DEVICE_FIRST_TREE_CHANNELS: ReadonlySet<string> = new Set([
+  FILE_BROWSER_INVOKE.FETCH_REMOTE,
+  FILE_BROWSER_INVOKE.CACHE_PUT,
+]);
+
+function routesToDesktopSsh(channel: string, args: unknown): boolean {
+  const routed = args as { remoteHostId?: unknown; deviceId?: unknown } | null | undefined;
+  if (!routed?.remoteHostId) return false;
+  return !(DEVICE_FIRST_TREE_CHANNELS.has(channel) && routed.deviceId);
+}
+
+function admitTreeRequest<A>(
+  options: FileBrowserTreeIpcOptions,
+  channel: string,
+  listener: (event: IpcMainInvokeEvent, args: A) => unknown,
+): (event: IpcMainInvokeEvent, args: A) => unknown {
+  if (options.hostClientMode !== true) return listener;
+  return async (event, args) => {
+    assertTrustedAppRendererEvent(event);
+    if (routesToDesktopSsh(channel, args)) {
+      throwIpcError('UNSUPPORTED_CAPABILITY', `Capability ${channel} over SSH is not supported in host client mode`);
+    }
+    return listener(event, args);
+  };
+}
+
 export function registerFileBrowserIpc(): void {
   setFileBrowserCoreLoggerFactory(createLogger);
   const prefetchedDeviceSsh = new WeakMap<
@@ -564,52 +596,6 @@ export function registerFileBrowserIpc(): void {
       return result;
     },
   });
-
-  void sweepCacheOnStartup();
-
-  ipcMain.handle(
-    FILE_BROWSER_INVOKE.FETCH_REMOTE,
-    async (
-      event,
-      args: {
-        workdir: string;
-        relPath: string;
-        size: number;
-        mtimeMs: number;
-        remoteHostId?: string | null;
-        deviceId?: string | null;
-        requestId?: string;
-      },
-    ) => {
-      const wc = event.sender;
-      const onProgress = createFileTransferProgressReporter(args, (progress) => {
-        if (!wc.isDestroyed()) wc.send(FILE_BROWSER_PUSH.TRANSFER, progress);
-      });
-      try {
-        const cachePath = await fetchRemoteBigFile(args, onProgress);
-        return { ok: true as const, cachePath, stale: false };
-      } catch (err) {
-        if (String(err).includes('FILE_PEER_CANCELLED'))
-          return { ok: false as const, message: String(err) };
-        const transport = args.deviceId ? ('device' as const) : ('ssh' as const);
-        const endpointId = args.deviceId ?? args.remoteHostId ?? '';
-        if (endpointId) {
-          const stalePath = await findStaleCached({
-            transport,
-            endpointId,
-            workdir: args.workdir,
-            relPath: args.relPath,
-          }).catch(() => null);
-          if (stalePath) {
-            log.info('fetch-remote failed, serving stale cache', { relPath: args.relPath });
-            return { ok: true as const, cachePath: stalePath, stale: true };
-          }
-        }
-        log.warn('fetch-remote failed', { args: { ...args }, error: String(err) });
-        return { ok: false as const, message: String(err) };
-      }
-    },
-  );
 
   const chatFileDeps: ChatFileDeps = {
     sshStat: (hostId, workdir, relPath) =>
@@ -814,10 +800,60 @@ export function registerFileBrowserIpc(): void {
       return resolveChatHomePath(args, chatFileDeps);
     },
   );
+  registerFileBrowserTreeIpc();
+}
+
+export function registerFileBrowserTreeIpc(options: FileBrowserTreeIpcOptions = {}): void {
+  setFileBrowserCoreLoggerFactory(createLogger);
+  void sweepCacheOnStartup();
+
+  ipcMain.handle(
+    FILE_BROWSER_INVOKE.FETCH_REMOTE,
+    admitTreeRequest(options, FILE_BROWSER_INVOKE.FETCH_REMOTE, async (
+      event,
+      args: {
+        workdir: string;
+        relPath: string;
+        size: number;
+        mtimeMs: number;
+        remoteHostId?: string | null;
+        deviceId?: string | null;
+        requestId?: string;
+      },
+    ) => {
+      const wc = event.sender;
+      const onProgress = createFileTransferProgressReporter(args, (progress) => {
+        if (!wc.isDestroyed()) wc.send(FILE_BROWSER_PUSH.TRANSFER, progress);
+      });
+      try {
+        const cachePath = await fetchRemoteBigFile(args, onProgress);
+        return { ok: true as const, cachePath, stale: false };
+      } catch (err) {
+        if (String(err).includes('FILE_PEER_CANCELLED'))
+          return { ok: false as const, message: String(err) };
+        const transport = args.deviceId ? ('device' as const) : ('ssh' as const);
+        const endpointId = args.deviceId ?? args.remoteHostId ?? '';
+        if (endpointId) {
+          const stalePath = await findStaleCached({
+            transport,
+            endpointId,
+            workdir: args.workdir,
+            relPath: args.relPath,
+          }).catch(() => null);
+          if (stalePath) {
+            log.info('fetch-remote failed, serving stale cache', { relPath: args.relPath });
+            return { ok: true as const, cachePath: stalePath, stale: true };
+          }
+        }
+        log.warn('fetch-remote failed', { args: { ...args }, error: String(err) });
+        return { ok: false as const, message: String(err) };
+      }
+    }),
+  );
 
   ipcMain.handle(
     FILE_BROWSER_INVOKE.CACHE_PUT,
-    async (
+    admitTreeRequest(options, FILE_BROWSER_INVOKE.CACHE_PUT, async (
       _event,
       args: {
         workdir: string;
@@ -846,10 +882,10 @@ export function registerFileBrowserIpc(): void {
         args.content,
       );
       return { ok: true as const };
-    },
+    }),
   );
 
-  ipcMain.handle(FILE_BROWSER_INVOKE.READ_CACHED, async (_event, args: { cachePath: string }) => {
+  ipcMain.handle(FILE_BROWSER_INVOKE.READ_CACHED, admitTreeRequest(options, FILE_BROWSER_INVOKE.READ_CACHED, async (_event, args: { cachePath: string }) => {
     if (!args?.cachePath || !isInsideCacheDir(args.cachePath)) {
       return { ok: false as const, message: 'path outside cache dir' };
     }
@@ -880,9 +916,9 @@ export function registerFileBrowserIpc(): void {
     } catch (err) {
       return { ok: false as const, message: String(err) };
     }
-  });
+  }));
 
-  ipcMain.handle(FILE_BROWSER_INVOKE.LIST_DIR, async (_event, args: ListDirArgs) => {
+  ipcMain.handle(FILE_BROWSER_INVOKE.LIST_DIR, admitTreeRequest(options, FILE_BROWSER_INVOKE.LIST_DIR, async (_event, args: ListDirArgs) => {
     if (args.remoteHostId) {
       try {
         const { entries } = await getRemoteFileBrowser().request(args.remoteHostId, 'listDir', {
@@ -910,11 +946,11 @@ export function registerFileBrowserIpc(): void {
     return listDir(args.workdir, args.relPath ?? '', matcher, {
       docMode: args.includeIgnored === true ? false : args.docMode,
     });
-  });
+  }));
 
   ipcMain.handle(
     FILE_BROWSER_INVOKE.LIST_ALL,
-    async (_event, args: { workdir: string; cap?: number } & RemoteRoutedArgs) => {
+    admitTreeRequest(options, FILE_BROWSER_INVOKE.LIST_ALL, async (_event, args: { workdir: string; cap?: number } & RemoteRoutedArgs) => {
       if (args.remoteHostId) {
         try {
           return await getRemoteFileBrowser().request(args.remoteHostId, 'listAllFiles', {
@@ -944,10 +980,10 @@ export function registerFileBrowserIpc(): void {
           error: String(err),
         };
       }
-    },
+    }),
   );
 
-  ipcMain.handle(FILE_BROWSER_INVOKE.READ_FILE, async (_event, args: ReadFileArgs) => {
+  ipcMain.handle(FILE_BROWSER_INVOKE.READ_FILE, admitTreeRequest(options, FILE_BROWSER_INVOKE.READ_FILE, async (_event, args: ReadFileArgs) => {
     try {
       const data = args.remoteHostId
         ? await getRemoteFileBrowser().request(args.remoteHostId, 'readFile', {
@@ -968,9 +1004,9 @@ export function registerFileBrowserIpc(): void {
         message: String(err),
       };
     }
-  });
+  }));
 
-  ipcMain.handle(FILE_BROWSER_INVOKE.STAT, async (_event, args: StatArgs) => {
+  ipcMain.handle(FILE_BROWSER_INVOKE.STAT, admitTreeRequest(options, FILE_BROWSER_INVOKE.STAT, async (_event, args: StatArgs) => {
     if (args.remoteHostId) {
       try {
         return await getRemoteFileBrowser().request(args.remoteHostId, 'stat', {
@@ -981,10 +1017,16 @@ export function registerFileBrowserIpc(): void {
         throwRemoteFsIpcError(err);
       }
     }
+    if (args.canonicalDirectory === true && args.relPath === '' && path.isAbsolute(args.workdir)) {
+      const resolvedPath = await fsPromises.realpath(args.workdir);
+      const stat = await fsPromises.stat(resolvedPath);
+      if (!stat.isDirectory()) throwIpcError('PRECONDITION_FAILED', 'Workdir is not a directory');
+      return { relPath: '', type: 'directory' as const, size: 0, mtimeMs: stat.mtimeMs, resolvedPath };
+    }
     return statEntry(args.workdir, args.relPath);
-  });
+  }));
 
-  ipcMain.handle(FILE_BROWSER_INVOKE.WRITE_FILE, async (_event, args: WriteFileArgs) => {
+  ipcMain.handle(FILE_BROWSER_INVOKE.WRITE_FILE, admitTreeRequest(options, FILE_BROWSER_INVOKE.WRITE_FILE, async (_event, args: WriteFileArgs) => {
     try {
       const result = args.remoteHostId
         ? await getRemoteFileBrowser().request(args.remoteHostId, 'writeFile', {
@@ -999,9 +1041,9 @@ export function registerFileBrowserIpc(): void {
       log.warn('write-file failed', { relPath: args.relPath, error: String(err) });
       return { ok: false as const, message: String(err) };
     }
-  });
+  }));
 
-  ipcMain.handle(FILE_BROWSER_INVOKE.CREATE_FILE, async (_event, args: MutateEntryArgs) => {
+  ipcMain.handle(FILE_BROWSER_INVOKE.CREATE_FILE, admitTreeRequest(options, FILE_BROWSER_INVOKE.CREATE_FILE, async (_event, args: MutateEntryArgs) => {
     try {
       const stat = args.remoteHostId
         ? await getRemoteFileBrowser().request(args.remoteHostId, 'createFile', {
@@ -1014,9 +1056,9 @@ export function registerFileBrowserIpc(): void {
       log.warn('create-file failed', { relPath: args.relPath, error: String(err) });
       return { ok: false as const, message: String(err) };
     }
-  });
+  }));
 
-  ipcMain.handle(FILE_BROWSER_INVOKE.CREATE_FOLDER, async (_event, args: MutateEntryArgs) => {
+  ipcMain.handle(FILE_BROWSER_INVOKE.CREATE_FOLDER, admitTreeRequest(options, FILE_BROWSER_INVOKE.CREATE_FOLDER, async (_event, args: MutateEntryArgs) => {
     try {
       const stat = args.remoteHostId
         ? await getRemoteFileBrowser().request(args.remoteHostId, 'createFolder', {
@@ -1029,9 +1071,9 @@ export function registerFileBrowserIpc(): void {
       log.warn('create-folder failed', { relPath: args.relPath, error: String(err) });
       return { ok: false as const, message: String(err) };
     }
-  });
+  }));
 
-  ipcMain.handle(FILE_BROWSER_INVOKE.RENAME_ENTRY, async (_event, args: RenameEntryArgs) => {
+  ipcMain.handle(FILE_BROWSER_INVOKE.RENAME_ENTRY, admitTreeRequest(options, FILE_BROWSER_INVOKE.RENAME_ENTRY, async (_event, args: RenameEntryArgs) => {
     try {
       const stat = args.remoteHostId
         ? await getRemoteFileBrowser().request(args.remoteHostId, 'renameEntry', {
@@ -1049,9 +1091,9 @@ export function registerFileBrowserIpc(): void {
       });
       return { ok: false as const, message: String(err) };
     }
-  });
+  }));
 
-  ipcMain.handle(FILE_BROWSER_INVOKE.DELETE_ENTRY, async (_event, args: MutateEntryArgs) => {
+  ipcMain.handle(FILE_BROWSER_INVOKE.DELETE_ENTRY, admitTreeRequest(options, FILE_BROWSER_INVOKE.DELETE_ENTRY, async (_event, args: MutateEntryArgs) => {
     try {
       if (args.remoteHostId) {
         await getRemoteFileBrowser().request(args.remoteHostId, 'deleteEntry', {
@@ -1066,9 +1108,9 @@ export function registerFileBrowserIpc(): void {
       log.warn('delete-entry failed', { relPath: args.relPath, error: String(err) });
       return { ok: false as const, message: String(err) };
     }
-  });
+  }));
 
-  ipcMain.handle(FILE_BROWSER_INVOKE.START_WATCH, async (event, args: WatchArgs) => {
+  ipcMain.handle(FILE_BROWSER_INVOKE.START_WATCH, admitTreeRequest(options, FILE_BROWSER_INVOKE.START_WATCH, async (event, args: WatchArgs) => {
     const window = BrowserWindow.fromWebContents(event.sender);
     if (!window) throw new Error('no window for sender');
     if (args.remoteHostId) {
@@ -1098,9 +1140,9 @@ export function registerFileBrowserIpc(): void {
       },
     );
     return { ok: true };
-  });
+  }));
 
-  ipcMain.handle(FILE_BROWSER_INVOKE.STOP_WATCH, async (event, args: WatchArgs) => {
+  ipcMain.handle(FILE_BROWSER_INVOKE.STOP_WATCH, admitTreeRequest(options, FILE_BROWSER_INVOKE.STOP_WATCH, async (event, args: WatchArgs) => {
     const window = BrowserWindow.fromWebContents(event.sender);
     if (!window) return { ok: true };
     if (args.remoteHostId) {
@@ -1113,7 +1155,7 @@ export function registerFileBrowserIpc(): void {
     }
     await watcherManager.stop(window.id, args.workdir);
     return { ok: true };
-  });
+  }));
 
   log.info('file-browser IPC registered');
 }

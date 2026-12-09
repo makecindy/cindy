@@ -26,7 +26,22 @@ export interface AppServerConfig {
   name?: string;
   url: string;
   transport: 'http' | 'sse' | 'in-process';
-  plugin?: { ghostId?: string; namespace?: string | null; instance: string; revision: string; packageSha256: string; directory: string; title: string; trust: string; installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource; domains: string[]; assertCurrent(sessionId?: string): void; createTransport(): Transport };
+  plugin?: {
+    ghostId?: string;
+    namespace?: string | null;
+    instance: string;
+    revision: string;
+    packageSha256: string;
+    directory: string;
+    title: string;
+    trust: string;
+    installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
+    assetPage(uri: string): { file: string; assetRoot: string } | undefined;
+    browserFeatures(uri: string): readonly import('@cindy/plugin-protocol').GhostUiBrowserFeature[] | undefined;
+    domains: string[];
+    assertCurrent(sessionId?: string): void;
+    createTransport(): Transport;
+  };
   headers?: Record<string, string>;
 }
 

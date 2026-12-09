@@ -14,8 +14,10 @@ import { cindyMakeOutboxPolicy } from '../session/cindyMakeOutboxPolicy';
 import { beginOutboxBackgroundSend, hasOutboxBackgroundSend, isPendingPlainText } from '../session/outboxBackgroundSend';
 import {
   canDiscardUncreatedSession,
+  captureOutboxTimelineAnchor,
   createDurableOutbox,
   hasUncreatedHostSession,
+  isDurableOutboxTimelineAnchor,
   isDurableOutboxUnsent,
   isPendingHostCreation,
   observeConfirmedCreationCancellation,
@@ -1386,6 +1388,53 @@ describe("durable mobile outbox ownership", () => {
     await store.add({ ...message("c", "b.c"), deviceId: "a" });
     await store.add({ ...message("c", "c"), deviceId: "a.b" });
     expect(storage.data.size).toBe(2);
+  });
+
+  it("persists and validates timelineAnchor across restart and captures idle vs busy boundaries", async () => {
+    expect(captureOutboxTimelineAnchor({
+      busy: true,
+      observedMessages: [{ id: 'm1', clientId: 'c1', createdAt: '2026-09-12T00:00:01.000Z', agentMeta: null }],
+    })).toBeUndefined();
+    expect(captureOutboxTimelineAnchor({
+      busy: false,
+      observedMessages: [],
+      historySnapshot: { ready: false, hasMore: false, items: [] },
+    })).toBeUndefined();
+    expect(captureOutboxTimelineAnchor({
+      busy: false,
+      observedMessages: [],
+      historySnapshot: { ready: true, hasMore: false, items: [] },
+    })).toEqual({ firstInSession: true });
+    expect(captureOutboxTimelineAnchor({
+      busy: false,
+      observedMessages: [
+        { id: 'm1', clientId: 'c1', createdAt: '2026-09-12T00:00:01.000Z', agentMeta: null },
+        { id: 'mobile-system-1', clientId: 'mobile-system-1', createdAt: '2030-01-01T00:00:00.000Z', agentMeta: null },
+        { id: 'm2', clientId: 'c2', createdAt: '2030-01-01T00:00:02.000Z', agentMeta: { isStreaming: true } },
+      ],
+    })).toEqual({
+      precedingClientIds: ['c1'],
+      afterCreatedAt: '2026-09-12T00:00:01.000Z',
+    });
+    expect(isDurableOutboxTimelineAnchor({})).toBe(false);
+    expect(isDurableOutboxTimelineAnchor({ afterCreatedAt: 'not-a-date' })).toBe(false);
+    expect(isDurableOutboxTimelineAnchor({ firstInSession: true, afterRowid: 9 })).toBe(false);
+
+    const storage = disk();
+    const store = createDurableOutbox(storage);
+    await store.activate("alice");
+    const anchored: DurableOutboxRecord = {
+      ...message("id-anchored"),
+      timelineAnchor: {
+        precedingClientIds: ['u0', 'a0'],
+        afterCreatedAt: '2026-09-12T00:00:01.000Z',
+        afterRowid: 9,
+      },
+    };
+    await store.add(anchored);
+    const restarted = createDurableOutbox(storage);
+    await restarted.activate("alice");
+    expect(restarted.getSnapshot()).toEqual([anchored]);
   });
 });
 

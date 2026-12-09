@@ -496,6 +496,24 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
 
   let lastAccessFailureRefreshAt = 0;
 
+  function markProviderShareAccessFailure(refusedShareId?: string): void {
+    if (!refusedShareId) return;
+    const previous = accessEpochs.get(refusedShareId);
+    accessEpochs.set(refusedShareId, { fingerprint: previous?.fingerprint ?? null, epoch: ++accessSequence });
+    const share = findReceivedShare(refusedShareId);
+    if (share) invalidateShareMetadataTarget(share, true);
+    for (const listener of receivedListeners) {
+      try { listener(true); } catch (error) { log.warn('received share denial listener failed', { error: String(error) }); }
+    }
+  }
+
+  function refreshAfterProviderShareAccessFailure(): void {
+    const now = Date.now();
+    if (!runtime || now - lastAccessFailureRefreshAt < ACCESS_FAILURE_REFRESH_MS) return;
+    lastAccessFailureRefreshAt = now;
+    void refreshReceivedShares('access-failure');
+  }
+
   function localRegionBudget(rt: Runtime, unavailable: ReadonlySet<string>): Partial<Record<Region, ProviderShareRegionBudget>> {
     if (rt.fetchedAt <= 0) return {};
     const activeRegion = ports.authRealm();
@@ -800,20 +818,12 @@ export function createProviderShareGuestCore(ports: ProviderShareGuestPorts) {
       }, { userDataDir: options.userDataDir });
     },
 
+    markProviderShareAccessFailure,
+    refreshAfterProviderShareAccessFailure,
+
     noteProviderShareAccessFailure(refusedShareId?: string): void {
-      if (refusedShareId) {
-        const previous = accessEpochs.get(refusedShareId);
-        accessEpochs.set(refusedShareId, { fingerprint: previous?.fingerprint ?? null, epoch: ++accessSequence });
-        const share = findReceivedShare(refusedShareId);
-        if (share) invalidateShareMetadataTarget(share, true);
-        for (const listener of receivedListeners) {
-          try { listener(true); } catch (error) { log.warn('received share denial listener failed', { error: String(error) }); }
-        }
-      }
-      const now = Date.now();
-      if (!runtime || now - lastAccessFailureRefreshAt < ACCESS_FAILURE_REFRESH_MS) return;
-      lastAccessFailureRefreshAt = now;
-      void refreshReceivedShares('access-failure');
+      markProviderShareAccessFailure(refusedShareId);
+      refreshAfterProviderShareAccessFailure();
     },
 
     getReceivedShares(options?: { retainUnavailable: true }): readonly ProviderShareReceived[] {

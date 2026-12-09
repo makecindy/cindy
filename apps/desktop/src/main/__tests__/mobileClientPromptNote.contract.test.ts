@@ -14,8 +14,8 @@ describe('注入接线(源码级守卫)', () => {
     );
     expect(source).toContain('prependPrivateChatContext(withGoalInactiveNote as HandoffWireMessage, replyQuoteNote, sessionId, deps.prepareSendUserMessage)');
     expect(source).toContain('prependNoteToWireUserMessage(withReplyQuoteNote as HandoffWireMessage, messageSourceNote)');
-    expect(source).toContain("prependNoteToWireUserMessage(withSourceNote as HandoffWireMessage, plannedNotes['client-environment'])");
-    expect(source).toContain('deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: pendingHandoff !== null })');
+    expect(source).toContain("prependNoteToWireUserMessage(withVoiceDictationNote as HandoffWireMessage, plannedNotes['client-environment'])");
+    expect(source).toContain('deps.planRepeatableWireNotes?.(sessionId, repeatableNotes, { force: attachedHandoff.attached })');
     expect(source).toContain('readWireSourceDevice(so.sourceDevice)');
     expect(source).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind)');
     expect(source).toContain('content: persistUserMessage.content');
@@ -149,7 +149,7 @@ describe('排队 / 插入两条路径的接线(源码级守卫)', () => {
     expect(steer).toContain('shouldPrependMobileClientPromptNote(normalized, sess.agentKind)');
     expect(steer).toContain('prependPrivateChatContext(normalized as HandoffWireMessage, steerReplyQuoteNote, sessionId,');
     expect(steer).toContain('prependNoteToWireUserMessage(withSteerReplyQuoteNote as HandoffWireMessage, steerSourceNote)');
-    expect(steer).toContain("prependNoteToWireUserMessage(withSteerSourceNote as HandoffWireMessage, steerPlannedNotes['client-environment'])");
+    expect(steer).toContain("prependNoteToWireUserMessage(withSteerVoiceDictationNote as HandoffWireMessage, steerPlannedNotes['client-environment'])");
     expect(steer).toContain('steerNotePlan?.commit()');
     expect(steer).toContain('readWireSourceDevice(so.sourceDevice)');
     expect(steer).toContain('await sess.steer(steerPayload as never');

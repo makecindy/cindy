@@ -17,6 +17,7 @@ import { untrustedTransportDevicesStore } from '@/features/device-link/untrusted
 
 import {
   useContext,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -72,7 +73,7 @@ import { SidebarRailNavigation, SidebarTopNav } from '@/components/sidebar/Sideb
 import { SidebarFilterPopover, type SidebarPluginHarness } from './sidebar/SidebarFilterPopover';
 import { PluginSessionCatalog } from './sidebar/PluginSessionIcon';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
-import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
+import { useAgentIslandActivity, useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { MainListScopeHeader } from './sidebar/MainListScopeHeader';
 import { aggregateDeviceLamps } from './sidebar/deviceChips';
 import { DeviceLampsContext } from './sidebar/deviceLampsContext';
@@ -1611,15 +1612,54 @@ function ExpandedView({
 
   const taskCreatorIndex = useTaskCreatorIndex();
   const { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity } = filter;
-  const activityFilteredSessions = useMemo(() => {
+  const [nestedTaskKeys, setNestedTaskKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const updateNestedTaskKeys = useCallback((next: ReadonlySet<string>) => {
+    setNestedTaskKeys((prev) => {
+      if (prev.size === next.size) {
+        let same = true;
+        for (const key of next) {
+          if (!prev.has(key)) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return prev;
+      }
+      return next;
+    });
+  }, []);
+  const dedupeNestedTasks =
+    filter.status === 'active' && filter.creators === 'all' && nestedTaskKeys.size > 0;
+  const dedupeInboxNestedTasks = filter.inbox.creators === 'all' && nestedTaskKeys.size > 0;
+  const alreadyShownWithPartner = useCallback((session: Session) => (
+    session.status === 'active' && !session.pinnedAt &&
+    nestedTaskKeys.has(`${session.deviceLinkDeviceId ?? ''}:${session.id}`)
+  ), [nestedTaskKeys]);
+  const baseActivityFilteredSessions = useMemo(() => {
     const tasks = filterSidebarTasks(
       sidebarSessions,
       { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
       taskCreatorIndex,
     );
-    return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
-      : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
+    return filter.pluginSources === 'all' || filter.pluginSources === undefined
+      ? tasks
+      : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
   }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources]);
+  const activityFilteredSessions = useMemo(() => {
+    if (dedupeNestedTasks) {
+      let anyOmitted = false;
+      for (const session of baseActivityFilteredSessions) {
+        if (alreadyShownWithPartner(session)) {
+          anyOmitted = true;
+          break;
+        }
+      }
+      if (anyOmitted) {
+        return baseActivityFilteredSessions.filter((session) => !alreadyShownWithPartner(session));
+      }
+    }
+    return baseActivityFilteredSessions;
+  }, [baseActivityFilteredSessions, alreadyShownWithPartner, dedupeNestedTasks]);
   const deviceView = useSidebarDeviceView();
   const deviceLampSessions = useMemo(() => {
     if (deviceView !== 'devices') return EMPTY_DEVICE_LAMP_SESSIONS;
@@ -1635,7 +1675,7 @@ function ExpandedView({
     );
     return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
       : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [deviceView, selectedMachineId, activityFilteredSessions, sessions, remoteProjectSessions,
+  }, [deviceView, selectedMachineId, baseActivityFilteredSessions, sessions, remoteProjectSessions,
     filter.status, effectiveIncludeArchived, hiddenProjectKeys, localPlatform, hideAutomations,
     hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources]);
   const deviceLamps = useMemo(
@@ -1655,11 +1695,26 @@ function ExpandedView({
     return sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, localPlatform);
   }, [allSessionsForAttention, remoteProjectSessions, selectedMachineId, hiddenProjectKeys, localPlatform]);
   const inboxFilter = filter.inbox;
-  const inboxSourceSessions = useMemo(
+  const baseInboxSourceSessions = useMemo(
     () => filterSidebarTasks(statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex)
       .filter(session => matchesPluginSessionSource(session, filter.pluginSources)),
     [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources],
   );
+  const inboxSourceSessions = useMemo(() => {
+    if (dedupeInboxNestedTasks) {
+      let anyOmitted = false;
+      for (const session of baseInboxSourceSessions) {
+        if (alreadyShownWithPartner(session)) {
+          anyOmitted = true;
+          break;
+        }
+      }
+      if (anyOmitted) {
+        return baseInboxSourceSessions.filter((session) => !alreadyShownWithPartner(session));
+      }
+    }
+    return baseInboxSourceSessions;
+  }, [baseInboxSourceSessions, alreadyShownWithPartner, dedupeInboxNestedTasks]);
   const isInboxTeammateTask = isTeammateOwnInboxTask;
   const inboxGroups = useProjectGroups(inboxSourceSessions, projectAliases.aliases, true,
     undefined, localPlatform, undefined, projectAliasMembers);
@@ -2554,6 +2609,17 @@ function ExpandedView({
     window.addEventListener('focus', handler);
     return () => window.removeEventListener('focus', handler);
   }, [viewedSessionId, viewingOrdinarySession]);
+
+  const activeLocalIslandActivity = useAgentIslandActivity(viewedSessionId ?? '');
+  const activeLocalUnreadCompletion =
+    activeLocalIslandActivity?.phase === 'completed' && activeLocalIslandActivity.attention === true
+      ? activeLocalIslandActivity.completionToken ?? String(activeLocalIslandActivity.lastActivityAtMs ?? '')
+      : null;
+  useEffect(() => {
+    if (!viewedSessionId || !viewingOrdinarySession || activeLocalUnreadCompletion === null) return;
+    if (getSessionDeviceId(viewedSessionId) !== undefined || !document.hasFocus()) return;
+    clearSystemSessionAttention(viewedSessionId);
+  }, [viewedSessionId, viewingOrdinarySession, activeLocalUnreadCompletion]);
 
   const handleSessionClick = useStableCallback(
     async (id: string, modifiers?: SessionClickModifiers) => {
@@ -3660,7 +3726,7 @@ function ExpandedView({
             </div>
           ) : null}
           <div hidden={searchActive} className="flex flex-col gap-2">
-            <TeammatesSection />
+            <TeammatesSection onNestedTaskKeys={updateNestedTaskKeys} inboxNow={inboxNow} />
             <SharedTasksSection activeSessionId={activeSessionId} localSessions={sessions}
               runningSessionIds={displayRunningSessionIds} attachedSessionIds={attachedSessionIds} notifications={sidebarNotifications}
               onAction={handleActionClick} onRename={handleRename} onTogglePin={handleTogglePin}
