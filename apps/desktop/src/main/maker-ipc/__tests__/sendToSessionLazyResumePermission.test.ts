@@ -35,7 +35,6 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { canRecoverDirectSessionOrigin } from '../queuedInputOrigin.js';
-import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
 import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
