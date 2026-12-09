@@ -8277,6 +8277,19 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           expect(dispatch.notice).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
           expect(dispatch.notice).not.toContain('REMOTE_AGENT_OFFLINE');
         }
+        mocks.feishuIm.removeMessageReaction.mockClear();
+        mocks.readRemoteProviderRoute.mockRejectedValueOnce(offlineErr);
+        mocks.feishuIm.sendText.mockRejectedValueOnce(new Error('feishu transient send error'));
+        await expect(authOfflineRunner.runAgentTurn({
+          botContextId: 'bot-offline',
+          userId: 'ou_offline_user',
+          text: '通知发送失败仍清理 ack',
+          attachments: [],
+          userMessageId: 'msg-im-auth-offline-send-fail',
+          ackReactionIdPromise: Promise.resolve('rx-prewire-fail'),
+          beforeProviderStart: async () => undefined,
+        })).resolves.toBeUndefined();
+        expect(mocks.feishuIm.removeMessageReaction).toHaveBeenCalledWith('msg-im-auth-offline-send-fail', 'rx-prewire-fail');
       } finally {
         await authOfflineRunner.disposeAllSessions();
       }
@@ -8367,6 +8380,19 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           const sent = String(mocks.feishuIm.sendText.mock.calls.at(-1)?.[1] ?? '');
           expect(sent).toContain('运行 Agent 的电脑「Cindy’s Mac mini」当前离线');
           expect(sent).not.toContain('未连接或连接已失效');
+          mocks.feishuIm.removeMessageReaction.mockClear();
+          mocks.readRemoteProviderRoute.mockRejectedValueOnce(offlineErr);
+          mocks.feishuIm.sendText.mockRejectedValueOnce(new Error('feishu transient send error'));
+          await expect(newRouteRunner.runAgentTurn({
+            botContextId: 'bot-new-offline',
+            userId: 'ou_new_offline',
+            text: '新路由通知失败仍清理 ack',
+            attachments: [],
+            userMessageId: 'msg-new-offline-send-fail',
+            ackReactionIdPromise: Promise.resolve('rx-new-fail'),
+            beforeProviderStart: async () => {},
+          })).resolves.toBeUndefined();
+          expect(mocks.feishuIm.removeMessageReaction).toHaveBeenCalledWith('msg-new-offline-send-fail', 'rx-new-fail');
         } finally {
           await newRouteRunner.disposeAllSessions();
         }
@@ -8768,6 +8794,22 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
               expect.stringMatching(/^feishu-start:/),
               { source: 'session.remote-auth', reason: 'remote_agent_offline' },
             );
+            mocks.feishuIm.removeMessageReaction.mockClear();
+            mocks.feishuIm.sendText.mockRejectedValueOnce(new Error('feishu transient send error'));
+            const onTurnComplete = vi.fn();
+            preWireSyncRow = { ...preWireSyncRow, agentDeviceId: null, providerId: 'xd', model: 'claude-opus-4-6' };
+            await expect(preWireSyncRunner.runAgentTurn({
+              botContextId: 'bot-prewire-sync',
+              userId: 'ou_prewire_sync',
+              text: '同步后通知失败仍清理 ack 与回调',
+              attachments: [],
+              userMessageId: 'msg-prewire-sync-send-fail',
+              ackReactionIdPromise: Promise.resolve('rx-sync-fail'),
+              onTurnComplete,
+              beforeProviderStart: async () => {},
+            })).resolves.toBeUndefined();
+            expect(mocks.feishuIm.removeMessageReaction).toHaveBeenCalledWith('msg-prewire-sync-send-fail', 'rx-sync-fail');
+            expect(onTurnComplete).toHaveBeenCalledTimes(1);
           } finally {
             syncTopicRecordSpy.mockRestore();
           }

@@ -948,14 +948,7 @@ export function createTurnRunner(
           modelLabel: created.missingAuth.model,
           agentDeviceId: created.missingAuth.agentDeviceId,
         });
-        if (remoteRejection) {
-          if (args.queueMode === 'internal') {
-            const consumed = (await args.onEarlyReject?.(remoteRejection.reason, remoteRejection.notice)) ?? false;
-            if (!consumed) await sendTextClaimingOpener(userId, remoteRejection.notice, scopeKey);
-          }
-          await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
-          return { kind: 'rejected', reason: remoteRejection.reason, notice: remoteRejection.notice };
-        }
+        if (remoteRejection) return await rejectRemoteAuthPreDispatch(args, remoteRejection);
         if (args.queueMode === 'internal') {
           const text =
             ui.agent.authMissing?.({ ...created.missingAuth, attached: false }) ??
@@ -1282,20 +1275,12 @@ export function createTurnRunner(
         });
         if (!preWire.isCurrent()) return abortBeforeWiring();
         if (remoteRejection) {
-          const source = 'session.remote-auth';
-          log.error(`${channel} remote authorization failed before dispatch`, {
-            kind: 'session-dispatch', source, sessionId: hashLogSessionId(row.id), reason: remoteRejection.reason,
+          return await rejectRemoteAuthPreDispatch(args, remoteRejection, {
+            sessionId: row.id,
+            remoteError: auth.remoteError,
+            isCurrent: preWire.isCurrent,
+            abort: () => abortBeforeWiring(),
           });
-          if (!args.protectedContent) await recordDispatchError(row.id, source, remoteRejection.reason, auth.remoteError, args.recordTopicError);
-          if (!preWire.isCurrent()) return abortBeforeWiring();
-          if (args.queueMode === 'internal') {
-            const consumed = (await args.onEarlyReject?.(remoteRejection.reason, remoteRejection.notice)) ?? false;
-            if (!consumed) {
-              await sendTextClaimingOpener(userId, remoteRejection.notice, scopeKey);
-            }
-          }
-          await discardHandedOverAck(userMessageId, args.ackReactionIdPromise);
-          return { kind: 'rejected', reason: remoteRejection.reason, notice: remoteRejection.notice };
         }
         if (args.queueMode === 'internal') {
           const authStatus = { ...auth, agentKind: authRow.agentKind as AgentKind, model: authRow.model };
@@ -1438,14 +1423,13 @@ export function createTurnRunner(
               agentDeviceId: refreshed.agentDeviceId,
             });
             if (remoteRejection) {
-              const source = 'session.remote-auth';
-              if (!args.protectedContent) await recordDispatchError(row.id, source, remoteRejection.reason, auth.remoteError, args.recordTopicError);
-              if (args.queueMode === 'internal') {
-                const consumed = (await args.onEarlyReject?.(remoteRejection.reason, remoteRejection.notice)) ?? false;
-                if (!consumed) await sendTextClaimingOpener(userId, remoteRejection.notice, scopeKey);
-              }
-              await completeTurnCallbackAfterAck(turn);
-              return { kind: 'rejected', reason: remoteRejection.reason, notice: remoteRejection.notice };
+              return await rejectRemoteAuthPreDispatch(args, remoteRejection, {
+                sessionId: row.id,
+                remoteError: auth.remoteError,
+                turn,
+                isCurrent: preWire.isCurrent,
+                abort: () => abortBeforeWiring(turn),
+              });
             }
             const authStatus = { ...auth, agentKind: refreshed.agentKind as AgentKind, model: refreshed.model };
             if (args.queueMode === 'internal') {
@@ -2055,6 +2039,20 @@ export function createTurnRunner(
                 modelLabel: landed.model,
                 agentDeviceId: landed.agentDeviceId,
               });
+              if (
+                sessionStates.get(rowId) !== state ||
+                item.turn.stopRequested ||
+                state.disposalIntent
+              ) {
+                await handleSendPreDispatchFailure(state, userId, {
+                  turn: item.turn,
+                  source: `${channel}-runner`,
+                  reason: 'aborted',
+                  context: buildSendContext(rowId),
+                  onEarlyReject: async () => true,
+                });
+                return { kind: 'rejected', reason: 'aborted' };
+              }
               if (remoteRejection) {
                 await handleSendPreDispatchFailure(state, userId, {
                   turn: item.turn,
@@ -2062,7 +2060,7 @@ export function createTurnRunner(
                   reason: remoteRejection.reason,
                   context: buildSendContext(rowId),
                   rawError: auth.remoteError,
-                  recordFailure: !item.protectedContent && !item.turn.stopRequested && !state.disposalIntent,
+                  recordFailure: !item.protectedContent,
                   directMessage: remoteRejection.notice,
                   onEarlyReject: item.onEarlyReject,
                 });
@@ -4214,6 +4212,71 @@ export function createTurnRunner(
       reason: remoteAgentFailureLogReason(remoteError) ?? 'remote_unavailable',
       notice,
     };
+  }
+
+  async function deliverEarlyRejectionNotice(
+    args: Pick<Parameters<typeof dispatchAgentTurnInternal>[0], 'queueMode' | 'userId' | 'onEarlyReject'>,
+    reason: string,
+    notice: string,
+    scopeKey: string | undefined,
+  ): Promise<void> {
+    if (args.queueMode !== 'internal') return;
+    try {
+      const consumed = (await args.onEarlyReject?.(reason, notice)) ?? false;
+      if (!consumed) await sendTextClaimingOpener(args.userId, notice, scopeKey);
+    } catch (err) {
+      log.warn(`${channel} early rejection notice failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`, {
+        reason,
+      });
+    }
+  }
+
+  async function rejectRemoteAuthPreDispatch(
+    args: Pick<
+      Parameters<typeof dispatchAgentTurnInternal>[0],
+      'queueMode' | 'userId' | 'userMessageId' | 'scopeKey' | 'ackReactionIdPromise' | 'protectedContent' | 'onEarlyReject' | 'recordTopicError'
+    >,
+    remoteRejection: { reason: string; notice: string },
+    opts: {
+      sessionId?: string | null;
+      remoteError?: unknown;
+      turn?: TurnState;
+      isCurrent?: () => boolean;
+      abort?: () => Promise<ImTurnDispatch>;
+    } = {},
+  ): Promise<ImTurnDispatch> {
+    const cleanup = async () => {
+      if (opts.turn) await completeTurnCallbackAfterAck(opts.turn);
+      else await waitForAckCleanupBounded(discardHandedOverAck(args.userMessageId, args.ackReactionIdPromise));
+    };
+    if (opts.isCurrent && !opts.isCurrent()) {
+      if (opts.abort) return await opts.abort();
+      await cleanup();
+      return { kind: 'rejected', reason: 'aborted' };
+    }
+    const source = 'session.remote-auth';
+    if (opts.sessionId) {
+      log.error(`${channel} remote authorization failed before dispatch`, {
+        kind: 'session-dispatch',
+        source,
+        sessionId: hashLogSessionId(opts.sessionId),
+        reason: remoteRejection.reason,
+      });
+      if (!args.protectedContent) {
+        await recordDispatchError(opts.sessionId, source, remoteRejection.reason, opts.remoteError, args.recordTopicError);
+      }
+      if (opts.isCurrent && !opts.isCurrent()) {
+        if (opts.abort) return await opts.abort();
+        await cleanup();
+        return { kind: 'rejected', reason: 'aborted' };
+      }
+    }
+    try {
+      await deliverEarlyRejectionNotice(args, remoteRejection.reason, remoteRejection.notice, args.scopeKey);
+    } finally {
+      await cleanup();
+    }
+    return { kind: 'rejected', reason: remoteRejection.reason, notice: remoteRejection.notice };
   }
 
   async function handleSendPreDispatchFailure(
