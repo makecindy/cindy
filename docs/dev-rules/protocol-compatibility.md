@@ -155,3 +155,8 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 - 执行端在同账号建链回执追加 `view-package-v1`。查看端仅在收到此能力且自身可以挂载代码包时，才在既有 `maker:mcp-apps:v1` 的 `open` 或 `open-session` 请求追加 `viewPackage: 1`。旧端、缺能力和未开启时沿用原请求与 `MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY` 提示；单文件和自定义 MCP 沿用原文档格式。
 - 代码包文档的入口由 `viewPackage` 描述（`format: 'tar+gzip'`、`ticket`、`entry`、`size`、`sha256`、`installSha256`）。`html` 为空，入口字节在包中。每次 `package-read` 携带 `viewId`、`ticket` 和按 64 KiB 对齐的 `offset`，返回 `offset` 和 Base64 数据 `data`；末块可短于 64 KiB。压缩后最多 4 MiB，包中文件最多 512 个、单个 4 MiB、总计 8 MiB。`package-ready` 使用同一 View 和票据复核挂载许可并释放宿主的临时包，缓存命中也复核。关闭沿用 `teardown` / `cancel-open`。
 - 票据仅绑定已授权的设备、任务和文档代次，60 秒失效。每次取块校验当前来源及批准版本，延迟发送继续复核，块结果不进完成缓存。只有验证整个包和接到挂载许可才可提供文件。远端的后台线程、WASM 执行和本机文件访问能力维持原边界。同账号中转保留既有通道及帧格式。由 remote daemon 代理的连接沿用原提示。
+
+## Android 16 实时更新（Live Updates）与进行中任务摘要
+
+- `HostTaskActivity`（`PUT /api/device-link/task-activity` 与前台 `agent-island:task-activity` 快照）追加可选字段 `ongoingSelected?: { sessionId: string; title: string; status: 'attention' | 'running' } | null`。仅在存在未读终态同时仍有运行中任务（`waitingCount === 0 && unreadCount > 0 && runningCount > 0`）时由 Desktop 与 Node Host 附带，用于 Android 16 仅展示进行中任务的 Live Updates 指向真实运行中的任务。旧宿主不发该字段时，服务端与手机端在 `runningCount > 0` 下自然回退为通用运行中摘要；旧服务端忽略该未知字段。
+- `PUT /api/device-link/live-activity` 追加可选字段 `platform?: 'ios' | 'android'`（缺省视为 `'ios'`，旧 iOS 端不变）。Android 16+ 端传 `platform: 'android'`、`fcmToken`（nullable）、`directStream`（布尔）与 `active`（布尔）；服务端经 FCM data-only（`category: 'live-activity'`）与 `/api/device-link/push-stream?liveActivity=1` 的独立 `event: live-activity` 仅推送进行中状态（`attention` / `running`）及 `event: 'end'` 收起信号。未带 `liveActivity=1` 的旧 Android 客户端不接收该 SSE 事件，不改变原有 `notification` 流与游标语义。
