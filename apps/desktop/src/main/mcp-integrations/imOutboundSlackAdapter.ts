@@ -833,17 +833,21 @@ export function createSlackImOutboundHelper(deps: {
       const catalog = await discoverTools(checked.bridge, target.scopeId);
       assertCurrent();
       if (!(catalog instanceof Map)) return { ok: false, ...catalog };
-      const tool = params.threadId
-        ? findTool(catalog, ['slack_read_thread', 'slack_read_channel'])
-        : findTool(catalog, ['slack_read_channel']);
+      const tool = catalog.get(params.threadId ? 'slack_read_thread' : 'slack_read_channel');
       if (!tool) {
-        return { ok: false, errorCode: 'UNSUPPORTED', error: 'Slack workspace authorization does not expose channel/thread reading.' };
+        return {
+          ok: false,
+          errorCode: 'UNSUPPORTED',
+          error: params.threadId
+            ? 'Slack workspace authorization does not expose thread reading.'
+            : 'Slack workspace authorization does not expose channel reading.',
+        };
       }
       const props = propNamesOf(tool);
       const args: Record<string, unknown> = {
         [pickProp(props, ['channel_id', 'channel'])]: target.chatId,
       };
-      if (params.threadId && tool.name.includes('thread')) {
+      if (params.threadId) {
         args[pickProp(props, ['message_ts', 'thread_ts', 'ts'])] = params.threadId;
       }
       if (props.has('limit')) args.limit = params.limit;

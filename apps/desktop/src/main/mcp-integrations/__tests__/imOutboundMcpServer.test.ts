@@ -678,6 +678,11 @@ describe('Slack adapter for cindy_im', () => {
     expect(history).toMatchObject({ ok: true, source: 'live_api' });
     expect(history.ok && history.messages[0]?.text).toBe('deploy ok');
 
+    callTool.mockClear();
+    const threadHistory = await helper.readMessages(target, { threadId: '1700000001.000100', limit: 10 }, noop);
+    expect(threadHistory).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED' });
+    expect(callTool.mock.calls.some(([operation]) => operation === 'callTool')).toBe(false);
+
     const reacted = await helper.setReaction(target, { messageId: '1700000001.000100', emoji: ':thumbsup:' }, noop);
     expect(reacted).toMatchObject({ ok: true, emoji: 'thumbsup', removed: false });
 
