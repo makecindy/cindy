@@ -4,6 +4,8 @@ import { useEffect, useRef } from 'react';
 import {
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
+  RECENT_WORKDIRS_CHANGED_CHANNEL,
+  isScopedPeer,
   isSharedTaskPeer,
   readProviderMetadataContinuity,
 } from '@cindy/device-link';
@@ -15,6 +17,8 @@ import { isCindyApp } from '@cindy/maker-shared/device-list';
 import { historyTurnEnded } from '@cindy/maker-shared/message-window';
 import { PROJECT_ALIASES_CHANGED_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { useAuth } from '@/contexts/AuthContext';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { readDeviceLinkRecentWorkdirs } from './remoteRecentWorkdirs';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { createLogger } from '@/lib/logger';
 import { makerChatStore } from '@/lib/makerChatStore';
@@ -503,6 +507,39 @@ export function useDeviceLinkRemoteProjects(
       const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
       return remoteProjectAliases.refresh(deviceId, () => canBootstrap(deviceId, lifecycleEpoch), invalidate);
     };
+    const recentWorkdirReads = new Map<string, {
+      epoch: number; owner: ReturnType<typeof getDataOwnerGeneration>; rerun: boolean; promise: Promise<void>;
+    }>();
+    const refreshRecentWorkdirs = (deviceId: string, invalidate = false): Promise<void> => {
+      const epoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
+      const owner = getDataOwnerGeneration();
+      const canRead = () => !!owner.dataOwnerId && isDataOwnerGenerationCurrent(owner)
+        && !isScopedPeer(deviceId) && canBootstrap(deviceId, epoch) && isDeviceConnected(deviceId);
+      if (!canRead()) return Promise.resolve();
+      const pending = recentWorkdirReads.get(deviceId);
+      if (pending?.epoch === epoch && pending.owner === owner) {
+        pending.rerun ||= invalidate;
+        return pending.promise;
+      }
+      const read = { epoch, owner, rerun: false, promise: Promise.resolve() };
+      recentWorkdirReads.set(deviceId, read);
+      read.promise = (async () => {
+        try {
+          do {
+            read.rerun = false;
+            try {
+              const rows = await readDeviceLinkRecentWorkdirs(deviceId);
+              if (canRead() && !read.rerun) remoteProjectsStore.setRecentWorkdirs(deviceId, rows);
+            } catch (error) {
+              if (canRead() && isAccessRevoked(error)) handleRevoked(deviceId);
+            }
+          } while (read.rerun && canRead());
+        } finally {
+          if (recentWorkdirReads.get(deviceId) === read) recentWorkdirReads.delete(deviceId);
+        }
+      })();
+      return read.promise;
+    };
     const runSubscribeAndBootstrap = async (
       deviceId: string,
       name: string,
@@ -540,11 +577,28 @@ export function useDeviceLinkRemoteProjects(
         else sessionsSubscribeRetry.add(deviceId);
         if (!disposed) log.debug(`subscribe(sessions) failed for ${deviceId.slice(0, 8)}`, err);
       }
-      if (mode === 'resubscribe') return;
+      if (mode === 'resubscribe') {
+        if (!sessionsSubscribeRetry.has(deviceId)) void refreshRecentWorkdirs(deviceId, true);
+        return;
+      }
       if (!canContinue()) return;
-      void refreshAliases(deviceId);
-      const result = await refreshRemoteDeviceSessions(deviceId, name, { scope: 'both' });
+      await refreshAliases(deviceId);
       if (!canContinue()) return;
+      const finishInitialCatalog = isScopedPeer(deviceId)
+        ? () => {}
+        : remoteProjectsStore.beginInitialRecentWorkdirsLoad(deviceId);
+      let result: Awaited<ReturnType<typeof refreshRemoteDeviceSessions>>;
+      let catalogScheduled = false;
+      try {
+        result = await refreshRemoteDeviceSessions(deviceId, name, { scope: 'both' });
+        if (!canContinue()) return;
+        if (result === 'ok') {
+          catalogScheduled = true;
+          void refreshRecentWorkdirs(deviceId, true).finally(finishInitialCatalog);
+        }
+      } finally {
+        if (!catalogScheduled) finishInitialCatalog();
+      }
       if (result === 'revoked') return void handleRevoked(deviceId);
       if (result !== 'ok') log.debug(`sessions bootstrap ended peer=${deviceId.slice(0, 8)} result=${result}`);
       if (result === 'gave-up') {
@@ -887,6 +941,7 @@ export function useDeviceLinkRemoteProjects(
           if (disposed || !eligible.has(deviceId)) return 'superseded';
         }
         void refreshAliases(deviceId);
+        void refreshRecentWorkdirs(deviceId);
         const seqBefore = remoteScheduleIndexReadSeq();
         const missed = scheduleEventsMissed.get(deviceId) ?? 0;
         const indexAge = Date.now() - (remoteScheduleIndexLastRead(deviceId)?.startedAt ?? 0);
@@ -899,6 +954,10 @@ export function useDeviceLinkRemoteProjects(
         if (missed > 0 && (remoteScheduleIndexLastRead(deviceId)?.seq ?? 0) > seqBefore
           && scheduleEventsMissed.get(deviceId) === missed) {
           scheduleEventsMissed.delete(deviceId);
+        }
+        if (result === 'ok' && !disposed) {
+          flushPendingRemoteReceiptsForDevice(deviceId);
+          void flushPendingRemoteScheduleRunReads(deviceId);
         }
         if (result === 'revoked' && !disposed) handleRevoked(deviceId);
         return result;
@@ -1040,6 +1099,10 @@ export function useDeviceLinkRemoteProjects(
         return;
       }
       if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
+      if (push.channel === RECENT_WORKDIRS_CHANGED_CHANNEL) {
+        if (push.ownerStamp) void refreshRecentWorkdirs(push.deviceId, true);
+        return;
+      }
       if (windowRole === 'main' && push.channel === 'local-db:sessions:patched') {
         const payload = push.payload as { sessionId?: string; patch?: { lastTurnEndedAt?: unknown } } | null;
         if (typeof payload?.sessionId === 'string' && payload.patch && historyTurnEnded({}, payload.patch)) {
@@ -1226,7 +1289,11 @@ export function useDeviceLinkRemoteProjects(
     });
 
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(({ deviceId }) => {
-      recoverDevice(deviceId, 'link-reopened');
+      if (isDeviceConnected(deviceId)) {
+        void refreshRecentWorkdirs(deviceId, true);
+      } else {
+        recoverDevice(deviceId, 'link-reopened');
+      }
     });
 
     const offControlTarget = window.electronAPI.deviceLink.onControlTargetChanged((p) => {

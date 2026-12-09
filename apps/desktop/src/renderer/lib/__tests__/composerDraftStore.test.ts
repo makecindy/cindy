@@ -23,6 +23,7 @@ import {
   hasComposerVoiceDictation,
   isDraftDiscardTokenCurrent,
   markComposerVoiceDictation,
+  moveDraftToSession,
   plainTextToTiptapDoc,
   quickStartTextToTiptapDoc,
   removeRemoteOptimisticDraftFragment,
@@ -41,6 +42,7 @@ import {
 } from '@/lib/composerDraftStore';
 import { removePersistedComposerDraft } from '@/lib/composerDraftPersistence';
 import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
+import { remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 
 const emptyDoc: JSONContent = { type: 'doc', content: [{ type: 'paragraph' }] };
 
@@ -273,6 +275,26 @@ describe('owner isolation', () => {
     } finally {
       setComposerDraftOwner('owner-a');
       clearDraft(key);
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('keeps the New Maker permission override on the local draft after its text moves to another device', () => {
+    const key = '__new_maker_draft__';
+    const remoteKey = '__new_maker_draft__:remote:mac-a';
+    setComposerDraftOwner('owner-a');
+    try {
+      saveDraft(key, draft({ text: textDoc, pendingGhostId: 'plugin-1' }), { silent: true });
+      setDraftPermissionOverride(key, 'auto');
+
+      expect(moveDraftToSession(key, remoteKey, textDoc)).toBe(true);
+
+      expect(getDraft(remoteKey)).toMatchObject({ text: textDoc, pendingGhostId: 'plugin-1' });
+      expect(getDraft(key)?.text ?? null).toBeNull();
+      expect(getDraft(key)?.permissionModeOverride).toBe('auto');
+    } finally {
+      clearDraft(key);
+      clearDraft(remoteKey);
       setComposerDraftOwner(null);
     }
   });
@@ -1450,6 +1472,75 @@ describe('restart persistence (text only)', () => {
         expect.objectContaining({ op: 'clear', sessionKey: 'handoff-session', reason: 'sent' }),
         expect.objectContaining({ op: 'clear', sessionKey: 'discard-session', reason: 'manual' }),
       ]);
+    } finally {
+      vi.unstubAllGlobals();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('keeps attachment array identity and suppresses notifications when host-sync echoes unchanged remote draft', async () => {
+    const remoteListeners = new Set<(push: { deviceId: string; channel: string; payload: unknown }) => void>();
+    const list = vi.fn(async () => ({ drafts: [], revision: 0, clearedBySessionKey: {} }));
+    const mutate = vi.fn(async () => ({ applied: true, draft: null, revision: 1 }));
+    vi.stubGlobal('window', {
+      electronAPI: {
+        composerDraft: { mutate, list, onChanged: () => () => {} },
+        deviceLink: {
+          invoke: vi.fn(async () => ({ draft: null, revision: 0 })),
+          onRemotePush: (cb: (push: { deviceId: string; channel: string; payload: unknown }) => void) => {
+            remoteListeners.add(cb);
+            return () => { remoteListeners.delete(cb); };
+          },
+        },
+      },
+    });
+    const deviceId = 'mac-studio';
+    const remoteKey = remoteNewMakerDraftKey(deviceId);
+    const mediaUrl = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    try {
+      const fresh = await restart();
+      fresh.setComposerDraftOwner('echo-owner');
+      await Promise.resolve();
+      const record = {
+        sessionKey: '__new__',
+        text: 'hello',
+        attachments: [
+          {
+            id: 'att-img-1',
+            name: 'shot.png',
+            mimeType: 'image/png',
+            size: 128,
+            ext: '.png',
+            category: 'image',
+            mediaUrl,
+            addedAt: 2000,
+          },
+        ],
+        revision: 2,
+        updatedAt: 2000,
+      };
+      for (const cb of remoteListeners) {
+        cb({
+          deviceId,
+          channel: 'maker:composer-draft:changed',
+          payload: { ...record, op: 'setText', draft: record },
+        });
+      }
+      const initialAttachments = fresh.getDraft(remoteKey)?.attachments;
+      expect(initialAttachments).toHaveLength(1);
+
+      const listener = vi.fn();
+      const unsubscribe = fresh.subscribeDraft(remoteKey, listener);
+      for (const cb of remoteListeners) {
+        cb({
+          deviceId,
+          channel: 'maker:composer-draft:changed',
+          payload: { ...record, op: 'setText', draft: record },
+        });
+      }
+      expect(listener).not.toHaveBeenCalled();
+      expect(fresh.getDraft(remoteKey)?.attachments).toBe(initialAttachments);
+      unsubscribe();
     } finally {
       vi.unstubAllGlobals();
       setComposerDraftOwner(null);

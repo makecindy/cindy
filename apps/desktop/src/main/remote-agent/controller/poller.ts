@@ -10,7 +10,7 @@ import {
 } from '@cindy/device-link';
 import { runTaskActionRequest } from '../../maker-ipc/taskActionAuthorization.js';
 
-export type RemoteAgentInvoke = (args: unknown[], options?: { beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }) => Promise<unknown>;
+export type RemoteAgentInvoke = (args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }) => Promise<unknown>;
 
 export const REMOTE_AGENT_READ_GIVE_UP_MS = 2 * 60_000;
 export const REMOTE_AGENT_CONGESTED_GIVE_UP_MS = 5 * 60_000;

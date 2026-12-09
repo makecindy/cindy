@@ -56,7 +56,7 @@ it.each([false, true])(
     await act(async () => root.unmount());
   },
 );
-it('shows an ordinary task receipt as plain text that opens nothing', async () => {
+it('shows an ordinary task receipt as plain text when no memory entry handler is provided', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const host = document.createElement('div');
   const root = createRoot(host);
@@ -67,5 +67,57 @@ it('shows an ordinary task receipt as plain text that opens nothing', async () =
   await act(async () => root.render(<CompanionLearningFooter receipts={receipts} />));
   expect(host.querySelectorAll('button')).toHaveLength(0);
   expect(host.textContent).toBe('message.learning.memory: Conclusion first');
+  await act(async () => root.unmount());
+});
+it('keeps unscoped cross-project saves out of the memory entry sheet', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const openMemory = vi.fn();
+  const receipts = [{ kind: 'memory', key: 'other_project.md', title: 'Other project note', action: 'created' }];
+  await act(async () => root.render(<CompanionLearningFooter receipts={receipts} onOpenMemoryEntry={openMemory} />));
+  expect(host.querySelectorAll('button')).toHaveLength(0);
+  expect(host.textContent).toContain('Other project note');
+  await act(async () => root.unmount());
+});
+it('opens saved memory entries via onOpenMemoryEntry for ordinary tasks and companion user-scope memories', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const openMemory = vi.fn();
+  const openSettings = vi.fn();
+  const receipts = [
+    { kind: 'memory', key: 'user_lang.md', title: 'Chinese replies', action: 'created', scope: 'user' },
+    { kind: 'memory', key: 'project_cmd.md', title: 'Use pnpm', action: 'updated', scope: 'project' },
+  ];
+  await act(async () =>
+    root.render(<CompanionLearningFooter receipts={receipts} onOpenMemoryEntry={openMemory} />),
+  );
+  const taskButtons = host.querySelectorAll('button');
+  expect(taskButtons).toHaveLength(2);
+  await act(async () => (taskButtons[0] as HTMLButtonElement).click());
+  expect(openMemory).toHaveBeenLastCalledWith({ key: 'user_lang.md', title: 'Chinese replies', scope: 'user' });
+  await act(async () => (taskButtons[1] as HTMLButtonElement).click());
+  expect(openMemory).toHaveBeenLastCalledWith({ key: 'project_cmd.md', title: 'Use pnpm', scope: 'project' });
+
+  openMemory.mockReset();
+  await act(async () =>
+    root.render(
+      <CompanionLearningFooter
+        receipts={[
+          { kind: 'memory', key: 'bot_pref.md', title: 'Buddy note', action: 'created', scope: 'project' },
+          { kind: 'memory', key: 'user_lang.md', title: 'Chinese replies', action: 'updated', scope: 'user' },
+        ]}
+        onOpenSettings={openSettings}
+        onOpenMemoryEntry={openMemory}
+      />,
+    ),
+  );
+  const companionButtons = host.querySelectorAll('button');
+  expect(companionButtons).toHaveLength(2);
+  await act(async () => (companionButtons[0] as HTMLButtonElement).click());
+  expect(openSettings).toHaveBeenLastCalledWith('memory');
+  await act(async () => (companionButtons[1] as HTMLButtonElement).click());
+  expect(openMemory).toHaveBeenLastCalledWith({ key: 'user_lang.md', title: 'Chinese replies', scope: 'user' });
   await act(async () => root.unmount());
 });

@@ -539,6 +539,63 @@ describe('readProviderAccountUsage', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    { firstHasKey: true, status: 200, kind: 'deepseek-balance', agent: 'claude-code', endpoint: 'https://api.deepseek.com/user/balance' },
+    { firstHasKey: true, status: 401, kind: 'deepseek-balance', agent: 'claude-code', endpoint: 'https://api.deepseek.com/user/balance' },
+    { firstHasKey: false, status: 200, kind: 'opencode-go-quota', agent: 'pi', endpoint: 'https://opencode.ai/zen/go/v1/usage' },
+    { firstHasKey: false, status: 401, kind: 'opencode-go-quota', agent: 'pi', endpoint: 'https://opencode.ai/zen/go/v1/usage' },
+  ])('identifies the actual mixed-provider read and refresh ($agent, HTTP $status)', async ({ firstHasKey, status, kind, agent, endpoint }) => {
+    setAccountUsageProviderReader(id => mkProvider({ id, routing: {
+      'claude-code': { upstream: 'https://api.deepseek.com/anthropic', authStrategy: 'api-key-header' },
+      pi: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' },
+    } }));
+    setAccountUsageKeyReader((_id, agent) => agent === 'pi' || (agent === 'claude-code' && firstHasKey) ? `fixture-${agent}` : null);
+    const requests: Array<{ endpoint: string; agentMatches: boolean }> = [];
+    setAccountUsageFetch(async (input, init) => {
+      requests.push({ endpoint: String(input), agentMatches: new Headers(init?.headers).get('Authorization') === `Bearer fixture-${agent}` });
+      return jsonRes(status === 200 ? (firstHasKey ? DEEPSEEK_BALANCE : OPENCODE_GO_USAGE) : {}, status);
+    });
+    const first = await readProviderAccountUsage({ providerId: 'mixed' });
+    nowMs += 16_000;
+    const refresh = await readProviderAccountUsage({ providerId: 'mixed', forceRefresh: true });
+    expect(requests).toEqual(Array.from({ length: 2 }, () => ({ endpoint, agentMatches: true })));
+    for (const result of [first, refresh]) {
+      expect(result).toMatchObject(status === 200
+        ? { status: 'ready', agent, snapshot: { kind } }
+        : { status: 'unavailable', usageKind: kind, error: 'auth' });
+    }
+  });
+
+  it('delivers reverse-order provider refresh replies to their original accounts', async () => {
+    setAccountUsageProviderReader(id => mkProvider({ id, routing: id === 'a' ? {
+      'claude-code': { upstream: 'https://api.deepseek.com/anthropic', authStrategy: 'api-key-header' },
+      pi: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' },
+    } : { pi: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' } } }));
+    setAccountUsageKeyReader((id, agent) => `fixture-${id}-${agent}`);
+    const requests: Array<{ endpoint: string; role: string }> = [];
+    let resolveDeepSeek!: (response: Response) => void;
+    setAccountUsageFetch(async (input, init) => {
+      const endpoint = String(input);
+      const auth = new Headers(init?.headers).get('Authorization');
+      requests.push({ endpoint, role: auth === 'Bearer fixture-a-claude-code' ? 'A' : auth === 'Bearer fixture-b-pi' ? 'B' : 'unexpected' });
+      if (endpoint === 'https://api.deepseek.com/user/balance') return new Promise(resolve => { resolveDeepSeek = resolve; });
+      return jsonRes(OPENCODE_GO_USAGE);
+    });
+    const a = readProviderAccountUsage({ providerId: 'a', forceRefresh: true });
+    const b = await readProviderAccountUsage({ providerId: 'b', forceRefresh: true });
+    resolveDeepSeek(jsonRes(DEEPSEEK_BALANCE));
+    const aResult = await a;
+    expect(requests).toEqual([
+      { endpoint: 'https://api.deepseek.com/user/balance', role: 'A' },
+      { endpoint: 'https://opencode.ai/zen/go/v1/usage', role: 'B' },
+    ]);
+    expect(b).toMatchObject({ status: 'ready', agent: 'pi', snapshot: { kind: 'opencode-go-quota', windows: [{ id: 'rolling', usedPercent: 25 }, { id: 'weekly', usedPercent: 40 }, { id: 'monthly', usedPercent: 100 }] } });
+    expect(aResult).toMatchObject({ status: 'ready', agent: 'claude-code', snapshot: { kind: 'deepseek-balance', balances: [{ totalBalance: '194.06' }] } });
+    expect(await readProviderAccountUsage({ providerId: 'a' })).toEqual(aResult);
+    expect(await readProviderAccountUsage({ providerId: 'b' })).toEqual(b);
+    expect(requests).toHaveLength(2);
+  });
+
   it('reads Step Plan against only the official plan route, shares aliases, and clears rejected credentials', async () => {
     const route = (upstream: string) => ({ upstream, authStrategy: 'api-key-header' as const });
     setAccountUsageProviderReader((id) => mkProvider({ id, routing: {
@@ -775,6 +832,7 @@ describe('readProviderAccountUsage', () => {
     upstream = 'https://api.z.ai/api/anthropic';
     await expect(readProviderAccountUsage({ providerId: 'deepseek' })).resolves.toEqual({
       status: 'unavailable', error: 'auth',
+      usageKind: 'zhipu-coding-plan-quota',
       dashboardUrl: 'https://z.ai/manage-apikey/coding-plan/personal/my-plan',
     });
     expect(fetchMock).toHaveBeenLastCalledWith(
@@ -892,6 +950,38 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageKeyReader(() => 'sk-other-account');
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([200, 503])('drops an in-flight DeepSeek HTTP %s result from a replaced key', async (status) => {
+    let key = 'fake-deepseek-key-a';
+    setAccountUsageKeyReader(() => key);
+    const request = { providerId: 'deepseek' };
+    const newBalance = { ...DEEPSEEK_BALANCE, balance_infos: [{
+      ...DEEPSEEK_BALANCE.balance_infos[0], total_balance: '80.00', topped_up_balance: '80.00',
+    }] };
+    let finishOld!: (response: Response) => void;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonRes(DEEPSEEK_BALANCE))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishOld = resolve; }))
+      .mockResolvedValueOnce(jsonRes(newBalance));
+    setAccountUsageFetch(fetchMock as typeof fetch);
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({
+      status: 'ready', snapshot: { balances: [{ totalBalance: '194.06' }] },
+    });
+    nowMs += 31 * 60_000;
+    const old = readProviderAccountUsage({ ...request, forceRefresh: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    key = 'fake-deepseek-key-b';
+    const fresh = await readProviderAccountUsage(request);
+    expect(fresh).toMatchObject({ status: 'ready', snapshot: { balances: [{ totalBalance: '80.00' }] } });
+    finishOld(jsonRes(DEEPSEEK_BALANCE, status));
+
+    await expect(old).resolves.toEqual({ status: 'unavailable', error: 'updating' });
+    await expect(readProviderAccountUsage(request)).resolves.toEqual(fresh);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.map(([, options]) => options.headers.Authorization)).toEqual([
+      'Bearer fake-deepseek-key-a', 'Bearer fake-deepseek-key-a', 'Bearer fake-deepseek-key-b',
+    ]);
   });
 
   it('serves stale snapshot without network while inside the Retry-After window', async () => {

@@ -1531,6 +1531,7 @@
     "openPermissionInNewWindow": "Abrir en otra ventana"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "La preferencia anterior de desactivación no está vinculada a ninguna cuenta. Desconéctate del servicio en segundo plano de Cindy y restaura el valor predeterminado con la misma cuenta en la aplicación de escritorio que tenga acceso exclusivo a este perfil.",
     "TERMINAL_JOB_LIMIT": "Se ha alcanzado el límite de terminales en ejecución. Cierra uno y vuelve a intentarlo.",
     "taskActionSourceControlOff": "El control remoto está desactivado en el ordenador que inició esta acción. Abre la tarea de destino y realiza la acción allí.",
     "DEVICE_LINK_STANDBY": "Otra instancia de Cindy en esta computadora está usando la conexión remota. Ciérrala y esta instancia tomará el control automáticamente.",
@@ -6112,7 +6113,11 @@
         "userScope": "Sobre ti",
         "userScopeNote": "Se aplica en todos los proyectos",
         "deleteConfirm": "Cindy ya no usará “{{title}}” como referencia.",
-        "changed": "Cindy acaba de actualizar esta memoria"
+        "changed": "Cindy acaba de actualizar esta memoria",
+        "openInSettings": "Ver en Recuerdos guardados",
+        "missing": "Este recuerdo se eliminó o ya no existe.",
+        "remoteUnsupported": "Cindy en este equipo aún no admite ver recuerdos guardados de forma remota. Actualízalo para verlos y editarlos aquí.",
+        "remoteScopeNote": "Guardado en otro equipo"
       },
       "maker": {
         "label": "Cindy",
@@ -6720,6 +6725,7 @@
         "description": "Un navegador para los Agents, separado de tu Chrome habitual",
         "toggleAria": "Alternar automatización del navegador",
         "toggleHint": "El ajuste del navegador de este proyecto se aplica al iniciar o reiniciar sus sesiones de Agent.",
+        "userDefaultScopeHint": "Aquí cambias el valor predeterminado de este equipo. Para cambiar la configuración de un proyecto remoto, abre Ajustes en el equipo donde se ejecuta el proyecto.",
         "userDefaultToggleHint": "Al cambiar el valor predeterminado del navegador, Codex local se actualiza automáticamente cuando queda inactivo. Se conservan tus sesiones y el historial del chat. Codex vuelve a cargar los ajustes de todas las herramientas integradas y da prioridad a los del proyecto. Pi y los demás Agents aplican el valor predeterminado del navegador al iniciar o reiniciar sus sesiones.",
         "noProjectHint": "Abre Configuración desde una sesión de proyecto para activar o desactivar la automatización del navegador en ese proyecto.",
         "detected": "Detectado {{browser}}",
@@ -14859,6 +14865,8 @@
         "hide": "Quitar de mi lista",
         "hiddenGroups": "Chats de grupo ocultos",
         "hiddenGroupsEmpty": "No hay chats de grupo ocultos",
+        "checkingRestore": "Es posible que el chat de grupo ya se haya restaurado. Comprobando la lista actual…",
+        "restoreUnverified": "No se pudo comprobar si el chat de grupo se restauró. Vuelve a intentarlo para actualizar la lista.",
         "unhide": "Mostrar",
         "hideNote": "Elimina este chat de tu lista en todos tus dispositivos. Esto no cambia la membresía, no elimina el historial, no detiene el trabajo en curso ni afecta a otros miembros.",
         "leave": "Dejar grupo",
@@ -15701,6 +15709,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Los hilos de los chats privados con amigos no están disponibles en el modo cliente.",
       "newReply": "Nueva respuesta",
       "you": "Tú",
       "rootNotLoaded": "El mensaje original no está en el historial cargado",
@@ -18847,6 +18856,7 @@
       "failures": {
         "gone": "La rama de restauración ya no existe, por lo que no se puede restaurar desde la aplicación",
         "noWorktree": "Esta sesión no tiene un worktree que se pueda restaurar",
+        "referencesUnverified": "No se pudo comprobar si otra tarea sigue usando este worktree",
         "gitError": "Git no pudo volver a crear este worktree",
         "unknown": "Error desconocido"
       },
