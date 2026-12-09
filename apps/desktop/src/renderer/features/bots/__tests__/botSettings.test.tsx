@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BotCapabilities, BotModelRoute, BotProfile } from '../botStore';
+import { hasConflictingLocalBotName } from '../../../../shared/botCreation';
 import { MainViewHistoryContext, type MainViewHistory } from '@/contexts/MainViewHistoryContext';
 import type { CustomMcpListContext, CustomMcpListResult } from '../../../../shared/customMcp';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '@/lib/providersSnapshotStore';
@@ -22,6 +23,18 @@ vi.mock('@/hooks/useProviderOnboarding', () => ({
 vi.mock('@/components/onboarding/ConnectProviderCard', () => ({
   ConnectProviderCard: () => <div data-testid="connect-provider-card" />,
 }));
+
+describe('local Bot name preflight', () => {
+  it('ignores shadow and archived names but rejects ordinary local duplicates', () => {
+    const profiles = [
+      { id: 'shadow', name: 'Teammate', status: 'active', shadowedForLocalNameCheck: true },
+      { id: 'archived', name: 'Teammate', status: 'archived' },
+    ];
+    expect(hasConflictingLocalBotName(' teammate ', profiles)).toBe(false);
+    expect(hasConflictingLocalBotName(' teammate ', [...profiles, { id: 'local', name: 'TEAMMATE', status: 'active' }])).toBe(true);
+    expect(hasConflictingLocalBotName(' Teammate ', [{ id: 'editing', name: 'Teammate', status: 'active' }], 'editing')).toBe(false);
+  });
+});
 
 const translate = (key: string, opts?: Record<string, unknown>) =>
   key.startsWith('settings.builtinTools.plugins.') ? String(opts?.defaultValue ?? key) : opts ? `${key}:${JSON.stringify(opts)}` : key;
