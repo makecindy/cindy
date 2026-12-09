@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { createServer } from 'node:net';
 import os from 'node:os';
@@ -8,10 +9,13 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
-  HOST_IPC_CONTRACT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL, hostIpcFingerprint, hostIpcPath,
+  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_MANIFEST_PATH, HOST_IPC_PROTOCOL, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { readHostEndpoint, requestHostStop } from '../src/control.mjs';
 import { createHostIpcProxy } from '../../desktop/src/main/host-ipc-proxy.ts';
+import {
+  isModelPageChannel, MODEL_CLIENT_VERSION_HEADER, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_PAGE, MODEL_SEQUENCE_HEADER,
+} from '../../desktop/src/shared/officialModelPaging.ts';
 
 const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-ipc-e2e-'));
 const appDir = fileURLToPath(new URL('..', import.meta.url));
@@ -92,8 +96,8 @@ try {
   await first.listening;
   const endpoint = readHostEndpoint(profile);
   const token = (await fs.readFile(path.join(profile, 'host-api-token'), 'utf8')).trim();
-  const post = (pathname, headers = {}) => fetch(`${endpoint.baseUrl}${pathname}`, { method: 'POST', redirect: 'error',
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...headers }, body: 'null' })
+  const post = (pathname, headers = {}, body = null, send = fetch) => send(`${endpoint.baseUrl}${pathname}`, { method: 'POST', redirect: 'error',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
     .then(async response => ({ status: response.status, body: await response.json() }));
 
   assert.deepEqual(await post(HOST_IPC_MANIFEST_PATH, { 'x-cindy-host-instance': endpoint.instanceId }), { status: 200, body: {
@@ -116,10 +120,29 @@ try {
     ['local-db:sessions:touchUserSend', ['e2e-session']],
   ]);
   const desktopOwner = { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1, canEnterApp: true };
+  const modelConnection = randomUUID();
+  const modelDocument = { id: randomUUID(), signal: new AbortController().signal };
+  assert.deepEqual(await post(MODEL_DOCUMENT_CONTROL, { 'x-cindy-host-instance': endpoint.instanceId }, {
+    connection: modelConnection, documents: [modelDocument.id], sequence: 1,
+  }), { status: 409, body: { ok: false } });
   let currentOwner = signedOut();
   const pinnedProxy = createHostIpcProxy({ baseUrl: endpoint.baseUrl, token, instanceId: endpoint.instanceId, fetch: recording,
     readOwner: () => currentOwner, applyAuthState: () => undefined, log: message => logs.push(message) });
   for (const entry of HOST_IPC_ENTRIES) {
+    if (isModelPageChannel(entry.channel)) {
+      const args = entry.channel === MODEL_PAGE ? [null] : [];
+      const requestsBefore = sent.length;
+      await assert.rejects(pinnedProxy.invoke(entry, args, modelDocument), { code: 'CONNECTION_CANCELLED' }, entry.channel);
+      assert.equal(sent.length, requestsBefore, entry.channel);
+      const denied = await post(hostIpcPath(entry.channel), {
+        'x-cindy-host-instance': endpoint.instanceId, [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry),
+        [HOST_IPC_CALLER_DOCUMENT_HEADER]: modelDocument.id, [MODEL_CONNECTION_HEADER]: modelConnection,
+        [MODEL_CLIENT_VERSION_HEADER]: '1.0.0', [MODEL_SEQUENCE_HEADER]: '1', 'accept-language': 'zh-CN',
+      }, { args, owner: { dataOwnerId: desktopOwner.dataOwnerId, ownerGeneration: desktopOwner.ownerGeneration } }, recording);
+      assert.equal(denied.status, 409, entry.channel);
+      assert.equal(denied.body.error, 'owner_runtime_unavailable', entry.channel);
+      continue;
+    }
     const sessionArgs = sessionActionArgs.get(entry.channel);
     const hiddenGroups = entry.channel === 'maker:chat-server:hiddenGroups';
     const args = hiddenGroups ? [{ type: 'list' }] : sessionArgs ? [...sessionArgs, desktopOwner] : undefined;
