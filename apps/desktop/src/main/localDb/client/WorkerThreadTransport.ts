@@ -1,3 +1,6 @@
+import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartReceiptTx.js';
+import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../reviewer/reviewSourceLease.js';
+import { readReviewRunOwner } from '../../../shared/reviewRun.js';
 import { planMessageDelete } from '../worker/opHandlers/messageDeletePlan.js';
 import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
@@ -44,6 +47,10 @@ import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCor
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
 
 const WORKER_CODE = `
+const runReviewStartTransaction = ${runReviewStartTransaction.toString()};
+const reviewSourceLeaseToken = ${reviewSourceLeaseToken.toString()};
+const readReviewRunOwner = ${readReviewRunOwner.toString()};
+const REVIEW_SOURCE_LEASE_CLIENT_ID = ${JSON.stringify(REVIEW_SOURCE_LEASE_CLIENT_ID)};
 const planMessageDelete = ${planMessageDelete.toString()};
 const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
 const startDbRequest = ${startDbRequest.toString()};
@@ -576,6 +583,8 @@ function dispatchTransaction(readyDb, payload) {
       return messageInsert(readyDb, request.args);
     case 'message.updateContent':
       return messageUpdateContent(readyDb, request.args);
+    case 'reviewStart.receipt':
+      return runReviewStartTransaction(readyDb, request.args, messageLeaseMutate, REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken, readReviewRunOwner);
     case 'message.leaseMutate':
       return messageLeaseMutate(readyDb, request.args);
     case 'message.rewindUserAfterClear':

@@ -992,6 +992,7 @@ describe.skipIf(!available || process.platform === 'win32')('shared account hand
           log: noopLogger,
         });
         const dispatcher = createOrcaInterAgentDispatcher({
+          planOrcaRosterNote: async () => null,
           createId: () => retainedReport,
           getSessionMeta: async () => ({ agentKind: 'claude-code' as const }),
           getSessionRowSnapshot: async () => ({ ...row, title: 'Orca task', userSendAt: null }),
