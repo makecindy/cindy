@@ -26,13 +26,14 @@
     "expectedWarnings": [
       {
         "code": "NAV_ICON_NO_DARK_SCHEME"
-      },
-      {
-        "code": "NAV_ICON_LOW_CONTRAST",
-        "color": "#1f2937",
-        "scheme": "dark",
-        "background": "#181818"
       }
+    ],
+    "warningCodes": [
+      "NAV_ICON_NO_DARK_SCHEME"
+    ],
+    "messagesContain": [
+      "<path> 的 fill 为 #1f2937",
+      "1.21:1"
     ]
   },
   "gradient.svg": {
@@ -84,5 +85,62 @@
   "missing-use.svg": {
     "ok": false,
     "code": "NAV_ICON_NO_GRAPHICS"
+  },
+  "current-color.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#000000",
+        "scheme": "dark",
+        "background": "#181818",
+        "source": "<svg> 的 stroke"
+      }
+    ],
+    "messagesContain": [
+      "currentColor 不会跟随 Cindy 的文字颜色"
+    ]
+  },
+  "default-fill.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_LOW_CONTRAST"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_LOW_CONTRAST",
+        "color": "#000000",
+        "scheme": "dark",
+        "source": "<path> 的 fill"
+      }
+    ],
+    "messagesContain": [
+      "默认是黑色",
+      "fill=\"none\""
+    ]
+  },
+  "mask-color.svg": {
+    "ok": true,
+    "warnings": []
+  },
+  "transparent-flood.svg": {
+    "ok": true,
+    "warnings": []
+  },
+  "zero-opacity.svg": {
+    "ok": true,
+    "warnings": []
+  },
+  "mid-tone.svg": {
+    "ok": true,
+    "warnings": []
+  },
+  "embedded-bitmap.svg": {
+    "ok": false,
+    "code": "NAV_ICON_NO_GRAPHICS",
+    "reasonContains": "嵌入的位图"
   }
 }

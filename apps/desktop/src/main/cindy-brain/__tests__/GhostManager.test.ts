@@ -769,6 +769,11 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     expect(Buffer.from(ghost.navIconDataUrl!.split(',')[1], 'base64').toString()).not.toContain('metadata');
     const svgFile = path.join(ghost.dir, 'nav.svg');
     expect(fs.readFileSync(svgFile, 'utf8')).toBe(source);
+    // 列表刷新很频繁：文件没变时复用清洗结果，不再打开文件。
+    const open = vi.spyOn(fs, 'openSync');
+    expect(manager.list()[0].navIconDataUrl).toBe(ghost.navIconDataUrl);
+    expect(open.mock.calls.filter(([file]) => String(file).endsWith('nav.svg'))).toHaveLength(0);
+    open.mockRestore();
     fs.writeFileSync(svgFile, '<svg/>');
     expect(manager.list()[0]).not.toHaveProperty('navIconDataUrl');
     expect(manager.list()[0].approval.state).toBe('approved');

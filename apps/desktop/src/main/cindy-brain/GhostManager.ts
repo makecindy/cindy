@@ -656,7 +656,8 @@ function canTakeBareKey(
 }
 
 export class GhostManager {
-  private readonly navIcons = new Map<string, string | null>();
+  // 按文件路径缓存清洗结果；文件的 inode、大小和修改时间不变时不重读、不重算。
+  private readonly navIcons = new Map<string, { stamp: string; url: string | null }>();
   private readonly notificationIndex = new GhostNotificationIndex({
     roots: () => this.managedRootDirs(),
     scan: () => this.listAsync(),
@@ -3555,17 +3556,19 @@ export class GhostManager {
     if (!file) return {};
     try {
       const target = resolveGhostContentPathSync(dir, file, { expect: 'file', label: 'navigation icon' });
-      const bytes = readBoundedFileNoFollowSync(target, NAV_ICON_INPUT_BYTES, { containWithin: fs.realpathSync(dir) });
-      if (!bytes) throw new Error('missing or oversized');
-      const digest = crypto.createHash('sha256').update(bytes).digest('hex');
-      let url = this.navIcons.get(digest);
-      if (url === undefined) {
-        const result = sanitizeNavIconFile(bytes, file);
-        url = result.ok ? 'data:image/svg+xml;base64,' + Buffer.from(result.svg).toString('base64') : null;
-        if (!result.ok) this.options.log?.warn('ghost navigation icon skipped', { id: manifest.id, code: result.code });
-        if (this.navIcons.size >= 256) this.navIcons.delete(this.navIcons.keys().next().value!);
-        this.navIcons.set(digest, url);
+      const stampOf = (stat: fs.BigIntStats) => `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+      const cached = this.navIcons.get(target);
+      if (cached && cached.stamp === stampOf(fs.lstatSync(target, { bigint: true }))) {
+        return cached.url ? { navIconDataUrl: cached.url } : {};
       }
+      const read = readBoundedFileNoFollowSyncWithStat(target, NAV_ICON_INPUT_BYTES, { containWithin: fs.realpathSync(dir) });
+      if (!read) throw new Error('missing or oversized');
+      const result = sanitizeNavIconFile(read.bytes, file);
+      const url = result.ok ? 'data:image/svg+xml;base64,' + Buffer.from(result.svg).toString('base64') : null;
+      if (!result.ok) this.options.log?.warn('ghost navigation icon skipped', { id: manifest.id, code: result.code });
+      this.navIcons.delete(target);
+      if (this.navIcons.size >= 256) this.navIcons.delete(this.navIcons.keys().next().value!);
+      this.navIcons.set(target, { stamp: stampOf(read.stat), url });
       return url ? { navIconDataUrl: url } : {};
     } catch {
       this.options.log?.warn('ghost navigation icon unavailable', { id: manifest.id });

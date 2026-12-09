@@ -1013,7 +1013,7 @@ describe('packGhostDir', () => {
 
     const packed = await packGhostDir(dir);
     if (!packed.ok) throw new Error(packed.message);
-    expect(packed.navIcon?.changes).toContain('已移除 metadata');
+    expect(packed.navIcon?.changes).toEqual(expect.arrayContaining(['已移除 metadata', '插件已签名，包里保留原文件，安装后会自动清洗再显示']));
     const zip = await JSZip.loadAsync(packed.buf);
     expect(await zip.file('nav.svg')!.async('text')).toBe(svg);
     const manager = new GhostManager({ getRootDir: () => path.join(workDir, 'ghosts') });

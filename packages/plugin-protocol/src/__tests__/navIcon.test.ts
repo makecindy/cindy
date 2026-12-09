@@ -4,18 +4,25 @@ import { sanitizeNavIcon } from '../navIcon.js';
 
 const fixture = (name: string) => readFileSync(new URL('./fixtures/nav-icon/' + name, import.meta.url), 'utf8');
 interface Expected {
-  ok: boolean; code?: string; repeatInput?: number; contains?: string[]; absent?: string[]; warnings?: string[]; expectedWarnings?: Record<string, unknown>[];
+  ok: boolean; code?: string; reasonContains?: string; repeatInput?: number; contains?: string[]; absent?: string[]; warnings?: string[];
+  expectedWarnings?: Record<string, unknown>[]; warningCodes?: string[]; messagesContain?: string[];
 }
 const cases: Record<string, Expected> = JSON.parse(fixture('expected.json'));
 
 it.each(Object.entries(cases))('applies the shared navigation icon contract to %s', (name, expected) => {
   const result = sanitizeNavIcon(fixture(name).repeat(expected.repeatInput ?? 1), name);
   expect(result.ok).toBe(expected.ok);
-  if (!result.ok) { expect(result.code).toBe(expected.code); return; }
+  if (!result.ok) {
+    expect(result.code).toBe(expected.code);
+    if (expected.reasonContains) expect(result.reason).toContain(expected.reasonContains);
+    return;
+  }
   for (const text of expected.contains ?? []) expect(result.svg).toContain(text);
   for (const text of expected.absent ?? []) expect(result.svg).not.toContain(text);
   if (expected.warnings) expect(result.warnings).toEqual(expected.warnings);
   for (const warning of expected.expectedWarnings ?? []) expect(result.warnings).toContainEqual(expect.objectContaining({ ...warning, file: name }));
+  if (expected.warningCodes) expect(result.warnings.map(w => w.code)).toEqual(expected.warningCodes);
+  for (const text of expected.messagesContain ?? []) expect(result.warnings.map(w => w.message).join('\n')).toContain(text);
   for (const warning of result.warnings) {
     expect(warning.message).toContain(name);
     if (warning.code === 'NAV_ICON_LOW_CONTRAST') expect(warning.ratio).toBeLessThan(3);

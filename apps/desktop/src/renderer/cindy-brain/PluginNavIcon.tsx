@@ -17,6 +17,6 @@ export function PluginNavIcon({ src, fallback: Icon, size, className, strokeWidt
   const ref = useSelectedSourceIconScheme(visible, 'navigation', selected);
   if (!visible) return <Icon aria-hidden="true" size={size} strokeWidth={strokeWidth} className={className} />;
   return <span ref={ref} aria-hidden="true" className={className} style={{ display: 'inline-flex', width: size, height: size }}>
-    <img alt="" width={size} height={size} src={src} onError={() => setFailed(src)} />
+    <img alt="" draggable={false} width={size} height={size} src={src} onError={() => setFailed(src)} />
   </span>;
 }

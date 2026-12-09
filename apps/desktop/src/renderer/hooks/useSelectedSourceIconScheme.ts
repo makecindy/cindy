@@ -4,6 +4,7 @@ import { themeService } from '@/themes/theme-service';
 
 export function useSelectedSourceIconScheme(enabled: boolean, surface: 'selected-source' | 'navigation' = 'selected-source', selected = false) {
   const mark = useRef<HTMLSpanElement>(null);
+  const previousSelected = useRef(selected);
   useLayoutEffect(() => {
     const el = mark.current;
     if (!el || !enabled) return;
@@ -39,10 +40,17 @@ export function useSelectedSourceIconScheme(enabled: boolean, surface: 'selected
       el.dataset.sourceIconScheme = scheme;
     };
     applyPalette();
-    if (surface === 'navigation') surfaceRow.addEventListener('transitionend', applyPalette);
+    // 选中背景有过渡动画：只在选中状态变化后等过渡结束再算一次，悬停的过渡不触发重算。
+    const selectionChanged = previousSelected.current !== selected;
+    previousSelected.current = selected;
+    const settle = () => {
+      surfaceRow.removeEventListener('transitionend', settle);
+      applyPalette();
+    };
+    if (surface === 'navigation' && selectionChanged) surfaceRow.addEventListener('transitionend', settle);
     const unsubscribe = themeService.onDidChangeTheme(applyPalette);
     return () => {
-      surfaceRow.removeEventListener('transitionend', applyPalette);
+      surfaceRow.removeEventListener('transitionend', settle);
       unsubscribe();
       el.style.removeProperty('color-scheme');
       delete el.dataset.sourceIconScheme;

@@ -6,8 +6,14 @@ const backgrounds = { light: '#eeeee9', dark: '#181818' } as const;
 type Scheme = keyof typeof backgrounds;
 export type NavIconWarning =
   | { code: 'NAV_ICON_NO_DARK_SCHEME'; file: string; message: string }
-  | { code: 'NAV_ICON_LOW_CONTRAST'; file: string; message: string; color: string; ratio: number; scheme: Scheme; background: string };
+  | { code: 'NAV_ICON_LOW_CONTRAST'; file: string; message: string; color: string; ratio: number; scheme: Scheme; background: string; source: string };
 const paints = new Set(['fill', 'stroke', 'stop-color', 'color', 'flood-color', 'lighting-color']);
+const opacities = new Set(['opacity', 'fill-opacity', 'stroke-opacity', 'stop-opacity']);
+// mask、clipPath 只取形状或亮度，filter 原语不直接显示颜色，这些位置的颜色不参与对比度检查。
+const unpainted = new Set(['mask', 'clippath', 'filter']);
+const shapes = new Set(['path', 'circle', 'rect', 'ellipse', 'polyline', 'polygon', 'text', 'tspan', 'line']);
+type Declared = { value: string; source: string };
+type Finding = { color: string; ratio: number; scheme: Scheme; source: string; origin: 'explicit' | 'currentColor' | 'default'; prop: string; text: boolean };
 const darkMedia = /\(\s*prefers-color-scheme\s*:\s*dark\s*\)/i;
 
 function luminance(channels: number[]) {
@@ -54,7 +60,7 @@ function readRules(elements: Element[]) {
           }
         }
         hasDark ||= scheme === 'dark';
-        if (paints.has(decl.prop) || decl.prop.startsWith('--')) {
+        if (paints.has(decl.prop) || opacities.has(decl.prop) || decl.prop.startsWith('--')) {
           rules.push({ selectors: rule.selectors, scheme, prop: decl.prop, value: decl.value, important: !!decl.important });
         }
       });
@@ -63,17 +69,46 @@ function readRules(elements: Element[]) {
   return { hasDark, rules };
 }
 
+function describe(el: Element) {
+  const id = el.getAttribute('id');
+  const cls = el.getAttribute('class')?.trim().replace(/\s+/g, ' ');
+  const offset = el.tagName === 'stop' ? el.getAttribute('offset') : null;
+  return '<' + el.tagName + (id ? ` id="${id}"` : cls ? ` class="${cls}"` : offset ? ` offset="${offset}"` : '') + '>';
+}
+
+function isZero(value: string | undefined) {
+  if (value === undefined) return false;
+  const n = parseFloat(value);
+  return Number.isFinite(n) && n <= 0;
+}
+
+function measure(value: string, scheme: Scheme) {
+  const paint = color(value);
+  if (!paint) return;
+  const fg = paint.rgb();
+  if (!(fg.opacity > 0)) return;
+  const bg = rgb(backgrounds[scheme]);
+  const blend = (channel: 'r' | 'g' | 'b') => fg[channel] * fg.opacity + bg[channel] * (1 - fg.opacity);
+  const a = luminance([blend('r'), blend('g'), blend('b')]);
+  const b = luminance([bg.r, bg.g, bg.b]);
+  const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  return ratio < 3 && Number.isFinite(ratio) ? ratio : undefined;
+}
+
 export function navIconWarnings(elements: Element[], file: string, changes: Set<string>) {
-  const warnings: NavIconWarning[] = [];
   const { hasDark, rules } = readRules(elements);
-  if (!hasDark) warnings.push({ code: 'NAV_ICON_NO_DARK_SCHEME', file, message: file + ' 没有设置深色配色，深色模式会沿用浅色配色。给需要变色的图形加上 class="nav-mark"，再在 SVG 的 <style> 中加入：@media (prefers-color-scheme: dark) { .nav-mark { fill: #e5e7eb; } }。如果图标靠描边绘制，把示例中的 fill 换成 stroke。' });
+  const findings = new Map<string, Finding>();
   for (const scheme of ['light', 'dark'] as const) {
-    const values = new Set<string>();
-    const inherited = new Map<Element, Map<string, string>>();
+    const inherited = new Map<Element, Map<string, Declared>>();
+    const hidden = new Map<Element, boolean>();
     for (const el of elements) {
-      const computed = new Map(inherited.get(el.parentNode as Element));
+      const parent = el.parentNode as Element;
+      const computed = new Map(inherited.get(parent));
+      computed.delete('opacity');
       const priorities = new Map<string, number>();
-      for (const prop of paints) if (el.hasAttribute(prop)) computed.set(prop, el.getAttribute(prop)!);
+      for (const prop of [...paints, ...opacities]) {
+        if (el.hasAttribute(prop)) computed.set(prop, { value: el.getAttribute(prop)!, source: `${describe(el)} 的 ${prop}` });
+      }
       let defaultStopPaint = false;
       for (const rule of rules) {
         if (rule.scheme && rule.scheme !== scheme) continue;
@@ -82,63 +117,89 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
         const priority = score + (rule.important ? 10000 : 0);
         if (priority < (priorities.get(rule.prop) ?? -1)) continue;
         priorities.set(rule.prop, priority);
-        computed.set(rule.prop, rule.value);
+        computed.set(rule.prop, { value: rule.value, source: `样式规则 ${rule.selectors.join(', ')} 的 ${rule.prop}` });
         if (rule.prop === 'stop-color') defaultStopPaint = !rule.scheme;
       }
       const style = el.getAttribute('style');
       if (style) {
         try {
           postcss.parse(style).walkDecls(decl => {
-            if (decl.important || (priorities.get(decl.prop) ?? 0) < 10000) computed.set(decl.prop, decl.value);
+            if (decl.important || (priorities.get(decl.prop) ?? 0) < 10000) computed.set(decl.prop, { value: decl.value, source: `${describe(el)} 的 style 中的 ${decl.prop}` });
           });
         } catch { }
       }
       inherited.set(el, computed);
+      const skip = !!hidden.get(parent) || unpainted.has(el.tagName.toLowerCase()) || isZero(computed.get('opacity')?.value);
+      hidden.set(el, skip);
       if (el.tagName === 'stop' && scheme === 'light' && defaultStopPaint && !style) {
-        const paint = computed.get('stop-color')!;
+        const paint = computed.get('stop-color')!.value;
         if (el.getAttribute('stop-color') !== paint) {
           el.setAttribute('stop-color', paint);
           changes.add('已将渐变颜色写入 <stop> 属性');
         }
       }
-      let visiblePaints: string[];
-      if (el.tagName === 'stop') visiblePaints = [computed.get('stop-color') ?? '#000000'];
-      else if (el.tagName === 'feFlood') visiblePaints = [computed.get('flood-color') ?? '#000000'];
-      else if (['path', 'circle', 'rect', 'ellipse', 'polyline', 'polygon', 'text', 'tspan', 'line'].includes(el.tagName)) {
-        visiblePaints = [computed.get('stroke') ?? 'none'];
-        if (el.tagName !== 'line') visiblePaints.push(computed.get('fill') ?? '#000000');
-      } else continue;
-      for (let paint of visiblePaints) {
-        const variable = paint.match(/^var\(\s*(--[\w-]+)\s*\)$/);
-        if (variable) paint = computed.get(variable[1]) ?? paint;
-        values.add(paint.toLowerCase() === 'currentcolor' ? computed.get('color') ?? '#000000' : paint);
+      if (skip) continue;
+      let props: string[];
+      if (el.tagName === 'stop') props = ['stop-color'];
+      else if (shapes.has(el.tagName)) props = el.tagName === 'line' ? ['stroke'] : ['stroke', 'fill'];
+      else continue;
+      for (const prop of props) {
+        if (isZero(computed.get(prop === 'stop-color' ? 'stop-opacity' : prop + '-opacity')?.value)) continue;
+        const declared = computed.get(prop);
+        let finding: Pick<Finding, 'color' | 'source' | 'origin'>;
+        if (!declared) {
+          if (prop === 'stroke') continue;
+          finding = { color: '#000000', source: `${describe(el)} 的 ${prop}`, origin: 'default' };
+        } else {
+          let value = declared.value;
+          const variable = value.match(/^var\(\s*(--[\w-]+)\s*\)$/);
+          if (variable) value = computed.get(variable[1])?.value ?? value;
+          if (value.toLowerCase() === 'currentcolor') {
+            const current = computed.get('color');
+            finding = current ? { color: current.value, source: current.source, origin: 'explicit' } : { color: '#000000', source: declared.source, origin: 'currentColor' };
+          } else finding = { color: value, source: declared.source, origin: 'explicit' };
+        }
+        const ratio = measure(finding.color, scheme);
+        if (ratio === undefined) continue;
+        const key = [scheme, finding.origin, finding.origin === 'explicit' ? finding.color.toLowerCase() : '', finding.source].join('\n');
+        if (!findings.has(key)) findings.set(key, { ...finding, ratio, scheme, prop, text: el.tagName === 'text' || el.tagName === 'tspan' });
       }
     }
-    for (const value of values) {
-      const warning = contrastWarning(value, scheme, file);
-      if (warning) warnings.push(warning);
-    }
+  }
+  const warnings: NavIconWarning[] = [];
+  const undarkened = [...findings.values()].filter(f => !hasDark && f.scheme === 'dark' && f.origin === 'explicit');
+  if (undarkened.length) {
+    const props = [...new Set(undarkened.map(f => f.prop))].map(prop => `${prop}: #e5e7eb;`).join(' ');
+    const items = undarkened.map(f => `${f.source} 为 ${f.color}，在深色侧栏背景 ${backgrounds.dark} 上的对比度只有 ${f.ratio.toFixed(2)}:1，${visibility(f.ratio)}`);
+    warnings.push({
+      code: 'NAV_ICON_NO_DARK_SCHEME', file,
+      message: `${file} 没有设置深色配色，深色模式会沿用浅色配色：${items.join('；')}。给这些图形加上 class="nav-mark"，再在 SVG 的 <style> 中加入：@media (prefers-color-scheme: dark) { .nav-mark { ${props} } }，换成的颜色与深色背景的对比度至少要达到 3:1。`,
+    });
+  }
+  for (const f of findings.values()) {
+    if (undarkened.includes(f)) continue;
+    warnings.push({ code: 'NAV_ICON_LOW_CONTRAST', file, color: f.color, ratio: f.ratio, scheme: f.scheme, background: backgrounds[f.scheme], source: f.source, message: contrastMessage(f, file) });
   }
   return warnings;
 }
 
-function contrastWarning(value: string, scheme: Scheme, file: string): NavIconWarning | undefined {
-  const paint = color(value);
-  if (!paint) return;
-  const fg = paint.rgb();
-  const bg = rgb(backgrounds[scheme]);
-  const blend = (channel: 'r' | 'g' | 'b') => fg[channel] * fg.opacity + bg[channel] * (1 - fg.opacity);
-  const a = luminance([blend('r'), blend('g'), blend('b')]);
-  const b = luminance([bg.r, bg.g, bg.b]);
-  const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-  if (ratio >= 3 || !Number.isFinite(ratio)) return;
-  const mode = scheme === 'dark' ? '深色' : '浅色';
-  const visibility = ratio < 1.5 ? '几乎看不见' : '可能看不清';
-  const adjustment = scheme === 'dark'
+function visibility(ratio: number) {
+  return ratio < 1.5 ? '几乎看不见' : '可能看不清';
+}
+
+function contrastMessage(f: Finding, file: string) {
+  const mode = f.scheme === 'dark' ? '深色' : '浅色';
+  const contrast = `在${mode}侧栏背景 ${backgrounds[f.scheme]} 上的对比度只有 ${f.ratio.toFixed(2)}:1，${mode}模式下${visibility(f.ratio)}`;
+  const darkFix = '在 <style> 的 @media (prefers-color-scheme: dark) 规则里为深色模式配一个更亮的颜色';
+  if (f.origin === 'currentColor') {
+    return `${file} 中 ${f.source} 写的是 currentColor。导航图标按图片显示，currentColor 不会跟随 Cindy 的文字颜色，固定为黑色 #000000，${contrast}。请改用具体颜色，并${darkFix}。`;
+  }
+  if (f.origin === 'default') {
+    const shapeHint = f.prop === 'fill' && !f.text ? '如果这个图形只是线条，请加上 fill="none"；否则' : '';
+    return `${file} 中 ${f.source} 没有设置，默认是黑色 #000000，${contrast}。${shapeHint}请写明颜色，并${darkFix}。`;
+  }
+  const adjustment = f.scheme === 'dark'
     ? '请在 <style> 的 @media (prefers-color-scheme: dark) 规则里把它换成更亮的颜色'
-    : '请把 SVG 默认配色里的这个颜色换成更暗的颜色，修改图形的 fill、stroke 或渐变 <stop> 的 stop-color';
-  return {
-    code: 'NAV_ICON_LOW_CONTRAST', file, color: value, ratio, scheme, background: backgrounds[scheme],
-    message: `${file} 中的 ${value} 在${mode}侧栏背景 ${backgrounds[scheme]} 上的对比度只有 ${ratio.toFixed(2)}:1，${mode}模式下${visibility}。${adjustment}，对比度至少要达到 3:1。`,
-  };
+    : '请把 SVG 默认配色里的这个颜色换成更暗的颜色';
+  return `${file} 中 ${f.source} 为 ${f.color}，${contrast}。${adjustment}，对比度至少要达到 3:1。`;
 }

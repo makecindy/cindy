@@ -111,6 +111,7 @@ export function sanitizeNavIcon(input: string, file = 'mainView.navIcon'): NavIc
     if (!root || root.tagName !== 'svg' || root.namespaceURI !== namespace) throw new Error();
     const changes = new Set<string>();
     const elements: Element[] = [];
+    let removedBitmap = false;
     const visit = (el: Element, preserveWhitespace: boolean) => {
       elements.push(el);
       for (const attr of Array.from(el.attributes)) {
@@ -145,12 +146,17 @@ export function sanitizeNavIcon(input: string, file = 'mainView.navIcon'): NavIc
           }
         } else if ((child.nodeType === 3 || child.nodeType === 4) && (preserve || child.textContent?.trim())) continue;
         el.removeChild(child);
+        if (child.nodeType === 1 && (child as Element).localName?.toLowerCase() === 'image') removedBitmap = true;
         if (child.nodeType !== 3) changes.add('已移除 ' + child.nodeName);
       }
     };
     visit(root, false);
     if (!normalizeDimensions(root, changes)) return { ok: false, code: 'NAV_ICON_INVALID_VIEWBOX', reason: '请提供有效的 viewBox，或正数宽高' };
-    if (!containsGraphic(root, elements)) return { ok: false, code: 'NAV_ICON_NO_GRAPHICS', reason: '清洗后没有图形，请添加路径或形状' };
+    if (!containsGraphic(root, elements)) {
+      return { ok: false, code: 'NAV_ICON_NO_GRAPHICS', reason: removedBitmap
+        ? '检测到嵌入的位图（<image>）。导航图标只支持矢量图形，请在设计软件中把图标导出为矢量 SVG，不要嵌入 PNG 或 JPG'
+        : '清洗后没有图形，请添加路径或形状' };
+    }
     const hasStylesheet = elements.some(el => el.tagName === 'style');
     for (const el of elements) if (el.tagName === 'stop') moveStopStyle(el, changes, hasStylesheet);
     const serializer = new XMLSerializer();

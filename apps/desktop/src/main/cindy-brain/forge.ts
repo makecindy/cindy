@@ -1257,8 +1257,12 @@ async function buildGhostPackage(
         const cleaned = sanitizeNavIconFile(content, navIconPath);
         if (!cleaned.ok) return { ok: false, errorCode: 'MANIFEST_INVALID', message: navIconPath + '：' + cleaned.reason, navIcon: { ...cleaned, file: navIconPath } };
         // 已签名源码保留原字节，否则验签必失败；安装和加载时仍只显示清洗后的副本。
+        const keepSigned = signatureEntry !== undefined && !content.equals(Buffer.from(cleaned.svg));
         if (!signatureEntry) content = Buffer.from(cleaned.svg);
-        navIcon = { changes: cleaned.changes, warnings: cleaned.warnings };
+        navIcon = {
+          changes: keepSigned ? [...cleaned.changes, '插件已签名，包里保留原文件，安装后会自动清洗再显示'] : cleaned.changes,
+          warnings: cleaned.warnings,
+        };
       }
       packedBytes += content.byteLength;
       if (packedBytes > maxTotalBytes) {
