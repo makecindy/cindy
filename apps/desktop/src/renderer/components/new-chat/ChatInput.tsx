@@ -137,6 +137,7 @@ import {
   type BuiltInSkillDraftIntent,
   saveDraft as saveComposerDraft,
   saveComposerTextAfterAsyncTransition,
+  moveDraftToSession,
   clearDraft as clearComposerDraft,
   clearComposerVoiceDictation,
   hasComposerVoiceDictation,
@@ -701,6 +702,7 @@ interface ChatInputProps {
   draftKey?: string;
   disableAutofocus?: boolean;
   focusOnStorageKeyChange?: boolean;
+  moveDraftOnStorageKeyChange?: boolean;
   focusRequest?: unknown;
   shortcutFocusKey?: string;
   ownsHardwareComposerActions?: boolean;
@@ -989,6 +991,7 @@ export function ChatInput({
   draftKey,
   disableAutofocus = false,
   focusOnStorageKeyChange = false,
+  moveDraftOnStorageKeyChange = false,
   focusRequest,
   shortcutFocusKey,
   ownsHardwareComposerActions = true,
@@ -2920,6 +2923,8 @@ export function ChatInput({
   const disabledRef = useRef(composerEditorLocked);
   const disableAutofocusRef = useRef(disableAutofocus);
   const focusOnStorageKeyChangeRef = useRef(focusOnStorageKeyChange);
+  const moveDraftOnStorageKeyChangeRef = useRef(moveDraftOnStorageKeyChange);
+  moveDraftOnStorageKeyChangeRef.current = moveDraftOnStorageKeyChange;
   const latestStorageKeyRef = useRef<string | undefined>(storageKey);
   const currentStorageKeyRef = useRef<string | undefined>(storageKey);
   currentStorageKeyRef.current = storageKey;
@@ -3649,7 +3654,17 @@ export function ChatInput({
       }
     }
 
-    saveCurrentEditorDraft();
+    const movedToNextDraft =
+      moveDraftOnStorageKeyChangeRef.current &&
+      !pendingStopAndSend &&
+      !voiceInputBusyRef.current &&
+      prevEditorKey !== undefined &&
+      storageKey !== undefined &&
+      !dispatchSendInFlightKeysRef.current.has(prevEditorKey) &&
+      hasHydratedRef.current &&
+      isDataOwnerIdCurrent(editorDataOwnerRef.current) &&
+      moveDraftToSession(prevEditorKey, storageKey, isEditorEmpty(editor) ? null : editor.getJSON());
+    if (!movedToNextDraft) saveCurrentEditorDraft();
     restoreNextDraft();
     const nextSendKey = storageKey ?? sessionId ?? '__draft__';
     const nextSendInFlight = dispatchSendInFlightKeysRef.current.has(nextSendKey);

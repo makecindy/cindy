@@ -28,6 +28,7 @@ import {
   clearDraft,
   discardDraft,
   getDraft,
+  moveDraftToSession,
   saveDraft,
   setComposerDraftOwner,
 } from '@/lib/composerDraftStore';
@@ -427,6 +428,43 @@ describe('useAttachments inline rejections', () => {
     unmount();
     clearDraft('attachment-session-A');
     clearDraft('attachment-session-B');
+  });
+
+  it('lets a file that finishes after a new-task device switch follow the moved draft', async () => {
+    const peek = deferred<{ success: true; actualBytes: number; data: string }>();
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI = {
+      getFilePath: (file: { name: string }) => `/tmp/${file.name}`,
+      peekFileHeader: vi.fn(() => peek.promise),
+      cleanupCachedImages: vi.fn(async () => undefined),
+    };
+    const { result, rerender, unmount } = renderHook(
+      ({ key }: { key: string }) => useAttachments(undefined, key),
+      { initialProps: { key: 'device-draft-A' } },
+    );
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.addFiles(fileListOf([{ name: 'README', size: 5 }]));
+    });
+    act(() => {
+      moveDraftToSession('device-draft-A', 'device-draft-B', {
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Typed before switching' }] }],
+      });
+      rerender({ key: 'device-draft-B' });
+    });
+    await act(async () => {
+      peek.resolve({ success: true, actualBytes: 5, data: 'aGVsbG8=' });
+      await pending;
+    });
+
+    expect(result.current.attachments).toEqual([expect.objectContaining({ name: 'README' })]);
+    expect(getDraft('device-draft-B')?.attachments).toEqual([expect.objectContaining({ name: 'README' })]);
+    expect(getDraft('device-draft-A')?.attachments ?? []).toEqual([]);
+
+    unmount();
+    clearDraft('device-draft-A');
+    clearDraft('device-draft-B');
   });
 
   it('keeps a delayed clipboard cache bound to the session captured before navigation', async () => {

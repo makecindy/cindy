@@ -25,6 +25,7 @@ import {
   getDraft as getComposerDraft,
   flushDraft,
   isDraftDiscardTokenCurrent,
+  resolveMovedDraftSessionId,
   saveDraft as saveComposerDraft,
   subscribeDraft as subscribeComposerDraft,
   subscribeDraftContent,
@@ -226,9 +227,20 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         cleanupStagedChatAttachmentFiles(items);
         return;
       }
-      const existing = getComposerDraft(scope.storageKey);
+      const destination = resolveMovedDraftSessionId(scope.storageKey);
+      const live = attachmentOperationScopeRef.current;
+      if (
+        destination !== scope.storageKey &&
+        destination === live.storageKey &&
+        mountedRef.current &&
+        isAttachmentDraftScopeActive(live)
+      ) {
+        appendAttachments(items);
+        return;
+      }
+      const existing = getComposerDraft(destination);
       saveComposerDraft(
-        scope.storageKey,
+        destination,
         {
           ...existing,
           text: existing?.text ?? null,

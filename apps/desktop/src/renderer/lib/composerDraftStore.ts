@@ -31,6 +31,7 @@ import {
   isHostComposerDraftBridgeAvailable,
 } from './composerDraftSyncBridge';
 import { parseRemoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
+import { isRemoteMediaUrl } from '../../shared/remoteMediaUrl';
 import type { ComposerDraftClearReason } from '@cindy/device-link';
 
 const log = createLogger('ComposerDraftStore');
@@ -796,6 +797,104 @@ export function clearDraftAndNotify(
   dropPersistedDraft(sessionId, key, opts?.reason ?? 'manual');
   recomputeDraftPresence(sessionId);
   syncDraftUrlsToMain();
+}
+
+const REMOTE_MATERIALIZATION_KEYS = [
+  'remoteTargetDeviceId',
+  'remoteMediaUrl',
+  'remoteStagedPath',
+  'remoteMaterializedSourceUrl',
+  'remoteMaterializedSourcePath',
+] as const;
+
+function existsOnlyOnRemoteDevice(file: AttachedFile): boolean {
+  if (!file.remoteTargetDeviceId) return false;
+  if (file.url) return isRemoteMediaUrl(file.url);
+  return !file.path || file.path === file.remoteStagedPath;
+}
+
+function withoutRemoteMaterialization(file: AttachedFile): AttachedFile {
+  const next = { ...file };
+  for (const key of REMOTE_MATERIALIZATION_KEYS) delete next[key];
+  return next;
+}
+
+const movedDraftDestinations = new Map<string, string>();
+
+export function resolveMovedDraftSessionId(sessionId: string): string {
+  const visited = new Set([sessionId]);
+  let current = sessionId;
+  for (let next = movedDraftDestinations.get(draftKey(current)); next !== undefined && !visited.has(next); next = movedDraftDestinations.get(draftKey(current))) {
+    visited.add(next);
+    current = next;
+  }
+  return current;
+}
+
+export function moveDraftToSession(
+  fromSessionId: string,
+  toSessionId: string,
+  liveText: JSONContent | null,
+): boolean {
+  const fromKey = draftKey(fromSessionId);
+  const toKey = draftKey(toSessionId);
+  if (fromKey === toKey || remoteOptimisticRecoveries.has(fromKey)) return false;
+  movedDraftDestinations.delete(toKey);
+  movedDraftDestinations.set(fromKey, toSessionId);
+  const source = drafts.get(fromKey);
+  const movedBlocks = normalizedDraftBlocks(liveText);
+  const sourceAttachments = source?.attachments ?? [];
+  const movedAttachments = sourceAttachments.filter((file) => !existsOnlyOnRemoteDevice(file));
+  const strandedAttachments = sourceAttachments.filter(existsOnlyOnRemoteDevice);
+  const movedComments = source?.browserComments ?? [];
+  if (movedBlocks.length === 0 && movedAttachments.length === 0 && movedComments.length === 0) {
+    return false;
+  }
+
+  const target = drafts.get(toKey);
+  const targetBlocks = normalizedDraftBlocks(target?.text);
+  const blocks = [...targetBlocks, ...movedBlocks];
+  const intent = targetBlocks.length === 0 ? source?.builtInSkillIntent : target?.builtInSkillIntent;
+  const pendingGhostId = target?.pendingGhostId ?? source?.pendingGhostId;
+  saveDraftAtKey(
+    toSessionId,
+    toKey,
+    {
+      text: blocks.length > 0 ? { type: 'doc', content: blocks } : null,
+      attachments: [
+        ...(target?.attachments ?? []),
+        ...movedAttachments.map(withoutRemoteMaterialization),
+      ],
+      browserComments: [...(target?.browserComments ?? []), ...movedComments],
+      ...(intent ? { builtInSkillIntent: intent } : {}),
+      ...(pendingGhostId ? { pendingGhostId } : {}),
+    },
+    { silent: true },
+  );
+  if (movedBlocks.length > 0 && voiceDictatedDraftKeys.has(fromKey)) {
+    voiceDictatedDraftKeys.add(toKey);
+  }
+
+  if (strandedAttachments.length > 0) {
+    voiceDictatedDraftKeys.delete(fromKey);
+    saveDraftAtKey(
+      fromSessionId,
+      fromKey,
+      { text: null, attachments: strandedAttachments },
+      { silent: true },
+    );
+    return true;
+  }
+  const sourceHostIsRemote =
+    parseRemoteNewMakerDraftKey(fromSessionId) !== null ||
+    remoteSessionDeviceResolver?.(fromSessionId) != null;
+  clearDraft(fromSessionId, {
+    reason: movedAttachments.length > 0 && !sourceHostIsRemote ? 'sent' : 'manual',
+  });
+  if (source?.permissionModeOverride !== undefined) {
+    setDraftPermissionOverride(fromSessionId, source.permissionModeOverride);
+  }
+  return true;
 }
 
 const voiceDictatedDraftKeys = new Set<string>();
