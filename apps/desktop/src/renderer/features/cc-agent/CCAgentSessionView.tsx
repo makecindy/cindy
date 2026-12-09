@@ -6245,8 +6245,8 @@ function CCAgentSessionContent({
             {!readOnly &&
               !errorTailMsg &&
               interruptedFromSession &&
-              !interruptedAwaitingAskClientId &&
               !recoveryPending &&
+              !interruptedAwaitingAskClientId &&
               !error &&
               !credentialSwitchWait &&
               !isStreaming &&
