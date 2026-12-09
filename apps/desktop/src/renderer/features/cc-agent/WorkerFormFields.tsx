@@ -460,8 +460,8 @@ export function WorkerMoreSettings({
 
 export interface WorkerFormFieldsProps {
   value: WorkerDraftValues;
-  member: WorkerMemberFieldProps;
-  role: Omit<WorkerRoleFieldProps, 'selectedRole' | 'customRole'>;
+  member: WorkerMemberFieldProps | null;
+  role: Omit<WorkerRoleFieldProps, 'selectedRole' | 'customRole'> | null;
   task: Omit<WorkerTaskFieldProps, 'carrySourceContext'>;
   permission: WorkerPermissionFieldProps | null;
   model: WorkerModelFieldProps;
@@ -472,8 +472,8 @@ export interface WorkerFormFieldsProps {
 export function WorkerFormFields({ value, member, role, task, permission, model, moreSettings, feedback }: WorkerFormFieldsProps) {
   return (
     <>
-      <WorkerMemberField {...member} />
-      {!member.selectedCompanion && <WorkerRoleField {...role} selectedRole={value.selectedRole} customRole={value.customRole} />}
+      {member && <WorkerMemberField {...member} />}
+      {role && !member?.selectedCompanion && <WorkerRoleField {...role} selectedRole={value.selectedRole} customRole={value.customRole} />}
       {model.vendorSwitch && <div className="mb-3"><VendorSegmentedSwitcher {...model.vendorSwitch} /></div>}
       <WorkerTaskField {...task} carrySourceContext={value.carrySourceContext} permission={permission} model={model} />
       {feedback}
