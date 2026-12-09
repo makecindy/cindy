@@ -452,6 +452,7 @@ subscribeDataOwnerGeneration(() => {
   attentionEraBySession.clear();
   inflightReceiptSessions.clear();
   pendingActivitySigSeen.clear();
+  receiptFlushSeqByDevice.clear();
 });
 
 export function acknowledgeGroupReply(sessionId: string, source: GroupReply): void {

@@ -4,7 +4,11 @@ import {
   isDeviceUnresponsiveRemoteError,
   isTransientRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import {
   refreshRemoteScheduleMirror,
   type RefreshResult,
@@ -170,6 +174,11 @@ export async function markScheduleRunsReadAndSync(
 const inFlightRemoteScheduleReadFlushes = new Map<string, Promise<void>>();
 const rerunPendingScheduleReadFlushes = new Set<string>();
 const deviceFlushSeq = new Map<string, number>();
+
+subscribeDataOwnerGeneration(() => {
+  deviceFlushSeq.clear();
+  rerunPendingScheduleReadFlushes.clear();
+});
 
 function getDeviceFlushSeq(deviceId: string): number {
   return deviceFlushSeq.get(deviceId) ?? 0;

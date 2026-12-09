@@ -35,25 +35,39 @@ function RemoteFailedRunHarness({
 }) {
   const info = useRemoteSessionScheduleInfo(sessionId, deviceId);
   const unreadFailedRunIds = info?.unreadFailedRunIds ?? EMPTY_RUN_IDS;
-  useReadFailedScheduleRuns(unreadFailedRunIds, visible, deviceId);
+  useReadFailedScheduleRuns(unreadFailedRunIds, visible, deviceId, sessionId);
   return <div data-testid="unread">{unreadFailedRunIds.join(',')}</div>;
 }
 
-function seedRemoteFailedRun(deviceId: string, sessionId: string, runIds: string[]): void {
-  remoteProjectsStore.setDeviceSessions(deviceId, 'Mac Studio', [{ id: sessionId } as never]);
+function seedRemoteFailedRuns(
+  deviceId: string,
+  entries: ReadonlyArray<{ sessionId: string; runIds: string[] }>,
+): void {
+  remoteProjectsStore.setDeviceSessions(
+    deviceId,
+    'Mac Studio',
+    entries.map(({ sessionId }) => ({ id: sessionId } as never)),
+  );
   const handle = remoteProjectsStore.beginDeviceScheduleIndexRead(deviceId);
-  handle.commit(new Map([
-    [sessionId, {
-      scheduleId: 'sched-1',
-      scheduleName: 'Nightly',
-      unreadRunIds: runIds,
-      hasUnreadRun: runIds.length > 0,
-      unreadFailedRunIds: runIds,
-      hasUnreadFailedRun: runIds.length > 0,
-      latestUnreadFailedRunId: runIds[0],
-    }],
-  ]));
+  handle.commit(new Map(
+    entries.map(({ sessionId, runIds }) => [
+      sessionId,
+      {
+        scheduleId: 'sched-1',
+        scheduleName: 'Nightly',
+        unreadRunIds: runIds,
+        hasUnreadRun: runIds.length > 0,
+        unreadFailedRunIds: runIds,
+        hasUnreadFailedRun: runIds.length > 0,
+        latestUnreadFailedRunId: runIds[0],
+      },
+    ]),
+  ));
   handle.release();
+}
+
+function seedRemoteFailedRun(deviceId: string, sessionId: string, runIds: string[]): void {
+  seedRemoteFailedRuns(deviceId, [{ sessionId, runIds }]);
 }
 
 let focused = true;
@@ -250,5 +264,47 @@ describe('useReadFailedScheduleRuns remote failure loop protection', () => {
       await flushMicrotasks();
     });
     expect(calls).toBe(3);
+  });
+
+  it('does not pollute the visit failure set when switching cached sessions on the same device', async () => {
+    seedRemoteFailedRuns('remote-device', [
+      { sessionId: 'sess-a', runIds: ['run-a'] },
+      { sessionId: 'sess-b', runIds: [] },
+    ]);
+    let rejectFirst!: (err: Error) => void;
+    let markReadCalls = 0;
+    const invoke = vi.fn((_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:mark-run-read') {
+        markReadCalls += 1;
+        if (markReadCalls === 1) {
+          return new Promise<void>((_resolve, reject) => { rejectFirst = reject; });
+        }
+        return Promise.resolve(undefined);
+      }
+      if (channel === 'maker:schedule:list') return Promise.resolve([]);
+      return Promise.resolve({ runs: [] });
+    });
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      deviceLink: { invoke },
+    };
+
+    const view = render(<RemoteFailedRunHarness deviceId="remote-device" sessionId="sess-a" visible />);
+    expect(markReadCalls).toBe(1);
+
+    view.rerender(<RemoteFailedRunHarness deviceId="remote-device" sessionId="sess-b" visible />);
+
+    await act(async () => {
+      rejectFirst(new Error('[DEVICE_LINK_REMOTE_DISABLED] temporary refusal'));
+      await flushMicrotasks();
+    });
+
+    view.rerender(<RemoteFailedRunHarness deviceId="remote-device" sessionId="sess-a" visible />);
+    await act(async () => {
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+
+    expect(markReadCalls).toBe(2);
+    expect(remoteProjectsStore.getSessionScheduleInfo('sess-a', 'remote-device')?.unreadFailedRunIds ?? []).toEqual([]);
   });
 });

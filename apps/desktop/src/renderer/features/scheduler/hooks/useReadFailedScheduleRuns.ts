@@ -12,8 +12,8 @@ import { markScheduleRunsReadAndSync } from '../lib/scheduleRunReadSync';
 
 const log = createLogger('ReadFailedScheduleRuns');
 
-function scopeKey(deviceId?: string): string {
-  return deviceId ?? '';
+function scopeKey(deviceId?: string, sessionId?: string): string {
+  return `${deviceId ?? ''}\u0000${sessionId ?? ''}`;
 }
 
 function runKey(scope: string, runId: string): string {
@@ -24,13 +24,18 @@ function isRemoteDeviceReady(deviceId: string): boolean {
   return !unresponsiveDevicesStore.has(deviceId) && remoteProjectsStore.getDeviceIds().includes(deviceId);
 }
 
-export function useReadFailedScheduleRuns(runIds: readonly string[], viewVisible: boolean, deviceId?: string) {
+export function useReadFailedScheduleRuns(
+  runIds: readonly string[],
+  viewVisible: boolean,
+  deviceId?: string,
+  sessionId?: string,
+) {
   const windowVisible = useWindowVisible(viewVisible);
   const runIdsKey = JSON.stringify([...runIds].sort());
   const [retryRevision, setRetryRevision] = useState(0);
   const mountedRef = useRef(true);
   const visitRef = useRef({
-    scope: scopeKey(deviceId),
+    scope: scopeKey(deviceId, sessionId),
     active: false,
     gen: 0,
     failed: new Set<string>(),
@@ -82,7 +87,7 @@ export function useReadFailedScheduleRuns(runIds: readonly string[], viewVisible
 
   useEffect(() => {
     const visit = visitRef.current;
-    const scope = scopeKey(deviceId);
+    const scope = scopeKey(deviceId, sessionId);
     const active = viewVisible && windowVisible && isWindowVisiblyFocused();
 
     if (visit.scope !== scope) {
@@ -133,41 +138,37 @@ export function useReadFailedScheduleRuns(runIds: readonly string[], viewVisible
       visit.retryAfterInFlight.delete(key);
     }
 
-    const releaseInFlight = (): void => {
+    const settleBatch = (failedIds: readonly string[]): void => {
+      let shouldRetry = false;
+      if (failedIds.length > 0) {
+        if (visit.gen === batchGen && visit.scope === scope && isDataOwnerGenerationCurrent(owner)) {
+          for (const id of failedIds) visit.failed.add(id);
+        } else if (mountedRef.current && visit.active && visit.scope === scope) {
+          for (const id of failedIds) {
+            if (visit.retryAfterInFlight.has(runKey(scope, id))) {
+              shouldRetry = true;
+            }
+          }
+        }
+      }
       for (const id of toMark) {
         const key = runKey(scope, id);
         if (visit.inFlight.get(key) === token) {
           visit.inFlight.delete(key);
         }
-      }
-    };
-
-    const recordFailedOrWake = (failedIds: readonly string[]): void => {
-      if (failedIds.length === 0) return;
-      if (visit.gen === batchGen && visit.scope === scope && isDataOwnerGenerationCurrent(owner)) {
-        for (const id of failedIds) visit.failed.add(id);
-        return;
-      }
-      if (!mountedRef.current || !visit.active || visit.scope !== scope) return;
-      let shouldRetry = false;
-      for (const id of failedIds) {
-        if (visit.retryAfterInFlight.delete(runKey(scope, id))) {
-          shouldRetry = true;
-        }
+        visit.retryAfterInFlight.delete(key);
       }
       if (shouldRetry) setRetryRevision((n) => n + 1);
     };
 
     void markScheduleRunsReadAndSync(toMark, deviceId)
       .then(({ failed }) => {
-        releaseInFlight();
-        recordFailedOrWake(failed);
+        settleBatch(failed);
         if (failed.length > 0) log.warn('Could not mark seen runs read', { count: failed.length });
       })
       .catch(() => {
-        releaseInFlight();
-        recordFailedOrWake(toMark);
+        settleBatch(toMark);
         log.warn('Could not sync seen runs');
       });
-  }, [runIdsKey, viewVisible, windowVisible, deviceId, retryRevision]);
+  }, [runIdsKey, viewVisible, windowVisible, deviceId, sessionId, retryRevision]);
 }

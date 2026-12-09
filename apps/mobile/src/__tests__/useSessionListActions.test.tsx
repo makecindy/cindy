@@ -815,6 +815,66 @@ describe('task list mark-read', () => {
       unresponsiveDevicesStore.clearAll();
     }
   });
+
+  it('recovers an unresponsive peer without cancelling an in-flight replay on another healthy peer', async () => {
+    unresponsiveDevicesStore.markUnresponsive('peer-a');
+    const deferredPeerB = Promise.withResolvers<void>();
+    const markRunCalls: Array<{ deviceId: string; runId: string }> = [];
+    mocks.invoke.mockImplementation((
+      deviceId: string,
+      channel: string,
+      args: unknown[] = [],
+      options?: { preSend?: () => void },
+    ) => {
+      options?.preSend?.();
+      if (channel === 'maker:schedule:mark-run-read') {
+        markRunCalls.push({ deviceId, runId: args[0] as string });
+        if (deviceId === 'peer-b') return deferredPeerB.promise;
+      }
+      return Promise.resolve(undefined);
+    });
+    const getReadyGeneration = (deviceId: string) => (
+      unresponsiveDevicesStore.has(deviceId) ? undefined : 'ready'
+    );
+    function RecoveryOnly() {
+      useMobileRemoteReadRecovery(mocks.invoke as RemoteInvoke, getReadyGeneration, 'stable');
+      return null;
+    }
+    try {
+      act(() => root.render(createElement(RecoveryOnly)));
+      act(() => {
+        markMobileScheduleRunsReadOptimistically('peer-a', 'sess-a', ['run-a'], { pendingReplay: true });
+        markMobileScheduleRunsReadOptimistically('peer-b', 'sess-b', ['run-b'], { pendingReplay: true });
+      });
+
+      await vi.waitFor(() => {
+        expect(markRunCalls).toEqual([{ deviceId: 'peer-b', runId: 'run-b' }]);
+      });
+      expect(hasMobilePendingRemoteReadsForDevice('peer-a')).toBe(true);
+      expect(hasMobilePendingRemoteReadsForDevice('peer-b')).toBe(true);
+
+      act(() => {
+        unresponsiveDevicesStore.clearUnresponsive('peer-a');
+      });
+
+      await vi.waitFor(() => expect(hasMobilePendingRemoteReadsForDevice('peer-a')).toBe(false));
+      expect(markRunCalls).toEqual([
+        { deviceId: 'peer-b', runId: 'run-b' },
+        { deviceId: 'peer-a', runId: 'run-a' },
+      ]);
+
+      await act(async () => {
+        deferredPeerB.resolve();
+      });
+      await vi.waitFor(() => expect(hasMobilePendingRemoteReadsForDevice('peer-b')).toBe(false));
+      expect(markRunCalls).toEqual([
+        { deviceId: 'peer-b', runId: 'run-b' },
+        { deviceId: 'peer-a', runId: 'run-a' },
+      ]);
+    } finally {
+      unresponsiveDevicesStore.clearAll();
+    }
+  });
 });
 
 describe('task snooze writes', () => {
