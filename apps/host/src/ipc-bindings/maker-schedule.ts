@@ -1,6 +1,6 @@
 import type { ScheduleTemplate, TemplateParameter } from '@cindy/maker-scheduler';
 import {
-  resolveScriptCapabilityStatuses, type GhostStateSnapshot,
+  resolveScriptCapabilityStatusesFromGhostStates, type GhostStateSnapshot,
 } from '../../../desktop/src/main/scheduler-host/script-capability-status.js';
 import { rewrapSchedulerError } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -281,7 +281,7 @@ export function makerScheduleIpcBindings(deps: MakerScheduleDeps): Record<string
     ctx.registerReplyCheck?.(() => (deps.getScheduleGhosts?.() ?? null) === runtime);
     const readStatuses = () => {
       const ghosts = runtime?.readScheduleGhosts();
-      return ghosts ? resolveScriptCapabilityStatuses(ghosts) : [];
+      return ghosts ? resolveScriptCapabilityStatusesFromGhostStates(ghosts) : [];
     };
     if (!ctx.checkBeforeReply) return { statuses: readStatuses() };
     const result: { statuses: ReturnType<typeof readStatuses> } = { statuses: [] };

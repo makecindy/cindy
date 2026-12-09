@@ -451,6 +451,7 @@ function setupAttachedSession(
   mocks.desktopSessionRows.mockResolvedValue([
     {
       id: sessionId,
+      status: 'active',
       agentKind: 'claude-code',
       workingDir: 'F:\\XDMaker',
       model: 'claude-opus-4-7',

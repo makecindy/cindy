@@ -1481,8 +1481,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getStateSync: (): { layout: unknown } => ipcRenderer.sendSync('layout:get'),
     set: (layout: unknown): Promise<{ layout: unknown; persisted: boolean }> =>
       ipcRenderer.invoke('layout:set', layout),
-    reset: (): Promise<{ layout: unknown; persisted: boolean }> =>
-      ipcRenderer.invoke('layout:reset'),
+    reset: (tabGroupResetToken?: string): Promise<{ layout: unknown; persisted: boolean }> =>
+      ipcRenderer.invoke('layout:reset', tabGroupResetToken),
     onChanged: fanOutLayoutChanged,
   },
 

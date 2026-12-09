@@ -16204,7 +16204,9 @@
           "telegramOfficialBot": "bot resmi Telegram"
         },
         "dispatch": {
-          "dirUnmapped": "Direktori tugas ini tidak lagi termasuk proyek mana pun, jadi pesan ini tidak dijalankan. Tambahkan direktorinya sebagai proyek di sidebar, lalu kirim sekali lagi."
+          "dirUnmapped": "Direktori tugas ini tidak lagi termasuk proyek mana pun, jadi pesan ini tidak dijalankan. Tambahkan direktorinya sebagai proyek di sidebar, lalu kirim sekali lagi.",
+          "preparingWorktree": "Menyiapkan worktree…",
+          "preparingWorktreeProgress": "Menyiapkan worktree ({{percent}}%)…"
         }
       },
       "wecom": {

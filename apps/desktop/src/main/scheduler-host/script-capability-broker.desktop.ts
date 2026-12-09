@@ -1,10 +1,11 @@
-import { findTrustedXdGhostForScript, getGhostCardService, getGhostPipeDispatcher } from '../cindy-brain/index.js';
+import { getGhostCardService, getGhostPipeDispatcher } from '../cindy-brain/index.js';
 import { tryGetOrcaCollabService } from '../maker-ipc/register.js';
 import { getSessionRowSnapshotStrict, restoreArchivedSessionForSend } from '../localDb/ipc/sessions';
 import type { Schedule } from '@cindy/maker-scheduler';
 import { type ResidentStateStoreShape } from './resident-state-store';
 import type { ResidentLeaseStore } from './resident-lease-store';
 import { SchedulerScriptCapabilityBroker as SharedBroker } from './script-capability-broker';
+import { desktopScriptGhostResolverRuntime } from './script-capability-ghosts.desktop';
 import { readSubscriptionUsage } from '../subscription-accounts/runtime.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { executeProviderShareManagementCommand } from '../device-link/providerShareRuntime.js';
@@ -31,7 +32,7 @@ export class SchedulerScriptCapabilityBroker extends SharedBroker {
       return lazyStore;
     };
     super(rest, {
-      findTrustedXdGhostForScript: (...args) => findTrustedXdGhostForScript(...args),
+      ...desktopScriptGhostResolverRuntime,
       getGhostCardService: () => getGhostCardService(),
       getGhostPipeDispatcher: () => getGhostPipeDispatcher(),
       tryGetOrcaCollabService: () => tryGetOrcaCollabService(),

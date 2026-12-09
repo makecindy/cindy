@@ -1434,6 +1434,36 @@ it('opens managed audio on tap and reflects the viewer states on the message car
   }
 });
 
+it.each([
+  ['generate_image', true],
+  ['Read', false],
+] as const)('places %s process images outside the fold only for generated pictures', (toolName, outside) => {
+  const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+  const rows: RemoteMessage[] = [
+    { ...msg(`${toolName}-ask`, 'Draw a poster', null), role: 'user' },
+    { ...msg(`${toolName}-step`, { toolName, toolUseId: `${toolName}-step`, acpKind: 'other', input: {} }, null), role: 'tool_use', toolUseId: `${toolName}-step` },
+    { ...msg(`${toolName}-result`, JSON.stringify({ text: 'Done', cindy_process_media: [{ kind: 'image', url }] }), null),
+      role: 'tool_result', toolUseId: `${toolName}-step` },
+    { ...msg(`${toolName}-reply`, 'Here is the poster.', { assistantPhase: 'final_answer', turnCompleted: true }), role: 'assistant' },
+  ];
+  const items = buildMobileMessageRenderItems(rows);
+  expect(items.flatMap((item) => item.type === 'tool_media' ? item.tools.flatMap((tool) => tool.media?.map((media) => media.url) ?? []) : []))
+    .toEqual(outside ? [url] : []);
+  const mounted = mount([], { items });
+  try {
+    const previews = () => mounted.host.querySelectorAll('[data-testid="message.mediaPreviewButton"]');
+    expect(mounted.host.querySelectorAll('[data-testid="message.toolMediaBlock"] [data-testid="message.mediaPreviewButton"]'))
+      .toHaveLength(outside ? 1 : 0);
+    for (const toggle of mounted.host.querySelectorAll<HTMLElement>('[data-testid="message.workGroupToggle"], [data-testid="message.toolGroupToggle"]')) {
+      act(() => toggle.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    }
+    expect(mounted.host.querySelector('[data-testid="message.toolRow"]')).not.toBeNull();
+    expect(previews()).toHaveLength(1);
+  } finally {
+    mounted.unmount();
+  }
+});
+
 it.each([true, false])('aligns tool audio to the reply column when a Bot portrait is present (%s)', (companion) => {
   const tool = { ...msg('voice-tool', { toolName: 'mcp:cindy:ghost_call', toolUseId: 'voice-call' }, null), role: 'tool_use' as const };
   const result = { ...msg('voice-result', { xdt_audio_tracks: [{ title: 'Tone.wav', xdt_audio_url: 'xdt-audio://tone.wav' }] }, null),
