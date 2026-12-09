@@ -2982,6 +2982,53 @@ describe('forkSessionAtMessage', () => {
     expect(txArgs.nativeForkAnchorSessionMap).toBeUndefined();
   });
 
+  it.each([
+    { label: 'first user turn', compactContent: null },
+    { label: 'legacy compact command', compactContent: JSON.stringify('/compact') },
+    { label: 'structured compact command', compactContent: JSON.stringify({ text: '/compact', images: [], files: [], slashCommandRanges: [{ start: 0, end: 8 }] }) },
+  ])('rebuilds a fresh Codex fork from the selected prefix: $label', async ({ compactContent }) => {
+    const priorUser = makeMessageRow({
+      id: 'prior-user', clientId: 'prior-user-client', role: 'user', createdAt: 1000, rowid: 1,
+      content: 'Preserve the original task requirement.',
+    });
+    const boundary = makeMessageRow({
+      id: 'codex-switch', clientId: 'codex-switch-client', role: 'agent_switch', createdAt: 2000, rowid: 2,
+      content: JSON.stringify({
+        fromAgentKind: 'cc', toAgentKind: 'codex', fromSdkSessionId: 'claude-source', resumed: false,
+        handoff: 'Stored handoff preview', ...(compactContent ? { handoffChars: 5000 } : {}), consumed: true,
+      }),
+    });
+    const compactUser = makeMessageRow({
+      id: 'compact-user', clientId: 'compact-user-client', role: 'user', createdAt: 2500, rowid: 3,
+      content: compactContent ?? '', agentKind: 'codex',
+    });
+    const target = makeMessageRow({
+      id: 'codex-question', clientId: 'codex-question-client', role: 'user', createdAt: 3000, rowid: 4,
+      content: 'Never replay the selected question.', agentKind: 'codex',
+    });
+    const source = makeSourceRow({ agentKind: 'codex', model: 'gpt-5.4', sdkSessionId: 'fresh-codex-thread' });
+    selectQueue.push([source], [target], [priorUser, boundary, ...(compactContent ? [compactUser] : [])], [
+      makeSourceRow({ agentKind: 'codex', sdkSessionId: null, parentSessionId: 'src-session' }),
+    ]);
+
+    await forkSessionAtMessage('src-session', target.clientId);
+
+    expect(forkSdkSessionMock).not.toHaveBeenCalled();
+    const txArgs = txCalls.find(call => call.name === 'fork.session')!.args;
+    expect(txArgs).toMatchObject({
+      targetCreatedAt: target.createdAt,
+      targetRowid: target.rowid,
+      resetHandoffBoundaryClientId: null,
+      newSession: { sdkSessionId: null, agentKind: 'codex' },
+    });
+    const recovery = forkRecoveryContentFromTx();
+    expect(recovery).toMatchObject({ consumed: false, reason: 'native-session-recovery' });
+    expect(recovery).not.toHaveProperty('sourceSdkSessionId');
+    expect(recovery.handoff).toContain(priorUser.content);
+    expect(recovery.handoff).not.toContain(target.content);
+    expect(recovery.handoff).not.toContain('Stored handoff preview');
+  });
+
   it('counts rollback turns only from the parked Codex thread across later resumes', async () => {
     const target = makeMessageRow({
       id: 'historical-codex-assistant',
