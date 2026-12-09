@@ -7,7 +7,10 @@ import { useTranslation } from 'react-i18next';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import {
+  botGroupModelRecoveryTarget,
   isBotGroupRuntimeFailureCode,
+  type BotGroupMemberView,
+  type BotGroupRuntimeFailureCode,
   readBotGroupRuntimeFailureReason,
   type BotGroupExecutionFailureView,
   type BotGroupLocalFailureDiagnostic,
@@ -74,6 +77,20 @@ function useAcknowledgeVisibleFailures(
   }, [target, signature]);
 }
 
+function describeFailure(
+  t: ReturnType<typeof useTranslation>['t'],
+  code: BotGroupRuntimeFailureCode,
+  reason: unknown,
+  name: string,
+  member?: BotGroupMemberView,
+) {
+  const publicReason = readBotGroupRuntimeFailureReason(code, reason);
+  if (publicReason) return t(`bots.groupChat.notice.runtimeFailureReason.${publicReason}`, { name });
+  const message = t(`bots.groupChat.notice.runtimeFailure.${code}`, { name });
+  if (code !== 'MODEL_UNAVAILABLE') return message;
+  return `${message}\n${t(`bots.groupChat.notice.modelUnavailableRecovery.${botGroupModelRecoveryTarget(member)}`)}`;
+}
+
 export function BotGroupRuntimeFailureNotice({
   name,
   code,
@@ -81,12 +98,14 @@ export function BotGroupRuntimeFailureNotice({
   diagnostic,
   groupId,
   noticeId,
+  member,
   updatedAt,
 }: {
   groupId?: string;
   noticeId?: string;
   updatedAt?: number;
   name: string;
+  member?: BotGroupMemberView;
   code: unknown;
   reason?: unknown;
   diagnostic?: BotGroupLocalFailureDiagnostic;
@@ -101,7 +120,6 @@ export function BotGroupRuntimeFailureNotice({
   }, [groupId, noticeId, updatedAt]);
   useAcknowledgeVisibleFailures(notice, ackEntries);
   if (!isBotGroupRuntimeFailureCode(code)) return null;
-  const publicReason = readBotGroupRuntimeFailureReason(code, reason);
   const detailText = diagnostic ? formatLocalDiagnosticText(diagnostic) : null;
 
   const handleCopy = async () => {
@@ -117,7 +135,7 @@ export function BotGroupRuntimeFailureNotice({
   return (
     <div className="mx-auto flex max-w-[560px] flex-col items-center gap-1.5">
       <p ref={notice} className="whitespace-pre-line text-center text-13 leading-5 text-[var(--text-primary)]">
-        {t(publicReason ? `bots.groupChat.notice.runtimeFailureReason.${publicReason}` : `bots.groupChat.notice.runtimeFailure.${code}`, { name })}
+        {describeFailure(t, code, reason, name, member)}
       </p>
       {detailText ? (
         <>
@@ -186,10 +204,12 @@ export function BotGroupInlineFailureNote({
   groupId,
   sourceCreatedAt,
   failures,
+  members,
   align = 'start',
 }: {
   groupId?: string;
   sourceCreatedAt?: number;
+  members: readonly BotGroupMemberView[];
   failures: readonly BotGroupExecutionFailureView[];
   align?: 'start' | 'end';
 }) {
@@ -209,11 +229,8 @@ export function BotGroupInlineFailureNote({
   if (!valid.length) return null;
 
   const describe = (entry: BotGroupExecutionFailureView) => {
-    const publicReason = readBotGroupRuntimeFailureReason(entry.code, entry.reason);
-    const full = t(
-      publicReason ? `bots.groupChat.notice.runtimeFailureReason.${publicReason}` : `bots.groupChat.notice.runtimeFailure.${entry.code}`,
-      { name: entry.botName },
-    );
+    const member = members.find(candidate => candidate.botId === entry.botId);
+    const full = describeFailure(t, entry.code, entry.reason, entry.botName, member);
     return { full, firstLine: full.split('\n')[0] ?? full };
   };
 
