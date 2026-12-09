@@ -20264,6 +20264,8 @@
       "filterSummaryActive": "{{count}} aktif",
       "filterReset": "Atur ulang filter",
       "displayHeading": "Tampilan",
+      "projectSessionLimitHeading": "Jumlah sesi per proyek",
+      "projectSessionLimitDescription": "Sesi yang sedang dibuka serta sesi yang aktif dalam 24 jam terakhir, sedang berjalan, atau perlu ditangani tetap ditampilkan.",
       "taskInfoHeading": "Info sesi",
       "taskInfoSummaryNone": "Tidak ada",
       "taskInfoSummarySeparator": ", ",
