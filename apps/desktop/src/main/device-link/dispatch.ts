@@ -5359,10 +5359,9 @@ async function runInvoke(
   src: string,
   payload: InvokePayload | undefined,
   timing = new RemoteInvokeTiming(),
-  daemonBridge = false,
 ): Promise<InvokeResultPayload> {
   if (isProviderSharePeer(src)) return runProviderShareInvoke(src, payload, timing);
-  if (!isSharedTaskPeer(src)) return runAuthorizedInvoke(src, payload, timing, daemonBridge);
+  if (!isSharedTaskPeer(src)) return runAuthorizedInvoke(src, payload, timing);
   const sharedTask = captureSharedTaskPeer(src);
   try {
     if (!sharedTask || !payload) throw new Error('SharedTask unavailable');
@@ -5551,7 +5550,7 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
     ? acquireRemoteInvokeBusyLease()
     : () => undefined;
   try {
-    let result: InvokeResultPayload;
+    let result = isOrcaMemberWrite(channel) ? currentRemoteInvokeAdmissionFailure(src) : null;
     if (isSubscriptionChannel(channel)) {
       const linkIsCurrent = captureInboundController(src);
       const subscription = await dispatchSubscriptionInvoke(src, payload, () =>
@@ -5560,8 +5559,21 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
         throw new DeviceLinkError('NOT_CONNECTED', '[NOT_CONNECTED] no current Device Link subscription route');
       }
       result = subscription;
+    } else if (!result && isOrcaMemberWrite(channel)) {
+      const link = captureInboundController(src);
+      const access = ports.captureMemberAccess?.(src, true);
+      const check = () => {
+        if (!isSameAccountController(src) || !link() || !ownerIsCurrent() || !access)
+          throw new Error('[PERMISSION_DENIED] Member bridge authority changed');
+        access();
+      };
+      check();
+      if (!access?.fence) throw new Error('[PRECONDITION_FAILED] Member database unavailable');
+      result = await runDeviceLinkInvokeContext({ controllerDeviceId: src, channel, assertOrcaMemberAccess: check },
+        () => memberWriter.run(access.fence!, () => runInvoke(src, payload)));
+      if (result.ok) check();
     } else {
-      result = await runInvoke(src, payload, new RemoteInvokeTiming(), true);
+      result ??= await runInvoke(src, payload);
     }
     if (!ownerIsCurrent()) {
       throw new Error('[NOT_FOUND] Session does not exist');
@@ -6057,9 +6069,9 @@ async function abortProviderShareReshareRuns(
 }
 
 async function runAuthorizedInvoke(
-  src: string, payload: InvokePayload | undefined, timing: RemoteInvokeTiming, daemonBridge = false,
+  src: string, payload: InvokePayload | undefined, timing: RemoteInvokeTiming,
 ): Promise<InvokeResultPayload> {
-  if (!daemonBridge && payload && isOrcaMemberWrite(payload.channel) && (!ports.captureMemberAccess || !getDeviceLinkInvokeContext()?.assertOrcaMemberAccess))
+  if (payload && isOrcaMemberWrite(payload.channel) && (!ports.captureMemberAccess || !getDeviceLinkInvokeContext()?.assertOrcaMemberAccess))
     return { ok: false, error: { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] Team member write admission is unavailable' } };
   return withRemoteDbAdmission(payload?.channel, () => executeRemoteInvoke(src, payload, timing));
 }

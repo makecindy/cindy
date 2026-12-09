@@ -16,13 +16,13 @@ import { registerOrcaTeamUiHandlers } from '../../maker-ipc/orcaTeamUiHandlers.j
 import { registerOrcaWorkerControlHandlers } from '../../maker-ipc/orcaWorkerControlHandlers.js';
 import { persistEmbeddedMemberRole } from '../../maker-ipc/orcaEmbeddedMemberRole.js';
 import { getDeviceLinkInvokeContext } from '../invoke-context.js';
-import { wireInboundDispatch, sameAccountCapabilities } from '../dispatch.desktop.js';
+import { wireInboundDispatch, sameAccountCapabilities, dispatchDaemonBusinessInvoke, attachDaemonInboundBridge, noteDaemonInboundLinkAccepted } from '../dispatch.desktop.js';
 import { __testing as registry } from '../invoke-registry.js';
 import { bumpDeviceAccessGeneration } from '../remoteControlAccess.js';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { sessions, orcaWorkers, orcaTeams, botProfiles, botSessionLinks } from '../../localDb/schema.js';
 
-export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission' | 'commit' | 'external' | 'clicks', settings?: {
+export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission' | 'commit' | 'external' | 'clicks' | 'bridge-ok' | 'bridge-revoke', settings?: {
   toggle(value: boolean): Promise<void>;
   revoke(): Promise<void>;
   settingsPath: string;
@@ -63,7 +63,10 @@ export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission'
   const target = make('target'), control = make('controller');
   const unwire = wireInboundDispatch(target);
   const offer = { controllerName: 'controller', protocolVersion: PROTOCOL_VERSION, appVersion: 'test', capabilities: [] };
-  const invoke = (channel: string, ...args: unknown[]) => control.invoke('target', { channel, args }, 2000);
+  const daemon = scenario === 'bridge-ok' || scenario === 'bridge-revoke';
+  const invoke = (channel: string, ...args: unknown[]) => daemon
+    ? dispatchDaemonBusinessInvoke('controller', channel, args).then(result => ({ ok: true, result }))
+    : control.invoke('target', { channel, args }, 2000);
   try {
     await client.query('SELECT 1');
     for (const table of [sessions, orcaTeams, orcaWorkers, botProfiles, botSessionLinks]) {
@@ -88,7 +91,13 @@ export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission'
       getWorkerLinkBySessionId: (workerSessionId: string) => getWorkerLink({ workerSessionId }),
       broadcastOrcaWorkerChanged: notify,
     } as unknown as Parameters<typeof createOrcaTeamService>[0]);
-    const check = () => getDeviceLinkInvokeContext()!.assertOrcaMemberAccess!;
+    const check = () => {
+      const context = getDeviceLinkInvokeContext()!;
+      if (scenario === 'bridge-ok') expect(context).toMatchObject({
+        controllerDeviceId: 'controller', assertOrcaMemberAccess: expect.any(Function),
+      });
+      return context.assertOrcaMemberAccess!;
+    };
     const ipc = { handle: registry.register } as Parameters<typeof registerOrcaTeamUiHandlers>[0];
     registerOrcaTeamUiHandlers(ipc, { listWorkersByLead, setWorkerFocus: (...args: Parameters<typeof setWorkerFocus>) => setWorkerFocus(...args).then(switchAccount), broadcastWorkerChanged: notify } as unknown as Parameters<typeof registerOrcaTeamUiHandlers>[1]);
     registerOrcaWorkerControlHandlers(ipc, { updateWorker: (params: Parameters<typeof team.updateWorker>[0]) => team.updateWorker(params, check()), logInfo: () => {} } as unknown as Parameters<typeof registerOrcaWorkerControlHandlers>[1]);
@@ -97,6 +106,10 @@ export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission'
     target.start(); control.start();
     await vi.waitFor(() => expect([target.getStatus(), control.getStatus()]).toEqual(['online','online']));
     await control.openLink('target', offer);
+    if (daemon) {
+      attachDaemonInboundBridge({ isOnline: () => true, getConnectionEpoch: () => 1, getPeerLinkGeneration: () => 1, sendPush: () => {} });
+      noteDaemonInboundLinkAccepted({ srcDeviceId: 'controller', connectionEpoch: 1, linkGeneration: 1, controllerName: 'controller', capabilities: [] });
+    }
     if (scenario === 'owner') {
       changeAfterWrite = true;
       for (const [channel, args] of [
@@ -110,7 +123,7 @@ export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission'
       expect(broadcasts).toEqual([]);
       return;
     }
-    if (scenario === 'external' && settings) {
+    if ((scenario === 'external' || scenario === 'bridge-revoke') && settings) {
       const { createDeviceLinkSettingsStore } = await import('../settings-store.js');
       const other = createDeviceLinkSettingsStore({ getUserDataDir: () => settings.settingsPath,
         preserveUnreadable: true, withAvailabilityPolicyMutation: (_, work) => work() });
@@ -124,8 +137,11 @@ export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission'
       try {
         const send = await Promise.race([held.promise, request.then(res => { throw new Error(JSON.stringify(res)); })]);
         try {
-          await other.writeDeviceLinkSetting('remoteControlEnabled', false);
-          await other.writeDeviceLinkSetting('remoteControlEnabled', true);
+          if (daemon) await settings.revoke();
+          else {
+            await other.writeDeviceLinkSetting('remoteControlEnabled', false);
+            await other.writeDeviceLinkSetting('remoteControlEnabled', true);
+          }
         } finally { send(); }
         await request;
         expect(locker.prepare("SELECT orca_role FROM sessions WHERE id='member'").pluck().get()).toBeNull();
@@ -194,6 +210,7 @@ export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission'
     expect(await invoke('maker:mark-orca-role', 'member','worker')).toMatchObject({ ok: true });
     expect(locker.prepare('SELECT focused,label FROM orca_workers').get()).toEqual({ focused: 1, label: 'review' });
     expect(locker.prepare("SELECT orca_role FROM sessions WHERE id='member'").get()).toEqual({ orca_role: 'worker' });
+    if (daemon) return;
     for (const revoke of [false, true]) {
       locker.exec("UPDATE sessions SET orca_role=NULL; BEGIN IMMEDIATE");
       const posted = Promise.withResolvers<void>();
@@ -228,6 +245,7 @@ export async function runEmbeddedMemberLoopback(scenario?: 'owner' | 'admission'
     await control.openLink('target', offer);
     expect(await invoke('maker:mark-orca-role', 'member','worker')).toMatchObject({ ok: false, error: { message: expect.stringContaining('UNSUPPORTED_CAPABILITY') } });
   } finally {
+    if (daemon) attachDaemonInboundBridge(null);
     unwire(); target.stop(); control.stop(); registry.reset(); clearCurrentDbClient(client);
     for (const socket of server.clients) socket.terminate();
     await new Promise<void>(resolve => server.close(() => resolve()));

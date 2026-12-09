@@ -2,7 +2,6 @@ import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import { AgentNetSessionLinks, SessionPeer, agentNetSessionLane, routeSessionPeers, type SessionLane } from '@cindy/agent-net';
 import { projectScheduleEvent, type NormalizedSchedulerEvent } from '@cindy/maker-shared/schedule-events';
 import { LatestStatePushStage } from '../latestStatePushStage';
-import { getDeviceLinkInvokeContext } from '../invoke-context.js';
 import { ScheduleEventPushStage } from '../scheduleEventPushStage';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
@@ -314,27 +313,12 @@ it.each(['owner', 'admission'] as const)('orders embedded member %s transitions'
 
 describe('daemon business dispatch', () => {
   it('routes legacy daemon member writes with the original controller and arguments', async () => {
-    const writes = [
-      ['maker:worker:switch-focus', [{ leadSessionId: 'lead', workerIdOrLabel: 'w' }]],
-      ['maker:worker:update', [{ leadSessionId: 'lead', workerId: 'w', label: 'updated' }]],
-      ['maker:mark-orca-role', ['member', 'worker']],
-    ] as const;
-    try {
-      for (const [channel, args] of writes) {
-        const handle = vi.fn((_event, ...values) => {
-          const context = getDeviceLinkInvokeContext();
-          expect(context?.controllerDeviceId).toBe('phone');
-          expect(context?.assertOrcaMemberAccess).toBeUndefined();
-          return values;
-        });
-        invokeRegistry.register(channel, handle);
-        await expect(dispatchDaemonBusinessInvoke('phone', channel, [...args])).resolves.toEqual(args);
-        expect(handle).toHaveBeenCalledOnce();
-      }
-      deviceLinkSettings.value.revokedControllers = ['phone'];
-      await expect(dispatchDaemonBusinessInvoke('phone', writes[2][0], [...writes[2][1]])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
-    } finally { invokeRegistry.reset(); }
-  });
+    vi.useRealTimers();
+    const { runEmbeddedMemberLoopback } = await import('./embeddedMemberLoopback.js');
+    await runEmbeddedMemberLoopback('bridge-ok');
+    deviceLinkSettings.value.revokedControllers = ['phone'];
+    await expect(dispatchDaemonBusinessInvoke('phone', 'maker:mark-orca-role', ['member', 'worker'])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  }, 30000);
 
   it('preserves the verified controller for remote resources and blocks revoked controllers (#15119)', async () => {
     const request = { client: { protocolVersion: 1, primitives: ['session-link'] }, collectionId: 'teammates' };

@@ -20,7 +20,7 @@ vi.mock('../../local-network/index.js', () => ({
 }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), trace: vi.fn() }) }));
 
-it.each(['commit', 'external', 'clicks'] as const)('orders embedded member authority %s', async scenario => {
+it.each(['commit', 'external', 'clicks', 'bridge-revoke'] as const)('orders embedded member authority %s', async scenario => {
   profile.dir = mkdtempSync(path.join(tmpdir(), 'member-settings-'));
   try {
     const settings = await import('../settings-store.desktop.js');
