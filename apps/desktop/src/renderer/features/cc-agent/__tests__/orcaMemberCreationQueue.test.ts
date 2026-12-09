@@ -1,0 +1,331 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { __testing, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import type { OrcaMemberCreationResult } from '../orcaMemberCreation';
+import {
+  createOrcaMemberCreationQueue,
+  type OrcaActiveTeamCreationState,
+  type OrcaMemberCreationQueueInput,
+} from '../orcaMemberCreationQueue';
+
+type Request = Parameters<OrcaMemberCreationQueueInput['append']>[0];
+type Created = Extract<OrcaMemberCreationResult, { status: 'created' }>;
+
+const leadSessionId = 'lead-1';
+
+function members(...devices: (string | undefined)[]) {
+  return devices.map((executionDeviceId, index) => ({
+    id: `row-${index + 1}`,
+    form: {
+      role: 'tester',
+      agent: 'codex' as const,
+      model: 'gpt-5.4',
+      providerId: null,
+      initialTask: '',
+      executionDeviceId,
+    },
+  }));
+}
+
+function created(label: string, actualLead = leadSessionId): Created {
+  return {
+    status: 'created',
+    leadSessionId: actualLead,
+    workerId: `worker-${label}`,
+    workerSessionId: `session-${label}`,
+    label,
+    dispatched: false,
+  };
+}
+
+function worker(result: Created): OrcaActiveTeamCreationState['workers'][number] {
+  return { workerId: result.workerId, sessionId: result.workerSessionId, label: result.label, status: 'idle' };
+}
+
+function state(overrides: Partial<OrcaActiveTeamCreationState> = {}): OrcaActiveTeamCreationState {
+  return { teamId: 'team-1', hardLimit: 12, workers: [], ...overrides };
+}
+
+function writes() {
+  return vi.fn<OrcaMemberCreationQueueInput['append']>(async ({ leadSessionId, label }) => created(label, leadSessionId));
+}
+
+function gatedWrite() {
+  return { started: Promise.withResolvers<Request>(), receipt: Promise.withResolvers<OrcaMemberCreationResult>() };
+}
+
+afterEach(() => __testing.reset());
+
+describe('Orca member creation queue', () => {
+  it('allocates the whole batch before starting and appends to the actual companion Lead after the first receipt', async () => {
+    const first = gatedWrite();
+    const actualLead = 'new-companion-lead';
+    const queueMembers = members(undefined, 'office', undefined);
+    const enableFirst = vi.fn((request: Request) => {
+      first.started.resolve(request);
+      return first.receipt.promise;
+    });
+    const append = writes();
+    const readActiveTeamState = vi.fn(async (id: string) => id === leadSessionId
+      ? state({ teamId: null })
+      : state({ workers: [worker(created('tester', actualLead))] }));
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId, members: queueMembers, readActiveTeamState, enableFirst, append,
+    });
+    const notification = vi.fn();
+    const stopListening = queue.subscribe(notification);
+
+    const running = queue.start();
+    const firstRequest = await first.started.promise;
+    expect(firstRequest).toMatchObject({ leadSessionId, label: 'tester' });
+    expect(queue.getSnapshot().members.map(member => member.label)).toEqual(['tester', 'tester-2', 'tester-3']);
+    expect(queue.getSnapshot().members.map(member => member.progress.status)).toEqual(['creating', 'pending', 'pending']);
+    expect(append).not.toHaveBeenCalled();
+    stopListening();
+    const notificationsBeforeDismiss = notification.mock.calls.length;
+
+    first.receipt.resolve(created('tester', actualLead));
+    const finished = await running;
+    expect(finished.leadSessionId).toBe(actualLead);
+    expect(append.mock.calls.map(([request]) => [request.leadSessionId, request.label])).toEqual([
+      [actualLead, 'tester-2'], [actualLead, 'tester-3'],
+    ]);
+    expect(finished.members.map(member => member.progress.status)).toEqual(['created', 'created', 'created']);
+    expect(notification).toHaveBeenCalledTimes(notificationsBeforeDismiss);
+  });
+
+  it('waits for each pair on the same computer while another computer starts its next pair', async () => {
+    const labels = ['tester', 'tester-2', 'tester-3', 'tester-4', 'tester-5', 'tester-6'];
+    const gates = new Map(labels.map(label => [label, gatedWrite()]));
+    const append = vi.fn((request: Request) => {
+      const gate = gates.get(request.label)!;
+      gate.started.resolve(request);
+      return gate.receipt.promise;
+    });
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId,
+      members: members('a', 'a', 'a', 'b', 'b', 'b'),
+      readActiveTeamState: async () => state(),
+      append,
+    });
+
+    const running = queue.start();
+    const firstRound = [labels[0], labels[1], labels[3], labels[4]];
+    await Promise.all(firstRound.map(label => gates.get(label)!.started.promise));
+    expect(append.mock.calls.map(([request]) => request.label)).toEqual(firstRound);
+
+    for (const label of [labels[0], labels[3], labels[4]]) gates.get(label)!.receipt.resolve(created(label));
+    await gates.get(labels[5])!.started.promise;
+    expect(append.mock.calls.map(([request]) => request.label)).toEqual([...firstRound, labels[5]]);
+    gates.get(labels[1])!.receipt.resolve(created(labels[1]));
+    await gates.get(labels[2])!.started.promise;
+    gates.get(labels[2])!.receipt.resolve(created(labels[2]));
+    gates.get(labels[5])!.receipt.resolve(created(labels[5]));
+
+    const finished = await running;
+    expect(finished.members.map(member => member.progress.status)).toEqual(Array(6).fill('created'));
+  });
+
+  it('keeps the remaining members unsent after the first rejection and starts them only after an explicit retry succeeds', async () => {
+    const cause = new Error('[SESSION_RUNNING] host busy');
+    const firstFailure: OrcaMemberCreationResult = {
+      status: 'not-created', leadSessionId, error: { code: 'BUSY', cause },
+    };
+    const enableFirst = writes().mockResolvedValueOnce(firstFailure);
+    const append = writes();
+    const readActiveTeamState = vi.fn()
+      .mockResolvedValueOnce(state({ teamId: null }))
+      .mockResolvedValueOnce(state({ teamId: null }))
+      .mockResolvedValueOnce(state({ workers: [worker(created('tester'))] }));
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId, members: members(undefined, 'office'), readActiveTeamState, enableFirst, append,
+    });
+
+    const failed = await queue.start();
+    expect(failed.members.map(member => member.progress)).toEqual([
+      firstFailure, { status: 'not-started', reason: 'first-member-failed' },
+    ]);
+    expect(append).not.toHaveBeenCalled();
+    await queue.retry(['row-1']);
+    expect(enableFirst).toHaveBeenCalledTimes(2);
+    expect(append).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: 'tester-2' }));
+  });
+
+  it('keeps a first-member timeout and the rest of the batch unsent even if the refreshed roster has that label', async () => {
+    const actualLead = 'new-companion-lead';
+    const firstTimeout: OrcaMemberCreationResult = {
+      status: 'uncertain', leadSessionId: actualLead, error: { code: 'OTHER', cause: new Error('lost enable reply') },
+    };
+    const observed = worker(created('tester', actualLead));
+    const enableFirst = writes().mockResolvedValueOnce(firstTimeout);
+    const append = writes();
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId,
+      members: members(undefined, 'office'),
+      readActiveTeamState: async id => id === leadSessionId
+        ? state({ teamId: null })
+        : state({ workers: [observed] }),
+      enableFirst,
+      append,
+    });
+
+    const result = await queue.start();
+    await expect(queue.reconcileUncertain()).resolves.toEqual([{ memberId: 'row-1', worker: observed }]);
+    await expect(queue.retry(['row-1'])).resolves.toBe(result);
+    expect(result.members.map(member => member.progress)).toEqual([
+      firstTimeout, { status: 'not-started', reason: 'first-member-uncertain' },
+    ]);
+    expect(enableFirst).toHaveBeenCalledTimes(1);
+    expect(append).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [null, 'state-unavailable'],
+    [state({ hardLimit: 1, workers: [worker(created('already-active'))] }), 'capacity'],
+  ] as const)('does not send before the Lead confirms usable capacity', async (leadState, reason) => {
+    const append = writes();
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId, members: members(undefined, 'office'), readActiveTeamState: async () => leadState, append,
+    });
+    const finished = await queue.start();
+    expect(append).not.toHaveBeenCalled();
+    expect(finished.members.map(member => member.progress)).toEqual([
+      { status: 'not-started', reason }, { status: 'not-started', reason },
+    ]);
+  });
+
+  it('stops unsent rows when another window takes the remaining slot', async () => {
+    const failure: OrcaMemberCreationResult = {
+      status: 'not-created',
+      leadSessionId,
+      error: { code: 'WORKER_LIMIT_HARD_EXCEEDED', cause: new Error('another window got the slot') },
+    };
+    const append = writes().mockResolvedValueOnce(failure);
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId,
+      members: members('a', 'b', 'c'),
+      readActiveTeamState: async () => state({ hardLimit: 2, workers: [worker(created('existing'))] }),
+      append,
+    });
+    const finished = await queue.start();
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(finished.members.map(member => member.progress)).toEqual([
+      failure, { status: 'not-started', reason: 'capacity' }, { status: 'not-started', reason: 'capacity' },
+    ]);
+  });
+
+  it('surfaces a roster match for an uncertain row and retries only an explicitly rejected row', async () => {
+    const uncertain: OrcaMemberCreationResult = {
+      status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause: new Error('lost reply') },
+    };
+    const rejected: OrcaMemberCreationResult = {
+      status: 'not-created', leadSessionId, error: { code: 'DUPLICATE_LABEL', cause: new Error('name already used') },
+    };
+    const append = writes().mockResolvedValueOnce(uncertain).mockResolvedValueOnce(rejected);
+    let current = state();
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId,
+      members: members('a', 'a'),
+      readActiveTeamState: async () => current,
+      append,
+    });
+    await queue.start();
+    const observed = worker(created('tester'));
+    current = state({ workers: [observed, worker(created('tester-2'))] });
+    await expect(queue.reconcileUncertain()).resolves.toEqual([{ memberId: 'row-1', worker: observed }]);
+    expect(queue.getSnapshot().members[0].progress).toEqual(uncertain);
+    expect(append).toHaveBeenCalledTimes(2);
+
+    const retried = await queue.retry(['row-1', 'row-2']);
+    expect(append.mock.calls.map(([request]) => request.label)).toEqual(['tester', 'tester-2', 'tester-3']);
+    expect(retried.members.map(member => member.progress.status)).toEqual(['uncertain', 'created']);
+  });
+
+  it('does not requeue a rejected member when the queue stops before a retry starts', async () => {
+    const rejected: OrcaMemberCreationResult = {
+      status: 'not-created', leadSessionId, error: { code: 'BUSY', cause: new Error('host is busy') },
+    };
+    const append = writes().mockResolvedValueOnce(rejected);
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId, members: members(undefined), readActiveTeamState: async () => state(), append,
+    });
+    await queue.start();
+
+    const retrying = queue.retry(['row-1']);
+    queue.stop('team-changed');
+
+    const finished = await retrying;
+    expect(finished.members[0].progress).toEqual(rejected);
+    expect(append).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops unsent rows on a revoked computer and lets another computer finish', async () => {
+    const failure: OrcaMemberCreationResult = {
+      status: 'uncertain', leadSessionId,
+      error: { code: 'DEVICE_UNAVAILABLE', ipcCode: 'DEVICE_LINK_ACCESS_REVOKED', cause: new Error('access revoked') },
+    };
+    const append = writes().mockResolvedValueOnce(failure);
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId,
+      members: members('a', 'a', 'a', 'b', 'b', 'b'),
+      readActiveTeamState: async () => state(),
+      append,
+    });
+    const finished = await queue.start();
+    expect(finished.members[2].progress).toEqual({ status: 'not-started', reason: 'device-unavailable' });
+    expect(append.mock.calls.map(([request]) => request.form.executionDeviceId)).toEqual(['a', 'a', 'b', 'b', 'b']);
+  });
+
+  it.each(['replacement-team', null])('stops when the active team changes to %s', async (teamId) => {
+    const append = writes();
+    const readActiveTeamState = vi.fn()
+      .mockResolvedValueOnce(state())
+      .mockResolvedValueOnce(state({ teamId }));
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId, members: members(undefined, undefined, undefined), readActiveTeamState, append,
+    });
+    const finished = await queue.start();
+    expect(append).toHaveBeenCalledTimes(2);
+    expect(finished.members[2].progress).toEqual({ status: 'not-started', reason: 'team-changed' });
+  });
+
+  it('does not append to a replacement team that only matches the first member by name', async () => {
+    const enableFirst = writes();
+    const append = writes();
+    const readActiveTeamState = vi.fn()
+      .mockResolvedValueOnce(state({ teamId: null }))
+      .mockResolvedValueOnce(state({ workers: [{ ...worker(created('tester')), workerId: 'another-worker' }] }));
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId, members: members(undefined, undefined), readActiveTeamState, enableFirst, append,
+    });
+    const finished = await queue.start();
+    expect(finished.members[0].progress).toEqual(created('tester'));
+    expect(finished.members[1].progress).toEqual({ status: 'not-started', reason: 'team-changed' });
+    expect(append).not.toHaveBeenCalled();
+  });
+
+  it('stops on account change and does not expose a late receipt from the previous account', async () => {
+    setDataOwnerGeneration('owner-a');
+    const first = gatedWrite();
+    const append = writes().mockImplementationOnce(request => {
+      first.started.resolve(request);
+      return first.receipt.promise;
+    });
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId,
+      members: members('a', 'b'),
+      readActiveTeamState: async () => state({ hardLimit: 1 }),
+      append,
+    });
+
+    const running = queue.start();
+    const request = await first.started.promise;
+    setDataOwnerGeneration('owner-b');
+    first.receipt.resolve(created(request.label));
+    const finished = await running;
+    expect(finished.members[0].progress).toMatchObject({ status: 'uncertain', leadSessionId: null });
+    expect(finished.members[0].progress).not.toHaveProperty('workerId');
+    expect(finished.members[1].progress).toEqual({ status: 'not-started', reason: 'owner-changed' });
+    expect(append).toHaveBeenCalledTimes(1);
+  });
+});
