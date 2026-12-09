@@ -4,6 +4,7 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/help-knowledge/voice-input.md"
   - "apps/mobile/app/sessions/new.tsx"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
@@ -15,11 +16,13 @@ sources:
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveSubmenu.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/runningTaskMove.ts"
   - "apps/desktop/src/main/task-migration/service.ts"
+  - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
-  - "apps/desktop/help-knowledge/voice-input.md"
+  - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
+  - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
 verified: 2026-12-09
-verifiedRevision: 464695ff3cb8799334fcc8fec28f7b03f62918ef
+verifiedRevision: b8577c2c50688045bc335b05c89a13a7276a5045
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -28,11 +31,9 @@ verifiedRevision: 464695ff3cb8799334fcc8fec28f7b03f62918ef
 
 需要几项工作并行时，可以要求 Cindy 创建 Worker，分别给出工作范围。在各个 Worker 的任务中查看进度或补充要求。涉及代码评审的项目，可以在安装并连接 GitHub 或 GitLab 插件后，要求 Cindy 跟进指定 PR 或 MR。
 
-## 用键盘听写消息
+## 恢复已归档任务的 worktree
 
-在新任务或已有任务中，点一下消息输入框。macOS 默认使用 **Option+空格**，Windows、Linux X11 和接有外接键盘的手机或平板使用 **Ctrl+Shift+空格**。按住快捷键说话，满 450 毫秒后，松开组合中的任意一个键就会结束录音。想免提录音时，轻点一次开始，再轻点一次结束。转写会填入输入框，你可以先修改，再发送。
-
-桌面端可以在**设置 → 语音输入**中更换快捷键。使用 Wayland 时，请先在那里设置快捷键，再将光标放入 Cindy 输入框中使用。
+打开已归档的任务，在回收提示中点 **恢复 worktree**。如果提示无法核实其他任务是否仍在使用此 worktree，恢复会暂停，归档时保存的草稿仍在快照中。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
 
 ## 回到之前的一轮提问
 
@@ -53,6 +54,7 @@ verifiedRevision: 464695ff3cb8799334fcc8fec28f7b03f62918ef
 在任务菜单中打开 **移动任务**，在 **在另一台电脑继续** 下选一台电脑，核对弹窗内容后点击 **移到 <电脑名>**。任务会带着对话和项目文件移到那台电脑，并在那里接着做。原电脑上的任务变为只读，顶部提示它现在在哪台电脑，点击 **在 <电脑名> 打开** 即可过去。
 
 - 默认到达后自动继续。不需要时，在弹窗里取消勾选 **到达后自动继续**，Cindy 会记住这个选择。
+- 如果 Pi 任务提示模型来源已断开，在新电脑上打开该任务，从模型选择器换到已连接的来源，再点 **重试**。队首保留着原来的续跑消息，无需重新输入。
 - 任务正在运行时，可以选择等这一轮结束再移，或立即停止并移走。等待期间发了新消息，任务会留在原电脑。
 - 模型、推理强度和权限模式沿用原任务。那台电脑上没有同一模型时，会改用可用的模型，并在对话里的分隔线上注明。
 - 绑定在任务上的自动化和目标会跟着移过去，在新电脑上继续生效；原电脑上的这些自动化会删除，目标会停止。脚本自动化，以及配置了预运行命令、自定义 Webhook 或将结果发到指定 Cindy 群聊的自动化，会留在原电脑并暂停。伙伴的例行任务也留在原电脑，运行时会跳过已移走的任务。弹窗会分别列出跟着移走和留在原处的内容。
@@ -61,3 +63,9 @@ verifiedRevision: 464695ff3cb8799334fcc8fec28f7b03f62918ef
 - 项目文件夹以外的内容、正在运行的进程和服务，以及原电脑上的登录状态和设置都不会带走。
 - 两台电脑都需要开启远程控制，并更新到支持此功能的 Cindy 版本。来自飞书对话的任务暂不能移动。
 - 移动失败时，任务仍留在原电脑，可以照常使用或重试。在手机上打开已移走的任务，输入框会提示它已在另一台电脑继续。
+
+## 用键盘听写消息
+
+在新任务或已有任务中，点一下消息输入框。macOS 默认使用 **Option+空格**，Windows、Linux X11 和接有外接键盘的手机或平板使用 **Ctrl+Shift+空格**。按住快捷键说话，满 450 毫秒后，松开组合中的任意一个键就会结束录音。想免提录音时，轻点一次开始，再轻点一次结束。转写会填入输入框，你可以先修改，再发送。
+
+桌面端可以在**设置 → 语音输入**中更换快捷键。使用 Wayland 时，请先在那里设置快捷键，再将光标放入 Cindy 输入框中使用。

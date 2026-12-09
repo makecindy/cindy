@@ -15,9 +15,15 @@ import { createLogger } from '../../../desktop/src/main/logger.js';
 
 const log = createLogger('host-pi-native-providers');
 
-export async function hostManagedLocalModelNotReady(input: { providerId: string; remoteHostId: string | null }): Promise<void> {
+export type HostManagedModelPreflight = (input: {
+  providerId: string; remoteHostId: string | null; signal?: AbortSignal;
+}) => Promise<void>;
+
+export async function hostManagedLocalModelNotReady(input: Parameters<HostManagedModelPreflight>[0],
+  llamaCpp?: HostManagedModelPreflight): Promise<void> {
   if (input.remoteHostId) return;
   if (input.providerId === MANAGED_LLAMACPP_PROVIDER_ID) {
+    if (llamaCpp) return llamaCpp(input);
     throw new Error('[LOCAL_LLAMACPP_NOT_READY] Reconnect llama.cpp in Settings → Model Providers.');
   }
   if (input.providerId !== MANAGED_OLLAMA_PROVIDER_ID) return;
@@ -41,6 +47,7 @@ export function createHostPiNativeProviders(options: {
       codexAccountState(providerId: string): { authenticated: boolean };
     };
   };
+  llamaCppPreflight?: HostManagedModelPreflight;
   ensureSharedGlobalSkills?: () => Promise<void>;
 }) {
   const config = options.providerConfig;
@@ -55,7 +62,7 @@ export function createHostPiNativeProviders(options: {
     listCustomProvidersWithSecureHeaders: () => config.list(),
     readCustomProviderKey: (...args) => config.readKey(...args),
     ensureSharedGlobalSkills: () => options.ensureSharedGlobalSkills?.() ?? Promise.resolve(),
-    ensureManagedOllamaReadyForSession: input => hostManagedLocalModelNotReady(input),
+    ensureManagedOllamaReadyForSession: input => hostManagedLocalModelNotReady(input, options.llamaCppPreflight),
     readPiBundledModels: (...args) => readPiBundledModels(...args),
     getUserDataDir: () => options.userDataDir,
   });

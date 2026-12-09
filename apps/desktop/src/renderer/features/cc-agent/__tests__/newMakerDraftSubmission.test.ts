@@ -366,6 +366,7 @@ async function submit(options: {
   gitInstalled?: boolean;
   modelNaming?: boolean;
   switchOwnerDuringNaming?: boolean;
+  switchOwnerDuringCreate?: boolean;
   titlePreview?: string;
   remoteCreateEmpty?: boolean;
   localModelIssueText?: string;
@@ -490,7 +491,11 @@ async function submit(options: {
     }),
   } } });
   const createSession = vi.fn(async (body) => {
-    try { return await createSessionViaIpc(body); }
+    try {
+      const result = await createSessionViaIpc(body);
+      if (options.switchOwnerDuringCreate) currentOwner = false;
+      return result;
+    }
     catch (error) { errors.push(error); return null; }
   });
   const sendMessage = vi.fn(async (_id, _text, model, effort) => {
@@ -649,7 +654,7 @@ async function submit(options: {
     clearPendingLocalWorkdirModelRestore: vi.fn(),
     makerChatStore: { setSessionRuntime: noop, sendMessage, autoNameSession: noop },
     buildTaskCreationPreview, buildUserMessageAttachmentPayload, createSessionRow: createSession,
-    sessionsStore: { patchLocal: noop, setCreationPreview: vi.fn(), getCreationPreview: () => ({}), clearCreationPreview: vi.fn() },
+    sessionsStore: { patchLocal: vi.fn(), setCreationPreview: vi.fn(), getCreationPreview: () => ({}), clearCreationPreview: vi.fn() },
     prepareProvisionalDraftForSend: (args: { id: string }) => args.id,
     markSessionStarting: noop, clearSessionStarting: noop,
     rehomeDraftAttachments: options.copyAttachments ?? (async () => []), getComposerDraft: () => options.builtInSkillIntent
@@ -675,7 +680,7 @@ async function submit(options: {
     commitRemoteSessionHandoff: () => {}, rememberRecoverableHandoff: vi.fn(),
     deliverRecoverableHandoff: (_id: string, deliver: () => Promise<boolean>) => deliver(),
     getBranchName: (name: string) => `cindy/${name}`,
-    sessionService: { touchUserSend: async () => {}, get: async () => ({ status: 'active' }), update: async () => {} },
+    sessionService: { touchUserSend: vi.fn(async () => {}), get: async () => ({ status: 'active' }), update: async () => {} },
     crossAgentConvertService: { detect: async () => ({ items: [] }) },
     refreshWorktreeForSession: async () => {},
     worktreeCreationStore: { clear: finishWorktree, set: (_id: string, state: { status: string }) => {
@@ -761,7 +766,7 @@ async function submit(options: {
         'default', options.files ?? [], [], { providerId: selectedProviderId, slashCommandRanges: options.slashCommandRanges, selectedSlashCommand: options.selectedSlashCommand });
     }
     if (started) await finished;
-    if (hasWorktree && (!options.activePluginEngine || options.collab?.enabled) && createSession.mock.calls.length) await worktreeFinished;
+    if (hasWorktree && currentOwner && (!options.activePluginEngine || options.collab?.enabled) && createSession.mock.calls.length) await worktreeFinished;
     return { accepted, createSession, ipcCreate, createWorktree, sendMessage, setGoal, errors, environment, setPending, setPendingGoal, toastError, toastWarning, clearDraft, refreshDisplayedBranch, detectCwd, listAgentSkills, invokeRemote, enableOrca, createNote, checkAndConfirm, remoteProjectsStore };
   } finally { vi.unstubAllGlobals(); }
 }
@@ -1131,6 +1136,14 @@ describe('homepage submission to Main admission and first-message handoff', () =
     });
     expect(result.sendMessage).toHaveBeenCalledTimes(1);
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('drops the local worktree create reply before updating the next account’s send time', async () => {
+    const result = await submit({ switchOwnerDuringCreate: true, worktree: { enabled: true, sourceBranch: 'main' } });
+    expect(result.ipcCreate).toHaveBeenCalledOnce();
+    expect(result.environment.sessionsStore.patchLocal).not.toHaveBeenCalled();
+    expect(result.environment.sessionService.touchUserSend).not.toHaveBeenCalled();
+    expect(result.createWorktree).not.toHaveBeenCalled();
   });
 
   it.each(['send', 'goal'] as const)('stops %s worktree creation after switching accounts during naming', async entry => {

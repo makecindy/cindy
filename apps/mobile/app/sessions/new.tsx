@@ -43,6 +43,7 @@ import { persistNewSessionCreationDraft } from '@/session/persistNewSessionCreat
 import { noteLocalSend } from '@/session/localSendMotion';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
+import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { outboxCreationRetryIdentity } from '@/session/cancelledCreationDraft';
 import { prepareNewSessionCreation, reserveNewSessionCreation, type NewSessionCreationPreparationInput } from '@/session/prepareNewSessionCreation';
@@ -60,6 +61,7 @@ import {
 } from '@/session/newSessionForm';
 import {
   useNewSessionStashedDraft,
+  useStableNewSessionDefaultDeviceOptions,
   useNewSessionWorkspacePreferences,
   useNewSessionWorkspaceActions,
   useNewSessionInitialWorkspace,
@@ -308,6 +310,7 @@ import {
   shouldRetryRemoteBrowseDrives,
   normalizeCreateSessionResult,
   isNewSessionDraftMissingPayloadOnly,
+  mergeLiveNewSessionDeviceOptions,
   parseNewSessionDeviceOptions,
   pickAgentDefaultRuntime,
   pickNewSessionDefaultDevice,
@@ -654,6 +657,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     getConnectionEpoch,
     getDevicePresenceEpoch,
     getPresenceAvailability,
+    getPresenceSnapshots,
     invoke,
     openLink,
     holdBackgroundConnection,
@@ -663,21 +667,52 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     status: deviceLinkStatus,
     connectionEpoch,
     presenceVersion,
+    availabilityVersion,
+    rosterVersion,
+    lastPresenceBatch,
   } = useDeviceLink();
+  const revokedDevices = useRevokedDevices();
   const deviceLinkStatusRef = useRef(deviceLinkStatus);
   deviceLinkStatusRef.current = deviceLinkStatus;
   const routeDeviceFallback = useMemo<NewSessionDeviceOption | null>(
     () => routeDeviceId ? { deviceId: routeDeviceId, name: deviceDisplayName(routeDeviceId, routeDeviceName) } : null,
     [routeDeviceId, routeDeviceName],
   );
-  const deviceOptions = useMemo(
+  const routeDeviceOptions = useMemo(
     () => parseNewSessionDeviceOptions(params.deviceOptions, routeDeviceFallback),
     [params.deviceOptions, routeDeviceFallback],
   );
   const routeDeviceExplicit = !!routeDeviceId
-    && (readRouteString(params.deviceExplicit) === '1' || !!initialWorkingDir || deviceOptions.length <= 1);
+    && (readRouteString(params.deviceExplicit) === '1' || !!initialWorkingDir || routeDeviceOptions.length <= 1);
   const [selectedDeviceId, setSelectedDeviceId] = useState(routeDeviceId);
   const [selectedDeviceName, setSelectedDeviceName] = useState(routeDeviceName);
+  const deviceOptions = useMemo(
+    () => {
+      void presenceVersion;
+      void availabilityVersion;
+      void rosterVersion;
+      void lastPresenceBatch;
+      return mergeLiveNewSessionDeviceOptions({
+        routeOptions: routeDeviceOptions,
+        presenceSnapshots: getPresenceSnapshots?.() ?? [],
+        revokedDeviceIds: revokedDevices,
+        selfDeviceId: auth.deviceId,
+        pinnedDeviceIds: selectedDeviceId ? [selectedDeviceId] : (routeDeviceId ? [routeDeviceId] : []),
+      });
+    },
+    [
+      auth.deviceId,
+      availabilityVersion,
+      getPresenceSnapshots,
+      lastPresenceBatch,
+      presenceVersion,
+      revokedDevices,
+      rosterVersion,
+      routeDeviceId,
+      routeDeviceOptions,
+      selectedDeviceId,
+    ],
+  );
   const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(null);
   const newSessionPreferencesRef = useRef(newSessionPreferences);
   newSessionPreferencesRef.current = newSessionPreferences;
@@ -685,14 +720,27 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const workspaceKindPreferenceOverridesRef = useRef<Record<string, NewSessionWorkspaceKind>>({});
   const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(false);
   const [devicePickerOpen, setDevicePickerOpen] = useState(false);
+  const defaultDeviceScopeKey = [
+    auth.deviceId ?? '',
+    routeDeviceId,
+    routeDeviceName,
+    initialWorkingDir ?? '',
+    routeDeviceExplicit ? 'explicit' : 'default',
+  ].join('|');
+  const defaultDeviceOptions = useStableNewSessionDefaultDeviceOptions({
+    routeDeviceOptions,
+    deviceOptions,
+    newSessionPreferencesLoaded,
+    scopeKey: defaultDeviceScopeKey,
+  });
   const preferredDefaultDevice = useMemo(
     () => pickNewSessionDefaultDevice({
-      deviceOptions,
+      deviceOptions: defaultDeviceOptions,
       preferredDeviceId: newSessionPreferences?.device?.deviceId,
       routeDevice: routeDeviceFallback,
       routeDeviceExplicit,
     }),
-    [deviceOptions, newSessionPreferences?.device?.deviceId, routeDeviceExplicit, routeDeviceFallback],
+    [defaultDeviceOptions, newSessionPreferences?.device?.deviceId, routeDeviceExplicit, routeDeviceFallback],
   );
   const selectedDeviceOption = useMemo(
     () => deviceOptions.find((option) => option.deviceId === selectedDeviceId) ?? routeDeviceFallback,
@@ -1620,12 +1668,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     routeDeviceId,
     routeDeviceName,
     routeDeviceExplicit,
-    deviceOptions,
+    devicePickerOpen,
     appliedDefaultDeviceKeyRef,
     preferredDefaultDevice,
     setSelectedDeviceId,
     setSelectedDeviceName,
-    setDevicePickerOpen,
   });
 
   useNewSessionDefaultSelection({

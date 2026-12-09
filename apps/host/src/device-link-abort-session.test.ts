@@ -101,13 +101,21 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
   });
   await once(wss, 'listening');
   const url = `ws://127.0.0.1:${(wss.address() as { port: number }).port}`;
+  const profileState = { generation: 0, committed: 0 };
   const host = createHostDeviceLink({
+    profileHoldGeneration: () => profileState.generation,
     profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
     getWsUrl: () => url, getToken: async () => 'synthetic-host', canRegister: () => true,
     invoke: async (route: string) => ({ status: 404, body: { message: `unexpected ${route}` } }),
     subscribe: () => () => {},
     createRuntimeSession: async () => { throw new Error('Not part of this test'); },
     closeRuntimeSession: async () => { throw new Error('Not part of this test'); },
+    deleteMessage: async (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => {
+      await access.recheck();
+      access.assert();
+      profileState.committed++;
+      return { sessionId: sid, clientId: cid, clientIds: [cid] };
+    },
     abortRuntimeSession: (id: string, assertAuthority: () => void) => queue.abortSession(id, assertAuthority),
     disableShareAvailability: async () => { throw new Error('This fixture owns no standby grants'); },
   } as unknown as Parameters<typeof createHostDeviceLink>[0]);
@@ -133,7 +141,7 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     await until(() => maker.getSession(id)?.isTurnRunning() === true);
     return maker.getSession(id);
   };
-  return { host, maker, queue, goalStops, client, abort, startWorker };
+  return { host, maker, queue, goalStops, client, desktop, dbClient, abort, startWorker, profileState };
 }
 
 test('an authorized same-account controller aborts a Host turn like Desktop main and keeps the queue running', async t => {
@@ -228,4 +236,61 @@ test('a goal pause failure still aborts the turn and then fails the reply, as De
   assert.match(reply.error.message, /goal pause persistence failed/);
   assert.equal(live.aborted, 1);
   assert.equal(getManualInterrupt('worker')?.reason, 'abort_session');
+});
+
+test('when both the abort and the goal pause fail, the reply carries the abort error, as Desktop main does', async t => {
+  const h = await harness(t, async () => { throw new Error('goal pause persistence failed'); });
+  const live = await h.startWorker('worker');
+  const stop = live.abort;
+  live.abort = async () => { live.aborted += 1; throw new Error('runtime abort failed'); };
+  const reply = await h.abort(['worker']);
+  assert.equal(reply.ok, false, JSON.stringify(reply));
+  assert.match(reply.error.message, /runtime abort failed/);
+  assert.equal(live.aborted, 1);
+  assert.deepEqual(h.goalStops, ['worker']);
+  live.abort = stop;
+  live.emit({ type: 'done' });
+  await until(() => !h.queue.isTurnRunning('worker'));
+});
+
+test('an abort while Desktop holds the profile leaves the goal untouched', async t => {
+  const h = await harness(t);
+  const live = await h.startWorker('worker');
+  h.queue.holdForDesktop('desktop owns the profile');
+  const reply = await h.abort(['worker']);
+  assert.deepEqual(reply, { ok: true, result: undefined });
+  assert.equal(live.aborted, 1);
+  assert.deepEqual(h.goalStops, []);
+});
+
+test('message deletion is registered for the visible task of a same-account controller', async t => {
+  const h = await harness(t);
+  await h.dbClient.exec("INSERT INTO sessions(id,created_at,updated_at,working_dir) VALUES ('worker',1,1,'/fixture')");
+  const request = { channel: 'maker:message:delete', args: ['worker', 'selected'] };
+  assert.deepEqual(await h.desktop.invoke('host', request), { ok: true,
+    result: { sessionId: 'worker', clientId: 'selected', clientIds: ['selected'] } });
+  const guest = h.client('guest');
+  await until(() => guest.getStatus() === 'online');
+  await guest.openLink(TASK_HOST, { controllerName: 'guest', protocolVersion: PROTOCOL_VERSION,
+    appVersion: 'test', capabilities: [SHARED_TASK_CAPABILITY] });
+  assert.equal((await guest.invoke(TASK_HOST, request)).ok, false);
+  await h.dbClient.exec("UPDATE sessions SET hidden_at=1 WHERE id='worker'");
+  assert.equal((await h.desktop.invoke('host', request)).ok, false);
+});
+
+test('a hold and release during the first visibility query invalidates a linked delete', async t => {
+  const h = await harness(t);
+  await h.dbClient.exec("INSERT INTO sessions(id,created_at,updated_at,working_dir) VALUES ('worker',1,1,'/fixture')");
+  const select = h.dbClient.drizzle.select.bind(h.dbClient.drizzle);
+  t.mock.method(h.dbClient.drizzle, 'select', (...args: Parameters<typeof select>) => {
+    queueMicrotask(() => { h.profileState.generation++; });
+    return select(...args);
+  }, { times: 1 });
+  const request = { channel: 'maker:message:delete', args: ['worker', 'selected'] };
+  const denied = await h.desktop.invoke('host', request);
+  assert.equal(denied.ok, false);
+  assert.match(denied.error.message, /Profile ownership changed/);
+  assert.equal(h.profileState.committed, 0);
+  assert.equal((await h.desktop.invoke('host', request)).ok, true);
+  assert.equal(h.profileState.committed, 1);
 });

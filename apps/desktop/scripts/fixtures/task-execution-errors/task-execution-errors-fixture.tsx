@@ -20,7 +20,11 @@ function Fixture({ kind }: { kind: string }) {
   const embedded = kind === 'embedded-schedule';
   return (
     <div className="p-4" data-diagnosis-count={count} data-retry-count={retryCount} data-choose-count={chooseCount}>
-      {kind === 'unsent-recovery' || kind === 'started-recovery' ? (
+      {kind === 'moved-source-unavailable' ? (
+        <ErrorBanner error="LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable"
+          agentKind="pi" inputNotDispatched retryText="Continue the moved task"
+          onRetry={() => setRetryCount(value => value + 1)} />
+      ) : kind === 'unsent-recovery' || kind === 'started-recovery' ? (
         <ErrorBanner error="[REHYDRATE_FAILED] Could not complete the project operation."
           agentKind="codex" inputNotDispatched={kind === 'unsent-recovery'} retryText="Original queued message"
           getRecoveryClientId={() => 'original-client'}
