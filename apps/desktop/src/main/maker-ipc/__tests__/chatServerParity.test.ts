@@ -762,6 +762,7 @@ describe('server group feature parity', () => {
     let executionId = '90000000-0000-4000-8000-000000000099';
     let executionStatus: 'running' | 'stopping' | 'succeeded' | 'cancelled' = 'running';
     let failExecutionsLookup = false;
+    let rejectNextStop = false;
     let failNextPatchBeforeCommit = false;
     let failNextPatchAfterCommit = false;
     let patchCount = 0;
@@ -804,7 +805,11 @@ describe('server group feature parity', () => {
           }],
         };
       }
-      if (route === `/conversations/${roomId}/executions/90000000-0000-4000-8000-000000000099/control` && method === 'POST') {
+      if (route === `/conversations/${roomId}/executions/${executionId}/control` && method === 'POST') {
+        if (rejectNextStop) {
+          rejectNextStop = false;
+          return { status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE' } } };
+        }
         executionStatus = 'stopping';
         return { body: { ok: true } };
       }
@@ -1441,6 +1446,99 @@ describe('server group feature parity', () => {
     });
     expect(retryAfterRemoteStopped).toEqual({ ok: true, revision: 45, unchanged: true });
     expect(continueOps).toHaveLength(25);
+
+    releaseHeldContinue = null;
+    executionId = '90000000-0000-4000-8000-000000000113';
+    executionStatus = 'running';
+    holdNextContinue = 'ok_running';
+    const firstContinueOnWirePromise = service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v46 stop-only stops in-flight continue', expectedRevision: 45, clientId: 'edit-stop-only-inflight-1',
+    });
+    await vi.waitFor(() => expect(releaseHeldContinue).not.toBeNull());
+    expect(continueOps).toHaveLength(26);
+    rejectNextStop = true;
+    const stopOnlyMatching = () => service.chatServer!.editMessage!({
+      groupId: roomId, messageId: msgId, text: 'v46 stop-only stops in-flight continue', expectedRevision: 45, clientId: 'edit-stop-only-inflight-2', rerunIfActive: false,
+    });
+    const stopOnlyMatchingPromise = stopOnlyMatching();
+    await flush();
+    releaseHeldContinue!();
+    const [firstContinueOnWire, rejectedStop] = await Promise.all([
+      firstContinueOnWirePromise,
+      stopOnlyMatchingPromise,
+    ]);
+    expect(firstContinueOnWire).toEqual({ ok: true, revision: 46, rerun: 'restarted' });
+    expect(rejectedStop.ok).toBe(false);
+    expect(executionStatus).toBe('running');
+    expect(await stopOnlyMatching()).toEqual({ ok: true, revision: 46, unchanged: true });
+    expect(executionStatus).toBe('stopping');
+    executionId = '90000000-0000-4000-8000-000000000114';
+    executionStatus = 'running';
+    expect(await stopOnlyMatching()).toEqual({ ok: true, revision: 46, unchanged: true });
+    expect(executionStatus).toBe('running');
+    expect(continueOps).toHaveLength(26);
+  });
+
+  it.each(['planner first', 'edit first', 'edit fails'] as const)('orders edits and planner fallback for the same message: %s', async order => {
+    arrange();
+    const decision = Promise.withResolvers<void>();
+    const planner = Promise.withResolvers<void>();
+    const patch = Promise.withResolvers<void>();
+    deps.decidePlan = async () => {
+      await decision.promise;
+      return { needsPlan: false };
+    };
+    const message = { id: execution.source_message_id, seq: '10', authorId: selfId,
+      author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Make a draft' }],
+      createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null, revision: 1, origin: 'user' };
+    const route = `/conversations/${roomId}/messages/${message.id}`;
+    const events: string[] = [];
+    let active = false;
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation(async (path, method, body) => {
+      if (path === '/me') return { body: { actor: { id: selfId }, capabilities: { groupSingleSpeaker: 1 } } };
+      if (path === `/conversations/${roomId}/executions`) return { body: active ? [execution] : [] };
+      if (path === route && method === 'GET') return { body: message };
+      if (path === route && method === 'PATCH') {
+        events.push('patch');
+        await patch.promise;
+        if (order === 'edit fails') return { status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE' } } };
+        active = false;
+        message.revision++;
+        message.content = body.content;
+        return { body: { id: message.id, revision: message.revision } };
+      }
+      if (path === `${route}/continue` && method === 'POST') {
+        const isPlanner = body.operationId === `discuss:${message.id}`;
+        events.push(isPlanner ? 'planner' : 'rerun');
+        if (isPlanner) await planner.promise;
+        active = true;
+        return { body: { round: message.revision } };
+      }
+      return base(path, method, body);
+    });
+
+    expect((await send({ division: true })).ok).toBe(true);
+    const plannerFirst = order === 'planner first';
+    if (plannerFirst) decision.resolve();
+    await flush();
+    const edit = service.chatServer!.editMessage!({ groupId: roomId, messageId: message.id,
+      text: 'Make a better draft', expectedRevision: 1, clientId: 'edit-fence-planner-1' });
+    await flush();
+    decision.resolve();
+    await flush();
+    expect(events).toEqual([plannerFirst ? 'planner' : 'patch']);
+    planner.resolve();
+    patch.resolve();
+    const result = await edit;
+    await flush();
+    if (order === 'edit fails') {
+      expect(result.ok).toBe(false);
+      expect(events).toEqual(['patch', 'planner']);
+    } else {
+      expect(result).toEqual({ ok: true, revision: 2, rerun: 'restarted' });
+      expect(events).toEqual(plannerFirst ? ['planner', 'patch', 'rerun'] : ['patch', 'rerun']);
+    }
   });
 
   it('keeps another message pending edit rerun when manual continue resumes a different source', async () => {

@@ -59,6 +59,7 @@ export function createChatGroupSend(ports: {
   memberName(member: Member, members: Member[]): string;
   publicMemberName(member: Member, members: Member[]): string;
   markStartedHere(roomId: string, planId: string): void;
+  pendingMessageEdits?(roomId: string, sourceId: string): Promise<void>[];
   media: Pick<ReturnType<typeof createChatMediaCore>, 'upload'>;
   runtime: Pick<BotGroupChatServiceDeps, 'decidePlan' | 'prepareAttachments' | 'log'>;
   caps(): { groupDiscussionParity: boolean; independentReplies: boolean; singleSpeaker: boolean;
@@ -75,6 +76,24 @@ export function createChatGroupSend(ports: {
   type PlanIntent = { sourceId?: string };
   const planIntents = new Map<string, PlanIntent>();
   const pendingPlanCancels = new Map<string, Map<string, boolean>>();
+  const planningContinues = new Map<string, Promise<void>>();
+  async function continuePlanningMessage(roomId: string, sourceId: string, intent: PlanIntent, automatic = false) {
+    while (current() && planIntents.get(roomId) === intent) {
+      const edits = ports.pendingMessageEdits?.(roomId, sourceId);
+      if (!edits?.length) {
+        const key = `${roomId}:${sourceId}`;
+        const active = planningContinues.get(key);
+        if (active) return active;
+        const continuation = api<void>(`/conversations/${roomId}/messages/${sourceId}/continue`, 'POST', {
+          operationId: `discuss:${sourceId}`, ...(automatic && ports.caps().groupDiscussionParity ? { automatic: true } : {}),
+        });
+        planningContinues.set(key, continuation);
+        try { await continuation; } finally { planningContinues.delete(key); }
+        return;
+      }
+      await Promise.all(edits);
+    }
+  }
   async function cancelPlanning(roomId: string, sourceId: string, failed = false) {
     if (!ports.caps().groupDiscussionParity) return;
     let pending = pendingPlanCancels.get(roomId);
@@ -84,7 +103,8 @@ export function createChatGroupSend(ports: {
     pending.delete(sourceId);
     if (!pending.size) pendingPlanCancels.delete(roomId);
   }
-  function retirePlanning(roomId: string) {
+  function retirePlanning(roomId: string, sourceId?: string) {
+    if (sourceId !== undefined && planIntents.get(roomId)?.sourceId !== sourceId) return;
     acceptedIntentVersions.set(roomId, ++nextIntentVersion);
     planning.get(roomId)?.controller.abort(); planning.delete(roomId);
     planIntents.delete(roomId); pendingPlanCancels.delete(roomId);
@@ -136,8 +156,9 @@ export function createChatGroupSend(ports: {
     const members = s.members.filter(m => isCompanion(m) && m.state === 'joined' && (!localBot(m.id) || localBot(m.id)?.status === 'active') && (m.ownerActorId === ports.self() || m.guestAccess !== 'none'));
     const organizer = members.find(m => m.id === s.room.organizer_id) ?? members[0];
     if (!organizer || !deps.decidePlan) {
-      delete intent.sourceId;
-      if (forced) await settleExplicitRequest(s.room.id, sourceId, true);
+      try {
+        if (forced) await settleExplicitRequest(s.room.id, sourceId, true, intent);
+      } finally { delete intent.sourceId; }
       throw new Error('MEMBER_UNAVAILABLE');
     }
     planning.get(s.room.id)?.controller.abort();
@@ -145,6 +166,9 @@ export function createChatGroupSend(ports: {
     const pending = { botId: localBot(organizer.id)?.id ?? organizer.id, controller, sourceMessageId: sourceId, timelineAt: Date.now() };
     planning.set(s.room.id, pending); changed(s.room.id);
     let explicit = forced;
+    const settle = (answer: boolean) => explicit
+      ? settleExplicitRequest(s.room.id, sourceId, answer, intent)
+      : continuePlanningMessage(s.room.id, sourceId, intent, true);
     try {
       const plans = await api<ServerPlan[]>(`/conversations/${s.room.id}/plans`);
       if (!current() || controller.signal.aborted) return;
@@ -162,12 +186,10 @@ export function createChatGroupSend(ports: {
       if (!current() || controller.signal.aborted || planIntents.get(s.room.id) !== intent) return;
       if (decision?.needsPlan) markStartedHere(s.room.id, (await api<ServerPlan>(`/conversations/${s.room.id}/plans`, 'POST', {
         operationId: `plan:${sourceId}`, sourceMessageId: sourceId, organizerId: organizer.id, request, steps: decision.steps })).id);
-      else if (explicit) await settleExplicitRequest(s.room.id, sourceId, forced && !proposed);
-      else await api(`/conversations/${s.room.id}/messages/${sourceId}/continue`, 'POST', { operationId: `discuss:${sourceId}`, ...(ports.caps().groupDiscussionParity ? { automatic: true } : {}) });
+      else await settle(forced && !proposed);
     } catch {
       if (current() && !controller.signal.aborted) {
-        if (explicit) await settleExplicitRequest(s.room.id, sourceId, forced);
-        else await api(`/conversations/${s.room.id}/messages/${sourceId}/continue`, 'POST', { operationId: `discuss:${sourceId}`, ...(ports.caps().groupDiscussionParity ? { automatic: true } : {}) });
+        await settle(forced);
         deps.log?.warn('Group arrangement could not be prepared', { groupId: s.room.id });
       }
     } finally { delete intent.sourceId; if (planning.get(s.room.id) === pending) { planning.delete(s.room.id); changed(s.room.id); } }
@@ -176,9 +198,9 @@ export function createChatGroupSend(ports: {
     const quoteLine = quote ? buildBotGroupQuoteCard(quote).fallback : '';
     return quoteLine && text.length + quoteLine.length + 2 <= 8000 ? `${text}\n\n${quoteLine}` : text;
   }
-  async function settleExplicitRequest(roomId: string, sourceId: string, answer: boolean) {
+  async function settleExplicitRequest(roomId: string, sourceId: string, answer: boolean, intent: PlanIntent) {
     if (!ports.caps().singleSpeaker) return cancelPlanning(roomId, sourceId, true);
-    if (answer) await api(`/conversations/${roomId}/messages/${sourceId}/continue`, 'POST', { operationId: `discuss:${sourceId}` });
+    if (answer) await continuePlanningMessage(roomId, sourceId, intent);
   }
   function writtenPlanSteps(s: Snapshot, text: string, picked: string[]): PlanStepDraft[] | null {
     const bots = s.members.filter(m => isCompanion(m) && m.state === 'joined');
@@ -201,7 +223,7 @@ export function createChatGroupSend(ports: {
         operationId: `plan:${sourceId}`, sourceMessageId: sourceId, organizerId, request, steps });
       markStartedHere(s.room.id, plan.id);
     } catch (error) {
-      await settleExplicitRequest(s.room.id, sourceId, true);
+      await settleExplicitRequest(s.room.id, sourceId, true, intent);
       throw error;
     } finally { delete intent.sourceId; }
     if (current() && planIntents.get(s.room.id) === intent) await api(`/conversations/${s.room.id}/plans/${plan.id}`, 'POST', {
@@ -361,6 +383,7 @@ export function createChatGroupSend(ports: {
   return {
     sendMessage, namesNobody, withReplyRecipient, resolveMentions, namedBroadcastMentions, retirePlanning, replacePlanIntent, planning,
     hasPlanning: (room: string) => planning.has(room) || !!pendingPlanCancels.get(room)?.size,
+    planningContinueFor: (room: string, sourceId: string) => planningContinues.get(`${room}:${sourceId}`),
     forgetRoom: sendJournal.forgetRoom,
     dispose() {
       for (const retry of planCancelRetries.values()) clearTimeout(retry);
@@ -368,6 +391,7 @@ export function createChatGroupSend(ports: {
       for (const pending of planning.values()) pending.controller.abort();
       planning.clear();
       planIntents.clear();
+      planningContinues.clear();
     },
   };
 }
