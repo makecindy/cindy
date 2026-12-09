@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { VOICE_DICTATION_INPUT_NOTE } from '@cindy/maker-shared/message-source';
 import { createMakerSteerTransaction, type MakerSteerTransactionDeps } from '../makerSteerTransaction.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
+import { stampLocalRendererInput } from '../mobileClientPromptNote.js';
 
 function setup(agentKind = 'codex') {
   const session = {
@@ -67,6 +68,22 @@ describe('voice dictation note on steered input', () => {
     const { session, steer } = setup('claude-code');
     await steer('session-1', '/compact', { voiceDictation: true });
     expect(steeredAt(session, 0)).toBe('/compact');
+  });
+
+  it('does not consume a return to desktop on a command or a rejected steer', async () => {
+    const { session, steer } = setup('claude-code');
+    const local = stampLocalRendererInput(undefined);
+    await steer('session-1', 'phone', { fromMobileClient: true });
+    await steer('session-1', '/compact', local);
+    session.steer.mockRejectedValueOnce(new Error('rejected'));
+    await expect(steer('session-1', 'try', local)).rejects.toThrow('rejected');
+    await steer('session-1', 'retry', local);
+    await steer('session-1', 'next', local);
+    await steer('session-1', 'again', { fromMobileClient: true });
+    expect(steeredAt(session, 1)).toBe('/compact');
+    expect(steeredAt(session, 3)).toContain('切回本机');
+    expect(steeredAt(session, 4)).toBe('next');
+    expect(steeredAt(session, 5)).toBe(String(steeredAt(session, 0)).replace('phone', 'again'));
   });
 
   it('reports back only when the note was really prepended', async () => {

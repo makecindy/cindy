@@ -8,8 +8,10 @@ export interface WireNotePlan {
 }
 
 export interface WireNoteMemory {
-  plan(sessionId: string, notes: RepeatableWireNotes, opts?: { force?: boolean }): WireNotePlan;
+  plan(sessionId: string, notes: RepeatableWireNotes, opts?: { force?: boolean; confirmedLocal?: boolean }): WireNotePlan;
+  reserve(...args: Parameters<WireNoteMemory['plan']>): Promise<WireNotePlan & Disposable>;
   reset(sessionId: string): void;
+  compact(sessionId: string): void;
 }
 
 const KINDS: readonly RepeatableWireNoteKind[] = ['ui-language', 'client-environment', 'cindy-make', 'side-chat', 'bot-thread'];
@@ -18,11 +20,46 @@ export function createWireNoteMemory(): WireNoteMemory {
   const lastSent = new Map<string, Map<RepeatableWireNoteKind, string | null>>();
   const resetEpoch = new Map<string, number>();
   const epochOf = (sessionId: string): number => resetEpoch.get(sessionId) ?? 0;
-  return {
+  const tails = new Map<string, { promise: Promise<void>; generation: symbol }>();
+  const memory: WireNoteMemory = {
+    async reserve(sessionId, notes, opts) {
+      const previous = tails.get(sessionId);
+      const slot = notes['client-environment'] || opts?.confirmedLocal
+        ? { ...Promise.withResolvers<void>(), generation: previous?.generation ?? Symbol() } : null;
+      if (slot) {
+        tails.set(sessionId, slot);
+        if (previous) {
+          await previous.promise;
+          if (tails.get(sessionId)?.generation !== slot.generation) {
+            slot.resolve();
+            throw new Error('[STALE_TURN] Device input belongs to a retired session');
+          }
+        }
+      }
+      let active = true;
+      const release = () => {
+        active = false;
+        if (slot && tails.get(sessionId) === slot) tails.delete(sessionId);
+        slot?.resolve();
+      };
+      const plan = memory.plan(sessionId, notes, opts);
+      return {
+        notes: plan.notes,
+        commit() {
+          if (active) plan.commit();
+          release();
+        },
+        [Symbol.dispose]: release,
+      };
+    },
     plan(sessionId, notes, opts) {
       const previous = lastSent.get(sessionId);
       const epoch = epochOf(sessionId);
       const planned: RepeatableWireNotes = {};
+      const remote = notes['client-environment'];
+      if (remote == null && opts?.confirmedLocal && previous?.get('client-environment')) {
+        planned['client-environment'] = '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。本轮用户已切回本机电脑。';
+      }
       for (const kind of KINDS) {
         const text = notes[kind] ?? null;
         if (text === null) continue;
@@ -34,13 +71,21 @@ export function createWireNoteMemory(): WireNoteMemory {
           if (epochOf(sessionId) !== epoch) return;
           const next = new Map<RepeatableWireNoteKind, string | null>();
           for (const kind of KINDS) next.set(kind, notes[kind] ?? null);
+          if (remote == null && !opts?.confirmedLocal) {
+            next.set('client-environment', lastSent.get(sessionId)?.get('client-environment') ?? null);
+          }
           lastSent.set(sessionId, next);
         },
       };
     },
     reset(sessionId) {
+      tails.delete(sessionId);
+      memory.compact(sessionId);
+    },
+    compact(sessionId) {
       lastSent.delete(sessionId);
       resetEpoch.set(sessionId, epochOf(sessionId) + 1);
     },
   };
+  return memory;
 }

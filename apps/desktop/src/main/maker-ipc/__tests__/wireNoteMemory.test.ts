@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createWireNoteMemory } from '../wireNoteMemory';
 
@@ -27,15 +27,27 @@ describe('wireNoteMemory', () => {
     expect(memory.plan('s1', { 'ui-language': UI, 'client-environment': PC }).notes).toEqual({});
   });
 
-  it('remembers an absent note so its return is sent again', () => {
+  it.each([PHONE, PC])('announces return from %s only after a committed remote turn', remote => {
     const memory = createWireNoteMemory();
-    memory.plan('s1', { 'ui-language': UI, 'client-environment': PHONE }).commit();
-    const local = memory.plan('s1', { 'ui-language': UI, 'client-environment': null });
-    expect(local.notes).toEqual({});
-    local.commit();
-    expect(memory.plan('s1', { 'ui-language': UI, 'client-environment': PHONE }).notes).toEqual({
-      'client-environment': PHONE,
-    });
+    const local = () => memory.plan('s1', {}, { confirmedLocal: true });
+    const device = () => memory.plan('s1', { 'client-environment': remote });
+    for (let turn = 0; turn < 3; turn++) {
+      const plan = local();
+      expect(plan.notes).toEqual({});
+      plan.commit();
+    }
+    device().commit();
+    expect(device().notes).toEqual({});
+    device().commit();
+    const unknown = memory.plan('s1', { 'client-environment': null });
+    expect(unknown.notes).toEqual({});
+    unknown.commit();
+    expect(device().notes).toEqual({});
+    expect(local().notes['client-environment']).toContain('切回本机');
+    expect(memory.plan('s2', {}, { confirmedLocal: true }).notes).toEqual({});
+    local().commit();
+    expect(local().notes).toEqual({});
+    expect(device().notes).toEqual({ 'client-environment': remote });
   });
 
   it('does not treat an uncommitted (rejected) send as delivered', () => {
@@ -78,5 +90,40 @@ describe('wireNoteMemory', () => {
     const memory = createWireNoteMemory();
     memory.plan('s1', { 'ui-language': UI }).commit();
     expect(memory.plan('s2', { 'ui-language': UI }).notes).toEqual({ 'ui-language': UI });
+  });
+
+  it('invalidates queued reservations on reset without blocking another session', async () => {
+    const memory = createWireNoteMemory();
+    const remote = { 'client-environment': PHONE };
+    using first = await memory.reserve('one', remote);
+    const pending = memory.reserve('one', remote);
+    using other = await memory.reserve('two', remote);
+    other.commit();
+    memory.reset('one');
+    using fresh = await memory.reserve('one', { 'client-environment': PC });
+    expect(fresh.notes).toEqual({ 'client-environment': PC });
+    fresh.commit();
+    first.commit();
+    await expect(pending).rejects.toThrow('[STALE_TURN]');
+    expect(memory.plan('one', { 'client-environment': PC }).notes).toEqual({});
+    expect(memory.plan('one', remote).notes).toEqual(remote);
+    expect(memory.plan('two', remote).notes).toEqual({});
+  });
+
+  it('keeps native compaction in the same FIFO and replans waiting inputs', async () => {
+    const memory = createWireNoteMemory();
+    const remote = { 'client-environment': PHONE };
+    memory.plan('same', remote).commit();
+    using first = await memory.reserve('same', remote);
+    const prepared = vi.fn();
+    const pending = memory.reserve('same', remote).then(plan => { prepared(); return plan; });
+    memory.compact('same');
+    await Promise.resolve();
+    expect(prepared).not.toHaveBeenCalled();
+    first.commit();
+    using next = await pending;
+    expect(next.notes).toEqual(remote);
+    next.commit();
+    expect(memory.plan('same', remote).notes).toEqual({});
   });
 });

@@ -7,6 +7,7 @@ import {
   CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
 } from '@cindy/maker-shared/synthetic-trigger';
 import { extractPlainText, type UserReplayTarget } from './agentHandoff.js';
+import { isDeviceInputSource, type DeviceInputOrigin } from './mobileClientPromptNote.js';
 import { currentAutoReviewResourceIntent, readAutoReviewUserText } from './autoReviewUserIntent.js';
 
 export function isAutomaticInputReplay(item: AgentInputQueuedMessage): boolean {
@@ -161,16 +162,19 @@ function isPureDesktopContinuation(item: AgentInputQueuedMessage): boolean {
 export function stampTrustedDesktopQueuedOrigin(
   item: AgentInputQueuedMessage,
   deviceLinkInvoke: boolean,
-  preserveSemanticOrigin = false,
+  { preserveSemanticOrigin = false, rendererInput = false }: { preserveSemanticOrigin?: boolean; rendererInput?: boolean } = {},
 ): AgentInputQueuedMessage {
   const explicitUserItem = withoutDesktopAuthorization(item, preserveSemanticOrigin);
   delete explicitUserItem.autoReviewUserText;
+  delete explicitUserItem.localRendererInput;
+  const ordinary = !item.autoResume && item.originalSyntheticTrigger === undefined
+    && (!item.origin || (item.origin as { kind: string }).kind === 'desktop');
+  if (rendererInput && !deviceLinkInvoke && ordinary && isDeviceInputSource(item) && !item.fromMobileClient
+    && !item.silent && !item.directSessionRecovery) explicitUserItem.localRendererInput = true;
   if (isPureDesktopContinuation(item)) {
     explicitUserItem.autoReviewUserText = { kind: 'delegated-continuation', interrupted: true };
-  } else {
-    const ordinary = !item.autoResume && item.originalSyntheticTrigger === undefined
-      && (!item.origin || (item.origin as { kind: string }).kind === 'desktop');
-    if (ordinary) explicitUserItem.autoReviewUserText = readQueuedAutoReviewUserText(item);
+  } else if (ordinary) {
+    explicitUserItem.autoReviewUserText = readQueuedAutoReviewUserText(item);
   }
   if (deviceLinkInvoke || !canTrustDesktopPiCommand(item)) return explicitUserItem;
   const receipt: TrustedDesktopPiCommandSnapshot = {
@@ -187,6 +191,12 @@ export function stampTrustedDesktopQueuedOrigin(
       [TRUSTED_DESKTOP_QUEUE_ORIGIN]: receipt,
     },
   } as unknown as AgentInputQueuedMessage;
+}
+
+export function queuedDeviceInputOrigin(item: AgentInputQueuedMessage): DeviceInputOrigin {
+  if (!isDeviceInputSource(item) || item.originalSyntheticTrigger || item.silent || item.directSessionRecovery) return 'unknown';
+  if (item.sourceDevice || item.fromMobileClient) return 'remote';
+  return item.localRendererInput === true ? 'local' : 'unknown';
 }
 
 export function stampTrustedDeviceLinkQueuedOrigin(
