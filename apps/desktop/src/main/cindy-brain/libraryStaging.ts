@@ -392,14 +392,10 @@ export async function assertLibraryStagingRelocatable(
   const rootStat = await lstat(root, { bigint: true });
   if (!rootStat.isDirectory()) throw new Error('staging relocation root is not a directory');
   const canonicalRoot = await realpath(root);
-  const tasks = path.join(root, 'tasks');
-  const tasksStat = await lstat(tasks, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+  const statIfPresent = (entry: string) => lstat(entry, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
-  assertCurrent();
-  if (!tasksStat) return;
-  if (!tasksStat.isDirectory()) throw new Error('staging tasks path is not a directory');
   const assertUnchanged = async (directory: string, expected: typeof rootStat) => {
     const actual = await lstat(directory, { bigint: true });
     if (!actual.isDirectory() || actual.dev !== expected.dev || actual.ino !== expected.ino ||
@@ -408,6 +404,34 @@ export async function assertLibraryStagingRelocatable(
     }
     assertCurrent();
   };
+  const metadata = path.join(root, '.cindy-library');
+  const metadataStat = await statIfPresent(metadata);
+  assertCurrent();
+  if (metadataStat) {
+    if (!metadataStat.isDirectory()) throw new Error('staging metadata path is not a directory');
+    const tmp = path.join(metadata, 'tmp');
+    const tmpStat = await statIfPresent(tmp);
+    assertCurrent();
+    if (tmpStat) {
+      if (!tmpStat.isDirectory()) throw new Error('staging temporary path is not a directory');
+      for await (const entry of await opendir(tmp)) {
+        assertCurrent();
+        if (!entry.name.toLowerCase().endsWith('.stream')) continue;
+        const streamStat = await lstat(path.join(tmp, entry.name), { bigint: true });
+        assertCurrent();
+        if (!streamStat.isFile() || streamStat.size !== 0n) {
+          throw new Error('staging upload stream owner scope is unproven');
+        }
+      }
+      await assertUnchanged(tmp, tmpStat);
+    }
+    await assertUnchanged(metadata, metadataStat);
+  }
+  const tasks = path.join(root, 'tasks');
+  const tasksStat = await statIfPresent(tasks);
+  assertCurrent();
+  if (!tasksStat) return assertUnchanged(root, rootStat);
+  if (!tasksStat.isDirectory()) throw new Error('staging tasks path is not a directory');
   for await (const entry of await opendir(tasks)) {
     assertCurrent();
     if (!UUID.test(entry.name)) throw new Error('staging task owner scope is unproven');

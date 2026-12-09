@@ -1121,6 +1121,73 @@ test('recovery refuses blob-only staging without changing the profile', async t 
   assert.deepEqual(fs.readdirSync(path.join(deps.stagingRoot(to),'tasks',stagingId)),[]);
 });
 
+for (const mode of ['local','cloud'] as const) {
+  for (const side of ['source','displaced'] as const) {
+    test('recovery preserves aborted staging stream bytes: ' + mode + ' ' + side, async t => {
+      const { deps, fixture, source, from, to } = await recoveryFixture(t);
+      const scope = mode + ':owner:7';
+      deps.captureOwnerScope = () => scope;
+      const library = deps.defaultRoot(from);
+      fs.mkdirSync(path.dirname(library),{ recursive: true });
+      fs.renameSync(source,library);
+      fs.writeFileSync(deps.bindingFile,JSON.stringify({ version: 1, bindings: {} }));
+      const ghostId = side === 'source' ? from : to;
+      const staging = deps.stagingRoot(ghostId);
+      const store = new LibraryStagingStore({ rootDir: staging, ghostId, ownerScopeKey: scope,
+        captureOwnerScope: () => scope, getDiskFreeBytes: async () => 1024 ** 4 });
+      const tmp = path.join(staging,'.cindy-library','tmp');
+      let stream: string;
+      try {
+        const upload = await store.begin({ ghostId, taskId: 'aborted', sourceRevision: 'rev-1', totalBytes: content.length,
+          sha256: createHash('sha256').update(content).digest('hex'), mime: 'image/png', recovery: {} });
+        assert.ok(upload.ok,JSON.stringify(upload));
+        assert.ok((await store.chunk({ ghostId, stagingId: upload.stagingId, seq: 1,
+          content: content.toString('base64'), encoding: 'base64' })).ok);
+        const streams = fs.readdirSync(tmp).filter(name => name.endsWith('.stream'));
+        assert.equal(streams.length,1);
+        stream = path.join(tmp,streams[0]!);
+        const unlink = fs.promises.unlink;
+        const busy = t.mock.method(fs.promises,'unlink',async (file: Parameters<typeof unlink>[0]) => {
+          if (file === stream) throw Object.assign(new Error('upload file is busy'),{ code: 'EBUSY' });
+          return unlink(file);
+        });
+        try {
+          assert.deepEqual(await store.abort({ ghostId, stagingId: upload.stagingId }),{ ok: true, aborted: true });
+          assert.equal(busy.mock.calls.filter(call => call.arguments[0] === stream).length,1);
+        } finally { busy.mock.restore(); }
+        assert.equal(fs.existsSync(path.join(staging,'tasks',upload.stagingId)),false);
+      } finally { await store.disposeStrict(); }
+      assert.deepEqual(fs.readFileSync(stream),content);
+      const identify = (dir: string) => {
+        const stats = fs.statSync(dir,{ bigint: true });
+        return { dev: stats.dev.toString(), ino: stats.ino.toString() };
+      };
+      const stagingIdentity = identify(staging);
+      const journal = { version: 2 as const, oldLocation: 'default' as const, fromId: from, toId: to,
+        trashName: 'replaced', newLibrary: null, newStaging: side === 'displaced' ? stagingIdentity : null };
+      const sourceProof = { owner: 'owner', fromId: from, toId: to, bindingGeneration: null,
+        library: identify(library), staging: side === 'source' ? stagingIdentity : null };
+      const request = libraryReattachRequest(journal,sourceProof);
+      const operationId = deps.operations.prepare(request);
+      assert.equal(deps.operations.accept(operationId,request),'execute');
+      fs.writeFileSync(deps.reattachFile,JSON.stringify({ version: 3, journal, source: { ...sourceProof,operationId } }));
+      const installedLocks = tryAcquirePluginStorageLock(deps.writer,deps.currentWriter,{ installRelIds:[from,to] });
+      assert.ok(installedLocks);
+      installedLocks.release();
+      const view = await discoverLibraryRecovery(deps);
+      const before = recoveryDiskSnapshot(fixture.root);
+      await assert.rejects(beginLibraryRecovery(deps,view)!.finish(),/staging upload stream owner scope is unproven/);
+      assert.deepEqual(recoveryDiskSnapshot(fixture.root),before);
+      assert.equal(deps.operations.recovery(view.reattachStamp!),undefined);
+      assert.equal(deps.operations.getOutcome(operationId,request),'unknown');
+
+      fs.truncateSync(stream,0);
+      assert.equal(await beginLibraryRecovery(deps,view)!.finish(),operationId);
+      assert.deepEqual(fs.readFileSync(path.join(deps.defaultRoot(to),'art.bin')),content);
+    });
+  }
+}
+
 for (const arrangement of ['nested','alias','sibling','parent-step'] as const) {
 test('third-party artwork stays readable during recovery with a ' + arrangement + ' binding', async t => {
   const { fixture,deps,source,target } = await recoveryFixture(t,arrangement);
