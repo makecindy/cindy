@@ -9,6 +9,8 @@ import { createCredentialStore } from '../credentials/store.mjs';
 import { ownerStoragePrefix } from '../../../desktop/src/main/secrets/providerSecretOwnerKey.js';
 
 const scope = JSON.stringify(['member-a', 'cn', 'org-a']);
+const snapshotName = ownerStoragePrefix('member-a') + 'byok_cache_' +
+  createHash('sha256').update(JSON.stringify([scope, 'org-a'])).digest('hex') + '.enc';
 function record() {
   return JSON.stringify({
     scope, organizationId: 'org-a', savedAt: Date.now(),
@@ -29,9 +31,7 @@ test('shared profiles project the existing Desktop record and never replace it o
   const root = await mkdtemp(join(tmpdir(), 'cindy-byok-read-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dir = join(root, 'safe-storage');
-  const key = ownerStoragePrefix('member-a') + 'byok_cache_' +
-    createHash('sha256').update(JSON.stringify([scope, 'org-a'])).digest('hex') + '.enc';
-  const file = join(dir, key);
+  const file = join(dir, snapshotName);
   const store = await createCredentialStore({ userDataDir: root, codec: {
     decrypt: (v: string) => {
       if (v === 'unreadable') throw new Error('fixture');
@@ -63,20 +63,91 @@ test('shared profiles project the existing Desktop record and never replace it o
   }
 });
 
-test('an old org read cannot be delivered after leaving and re-entering the account', async () => {
-  let finish!: (value: string) => void;
+test('pending catalog and detail follow the watched snapshot before an obsolete decrypt finishes', { timeout: 25_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'cindy-byok-watch-'));
+  const dir = join(root, 'safe-storage');
+  const file = join(dir, snapshotName);
+  const first = Promise.withResolvers<string>();
+  const obsolete = Promise.withResolvers<string>();
+  const firstDecrypt = Promise.withResolvers<void>();
+  const obsoleteDecrypt = Promise.withResolvers<void>();
+  const updateRead = Promise.withResolvers<void>();
+  const removalRead = Promise.withResolvers<void>();
+  const keepAlive = setInterval(() => {}, 1000);
+  let serial: Promise<string> = Promise.resolve('');
+  let reads = 0;
+  const store = await createCredentialStore({ userDataDir: root, codec: {
+    encrypt: () => assert.fail('unexpected write'),
+    decrypt: () => assert.fail('unexpected synchronous decrypt'),
+    decryptSnapshot: (value: string) => serial = serial.then(() => {
+      if (value === 'first-fixture') {
+        firstDecrypt.resolve();
+        return first.promise;
+      }
+      assert.equal(value, 'replacement-fixture');
+      obsoleteDecrypt.resolve();
+      return obsolete.promise;
+    }),
+  } });
+  const runtime = createByokProjection('member-a', {
+    observeSnapshot: store.observeSnapshot,
+    readSnapshot: key => {
+      const read = store.readSnapshot(key);
+      if (++reads === 2) updateRead.resolve();
+      if (reads === 3) removalRead.resolve();
+      return read;
+    },
+  });
+  t.after(async () => {
+    clearInterval(keepAlive);
+    runtime.setOwner(null, null, null, 0);
+    first.resolve(record());
+    obsolete.resolve(record());
+    await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(dir);
+  await writeFile(file, 'first-fixture');
+  runtime.setOwner('member-a', 'cn', 'org-a', 1);
+  await firstDecrypt.promise;
+
+  const load = () => Promise.all([runtime.getDisplayProviders(() => assert.fail('unexpected recovery')), runtime.getStatus()]);
+  let delivered: Awaited<ReturnType<typeof load>> | undefined;
+  const pending = load();
+  void pending.then(value => { delivered = value; }, () => {});
+  await writeFile(file, 'replacement-fixture');
+  await updateRead.promise;
+  first.resolve(record());
+  await obsoleteDecrypt.promise;
+  assert.equal(delivered, undefined);
+  await rm(file);
+  await removalRead.promise;
+
+  const latest = await load();
+  assert.deepEqual(latest, [[], { state: 'idle', providers: [] }]);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(delivered, latest, 'both in-flight replies must arrive while the obsolete decrypt is still held');
+  obsolete.resolve(record());
+});
+
+test('leaving and re-entering the account rejects the old org read without waiting for its decrypt', async () => {
+  const first = Promise.withResolvers<string>();
   let reads = 0;
   const runtime = createByokProjection('member-a', {
-    readSnapshot: () => ++reads === 1 ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(null),
+    readSnapshot: () => ++reads === 1 ? first.promise : Promise.resolve(null),
     observeSnapshot: () => () => {},
   });
   runtime.setOwner('member-a', 'cn', 'org-a', 1);
   const old = runtime.getStatus();
   runtime.setOwner('member-a', 'cn', 'org-b', 1);
   runtime.setOwner('member-a', 'cn', 'org-a', 1);
-  finish(record());
-  await assert.rejects(old, /Active account changed/);
-  assert.deepEqual(await runtime.getStatus(), { state: 'idle', providers: [] });
+  try {
+    const rejected = assert.rejects(old, { code: 'OWNER_CHANGED' });
+    assert.deepEqual(await runtime.getStatus(), { state: 'idle', providers: [] });
+    const notRejected = Symbol('obsolete read still pending');
+    assert.equal(await Promise.race([rejected, Promise.resolve().then(() => notRejected)]), undefined);
+  } finally {
+    first.resolve(record());
+  }
 });
 
 for (const replacementFails of [false, true]) {

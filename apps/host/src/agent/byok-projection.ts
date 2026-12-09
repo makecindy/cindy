@@ -19,17 +19,13 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
   let retryAt = Infinity;
   let delay = 5000;
   let expiresAt = Infinity;
-  let loading: Promise<void> = Promise.resolve();
-  let version = 0;
+  let loading: PromiseWithResolvers<void> | undefined;
   async function readCurrent<Result>(project: (fresh: boolean) => Result): Promise<Result> {
     const start = identity;
     if (now() >= retryAt) reread?.();
-    for (;;) {
-      const pending = loading;
-      await pending;
-      if (start !== identity) throwIpcError('OWNER_CHANGED', 'Active account changed');
-      if (pending === loading) return project(now() <= expiresAt);
-    }
+    while (start === identity && loading) await loading.promise;
+    if (start !== identity) throwIpcError('OWNER_CHANGED', 'Active account changed');
+    return project(now() <= expiresAt);
   }
   return {
     get identity() { return identity; },
@@ -45,10 +41,10 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
       delay = 5000;
       scope = next;
       identity = {};
-      version++;
       status = { state: 'idle', providers: [] };
       expiresAt = Infinity;
-      loading = Promise.resolve();
+      loading?.resolve();
+      loading = undefined;
       if (!next || !cacheScope || !orgId) return;
       const owner = { scope: next, cacheScope, organizationId: orgId };
       const key = ownerStoragePrefix(ownerId) + byokCacheKey(owner);
@@ -56,8 +52,10 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
       const refresh = () => {
         if (lifetime !== identity) return;
         retryAt = Infinity;
-        const original = ++version;
-        loading = (async () => {
+        loading?.resolve();
+        const pending = Promise.withResolvers<void>();
+        loading = pending;
+        void (async () => {
           let nextStatus: ByokStatus = { state: 'idle', providers: [] };
           let expiry = Infinity;
           let nextProviders: ProviderView[] = [];
@@ -81,7 +79,7 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
           } catch {
             nextStatus = { state: 'failed', providers: [] };
           }
-          if (original === version) {
+          if (loading === pending) {
             if (!snapshotRead) {
               retryAt = now() + delay;
               delay = Math.min(delay * 2, 60000);
@@ -89,6 +87,8 @@ export function createByokProjection(ownerId: string, store: SnapshotSource, now
             providers = nextProviders;
             expiresAt = expiry;
             status = nextStatus;
+            loading = undefined;
+            pending.resolve();
           }
         })();
       };
