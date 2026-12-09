@@ -1653,12 +1653,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     routeDeviceId,
     routeDeviceName,
     routeDeviceExplicit,
-    deviceOptions,
+    devicePickerOpen,
     appliedDefaultDeviceKeyRef,
     preferredDefaultDevice,
     setSelectedDeviceId,
     setSelectedDeviceName,
-    setDevicePickerOpen,
   });
 
   useNewSessionDefaultSelection({

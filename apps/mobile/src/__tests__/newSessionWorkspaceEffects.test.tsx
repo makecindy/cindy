@@ -63,7 +63,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
       attachments: [], deviceId: 'a', deviceName: 'A', notice: null, collabDraft: options.collabDraft ?? null,
     } : null),
     onRestoreCollab: vi.fn(),
-    loadBrowsePath: vi.fn(async () => {}), setDevicePickerOpen: vi.fn(),
+    loadBrowsePath: vi.fn(async () => {}), devicePickerOpen: false,
     setAttachments: vi.fn(), setAttachmentError: vi.fn(), setBrowseOpen: vi.fn(),
     setBrowseError: vi.fn(), setShowHiddenDirectories: vi.fn(), setWorkspacePickerOpen: vi.fn(),
   };
@@ -806,7 +806,11 @@ describe('new task page reads the host project catalog', () => {
     }
   });
 
-  it('does not close the device picker or hijack the selected device when live deviceOptions grow', async () => {
+  it.each([
+    { entry: 'with route options', hasRoute: true, choosesDevice: false, expectedAfterClose: 'mbp' },
+    { entry: 'without route options', hasRoute: false, choosesDevice: false, expectedAfterClose: 'studio' },
+    { entry: 'without route options and with a manual choice', hasRoute: false, choosesDevice: true, expectedAfterClose: 'other' },
+  ])('keeps the device picker and selection stable as devices appear $entry', async ({ hasRoute, choosesDevice, expectedAfterClose }) => {
     vi.mocked(readNewSessionPreferences).mockResolvedValue({
       workspaceKind: 'project',
       device: { deviceId: 'studio', name: 'Mac Studio' },
@@ -816,14 +820,15 @@ describe('new task page reads the host project catalog', () => {
       workspaceKindByDevice: {},
       remoteAgentByDevice: {},
     });
-    const setDevicePickerOpen = vi.fn();
-    let liveOptions = [{ deviceId: 'mbp', name: 'MBP' }];
-    const routeOptions = [{ deviceId: 'mbp', name: 'MBP' }];
-    let currentSelected = '';
+    const initialOptions = [{ deviceId: 'mbp', name: 'MBP' }, { deviceId: 'other', name: 'Other' }];
+    const routeOptions = hasRoute ? initialOptions : [];
+    const routeDevice = routeOptions[0];
+    let current!: { selectedDeviceId: string; devicePickerOpen: boolean; openPicker(): void; closePicker(deviceId?: string): void };
 
     function Harness({ options }: { options: Array<{ deviceId: string; name: string }> }) {
-      const [selectedDeviceId, setSelectedDeviceId] = useState('mbp');
-      const [, setSelectedDeviceName] = useState('MBP');
+      const [selectedDeviceId, setSelectedDeviceId] = useState(routeDevice?.deviceId ?? '');
+      const [, setSelectedDeviceName] = useState(routeDevice?.name ?? '');
+      const [devicePickerOpen, setDevicePickerOpen] = useState(false);
       const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(null);
       const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(false);
       const [, setDraft] = useState(DEFAULT_NEW_SESSION_DRAFT);
@@ -836,8 +841,8 @@ describe('new task page reads the host project catalog', () => {
       const preferredDefaultDevice = useMemo(() => pickNewSessionDefaultDevice({
         deviceOptions: defaultDeviceOptions,
         preferredDeviceId: newSessionPreferences?.device?.deviceId,
-        routeDevice: routeOptions[0],
-        routeDeviceExplicit: routeOptions.length <= 1,
+        routeDevice,
+        routeDeviceExplicit: false,
       }), [defaultDeviceOptions, newSessionPreferences?.device?.deviceId]);
       useNewSessionWorkspacePreferences({
         selectedDeviceId,
@@ -851,28 +856,43 @@ describe('new task page reads the host project catalog', () => {
         userTouchedWorkspaceRef,
         setDraft,
         userTouchedDeviceRef,
-        routeDeviceId: 'mbp',
-        routeDeviceName: 'MBP',
-        routeDeviceExplicit: routeOptions.length <= 1,
-        deviceOptions: options,
+        routeDeviceId: routeDevice?.deviceId ?? '',
+        routeDeviceName: routeDevice?.name ?? '',
+        routeDeviceExplicit: false,
         appliedDefaultDeviceKeyRef,
         preferredDefaultDevice,
         setSelectedDeviceId,
         setSelectedDeviceName,
-        setDevicePickerOpen,
+        devicePickerOpen,
       });
-      currentSelected = selectedDeviceId;
+      current = {
+        selectedDeviceId,
+        devicePickerOpen,
+        openPicker: () => setDevicePickerOpen(true),
+        closePicker: (deviceId) => {
+          if (deviceId) {
+            userTouchedDeviceRef.current = true;
+            setSelectedDeviceId(deviceId);
+          }
+          setDevicePickerOpen(false);
+        },
+      };
       return null;
     }
 
     root = createRoot(document.createElement('div'));
-    await act(async () => { root!.render(createElement(Harness, { options: liveOptions })); });
-    expect(currentSelected).toBe('mbp');
-    setDevicePickerOpen.mockClear();
+    await act(async () => { root!.render(createElement(Harness, { options: initialOptions })); });
+    expect(current.selectedDeviceId).toBe('mbp');
+    act(() => current.openPicker());
+    expect(current.devicePickerOpen).toBe(true);
 
-    liveOptions = [{ deviceId: 'mbp', name: 'MBP' }, { deviceId: 'studio', name: 'Mac Studio' }];
+    const liveOptions = [...initialOptions, { deviceId: 'studio', name: 'Mac Studio' }];
     await act(async () => { root!.render(createElement(Harness, { options: liveOptions })); });
-    expect(currentSelected).toBe('mbp');
-    expect(setDevicePickerOpen).not.toHaveBeenCalled();
+    expect(current.devicePickerOpen).toBe(true);
+    expect(current.selectedDeviceId).toBe('mbp');
+
+    act(() => current.closePicker(choosesDevice ? 'other' : undefined));
+    expect(current.devicePickerOpen).toBe(false);
+    expect(current.selectedDeviceId).toBe(expectedAfterClose);
   });
 });
