@@ -1519,7 +1519,7 @@ function handleAssistant(
           ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
           complete: hasCompleteUsageSnapshot,
         },
-        { updateContext: !parentToolUseId },
+        { updateContext: !parentToolUseId, streamPrompt: 'provisional' },
       );
     }
   }

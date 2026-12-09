@@ -457,6 +457,25 @@ describe('claude generation pause boundaries', () => {
     queue.end();
   });
 
+  it.each(['empty start first', 'assistant first'])('corrects a provisional assistant envelope with the same ID (%s)', (order) => {
+    const ctx = createTranslatorCtx();
+    const queue = createAsyncQueue<AgentEvent>();
+    const send = (message: object) => translateSdkMessage(message, queue, ctx);
+    const start = { type: 'stream_event', event: { type: 'message_start', message: { id: 'msg', usage: { input_tokens: 0 } } } };
+    if (order === 'empty start first') send(start);
+    send({ type: 'assistant', message: { id: 'msg', content: [{ type: 'text', text: 'ok' }],
+      usage: { input_tokens: 183_375, output_tokens: 1, cache_read_input_tokens: 0 } } });
+    if (order === 'assistant first') send(start);
+    expect(ctx.tracker.getRequestMetering().models[0]?.inputTokens).toBe(0);
+    send({ type: 'stream_event', event: { type: 'message_delta',
+      usage: { input_tokens: 11_744, output_tokens: 4_091, cache_read_input_tokens: 201_010 } } });
+    expect(ctx.tracker.snapshot().contextTokens).toBe(212_754);
+    expect(ctx.tracker.getRequestMetering().models).toEqual([
+      expect.objectContaining({ inputTokens: 11_744, cacheReadTokens: 201_010, outputTokens: 4_091 }),
+    ]);
+    queue.end();
+  });
+
   it('freezes the current request and captures the next tool-loop request variant at the tool boundary', () => {
     let fastMode = false;
     const ctx = {
