@@ -328,7 +328,21 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
         void this.send({ jsonrpc: '2.0', id: message.id, result: local }).catch(error => this.onerror?.(error as Error));
         return;
       }
-      const forwarded = args.arguments && typeof args.arguments === 'object' ? args.arguments : {};
+      let forwarded: unknown = args.arguments === undefined ? {} : args.arguments;
+      if (typeof forwarded === 'string') {
+        try {
+          forwarded = JSON.parse(forwarded);
+        } catch {
+          forwarded = undefined;
+        }
+      }
+      if (!forwarded || typeof forwarded !== 'object' || Array.isArray(forwarded)) {
+        void this.send({
+          jsonrpc: '2.0', id: message.id,
+          result: textResult('Invalid run_tool.arguments: expected an object or a JSON string encoding an object.', true),
+        }).catch(error => this.onerror?.(error as Error));
+        return;
+      }
       return handler({ ...message, params: { ...params, name: args.name, arguments: forwarded } }, extra);
     });
   }

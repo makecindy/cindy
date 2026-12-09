@@ -1531,6 +1531,7 @@
     "openPermissionInNewWindow": "Abrir en otra ventana"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "La preferencia anterior de desactivación no está vinculada a ninguna cuenta. Desconéctate del servicio en segundo plano de Cindy y restaura el valor predeterminado con la misma cuenta en la aplicación de escritorio que tenga acceso exclusivo a este perfil.",
     "TERMINAL_JOB_LIMIT": "Se ha alcanzado el límite de terminales en ejecución. Cierra uno y vuelve a intentarlo.",
     "taskActionSourceControlOff": "El control remoto está desactivado en el ordenador que inició esta acción. Abre la tarea de destino y realiza la acción allí.",
     "DEVICE_LINK_STANDBY": "Otra instancia de Cindy en esta computadora está usando la conexión remota. Ciérrala y esta instancia tomará el control automáticamente.",
@@ -6724,6 +6725,7 @@
         "description": "Un navegador para los Agents, separado de tu Chrome habitual",
         "toggleAria": "Alternar automatización del navegador",
         "toggleHint": "El ajuste del navegador de este proyecto se aplica al iniciar o reiniciar sus sesiones de Agent.",
+        "userDefaultScopeHint": "Aquí cambias el valor predeterminado de este equipo. Para cambiar la configuración de un proyecto remoto, abre Ajustes en el equipo donde se ejecuta el proyecto.",
         "userDefaultToggleHint": "Al cambiar el valor predeterminado del navegador, Codex local se actualiza automáticamente cuando queda inactivo. Se conservan tus tareas y el historial del chat. Codex vuelve a cargar los ajustes de todas las herramientas integradas y da prioridad a los del proyecto. Pi y los demás Agents aplican el valor predeterminado del navegador la próxima vez que se inician o reinician.",
         "noProjectHint": "Abre Configuración desde una tarea de proyecto para activar o desactivar la automatización del navegador en ese proyecto.",
         "detected": "Detectado {{browser}}",
