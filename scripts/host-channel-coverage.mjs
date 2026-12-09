@@ -409,7 +409,7 @@ const reviewedDynamicIpc = new Map([
   ['ipcChannelUsage.ts:registeredIpcChannels', '394dfaaef43e030c46c9fb7a43e9be0594ec779101960f180323eab846cdad70'],
   ['ipcChannelUsage.ts:guardIpcRegistration', '59f1b952b67d3af9a1f02fb17134ccca3cd103bad192c71f8dad8e21a4574c4d'],
   ['ipcChannelUsage.ts:tapIpcChannelUsage', '31af33fdec7b0b69fcd88df5ab8567496b014164e9db3be59cacd3bde41391c9'],
-  ['host-ipc-proxy.ts:registerHostIpcProxies', 'f4248ba9f271f3da0577dfcba724457cef4e833112f60ca8e72695551c242e56'],
+  ['host-ipc-proxy.ts:registerHostIpcProxies', 'fbb113cf371e3455171ad5c618be6d3f684f32f4560ffef8aed38857b3c24798'],
 ]);
 
 export function scanIpcRegistrations(program, service, sources) {
