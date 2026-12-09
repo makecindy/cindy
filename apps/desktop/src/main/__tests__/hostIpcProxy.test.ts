@@ -71,9 +71,10 @@ function fakeHost(preconditionMessage?: () => string) {
   let view: HostIpcOwnerView = { ...host.auth };
   const applied: unknown[] = [];
   const logs: string[] = [];
-  const proxy = (pinned: string | null = 'host-a') => createHostIpcProxy({
+  const proxy = (pinned: string | null = 'host-a', isOwnerBoundaryPending?: () => boolean) => createHostIpcProxy({
     baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: pinned ?? undefined, fetch: fetch as unknown as typeof globalThis.fetch,
     readOwner: () => view,
+    isOwnerBoundaryPending,
     preconditionMessage,
     applyAuthState: (state) => { applied.push(state); view = state as HostIpcOwnerView; },
     log: (message) => { logs.push(message); },
@@ -1194,4 +1195,35 @@ describe('host IPC proxy · chat embedding settings in client mode', () => {
     expect(host.ipc[0]!.headers).toMatchObject({ 'x-cindy-ipc-contract': hostIpcFingerprint(entries[1]!) });
     expect(host.ipc[0]!.body).toEqual({ args: [false, stamp], owner: stamp });
   });
+});
+
+it.each([false, true])('drops a breakdown after owner ABA at delivery, reattach=%s', async reattach => {
+  const { host, proxy, setView } = fakeHost();
+  const entry = findHostIpcEntry('maker:get-context-breakdown')!;
+  host.offered.set(entry.channel, hostIpcFingerprint(entry));
+  if (reattach) host.replies.push(() => ({ status: 409, body: { error: 'host_instance_changed' } }));
+  host.replies.push(() => {
+    setView({ ...host.auth, ownerGeneration: host.auth.ownerGeneration + 2 });
+    return { status: 200, body: { ok: true, result: null } };
+  });
+  await expect(proxy().invoke(entry, ['task'])).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+});
+
+it.each([false, true])('drops a breakdown during a pending owner boundary at delivery, reattach=%s', async reattach => {
+  const { host, proxy } = fakeHost();
+  const entry = findHostIpcEntry('maker:get-context-breakdown')!;
+  host.offered.set(entry.channel, hostIpcFingerprint(entry));
+  const requested = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<Reply>();
+  let boundaryPending = false;
+  if (reattach) host.replies.push(() => ({ status: 409, body: { error: 'host_instance_changed' } }));
+  host.replies.push(() => {
+    requested.resolve();
+    return reply.promise;
+  });
+  const result = expect(proxy('host-a', () => boundaryPending).invoke(entry, ['task'])).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+  await requested.promise;
+  boundaryPending = true;
+  reply.resolve({ status: 200, body: { ok: true, result: null } });
+  await result;
 });
