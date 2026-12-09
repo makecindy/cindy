@@ -5,6 +5,11 @@ import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getSessionMessages, InMemorySessionStore } from '@anthropic-ai/claude-agent-sdk';
+import { createMessagePersistence } from '../messagePersistBroadcaster';
+import { createAssistantSamplingSettlementStore } from '../assistantSamplingStore';
+import { writeMessageRow } from '../localDb/messageWrite';
+import { messageToCamel } from '../localDb/mapper';
+import { patchMessageAgentMetaWithResultRow } from '../localDb/messageMutations';
 import * as schema from '../localDb/schema';
 import { createBetterSqliteDatabase } from '../localDb/betterSqliteFactory';
 import { runMigrationReplay } from '../localDb/migrationRunner';
@@ -371,19 +376,52 @@ it.each([false, true])(
       db.prepare(
         "INSERT INTO orca_teams(id,lead_session_id,created_at,updated_at) VALUES('codex-team','second',1,1)",
       ).run();
-      const codexReply = second('assistant', 'codex lead reply');
+      const persistence = createMessagePersistence({
+        assistantSamplingSettlements: createAssistantSamplingSettlementStore(() => path.join(root, 'settlements')),
+        createDbMessage: async (sessionId, body) => messageToCamel((await writeMessageRow(client, sessionId, body)).row),
+        patchMessageAgentMetaWithResult: (sessionId, clientId, patch) =>
+          patchMessageAgentMetaWithResultRow(client, sessionId, clientId, patch),
+        broadcastTap: { captureDataOwnerBroadcastScope: vi.fn(), isDataOwnerBroadcastScopeCurrent: () => true },
+        broadcastMessageRow: vi.fn(),
+        broadcastMessageDeleted: vi.fn(),
+        broadcastMessageAgentMetaUpdate: vi.fn(async () => true),
+        discardPersistedAssistantMessage: vi.fn(async () => false),
+        commitMessageMediaRefs: vi.fn(async () => null),
+        findVisibleToolUseMessageByAliases: vi.fn(async () => null),
+        updateDbMessageContent: vi.fn(async () => null),
+        materializeToolProcessMedia: vi.fn(async () => []),
+        onErrorPersisted: vi.fn(),
+      });
+      persistence.noteSessionAgentKind('second', 'codex');
+      const item = 'codex-final-only';
+      const clientId = persistence.onAssistantTextEvent('second', {
+        agentMessageId: item, text: 'codex lead reply', isFinal: true, isFullText: true,
+      }, null);
+      if (!clientId) throw new Error('Final reply was not assigned a client ID');
+      await persistence.drainPersistQueue();
+      const persisted = db.prepare("SELECT id,agent_meta FROM messages WHERE session_id='second' AND client_id=?");
+      const samplingRow = persisted.get(clientId) as { id: string; agent_meta: string };
+      expect(JSON.parse(samplingRow.agent_meta).samplingAttemptPending.runtimeId).toEqual(expect.any(String));
+      const codexReply = samplingRow.id;
       const forkCodexLead = (child: string) =>
         forkTeamAtCheckpoint(
           client,
           'second',
-          codexReply,
+          clientId,
           child,
           async () => {},
           async () => {},
         );
       await expect(forkCodexLead('unsealed')).rejects.toThrow('NATIVE_HISTORY');
+      const checkpoint = db.prepare('SELECT id,roster FROM orca_fork_checkpoints WHERE message_id=?');
+      const original = checkpoint.get(codexReply);
+      persistence.onAssistantSamplingAccepted('second', [item]);
+      expect(await persistence.flushAssistantSamplingMetadata('second')).toBe(true);
+      expect(JSON.parse((persisted.get(clientId) as typeof samplingRow).agent_meta).samplingAttemptPending).toBe(false);
+      expect(checkpoint.get(codexReply)).toEqual(original);
       db.prepare('UPDATE messages SET agent_meta=? WHERE id=?').run(
         JSON.stringify({
+          ...JSON.parse((persisted.get(clientId) as typeof samplingRow).agent_meta),
           turnCompleted: true,
           nativeForkAnchor: { agentKind: 'codex', kind: 'turn', sdkSessionId: codexId, id: turnId },
         }),
@@ -392,6 +430,8 @@ it.each([false, true])(
       db.prepare("UPDATE messages SET agent_meta=json_set(agent_meta,'$.turnUsageDetails',json_object('totalTokens',42),'$.turnCostUsd',0.5) WHERE id=?").run(codexReply);
       const copiedLead = await forkCodexLead('sealed-lead');
       expect(copiedLead).toMatchObject({ id: 'sealed-lead', agentKind: 'codex', forkOutcome: 'native' });
+      const teams = db.prepare("SELECT id FROM orca_teams WHERE lead_session_id IN ('second','sealed-lead')").all();
+      expect(teams).toHaveLength(2);
       db.prepare("UPDATE messages SET agent_meta=json_set(agent_meta,'$.nativeForkAnchor.id',?,'$.turnCostUsd',1) WHERE id=?").run(randomUUID(), codexReply);
       await expect(forkCodexLead('changed-native-anchor')).rejects.toThrow('NO_CHECKPOINT');
     } finally {
