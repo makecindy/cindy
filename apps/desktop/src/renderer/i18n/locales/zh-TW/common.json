@@ -1499,6 +1499,7 @@
     "openPermissionInNewWindow": "在新視窗開啟"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "舊版的停用設定尚未歸屬帳號。請離開連線至 Host 的模式，以同一帳號在獨佔這份設定檔的桌面版恢復預設值。",
     "TERMINAL_JOB_LIMIT": "同時執行的終端機數量已達上限。請關閉一個執行中的終端機後再試一次。",
     "taskActionSourceControlOff": "發起操作的電腦已關閉遠端控制。請開啟目標任務，直接在該任務中操作。",
     "DEVICE_LINK_STANDBY": "本機另一個 Cindy 執行個體正在使用遠端連線。關閉它後，此執行個體會自動接管。",

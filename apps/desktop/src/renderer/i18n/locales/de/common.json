@@ -1512,6 +1512,7 @@
     "openPermissionInNewWindow": "In neuem Fenster öffnen"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "Die frühere Einstellung zum Deaktivieren ist keinem Konto zugeordnet. Trenne die Verbindung zum Host und stelle den Standardwert mit demselben Konto in der Desktop-App wieder her, die allein auf dieses Profil zugreift.",
     "TERMINAL_JOB_LIMIT": "Die Höchstzahl gleichzeitig laufender Terminals ist erreicht. Schließe ein laufendes Terminal und versuche es erneut.",
     "taskActionSourceControlOff": "Die Fernsteuerung ist auf dem Computer deaktiviert, auf dem diese Aktion gestartet wurde. Öffne die Zielaufgabe und führe die Aktion dort aus.",
     "DEVICE_LINK_STANDBY": "Eine andere Cindy-Instanz auf diesem Computer verwendet die Remote-Verbindung. Schließe sie, damit diese Instanz automatisch übernimmt.",
