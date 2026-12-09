@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.ts';
+import { createCredentialStore } from '../../credentials/store.mjs';
 import { createFeishuLocalHostPort } from '../hostPort.ts';
 
 function archive(text) {
@@ -165,4 +166,60 @@ test('passes the configured Linux keyring identity to the Feishu store', async (
   assert.equal(calls.length, 2);
   assert.equal(calls[0].keyringApplication, 'CindyDev');
   assert.equal(calls[1].keyringApplication, 'ExplicitHost');
+});
+
+test('round-trips the maximum Feishu archive through the native credential helper', async (t) => {
+  for (const platform of ['darwin', 'win32']) {
+    await t.test(platform, async (t) => {
+      const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-local-native-'));
+      t.after(() => fs.rm(profileDir, { recursive: true, force: true }));
+      const homeDir = path.join(profileDir, 'fixture-home');
+      const configParents = platform === 'darwin' ? ['Library', 'Application Support'] : ['AppData', 'Roaming'];
+      const configDir = path.join(homeDir, ...configParents, 'lark-cli');
+      const binaryDir = path.join(profileDir, 'managed-tools', 'lark-cli', 'current');
+      await fs.mkdir(configDir, { recursive: true });
+      await fs.writeFile(path.join(configDir, 'auth.json'), Buffer.alloc(2 * 1024 * 1024, 0x46));
+      await fs.mkdir(binaryDir, { recursive: true });
+      await fs.writeFile(path.join(binaryDir, process.platform === 'win32' ? 'lark-cli.exe' : 'lark-cli'), '', { mode: 0o755 });
+      const previousHome = process.env.HOME;
+      process.env.HOME = homeDir;
+      t.after(() => {
+        if (previousHome === undefined) delete process.env.HOME;
+        else process.env.HOME = previousHome;
+      });
+
+      const operations = [];
+      const helperHeader = Buffer.alloc(128, 0x46);
+      const createStore = options => createCredentialStore({
+        ...options,
+        platform,
+        electronBinary: 'fixture-electron',
+        run: (_binary, _args, { input, maxBuffer }) => {
+          const { operation, value } = JSON.parse(input);
+          operations.push(operation);
+          const response = operation === 'encrypt'
+            ? Buffer.concat([helperHeader, Buffer.from(value)]).toString('base64')
+            : Buffer.from(value, 'base64').subarray(helperHeader.length).toString();
+          const stdout = JSON.stringify({ value: response });
+          return Buffer.byteLength(stdout) > maxBuffer
+            ? { status: null, error: { code: 'ENOBUFS' } }
+            : { status: 0, stdout };
+        },
+      });
+      const options = {
+        profileDir,
+        ownerId: 'fixture-owner',
+        platform,
+        current: () => true,
+        ownerScope: () => 'fixture-owner:1',
+        spawnFn: fakeSpawn(),
+        createStore,
+      };
+
+      const result = await createFeishuLocalHostPort(options).connect({ mode: 'import-terminal' });
+      assert.equal(result.ok, true, result.reasonCode);
+      assert.equal((await createFeishuLocalHostPort(options).readAuth()).state, 'ready');
+      assert.deepEqual(operations, ['encrypt', 'decrypt']);
+    });
+  }
 });

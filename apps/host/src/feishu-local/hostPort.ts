@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { createNodeFeishuLocalPort } from '@cindy/mcps/feishu-local';
+import { createNodeFeishuLocalPort, FEISHU_LOCAL_MAX_ARCHIVE_CONTENT_BYTES } from '@cindy/mcps/feishu-local';
 import type {
   FeishuLocalHostPort,
   FeishuLocalSetupInput,
@@ -40,6 +40,7 @@ interface BoundCredentialAdapter {
 }
 
 const CREDENTIAL_KEY = 'feishu_local_cli_profile_v1';
+const FEISHU_NATIVE_CODEC_OUTPUT_BYTES = 4 * FEISHU_LOCAL_MAX_ARCHIVE_CONTENT_BYTES;
 
 function setupUnavailable(): SetupResult {
   return { ok: false, reasonCode: 'SETUP_UNAVAILABLE', message: 'A native setup card is unavailable in this host.' };
@@ -56,6 +57,7 @@ export function createFeishuLocalHostPort(options: HostPortOptions): FeishuLocal
       const pending = createStore({
         userDataDir: credentialDir,
         identityUserDir: options.profileDir,
+        nativeOutputLimitBytes: FEISHU_NATIVE_CODEC_OUTPUT_BYTES,
         ...(keyringApplication ? { keyringApplication } : {}),
       });
       storePromise = pending;

@@ -110,6 +110,7 @@ test('macOS and Windows retain Desktop keychain identity and pass secrets only o
     for (const { args, options } of calls) {
       assert.equal(options.env.CINDY_HOST_CREDENTIAL_APP, 'CindyDev');
       assert.equal(options.env.CINDY_HOST_DATA_DIR, userDataDir);
+      assert.equal(options.maxBuffer, 1024 * 1024);
       assert.equal(JSON.stringify(args).includes('test-only-secret'), false);
       assert.equal(options.env.ELECTRON_RUN_AS_NODE, undefined);
       assert.equal(options.env.NODE_OPTIONS, undefined);

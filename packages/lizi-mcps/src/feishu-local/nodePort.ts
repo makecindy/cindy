@@ -26,7 +26,7 @@ import type {
 } from './types.js';
 
 const MAX_OUTPUT_BYTES = 1024 * 1024;
-const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024;
+export const FEISHU_LOCAL_MAX_ARCHIVE_CONTENT_BYTES = 2 * 1024 * 1024;
 export const FEISHU_LOCAL_TERMINATION_GRACE_MS = 1_000;
 
 export interface FeishuLocalNodeLauncherChild {
@@ -257,7 +257,7 @@ async function archiveDir(dir: string): Promise<string | null> {
       } else if (entry.isFile()) {
         const data = await fs.readFile(absolute);
         total += data.byteLength;
-        if (total > MAX_ARCHIVE_BYTES || files.length >= 64) throw new Error('credential archive too large');
+        if (total > FEISHU_LOCAL_MAX_ARCHIVE_CONTENT_BYTES || files.length >= 64) throw new Error('credential archive too large');
         files.push({ rel, data: data.toString('base64') });
       }
     }

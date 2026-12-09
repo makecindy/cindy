@@ -21,6 +21,7 @@ export function createNativeCredentialCodec(options) {
   if (identity.kind === 'abort') throw new Error('CREDENTIAL_IDENTITY_UNAVAILABLE');
   const appName = identity.kind === 'rename' ? identity.appName : 'Cindy';
   const run = options.run ?? spawnSync;
+  const maxBuffer = options.nativeOutputLimitBytes ?? 1024 * 1024;
   const layout = hostRuntimeLayout();
   const script = layout.credentialScript;
   function invoke(operation, value) {
@@ -30,7 +31,7 @@ export function createNativeCredentialCodec(options) {
     const env = { ...process.env, CINDY_HOST_DATA_DIR: options.userDataDir, CINDY_HOST_CREDENTIAL_APP: appName };
     delete env.ELECTRON_RUN_AS_NODE;
     delete env.NODE_OPTIONS;
-    const result = run(binary, [script], { input: JSON.stringify({ operation, value }), encoding: 'utf8', env, windowsHide: true, timeout: 30_000, maxBuffer: 1024 * 1024 });
+    const result = run(binary, [script], { input: JSON.stringify({ operation, value }), encoding: 'utf8', env, windowsHide: true, timeout: 30_000, maxBuffer });
     if (result.error || result.status !== 0) throw unavailable();
     try {
       const response = JSON.parse(result.stdout);
