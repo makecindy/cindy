@@ -22,7 +22,7 @@ const h = vi.hoisted(() => ({
   root: '',
   files: new Map<string, unknown>(),
   cooling: {} as Record<string, Record<string, unknown>>,
-  status: new Map<string, { state: 'signed-in' | 'signed-out'; plan?: string; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
+  status: new Map<string, { state: 'signed-in' | 'signed-out'; plan?: string; identity?: { email?: string; name?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
   usage: new Map<string, GhostHarnessUsage | null>(),
   usageFallback: new Map<string, GhostHarnessUsage>(),
   login: vi.fn(),
@@ -1738,6 +1738,12 @@ it('clears plugin account capacity samples when the signed-in plan upgrades or s
     h.status.set(A, { state: 'signed-in', identity: { email: 'user@example.com' }, fingerprint: 'fp-1', plan: 'Google AI Ultra' });
     const withSameFingerprint = await readPluginEnginePoolView(PROVIDER, undefined, true);
     expect(withSameFingerprint.accounts.find(account => account.id === A)?.capacity?.[0])
+      .toMatchObject({ status: 'ready', fullUsd: 600 });
+
+    vi.setSystemTime(baseNow + 6_900);
+    h.status.set(A, { state: 'signed-in', identity: { name: 'User Display Name' }, fingerprint: 'fp-1', plan: 'Google AI Ultra' });
+    const withNameOnlySameFingerprint = await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(withNameOnlySameFingerprint.accounts.find(account => account.id === A)?.capacity?.[0])
       .toMatchObject({ status: 'ready', fullUsd: 600 });
 
     vi.setSystemTime(baseNow + 7_000);

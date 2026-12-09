@@ -610,11 +610,10 @@ async function readStatus(
     state.status.set(key, snapshot);
     const switchedQuotaIdentity = isDifferentPluginCapacityAccount(priorCapacityIdentity, reportedCapacityIdentity);
     const switchedPersistedIdentity = Boolean(
-      !poolAccount?.reloginIdentity
-      && poolAccount?.lastConfirmedIdentity
+      !priorCapacityIdentity
+      && !poolAccount?.reloginIdentity
       && snapshot.status?.state === 'signed-in'
-      && identity
-      && poolAccount.lastConfirmedIdentity.toLowerCase() !== identity.toLowerCase(),
+      && isDifferentPersistedPluginIdentity(poolAccount?.lastConfirmedIdentity, reportedCapacityIdentity, identity),
     );
     let capacityCleared = false;
     if (!mismatch && (switchedQuotaIdentity || switchedPersistedIdentity)) {
@@ -804,6 +803,20 @@ function isDifferentPluginCapacityAccount(
   if (previous.fingerprint && current.fingerprint) return previous.fingerprint !== current.fingerprint;
   if (previous.email && current.email) return previous.email !== current.email;
   return false;
+}
+
+function isDifferentPersistedPluginIdentity(
+  persistedRaw: string | undefined,
+  current: PluginCapacityIdentity | undefined,
+  liveDisplay: string | undefined,
+): boolean {
+  const persisted = persistedRaw?.trim().toLowerCase();
+  if (!persisted) return false;
+  if (persisted.includes('@')) {
+    return Boolean(current?.email && persisted !== current.email);
+  }
+  const live = liveDisplay?.trim().toLowerCase();
+  return Boolean(!current?.email && live && persisted !== live);
 }
 
 function mergePluginCapacityIdentity(
