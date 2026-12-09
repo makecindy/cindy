@@ -53,15 +53,19 @@ function PromptCatalog({ active, owner, onSelectCatalogTab, deviceControl }: Pro
   }, [active, owner]);
   const valid = () => current.current && isDataOwnerGenerationCurrent(owner);
   const edit = (item: LocalPrompt) => { initialItems.current = items; setDraft({ ...item }); };
-  const save = () => {
-    if (!valid() || !draft || !initialItems.current) return;
+  const save = async () => {
+    if (!valid() || !draft || !initialItems.current || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true);
     try {
       const before = initialItems.current;
       const item = { ...draft, name: draft.name.trim() };
       const next = before.some(p => p.id === item.id) ? before.map(p => p.id === item.id ? item : p) : [...before, item];
-      saveLocalPrompts(owner, before, next);
-      setItems(next); setDraft(null);
-    } catch { toast.error(t('hostSettings.saveFailed')); }
+      await saveLocalPrompts(owner, before, next, controller.signal);
+      if (valid() && !controller.signal.aborted) { setItems(readLocalPrompts(owner)); setDraft(null); }
+    } catch { if (!controller.signal.aborted) toast.error(t('hostSettings.saveFailed')); }
+    finally { pending.current = null; setBusy(false); }
   };
   const act = async (item: LocalPrompt, remove: boolean) => {
     if (!items || !valid() || pending.current) return;
@@ -81,12 +85,13 @@ function PromptCatalog({ active, owner, onSelectCatalogTab, deviceControl }: Pro
       if (!readLocalPrompts(owner).some(p => p.id === item.id && p.name === item.name && p.content === item.content)) throw new Error('Prompt changed');
       if (remove) {
         const next = items.filter(p => p.id !== item.id);
-        saveLocalPrompts(owner, items, next); setItems(next);
+        await saveLocalPrompts(owner, items, next, controller.signal);
+        if (valid() && !controller.signal.aborted) setItems(readLocalPrompts(owner));
       } else {
         if (getUserPrompt() !== previous || !setUserPrompt(item.content)) throw new Error('Settings changed or unavailable');
         toast.success(t('settings.personalization.toast.saved'));
       }
-    } catch { toast.error(t('hostSettings.saveFailed')); }
+    } catch { if (!controller.signal.aborted) toast.error(t('hostSettings.saveFailed')); }
     finally { pending.current = null; setBusy(false); }
   };
   const visible = items?.filter(p => `${p.name}\n${p.content}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) ?? [];
@@ -140,9 +145,9 @@ function PromptCatalog({ active, owner, onSelectCatalogTab, deviceControl }: Pro
           </div>
           {source === 'public' ? <p className="text-13 text-[var(--text-secondary)]">{t('skillhub.home.promptsPublicUnavailable')}</p> : items === null ? <p role="status">{t('hostSettings.loadFailed')}</p> : <>
             {draft && <section className="flex flex-col gap-3 rounded-xl border border-[var(--border-default)] p-4">
-              <Input value={draft.name} onChange={name => setDraft({ ...draft, name })} aria-label={t('skillhub.home.promptsName')} placeholder={t('skillhub.home.promptsName')} />
-              <textarea value={draft.content} onChange={event => setDraft({ ...draft, content: event.target.value })} aria-label={t('skillhub.home.promptsContent')} rows={8} className="w-full resize-y rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3 text-13" />
-              <div className="flex items-center justify-between gap-2"><span className="text-12 tabular-nums">{draft.content.length} / {USER_PROMPT_MAX_LENGTH}</span><div className="flex gap-2"><Button variant="secondary" onClick={() => setDraft(null)}>{t('settings.providers.button.cancel')}</Button><Button variant="cta" disabled={!draft.name.trim() || !draft.content.trim() || draft.content.length > USER_PROMPT_MAX_LENGTH} onClick={save}>{t('settings.personalization.save')}</Button></div></div>
+              <Input disabled={busy} value={draft.name} onChange={name => setDraft({ ...draft, name })} aria-label={t('skillhub.home.promptsName')} placeholder={t('skillhub.home.promptsName')} />
+              <textarea disabled={busy} value={draft.content} onChange={event => setDraft({ ...draft, content: event.target.value })} aria-label={t('skillhub.home.promptsContent')} rows={8} className="w-full resize-y rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3 text-13" />
+              <div className="flex items-center justify-between gap-2"><span className="text-12 tabular-nums">{draft.content.length} / {USER_PROMPT_MAX_LENGTH}</span><div className="flex gap-2"><Button variant="secondary" disabled={busy} onClick={() => setDraft(null)}>{t('settings.providers.button.cancel')}</Button><Button variant="cta" disabled={busy || !draft.name.trim() || !draft.content.trim() || draft.content.length > USER_PROMPT_MAX_LENGTH} onClick={() => void save()}>{t('settings.personalization.save')}</Button></div></div>
             </section>}
             {visible.length === 0 && !draft && <p className="text-13 text-[var(--text-secondary)]">{t(query.trim() ? 'ccAgent.workdirBrowse.searchPanel.noResults' : 'skillhub.home.promptsEmpty')}</p>}
             <div className={PLUGIN_MANAGEMENT_CARD_GRID_CLASS}>

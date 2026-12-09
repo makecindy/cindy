@@ -26,10 +26,14 @@ function isLocalPrompt(value: unknown): value is LocalPrompt {
     && typeof p.content === 'string' && !!p.content.trim() && p.content.length <= USER_PROMPT_MAX_LENGTH;
 }
 
-export function saveLocalPrompts(owner: DataOwnerGeneration, previous: LocalPrompt[], next: LocalPrompt[]): void {
-  if (!isDataOwnerGenerationCurrent(owner) || JSON.stringify(readLocalPrompts(owner)) !== JSON.stringify(previous)) {
-    throw new Error('Prompt catalog changed');
-  }
-  if (!next.every(isLocalPrompt) || new Set(next.map(p => p.id)).size !== next.length) throw new Error('Invalid local prompt');
-  localStorage.setItem(promptStorageKey(owner), JSON.stringify(next));
+export async function saveLocalPrompts(owner: DataOwnerGeneration, previous: LocalPrompt[], next: LocalPrompt[], signal?: AbortSignal): Promise<void> {
+  const key = promptStorageKey(owner);
+  // The comparison and write must share the same lock in every renderer window.
+  await navigator.locks.request(key, { signal }, () => {
+    if (signal?.aborted || !isDataOwnerGenerationCurrent(owner) || JSON.stringify(readLocalPrompts(owner)) !== JSON.stringify(previous)) {
+      throw new Error('Prompt catalog changed');
+    }
+    if (!next.every(isLocalPrompt) || new Set(next.map(p => p.id)).size !== next.length) throw new Error('Invalid local prompt');
+    localStorage.setItem(key, JSON.stringify(next));
+  });
 }
