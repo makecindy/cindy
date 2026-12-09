@@ -13977,7 +13977,15 @@
         "placeholderQueueRunning": "보내는 말은 지금 말하고 있는 {{name}} 님에게 전달됩니다…",
         "tooManyAttachments": "첨부 파일이 너무 많습니다. 메시지 하나에 최대 {{max}}개까지 보낼 수 있습니다",
         "attachmentsFailed": "첨부 파일을 보내지 못했습니다. 파일이 아직 있는지 확인하거나, 제거한 후 다시 시도하세요",
-        "folderNotSupported": "폴더는 첨부할 수 없습니다. 폴더 안의 파일을 선택하세요"
+        "folderNotSupported": "폴더는 첨부할 수 없습니다. 폴더 안의 파일을 선택하세요",
+        "topicPlaceholder": "새 토픽 작성…",
+        "topicTitlePlaceholder": "토픽 제목 (선택)",
+        "topicTitleLabel": "토픽 제목",
+        "addTopicTitle": "토픽 제목 추가",
+        "removeTopicTitle": "토픽 제목 제거",
+        "topicPostManagersOnly": "그룹 소유자와 관리자만 새 토픽을 작성할 수 있습니다. 기존 토픽을 열어 대화에 참여할 수 있습니다.",
+        "newTopic": "새 토픽",
+        "closeNewTopic": "작성창 닫기"
       },
       "outbox": {
         "sending": "전송 중…",
@@ -14015,7 +14023,11 @@
         "planDone_one": "{{count}}단계를 모두 마쳤습니다",
         "planDone_other": "{{count}}단계를 모두 마쳤습니다",
         "planDoneGeneric": "역할 분담을 마쳤습니다",
-        "endTalk": "끝내기"
+        "endTalk": "끝내기",
+        "deleteMessage": "삭제",
+        "deleteMessageTitle": "이 메시지를 삭제할까요?",
+        "deleteMessageHint": "그룹의 모든 멤버에게서 이 메시지가 삭제됩니다.",
+        "deleteMessageFailed": "메시지를 삭제하지 못했습니다."
       },
       "notice": {
         "memberJoined": "{{name}} 님이 그룹에 참여했습니다",
@@ -14145,7 +14157,11 @@
         "lastOwner": "나가기 전에 소유권을 이전하거나 그룹을 해산하세요.",
         "allBotsMentionDisabled": "그룹 소유자가 모든 동반자 멘션을 켜지 않았습니다.",
         "allHumansMentionForbidden": "그룹 소유자와 관리자만 @모두를 사용할 수 있습니다.",
-        "turnAlreadyStarted": "이 동반자는 이미 실행을 시작하여 건너뛸 수 없습니다"
+        "turnAlreadyStarted": "이 동반자는 이미 실행을 시작하여 건너뛸 수 없습니다",
+        "topicPostForbidden": "그룹 소유자와 관리자만 새 토픽을 작성할 수 있습니다.",
+        "threadShareForbidden": "토픽 모드에서는 답글을 메인 타임라인에 공유할 수 없습니다.",
+        "topicRootDeleted": "원래 토픽이 삭제되어 더 이상 답글을 남길 수 없습니다.",
+        "messageDeleteForbidden": "이 메시지를 삭제할 권한이 없습니다."
       },
       "organizer": "담당자",
       "plan": {
@@ -14618,7 +14634,19 @@
               "pausedNotice": "연속 {{count}}회 답변하여 멤버 답변이 일시정지되었습니다.",
               "resume": "재개"
             }
-          }
+          },
+          "topicModeSection": "토픽 모드",
+          "topicMode": "토픽 모드",
+          "topicModeHint": "메인 타임라인의 각 글이 하나의 토픽이 되며 모든 답글은 해당 토픽 안에 모입니다. 그룹 소유자와 관리자는 언제든 전환할 수 있습니다.",
+          "topicModeSwitchTitle": "토픽 모드로 전환할까요?",
+          "topicModeSwitchHint": "대규모 그룹의 불필요한 자동 응답을 줄이기 위해 멘션 없는 응답이 @멘션 시에만 응답으로 함께 변경됩니다. 나중에 언제든 바꿀 수 있습니다.",
+          "topicModeSwitchConfirm": "토픽 모드로 전환",
+          "topicPostPermission": "새 토픽 작성 권한",
+          "topicPostPermissionAll": "모든 멤버",
+          "topicPostPermissionManagers": "소유자 및 관리자만",
+          "topicPostPermissionAllHint": "모든 그룹 멤버가 새 토픽을 작성할 수 있습니다.",
+          "topicPostPermissionManagersHint": "그룹 소유자와 관리자만 새 토픽을 작성할 수 있으며, 다른 멤버는 기존 토픽에 답글을 남길 수 있습니다.",
+          "replyModeTopicAllNote": "토픽 모드에서는 멘션 없는 자동 응답이 새 토픽 첫 글에만 적용되며, 토픽 내 추가 대화는 @멘션 또는 인용이 필요합니다."
         }
       },
       "lifecycle": {
@@ -14657,6 +14685,11 @@
         "many_other": "답변 실패 {{count}}건",
         "inlineMany": "{{names}} 외 {{count}}명의 동반자가 답장하지 못했습니다",
         "dismissAll": "모두 지우기"
+      },
+      "topicCard": {
+        "replyTopic": "토픽에 답글",
+        "expand": "펼치기",
+        "collapse": "접기"
       }
     },
     "joined": {

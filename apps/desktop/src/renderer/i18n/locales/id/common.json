@@ -14030,7 +14030,15 @@
         "placeholderQueueRunning": "Yang kamu katakan diteruskan ke {{name}} yang sedang membalas…",
         "tooManyAttachments": "Lampiran terlalu banyak. Maksimal {{max}} per pesan.",
         "attachmentsFailed": "Lampiran tidak terkirim. Periksa apakah berkasnya masih ada, atau hapus lampirannya lalu coba lagi.",
-        "folderNotSupported": "Folder tidak bisa dilampirkan. Pilih berkas di dalamnya."
+        "folderNotSupported": "Folder tidak bisa dilampirkan. Pilih berkas di dalamnya.",
+        "topicPlaceholder": "Mulai topik baru…",
+        "topicTitlePlaceholder": "Judul topik (opsional)",
+        "topicTitleLabel": "Judul topik",
+        "addTopicTitle": "Tambah judul topik",
+        "removeTopicTitle": "Hapus judul topik",
+        "topicPostManagersOnly": "Hanya pemilik grup dan admin yang dapat membuat topik baru. Buka topik yang ada untuk ikut berdiskusi.",
+        "newTopic": "Topik baru",
+        "closeNewTopic": "Tutup kolom topik"
       },
       "outbox": {
         "sending": "Mengirim…",
@@ -14068,7 +14076,11 @@
         "planDone_one": "Semua {{count}} langkah selesai",
         "planDone_other": "Semua {{count}} langkah selesai",
         "planDoneGeneric": "Pembagian kerja selesai",
-        "endTalk": "Akhiri"
+        "endTalk": "Akhiri",
+        "deleteMessage": "Hapus",
+        "deleteMessageTitle": "Hapus pesan ini?",
+        "deleteMessageHint": "Pesan ini akan dihapus untuk semua anggota grup.",
+        "deleteMessageFailed": "Gagal menghapus pesan."
       },
       "notice": {
         "memberJoined": "{{name}} bergabung ke obrolan grup",
@@ -14198,7 +14210,11 @@
         "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar.",
         "allBotsMentionDisabled": "Pemilik grup belum mengaktifkan @semua Rekan.",
         "allHumansMentionForbidden": "Hanya pemilik grup dan admin yang bisa @everyone.",
-        "turnAlreadyStarted": "Rekan ini sudah mulai mengerjakan dan tidak bisa dilewati"
+        "turnAlreadyStarted": "Rekan ini sudah mulai mengerjakan dan tidak bisa dilewati",
+        "topicPostForbidden": "Hanya pemilik grup dan admin yang dapat membuat topik baru.",
+        "threadShareForbidden": "Dalam mode topik, balasan tidak dapat dibagikan ke linimasa utama.",
+        "topicRootDeleted": "Topik ini telah dihapus. Balasan baru dinonaktifkan.",
+        "messageDeleteForbidden": "Anda tidak memiliki izin untuk menghapus pesan ini."
       },
       "organizer": "Koordinator",
       "plan": {
@@ -14671,7 +14687,19 @@
               "pausedNotice": "Member replies paused after {{count}} consecutive replies without you.",
               "resume": "Resume"
             }
-          }
+          },
+          "topicModeSection": "Mode topik",
+          "topicMode": "Mode topik",
+          "topicModeHint": "Setiap kiriman utama memulai satu topik dan balasan tetap berada di dalamnya. Pemilik grup dan admin dapat beralih kapan saja.",
+          "topicModeSwitchTitle": "Beralih ke mode topik?",
+          "topicModeSwitchHint": "Untuk menghindari balasan otomatis berlebihan di grup besar, respons tanpa @sebutan akan diubah ke hanya saat disebut. Anda dapat mengubahnya kapan saja.",
+          "topicModeSwitchConfirm": "Aktifkan mode topik",
+          "topicPostPermission": "Siapa yang boleh membuat topik baru",
+          "topicPostPermissionAll": "Semua anggota",
+          "topicPostPermissionManagers": "Hanya pemilik dan admin",
+          "topicPostPermissionAllHint": "Semua anggota grup dapat membuat topik baru.",
+          "topicPostPermissionManagersHint": "Hanya pemilik grup dan admin yang dapat membuat topik baru; anggota lain tetap dapat membalas di topik yang ada.",
+          "replyModeTopicAllNote": "Dalam mode topik, balasan otomatis tanpa @sebutan hanya berlaku untuk kiriman topik baru; balasan di dalam topik tetap memerlukan @sebutan atau kutipan."
         }
       },
       "lifecycle": {
@@ -14710,6 +14738,11 @@
         "many_other": "{{count}} kegagalan balasan",
         "inlineMany": "{{names}} dan lainnya ({{count}} Rekan) tidak dapat membalas",
         "dismissAll": "Hapus semua"
+      },
+      "topicCard": {
+        "replyTopic": "Balas topik",
+        "expand": "Luaskan",
+        "collapse": "Ciutkan"
       }
     },
     "joined": {
