@@ -11,6 +11,14 @@ class UnsupportedMigrationProgress extends Error {}
 
 export interface MigrationScope { owner: string; generation: number; realm: string }
 
+function validProgress(p: MigrationFrame['progress']) {
+  return p === null || (p != null && ['backing-up', 'migrating', 'finalizing'].includes(p.phase)
+    && Number.isFinite(p.progress) && p.progress >= 0 && p.progress <= 100
+    && [p.copiedBytes, p.totalBytes, p.completedMigrations, p.totalMigrations, p.startedAt, p.updatedAt]
+      .every(n => Number.isSafeInteger(n) && n >= 0)
+    && p.totalMigrations >= 1 && p.completedMigrations <= p.totalMigrations);
+}
+
 export async function readHostMigration(config: MigrationConfig, signal: AbortSignal,
   current: (scope: MigrationScope) => boolean, receive?: (frame: MigrationFrame) => void) {
   const instance = () => config.instanceId ?? config.confirmedInstance?.();
@@ -81,6 +89,7 @@ async function readBoundMigration(config: MigrationConfig, instanceId: string, s
   if (!receive) {
     const data = await response.json() as MigrationFrame;
     check();
+    if (!validProgress(data.progress)) throw new Error('Invalid migration progress');
     return data.progress;
   }
   const reader = response.body!.getReader();
@@ -91,6 +100,7 @@ async function readBoundMigration(config: MigrationConfig, instanceId: string, s
     const frame = data as unknown as MigrationFrame;
     if (typeof frame.done !== 'boolean') throw new Error('Invalid migration frame');
     if (done || !Number.isSafeInteger(frame.seq) || frame.seq <= last) return;
+    if (!validProgress(frame.progress)) return;
     last = frame.seq;
     receive(frame);
     done = frame.done;

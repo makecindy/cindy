@@ -18,6 +18,8 @@ vi.mock('electron', async importOriginal => ({
   ...await importOriginal<object>(), contextBridge: { exposeInMainWorld: ipc.expose },
   ipcRenderer: { ...ipc, sendSync: () => ({}), send: vi.fn() },
 }));
+const progressFields = { phase: 'backing-up', copiedBytes: 0, totalBytes: 33554432, completedMigrations: 0,
+  totalMigrations: 1, startedAt: 1, updatedAt: 2 };
 const t = (key: string) => key;
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t }) }));
 const authContext = vi.hoisted(() => ({ read: vi.fn() }));
@@ -183,7 +185,7 @@ it.each(['bind', 'snapshot', 'stream', 'reattach'])('refetches from the new atta
       if (bindings.length === 1 && (point === 'bind' || point === 'reattach')) { await stall(); return new Response(null, { status: 204 }); }
       return Response.json({ handle: id, owner: 'alice', generation: 1, realm: 'global', challenge: headers.get(route.challenge) });
     }
-    const frame = { done: false, seq: 1, progress: { progress: bindings.length === 1 ? 11 : 72 } };
+    const frame = { done: false, seq: 1, progress: { ...progressFields, progress: bindings.length === 1 ? 11 : 72 } };
     if (point === 'snapshot') {
       const response = Response.json(frame);
       if (id === 'H0') response.json = async () => { await stall(); return frame; };
@@ -192,6 +194,10 @@ it.each(['bind', 'snapshot', 'stream', 'reattach'])('refetches from the new atta
     const terminal = 'data: {"seq":2,"done":true,"progress":null}\n\n';
     return new Response(new ReadableStream({ async pull(controller) {
       if (bindings.length === 1) await stall();
+      for (const progress of [{}, { ...frame.progress, phase: 'downloading' },
+        ...[NaN, -1, 101].map(progress => ({ ...progressFields, progress }))]) {
+        controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({ seq: 0, done: false, progress }) + '\n\n'));
+      }
       controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n' + terminal));
       controller.close();
     } }, { highWaterMark: 0 }));
@@ -227,7 +233,7 @@ it('resumes the same window and snapshot after a 3.2s attachment gap', async () 
       binds++;
       return Response.json({ handle: 'job', owner: 'alice', realm: 'global', generation: 1, challenge: new Headers(init?.headers).get(route.challenge) });
     }
-    const frame = { seq: 1, done: false, progress: { progress: binds === 1 ? 41 : 72 } };
+    const frame = { seq: 1, done: false, progress: { ...progressFields, progress: binds === 1 ? 41 : 72 } };
     if (init?.method === 'POST') return Response.json(frame);
     return new Response(new ReadableStream({ start(controller) {
       controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n'));
