@@ -867,6 +867,23 @@ test('structural IPC provenance survives two different interfaces and refuses op
   assert.deepEqual(namespace.rows.filter(isDebt).map(debtKey), ['invoke:review:inner']);
 });
 
+test('Electron namespace imports support direct, aliased and destructured IPC registrations', () => {
+  const result = scanDesktopFixture(`
+    import * as electron from 'electron';
+    electron.ipcMain.handle('review:namespace', () => {});
+    const port = electron.ipcMain;
+    port.on('review:namespace-alias', () => {});
+    const { ipcMain: registrar } = electron;
+    interface Receiver { handle(channel: string, callback: Function): void }
+    function install(receiver: Receiver) { receiver.handle('review:namespace-binding', () => {}); }
+    install(registrar);
+  `);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey).sort(), [
+    'event:review:namespace-alias', 'invoke:review:namespace', 'invoke:review:namespace-binding',
+  ]);
+});
+
 test('inherited Electron prepend methods register IPC while ordinary event emitters do not', () => {
   const result = scanDesktopFixture(`
     import { ipcMain } from 'electron';

@@ -498,6 +498,8 @@ export function scanIpcRegistrations(program, service, sources) {
         if (ts.isIdentifier(value) || member(value)) receiverAliases.push([node.name.text, ts.isIdentifier(value) ? value.text : memberName(value)]);
       }
       if (ts.isImportSpecifier(node) && (node.propertyName ?? node.name).text === 'ipcMain') potentialReceivers.add(node.name.text);
+      if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && ts.isIdentifier(node.name)
+        && (node.propertyName ?? node.name).text === 'ipcMain') potentialReceivers.add(node.name.text);
       if ((ts.isParameter(node) || ts.isVariableDeclaration(node) || ts.isPropertySignature(node)) && node.type
         && ts.isIdentifier(node.name) && /IpcMain|IpcHandlerRegistry/.test(node.type.getText())) potentialReceivers.add(node.name.text);
       if (member(node) && REGISTER_METHODS.has(memberName(node))) {
