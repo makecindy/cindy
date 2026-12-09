@@ -16,7 +16,9 @@ const record = (kind, fields = {}) => appendFileSync(process.env.LIFECYCLE_DIAG,
   run: process.env.GITHUB_RUN_ID, time: performance.now(), kind, stage: currentStage, ...fields
 }) + '\n');
 function failure(error) {
-  return { name: error?.name, code: error?.code, cause: error?.cause?.code, message: String(error?.message).split('\n')[0].slice(0,200) };
+  console.error(error);
+  const code = v => ['ERR_ASSERTION','ECONNREFUSED','ETIMEDOUT','ECONNRESET','ENOENT','EACCES','ABORT_ERR'].includes(v) ? v : undefined;
+  return { category: error?.code === 'ERR_ASSERTION' ? 'assertion' : 'runtime', code: code(error?.code), cause: code(error?.cause?.code) };
 }
 function identify(pid, source, port, child) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return;
@@ -47,13 +49,13 @@ function signalFrom(source, child) {
   record('signal-result',{source,target:child.pid,sent});
   return sent;
 }
-globalThis.observeLifecycleStop = (event, fields) => record(event,{slot,...fields});
+globalThis.observeLifecycleStop = (event, fields) => {
+  record(event,{slot,...fields});
+  if (fields.target) identify(fields.target.pid,slot,fields.target.port);
+};
 async function observedStop(label) {
   slot=label; calls.add(slot);
-  const endpoint=readHostEndpoint(profile);
-  const target=endpoint && {pid:endpoint.pid,instance:endpoint.instanceId,port:Number(new URL(endpoint.baseUrl).port)};
-  record('stop-attempt',{slot,target,backgroundPid:background?.pid});
-  if(target) identify(target.pid,slot,target.port);
+
   try {
     const reply=await requestHostStop(profile);
     record('stop-result',{slot,stopping:reply.stopping,status:reply.running===false?'no-endpoint':'returned'});
@@ -95,7 +97,11 @@ export function observedSources(driver: string, control: string) {
     for (const name of ['foreground','background-body','finally']) if (!calls.has(name)) record('stop-not-called',{slot:name});
     await Promise.allSettled(captures);
   }`);
-  const tap = change(control, '  if (!response.ok)', `  if (pathname === '/control/stop') globalThis.observeLifecycleStop?.('stop-http',{status:response.status,instance:endpoint.instanceId});
+  const selected = change(control,'  if (!endpoint) return { stopping: false', `  globalThis.observeLifecycleStop?.('stop-attempt',{
+    target:endpoint && {pid:endpoint.pid,instance:endpoint.instanceId,port:Number(new URL(endpoint.baseUrl).port)}
+  });
+  if (!endpoint) return { stopping: false`);
+  const tap = change(selected, '  if (!response.ok)', `  if (pathname === '/control/stop') globalThis.observeLifecycleStop?.('stop-http',{status:response.status,instance:endpoint.instanceId});
   if (!response.ok)`);
   return { driver: source, control: tap };
 }

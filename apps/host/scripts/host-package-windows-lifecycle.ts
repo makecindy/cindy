@@ -10,10 +10,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { readHostEndpoint } from '../src/control.mjs';
-import { releaseCommand, verifyPackagedHost } from './host-package-launch.ts';
+import { releaseCommand, holdPackagedPair, verifyPackagedHost } from './host-package-launch.ts';
 import { lifecycleAccount } from './host-package-lifecycle-fixture.ts';
 import { verifyExitTree, verifyStopReceipt, verifyStoppedStatus, verifySessionReadback } from './host-package-process-tree.ts';
-import { holdOriginal, startProcessTrace } from './host-package-windows-observer.ts';
+import { cleanupFailedRun, holdOriginal, startProcessTrace } from './host-package-windows-observer.ts';
 
 const run = promisify(execFile);
 const app = fileURLToPath(new URL('..', import.meta.url));
@@ -43,7 +43,7 @@ async function listenerGone(base: string) {
   } finally { socket.destroy(); }
 }
 
-async function lifecycle(root: string, dir: string, region: 'global' | 'cn', record: (stage: string, detail?: unknown) => void) {
+async function lifecycle(root: string, dir: string, region: 'global' | 'cn', owned: { cleanup(): Promise<unknown> }[], record: (stage: string, detail?: unknown) => void) {
   record('isolated-login');
   const nonce = randomUUID();
   const node = path.join(root, 'bin', 'node.exe');
@@ -74,14 +74,15 @@ async function lifecycle(root: string, dir: string, region: 'global' | 'cn', rec
   const supervisor = async () => {
     const { stdout } = await run(process.execPath, ['--import', 'tsx', 'scripts/host-package-background.ts', root, profile],
       { cwd: app, env, timeout: 55_000, windowsHide: true });
-    return JSON.parse(stdout) as Endpoint & { launcherPid: number; started: boolean };
+    return JSON.parse(stdout) as Endpoint & { launcherPid: number; started: boolean; identity: ReturnType<typeof verifyPackagedHost> };
   };
   const attach = async () => {
     const h = await supervisor();
     assert.equal(h.started, true);
+    const pair = await holdPackagedPair(root, h, env);
+    owned.push(pair.host, pair.launcher);
     const endpoint: Endpoint = readHostEndpoint(profile);
     assert.equal(endpoint.pid, h.pid); assert.equal(endpoint.instanceId, h.instanceId);
-    verifyPackagedHost(root, h.pid, h.launcherPid);
     await until('synthetic writer ready', async () => {
       const s = await status();
       assert.equal(s.pid, h.pid); assert.equal(s.instanceId, h.instanceId); assert.equal(s.baseUrl, endpoint.baseUrl);
@@ -98,7 +99,7 @@ async function lifecycle(root: string, dir: string, region: 'global' | 'cn', rec
     const auth = await api('auth/state', {});
     assert.equal(auth.dataOwnerId, owner); assert.equal(auth.canEnterApp, true);
     assert.ok(Number.isSafeInteger(auth.ownerGeneration));
-    return { ...endpoint, launcherPid: h.launcherPid, api, stamp: { dataOwnerId: owner, ownerGeneration: auth.ownerGeneration } };
+    return { ...endpoint, ...pair, launcherPid: h.launcherPid, api, stamp: { dataOwnerId: owner, ownerGeneration: auth.ownerGeneration } };
   };
   const stop = async (h: Endpoint) => {
     const before = await status();
@@ -115,6 +116,7 @@ async function lifecycle(root: string, dir: string, region: 'global' | 'cn', rec
   let outside: WorkerReceipt | undefined;
   let outsideExit: Promise<unknown[]> | undefined;
   record('arm-process-observer');
+  let failed = false;
   const trace = await startProcessTrace(dir, env).catch(async e => { await close(); throw e; });
   try {
     outsideExit = startWorker('unrelated');
@@ -136,7 +138,7 @@ async function lifecycle(root: string, dir: string, region: 'global' | 'cn', rec
     } finally { await preflight.close(); }
     record('start-h0');
     const h = await attach();
-    const [launcher, host] = await Promise.all([holdOriginal(h.launcherPid, env), holdOriginal(h.pid, env)]);
+    const { launcher, host } = h;
     record('reattach');
     const attached = await supervisor();
     assert.equal(attached.started, false); assert.equal(attached.pid, h.pid); assert.equal(attached.instanceId, h.instanceId);
@@ -156,21 +158,24 @@ async function lifecycle(root: string, dir: string, region: 'global' | 'cn', rec
     const command = [quoted(node), '--experimental-strip-types', quoted(worker), 'parent', quoted(cwd), nonce].join(' ');
     await h.api('terminal/write', { id: terminal, data: command + '\r', owner: h.stamp });
     const [parent, leaf] = await Promise.all([ready('parent'), ready('leaf')]);
-    const [p, l] = await Promise.all([holdOriginal(parent.pid, env), holdOriginal(leaf.pid, env)]);
+    const [p, l] = await Promise.all([holdOriginal(parent.pid, env, true), holdOriginal(leaf.pid, env, true)]);
     await Promise.all([challenge(outside), challenge(parent), challenge(leaf)]);
+    owned.push(p, l);
     record('stop-h0');
     await stop(h);
     const [hostCode, launcherCode] = await Promise.all([host.exited, launcher.exited, p.exited, l.exited]);
     assert.equal(hostCode, 0); assert.equal(launcherCode, 0);
     record('seal-and-consume-h0');
-    const members = verifyExitTree(await trace.seal(u.identity.pid), launcher.identity, [host.identity,p.identity,l.identity],
+    const sealed = await trace.seal(u.identity.pid);
+    const members = verifyExitTree(sealed, launcher.identity, [host.identity,p.identity,l.identity],
       u.identity, [[host.identity,launcher.identity],[p.identity,host.identity],[l.identity,p.identity]]);
+    record('sealed-h0', { members, eof: sealed.eof, lost: sealed.lost });
     await challenge(outside);
     record('start-h1');
     const h1Trace = await startProcessTrace(dir, env);
     try {
       const next = await attach();
-      const [h1, wrapper] = await Promise.all([holdOriginal(next.pid, env), holdOriginal(next.launcherPid, env)]);
+      const { host: h1, launcher: wrapper } = next;
       assert.notDeepEqual(h1.identity, host.identity); assert.notEqual(next.instanceId, h.instanceId);
       record('read-original-session', { instance: next.instanceId, pid: next.pid });
       await readSeed(next);
@@ -178,17 +183,21 @@ async function lifecycle(root: string, dir: string, region: 'global' | 'cn', rec
       record('stop-h1');
       await stop(next);
       assert.deepEqual(await Promise.all([h1.exited, wrapper.exited]), [0,0]);
-      verifyExitTree(await h1Trace.seal(u.identity.pid), wrapper.identity, [h1.identity], u.identity, [[h1.identity,wrapper.identity]]);
+      const sealed = await h1Trace.seal(u.identity.pid);
+      const members = verifyExitTree(sealed, wrapper.identity, [h1.identity], u.identity, [[h1.identity,wrapper.identity]]);
+      record('sealed-h1', { members, eof: sealed.eof, lost: sealed.lost });
     } finally { await h1Trace.close(); }
     await challenge(outside, '/exit');
     outside = undefined;
     assert.equal((await outsideExit)[0], 0);
     assert.equal(await u.exited, 0);
     return { h0: host.identity, members, endpointsWithdrawn: 2, originalSessionRead: true, unrelatedSurvived: true };
-  } finally {
-    await trace.close();
-    if (outside) await challenge(outside, '/exit').catch(() => {});
-    await close();
+  } catch (e) { failed = true; throw e; } finally {
+    try {
+      await trace.close();
+      if (outside) await challenge(outside, '/exit').catch(() => {});
+      await close();
+    } catch (e) { if (!failed) throw e; console.error('Secondary lifecycle cleanup failure', e); }
   }
 }
 
@@ -209,13 +218,12 @@ if (import.meta.main) {
   const record = (stage: string, detail?: unknown) => timeline.push({ ms: Math.round(performance.now()), stage, detail });
   const metadata = { commit: candidate.commit, region: candidate.region, sha256: candidate.sha256,
     runId: candidate.runId, target: candidate.target, os: os.release(), timeline };
+  const owned: { cleanup(): Promise<unknown> }[] = [];
   try {
-    const receipt = await lifecycle(candidate.root, dir, candidate.region, record);
+    const receipt = await lifecycle(candidate.root, dir, candidate.region, owned, record);
     await writeFile(dest, JSON.stringify({ status: 'passed', ...metadata, ...receipt }));
     await rm(dir, { recursive: true, force: true });
   } catch (e) {
-    await writeFile(dest, JSON.stringify({ status: 'failed', ...metadata,
-      reason: e instanceof Error ? e.name : 'unknown' }));
-    throw e;
+    await cleanupFailedRun(e, owned, cleanup => writeFile(dest, JSON.stringify({ status: 'failed', ...metadata, cleanup })));
   }
 }

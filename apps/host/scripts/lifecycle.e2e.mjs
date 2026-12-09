@@ -13,8 +13,9 @@ import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.ts';
 import { deriveLinuxOsCryptKey } from '../src/credentials/oscrypt.mjs';
 import { createCredentialStore } from '../src/credentials/store.mjs';
 import { readHostEndpoint, readHostProcessStatus, requestHostStop } from '../src/control.mjs';
-import { readProcessIdentity, releaseCommand, releaseLauncher, verifyPackagedHost } from './host-package-launch.ts';
+import { holdPackagedPair, readProcessIdentity, releaseCommand, releaseLauncher, verifyPackagedHost } from './host-package-launch.ts';
 import { verifyStopReceipt } from './host-package-process-tree.ts';
+import { cleanupFailedRun } from './host-package-windows-observer.ts';
 
 const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy host lifecycle '));
 const appDir = fileURLToPath(new URL('..', import.meta.url));
@@ -35,13 +36,13 @@ for (const key of ['CINDY_HOST_OWNER', 'CINDY_HOST_OWNER_KEY', 'CINDY_HOST_API',
   'CINDY_PERSONAL_MONITOR_DIR', 'CINDY_PERSONAL_GENERATION', 'ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'NODE_PATH']) delete env[key];
 const children = new Set();
 let background;
-let releaseStopAttempted = false;
+const ownedHandles = [];
+let failed = false;
 async function stopBackground() {
   if (windows && releaseDir) {
     const endpoint = readHostEndpoint(profile);
     assert.equal(endpoint?.instanceId, background.instanceId);
     assert.equal(endpoint?.pid, background.pid);
-    releaseStopAttempted = true;
     verifyStopReceipt(await releaseCommand(releaseDir, ['stop'], profile, env));
   } else assert.deepEqual(await requestHostStop(profile), { stopping: true });
   const deadline = Date.now() + 10_000;
@@ -283,6 +284,7 @@ try {
   beginStage('background');
   background = await attachFromShortLivedLauncher();
   assert.equal(background.started, true);
+  if (windows && releaseDir) ownedHandles.push(...Object.values(await holdPackagedPair(releaseDir, background, env)));
   assert.equal((await readHostProcessStatus(profile)).instanceId, background.instanceId);
   beginStage('reattach');
   const reattached = await attachFromShortLivedLauncher();
@@ -295,7 +297,16 @@ try {
   await stopBackground();
   console.log(windows && releaseDir ? 'PASS: background launcher acknowledged stop and Host exited; tree qualification runs separately'
     : 'PASS: background managed stop');
+} catch (e) {
+  failed = true;
+  if (windows && releaseDir) await cleanupFailedRun(e, ownedHandles, cleanup =>
+    fs.writeFile(path.join(profile, 'failed-lifecycle.json'), JSON.stringify({ status: 'failed', stage: stageStarted?.name, cleanup })));
+  throw e;
 } finally {
+  await finishFixture().catch(e => { if (!failed) throw e; console.error('Secondary lifecycle cleanup failure', e); });
+}
+
+async function finishFixture() {
   clearTimeout(deadline);
   if (stageStarted) timings.set(stageStarted.name, performance.now() - stageStarted.time);
   for (const [stage, ms] of timings) console.log(`lifecycle ${stage}: ${Math.round(ms)} ms`);
@@ -305,7 +316,7 @@ try {
     ? Promise.resolve() : once(child, 'exit'));
   await Promise.all(remaining.map(terminateLauncher));
   await Promise.all(exits);
-  if (background && !releaseStopAttempted) {
+  if (background && !(windows && releaseDir && failed)) {
     const owned = background;
     try { await stopBackground(); }
     catch (error) {
@@ -316,6 +327,6 @@ try {
       throw error;
     }
   }
-  if (!background) await fs.rm(profile, { recursive: true, force: true });
+  if (!background && !failed) await fs.rm(profile, { recursive: true, force: true });
   assert.equal(timedOut, false, 'Lifecycle exceeded its deadline');
 }

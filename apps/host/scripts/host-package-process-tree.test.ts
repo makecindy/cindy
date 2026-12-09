@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { cleanupFailedRun, holdOriginal } from './host-package-windows-observer.ts';
 import test from 'node:test';
 import { verifyExitTree, verifyStopReceipt, verifyStoppedStatus, verifySessionReadback } from './host-package-process-tree.ts';
 import type { ProcessBirth, ProcessRecord, SealedTrace } from './host-package-process-tree.ts';
@@ -53,7 +56,6 @@ test('original handles and process lifetimes distinguish a reused PID or an unre
   assert.throws(() => check({ records: [...records,exit(survivor,175)] }), /unmatched/);
 });
 
-
 test('restart reads the original owner, server id and title even if another session has the same title', () => {
   const owner = { dataOwnerId: 'synthetic', ownerGeneration: 3 };
   const session = { id: 'original-id', title: 'original-title' };
@@ -64,3 +66,33 @@ test('restart reads the original owner, server id and title even if another sess
   assert.throws(() => read({ owner, session: { ...session, title: 'new-title' } }), /title/);
   assert.throws(() => read({ owner: { ...owner, dataOwnerId: 'other' }, session }), /owner/);
 });
+
+const owner = { dataOwnerId: 'synthetic', ownerGeneration: 1 };
+for (const [stage, action] of Object.entries({
+  stop: () => verifyStopReceipt('Cindy Host is not running.'),
+  readback: () => verifySessionReadback({ owner, session: { id: 'replacement', title: 'seed' } }, owner, 'original', 'seed'),
+})) {
+  test('failed ' + stage + ' preserves the original failure and cleans the owned process', { timeout: 20000 }, async () => {
+    const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
+    const exited = once(child, 'exit');
+    await once(child, 'spawn');
+    const records: (string[] | undefined)[] = [];
+    try {
+      const originalHandle = process.platform === 'win32' ? await holdOriginal(child.pid!, process.env, true) : undefined;
+      assert.ok(child.exitCode === null && child.signalCode === null);
+      let original: unknown;
+      await assert.rejects(async () => {
+        try { action(); } catch (e) {
+          original = e;
+          await cleanupFailedRun(e, [{ async cleanup() {
+            assert.deepEqual(records, [undefined]);
+            if (originalHandle) await originalHandle.cleanup(); else child.kill();
+            await exited;
+          } }], async result => { records.push(result); });
+        }
+      }, e => e === original);
+      assert.deepEqual(records, [undefined, ['fulfilled']]);
+      assert.ok(child.signalCode !== null || child.exitCode !== null);
+    } finally { child.stdin.end(); await exited; }
+  });
+}

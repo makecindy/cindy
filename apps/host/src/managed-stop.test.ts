@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { publishHostEndpoint, readHostEndpoint } from './control.mjs';
+import { createOwnerBoundaryStop } from './agent/owner-boundary.ts';
 import { finishHostShutdown } from './finish-host-shutdown.ts';
 import { createHostServer } from './server.mjs';
 
@@ -24,10 +25,9 @@ test('managed stop retains the original endpoint until accepted business work dr
     async listSessions() { entered.resolve(); await release.promise; completed = true; return []; },
     cancelPendingAuth: waiting.resolve,
     requestStop() {
-      const drained = server.stopAccepting().then(() => ({ errors: [] }));
-      stopped.resolve(finishHostShutdown(drained, [], async () => {}, () => {
-        withdrawals++;
-        withdraw();
+      stopped.resolve(finishHostShutdown(createOwnerBoundaryStop({ beginStop() {} }), server, {
+        async handoff() {}, async prepare() {}, async dispose() {}, async stopProxy() {}, closeResources() {},
+        releaseService() { withdrawals++; withdraw(); },
       }));
     },
   });

@@ -11,7 +11,7 @@ const powershell = 'powershell.exe';
 const args = (body: string) => ['-NoProfile', '-NonInteractive', '-EncodedCommand',
   Buffer.from("$ErrorActionPreference='Stop';\n" + body, 'utf16le').toString('base64')];
 
-export async function holdOriginal(pid: number, env: NodeJS.ProcessEnv) {
+export async function holdOriginal(pid: number, env: NodeJS.ProcessEnv, cleanable = false) {
   assert.ok(Number.isSafeInteger(pid) && pid > 0);
   const child = spawn(powershell, args(`
     Add-Type -TypeDefinition @'
@@ -25,16 +25,25 @@ public static class OriginalProcess {
   [DllImport("kernel32.dll",SetLastError=true)]
   static extern bool GetProcessTimes(SafeProcessHandle h,out long birth,out long end,out long kernel,out long user);
   [DllImport("kernel32.dll",SetLastError=true)]
-  static extern uint WaitForSingleObject(SafeProcessHandle h,uint timeout);
-  [DllImport("kernel32.dll",SetLastError=true)]
   static extern bool GetExitCodeProcess(SafeProcessHandle h,out uint code);
-  public static void Observe(int pid) {
-    using(var h=OpenProcess(0x00100000 | 0x1000,false,pid)) {
+  [DllImport("kernel32.dll",SetLastError=true)]
+  static extern bool TerminateProcess(SafeProcessHandle h,uint code);
+  public static void Observe(int pid, bool owned) {
+    using(var h=OpenProcess(0x00101000u | (owned ? 1u : 0u),false,pid)) {
       if(h.IsInvalid) throw new Win32Exception();
       long birth,end,kernel,user;
       if(!GetProcessTimes(h,out birth,out end,out kernel,out user)) throw new Win32Exception();
       Console.WriteLine(birth);
-      if(WaitForSingleObject(h,180000)!=0) throw new Exception("Original handle did not signal");
+      var stop=new System.Threading.ManualResetEvent(false);
+      bool terminate=false;
+      if(owned) System.Threading.ThreadPool.QueueUserWorkItem(_ => { terminate=Console.ReadLine()=="cleanup"; stop.Set(); });
+      using(var done=new System.Threading.ManualResetEvent(false)) {
+        done.SafeWaitHandle=new SafeWaitHandle(h.DangerousGetHandle(),false);
+        int i=System.Threading.WaitHandle.WaitAny(new System.Threading.WaitHandle[]{done,stop},owned ? 1500000 : 180000);
+        if(i==1 && !terminate) return;
+        if(i==1 && !done.WaitOne(0) && !TerminateProcess(h,1) && !done.WaitOne(0)) throw new Win32Exception();
+        if(i==258 || !done.WaitOne(5000)) throw new Exception("Original handle did not signal");
+      }
       uint code;
       if(!GetExitCodeProcess(h,out code)) throw new Win32Exception();
       Console.WriteLine(code);
@@ -42,8 +51,8 @@ public static class OriginalProcess {
   }
 }
 '@
-    [OriginalProcess]::Observe(${pid})
-  `), { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    [OriginalProcess]::Observe(${pid},$${cleanable})
+  `), { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   child.stderr.resume();
   const done = new Promise<void>((resolve, reject) => {
@@ -62,7 +71,19 @@ public static class OriginalProcess {
     return Number(last.value);
   })();
   void exited.catch(() => {});
-  return { identity, exited };
+  const deadline = (ms: number) => new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Handle deadline')), ms).unref());
+  child.stdin.on('error', () => {});
+  return { identity, detach: () => child.stdin.end(), get exited() { return Promise.race([exited, deadline(180_000)]); }, cleanup: async () => {
+    assert.ok(cleanable); child.stdin.end('cleanup\n');
+    await Promise.race([exited, deadline(7000)]);
+  } };
+}
+type Owned = { cleanup(): Promise<unknown> };
+export async function cleanupFailedRun(error: unknown, owned: Owned[], save: (results?: string[]) => Promise<void>): Promise<never> {
+  try { await save(); } catch (e) { console.error('Saving failed lifecycle receipt', e); }
+  const results = await Promise.allSettled(owned.map(p => p.cleanup()));
+  try { await save(results.map(r => r.status)); } catch (e) { console.error('Saving cleanup results', e); }
+  throw error;
 }
 
 const sealScript = String.raw`

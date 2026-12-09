@@ -92,7 +92,6 @@ export function verifyStopReceipt(stdout: string) {
     ['Cindy Host is stopping.'], 'Release launcher did not acknowledge managed stop');
 }
 
-
 export function verifyStoppedStatus(status: { running?: unknown; authenticated?: unknown }) {
   assert.equal(status.running, false, 'Host status did not confirm endpoint withdrawal');
 }
