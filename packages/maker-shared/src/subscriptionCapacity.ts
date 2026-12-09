@@ -388,10 +388,12 @@ export function observeCapacityQuota(
     record.windowMinutes > 0 &&
     Math.max(record.windowMinutes, windowMinutes) / Math.min(record.windowMinutes, windowMinutes) > 2;
   const prior = record?.active;
-  if (record && !windowLengthChanged && input.quotaSource && prior?.quotaSource && input.quotaSource !== prior.quotaSource
-    && resetsAtMs !== null && prior.resetsAtMs !== null && prior.resetsAtMs > atMs
-    && Math.abs(resetsAtMs - prior.resetsAtMs) <= CAPACITY_RESET_TOLERANCE_MS) {
-    return { sampleEmitted: false, record };
+  const sourceChanged = !!input.quotaSource && !!prior?.quotaSource && input.quotaSource !== prior.quotaSource;
+  if (record && prior && sourceChanged && !windowLengthChanged) {
+    const previousEnd = prior.resetsAtMs ?? prior.baselineAtMs + prior.windowMinutes * MINUTE_MS;
+    const distinctReset = prior.resetsAtMs !== null && resetsAtMs !== null
+      && Math.abs(resetsAtMs - prior.resetsAtMs) > CAPACITY_RESET_TOLERANCE_MS;
+    if (atMs < previousEnd && !distinctReset) return { sampleEmitted: false, record };
   }
   const existingSamples = windowLengthChanged ? [] : pruneSamples(record?.samples ?? [], atMs, percentPrecision);
 
@@ -412,7 +414,7 @@ export function observeCapacityQuota(
     lastTurnAtMs: null,
   });
 
-  if (!record || !record.active || windowLengthChanged || (input.quotaSource && !record.active.quotaSource)) {
+  if (!record || !record.active || windowLengthChanged || sourceChanged || (input.quotaSource && !record.active.quotaSource)) {
     return {
       sampleEmitted: false,
       record: {

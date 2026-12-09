@@ -671,30 +671,35 @@ describe('SubscriptionCapacityStore & runtime extraction', () => {
     expect(store.readPoolRecords('anthropic:default')[0]?.active?.segmentUsd).toBe(0);
   });
 
-  it.each(['openai-web', 'codex-app-server'] as const)('keeps the %s baseline across a second source and restart', first => {
+  it.each(['openai-web', 'codex-app-server'].flatMap(first =>
+    ['both', 'first', 'second', 'neither'].map(resetReports => ({ first, resetReports })),
+  ))('keeps the $first baseline across restart with resets reported by $resetReports', ({ first, resetReports }) => {
     const file = () => path.join(tmpDir, 'capacity.json');
     const now = Date.now();
     const reset = Math.floor(now / 1000) + 86_400;
     const scope = 'openai:default';
     let store = new SubscriptionCapacityStore(file);
-    const observe = (source: string, usedPercent: number, at: number, resetsAt = reset) => {
+    const observe = (source: string, usedPercent: number, at: number, resetsAt: number | null = reset) => {
       const bucket = { limitId: 'codex', source, secondary: { usedPercent, windowMinutes: 10_080, resetsAt } };
       if (source === 'openai-web') observeCodexProviderCapacityQuota('openai', bucket, at, store);
       else observeCodexCapacityQuota('default', { appServerBuckets: { codex: bucket } }, at, store);
     };
     const baseline = first === 'openai-web' ? 49 : 65;
     const second = first === 'openai-web' ? 'codex-app-server' : 'openai-web';
-    observe(first, baseline, now);
+    const firstReset = ['both', 'first'].includes(resetReports) ? reset : null;
+    const secondReset = ['both', 'second'].includes(resetReports) ? reset : null;
+    observe(first, baseline, now, firstReset);
     store.recordTurn({ accountScopeKey: scope, poolKey: 'weekly', atMs: now + 1, usd: 10, tokens: 1_000 });
     store.flush();
     store = new SubscriptionCapacityStore(file);
-    observe(second, baseline === 49 ? 65 : 49, now + 2);
+    observe(second, baseline === 49 ? 65 : 49, now + 2, secondReset);
     expect(store.readPoolRecords(scope)[0]).toMatchObject({
       active: { baselineUsedPercent: baseline, segmentUsd: 10 }, samples: [],
     });
-    observe(first, baseline + 20, now + 3);
+    observe(first, baseline + 20, now + 3, firstReset);
     expect(store.readEstimate(scope, 'weekly', { nowMs: now + 3 })).toMatchObject({ status: 'ready', fullUsd: 50 });
-    observe(second, 1, reset * 1000 + 1, reset + 604_800);
+    const nextWindow = firstReset ? reset * 1000 + 1 : now + 604_800_000 + 4;
+    observe(second, 1, nextWindow, Math.floor(nextWindow / 1000) + 604_800);
     expect(store.readPoolRecords(scope)[0]).toMatchObject({
       active: { baselineUsedPercent: 1, quotaSource: second }, samples: [{ fullUsd: 50 }],
     });
