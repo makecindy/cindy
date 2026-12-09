@@ -45,6 +45,7 @@ vi.mock('@cindy/maker-shared', async () => {
   return { leadingSlashInvocation, normalizeTaskTags, reconcileTaskTags, ...sessionPrRefs, ...prDetails, ...workingStatus };
 });
 vi.mock('@cindy/device-link', async () => ({
+  ...await import('../../../../../packages/device-link/src/composerDraft'),
   ...await import('../../../../../packages/device-link/src/sharedTaskPeer'),
   ...await import('../../../../../packages/device-link/src/metadataContinuity'),
   ...await import('../../../../../packages/device-link/src/modelFavorites'),

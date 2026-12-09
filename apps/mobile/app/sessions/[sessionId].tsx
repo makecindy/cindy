@@ -913,6 +913,7 @@ import {
 } from '@/session/remoteSessionStore';
 import { useFailedCreationReturnToEdit } from '@/session/useFailedCreationReturnToEdit';
 import {
+  isDeviceUnresponsiveRemoteError,
   patchSessionWithDeleteTarget,
   type MobileGoalLimitsInput,
   type MobileGoalStatusPayload,
@@ -2470,7 +2471,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         archived: sessionArchivedForSchedule,
         onIndex: (index) => setScheduleFailure({ source: scheduleNoticeSource, run: index.get(sessionId)?.latestFailedRun }),
       })).catch((err) => {
-        if (isActive() && isTransientRemoteError(err)) {
+        if (isActive() && (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err))) {
           const incomingEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0;
           markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [], {
             pendingReplay: true,
@@ -2492,7 +2493,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       })
       .catch((err) => {
         if (!isMobileAuthOwnerCurrent(owner)) return;
-        if (isTransientRemoteError(err)) {
+        if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) {
           markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [completedRunId], { pendingReplay: true });
         } else {
           revertMobileScheduleRunRead(deviceId, completedRunId);
@@ -2529,7 +2530,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           })
           .catch((err) => {
             if (!isCurrent()) return;
-            if (isTransientRemoteError(err)) {
+            if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) {
               enqueueMobileRemoteAttentionReplay(deviceId, sessionId, 'explicit', incomingEpoch, receiptVersion);
               return;
             }

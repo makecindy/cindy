@@ -3662,6 +3662,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   search: {
     start: (params: {
+      sessionId?: string | null;
+      clientSearchId?: string;
       remoteHostId?: string | null;
       workdir: string;
       query: string;
