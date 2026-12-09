@@ -42,6 +42,7 @@ async function harness(remoteInput = true, pictures = false) {
     createDriver: () => desktop.driver,
     hostPid: 1,
     remoteInputAvailable: () => remoteInput,
+    captureWakeRoute: () => undefined,
     continueAgent: async (_session, _request, message) => {
       continued.push(message);
     },
@@ -118,7 +119,6 @@ describe('代输入 over the signed per-step exchange', () => {
     const password = step.controls.find((c) => c.kind === 'text')!;
     await expect(h.submit(step, { [password.id]: 'synthetic-secret' })).resolves.toEqual({ accepted: true });
     expect(h.desktop.acts.filter((act) => act.kind === 'text').map((act) => act.value)).toEqual(['owner@example.test', 'synthetic-secret']);
-    // Only sealed boxes cross the wire; the values never appear in plain payloads.
     expect(JSON.stringify(h.wire)).not.toMatch(/owner@example|synthetic-secret/);
     await vi.waitFor(() => expect(h.desktop.stage()).toBe('consent'));
   });
@@ -179,13 +179,11 @@ describe('代输入 screenshot step from another computer', () => {
     expect(Buffer.from(opened.picture.data, 'base64').toString()).toBe('picture-of-account');
     expect(JSON.stringify(h.wire)).not.toContain(opened.picture.data);
 
-    // Only the window that opened it can answer.
     const tap = { expectedRevision: step.revision, values: {}, action: { kind: 'tap', x: 0.9, y: 0.9 } };
     await expect(handleAnswerInputHandoffPicture({ token: opened.token, submission: tap }, 8)).resolves.toEqual({ accepted: false });
     await expect(handleAnswerInputHandoffPicture({ token: opened.token, submission: tap }, 7)).resolves.toEqual({ accepted: true });
     expect(h.desktop.pointers[0]).toMatchObject({ kind: 'tap', point: [720, 540] });
     await vi.waitFor(() => expect(h.desktop.stage()).toBe('password'));
-    // A used exchange cannot be answered twice.
     await expect(handleAnswerInputHandoffPicture({ token: opened.token, submission: tap }, 7)).resolves.toEqual({ accepted: false });
   });
 

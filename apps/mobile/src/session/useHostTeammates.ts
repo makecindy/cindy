@@ -11,7 +11,6 @@ import {
 } from '@/device-link/remoteResources';
 import { BOT_GROUP_TEAMMATES_COLLECTION_ID } from './botGroupRemote';
 
-/** Reads one computer's visible teammates; the host validates every pick. */
 export function useHostTeammates(host: RemoteResourceHostTarget | null, enabled: boolean, search = '') {
   const { user, accountGeneration } = useAuth();
   const { invoke, openLink } = useDeviceLink();

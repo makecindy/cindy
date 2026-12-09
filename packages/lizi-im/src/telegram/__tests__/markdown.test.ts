@@ -1,6 +1,7 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { markdownToTelegramHtml, stripTelegramHtmlTags } from '../markdown.js';
+import { escapeHtml, markdownToTelegramHtml, stripTelegramHtmlTags } from '../markdown.js';
 
 describe('markdownToTelegramHtml', () => {
   it('HTML 实体转义(防注入)', () => {
@@ -14,7 +15,6 @@ describe('markdownToTelegramHtml', () => {
     const { html } = markdownToTelegramHtml('A & B < C');
     expect(stripTelegramHtmlTags(html)).toBe('A & B < C');
     expect(stripTelegramHtmlTags('&lt;b&gt;')).toBe('<b>');
-    // 只解码渲染新增的一层,保留用户原文中的实体拼写。
     expect(stripTelegramHtmlTags('&amp;lt;b&amp;gt;')).toBe('&lt;b&gt;');
   });
 
@@ -63,5 +63,39 @@ describe('markdownToTelegramHtml', () => {
     const { html, imageUrls } = markdownToTelegramHtml('![x](https://a.b/i.png)');
     expect(imageUrls).toEqual([]);
     expect(html).toBe('<a href="https://a.b/i.png">x</a>');
+  });
+
+  it('supports CommonMark angle-bracketed destinations for managed images and web links', () => {
+    const managed = markdownToTelegramHtml('before\n![img](<cindy-media://blobs/abc(1).png>)\nafter');
+    expect(managed.imageUrls).toEqual(['cindy-media://blobs/abc(1).png']);
+    expect(managed.html).toBe('before\nafter');
+
+    const web = markdownToTelegramHtml('![chart](<https://a.b/i(1).png?a=1&b=2>) ![](<https://a.b/2.png>) [doc](<https://a.b/d(1)>)');
+    expect(web.imageUrls).toEqual([]);
+    expect(web.html).toBe(
+      '<a href="https://a.b/i(1).png?a=1&amp;b=2">chart</a> <a href="https://a.b/2.png">https://a.b/2.png</a> <a href="https://a.b/d(1)">doc</a>',
+    );
+  });
+});
+
+describe('properties from fix history (telegram plaintext fallback)', () => {
+  it('stripping the HTML of escaped plain text gives the original text back', () => {
+    const tricky = fc.string({
+      unit: fc.constantFrom('&', '<', '>', '"', ';', 'a', 'b', 'l', 't', 'g', 'q', 'u', 'o', 'm', 'p', ' ', '中'),
+      maxLength: 40,
+    });
+    fc.assert(
+      fc.property(tricky, (text) => {
+        expect(stripTelegramHtmlTags(escapeHtml(text))).toBe(text);
+      }),
+      { seed: 0x39db, numRuns: 500 },
+    );
+    const plain = fc.string({ unit: fc.constantFrom('&', '<', '>', '"', 'a', 'b', ' ', '中', ';'), maxLength: 40 }).map((s) => `x${s}`);
+    fc.assert(
+      fc.property(plain, (text) => {
+        expect(stripTelegramHtmlTags(markdownToTelegramHtml(text).html)).toBe(text);
+      }),
+      { seed: 0x39dc, numRuns: 300 },
+    );
   });
 });

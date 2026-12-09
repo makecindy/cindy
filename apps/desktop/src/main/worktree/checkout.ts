@@ -10,18 +10,17 @@ import type {
   CheckoutResult,
   CheckoutReceipt,
   CheckoutBlock,
+  LinkedWorktreeInfo,
 } from '../../shared/worktreeCheckout';
+import { MANAGED_WORKTREE_DIR_NAMES } from '../../shared/managedWorktreePaths';
 
 export interface CheckoutActivity extends CheckoutSession {
   workDir: string;
   remoteHostId?: string | null;
 }
 export interface CheckoutServiceOptions {
-  /** Timeout for full working-tree Git scans (status, read-tree, ls-files, diff). Default 25s. */
   scanTimeoutMs?: number;
-  /** Maximum dirty files hashed by content bytes before switching to lstat metadata. Default 256. */
   fingerprintContentFileLimit?: number;
-  /** Maximum cumulative bytes streamed into the fingerprint hash. Default 16 MiB. */
   fingerprintContentByteBudget?: number;
 }
 type Receipt = CheckoutReceipt & {
@@ -35,9 +34,37 @@ const DEFAULT_SCAN_TIMEOUT_MS = 25_000;
 const DEFAULT_FINGERPRINT_CONTENT_FILE_LIMIT = 256;
 const DEFAULT_FINGERPRINT_CONTENT_BYTE_BUDGET = 16 * 1024 * 1024;
 const FINGERPRINT_STAT_CONCURRENCY = 32;
+const LINKED_WORKTREE_DIRTY_MAX_COUNT = 12;
+const LINKED_WORKTREE_DIRTY_CONCURRENCY = 4;
+const LINKED_WORKTREE_DIRTY_TIMEOUT_MS = 1_500;
 const readOpts = { timeoutMs: 5_000, extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' } };
+const linkedDirtyOpts = {
+  timeoutMs: LINKED_WORKTREE_DIRTY_TIMEOUT_MS,
+  extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
+};
 const writeOpts = { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' } };
 const stashPrefix = ' [cindy-checkout-v1:';
+const normalizePathForCompare = (value: string): string => {
+  const resolved = path.resolve(value);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+};
+const isUnderManagedWorktreeRoot = (repo: string, dir: string): boolean => {
+  const dirKey = normalizePathForCompare(dir);
+  return MANAGED_WORKTREE_DIR_NAMES.some((folder) => {
+    const parent = normalizePathForCompare(path.join(repo, folder)) + path.sep;
+    return dirKey.startsWith(parent);
+  });
+};
+const countPorcelainEntries = (porcelain: string): number => {
+  const fields = porcelain.split('\0');
+  let count = 0;
+  for (let i = 0; i < fields.length; i++) {
+    if (!fields[i]) continue;
+    count += 1;
+    if (/[RC]/.test(fields[i].slice(0, 2))) i += 1;
+  }
+  return count;
+};
 const inside = (root: string, dir: string) => {
   const rel = path.relative(root, dir);
   return !rel || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
@@ -79,9 +106,6 @@ async function hashDirtyFiles(
       }
     }),
   );
-  // Content-hash normal dirty sets so rewriting identical bytes keeps the same fingerprint;
-  // fall back to lstat metadata once file count or cumulative bytes exceed the budget so large
-  // repos with tens of thousands of modified assets do not stream hundreds of megabytes per read.
   const allowContent = files.length <= contentFileLimit;
   let remainingBytes = contentByteBudget;
   const hashStat = (s: BigIntStats) =>
@@ -106,8 +130,6 @@ async function hashDirtyFiles(
         const fileHash = createHash('sha256');
         let bytesRead = 0;
         let exceeded = false;
-        // Inclusive end = limit reads at most limit + 1 bytes so a file growing between lstat
-        // and open cannot stream unbounded data past the remaining byte budget.
         const stream = fsSync.createReadStream(full, { start: 0, end: limit });
         try {
           for await (const chunk of stream) {
@@ -150,13 +172,10 @@ async function hashDirtyFiles(
   }
 }
 
-/** Checkout owns no preference or database state. Saved changes remain reachable in refs/stash. */
 export function createCheckoutService(
   listActivity: () => Promise<CheckoutActivity[]>,
   options: CheckoutServiceOptions = {},
 ) {
-  // Full-tree scans stay under device-link's 30s invoke window so remote controllers receive a
-  // structured checkout:timeout rather than a transport drop on genuinely stalled repositories.
   const scanOpts = {
     timeoutMs: options.scanTimeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS,
     extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
@@ -198,7 +217,6 @@ export function createCheckoutService(
         if (saved.repo === repo && typeof saved.branch === 'string')
           result.push({ id, branch: saved.branch });
       } catch {
-        /* Unrelated user stash. */
       }
     }
     return result;
@@ -222,11 +240,17 @@ export function createCheckoutService(
         .map(async (block) => {
           const fields = block.split('\0');
           const dir = fields.find((x) => x.startsWith('worktree '))!.slice(9);
-          // A prunable checkout still occupies its branch, but has no running sessions.
+          const prunable = fields.some((x) => x === 'prunable' || x.startsWith('prunable '));
           const physical = await fs.realpath(dir).catch(() => path.resolve(dir));
+          const existsAsDir = !prunable && await fs.lstat(physical).then(
+            (st) => st.isDirectory() && !st.isSymbolicLink(),
+            () => false,
+          );
           return {
             dir: physical,
             branch: fields.find((x) => x.startsWith('branch refs/heads/'))?.slice(18),
+            prunable,
+            existsAsDir,
           };
         }),
     );
@@ -256,8 +280,6 @@ export function createCheckoutService(
       else if (code.includes('D')) fileDetails[row.slice(3)] = { kind: 'deleted' };
       if (/[RC]/.test(code)) i++;
     }
-    // Display-only: unavailable counts must not block a switch. Disable renames so
-    // the NUL records remain path-safe (including tabs and newlines in names).
     if (target && files.length)
       try {
         const stats = (
@@ -286,7 +308,6 @@ export function createCheckoutService(
             };
         }
       } catch {
-        /* Old/unavailable details render paths only. */
       }
     const hash = createHash('sha256').update(head).update(porcelain);
     hash.update(
@@ -337,18 +358,13 @@ export function createCheckoutService(
       else {
         if (files.length) {
           try {
-            // Git's two-tree merge accounts for index contents, working files and
-            // untracked collisions, including staged content matching the target.
             await gitExec(['read-tree', '-m', '-u', '-n', 'HEAD', commit], repo, scanOpts);
           } catch (error) {
             if (isGitTimeout(error)) throw error;
-            // A failed or indeterminate dry-run must not enable the carry action.
             carryAllowed = false;
           }
         }
         try {
-          // Ignored collisions are absent from porcelain, and read-tree permits
-          // overwriting them. Check independently, even in an otherwise clean tree.
           const ignored = (
             await gitExec(
               ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'],
@@ -381,15 +397,58 @@ export function createCheckoutService(
         }
       }
     }
-    const sessions: CheckoutSession[] = [];
+    const sessionsByDir = new Map<string, CheckoutSession[]>();
     for (const s of await listActivity()) {
       if (s.remoteHostId) continue;
       const dir = await fs.realpath(s.workDir).catch(() => null);
-      if (!dir || !inside(repo, dir)) continue;
+      if (!dir) continue;
       const owner = trees
         .filter((t) => inside(t.dir, dir))
         .sort((a, b) => b.dir.length - a.dir.length)[0];
-      if (owner?.dir === repo) sessions.push({ id: s.id, name: s.name, running: s.running });
+      if (!owner) continue;
+      const list = sessionsByDir.get(owner.dir) ?? [];
+      list.push({ id: s.id, name: s.name, running: s.running });
+      sessionsByDir.set(owner.dir, list);
+    }
+    const sessions: CheckoutSession[] = sessionsByDir.get(repo) ?? [];
+    const linkedTreeCandidates = trees.filter((t) => t.dir !== repo && t.branch && t.existsAsDir);
+    let linkedWorktrees: LinkedWorktreeInfo[] | undefined;
+    if (linkedTreeCandidates.length > 0) {
+      const dirtyCounts = new Map<string, number>();
+      if (!target) {
+        const probeTargets = linkedTreeCandidates.slice(0, LINKED_WORKTREE_DIRTY_MAX_COUNT);
+        let cursor = 0;
+        const workers = Array.from(
+          { length: Math.min(LINKED_WORKTREE_DIRTY_CONCURRENCY, probeTargets.length) },
+          async () => {
+            while (cursor < probeTargets.length) {
+              const item = probeTargets[cursor++];
+              try {
+                const stat = await fs.lstat(item.dir);
+                if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
+                const res = await gitExec(
+                  ['status', '--porcelain=v1', '-z', '--untracked-files=normal'],
+                  item.dir,
+                  linkedDirtyOpts,
+                );
+                dirtyCounts.set(item.dir, countPorcelainEntries(res.stdout));
+              } catch {
+              }
+            }
+          },
+        );
+        await Promise.all(workers);
+      }
+      linkedWorktrees = linkedTreeCandidates.map((t) => {
+        const dirtyFiles = dirtyCounts.get(t.dir);
+        return {
+          path: t.dir,
+          branch: t.branch!,
+          managed: isUnderManagedWorktreeRoot(repo, t.dir),
+          ...(dirtyFiles !== undefined ? { dirtyFiles } : {}),
+          sessions: sessionsByDir.get(t.dir) ?? [],
+        };
+      });
     }
     if (sessions.some((s) => s.running) || (!ownLock && active.has(repo))) blocked = 'busy';
     return {
@@ -400,6 +459,7 @@ export function createCheckoutService(
       fingerprint: hash.digest('hex'),
       sessions,
       occupied,
+      ...(linkedWorktrees ? { linkedWorktrees } : {}),
       blocked,
       carryAllowed,
       ...(ignoredCollision ? { ignoredCollision } : {}),
@@ -418,7 +478,6 @@ export function createCheckoutService(
     return pending;
   }
   async function applyStash(repo: string, id: string) {
-    // Apply first, drop only after success; conflicts always leave the named stash recoverable.
     await write(repo, 'stash', 'apply', '--index', id);
     const ids = (await git(repo, 'stash', 'list', '--format=%H')).split('\n');
     const index = ids.indexOf(id);
@@ -435,7 +494,6 @@ export function createCheckoutService(
       active.delete(repo);
     }
   }
-  // The service lock is excluded from its own preflight, while competing callers remain blocked.
   async function preflight(repo: string, target?: string) {
     return computeStatus(repo, target, true);
   }
@@ -478,7 +536,6 @@ export function createCheckoutService(
             if (counts[0] && counts[1]) return { status: before, blocked: 'diverged' };
           }
         }
-        // Fetch can take time: recheck all sessions and the checkout immediately before writing.
         before = await preflight(repo, branch);
         if (before.blocked) return { status: before, blocked: before.blocked };
         if (before.current !== expected || before.fingerprint !== fingerprint)
@@ -503,8 +560,6 @@ export function createCheckoutService(
           );
           stash = await optional(repo, 'rev-parse', '--verify', 'refs/stash');
           const saved = await preflight(repo, branch);
-          // Git does not stash modified submodule contents. Never mistake an older
-          // stash for this operation, or carry leftover files after choosing 'stash'.
           if (
             !stash ||
             stash === previousStash ||
@@ -541,12 +596,10 @@ export function createCheckoutService(
             await write(repo, 'stash', 'store', '-m', 'Cindy: checkout recovery', carrySnapshot);
           const current = await optional(repo, 'symbolic-ref', '--short', 'HEAD');
           if (current === before.current) {
-            // Only compensate on the original branch. Apply never drops the stash on conflict.
             if (stash) await applyStash(repo, stash).catch(() => undefined);
             return { status: await preflight(repo), blocked: 'git' };
           }
           if (current !== target) return { status: await preflight(repo), blocked: 'changed' };
-          // Checkout succeeded but a later fast-forward failed. Keep a usable undo receipt.
           partialFailure = true;
         }
         let after: CheckoutStatus;
@@ -615,8 +668,6 @@ export function createCheckoutService(
           return { status: before, blocked: 'changed' };
         assertScope();
         const detached = receipt.from === receipt.head;
-        // Anchor the safety copy before discarding anything. Failure leaves a
-        // named, recoverable entry in git stash list, never just a dangling SHA.
         if (receipt.carrySnapshot) {
           await write(repo, 'stash', 'store', '-m', 'Cindy: undo recovery', receipt.carrySnapshot);
         }

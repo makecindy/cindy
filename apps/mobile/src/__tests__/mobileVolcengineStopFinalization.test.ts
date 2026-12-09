@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { gzip } from 'pako';
 import type { AsrEvent } from '@cindy/voice-input-core';
@@ -11,7 +11,6 @@ import {
 
 const RATE = 16_000;
 
-// The stop decision is logged to the voice Debug log; capture it per test.
 let decisions: Array<{ fastFinish: boolean; missedReasons: string[] }> = [];
 beforeEach(() => {
   decisions = [];
@@ -60,8 +59,6 @@ type Utterance = { text: string; definite: boolean; end_time?: number };
 
 function responsePacket(text: string, utterances: Utterance[], last = false): ArrayBuffer {
   const payload = gzip(JSON.stringify({ result: { text, utterances } }));
-  // Full server response, JSON + gzip. The protocol last response carries a
-  // negative sequence (flag 0x3) before the payload size.
   const header = last ? 12 : 8;
   const packet = new Uint8Array(header + payload.length);
   const view = new DataView(packet.buffer);
@@ -109,7 +106,7 @@ function credential(): StoredMobileVoiceCredential {
   };
 }
 
-async function startedProvider(flushTimeoutMs = 60_000): Promise<{
+async function startedProvider(flushTimeoutMs?: number): Promise<{
   provider: MobileVolcengineSaucAsrProvider;
   socket: FakeSocket;
   events: AsrEvent[];
@@ -119,7 +116,7 @@ async function startedProvider(flushTimeoutMs = 60_000): Promise<{
   const provider = new MobileVolcengineSaucAsrProvider({
     credential: credential(),
     websocketFactory: FakeSocket as never,
-    flushTimeoutMs,
+    ...(flushTimeoutMs !== undefined ? { flushTimeoutMs } : {}),
     connectionProvider: async () => ({
       websocketUrl: 'wss://voice.example.test/sauc',
       authorizationToken: 'ticket',
@@ -134,7 +131,6 @@ async function startedProvider(flushTimeoutMs = 60_000): Promise<{
   return { provider, socket, events };
 }
 
-/** Resolves true when flushAudio settled without any further server response. */
 async function settlesWithoutFinalResponse(flush: Promise<void>): Promise<boolean> {
   const pending = Symbol('pending');
   const result = await Promise.race([
@@ -160,7 +156,6 @@ describe('mobile Volcengine SAUC transcript confirmation', () => {
         '你好。今天开会。',
       ),
     ).toEqual({ confirmed: true, endMs: 2100 });
-    // A confirmed first sentence must not confirm an unfinished tail.
     expect(
       getVolcengineTranscriptConfirmation(
         payload([
@@ -170,14 +165,12 @@ describe('mobile Volcengine SAUC transcript confirmation', () => {
         '你好。今天开会。',
       ).confirmed,
     ).toBe(false);
-    // Utterances that do not add up to the transcript are not evidence.
     expect(
       getVolcengineTranscriptConfirmation(
         payload([{ text: '你好。', definite: true, end_time: 800 }]),
         '你好。今天开会。',
       ).confirmed,
     ).toBe(false);
-    // Missing or invalid timestamps keep confirmation but give no position.
     expect(
       getVolcengineTranscriptConfirmation(
         payload([{ text: '你好。今天开会。', definite: true }]),
@@ -208,7 +201,6 @@ describe('mobile Volcengine SAUC stop finalization', () => {
     expect(events.at(-1)).toMatchObject({ type: 'stable', text: '你好。' });
 
     expect(await settlesWithoutFinalResponse(provider.flushAudio())).toBe(true);
-    // The protocol final packet is still sent; only the wait is skipped.
     expect(isFinalAudioPacket(socket.sent.at(-1))).toBe(true);
     expect(decisions).toEqual([expect.objectContaining({ fastFinish: true, missedReasons: [] })]);
   });
@@ -320,7 +312,6 @@ describe('mobile Volcengine SAUC recovery prefix', () => {
         '你好。今天开会',
       ),
     ).toBe('你好。');
-    // Whitespace the aggregate inserts between utterances is tolerated.
     expect(
       definiteVolcengineTranscriptPrefix(
         payload('Hello. Meet today', [
@@ -336,7 +327,6 @@ describe('mobile Volcengine SAUC recovery prefix', () => {
         '你好',
       ),
     ).toBe('');
-    // Legacy responses without utterances keep the whole-aggregate marker.
     expect(
       definiteVolcengineTranscriptPrefix({ result: { text: '你好', definite: true } }, '你好'),
     ).toBe('你好');
@@ -356,10 +346,101 @@ describe('mobile Volcengine SAUC recovery prefix', () => {
     const nextSocket = FakeSocket.instances[1];
     nextSocket.open();
     await recovered;
-    // The replay corrects the misheard tail instead of appending after it.
     nextSocket.receive(
       responsePacket('今天开会。', [{ text: '今天开会。', definite: true, end_time: 900 }]),
     );
     expect(events.at(-1)).toMatchObject({ type: 'stable', text: '你好。今天开会。' });
+  });
+
+  it('extends the default flush timeout after replaying a long recording and caps extreme replays', async () => {
+    vi.useFakeTimers();
+    try {
+      const { provider, events } = await startedProvider();
+      for (let i = 0; i < 19; i++) provider.appendAudio(pcm(1000, 3000));
+
+      const recovering = provider.recover();
+      await Promise.resolve();
+      const retrySocket = FakeSocket.instances[1];
+      retrySocket.open();
+      await recovering;
+
+      let settled = false;
+      const flushing = provider.flushAudio().then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(6_500);
+      expect(settled).toBe(false);
+
+      retrySocket.receive(
+        responsePacket('长语音恢复成功。', [{ text: '长语音恢复成功。', definite: true, end_time: 18_800 }], true),
+      );
+      await flushing;
+      expect(settled).toBe(true);
+      expect(events.at(-1)).toMatchObject({ type: 'stable', text: '长语音恢复成功。' });
+
+      const longRun = await startedProvider();
+      for (let i = 0; i < 60; i++) longRun.provider.appendAudio(pcm(1000, 3000));
+      const longRecover = longRun.provider.recover();
+      await Promise.resolve();
+      FakeSocket.instances[1].open();
+      await longRecover;
+
+      let cappedSettled = false;
+      const cappedFlush = longRun.provider.flushAudio().then(() => {
+        cappedSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(14_900);
+      expect(cappedSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      await cappedFlush;
+      expect(cappedSettled).toBe(true);
+
+      const explicitRun = await startedProvider(100);
+      for (let i = 0; i < 19; i++) explicitRun.provider.appendAudio(pcm(1000, 3000));
+      const explicitRecover = explicitRun.provider.recover();
+      await Promise.resolve();
+      FakeSocket.instances[1].open();
+      await explicitRecover;
+
+      let explicitSettled = false;
+      const explicitFlush = explicitRun.provider.flushAudio().then(() => {
+        explicitSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(120);
+      await explicitFlush;
+      expect(explicitSettled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the replay wait after only the first sentence is confirmed', async () => {
+    vi.useFakeTimers();
+    try {
+      const { provider } = await startedProvider();
+      for (let i = 0; i < 19; i++) provider.appendAudio(pcm(1000, 3000));
+      const recovering = provider.recover();
+      await Promise.resolve();
+      const retrySocket = FakeSocket.instances[1];
+      retrySocket.open();
+      await recovering;
+      retrySocket.receive(responsePacket('你好。今天开会', [
+        { text: '你好。', definite: true, end_time: 800 },
+        { text: '今天开会', definite: false },
+      ]));
+
+      let settled = false;
+      const flushing = provider.flushAudio().then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(6_500);
+      expect(settled).toBe(false);
+      retrySocket.receive(responsePacket('你好。今天开会。', [
+        { text: '你好。', definite: true, end_time: 800 },
+        { text: '今天开会。', definite: true, end_time: 18_800 },
+      ], true));
+      await flushing;
+      expect(settled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -6,24 +6,41 @@ import { startBotReadStateSync } from '@/features/bots/botReadState';
 import { startBotGroupOutbox } from '@/features/bots/botGroupOutbox';
 import { useBotUnreadSync } from '@/features/bots/useBotUnreadSync';
 import { useRemoteBotSync } from '@/features/bots/useRemoteBots';
-import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import { MenubarDeviceIconSync } from '@/features/remote-device/MenubarDeviceIconSync';
+import {
+  isSecondaryWindow,
+  useIsSecondaryWindowWaitingForAssignment,
+} from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { AppBadgeAttentionSync } from './AppBadgeAttentionSync';
 
-/** Full-app state survives sibling routes; only the main window publishes system attention. */
 function ReadyAppWindowSync() {
   const owner = getDataOwnerGeneration();
-  // Register read bootstrap before list effects can discover new identities.
   useEffect(() => startBotReadStateSync(), [owner]);
   useBotUnreadSync();
   useRemoteBotSync();
   useEffect(() => startBotGroupOutbox(), [owner]);
-  return isSecondaryWindow() ? null : <AppBadgeAttentionSync />;
+  if (isSecondaryWindow()) return null;
+  return (
+    <>
+      <AppBadgeAttentionSync />
+      <MenubarDeviceIconSync />
+    </>
+  );
 }
 
 export function AppWindowSync() {
   const { canEnterApp, dataOwnerId } = useAuth();
   const { localDbGateStatus } = useAppShellCover();
-  if (!canEnterApp || !dataOwnerId || localDbGateStatus !== 'ready' || isSidebarWindow()) return null;
+  const isWaitingForSpareAssignment = useIsSecondaryWindowWaitingForAssignment();
+  if (
+    !canEnterApp
+    || !dataOwnerId
+    || localDbGateStatus !== 'ready'
+    || isSidebarWindow()
+    || isWaitingForSpareAssignment
+  ) {
+    return null;
+  }
   return <ReadyAppWindowSync />;
 }

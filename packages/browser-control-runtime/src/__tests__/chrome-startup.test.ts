@@ -10,6 +10,7 @@ import { CHROME_STDERR_HINT_MAX_CHARS } from '../_generated/extension/src/browse
 import { readChromeVersion, type ChromeVersion } from '../_generated/extension/src/browser/chrome.diagnostics.js';
 import { resolveBrowserConfig, resolveProfile } from '../_generated/extension/src/browser/config.js';
 import { ensureOutputDirectory } from '../_generated/extension/src/browser/output-directories.js';
+import { runWithManagedLaunchGuard } from '../shim/managed-launch-guard.js';
 
 vi.mock('node:child_process', async (original) => ({
   ...await original<typeof import('node:child_process')>(),
@@ -42,16 +43,6 @@ vi.mock('../_generated/extension/src/browser/chrome.diagnostics.js', async (orig
   readChromeVersion: vi.fn(),
 }));
 
-// Issue #10962: launchOpenClawChrome must reject locally, not emit an unhandled
-// ENOENT, for both bootstrap and an existing profile. Existing argv/stop tests
-// never spawned Chrome. Minimal input: a child that asynchronously emits error.
-// Unit tier: in-memory filesystem/processes and virtual time; no user profiles,
-// actual executables, sockets or waits. Discovery itself is production Windows
-// discovery, not a mocked resolver (paths use the target platform's path API).
-// Review #10986 regressions additionally cover exit-before-stderr-end, retained
-// redacted diagnostics, and the real Linux OOM-wrapper preparation path. The
-// previous fake emitted all output before exit and exercised only Windows;
-// delayed stream completion and a shell exit 127 are the missing unit inputs.
 const userChrome = path.win32.join('C:\\Users\\test\\AppData\\Local', 'Google', 'Chrome', 'Application', 'chrome.exe');
 const systemChrome = path.win32.join('C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe');
 let executables: Set<string>;
@@ -191,7 +182,7 @@ describe('managed Chrome startup failures', () => {
     plans = ['ENOENT'];
     const startedAt = Date.now();
     await expect(launch()).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(Date.now()).toBe(startedAt); // Neither preferences nor CDP timeout elapsed.
+    expect(Date.now()).toBe(startedAt);
     expect(readChromeVersion).not.toHaveBeenCalled();
     expect(children[0].eventNames()).toEqual([]);
     expect(children[0].stderr.destroyed).toBe(true);
@@ -412,8 +403,6 @@ describe('managed Chrome startup failures', () => {
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 
-  // #8899, unit: production managed launcher with fake process. A selected
-  // executable bypasses the Linux OOM shell on both first and later spawns.
   it('spawns a locally approved application directly for bootstrap and launch on Linux', async () => {
     useLinux();
     preferencesExist = false;
@@ -422,6 +411,19 @@ describe('managed Chrome startup failures', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(launching).resolves.toMatchObject({ exe: { path: linuxChrome } });
     expect(vi.mocked(spawn).mock.calls.map(([command]) => command)).toEqual([linuxChrome, linuxChrome]);
+  });
+
+  it('does not launch the selected app after admission is revoked during bootstrap', async () => {
+    useLinux();
+    preferencesExist = false;
+    plans = ['bootstrap', 'ready'];
+    const denied = new Error('profile hold applied');
+    const refusal = expect(runWithManagedLaunchGuard(() => {
+      if (children.length > 0) throw denied;
+    }, () => launch(linuxChrome, undefined, true, true))).rejects.toMatchObject({ cause: denied });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await refusal;
+    expect(vi.mocked(spawn).mock.calls.map(([command]) => command)).toEqual([linuxChrome]);
   });
 
   it('does not interpret an unwrapped application exit 127 as a shell exec failure', async () => {

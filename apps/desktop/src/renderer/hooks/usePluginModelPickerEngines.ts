@@ -22,6 +22,7 @@ import {
   type PluginEngineSelection,
   type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
+import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { modelCatalogKey } from '../../shared/controlledModelCatalog';
 import { isPluginEngineEffort } from '../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
@@ -34,11 +35,6 @@ export interface PluginModelPickerActiveRoute {
   agentDeviceId?: string | null;
 }
 
-/**
- * Builds `PluginEnginesPickerProps` for plugin-surface model pickers (in-card dropdown,
- * Host model picker popover/dialog, plugin "Model & tasks" preferences) with the exact
- * same local / remote / shared plugin engine discovery used by ordinary tasks.
- */
 export function usePluginModelPickerEngines({
   enabled,
   allowRemote,
@@ -49,7 +45,6 @@ export function usePluginModelPickerEngines({
 }: {
   enabled: boolean;
   allowRemote: boolean;
-  /** Plugin execution computer when editing remotely; omitted for this computer. */
   hostDeviceId?: string;
   active: PluginModelPickerActiveRoute | null | undefined;
   onSelect(selection: PluginEngineSelection): void | boolean | Promise<boolean>;
@@ -163,10 +158,17 @@ export function usePluginModelPickerEngines({
     readDevicePluginEngines(activeCatalogueKey);
   }, [enabled, activeCatalogueKey, remoteCatalogueKeys, readDevicePluginEngines]);
 
+  const remoteDisable = useRemoteProviderDisable();
   const engines = useMemo<readonly PluginEngineChoice[]>(() => {
     if (!enabled) return [];
     const remoteChoices = allowRemote
-      ? remotePluginEngineChoices(remoteDevices, devicePluginEngines, deviceDisplayName, localEngines)
+      ? remotePluginEngineChoices(
+          remoteDevices,
+          devicePluginEngines,
+          deviceDisplayName,
+          localEngines,
+          hostDeviceId ? undefined : remoteDisable,
+        )
       : [];
     if (hostDeviceId) {
       const own: PluginEngineChoice[] = [...(remoteHostEngines ?? [])];
@@ -204,6 +206,7 @@ export function usePluginModelPickerEngines({
     providerShareDeviceName,
     allowRemote,
     remoteDevices,
+    remoteDisable,
   ]);
 
   const activeSelection = useMemo<PluginEngineSelection | null>(() => {

@@ -12,18 +12,16 @@ import {
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { createLogger } from '../logger.js';
+import { MODEL_FAMILY_RE, normalizeHarness } from './dimensions.js';
 import {
   contribution,
   inferPublicModelFamily,
-  KNOWN_MODEL_FAMILIES,
   newGrant,
-  normalizeHarness,
   publicModel,
   readAccountFirstDay,
   readLedger,
   resolveModelFamily,
   type Grant,
-  type Harness,
   type ModelFamily,
 } from './ledger.js';
 
@@ -48,7 +46,6 @@ function identity() {
 let revision = 0;
 let active: AbortController | undefined;
 let sending = false;
-// Frequent turns using the same model should not re-read the grants file.
 let seenChoices: { owner: string; day: string; models: Set<string> } | undefined;
 export function interruptTokenReporting() {
   revision++;
@@ -68,8 +65,6 @@ export function revokeAllTokenReporting() {
       )
       .catch(() => log.warn('Local first-day window cleanup deferred'));
 }
-// Share enrollment across startup, selection and the periodic reporter. Otherwise two
-// first visits to the same profile could install different generations in its SQLite worker.
 let enrollment:
   | {
       owner: string;
@@ -131,45 +126,43 @@ export function prepareTokenReporting() {
   void ensureBaseline().catch(() => log.warn('Model usage baseline deferred'));
 }
 
-function encodeChoiceEntry(model: string, harness: Harness, modelFamily?: ModelFamily) {
+function encodeChoiceEntry(model: string, harness: string, modelFamily?: ModelFamily) {
   const base = harness === 'unknown' ? model : `h:${harness}:${model}`;
-  // Keep ordinary public choices on their legacy keys. An explicit Magpie family
-  // that differs from the public ID needs to survive decoding from the local ledger.
   return modelFamily && modelFamily !== 'other' && modelFamily !== 'unknown' &&
-    (model === 'other' || modelFamily !== inferPublicModelFamily(model))
+    (model === 'other' || model === 'byok' || modelFamily !== inferPublicModelFamily(model))
     ? `${base}:f:${modelFamily}`
     : base;
 }
 function hasChoiceEntry(entries: ReadonlySet<string> | readonly string[], entry: string, model: string) {
   const choices = Array.isArray(entries) ? entries : [...entries];
-  if (model === 'other') return choices.includes(entry);
+  if (model === 'other' || model === 'byok') return choices.includes(entry);
   const base = entry.replace(/:f:[a-z0-9_-]+$/, '');
   return choices.some((choice) => choice === base || choice.startsWith(`${base}:f:`));
 }
 function decodeChoiceEntry(entry: string): {
   model: string;
-  harness: Harness;
+  harness: string;
   modelFamily: ModelFamily;
 } {
   let raw = entry;
   let explicitFamily: ModelFamily | undefined;
   const familyMatch = /^(.+):f:([a-z0-9_-]+)$/.exec(raw);
-  if (familyMatch && KNOWN_MODEL_FAMILIES.has(familyMatch[2]!)) {
+  if (familyMatch && MODEL_FAMILY_RE.test(familyMatch[2]!)) {
     raw = familyMatch[1]!;
     explicitFamily = familyMatch[2] as ModelFamily;
   }
-  const match = /^h:(claude-code|codex|pi|auxiliary):(.+)$/.exec(raw);
-  const harness = match ? (match[1] as Harness) : 'unknown';
+  const match = /^h:(plugin:[a-z0-9][a-z0-9._-]{0,80}|[a-z0-9][a-z0-9._-]{0,119}):(.+)$/.exec(raw);
+  const harness = normalizeHarness(match?.[1]);
   const model = match ? match[2]! : raw;
   const modelFamily = explicitFamily ?? inferPublicModelFamily(model);
   return { model, harness, modelFamily };
 }
 
-// Capture permission and owner at dispatch. Keep just one public choice per UTC day and harness.
 export function captureModelChoice(
   rawModel: string,
   rawHarness?: string,
   rawProviderId?: string | null,
+  group?: string,
 ) {
   const owner = identity();
   const version = revision;
@@ -184,7 +177,7 @@ export function captureModelChoice(
     ? 'auto'
     : publicModel(choice, officialCatalog);
   const magpieOwners = getMagpieDiscoveredProviderIds(rawProviderId).get(choice.toLowerCase());
-  const dispatchFamily = resolveModelFamily(choice, dispatchModel, magpieOwners);
+  const dispatchFamily = resolveModelFamily(choice, dispatchModel, magpieOwners, officialCatalog, group);
   return async (automatic = false) => {
     const model = automatic ? 'auto' : dispatchModel;
     const modelFamily: ModelFamily = automatic ? 'cindy' : dispatchFamily;

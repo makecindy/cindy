@@ -39,7 +39,10 @@ type Props = {
   disabled: boolean;
   previewDisabled: boolean;
   preview: VoicePreviewController;
+  voicesApi?: (selection: SpeechModelSelection) => Promise<SpeechVoiceCatalog>;
+  inheritOption?: { value: string; label: string; active: boolean };
   onChange(voice: string, save: boolean): void;
+  onSelectInherit?(): void;
 };
 
 export function SpeechVoicePicker({
@@ -54,10 +57,14 @@ export function SpeechVoicePicker({
   disabled,
   previewDisabled,
   preview,
+  voicesApi,
+  inheritOption,
   onChange,
+  onSelectInherit,
 }: Props) {
   const { t } = useTranslation();
-  const voiceApi = useBotSettingsTarget().voice;
+  const targetVoiceApi = useBotSettingsTarget().voice;
+  const fetchVoices = voicesApi ?? targetVoiceApi.voices;
   const [catalogState, setCatalogState] = useState<CatalogState>();
   const [revision, setRevision] = useState(0);
   const [manualRouteKey, setManualRouteKey] = useState<string>();
@@ -66,8 +73,6 @@ export function SpeechVoicePicker({
   const owner = getDataOwnerGeneration();
   const selectionRouteKey = JSON.stringify([route, protocol]);
   const routeKey = JSON.stringify([owner.dataOwnerId, owner.generation, botId, selectionRouteKey]);
-  // A missing catalog is pending from the first render, not evidence that the
-  // saved voice is unavailable. Never reuse another route's list while loading.
   const currentCatalog = catalogState?.routeKey === routeKey ? catalogState : undefined;
   const catalog = currentCatalog?.catalog;
   const loading = !!protocol && (!currentCatalog || currentCatalog.phase === 'loading');
@@ -82,15 +87,13 @@ export function SpeechVoicePicker({
     () => readSpeechVoiceLabel(owner, botId, selectionRouteKey, voice),
     [owner, botId, selectionRouteKey, voice, catalog],
   );
-  // A partial private lookup is not evidence that the saved voice was removed.
-  // Keep its known label as well as the public choices, without changing the ID.
   const showCachedLabel =
     !!cachedLabel &&
     !listed &&
     ((!catalog && (initialLoading || failed)) || !!catalog?.customVoicesUnavailable);
   const showManual =
-    manual ||
-    (!initialLoading && !showCachedLabel && ((!!voice && !listed) || !catalog?.voices.length));
+    manual || (!inheritOption?.active && !initialLoading && !showCachedLabel &&
+      ((!!voice && !listed) || !catalog?.voices.length));
   const catalogHint = failed
     ? t('bots.voiceMode.voicesError')
     : catalog?.customVoicesUnavailable
@@ -117,8 +120,6 @@ export function SpeechVoicePicker({
       const peers = idsByName.get(item.name)!;
       let label = item.name;
       if (peers.length > 1) {
-        // Short IDs only distinguish duplicate labels; selection and storage keep
-        // the full provider ID. Extend colliding suffixes until they are distinct.
         let length = 6;
         while (
           length < item.id.length &&
@@ -137,12 +138,10 @@ export function SpeechVoicePicker({
     setCatalogState((current) => ({
       routeKey,
       phase: protocol ? 'loading' : 'ready',
-      // Refresh in place. Only an explicit route change discards a known list.
       catalog: protocol && current?.routeKey === routeKey ? current.catalog : undefined,
     }));
     if (protocol) {
-      void voiceApi
-        .voices(route)
+      void fetchVoices(route)
         .then((result) => {
           if (version.current === request && isDataOwnerGenerationCurrent(owner))
             setCatalogState({ routeKey, phase: 'ready', catalog: result });
@@ -159,13 +158,9 @@ export function SpeechVoicePicker({
     return () => {
       ++version.current;
     };
-    // Include the detected protocol in the refresh key, but send only an explicit
-    // user override. Main must resolve inferred protocols against its current catalog.
   }, [routeKey, revision]);
 
   useEffect(() => {
-    // Reuse only this route's successful catalog. Manual input, including an
-    // intentionally empty draft, always wins over a late catalog response.
     if (
       !autoSelectFirstVoice ||
       voice ||
@@ -220,15 +215,18 @@ export function SpeechVoicePicker({
               {...control}
               label={label}
               value={
-                showManual
-                  ? MANUAL
-                  : showCachedLabel || listed
-                    ? `voice:${voice}`
-                    : initialLoading
-                      ? LOADING
-                      : ''
+                inheritOption?.active && !manual
+                  ? inheritOption.value
+                  : showManual
+                    ? MANUAL
+                    : showCachedLabel || listed
+                      ? `voice:${voice}`
+                      : initialLoading
+                        ? LOADING
+                        : ''
               }
               options={[
+                ...(inheritOption ? [{ value: inheritOption.value, label: inheritOption.label }] : []),
                 ...(showCachedLabel
                   ? [{ value: `voice:${voice}`, label: cachedLabel! }, ...voiceOptions]
                   : initialLoading
@@ -236,9 +234,14 @@ export function SpeechVoicePicker({
                     : voiceOptions),
                 { value: MANUAL, label: t('bots.voiceMode.manualVoice') },
               ]}
-              disabled={disabled || (initialLoading && !showCachedLabel && !manual)}
+              disabled={disabled || (initialLoading && !showCachedLabel && !manual && !inheritOption)}
               onValueChange={(value) => {
                 void preview.stop();
+                if (inheritOption && value === inheritOption.value) {
+                  setManualRouteKey(undefined);
+                  onSelectInherit?.();
+                  return;
+                }
                 setManualRouteKey(value === MANUAL ? routeKey : undefined);
                 if (value !== MANUAL) onChange(value.slice(6), true);
               }}
@@ -277,8 +280,6 @@ export function SpeechVoicePicker({
               <div
                 className="flex min-w-0 items-center gap-2"
                 onBlur={(event) => {
-                  // Auditioning the draft stays inside this field. Saving on the
-                  // input's blur would disable the preview before its click lands.
                   if (!event.currentTarget.contains(event.relatedTarget) && selection)
                     onChange(selection.voice, true);
                 }}
@@ -324,7 +325,9 @@ export function SpeechVoicePicker({
             {t(
               phase === 'timeout'
                 ? 'bots.voiceMode.errors.speechTimeout'
-                : `bots.voiceMode.previewStatus.${phase}`,
+                : phase === 'quota'
+                  ? 'bots.voiceMode.errors.quota'
+                  : `bots.voiceMode.previewStatus.${phase}`,
             )}
           </p>
         </div>

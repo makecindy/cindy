@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ActivityIndicator, Pressable, StyleSheet } from 'react-native';
 import { Check, CircleAlert, Copy } from 'lucide-react-native';
+import { playHaptic } from '@/platform/haptics';
 import { writeClipboardText, type CopyMessageStatus } from '@/session/messageActions';
 import {
   iconSize,
@@ -14,12 +15,10 @@ import {
 } from '@/theme';
 
 const COPY_FEEDBACK_MS = 1500;
-// The visible button stays compact; hitSlop expands it to the 44pt touch target.
 const COPY_BUTTON_HIT_SLOP = 6;
 
 type CopyState = CopyMessageStatus | 'idle' | 'copying';
 
-/** Whole-block copy complements native selection, which cannot cross table cells. */
 export function MarkdownBlockCopyButton({ text, kind = 'code' }: { text: string; kind?: 'code' | 'table' }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -44,6 +43,7 @@ export function MarkdownBlockCopyButton({ text, kind = 'code' }: { text: string;
 
   const copyBlock = useCallback(() => {
     if (!text.trim() || state === 'copying') return;
+    playHaptic('selection');
     const operation = ++operationRef.current;
     setState('copying');
     void writeClipboardText(text).then(() => {
@@ -106,7 +106,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     justifyContent: 'center',
     width: spacing.xxl,
   },
-  // Keep the action outside the scrollable grid and clear of header/cell text.
   tableButton: {
     alignSelf: 'flex-end',
     position: 'relative',

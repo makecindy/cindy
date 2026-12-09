@@ -10,10 +10,22 @@ type Item = { key: string; sectionIndex: number } & (
 const VIRTUAL_OVERSCAN = 4;
 const ROW_ROOT_SELECTOR = '[data-unified-anchor]';
 
-export function useUnifiedModelWindow({ enabled, sections, listRef, flyAnchor, isRowDisabled, onNavigate }: {
+function offsetTopWithin(node: HTMLElement, ancestor: HTMLElement): number {
+  let top = 0;
+  let current: HTMLElement | null = node;
+  while (current && current !== ancestor) {
+    top += current.offsetTop;
+    current = current.offsetParent as HTMLElement | null;
+  }
+  return top;
+}
+
+export function useUnifiedModelWindow({ enabled, sections, scrollRef, listRef, searchRowRef, flyAnchor, isRowDisabled, onNavigate }: {
   enabled: boolean;
   sections: readonly UnifiedListSection[];
+  scrollRef: RefObject<HTMLDivElement | null>;
   listRef: RefObject<HTMLDivElement | null>;
+  searchRowRef?: RefObject<HTMLDivElement | null>;
   flyAnchor: UnifiedAnchor | null;
   isRowDisabled: (row: UnifiedListRow) => boolean;
   onNavigate: () => void;
@@ -53,8 +65,6 @@ export function useUnifiedModelWindow({ enabled, sections, listRef, flyAnchor, i
   }, [items]);
   const rangeExtractor = useCallback((range: Range) => {
     const indexes = defaultRangeExtractor(range);
-    // Scrolling must not remove an active DOM focus or the configuration portal's anchor.
-    // Keep one fallback Tab stop for viewports filled with disabled rows.
     for (const index of [focusedIndex, flyIndex, firstSelectableIndex]) {
       if (index !== undefined && index >= 0 && !indexes.includes(index)) indexes.push(index);
     }
@@ -64,7 +74,7 @@ export function useUnifiedModelWindow({ enabled, sections, listRef, flyAnchor, i
   const virtualizer = useVirtualizer({
     enabled,
     count: items.length,
-    getScrollElement: () => listRef.current,
+    getScrollElement: () => scrollRef.current,
     getItemKey,
     estimateSize,
     overscan: VIRTUAL_OVERSCAN,
@@ -85,15 +95,18 @@ export function useUnifiedModelWindow({ enabled, sections, listRef, flyAnchor, i
     : focusedKey;
 
   useLayoutEffect(() => {
+    const scroll = scrollRef.current;
     const prefix = prefixRef.current;
+    const search = searchRowRef?.current ?? null;
     const canvas = canvasRef.current;
-    if (!enabled || !prefix || !canvas) return;
-    const update = () => setScrollMargin(canvas.offsetTop);
+    if (!enabled || !scroll || !canvas) return;
+    const update = () => setScrollMargin(offsetTopWithin(canvas, scroll));
     update();
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
-    observer?.observe(prefix);
+    if (prefix) observer?.observe(prefix);
+    if (search) observer?.observe(search);
     return () => observer?.disconnect();
-  }, [enabled, items.length > 0]);
+  }, [enabled, items.length > 0, scrollRef, searchRowRef]);
 
   function rowElement(key: string) {
     const item = virtualizer.elementsCache.get(key);

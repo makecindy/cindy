@@ -2,7 +2,6 @@ import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { showCindyGroup } from './imBotVisibility';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const imBotSettings = defineSettings({
   imBot: {
     id: 'imBot',
@@ -24,6 +23,15 @@ export const imBotSettings = defineSettings({
       'settings.imBot.rows.projectModelHint',
       'settings.imBot.companionBots.title',
       'settings.imBot.companionBots.description',
+      'settings.imBot.bots.title',
+      'settings.imBot.bots.description',
+      'settings.imBot.bots.emptyTitle',
+      'settings.imBot.bots.emptyDescription',
+      'settings.imBot.bots.addTitle',
+      'settings.imBot.sections.defaultsHint',
+      'settings.imBot.sections.chatsHint',
+      'settings.imBot.rows.defaultsProjectHint',
+      'settings.imBot.rows.defaultsDialogueHint',
     ],
   },
   projects: {
@@ -66,7 +74,6 @@ export const imBotSettings = defineSettings({
     aliases: ['Telegram', 'Telegram bot'],
   },
   cindyFeishu: {
-    // 官方飞书 / Lark 机器人; 卡片在端点下发前不渲染, 搜索落到「官方」分组兜底。
     id: 'imBot.cindy.feishu',
     isVisible: (identity) => identity.mode === 'cloud' && showCindyGroup(identity),
     fallbackTargetId: 'im-bot-apps',
@@ -75,7 +82,6 @@ export const imBotSettings = defineSettings({
     titleKey: 'settings.tina.prefs.providerFeishu',
     sectionKey: 'settings.imBot.groups.cindy',
     descriptionKey: 'settings.remoteControl.hook.feishu.description',
-    // 关联码只在关联中显示, 搜「关联码」也能找到这张卡。
     keywordKeys: [
       'settings.remoteControl.hook.feishu.bindCode.label', 'settings.remoteControl.hook.feishu.bindCode.hint',
       'settings.remoteControl.hook.feishu.disabledHint', 'settings.remoteControl.hook.feishu.chooseBot',
@@ -97,8 +103,6 @@ export const imBotSettings = defineSettings({
     aliases: ['Feishu', 'Lark', '工作电脑'],
   },
   cindyDiscord: {
-    // 官方 Discord 机器人(与「个人」栏的 Discord bot 无关); 卡片在端点下发前不渲染,
-    // 搜索落到「官方」分组兜底。
     id: 'imBot.cindy.discord',
     isVisible: (identity) => identity.mode === 'cloud' && showCindyGroup(identity),
     fallbackTargetId: 'im-bot-apps',
@@ -107,7 +111,6 @@ export const imBotSettings = defineSettings({
     titleKey: 'settings.tina.prefs.providerDiscord',
     sectionKey: 'settings.imBot.groups.cindy',
     descriptionKey: 'settings.remoteControl.hook.discord.description',
-    // 关联码只在关联中显示, 搜「关联码」也能找到这张卡。
     keywordKeys: [
       'settings.remoteControl.hook.discord.bindCode.label',
       'settings.remoteControl.hook.discord.bindCode.hint',
@@ -143,6 +146,12 @@ export const imBotSettings = defineSettings({
     targetId: 'personal-im-wecom',
     titleKey: 'settings.wecomBot.title',
     sectionKey: 'settings.imBot.groups.personal',
+    keywordKeys: [
+      'settings.wecomBot.qr.description',
+      'settings.wecomBot.lifecycleAnnouncement.label',
+      'settings.wecomBot.lifecycleAnnouncement.cellLabel',
+      'settings.wecomBot.lifecycleAnnouncement.hint',
+    ],
     aliases: ['WeCom', '企业微信', '企业微信机器人'],
   },
   feishu: {
@@ -151,6 +160,11 @@ export const imBotSettings = defineSettings({
     targetId: 'personal-im-feishu',
     titleKey: 'settings.feishuBot.title',
     sectionKey: 'settings.imBot.groups.personal',
+    keywordKeys: [
+      'settings.feishuBot.serviceLabel',
+      'settings.feishuBot.qr.description',
+      'settings.feishuBot.qr.cardActionHint',
+    ],
     aliases: ['Feishu', '飞书', '飞书机器人'],
   },
   lark: {
@@ -180,6 +194,7 @@ export const imBotSettings = defineSettings({
       'settings.imBot.chats.fullAccessConfirm.title',
       'settings.imBot.chats.fullAccessConfirm.description',
       'settings.imBot.chats.members.label',
+      'settings.imBot.rows.groupPermissionHint',
     ],
     aliases: ['Feishu group settings', 'Lark group settings', '飞书群聊'],
   },
@@ -231,7 +246,6 @@ export const imBotSettings = defineSettings({
     keywordKeys: ['settings.imBot.rows.groupReplyHint'],
     aliases: ['Telegram', 'Telegram bot'],
   },
-  // 「插件」分栏只在装了 IM 入口插件时出现；没有时落到本页顶部。
   plugins: {
     id: 'imBot.plugins',
     tab: 'im-bot',

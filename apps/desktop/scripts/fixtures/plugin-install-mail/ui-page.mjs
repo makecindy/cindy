@@ -9,8 +9,9 @@ export default {
   notCovered:
     'Mailbox tools, installer writes, account credentials, live mail content, native mobile rendering and external network connections',
   stubs: {
-    'src/renderer/features/right-sidebar/lib/mailPreview':
-      'export async function openMailPreview(){} export async function readMailPreview(){ const c=window.__uiPage.ctx.case; if(c==="no-reader")return {supported:false}; if(c==="not-ready")return {supported:true,error:"MAIL_PROVIDER_NOT_READY"}; if(c==="read-failed")return {supported:true,error:"MAIL_READ_FAILED"}; return {providers:[{id:"root",name:"Mail",namespace:null},{id:"team",name:"Mail for a very long organization name",namespace:"long-organization-identity-example"}]}; }',
+    'src/renderer/features/right-sidebar/lib/mailPreview': {
+      partial: 'export async function openMailPreview(){} export async function readMailPreview(){ const c=window.__uiPage.ctx.case; if(c==="no-reader")return {supported:false}; if(c==="not-ready")return {supported:true,error:"MAIL_PROVIDER_NOT_READY"}; if(c==="read-failed")return {supported:true,error:"MAIL_READ_FAILED"}; return {providers:[{id:"root",name:"Mail",namespace:null},{id:"team",name:"Mail for a very long organization name",namespace:"long-organization-identity-example"}]}; }',
+    },
     'src/renderer/features/right-sidebar/registry': 'export function registerTabKind(){} export function getTabKind(){return undefined;}',
     'src/renderer/features/right-sidebar/plugins/mail-preview/MailCardBody':
       'export function MailCardBody(){return null;}',
@@ -45,10 +46,6 @@ export default {
       const hashes = Object.fromEntries(['alex@example.test', 'team@company.example.com', 'guest@gmail.com'].map(email =>
         [email, Array.from(createHash('sha256').update(email).digest())]));
       await page.evaluate(({ images, hashes }) => {
-        // The isolated harness blocks all off-origin requests and has no
-        // SubtleCrypto. Substitute image bytes at the DOM boundary, retaining
-        // the real component's source selection/load/error handlers. URL and
-        // SHA-256 behavior is separately exercised by MailPreview.test.tsx.
         if (!crypto.subtle) Object.defineProperty(crypto, 'subtle', { configurable: true, value: {
           digest: async (_algorithm, bytes) => Uint8Array.from(hashes[new TextDecoder().decode(bytes)]).buffer,
         } });
@@ -136,15 +133,12 @@ export default {
           p.frame.isConnected && p.frame.contentDocument === p.doc && p.frame.srcdoc === p.src &&
           p.loads === 0 && p.frame.style.visibility === 'visible' && p.frame.getAttribute('aria-busy') === 'false'));
         if (!stable) throw new Error('Peer editor navigated or hid during synchronization');
-        // Undo the last keystroke and check that the receiving view follows it.
         await page.keyboard.press('ControlOrMeta+z');
         await page.waitForFunction(() => [...document.querySelectorAll('iframe')].every(frame => frame.contentDocument.body.textContent === 'First paragraphLast paragraph'));
       }
       await ui.capture('synced');
       return;
     }
-    // Browser integration: the former per-run editor only selected one run.
-    // Exercise actual keyboard editing and the onChange/autosave echo, not DOM mocks.
     if (selected === 'edit-mail-body') {
       await page.locator('iframe[aria-busy="false"]').waitFor();
       const body = page.frameLocator('iframe');
@@ -174,8 +168,6 @@ export default {
       await page.keyboard.press('ControlOrMeta+z');
       await page.waitForFunction(() => document.querySelector('[data-testid="saved-body"]').textContent.includes('Last paragraph'));
       saved = await page.getByTestId('saved-body').textContent();
-      // Native paragraph insertion may normalize #123456 to rgb(18, 52, 86).
-      // Verify the authored color rather than its equivalent CSS spelling.
       const savedColor = await page.evaluate(html => new DOMParser().parseFromString(html, 'text/html').body.style.color, saved);
       if (!saved.includes('cid:logo') || saved.includes('data:image') || saved.includes('data-cindy') || savedColor !== 'rgb(18, 52, 86)') throw new Error(`Saved HTML leaked preview state or lost authored styles/CID: ${saved}`);
       await page.getByRole('button', {name:'Reopen saved'}).click();

@@ -1,18 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 个人 IM 机器人的「群聊」卡片(2026-11-23 飞书按群设置; 2026-11-24 主人裁决: 版式照微信插件的会话设置,
- * 推广到各平台, 并加「群成员也能提问」与暂停后的「恢复」)。
- *
- * 依据: 群里任何成员 @ 机器人都会用这个群的权限档, 所以把一个群改成「完全访问」前必须经 Cindy 的确认框写明
- * 是哪个群, 取消就不保存; 权限第一项「跟随」清掉覆写。跟随的群在控件里显示正在继承的模型与推理强度, 只改
- * 推理强度也要存成这个群的设置。收起时只读概要(群数、单独设置数与头像), 第一次展开才读完整列表。行右边
- * 一句状态写明单独设了什么, 群成员被暂停时用警示色; 勾「群成员也能提问」即保存, 暂停时给「恢复」。
- * 生产入口: ImChatSettingsCard 经 preload 的 imChatSettingsList / Set / ResumeMembers 读写。
- * 缺口: 主进程用例只覆盖存储与建任务读取, 没有界面的确认、继承显示、排序与暂停恢复。
- * 最小失败输入: 展开一个跟随的群, 依次选「完全访问」取消、确认; 只改推理强度; 列出一个单独设置的群与
- * 二十一个跟随的群; 一个已暂停的群点「恢复」。
- * tier: unit(jsdom; 模型选择器替身只暴露回调)。
- */
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -63,9 +49,10 @@ vi.mock('../useSettingsPluginEngines', () => ({
   }),
 }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
-  ModelSelector: ({ modelId, effort, onEffortChange, pluginEngines }: {
+  ModelSelector: ({ modelId, effort, onEffortChange, pluginEngines, fallbackOption }: {
     modelId: string;
     effort: string;
+    fallbackOption?: { active: boolean; label: string; onSelect: () => unknown };
     onEffortChange: (effort: string) => void;
     pluginEngines?: {
       active: { providerId: string; modelId: string; effort?: string } | null;
@@ -74,6 +61,8 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
   }) => (
     <>
       <span data-testid="model-trigger">{`${modelId}|${effort}`}</span>
+      <button data-testid="model-follow" data-active={String(fallbackOption?.active)}
+        onClick={() => void fallbackOption?.onSelect()}>{fallbackOption?.label}</button>
       <span data-testid="plugin-engine-active">
         {pluginEngines?.active ? `${pluginEngines.active.providerId}|${pluginEngines.active.modelId}|${pluginEngines.active.effort ?? ''}` : 'none'}
       </span>
@@ -114,7 +103,6 @@ function listOf(chats: ImChatSettingsView[]): ImChatSettingsList {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // 下拉框打开时把选中项滚进可见区域; jsdom 没有这个方法(同 select.test)。
   Element.prototype.scrollIntoView = vi.fn();
   state.list.mockResolvedValue(listOf([FOLLOWING]));
   state.defaultsGet.mockResolvedValue({
@@ -152,7 +140,7 @@ afterEach(cleanup);
 
 async function expandCard(channel: 'feishu' | 'telegram' = 'feishu') {
   render(<ImChatSettingsCard channel={channel} />);
-  fireEvent.click(screen.getByRole('button', { name: /settings\.imBot\.chats\.expand/ }));
+  await screen.findByRole('group', { name: 'settings.imBot.rows.chats' });
 }
 
 async function openGroup(channel: 'feishu' | 'telegram' = 'feishu') {
@@ -184,7 +172,6 @@ it('改成完全访问前点名这个群确认, 取消不保存, 确认后保存
     expect(state.set).toHaveBeenCalledExactlyOnceWith('feishu', 'oc_group1', { permissionMode: 'bypassPermissions' }, '项目群'),
   );
   expect(await screen.findByText('settings.imBot.chats.statusCustom')).toBeTruthy();
-  // 保存结果不带头像时沿用列表里的头像。
   expect(document.querySelector('img')?.getAttribute('src')).toBe(FOLLOWING.avatarUrl);
 });
 
@@ -196,16 +183,16 @@ it('收紧的档位直接保存; 选「跟随」清掉覆写, 跟随的档位更
   await waitFor(() => expect(state.set).toHaveBeenCalledWith('feishu', 'oc_group1', { permissionMode: 'ask' }, '项目群'));
   expect(state.confirm).not.toHaveBeenCalled();
 
-  // 现在是「默认权限」, 跟随的「群聊新建任务权限档」是自动审批: 更宽, 先确认。
   state.confirm.mockResolvedValueOnce(true);
   await pick(permission, 'settings.imBot.chats.permission.followWith');
   await waitFor(() => expect(state.set).toHaveBeenLastCalledWith('feishu', 'oc_group1', { permissionMode: null }, '项目群'));
   expect(state.confirm).toHaveBeenCalledTimes(1);
 });
 
-it('跟随时显示继承的模型与推理强度; 只改推理强度就存成这个群的模型设置, 之后可改回跟随', async () => {
+it('跟随时显示继承的模型与推理强度; 只改推理强度就存成这个群的模型设置, 之后可从首行改回跟随', async () => {
   await openGroup();
   expect(screen.getByTestId('model-trigger').textContent).toBe('gpt-6.2-sol|high');
+  expect(screen.getByTestId('model-follow').getAttribute('data-active')).toBe('true');
 
   fireEvent.click(screen.getByRole('button', { name: 'pick-low-effort' }));
   await waitFor(() =>
@@ -216,7 +203,7 @@ it('跟随时显示继承的模型与推理强度; 只改推理强度就存成�
       '项目群',
     ),
   );
-  fireEvent.click(await screen.findByRole('button', { name: 'settings.imBot.chats.model.reset' }));
+  fireEvent.click(screen.getByTestId('model-follow'));
   await waitFor(() => expect(state.set).toHaveBeenLastCalledWith('feishu', 'oc_group1', { route: null }, '项目群'));
 });
 
@@ -242,19 +229,24 @@ it('单独设置过的群排在前面; 不搜索时先显示 20 个, 搜索时�
   expect(await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:跟随群20' })).toBeTruthy();
 });
 
-it('收起时只读概要, 标出群数与单独设置数并露出群头像; 第一次展开才读完整列表', async () => {
-  state.list.mockResolvedValue(listOf([FOLLOWING, { ...FOLLOWING, chatId: 'oc_custom', name: '单独群', permissionMode: 'auto' }]));
+it('打开就读完整列表, 私聊固定第一行: 跟随机器人自己的权限档, 没有群成员选项; 群列表不受影响', async () => {
+  const DM: ImChatSettingsView = { ...FOLLOWING, chatId: '@dm', kind: 'dm', name: null, avatarUrl: null };
+  state.list.mockResolvedValue(listOf([DM, FOLLOWING]));
+  state.defaultsGet.mockResolvedValue({ ...(await state.defaultsGet()), permissionMode: 'ask', groupPermissionMode: 'bypassPermissions' });
   render(<ImChatSettingsCard channel="feishu" />);
-  await waitFor(() => expect(document.querySelectorAll(`img[src="${FOLLOWING.avatarUrl}"]`).length).toBe(2));
-  expect(document.body.textContent).toContain('settings.imBot.chats.groupCount:2');
-  expect(document.body.textContent).toContain('settings.imBot.chats.customCount:1');
-  expect(state.list).toHaveBeenCalledExactlyOnceWith('feishu', { summary: true });
 
-  fireEvent.click(screen.getByRole('button', { name: /settings\.imBot\.chats\.expand/ }));
-  expect(await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:单独群' })).toBeTruthy();
-  expect(state.list).toHaveBeenLastCalledWith('feishu', { refresh: false });
-  fireEvent.click(await screen.findByRole('button', { name: 'settings.imBot.chats.refresh' }));
-  await waitFor(() => expect(state.list).toHaveBeenLastCalledWith('feishu', { refresh: true }));
+  const dmRow = await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:settings.imBot.chats.dm.name' });
+  expect(state.list).toHaveBeenCalledExactlyOnceWith('feishu', { refresh: false });
+  expect(screen.getByRole('button', { name: 'settings.imBot.chats.expandAria:项目群' })).toBeTruthy();
+
+  fireEvent.click(dmRow);
+  const permission = await screen.findByRole('combobox', { name: 'settings.imBot.chats.permission.label' });
+  expect(permission.textContent).toContain('settings.imBot.chats.permission.followWith');
+  expect(screen.queryByText('settings.imBot.chats.members.label')).toBeNull();
+  state.confirm.mockResolvedValueOnce(true);
+  await pick(permission, /permissionSelector\.modes\.codex\.auto/);
+  await waitFor(() => expect(state.set).toHaveBeenCalledWith('feishu', '@dm', { permissionMode: 'auto' }, null));
+  expect(state.confirm).toHaveBeenCalledTimes(1);
 });
 
 const PROJECT_ROUTE = {
@@ -292,7 +284,6 @@ it('绑定会放宽群里新任务权限的项目前先确认, 取消不保存; 
   await openGroup();
   const project = screen.getByRole('combobox', { name: 'settings.imBot.chats.project.label' });
 
-  // 群现在按「群聊新建任务权限档」(自动审批), cindy 是完全访问: 更宽。
   state.confirm.mockResolvedValueOnce(false);
   await pick(project, 'cindy');
   await waitFor(() => expect(state.confirm).toHaveBeenCalledTimes(1));
@@ -309,8 +300,6 @@ it('绑定会放宽群里新任务权限的项目前先确认, 取消不保存; 
   expect(state.confirm).toHaveBeenCalledTimes(1);
 });
 
-// 2026-11-24 主人裁决(微信插件的「群成员也能提问」): 勾选即保存; 被连续提问暂停时行上用警示色写明、编辑区
-// 写明原因并给「恢复」。最小失败输入: 一个没开放的群勾选; 一个开放后已暂停的群点「恢复」。
 it('勾「群成员也能提问」就保存这个群; 暂停时行上标出, 点「恢复」解除', async () => {
   await openGroup();
   fireEvent.click(screen.getByRole('checkbox'));
@@ -329,21 +318,15 @@ it('勾「群成员也能提问」就保存这个群; 暂停时行上标出, 点
   expect(await screen.findByText('settings.imBot.chats.members.chip')).toBeTruthy();
 });
 
-// 非飞书平台没有「群聊新建任务权限档」: 跟随时继承机器人自己的权限档。
 it('Telegram: 跟随的权限是机器人自己的档位', async () => {
   state.defaultsGet.mockResolvedValue({ ...(await state.defaultsGet()), groupPermissionMode: 'bypassPermissions', permissionMode: 'ask' });
   state.list.mockResolvedValue({ ...listOf([FOLLOWING]), channel: 'telegram' });
   const permission = await openGroup('telegram');
-  // 机器人自己是「默认权限」, 选「默认权限」不算放宽: 不弹确认。
   await pick(permission, /permissionSelector\.modes\.codex\.ask/);
   await waitFor(() => expect(state.set).toHaveBeenCalledWith('telegram', 'oc_group1', { permissionMode: 'ask' }, '项目群'));
   expect(state.confirm).not.toHaveBeenCalled();
 });
 
-// 依据: 插件引擎(如 Antigravity, agentKind='acp') 与内置引擎同等开放到个人 IM 群聊模型设置。
-// 缺口: 上述用例只覆盖内置模型，未覆盖按群选用插件引擎及继承渠道 acp 默认路由。
-// 最小失败输入: 展开一个跟随群点选 Antigravity 插件引擎模型，以及渠道默认本身为 acp 时展开编辑区。
-// tier: unit(jsdom)
 it('群聊模型支持选择 Antigravity 插件引擎，且渠道默认是插件引擎时不崩溃并透传 active', async () => {
   await openGroup();
   fireEvent.click(screen.getByRole('button', { name: 'pick-antigravity' }));

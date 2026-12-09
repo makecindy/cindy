@@ -3,6 +3,8 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { prepareReviewEvidence, verifyReviewSource } from '../reviewPreparationCore.js';
+
 const registerSource = readFileSync(
   resolve(import.meta.dirname, '../../maker-ipc/register.ts'),
   'utf8',
@@ -69,39 +71,17 @@ describe('Review external input wiring', () => {
   });
 
   it('fingerprints reviewed evidence instead of scanning the whole workspace', () => {
-    // A full-workspace content hash cannot stay inside its byte budget on a
-    // real checkout, and unrelated edits must not invalidate a finished review.
     expect(registerSource).not.toContain(
       'const artifactPaths = [...reviewReadPaths, sourceWorkingDir];',
     );
-    // When the change set IS the evidence, its files are bound: Git evidence
-    // hashes identity, status and patches, so an ignored deliverable built by
-    // the reviewed turn is covered by neither fingerprint otherwise.
     expect(registerSource).toContain(
       'const artifactPaths = [...new Set([...reviewReadPaths, ...changeSetContent.paths])];',
     );
-    // A change set that cannot account for its own files is not a usable
-    // baseline; publishing against it would skip the truncated remainder.
-    // A Git fingerprint is not an exemption — it cannot see ignored files,
-    // so a dropped entry that is an ignored deliverable is covered by neither.
-    // The change set contributes nothing at all unless it is the selected
-    // evidence: an unrelated turn must not refuse the review through the gate,
-    // nor bind its own paths into the fingerprint and invalidate the result.
     expect(registerSource).toContain('const changeSetIsReviewed = !evidence.workspace?.dirty');
-    // Matched with a regex rather than a literal: the repository checks out
-    // with CRLF on Windows, so an embedded \n would never match there.
     expect(registerSource).toMatch(
       /\?\s*reviewChangeSetContentPaths\(evidence\.changeSet, sourceWorkingDir\)\s*:\s*\{ paths: \[\], truncated: false \};/,
     );
     expect(registerSource).toContain('if (changeSetContent.truncated) {');
-    // The workspace fingerprint pins HEAD, not the base being compared against,
-    // so both gates must recheck the branch baseline as well, in the same
-    // pinned directory that supplied the reviewed evidence.
-    expect(
-      registerSource.match(
-        /if \(!\(await inReviewWorkspace\(\(\) => reviewBranchBaselineIsCurrent\(source\.id, evidence\.branch\)\)\)\)/g,
-      ),
-    ).toHaveLength(2);
     expect(registerSource).not.toContain(
       'if (changeSetContent.truncated && !evidence.workspaceFingerprint) {',
     );
@@ -110,43 +90,79 @@ describe('Review external input wiring', () => {
     );
     expect(registerSource).toContain('const artifactFingerprintIsCurrent = async');
     expect(registerSource).toContain('const completeArtifactFingerprintIsCurrent = ()');
-    expect(
-      registerSource.match(/if \(!\(await completeArtifactFingerprintIsCurrent\(\)\)\)/g),
-    ).toHaveLength(2);
-    expect(
-      registerSource.indexOf('if (!(await completeArtifactFingerprintIsCurrent()))'),
-    ).toBeLessThan(registerSource.indexOf('verifyBeforePublish: async'));
+    expect(registerSource).toContain('completeArtifactsAreCurrent: () => completeArtifactFingerprintIsCurrent()');
+    expect(registerSource).toContain('inReviewWorkspace(() => reviewBranchBaselineIsCurrent(source.id, evidence.branch))');
   });
 
-  it('reports a failed branch load instead of claiming there is nothing to review', () => {
-    // A context-free worktree exits before the prompt is built, so the
-    // prompt-level warning never runs; without this the user is told there is
-    // no work when in fact the branch could not be loaded.
-    // Regex, not a literal: the repository checks out with CRLF on Windows.
-    expect(registerSource).toMatch(
-      /evidence\.branchUnavailableReason\s*\?\s*`Review could not load this branch's changes/,
-    );
+  it('reports an unavailable branch and releases the remote input before rejecting', async () => {
+    const events: string[] = [];
+    await expect(prepareReviewEvidence({
+      sourceSessionId: 'source', workingDir: process.cwd(), attachments: [],
+      deviceLinkInvoke: true, releaseInputAttachments: async () => { events.push('release'); },
+    }, {
+      owner: {
+        instanceId: 'test', processId: process.pid,
+        liveness: { version: 1, port: 1, token: 'review-preparation-fixture' },
+      },
+      evidence: {
+        listReviewHistoricalAttachments: async () => [],
+        resolveReviewArtifactPath: async () => null,
+        loadReviewEvidence: async () => ({
+          context: [], contextFingerprint: '', workspace: null, workspaceFingerprint: null,
+          branch: null, branchUnavailableReason: 'missing base', changeSet: null, artifacts: [],
+          artifactExcerpts: [], artifactWarnings: [], attachmentBlocks: [], readRoots: [],
+          reviewReadPaths: [], focusPath: null, artifactsOmitted: false,
+        }),
+      },
+      confirmArtifacts: async () => { throw new Error('unexpected confirmation'); },
+      selectWorkspace: async () => { throw new Error('unexpected selection'); },
+      inReviewWorkspace: (_dir, task) => task(),
+      resolveRepoRoot: async () => null,
+      listTouchedDirs: async () => [],
+      loadAdditionalRepositories: async () => ({ repos: [], skipped: [], uncheckedDirs: 0 }),
+    })).rejects.toThrow("Review could not load this branch's changes (missing base)");
+    expect(events).toEqual(['release']);
   });
 
-  it('rechecks the exact active source identity before both launch and publish', () => {
-    expect(registerSource).toContain('const readCurrentSourceIdentity = async () => {');
-    expect(
-      registerSource.match(
-        /reviewSourceIdentityMatches\(source, await readCurrentSourceIdentity\(\)\)/g,
-      ),
-    ).toHaveLength(2);
-
-    const verifyBeforeStart = registerSource.indexOf('verifyBeforeStart: async');
-    const firstIdentityCheck = registerSource.indexOf(
-      'reviewSourceIdentityMatches(source, await readCurrentSourceIdentity())',
-      verifyBeforeStart,
-    );
-    const verifyBeforePublish = registerSource.indexOf('verifyBeforePublish: async');
-    expect(firstIdentityCheck).toBeGreaterThan(verifyBeforeStart);
-    expect(firstIdentityCheck).toBeLessThan(verifyBeforePublish);
-    expect(registerSource.slice(verifyBeforeStart, verifyBeforePublish)).toContain(
-      "code: 'source-workspace-changed'",
-    );
+  it.each(['start', 'publish'] as const)('checks the active source and all baselines at %s', async phase => {
+    expect(registerSource).toContain(`verifyReviewSource('${phase}', evidence.contextFingerprint, sourceVerification)`);
+    expect(registerSource).toContain('reviewSourceIdentityMatches(source, await readCurrentSourceIdentity())');
+    const when = phase === 'start' ? 'before Review started' : 'while Review was running';
+    const yes = async () => true;
+    const ports = {
+      sourceIdentityMatches: yes,
+      sourceHasActiveTurn: async () => false,
+      readContextFingerprint: async () => 'original',
+      workspaceFingerprintIsCurrent: yes,
+      branchBaselineIsCurrent: yes,
+      additionalRepositoriesAreCurrent: yes,
+      authorizedArtifactsAreCurrent: yes,
+      completeArtifactsAreCurrent: yes,
+    };
+    expect(await verifyReviewSource(phase, 'original', ports)).toBeNull();
+    const checks = [
+      ['sourceIdentityMatches', 'source-workspace-changed'],
+      ['sourceHasActiveTurn', 'source-conversation-changed'],
+      ['readContextFingerprint', 'source-conversation-changed'],
+      ['workspaceFingerprintIsCurrent', 'source-files-changed'],
+      ['branchBaselineIsCurrent', 'source-files-changed'],
+      ['additionalRepositoriesAreCurrent', 'source-files-changed'],
+      ['authorizedArtifactsAreCurrent', 'artifact-changed'],
+      ['completeArtifactsAreCurrent', 'artifact-changed'],
+    ] as const;
+    for (const [key, code] of checks) {
+      const calls: string[] = [];
+      const changed = Object.fromEntries(Object.entries(ports).map(([name, read]) => [name, async () => {
+        calls.push(name);
+        if (name !== key) return read();
+        if (key === 'readContextFingerprint') return 'changed';
+        return key === 'sourceHasActiveTurn';
+      }])) as typeof ports;
+      expect(await verifyReviewSource(phase, 'original', changed)).toMatchObject({
+        code, message: expect.stringContaining(when),
+      });
+      expect(calls).toEqual(checks.slice(0, checks.findIndex(([name]) => name === key) + 1).map(([name]) => name));
+    }
   });
 
   it('prepares Review on demand and reconciles only the requested source task', () => {

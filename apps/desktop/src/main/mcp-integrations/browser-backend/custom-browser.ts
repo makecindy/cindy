@@ -4,12 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { isSnapBrowserPath } from '../browser-availability.js';
 import { atomicWriteFileSync } from '../../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowSync } from '../../utils/readBoundedFile.js';
 
 export interface CustomBrowserSelection {
   executablePath: string;
-  /** A fresh profile for each changed selection; never derived from browser-supplied input. */
   profileId: string;
 }
 
@@ -29,9 +29,8 @@ function isLocalAbsolutePath(value: unknown): value is string {
     && (process.platform !== 'win32' || /^[a-z]:\\/i.test(value));
 }
 
-/** Inspect the approved file, never execute it as a discovery or validation probe. */
 export async function isCustomBrowserExecutable(executablePath: string): Promise<boolean> {
-  if (!isLocalAbsolutePath(executablePath)) return false;
+  if (!isLocalAbsolutePath(executablePath) || (process.platform === 'linux' && isSnapBrowserPath(executablePath))) return false;
   try {
     if (await fs.promises.realpath(executablePath) !== executablePath) return false;
     if (!(await fs.promises.stat(executablePath)).isFile()) return false;
@@ -40,8 +39,10 @@ export async function isCustomBrowserExecutable(executablePath: string): Promise
     } else {
       await fs.promises.access(executablePath, fs.constants.X_OK);
     }
-    const file = await fs.promises.open(executablePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+    const file = await fs.promises.open(executablePath,
+      fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0));
     try {
+      if (!(await file.stat()).isFile()) return false;
       const header = Buffer.alloc(64);
       const { bytesRead } = await file.read(header, 0, header.length, 0);
       if (bytesRead < header.length) return false;
@@ -55,7 +56,7 @@ export async function isCustomBrowserExecutable(executablePath: string): Promise
           if (peOffset < header.length) return false;
           const pe = await file.read(header, 0, 24, peOffset);
           return pe.bytesRead === 24 && header.readUInt32LE(0) === 0x4550
-            && (header.readUInt16LE(22) & 0x2002) === 2; // executable image, not a DLL
+            && (header.readUInt16LE(22) & 0x2002) === 2;
         }
         case 'linux':
           return header.readUInt32BE(0) === 0x7f454c46;
@@ -70,9 +71,6 @@ export async function isCustomBrowserExecutable(executablePath: string): Promise
   }
 }
 
-// Chromium ships these data files beside the binary, in a version directory
-// on Windows, or in the bundled framework on macOS. This checks packaging,
-// not identity or publisher; compatibility is established by managed launch.
 async function hasChromiumResources(directory: string): Promise<boolean> {
   try {
     const [icu, pak] = await Promise.all([
@@ -106,7 +104,6 @@ async function hasInstalledChromiumResources(executablePath: string): Promise<bo
   return false;
 }
 
-/** Only the native picker result enters here. A macOS app can have a differently named binary. */
 export async function resolvePickedCustomBrowserExecutable(picked: string): Promise<string | null> {
   if (!isLocalAbsolutePath(picked)) return null;
   try {
@@ -132,7 +129,6 @@ export async function resolvePickedCustomBrowserExecutable(picked: string): Prom
   }
 }
 
-/** Desktop profile-local consent. Not part of the editable settings API, migration, or sync. */
 export function createCustomBrowserStore(userDataDir: string): CustomBrowserStore {
   const file = path.join(userDataDir, 'browser-custom-selection.json');
 
@@ -153,7 +149,6 @@ export function createCustomBrowserStore(userDataDir: string): CustomBrowserStor
 
   function save(executablePath: string | null): CustomBrowserSelection | null {
     if (executablePath === null) {
-      // Never let the atomic writer's recovery copy resurrect a reset selection.
       fs.rmSync(`${file}.bak`, { force: true });
       fs.rmSync(file, { force: true });
       return null;

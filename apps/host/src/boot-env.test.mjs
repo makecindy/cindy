@@ -7,16 +7,12 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readHostDeviceName } from './platform/machine-status.ts';
 
-// node:test has no default timeout. These tests start subprocesses or use real temporary
-// files; an explicit bound turns a stuck child or lock into a failure, not a stalled gate.
 const TEST_TIMEOUT_MS = 120_000;
 
 const srcDir = path.dirname(fileURLToPath(import.meta.url));
 const hostDir = path.dirname(srcDir);
 
-// The image recipe writes the provisioned name to CINDY_HOST_DEVICE_NAME; the
-// optional EnvironmentFile must leave the old hostname fallback intact.
-test('Host reports its configured name or the hostname fallback', t => {
+test('Host reports its configured name or a relay-safe hostname fallback', t => {
   const previous = process.env.CINDY_HOST_DEVICE_NAME;
   t.after(() => {
     if (previous === undefined) delete process.env.CINDY_HOST_DEVICE_NAME;
@@ -24,8 +20,20 @@ test('Host reports its configured name or the hostname fallback', t => {
   });
   process.env.CINDY_HOST_DEVICE_NAME = '  Provisioned cloud  ';
   assert.equal(readHostDeviceName(), 'Provisioned cloud');
+
   process.env.CINDY_HOST_DEVICE_NAME = '  ';
-  assert.equal(readHostDeviceName(), `${os.hostname()} · Cindy Host`);
+  const hostname = t.mock.method(os, 'hostname', () => 'fixture.local');
+  assert.equal(readHostDeviceName(), 'fixture.local · Cindy Host');
+
+  const fittingPrefix = 'x'.repeat(51);
+  hostname.mock.mockImplementation(() => fittingPrefix + 'y');
+  assert.equal(readHostDeviceName(), `${fittingPrefix} · Cindy Host`);
+
+  hostname.mock.mockImplementation(() => '');
+  assert.equal(readHostDeviceName(), 'Unknown Device · Cindy Host');
+
+  hostname.mock.mockImplementation(() => '  lab\u0001-💡  ');
+  assert.equal(readHostDeviceName(), 'lab-💡 · Cindy Host');
 });
 
 

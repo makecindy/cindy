@@ -14,7 +14,8 @@
     "./member-upload": "./src/memberUpload.ts"
   },
   "scripts": {
-    "build": "tsc --noEmit",
+    "build": "tsc --noEmit && node scripts/authorManifest.mjs",
+    "build:author-manifest": "node scripts/authorManifest.mjs --write",
     "test": "vitest run"
   },
   "license": "Apache-2.0",

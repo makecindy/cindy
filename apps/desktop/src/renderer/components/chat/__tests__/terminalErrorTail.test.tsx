@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as ReactI18next from 'react-i18next';
-import { findErrorTailMessage } from '@/lib/errorTailMessage';
+import { findDismissedErrorTailMessage, findErrorTailMessage } from '@/lib/errorTailMessage';
 import { makerChatStore, remoteErrorMessageForBanner, type ChatMessage } from '@/lib/makerChatStore';
 import type { Message } from '@/lib/ccAgent.types';
 import { ErrorTailErrorBanner } from '../InterruptedTurnBanner';
@@ -19,9 +19,6 @@ vi.mock('@/hooks/useCodexRuntimeRoute', () => ({
   useCodexRuntimeRoute: () => ({ authInjection: 'env-key' }),
 }));
 
-// #10744, unit/jsdom: existing banner tests start with an already selected error.
-// Exercise real DB-row projection + tail selection + the recovery component for
-// the missing input: user, reconnect timeout, agent_switch, with no assistant output.
 const raw = 'The model connection has been retrying for 120s without making progress; the turn was interrupted automatically.';
 function restoredRows(): ChatMessage[] {
   const row = (clientId: string, role: Message['role'], content: unknown, time: number): Message => ({
@@ -78,5 +75,9 @@ describe('terminal error tail across noninteractive boundaries', () => {
     const dismissed = messages.map(message => message.role === 'error' ? { ...message, errorDismissed: true } : message);
     expect(findErrorTailMessage([earlier, ...dismissed])).toBeNull();
     expect(findErrorTailMessage([earlier, ...messages], 'timeout')).toBeNull();
+    expect(findDismissedErrorTailMessage([earlier, ...dismissed])?.clientId).toBe('timeout');
+    expect(findDismissedErrorTailMessage([earlier, ...messages], 'timeout')?.clientId).toBe('timeout');
+    expect(findDismissedErrorTailMessage(messages)).toBeNull();
+    expect(findDismissedErrorTailMessage([...dismissed, { clientId: 'next', role: 'user', content: 'New task' }])).toBeNull();
   });
 });

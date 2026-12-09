@@ -1,19 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { InteractionRequest } from '@cindy/maker-core';
+import { createAgentIslandState, applyAgentIslandUserPrompt, applyAgentIslandInteractionRequest, applyAgentIslandInteractionDismissed, buildAllSessionActivitySnapshots } from '../../agent-island/state';
+import { toSessionActivity } from '../../agent-island/sessionActivitySnapshot';
+import { createSessionActivityReader } from '../sessionActivityReader';
 
 import {
   getOrcaWorkspaceInfoReadOnly,
   getOrcaWorkerDiagnosticStatusReadOnly,
   projectOrcaTurnErrorSummary,
   readOrcaWorkerOutputReadOnly,
+  withRemoteWorkerDiagnostics,
   type OrcaDiagnosticsDeps,
 } from '../orcaDiagnostics';
 
-// Synthetic, non-secret fixtures shaped like provider keys. They are assembled
-// from parts so the literal prefix never appears anywhere in this file: the
-// repository's secret gate hard-fails on credential-shaped literals even inside
-// test fixtures, and these strings exist only to prove the exit redacts them.
-// The runtime values are unchanged, so every assertion below still covers the
-// exact same redaction behaviour.
 const SYNTHETIC_KEY = ['sk', 'liveabcdef123456'].join('-');
 const SYNTHETIC_PROJ_KEY = ['sk', 'proj', 'QQQQQQQQQQQQQQQQQQQQ'].join('-');
 
@@ -53,6 +52,64 @@ function createDeps(overrides: Partial<OrcaDiagnosticsDeps> = {}): OrcaDiagnosti
 }
 
 describe('orca diagnostics read-only helpers', () => {
+  it.each(['permission', 'ask_user_question'] as const)('projects pending %s and clears it without changing queue or team ownership', async (kind) => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'worker-session-1', title: 'ACP fixture' };
+    applyAgentIslandUserPrompt(state, meta, 'isolated task', 1000);
+    const readActivity = createSessionActivityReader({
+      getLiveSnapshot: id => {
+        const snapshot = buildAllSessionActivitySnapshots(state).find(s => s.sessionId === id);
+        return snapshot ? toSessionActivity(snapshot) : null;
+      },
+      getPersistedFacts: async () => null,
+      getLatestTerminal: async () => undefined,
+    });
+    const deps = createDeps({
+      readSessionActivity: vi.fn(readActivity),
+      getSessionStatus: () => 'running',
+      getWorkerFlowStatus: async () => ({ isWorking: true, willQueue: true, queuedCount: 2, queuePaused: true }),
+    });
+    const ownWorkers = await deps.listWorkersByLead('lead-1');
+    ownWorkers[0]!.session.agentKind = 'acp';
+    deps.listWorkersByLead = async lead => lead === 'lead-1' ? ownWorkers : [];
+    const read = () => getOrcaWorkerDiagnosticStatusReadOnly(deps, 'lead-1', 'worker-1');
+    await expect(read()).resolves.toMatchObject({ waiting_for_user: false, interaction_kind: null });
+    const request = (requestId: string): InteractionRequest => kind === 'permission'
+      ? { kind, requestId, toolName: 'Write', input: { path: 'private-fixture-path' }, displayName: 'Write' }
+      : { kind, requestId, questions: [{ question: 'private fixture question', header: 'Question' }] };
+    applyAgentIslandInteractionRequest(state, meta, request('first'), 1100);
+    applyAgentIslandInteractionRequest(state, meta, request('second'), 1200);
+    await expect(read()).resolves.toMatchObject({ session_status: 'running', activity_phase: 'needs-interaction', waiting_for_user: true, interaction_kind: kind });
+    const workspace = await getOrcaWorkspaceInfoReadOnly(deps, 'lead-1');
+    expect(workspace.workers[0]).toMatchObject({ waiting_for_user: true, queued_count: 2, queue_paused: true, is_working: true, will_queue: true });
+    await expect(readOrcaWorkerOutputReadOnly(deps, 'lead-1', meta.sessionId)).resolves.toMatchObject({
+      activity_phase: 'needs-interaction', waiting_for_user: true, interaction_kind: kind,
+    });
+    expect(JSON.stringify(workspace)).not.toContain('private-fixture');
+    applyAgentIslandInteractionDismissed(state, meta.sessionId, 'first', 1300);
+    await expect(read()).resolves.toMatchObject({ waiting_for_user: true });
+    applyAgentIslandInteractionDismissed(state, meta.sessionId, 'second', 1400);
+    await expect(read()).resolves.toMatchObject({ activity_phase: 'running', waiting_for_user: false, interaction_kind: null });
+    vi.mocked(deps.readSessionActivity!).mockClear();
+    await expect(getOrcaWorkerDiagnosticStatusReadOnly(deps, 'other-lead', meta.sessionId)).resolves.toMatchObject({ ok: false, errorCode: 'WORKER_NOT_FOUND' });
+    expect(deps.readSessionActivity).not.toHaveBeenCalled();
+  });
+
+  it('keeps execution-device activity unknown and does not read proxy-local activity', async () => {
+    const local = createDeps({ readSessionActivity: vi.fn(async () => ({ phase: 'needs-interaction', interactionKind: 'permission' })) });
+    const deps = withRemoteWorkerDiagnostics(local, {
+      isRemote: id => id === 'worker-session-1',
+      isReachable: () => true,
+      isTurnRunning: () => true,
+      latestReply: async () => '',
+    });
+    await expect(getOrcaWorkerDiagnosticStatusReadOnly(deps, 'lead-1', 'worker-1')).resolves.toMatchObject({
+      activity_phase: null, waiting_for_user: null, interaction_kind: null,
+    });
+    expect(local.readSessionActivity).not.toHaveBeenCalled();
+    await expect(deps.readSessionActivity!('local-session')).resolves.toMatchObject({ phase: 'needs-interaction' });
+  });
+
   it('returns empty workspace info without reading workers when there is no active team', async () => {
     const deps = createDeps({
       readActiveTeam: vi.fn(async () => null),
@@ -200,9 +257,6 @@ describe('orca diagnostics read-only helpers', () => {
     expect(deps.readLatestTurnError).toHaveBeenCalledWith('worker-session-1');
   });
 
-  // 出口兜底:readLatestTurnError 的注释承诺「已脱敏」,但那是注入方当前的行为而不是
-  // 出口能验证的契约。这里故意注入含合成凭据的摘要,钉住「出网前再脱一层」这件事 ——
-  // 只测注入方自己脱敏过的干净文本是测不出这个保证的。
   it('redacts synthetic credentials injected through readLatestTurnError before they leave the exit', async () => {
     const deps = createDeps({
       readLatestTurnError: vi.fn(async () => ({
@@ -227,10 +281,7 @@ describe('orca diagnostics read-only helpers', () => {
       message: 'upstream rejected key=[REDACTED_KEY] with Bearer [REDACTED] payload',
       reason: 'provider-upstream-error principal aigw:[REDACTED]',
       sdkError: 'unauthorized token: [REDACTED]',
-      // 注意:matcher 连值后面的那个双引号一起吃掉了,这是 redactSensitiveText 的
-      // 既有行为;这里钉的是「原始串不再出现」,不是 JSON 仍然可解析。
       toolLoop: '{"kind":"consecutive","count":3,"hint":"api_key=[REDACTED]}',
-      // createdAt 是 number → 出口转 ISO,不进脱敏路径。
       createdAt: '2026-02-02T02:40:00.000Z',
     });
   });
@@ -286,7 +337,6 @@ describe('projectOrcaTurnErrorSummary', () => {
     expect(summary).toEqual({
       message: 'provider refused key=[REDACTED_KEY] with Bearer [REDACTED] payload',
       reason: 'provider-upstream-error',
-      // 「token:」规则排在裸 key 前缀规则之前,故这里是 [REDACTED] 而不是 [REDACTED_KEY]。
       sdkError: 'unauthorized token: [REDACTED]',
       toolLoop: '{"kind":"consecutive","count":3}',
       createdAt: 1_770_000_000_000,
@@ -313,10 +363,8 @@ describe('projectOrcaTurnErrorSummary', () => {
   });
 });
 
-// PR2 unit: ownership affects archive behavior; cwd alone cannot distinguish inherited trees.
-// Existing diagnostics only cover the directory and queue state.
 it('reports only Worker-owned checkouts and never queries local ownership for execution-device Workers', async () => {
-  const deps = createDeps();
+  const deps = createDeps({ readSessionActivity: vi.fn(async () => ({ phase: 'needs-interaction', interactionKind: 'permission' })) });
   const [base] = await deps.listWorkersByLead('lead');
   deps.listWorkersByLead = async () => ['owned', 'inherited', 'remote'].map(sessionId => ({...base!, sessionId,
     session: {...base!.session, workingDir: '/repo/.cindy-worktrees/tree'},
@@ -327,10 +375,11 @@ it('reports only Worker-owned checkouts and never queries local ownership for ex
   expect(result).toMatchObject({workers: [
     {session_id: 'owned', owns_worktree: true, worktree: {path: '/repo/.cindy-worktrees/tree', branch: 'cindy/new'}},
     {session_id: 'inherited', owns_worktree: false},
-    {session_id: 'remote', owns_worktree: false, working_dir: '/remote/project'},
+    {session_id: 'remote', owns_worktree: false, working_dir: '/remote/project', activity_phase: null, waiting_for_user: null, interaction_kind: null},
   ]});
   if (!result.ok) throw new Error('Expected workspace info');
   expect(result.workers[1]).not.toHaveProperty('worktree');
   expect(result.workers[2]).not.toHaveProperty('worktree');
   expect(deps.getWorkerWorktree).not.toHaveBeenCalledWith('remote');
+  expect(deps.readSessionActivity).not.toHaveBeenCalledWith('remote');
 });

@@ -2,7 +2,11 @@ import path from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { probeOllamaStatus, startOfficialOllamaApp } from '../ollamaRuntime.js';
+import {
+  linuxOfficialOllamaBinaries,
+  probeOllamaStatus,
+  startOfficialOllamaApp,
+} from '../ollamaRuntime.js';
 import { OllamaHttpError } from '../ollamaClient.js';
 
 const WIN_LOCAL = 'C:\\Users\\dash\\AppData\\Local';
@@ -117,7 +121,6 @@ describe('ollamaRuntime', () => {
   });
 
   it('keeps waiting past the default deadline when the caller extends it', async () => {
-    // Cold sidecar starts were measured at ~19s; the default 15s gave up too early.
     let clock = 0;
     const run = (startTimeoutMs?: number) =>
       startOfficialOllamaApp({
@@ -139,8 +142,6 @@ describe('ollamaRuntime', () => {
     expect((await run(120_000)).kind).toBe('ready');
   });
 
-  // PR #9420: cancellation must also interrupt an HTTP probe, not just polling sleep.
-  // Unit tier; hold the initial or readiness probe until its fetch signal aborts.
   it.each(['initial', 'poll'] as const)('aborts a pending %s probe without launching again', async (phase) => {
     const controller = new AbortController();
     const openApp = vi.fn(async () => undefined);
@@ -185,5 +186,94 @@ describe('ollamaRuntime', () => {
     });
     abort.abort();
     await expect(pending).rejects.toThrow('aborted');
+  });
+
+  it.each(['x64', 'arm64'] as const)(
+    'maps connection refused + missing linux %s binary to absent and installable',
+    async (arch) => {
+      const status = await probeOllamaStatus({
+        platform: 'linux',
+        arch,
+        env: { HOME: '/home/tester', PATH: '/usr/local/bin:/usr/bin' },
+        appExists: () => false,
+        fetchImpl: async () => {
+          throw new OllamaHttpError('refused', 'down');
+        },
+      });
+      expect(status).toMatchObject({ kind: 'absent', appInstalled: false, canInstallRuntime: true });
+    },
+  );
+
+  it('detects and starts a Linux system ollama binary while ignoring relative PATH entries', async () => {
+    const candidates = linuxOfficialOllamaBinaries({
+      HOME: '/home/tester',
+      PATH: '.:./bin:/opt/custom/bin:/usr/local/bin',
+    });
+    expect(candidates).toContain('/home/tester/.local/bin/ollama');
+    expect(candidates).toContain('/usr/local/bin/ollama');
+    expect(candidates).toContain('/opt/custom/bin/ollama');
+    expect(candidates).not.toContain('ollama');
+    expect(candidates).not.toContain('bin/ollama');
+
+    const status = await probeOllamaStatus({
+      platform: 'linux',
+      arch: 'arm64',
+      env: { HOME: '/home/tester', PATH: '/opt/custom/bin' },
+      appExists: (filePath) => filePath === '/opt/custom/bin/ollama',
+      fetchImpl: async () => {
+        throw new OllamaHttpError('refused', 'down');
+      },
+    });
+    expect(status).toMatchObject({ kind: 'stopped', appInstalled: true, canInstallRuntime: false });
+
+    const spawnSidecar = vi.fn();
+    let ready = false;
+    const started = await startOfficialOllamaApp({
+      platform: 'linux',
+      arch: 'arm64',
+      env: { HOME: '/home/tester', PATH: '/opt/custom/bin' },
+      appExists: (filePath) => filePath === '/opt/custom/bin/ollama',
+      spawnSidecar,
+      sleep: async () => undefined,
+      fetchImpl: async () => {
+        if (!ready) {
+          ready = true;
+          throw new OllamaHttpError('refused', 'down');
+        }
+        return new Response(JSON.stringify({ version: '0.40.19' }));
+      },
+    });
+    expect(spawnSidecar).toHaveBeenCalledWith('/opt/custom/bin/ollama');
+    expect(started.kind).toBe('ready');
+  });
+
+  it('aborts without spawning sidecar when signal fires during Linux binary lookup', async () => {
+    const controller = new AbortController();
+    const spawnSidecar = vi.fn();
+    let probePhaseDone = false;
+    const appExists = (filePath: string) => {
+      if (filePath !== '/opt/custom/bin/ollama') return false;
+      if (probePhaseDone) {
+        controller.abort(new Error('aborted'));
+      }
+      return true;
+    };
+
+    const pending = startOfficialOllamaApp({
+      platform: 'linux',
+      arch: 'arm64',
+      env: { HOME: '/home/tester', PATH: '/opt/custom/bin' },
+      appExists,
+      spawnSidecar,
+      signal: controller.signal,
+      sleep: async () => undefined,
+      fetchImpl: async () => {
+        probePhaseDone = true;
+        throw new OllamaHttpError('refused', 'down');
+      },
+    });
+
+    await expect(pending).rejects.toThrow('aborted');
+    expect(spawnSidecar).not.toHaveBeenCalled();
   });
 });

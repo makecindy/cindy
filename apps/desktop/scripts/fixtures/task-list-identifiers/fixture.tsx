@@ -43,8 +43,11 @@ function task(index: number, title: string, preview: string, project: string | n
     _count: { messages: 5 },
   } as Session;
 }
-const names = ['cindy', 'mobile-client'];
-const tasks = examples.map(([title, preview], i) =>
+const showWecom = ctx.case === 'wecom-project';
+const names = showWecom ? ['Cindy'] : ['cindy', 'mobile-client'];
+const tasks = showWecom ? [
+  { ...task(0, '整理本周版本计划', '来自企业微信群', 'Cindy'), source: 'wecom' } as Session,
+] : examples.map(([title, preview], i) =>
   task(i, title, preview, names[Number(i === 4)]),
 );
 const projects = names.map((name) => ({
@@ -60,7 +63,9 @@ const projects = names.map((name) => ({
   latestActivityAt: '',
   sessions: tasks.filter((s) => s.workingDir === '/Projects/' + name),
 }));
-const dialogues = [
+const dialogues = showWecom ? [
+  { ...task(6, '咨询下次发布时间', '来自企业微信私聊', null), source: 'wecom' } as Session,
+] : [
   task(6, '讨论一周的计划', '记录待办事项。', null),
   { ...task(7, '[Schedule] 每日检查', '已结束。', null), source: 'scheduler' } as Session,
 ];

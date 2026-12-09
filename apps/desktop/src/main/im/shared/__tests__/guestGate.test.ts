@@ -1,12 +1,3 @@
-/**
- * 个人 IM 机器人的「群成员也能提问」门(2026-11-24 主人裁决, 照微信插件)。
- *
- * 生产入口: messageHandler 对群里非主人 / 主人的消息调用 createPersonalGuestGate 的 admit / ownerSpoke;
- * 设置存在真实文件(临时目录)。覆盖缺口: 设置页用例只验证读写, 不验证消息进来时谁能被回答、何时暂停。
- * 最小失败输入: 没勾的群里一条成员 @; 勾了的群里成员连续 11 条; 中途主人说一句。
- * tier: unit。
- */
-
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +13,6 @@ vi.mock('../../ownerScopedStorage', () => ({
 vi.mock('../../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
-// 只测飞书(原本只认主人, 不走升级整理), 不碰任务记录。
 vi.mock('../chatSources', () => ({ imChatSource: () => null, locallyUsedImChats: async () => [] }));
 
 const { createPersonalGuestGate, __testing } = await import('../guestGate');
@@ -58,7 +48,7 @@ describe('personal guest gate', () => {
     expect(await gate.admit(event(false), vi.fn())).toBe(false);
   });
 
-  it('连续 10 次仍回答, 第 10 次暂停并在群里说一次; 主人说话后清零', async () => {
+  it('连续 10 次仍回答, 第 10 次暂停并在群里说一次; 用户说话后清零', async () => {
     writeImChatSettings('feishu', 'cli_bot', 'oc_g1', { members: true }, '项目群');
     const gate = createPersonalGuestGate('feishu', () => 'paused-notice');
     const notify = vi.fn(async () => {});
@@ -66,9 +56,7 @@ describe('personal guest gate', () => {
     for (let i = 1; i <= 10; i += 1) expect(await gate.admit(event(false), notify)).toBe(true);
     expect(notify).toHaveBeenCalledExactlyOnceWith('paused-notice');
     expect(readImChatSettings('feishu', 'cli_bot', 'oc_g1')?.membersPaused).toBe(true);
-    // 暂停存在设置里: 换一个门(重启)也照样不回答。
     expect(await createPersonalGuestGate('feishu', () => 'x').admit(event(false), notify)).toBe(false);
-    // 别的群不受影响(没勾的照旧不回答, 计数也不串)。
     expect(await gate.admit(event(false, 'oc_other'), notify)).toBe(false);
 
     gate.ownerSpoke(event(true));
@@ -77,7 +65,7 @@ describe('personal guest gate', () => {
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
-  it('主人中途说话会清零连续计数', async () => {
+  it('用户中途说话会清零连续计数', async () => {
     writeImChatSettings('feishu', 'cli_bot', 'oc_g1', { members: true }, null);
     const gate = createPersonalGuestGate('feishu', () => 'paused');
     const notify = vi.fn(async () => {});

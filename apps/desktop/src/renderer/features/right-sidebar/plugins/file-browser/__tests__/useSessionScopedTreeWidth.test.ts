@@ -1,15 +1,7 @@
 // @vitest-environment jsdom
 
-/**
- * useSessionScopedTreeWidth 单测 —— 覆盖文件树宽度的 per-session 持久化 + `:last` fallback +
- * setWidth/resetWidth 镜像。
- *
- * 跟 useRightSidebarResize.test 不同的是,这里的 hook **会**在 mount / sessionId 变化时
- * 主动把读到的值 setWidth 进内层 useHorizontalResize,内层 setWidth 会持久化到 per-session
- * key —— 即"物化 fallback 到 per-session"的语义。测试覆盖这一点。
- */
-
 import { act, renderHook } from '@testing-library/react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -29,7 +21,6 @@ function kSession(sid: string): string {
   return `${RSB_TREE_WIDTH_KEY_PREFIX}${sid}`;
 }
 
-/** 同 useRightSidebarResize.test.ts:替换 jsdom 残缺 localStorage 为完整 stub。 */
 class MemLocalStorage {
   private store = new Map<string, string>();
   getItem(k: string): string | null {
@@ -80,7 +71,6 @@ describe('useSessionScopedTreeWidth per-session persistence', () => {
       useSessionScopedTreeWidth({ sessionId: 'B', dynamicTreeMax: TREE_MAX_DYN }),
     );
     expect(result.current.width).toBe(300);
-    // setWidth effect 物化到 per-session
     expect(localStorage.getItem(kSession('B'))).toBe('300');
   });
 
@@ -139,9 +129,6 @@ describe('useSessionScopedTreeWidth per-session persistence', () => {
   });
 
   it('sessionId=null returns hardcoded default and skips :last fallback', () => {
-    // 语义:sessionId=null 表示"非 session 状态"(MainLayout 在某些非聊天路由短暂出现),
-    // 此时不读 :last 偏好——避免继承上一个用户的随手值,稳定显示默认。setWidth 时
-    // wrapper 跳过 :last 镜像(没有 sessionId 无人主张这是 user intent)。
     localStorage.setItem(RSB_TREE_WIDTH_LAST_KEY, '300');
     const { result } = renderHook(() =>
       useSessionScopedTreeWidth({ sessionId: null, dynamicTreeMax: TREE_MAX_DYN }),
@@ -150,9 +137,7 @@ describe('useSessionScopedTreeWidth per-session persistence', () => {
     act(() => {
       result.current.setWidth(260);
     });
-    // 不写 `:null` 这种脏 key
     expect(localStorage.getItem(`${RSB_TREE_WIDTH_KEY_PREFIX}null`)).toBeNull();
-    // :last 维持 setup 时塞的 '300',wrapper 跳过镜像
     expect(localStorage.getItem(RSB_TREE_WIDTH_LAST_KEY)).toBe('300');
   });
 
@@ -170,5 +155,37 @@ describe('useSessionScopedTreeWidth per-session persistence', () => {
     cleanupSessionLayoutPrefs('A');
     expect(localStorage.getItem(kSession('A'))).toBeNull();
     expect(localStorage.getItem(RSB_TREE_WIDTH_LAST_KEY)).toBe('300');
+  });
+});
+
+describe('useSessionScopedTreeWidth drag over embedded webviews', () => {
+  afterEach(() => document.body.classList.remove('resizing-pane'));
+
+  const release = () => act(() => { document.dispatchEvent(new MouseEvent('pointerup')); });
+  type Hook = { unmount: () => void; rerender: (props: { max: number }) => void };
+
+  it.each<[string, (hook: Hook) => void]>([
+    ['pointer release', release],
+    ['unmount mid-drag', hook => hook.unmount()],
+    ['the tree max changes mid-drag and the pointer is released', (hook) => {
+      hook.rerender({ max: TREE_MAX_DYN - 50 });
+      release();
+    }],
+  ])('makes webviews pointer-transparent while dragging and restores them after %s', (_label, finish) => {
+    const { result, unmount, rerender } = renderHook(
+      ({ max }: { max: number }) => useSessionScopedTreeWidth({ sessionId: 's1', dynamicTreeMax: max }),
+      { initialProps: { max: TREE_MAX_DYN } },
+    );
+
+    act(() => {
+      result.current.handleDragStart({ button: 0, clientX: 600, preventDefault() {} } as unknown as ReactPointerEvent);
+    });
+    expect(document.body.classList.contains('resizing-pane')).toBe(true);
+
+    act(() => { document.dispatchEvent(new MouseEvent('pointermove', { clientX: 500 })); });
+    expect(result.current.width).toBe(TREE_DEFAULT_WIDTH + 100);
+
+    finish({ unmount, rerender });
+    expect(document.body.classList.contains('resizing-pane')).toBe(false);
   });
 });

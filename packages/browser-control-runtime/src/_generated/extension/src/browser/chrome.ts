@@ -17,6 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";
+import { assertManagedLaunchAllowed } from "../../../../shim/managed-launch-guard.js";
 import { loadJsonFile } from "../../../../shim/json-store.js";
 import { prepareOomScoreAdjustedSpawn } from "../../../../shim/process-runtime.js";
 import { normalizeOptionalString } from "../../../../shim/string-coerce-runtime.js";
@@ -1023,6 +1024,9 @@ export async function launchOpenClawChrome(
   }
   let exe = detectedExecutable;
 
+  // A host write/owner guard revoked during reconciliation or CDP/port
+  // probing must refuse before the managed profile is written.
+  assertManagedLaunchAllowed();
   fs.mkdirSync(userDataDir, { recursive: true });
   await ensureOutputDirectory(DEFAULT_DOWNLOAD_DIR);
 
@@ -1109,6 +1113,7 @@ export async function launchOpenClawChrome(
     // Cast to ChildProcessWithoutNullStreams so callers can use .stderr safely;
     // the tuple overload resolution varies across @types/node versions.
     while (true) {
+      assertManagedLaunchAllowed();
       const preparedSpawn = resolved.spawnWithoutShell
         ? { command: exe.path, args, env, wrapped: false }
         : prepareOomScoreAdjustedSpawn(exe.path, args, { env });
@@ -1188,6 +1193,7 @@ export async function launchOpenClawChrome(
     await runBootstrap();
   }
 
+  assertManagedLaunchAllowed();
   if (needsDecorate) {
     try {
       decorateOpenClawProfile(userDataDir, {

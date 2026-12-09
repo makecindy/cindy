@@ -4,8 +4,6 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { PI_CACHE_RECOVERY_SOURCE } from '../cache-recovery-source.js';
 
-// Unit: real generated provider wrapper, not a duplicate classifier. Protects
-// opaque-400 recovery, one input budget, final hook comparison and TTL storage.
 const model = { provider: 'fixture', id: 'wire', api: 'openai-completions', baseUrl: 'http://127.0.0.1/v1' };
 const routeKey = 'a'.repeat(64);
 const key = JSON.stringify(['connection', 'wire', routeKey]);
@@ -13,18 +11,17 @@ const body = { model: 'wire', messages: [{ role: 'user', content: 'OK' }], promp
 const failure = (text = '400: {"error":{"message":"opaque refusal","param":null,"type":"invalid_request_error"}}') => ({
   type: 'error', error: { role: 'assistant', content: [], stopReason: 'error', errorMessage: text, usage: { output: 0 } },
 });
-// #9785: the gateway identifies the rejected field in its message, leaving param empty.
 const emptyParamRejection = 'fixture API error (400): ' + JSON.stringify({
   message: 'Validation: Unsupported parameter(s): `prompt_cache_retention`',
   type: 'invalid_request_error', param: '', code: 'invalid_request_error',
 });
 const success = { type: 'done', message: { stopReason: 'stop', content: [{ type: 'text', text: 'OK' }], usage: { input: 3, output: 1, cacheRead: 2 } } };
 const modernRegistry = { getProvider() {}, getRegisteredNativeProvider() {} };
-function fixture(legacy = false) {
+function fixture(legacy = false, routeModel = model) {
   let now = 1000000000;
   const files = new Map<string, string>();
   const handlers = new Map<string, (...args: any[]) => any>();
-  const rules = [{ ...model, providerId: 'connection', routeKey }];
+  const rules = [{ ...routeModel, providerId: 'connection', routeKey }];
   files.set('/agent/pi-cache-compatibility.json', JSON.stringify(rules));
   let writeFails = false;
   const removalFailures = new Map<string, (name: string) => string | undefined>();
@@ -55,7 +52,6 @@ function fixture(legacy = false) {
     process: { pid: 123, uptime: () => 1, kill(pid: number) {
       if (deadPids.has(pid)) throw Object.assign(new Error('dead'), { code: 'ESRCH' });
     }, env: { PI_CODING_AGENT_DIR: '/agent', CINDY_PI_CACHE_COMPAT_FILE: '/compat.json' } },
-    // The in-memory filesystem uses POSIX keys on every host, including Windows.
     ...fs, path: path.posix, createHash, randomUUID, Buffer, setTimeout, clearTimeout, Date: { now: () => now }, homedir: () => '/home/fixture',
   });
   if (!legacy) api.ownRegistry(modernRegistry);
@@ -70,12 +66,13 @@ function fixture(legacy = false) {
   const interrupt = () => handlers.get('input')!({ source: 'rpc', streamingBehavior: 'steer' }, { isIdle: () => false });
   const sent: any[] = [];
   let invocation = 0;
-  const request = async (events: any[] = [failure(), success], options: any = {}, prepare?: (n: number) => void, selectedModel = model) => {
+  const request = async (events: any[] = [failure(), success], options: any = {}, prepare?: (n: number) => void, selectedModel: any = model, selectedPayload: any = body) => {
     const invoke = async function* (opts: any) {
       const n = invocation++;
       prepare?.(n);
       try {
-        const payload = await opts.onPayload(structuredClone(body), selectedModel);
+        const input = structuredClone(selectedPayload);
+        const payload = opts.onPayload ? await opts.onPayload(input, selectedModel) : input;
         sent.push(payload);
       } catch (error) {
         yield failure(String(error));
@@ -93,6 +90,165 @@ function fixture(legacy = false) {
 }
 
 describe('Pi native cache recovery', () => {
+  const responsesModel = { ...model, api: 'openai-responses' };
+  const responsesBody = { model: 'wire', input: 'OK', prompt_cache_options: { ttl: '30m' } };
+  const opaque = failure('fixture API error (400): {"error":{"code":"upstream_rejected","message":"The upstream rejected the request","type":"invalid_request_error"}}');
+  const explicit = failure('400: {"error":{"param":"prompt_cache_options","message":"Unsupported parameter: prompt_cache_options"}}');
+
+  it.each([['opaque', opaque], ['explicit', explicit]] as const)(
+    'recovers an options-only Responses request and learns the successful %s contrast for its route', async (evidence, rejected) => {
+      const h = fixture(false, responsesModel);
+      h.fresh();
+      const stripped = { model: 'wire', input: 'OK' };
+      expect(await h.request([rejected, success], {}, undefined, responsesModel, responsesBody)).toEqual([success]);
+      expect(h.record()).toMatchObject({ evidence });
+      h.fresh();
+      await h.request([success], {}, undefined, responsesModel, responsesBody);
+      await h.request([success], {}, undefined, { ...responsesModel, baseUrl: 'https://other.invalid' }, responsesBody);
+      expect(h.sent).toEqual([responsesBody, stripped, stripped, responsesBody]);
+    },
+  );
+
+  it.each([
+    { events: [failure('400: {"error":{"param":"temperature","message":"unsupported"}}')], attempts: 1 },
+    { events: [[{ type: 'start' }, opaque]], attempts: 1 },
+    { events: [opaque, opaque], attempts: 2 },
+  ])('preserves the failure and skips learning after $attempts Responses attempt(s): $events', async ({ events, attempts }) => {
+    const h = fixture(false, responsesModel);
+    h.fresh();
+    const output = await h.request(events, {}, undefined, responsesModel, responsesBody);
+    expect(output.at(-1)?.type).toBe('error');
+    expect(h.sent).toHaveLength(attempts);
+    expect(h.record()).toBeUndefined();
+    h.fresh();
+    await h.request([success], {}, undefined, responsesModel, responsesBody);
+    expect(h.sent.at(-1)).toEqual(responsesBody);
+  });
+
+  const strictModel = { ...model, compat: { supportsStrictMode: true } };
+  const strictBody: typeof body & { tools: Array<{ type: string; function: {
+    name: string; strict: boolean; parameters: { type: string; additionalProperties?: boolean };
+  } }> } = { ...body, tools: [
+    { type: 'function', function: { name: 'read', strict: true, parameters: { type: 'object' } } },
+    { type: 'function', function: { name: 'dynamic', strict: false,
+      parameters: { type: 'object', additionalProperties: true } } },
+  ] };
+  const strictFailure = failure('400: ' + JSON.stringify({ object: 'error',
+    message: 'Cannot use strict tool with non-strict tool in the same request',
+    type: 'BadRequest', param: null, code: 400 }));
+
+  it('recovers mixed strict tools once and retains all schemas, cache fields and subsequent tool rounds', async () => {
+    const h = fixture(); h.fresh();
+    expect(await h.request([strictFailure, success], {}, undefined, strictModel, strictBody)).toEqual([success]);
+    expect(h.sent).toHaveLength(2);
+    expect(h.sent[0]).toEqual(strictBody);
+    const normalized = { ...strictBody, tools: strictBody.tools.map(tool => {
+      const { strict: _strict, ...definition } = tool.function;
+      return { ...tool, function: definition };
+    }) };
+    expect(h.sent[1]).toEqual(normalized);
+    await h.request([success], {}, undefined, strictModel, strictBody);
+    h.fresh(); await h.request([success], {}, undefined, strictModel, strictBody);
+    expect(h.sent.slice(1)).toEqual([normalized, normalized, normalized]);
+    expect(h.record()).toBeUndefined();
+    h.fresh(); await h.request([success], { apiKey: 'different-fixture-key' }, undefined, strictModel, strictBody);
+    expect(h.sent.at(-1)).toEqual(strictBody);
+  });
+
+  it.each(['absent', 'disabled', 'uniform', 'other-error', 'other-status', 'output', 'content', 'started'])(
+    'does not infer strict incompatibility from %s', async variant => {
+      const h = fixture(); h.fresh();
+      const selected = variant === 'absent' ? model : variant === 'disabled'
+        ? { ...model, compat: { supportsStrictMode: false } } : strictModel;
+      const payload = { ...strictBody };
+      delete (payload as any).prompt_cache_key; delete (payload as any).prompt_cache_retention;
+      if (variant === 'uniform') payload.tools = strictBody.tools.map(tool => ({ ...tool,
+        function: { ...tool.function, strict: true } }));
+      const error = variant === 'other-error' ? failure('400: {"message":"tools rejected"}')
+        : variant === 'other-status' ? failure(strictFailure.error.errorMessage.replace('400:', '500:'))
+        : variant === 'output' ? { ...strictFailure, error: { ...strictFailure.error, usage: { output: 1 } } }
+        : variant === 'content' ? { ...strictFailure, error: { ...strictFailure.error, content: [{ type: 'text', text: 'partial' }] } }
+        : strictFailure;
+      await h.request([variant === 'started' ? [{ type: 'start' }, error] : error, success], {}, undefined, selected, payload);
+      expect(h.sent).toEqual([payload]);
+    });
+
+  it('keeps a failed strict contrast visible without learning or a third attempt', async () => {
+    const h = fixture(); h.fresh();
+    const output = await h.request([strictFailure, strictFailure, success], {}, undefined, strictModel, strictBody);
+    expect(output).toMatchObject([{ type: 'error', error: { errorMessage: strictFailure.error.errorMessage } }]);
+    expect(h.sent).toHaveLength(2);
+    h.fresh(); await h.request([success], {}, undefined, strictModel, strictBody);
+    expect(h.sent.at(-1)).toEqual(strictBody);
+  });
+
+  it('retains strict omission through a native retry and learns only its successful completion', async () => {
+    const h = fixture(); h.fresh();
+    const transient = failure('502: temporary gateway failure');
+    expect(await h.request([strictFailure, transient], {}, undefined, strictModel, strictBody))
+      .toMatchObject([{ type: 'error', error: { errorMessage: transient.error.errorMessage } }]);
+    expect(h.sent).toHaveLength(2);
+    await h.request([success], {}, undefined, strictModel, strictBody);
+    expect(h.sent[2]).toEqual(h.sent[1]);
+    h.fresh(); await h.request([success], {}, undefined, strictModel, strictBody);
+    expect(h.sent[3]).toEqual(h.sent[1]);
+    expect(h.record()).toBeUndefined();
+  });
+
+  it.each(['fresh', 'credentials', 'payload', 'started'])(
+    'does not reuse a pending strict projection after %s changes', async mode => {
+      const h = fixture(); h.fresh();
+      await h.request([strictFailure, failure('502: temporary gateway failure')], {}, undefined, strictModel, strictBody);
+      if (mode === 'fresh') h.fresh();
+      if (mode === 'started') await h.request([[{ type: 'start' }, failure('502: stream interrupted')]], {}, undefined, strictModel, strictBody);
+      const payload = mode === 'payload' ? { ...strictBody, messages: [] } : strictBody;
+      await h.request([success], mode === 'credentials' ? { apiKey: 'different-fixture-key' } : {}, undefined, strictModel, payload);
+      expect(h.sent.at(-1)).toEqual(payload);
+    });
+
+  it.each(['cancel', 'steer', 'payload', 'cache-field', 'credentials', 'model-select'])(
+    'does not replay strict rejection after %s changes', async mode => {
+      const h = fixture(); h.fresh();
+      const controller = new AbortController();
+      const options: any = { signal: controller.signal };
+      let hookCalls = 0;
+      options.onPayload = (payload: any) => {
+        if (hookCalls++ && mode === 'payload') return { ...payload, messages: [] };
+        if (hookCalls > 1 && mode === 'cache-field') return { ...payload, prompt_cache_key: 'changed' };
+        return payload;
+      };
+      const prepare = (n: number) => {
+        if (n !== 1) return;
+        if (mode === 'cancel') controller.abort();
+        if (mode === 'steer') h.interrupt();
+        if (mode === 'credentials') options.apiKey = 'different-fixture-key';
+        if (mode === 'model-select') h.handlers.get('model_select')!({});
+      };
+      const output = await h.request([strictFailure, success], options, prepare, strictModel, strictBody);
+      expect(h.sent).toEqual([strictBody]);
+      expect(output).toMatchObject([{ type: 'error' }]);
+    });
+
+  it('composes learned cache and strict contrasts without restoring rejected fields', async () => {
+    const h = fixture(); h.fresh();
+    await h.request();
+    h.fresh();
+    await h.request([strictFailure, strictFailure, strictFailure, success], {}, undefined, strictModel, strictBody);
+    expect(h.sent).toHaveLength(4);
+    expect(h.sent[2]).not.toHaveProperty('prompt_cache_key');
+    expect(h.sent[3]).not.toHaveProperty('prompt_cache_key');
+    expect(h.sent[3].tools.every((tool: any) => !('strict' in tool.function))).toBe(true);
+
+    const other = fixture(); other.fresh();
+    await other.request([strictFailure, success], {}, undefined, strictModel, strictBody);
+    other.fresh();
+    await other.request([failure(), failure(), failure(), success], {}, undefined, strictModel, strictBody);
+    expect(other.sent).toHaveLength(4);
+    expect(other.sent[2]).toHaveProperty('prompt_cache_key');
+    expect(other.sent[3]).not.toHaveProperty('prompt_cache_key');
+    expect(other.sent.slice(2).every(payload => payload.tools.every((tool: any) => !('strict' in tool.function)))).toBe(true);
+  });
+
   it.each(['EPERM', 'EBUSY', 'EACCES'])('releases a live-owner lock after transient %s without replaying generation', async code => {
     vi.useFakeTimers();
     try {
@@ -163,17 +319,15 @@ describe('Pi native cache recovery', () => {
     h.fresh();
     const record = { supportsLongCacheRetention: false, learnedAt: 1000000000,
       expiresAt: 1086400000, evidence: 'opaque' };
-    // Another session can learn after the last RPC input. Native continuation
-    // has no new RPC input event, but its real user message starts a new input.
     h.files.set('/compat.json', JSON.stringify({ routes: { [key]: record } }));
     h.startUser();
     const ctx = { model: selected, modelRegistry: { getProvider: vi.fn() } };
     const hook = h.handlers.get('before_provider_request')!;
-    const payload = { ...body, service_tier: 'priority' };
-    expect((await hook?.({ payload }, ctx)) ?? payload).toEqual({ model: 'wire', messages: body.messages, service_tier: 'priority' });
+    const payload = { ...body, service_tier: 'priority', prompt_cache_options: { ttl: '30m' } };
+    expect((await hook?.({ payload }, ctx)) ?? payload).toEqual({ model: 'wire', messages: body.messages, service_tier: 'priority',
+      ...(api === 'openai-responses' ? {} : { prompt_cache_options: payload.prompt_cache_options }) });
     expect(ctx.modelRegistry.getProvider).not.toHaveBeenCalled();
     expect(payload).toHaveProperty('prompt_cache_key', 'cache');
-    // A newly loaded bridge reads the same durable record, not process memory.
     const restarted = fixture(true);
     restarted.files.set('/agent/pi-cache-compatibility.json', JSON.stringify(rules));
     restarted.files.set('/compat.json', h.files.get('/compat.json')!);
@@ -184,7 +338,6 @@ describe('Pi native cache recovery', () => {
     restarted.api.ownRegistry(modernRegistry);
     expect(await recovered({ payload }, { ...ctx, modelRegistry: modernRegistry })).toBeUndefined();
     restarted.clock(1086400001);
-    // Expiry cannot change a tool continuation in the already-started input.
     restarted.handlers.get('tool_execution_start')!();
     expect(await recovered({ payload }, ctx)).not.toHaveProperty('prompt_cache_key');
     restarted.startUser();
@@ -225,15 +378,13 @@ describe('Pi native cache recovery', () => {
     const h = fixture(); h.fresh();
     expect(await h.request([failure(), failure()])).toEqual([expect.objectContaining({ error: expect.objectContaining({ cindyCacheRecoveryHandled: true }) })]);
     expect(h.sent).toHaveLength(2); expect(h.record()).toBeUndefined();
-    await h.request([failure()]); // Native retry in the same input cannot refresh the budget.
+    await h.request([failure()]);
     expect(h.sent).toHaveLength(3);
     expect(h.sent[2]).not.toHaveProperty('prompt_cache_key');
     h.fresh(); await h.request([success]);
     expect(h.sent[3]).toHaveProperty('prompt_cache_key');
   });
 
-  // PR #7561 P1: input queuing is not execution; Pi emits user message_start
-  // (without agent_start) when followUp actually begins. Unit production wrapper.
   it('arms one budget only when a queued user input actually starts', async () => {
     const h = fixture(); h.fresh();
     await h.request([failure()], {}, () => {
@@ -264,7 +415,6 @@ describe('Pi native cache recovery', () => {
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]).toHaveProperty('prompt_cache_key');
     expect(h.record()).toBeUndefined();
-    // A later independently consumed followUp still owns its budget.
     h.startUser(false, true);
     await h.request([failure(), failure(), success]);
     expect(h.sent).toHaveLength(3);
@@ -309,7 +459,6 @@ describe('Pi native cache recovery', () => {
       const key = createHash('sha256').update(JSON.stringify(message)).digest('hex');
       const query = vi.fn(async () => JSON.stringify({ key, followUp: !direct }));
       h.handlers.get('message_start')!({ message }, { mode, modelRegistry: modernRegistry, ui: { input: query } });
-      // Pi's message_end replacement mutates the same message object in place.
       Object.assign(message, { content: [{ type: 'text', text: 'extension replacement' }], timestamp: 456 });
       await h.request([failure(), success]);
       if (direct) expect(query).not.toHaveBeenCalled();
@@ -354,8 +503,6 @@ describe('Pi native cache recovery', () => {
     expect(h.record()).toBeUndefined();
   });
 
-  // PR #7561 P1: freeze learned state across tool calls, including the case
-  // where the TTL passes after input start but before the first provider call.
   it('freezes learned cache removal until the next real user input', async () => {
     const h = fixture();
     h.files.set('/compat.json', JSON.stringify({ routes: { [key]: { supportsLongCacheRetention: false,

@@ -1,10 +1,19 @@
 ## 插件界面扩展：具名页面、原生入口和宿主操作
 
 按 §0a 核验执行宿主源码包含 `mcpApps.host` 和 `open-resource`。
-本章新增入口用于 Desktop 本机。旧工具卡片的手机/远程查看和旧 panel/mainView/taskView 保持原契约。
+原生贡献入口用于 Desktop 本机。插件页面任务可在原提供电脑、同账号的另一台电脑和手机打开，并遵循既有共享任务授权。旧工具卡片和 panel/mainView/taskView 沿用原契约。
 
 复杂页面继续使用官方 MCP Apps `App`、资源、主题、CSP 和销毁协议。
 业务仍由原 `main.js` 执行，不另起 MCP 服务，不为打开页面伪造工具调用。
+
+### 打开任务和设置链接
+
+用原有 `app.openLink({ url })` 打开 `cindy://session/<任务 ID>` 或 `get_settings_link`
+返回的 `cindy://settings-link/…`。任务链接可保留 `device` 和 `message` 参数。
+Desktop 本机、同账号另一台电脑和手机都在当前查看端导航，远程 Desktop 和手机省略任务设备时
+使用页面的执行电脑。其余 `cindy://` 链接及共享任务访客请求会失败。调用仍沿用原有
+网页链接的触发规则，无额外点按要求。执行端或查看端版本不支持时，捕获这一次
+`openLink` 的失败并保留页面原位。HTTP(S) 继续按原有规则打开。
 
 ### 标题、全屏与可用尺寸
 
@@ -43,6 +52,8 @@
 页面只需引用 `mcpApps.ui.resources`，允许 `tools:{}`。`scope` 缺省为 `global`，不借台前任务；
 `task` 页面只能从真实本机任务打开。已安装并启用插件声明的页面和命令可从插件详情、任务标题栏菜单进入。
 同实例、视图和任务再次打开会聚焦已有页签；更新输入不重建页面。
+
+页面也可成为 [插件任务的主页面](plugin-agent-tasks.md#4112a-新建插件页面任务)。
 
 原生按钮可额外声明 `presentation:"popover"`，在入口旁打开同一 MCP App 资源；缺省仍打开侧栏页签。
 仅适用于 `composer.header/composer.toolbar/session.header/statusbar/workdir.menu/message.actions/turn.footer` 的页面按钮；
@@ -237,6 +248,8 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 插件可用全局 MCP App 和侧栏入口呈现自己的任务视图及分组，不向宿主列表逐行挂载组件。
 
 `sidebar.section` 必须引用具名 view，默认收起；用户展开且侧栏可见时才加载页面，收起、隐藏或撤权后释放。
+分区按钮默认显示「标题 · 插件名」。在该入口声明 `"showPluginName": false` 可只显示标题；
+通过 `cindy.ui.updateContribution` 更新的标题也遵循此声明。悬停提示仍显示插件名及适用的安装来源提示。
 任务 view 只绑定实际本机任务，全局 view 不借用当前任务。分区沿原页面的主题、CSP 和小状态显隐，
 不接管内置任务列表与布局树，也不支持 `presentation:"popover"`。
 
@@ -272,7 +285,7 @@ insertText 不超过 32768 字符，description 可选且不超过 2000 字符�
 仅用户本次选取、拖入或粘贴的附件进入此入口，不扫描已有草稿和消息。没有贡献时不订阅或请求。
 多个匹配提供者按声明目录顺序尝试，首个 `handled:true` 结束，`handled:false` 交给下一个。
 
-工具必须 app-visible。插件整体安装/更新批准有效且已启用时，Host 将主人本次主动添加、匹配声明的附件
+工具必须 app-visible。插件整体安装/更新批准有效且已启用时，Host 将用户本次主动添加、匹配声明的附件
 直接交给同一插件实例，不再询问文件权限、不写永久 grant，也不套用 Agent 的权限档位。
 本次输入来自浏览器 File 或粘贴 Blob 已有的字节，Host 校验真实大小；原生附件入口不接受绝对路径或缓存 URL 请求主机读盘。
 Host 填入 `attachment:{name,size,mimeType}` 元数据；媒体复用原媒体寄存并放入 `attachments` 哈希参数；
@@ -315,7 +328,7 @@ MCP App 页面可调用 `cindy.ui.settings({operation:"get"|"update"|"reset",pat
 值仍为原插件 `/kv` 的同名键，不做第二份配置；未登记私有键不进入统一设置，也不会被恢复默认删除。
 `/kv` 整体写入仍保留原语义，已登记字段须满足相同约束；插件读取缺失键时也应应用声明 default。
 
-### 标准 SDK 与宿主能力
+## 插件界面扩展：SDK 与宿主能力
 
 页面在 `connect()` 前注册 `onhostcontextchanged`，通过 `app.getHostContext()` 读取 `cindy`：
 
@@ -433,3 +446,106 @@ await publish();
 并让用户提供图标或明确同意生成图标，不能生成占位色块。
 用包含本章实现的宿主执行 `ghost_forge_pack`；安装另需用户指示。验收应覆盖安装/更新整版确认、无分项记录的已装插件能力可用、旧插件无感兼容、
 无候选历史消息不通信，以及关闭/撤权后停止投递。
+
+## 本机页面加载随包静态文件
+
+在 `mcpApps.ui.resources[]` 声明 `"file":"ui/pages/board.html","assetRoot":"ui"`，页面即可用相对 URL 加载该子目录内的 JS 模块、CSS、字体、图片、JSON 和 WebAssembly 文件（`.wasm`，`application/wasm`）。目录必须是包含入口的包内子目录。入口和声明目录沿用清单路径规则。目录内的资源名也支持中文、带重音的字母和词间空格。请在 URL 中使用打包时的文件名拼写，以便在区分 Unicode 写法的文件系统上读取同一文件。`assetRoot` 目录只放页面运行所需的前端文件，不要放配置、密钥或不打算公开的素材，因为将来整个目录都可能被发送到插件使用者本人登录的其他设备上，用于显示页面。隐藏文件、链接、ghost.json 和 main.js 不供应。目录内每个文件限 4 MiB。每次打开页面累计供应上限为 32 MiB（含入口 HTML，重复请求静态文件也计入）。超限返回 HTTP 413。
+
+使用包内文件的单页应用请用 hash 路由（如 `#/settings`），更改入口 URL 的路径或查询参数后，读取包内文件会失败。
+
+依赖包内文件时，把 `minCindyVersion` 设为实际首个支持此能力的发行版本。手动安装仍可能发生在旧客户端上。多文件页面必须把能力检测脚本和升级提示直接写在入口 HTML 内。升级提示默认隐藏，在入口内处理 SDK 缺失与能力检查，再加载外部模块。例如：
+
+```html
+<main>正在打开看板…</main>
+<p id="upgrade" hidden>请升级 Cindy 后重新打开看板。</p>
+<script type="module">
+  const main = document.querySelector('main');
+  const showUpgrade = () => {
+    main.hidden = true;
+    document.querySelector('#upgrade').hidden = false;
+  };
+  const sdk = await import('@modelcontextprotocol/ext-apps').catch(() => null);
+  if (!sdk) showUpgrade();
+  else {
+    try {
+      const app = new sdk.App({ name: '看板', version: '1.0.0' }, {});
+      await app.connect();
+      if (app.getHostCapabilities()?.experimental?.['cindy/package-assets']) {
+        const { render } = await import('./board.js');
+        render(main);
+      } else showUpgrade();
+    } catch {
+      main.textContent = '看板加载失败，请重新打开。';
+    }
+  }
+</script>
+```
+
+工具卡片需要处理初始结果时，在 `app.connect()` 前注册回调。声明了 `assetRoot` 的页面仅在运行插件的电脑上打开。远程打开时，新宿主会在读取入口 HTML 前提示用户前往该电脑，卡片仍可展示已有的文字摘要。要在手机、远程电脑或旧宿主上提供完整功能，请提供不声明该字段的单文件页面。设置或调整目录沿用页面原有批准，联网域与页面工具仍单独核对。
+
+## 交互视图中的后台计算与音频处理
+
+执行电脑本机的插件页面可以在对应的 `mcpApps.ui.resources[]` 声明 `"browserFeatures": ["worker", "wasm"]`。按需选择其中一项或两项。只有该页面会开启所选能力，原有联网域和工具授权继续生效。必须依赖这些能力的插件，应按首个包含该功能的实际发行版本填写 `minCindyVersion`。
+
+在 `await app.connect()` 后分别检查所需能力。即使页面能访问 `Worker` 或 `WebAssembly` 对象，宿主策略也可能禁止执行。旧客户端、手机和远程查看端缺少所需能力时，可以显示基础结果；如果这项功能离不开它们，就显示操作提示。例如，下面的计算需要同时使用后台线程和 WASM，`runCalculation()` 是页面自己的计算函数：
+
+```js
+const features = app.getHostCapabilities()?.experimental?.['cindy/browser-features'];
+if (features?.worker === true && features?.wasm === true) {
+  await runCalculation();
+} else {
+  document.querySelector('main').textContent = '请在运行此插件的电脑上升级 Cindy 后再使用此功能。';
+}
+```
+
+如果只需要其中一项，只检查对应字段。多文件页面把这段判断放在上一节的入口检测之后。
+
+**后台线程。** 把 Worker 及其依赖打成单个 JavaScript 文件，放入页面声明的 `assetRoot`。例如，用 esbuild 打包含相对导入的入口：
+
+```sh
+esbuild src/worker.js --bundle --format=iife --outfile=ui/worker.js
+```
+
+在同目录的页面中读取脚本并启动 Worker：
+
+```js
+async function compute() {
+  const response = await fetch('./worker.js');
+  if (!response.ok) throw new Error(`Worker 脚本加载失败（${response.status}）`);
+  const input = await fetch('./input.json');
+  if (!input.ok) throw new Error(`输入加载失败（${input.status}）`);
+  const data = await input.json();
+  const url = URL.createObjectURL(await response.blob());
+  let worker;
+  try {
+    worker = new Worker(url);
+    return await new Promise((resolve, reject) => {
+      worker.onmessage = event => resolve(event.data);
+      worker.onerror = reject;
+      worker.postMessage(data);
+    });
+  } finally {
+    worker?.terminate();
+    URL.revokeObjectURL(url);
+  }
+}
+```
+
+宿主只允许用 blob URL 启动 Worker。`new Worker('./x.js')` 和 `new Worker(new URL('./x.js', import.meta.url))` 都不支持。blob Worker 没有包目录作为基准，脚本中的相对 `import` 和 `importScripts('./x.js')` 无法加载包内依赖；Worker 也不能直接 `fetch` 包内文件。它对外发出的请求仍受页面 `connectDomains` 限制。需要画布时在 Worker 内检测 `typeof OffscreenCanvas === 'function'`。
+
+**WebAssembly。** 推荐将 `calc.wasm` 放在页面声明的 `assetRoot` 内。页面确认宿主提供 `wasm` 能力后，按相对路径读取；宿主以 `application/wasm` 供应文件，可以直接流式编译。下面的函数也适用于已获联网授权、但返回其他 Content-Type 的服务：
+
+```js
+async function loadWasm(url = './calc.wasm') {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`WASM 加载失败（${response.status}）`);
+  if (response.headers.get('Content-Type')?.trim().toLowerCase() === 'application/wasm') {
+    return WebAssembly.instantiateStreaming(response);
+  }
+  return WebAssembly.instantiate(await response.arrayBuffer());
+}
+```
+
+如需在单个脚本里交付模块，也可以用 esbuild 将字节内联：在源码中从 `./calc.wasm` 默认导入 `bytes`，打包时使用 `--bundle --format=esm --loader:.wasm=binary`，执行 `await WebAssembly.instantiate(bytes)`。这两种写法都需要 WASM 能力，JavaScript 的 `eval` 和 `new Function` 仍被禁止。
+
+AudioWorklet 沿用浏览器已有能力。将处理器模块放在页面声明的 `assetRoot` 内，或从已声明的 `resourceDomains` 加载。blob 地址不受支持。使用时检查 `globalThis.isSecureContext && typeof AudioWorkletNode === 'function' && !!context.audioWorklet`，其中 `context` 是页面创建的 AudioContext 或 OfflineAudioContext。用 `await context.audioWorklet.addModule(url)` 确认模块加载成功后再创建处理节点。

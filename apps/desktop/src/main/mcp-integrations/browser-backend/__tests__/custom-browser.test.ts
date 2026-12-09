@@ -4,7 +4,7 @@ import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { BrowserControlRequest, BrowserRuntimeConfig } from '@cindy/browser-control-runtime';
+import type { BrowserControlCallOptions, BrowserControlRequest, BrowserRuntimeConfig } from '@cindy/browser-control-runtime';
 import { createBrowserBackendSettingsStore } from '../../../browser-backend-settings-store.js';
 import { createUserRecipeLoader } from '../../../browser-recipes/loader.js';
 import { createUserRecipeWriter } from '../../../browser-recipes/writer.js';
@@ -16,22 +16,24 @@ import { createBrowserRuntime } from '../../browser.js';
 import * as customBrowser from '../custom-browser.js';
 import { createCustomBrowserStore } from '../custom-browser.js';
 
-// #8899, unit: production settings handlers, disk selection and backend routing;
-// replace only the CDP/process boundary. Older tests cover detected Chrome and
-// copied logins separately, not a native picker result changing the active profile.
 const dispatch = vi.hoisted(() => ({
   config: undefined as BrowserRuntimeConfig | undefined, running: false, focus: vi.fn(),
   beforeStop: undefined as (() => Promise<void>) | undefined,
+  beforeStart: undefined as (() => void) | undefined,
 }));
 vi.mock('@cindy/browser-control-runtime', async (original) => ({
   ...await original<typeof import('@cindy/browser-control-runtime')>(),
   setBrowserControlRuntimeConfig: (config: BrowserRuntimeConfig) => { dispatch.config = config; },
   createBrowserControlRuntime: (options: { config: BrowserRuntimeConfig }) => {
     dispatch.config = options.config;
-    return { call: async ({ action, profile, targetId }: BrowserControlRequest) => {
+    return { call: async ({ action, profile, targetId }: BrowserControlRequest, options?: BrowserControlCallOptions) => {
       const browser = dispatch.config?.browser;
       if (profile && !browser?.profiles?.[profile]) return { ok: false, action, status: 404 };
-      if (action === 'start') dispatch.running = true;
+      if (action === 'start') {
+        dispatch.beforeStart?.();
+        options?.assertBeforeStart?.();
+        dispatch.running = true;
+      }
       if (action === 'stop') {
         await dispatch.beforeStop?.();
         dispatch.running = false;
@@ -70,6 +72,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   dispatch.beforeStop = undefined;
+  dispatch.beforeStart = undefined;
   setHostClientMode(false);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -116,9 +119,6 @@ function fixture(useRealProfile = false) {
 }
 
 describe('locally selected managed browser', () => {
-  // #13668 review, unit: the real Desktop IPC registration + Host proxy claim,
-  // a trusted renderer, and a temp selection file. Existing tests did not cross
-  // client mode while a native picker or the runtime shutdown was awaiting.
   it('leaves Host settings authoritative and preserves the local choice across client-mode rejection', async () => {
     vi.spyOn(app, 'getPath').mockReturnValue(root);
     vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
@@ -136,7 +136,6 @@ describe('locally selected managed browser', () => {
     const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
     const handle = vi.spyOn(ipcMain, 'handle').mockImplementation((channel, fn) => { handlers.set(channel, fn); });
     vi.spyOn(ipcMain, 'removeHandler').mockImplementation(channel => { handlers.delete(channel); });
-    // The singleton captures Electron's userData path during module load.
     const { registerBrowserBackendIpc } = await import('../../browser.desktop.js');
     registerBrowserBackendIpc();
     const invoke = (action: string, ...args: unknown[]) =>
@@ -155,12 +154,10 @@ describe('locally selected managed browser', () => {
     const inFlightReset = invoke('reset-custom-browser');
     await enteredStop.promise;
     setHostClientMode(true);
-    // Same proxy installation/claim as bootstrap, retaining the Desktop-only IPC.
     const hostState = { active: 'external', systemDefault: 'external', isOverride: false, useRealProfile: true };
     const request = vi.fn(async () => hostState);
     registerHostDelegatedIpc({ client: { request }, ipcMain, assertTrusted: assertTrustedAppRendererEvent });
     claimProxiedChannels(ipcMain, () => {});
-    // Restore the registry's handle wrapper when this isolated test completes.
     try {
       picker.resolve();
       stopped.resolve();
@@ -193,6 +190,16 @@ describe('locally selected managed browser', () => {
     expect(createCustomBrowserStore(root).read()).toEqual(store.read());
     expect(await runtime.getBrowserAvailability()).toEqual({ detected: true, browserKind: 'custom', executablePath: first });
     await expect(handlers.setUseRealProfile(undefined, { enabled: true })).rejects.toThrow(/PERMISSION_DENIED/);
+    let canStart = true;
+    const refused = new Error('profile hold applied');
+    dispatch.beforeStart = () => { canStart = false; };
+    await expect(runtime.openBrowserForLogin({
+      assertBeforeStart() {
+        if (!canStart) throw refused;
+      },
+    })).rejects.toBe(refused);
+    expect(dispatch.running).toBe(false);
+    dispatch.beforeStart = undefined;
     await runtime.openBrowserForLogin();
     expect(dispatch.focus).toHaveBeenCalledWith(profileA, 'visible-tab');
     expect(await control.call({ action: 'status' })).toMatchObject({ data: { profile: profileA, running: true, backend: 'external' } });

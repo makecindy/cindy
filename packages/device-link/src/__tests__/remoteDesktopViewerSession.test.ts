@@ -1,10 +1,26 @@
 import { it, expect, vi } from "vitest";
 import {
   RemoteDesktopViewerSession,
+  handoffWindowCapabilities,
+  liveScreenCapabilities,
   remoteDesktopFailureKey,
   type DesktopViewerRequest,
 } from "../remoteDesktopViewerSession";
-import type { RemoteDesktopRequest } from "../remoteDesktop";
+import type { RemoteDesktopCapabilities, RemoteDesktopRequest } from "../remoteDesktop";
+
+it.each([handoffWindowCapabilities, liveScreenCapabilities])(
+  "keeps regional ICE in the restricted media capability projection %p",
+  project => {
+    const source: RemoteDesktopCapabilities = {
+      version: 1, enabled: true, platform: "darwin", canControl: true, displays: [],
+      iceRegion: true, trickleIce: true, clipboardContent: true, systemAudio: true,
+    };
+    expect(project(source)).toMatchObject({ iceRegion: true, trickleIce: true });
+    expect(project(source)).not.toHaveProperty("clipboardContent");
+    expect(project(source)).not.toHaveProperty("systemAudio");
+    expect(project({ ...source, trickleIce: false })).not.toHaveProperty("iceRegion");
+  },
+);
 
 const caps = {
   version: 1,
@@ -89,7 +105,6 @@ it.each([false, true])(
     const connection = f.session.connect({ isCurrent: () => true });
     await started.promise;
     const stopping = f.session.stop(lockScreen);
-    // A second ordinary cleanup cannot undo the earlier lock requirement.
     const secondStop = f.session.stop();
     finish({ lease: "late" });
     await expect(connection).rejects.toThrow("DESKTOP_VIDEO_STOPPED");
@@ -326,12 +341,10 @@ it("a 代输入 window view names only the request, hides controls past the wind
   expect(lease.window).toEqual({ app: "Game", title: "Sign in" });
   await f.session.stop();
 
-  // An older host cannot show a single window.
   f.request.mockResolvedValueOnce(caps);
   await expect(
     f.session.connect({ isCurrent: () => true, handoff: "req1" }),
   ).rejects.toThrow("CHANNEL_NOT_ALLOWED");
-  // A host that answers with the whole display is released at once.
   f.request
     .mockResolvedValueOnce(full)
     .mockResolvedValueOnce({ lease: "whole", display: { id: "screen" } });
@@ -378,7 +391,6 @@ it("a live screen names a listed screen, keeps only what applies to it and refus
     screen,
     control: true,
   });
-  // Plugin input needs no desktop permission, so control is offered even where the desktop has none.
   expect(f.request.mock.calls[1][0]).toEqual({
     op: "start",
     displayId: "live-screen",
@@ -403,13 +415,11 @@ it("a live screen names a listed screen, keeps only what applies to it and refus
   expect(lease.screen?.id).toBe("UDID-1");
   await f.session.stop();
 
-  // An older desktop would drop `screen` and open itself: never ask it.
   f.request.mockResolvedValueOnce(caps);
   await expect(
     f.session.connect({ isCurrent: () => true, screen }),
   ).rejects.toThrow("CHANNEL_NOT_ALLOWED");
   expect(f.request.mock.calls.at(-1)?.[0]).toEqual({ op: "capabilities" });
-  // A desktop that answers with anything but that screen is released at once.
   f.request
     .mockResolvedValueOnce(full)
     .mockResolvedValueOnce({ lease: "whole", display: { id: "screen" } });
@@ -430,7 +440,6 @@ it("says a device screen is off instead of retrying until it times out", () => {
   expect(remoteDesktopFailureKey("DESKTOP_SCREEN_NOT_FOUND")).toBe(
     "screenNotRunning",
   );
-  // A screen that is only slow or briefly unavailable is still retried.
   expect(remoteDesktopFailureKey("DESKTOP_SCREEN_TIMEOUT")).toBeNull();
   expect(remoteDesktopFailureKey("DESKTOP_SCREEN_UNAVAILABLE")).toBeNull();
 });

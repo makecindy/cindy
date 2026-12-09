@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -58,6 +59,58 @@ describe("WeCom markdown chunking", () => {
   it("escapes plain text before sending it through markdown", () => {
     expect(escapeWecomMarkdown("**not bold** [link](x)")).toBe(
       "\\*\\*not bold\\*\\* \\[link\\]\\(x\\)",
+    );
+  });
+});
+
+describe("properties from fix history (wecom codec)", () => {
+  it("group lanes round-trip and only canonical encodings decode", () => {
+    fc.assert(
+      fc.property(fc.string({ minLength: 1, unit: "grapheme" }), (chatId) => {
+        expect(decodeWecomLane(encodeWecomGroupLane(chatId))).toEqual({ kind: "group", targetId: chatId });
+      }),
+      { seed: 0xedd, numRuns: 300 },
+    );
+    fc.assert(
+      fc.property(fc.string({ unit: fc.constantFrom(..."ABQRSwxyz019_-+/=") , maxLength: 12 }), (tail) => {
+        const lane = `group/${tail}`;
+        let decoded: ReturnType<typeof decodeWecomLane> | null = null;
+        try {
+          decoded = decodeWecomLane(lane);
+        } catch (err) {
+          expect((err as Error).message).toBe("WECOM_GROUP_LANE_INVALID");
+        }
+        if (decoded) expect(encodeWecomGroupLane(decoded.targetId)).toBe(lane);
+      }),
+      { seed: 0xeddb, numRuns: 500 },
+    );
+  });
+
+  it("chunks stay under the byte limit, keep the content and balance fences; blank sends nothing", () => {
+    const line = fc
+      .array(fc.constantFrom("中文", "word", "🙂", "x", "const a = 1;"), { maxLength: 8 })
+      .map((ws) => ws.join(" "));
+    const block = fc.oneof(
+      line,
+      fc.array(line, { minLength: 1, maxLength: 40 }).map((ls) => ["```ts", ...ls, "```"].join("\n")),
+    );
+    const doc = fc
+      .tuple(fc.array(block, { minLength: 1, maxLength: 6 }), fc.integer({ min: 1, max: 120 }))
+      .map(([blocks, repeat]) => Array.from({ length: repeat }, () => blocks.join("\n")).join("\n"));
+    const fenceLine = /^```[^`\n]*$/;
+    const visible = (s: string) => s.split("\n").filter((l) => !fenceLine.test(l)).join("").replace(/\s+/g, "");
+    for (const blank of ["", " ", "\r\n", " \n\t "]) expect(chunkWecomMarkdown(blank)).toEqual([]);
+    fc.assert(
+      fc.property(doc, (text) => {
+        const chunks = chunkWecomMarkdown(text);
+        expect(chunks.length > 0).toBe(text.trim() !== "");
+        for (const chunk of chunks) expect(Buffer.byteLength(chunk, "utf8")).toBeLessThanOrEqual(18 * 1024);
+        expect(visible(chunks.join("\n"))).toBe(visible(text));
+        if (chunks.length > 1) {
+          for (const chunk of chunks) expect(chunk.split("\n").filter((l) => fenceLine.test(l)).length % 2).toBe(0);
+        }
+      }),
+      { seed: 0x5549, numRuns: 60 },
     );
   });
 });

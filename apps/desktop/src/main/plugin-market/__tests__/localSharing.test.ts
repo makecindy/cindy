@@ -1,9 +1,3 @@
-// Test value: the local-share production coordinator must keep one immutable
-// package across upload/material retries and require the original signed-in owner.
-// Public sharing tests have no upload or owner-bound package session. Minimal
-// inputs are one local package, an ambiguous material failure and an owner switch.
-// Unit tier: coordinator cases fake native/filesystem/network boundaries; the
-// historical package regression below uses real temporary files and installation.
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
@@ -48,8 +42,6 @@ const manifest = { schemaVersion: 3, id: 'local-example', name: 'Local Example',
 const ghost = { manifest, dir: path.join(os.tmpdir(), 'virtual-local-plugin'), namespace: null, namespaceState: 'confirmed', approval: { state: 'approved' as const, revision: '00000000-0000-4000-8000-000000000001' }, builtin: false, publishingSource: { kind: 'local' } };
 const binding = { version: manifest.version, approvalToken: ghostInstallApprovalToken(ghost.approval) };
 const prepareLocalPluginShare = async (caller: number, instanceId: string, id: string, options: ShareOptions): Promise<ShareContent> => {
-  // Follow the real dialog's check-before-confirm flow. Confirmation must not
-  // create a missing operation or choose a new content hash.
   const checked = await prepareShare(caller, instanceId, id, options, binding, false);
   if (!('confirmationRequired' in checked)) return checked;
   const result = await prepareShare(caller, instanceId, id, options, binding, true);
@@ -99,8 +91,6 @@ beforeEach(() => {
   });
 });
 
-// Recipient reads/install must bind the clicked fixed snapshot. Public install
-// tests select market releases and cannot cover this independent manual source.
 describe('local share recipient', () => {
   const snapshotId = 'z'.repeat(32);
   const ticket = () => ({ ...details(snapshotId), url: 'https://object.example.test/fixed.cindy', expiresAt: new Date(Date.now() + 60_000).toISOString() });
@@ -221,8 +211,6 @@ describe('local plugin sharing coordinator', () => {
     expect(io.api.mock.calls.filter(([url]) => url === '/api/shares')[0]![1].body).toMatchObject({ kind: 'local-plugin', includeAttribution: false, authRealm: 'global' });
   });
 
-  // The server may return ready on prepare after dedup; previous fixtures only
-  // covered uploading. A new operation must still create its own share material.
   it('creates an independent share without another PUT when prepare reuses the same package', async () => {
     const first = await prepareLocalPluginShare(1, 'local-example', operation, { includeAttribution: false });
     const snapshotId = 'b'.repeat(32);
@@ -240,15 +228,12 @@ describe('local plugin sharing coordinator', () => {
     const snapshotId = 'b'.repeat(32);
     io.api.mockResolvedValueOnce({ status: 'upload_required', contentSha256: digest })
       .mockResolvedValueOnce({ snapshotId, status: 'ready', snapshot: { ...details(snapshotId), contentSha256: '0'.repeat(64) }, expiresAt: new Date(Date.now() + 3600000).toISOString() });
-    // The public coordinator sanitizes upload/binding failures as SHARE_READ_FAILED.
     await expect(prepareLocalPluginShare(1, 'local-example', operation, { includeAttribution: false }))
       .rejects.toMatchObject({ code: 'SHARE_READ_FAILED' });
     expect(io.put).not.toHaveBeenCalled();
     expect(io.api.mock.calls.filter(([url]) => url === '/api/shares')).toHaveLength(0);
   });
 
-  // The server can retain a different ZIP encoding of identical verified content.
-  // Its selected ZIP must then stay fixed across material and attribution retries.
   it('accepts the retained ZIP for checked content and rejects later ZIP drift', async () => {
     const respond = io.api.getMockImplementation()!;
     let retainedSha = '1'.repeat(64);
@@ -295,9 +280,6 @@ describe('local plugin sharing coordinator', () => {
     expect(io.api).not.toHaveBeenCalled();
   });
 
-  // Content lookup must settle before archive work; earlier tests only mocked a
-  // ready ZIP upload. These unit inputs distinguish fast reuse, a changed package
-  // during consent, lookup failure and owner change while reading the content.
   it('uses a verified content hit without compressing, inspecting or writing an archive', async () => {
     const snapshotId = 'c'.repeat(32);
     const snapshot = { ...details(snapshotId), sha256: '1'.repeat(64) };
@@ -318,8 +300,6 @@ describe('local plugin sharing coordinator', () => {
     io.snapshot.mockResolvedValue({ status: 'prepared', bytes: changedBytes, ghost, shareContentSha256: '0'.repeat(64) });
     await expect(prepareShare(1, 'local-example', operation, { includeAttribution: false }, binding, true))
       .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
-    // A later attribution request still carries the old confirmation. It must
-    // not turn the invalidated operation into a new upload of changed content.
     io.content.mockResolvedValue({ status: 'prepared', ghost, contentSha256: '0'.repeat(64) });
     io.inspect.mockResolvedValue({ packageSha256: createHash('sha256').update(changedBytes).digest('hex'), canonicalManifest: manifest });
     await expect(prepareShare(1, 'local-example', operation, { includeAttribution: true }, binding, true))
@@ -329,10 +309,6 @@ describe('local plugin sharing coordinator', () => {
     expect(io.api.mock.calls.some(([url]) => url === '/api/local-plugin-shares/uploads')).toBe(false);
   });
 
-  // Regression: version/approval changes during consent used to surface as a
-  // retryable material failure (or OWNER_CHANGED for a refreshed binding).
-  // Existing content-change coverage only changed the archive hash. These unit
-  // inputs exercise the production coordinator before any replacement upload.
   it.each([
     { field: 'version', refreshed: false },
     { field: 'version', refreshed: true },
@@ -381,9 +357,6 @@ describe('local plugin sharing coordinator', () => {
       .resolves.toEqual({ confirmationRequired: true });
   });
 
-  // The real coordinator must reject stale consent before any new content read
-  // or upload. Existing changed-content tests retained the operation in memory;
-  // a missing record or the production 30-minute expiry loses that binding.
   it.each(['missing', 'expired'])('requires reopening after a %s confirmation record', async state => {
     vi.useFakeTimers();
     try {
@@ -415,10 +388,6 @@ describe('local plugin sharing coordinator', () => {
   });
 });
 
-// #7924 tester R7-02: real share preparation + snapshot + GhostManager validation.
-// Earlier coordinator fixtures faked inspect success, missing historical HTML was
-// not covered. Unit: install/approve a valid package, remove its HTML, restart,
-// freeze/upload through prepareShare, then install those exact bytes as a stored release.
 it('shares an installed package with missing HTML without granting UI to its recipient', async () => {
   const fsp = fs.promises;
   const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'cindy-share-missing-ui-')));

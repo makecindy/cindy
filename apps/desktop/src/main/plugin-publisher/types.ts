@@ -59,9 +59,7 @@ export interface PluginPublisherStartResult {
 export const PLUGIN_PUBLISHER_POLL_INTERVAL_MS = 2_500;
 export const PLUGIN_PUBLISHER_MAX_CONCURRENT = 2;
 export const PLUGIN_PUBLISHER_UPLOAD_TTL_MS = 60 * 60_000;
-/** Leave this much of the session TTL for commit after PUT. */
 export const PLUGIN_PUBLISHER_COMMIT_MARGIN_MS = 90_000;
-/** Do not start a PUT that cannot receive at least one second of network time. */
 export const PLUGIN_PUBLISHER_MIN_PUT_BUDGET_MS = 1_000;
 export const PLUGIN_PUBLISHER_POLL_MAX_TRANSIENT_RETRIES = 8;
 export const PLUGIN_PUBLISHER_POLL_TRANSIENT_BACKOFF_MS = 2_000;

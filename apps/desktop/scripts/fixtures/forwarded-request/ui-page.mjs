@@ -27,8 +27,6 @@ export default {
       return;
     }
     if (ui.case === 'quote') {
-      // Forwarded task messages in a companion conversation are collapsed letters.
-      // Exercise the real disclosure before checking the body and quoting it.
       const letter = page.getByRole('button').filter({
         hasText: await ui.t('chat.botTaskLetter.replied'),
       });

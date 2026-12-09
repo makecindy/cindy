@@ -106,9 +106,6 @@ describe('browser backend Settings IPC handlers', () => {
     await expect(handlers.setKind(trustedEvent, { kind: 'unknown' })).rejects.toThrow();
   });
 
-  // #8899 / Electron IPC §5. An approved app must come from the native result,
-  // not a payload or a renderer which lost trust while the picker was open.
-  // Unit: production handlers with deferred dialog output; no native process.
   it('rejects caller-supplied program and arguments even from trusted settings', async () => {
     const { handlers, trustedEvent, deps } = buildHandlers();
     const payload = { executablePath: 'supplied-by-renderer', args: ['--user-data-dir=other'] };
@@ -131,8 +128,6 @@ describe('browser backend Settings IPC handlers', () => {
     expect(deps.setCustomBrowser).not.toHaveBeenCalled();
   });
 
-  // The login-copy switch failed with only a generic toast; a known cause such as another Cindy
-  // holding the agent browser must reach Settings as its code so the toast can name it.
   it('keeps the code of a known login-copy failure for Settings', async () => {
     const { trustedEvent, deps, handlers } = buildHandlers();
     deps.setUseRealProfile.mockRejectedValueOnce(

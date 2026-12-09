@@ -1,33 +1,3 @@
-/**
- * normalizeDisplayMathFences — 把非规范的 `$$...$$` display math 块归一化成
- * micromark-extension-math (remark-math) 可稳定解析的标准围栏形态。
- *
- * 背景:
- * micromark-extension-math 的 `mathFlow` 语法要求:
- * 1. 开围栏 `$$` 行首后不能跟公式正文——同行的内容会被当成 `mathFlowFenceMeta`
- *    (类似 ```lang)而从公式 AST 里静默丢弃;若同行含 `$` 则整块拒绝成 `mathFlow`。
- * 2. 闭围栏 `$$` 必须独占一行(前后只能有空白)——写成 `\end{cases}$$` 时永远
- *    无法闭合,导致从该行起直到消息末尾的全部 Markdown / LaTeX 被吞进一个巨型
- *    `mathFlow` 节点并触发 KaTeX `ParseError`,整段退化成裸源码文本。
- * 3. 单行独立 `$$x$$` 被 `mathFlow` 拒绝后退化成段落内的 `inlineMath`(含首尾
- *    空格时还会被 `remarkStrictInlineMath` 进一步降级成纯文本)。
- *
- * 本预处理在 parse 前把以下形态归一为 `$$\n...\n$$`(保留 `>` / 列表缩进前缀):
- * - 开/闭围栏与正文同行的多行块(`$$I_n = \begin{cases}\n...\n\end{cases}$$`)
- * - 行内紧接多行公式块(`有:$$I_n = \begin{cases}\n...\n\end{cases}$$ 特例`)
- * - 独占一行的单行公式(`$$x = 1$$`)
- *
- * 保护边界:
- * - fenced code block(` ``` ` / `~~~`,含引用块与列表项内部)与 inline code span
- *   (`` `...` ``)内原样保留。
- * - 行内双 dollar(`说明 $$a+b$$ 结束` / `$$a=1$$ + $$b=2$$`)保持原样。
- * - 3 个及以上连续 `$`(`$$$` / `$$$$`)不拆分。
- * - 转义 `\$` 不计入定界符,成对 `\\$$` 正常识别为公式定界符。
- * - 跨越引用块或列表项边界时不向后误配对。
- * - 仅用于不要求 source-line 行号保真的渲染路径(emitSourceLines=false)。
- * - 全部扫描均为严格 O(n) 线性复杂度(无回溯正则、无长度枚举重扫)。
- */
-
 const QUOTE_PREFIX_RE = /^((?: {0,3}> ?)*)/;
 const CONTAINER_PREFIX_RE = /^((?: {0,3}> ?)*[ \t]*)/;
 const LIST_PREFIX_RE = /^([-+*]|\d{1,9}[.)])([ \t]+)/;
@@ -65,10 +35,6 @@ function stripContainerPrefixForFence(line: string): { quoteDepth: number; rest:
   return { quoteDepth, rest };
 }
 
-/**
- * 单遍索引所有 backtick 运行并按长度建表,再用单调游标线性配对,避免 k 种不同
- * 未闭合反引号长度导致 Θ(k³) 重复扫描。
- */
 function findInlineCodeRanges(segment: string): Array<[number, number]> {
   if (!segment.includes('`')) return [];
   const runs: Array<{ start: number; end: number; len: number }> = [];
@@ -113,10 +79,6 @@ function findInlineCodeRanges(segment: string): Array<[number, number]> {
   return ranges;
 }
 
-/**
- * 扫描区间 `[from, to)` 内所有未被转义且不在 `codeRanges` 内的 `$$` 列偏移(相对 `lineStart`)。
- * 连续 ≥3 个 `$` 整体跳过;`\$$` 视作转义 `\$` + 单个 `$`;`\\$$` 视作 `\\` + `$$`。
- */
 function findDoubleDollarCols(
   text: string,
   lineStart: number,
@@ -154,7 +116,6 @@ function findDoubleDollarCols(
   return { cols, nextRangeCursor: rIdx };
 }
 
-/** 在已进入 `$$` 数学块内部时扫描闭合 `$$`(LaTeX 内不按 Markdown 反引号切 code span)。 */
 function findDoubleDollarColsInMath(line: string): number[] {
   const cols: number[] = [];
   let pos = 0;
@@ -270,9 +231,7 @@ function normalizeNonFenceLines(lines: readonly string[]): { lines: string[]; ch
       continue;
     }
 
-    // 情况 1: 行(含容器前缀后)以 `$$` 开头
     if (cols[0] === contentStartCol) {
-      // 1a. 单行独立 `$$...$$`(同行无多余 `$$`,闭合 `$$` 后仅空白)
       if (cols.length === 2 && line.slice(cols[1] + 2).trim() === '') {
         const inner = line.slice(cols[0] + 2, cols[1]).trim();
         if (inner.length > 0) {
@@ -290,7 +249,6 @@ function normalizeNonFenceLines(lines: readonly string[]): { lines: string[]; ch
         continue;
       }
 
-      // 1b. 同行只有开 `$$`,在同级容器内向后跨行找闭合 `$$`
       if (cols.length === 1) {
         const openBody = line.slice(cols[0] + 2);
         let closeIdx = -1;
@@ -320,8 +278,6 @@ function normalizeNonFenceLines(lines: readonly string[]): { lines: string[]; ch
         }
 
         if (closeIdx === -1) {
-          // 未闭合(如流式中途或断尾):仅当开行同行有正文时把开围栏拆行,避免
-          // openBody 被 mathFlow 当成 fence meta 吞掉。
           if (openBody.trim() !== '') {
             out.push(`${openPrefix}$$`, `${contPrefix}${openBody.trimStart()}`);
             changed = true;
@@ -372,7 +328,6 @@ function normalizeNonFenceLines(lines: readonly string[]): { lines: string[]; ch
       }
     }
 
-    // 情况 2: 偶数个 `$$` 在同一行配对(行内 `$$a$$` / `$$a$$ + $$b$$`),原样保留
     if (cols.length % 2 === 0) {
       out.push(pendingCol > 0 ? `${pendingPrefix}${effectiveLine}` : line);
       pendingCol = 0;
@@ -381,8 +336,6 @@ function normalizeNonFenceLines(lines: readonly string[]): { lines: string[]; ch
       continue;
     }
 
-    // 情况 3: 行内尾部悬垂奇数个 `$$`(如 `对正整数 $n$,有:$$I_n = \begin{cases}`),
-    // 仅在同一容器同一段落内(空行 / 标题 / 容器退出前)找到闭合 `$$` 时才拆成 display 块。
     const openCol = cols[cols.length - 1];
     let closeIdx = -1;
     let closeCol = -1;
@@ -449,13 +402,11 @@ export function normalizeDisplayMathFences(markdown: string): string {
     const { quoteDepth, rest } = stripContainerPrefixForFence(line);
 
     if (fence != null && fence.quoteDepth > 0 && quoteDepth < fence.quoteDepth) {
-      // 引用块提前结束,容器内的未闭合围栏随引用块一同关闭,当前行回归正常扫描
       fence = null;
     }
 
     if (fence == null) {
       const open = rest.match(FENCE_RE);
-      // CommonMark: backtick fence info string cannot contain backticks (otherwise inline code).
       if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
         flushText();
         fence = { marker: open[1], quoteDepth };

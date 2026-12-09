@@ -1,19 +1,3 @@
-/**
- * broadcastTargets.test.ts
- * ---------------------------------------------------------------------------
- * Regression (P0-4.1): `broadcastToAllWindows` must only push high-frequency
- * `maker:*` events to app-content chat/sidebar windows, skipping hidden ghost
- * sandboxes, overlays, login popups, destroyed windows, and the prewarmed
- * hidden resource-usage window.
- *
- * Production entry: `selectMakerBroadcastTargets` / `shouldReceiveMakerBroadcast`.
- * Coverage gap: existing maker-ipc tests injected stubbed `broadcastToAllWindows`
- * callbacks and never exercised window target filtering.
- * Minimal input: list containing main, secondary, detached RSB, ghost sandbox,
- * voice overlay, prewarmed resource-usage, and destroyed BrowserWindow stubs.
- * Tier: unit.
- */
-
 import { describe, expect, it } from 'vitest';
 import type { BrowserWindow } from 'electron';
 
@@ -23,6 +7,10 @@ import {
 } from '../broadcastTargets.js';
 import { markAppContentWindow } from '../../windowFocusClassifier.js';
 import { markResourceUsageWebContentsId } from '../../resource-usage-window/registry.js';
+import {
+  markPrewarmedSecondaryWindow,
+  unmarkPrewarmedSecondaryWindow,
+} from '../../secondaryWindowRegistry.js';
 
 function fakeWindow(id: number, opts?: { destroyed?: boolean; wcDestroyed?: boolean }): BrowserWindow {
   return {
@@ -70,5 +58,18 @@ describe('selectMakerBroadcastTargets', () => {
     expect(shouldReceiveMakerBroadcast(resourceUsageWin)).toBe(false);
     expect(shouldReceiveMakerBroadcast(destroyedWin)).toBe(false);
     expect(shouldReceiveMakerBroadcast(disposedWcWin)).toBe(false);
+  });
+
+  it('skips prewarmed spare secondary windows until they are assigned', () => {
+    const spareWin = fakeWindow(9199);
+    markAppContentWindow(spareWin);
+    markPrewarmedSecondaryWindow(spareWin);
+
+    expect(shouldReceiveMakerBroadcast(spareWin)).toBe(false);
+    expect(selectMakerBroadcastTargets([spareWin])).toEqual([]);
+
+    unmarkPrewarmedSecondaryWindow(spareWin);
+    expect(shouldReceiveMakerBroadcast(spareWin)).toBe(true);
+    expect(selectMakerBroadcastTargets([spareWin])).toEqual([spareWin]);
   });
 });

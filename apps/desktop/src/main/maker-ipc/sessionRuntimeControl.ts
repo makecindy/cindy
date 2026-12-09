@@ -32,10 +32,8 @@ export interface SessionRuntimeRouteEndpoint {
 }
 
 export interface SessionRuntimeRouteChange {
-  /** ISO-8601 UTC timestamp when the route change committed. */
   at: string;
   by: SessionRuntimeRouteChangeActor;
-  /** Bounded machine-readable reason code (never raw prompt, error text, or credentials). */
   reason: string | null;
   from: SessionRuntimeRouteEndpoint;
   to: SessionRuntimeRouteEndpoint;
@@ -48,7 +46,6 @@ export interface SessionRuntimeRouteChangeAttribution {
 
 const SAFE_ROUTE_CHANGE_REASON = /^[A-Za-z0-9_.:-]{1,64}$/;
 
-/** Only allow bounded machine-readable reason tokens; never leak raw error text, paths, or credentials. */
 export function sanitizeRouteChangeReason(reason: string | null | undefined): string | null {
   if (typeof reason !== 'string') return null;
   const trimmed = reason.trim();
@@ -76,9 +73,7 @@ export interface SessionRuntimeProfile {
   fastMode: boolean | 'ultrafast';
 }
 
-/** Plugin routes persist on the session row; only built-in engines use a temporary runtime override. */
 export type FallbackRouteProfile = (SessionRuntimeProfile | (Omit<SessionRuntimeProfile, 'agentKind'> & { agentKind: 'acp' })) & {
-  /** Internal recovery-source identity, not part of the projected runtime profile. */
   accountId?: string;
 };
 type FallbackRouteIdentity = Pick<FallbackRouteProfile, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
@@ -87,12 +82,7 @@ export interface PendingSessionRuntimeMutation {
   generation: number;
   source: SessionRuntimeMutationSource;
   profile: SessionRuntimeProfile;
-  /**
-   * Pi-only：该选择的思考开关意图（renderer 记忆，缺省开）。settle 重放时随
-   * selection 一并应用；不落 DB（会随 runtimePending 投影带出，renderer 不消费）。
-   */
   thinking?: boolean;
-  /** Preserved through turn-end deferral so settlement records accurate route attribution. */
   routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
 }
 
@@ -102,8 +92,11 @@ export interface SessionRuntimeControlSnapshot {
   pending: PendingSessionRuntimeMutation | null;
   fallbackHop: number;
   visitedRoutes: string[];
+  coolingRoutes: string[];
   lastRouteChange: SessionRuntimeRouteChange | null;
 }
+
+export const FAILED_ROUTE_COOLDOWN_MS = 10 * 60_000;
 
 function runtimeOverrideForDevice(profile: SessionRuntimeProfile | null, agentDeviceId?: string | null) {
   return profile && (profile.agentDeviceId ?? null) === (agentDeviceId ?? null) ? profile : null;
@@ -114,7 +107,6 @@ function runtimeOverrideForStart(sessionId: string, agentKind: EngineKind, agent
   return profile?.agentKind === agentKind ? profile : null;
 }
 
-/** Startup-only projection; persisted preferences and native-history identity stay on the row. */
 export function getSessionRuntimeStartOverride(sessionId: string, agentKind: EngineKind, agentDeviceId?: string | null) {
   const profile = runtimeOverrideForStart(sessionId, agentKind, agentDeviceId);
   if (!profile) return {};
@@ -122,20 +114,17 @@ export function getSessionRuntimeStartOverride(sessionId: string, agentKind: Eng
     effort: profile.effort ?? undefined, fastMode: profile.fastMode };
 }
 
-/** Shared by full session reads and route-change pushes; all axes come from one profile. */
 export function projectSessionRuntimeControl(
   sessionId: string,
   baseline: SessionRuntimeProfile,
   agentDeviceId = baseline.agentDeviceId,
 ): Partial<RendererSession> {
   const control = getSessionRuntimeControlSnapshot(sessionId);
-  // A route-change push can run while an override from the previous computer still exists.
   const effective = runtimeOverrideForDevice(control.effectiveOverride, agentDeviceId) ?? baseline;
   return {
     agentKind: makerToDbAgentKind(effective.agentKind),
     model: effective.model,
     providerId: effective.providerId,
-    // The legacy wire axis is string-compatible; the profile preserves null.
     effort: effective.effort ?? '',
     fastMode: effective.fastMode,
     runtimeGeneration: control.generation,
@@ -176,6 +165,7 @@ interface SessionRuntimeControlState {
   pendingRouteExplicit: boolean;
   fallbackHop: number;
   visitedRoutes: Set<string>;
+  failedRoutes: Map<string, number>;
   lastRouteChange: SessionRuntimeRouteChange | null;
 }
 
@@ -196,6 +186,7 @@ function stateFor(sessionId: string): SessionRuntimeControlState {
       pendingRouteExplicit: true,
       fallbackHop: 0,
       visitedRoutes: new Set(),
+      failedRoutes: new Map(),
       lastRouteChange: null,
     };
     states.set(sessionId, state);
@@ -203,12 +194,6 @@ function stateFor(sessionId: string): SessionRuntimeControlState {
   return state;
 }
 
-/**
- * Record the latest committed route change for observability (`get_session_runtime`,
- * `get_task_digest`, and remote `local-db:sessions:get` projection). Axis-only or
- * no-op updates leave the previous route-change attribution intact unless `force` is set
- * (e.g., forced relocation behind a shared logical provider ID).
- */
 export function recordSessionRuntimeRouteChange(
   sessionId: string,
   change: {
@@ -265,7 +250,6 @@ export function recordUserSessionRuntimeMutation(
   return state.generation;
 }
 
-/** Account handoff changes only the admitted source, preserving temporary model/axis intent. */
 export function remapSessionRuntimeProvider(params: {
   sessionId: string;
   fromProviderId: string;
@@ -284,7 +268,6 @@ export function remapSessionRuntimeProvider(params: {
   if (generation !== params.expectedGeneration) return null;
   const state = existing ?? stateFor(params.sessionId);
   const effective = state.effectiveOverride;
-  // The admitted route changed even without an override; fence every old Agent snapshot.
   state.generation += 1;
   if (effective?.providerId === params.fromProviderId)
     state.effectiveOverride = { ...effective, providerId: params.toProviderId };
@@ -314,11 +297,6 @@ export function remapSessionRuntimeProvider(params: {
   return state.generation;
 }
 
-/**
- * Persistence failed after the live Session had already switched, and the
- * compensating close could not retire it. Keep that unavoidable live profile
- * explicit so readers and CAS do not continue from the stale DB baseline.
- */
 export function recordRecoveredSessionRuntimeMutation(
   sessionId: string,
   profile: SessionRuntimeProfile,
@@ -333,11 +311,6 @@ export function recordRecoveredSessionRuntimeMutation(
   return state.generation;
 }
 
-/**
- * A user axis RPC reached the live Session but its baseline persistence and
- * compensating close both failed. Keep the observed live profile explicit while
- * preserving any earlier accepted deferred route.
- */
 export function recordRecoveredSessionRuntimeAxisMutation(
   sessionId: string,
   profile: SessionRuntimeProfile,
@@ -374,10 +347,6 @@ export function recordUserSessionRuntimeAxisMutation(
   return state.generation;
 }
 
-/**
- * Agent axis-only patches share the CAS/generation contract with model changes,
- * but must not route, persist a baseline, or cancel an already accepted route.
- */
 export function acceptSessionRuntimeAxisMutation(params: {
   sessionId: string;
   source: SessionRuntimeMutationSource;
@@ -401,17 +370,11 @@ export function acceptSessionRuntimeAxisMutation(params: {
   return state.generation;
 }
 
-/**
- * A busy task must leave its current turn untouched. Queue an Agent axis-only
- * patch at the same boundary as route changes, preserving any route that was
- * already accepted for that boundary and leaving the effective profile intact.
- */
 export function deferSessionRuntimeAxisMutation(params: {
   sessionId: string;
   source: SessionRuntimeMutationSource;
   effectiveProfile: SessionRuntimeProfile;
   pendingPatch: SessionRuntimeAxisPatch;
-  /** Pi-only：延期期间也要记住目标模型的思考开关意图（结算重放时用）。 */
   thinking?: boolean;
 }): number {
   const state = stateFor(params.sessionId);
@@ -472,10 +435,6 @@ export function acceptSessionRuntimeMutation(params: {
   const state = stateFor(params.sessionId);
   const previousPending = state.pending;
   state.generation += 1;
-  // 延期替换时若本次没算出意图（undefined），且仍指向**同一个目标**（model 与
-  // provider 都相同），继承上一份 pending：一次「无法判定」的点击不该把用户刚
-  // 表达过的思考开关悄悄清掉。换到别的模型时不继承——旧模型的开关不适用，
-  // 否则 A 的 off 会串给 B；false / true 是明确意图，永远以本次为准。
   const samePendingTarget =
     previousPending != null &&
     previousPending.profile.model === params.profile.model &&
@@ -502,7 +461,10 @@ export function acceptSessionRuntimeMutation(params: {
   if (!params.deferred) state.effectiveOverride = accepted?.profile ?? null;
   if (params.source === 'fallback') {
     state.fallbackHop += 1;
-    if (params.previousProfile) state.visitedRoutes.add(routeKey(params.previousProfile));
+    if (params.previousProfile) {
+      state.visitedRoutes.add(routeKey(params.previousProfile));
+      state.failedRoutes.set(routeKey(params.previousProfile), Date.now());
+    }
     state.visitedRoutes.add(routeKey(params.profile));
   } else {
     state.fallbackHop = 0;
@@ -511,11 +473,6 @@ export function acceptSessionRuntimeMutation(params: {
   return state.generation;
 }
 
-/**
- * 一条新消息(用户发的，或自动化、目标、协同发来的；自动续跑那一条不算)开始了新的一轮：「这一轮已经试过失败的」
- * 清空，之前失败过、现在可能已恢复的来源(例如额度已重置)重新可以接替。不清跳数：它还决定任务是否在接替来源上。
- * 原来只在用户换模型时清空，跑得久的任务每个来源都失败过一次以后就再也不会自动换(2026-11-26 排查)。
- */
 export function startSessionRuntimeFallbackTurn(sessionId: string): void {
   states.get(sessionId)?.visitedRoutes.clear();
 }
@@ -528,6 +485,7 @@ export function recordFailedSessionRuntimeFallbackCandidate(
   const state = stateFor(sessionId);
   if (state.generation !== expectedGeneration) return false;
   state.visitedRoutes.add(routeKey(profile));
+  state.failedRoutes.set(routeKey(profile), Date.now());
   return true;
 }
 
@@ -574,14 +532,6 @@ export function getPendingSessionRuntimeMutation(
   return states.get(sessionId)?.pending ?? null;
 }
 
-/**
- * A task runtime starts on its accepted, not deferred runtime mutation (an automatic route fallback,
- * a change applied to a live runtime) rather than the stored route; the provider stays the caller's
- * when a provider group decides the source. Called before the start admission (the desktop's
- * bootstrapSession; the Node Host's runtime starts, which pass false: it refuses provider-group tasks).
- * Returns the task's accepted built-in route override, which the start then reads again: a
- * started runtime keeps the saved provider baseline and takes its effort and Fast axes from it.
- */
 export function applySessionRuntimeOverrideForStart(
   o: { id?: string; agentKind: EngineKind; agentDeviceId?: string | null; model?: string; providerId?: string | null; effort?: Effort; fastMode?: boolean | 'ultrafast' },
   groupDecidesSource: boolean,
@@ -606,8 +556,13 @@ export function getSessionRuntimeControlSnapshot(sessionId: string): SessionRunt
       pending: null,
       fallbackHop: 0,
       visitedRoutes: [],
+      coolingRoutes: [],
       lastRouteChange: null,
     };
+  }
+  const now = Date.now();
+  for (const [key, at] of state.failedRoutes) {
+    if (now - at >= FAILED_ROUTE_COOLDOWN_MS) state.failedRoutes.delete(key);
   }
   return {
     generation: state.generation,
@@ -615,6 +570,7 @@ export function getSessionRuntimeControlSnapshot(sessionId: string): SessionRunt
     pending: state.pending,
     fallbackHop: state.fallbackHop,
     visitedRoutes: [...state.visitedRoutes],
+    coolingRoutes: [...state.failedRoutes.keys()],
     lastRouteChange: state.lastRouteChange,
   };
 }
@@ -623,7 +579,6 @@ export function clearSessionRuntimeControlState(sessionId: string): void {
   states.delete(sessionId);
 }
 
-/** /clear hides prior history but preserves the selected runtime and pending route. */
 export function clearSessionRuntimeRouteChange(sessionId: string): void {
   const state = states.get(sessionId);
   if (state) state.lastRouteChange = null;
@@ -634,11 +589,6 @@ export function clearAllSessionRuntimeControlStates(): void {
   states.clear();
 }
 
-/**
- * The owner-scoped runtime selection a committed account change drops (the app session commit
- * boundary): every task's provider, its runtime axes, and the runtime control states (which also
- * advance the owner epoch). The desktop's boundary hook and the Node Host's both call it.
- */
 export function clearOwnerScopedSessionRuntimeSelection(): void {
   clearAllSessionProviders();
   clearAllSessionRuntimeAxes();
@@ -682,7 +632,6 @@ export function resolveCompatibleSessionRuntimeEffort(
   );
 }
 
-/** A cleared fixed-effort axis must not revive the NOT NULL row's historical rank. */
 export function resolveSessionRuntimeRefreshEffort(params: {
   model: CatalogModel | null;
   storedEffort: Effort | null;
@@ -740,11 +689,6 @@ export function pickSessionRuntimeFallback(params: {
   const currentModel = currentProvider?.models[params.current.agentKind]?.find(
     (model) => model.id === params.current.model,
   );
-  // Model names do not establish wire compatibility. In particular, a completed
-  // web_search_call may be serializable by a bridge while the next native search
-  // remains unsupported. Generic fallback has no task/request capability proof,
-  // so keep Codex on its current transport instead of silently introducing a bridge.
-  // Explicit model routes override provider defaults in the actual Codex route.
   const effectiveWireProtocol = (provider: ProviderView, model: CatalogModel): string =>
     model.route?.wireProtocol ??
     resolveCodexCompatibilityWireProtocol(provider, params.current.agentKind, model) ??

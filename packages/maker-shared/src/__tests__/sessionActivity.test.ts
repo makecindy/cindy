@@ -83,7 +83,6 @@ describe('session activity projection', () => {
     });
   });
 
-  // Unit: task-inbox.md「已处理」排序与展示共用处理时间时钟，缺省回落常规活动时钟。
   it('prefers archivedAt over regular activity timestamps and falls back for legacy rows', () => {
     const base = {
       archivedAt: '2026-11-27T10:00:00.000Z',
@@ -95,6 +94,6 @@ describe('session activity projection', () => {
     expect(getSessionArchivedActivityAt({ ...base, archivedAt: null })).toBe(base.lastActivityAt);
     expect(getSessionArchivedActivityAt({ ...base, archivedAt: undefined, lastActivityAt: null })).toBe(base.userSendAt);
     expect(getSessionArchivedActivityAt({ updatedAt: base.updatedAt })).toBe(base.updatedAt);
-    expect(getSessionArchivedActivityAt({})).toBeUndefined();
+    expect(getSessionArchivedActivityAt({ updatedAt: undefined })).toBeUndefined();
   });
 });

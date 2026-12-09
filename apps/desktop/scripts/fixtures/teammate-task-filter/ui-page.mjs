@@ -6,7 +6,7 @@ export default {
   stubs: {
     'src/renderer/features/bots/botStore': `const bots = [{id:'cindy-default',name:'Cindy',avatar:'',avatarColor:'blue',enabled:true,status:'active'}, { id:'dash',name:'Dash',avatar:'',avatarColor:'blue',enabled:true,status:'active' }]; export const useBotProfiles=()=>bots; export const hasLoadedBotProfiles=()=>true; export const ensureBotProfilesLoaded=async()=>bots;`,
     'src/renderer/features/bots/useRemoteBots': `const bots = [{id:'remote-cindy',templateId:'cindy',name:'Cindy',avatar:'',avatarColor:'blue',deviceId:'laptop',deviceName:'MacBook Pro',delegatedSessionIds:['cindy-remote']},{id:'lizi',name:'Lizi',avatar:'',avatarColor:'green',deviceId:'laptop',deviceName:'MacBook Pro',followingSessionIds:[],delegatedSessionIds:['remote']}]; export const useRemoteBots=()=>bots; const ids = new Set(['remote-cindy']); export const useRemoteCindyIds=()=>ids;`,
-    'src/renderer/features/device-link/useMachineSwitcher': `export const useEffectiveSelectedMachineId=()=> 'all';`,
+    'src/renderer/features/device-link/useMachineSwitcher': `export const useEffectiveSelectedMachineId=()=> 'all'; export const useMachineSwitcher=()=>({devices:[],select(){}});`,
     'src/renderer/features/cc-agent/hooks/useRemoteHostProjectOrders': `export const useLocalHostProjectOrder=()=>({snapshot:undefined}); export const useRemoteHostProjectOrders=()=>({orders:new Map()}); export const projectOrderWriteScopeForSelection=()=>({kind:'viewer'}); export const controllerManualOrderForDevice=()=>[];`,
   },
   cases: {
@@ -14,7 +14,7 @@ export default {
     'task-info': { about: 'Hide the three row identifiers independently in the task information menu' },
     layout: { about: 'Every submenu of the display settings menu: grouping, sorting, the harness list with a plugin harness, hiding and task information' },
     'inbox-hidden': { about: 'Inbox display settings have no reminder dot while automation tasks are hidden; hidden choices remain checked' },
-    'task-status': { about: 'Task status is chosen in place; viewing archived tasks no longer marks the menu or its button' },
+    'task-status': { about: 'Task status is chosen from its submenu, which stays open; viewing archived tasks no longer marks the menu or its button' },
   },
   async check(page, ui) {
     if (ui.case === 'inbox-hidden') {
@@ -23,7 +23,6 @@ export default {
       await page.getByRole('menuitem', { name: new RegExp(`^${await ui.t('ccAgent.sidebar.hideHeading')}`) }).press('ArrowRight');
       const hide = page.getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.hideOptions.automations'), exact: true });
       await hide.click();
-      // The menu rebuilds after the persisted hide preference changes; reopen its submenu.
       await page.getByRole('menuitem', { name: new RegExp(`^${await ui.t('ccAgent.sidebar.hideHeading')}`) }).press('ArrowRight');
       assert.equal(await hide.getAttribute('aria-checked'), 'true');
       assert.equal(await page.locator('[data-filter-reminder]').count(), 0);
@@ -44,7 +43,6 @@ export default {
     }
     if (ui.case === 'layout') {
       const row = async (key) => page.getByRole('menuitem', { name: new RegExp(`^${await ui.t(key)}`) }).first();
-      // One submenu at a time: wait for the previous one to close before opening the next.
       const openOnly = async (key, name) => {
         await page.waitForFunction(() => document.querySelectorAll('[role="menu"]').length === 1);
         await (await row(key)).press('ArrowRight');
@@ -62,7 +60,6 @@ export default {
       await page.keyboard.press('ArrowLeft');
       await openOnly('ccAgent.sidebar.filterHeading', 'filters');
       await (await row('ccAgent.sidebar.filterAgentHeading')).press('ArrowRight');
-      // The plugin's harness sits under the three built-in ones and can be chosen with them.
       const orbit = page.getByRole('menuitemcheckbox', { name: 'Orbit', exact: true });
       await orbit.click();
       await page.getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.filterVendor.pi'), exact: true }).click();
@@ -72,12 +69,19 @@ export default {
       return;
     }
     if (ui.case === 'task-status') {
-      const statusRow = page.getByRole('menuitem', { name: new RegExp(`^${await ui.t('ccAgent.sidebar.taskStatusHeading')}`) });
+      const statusRow = page.getByRole('menuitem', { name: new RegExp(`^${await ui.t('ccAgent.sidebar.taskStatusHeading')}`) }).first();
+      await statusRow.press('ArrowRight');
+      await page.waitForFunction(() => document.querySelectorAll('[role="menu"]').length === 2);
+      const submenu = page.getByRole('menu').nth(1);
       for (const value of ['archived', 'all', 'active']) {
-        const choice = statusRow.getByRole('radio', { name: await ui.t(`ccAgent.sidebar.taskStatus.${value}`), exact: true });
-        await choice.click();
-        assert.equal(await choice.getAttribute('aria-checked'), 'true');
-        // 2026-11-28 user decision: no reminder dot for archived tasks, on the row or on the button.
+        const label = await ui.t(`ccAgent.sidebar.taskStatus.${value}`);
+        await submenu.getByRole('menuitem', { name: label, exact: true }).click();
+        await page.waitForFunction(
+          ({ heading, label }) => [...document.querySelectorAll('[role="menuitem"]')]
+            .some((row) => row.textContent?.startsWith(heading) && row.textContent.includes(label)),
+          { heading: await ui.t('ccAgent.sidebar.taskStatusHeading'), label },
+        );
+        assert.equal(await page.getByRole('menu').count(), 2, 'the status submenu stays open');
         assert.equal(await page.locator('[data-filter-reminder]').count(), 0);
         if (value === 'archived') await ui.capture('archived');
       }
@@ -86,7 +90,6 @@ export default {
     const rows = page.locator('[data-task]');
     assert.equal(await rows.count(), 4);
     const creatorsHeading = await ui.t('ccAgent.sidebar.filterCreatorsHeading');
-    // Wait for each panel to open or close before the next key: keys sent mid-animation go astray.
     const menus = (count) => page.waitForFunction((n) => document.querySelectorAll('[role="menu"]').length === n, count);
     const menuRow = async (key) => page.getByRole('menuitem', { name: new RegExp(`^${await ui.t(key)}`) }).first();
     const openSubmenu = async (key, depth) => {
@@ -104,7 +107,6 @@ export default {
     await page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.filterCreatorsAny'), exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll('[data-task]').length === 7);
     await page.locator('[data-task="remote"] [data-testid="bot-follow-mark"]').waitFor();
-    // Hiding every teammate's tasks is a kind under 「隐藏」, beside the filters (2026-11-28 user decision).
     await page.keyboard.press('ArrowLeft');
     await menus(2);
     await page.keyboard.press('ArrowLeft');
@@ -116,7 +118,6 @@ export default {
     assert.equal(await rows.getAttribute('data-task'), 'owner');
     assert.equal(await hideTeammates.getAttribute('aria-checked'), 'true');
     await ui.capture('hide-all');
-    // Choosing a teammate under 筛选 › 伙伴 replaces "hide all" with "only these".
     await page.keyboard.press('ArrowLeft');
     await menus(1);
     await openCreators();

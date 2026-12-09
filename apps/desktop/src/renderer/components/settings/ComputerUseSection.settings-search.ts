@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const computerUseSettings = defineSettings({
   computerUse: {
     id: 'computerUse',
@@ -33,7 +32,7 @@ export const computerUseSettings = defineSettings({
     descriptionKey: 'settings.computerUse.customBrowser.description',
     keywordKeys: ['settings.computerUse.customBrowser.choose', 'settings.computerUse.customBrowser.reset'],
     aliases: ['Chromium'],
-    isVisible: ({ isHostClientMode }) => !isHostClientMode,
+    isVisible: ({ hostClientMode }) => !hostClientMode,
   },
   directControlTitle: {
     id: 'settings.computerUse.directControl.title',

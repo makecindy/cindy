@@ -59,6 +59,10 @@
       "desc": "contain Chrome spawn errors in bootstrap and launch, revalidate automatic executables and rediscover once after ENOENT"
     },
     {
+      "file": "extension/src/browser/chrome.ts",
+      "desc": "carry the host launch guard across profile writes and every managed Chrome spawn"
+    },
+    {
       "file": "extension/src/browser/config.ts",
       "desc": "carry the host-only direct spawn option into the resolved browser configuration"
     },
@@ -148,7 +152,7 @@
     }
   ],
   "fileCount": 335,
-  "contentHash": "7a6112c78dc9795f14fb7a795edd29abbb1e7da29a20e9f4d2e1c9c985651eb3",
+  "contentHash": "4960380849235fc0370d3181322488990b85425264614c9eba9e4c3b023a46b1",
   "fsSafe": {
     "package": "@openclaw/fs-safe",
     "version": "0.4.0"

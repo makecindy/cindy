@@ -22,15 +22,14 @@ import {
   ImBotBlockCard,
   ImBotPersonalWay,
   ImBotSetupGuide,
-  ImBotSetupRow,
   ImBotStatusText,
   ImBotSubPage,
-  ImCompanionBotsSection,
+  ImPersonalBotLayout,
   useImBotNav,
   type ImBotStatusTone,
 } from './ImBotPageParts';
 import { ImChatSettingsCard } from './ImChatSettingsSection';
-import { ImChannelProjectRows } from './ImChannelProjectRows';
+import { ImBotDefaultsCard } from './ImChannelProjectRows';
 import { ImReplyTargetField, useImReplyTarget } from './ImReplyTargetField';
 
 const DISCORD_DEVELOPER_PORTAL_URL = 'https://discord.com/developers/applications';
@@ -170,7 +169,6 @@ export function DiscordBotSectionView({
     window.electronAPI.openExternal?.(DISCORD_DEVELOPER_PORTAL_URL);
   }, []);
 
-  // 非 idle = 主进程已有保存的凭证(连接中/冲突/失败也算),表单区给小垃圾桶解绑入口。
   const hasSavedCreds = status.kind !== 'idle';
 
   return (
@@ -206,7 +204,6 @@ export function DiscordBotSectionView({
     >
       {defaultSettings}
       <div className="h-px w-full bg-[var(--border-default)]" />
-      {/* 与 FeishuBotSection 同构:已连接 → 状态卡(单个解绑);否则表单(单个连接)。 */}
       {status.kind === 'connected' ? (
         <ConnectedCard
           canDisconnect={canDisconnect}
@@ -284,7 +281,6 @@ export function DiscordBotSectionView({
             style={{ userSelect: 'text', WebkitUserSelect: 'text' }}
           />
 
-          {/* 提示/错误行:右侧小垃圾桶仅在已有保存凭证时出现(对齐 FeishuBotSection) */}
           <div className="flex min-h-[18px] items-center justify-between gap-3">
             <div className="min-w-0 flex-1">
               {validationError ? (
@@ -387,7 +383,6 @@ export function DiscordBotSectionView({
   );
 }
 
-/** 已连接状态卡 —— 结构对齐 FeishuBotSection 的 ConnectedCard(单个解绑按钮)。 */
 function ConnectedCard(props: {
   canDisconnect: boolean;
   connectionDetails?: React.ReactNode;
@@ -450,7 +445,6 @@ function ConnectedCard(props: {
   );
 }
 
-/** Also used by the cloud settings card with a target-scoped controller. */
 export function DiscordLifecycleSettings({
   controller,
 }: {
@@ -485,7 +479,6 @@ export function useDiscordListStatus(): { configured: boolean; tone: ImBotStatus
   return { configured: status.kind !== 'idle', tone: statusTone[status.kind], labelKey: statusKey[status.kind] };
 }
 
-/** 设置 → IM 机器人 → Discord 里「你自己的机器人」, 以及它的更深一层页面。 */
 export function DiscordBotSettings() {
   const bot = useDiscordBot();
   const { status, ownerUserId, lifecycleAnnouncement, setLifecycleAnnouncement, isDisconnecting, disconnect } = bot;
@@ -509,7 +502,7 @@ export function DiscordBotSettings() {
 
   const connected = status.kind === 'connected';
   useEffect(() => {
-    if (connected && nav.page === 'setup') nav.back();
+    if (connected && nav.page === 'setup') nav.open('personal');
   }, [connected, nav]);
 
   const lifecycleRow = (
@@ -522,12 +515,6 @@ export function DiscordBotSettings() {
   );
 
   switch (nav.page) {
-    case 'model':
-      return (
-        <ImBotSubPage title={t('settings.imBot.rows.model')} description={name}>
-          <ImBotBlockCard><ImDefaultSettingsSection channel="discord" embedded /></ImBotBlockCard>
-        </ImBotSubPage>
-      );
     case 'channels':
       return (
         <ImBotSubPage title={t('settings.imBot.rows.discordChannels')} description={name}>
@@ -555,34 +542,27 @@ export function DiscordBotSettings() {
 
   if (!connected) {
     return (
-      <>
-        <ImBotPersonalWay id={imBotSettings.discord.targetId} configured={false}>
-          {nav.multiWay ? (
-            <ImBotSetupRow settingId={imBotSettings.discord.id} hint={t('settings.imBot.ways.personalSetupHint.discord')}
-              status={status.kind === 'idle' ? undefined
-                : <ImBotStatusText tone={statusTone[status.kind]}>{t(statusKey[status.kind])}</ImBotStatusText>} />
-          ) : (
-            <ImBotBlockCard><DiscordSetupForm bot={bot} onDisconnect={handleDisconnectClick} /></ImBotBlockCard>
-          )}
-        </ImBotPersonalWay>
-        <ImCompanionBotsSection channel="discord" />
-      </>
+      <ImBotPersonalWay id={imBotSettings.discord.targetId}>
+        <ImBotBlockCard><DiscordSetupForm bot={bot} onDisconnect={handleDisconnectClick} /></ImBotBlockCard>
+      </ImBotPersonalWay>
     );
   }
 
   return (
-    <>
-      <ImBotPersonalWay id={imBotSettings.discord.targetId}>
-        <SettingsCard>
-          <ImReplyTargetField target={replyTarget} setting="discord" />
-          {toCompanion ? null : <ImChannelProjectRows channel="discord" appName={t('settings.imBot.apps.discord')} settingId={imBotSettings.discord.id} />}
-        </SettingsCard>
-        <SettingsCard>
+    <ImPersonalBotLayout
+      id={imBotSettings.discord.targetId}
+      toCompanion={toCompanion}
+      receive={<ImReplyTargetField target={replyTarget} setting="discord" />}
+      defaults={<ImBotDefaultsCard channel="discord" appName={name} settingId={imBotSettings.discord.id} />}
+      chats={<ImChatSettingsCard channel="discord" />}
+      more={(
+        <>
           <SettingsRow title={t('settings.imBot.rows.discordChannels')} hint={t('settings.imBot.rows.discordChannelsHint')}
             chevron onClick={() => nav.open('channels')} />
-        </SettingsCard>
-        {toCompanion ? null : <ImChatSettingsCard channel="discord" />}
-        <SettingsCard>{lifecycleRow}</SettingsCard>
+          {lifecycleRow}
+        </>
+      )}
+      connection={(
         <SettingsCard>
           <SettingsRow
             title={status.appId}
@@ -593,9 +573,8 @@ export function DiscordBotSettings() {
           <SettingsRow data-settings-search-action="Disconnect this bot account" danger title={t('settings.imBot.rows.unbind')}
             disabled={isDisconnecting} onClick={() => void handleDisconnectClick()} />
         </SettingsCard>
-      </ImBotPersonalWay>
-      <ImCompanionBotsSection channel="discord" />
-    </>
+      )}
+    />
   );
 }
 
@@ -610,7 +589,6 @@ function DiscordSetupForm({ bot, onDisconnect }: { bot: ReturnType<typeof useDis
     })),
     [t],
   );
-  // 非 idle = 主进程已有保存的凭证(连接中/冲突/失败也算), 给小垃圾桶解绑入口。
   const hasSavedCreds = status.kind !== 'idle';
   const inputClass = cn(
     'h-[42px] w-full rounded-full pl-3.5',

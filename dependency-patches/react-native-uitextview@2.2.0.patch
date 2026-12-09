@@ -1,4 +1,5 @@
 diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
+index d0c31ed20b4865679ec1397543fc74056e47b978..b9a24fb680c3caa6bd5cfe70f581ae1188c3cc43 100644
 --- a/ios/RNUITextView.mm
 +++ b/ios/RNUITextView.mm
 @@ -1,4 +1,6 @@
@@ -8,7 +9,28 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
  #import "RNUITextViewShadowNode.h"
  #import "RNUITextViewComponentDescriptor.h"
  #import "RNUITextViewChild.h"
-@@ -22,6 +24,36 @@
+@@ -12,6 +14,20 @@
+ 
+ using namespace facebook::react;
+ 
++@interface RNUIReferenceTextView : UITextView
++@end
++@implementation RNUIReferenceTextView
++- (void)copy:(id)sender {
++  NSRange range = self.selectedRange;
++  if (range.location != NSNotFound && range.length &&
++      [self.attributedText containsAttachmentsInRange:range]) {
++    UIPasteboard.generalPasteboard.string = RNUITextViewPlainText(self.attributedText, range);
++  } else {
++    [super copy:sender];
++  }
++}
++@end
++
+ @interface RNUITextView () <RCTRNUITextViewViewProtocol, UIGestureRecognizerDelegate, UITextViewDelegate>
+ 
+ @end
+@@ -22,6 +38,36 @@ using namespace facebook::react;
    RNUITextViewShadowNode::ConcreteState::Shared _state;
    UITapGestureRecognizer * _outsideTapRecognizer;
    BOOL _suppressSelectionChange;
@@ -43,10 +65,18 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
 +  NSString *_menuActionLabel;
 +  NSString *_sideChatMenuActionLabel;
  }
--
-+
+ 
  + (ComponentDescriptorProvider)componentDescriptorProvider
-@@ -65,6 +97,18 @@
+@@ -39,7 +85,7 @@ using namespace facebook::react;
+     self.contentView = _view;
+     self.clipsToBounds = true;
+ 
+-    _textView = [[UITextView alloc] init];
++    _textView = [[RNUIReferenceTextView alloc] init];
+     _textView.scrollEnabled = false;
+     _textView.editable = false;
+     _textView.textContainerInset = UIEdgeInsetsZero;
+@@ -65,6 +111,18 @@ using namespace facebook::react;
                                                                      action:@selector(handleOutsideTap:)];
      _outsideTapRecognizer.cancelsTouchesInView = NO;
      _outsideTapRecognizer.delegate = self;
@@ -63,10 +93,9 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
 +    _selectionTouchObserver.delegate = self;
 +    [_textView addGestureRecognizer:_selectionTouchObserver];
    }
--
-+
+ 
    return self;
-@@ -73,10 +117,34 @@
+@@ -73,10 +131,34 @@ using namespace facebook::react;
  - (void)didMoveToWindow
  {
    [super didMoveToWindow];
@@ -104,9 +133,8 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
 +    [target addGestureRecognizer:_outsideTapRecognizer];
    }
  }
--
-+
-@@ -94,21 +162,28 @@
+ 
+@@ -94,21 +176,28 @@ using namespace facebook::react;
    // Reset the frame to zero so that when it properly lays out on the next use
    _textView.frame = CGRectZero;
    _textView.attributedText = nil;
@@ -116,8 +144,7 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
 +  _textApplyGeneration += 1;
 +  [self invalidateSelectionDisplayLink];
  }
--
-+
+ 
  - (void)layoutSubviews
  {
    [super layoutSubviews];
@@ -128,14 +155,12 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
 -  if (!CGRectEqualToRect(_textView.frame, _view.frame)) {
 -    [self setNeedsDisplay];
 -  }
--}
--
--- (void)drawRect:(CGRect)rect
 +  // Apply synchronously whenever the host frame moves out from under the text
 +  // view (rotation, parent relayout) so it resizes and onTextLayout re-fires.
 +  [self applyStateIfNeeded];
-+}
-+
+ }
+ 
+-- (void)drawRect:(CGRect)rect
 +// Applies the current Fabric state to the backing UITextView synchronously.
 +// Called from finalizeUpdates (inside the mount transaction) and layoutSubviews,
 +// instead of the previous setNeedsDisplay/drawRect indirection: waiting for the
@@ -146,17 +171,14 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
  {
    if (!_state) {
      return;
-@@ -116,19 +191,23 @@
--
-+
+@@ -116,19 +205,23 @@ using namespace facebook::react;
+ 
    const auto &props = *std::static_pointer_cast<RNUITextViewProps const>(_props);
--
-+
+ 
 -  const auto attrString = _state->getData().attributedString;
 -  const auto convertedAttrString = RCTNSAttributedStringFromAttributedString(attrString);
 +  const auto &attrString = _state->getData().attributedString;
--
-+
+ 
    // Setting attributedText clears any active text selection, and re-assigning
    // the frame triggers a layout flush that has the same effect. Bail out
    // entirely when nothing actually changed so a JS-side state update made in
@@ -176,7 +198,7 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
      // Reassigning attributedText clears any active selection. Save it and
      // restore after, while suppressing the synthetic textViewDidChangeSelection
      // events the clear-then-restore would otherwise produce — those would
-@@ -144,28 +223,59 @@
+@@ -144,28 +237,59 @@ using namespace facebook::react;
    if (frameChanged) {
      _textView.frame = _view.frame;
    }
@@ -207,19 +229,18 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
 -    // 18, so cap explicitly.
 -    if (maxLines > 0 && lines.size() >= (size_t)maxLines) {
 -      *stop = YES;
--    }
++  _textApplyGeneration += 1;
++  const NSUInteger applyGeneration = _textApplyGeneration;
++  dispatch_async(dispatch_get_main_queue(), ^{
++    if (self->_eventEmitter == nullptr) {
++      return;
+     }
 -  }];
 -
 -  if (_eventEmitter != nullptr) {
 -    std::dynamic_pointer_cast<const facebook::react::RNUITextViewEventEmitter>(_eventEmitter)
 -    ->onTextLayout(facebook::react::RNUITextViewEventEmitter::OnTextLayout{static_cast<int>(self.tag), lines});
 -  };
-+  _textApplyGeneration += 1;
-+  const NSUInteger applyGeneration = _textApplyGeneration;
-+  dispatch_async(dispatch_get_main_queue(), ^{
-+    if (self->_eventEmitter == nullptr) {
-+      return;
-+    }
 +    // Staleness guard (review P1): by the time this deferred block runs, the same view may
 +    // have been re-applied (streaming update) or recycled. The generation counter marks the
 +    // block as superseded even when the newer text has the same length (same-length rewrites
@@ -240,7 +261,7 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
 +                                                                                                NSRange glyphRange,
 +                                                                                                BOOL * _Nonnull stop) {
 +      const auto charRange = [self->_textView.layoutManager characterRangeForGlyphRange:glyphRange actualGlyphRange:nil];
-+      const auto line = [self->_textView.text substringWithRange:charRange];
++      const auto line = RNUITextViewPlainText(self->_textView.attributedText, charRange);
 +      lines.push_back(line.UTF8String);
 +      // enumerateLineFragments overshoots maximumNumberOfLines by one on iOS
 +      // 18, so cap explicitly.
@@ -255,35 +276,30 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
 +    };
 +  });
  }
--
-+
+ 
  - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &)oldProps
-@@ -179,6 +289,14 @@
--
-+
-   if (oldViewProps.selectable != newViewProps.selectable) {
+@@ -181,6 +305,14 @@ using namespace facebook::react;
      _textView.selectable = newViewProps.selectable;
-+  }
-+
+   }
+ 
 +  if (oldViewProps.menuActionLabel != newViewProps.menuActionLabel) {
 +    _menuActionLabel = [NSString stringWithUTF8String:newViewProps.menuActionLabel.c_str()];
 +  }
 +
 +  if (oldViewProps.sideChatMenuActionLabel != newViewProps.sideChatMenuActionLabel) {
 +    _sideChatMenuActionLabel = [NSString stringWithUTF8String:newViewProps.sideChatMenuActionLabel.c_str()];
-   }
--
++  }
 +
    if (oldViewProps.allowFontScaling != newViewProps.allowFontScaling) {
-@@ -209,13 +327,22 @@
+     if (@available(iOS 11.0, *)) {
+       _textView.adjustsFontForContentSizeCategory = newViewProps.allowFontScaling;
+@@ -209,13 +341,22 @@ using namespace facebook::react;
    }
--
-+
+ 
    [super updateProps:props oldProps:oldProps];
 +  [self syncOutsideTapRecognizer];
  }
--
-+
+ 
  // See RCTParagraphComponentView
  - (void)updateState:(const facebook::react::State::Shared &)state oldState:(const facebook::react::State::Shared &)oldState
  {
@@ -299,10 +315,9 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
 +  // screen, so a recycled view never renders a blank frame first.
 +  [self applyStateIfNeeded];
  }
--
-+
+ 
  // MARK: - UIGestureRecognizerDelegate
-@@ -229,7 +356,7 @@
+@@ -229,7 +370,7 @@ using namespace facebook::react;
  {
    if (gestureRecognizer == _outsideTapRecognizer) {
      UIWindow *window = touch.window;
@@ -311,7 +326,7 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
        return NO;
      }
      UIView *hitView = [window hitTest:[touch locationInView:nil] withEvent:nil];
-@@ -243,11 +370,13 @@
+@@ -243,11 +384,13 @@ using namespace facebook::react;
    // Defer past the current event loop turn so any in-flight edit-menu action
    // (Copy / Define / Look Up / …) reads the live selection before we clear it.
    UITextView *textView = _textView;
@@ -324,11 +339,25 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
 +    [weakSelf syncOutsideTapRecognizer];
    });
  }
--
-+
-@@ -296,6 +425,12 @@
--
-+
+ 
+@@ -260,12 +403,13 @@ using namespace facebook::react;
+ 
+ - (RNUITextViewChild*)getTouchChild:(CGPoint)location
+ {
+-  const auto charIndex = [_textView.layoutManager characterIndexForPoint:location
++  const auto displayIndex = [_textView.layoutManager characterIndexForPoint:location
+                                                          inTextContainer:_textView.textContainer
+                                 fractionOfDistanceBetweenInsertionPoints:nil
+   ];
+ 
+-  int currIndex = -1;
++  const auto charIndex = RNUITextViewSourceOffset(_textView.attributedText, displayIndex);
++  NSInteger currIndex = -1;
+   for (UIView* child in self.subviews) {
+     if (![child isKindOfClass:[RNUITextViewChild class]]) {
+       continue;
+@@ -296,6 +440,12 @@ using namespace facebook::react;
+ 
  - (void)handleLongPressIfNecessary:(UILongPressGestureRecognizer*)sender
  {
 +  // Long presses also report movement and release. Dispatch the action only
@@ -339,11 +368,9 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
 +
    const auto location = [self getLocationOfPress:sender];
    const auto child = [self getTouchChild:location];
--
-+
-@@ -308,6 +443,8 @@
--
-+
+ 
+@@ -308,6 +458,8 @@ using namespace facebook::react;
+ 
  - (void)textViewDidChangeSelection:(UITextView *)textView
  {
 +  // Native cleanup must also work without a JS listener and during text updates.
@@ -351,9 +378,14 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
    if (_suppressSelectionChange) {
      return;
    }
-@@ -328,6 +465,249 @@
-       static_cast<int>(selectedRange.location),
-       static_cast<int>(selectedRange.location + selectedRange.length),
+@@ -325,9 +477,252 @@ using namespace facebook::react;
+   std::dynamic_pointer_cast<const facebook::react::RNUITextViewEventEmitter>(_eventEmitter)
+     ->onSelectionChange(facebook::react::RNUITextViewEventEmitter::OnSelectionChange{
+       static_cast<int>(self.tag),
+-      static_cast<int>(selectedRange.location),
+-      static_cast<int>(selectedRange.location + selectedRange.length),
++      static_cast<int>(RNUITextViewSourceOffset(textView.attributedText, selectedRange.location)),
++      static_cast<int>(RNUITextViewSourceOffset(textView.attributedText, selectedRange.location + selectedRange.length)),
      });
 +
 +}
@@ -388,14 +420,14 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
 +    if (sideChat) {
 +      emitter->onSideChatMenuAction(facebook::react::RNUITextViewEventEmitter::OnSideChatMenuAction{
 +        static_cast<int>(strongSelf.tag),
-+        static_cast<int>(selection.location),
-+        static_cast<int>(NSMaxRange(selection)),
++        static_cast<int>(RNUITextViewSourceOffset(strongSelf->_textView.attributedText, selection.location)),
++        static_cast<int>(RNUITextViewSourceOffset(strongSelf->_textView.attributedText, NSMaxRange(selection))),
 +      });
 +    } else {
 +      emitter->onMenuAction(facebook::react::RNUITextViewEventEmitter::OnMenuAction{
 +        static_cast<int>(strongSelf.tag),
-+        static_cast<int>(selection.location),
-+        static_cast<int>(NSMaxRange(selection)),
++        static_cast<int>(RNUITextViewSourceOffset(strongSelf->_textView.attributedText, selection.location)),
++        static_cast<int>(RNUITextViewSourceOffset(strongSelf->_textView.attributedText, NSMaxRange(selection))),
 +      });
 +    }
 +    // Clear after dismissal so the system teardown never races a selection mutation.
@@ -599,14 +631,14 @@ diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
 +  }
 +  return nil;
  }
--
-+
+ 
  Class<RCTComponentViewProtocol> RNUITextViewCls(void)
 diff --git a/ios/RNUITextViewParagraph.h b/ios/RNUITextViewParagraph.h
 new file mode 100644
+index 0000000000000000000000000000000000000000..fa533edbbbf5c18eb1b6bcd2f1a7bcdade74ac01
 --- /dev/null
 +++ b/ios/RNUITextViewParagraph.h
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,12 @@
 +#pragma once
 +
 +#include <memory>
@@ -615,18 +647,96 @@ new file mode 100644
 +std::shared_ptr<void> RNUITextViewParagraphBox(const facebook::react::AttributedString &source);
 +#ifdef __OBJC__
 +#import <Foundation/Foundation.h>
++NSString *RNUITextViewPlainText(NSAttributedString *text, NSRange range);
++NSUInteger RNUITextViewSourceOffset(NSAttributedString *text, NSUInteger offset);
 +NSAttributedString *RNUITextViewParagraphString(const facebook::react::AttributedString &source);
 +#endif
 diff --git a/ios/RNUITextViewParagraph.mm b/ios/RNUITextViewParagraph.mm
 new file mode 100644
+index 0000000000000000000000000000000000000000..5c618ea1b83bdc7f5a1c77dea6b559659cfcc908
 --- /dev/null
 +++ b/ios/RNUITextViewParagraph.mm
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,118 @@
 +#import "RNUITextViewParagraph.h"
 +#import <UIKit/UIKit.h>
 +#import <react/renderer/textlayoutmanager/RCTAttributedTextUtils.h>
 +#import <react/utils/ManagedObjectWrapper.h>
 +#include <cmath>
++
++static NSAttributedStringKey const ReferenceTitle = @"RNUITextViewReferenceTitle";
++
++NSString *RNUITextViewPlainText(NSAttributedString *text, NSRange range) {
++  if (![text containsAttachmentsInRange:range]) return [text.string substringWithRange:range];
++  NSMutableString *result = [NSMutableString new];
++  [text enumerateAttribute:ReferenceTitle inRange:range options:0 usingBlock:^(NSString *title, NSRange part, BOOL *) {
++    if (title) {
++      for (NSUInteger i = 0; i < part.length; i++) [result appendString:title];
++    } else {
++      [result appendString:[text.string substringWithRange:part]];
++    }
++  }];
++  return result;
++}
++
++NSUInteger RNUITextViewSourceOffset(NSAttributedString *text, NSUInteger offset) {
++  __block NSUInteger source = offset;
++  [text enumerateAttribute:ReferenceTitle inRange:NSMakeRange(0, MIN(offset, text.length)) options:0
++      usingBlock:^(NSString *title, NSRange part, BOOL *) {
++    if (title) source += part.length * (title.length - 1);
++  }];
++  return source;
++}
++
++// TextKit lays the reference out as one glyph. Yoga measures the same attachment
++// that UITextView draws. Its original title remains available to selection and copy.
++static NSAttributedString *referenceAttachment(NSString *title, NSDictionary *attrs,
++                                               const folly::dynamic &props) {
++  UIFont *font = attrs[NSFontAttributeName] ?: [UIFont systemFontOfSize:13];
++  UIColor *ink = attrs[NSForegroundColorAttributeName] ?: UIColor.labelColor;
++  UIColor *fill = attrs[NSBackgroundColorAttributeName] ?: UIColor.secondarySystemFillColor;
++  UIColor *border = [UIColor colorWithRed:props["red"].asDouble() green:props["green"].asDouble()
++                                     blue:props["blue"].asDouble() alpha:props["alpha"].asDouble()];
++  NSMutableParagraphStyle *singleLine = [NSMutableParagraphStyle new];
++  singleLine.lineBreakMode = NSLineBreakByTruncatingTail;
++  NSDictionary *labelAttrs = @{NSFontAttributeName:font, NSForegroundColorAttributeName:ink,
++      NSUnderlineStyleAttributeName:attrs[NSUnderlineStyleAttributeName] ?: @0,
++      NSParagraphStyleAttributeName:singleLine};
++  const CGFloat icon = font.pointSize, inset = 7, gap = 4;
++  const CGFloat leading = inset + icon + gap;
++  const CGFloat height = ceil(font.lineHeight) + 5;
++  const CGFloat width = MIN(props["width"].asDouble(),
++      ceil([title sizeWithAttributes:labelAttrs].width) + leading + inset);
++  CGSize size = CGSizeMake(MAX(1, width), height);
++  UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
++  NSTextAttachment *attachment = [NSTextAttachment new];
++  attachment.image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *) {
++    CGRect rect = CGRectInset((CGRect){CGPointZero, size}, 0.5, 0.5);
++    UIBezierPath *pill = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:rect.size.height / 2];
++    [fill setFill]; [pill fill]; [border setStroke]; pill.lineWidth = 1; [pill stroke];
++    [ink setStroke];
++    CGFloat unit = icon / 24, x = inset, y = (height - icon) / 2;
++    UIBezierPath *arrow = [UIBezierPath bezierPath];
++    [arrow moveToPoint:CGPointMake(x+3*unit,y+4*unit)];
++    [arrow addLineToPoint:CGPointMake(x+3*unit,y+10*unit)];
++    [arrow addQuadCurveToPoint:CGPointMake(x+8*unit,y+15*unit) controlPoint:CGPointMake(x+3*unit,y+15*unit)];
++    [arrow addLineToPoint:CGPointMake(x+21*unit,y+15*unit)];
++    [arrow moveToPoint:CGPointMake(x+15*unit,y+9*unit)];
++    [arrow addLineToPoint:CGPointMake(x+21*unit,y+15*unit)];
++    [arrow addLineToPoint:CGPointMake(x+15*unit,y+21*unit)];
++    arrow.lineCapStyle = kCGLineCapRound; arrow.lineJoinStyle = kCGLineJoinRound;
++    arrow.lineWidth = 1.5 * icon / 14; [arrow stroke];
++    [title drawInRect:CGRectMake(leading, (height-font.lineHeight)/2, MAX(1,width-leading-inset), ceil(font.lineHeight))
++       withAttributes:labelAttrs];
++  }];
++  attachment.accessibilityLabel = title;
++  attachment.bounds = CGRectMake(0, floor((font.capHeight-height)/2), size.width, height);
++  NSMutableAttributedString *result = [[NSAttributedString attributedStringWithAttachment:attachment] mutableCopy];
++  NSRange glyph = NSMakeRange(0, 1);
++  [result addAttribute:ReferenceTitle value:title range:glyph];
++  if (attrs[NSParagraphStyleAttributeName])
++    [result addAttribute:NSParagraphStyleAttributeName value:attrs[NSParagraphStyleAttributeName] range:glyph];
++  return result;
++}
 +
 +NSAttributedString *RNUITextViewParagraphString(
 +    const facebook::react::AttributedString &source) {
@@ -639,6 +749,12 @@ new file mode 100644
 +    const NSRange range = NSMakeRange(offset, text.length);
 +    offset += text.length;
 +    for (const auto &effect : fragment.textAttributes.textEffects) {
++      if (effect.name == "uitextview-reference-chip" && range.length > 0) {
++        NSDictionary *attrs = [result attributesAtIndex:range.location effectiveRange:nil];
++        [result replaceCharactersInRange:range withAttributedString:referenceAttachment(text, attrs, effect.props)];
++        offset = range.location + 1;
++        break;
++      }
 +      if (effect.name != "uitextview-paragraph-indent" || range.length == 0) continue;
 +      const double head = effect.props["head"].asDouble();
 +      const double first = effect.props["first"].asDouble();
@@ -660,6 +776,7 @@ new file mode 100644
 +  return facebook::react::wrapManagedObject(RNUITextViewParagraphString(source));
 +}
 diff --git a/ios/RNUITextViewShadowNode.cpp b/ios/RNUITextViewShadowNode.cpp
+index 8b39111b9b945527e48ab3d93e5619427385e4ac..4337a9285d0aac46fa3067e0728090e8bdc43882 100644
 --- a/ios/RNUITextViewShadowNode.cpp
 +++ b/ios/RNUITextViewShadowNode.cpp
 @@ -1,4 +1,5 @@
@@ -667,13 +784,11 @@ diff --git a/ios/RNUITextViewShadowNode.cpp b/ios/RNUITextViewShadowNode.cpp
 +#import "RNUITextViewParagraph.h"
  #include "RNUITextViewChildShadowNode.h"
  #include <react/renderer/components/view/ViewShadowNode.h>
--
-+
-@@ -28,15 +29,40 @@
+ 
+@@ -28,15 +29,40 @@ Size RNUITextViewShadowNode::measureContent(
        paragraphAttributes.ellipsizeMode = EllipsizeMode::Clip;
      }
--
-+
+ 
 -    auto baseTextAttributes = TextAttributes::defaultTextAttributes();
 -    baseTextAttributes.backgroundColor = baseProps.backgroundColor;
 -    baseTextAttributes.allowFontScaling = baseProps.allowFontScaling;
@@ -716,7 +831,7 @@ diff --git a/ios/RNUITextViewShadowNode.cpp b/ios/RNUITextViewShadowNode.cpp
      auto baseAttributedString = AttributedString{};
      const auto &children = getChildren();
      for (size_t i = 0; i < children.size(); i++) {
-@@ -50,6 +76,12 @@
+@@ -50,6 +76,18 @@ Size RNUITextViewShadowNode::measureContent(
          textAttributes.backgroundColor = props.backgroundColor;
          textAttributes.fontSize = props.fontSize * fontSizeMultiplier;
          textAttributes.lineHeight = props.lineHeight * fontSizeMultiplier;
@@ -726,10 +841,16 @@ diff --git a/ios/RNUITextViewShadowNode.cpp b/ios/RNUITextViewShadowNode.cpp
 +            folly::dynamic::object("head", props.paragraphIndent * fontSizeMultiplier)
 +                ("first", props.paragraphFirstLineIndent * fontSizeMultiplier)});
 +        }
++        if (props.referenceChipMaxWidth > 0 && props.referenceChipBorderColor) {
++          const auto border = colorComponentsFromColor(props.referenceChipBorderColor);
++          textAttributes.textEffects.push_back(TextEffectInfo{
++            "uitextview-reference-chip", folly::dynamic::object("width", props.referenceChipMaxWidth)
++              ("red", border.red)("green", border.green)("blue", border.blue)("alpha", border.alpha)});
++        }
          textAttributes.foregroundColor = props.color;
          textAttributes.textShadowColor = props.shadowColor;
          textAttributes.textShadowOffset = props.shadowOffset;
-@@ -119,24 +151,27 @@
+@@ -119,24 +157,27 @@ Size RNUITextViewShadowNode::measureContent(
        }
      }
      
@@ -747,8 +868,7 @@ diff --git a/ios/RNUITextViewShadowNode.cpp b/ios/RNUITextViewShadowNode.cpp
 -    ).size;
 +    return baseAttributedString;
  }
--
-+
+ 
  void RNUITextViewShadowNode::layout(LayoutContext layoutContext) {
    ensureUnsealed();
 +  Float fontSizeMultiplier = 1.0;
@@ -772,12 +892,12 @@ diff --git a/ios/RNUITextViewShadowNode.cpp b/ios/RNUITextViewShadowNode.cpp
  }
  }
 diff --git a/ios/RNUITextViewShadowNode.h b/ios/RNUITextViewShadowNode.h
+index 27797444bfb990b51c5d63d170d362596a384415..b9ba5de9e034f40005e7a555a7a6cdeca6b5cb2c 100644
 --- a/ios/RNUITextViewShadowNode.h
 +++ b/ios/RNUITextViewShadowNode.h
-@@ -43,6 +43,8 @@
+@@ -43,6 +43,8 @@ public:
        const LayoutConstraints& layoutConstraints) const override;
--
-+
+ 
  private:
 +  AttributedString buildAttributedString(Float fontSizeMultiplier) const;
 +
@@ -785,21 +905,25 @@ diff --git a/ios/RNUITextViewShadowNode.h b/ios/RNUITextViewShadowNode.h
  };
  } // namespace facebook::React
 diff --git a/lib/commonjs/RNUITextViewChildNativeComponent.ts b/lib/commonjs/RNUITextViewChildNativeComponent.ts
+index e339cec10f2a75ef17451bb46dbe2634fd1a7804..701c4d9d57912c796e54c9df3c3c1e953b36a37b 100644
 --- a/lib/commonjs/RNUITextViewChildNativeComponent.ts
 +++ b/lib/commonjs/RNUITextViewChildNativeComponent.ts
-@@ -36,6 +36,8 @@
+@@ -36,6 +36,10 @@ interface NativeProps extends ViewProps {
    fontWeight?: WithDefault<NativeFontWeight, 'normal'>
    fontFamily?: string
    letterSpacing?: Float
++  referenceChipMaxWidth?: Float
++  referenceChipBorderColor?: ColorValue
 +  paragraphIndent?: Float
 +  paragraphFirstLineIndent?: Float
    lineHeight?: Float
    textDecorationLine?: WithDefault<TextDecorationLine, 'none'>
    textDecorationStyle?: WithDefault<TextDecorationStyle, 'solid'>
 diff --git a/lib/commonjs/RNUITextViewNativeComponent.ts b/lib/commonjs/RNUITextViewNativeComponent.ts
+index 1c571b4ac58cf8155769e789d103f99b6146b6dd..9c800ec8aac9f00ba55103b8da738dfd40a13efa 100644
 --- a/lib/commonjs/RNUITextViewNativeComponent.ts
 +++ b/lib/commonjs/RNUITextViewNativeComponent.ts
-@@ -32,6 +32,14 @@
+@@ -32,6 +32,14 @@ interface NativeProps extends ViewProps {
    allowFontScaling?: WithDefault<boolean, true>
    ellipsizeMode?: WithDefault<EllipsizeMode, 'tail'>
    selectable?: boolean
@@ -814,7 +938,7 @@ diff --git a/lib/commonjs/RNUITextViewNativeComponent.ts b/lib/commonjs/RNUIText
    onTextLayout?: BubblingEventHandler<TextLayoutEvent>
    /**
     * Callback fired when the text selection changes.
-@@ -48,6 +56,13 @@
+@@ -48,6 +56,13 @@ interface NativeProps extends ViewProps {
     * ```
     */
    onSelectionChange?: BubblingEventHandler<SelectionChangeEvent>
@@ -826,10 +950,10 @@ diff --git a/lib/commonjs/RNUITextViewNativeComponent.ts b/lib/commonjs/RNUIText
 +  onMenuAction?: BubblingEventHandler<SelectionChangeEvent>
 +  onSideChatMenuAction?: BubblingEventHandler<SelectionChangeEvent>
  }
--
-+
+ 
  export default codegenNativeComponent<NativeProps>('RNUITextView', {
 diff --git a/lib/commonjs/Text.js b/lib/commonjs/Text.js
+index d62309c1922c3f73c3c2fc77dfa170dfd22dffbd..1b42fe19a8d8ab3b24351f8665ecd91a3e799661 100644
 --- a/lib/commonjs/Text.js
 +++ b/lib/commonjs/Text.js
 @@ -1,111 +1,76 @@
@@ -1013,21 +1137,25 @@ diff --git a/lib/commonjs/Text.js b/lib/commonjs/Text.js
 -//# sourceMappingURL=Text.js.map
 \ No newline at end of file
 diff --git a/lib/module/RNUITextViewChildNativeComponent.ts b/lib/module/RNUITextViewChildNativeComponent.ts
+index e339cec10f2a75ef17451bb46dbe2634fd1a7804..701c4d9d57912c796e54c9df3c3c1e953b36a37b 100644
 --- a/lib/module/RNUITextViewChildNativeComponent.ts
 +++ b/lib/module/RNUITextViewChildNativeComponent.ts
-@@ -36,6 +36,8 @@
+@@ -36,6 +36,10 @@ interface NativeProps extends ViewProps {
    fontWeight?: WithDefault<NativeFontWeight, 'normal'>
    fontFamily?: string
    letterSpacing?: Float
++  referenceChipMaxWidth?: Float
++  referenceChipBorderColor?: ColorValue
 +  paragraphIndent?: Float
 +  paragraphFirstLineIndent?: Float
    lineHeight?: Float
    textDecorationLine?: WithDefault<TextDecorationLine, 'none'>
    textDecorationStyle?: WithDefault<TextDecorationStyle, 'solid'>
 diff --git a/lib/module/RNUITextViewNativeComponent.ts b/lib/module/RNUITextViewNativeComponent.ts
+index 1c571b4ac58cf8155769e789d103f99b6146b6dd..9c800ec8aac9f00ba55103b8da738dfd40a13efa 100644
 --- a/lib/module/RNUITextViewNativeComponent.ts
 +++ b/lib/module/RNUITextViewNativeComponent.ts
-@@ -32,6 +32,14 @@
+@@ -32,6 +32,14 @@ interface NativeProps extends ViewProps {
    allowFontScaling?: WithDefault<boolean, true>
    ellipsizeMode?: WithDefault<EllipsizeMode, 'tail'>
    selectable?: boolean
@@ -1042,7 +1170,7 @@ diff --git a/lib/module/RNUITextViewNativeComponent.ts b/lib/module/RNUITextView
    onTextLayout?: BubblingEventHandler<TextLayoutEvent>
    /**
     * Callback fired when the text selection changes.
-@@ -48,6 +56,13 @@
+@@ -48,6 +56,13 @@ interface NativeProps extends ViewProps {
     * ```
     */
    onSelectionChange?: BubblingEventHandler<SelectionChangeEvent>
@@ -1054,10 +1182,10 @@ diff --git a/lib/module/RNUITextViewNativeComponent.ts b/lib/module/RNUITextView
 +  onMenuAction?: BubblingEventHandler<SelectionChangeEvent>
 +  onSideChatMenuAction?: BubblingEventHandler<SelectionChangeEvent>
  }
--
-+
+ 
  export default codegenNativeComponent<NativeProps>('RNUITextView', {
 diff --git a/lib/module/Text.js b/lib/module/Text.js
+index 29b325e705d932d1b1d209b017fdf6f02ce1eca7..bd4e3a84f61d0cbed6655664eaad633511da2eeb 100644
 --- a/lib/module/Text.js
 +++ b/lib/module/Text.js
 @@ -1,106 +1,70 @@
@@ -1228,9 +1356,10 @@ diff --git a/lib/module/Text.js b/lib/module/Text.js
 -//# sourceMappingURL=Text.js.map
 \ No newline at end of file
 diff --git a/lib/typescript/commonjs/src/Text.d.ts b/lib/typescript/commonjs/src/Text.d.ts
+index 64bc62379793b447ce4bf8153b7b73f90497c401..725a18e4bb2e8abccb74c3c034acc2f02469bee5 100644
 --- a/lib/typescript/commonjs/src/Text.d.ts
 +++ b/lib/typescript/commonjs/src/Text.d.ts
-@@ -11,6 +11,8 @@
+@@ -11,6 +11,8 @@ export type SelectionChangeEvent = {
      };
  };
  type UITextViewProps = TextProps & {
@@ -1240,9 +1369,10 @@ diff --git a/lib/typescript/commonjs/src/Text.d.ts b/lib/typescript/commonjs/src
      /**
       * Fired when the native text selection changes. Only fires on iOS when
 diff --git a/lib/typescript/module/src/Text.d.ts b/lib/typescript/module/src/Text.d.ts
+index 64bc62379793b447ce4bf8153b7b73f90497c401..725a18e4bb2e8abccb74c3c034acc2f02469bee5 100644
 --- a/lib/typescript/module/src/Text.d.ts
 +++ b/lib/typescript/module/src/Text.d.ts
-@@ -11,6 +11,8 @@
+@@ -11,6 +11,8 @@ export type SelectionChangeEvent = {
      };
  };
  type UITextViewProps = TextProps & {
@@ -1252,21 +1382,25 @@ diff --git a/lib/typescript/module/src/Text.d.ts b/lib/typescript/module/src/Tex
      /**
       * Fired when the native text selection changes. Only fires on iOS when
 diff --git a/src/RNUITextViewChildNativeComponent.ts b/src/RNUITextViewChildNativeComponent.ts
+index e339cec10f2a75ef17451bb46dbe2634fd1a7804..701c4d9d57912c796e54c9df3c3c1e953b36a37b 100644
 --- a/src/RNUITextViewChildNativeComponent.ts
 +++ b/src/RNUITextViewChildNativeComponent.ts
-@@ -36,6 +36,8 @@
+@@ -36,6 +36,10 @@ interface NativeProps extends ViewProps {
    fontWeight?: WithDefault<NativeFontWeight, 'normal'>
    fontFamily?: string
    letterSpacing?: Float
++  referenceChipMaxWidth?: Float
++  referenceChipBorderColor?: ColorValue
 +  paragraphIndent?: Float
 +  paragraphFirstLineIndent?: Float
    lineHeight?: Float
    textDecorationLine?: WithDefault<TextDecorationLine, 'none'>
    textDecorationStyle?: WithDefault<TextDecorationStyle, 'solid'>
 diff --git a/src/RNUITextViewNativeComponent.ts b/src/RNUITextViewNativeComponent.ts
+index 1c571b4ac58cf8155769e789d103f99b6146b6dd..9c800ec8aac9f00ba55103b8da738dfd40a13efa 100644
 --- a/src/RNUITextViewNativeComponent.ts
 +++ b/src/RNUITextViewNativeComponent.ts
-@@ -32,6 +32,14 @@
+@@ -32,6 +32,14 @@ interface NativeProps extends ViewProps {
    allowFontScaling?: WithDefault<boolean, true>
    ellipsizeMode?: WithDefault<EllipsizeMode, 'tail'>
    selectable?: boolean
@@ -1281,7 +1415,7 @@ diff --git a/src/RNUITextViewNativeComponent.ts b/src/RNUITextViewNativeComponen
    onTextLayout?: BubblingEventHandler<TextLayoutEvent>
    /**
     * Callback fired when the text selection changes.
-@@ -48,6 +56,13 @@
+@@ -48,6 +56,13 @@ interface NativeProps extends ViewProps {
     * ```
     */
    onSelectionChange?: BubblingEventHandler<SelectionChangeEvent>
@@ -1293,17 +1427,16 @@ diff --git a/src/RNUITextViewNativeComponent.ts b/src/RNUITextViewNativeComponen
 +  onMenuAction?: BubblingEventHandler<SelectionChangeEvent>
 +  onSideChatMenuAction?: BubblingEventHandler<SelectionChangeEvent>
  }
--
-+
+ 
  export default codegenNativeComponent<NativeProps>('RNUITextView', {
 diff --git a/src/Text.tsx b/src/Text.tsx
+index 840d76af5a001021b23fb83de18899f8156e1001..e30031be61991fdd8029f958d9b22858b743d861 100644
 --- a/src/Text.tsx
 +++ b/src/Text.tsx
-@@ -30,7 +30,10 @@
+@@ -30,7 +30,10 @@ export type SelectionChangeEvent = {
    nativeEvent: {target: number; start: number; end: number}
  }
--
-+
+ 
 -type UITextViewProps = TextProps & {
 +type ParagraphIndent = {paragraphIndent?: number; paragraphFirstLineIndent?: number}
 +const ParagraphIndentContext = React.createContext<ParagraphIndent>({})
@@ -1312,7 +1445,7 @@ diff --git a/src/Text.tsx b/src/Text.tsx
    uiTextView?: boolean
    /**
     * Fired when the native text selection changes. Only fires on iOS when
-@@ -39,10 +42,27 @@
+@@ -39,10 +42,27 @@ type UITextViewProps = TextProps & {
     * off this event should debounce.
     */
    onSelectionChange?: (event: SelectionChangeEvent) => void
@@ -1329,8 +1462,7 @@ diff --git a/src/Text.tsx b/src/Text.tsx
 +  onMenuAction?: (event: SelectionChangeEvent) => void
 +  onSideChatMenuAction?: (event: SelectionChangeEvent) => void
  }
--
-+
+ 
  function UITextViewChild({style, children, ...rest}: UITextViewProps) {
    const [isAncestor, rootStyle] = useTextAncestorContext()
 +  const inheritedIndent = React.useContext(ParagraphIndentContext)
@@ -1338,20 +1470,18 @@ diff --git a/src/Text.tsx b/src/Text.tsx
 +    paragraphIndent: rest.paragraphIndent ?? inheritedIndent.paragraphIndent,
 +    paragraphFirstLineIndent: rest.paragraphFirstLineIndent ?? inheritedIndent.paragraphFirstLineIndent,
 +  }), [rest.paragraphIndent, rest.paragraphFirstLineIndent, inheritedIndent])
--
-+
+ 
    // Flatten the styles, and apply the root styles when needed
    const flattenedStyle = React.useMemo(
-@@ -52,6 +72,7 @@
--
-+
+@@ -52,6 +72,7 @@ function UITextViewChild({style, children, ...rest}: UITextViewProps) {
+ 
    if (!isAncestor) {
      return (
 +      <ParagraphIndentContext.Provider value={paragraphIndent}>
        <TextAncestorContext.Provider value={[true, flattenedStyle]}>
          <RNUITextViewNativeComponent
            {...textDefaults}
-@@ -72,6 +93,7 @@
+@@ -72,6 +93,7 @@ function UITextViewChild({style, children, ...rest}: UITextViewProps) {
                    style={flattenedStyle}
                    text={c.toString()}
                    {...rest}
@@ -1359,7 +1489,7 @@ diff --git a/src/Text.tsx b/src/Text.tsx
                  />
                )
              }
-@@ -79,10 +101,11 @@
+@@ -79,10 +101,11 @@ function UITextViewChild({style, children, ...rest}: UITextViewProps) {
            })}
          </RNUITextViewNativeComponent>
        </TextAncestorContext.Provider>
@@ -1372,7 +1502,7 @@ diff --git a/src/Text.tsx b/src/Text.tsx
          {React.Children.toArray(children).map((c, index) => {
            if (React.isValidElement(c)) {
              return c
-@@ -94,13 +117,14 @@
+@@ -94,13 +117,14 @@ function UITextViewChild({style, children, ...rest}: UITextViewProps) {
                  style={flattenedStyle}
                  text={c.toString()}
                  {...rest}
@@ -1380,8 +1510,7 @@ diff --git a/src/Text.tsx b/src/Text.tsx
                />
              )
            }
--
-+
+ 
            return null
          })}
 -      </>
@@ -1389,11 +1518,10 @@ diff --git a/src/Text.tsx b/src/Text.tsx
      )
    }
  }
-@@ -108,10 +132,8 @@
+@@ -108,10 +132,8 @@ function UITextViewChild({style, children, ...rest}: UITextViewProps) {
  function UITextViewInner(props: UITextViewProps) {
    const [isAncestor] = useTextAncestorContext()
--
-+
+ 
 -  // Even if the uiTextView prop is set, we can still default to using
 -  // normal selection (i.e. base RN text) if the text doesn't need to be
 -  // selectable

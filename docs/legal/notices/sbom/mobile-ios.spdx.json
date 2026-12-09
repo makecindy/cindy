@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-mobile-ios",
-  "documentNamespace": "https://cindy.app/spdx/mobile-ios/bda8d5731ebfc8c56807dc36e7b2d71d82f51799933ecb8f7a5054dfb32b6c18",
+  "documentNamespace": "https://cindy.app/spdx/mobile-ios/be53ed790cf556a44833620a4d6b8ab600761b416b5402604c699508d8bf879f",
   "creationInfo": {
-    "created": "2026-11-26T11:54:25Z",
+    "created": "2026-12-01T07:42:34Z",
     "creators": [
       "Tool: scripts/generate-third-party-notices.mjs"
     ]
@@ -2737,6 +2737,23 @@
       ]
     },
     {
+      "name": "@types/emscripten",
+      "SPDXID": "SPDXRef-Package-aabba37844bfd40a",
+      "versionInfo": "1.41.6",
+      "downloadLocation": "https://github.com/DefinitelyTyped/DefinitelyTyped",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/%40types/emscripten@1.41.6"
+        }
+      ]
+    },
+    {
       "name": "@types/istanbul-lib-coverage",
       "SPDXID": "SPDXRef-Package-dd3bce645968bf83",
       "versionInfo": "2.0.6",
@@ -3413,6 +3430,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/balanced-match@4.0.4"
+        }
+      ]
+    },
+    {
+      "name": "barcode-detector",
+      "SPDXID": "SPDXRef-Package-63a84985fa95643c",
+      "versionInfo": "3.2.5",
+      "downloadLocation": "https://github.com/Sec-ant/barcode-detector",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/barcode-detector@3.2.5"
         }
       ]
     },
@@ -4807,6 +4841,23 @@
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
           "referenceLocator": "pkg:npm/expo-build-properties@58.0.12"
+        }
+      ]
+    },
+    {
+      "name": "expo-camera",
+      "SPDXID": "SPDXRef-Package-4ba22300b4c76a41",
+      "versionInfo": "58.0.14",
+      "downloadLocation": "https://github.com/expo/expo",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/expo-camera@58.0.14"
         }
       ]
     },
@@ -10232,6 +10283,23 @@
           "referenceLocator": "pkg:npm/zod@4.3.6"
         }
       ]
+    },
+    {
+      "name": "zxing-wasm",
+      "SPDXID": "SPDXRef-Package-bb83d3a569cf96f0",
+      "versionInfo": "3.1.8",
+      "downloadLocation": "https://github.com/Sec-ant/zxing-wasm",
+      "filesAnalyzed": false,
+      "licenseConcluded": "MIT",
+      "licenseDeclared": "MIT",
+      "copyrightText": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:npm/zxing-wasm@3.1.8"
+        }
+      ]
     }
   ],
   "relationships": [
@@ -11058,6 +11126,11 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-aabba37844bfd40a"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-dd3bce645968bf83"
     },
     {
@@ -11254,6 +11327,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-b2af0ddd79f1dd81"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-63a84985fa95643c"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -11664,6 +11742,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-80c73e6732cf027d"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-4ba22300b4c76a41"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
@@ -13259,6 +13342,11 @@
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
       "relatedSpdxElement": "SPDXRef-Package-db999faf406e0717"
+    },
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-bb83d3a569cf96f0"
     }
   ]
 }

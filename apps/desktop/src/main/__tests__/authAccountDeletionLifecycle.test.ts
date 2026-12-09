@@ -2,17 +2,25 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-/** Regression guards for receipt ownership and local/session deletion semantics. */
 describe('desktop auth account-deletion lifecycle', () => {
   const source = readFileSync(resolve(process.cwd(), 'src/main/authManager.ts'), 'utf8').replace(
     /\r\n/g,
     '\n',
   );
 
+  const sliceBetween = (startNeedle: string, endNeedle: string): string => {
+    const start = source.indexOf(startNeedle);
+    const end = source.indexOf(endNeedle, start);
+    expect(start, startNeedle).toBeGreaterThanOrEqual(0);
+    expect(end, endNeedle).toBeGreaterThan(start);
+    return source.slice(start, end);
+  };
+
   it('persists the main-only receipt before exposing display-safe challenge data', () => {
-    const start = source.indexOf('export async function requestAccountDeletionChallenge()');
-    const end = source.indexOf('\n}\n\n/**\n * Confirm deletion', start);
-    const body = source.slice(start, end);
+    const body = sliceBetween(
+      'export async function requestAccountDeletionChallenge()',
+      '\n}\n\nexport async function confirmAccountDeletion(',
+    );
 
     expect(body).toContain('writePersistedAccountDeletionReceipt(');
     expect(body.indexOf('writePersistedAccountDeletionReceipt(')).toBeLessThan(
@@ -22,9 +30,10 @@ describe('desktop auth account-deletion lifecycle', () => {
   });
 
   it('recovers an ambiguous confirm through the receipt realm before local logout', () => {
-    const start = source.indexOf('export async function confirmAccountDeletion(');
-    const end = source.indexOf('\n}\n\n/** Query the persisted receipt', start);
-    const body = source.slice(start, end);
+    const body = sliceBetween(
+      'export async function confirmAccountDeletion(',
+      '\n}\n\nexport async function getAccountDeletionStatus()',
+    );
 
     expect(body).toContain("['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'INVALID_RESPONSE']");
     expect(body).toContain('const client = createAuthClient(receipt.realm);');
@@ -37,25 +46,28 @@ describe('desktop auth account-deletion lifecycle', () => {
   });
 
   it('binds confirmation to the credential identity and realm that requested the challenge', () => {
-    const helperStart = source.indexOf('function writePersistedAccountDeletionReceipt(');
-    const helperEnd = source.indexOf('\n}\n\n// ── PKCE', helperStart);
-    const helperBody = source.slice(helperStart, helperEnd);
+    const helperBody = sliceBetween(
+      'function writePersistedAccountDeletionReceipt(',
+      '\n}\n\nfunction generatePKCE()',
+    );
     expect(helperBody).toContain(
       'serializeAccountDeletionReceiptRecord(realm, receiptToken, authIdentity)',
     );
 
-    const requestStart = source.indexOf('export async function requestAccountDeletionChallenge()');
-    const requestEnd = source.indexOf('\n}\n\n/**\n * Confirm deletion', requestStart);
-    const requestBody = source.slice(requestStart, requestEnd);
+    const requestBody = sliceBetween(
+      'export async function requestAccountDeletionChallenge()',
+      '\n}\n\nexport async function confirmAccountDeletion(',
+    );
     expect(requestBody).toContain('const expectedIdentity = currentAccountDeletionAuthIdentity();');
     expect(requestBody).toContain('const expectedRealm = activeAuthRealm;');
     expect(requestBody).toMatch(
       /writePersistedAccountDeletionReceipt\(\s*challenge\.receiptToken,\s*expectedRealm,\s*expectedIdentity,?\s*\)/,
     );
 
-    const confirmStart = source.indexOf('export async function confirmAccountDeletion(');
-    const confirmEnd = source.indexOf('\n}\n\n/** Query the persisted receipt', confirmStart);
-    const confirmBody = source.slice(confirmStart, confirmEnd);
+    const confirmBody = sliceBetween(
+      'export async function confirmAccountDeletion(',
+      '\n}\n\nexport async function getAccountDeletionStatus()',
+    );
     expect(confirmBody).toContain('receipt.version !== 2');
     expect(confirmBody).toContain('receipt.authIdentity !== expectedIdentity');
     expect(confirmBody).toContain('receipt.realm !== activeAuthRealm');
@@ -65,12 +77,10 @@ describe('desktop auth account-deletion lifecycle', () => {
   });
 
   it('queries a persisted deletion receipt against its original realm after logout', () => {
-    const statusStart = source.indexOf('export async function getAccountDeletionStatus()');
-    const statusEnd = source.indexOf(
+    const statusBody = sliceBetween(
+      'export async function getAccountDeletionStatus()',
       '\n}\n\nexport function clearAccountDeletionReceipt',
-      statusStart,
     );
-    const statusBody = source.slice(statusStart, statusEnd);
     expect(statusBody).toContain('await loadClientEndpointsForRealm(receipt.realm);');
     expect(statusBody).toContain(
       'createAuthClient(receipt.realm).getAccountDeletionStatus(receipt.receiptToken)',
@@ -78,11 +88,10 @@ describe('desktop auth account-deletion lifecycle', () => {
   });
 
   it('preserves a confirmed receipt on local clear but drops it on ordinary logout', () => {
-    const localClearStart = source.indexOf(
+    const localClearBody = sliceBetween(
       'export async function clearLocalSessionAfterAccountDeletion(): Promise<boolean> {',
+      '\n}\n\nexport function getServerProfile()',
     );
-    const localClearEnd = source.indexOf('\n}\n\n/**\n * 当前展示资料', localClearStart);
-    const localClearBody = source.slice(localClearStart, localClearEnd);
     expect(localClearBody).toContain('await withAccountFreeOwnerCommit({');
     expect(localClearBody).toContain("reason: 'account-deletion'");
     expect(localClearBody).toContain('validateBeforeCommit: () =>');
@@ -93,15 +102,18 @@ describe('desktop auth account-deletion lifecycle', () => {
     );
     expect(localClearBody).not.toContain('clearAccountDeletionReceipt');
 
-    const logoutStart = source.indexOf('export async function logout(): Promise<void> {');
-    const logoutEnd = source.indexOf('\n}\n\n/**\n * Called on system resume', logoutStart);
-    expect(source.slice(logoutStart, logoutEnd)).toContain('clearAccountDeletionReceipt();');
+    const logoutBody = sliceBetween(
+      'export async function logout(): Promise<void> {',
+      '\n}\n\nexport function handleResume()',
+    );
+    expect(logoutBody).toContain('clearAccountDeletionReceipt();');
   });
 
   it('keeps the previous receipt while account selection is still cancellable', () => {
-    const start = source.indexOf('async function acceptLoginOutcome');
-    const end = source.indexOf('\n}\n\nasync function runLoginAction', start);
-    const body = source.slice(start, end);
+    const body = sliceBetween(
+      'async function acceptLoginOutcome',
+      '\n}\n\nasync function runLoginAction',
+    );
 
     expect(body).toContain("outcome.status === 'ok' || outcome.status === 'select_account'");
     expect(body).not.toContain('removeSafe(ACCOUNT_DELETION_RECEIPT_KEY);');
@@ -109,14 +121,14 @@ describe('desktop auth account-deletion lifecycle', () => {
   });
 
   it('strictly clears the old receipt only inside the final login commit', () => {
-    const start = source.indexOf('async function completeLogin(');
-    const end = source.indexOf('\n}\n\nasync function acceptLoginOutcome', start);
-    const body = source.slice(start, end);
-    const helperStart = source.indexOf(
-      'function commitWithClearedAccountDeletionReceipt(',
+    const body = sliceBetween(
+      'async function completeLogin(',
+      '\n}\n\nasync function acceptLoginOutcome',
     );
-    const helperEnd = source.indexOf('\n}\n\nfunction emptyAuthAccountVault', helperStart);
-    const helper = source.slice(helperStart, helperEnd);
+    const helper = sliceBetween(
+      'function commitWithClearedAccountDeletionReceipt(',
+      '\n}\n\nfunction emptyAuthAccountVault',
+    );
 
     expect(body).toContain('commitWithClearedAccountDeletionReceipt(() => {');
     expect(body).toContain('accountDeletionRestoredNoticePending = deletionWasRestored;');
@@ -133,9 +145,10 @@ describe('desktop auth account-deletion lifecycle', () => {
   });
 
   it('single-flights terminal rejection through full account teardown', () => {
-    const start = source.indexOf('export function invalidateSession(');
-    const end = source.indexOf('\n}\n\n// ── Public API', start);
-    const body = source.slice(start, end);
+    const body = sliceBetween(
+      'export function invalidateSession(',
+      '\n}\n\nexport function getAccessToken()',
+    );
 
     expect(body).toContain('if (sessionInvalidationPromise) return sessionInvalidationPromise;');
     expect(body).toContain('await withAccountFreeOwnerCommit({');
@@ -146,9 +159,10 @@ describe('desktop auth account-deletion lifecycle', () => {
   });
 
   it('restores the localized renderer notification without leaking internal reason codes', () => {
-    const start = source.indexOf('function notifySessionExpired(');
-    const end = source.indexOf('\n}\n\n// ── In-process auth state subscription', start);
-    const body = source.slice(start, end);
+    const body = sliceBetween(
+      'function notifySessionExpired(',
+      '\n}\n\ntype AuthListener =',
+    );
 
     expect(body).toContain(
       "broadcastToRenderers('auth:session-expired', { message: '', reason });",
@@ -156,22 +170,16 @@ describe('desktop auth account-deletion lifecycle', () => {
   });
 
   it('routes direct protected auth-client calls through terminal invalidation', () => {
-    const helperStart = source.indexOf('async function runProtectedAuthRequest');
-    const helperEnd = source.indexOf('\n}\n\n/** Server-controlled visibility', helperStart);
-    const helperBody = source.slice(helperStart, helperEnd);
+    const helperBody = sliceBetween(
+      'async function runProtectedAuthRequest',
+      '\n}\n\nexport function getAccountDeletionAvailability()',
+    );
 
     expect(helperBody).toContain("error.code === 'ACCOUNT_UNAVAILABLE'");
     expect(helperBody).toContain("void invalidateSession('account-unavailable')");
-    const availabilityStart = source.indexOf(
+    const availabilityBody = sliceBetween(
       'export function getAccountDeletionAvailability()',
-    );
-    const availabilityEnd = source.indexOf(
-      '\n}\n\n/**\n * Request an OTP',
-      availabilityStart,
-    );
-    const availabilityBody = source.slice(
-      availabilityStart,
-      availabilityEnd,
+      '\n}\n\nexport async function requestAccountDeletionChallenge()',
     );
     expect(availabilityBody).toContain('return runProtectedAuthRequest(() =>');
     expect(availabilityBody).toContain(

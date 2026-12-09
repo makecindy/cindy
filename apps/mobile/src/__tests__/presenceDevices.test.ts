@@ -39,8 +39,6 @@ function presence(patch: Partial<PresenceSnapshot> = {}): PresenceSnapshot {
   };
 }
 
-// App routing, unit: real presence projection must retain an offline App label
-// and publish a change when only app changes; platform-only coverage missed both.
 it('carries App identity through presence and retains it when legacy updates omit the field', () => {
   const initial = [device()];
   const friend = patchDeviceViewsWithPresence(initial, presence({ app: 'cindy-friend' }), 'self');
@@ -199,8 +197,6 @@ describe('presence freshness tracker', () => {
 
 describe('mergeDeviceViewsWithFreshPresence', () => {
   it('keeps the presence-patched view for devices refreshed during the REST flight', () => {
-    // 竞态回归:REST 快照(offline)在飞行期间被 presence-changed(online) 超越,
-    // 合并结果必须保住在线状态,否则首页会卡死在「会话都在、新建对话按钮灰」。
     const serverDevices = [device({ online: false, remoteControlEnabled: false })];
     const currentDevices = [device({ online: true, remoteControlEnabled: true })];
 
@@ -252,14 +248,6 @@ describe('mergeDeviceViewsWithFreshPresence', () => {
     expect(merged[0]).toMatchObject({ deviceId: 'dev-1', online: true, remoteControlEnabled: true });
   });
 
-  /**
-   * 测试价值
-   * - 生产入口与可观察结果：mergeDeviceViewsForStaleDirectory；首页在 stale 目录缺设备时仍保留当前行。
-   * - 规则依据：目录快照是有界回退，不能证明设备已移除（provider-groups / remote-and-mobile）。
-   * - 现有覆盖缺口：fresh presence 合并用例只覆盖“请求飞行期间的 presence”，未覆盖 stale 目录缺席设备。
-   * - 最小失败输入：server 只有 dev-1，current 还有 dev-gone，stale 合并后仍应有 dev-gone。
-   * - tier：unit（纯函数，jsdom 无关）。
-   */
   it('keeps a current device that a bounded stale roster omits', () => {
     const serverDevices = [device({ deviceId: 'dev-1', online: false })];
     const currentDevices = [

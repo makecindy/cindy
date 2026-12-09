@@ -1,10 +1,6 @@
 import { net } from 'electron';
 import { Readable } from 'node:stream';
 
-/** Electron fetch rejects manual redirects instead of returning their response.
- * Keep redirect decisions in transport, and expose the native Readable as a Web
- * stream so awaited disk writes propagate backpressure to Chromium.
- */
 export function requestResponse(url: string, init: RequestInit): Promise<Response> {
   return new Promise((resolve, reject) => {
     const request = net.request({ url, method: 'GET', redirect: 'manual' });
@@ -27,14 +23,12 @@ export function requestResponse(url: string, init: RequestInit): Promise<Respons
       if (settled) return;
       settled = true;
       detach();
-      // Do not follow here: transport validates the next URL before requesting it.
       resolve(new Response(null, { status, headers: { location } }));
       request.abort();
     });
     request.on('response', (incoming) => {
       if (settled) return;
       settled = true;
-      // Electron IncomingMessage implements Readable; its typings omit stream methods.
       const stream = incoming as unknown as Readable;
       const headers = new Headers();
       for (const [name, values] of Object.entries(incoming.headers)) {

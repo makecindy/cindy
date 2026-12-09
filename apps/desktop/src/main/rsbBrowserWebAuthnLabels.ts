@@ -1,9 +1,3 @@
-/**
- * RSB WebAuthn 原生账户选择框的四语文案。
- *
- * 这份 catalog 不走 renderer i18next，单独成模块是为了让主进程测试能够在
- * 不加载 Electron 启动入口的前提下执行术语与标点门禁。
- */
 import type { SupportedLocale } from '../shared/locale.js';
 
 export interface RsbBrowserWebAuthnLabels {
@@ -47,6 +41,15 @@ export const RSB_BROWSER_WEBAUTHN_LABELS: Record<
     unknownAccount: 'Passkey {{index}}',
     unknownRelyingParty: 'this website',
     touchIdPromptReason: 'verify your identity on $1',
+  },
+  "id": {
+    "title": "Pilih passkey",
+    "message": "Pilih passkey untuk {{relyingPartyId}}",
+    "detail": "Cindy hanya meneruskan pilihanmu ke pengautentikasi; rahasia passkey tetap di pengautentikasi.",
+    "cancel": "Batalkan masuk dengan passkey",
+    "unknownAccount": "Passkey {{index}}",
+    "unknownRelyingParty": "situs web ini",
+    "touchIdPromptReason": "verifikasi identitasmu di $1"
   },
   ja: {
     title: 'パスキーを選択',

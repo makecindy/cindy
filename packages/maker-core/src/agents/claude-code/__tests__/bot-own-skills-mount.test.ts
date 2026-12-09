@@ -1,11 +1,3 @@
-/**
- * 伙伴自己沉淀的技能在 Claude Code 侧的挂载。
- *
- * cc 的 `skillOverrides` 只能开关它**自己发现到的** Skill(`~/.claude/skills` 与
- * 项目 `.claude/skills`)。伙伴的技能躺在 Cindy 自有的 per-bot userData 目录里,
- * 唯一不污染那两个共享目录(会串到别的伙伴和普通任务)的挂载方式,就是把 per-bot
- * 根当 `{type:'local'}` plugin 传给 SDK。
- */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,13 +19,9 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   query: sdkMock.query,
 }));
 
-// 设置落盘失败注入: 只有用例显式打开时才拒绝, 其余用例仍走真实实现。
-// 记下这次调用实际建出来的暂存目录, 断言只看它们, 不扫系统临时目录
-// (并行用例也会建 cindy-claude-skills-* , 全局差集会把别人的算进来)。
 const flagSettingsMock = vi.hoisted(() => ({
   fail: false,
   stagingDirs: [] as string[],
-  // 本次启动是否把超限设置真的写成了临时文件（内联路径不算）。
   wroteFile: false,
 }));
 
@@ -113,7 +101,6 @@ function createDeps(): AgentDeps {
   };
 }
 
-/** 消息流永远挂起的最小 SDK Query 假实现。 */
 function createFakeQuery() {
   return {
     [Symbol.asyncIterator]() {
@@ -251,10 +238,6 @@ async function startBotSession(input: {
   return options;
 }
 
-// 测试价值：实际 adapter 的 SDK 启动选项是 Claude 工具隔离执行点；普通伙伴挂载用例不覆盖本机接入。
-// 最小输入：一个受管技能与独立客户端 MCP；tier unit，无进程或网络。
-// 2026-10-22 维护者裁决：接入保持 Cindy 提示词装配，权限由实际工具面约束。
-// 普通任务对照锁住完整追加段，不复制提示词常量；禁用记忆仍不得带出已有索引。
 it.each([false, true])('local client-only sessions expose only their own tools (shared=%s)', async (hostedGuest) => {
   const ordinary = await startBotSession({ordinary:true,managed:true});
   const partner = await startBotSession({ordinary:true,managed:true,localHostOnly:true,hostedGuest});
@@ -282,8 +265,6 @@ it.each([false, true])('local client-only sessions expose only their own tools (
 
 afterEach(async () => {
   await Promise.all(liveHandles.splice(0).map((handle) => handle.close()));
-  // The session owns its plugin staging directories. Wait for asynchronous
-  // disposal instead of racing a second rm against it (EPERM on Windows).
   for (const [call] of sdkMock.query.mock.calls) {
     for (const plugin of call.options.plugins ?? []) {
       if (plugin.path === OWN_SKILL_ROOT) continue;
@@ -304,8 +285,6 @@ afterEach(async () => {
 });
 
 describe('Claude Code mounts the Bot\'s own learned Skills', () => {
-  // #8902: the public startSession must change the actual SDK tool/config inputs,
-  // while preserving native user settings and excluding nonlocal/strict runtimes.
   it.each(['cindy', 'claude'] as const)('applies the explicit %s source choice to ordinary local sessions', async choice => {
     const duplicateResolver = vi.fn(async () => ({
       skipHostServers: choice === 'claude' ? ['custom_magpie'] : [],
@@ -325,8 +304,6 @@ describe('Claude Code mounts the Bot\'s own learned Skills', () => {
     expect(options.settingSources).toEqual(['user', 'project', 'local']);
     expect(options.strictMcpConfig).toBeUndefined();
   });
-  // PR #9055: files cannot reflect managed policy. Exercise the real startSession
-  // assembly with native status absent, disconnected or unreadable; unit, no CLI.
   it.each(['missing', 'failed', 'pending', 'error', 'update-error'])('keeps available connections when native selection is %s', async status => {
     const query = createFakeQuery();
     if (status === 'error') query.mcpServerStatus.mockRejectedValue(new Error('status unavailable'));
@@ -339,14 +316,11 @@ describe('Claude Code mounts the Bot\'s own learned Skills', () => {
     expect(options.mcpServers).toHaveProperty('custom_magpie');
     expect(query.setMcpServers).toHaveBeenNthCalledWith(1, options.mcpServers);
     expect(query.setMcpServers).toHaveBeenCalledTimes(status === 'update-error' ? 2 : 1);
-    // Failed diagnostics must release the input gate, not strand the first turn.
     const prompt = sdkMock.query.mock.calls.at(-1)![0].prompt as AsyncIterable<unknown>;
     const next = prompt[Symbol.asyncIterator]().next();
     await liveHandles.at(-1)!.send({ type: 'user', content: 'use the connection' });
     expect((await next).value).toMatchObject({ type: 'user' });
   });
-  // PR #9055: a connected name alone can belong to a host/provider, plugin or
-  // project override. Unit: saved user-scope choice + non-user runtime status.
   it.each([['dynamic', 'magpie'], ['project', 'magpie'], [undefined, 'magpie'], ['user', 'other']] as const)(
     'does not replace Cindy with a %s-scoped connection named %s', async (scope, name) => {
       const query = createFakeQuery();
@@ -364,15 +338,11 @@ describe('Claude Code mounts the Bot\'s own learned Skills', () => {
       expect(duplicateResolver).not.toHaveBeenCalled();
     },
   );
-  // 伙伴 V2(项目模式):就是普通项目任务加一层伙伴身份。SDK 选项与普通任务一致(用户/项目设置、
-  // 宿主提示词、不收窄 MCP),伙伴身份与自有技能照常挂上。依据:伙伴 = 包装过的项目 + session
-  // (主人 2026-11-06)。最小输入:projectContext 开关;unit,无进程。
   it('runs a V2 teammate as an ordinary task with its identity on top', async () => {
     const ordinary = await startBotSession({ ordinary: true });
     const v2 = await startBotSession({ projectContext: true, ownSkillPluginRoots: [OWN_SKILL_ROOT] });
     expect(v2.settingSources).toEqual(ordinary.settingSources);
     expect(v2.strictMcpConfig).toBeUndefined();
-    // V2 teammates store memory in workspace/.cindy/memory/ and disable Claude native auto-memory.
     expect(v2.settings?.autoMemoryEnabled).toBe(false);
     expect(v2.settings?.autoDreamEnabled).toBe(false);
     expect(v2.plugins).toEqual([{ type: 'local', path: OWN_SKILL_ROOT }]);
@@ -490,7 +460,6 @@ describe('Cindy managed skills use Claude session plugins', () => {
 describe('managed skill command collisions', () => {
   async function isolatedWorkingDir(): Promise<string> {
     const workingDir = await makeTempDir();
-    // Stop native ancestor discovery at this fixture rather than the user's home.
     await fs.mkdir(path.join(workingDir, '.git'));
     return workingDir;
   }
@@ -523,9 +492,6 @@ describe('managed skill command collisions', () => {
   });
 });
 
-// 测试价值：托管技能插件的暂存目录在设置落盘失败时必须一起拆掉，否则每次启动失败
-// 都会留下一份 cindy-claude-skills-* 目录与技能链接。
-// 最小输入：一个受管技能 + 让 materializeClaudeFlagSettings 报 ENOSPC；tier unit。
 describe('managed skill staging cleanup when settings materialization fails', () => {
   it('removes the staging dir created before the failure', async () => {
     flagSettingsMock.stagingDirs.length = 0;
@@ -543,13 +509,6 @@ describe('managed skill staging cleanup when settings materialization fails', ()
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果：ClaudeCodeAgent.startSession。本地伙伴会话在设置落盘后作用域失效时，启动 reject，且不调 sdk query。
-// - Bug／规则依据：PR #9776 P1。prepareFlagSettings 的 await 打开异步窗口，回来后必须再调 companionEnvironment.assertCurrent，失效走启动清理而不拉起 SDK。
-// - 现有覆盖缺口：同文件只覆盖落盘失败时拆掉托管技能暂存；没有覆盖落盘期间伙伴被删或换主。
-// - 最小失败输入：带 botRuntimeProfile 的本地会话，模型白名单序列化后超过 CLAUDE_INLINE_SETTINGS_ARGV_BUDGET，assertCurrent 在落盘 await 之后抛 OWNER_CHANGED。
-// - tier：unit。进程内假 SDK 与临时文件，无网络、无真实 CLI。
-// - 实测耗时：见 tmp/fix-9776c-vitest.log
 describe('companion scope invalidated while flag settings are written', () => {
   it('rejects startSession and does not call the SDK when the Bot scope dies after the settings file is written', async () => {
     const catalogIds = Array.from({ length: 280 }, (_, index) =>
@@ -557,9 +516,6 @@ describe('companion scope invalidated while flag settings are written', () => {
     );
     expect(JSON.stringify(catalogIds).length).toBeGreaterThan(CLAUDE_INLINE_SETTINGS_ARGV_BUDGET);
 
-    // buildQuery 开头和落盘前各有一次围栏。计数器放过这两次；
-    // 只有落盘 await 回来之后的那一次（此时临时文件已写出）才抛。
-    // 拿掉落盘后的复查时，这里不会抛，SDK query 会被调用。
     let scopeChecks = 0;
     await expect(startBotSession({
       availableModels: catalogIds.map((id) => ({

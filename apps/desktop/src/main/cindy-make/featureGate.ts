@@ -7,7 +7,6 @@ export function assertCindyMakeEnabled(): void {
   }
 }
 
-/** Check persisted purpose, including historical upstream-merge tasks. */
 export function assertCindyMakeSessionAvailable(source: string | null | undefined): void {
   if (isCindyMakeSource(source)) assertCindyMakeEnabled();
 }

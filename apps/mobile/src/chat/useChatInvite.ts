@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { randomUUID } from 'expo-crypto';
-import { parseChatInvitationShareId, parseChatInvitationToken } from '@cindy/device-link';
+import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import { resolveChatInviteShare } from './chatInviteShare';
 import { parseChatInviteLink } from './chatInviteIntent';
 import { useChatClient } from './useChatServer';
@@ -8,14 +8,11 @@ import type { MobileChatInvitePreview } from './chatServerClient';
 
 export interface ChatInviteSheetProps {
   visible: boolean;
-  /** Omitted for the manual paste entry; external links are read without joining. */
   link?: string;
   hasOtherInvitation?: boolean;
-  /** Authentication may hide the same intent without cancelling its in-memory target. */
   retainTargetWhenHidden?: boolean;
   onTargetChange?(link?: string): void;
   onClose(): void;
-  /** Delivered after native dismissal, only for the account that joined. */
   onJoined(groupId: string): void;
 }
 type Phase = 'input' | 'reading' | 'preview' | 'joining' | 'error';
@@ -24,7 +21,7 @@ type State = { owner: string; phase: Phase; preview?: MobileChatInvitePreview; e
 function failure(error: unknown): Failure {
   const code = (error as { code?: string })?.code ?? (error instanceof Error ? error.message : '');
   if (code === 'INVALID_INVITATION_LINK') return 'format';
-  if (['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'INVALID_INPUT'].includes(code)) return 'invalid';
+  if (['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE', 'ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE', 'INVALID_INPUT'].includes(code)) return 'invalid';
   if (['FORBIDDEN', 'ROLE_REQUIRED', 'OWNER_REQUIRED', 'ACTOR_NOT_OWNED', 'IDENTITY_DOMAIN_MISMATCH'].includes(code)) return 'forbidden';
   if (['AUTH_REQUIRED', 'OWNER_CHANGED', 'INVALID_TOKEN', 'TOKEN_EXPIRED'].includes(code)) return 'auth';
   return 'network';
@@ -52,11 +49,11 @@ export function useChatInvite(props: ChatInviteSheetProps) {
   const run = async (accept: boolean) => {
     if (request.current || !interactive()) return;
     if (!api.enabled) { setState({ owner: api.owner, phase: 'error', error: 'auth' }); return; }
-    let token = parseChatInvitationToken(target.current);
-    const shareId = parseChatInvitationShareId(target.current);
+    const address = parseGroupPublicAddress(target.current);
+    let token = address ? `cindy://public-group/${address}` : parseChatInvitationToken(target.current);
+    const shareId = address ? null : parseChatInvitationShareId(target.current);
     if (!token && !shareId) { setState({ owner: api.owner, phase: 'error', error: 'format' }); return; }
-    if (!accept) callbacks.current.onTargetChange?.(shareId ? target.current : `cindy://chat-invite/${token}`);
-    // Existing members see their status first; opening never accepts the invitation again.
+    if (!accept) callbacks.current.onTargetChange?.(address ? token! : shareId ? target.current : `cindy://chat-invite/${token}`);
     if (accept && state.phase === 'preview' && state.owner === api.owner && state.preview?.joined && api.current()) {
       receipt.current = { owner: api.owner, groupId: state.preview.groupId };
       callbacks.current.onClose();
@@ -107,12 +104,10 @@ export function useChatInvite(props: ChatInviteSheetProps) {
       if (epoch.current === id) request.current = null;
     }
   };
-  // Keep only the target on account replacement; no preview/receipt/operation crosses owners.
   useEffect(() => {
     cancelRequest();
     if (receipt.current?.owner !== api.owner || props.visible) receipt.current = null;
     operation.current = null;
-    // Preserve the visible content through the native dismissal animation.
     if (!props.visible) { if (!props.retainTargetWhenHidden) target.current = ''; return; }
     closedNotified.current = false;
     if (props.link !== undefined) target.current = props.link;
@@ -120,11 +115,9 @@ export function useChatInvite(props: ChatInviteSheetProps) {
     setState({ owner: api.owner, phase: 'input' });
     if (target.current) void run(false);
     return cancelRequest;
-    // Client identity is memoized by account + realm; callbacks must not restart a pending accept.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api.owner, props.visible, props.link, props.retainTargetWhenHidden]);
   const shown = state.owner === api.owner ? state : { owner: api.owner, phase: 'reading' as const };
-  // Expiry remains observable while the confirmation sits open, not just on the next tap.
   useEffect(() => {
     if (shown.phase !== 'preview' || shown.preview?.joined || !shown.preview?.expiresAt) return;
     const remaining = Date.parse(shown.preview.expiresAt) - Date.now();

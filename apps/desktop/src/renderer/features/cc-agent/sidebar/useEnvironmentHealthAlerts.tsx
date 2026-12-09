@@ -12,6 +12,7 @@ import {
   loadScheduleSidebarIndexRuns,
   type ScheduleSidebarIndexRun,
 } from '@/features/scheduler/lib/scheduleSidebarIndexRuns';
+import { openAutomationAiResolve } from '@/features/scheduler/lib/automationAiResolve';
 import { scheduleFocusPath } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { GithubAccountCard } from '@/features/cc-agent/GithubAccountCard';
 import type { Session } from '@/lib/ccAgent.types';
@@ -28,6 +29,7 @@ import {
   shouldDismissEnvironmentHealthAlertOnAction,
   type EnvironmentHealthAction,
   type EnvironmentHealthAlert,
+  type EnvironmentHealthSessionInput,
 } from './environmentHealth';
 
 const EMPTY_SESSION_IDS: ReadonlySet<string> = new Set();
@@ -43,23 +45,19 @@ export interface UseEnvironmentHealthAlertsResult {
   githubSetupDialog: ReactNode;
 }
 
-/**
- * Aggregates cross-task environment health signals for the Desktop Inbox:
- * - Model provider authentication expired / unauthorized
- * - Local GitHub / GitLab CLI auth missing or expired (when local PRs exist)
- * - Auxiliary model chain degraded / isolated without backup failover
- * - Active automations stalled or failing (excluding transient rate limits)
- *
- * When `enabled` is false (classic task list mode), performs zero IPC or subscriptions.
- */
 export function useEnvironmentHealthAlerts({
   enabled,
   localSessions,
+  scheduleSessions,
+  errorSessionIds,
 }: {
   enabled: boolean;
   localSessions: readonly Session[];
+  scheduleSessions?: readonly Session[];
+  errorSessionIds?: ReadonlySet<string>;
 }): UseEnvironmentHealthAlertsResult {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? i18n.language;
   const navigate = useNavigate();
   const { dataOwnerId, dataOwnerGeneration } = useAuth();
   const { providers } = useProviders();
@@ -78,18 +76,24 @@ export function useEnvironmentHealthAlerts({
   const [auxiliaryHealth, setAuxiliaryHealth] = useState<AuxiliaryModelHealth | null>(null);
   const [auxiliaryRoutes, setAuxiliaryRoutes] = useState<AuxiliaryModelHealthEvent[]>([]);
   const [scheduleRuns, setScheduleRuns] = useState<ScheduleSidebarIndexRun[]>([]);
-  const [worktreeRecycles, setWorktreeRecycles] = useState<WorktreeRecycleStatus[]>([]);
+  const [worktreeSnapshot, setWorktreeSnapshot] = useState<{
+    dataOwnerId: typeof dataOwnerId;
+    dataOwnerGeneration: typeof dataOwnerGeneration;
+    rows: WorktreeRecycleStatus[];
+  }>();
+  const worktreeRecycles = worktreeSnapshot &&
+    worktreeSnapshot.dataOwnerId === dataOwnerId &&
+    worktreeSnapshot.dataOwnerGeneration === dataOwnerGeneration
+    ? worktreeSnapshot.rows : undefined;
   const [dismissedFingerprints, setDismissedFingerprints] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const [githubConnectOpen, setGithubConnectOpen] = useState(false);
 
-  // Reset per-session dismissals when account / data owner changes.
   useEffect(() => {
     setDismissedFingerprints(new Set());
   }, [dataOwnerId, dataOwnerGeneration]);
 
-  // Subscribe to global auxiliary-model chain + route health only while Inbox mode is active.
   useEffect(() => {
     if (!enabled) {
       setAuxiliaryHealth(null);
@@ -160,7 +164,6 @@ export function useEnvironmentHealthAlerts({
     };
   }, [enabled, dataOwnerId, dataOwnerGeneration]);
 
-  // Load and reactively refresh active schedule failures only while Inbox mode is active.
   useEffect(() => {
     if (!enabled) {
       setScheduleRuns([]);
@@ -197,6 +200,8 @@ export function useEnvironmentHealthAlerts({
       if (
         event.type === 'ready' ||
         event.type === 'changed' ||
+        event.type === 'read' ||
+        event.type === 'all-read' ||
         event.type === 'completed' ||
         event.type === 'failed' ||
         (event.type === 'skipped' && event.preRunCheckSucceeded === true)
@@ -210,10 +215,9 @@ export function useEnvironmentHealthAlerts({
     };
   }, [enabled, dataOwnerId, dataOwnerGeneration]);
 
-  // Load and reactively refresh paused local worktree cleanup requests without polling.
   useEffect(() => {
     if (!enabled) {
-      setWorktreeRecycles([]);
+      setWorktreeSnapshot(undefined);
       return;
     }
     const listRecycles = window.electronAPI?.worktreeRecycle?.list;
@@ -229,7 +233,9 @@ export function useEnvironmentHealthAlerts({
       inFlight = true;
       void listRecycles()
         .then((rows) => {
-          if (!disposed && Array.isArray(rows)) setWorktreeRecycles(rows);
+          if (!disposed && Array.isArray(rows)) {
+            setWorktreeSnapshot({ dataOwnerId, dataOwnerGeneration, rows });
+          }
         })
         .catch(() => {})
         .finally(() => {
@@ -255,6 +261,23 @@ export function useEnvironmentHealthAlerts({
     };
   }, [enabled, dataOwnerId, dataOwnerGeneration]);
 
+  const scheduleSessionInputs = useMemo<readonly EnvironmentHealthSessionInput[] | undefined>(() => {
+    if (!enabled || scheduleRuns.length === 0) return undefined;
+    const sourceSessions = scheduleSessions ?? localSessions;
+    const next: EnvironmentHealthSessionInput[] = [];
+    for (const session of sourceSessions) {
+      if (session.deviceLinkDeviceId) continue;
+      next.push({
+        id: session.id,
+        userSendAt: session.userSendAt,
+        activeTurnStartedAt: session.activeTurnStartedAt,
+        lastTurnEndedAt: session.lastTurnEndedAt,
+        hasErrorTail: errorSessionIds?.has(session.id) === true,
+      });
+    }
+    return next;
+  }, [enabled, scheduleRuns.length, scheduleSessions, localSessions, errorSessionIds]);
+
   const rawAlerts = useMemo(() => {
     if (!enabled) return [];
     return buildEnvironmentHealthAlerts({
@@ -263,15 +286,32 @@ export function useEnvironmentHealthAlerts({
       auxiliaryHealth,
       auxiliaryRoutes,
       scheduleRuns,
+      scheduleSessions: scheduleSessionInputs,
       scheduleFocusPath,
       worktreeRecycles,
+      locale,
     });
-  }, [enabled, providers, prAuth, auxiliaryHealth, auxiliaryRoutes, scheduleRuns, worktreeRecycles]);
+  }, [
+    enabled,
+    providers,
+    prAuth,
+    auxiliaryHealth,
+    auxiliaryRoutes,
+    scheduleRuns,
+    scheduleSessionInputs,
+    worktreeRecycles,
+    locale,
+  ]);
 
-  const previousAlertFingerprints = useRef<ReadonlySet<string>>(new Set());
+  const previousAlertFingerprints = useRef<ReadonlyMap<string, EnvironmentHealthAlert['kind']>>(new Map());
   useEffect(() => {
-    const current = new Set(rawAlerts.map((alert) => alert.fingerprint));
+    const current = new Map(rawAlerts.map((alert) => [alert.fingerprint, alert.kind]));
     const previous = previousAlertFingerprints.current;
+    if (!enabled || worktreeRecycles === undefined) {
+      for (const [fingerprint, kind] of previous) {
+        if (kind === 'worktree-recycle') current.set(fingerprint, kind);
+      }
+    }
     previousAlertFingerprints.current = current;
     setDismissedFingerprints((dismissed) => {
       if (![...dismissed].some((fingerprint) => previous.has(fingerprint) && !current.has(fingerprint))) {
@@ -279,7 +319,7 @@ export function useEnvironmentHealthAlerts({
       }
       return new Set([...dismissed].filter((fingerprint) => !previous.has(fingerprint) || current.has(fingerprint)));
     });
-  }, [rawAlerts]);
+  }, [rawAlerts, enabled, worktreeRecycles]);
 
   const alerts = useMemo(
     () => filterDismissedEnvironmentHealthAlerts(rawAlerts, dismissedFingerprints),
@@ -301,16 +341,26 @@ export function useEnvironmentHealthAlerts({
         setGithubConnectOpen(true);
         return;
       }
+      if (action.type === 'resolve-automations-with-ai') {
+        const opened = openAutomationAiResolve({
+          failures: action.failures,
+          t,
+          locale,
+          navigate,
+        });
+        if (opened && shouldDismissEnvironmentHealthAlertOnAction(alert)) {
+          onDismiss(alert.fingerprint);
+        }
+        return;
+      }
       if (shouldDismissEnvironmentHealthAlertOnAction(alert)) {
         onDismiss(alert.fingerprint);
       }
       navigate(action.path);
     },
-    [navigate, onDismiss],
+    [locale, navigate, onDismiss, t],
   );
 
-  // Plugin-first GitHub connection dialog: surfaces Cindy's GitHub App / plugin connection
-  // as the primary flow, keeping local gh CLI tucked inside the alternative section.
   const githubSetupDialog = githubConnectOpen ? (
     <Dialog.Root open onOpenChange={setGithubConnectOpen}>
       <Dialog.Portal>

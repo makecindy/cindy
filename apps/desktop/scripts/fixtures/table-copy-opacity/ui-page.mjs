@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
 
-// #10177: a translucent hover fill exposed header text through the floating
-// actions. Existing jsdom clipboard tests cannot observe composited pixels.
-// UI/e2e: render a right-aligned header through the real MarkdownRenderer, then
-// hide only that content and verify each hovered button's interior is unchanged.
 export default {
   name: 'table-copy-opacity',
   entry: './fixture.tsx',
@@ -25,7 +21,6 @@ export default {
       });
       await ui.capture(`${name}-hover`);
       const rect = await button.boundingBox();
-      // Stay inside the face, excluding the rounded outline and focus ring.
       const clip = { x: Math.round(rect.x) + 6, y: Math.round(rect.y) + 6, width: 16, height: 16 };
       const withHeader = await sharp(await page.screenshot({ clip })).raw().toBuffer();
       await table.evaluate(node => { node.style.visibility = 'hidden'; });

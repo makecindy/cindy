@@ -23,7 +23,6 @@ let mobileBackfillScopeKey: string | null = null;
 const attemptedMobileBackfills = new Map<string, string>();
 const inflightMobileBackfills = new Set<string>();
 
-/** Test-only reset for background custom-name backfill dedupe state. */
 export function __resetMobileAgentNetNameBackfillForTests(): void {
   mobileBackfillScopeKey = null;
   attemptedMobileBackfills.clear();
@@ -53,8 +52,6 @@ function beginMobileMutation(deviceId: string): () => void {
   return () => {
     if (released) return;
     released = true;
-    // Advance on completion too so directory reads started *during* a dual-write
-    // cannot backfill a torn V1/V2 snapshot after the mutation finishes.
     mobileMutationSeq += 1;
     const count = (activeMobileMutations.get(deviceId) ?? 1) - 1;
     if (count <= 0) activeMobileMutations.delete(deviceId);
@@ -95,7 +92,6 @@ function scheduleMobileLegacyCustomNameBackfill(options: {
         trackMobileBackfill(item.deviceId, request);
         await request;
       } catch {
-        // Best-effort sync; merged hybrid directory already preserves the V1 custom name.
       } finally {
         if (mobileBackfillScopeKey === scopeKey) inflightMobileBackfills.delete(item.deviceId);
       }
@@ -103,9 +99,6 @@ function scheduleMobileLegacyCustomNameBackfill(options: {
   })();
 }
 
-/** Preserve the ordinary device API and mixed-version directory. V2 devices
- * use certificate authentication on the selected network; V1-only devices keep
- * their original authenticated management route unless encryption is required. */
 export async function mobileAgentNetDeviceRequest<T>(path: string, opts: Omit<ApiFetchOptions, 'token'>,
   enrollment: MobileAgentNetEnrollmentOptions, readLegacy: () => Promise<T>): Promise<{ handled: false } | { handled: true; value: T }> {
   const match = /^\/api\/device-link\/devices(?:\/([^/?#]+))?$/.exec(path);
@@ -133,10 +126,11 @@ export async function mobileAgentNetDeviceRequest<T>(path: string, opts: Omit<Ap
           platform: view.platform ?? null, app: view.app, appVersion: view.appVersion ?? null,
           lastSeenAt: view.lastSeenAt ? new Date(view.lastSeenAt).toISOString() : null,
           online: view.online, busy: !!view.busy, remoteControlEnabled: view.remoteControlEnabled,
+          ...(typeof view.remoteDesktopEnabled === 'boolean' ? { remoteDesktopEnabled: view.remoteDesktopEnabled } : {}),
           isSelf: view.certificate.deviceId === enrollment.deviceId }));
         return { devices };
       };
-      if (mobileAgentNetRequiresEncryption()) result = await readEncrypted();
+      if (mobileAgentNetRequiresEncryption()) result = { ...await readEncrypted(), encryptedOnly: true };
       else {
         const readMutationSeq = mobileMutationSeq;
         const startedAt = Date.now();
@@ -149,15 +143,13 @@ export async function mobileAgentNetDeviceRequest<T>(path: string, opts: Omit<Ap
           return value;
         });
         const [legacy, encrypted] = await Promise.allSettled([legacyDirectory, readEncrypted()]); guard();
-        // Only a transient directory outage can use the other live result;
-        // invalid membership, certificates and owner changes stay terminal.
         for (const response of [legacy, encrypted]) {
           if (response.status === 'rejected' && !directoryUnavailable(response.reason)) throw response.reason;
         }
         if (encrypted.status === 'rejected') {
           if (legacy.status === 'rejected') throw encrypted.reason;
-          result = legacy.value;
-        } else if (legacy.status === 'rejected') result = encrypted.value;
+          result = { ...legacy.value, partial: true };
+        } else if (legacy.status === 'rejected') result = { ...encrypted.value, partial: true };
         else {
           const previous = legacy.value as { devices: DeviceView[] };
           const devices = new Map(previous.devices.map(device => [device.deviceId, device]));
@@ -216,8 +208,6 @@ export async function mobileAgentNetDeviceRequest<T>(path: string, opts: Omit<Ap
       const response = await identity.api.request<{ name?: string }>(method, '/devices/' + encodeURIComponent(target), method === 'PATCH' ? opts.body : undefined, { signal: opts.signal });
       guard();
       if (synchronizeLegacyWrite) {
-        // V1 and V2 keep independent management records on both official and private relays.
-        // Keep legacy display names synchronized on PATCH (and private DELETE), matching Desktop.
         try { await readLegacy(); }
         catch (error) {
           const legacy = error as { status?: unknown; code?: unknown };
@@ -235,7 +225,6 @@ export async function mobileAgentNetDeviceRequest<T>(path: string, opts: Omit<Ap
   } catch (error) {
     guard();
     const status = (error as { status?: unknown }).status, code = (error as { code?: unknown }).code;
-    // A certificate rejection belongs to this network, not the account login.
     if (typeof status === 'number' && typeof code === 'string') throw new ApiError(code, status, code);
     throw error;
   }

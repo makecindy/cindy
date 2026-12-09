@@ -142,10 +142,6 @@ afterEach(() => {
 });
 
 describe('ComputerUseSection browser backend health loading', () => {
-  // PR #7037: retain the slow-success transition through the real component.
-  // Main covers never-settling/timeout reads; this case also verifies that a
-  // delayed successful detection reveals login without a missing-browser flash.
-  // Tier: unit/jsdom; controlled IPC promise, no native process or wall-clock wait.
   it('keeps Automation usable while browser availability is pending', async () => {
     const initialBrowser = deferred<BrowserAvailability>();
     api.getBrowserStatus.mockReturnValueOnce(initialBrowser.promise);
@@ -167,8 +163,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(screen.queryByText('settings.computerUse.configurationRead.loading')).toBeNull();
   });
 
-  // #8899, unit/jsdom. Unlike default discovery tests, a saved override remains
-  // visible when its executable goes missing; reset restores the default actions.
   it('offers the picker without auto-detection and restores detection after clearing a stale selection', async () => {
     api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: false });
     const executablePath = '/fixture/Chromium.app';
@@ -192,10 +186,8 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(screen.getByRole('switch', { name: 'settings.computerUse.realProfile.toggleAria' })).toBeTruthy();
   });
 
-  // #13668, unit/jsdom: an external Host backend still has ordinary controls,
-  // but the Desktop picker bridge and a stale local selection must not surface.
   it('does not show or use a local choice when Host owns automation', async () => {
-    window.electronAPI.isHostClientMode = true;
+    window.electronAPI.hostClientMode = true;
     const executablePath = '/fixture/Local Chromium.app';
     api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: true, customBrowser: { executablePath } });
     api.getBrowserStatus.mockResolvedValue({ detected: true, browserKind: 'chrome', executablePath: '/fixture/host-chrome' });
@@ -207,9 +199,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(screen.queryByText(executablePath)).toBeNull();
   });
 
-  // Regression: the four base reads used to gate the entire page via Promise.all.
-  // Existing tests cover slow runtime probes only. A never-settling base read
-  // must leave the other cards and their loaded controls usable (unit/jsdom).
   it.each(['browser', 'computer', 'availability', 'backend'])(
     'keeps other settings usable while %s configuration never returns',
     async (pending) => {
@@ -445,8 +434,6 @@ describe('ComputerUseSection browser backend health loading', () => {
 
   it('preserves a newer native status when the initial probe returns late', async () => {
     const initialComputer = deferred<ComputerDriverStatus>();
-    // Use the real IPC business handler: forced reads normally broadcast before
-    // resolving, which must not overwrite a newer guide event for page entry.
     const broadcast = vi.fn((status: ComputerDriverStatus) => {
       vi.mocked(window.electronAPI.maker.computer.onPermissionGuideStatusChanged).mock.calls.at(
         -1,
@@ -592,8 +579,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     );
   });
 
-  // My browser without its plugin: step 1 installs the plugin in place (no trip to the market page)
-  // and the guidance moves on to step 2 as soon as the host reports the extension as the gap.
   it('installs the My browser plugin from settings and moves on to the extension step', async () => {
     const detail = {
       pluginId: 'market-opaque-id', ghostId: 'my-browser', namespace: null,
@@ -601,7 +586,6 @@ describe('ComputerUseSection browser backend health loading', () => {
       manifest: { id: 'my-browser' },
       installState: 'not-installed',
     };
-    // Market ids are opaque: the plugin has to be found by the ghost id it installs as.
     const lookup = vi.fn().mockResolvedValue({
       items: [
         { ...detail, pluginId: 'organization-copy', namespace: 'acme' },
@@ -636,14 +620,13 @@ describe('ComputerUseSection browser backend health loading', () => {
     ).toBeTruthy();
     expect(install).toHaveBeenCalledWith('market-opaque-id', {
       expectedReleaseId: 'release-1',
+      installSource: 'computer_use_guide',
       expectedManifest: { id: 'my-browser' },
       allowSourceReplacement: false,
     });
     expect(api.successToast).toHaveBeenCalledWith('settings.ghosts.toast.installed');
   });
 
-  // Standard tier: a partial catalog used to stop the shared browser setup at a toast.
-  // The production entry must preserve a recovery route and perform no install.
   it.each([undefined, 'known-market-id'])('opens plugin settings on incomplete sources (market %s)', async (marketPluginId) => {
     const install = vi.fn();
     Object.assign(window.electronAPI, {
@@ -657,8 +640,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(install).not.toHaveBeenCalled();
   });
 
-  // Copying Chrome logins only serves the standalone browser, so the switch never shows elsewhere,
-  // even when it is on. Turning it off (and deleting the copy) happens after switching back.
   it('shows the login copy switch only on the standalone browser', async () => {
     api.getBackendHealth.mockResolvedValue({ active: 'user-browser', status: 'ready', canRecover: false });
     api.getBackendState.mockResolvedValue({ active: 'user-browser', useRealProfile: true });
@@ -682,8 +663,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     ).toBeTruthy();
   });
 
-  // The extension step finishes in Settings: the store page opens in the user's browser rather
-  // than routing through the plugin page.
   it('offers the store as an optional action when the extension is disconnected', async () => {
     const openExtensionStore = vi.fn().mockResolvedValue({ ok: true });
     Object.assign(window.electronAPI.browserBackend, { openExtensionStore });
@@ -710,8 +689,6 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(screen.queryByText('settings.computerUse.browserBackend.userBrowserSetup.installExtensionTitle')).toBeNull();
   });
 
-  // 2026-11-16: without Chrome / Edge there is nowhere to add the extension, so My browser asks
-  // for Chrome first instead of sending the user to an extension store that cannot open.
   it('asks for Chrome first when no browser for My browser is installed', async () => {
     const openExtensionStore = vi.fn().mockResolvedValue({ ok: true });
     Object.assign(window.electronAPI.browserBackend, { openExtensionStore });
@@ -731,5 +708,139 @@ describe('ComputerUseSection browser backend health loading', () => {
 
     expect(window.electronAPI.openExternal).toHaveBeenCalledWith('https://www.google.com/chrome/');
     expect(openExtensionStore).not.toHaveBeenCalled();
+  });
+
+  it('shows Snap browser guidance with sidebar-switch and native-download actions', async () => {
+    api.getBackendState.mockResolvedValue({ active: 'external' });
+    api.getBrowserStatus.mockResolvedValue({
+      detected: true,
+      browserKind: 'chromium',
+      executablePath: '/snap/bin/chromium',
+      snapPackaged: true,
+    });
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+
+    expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
+    expect(screen.queryByText('settings.computerUse.browser.openForLoginHint')).toBeNull();
+
+    const downloadBtn = screen.getByRole('button', {
+      name: 'settings.computerUse.browser.download',
+    });
+    fireEvent.click(downloadBtn);
+    expect(window.electronAPI.openExternal).toHaveBeenCalledWith('https://www.google.com/chrome/');
+
+    const switchBtn = screen.getByRole('button', {
+      name: 'settings.computerUse.browser.switchToSidebarBrowser',
+    });
+    fireEvent.click(switchBtn);
+    await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('rsb-webview'));
+  });
+
+  it('refreshes browser availability after toggling real-profile mode so native Edge restores the login entry', async () => {
+    api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: false });
+    api.getBrowserStatus
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'brave',
+        executablePath: '/snap/bin/brave',
+        snapPackaged: true,
+      })
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'edge',
+        executablePath: '/usr/bin/microsoft-edge',
+      });
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+
+    expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
+
+    const realProfileSwitch = screen.getByRole('switch', {
+      name: 'settings.computerUse.realProfile.toggleAria',
+    });
+    fireEvent.click(realProfileSwitch);
+
+    expect(await screen.findByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.snapDetected')).toBeNull();
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes Snap browser availability when returning to the settings window after installing a native browser', async () => {
+    api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: false });
+    const recheck = deferred<BrowserAvailability>();
+    api.getBrowserStatus
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'chromium',
+        executablePath: '/snap/bin/chromium',
+        snapPackaged: true,
+      })
+      .mockReturnValueOnce(recheck.promise);
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+
+    expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+
+    await act(async () => {
+      recheck.resolve({
+        detected: true,
+        browserKind: 'chrome',
+        executablePath: '/usr/bin/google-chrome',
+      });
+    });
+
+    expect(await screen.findByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.snapDetected')).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-probes stale Snap availability when switching back to the standalone browser', async () => {
+    api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: false });
+    api.getBrowserStatus
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'chromium',
+        executablePath: '/snap/bin/chromium',
+        snapPackaged: true,
+      })
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'chrome',
+        executablePath: '/usr/bin/google-chrome',
+      });
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+
+    expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'settings.computerUse.browser.switchToSidebarBrowser' }),
+    );
+    await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('rsb-webview'));
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(
+      await screen.findByRole('radio', { name: 'settings.computerUse.browserBackend.external.title' }),
+    );
+    await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('external'));
+
+    expect(await screen.findByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.snapDetected')).toBeNull();
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
   });
 });
