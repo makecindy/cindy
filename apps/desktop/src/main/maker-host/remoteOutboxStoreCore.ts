@@ -108,7 +108,7 @@ export type DesktopRemoteOutboxRecord =
   | DesktopRemoteOutboxCreationRecord;
 
 export interface DesktopRemoteOutboxStoreDeps {
-  withMediaLock?: <T>(task: () => Promise<T>) => Promise<T>;
+  withMediaLock?: <T>(task: (beforePublish?: () => void) => Promise<T>) => Promise<T>;
   assertMediaAvailable?: (url: string) => void;
   resolveOwnerScope: () => string;
   resolveFilePath: () => string;
@@ -432,7 +432,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     }
   }
 
-  function runSerial<T>(target: ReturnType<typeof currentScope>, fn: () => Promise<T>): Promise<T> {
+  function runSerial<T>(target: ReturnType<typeof currentScope>, fn: (beforePublish?: () => void) => Promise<T>): Promise<T> {
     const run = () => deps.withMediaLock ? deps.withMediaLock(fn) : fn();
     const next = serialChain.then(run, run);
     serialChain = next.then(
@@ -457,13 +457,20 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     return normalizeFile(raw, now());
   }
 
+  function publish(target: ReturnType<typeof currentScope>, state: PersistedOutboxFile, beforePublish?: () => void) {
+    return atomicWriteJson(target.filePath, state, () => {
+      assertScopeCurrent(target);
+      beforePublish?.();
+    });
+  }
+
   async function list(): Promise<DesktopRemoteOutboxRecord[]> {
     const target = currentScope();
-    return runSerial(target, async () => {
+    return runSerial(target, async beforePublish => {
       assertScopeCurrent(target);
       const { state, dirty } = await loadLocked(target);
       assertScopeCurrent(target);
-      if (dirty) await atomicWriteJson(target.filePath, state, () => assertScopeCurrent(target));
+      if (dirty) await publish(target, state, beforePublish);
       return state.records.map((rec) => structuredClone(rec));
     });
   }
@@ -472,7 +479,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     const parsed = parseDesktopRemoteOutboxRecord(rawRecord);
     if (!parsed) throwIpcError('INVALID_PARAMS', 'invalid desktop remote outbox record');
     const target = currentScope();
-    return runSerial(target, async () => {
+    return runSerial(target, async beforePublish => {
       assertScopeCurrent(target);
       const { state } = await loadLocked(target);
       assertScopeCurrent(target);
@@ -496,7 +503,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
       if (idx >= 0) state.records[idx] = stored;
       else state.records.push(stored);
       state.records.sort((a, b) => a.localSeq - b.localSeq);
-      await atomicWriteJson(target.filePath, state, () => assertScopeCurrent(target));
+      await publish(target, state, beforePublish);
       return structuredClone(stored);
     });
   }
@@ -510,7 +517,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     const clientId = readNonEmptyString(params?.clientId, 128);
     if (!sessionId || !clientId) throwIpcError('INVALID_PARAMS', 'sessionId and clientId required');
     const target = currentScope();
-    return runSerial(target, async () => {
+    return runSerial(target, async beforePublish => {
       assertScopeCurrent(target);
       const { state, dirty } = await loadLocked(target);
       assertScopeCurrent(target);
@@ -521,7 +528,7 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
         return false;
       });
       const removed = state.records.length !== before;
-      if (removed || dirty) await atomicWriteJson(target.filePath, state, () => assertScopeCurrent(target));
+      if (removed || dirty) await publish(target, state, beforePublish);
       return removed;
     });
   }
@@ -530,14 +537,14 @@ export function createDesktopRemoteOutboxStore(deps: DesktopRemoteOutboxStoreDep
     const sessionId = readNonEmptyString(sessionIdRaw, 160);
     if (!sessionId) throwIpcError('INVALID_PARAMS', 'sessionId required');
     const target = currentScope();
-    return runSerial(target, async () => {
+    return runSerial(target, async beforePublish => {
       assertScopeCurrent(target);
       const { state, dirty } = await loadLocked(target);
       assertScopeCurrent(target);
       const before = state.records.length;
       state.records = state.records.filter((rec) => rec.sessionId !== sessionId);
       const removed = before - state.records.length;
-      if (removed > 0 || dirty) await atomicWriteJson(target.filePath, state, () => assertScopeCurrent(target));
+      if (removed > 0 || dirty) await publish(target, state, beforePublish);
       return removed;
     });
   }

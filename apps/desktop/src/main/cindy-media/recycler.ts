@@ -96,10 +96,21 @@ export async function deleteZeroRefBlobs(
   db?: LedgerDb,
 ): Promise<DeleteResult> {
   const cutoff = Date.now() - (params.bufferMs ?? ZERO_REF_BUFFER_MS);
+  return deleteZeroRefBefore(params.hashes, params.live, cutoff, db);
+}
+
+export async function recycleRolledBackBlob(hash: string, db: LedgerDb): Promise<void> {
+  // The unaccepted attachment has no grace period. Include writes from this millisecond.
+  await deleteZeroRefBefore([hash], new Set(), Date.now() + 1, db);
+}
+
+async function deleteZeroRefBefore(
+  hashes: string[], live: Set<string>, cutoff: number, db?: LedgerDb,
+): Promise<DeleteResult> {
   const result: DeleteResult = { deleted: 0, freedBytes: 0, skipped: 0 };
-  const protectedCount = await filterOutboxCandidates(params.hashes, async hash => {
+  const protectedCount = await filterOutboxCandidates(hashes, async hash => {
     try {
-      if (params.live.has(hash)) {
+      if (live.has(hash)) {
         result.skipped++;
         return;
       }

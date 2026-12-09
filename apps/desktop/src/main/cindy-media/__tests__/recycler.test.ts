@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import Database from 'better-sqlite3';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -13,6 +14,9 @@ let tmpUserData = '';
 vi.mock('electron', () => ({
   app: { getPath: () => tmpUserData },
 }));
+
+vi.mock('../../localDb/sessionDispatchSnapshot.js', () => ({ getSessionRowSnapshotStrict: vi.fn(async () => null) }));
+vi.mock('../../device-link/mediaTransfer.desktop.js', () => ({ removeRemote: vi.fn(), downloadToFile: vi.fn() }));
 
 const schema = await import('../../localDb/schema');
 const ledger = await import('../ledger');
@@ -400,7 +404,8 @@ it('reuses complete snapshots for 64 candidates and admits a waiting publisher b
   try {
     const skipped = await filterOutboxCandidates(hashes, async () => {
       consumed++;
-      if (consumed === 1) writer = withOutboxMediaLock(async () => {
+      if (consumed === 1) writer = withOutboxMediaLock(async beforePublish => {
+        beforePublish();
         publishedAt = consumed;
         const payload = { clientId: 'c', content: '', createdAt: 'now', attachments: [{
           id: 'a', category: 'image', name: 'n', url: `cindy-media://blobs/${hashes[63]}.png`,
@@ -418,5 +423,126 @@ it('reuses complete snapshots for 64 candidates and admits a waiting publisher b
   } finally {
     reads.mockRestore();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['committed', 'damaged', 'removed'] as const)(
+  'pre-acceptance rollback with another account’s %s outbox', async state => {
+    const current = await import('../../localDb/client/current.js');
+
+    const { materializeQueuedOssAttachmentsDeferred } = await import('../../maker-ipc/normalizeAttachments.desktop.js');
+    const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
+    const { withOutboxMediaLock, assertOutboxMediaAvailable } = await import('../outboxProtection.js');
+    const dbA = db;
+    const dbB = freshDb();
+    const client = vi.spyOn(current, 'getDbClient').mockImplementation(() => ({ drizzle: db }) as ReturnType<typeof current.getDbClient>);
+    const dir = path.join(tmpUserData, 'owners', 'rollback-a');
+    const file = path.join(dir, 'desktop-remote-outbox.json');
+    const store = createDesktopRemoteOutboxStore({ resolveOwnerScope: () => 'a', resolveFilePath: () => file,
+      withMediaLock: withOutboxMediaLock, assertMediaAvailable: assertOutboxMediaAvailable });
+    try {
+      const bytes = 'queued image';
+      const { hash, ext } = await seedBlob(bytes);
+      const url = 'cindy-media://blobs/' + hash + ext;
+      await store.upsert({ kind: 'message', sessionId: 's', clientId: 'c', deviceId: 'peer', createdAt: Date.now(), updatedAt: Date.now(),
+        queued: { clientId: 'c', content: '', createdAt: 'now', attachments: [{ id: 'a', category: 'image', name: 'a.png', url }] } });
+      if (state === 'damaged') fs.writeFileSync(file, '{');
+      if (state === 'removed') await store.removeSession('s');
+      db = dbB;
+      const source = path.join(tmpUserData, 'local.png');
+      fs.writeFileSync(source, bytes);
+      const result = await materializeQueuedOssAttachmentsDeferred('b-session', {
+        files: [{ category: 'image', path: source, mimeType: 'image/png', ext: '.png' }],
+      });
+      expect(result.materializedParts?.[0]?.refs).toContain(url);
+      expect(await ledger.sessionCanRead(hash, 'b-session', dbB)).toBe(true);
+      await result.cleanupBeforeAcceptance!();
+      expect(await ledger.sessionCanRead(hash, 'b-session', dbB)).toBe(false);
+      expect({ ledgerRetained: Boolean(await ledger.getBlobInfo(hash, dbB)), bytesRetained: fs.existsSync(blobPath(hash, ext)) })
+        .toEqual({ ledgerRetained: state !== 'removed', bytesRetained: state !== 'removed' });
+      if (state === 'removed') expect(fs.existsSync(blobPath(hash, ext))).toBe(false);
+      else expect(fs.readFileSync(blobPath(hash, ext), 'utf8')).toBe(bytes);
+      expect(await ledger.getBlobInfo(hash, dbA)).not.toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      client.mockRestore();
+    }
+  });
+
+it('bounds publisher waiting with 128 slow sources and still consumes the candidate', async () => {
+  const { filterOutboxCandidates, withOutboxMediaLock } = await import('../outboxProtection.js');
+  const lock = await import('../../device-link/crossProcessLock.js');
+  const root = path.join(tmpUserData, 'owners');
+  const filename = 'desktop-remote-outbox.json';
+  for (let i = 0; i < 128; i++) {
+    const dir = path.join(root, String(i));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, filename), JSON.stringify({ version: 1, nextSeq: 1, records: [] }));
+  }
+  const locked = new AsyncLocalStorage<boolean>();
+  let lockedStats = 0;
+  let waited = -1;
+  let publisher: Promise<void> | undefined;
+  const actualLock = lock.withCrossProcessLock;
+  const acquire = vi.spyOn(lock, 'withCrossProcessLock').mockImplementation((file, opts, task) =>
+    actualLock(file, opts, async status => {
+      if (!publisher) {
+        const start = performance.now();
+        publisher = withOutboxMediaLock(async () => { waited = performance.now() - start; });
+      }
+      return locked.run(true, () => task(status));
+    }));
+  const actualStat = fsp.lstat.bind(fsp);
+  const probe = vi.spyOn(fsp, 'lstat').mockImplementation(async (...args: Parameters<typeof fsp.lstat>) => {
+    if (locked.getStore() && String(args[0]).startsWith(root + path.sep) && String(args[0]).endsWith(filename)) {
+      lockedStats++;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    return actualStat(...args);
+  });
+  try {
+    const consume = vi.fn(async () => {});
+    expect(await filterOutboxCandidates(['one'], consume)).toBe(0);
+    await publisher;
+    expect(consume).toHaveBeenCalledExactlyOnceWith('one');
+    console.info('128 sources / 1 candidate:', { lockedStats, publisherWaitMs: Math.round(waited), consumed: consume.mock.calls.length });
+    expect(waited).toBeGreaterThanOrEqual(0);
+    expect(lockedStats).toBe(0);
+  } finally {
+    probe.mockRestore();
+    acquire.mockRestore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('revalidates a commit made after the final outbox stat and before unlink', async () => {
+  const { withOutboxMediaLock, assertOutboxMediaAvailable } = await import('../outboxProtection.js');
+  const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
+  const file = path.join(tmpUserData, 'owners', 'race', 'desktop-remote-outbox.json');
+  const store = createDesktopRemoteOutboxStore({ resolveOwnerScope: () => 'a', resolveFilePath: () => file,
+    withMediaLock: withOutboxMediaLock, assertMediaAvailable: assertOutboxMediaAvailable });
+  const { hash, ext } = await seedBlob('racing publish', { ageMs: OLD });
+  const base = { kind: 'message', sessionId: 's', deviceId: 'peer', clientId: 'c', createdAt: Date.now(), updatedAt: Date.now() };
+  const queued = { clientId: 'c', content: '', createdAt: 'now' };
+  await store.upsert({ ...base, queued });
+  const stat = fsp.lstat.bind(fsp);
+  let samples = 0;
+  const interleave = vi.spyOn(fsp, 'lstat').mockImplementation(async (...args: Parameters<typeof fsp.lstat>) => {
+    const observed = await stat(...args);
+    if (args[0] === file && ++samples === 2) {
+      await store.upsert({ ...base, queued: { ...queued, attachments: [{
+        id: 'a', name: 'image.png', category: 'image', url: 'cindy-media://blobs/' + hash + ext,
+      }] } });
+    }
+    return observed;
+  });
+  try {
+    expect((await recycler.deleteZeroRefBlobs({ hashes: [hash], live: new Set() }, db)).deleted).toBe(0);
+    expect(samples).toBeGreaterThanOrEqual(2);
+    expect(await ledger.getBlobInfo(hash, db)).not.toBeNull();
+    expect(fs.readFileSync(blobPath(hash, ext), 'utf8')).toBe('racing publish');
+  } finally {
+    interleave.mockRestore();
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
   }
 });

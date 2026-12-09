@@ -1,4 +1,8 @@
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
+import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
 import path from 'node:path';
 import os from 'node:os';
 import { app } from 'electron';
@@ -10,7 +14,7 @@ const filename = 'desktop-remote-outbox.json';
 const batchSize = 8;
 
 let pending: Promise<void> = Promise.resolve();
-export function withOutboxMediaLock<T>(work: () => Promise<T>): Promise<T> {
+function withRootLock<T>(work: () => Promise<T>): Promise<T> {
   const result = pending.then(() => withCrossProcessLock(path.join(app.getPath('userData'), '.outbox-media.lock'),
     { label: 'outbox-media', waitMs: 12000 }, async status => {
       if (!status.held) throw new Error('Outbox media is busy');
@@ -18,6 +22,30 @@ export function withOutboxMediaLock<T>(work: () => Promise<T>): Promise<T> {
     }));
   pending = result.then(() => {}, () => {});
   return result;
+}
+
+function revisionPath(): string {
+  return path.join(app.getPath('userData'), '.outbox-media-revision');
+}
+
+// A fresh on-disk revision also invalidates scans in other processes. Advance it
+// under the root lock before each rename, including normalization on a read.
+export function withOutboxMediaLock<T>(work: (beforePublish: () => void) => Promise<T>): Promise<T> {
+  return withRootLock(() => work(() => {
+    const file = revisionPath();
+    const temporary = stageExclusiveFileSync(file, randomUUID(), 0o600);
+    try { fsSync.renameSync(temporary, file); }
+    finally { fsSync.rmSync(temporary, { force: true }); }
+  }));
+}
+
+async function readRevision(): Promise<string | undefined> {
+  try {
+    const bytes = await readBoundedFileNoFollow(revisionPath(), 36, { nonBlocking: true, rejectHardLinks: true });
+    if (bytes?.length !== 36) throw new Error('Unreadable outbox media revision');
+    return bytes.toString('ascii');
+  }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }
 
 export function assertOutboxMediaAvailable(url: string): void {
@@ -67,6 +95,7 @@ export async function filterOutboxCandidates(hashes: string[], consume: (hash: s
     let completed = false;
     for (let attempt = 0; attempt < 2 && !completed; attempt++) {
       try {
+        const revision = await withRootLock(readRevision);
         const before = await sources();
         if (!previous || !sameSources(previous, before)) {
           protectedHashes = new Set();
@@ -86,8 +115,9 @@ export async function filterOutboxCandidates(hashes: string[], consume: (hash: s
           }
           previous = before;
         }
-        completed = await withOutboxMediaLock(async () => {
-          if (!sameSources(before, await sources())) return false;
+        if (!sameSources(before, await sources())) continue;
+        completed = await withRootLock(async () => {
+          if (revision !== await readRevision()) return false;
           for (const hash of batch) {
             if (protectedHashes.has(hash)) skipped++;
             else await consume(hash);

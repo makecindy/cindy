@@ -2858,7 +2858,7 @@ describe('maker SEND transaction', () => {
     onTestFinished(() => factory.mockRestore());
     const normalizer = createAttachmentNormalizer({
       getTempDir: () => root, getTaskLocation: async () => 'local', imageCacheStore: createImageCacheStore(() => root),
-      cindyMediaBlobStore: blobs, cindyMediaLedger: { removeRefById: vi.fn(), deleteZeroRefBlobRecord: vi.fn() },
+      cindyMediaBlobStore: blobs, cindyMediaLedger: { removeRefById: vi.fn() },
       ingestMedia: vi.fn(), isRemoteAttachmentRef, parseRemoteAttachmentRef, materializeRemoteAttachment: fetchFile, removeRemote: release,
     });
     const { deps, session } = createDeps({ materializeDirectSendOssAttachments: normalizer.materializeDirectSendOssAttachments,
