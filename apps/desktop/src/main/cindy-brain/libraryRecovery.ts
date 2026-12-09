@@ -152,6 +152,7 @@ async function planMoves(read: typeof readLibraryDirectoryIdentity, from: string
 interface RecoveryPorts extends Paths {
   writer: PluginStorageWriter;
   currentWriter(): PluginStorageWriter | null;
+  captureOwnerScope(): string | null;
   records(): NonNullable<PluginStorageResources['bindings']>['records'];
   host: Endpoint;
   desktop: Endpoint;
@@ -236,7 +237,7 @@ async function protectOtherLibraries(deps: RecoveryPorts, view: View, moves: Ren
   }
 }
 
-async function executeLocked(deps: RecoveryPorts, view: View, check: () => void) {
+async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: string, check: () => void) {
   const read = deps.readIdentity ?? readLibraryDirectoryIdentity;
   const pair = view.pair;
   const j = pair?.journal;
@@ -336,7 +337,7 @@ async function executeLocked(deps: RecoveryPorts, view: View, check: () => void)
     if (j) {
       check();
       await relocateLibraryMetaOwner(library,from,to,check);
-      await relocateLibraryStagingOwner(deps.stagingRoot(to),from,to,deps.writer.ownerId,check);
+      await relocateLibraryStagingOwner(deps.stagingRoot(to),from,to,ownerScopeKey,check);
     }
     check();
     const result = { status: 'committed' as const, generation: deps.writer.generation,
@@ -369,6 +370,9 @@ export function beginLibraryRecovery(deps: RecoveryPorts, discovered: View) {
   }
   const ids = [...discovered.ids];
   const writer = { ...deps.writer };
+  const ownerScopeKey = deps.captureOwnerScope();
+  if (!ownerScopeKey) return null;
+  const isCurrent = () => equal(writer,deps.currentWriter()) && deps.captureOwnerScope() === ownerScopeKey;
   const resources = (): PluginStorageResources => ({ bindings: { storageParts: ids.filter(id => !isArchiveInstanceKey(id)),
     records: deps.records() }, archiveIds: ids.filter(isArchiveInstanceKey) });
   const lock = tryAcquirePluginStorageLock(writer,deps.currentWriter,resources());
@@ -382,13 +386,13 @@ export function beginLibraryRecovery(deps: RecoveryPorts, discovered: View) {
   const finish = async (signal?: AbortSignal) => {
     const retire = () => { holds.retire(); lock.release(); };
     try {
-      requireEvidence(equal(writer,deps.currentWriter()));
+      requireEvidence(isCurrent());
       await holds.drain(signal);
     } catch (error) {
-      if (!equal(writer,deps.currentWriter())) retire();
+      if (!isCurrent()) retire();
       throw error;
     }
-    const check = () => { lock.assertCovers(writer,resources()); holds.assertDrained(); };
+    const check = () => { requireEvidence(isCurrent()); lock.assertCovers(writer,resources()); holds.assertDrained(); };
     try {
       check();
       return await withCrossProcessLock(deps.bindingFile + '.lock',
@@ -397,10 +401,10 @@ export function beginLibraryRecovery(deps: RecoveryPorts, discovered: View) {
           const locked = await discoverLibraryRecovery(deps);
           requireEvidence(equal(locked,discovered));
           check();
-          return executeLocked(deps,locked,check);
+          return executeLocked(deps,locked,ownerScopeKey,check);
         });
     } finally {
-      if (!equal(writer,deps.currentWriter())) retire();
+      if (!isCurrent()) retire();
       else try { holds.release(); } finally { lock.release(); }
     }
   };

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
@@ -34,6 +35,7 @@ import { LibraryOperationStore } from '../../../desktop/src/main/localDb/library
 import { beginLibraryRecovery, discoverLibraryRecovery, libraryReattachRequest, readLibraryDirectoryIdentity,
   readUnaffectedLibraryBinding } from '../../../desktop/src/main/cindy-brain/libraryRecovery.ts';
 import { tryAcquirePluginStorageLock } from '../../../desktop/src/main/cindy-brain/pluginStorageLock.ts';
+import { fixtureIdentityKey, fixtureIdentityReader } from './fixtures/library-recovery-writer.ts';
 
 const desktopRequire = createRequire(new URL('../../../desktop/package.json', import.meta.url));
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR42mNgAAAAAgAB5Sfe/AAAAABJRU5ErkJggg==';
@@ -42,14 +44,17 @@ const operation = { operationId: 'relocate-7', generation: 7, ids: ['painter', '
 const atGeneration = (generation: number) => generation === operation.generation;
 const unused = (): never => { throw new Error('Unexpected fixture port'); };
 
-function profile(t: TestContext) {
+function profile(t: TestContext, close?: () => void) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-library-core-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => {
+    close?.();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
   return root;
 }
 
-async function installation(t: TestContext) {
-  const root = profile(t);
+async function installation(t: TestContext, close?: () => void) {
+  const root = profile(t, close);
   const options = { userDataDir: root, ownerId: LOCAL_DATA_OWNER_ID };
   configureGhostSnapshotProcess(createSnapshotProcess);
   const parent = createHostGhostManager(options);
@@ -553,7 +558,8 @@ test('the serving slot checks the library epoch and owner before any native effe
 
 async function recoveryFixture(t: TestContext, thirdBinding?: 'nested' | 'alias' | 'sibling' | 'parent-step',
   recoverServingInstallation = false) {
-  const fixture = await installation(t);
+  let openOperations: LibraryOperationStore | undefined;
+  const fixture = await installation(t, () => openOperations?.[Symbol.dispose]());
   const writer = { ownerId: 'owner', generation: 7, contentRoot: fixture.root };
   const from = recoverServingInstallation ? fixture.id : 'previous-painter';
   const to = 'new-painter';
@@ -583,7 +589,7 @@ async function recoveryFixture(t: TestContext, thirdBinding?: 'nested' | 'alias'
       thirdBinding === 'parent-step' ? source + path.sep + '..' + path.sep + 'other' : path.join(source,'nested');
     fs.mkdirSync(thirdRoot,{recursive:true});
     const alias = path.join(fixture.root,'granted');
-    if (thirdBinding === 'alias') fs.symlinkSync(thirdRoot,alias,'dir');
+    if (thirdBinding === 'alias') fs.symlinkSync(thirdRoot,alias,process.platform === 'win32' ? 'junction' : 'dir');
     const third = await store.setBinding(fixture.id,thirdBinding === 'alias' ? alias : thirdRoot,async () => 1024 ** 4);
     assert.ok(third.ok,JSON.stringify(third));
     fs.cpSync(path.dirname(fixture.source),path.join(thirdRoot,fixture.id),{ recursive: true });
@@ -602,9 +608,21 @@ async function recoveryFixture(t: TestContext, thirdBinding?: 'nested' | 'alias'
       customRoot: async id => path.join(custom,id), relocateMeta: unused, relocateStaging: unused, assertCurrent() {},
     }), /fixture interruption before source move/);
   } finally { cut.mock.restore(); }
+  const identityKeys = await Promise.all([custom,source].map(async dir => {
+    const identity = await readLibraryDirectoryIdentity(dir);
+    assert.ok(identity);
+    return fixtureIdentityKey(identity);
+  }));
+  const data = JSON.parse(fs.readFileSync(paths.bindingFile,'utf8'));
+  const pending = data.pendingRelocation;
+  pending.rootIdentity = { dev: 0, ino: 1 };
+  pending.libraryIdentity = { dev: 0, ino: 2 };
+  pending.record.identity = pending.rootIdentity;
+  data.bindings[from] = pending.record;
+  fs.writeFileSync(paths.bindingFile,JSON.stringify(data));
   const operations = new LibraryOperationStore(path.join(fixture.root, 'receipts.db'), writer.ownerId,
     () => ({ owner: writer.ownerId, generation: writer.generation }));
-  t.after(() => operations[Symbol.dispose]());
+  openOperations = operations;
   class ReadOnlyBindings extends LibraryBindingStore {
     override async getBinding(id: string) {
       return readUnaffectedLibraryBinding(await discoverLibraryRecovery(paths),id);
@@ -614,13 +632,13 @@ async function recoveryFixture(t: TestContext, thirdBinding?: 'nested' | 'alias'
   const slot = { ...fixture.deps, bindingStore: new ReadOnlyBindings({
     getFile: () => paths.bindingFile, getManagedRoots: () => [], getDefaultRoot: paths.defaultRoot,
   }) };
-  const deps = { ...paths, operations, writer, currentWriter: () => writer,
+  const deps = { ...paths, operations, writer, currentWriter: () => writer, captureOwnerScope: () => 'local:owner:7',
     records: () => [...new Set([from,to,fixture.id])].map(id => ({ instanceKey: id,
       contentRelId: id === fixture.id ? installedGhostPhysicalRelId(fixture.deps.getGhost(id)!) : id })),
     desktop: createLibraryDrainEndpoint(slot, generation => generation === writer.generation),
     host: createLibraryDrainEndpoint(slot, generation => generation === writer.generation),
-    readIdentity: readLibraryDirectoryIdentity };
-  return { fixture, deps, source, target, from, to };
+    readIdentity: fixtureIdentityReader(identityKeys) };
+  return { fixture, deps, source, target, from, to, identityKeys };
 }
 
 test('legacy custom recovery requires both endpoint locks and preserves the installed plugin artwork', async t => {
@@ -652,8 +670,9 @@ test('rounded legacy inode preserves both journals, both bindings and the source
   const data = JSON.parse(fs.readFileSync(deps.bindingFile,'utf8'));
   data.pendingRelocation.libraryIdentity.ino = Number(9007199254740993n);
   fs.writeFileSync(deps.bindingFile,JSON.stringify(data));
+  const readIdentity = deps.readIdentity;
   deps.readIdentity = async dir => {
-    const identity = await readLibraryDirectoryIdentity(dir);
+    const identity = await readIdentity(dir);
     return identity && (dir === source || dir === target) ? { ...identity, ino: 9007199254740992n } : identity;
   };
   const view = await discoverLibraryRecovery(deps);
@@ -733,21 +752,23 @@ test('durable operation outcomes survive reopen, owner changes and later operati
 
 for (const phase of ['before','after'] as const) {
   test('recovery after writer death ' + phase + ' receipt publication settles the original operation', async t => {
-    const { deps, fixture, source, target, to } = await recoveryFixture(t);
+    const { deps, fixture, source, target, to, identityKeys } = await recoveryFixture(t);
     const view = await discoverLibraryRecovery(deps);
     const child = spawn(process.execPath,['--import','./src/loaders/test-region.mjs','--import','tsx',
       '--import','./src/loaders/register-raw.mjs',
       ...(process.env.CINDY_TEST_SLOW_FS === '1' ? ['--import','./src/loaders/test-slow-fs.ts'] : []),
-      'src/plugins/fixtures/library-recovery-writer.ts',fixture.root,phase],
+      'src/plugins/fixtures/library-recovery-writer.ts',fixture.root,phase,...identityKeys],
     { stdio: ['ignore','ignore','pipe'] });
     t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill(); });
     let errorText = '';
     child.stderr.on('data', bytes => { errorText += bytes; });
-    const signal = await new Promise<NodeJS.Signals | null>((resolve,reject) => {
+    const { code, signal } = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve,reject) => {
       child.once('error',reject);
-      child.once('close',(_code,sign) => resolve(sign));
+      child.once('close',(code,signal) => resolve({ code,signal }));
     });
-    assert.equal(signal,'SIGKILL',errorText);
+    assert.equal(errorText.trim(),'fixture interrupted ' + phase + ' publication');
+    assert.ok(signal === 'SIGKILL' || (process.platform === 'win32' && signal === null && code === 1),
+      JSON.stringify({ code,signal }));
     const interrupted = await discoverLibraryRecovery(deps);
     assert.ok(interrupted.reattachStamp, 'recovery journal survives until the durable receipt');
     assert.ok(interrupted.data.pendingRelocation);
@@ -772,12 +793,24 @@ for (const phase of ['before','after'] as const) {
 
 test('default recovery uses its accepted operation and checks both source identities before moving either', async t => {
   const { deps, source, from, to } = await recoveryFixture(t);
+  deps.readIdentity = readLibraryDirectoryIdentity;
   const library = deps.defaultRoot(from);
   fs.mkdirSync(path.dirname(library), { recursive: true });
   fs.renameSync(source,library);
   const staging = deps.stagingRoot(from);
-  fs.mkdirSync(path.join(staging,'.cindy-library'),{ recursive: true });
-  fs.copyFileSync(path.join(library,'.cindy-library/meta.json'),path.join(staging,'.cindy-library/meta.json'));
+  const stagingStore = (rootDir: string, ghostId: string, ownerScopeKey: string) => new LibraryStagingStore({
+    rootDir, ghostId, ownerScopeKey, captureOwnerScope: () => ownerScopeKey, getDiskFreeBytes: async () => 1024 ** 4,
+  });
+  const oldStaging = stagingStore(staging,from,'local:owner:6');
+  let stagingId: string;
+  try {
+    const upload = await oldStaging.begin({ ghostId: from, taskId: 'painting', sourceRevision: 'rev-1',
+      totalBytes: content.length, sha256: createHash('sha256').update(content).digest('hex'), mime: 'image/png', recovery: {} });
+    assert.ok(upload.ok,JSON.stringify(upload));
+    stagingId = upload.stagingId;
+    assert.ok((await oldStaging.chunk({ ghostId: from, stagingId, seq: 1, content: content.toString('base64'), encoding: 'base64' })).ok);
+    assert.ok((await oldStaging.commit({ ghostId: from, stagingId })).ok);
+  } finally { await oldStaging.disposeStrict(); }
   fs.writeFileSync(deps.bindingFile,JSON.stringify({ version: 1, bindings: {} }));
   const identify = (dir: string) => {
     const stats = fs.statSync(dir,{ bigint: true });
@@ -805,6 +838,12 @@ test('default recovery uses its accepted operation and checks both source identi
   assert.ok(outcome !== 'unknown' && outcome.status === 'committed');
   assert.deepEqual(fs.readFileSync(path.join(deps.defaultRoot(to),'art.bin')),content);
   assert.deepEqual(identify(deps.stagingRoot(to)),exactSource.staging);
+  const newStaging = stagingStore(deps.stagingRoot(to),to,deps.captureOwnerScope());
+  try {
+    const tasks = await newStaging.list({ ghostId: to });
+    assert.ok(tasks.ok,JSON.stringify(tasks));
+    assert.ok(tasks.items.some(task => task.stagingId === stagingId));
+  } finally { await newStaging.disposeStrict(); }
 });
 
 for (const arrangement of ['nested','alias','sibling','parent-step'] as const) {
