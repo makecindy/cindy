@@ -186,7 +186,11 @@ import {
 import { projectDisplayLabelWithMachine } from './lib/remoteProjectIdentity';
 import { useSessionGroupArchive } from './hooks/useSessionGroupArchive';
 import { useBulkSessionArchive } from './hooks/useBulkSessionArchive';
-import { cutoffForLastActivity, filterSidebarTasks } from './lib/sidebarTaskFilters';
+import {
+  cutoffForLastActivity,
+  filterSidebarTasks,
+} from './lib/sidebarTaskFilters';
+import { useTaskCreatedHideAttentionSignals } from './lib/useTaskCreatedHideAttentionSignals';
 import { matchesSidebarSessionStatus } from './lib/sidebarSessionStatusFilter';
 import { observeSidebarTaskChanges } from './lib/sidebarTaskObserver';
 import {
@@ -1636,16 +1640,21 @@ function ExpandedView({
     session.status === 'active' && !session.pinnedAt &&
     nestedTaskKeys.has(`${session.deviceLinkDeviceId ?? ''}:${session.id}`)
   ), [nestedTaskKeys]);
+  const inboxFilter = filter.inbox;
+  const tasksHideAttentionSignals = useTaskCreatedHideAttentionSignals(hideTaskCreated);
+  const inboxHideAttentionSignals = useTaskCreatedHideAttentionSignals(inboxFilter.hideTaskCreated);
   const baseActivityFilteredSessions = useMemo(() => {
     const tasks = filterSidebarTasks(
       sidebarSessions,
       { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
       taskCreatorIndex,
+      undefined,
+      tasksHideAttentionSignals,
     );
     return filter.pluginSources === 'all' || filter.pluginSources === undefined
       ? tasks
       : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources]);
+  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const activityFilteredSessions = useMemo(() => {
     if (dedupeNestedTasks) {
       let anyOmitted = false;
@@ -1673,12 +1682,14 @@ function ExpandedView({
       sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, localPlatform),
       { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
       taskCreatorIndex,
+      undefined,
+      tasksHideAttentionSignals,
     );
     return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
       : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
   }, [deviceView, selectedMachineId, baseActivityFilteredSessions, sessions, remoteProjectSessions,
     filter.status, effectiveIncludeArchived, hiddenProjectKeys, localPlatform, hideAutomations,
-    hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources]);
+    hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const deviceLamps = useMemo(
     () => aggregateDeviceLamps(deviceLampSessions, {
       runningSessionIds: displayRunningSessionIds,
@@ -1695,11 +1706,16 @@ function ExpandedView({
         && (!session.deviceLinkDeviceId || !isSharedTaskPeer(session.deviceLinkDeviceId)));
     return sidebarSessionsWithHiddenProjectsAsDialogues(scoped, hiddenProjectKeys, localPlatform);
   }, [allSessionsForAttention, remoteProjectSessions, selectedMachineId, hiddenProjectKeys, localPlatform]);
-  const inboxFilter = filter.inbox;
   const baseInboxSourceSessions = useMemo(
-    () => filterSidebarTasks(statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex)
+    () => filterSidebarTasks(
+      statusIndependentSidebarSessions,
+      inboxFilter,
+      taskCreatorIndex,
+      undefined,
+      inboxHideAttentionSignals,
+    )
       .filter(session => matchesPluginSessionSource(session, filter.pluginSources)),
-    [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources],
+    [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources, inboxHideAttentionSignals],
   );
   const inboxSourceSessions = useMemo(() => {
     if (dedupeInboxNestedTasks) {

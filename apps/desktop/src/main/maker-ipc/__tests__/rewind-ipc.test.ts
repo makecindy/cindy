@@ -28,7 +28,7 @@ vi.mock('electron', () => ({
   },
 }));
 
-vi.mock('../../maker-orchestration/rewind.js', () => ({
+vi.mock('../../maker-orchestration/rewind.desktop.js', () => ({
   previewRewindAtMessage: mocks.previewRewindAtMessage,
   commitRewindAtMessage: mocks.commitRewindAtMessage,
 }));

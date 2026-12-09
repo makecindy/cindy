@@ -38,7 +38,7 @@ import { readGitHead } from '../../git-context/headReader.js';
 import { collectTouchedDirs, resolveSessionGitDir } from '../../git-context/sessionDirResolver.js';
 import { runGit } from '../../git-review/gitRunner.js';
 import { resolveReviewScope, withSessionReviewWorkspace } from '../../git-review/scopeResolver.js';
-import { loadReviewEvidence, reviewWorkspaceFingerprintIsCurrent } from '../reviewEvidence.js';
+import { desktopReviewEvidence, loadReviewEvidence, reviewWorkspaceFingerprintIsCurrent } from '../reviewEvidence.desktop.js';
 import { usableReviewChangeSet } from '../reviewEvidenceSafety.js';
 import {
   additionalReviewRepositoriesAreCurrent,
@@ -183,6 +183,7 @@ it('reviews every repository a task changed, skipping checkouts it only read', a
   ]);
 
   const { repos, skipped, uncheckedDirs } = await loadAdditionalReviewRepositories({
+    evidence: desktopReviewEvidence,
     sourceSessionId: 'source',
     primaryRoot: client,
     touchedDirs,
@@ -208,9 +209,9 @@ it('reviews every repository a task changed, skipping checkouts it only read', a
   expect(prompt).not.toContain(readOnly);
   expect(prompt).not.toContain('unrelated');
 
-  expect(await additionalReviewRepositoriesAreCurrent('source', repos)).toBe(true);
+  expect(await additionalReviewRepositoriesAreCurrent('source', repos, desktopReviewEvidence)).toBe(true);
   await fs.writeFile(path.join(server, 'app.ts'), 'export const value = 4;\n');
-  expect(await additionalReviewRepositoriesAreCurrent('source', repos)).toBe(false);
+  expect(await additionalReviewRepositoriesAreCurrent('source', repos, desktopReviewEvidence)).toBe(false);
 }, 30_000);
 
 it('reports repositories over the cap as coverage gaps instead of dropping them silently', async () => {
@@ -225,6 +226,7 @@ it('reports repositories over the cap as coverage gaps instead of dropping them 
   useClientScope(client);
   const now = Date.now();
   const result = await loadAdditionalReviewRepositories({
+    evidence: desktopReviewEvidence,
     sourceSessionId: 'source',
     primaryRoot: client,
     touchedDirs: collectTouchedDirs(
