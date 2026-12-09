@@ -12,7 +12,8 @@ import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__t
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
 import { trackPluginEngineSession } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.ts';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../desktop/src/shared/ghost.ts';
-import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
+import { installedGhostPhysicalRelId, installedGhostStoragePart, pluginInstallStoragePart, pluginNewInstallRelId } from '../../../desktop/src/shared/pluginIdentity.ts';
+import { LEGACY_SIMULATOR_ID, SIMULATOR_ID } from '../../../desktop/src/shared/simulatorIdentityMigration.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { hostOutbound } from '../outbound.mjs';
@@ -636,6 +637,61 @@ test('a roster notification during update placement preserves the busy worker an
   assert.equal(readGhostUnread(f.id)?.at, 123);
 });
 
+test('a damaged rename journal preserves the old resident, unread and published roster', bounded, async t => {
+  const f = await fixture(t, { id: LEGACY_SIMULATOR_ID, badge: true, panel: { html: 'panel.html' } });
+  const old = await f.started();
+  const writer = createHostGhostManager({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID });
+  t.after(() => writer.disposeNotificationIndex());
+  const stamp = { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 1 };
+  const request = { ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
+  const published: string[][] = [];
+  const refresh = t.mock.fn(async () => {});
+  const notify = createRosterChanged({ owner: () => stamp, runtime: () => f.runtime, held: () => false,
+    publish: ghosts => published.push(ghosts.map(installedGhostStoragePart)), refresh });
+  assert.equal((await notify(request))?.status, 200);
+  markGhostUnread(f.id, 'before rename', 389);
+  const unread = ownerScopedPath(f.profile, LOCAL_DATA_OWNER_ID, 'ghost-unread.json');
+  const before = await fs.readFile(unread);
+  const reached = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const rename = fs.rename;
+  const oldRelId = installedGhostPhysicalRelId(old);
+  const target = pluginNewInstallRelId({ namespace: null, ghostId: SIMULATOR_ID });
+  const journal = path.join(f.manager.approvalStateRoot(), path.dirname(target), '.pending-' + SIMULATOR_ID + '.json');
+  t.mock.method(fs, 'rename', async (...args: Parameters<typeof rename>) => {
+    if (path.basename(String(args[0])).startsWith('.cindy-installing-') && path.basename(String(args[1])) === SIMULATOR_ID) {
+      reached.resolve();
+      await resume.promise;
+    }
+    return rename(...args);
+  });
+  const updating = writer.update(await f.writePackage('2.0.0', { id: SIMULATOR_ID }), {
+    namespace: null, simulatorPreviousRelId: oldRelId, expectedInstalledApproval: ghostInstallApprovalToken(old.approval),
+  });
+  try {
+    await Promise.race([reached.promise, updating.then(result => assert.fail(JSON.stringify(result)))]);
+    const bytes = await fs.readFile(journal);
+    const marker = JSON.parse(bytes.toString());
+    assert.equal(marker.phase, 'backed-up');
+    assert.equal(marker.simulatorPreviousRelId, oldRelId);
+    await assert.rejects(fs.stat(old.dir), { code: 'ENOENT' });
+    const backupManifest = ownerScopedPath(f.profile, LOCAL_DATA_OWNER_ID, 'cindy-brain', marker.backupDirName, 'ghost.json');
+    assert.equal(JSON.parse(await fs.readFile(backupManifest, 'utf8')).id, LEGACY_SIMULATOR_ID);
+    assert.equal((await notify(request))?.status, 202);
+    try {
+      await fs.writeFile(journal, '{"version":');
+      const result = await notify(request);
+      assert.deepEqual({ status: result?.status, running: f.runtime.node.isRunningInstall(old), at: readGhostUnread(f.id)?.at,
+        published, refreshes: refresh.mock.callCount() },
+      { status: 202, running: true, at: 389, published: [[f.id]], refreshes: 1 });
+      assert.deepEqual(await fs.readFile(unread), before);
+    } finally { await fs.writeFile(journal, bytes); }
+  } finally {
+    resume.resolve();
+    assert.ok('ghost' in await updating);
+  }
+});
+
 for (const running of [false, true]) test(
   `an unrepairable journal isolates one plugin while another resident starts automatically (running=${running})`, bounded, async t => {
   const f = await fixture(t, { badge: true, panel: { html: 'panel.html' } });
@@ -670,6 +726,40 @@ for (const running of [false, true]) test(
   assert.equal(f.runtime.node.isRunningInstall(original), running);
   assert.equal(readGhostUnread(f.id)?.summary, 'waiting for recovery');
   assert.equal(await fs.readFile(journal, 'utf8'), broken);
+});
+
+test('a damaged journal waits for an unidentified backup or missing registered source', bounded, async t => {
+  const f = await fixture(t);
+  const old = await f.started();
+  const target = await f.manager.install(await f.writePackage('2.0.0', { id: 'target' }), { namespace: null });
+  assert.ok('ghost' in target);
+  const relId = installedGhostPhysicalRelId(target.ghost);
+  const journal = path.join(f.manager.approvalStateRoot(), path.dirname(relId), '.pending-target.json');
+  await fs.writeFile(journal, '{');
+  const backup = ownerScopedPath(f.profile, LOCAL_DATA_OWNER_ID, 'cindy-brain',
+    '.cindy-updating-' + pluginInstallStoragePart(relId) + '-12345678');
+  const stamp = { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 1 };
+  const published: string[][] = [];
+  const notify = createRosterChanged({ owner: () => stamp, runtime: () => f.runtime, held: () => false,
+    publish: ghosts => published.push(ghosts.map(installedGhostStoragePart)), refresh: () => undefined });
+  const request = { ownerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
+  const renameJournal = path.join(path.dirname(journal), '.pending-' + SIMULATOR_ID + '.json');
+  await fs.writeFile(renameJournal, '{');
+  assert.equal((await notify(request))?.status, 202);
+  await fs.unlink(renameJournal);
+  await fs.mkdir(backup);
+  await fs.copyFile(path.join(old.dir, 'ghost.json'), path.join(backup, 'ghost.json'));
+  assert.equal((await notify(request))?.status, 202);
+  await fs.copyFile(path.join(target.ghost.dir, 'ghost.json'), path.join(backup, 'ghost.json'));
+  const missing = path.join(f.profile, 'displaced-source');
+  await fs.rename(old.dir, missing);
+  assert.equal((await notify(request))?.status, 202);
+  assert.ok(f.runtime.node.isRunningInstall(old));
+  assert.deepEqual(published, []);
+  await fs.rename(missing, old.dir);
+  assert.equal((await notify(request))?.status, 200);
+  assert.deepEqual(published, [[f.id]]);
+  assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
 });
 
 test('a late roster snapshot cannot overwrite a newer publication', async () => {
