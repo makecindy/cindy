@@ -1602,6 +1602,16 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       return;
     }
     imeComposing = false;
+    for (const [key, localKey] of imeDeferredTextKeys) {
+      if (resolveTarget(localKey, false)?.kind !== 'local') continue;
+      const before = imeCommittedTextByKey.get(key);
+      adapter.flushEditor(localKey);
+      const text = adapter.getDraftSnapshot(localKey).text;
+      if (JSON.stringify(text ?? null) === JSON.stringify(before ?? null)) continue;
+      if (!writePersistedLocalComposerDraftReplay(adapter.getOwnerPrefix(), scopedKey(localKey), {
+        v: 1, text: text ?? { type: 'doc', content: [] }, updatedAt: Date.now(),
+      })) log.warn('could not retain unconfirmed local draft');
+    }
     if (deferredIncomingEvents.length > 0) {
       const pending = deferredIncomingEvents;
       deferredIncomingEvents = [];

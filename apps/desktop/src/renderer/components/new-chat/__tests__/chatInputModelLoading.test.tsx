@@ -261,6 +261,73 @@ it.each(['reopen', 'browser comment', 'confirmed edit', 'rejected edit', 'remote
   },
 );
 
+it.each(['before compositionend', 'after compositionend'] as const)(
+  'retains the final IME text locally when the host write fails: %s', async timing => {
+    const key = 'staging-ime-' + timing.replaceAll(' ', '-');
+    const owner = 'staging-ime-owner';
+    const storageKey = 'cindy.localComposerDraftReplay.v1:owner:' + owner + ':' + key;
+    const previousOwner = getDataOwnerGeneration();
+    const hostRecord = { sessionKey: key, text: 'A', attachments: [], revision: 5, updatedAt: 100 };
+    const mutate = vi.fn(async () => ({ applied: false, revision: 5, draft: hostRecord }));
+    const composerDraft = { list: async () => ({ drafts: [hostRecord], revision: 5 }), mutate, onChanged: () => noOp };
+    window.electronAPI = new Proxy(api, { get: (target, name) =>
+      name === 'composerDraft' ? composerDraft : Reflect.get(target, name) });
+    vi.useFakeTimers();
+    setDataOwnerGeneration(owner);
+    try {
+      await act(async () => { setComposerDraftOwner(owner); });
+      render(<ChatInput {...props} sessionId={key} draftKey={key} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+      h.editor!.view.setProps({ handleScrollToSelection: () => true });
+      const dom = h.editor!.view.dom;
+      act(() => { dom.dispatchEvent(new Event('compositionstart', { bubbles: true })); });
+      act(() => { h.editor!.commands.setContent(plainTextToTiptapDoc('你好')); });
+      if (timing === 'after compositionend') act(() => { dom.dispatchEvent(new Event('compositionend', { bubbles: true })); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      if (timing === 'before compositionend') act(() => { dom.dispatchEvent(new Event('compositionend', { bubbles: true })); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: '你好', baseRevision: 5 }));
+      const staged = localStorage.getItem(storageKey);
+      expect(staged && JSON.parse(staged).text).toEqual(plainTextToTiptapDoc('你好'));
+    } finally {
+      cleanup();
+      resetComposerDraftSyncForTest();
+      localStorage.removeItem(storageKey);
+      setComposerDraftOwner(previousOwner.dataOwnerId);
+      setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+    }
+  },
+);
+
+it('does not stage or write when an IME composition ends without a text change', async () => {
+  const key = 'staging-ime-cancel';
+  const owner = 'staging-ime-owner';
+  const storageKey = 'cindy.localComposerDraftReplay.v1:owner:' + owner + ':' + key;
+  const previousOwner = getDataOwnerGeneration();
+  const hostRecord = { sessionKey: key, text: 'A', attachments: [], revision: 5, updatedAt: 100 };
+  const mutate = vi.fn(async () => ({ applied: false, revision: 5, draft: hostRecord }));
+  const composerDraft = { list: async () => ({ drafts: [hostRecord], revision: 5 }), mutate, onChanged: () => noOp };
+  window.electronAPI = new Proxy(api, { get: (target, name) =>
+    name === 'composerDraft' ? composerDraft : Reflect.get(target, name) });
+  vi.useFakeTimers();
+  setDataOwnerGeneration(owner);
+  try {
+    await act(async () => { setComposerDraftOwner(owner); });
+    render(<ChatInput {...props} sessionId={key} draftKey={key} deviceLinkDeviceId={undefined} onSend={vi.fn()} />);
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    const dom = h.editor!.view.dom;
+    act(() => { dom.dispatchEvent(new Event('compositionstart', { bubbles: true })); });
+    act(() => { dom.dispatchEvent(new Event('compositionend', { bubbles: true })); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(mutate).not.toHaveBeenCalled();
+    expect(localStorage.getItem(storageKey)).toBeNull();
+  } finally {
+    cleanup();
+    resetComposerDraftSyncForTest();
+    setComposerDraftOwner(previousOwner.dataOwnerId);
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
 it.each(['new', 'existing'] as const)('keeps the model picker open when the %s remote draft syncs', task => {
   const deviceId = 'draft-focus-mac';
   const sessionId = task === 'existing' ? 'draft-focus-session' : undefined;
