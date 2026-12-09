@@ -428,6 +428,11 @@ export function createHostServer(input) {
           ? deps.connectGitWatch?.(gitWatchStream, { dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration })
           : undefined;
         const writeEvent = (event, live = false) => {
+          const memberStream = event.type === 'orca_worker_changed' && versioned && native
+            && request.headers['x-cindy-orca-index'] === '1';
+          const memberOwner = memberStream && deps.workerChangeOwner?.(event, {
+            dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration,
+          });
           const owner = event.ownerStamp;
           const scopedEvent = isOwnerScopedHostEvent(event);
           const scopedWebEvent = scopedEvent && !native;
@@ -449,10 +454,11 @@ export function createHostServer(input) {
             !matchesCurrent || !matchesSubscription
           );
           const hideGitWatchEvent = event.gitWatchStream !== undefined && (!disconnectGitWatch || event.gitWatchStream !== gitWatchStream);
-          const visible = hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
+          const visible = (memberStream && !memberOwner) || hideOwnerEvent || hideGitWatchEvent || (!native && event.type === 'plugin_push'
             && (isHostGhostMirrorPush(event.channel) || event.channel === HOST_IM_STATUS_INVALIDATED || event.channel === 'maker:goal:status-changed'
               || event.channel === SKILLHUB_PUBLISH_PROGRESS || event.channel === 'worktree:create-progress'))
             ? { type: 'host_event_hidden', seq: event.seq }
+            : memberOwner ? { ...event, ownerStamp: memberOwner }
             : scopedWebEvent || (!native && event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED)
               ? { ...event, ownerStamp: undefined } : event;
           const idLine = event.seq != null ? `id: ${event.seq}\n` : '';

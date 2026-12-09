@@ -650,6 +650,7 @@ export interface HostEventBridgeInput {
   readonly onMessageCreated?: (event: unknown) => void;
   readonly onMessageDeleted?: (event: unknown) => void;
   readonly onErrorPersisted?: (event: unknown) => void;
+  readonly orcaMemberRefresh?: ReturnType<typeof import('./orcaMemberReadCore.js').createOrcaMemberRefresh>;
   readonly onRightSidebarTabsChanged?: (event: unknown) => void;
   readonly onSubagentRunsChanged?: (event: unknown) => void;
   readonly onProjectAliasesChanged?: (event: { catalogChanged?: boolean }) => void;
@@ -706,6 +707,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       return fetch(`${input.baseUrl}/events${query}`, {
         headers: { authorization: 'Bearer ' + input.token,
           ...(instance ? { 'x-cindy-host-instance': instance } : {}),
+          ...(input.orcaMemberRefresh ? { 'x-cindy-orca-index': '1' } : {}),
           ...(gitWatchStream ? { [HOST_GIT_WATCH_STREAM_HEADER]: gitWatchStream.id } : {}),
           ...(owner ? {
             'x-cindy-host-owner': owner.dataOwnerId ?? '',
@@ -719,6 +721,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       if (!signal.aborted) refreshOwner();
     },
     onState: state => {
+      input.orcaMemberRefresh?.state(state, subscribedOwner);
       input.onGitWatchStream?.(state.status === 'connected' ? gitWatchStream : undefined);
       input.onConnectionState?.(state);
     },
@@ -729,7 +732,15 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
         if (!owner?.dataOwnerId || !subscribedOwner || !matchesHostIpcOwnerStamp(payload.ownerStamp, subscribedOwner)
           || !matchesHostIpcOwnerStamp(payload.ownerStamp, owner)) return;
       }
-      if (payload?.type === 'input_projection') {
+      if (payload?.type === 'orca_worker_changed') {
+        const { type, seq, leadSessionId, sessionId, ownerStamp } = payload;
+        const active = input.owner?.();
+        if (ownerStamp !== undefined && (!subscribedOwner || !active || !matchesHostIpcOwnerStamp(ownerStamp, active)
+          || !matchesHostIpcOwnerStamp(ownerStamp, subscribedOwner))) return;
+        if (ownerStamp !== undefined && (typeof leadSessionId !== 'string'
+          || !input.orcaMemberRefresh?.event(leadSessionId, ownerStamp))) return;
+        input.broadcast({ type, seq, leadSessionId, sessionId });
+      } else if (payload?.type === 'input_projection') {
         input.onInputProjection?.(payload.projection);
       } else if (payload?.type === 'interaction_request') {
         input.onInteractionRequest?.({ sessionId: payload.sessionId, request: payload.request });

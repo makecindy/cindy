@@ -67,7 +67,7 @@ export function createSidebarHostWindow(options: SidebarHostWindowOptions): Brow
     ...platformOptions,
     webPreferences: {
       preload: path.join(__dirname, 'sidebarWindowPreload.js'),
-      additionalArguments: isHostClientMode() ? [HOST_CLIENT_MODE_ARGUMENT] : [],
+      ...(isHostClientMode() ? { additionalArguments: [HOST_CLIENT_MODE_ARGUMENT] } : {}),
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
