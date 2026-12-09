@@ -406,7 +406,6 @@ function scriptedAnthropicTurn(requestBody: string): string {
       : anthropicTextTurn(4, 'Arguments corrected');
   }
   if (requestBody.includes('invalid args then correct')) {
-    // Keep tool-owned validation separate from invalid gateway wrappers.
     if (toolResultCount === 0) return anthropicToolTurn(1, 'cindy_mcp_list_tools', {});
     if (toolResultCount === 1) {
       return anthropicToolTurn(2, 'cindy_mcp_list_tools', {
@@ -1683,12 +1682,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     },
   );
 
-  // #10480: native Pi validates only the optional gateway args field, not the
-  // selected schema. Existing tests covered canonical args/tool-owned validation,
-  // not omission being approved and sent as {} despite required tool parameters.
-  // Minimal input: {server,tool}. Integration tier: streamed model JSON → real
-  // Pi/production bridge → SDK StreamableHTTP. Observe raw tools/call as well as
-  // the handler, because SDK validation rejects missing fields before it runs.
   it('rejects omitted required arguments before approval or HTTP and lets Pi correct the call', { timeout: 90_000 }, async () => {
     echoCalls.length = 0;
     seenMcpCalls.length = 0;
@@ -1707,7 +1700,6 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     expect(errors[0].fullText).toContain('declares required parameters');
     expect(errors[0].fullText).toContain('inside args');
     expect(latestToolResultContent(requests.at(-1)!)).toContain('ECHO[' + args.text + ']');
-    // Wrapper rejection does not mutate the stable model tool surface/prefix.
     expect(requests.every(request => JSON.stringify(request.tools) === JSON.stringify(requests[0].tools))).toBe(true);
     expect(requests.every(request => JSON.stringify(request.system) === JSON.stringify(requests[0].system))).toBe(true);
   });
