@@ -862,6 +862,9 @@ test('structural IPC provenance survives two different interfaces and refuses op
   assert.deepEqual(result.unresolved, []);
   assert.deepEqual(result.rows.filter(isDebt).map(debtKey), ['invoke:review:inner']);
   assert.ok(scanDesktopFixture(body.replace('finish(first)', 'opaque(first)') + 'declare function opaque(x: unknown): void;').unresolved.length);
+  const namespace = scanDesktopFixture(body.replace("import { ipcMain } from 'electron'", "import * as electron from 'electron'").replace('forward(ipcMain)', 'forward(electron.ipcMain)'));
+  assert.deepEqual(namespace.unresolved, []);
+  assert.deepEqual(namespace.rows.filter(isDebt).map(debtKey), ['invoke:review:inner']);
 });
 
 test('inherited Electron prepend methods register IPC while ordinary event emitters do not', () => {

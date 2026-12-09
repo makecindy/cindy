@@ -486,7 +486,7 @@ export function scanIpcRegistrations(program, service, sources) {
   for (const file of sources) {
     const sf = program.getSourceFile(file);
     if (!sf) continue;
-    const potentialReceivers = new Set(['ipc']);
+    const potentialReceivers = new Set(['ipc', 'ipcMain']);
     const receiverAliases = [];
     const collect = node => {
       if (ts.isFunctionDeclaration(node) && node.name) {
