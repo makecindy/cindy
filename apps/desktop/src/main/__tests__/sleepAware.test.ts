@@ -252,6 +252,47 @@ describe('sleep-aware enforcement', () => {
     expect(h.log.mock.calls.filter(([message, fields]) => message === 'state changed' && fields.to === 'awake')).toHaveLength(0);
   });
 
+  it.each(['unlock-without-resume', 'unlock-after-resume', 'stable'] as const)(
+    'does not reuse a previous sleep gap after %s and a new suspend', reason => {
+      const h = harness('darwin', 'enforce');
+      h.emit('suspend');
+      h.jump(60_000);
+      if (reason !== 'unlock-without-resume') h.emit('resume');
+      if (reason === 'stable') h.advance(SLEEP_WAKE_STABLE_MS);
+      else h.emit('unlock-screen');
+      expect(h.tracker.isHeld()).toBe(false);
+
+      h.emit('suspend');
+      h.advance(2_000);
+      h.setIdle(0);
+      h.advance(1_000);
+      expect(h.tracker.getState()).toBe('asleep');
+      expect(h.tracker.isHeld()).toBe(true);
+      expect(h.log.mock.calls.filter(([message, fields]) => message === 'state changed' && fields.to === 'awake')).toHaveLength(1);
+
+      h.setIdle(300);
+      h.jump(60_000);
+      h.advance(2_000);
+      h.setIdle(0);
+      h.advance(1_000);
+      expect(h.tracker.getState()).toBe('awake');
+    },
+  );
+
+  it.each(['asleep', 'waking'] as const)('clears sleep gap evidence on a repeated suspend while %s', state => {
+    const h = harness('darwin', 'enforce');
+    h.emit('suspend');
+    h.jump(60_000);
+    if (state === 'waking') h.emit('resume');
+    expect(h.tracker.getState()).toBe(state);
+    h.emit('suspend');
+    h.advance(2_000);
+    h.setIdle(0);
+    h.advance(1_000);
+    expect(h.tracker.getState()).toBe('asleep');
+    expect(h.tracker.isHeld()).toBe(true);
+  });
+
   it('accepts cancelled suspend only for input occurring after the quiet 30 second threshold', () => {
     const h = harness('darwin', 'enforce');
     h.emit('suspend');
