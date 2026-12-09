@@ -17,7 +17,7 @@ import type {
   SubagentTranscriptPageResponse,
 } from '@cindy/maker-shared/subagent-workspace';
 
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { isRemoteControlUpdateRequired, reportBackgroundTaskStopFailure } from '@/lib/backgroundTaskStopFailure';
 import type { TabKindHostContext } from '../../types';
 import type { SubagentsState } from './index';
@@ -108,6 +108,7 @@ function ScopedSubagentsBody({
   const transcriptSyncedVersionRef = useRef<number>(-1);
   const detailReadsInFlightRef = useRef(0);
   const transcriptReadsInFlightRef = useRef(0);
+  const listRevisionRef = useRef(0);
   const selectedProviderHint = state.selectedProvider ?? null;
   const selectedRunAlias = state.selectedRunId ?? null;
   const remoteDevice = ctx.deviceLinkDeviceId !== null;
@@ -119,7 +120,9 @@ function ScopedSubagentsBody({
   const loadRuns = useCallback(
     async (cursor?: string) => {
       const append = Boolean(cursor);
+      const revision = listRevisionRef.current;
       const requestOwner = getDataOwnerGeneration();
+      const isCurrent = () => listRevisionRef.current === revision && isCurrentSubagentReadOwner(requestOwner);
       if (append) setLoadingMore(true);
       else setLoadState((current) => (current === 'ready' ? current : 'loading'));
       try {
@@ -131,7 +134,7 @@ function ScopedSubagentsBody({
               [input],
             ) as SubagentRunsListResponse
           : await window.electronAPI.localDb.subagentRuns.list(input);
-        if (!isCurrentSubagentReadOwner(requestOwner)) return;
+        if (!isCurrent()) return;
         if (!response.supported) {
           setRuns([]);
           setNextCursor(null);
@@ -148,13 +151,19 @@ function ScopedSubagentsBody({
         setNextCursor(response.nextCursor ?? null);
         setLoadState('ready');
       } catch {
-        if (isCurrentSubagentReadOwner(requestOwner) && !append) setLoadState('error');
+        if (isCurrent() && !append) setLoadState('error');
       } finally {
-        if (isCurrentSubagentReadOwner(requestOwner) && append) setLoadingMore(false);
+        if (isCurrent() && append) setLoadingMore(false);
       }
     },
     [ctx.deviceLinkDeviceId, ctx.sessionId, remoteDevice],
   );
+
+  useEffect(() => {
+    if (!visible) return;
+    setLoadingMore(false);
+    return () => { listRevisionRef.current += 1; };
+  }, [visible]);
 
   useEffect(() => {
     if (!visible) return;
@@ -189,18 +198,28 @@ function ScopedSubagentsBody({
     }
     void loadRuns();
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const unsubscribe = window.electronAPI.localDb.subagentRuns.onChanged((payload, ownerStamp) => {
-      if (!isCurrentSubagentRunsChange(payload, ownerStamp, ctx.sessionId)) return;
+    const queueRefresh = () => {
+      const owner = getDataOwnerGeneration();
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
+        if (!isCurrentSubagentReadOwner(owner)) return;
+        listRevisionRef.current += 1;
+        setLoadingMore(false);
         void loadRuns();
         setDetailRefreshVersion((version) => version + 1);
         setTranscriptRefreshVersion((version) => version + 1);
       }, 50);
+    };
+    const unsubscribeRuns = window.electronAPI.localDb.subagentRuns.onChanged((payload, ownerStamp) => {
+      if (isCurrentSubagentRunsChange(payload, ownerStamp, ctx.sessionId)) queueRefresh();
+    });
+    const unsubscribeDeleted = window.electronAPI.localDb.messages.onDeleted((payload, ownerStamp) => {
+      if (payload.sessionId === ctx.sessionId && isDataOwnerPushCurrent(ownerStamp)) queueRefresh();
     });
     return () => {
       if (timer) clearTimeout(timer);
-      unsubscribe();
+      unsubscribeRuns();
+      unsubscribeDeleted();
     };
   }, [ctx.sessionId, loadRuns, remoteDevice, visible]);
 

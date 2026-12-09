@@ -118,11 +118,17 @@ function entry(
 describe('SubagentsBody', () => {
   let onChanged: (payload: SubagentRunsChangedPayload, ownerStamp?: unknown) => void = () =>
     undefined;
+  type MessageDeletionListener = (
+    payload: { sessionId: string; clientId: string }, ownerStamp?: unknown,
+  ) => void;
+  let onDeleted: MessageDeletionListener = () => undefined;
+  const unsubscribeDeletion = vi.fn();
   let currentDetail: SubagentRunDetail | null = detail('initial progress');
-  const list = vi.fn(async () => ({
+  const defaultList = async () => ({
     supported: true,
     runs: currentDetail ? [currentDetail] : [],
-  }));
+  });
+  const list = vi.fn(defaultList);
   const loadDetail = vi.fn(async () => ({
     supported: true,
     run: currentDetail,
@@ -149,7 +155,10 @@ describe('SubagentsBody', () => {
     dataOwnerTesting.reset();
     setDataOwnerGeneration('owner-1', 1);
     currentDetail = detail('initial progress');
-    list.mockClear();
+    onDeleted = () => undefined;
+    unsubscribeDeletion.mockClear();
+    list.mockReset();
+    list.mockImplementation(defaultList);
     loadDetail.mockClear();
     stopAgentTask.mockClear();
     controlPiSubagent.mockClear();
@@ -163,6 +172,12 @@ describe('SubagentsBody', () => {
         maker: { stopAgentTask, controlPiSubagent },
         deviceLink: { invoke: deviceInvoke },
         localDb: {
+          messages: {
+            onDeleted: vi.fn((listener: MessageDeletionListener) => {
+              onDeleted = listener;
+              return unsubscribeDeletion;
+            }),
+          },
           subagentRuns: {
             list,
             detail: loadDetail,
@@ -2127,5 +2142,129 @@ describe('SubagentsBody', () => {
       expect(screen.queryByText('initial progress')).toBeNull();
       expect(list).toHaveBeenCalledTimes(2);
     });
+  });
+
+  const deletionListContext = {
+    tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace',
+    remoteHostId: null, deviceLinkDeviceId: null, patchState: vi.fn(),
+    onVisibilityChange: vi.fn(), setCloseInterceptor: vi.fn(() => () => undefined),
+  };
+  const listSelection = { selectedRunId: null, selectedProvider: null };
+  const targetRun = { ...detail('deleted reply'), status: 'failed' as const, title: 'Target failed run' };
+  const adjacentRun = {
+    ...targetRun, id: 'run-2', title: 'Adjacent round run', parentToolUseId: 'task-2',
+  };
+  const parentlessRun = {
+    ...targetRun, id: 'run-legacy', title: 'Legacy parentless run', parentToolUseId: undefined,
+  };
+  const deletion = { sessionId: 'session-1', clientId: 'assistant-deleted' };
+  const runChange = { sessionId: 'session-1', runId: 'run-2', created: false, firstForSession: false };
+
+  it('silently refreshes after a Host message deletion and coalesces the accompanying run change', async () => {
+    vi.useFakeTimers();
+    try {
+      list.mockResolvedValueOnce({ supported: true, runs: [targetRun, adjacentRun, parentlessRun] });
+      list.mockResolvedValueOnce({ supported: true, runs: [adjacentRun, parentlessRun] });
+      list.mockResolvedValueOnce({ supported: true, runs: [parentlessRun] });
+      render(<SubagentsBody state={listSelection} ctx={deletionListContext} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText('Target failed run')).toBeTruthy();
+
+      await act(async () => {
+        onDeleted({ ...deletion, sessionId: 'another-session' }, OWNER_STAMP);
+        onDeleted(deletion, { ...OWNER_STAMP, ownerGeneration: 0 });
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(list).toHaveBeenCalledTimes(1);
+
+      act(() => onDeleted(deletion));
+      expect(screen.getByText('Target failed run')).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('Target failed run')).toBeNull();
+      expect(screen.getByText('Adjacent round run')).toBeTruthy();
+      expect(screen.getByText('Legacy parentless run')).toBeTruthy();
+
+      await act(async () => {
+        onChanged(runChange, OWNER_STAMP);
+        onDeleted({ ...deletion, clientId: 'assistant-adjacent' }, OWNER_STAMP);
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(list).toHaveBeenCalledTimes(3);
+      expect(screen.queryByText('Adjacent round run')).toBeNull();
+      expect(screen.getByText('Legacy parentless run')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not restore a deleted run when an older same-session read resolves last', async () => {
+    vi.useFakeTimers();
+    try {
+      const outdated = Promise.withResolvers<{ supported: boolean; runs: SubagentRunDetail[] }>();
+      list
+        .mockResolvedValueOnce({ supported: true, runs: [targetRun, adjacentRun] })
+        .mockImplementationOnce(() => outdated.promise)
+        .mockResolvedValueOnce({ supported: true, runs: [adjacentRun] });
+      render(<SubagentsBody state={listSelection} ctx={deletionListContext} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      await act(async () => {
+        onChanged(runChange, OWNER_STAMP);
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(screen.getByText('Target failed run')).toBeTruthy();
+
+      await act(async () => {
+        onDeleted(deletion, OWNER_STAMP);
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(list).toHaveBeenCalledTimes(3);
+      expect(screen.queryByText('Target failed run')).toBeNull();
+
+      await act(async () => outdated.resolve({ supported: true, runs: [targetRun, adjacentRun] }));
+      expect(screen.queryByText('Target failed run')).toBeNull();
+      expect(screen.getByText('Adjacent round run')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops listening when hidden and keeps a late deletion read out of a newly opened session', async () => {
+    vi.useFakeTimers();
+    try {
+      const outdated = Promise.withResolvers<{ supported: boolean; runs: SubagentRunDetail[] }>();
+      const newRun = { ...targetRun, id: 'new-session-run', title: 'New session run', parentSessionId: 'session-2' };
+      list
+        .mockResolvedValueOnce({ supported: true, runs: [targetRun] })
+        .mockImplementationOnce(() => outdated.promise)
+        .mockResolvedValueOnce({ supported: true, runs: [newRun] });
+      const panel = (sessionId: string, shellVisible = true) => <SubagentsBody
+        state={listSelection} ctx={{ ...deletionListContext, sessionId }} shellVisible={shellVisible}
+      />;
+      const view = render(panel('session-1'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      act(() => onDeleted(deletion, OWNER_STAMP));
+      view.rerender(panel('session-1', false));
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(unsubscribeDeletion).toHaveBeenCalledTimes(1);
+      expect(list).toHaveBeenCalledTimes(1);
+
+      view.rerender(panel('session-1'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(list).toHaveBeenCalledTimes(2);
+      view.rerender(panel('session-2'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText('New session run')).toBeTruthy();
+
+      await act(async () => outdated.resolve({ supported: true, runs: [targetRun] }));
+      expect(unsubscribeDeletion).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('Target failed run')).toBeNull();
+      expect(screen.getByText('New session run')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
