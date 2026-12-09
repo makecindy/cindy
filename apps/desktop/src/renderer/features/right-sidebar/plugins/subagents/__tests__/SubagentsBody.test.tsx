@@ -2151,12 +2151,14 @@ describe('SubagentsBody', () => {
     onVisibilityChange: vi.fn(), setCloseInterceptor: vi.fn(() => () => undefined),
   };
   const listSelection = { selectedRunId: null, selectedProvider: null };
-  const targetRun = { ...detail('deleted reply'), status: 'failed' as const, title: 'Target failed run' };
+  const targetRun = {
+    ...detail('deleted reply'), status: 'failed' as const, title: 'Target failed run', startedAt: 300,
+  };
   const adjacentRun = {
-    ...targetRun, id: 'run-2', title: 'Adjacent round run', parentToolUseId: 'task-2',
+    ...targetRun, id: 'run-2', title: 'Adjacent round run', parentToolUseId: 'task-2', startedAt: 200,
   };
   const parentlessRun = {
-    ...targetRun, id: 'run-legacy', title: 'Legacy parentless run', parentToolUseId: undefined,
+    ...targetRun, id: 'run-legacy', title: 'Legacy parentless run', parentToolUseId: undefined, startedAt: 100,
   };
   const deletion = { sessionId: 'session-1', clientId: 'assistant-deleted' };
   const runChange = { sessionId: 'session-1', runId: 'run-2', created: false, firstForSession: false };
@@ -2233,7 +2235,7 @@ describe('SubagentsBody', () => {
     vi.useFakeTimers();
     try {
       const refreshedPage = Promise.withResolvers<SubagentRunsListResponse>();
-      const earliestRun = { ...parentlessRun, id: 'run-earliest', title: 'Earliest run' };
+      const earliestRun = { ...parentlessRun, id: 'run-earliest', title: 'Earliest run', startedAt: 50 };
       const loadEarlier = { name: 'rightSidebar.subagents.loadEarlier' };
       list
         .mockResolvedValueOnce({ supported: true, runs: [targetRun, adjacentRun], nextCursor: 'old-page-2' })
@@ -2273,11 +2275,12 @@ describe('SubagentsBody', () => {
     }
   });
 
-  it('applies a pending first page and coalesces later changes into one trailing refresh', async () => {
+  it('applies a pending deletion page and coalesces ordinary changes into one trailing refresh', async () => {
     vi.useFakeTimers();
     try {
       const firstRefresh = Promise.withResolvers<SubagentRunsListResponse>();
       const trailingRefresh = Promise.withResolvers<SubagentRunsListResponse>();
+      const finalRun = { ...adjacentRun, title: 'Updated adjacent run' };
       const loadEarlier = { name: 'rightSidebar.subagents.loadEarlier' };
       list
         .mockResolvedValueOnce({ supported: true, runs: [targetRun] })
@@ -2296,7 +2299,7 @@ describe('SubagentsBody', () => {
       await act(async () => {
         onChanged(runChange, OWNER_STAMP);
         await vi.advanceTimersByTimeAsync(100);
-        onDeleted(deletion, OWNER_STAMP);
+        onChanged(runChange, OWNER_STAMP);
         await vi.advanceTimersByTimeAsync(100);
       });
       expect(list).toHaveBeenCalledTimes(2);
@@ -2306,18 +2309,120 @@ describe('SubagentsBody', () => {
       expect(list).toHaveBeenNthCalledWith(3, { sessionId: 'session-1' });
       expect(screen.queryByText(targetRun.title)).toBeNull();
       expect(screen.getByText(adjacentRun.title)).toBeTruthy();
-      const intermediateLoadEarlier = screen.queryByRole('button', loadEarlier);
-      if (intermediateLoadEarlier) {
-        await act(async () => fireEvent.click(intermediateLoadEarlier));
-      }
-      expect(list).toHaveBeenCalledTimes(3);
+      expect(screen.getByRole('button', loadEarlier)).toBeTruthy();
 
-      await act(async () => trailingRefresh.resolve({ supported: true, runs: [parentlessRun], nextCursor: 'final-page-2' }));
+      await act(async () => trailingRefresh.resolve({ supported: true, runs: [finalRun], nextCursor: 'final-page-2' }));
       expect(list).toHaveBeenCalledTimes(3);
       expect(screen.queryByText(adjacentRun.title)).toBeNull();
-      expect(screen.getByText(parentlessRun.title)).toBeTruthy();
+      expect(screen.getByText(finalRun.title)).toBeTruthy();
       await act(async () => fireEvent.click(screen.getByRole('button', loadEarlier)));
       expect(list).toHaveBeenNthCalledWith(4, { sessionId: 'session-1', cursor: 'final-page-2' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('loads older pages while ordinary run changes keep queuing first-page refreshes', async () => {
+    vi.useFakeTimers();
+    try {
+      const firstRefresh = Promise.withResolvers<SubagentRunsListResponse>();
+      const secondRefresh = Promise.withResolvers<SubagentRunsListResponse>();
+      const thirdRefresh = Promise.withResolvers<SubagentRunsListResponse>();
+      const olderPage = Promise.withResolvers<SubagentRunsListResponse>();
+      const newestRun = { ...adjacentRun, startedAt: 400 };
+      const outdatedRun = targetRun;
+      const olderRun = { ...parentlessRun, startedAt: 200 };
+      const retainedTailRun = { ...olderRun, id: 'run-tail', title: 'Retained tail run', startedAt: 150 };
+      const earliestRun = { ...olderRun, id: 'run-earliest', title: 'Earliest run', startedAt: 100 };
+      const updatedRun = { ...newestRun, title: 'Updated newest run' };
+      const refreshedHead = { supported: true, runs: [updatedRun, olderRun], nextCursor: 'refreshed-page-2' };
+      const loadEarlier = { name: 'rightSidebar.subagents.loadEarlier' };
+      list
+        .mockResolvedValueOnce({ supported: true, runs: [newestRun, outdatedRun], nextCursor: 'page-2' })
+        .mockResolvedValueOnce({ supported: true, runs: [olderRun, retainedTailRun], nextCursor: 'page-3' })
+        .mockImplementationOnce(() => firstRefresh.promise)
+        .mockImplementationOnce(() => secondRefresh.promise)
+        .mockImplementationOnce(() => olderPage.promise)
+        .mockImplementationOnce(() => thirdRefresh.promise);
+      render(<SubagentsBody state={listSelection} ctx={deletionListContext} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => fireEvent.click(screen.getByRole('button', loadEarlier)));
+      expect(screen.getByText(outdatedRun.title)).toBeTruthy();
+      expect(screen.getByText(retainedTailRun.title)).toBeTruthy();
+
+      await act(async () => {
+        onChanged(runChange, OWNER_STAMP);
+        await vi.advanceTimersByTimeAsync(500);
+        onChanged(runChange, OWNER_STAMP);
+        await vi.advanceTimersByTimeAsync(300);
+        firstRefresh.resolve(refreshedHead);
+      });
+      expect(list).toHaveBeenNthCalledWith(4, { sessionId: 'session-1' });
+      expect(screen.getByText(updatedRun.title)).toBeTruthy();
+      expect(screen.queryByText(outdatedRun.title)).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+        onChanged(runChange, OWNER_STAMP);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      fireEvent.click(screen.getByRole('button', loadEarlier));
+      expect(list).toHaveBeenNthCalledWith(5, { sessionId: 'session-1', cursor: 'page-3' });
+      expect(screen.getByText(retainedTailRun.title)).toBeTruthy();
+
+      await act(async () => secondRefresh.resolve(refreshedHead));
+      expect(list).toHaveBeenNthCalledWith(6, { sessionId: 'session-1' });
+      await act(async () => olderPage.resolve({ supported: true, runs: [earliestRun] }));
+      expect(screen.getByText(retainedTailRun.title)).toBeTruthy();
+      expect(screen.getByText(earliestRun.title)).toBeTruthy();
+
+      await act(async () => thirdRefresh.resolve(refreshedHead));
+      expect(screen.getByText(retainedTailRun.title)).toBeTruthy();
+      expect(screen.getByText(earliestRun.title)).toBeTruthy();
+      expect(screen.queryByRole('button', loadEarlier)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops a soft refresh and an append that were in flight when deletion arrived', async () => {
+    vi.useFakeTimers();
+    try {
+      const softRefresh = Promise.withResolvers<SubagentRunsListResponse>();
+      const staleAppend = Promise.withResolvers<SubagentRunsListResponse>();
+      const deletionRefresh = Promise.withResolvers<SubagentRunsListResponse>();
+      const staleRun = { ...targetRun, title: 'Outdated deleted run from first page' };
+      const loadEarlier = { name: 'rightSidebar.subagents.loadEarlier' };
+      list
+        .mockResolvedValueOnce({ supported: true, runs: [targetRun], nextCursor: 'old-page-2' })
+        .mockImplementationOnce(() => softRefresh.promise)
+        .mockImplementationOnce(() => staleAppend.promise)
+        .mockImplementationOnce(() => deletionRefresh.promise);
+      render(<SubagentsBody state={listSelection} ctx={deletionListContext} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      await act(async () => {
+        onChanged(runChange, OWNER_STAMP);
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(list).toHaveBeenNthCalledWith(2, { sessionId: 'session-1' });
+      fireEvent.click(screen.getByRole('button', loadEarlier));
+      expect(list).toHaveBeenNthCalledWith(3, { sessionId: 'session-1', cursor: 'old-page-2' });
+
+      await act(async () => {
+        onDeleted(deletion, OWNER_STAMP);
+        softRefresh.resolve({ supported: true, runs: [staleRun], nextCursor: 'stale-page-2' });
+        staleAppend.resolve({ supported: true, runs: [parentlessRun] });
+      });
+      expect(screen.getByText(targetRun.title)).toBeTruthy();
+      expect(screen.queryByText(staleRun.title)).toBeNull();
+      expect(screen.queryByText(parentlessRun.title)).toBeNull();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(list).toHaveBeenNthCalledWith(4, { sessionId: 'session-1' });
+      await act(async () => deletionRefresh.resolve({ supported: true, runs: [adjacentRun] }));
+      expect(screen.queryByText(targetRun.title)).toBeNull();
+      expect(screen.getByText(adjacentRun.title)).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }

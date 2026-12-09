@@ -33,14 +33,28 @@ import {
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'unsupported' | 'error';
 
+type RunListBoundary = Pick<SubagentRun, 'startedAt' | 'id'>;
+
 function newRunListReads() {
   return {
     revision: 0,
     cursor: null as string | null,
     appending: false,
+    hasAppended: false,
+    hasFirstPage: false,
+    prefixBoundary: null as RunListBoundary | null,
     refresh: null as Promise<void> | null,
     refreshQueued: false,
   };
+}
+
+function isOlderThanRunListBoundary(run: SubagentRun, boundary: RunListBoundary) {
+  return run.startedAt < boundary.startedAt || (run.startedAt === boundary.startedAt && run.id < boundary.id);
+}
+
+function reconcileRunListPrefix(current: SubagentRun[], prefix: SubagentRun[], boundary: RunListBoundary) {
+  const refreshedIds = new Set(prefix.map((run) => run.id));
+  return [...prefix, ...current.filter((run) => !refreshedIds.has(run.id) && isOlderThanRunListBoundary(run, boundary))];
 }
 
 const REMOTE_POLL_INTERVAL_MS = 1_000;
@@ -127,6 +141,18 @@ function ScopedSubagentsBody({
     ? detail
     : null;
 
+  const invalidateRunList = useCallback(() => {
+    const reads = listReadsRef.current;
+    reads.revision += 1;
+    reads.cursor = null;
+    reads.appending = false;
+    reads.hasAppended = false;
+    reads.hasFirstPage = false;
+    reads.prefixBoundary = null;
+    setNextCursor(null);
+    setLoadingMore(false);
+  }, []);
+
   const loadRuns = useCallback(
     async (cursor?: string) => {
       const append = Boolean(cursor);
@@ -137,10 +163,10 @@ function ScopedSubagentsBody({
         && reads.revision === revision && isCurrentSubagentReadOwner(requestOwner);
       const publishCursor = (next: string | null) => {
         reads.cursor = next;
-        if (!reads.refresh) setNextCursor(next);
+        setNextCursor(next);
       };
       if (append) {
-        if (reads.refresh || reads.appending || cursor !== reads.cursor) return;
+        if (reads.appending || cursor !== reads.cursor) return;
         reads.appending = true;
         setLoadingMore(true);
       } else {
@@ -157,25 +183,39 @@ function ScopedSubagentsBody({
           : await window.electronAPI.localDb.subagentRuns.list(input);
         if (!isCurrent()) return;
         if (!response.supported) {
+          invalidateRunList();
           setRuns([]);
-          publishCursor(null);
           setLoadState('unsupported');
           return;
         }
         const visibleRuns = response.runs;
+        const next = response.nextCursor ?? null;
+        if (append) {
+          reads.hasAppended = true;
+          const boundary = reads.prefixBoundary;
+          setRuns((current) => {
+            const ids = new Set(current.map((run) => run.id));
+            return [...current, ...visibleRuns.filter((run) => !ids.has(run.id)
+              && (!boundary || isOlderThanRunListBoundary(run, boundary)))];
+          });
+          publishCursor(next);
+          return;
+        }
+        const boundary = next ? visibleRuns.at(-1) : undefined;
+        const keepTail = boundary && (reads.appending || reads.hasAppended);
+        if (!keepTail) {
+          if (reads.appending) invalidateRunList();
+          reads.hasAppended = false;
+          publishCursor(next);
+        }
+        reads.hasFirstPage = true;
+        reads.prefixBoundary = boundary ?? null;
         setRuns((current) => {
-          if (!append) return visibleRuns;
-          const byId = new Map(current.map((run) => [run.id, run]));
-          for (const run of visibleRuns) byId.set(run.id, run);
-          return [...byId.values()];
+          return keepTail ? reconcileRunListPrefix(current, visibleRuns, boundary) : visibleRuns;
         });
-        publishCursor(response.nextCursor ?? null);
         setLoadState('ready');
       } catch {
-        if (isCurrent() && !append) {
-          publishCursor(null);
-          if (!reads.refreshQueued) setLoadState('error');
-        }
+        if (isCurrent() && !append && !reads.hasFirstPage && !reads.refreshQueued) setLoadState('error');
       } finally {
         if (isCurrent() && append) {
           reads.appending = false;
@@ -183,7 +223,7 @@ function ScopedSubagentsBody({
         }
       }
     },
-    [ctx.deviceLinkDeviceId, ctx.sessionId, remoteDevice],
+    [ctx.deviceLinkDeviceId, ctx.sessionId, invalidateRunList, remoteDevice],
   );
 
   const refreshRuns = useCallback(() => {
@@ -194,11 +234,6 @@ function ScopedSubagentsBody({
     }
     const owner = getDataOwnerGeneration();
     const isCurrent = () => listReadsRef.current === reads && isCurrentSubagentReadOwner(owner);
-    reads.revision += 1;
-    reads.cursor = null;
-    reads.appending = false;
-    setNextCursor(null);
-    setLoadingMore(false);
     reads.refresh = Promise.resolve().then(async () => {
       try {
         while (isCurrent()) {
@@ -208,7 +243,6 @@ function ScopedSubagentsBody({
         }
       } finally {
         reads.refresh = null;
-        if (isCurrent()) setNextCursor(reads.cursor);
       }
     });
     return reads.refresh;
@@ -235,6 +269,7 @@ function ScopedSubagentsBody({
           return;
         }
         try {
+          invalidateRunList();
           await refreshRuns();
         } finally {
           if (!cancelled) {
@@ -252,7 +287,8 @@ function ScopedSubagentsBody({
     }
     void refreshRuns();
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const queueRefresh = () => {
+    const queueRefresh = (invalidate: boolean) => {
+      if (invalidate) invalidateRunList();
       const owner = getDataOwnerGeneration();
       if (timer !== null) return;
       timer = setTimeout(() => {
@@ -264,17 +300,19 @@ function ScopedSubagentsBody({
       }, 50);
     };
     const unsubscribeRuns = window.electronAPI.localDb.subagentRuns.onChanged((payload, ownerStamp) => {
-      if (isCurrentSubagentRunsChange(payload, ownerStamp, ctx.sessionId)) queueRefresh();
+      if (isCurrentSubagentRunsChange(payload, ownerStamp, ctx.sessionId)) {
+        queueRefresh(payload.runId === null || payload.created);
+      }
     });
     const unsubscribeDeleted = window.electronAPI.localDb.messages.onDeleted((payload, ownerStamp) => {
-      if (payload.sessionId === ctx.sessionId && isDataOwnerPushCurrent(ownerStamp)) queueRefresh();
+      if (payload.sessionId === ctx.sessionId && isDataOwnerPushCurrent(ownerStamp)) queueRefresh(true);
     });
     return () => {
       if (timer) clearTimeout(timer);
       unsubscribeRuns();
       unsubscribeDeleted();
     };
-  }, [ctx.sessionId, refreshRuns, remoteDevice, visible]);
+  }, [ctx.sessionId, invalidateRunList, refreshRuns, remoteDevice, visible]);
 
   const hasUnfinishedLocalRun = useMemo(
     () => !remoteDevice && runs.some((run) => (
