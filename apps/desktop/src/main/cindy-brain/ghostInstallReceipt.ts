@@ -990,9 +990,10 @@ export class GhostInstallReceiptStore {
     return { state: 'invalid', reason: 'journal kind/backupDirName is invalid' };
   }
 
-  listPendingMutationIdsSync(): GhostPendingMutationListResult {
+  listPendingMutationIdsSync(observeDirectory?: (dir: string) => void): GhostPendingMutationListResult {
     let names: string[];
     try {
+      observeDirectory?.(this.rootDir());
       names = fs.readdirSync(this.rootDir());
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -1013,11 +1014,13 @@ export class GhostInstallReceiptStore {
     }
     try {
       const nsRoot = path.join(this.rootDir(), PLUGIN_NS_INSTALL_ROOT);
+      observeDirectory?.(nsRoot);
       if (this.assertPathParentSync(path.join(nsRoot, '.pending-scan'))) {
         for (const nsEntry of fs.readdirSync(nsRoot, { withFileTypes: true })) {
           if (!nsEntry.isDirectory() && !nsEntry.isSymbolicLink()) continue;
           const parent = path.join(nsRoot, nsEntry.name);
           if (!this.assertPathParentSync(path.join(parent, '.pending-scan'))) continue;
+          observeDirectory?.(parent);
           for (const name of fs.readdirSync(parent)) {
             if (!name.startsWith('.pending-') || !name.endsWith('.json')) continue;
             const ghostId = name.slice('.pending-'.length, -'.json'.length);

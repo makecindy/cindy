@@ -4635,7 +4635,7 @@ describe('GhostManager · list', () => {
       blockedInstanceRegistryMarketError, createPluginLogicalIdentity,
       findInstalledGhostByIdentity, organizationMarketPlacementError, hasDeliveryNamespace,
       ghostManifestDigest, throwIpcError, log, broadcastGhostsChanged: broadcast, spawnIfResident, recordGhostAdded,
-      getGhostManager: () => manager,
+      getGhostManager: () => manager, getActiveAppSession: () => ({ dataOwnerId: owner }),
       captureGhostMutationOwner: () => owner, isSameGhostMutationOwner: () => true, beginGhostMutation: () => () => {},
       rejectReservedPublisherSlug() {}, requireGhostAvailableForActiveSession() {},
       rejectUnauthorizedTokenBroker() {}, bindPluginUsage: async () => {},

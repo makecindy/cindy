@@ -75,3 +75,67 @@ it('sends a namespace commit for the committing owner before scheduling its runt
   expect(notify).toHaveBeenCalledWith('namespace-migration', ['fixture'], 'one');
   expect(notify).toHaveBeenCalledBefore(queue);
 });
+
+it('notifies the Host when only the builtin approval was repaired', async () => {
+  const notify = vi.fn();
+  const approve = vi.fn(async () => true);
+  const { reconcileBuiltinGhostsLocked } = createGhostProductionCallbacks<{
+    reconcileBuiltinGhostsLocked(reason: string, owner: string, manager: unknown, mutation: unknown): Promise<boolean>;
+  }>({ functions: ['reconcileBuiltinGhostsLocked'] })({
+    notifyHostRosterChanged: notify, RENAMED_BUILTIN_GHOSTS: [], RETIRED_BUILTIN_GHOSTS: [],
+    provisionBuiltinGhosts: async () => ({ installed: [], updated: [], removed: [], approved: [{ id: 'fixed' }],
+      approvedInstallRelIds: { fixed: 'fixed' }, approvedSourceDirs: { fixed: 'seed' } }),
+    path: { join: () => 'fixed' }, hasDisabledMarker: () => false, quenchedResidentBuiltinIds: new Set(['fixed']),
+    builtinSeedRootDirs: () => [], brainRootDir: () => '', currentProvisionIdentity: () => ({}),
+    broadcastGhostsChanged() {}, log: { info() {} },
+  });
+  await reconcileBuiltinGhostsLocked('restore', 'one', { list: () => [], readInstanceForContent: () => null,
+    findInstalledInstance: () => null }, { approveTrustedBundledInstall: approve });
+  expect(notify).toHaveBeenCalledWith('builtin-update', ['fixed'], 'one');
+  expect(approve).toHaveBeenCalledBefore(notify);
+});
+
+it('restarts a previously running on-demand node after a library swap in client mode', async () => {
+  const recover = vi.fn(async () => {});
+  const ghost = { enabled: true, manifest: { id: 'demand', node: { lifecycle: 'on-demand' } } };
+  const { withLibrariesHeld } = createGhostProductionCallbacks<{
+    withLibrariesHeld(from: string, to: string, run: () => Promise<number>): Promise<number>;
+  }>({ functions: ['withLibrariesHeld', 'spawnIfResident'] })({
+    isHostClientMode: () => true, getGhostLibrarySlot: () => ({}), findGhostForInstanceId: () => ghost,
+    getActiveAppSession: () => ({ dataOwnerId: 'one' }), ownerScopedGhostPartitionForInstalledGhost: () => 'partition',
+    isGhostAvailableForActiveSession: () => true, getGhostNodeRuntimeBroker: () => ({ startForRecovery: recover }),
+    withPluginHeldForLibrarySwap: (p: { restartRuntime(state: unknown): void }, run: () => Promise<number>) => {
+      p.restartRuntime({ node: true, browser: false }); return run();
+    },
+  });
+  await withLibrariesHeld('old', 'demand', async () => 1);
+  expect(recover).toHaveBeenCalledExactlyOnceWith(ghost);
+});
+
+it('hands newly recovered legacy residents to Host and resumes a relocated local on-demand worker', async () => {
+  const notify = vi.fn();
+  const recover = vi.fn(async () => {});
+  const ghost = (id: string, dir: string, lifecycle: string) => ({ dir, enabled: true, manifest: { id, node: { lifecycle } } });
+  const old = ghost('demand', '/old', 'on-demand');
+  const next = ghost('demand', '/new', 'on-demand');
+  const fresh = ghost('restored', '/restored', 'resident');
+  const owner = { mode: 'cloud', dataOwnerId: 'one' };
+  const roster = vi.fn().mockReturnValueOnce([old]).mockReturnValue([next, fresh]);
+  const { retryLegacyGhostRecoveryForActiveSession } = createGhostProductionCallbacks<{
+    retryLegacyGhostRecoveryForActiveSession(): Promise<unknown>;
+  }>({ functions: ['retryLegacyGhostRecoveryForActiveSession', 'spawnIfResident'], initialize: 'let brainRootCache;' })({
+    notifyHostRosterChanged: notify, isHostClientMode: () => true, captureGhostMutationOwner: () => owner,
+    getActiveAppSession: () => owner, beginGhostMutation: () => () => {}, isAppSessionBoundaryPending: () => false,
+    isSameAppSession: () => true, getLegacyGhostRecoveryStatusForActiveSession: () => ({ canRetry: true }),
+    getGhostManager: () => ({ list: roster }), listLegacyGhostPluginSources: () => [{ id: 'demand', dir: '/old' }],
+    listLegacyGhostTombstoneRoots: () => [], listEligibleBuiltinCommands: () => [], builtinSeedRootDirs: () => [],
+    currentProvisionIdentity: () => ({}), app: { getPath: () => '' }, log: {}, path: { resolve: (p: string) => p },
+    getGhostRuntime: () => ({ stateOf: () => 'off', stop() {} }), getGhostNodeRuntimeBroker: () => ({
+      stateOf: () => 'running', stop() {}, startForRecovery: recover }),
+    recoverLegacyGhostPlugins: async () => ({ moved: 2 }), scheduleBuiltinReconcile: async () => 'completed',
+    ensureGhostProtocolRegistered() {}, isGhostAvailableForActiveSession: () => true, broadcastGhostsChanged() {},
+  });
+  await retryLegacyGhostRecoveryForActiveSession();
+  expect(recover).toHaveBeenCalledExactlyOnceWith(next);
+  expect(notify).toHaveBeenCalledWith('legacy-restore', ['demand', 'restored'], 'one');
+});

@@ -2653,6 +2653,33 @@ export class GhostManager {
     return this.scanInstalled(true, locale).ghosts;
   }
 
+  captureSettledRoster(): { ghosts: InstalledGhost[]; current(): boolean } | undefined {
+    const version = (dir: string) => {
+      const stat = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+      return stat && [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs].join(':');
+    };
+    const capture = () => {
+      const dirs = new Map<string, string | undefined>();
+      const owner = this.currentOwnerContextKey();
+      const pending = this.receiptStore.listPendingMutationIdsSync(dir => dirs.set(dir, version(dir)));
+      if (pending.state !== 'ok' || pending.blocked || pending.ids.length) return;
+      const unchanged = () => owner === this.currentOwnerContextKey()
+        && [...dirs].every(([dir, before]) => version(dir) === before);
+      const ghosts = this.listReadOnly();
+      if (unchanged()) return { ghosts, unchanged, owner };
+    };
+    const first = capture();
+    if (!first) return;
+    let unchanged = first.unchanged;
+    return { ghosts: first.ghosts, current: () => {
+      if (unchanged()) return true;
+      const next = capture();
+      if (!next || next.owner !== first.owner || !isDeepStrictEqual(first.ghosts, next.ghosts)) return false;
+      unchanged = next.unchanged;
+      return true;
+    } };
+  }
+
   readRegisteredGhostStates(): ReadonlyArray<{ id: string; name: string; enabled: boolean }> | null {
     try {
       const owner = this.ownerContextKey;

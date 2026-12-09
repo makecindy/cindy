@@ -851,21 +851,24 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     deferredRestarts.clear();
     syncDeferredRestartCheck();
   }
-  async function reconcileInstalled() {
+  async function reconcileInstalled(snapshot?: NonNullable<ReturnType<GhostManager['captureSettledRoster']>>) {
     assertCurrent();
     if (desktopPause) return;
-    const ghosts = await options.manager.listAsync(); assertCurrent();
+    const ghosts = snapshot?.ghosts ?? await options.manager.listAsync(); assertCurrent();
     if (desktopPause) return;
+    if (snapshot && !snapshot.current()) return;
     const approvals = summarizeLegacyPluginApprovals(ghosts);
     if (legacyApprovals === null) log.info('legacy plugin approval census: %j', approvals);
     legacyApprovals = approvals;
     sweepRevokedUnread(ghosts);
-    const effectiveGhosts = ghosts.map(ghost => getGhost(installedGhostStoragePart(ghost)) ?? { ...ghost, enabled: false });
+    const effectiveGhosts = snapshot ? ghosts.map(withSuspension) : ghosts.map(ghost => getGhost(installedGhostStoragePart(ghost)) ?? { ...ghost, enabled: false });
+    const versions = snapshot && new Map(effectiveGhosts.map(ghost => [installedGhostStoragePart(ghost), revision(ghost)]));
     browserExtensions.reconcile(effectiveGhosts);
     reconcilePluginHarnesses(effectiveGhosts);
     for (const [id, previous] of known) {
       if (desktopPause) return;
-      if (previous === revision(getGhost(id))) {
+      const nextRevision = versions ? versions.get(id) ?? '' : revision(getGhost(id));
+      if (previous === nextRevision) {
         deferredRestarts.delete(id);
         continue;
       }
@@ -874,12 +877,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         deferredRestarts.add(id);
         continue;
       }
+      if (snapshot && !snapshot.current()) return;
       deferredRestarts.delete(id);
       authorization.changes.emit(id, { source: 'manifest' });
       taskPlugins.dropGhost(id); runtime.stop(id); await node.stopAndWait(id); await library.disposeGhost(id); known.delete(id);
       assertCurrent();
     }
     syncDeferredRestartCheck();
+    if (snapshot && !snapshot.current()) return;
     await sandbox.revokeStale();
     assertCurrent();
     for (const ghost of ghosts) {
@@ -890,10 +895,23 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       assertCurrent(); known.set(id, revision(ghost));
       if (!restoring) startResident(ghost);
     }
+    return ghosts;
   }
   function reconcile() {
-    const next = reconciliation.then(reconcileInstalled);
+    const next = reconciliation.then(() => reconcileInstalled()).then(() => {});
     reconciliation = next.catch(() => {});
+    return next;
+  }
+  function reconcileRoster(admitted: () => boolean) {
+    const next = reconciliation.then(async () => {
+      if (!admitted()) return;
+      const snapshot = options.manager.captureSettledRoster();
+      if (!snapshot) return;
+      const current = () => admitted() && snapshot.current();
+      const ghosts = await reconcileInstalled({ ghosts: snapshot.ghosts, current });
+      if (current()) return ghosts;
+    });
+    reconciliation = next.then(() => {}, () => {});
     return next;
   }
   async function cleanPausedPlugins(jobs: CleanupJob[]): Promise<CleanupJob[]> {
@@ -1373,7 +1391,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     };
   };
   return {
-    list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, isPluginBusy, cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
+    list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy, cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
     captureGitlabCredentialReader,
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {
       assertCurrent();

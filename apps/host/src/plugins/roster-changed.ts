@@ -1,8 +1,7 @@
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 
 interface RosterRuntime<T> {
-  list(): Promise<T>;
-  reconcile(): Promise<unknown>;
+  reconcileRoster(admitted: () => boolean): Promise<T | undefined>;
   current(): boolean;
   pluginPauseFailure(): unknown;
 }
@@ -14,6 +13,8 @@ export function createRosterChanged<T>(ports: {
   publish(ghosts: T): void;
   refresh(): Promise<unknown> | undefined;
 }) {
+  let sequence = 0;
+  let published = 0;
   return async (request: { ownerId?: unknown; ownerGeneration?: unknown } | null) => {
     const stamp = { dataOwnerId: request?.ownerId, ownerGeneration: request?.ownerGeneration };
     const runtime = ports.runtime();
@@ -27,14 +28,18 @@ export function createRosterChanged<T>(ports: {
     };
     const atEntry = blocked();
     if (atEntry || !runtime) return atEntry;
-    const ghosts = await runtime.list();
+    const ticket = ++sequence;
+    const ghosts = await runtime.reconcileRoster(() => !blocked());
     const beforePublish = blocked();
     if (beforePublish) return beforePublish;
-    ports.publish(ghosts);
-    await runtime.reconcile();
-    const beforeRefresh = blocked();
-    if (beforeRefresh) return beforeRefresh;
-    await ports.refresh();
+    if (!ghosts) return { status: 202, body: { deferred: true, updating: true } };
+    if (ticket > published) {
+      published = ticket;
+      ports.publish(ghosts);
+      const beforeRefresh = blocked();
+      if (beforeRefresh) return beforeRefresh;
+      await ports.refresh();
+    }
     return { status: 200, body: { applied: true },
       finalizeReply: () => blocked() ?? { status: 200, body: { applied: true } } };
   };

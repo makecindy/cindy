@@ -145,3 +145,54 @@ it('reconnects the real event callback to the new instance and replays after app
   }, expect.anything());
   expect(f.marker()).toBeNull();
 });
+
+it.each(['during', 'after'])('replays a saved change when the capability is confirmed %s a failed probe', async when => {
+  const f = fixture();
+  const probe = Promise.withResolvers<{ capabilities: string[] }>();
+  f.capability.mockReturnValueOnce(probe.promise);
+  f.change();
+  await nextTurn();
+  if (when === 'during') f.sync.confirmed(f.client);
+  probe.reject(new Error('interrupted'));
+  await nextTurn();
+  if (when === 'after') f.sync.confirmed(f.client);
+  await nextTurn();
+  expect(f.post).toHaveBeenCalledOnce();
+  expect(f.marker()).toBeNull();
+});
+
+it('recovers a backup-only marker and cannot replay an older backup after acknowledgement', async () => {
+  const f = fixture();
+  f.capability.mockResolvedValueOnce({ capabilities: [] });
+  f.change();
+  await nextTurn();
+  const file = ownerScopedPath(f.ports.root, 'one', 'host-roster-dirty.json');
+  fs.renameSync(file, file + '.bak');
+  const ack = Promise.withResolvers<unknown>();
+  f.post.mockReturnValueOnce(ack.promise);
+  const attach = () => createHostRosterSync(f.ports).beginAttach(f.client, new AbortController().signal)(f.ports.owner());
+  attach();
+  await nextTurn();
+  expect(f.post).toHaveBeenCalledOnce();
+  fs.copyFileSync(file, file + '.bak');
+  ack.resolve({ applied: true });
+  await nextTurn();
+  attach();
+  await nextTurn();
+  expect(f.post).toHaveBeenCalledOnce();
+  expect(f.marker()).toBeNull();
+  expect(fs.existsSync(file + '.bak')).toBe(false);
+});
+
+it('automatically retries a notification deferred by an active installation', async () => {
+  const f = fixture();
+  f.post.mockResolvedValueOnce({ deferred: true, updating: true });
+  f.change();
+  await nextTurn();
+  expect(f.marker()?.ids).toEqual(['first']);
+  expect(f.scheduled.map(s => s.ms)).toEqual([5000]);
+  f.scheduled.shift()!.run();
+  await nextTurn();
+  expect(f.post).toHaveBeenCalledTimes(2);
+  expect(f.marker()).toBeNull();
+});

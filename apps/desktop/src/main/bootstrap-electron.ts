@@ -31,7 +31,8 @@ import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/re
 import { registerFilePeerIpc } from './device-link/filePeer';
 import { recoverTaskMoveArrivals, registerTaskMigrationIpc } from './task-migration/service';
 import { installTaskMoveHost } from './task-migration/moveHost.desktop';
-import { registerSetupMigration } from './setup-migration/register';
+import { hostSetupPluginEnable } from './setup-migration/apply.js';
+import { registerSetupMigration, type RegisterSetupMigrationOptions } from './setup-migration/register';
 import { registerLoginItemIpc } from './login-item-ipc.js';
 import { registerMenubarIpc } from './menubar/ipc.js';
 import { initMenubarDeviceIconPrefs } from './menubar/deviceIconsIpc.js';
@@ -1595,6 +1596,7 @@ if (hostClientMode) {
 const ipcUsageReportFile = app.isPackaged ? undefined : process.env.CINDY_IPC_USAGE_FILE?.trim() || undefined;
 
 let hostManagementIpcProxy: HostIpcProxy | undefined;
+let setHostPluginEnabledForImport: RegisterSetupMigrationOptions['setHostPluginEnabled'];
 
 const ownerLocationPickerTitles = {
   'dialogue-workspace:choose': 'settings.about.storage.dialogueDirectoryChoose',
@@ -1620,6 +1622,7 @@ function installHostClientMode(): boolean {
   setHostClientMode(true);
   configureProjectionBoundaryOwnerCommit(() => false);
   const hostClient = createHostClient(delegation);
+  setHostPluginEnabledForImport = hostSetupPluginEnable(hostClient);
   const rosterSync = createHostRosterSync({ root: app.getPath('userData'), owner: projectWindowOwnerStamp,
     pending: isAppSessionBoundaryPending, client: hostClient,
     warn: () => console.warn('[host] plugin roster notification could not be persisted') });
@@ -8031,7 +8034,7 @@ const registerIpcHandlers = () => {
     getAllowedProjectRoots: listAllowedSkillhubProjectRoots,
   });
   registerSetupMigration({
-    hostClient: hostClientMode,
+    hostClient: hostClientMode, setHostPluginEnabled: setHostPluginEnabledForImport,
     getMaker: getMakerCore,
     getManagedSkillRoots: () => getGhostManager().managedRootDirs(),
     getBuiltInSkills: () => builtInSkillDescriptors(

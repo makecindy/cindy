@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { ownerScopedPath } from './dataOwnerPath.js';
-import { atomicWriteFileSync } from './utils/atomicWriteFile.js';
+import { atomicWriteFileSync, readAtomicFileSync } from './utils/atomicWriteFile.js';
 import { readHostCapability, type HostClient } from './host-delegation.js';
 
 import type { RosterChangeReason, NotifyRosterChange } from './cindy-brain/hostRosterNotifications.js';
@@ -39,7 +39,9 @@ export function createHostRosterSync(ports: {
   function read(id: string | null): Marker | undefined {
     if (!id) return;
     try {
-      const value = JSON.parse(fs.readFileSync(file(id), 'utf8')) as Marker;
+      const raw = readAtomicFileSync(file(id));
+      if (raw === null) return;
+      const value = JSON.parse(raw) as Marker;
       if (value?.dataOwnerId === id && Array.isArray(value.ids) && typeof value.revision === 'string') return value;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') ports.warn(error);
@@ -47,7 +49,10 @@ export function createHostRosterSync(ports: {
   }
   function clear(marker: Marker) {
     try {
-      if (read(marker.dataOwnerId)?.revision === marker.revision) fs.rmSync(file(marker.dataOwnerId), { force: true });
+      if (read(marker.dataOwnerId)?.revision !== marker.revision) return;
+      const main = file(marker.dataOwnerId);
+      fs.rmSync(main + '.bak', { force: true });
+      fs.rmSync(main, { force: true });
     } catch (error) { ports.warn(error); }
   }
   async function flush(c: typeof active) {
@@ -61,15 +66,20 @@ export function createHostRosterSync(ports: {
     c.sending = true;
     try {
       if (c.capability === undefined && now() >= c.nextProbe) {
-        c.capability = await readHostCapability(c.client, 'ghosts-roster-sync');
+        const probed = await readHostCapability(c.client, 'ghosts-roster-sync');
+        c.capability ??= probed;
         if (c.capability === undefined) c.nextProbe = now() + 30_000;
       }
       if (!current() || !c.capability) return;
       const result = await c.client.request('/api/ghosts/roster-changed', {
         ownerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration, reason: c.reason,
         ...(Buffer.byteLength(JSON.stringify(marker.ids)) <= 8192 ? { instanceIds: marker.ids } : {}),
-      }, AbortSignal.timeout(10_000)) as { applied?: boolean } | null;
+      }, AbortSignal.timeout(10_000)) as { applied?: boolean; updating?: boolean } | null;
       if (current() && result?.applied === true) clear(marker);
+      if (current() && result?.updating === true) {
+        c.cancel?.();
+        c.cancel = schedule(() => { c.cancel = undefined; kick(c); }, 5000);
+      }
     } catch (error) {
       const status = (error as { status?: number } | null)?.status;
       if (current() && (status === undefined || status >= 500) && c.attempts < 3) {
@@ -107,7 +117,9 @@ export function createHostRosterSync(ports: {
   return {
     changed,
     confirmed(client: HostClient) {
-      if (active.client === client) active.capability = true;
+      if (active.client !== client || active.capability === true) return;
+      active.capability = true;
+      if (!active.sending) kick(active);
     },
     ownerChanged(previous: HostIpcOwnerStamp, next: HostIpcOwnerStamp) {
       if (previous.dataOwnerId === next.dataOwnerId) return;

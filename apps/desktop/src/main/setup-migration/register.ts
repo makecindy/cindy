@@ -110,6 +110,7 @@ const log = createLogger('setup-migration');
 
 export interface RegisterSetupMigrationOptions {
   hostClient?: boolean;
+  setHostPluginEnabled?: ReturnType<typeof import('./apply.js').hostSetupPluginEnable>;
   getMaker(): Maker;
   getManagedSkillRoots(): readonly string[];
   getBuiltInSkills(): readonly BuiltInSkillDescriptor[];
@@ -710,6 +711,10 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         return ghost ? ghostRef(ghost) : null;
       },
       setPluginEnabled: async (ghost, enabled) => {
+        if (options.hostClient) {
+          if (!options.setHostPluginEnabled) throw new Error('HOST_NOT_READY');
+          return options.setHostPluginEnabled(ghost, enabled);
+        }
         await setGhostEnabledForUser(ghost.instanceKey, enabled, ghost.approval);
       },
       installSkill: async (name, catalogScope) => {
