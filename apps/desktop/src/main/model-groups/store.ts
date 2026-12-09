@@ -1,5 +1,6 @@
 import {
   MODEL_GROUPS_DEFAULTS,
+  findModelGroupRoute,
   normalizeModelGroupsConfig,
   type ModelGroupsConfig,
 } from '../../shared/modelGroups.js';
@@ -67,6 +68,10 @@ export function readModelGroupsConfigForSelected(): ModelGroupsConfig {
     forSelected = { stored, catalog: current, config: effectiveModelGroupsConfig(stored, current, { forSelected: true }) };
   }
   return forSelected.config;
+}
+
+export function hasModelGroup(groupId: string): boolean {
+  return findModelGroupRoute(readModelGroupsConfigForSelected(), { type: 'route', id: groupId }) !== null;
 }
 
 export const MODEL_GROUPS_KEPT_FIELDS = ['sourceRoutes', 'hiddenAuto', 'autoName', 'autoStrategy', 'autoSwitchOff', 'autoSources', 'autoExceptions', 'autoModelShown'] as const;

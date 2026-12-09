@@ -3424,7 +3424,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "ローカル時刻（{{timeZone}}）基準で、指定時間帯内かつアイドル・タスクなしの場合のみ自動更新します。",
       "autoUpdateWindowAnytime": "時間帯指定なし（アイドル時に更新）",
       "autoUpdateWindowDailyRange": "毎日 {{range}}",
-      "autoUpdateWindowSavedToast": "自動更新の時間帯を保存しました"
+      "autoUpdateWindowSavedToast": "自動更新の時間帯を保存しました",
+      "scheduledRelaunchConfirm": "オンにする",
+      "scheduledRelaunchLabel": "更新を定時に強制インストール",
+      "scheduledRelaunchDescription": "設定時刻にダウンロード済みの更新があれば、1 分前に通知したうえで再起動してインストールします。アイドル状態やタスクの完了は待ちません。",
+      "scheduledRelaunchEnabledToast": "更新の定時強制インストールを有効にしました",
+      "scheduledRelaunchDisabledToast": "更新の定時強制インストールを無効にしました",
+      "scheduledRelaunchConfirmTitle": "更新を定時に強制インストールしますか？",
+      "scheduledRelaunchConfirmDescription": "有効にすると、設定時刻（初期値は毎日 {{time}}、変更可）にダウンロード済みの更新があれば、コンピューターを使用中でもタスクの実行中でも、{{appName}} は 1 分前に通知したうえで再起動してインストールします。通知から当日分をスキップできます。実行中のタスクは再起動後に自動で再開しますが、バックグラウンドのコマンドや生成中のコンテンツなどは中断されます。この設定はこのコンピューターの設定でのみオフにできます。",
+      "scheduledRelaunchTimeLabel": "インストール時刻",
+      "scheduledRelaunchTimeSavedToast": "インストール時刻を保存しました",
+      "scheduledRelaunchDaysLabel": "繰り返し",
+      "scheduledRelaunchDaysDescription": "少なくとも 1 日を選択してください。",
+      "scheduledRelaunchDaysSavedToast": "繰り返しの曜日を保存しました",
+      "scheduledRelaunchTimeDescription": "ローカル時刻で判定します。少なくとも 1 日を選択してください。スリープ中などで時刻を過ぎた場合は、次の選択日まで待ちます。",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "ローカル時刻（{{timeZone}}）で判定します。少なくとも 1 日を選択してください。スリープ中などで時刻を過ぎた場合は、次の選択日まで待ちます。"
     },
     "apiKey": {
       "showKey": "キーを表示",
@@ -6357,6 +6371,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "このモードではチャットのセマンティックインデックスを作成できません。設定は保持されます。",
         "label": "チャット履歴の意味索引を有効化",
         "description": "新しいメッセージと意味検索のクエリは、ベクトル生成のためにベクトルモデル（voyage-4）へ送信されます。メッセージのベクトルはローカル索引に保存されます。有効化後のメッセージのみが索引化され、既存のチャット履歴は遡って索引化されません。"
       },
@@ -13234,6 +13249,12 @@
       "enableDescription": "更新のダウンロード完了後、このコンピューターが 10 分間操作されず実行中のタスクがない場合、{{appName}} は自動的に再起動してインストールします。",
       "disableDescription": "ダウンロード済みの更新は、手動で再起動するまでインストールされません。",
       "settingsHint": "「設定 → 情報」でいつでも変更できます。"
+    },
+    "scheduledRelaunch": {
+      "title": "更新をインストールするため再起動します",
+      "message": "{{appName}} は 1 分後に再起動して更新をインストールします。実行中のタスクは再起動後に自動で再開します。",
+      "restartNow": "今すぐ再起動",
+      "skipToday": "今日はスキップ"
     }
   },
   "sidebar": {
@@ -20426,15 +20447,15 @@
         "removedArchived": "{{count}} 件のタスクをアーカイブに移動します。",
         "removeAndArchive": "プロジェクトを削除してタスクをアーカイブ",
         "removeKeepFiles": "プロジェクトのピン留め、カスタム名、アイコンは解除されます。ファイルとフォルダーは保持されます。",
-        "showFiles": "サイドバーでタスクのファイルを表示",
+        "showFiles": "タスクのファイルを表示",
         "archivedAll": "すべてのタスクをアーカイブ",
         "unarchiveAll": "すべてのタスクのアーカイブを解除",
-        "openInFinder": "Finder でプロジェクトフォルダを開く",
-        "openInExplorer": "エクスプローラーでプロジェクトフォルダーを開く",
-        "openInFileManager": "ファイルマネージャーでプロジェクトフォルダーを開く",
+        "openInFinder": "Finder で開く",
+        "openInExplorer": "エクスプローラーで開く",
+        "openInFileManager": "ファイルマネージャーで開く",
         "newInDirectory": "このディレクトリで新規セッション",
         "copyDeepLink": "プロジェクトリンクをコピー",
-        "search": "このプロジェクト内のセッションを検索"
+        "search": "セッションを検索"
       },
       "deepLink": {
         "copied": "リンクをコピーしました",

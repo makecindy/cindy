@@ -479,6 +479,32 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     await h.cleanup();
   });
 
+  it('preserves model selection warnings in compact lists and omits cleared warnings', async () => {
+    try {
+      const schedule = await h.scheduler.create(baseCreate);
+      const warning = 'Clear the model override to use the ACP companion model.';
+      await h.storage.update(schedule.id, { modelSelectionWarning: warning });
+      for (const expectedWarning of [warning, undefined]) {
+        for (const compact of [false, true]) {
+          const result = await h.client.callTool({ name: 'call_tool', arguments: {
+            name: 'schedule_list', args: { compact },
+          } });
+          const { envelope } = parseToolResult(result as { content: unknown[] });
+          if (!envelope.ok) throw new Error('schedule_list failed');
+          const rows = envelope.data as Array<Record<string, unknown>>;
+          expect(rows).toHaveLength(1);
+          expect(rows[0].id).toBe(schedule.id);
+          if (expectedWarning) expect(rows[0].modelSelectionWarning).toBe(expectedWarning);
+          else expect(rows[0]).not.toHaveProperty('modelSelectionWarning');
+          if (compact) expect(rows[0]).not.toHaveProperty('prompt');
+        }
+        await h.storage.update(schedule.id, { modelSelectionWarning: undefined });
+      }
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it('saves the creating task project independently of the requested checkout', async () => {
     await h.cleanup();
     const getSessionProject = vi.fn(async () => ({ projectDir: '/projects/app', remoteHostId: null }));
@@ -1435,8 +1461,6 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     try {
       const sched = await scheduler.create({
         name: 'silent-real-test',
-        kind: 'cron',
-        useWorktree: false,
         prompt: 'check',
         kind: 'cron',
         cronExpr: '*/5 * * * *',
@@ -2989,7 +3013,7 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
     const captureCindyGroupDeliveryOwner = vi.fn(() => grant);
     const groupUuid = '20000000-0000-4000-8000-000000000100';
     const h = await makeHarness({
-      context: { sessionId: 'companion-dm-1' },
+      context: { sessionId: 'companion-dm-1', agentKind: 'codex', workingDir: '' },
       captureCindyGroupDeliveryOwner,
       resolveCallerCompanionBotId: async () => 'bot-helper-1',
     });
@@ -3022,7 +3046,7 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
           },
         },
       });
-      expect(captureCindyGroupDeliveryOwner).toHaveBeenCalledWith({ sessionId: 'companion-dm-1' });
+      expect(captureCindyGroupDeliveryOwner).toHaveBeenCalledWith({ sessionId: 'companion-dm-1', agentKind: 'codex', workingDir: '' });
       expect(grant).toHaveBeenCalledTimes(1);
 
       const scheduleId = ((created.envelope as { ok: true; data: { id: string } }).data).id;
@@ -3087,7 +3111,7 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
       resolveCallerCompanionBotId: async () => 'my-bot',
       remote: { invoke, listDevices: async () => [] },
     };
-    const context = () => ({ sessionId: 'companion-dm' });
+    const context = (): LiziMcpSessionContext => ({ sessionId: 'companion-dm', agentKind: 'codex', workingDir: '' });
     registerScheduleCreateTool(registry, deps, context);
     registerScheduleUpdateTool(registry, deps, context);
     const groupId = '20000000-0000-4000-8000-000000000100';
