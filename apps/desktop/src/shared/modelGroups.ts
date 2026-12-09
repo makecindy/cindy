@@ -267,9 +267,12 @@ export interface ModelGroupsConfig {
   autoModelShown?: Record<string, Record<string, boolean>>;
 }
 
+export const SOURCE_ROUTE_METADATA_FIELDS = ['name', 'strategy', 'effort', 'autoSwitch', 'exceptions', 'modelShown'] as const;
+
 export interface ModelGroupSourceRouteEdit {
   id: string;
   change: 'metadata' | 'members' | 'remove';
+  metadataFields?: (typeof SOURCE_ROUTE_METADATA_FIELDS[number])[];
 }
 
 export interface ModelGroupsSettingsUpdate extends ModelGroupsConfig {
