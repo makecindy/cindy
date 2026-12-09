@@ -3200,8 +3200,8 @@
       },
       "social": {
         "title": "Cindy とつながる",
-        "discordLabel": "Discord",
-        "discordDescription": "コミュニティに参加",
+        "officialGroupLabel": "Cindy 公式コミュニティ",
+        "officialGroupDescription": "Cindy 内の公式グループに参加",
         "xLabel": "X",
         "xDescription": "最新情報をフォロー",
         "xiaohongshuLabel": "小紅書",

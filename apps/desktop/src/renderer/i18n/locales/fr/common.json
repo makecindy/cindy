@@ -3286,8 +3286,8 @@
       },
       "social": {
         "title": "Suivre Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Rejoindre la communauté",
+        "officialGroupLabel": "Communauté Cindy",
+        "officialGroupDescription": "Rejoindre le groupe officiel dans Cindy",
         "xLabel": "X",
         "xDescription": "Suivre l'actualité",
         "xiaohongshuLabel": "Xiaohongshu",
