@@ -140,6 +140,7 @@ import {
   clearDraft as clearComposerDraft,
   clearComposerVoiceDictation,
   hasComposerVoiceDictation,
+  markComposerDraftTextEdited,
   markComposerVoiceDictation,
   restoreRemoteOptimisticDraft,
   setComposerDraftImeComposing,
@@ -2422,8 +2423,11 @@ export function ChatInput({
         scheduleCaretScroll(ed);
         return;
       }
-      if (transaction.docChanged && composerDocIsEmpty(ed.state.doc)) clearComposerVoiceDictation(sk);
       const dataOwnerAtSchedule = editorDataOwnerRef.current;
+      if (transaction.docChanged && isDataOwnerIdCurrent(dataOwnerAtSchedule)) {
+        markComposerDraftTextEdited(sk);
+        if (composerDocIsEmpty(ed.state.doc)) clearComposerVoiceDictation(sk);
+      }
       draftSaveSchedulerRef.current?.schedule(() => {
         if (storageKeyForDraftRef.current !== sk) return;
         if (!isDataOwnerIdCurrent(dataOwnerAtSchedule)) return;
@@ -2438,7 +2442,7 @@ export function ChatInput({
             ...(existing?.pendingGhostId ? { pendingGhostId: existing.pendingGhostId } : {}),
             ...(existing?.focusAtEnd ? { focusAtEnd: true } : {}),
           },
-          { silent: true },
+          { silent: true, textEditAlreadyRecorded: true },
         );
       });
       scheduleCaretScroll(ed);

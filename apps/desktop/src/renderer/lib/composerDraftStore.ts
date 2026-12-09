@@ -376,6 +376,10 @@ export function setComposerDraftImeComposing(active: boolean): void {
   syncBridge.setImeComposing(active);
 }
 
+export function markComposerDraftTextEdited(sessionId: string): void {
+  syncBridge.markLocalTextEdit(sessionId);
+}
+
 export function onRemoteNewSessionDraftCleared(listener: () => void): () => void {
   return syncBridge.onRemoteNewSessionDraftCleared(listener);
 }
@@ -681,7 +685,7 @@ export function subscribeDraftPresence(sessionId: string, handler: DraftListener
 export function saveDraft(
   sessionId: string,
   draft: ComposerDraft,
-  opts?: { silent?: boolean; preserveRemoteOptimisticRecovery?: boolean },
+  opts?: { silent?: boolean; preserveRemoteOptimisticRecovery?: boolean; textEditAlreadyRecorded?: boolean },
 ): void {
   saveDraftAtKey(sessionId, draftKey(sessionId), draft, opts);
 }
@@ -701,7 +705,7 @@ export function captureDraftRecoveryScope(sessionId: string) {
 
 function saveDraftAtKey(
   sessionId: string, key: string, draft: ComposerDraft,
-  opts?: { silent?: boolean; preserveRemoteOptimisticRecovery?: boolean },
+  opts?: { silent?: boolean; preserveRemoteOptimisticRecovery?: boolean; textEditAlreadyRecorded?: boolean },
 ): void {
   if (!opts?.silent && !opts?.preserveRemoteOptimisticRecovery) {
     remoteOptimisticRecoveries.delete(key);
@@ -723,6 +727,11 @@ function saveDraftAtKey(
   const { builtInSkillIntent: _previousIntent, ...withoutIntent } = withQuotes;
   const permissionModeOverride = withoutIntent.permissionModeOverride ?? drafts.get(key)?.permissionModeOverride;
   const nextDraft = permissionModeOverride === undefined ? withoutIntent : { ...withoutIntent, permissionModeOverride };
+  const previousText = drafts.get(key)?.text ?? null;
+  if (!opts?.textEditAlreadyRecorded && key === draftKey(sessionId) && previousText !== nextDraft.text &&
+      JSON.stringify(previousText) !== JSON.stringify(nextDraft.text ?? null)) {
+    markComposerDraftTextEdited(sessionId);
+  }
   drafts.set(key, intent && leadingSlashInvocation(leadingText)?.name === intent.commandName
     ? { ...nextDraft, builtInSkillIntent: intent }
     : nextDraft);
@@ -739,7 +748,6 @@ function saveDraftAtKey(
   }
   recomputeDraftPresence(sessionId, key);
   syncDraftUrlsToMain();
-  if (key === draftKey(sessionId)) syncBridge.markLocalEdit(sessionId);
   schedulePersistDraft(sessionId, key);
 }
 

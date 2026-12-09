@@ -247,7 +247,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   const lastSyncedTextByKey = new Map<string, string>();
   const lastSyncedRichByKey = new Map<string, string>();
   const confirmedLocalDrafts = new Set<string>();
+  const localTextEditedAt = new Map<string, number>();
   const pendingLocalTextReceipts = new Map<string, symbol>();
+  const inFlightLocalAttachmentRemovals = new Map<string, Set<string>>();
   let unsubscribeRecovery: (() => void) | undefined;
   let listTicket = 0;
   const syncedAttachmentIdsByKey = new Map<string, Map<string, string>>();
@@ -289,6 +291,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }): string {
     const strokeCount = file.annotationStrokes?.length ?? 0;
     return `${file.url ?? ''}\u0000${file.path ?? ''}\u0000${file.annotated ? '1' : '0'}\u0000${strokeCount}`;
+  }
+
+  function localAttachmentsMatch(key: string, attachments: readonly AttachedFile[]): boolean {
+    const synced = syncedAttachmentIdsByKey.get(key);
+    return !inFlightAddIdsByKey.get(key)?.size && !inFlightLocalAttachmentRemovals.get(key)?.size &&
+      attachments.length === (synced?.size ?? 0) &&
+      attachments.every(file => synced?.get(file.id) === attachmentSignature(file));
   }
 
   function scopedKey(localKey: string): string {
@@ -522,6 +531,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
     lastRevisionByKey.set(revKey, revision);
     confirmedLocalDrafts.delete(key);
+    if (!remoteDeviceId) {
+      localTextEditedAt.delete(key);
+      pendingLocalTextReceipts.delete(key);
+      queuedLocalTextByKey.delete(key);
+    }
     bumpClearEpoch(key);
     lastSyncedTextByKey.delete(key);
     lastSyncedRichByKey.delete(key);
@@ -986,15 +1000,19 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           adapter.flushEditor(localKey);
           const editor = adapter.getDraftSnapshot(localKey);
           const key = prefix + localKey;
-          if (!confirmedLocalDrafts.has(key) && (editor.text || editor.attachments.length ||
-              editor.hasPendingLocalTextTimer || inFlightTextByKey.has(key) ||
-              inFlightLocalClearsByKey.get(hostRevisionKey(key)))) continue;
+          if (localTextEditedAt.has(key) ||
+              (confirmedLocalDrafts.has(key) && !localAttachmentsMatch(key, editor.attachments)) ||
+              (!confirmedLocalDrafts.has(key) && (editor.text || editor.attachments.length ||
+                editor.hasPendingLocalTextTimer || inFlightTextByKey.has(key) ||
+                inFlightLocalClearsByKey.get(hostRevisionKey(key))))) continue;
         }
         applyRecord(draft, 'hydrate');
       }
-      for (const sessionKey of Object.keys(listed.clearedBySessionKey ?? {})) {
+      for (const [sessionKey, clearedAt] of Object.entries(listed.clearedBySessionKey ?? {})) {
         const localKey = fromHostDraftSessionKey(sessionKey);
-        if (!live.has(sessionKey) && !remote(localKey)) reconcileTombstone(localKey, listed.revision);
+        if (!live.has(sessionKey) && !remote(localKey)) {
+          reconcileTombstone(localKey, listed.revision, clearedAt, recovering);
+        }
       }
       listStatus = 'ready';
     } catch (err) {
@@ -1004,24 +1022,37 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     }
   }
 
-  function reconcileTombstone(localKey: string, snapshotRevision: number): void {
+  function reconcileTombstone(localKey: string, snapshotRevision: number, clearedAt: number, recovering: boolean): void {
     const key = scopedKey(localKey);
     const revKey = hostRevisionKey(key);
-    if (!confirmedLocalDrafts.has(key) || (lastRevisionByKey.get(revKey) ?? 0) >= snapshotRevision) return;
+    if ((!confirmedLocalDrafts.has(key) && !localTextEditedAt.has(key)) ||
+        (lastRevisionByKey.get(revKey) ?? 0) >= snapshotRevision || inFlightLocalClearsByKey.get(revKey)) return;
     adapter.flushEditor(localKey);
     const editor = adapter.getDraftSnapshot(localKey);
     const syncedAttachments = syncedAttachmentIdsByKey.get(key);
-    if (!confirmedLocalDrafts.has(key) || editor.hasPendingLocalTextTimer || imeComposing ||
-        inFlightTextByKey.has(key) || queuedLocalTextByKey.has(key) || inFlightAddIdsByKey.get(key)?.size) return;
-    if (JSON.stringify(editor.text) !== lastSyncedRichByKey.get(key) ||
-        editor.attachments.length !== syncedAttachments?.size ||
-        editor.attachments.some(file => syncedAttachments.get(file.id) !== attachmentSignature(file))) return;
+    const isSyncedAttachment = (file: AttachedFile) => syncedAttachments?.get(file.id) === attachmentSignature(file);
+    const replayText = recovering && (localTextEditedAt.get(key) ?? 0) > clearedAt &&
+      composerDocumentToPlainText(editor.text).trim().length > 0;
+    if (imeComposing) return;
+    if (!replayText && (!confirmedLocalDrafts.has(key) || editor.hasPendingLocalTextTimer ||
+        inFlightTextByKey.has(key) || queuedLocalTextByKey.has(key) ||
+        JSON.stringify(editor.text) !== lastSyncedRichByKey.get(key) ||
+        !localAttachmentsMatch(key, editor.attachments))) return;
     lastRevisionByKey.set(revKey, snapshotRevision);
     bumpClearEpoch(key);
     confirmedLocalDrafts.delete(key);
     syncedAttachmentIdsByKey.delete(key);
     lastSyncedRichByKey.delete(key);
     lastSyncedTextByKey.delete(key);
+    if (replayText) {
+      const attachments = editor.attachments.filter(file => !isSyncedAttachment(file));
+      if (attachments.length !== editor.attachments.length) {
+        adapter.applySyncedState(localKey, { op: 'removeAttachment', attachments });
+      }
+      void pushText(localKey, editor.text);
+      return;
+    }
+    localTextEditedAt.delete(key);
     adapter.applySyncedState(localKey, { op: 'clear', text: null, attachments: [] });
   }
 
@@ -1046,9 +1077,10 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     });
   }
 
-  function markLocalEdit(localKey: string): void {
+  function markLocalTextEdit(localKey: string): void {
+    if (resolveTarget(localKey)?.kind !== 'local') return;
     const key = scopedKey(localKey);
-    confirmedLocalDrafts.delete(key);
+    localTextEditedAt.set(key, Date.now());
     pendingLocalTextReceipts.delete(key);
   }
 
@@ -1188,9 +1220,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
       if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
       if (!res) return;
+      if (target.kind === 'local' && !res.applied && !res.draft && res.clearedAt !== undefined) return;
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
       if (res.applied) {
-        if (receipt && pendingLocalTextReceipts.get(key) === receipt) confirmedLocalDrafts.add(key);
+        if (receipt && pendingLocalTextReceipts.get(key) === receipt) {
+          localTextEditedAt.delete(key);
+          confirmedLocalDrafts.add(key);
+        }
         lastSyncedTextByKey.set(key, plain);
         lastSyncedRichByKey.set(key, richKey);
         if (target.kind === 'remote') {
@@ -1241,7 +1277,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           queuedLocalTextByKey.delete(key);
           const nextPlain = composerDocumentToPlainText(nextLocal);
           const nextRichKey = JSON.stringify(nextLocal ?? null);
-          if (nextPlain !== plain || nextRichKey !== richKey) {
+          if (nextPlain !== plain || nextRichKey !== richKey || !isClearEpochCurrent(key, clearEpochAtStart)) {
             void pushText(localKey, nextLocal);
           }
         }
@@ -1295,7 +1331,14 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     };
 
     const revKey = hostRevisionKey(key, targetRemoteDeviceId(target));
+    const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
     const sendRemoveAttachment = (attachmentId: string, baseRevisionOverride?: number) => {
+      const localRemovals = target.kind === 'local' ? inFlightLocalAttachmentRemovals.get(key) ?? new Set<string>() : undefined;
+      if (localRemovals?.has(attachmentId)) return;
+      if (localRemovals) {
+        localRemovals.add(attachmentId);
+        inFlightLocalAttachmentRemovals.set(key, localRemovals);
+      }
       const baseRevision = baseRevisionOverride ?? lastRevisionByKey.get(revKey);
       void invokeMutate(target, {
         op: 'removeAttachment',
@@ -1307,6 +1350,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         .then((res) => {
           if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
           if (!res) return;
+          if (localRemovals) {
+            if (!isClearEpochCurrent(key, clearEpochAtStart) || (!res.applied && !res.draft)) return;
+            if (res.applied && res.revision >= (lastRevisionByKey.get(revKey) ?? 0)) {
+              syncedAttachmentIdsByKey.get(key)?.delete(attachmentId);
+            }
+          }
           lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
           clearCancelledAndPendingRemoval(attachmentId);
         })
@@ -1316,12 +1365,18 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
             id: attachmentId,
             error: String(err),
           });
+        })
+        .finally(() => {
+          if (localRemovals && isOwnerGenerationCurrent(ownerAtStart, generation)) {
+            localRemovals.delete(attachmentId);
+            if (localRemovals.size === 0) inFlightLocalAttachmentRemovals.delete(key);
+          }
         });
     };
 
     for (const prevId of [...prevMap.keys()]) {
       if (currentIds.has(prevId)) continue;
-      prevMap.delete(prevId);
+      if (target.kind === 'remote') prevMap.delete(prevId);
       recordPendingRemoteRemoval(prevId);
       sendRemoveAttachment(prevId);
     }
@@ -1340,7 +1395,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
     }
 
-    const clearEpochAtStart = clearEpochByKey.get(key) ?? 0;
     if (target.kind === 'remote' && attachments.length > 0 && pendingRemoteClearsByKey.has(key)) {
       const cleared = await flushPendingClearForKey(key, ownerAtStart, generation);
       if (
@@ -1354,7 +1408,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
     for (const file of attachments) {
       const sig = attachmentSignature(file);
-      if (prevMap.get(file.id) === sig) continue;
+      if (prevMap.get(file.id) === sig &&
+          !inFlightLocalAttachmentRemovals.get(key)?.has(file.id)) continue;
       const input = toHostAttachmentInput(file, target);
       if (!input) continue;
       const flightKey = `${key}\u0000${file.id}\u0000${sig}`;
@@ -1382,6 +1437,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         .then((res) => {
           if (!isOwnerGenerationCurrent(ownerAtStart, generation)) return;
           if (!isClearEpochCurrent(key, clearEpochAtStart)) return;
+          if (target.kind === 'local' && res && !res.applied && !res.draft && res.clearedAt !== undefined) return;
           const wasCancelled =
             Boolean(cancelledAddIdsByKey.get(key)?.has(file.id)) ||
             Boolean(pendingRemoteRemovedByKey.get(key)?.ids.has(file.id));
@@ -1452,6 +1508,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const baseRevision = lastRevisionByKey.get(revKey);
     const clearedAt = Date.now();
     bumpClearEpoch(key);
+    confirmedLocalDrafts.delete(key);
+    localTextEditedAt.delete(key);
+    pendingLocalTextReceipts.delete(key);
     lastSyncedTextByKey.delete(key);
     lastSyncedRichByKey.delete(key);
     syncedAttachmentIdsByKey.delete(key);
@@ -1574,7 +1633,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     unsubscribeRecovery?.();
     unsubscribeRecovery = undefined;
     confirmedLocalDrafts.clear();
+    localTextEditedAt.clear();
     pendingLocalTextReceipts.clear();
+    inFlightLocalAttachmentRemovals.clear();
     lastRevisionByKey.clear();
     lastSyncedTextByKey.clear();
     lastSyncedRichByKey.clear();
@@ -1609,7 +1670,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   return {
     hydrateOwner,
-    markLocalEdit,
+    markLocalTextEdit,
     syncRemoteDraft,
     pushText,
     syncAttachmentDiff,

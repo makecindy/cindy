@@ -217,7 +217,10 @@ it.each(['untouched', 'new text', 'same text rewritten', 'duplicate revision aft
       revision: cleared ? 2 : 1,
       clearedBySessionKey: cleared && edit !== 'unsaved over live record' ? { [key]: 200 } : {},
     }));
-    const mutate = vi.fn().mockResolvedValue({ applied: false, revision: 2, draft: null });
+    const mutate = vi.fn(async (mutation: { op: string; baseRevision?: number }) =>
+      mutation.op === 'setText' && mutation.baseRevision === 2
+        ? { applied: true, revision: 3, draft: null }
+        : { applied: false, revision: 2, draft: null, clearedAt: 200 });
     let changed: ((event: unknown) => void) | undefined;
     const composerDraft = { list, mutate, onChanged(listener: (event: unknown) => void) { changed = listener; return noOp; } };
     const rewritten = edit === 'same text rewritten' || edit === 'duplicate revision after rewrite';
@@ -262,6 +265,9 @@ it.each(['untouched', 'new text', 'same text rewritten', 'duplicate revision aft
       expect(h.editor!.getText()).toBe(expected);
       expect(list).toHaveBeenCalledTimes(2);
       if (edit === 'untouched') expect(mutate).not.toHaveBeenCalled();
+      else if (edit !== 'unsaved over live record') expect(mutate).toHaveBeenLastCalledWith(expect.objectContaining({
+        op: 'setText', sessionKey: key, text: expected, baseRevision: 2,
+      }));
     } finally {
       cleanup();
       resetComposerDraftSyncForTest();

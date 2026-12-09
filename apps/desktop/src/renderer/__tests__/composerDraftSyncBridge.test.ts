@@ -45,6 +45,19 @@ describe('composerDraftSyncBridge', () => {
   let localList: ReturnType<typeof vi.fn>;
   let remoteInvoke: ReturnType<typeof vi.fn>;
 
+  function observeHostConnection() {
+    type State = import('@cindy/maker-shared/host-event-stream').HostConnectionState;
+    let notify: ((state: State) => void) | undefined;
+    Object.assign(window.electronAPI!, { hostClientMode: true, hostConnection: {
+      onStateChanged(listener: (state: State) => void) {
+        notify = listener;
+        listener({ status: 'connected', connection: 1, recovery: 0 });
+        return () => { notify = undefined; };
+      },
+    } });
+    return (state: State) => notify?.(state);
+  }
+
   function createBridge() {
     return createComposerDraftSyncBridge({
       getActiveOwnerId: () => ownerId,
@@ -202,6 +215,78 @@ describe('composerDraftSyncBridge', () => {
       expect(activeText.get(key)).toBeNull();
     }
     expect(localMutate).not.toHaveBeenCalled();
+    bridge.resetForTest();
+  });
+
+  it.each(['old', 'new'])('persists retyped text %j after a missed clear, not after a failed list', async text => {
+    const notify = observeHostConnection();
+    const key = 'local-session';
+    const record = { sessionKey: key, text: 'old', revision: 1, updatedAt: 1000, attachments: [] };
+    localList.mockResolvedValueOnce({ drafts: [record], revision: 1, clearedBySessionKey: {} });
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    notify({ status: 'disconnected', connection: 1, recovery: 0 });
+    const nextDocument = plainTextToComposerDocument(text);
+    activeText.set(key, nextDocument);
+    bridge.markLocalTextEdit(key);
+    localMutate.mockImplementation(async (mutation: ComposerDraftMutation) => {
+      if (mutation.op !== 'setText' || mutation.baseRevision !== 2) {
+        return { applied: false, draft: null, revision: 2, clearedAt: 2000 };
+      }
+      return { applied: true, draft: { ...record, text: mutation.text, revision: 3 }, revision: 3 };
+    });
+    await bridge.pushText(key, nextDocument);
+
+    localList.mockRejectedValueOnce(new Error('draft read failed'));
+    notify({ status: 'connected', connection: 2, recovery: 1 });
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    expect(activeText.get(key)).toEqual(nextDocument);
+    expect(localMutate.mock.calls).toEqual(text === 'old' ? [] : [[expect.objectContaining({ baseRevision: 1 })]]);
+
+    localList.mockResolvedValue({ drafts: [], revision: 2, clearedBySessionKey: { [key]: 2000 } });
+    notify({ status: 'disconnected', connection: 2, recovery: 1 });
+    notify({ status: 'connected', connection: 3, recovery: 2 });
+    await vi.waitFor(() => expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({
+      op: 'setText', sessionKey: key, text, baseRevision: 2,
+    })));
+    expect(localMutate).toHaveBeenCalledTimes(text === 'old' ? 1 : 2);
+    expect(activeText.get(key)).toEqual(nextDocument);
+    expect(appliedCalls.some(({ update }) => update.op === 'clear')).toBe(false);
+    bridge.resetForTest();
+  });
+
+  it.each(['add', 'remove', 'rejected remove'])('reconciles a missed clear only after attachment %s is acknowledged', async operation => {
+    const notify = observeHostConnection();
+    const key = 'local-session';
+    const mediaUrl = 'cindy-media://blobs/' + 'c'.repeat(64) + '.png';
+    const attachment = {
+      id: 'attachment', name: 'draft.png', mimeType: 'image/png', ext: '.png', size: 2,
+      category: 'image', mediaUrl, addedAt: 1000,
+    };
+    const record = {
+      sessionKey: key, text: 'old', revision: 1, updatedAt: 1000,
+      attachments: operation === 'add' ? [] : [attachment],
+    };
+    localList.mockResolvedValueOnce({ drafts: [record], revision: 1, clearedBySessionKey: {} });
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    const attachments: AttachedFile[] = operation === 'add' ? [{ ...attachment, category: 'image', url: mediaUrl, path: mediaUrl }] : [];
+    activeAttachments.set(key, attachments);
+    localMutate.mockResolvedValueOnce({ applied: operation !== 'rejected remove', draft: record, revision: 2 });
+    await bridge.syncAttachmentDiff(key, attachments);
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(localMutate).toHaveBeenCalledOnce();
+    expect(localMutate).toHaveBeenCalledWith(expect.objectContaining({
+      op: operation === 'add' ? 'addAttachment' : 'removeAttachment', sessionKey: key, baseRevision: 1,
+    }));
+    localList.mockResolvedValue({ drafts: [], revision: 3, clearedBySessionKey: { [key]: 2000 } });
+    notify({ status: 'disconnected', connection: 1, recovery: 0 });
+    notify({ status: 'connected', connection: 2, recovery: 1 });
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    if (operation === 'rejected remove') expect(composerDocumentToPlainText(activeText.get(key) ?? null)).toBe('old');
+    else await vi.waitFor(() => expect(activeText.get(key)).toBeNull());
+    expect(activeAttachments.get(key)).toEqual([]);
+    expect(localMutate).toHaveBeenCalledOnce();
     bridge.resetForTest();
   });
 

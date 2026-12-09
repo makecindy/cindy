@@ -277,9 +277,7 @@ function directoryIdentity(filePath: string): string {
       if (parent === dir) return JSON.stringify(chain);
       dir = parent;
     }
-  } catch {
-    // The path can disappear between resolving it and inspecting an ancestor.
-  }
+  } catch {}
   throwIpcError('INTERNAL', 'Cannot identify composer drafts directory');
 }
 
@@ -489,7 +487,7 @@ export function createComposerDraftStore(deps: ComposerDraftStoreDeps) {
         const current = fs.statSync(target.filePath, { bigint: true, throwIfNoEntry: false });
         matches = read.file.ino !== 0n && current?.dev === read.file.dev && current.ino === read.file.ino;
       } else {
-        matches = !fs.lstatSync(target.filePath, { throwIfNoEntry: false });
+        matches = !fs.lstatSync(target.filePath, { bigint: true, throwIfNoEntry: false });
       }
     } catch {
       throwIpcError('INTERNAL', 'Cannot verify composer drafts file');
