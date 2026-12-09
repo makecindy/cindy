@@ -14,7 +14,7 @@ import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
-import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
+import { HOST_MIGRATION_PROGRESS as migration, SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
 import { HOST_GIT_WATCH_STREAM_HEADER, HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, HOST_STARTUP_RESUME_CAPABILITY, hostIpcPath, isCompanionCloudChannel, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
 import { PROFILE_UPDATE_CHANNEL, PROFILE_UPDATE_BODY_LIMIT } from '@cindy/maker-shared/host-ipc-registry';
 
@@ -123,6 +123,15 @@ export function createHostServer(input) {
       const isTrustedNativeClient = () => isLoopbackRequest(request) && !request.headers.origin
         && isAuthorized(request.headers.authorization, deps.token)
         && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
+      const migrationPath = url.pathname === migration.path || url.pathname === migration.bind;
+      if (migrationPath || request.headers[migration.header] !== undefined) {
+        if (!migrationPath || !isTrustedNativeClient() || stopping || ownerPaused || logoutFlight) {
+          send(response, 403, { error: 'PERMISSION_DENIED' }); return;
+        }
+        if (!deps.migrationProgress) { send(response, 404, { error: 'not_found' }); return; }
+        await deps.migrationProgress.serve(request, response, url.pathname, deps.isStartupSettled);
+        return;
+      }
       const nativeUninstallDrain = request.method === 'POST' && url.pathname === NATIVE_SKILL_UNINSTALL_PATH
         && deps.isNativeSkillDraining?.() && (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false)
         && isTrustedNativeClient();
@@ -276,6 +285,28 @@ export function createHostServer(input) {
           const status = code ? typedErrorStatus(code) : null;
           send(response, status ?? 500, { error: status ? code : `${provider}_request_failed` });
         }
+        return;
+      }
+      if (deps.maintenanceControl && request.method === 'POST' && url.pathname === '/control/maintenance-restart') {
+        if (!isTrustedNativeClient()) { send(response, 403, { error: 'maintenance_forbidden' }); return; }
+        const ingress = deps.readOwnerStamp?.();
+        const currentOwner = () => {
+          const current = deps.readOwnerStamp?.();
+          return Boolean(ingress?.dataOwnerId && current?.dataOwnerId === ingress.dataOwnerId
+            && current.ownerGeneration === ingress.ownerGeneration && !ownerRequestUnavailable()
+            && ownerDrainGeneration === ingressOwnerDrain);
+        };
+        if (!currentOwner()) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
+        const body = await readJson(request, 1024);
+        const replyAccepted = onCommitted => {
+          response.writeHead(202, JSON_HEADERS);
+          onCommitted();
+          response.end(JSON.stringify({ accepted: true }));
+        };
+        const result = await deps.maintenanceControl(body, deps.instanceId, response, currentOwner, replyAccepted);
+        if (response.headersSent) return;
+        if (!result || !currentOwner()) { send(response, 409, { error: 'maintenance_scope_changed' }); return; }
+        send(response, result.status, result.body);
         return;
       }
       if (request.method === 'POST' && url.pathname === '/control/stop') {
@@ -618,7 +649,7 @@ export function createHostServer(input) {
   });
   const platformSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false });
   server.on('upgrade', (request, socket, head) => {
-    if (request.url !== '/control/platform/socket' || stopping || ownerPaused || logoutFlight
+    if (request.headers[migration.header] !== undefined || request.url !== '/control/platform/socket' || stopping || ownerPaused || logoutFlight
       || !isLoopbackRequest(request) || request.headers.origin
       || !isAuthorized(request.headers.authorization, deps.token)
       || !deps.instanceId || request.headers['x-cindy-host-instance'] !== deps.instanceId
@@ -633,6 +664,7 @@ export function createHostServer(input) {
   server.once('close', () => { for (const socket of platformSockets.clients) socket.terminate(); platformSockets.close(); });
   const stopAccepting = async (nativeHandoff) => {
     stopping = true;
+    deps.migrationProgress?.finish();
     deps.platformClient?.()?.close();
     for (const socket of platformSockets.clients) socket.terminate();
     try {
@@ -646,6 +678,7 @@ export function createHostServer(input) {
   const freezeOwnerRequests = () => {
     if (!ownerPaused) ownerDrainGeneration++;
     ownerPaused = true;
+    deps.migrationProgress?.finish();
   };
   const pauseOwnerRequests = () => {
     freezeOwnerRequests();

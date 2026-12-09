@@ -820,3 +820,11 @@ export function unsupportedHostChannel(path: string): Error & { code: string } {
     code: 'HOST_CHANNEL_UNSUPPORTED',
   });
 }
+
+export const HOST_MIGRATION_PROGRESS = {
+  desktopChannel: 'local-db:migration:startup-progress',
+  path: '/control/startup/migration',
+  bind: '/control/startup/migration/bind',
+  header: 'x-cindy-migration-binding',
+  challenge: 'x-cindy-migration-document',
+} as const;

@@ -29,6 +29,7 @@ import { peekGoalInactiveNote } from '../../../desktop/src/main/goal-host/inacti
 import { createTurnModelAttribution } from '../../../desktop/src/main/maker-ipc/turnModelAttribution.ts';
 import { patchMessageAgentMetaWithResultRow } from '../../../desktop/src/main/localDb/messageMutations.ts';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { orcaTeamRosterNotes } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
 import { latestVisiblePreview } from '../../../desktop/src/main/localDb/latestMessageText.ts';
 import { sessionListPreviewPatch } from '../../../desktop/src/main/sessionTaskSummary.logic.ts';
 import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
@@ -241,6 +242,17 @@ export function createTurnExecutor(deps) {
     }
   }
 
+  async function settleDoneTurn(sessionId) {
+    await refreshListPreview(sessionId);
+    if (!deps.isCurrent()) return;
+    try {
+      void Promise.resolve(deps.onTurnDone(sessionId)).catch(error =>
+        log.warn('turn-done follow-up failed (swallowed)', { sessionId, error: String(error) }));
+    } catch (error) {
+      log.warn('turn-done follow-up failed (swallowed)', { sessionId, error: String(error) });
+    }
+  }
+
   function sealLastReply(sessionId, history, failed, event) {
     const sealId = history.consumeLastTopLevelAssistantPersistId(sessionId);
     if (!sealId || (!failed && !event)) return;
@@ -267,7 +279,7 @@ export function createTurnExecutor(deps) {
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
     if (event.type === 'done' && !isTurnContinuationBoundaryEvent(event)) {
-      void history.drain().then(() => { if (deps.isCurrent()) return refreshListPreview(sessionId); }, () => {});
+      void history.drain().then(() => { if (deps.isCurrent()) return settleDoneTurn(sessionId); }, () => {});
     }
   }
 
@@ -326,7 +338,7 @@ export function createTurnExecutor(deps) {
           }
         }
       }
-      if (event?.type === 'done' && deps.isCurrent()) void refreshListPreview(sessionId);
+      if (event?.type === 'done' && deps.isCurrent()) void settleDoneTurn(sessionId);
       turn.running = false;
       if (turns.get(sessionId) === turn) {
         if (!event && turn.abortRequested && typeof turn.clientId === 'string'
@@ -916,11 +928,19 @@ export function createTurnExecutor(deps) {
     stat: deps.statDirectory,
     readBoundWorkingDir: async id => [deps.getMaker().getSession(id)?.workDir || null,
       await readExecutionSession(id).then(row => row.workingDir ?? null, () => null)],
+    readSessionWorktreeMeta: async id => {
+      const row = await deps.readSession(id);
+      return row ? { worktreePath: row.worktreePath ?? null, projectDir: row.projectDir ?? null } : null;
+    },
     listActiveSessions: () => deps.getMaker().listActiveSessions?.() ?? [],
+    isCurrent: () => deps.isCurrent?.() !== false && !deps.isStoppingRuntime?.(),
+    isProfileHeld: deps.isProfileHeld,
+    restoreManagedWorktree: deps.restoreManagedWorktree,
     log,
   });
   const statDirectory = workingDirectory.statDirectory;
   const transactionDeps = {
+    planOrcaRosterNote: id => orcaTeamRosterNotes.plan(id),
     applyPendingAgentSwitch: deps.applyPendingAgentSwitch,
     readDispatchRoute: deps.readDispatchRoute,
     prepareUnhealthySession: deps.prepareUnhealthySession,
@@ -1333,6 +1353,7 @@ export function createTurnExecutor(deps) {
       broadcastSessionCreated: transactionDeps.broadcastSessionCreated,
     },
     discardWorkingDirectoryRecovery: id => workingDirectory.discardWorkingDirectoryRecovery(id),
+    workingDirectoryRecovery: workingDirectory,
     sessionDbAgentKind: id => histories.get(id)?.getSessionDbAgentKind(id) ?? null,
     liveHistory: id => histories.get(id)?.getSessionThinkingSnapshots(id) ?? [],
     drainRecoveriesForShutdown: () => recovery?.drainForShutdown(),

@@ -243,7 +243,10 @@
     "liveActivityHint": "Mostra as tarefas em curso no ecrã bloqueado e na Dynamic Island. É independente das notificações; desativar um não afeta o outro.",
     "liveActivitySystemOff": "As Atividades em direto do {{appName}} estão desativadas nas Definições do iOS. Ative-as lá para ver as tarefas.",
     "liveActivityOpenSystem": "Abrir Definições",
-    "liveActivitySaveFailed": "A definição aplica-se por agora, mas não foi possível guardá-la."
+    "liveActivitySaveFailed": "A definição aplica-se por agora, mas não foi possível guardá-la.",
+    "liveUpdates": "Atualizações em direto",
+    "liveUpdatesHint": "Mostra as tarefas em curso no ecrã bloqueado e na barra de estado. É independente das notificações; desativar um não afeta o outro.",
+    "liveUpdatesSystemOff": "As Atualizações em direto do {{appName}} estão desativadas nas Definições do Android. Ative-as lá para ver as tarefas."
   },
   "about": {
     "sectionTitle": "Acerca deste telemóvel",

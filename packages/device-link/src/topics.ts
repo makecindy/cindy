@@ -48,6 +48,11 @@ export interface HostTaskActivity {
     status: 'attention' | 'completed' | 'error' | 'running';
     companion?: HostTaskActivityCompanion;
   } | null;
+  ongoingSelected?: {
+    sessionId: string;
+    title: string;
+    status: 'attention' | 'running';
+  } | null;
 }
 export interface HostTaskActivityCompanion {
   hue: string;

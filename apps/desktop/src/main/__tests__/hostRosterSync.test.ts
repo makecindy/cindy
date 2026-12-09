@@ -134,14 +134,29 @@ it('reconnects the real event callback to the new instance and replays after app
   const auth = { dataOwnerId: 'one', ownerGeneration: 0 };
   const replacement = { request: vi.fn((route: string, body?: unknown) => route === '/api/auth/state'
     ? Promise.resolve(auth) : f.client.request(route, body)) };
+  const applyAuth = vi.fn(() => f.move('one', 0));
+  const attachRoster = vi.fn<(stamp: typeof auth) => void>();
+  const replayPinnedMode = vi.fn(async () => {});
+  const replayTerminal = vi.fn(async () => {});
+  const rosterSync = {
+    beginAttach(...args: Parameters<typeof f.sync.beginAttach>) {
+      attachRoster.mockImplementation(f.sync.beginAttach(...args));
+      return attachRoster;
+    },
+  };
   const callback = bindRosterCallback(new URL('../bootstrap-electron.ts', import.meta.url), 'beforeEvents', {
+    confirmedMigrationClient: undefined, migrationConfirmations: { emit: vi.fn() },
     ipcProxy: { invalidate() {} }, delegation: { instanceId: 'original' }, hostClient: f.client,
-    createHostClient: () => replacement, rosterSync: f.sync, projectWindowOwnerStamp: f.ports.owner,
-    matchesHostIpcOwnerStamp: () => false, applyHostAuthStateImpl: () => f.move('one', 0),
-    hostTerminalLifecycle: { replay() {} },
+    createHostClient: () => replacement, rosterSync, projectWindowOwnerStamp: f.ports.owner,
+    matchesHostIpcOwnerStamp: () => false, applyHostAuthStateImpl: applyAuth,
+    pinnedCardMode: { replay: replayPinnedMode }, hostTerminalLifecycle: { replay: replayTerminal },
   });
   await callback(new AbortController().signal, 'replacement');
   await nextTurn();
+  expect(attachRoster).toHaveBeenCalledWith(auth);
+  expect(applyAuth).toHaveBeenCalledBefore(attachRoster);
+  expect(attachRoster).toHaveBeenCalledBefore(replayPinnedMode);
+  expect(replayPinnedMode).toHaveBeenCalledBefore(replayTerminal);
   expect(replacement.request).toHaveBeenCalledWith('/api/ghosts/roster-changed', {
     ownerId: 'one', ownerGeneration: 0, reason: 'reattach', instanceIds: ['first'],
   }, expect.anything());
@@ -235,9 +250,11 @@ it.each(['discovered', 'pinned', 'replaced'])('delivers a late capability reply 
     const startup = sync.readStartupCapabilities();
     await opened.promise;
     const beforeEvents = bindRosterCallback(new URL('../bootstrap-electron.ts', import.meta.url), 'beforeEvents', {
+      confirmedMigrationClient: undefined, migrationConfirmations: { emit: vi.fn() },
       ipcProxy: { invalidate() {} }, delegation, hostClient: client, createHostClient: () => eventClient,
       rosterSync: sync, projectWindowOwnerStamp: f.ports.owner, matchesHostIpcOwnerStamp: () => true,
       applyHostAuthStateImpl: () => {}, ghostsSync: null, ghostMirrors: null, hostTerminalLifecycle: { replay() {} },
+      pinnedCardMode: { replay: vi.fn(async () => {}) },
     });
     const attach = beforeEvents(new AbortController().signal, 'active-host');
     sync.changed('install', ['example'], owner.dataOwnerId);
