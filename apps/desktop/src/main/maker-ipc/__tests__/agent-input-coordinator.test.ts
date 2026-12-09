@@ -2261,6 +2261,7 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
       },
     };
     const dispatcher = createOrcaInterAgentDispatcher({
+      planOrcaRosterNote: async () => null,
       createId: () => 'replacement-client',
       getSessionMeta: async () => ({ agentKind: 'codex' as const }),
       getSessionRowSnapshot: async () => ({
@@ -7982,6 +7983,46 @@ describe('AgentInputCoordinator send transaction', () => {
     }
   });
 
+  it('keeps a late startup refusal on its moved task and dispatches its continuation once after a source change', async () => {
+    const h = createHarness();
+    const refusal = deferred<AgentInputSendResult>();
+    h.sendToAgent.mockImplementationOnce(() => refusal.promise);
+    const continuation = (id: string) => {
+      const item = makeItem(`task-move-continue:${id}`, UI_ACTION_TRIGGER_PREFIX + 'Continue the moved task', {
+        agentOmitsTriggerPrefix: true,
+      });
+      item.createOpts.agentKind = 'pi';
+      item.createOpts.providerId = null;
+      return item;
+    };
+    const waiting = continuation('waiting');
+    const ready = continuation('ready');
+    h.coordinator.enqueue('waiting', waiting);
+    await flush();
+    h.coordinator.enqueue('ready', ready);
+    await flush();
+    expect(h.onDispatchedUserTurn.mock.calls.map(([id]) => id)).toEqual(['ready']);
+    refusal.resolve(hostSendFailure('LAZY_CREATE_FAILED', 'pi not authenticated: cindy_gateway_key_unavailable'));
+    await flush();
+    expect(h.coordinator.getProjection('waiting')).toMatchObject({
+      pendingQueue: [{ clientId: waiting.clientId }],
+      recovery: { kind: 'queue-head', clientId: waiting.clientId },
+      error: 'LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable',
+    });
+    expect(h.coordinator.getProjection('ready').error).toBeNull();
+    h.setRunning(false);
+    h.coordinator.refreshQueuedRoute('waiting', { model: waiting.model, providerId: 'connected-source' });
+    await Promise.all([
+      h.coordinator.retryLastError('waiting', waiting.clientId),
+      h.coordinator.retryLastError('waiting', waiting.clientId),
+    ]);
+    await flush();
+    expect(h.sendToAgent.mock.calls[2]?.[2]).toMatchObject({ providerId: 'connected-source' });
+    expect(h.onDispatchedUserTurn.mock.calls.map(([id, item]) => [id, item.clientId]))
+      .toEqual([['ready', ready.clientId], ['waiting', waiting.clientId]]);
+    expect(h.coordinator.getProjection('waiting').pendingQueue).toEqual([]);
+  });
+
   it('retries the failed subscription queue head once before the next assignment', async () => {
     const h = createHarness();
     const sid = 'remote-worker';
@@ -9144,6 +9185,7 @@ describe('AgentInputCoordinator send transaction', () => {
     const run = async (sid: string, members: Array<[string, string]>) => {
       const h = createHarness();
       const dispatcher = createOrcaInterAgentDispatcher({
+        planOrcaRosterNote: async () => null,
         createId: () => 'unused-client',
         getSessionMeta: async () => ({ agentKind: 'codex' as const }),
         getSessionRowSnapshot: async () => ({ title: 'Worker', status: 'active', userSendAt: null }),
@@ -16589,6 +16631,7 @@ describe('AgentInputCoordinator replaceQueuedMessage(Orca lead 排队消息修�
       send:vi.fn(async (_message,opts)=>{await opts?.onAccepted?.();return {accepted:true as const};}),
     };
     const transaction=createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
       getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
       statDirectory:async()=>({isDirectory:()=>true}),
       getSession:()=>session,closeSession:async()=>{},closeSessionIfCurrent:async()=>{},preflightBotRuntimeResources:async()=>{},
@@ -16936,6 +16979,7 @@ describe('Bot subscription startup admission', () => {
       return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
     });
     const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
       getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
       getSession: () => (rehydrate && !backup) || (quota && backup) ? session : undefined,
       readScheduledPermissions: async () => ({ permissionMode: 'ask', planModeEnabled: true }),
@@ -17420,6 +17464,7 @@ describe('Orca report durable recovery', () => {
 
   function failedBootstrap(failure: string) {
     const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
       getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
       getSession: () => undefined, closeSession: async () => {}, closeSessionIfCurrent: async () => {},
       preflightBotRuntimeResources: async () => {},
@@ -17891,6 +17936,7 @@ describe('Orca report durable recovery', () => {
       });
       const rollback = vi.fn();
       const dispatcher = createOrcaInterAgentDispatcher({
+        planOrcaRosterNote: async () => null,
         directWorkerRecovery: {
           getInputAbortSignal: (id: string) => h.coordinator.getInputAbortSignal(id),
           rememberDirectWorkerInput: h.coordinator.rememberDirectWorkerInput.bind(h.coordinator),
@@ -18083,6 +18129,7 @@ describe('Orca report durable recovery', () => {
     const commit = vi.fn();
     const queue = vi.fn();
     const dispatcher = createOrcaInterAgentDispatcher({
+      planOrcaRosterNote: async () => null,
       directWorkerRecovery: {
         getInputAbortSignal: id => h.coordinator.getInputAbortSignal(id),
         rememberDirectWorkerInput: h.coordinator.rememberDirectWorkerInput.bind(h.coordinator),
@@ -21687,6 +21734,7 @@ describe('usage-limit wait (ordinary tasks)', () => {
       session, didInjectOrcaInstructions: false, didInjectProjectContext: false,
     })).mockRejectedValueOnce(quota);
     const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
       getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
       getSession: () => rehydrate ? session : undefined,
       closeSession: async () => {}, closeSessionIfCurrent: async () => {}, preflightBotRuntimeResources: async () => {},

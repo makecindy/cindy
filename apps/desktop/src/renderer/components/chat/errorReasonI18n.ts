@@ -73,6 +73,10 @@ export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff)
 }
 
 export function errorReasonI18nKey(reason: string | null | undefined, message: string): string | undefined {
+  if (message === 'LAZY_CREATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable'
+    || message === 'REHYDRATE_FAILED: pi not authenticated: cindy_gateway_key_unavailable') {
+    return 'newChat.sourceDisconnected.description';
+  }
   if (isAcpPluginUpdateInterruption(message, reason)) return 'chat.errorBanner.acpPluginUpdateInterrupted';
   if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {
     return 'chat.errorBanner.acpImagePromptTooLarge';

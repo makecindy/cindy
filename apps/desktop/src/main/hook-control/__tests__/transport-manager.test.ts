@@ -10,6 +10,8 @@ import {
   HOOK_FEATURE_GROUP_RELAY_RECIPIENT,
   HOOK_FEATURE_LIFECYCLE_ANNOUNCEMENT,
   HOOK_FEATURE_MULTI_TEAM,
+  HOOK_FEATURE_IM_OUTBOUND,
+  HOOK_FEATURE_IM_OUTBOUND_V2,
   HOOK_FEATURE_IM_QUESTIONS,
   HOOK_FEATURE_PROVIDER_BIND,
   HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
@@ -3472,6 +3474,8 @@ describe('官方飞书 / Lark provider lane', () => {
       'im-outbound-v1',
       'feishu-bound-card-v1',
       HOOK_FEATURE_IM_QUESTIONS,
+      HOOK_FEATURE_IM_OUTBOUND,
+      HOOK_FEATURE_IM_OUTBOUND_V2,
     ]);
     expect((opts.buildHello().features ?? []).some((feature) => feature.startsWith('telegram-'))).toBe(false);
 
@@ -3929,7 +3933,11 @@ describe('官方 Discord provider lane', () => {
     const opts = transports[0];
     if (opts === undefined) throw new Error('Discord transport was not created');
     expect(opts.url).toBe('wss://telegram-hook.example.test/discord');
-    expect(opts.buildHello().features).toEqual(DISCORD_FEATURES);
+    expect(opts.buildHello().features).toEqual([
+      ...DISCORD_FEATURES,
+      HOOK_FEATURE_IM_OUTBOUND,
+      HOOK_FEATURE_IM_OUTBOUND_V2,
+    ]);
     expect(opts.buildHello().statusReactions).toBeUndefined();
 
     const dispatch = makeTaskDispatch({

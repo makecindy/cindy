@@ -6,6 +6,7 @@ import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { useTaskCreatorOptions } from '@/features/bots/botFollowScopes';
 import { useTaskCreatorIndexWithGroupTasks } from '@/features/bots/useBotWorkspaceData';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { useTaskListMode, type TaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
 import { projectKeyFromPinnedEntryId } from '../lib/pinnedSidebarOrder';
@@ -115,11 +116,11 @@ export function useSidebarVisibilityContext(
     return () => clearTimeout(timer);
   }, [taskListMode, snoozeSessions, snoozeTick]);
 
+  const projectKeyScope = useRemoteProjectKeyScope(window.electronAPI?.platform ?? '');
   const visibilityContext = useMemo<SidebarVisibilityContext>(() => {
     void filterRevision;
     void snoozeTick;
     const ownerId = ownerStamp.dataOwnerId;
-    const localPlatform = window.electronAPI?.platform ?? '';
     return {
       rules: {
         mode: taskListMode,
@@ -136,7 +137,7 @@ export function useSidebarVisibilityContext(
       pinnedProjectKeys,
       taskCreatorIndex,
       teammatesElsewhere,
-      localPlatform,
+      localPlatform: projectKeyScope,
       now: Date.now(),
       ...(taskCreatedAttention ? { attention: taskCreatedAttention } : {}),
     };
@@ -152,6 +153,7 @@ export function useSidebarVisibilityContext(
     taskCreatorIndex,
     teammatesElsewhere,
     taskCreatedAttention,
+    projectKeyScope,
   ]);
 
   return { visibilityContext, ownerStamp, taskListMode };

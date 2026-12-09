@@ -1,3 +1,4 @@
+import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { sidebarModeKey } from '@/hooks/sidebarModeKey';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
@@ -7,6 +8,7 @@ import { type PluginSessionFilter, type PluginSessionSource } from '@cindy/maker
 import { useTaskListMode, type TaskListMode } from '@/hooks/useTaskListMode';
 import { cancelActiveSortable } from '@/components/sidebar/SortableList';
 import type { TaskBotIdentity } from '@/features/bots/botFollowScopes';
+import { keepUnavailableOrHiddenRemoteKeys, type RecentWorkdirRow, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { createLogger } from '@/lib/logger';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import type { DataOwnerPushStamp } from '../../../../shared/dataOwnerPush';
@@ -158,7 +160,7 @@ export interface UseSidebarFilterReturn {
   toggleProject: (workingDir: string) => void;
   ensureProjectIncluded: (workingDir: string) => void;
   setProjectsAll: () => void;
-  gc: (activeWorkingDirs: readonly string[]) => void;
+  gc: (activeWorkingDirs: readonly string[], loadedRemoteCatalogs?: RemoteProjectCatalogs, remoteOnly?: boolean) => void;
   setVendor: (v: FilterVendor) => void;
   toggleVendor: (key: string) => void;
   setLastActivity: (lastActivity: FilterLastActivity) => void;
@@ -228,13 +230,26 @@ export function useSidebarFilterGc(
   mode: TaskListMode,
   activeProjectKeys: readonly string[],
   gc: UseSidebarFilterReturn['gc'],
+  loadedRemoteCatalogs?: RemoteProjectCatalogs,
 ): void {
   const gcDoneRef = useRef<Record<TaskListMode, boolean>>({ tasks: false, inbox: false });
+  const checkedCatalogs = useRef<Record<TaskListMode, Set<string>>>({ tasks: new Set(), inbox: new Set() });
   useEffect(() => {
-    if (gcDoneRef.current[mode] || activeProjectKeys.length === 0) return;
-    gc(activeProjectKeys);
-    gcDoneRef.current[mode] = true;
-  }, [mode, activeProjectKeys, gc]);
+    const checked = checkedCatalogs.current[mode];
+    if (!gcDoneRef.current[mode] && activeProjectKeys.length > 0) {
+      gc(activeProjectKeys, loadedRemoteCatalogs);
+      gcDoneRef.current[mode] = true;
+      for (const deviceId of loadedRemoteCatalogs?.keys() ?? []) checked.add(deviceId);
+      return;
+    }
+    const firstArrivals = new Map<string, readonly RecentWorkdirRow[]>();
+    for (const [deviceId, rows] of loadedRemoteCatalogs ?? []) {
+      if (checked.has(deviceId)) continue;
+      checked.add(deviceId);
+      firstArrivals.set(deviceId, rows);
+    }
+    if (firstArrivals.size > 0) gc(activeProjectKeys, firstArrivals, true);
+  }, [mode, activeProjectKeys, gc, loadedRemoteCatalogs]);
 }
 
 export function useSidebarPluginSources(ownerId: string | null) {
@@ -256,6 +271,7 @@ export function useSidebarFilter(
   initialSnapshot: SidebarSettingsSnapshot,
   creatorOptions: readonly TaskBotIdentity[] = [],
   pluginSourceControls?: ReturnType<typeof useSidebarPluginSources>,
+  projectKeyScope: ProjectKeyComparisonScope = window.electronAPI.platform,
 ): UseSidebarFilterReturn & {
   inbox: Pick<UseSidebarFilterReturn, 'projects' | 'projectsAsSet' | 'vendor' | 'creators' | 'lastActivity' | 'hideAutomations' | 'hideIm' | 'hideTaskCreated'>;
 } {
@@ -483,12 +499,12 @@ export function useSidebarFilter(
 
   useLayoutEffect(() => {
     setProjectsState((prev) => {
-      const next = removeProjectsFromFilter(prev, hiddenProjectKeys, window.electronAPI.platform);
+      const next = removeProjectsFromFilter(prev, hiddenProjectKeys, projectKeyScope);
       if (next === prev) return prev;
       persistProjects(next, ownerId, mode);
       return next;
     });
-  }, [hiddenProjectKeys, ownerId, mode, projects, setProjectsState]);
+  }, [hiddenProjectKeys, ownerId, mode, projects, projectKeyScope, setProjectsState]);
 
   useEffect(() => {
     const unsubscribe = window.electronAPI.sidebarSettings.onPinnedOrderChanged(
@@ -524,7 +540,7 @@ export function useSidebarFilter(
 
   const toggleProject = useStableCallback((workingDir: string) => {
       setProjectsState((prev) => {
-        const next = nextProjectsAfterToggle(prev, workingDir, window.electronAPI.platform);
+        const next = nextProjectsAfterToggle(prev, workingDir, projectKeyScope);
         if (next === prev) return prev;
         persistProjects(next, ownerId, mode);
         return next;
@@ -533,7 +549,7 @@ export function useSidebarFilter(
 
   const ensureProjectIncluded = useStableCallback((workingDir: string) => {
       setProjectsState((prev) => {
-        const next = includeProjectInFilter(prev, workingDir, window.electronAPI.platform);
+        const next = includeProjectInFilter(prev, workingDir, projectKeyScope);
         if (next === prev) return prev;
         persistProjects(next, ownerId, mode);
         return next;
@@ -548,9 +564,12 @@ export function useSidebarFilter(
     });
   });
 
-  const gc = useStableCallback((activeWorkingDirs: readonly string[]) => {
+  const gc = useStableCallback((activeWorkingDirs: readonly string[], loadedRemoteCatalogs?: RemoteProjectCatalogs, remoteOnly = false) => {
+      const localPlatform = projectKeyScope;
       setProjectsState((prev) => {
-        const next = gcProjectsAgainstActive(prev, activeWorkingDirs, window.electronAPI.platform);
+        if (prev === 'all') return prev;
+        const active = keepUnavailableOrHiddenRemoteKeys(activeWorkingDirs, prev, localPlatform, loadedRemoteCatalogs, remoteOnly);
+        const next = gcProjectsAgainstActive(prev, active, localPlatform);
         if (next === prev) return prev;
         persistProjects(next, ownerId, mode);
         return next;
@@ -559,8 +578,8 @@ export function useSidebarFilter(
         if (prev.length === 0) return prev;
         const next = normalizeManualProjectOrder(
           prev,
-          activeWorkingDirs,
-          window.electronAPI.platform,
+          keepUnavailableOrHiddenRemoteKeys(activeWorkingDirs, prev, localPlatform, loadedRemoteCatalogs, remoteOnly),
+          localPlatform,
         );
         if (next.length === prev.length && next.every((wd, index) => wd === prev[index]))
           return prev;
@@ -656,7 +675,7 @@ export function useSidebarFilter(
         const next = normalizeManualProjectOrder(
           order,
           activeWorkingDirs,
-          window.electronAPI.platform,
+          projectKeyScope,
         );
         if (next.length === prev.length && next.every((wd, index) => wd === prev[index]))
           return prev;
@@ -672,7 +691,7 @@ export function useSidebarFilter(
       return updatePinnedOrder(
         () =>
           normalizeManualPinnedOrder(order, activeEntryIds, (entryId) =>
-            sidebarPinnedEntryComparisonKey(entryId, window.electronAPI.platform),
+            sidebarPinnedEntryComparisonKey(entryId, projectKeyScope),
           ),
         (_latestOrder, nextOrder) => ({
           kind: 'reorder',
@@ -683,39 +702,45 @@ export function useSidebarFilter(
     },
   );
 
-  const promotePin = useStableCallback((entryId: string) =>
-      updatePinnedOrder(
+  const storedPinEntryId = (entryId: string) => {
+    const identity = sidebarPinnedEntryComparisonKey(entryId, projectKeyScope);
+    return latestPinnedOrderRef.current.find(
+      id => sidebarPinnedEntryComparisonKey(id, projectKeyScope) === identity,
+    ) ?? entryId;
+  };
+
+  const promotePin = useStableCallback((visibleEntryId: string) => {
+    const entryId = storedPinEntryId(visibleEntryId);
+    return updatePinnedOrder(
         (prev) => {
           const identity = sidebarPinnedEntryComparisonKey(
             entryId,
-            window.electronAPI.platform,
+            projectKeyScope,
           );
           return [
             entryId,
             ...prev.filter(
               (id) =>
-                sidebarPinnedEntryComparisonKey(id, window.electronAPI.platform) !== identity,
+                sidebarPinnedEntryComparisonKey(id, projectKeyScope) !== identity,
             ),
           ];
         },
         () => ({ kind: 'promote', entryId }),
-      ),
-  );
+      );
+  });
 
-  const removePin = useStableCallback((entryId: string) =>
+  const removePin = useStableCallback(async (visibleEntryId: string) => {
+    const identity = sidebarPinnedEntryComparisonKey(visibleEntryId, projectKeyScope);
+    const storedIds = latestPinnedOrderRef.current.filter(
+      id => sidebarPinnedEntryComparisonKey(id, projectKeyScope) === identity,
+    );
+    await Promise.all([...new Set(storedIds)].map(entryId =>
       updatePinnedOrder(
-        (prev) => {
-          const identity = sidebarPinnedEntryComparisonKey(
-            entryId,
-            window.electronAPI.platform,
-          );
-          return prev.filter(
-            (id) => sidebarPinnedEntryComparisonKey(id, window.electronAPI.platform) !== identity,
-          );
-        },
+        prev => prev.filter(id => id !== entryId),
         () => ({ kind: 'remove', entryId }),
       ),
-  );
+    ));
+  });
 
   const isSessionContentFiltered =
     status !== 'active' || projects !== 'all' || vendor !== 'all' || lastActivity !== 'all' || creators !== 'all' || hideAutomations || hideIm || hideTaskCreated || pluginSources !== 'all';
@@ -723,7 +748,7 @@ export function useSidebarFilter(
   const isFilterActive = isSessionContentFiltered || groupBy !== 'project' || sortBy !== 'recency';
 
   const inbox = useMemo(() => {
-    const visibleProjects = removeProjectsFromFilter(inboxProjects, hiddenProjectKeys, window.electronAPI.platform);
+    const visibleProjects = removeProjectsFromFilter(inboxProjects, hiddenProjectKeys, projectKeyScope);
     return {
       projects: visibleProjects,
       projectsAsSet: visibleProjects === 'all' ? null : new Set(visibleProjects),
@@ -734,7 +759,7 @@ export function useSidebarFilter(
       hideIm: inboxHideIm,
       hideTaskCreated: inboxHideTaskCreated,
     };
-  }, [inboxProjects, hiddenProjectKeys, inboxStoredCreators, creatorOptions, inboxVendor, inboxLastActivity, inboxHideAutomations, inboxHideIm, inboxHideTaskCreated]);
+  }, [inboxProjects, hiddenProjectKeys, projectKeyScope, inboxStoredCreators, creatorOptions, inboxVendor, inboxLastActivity, inboxHideAutomations, inboxHideIm, inboxHideTaskCreated]);
 
   return {
     inbox,

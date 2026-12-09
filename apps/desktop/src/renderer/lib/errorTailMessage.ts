@@ -30,7 +30,7 @@ function findLastErrorBoundary(messages: readonly ChatMessage[]): ChatMessage | 
       message.systemCardType === 'task-move' ||
       message.systemCardType === 'compact'
     )) continue;
-    return message.role === 'error' ? message : null;
+    return message.role === 'error' && !message.diagnosticOnly ? message : null;
   }
   return null;
 }

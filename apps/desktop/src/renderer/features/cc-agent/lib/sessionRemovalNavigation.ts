@@ -2,6 +2,7 @@ import { useCallback, useContext } from 'react';
 import {
   matchPath, UNSAFE_DataRouterContext, UNSAFE_LocationContext, useLocation, useNavigate,
 } from 'react-router-dom';
+import { sessionBrowseHistory } from '../sessionBrowseHistory';
 
 export function useSessionRemovalOriginKey(): string | undefined {
   const visit = useContext(UNSAFE_LocationContext);
@@ -28,8 +29,9 @@ export function useDeletedSessionExit() {
   const { key } = useLocation();
   const origin = useSessionRemovalOriginKey() ?? key;
   const canRedirect = useCanRedirectAfterDelete();
-  return useCallback(() => {
-    if (canRedirect()) {
+  return useCallback((view?: { sessionId: string; ownsWindowRoute: boolean }) => {
+    if (view) sessionBrowseHistory.forget(view.sessionId);
+    if (view?.ownsWindowRoute !== false && canRedirect()) {
       navigate('/cc-agent', { replace: true, state: { sessionRemovalOriginKey: origin } });
     }
   }, [canRedirect, origin, navigate]);
