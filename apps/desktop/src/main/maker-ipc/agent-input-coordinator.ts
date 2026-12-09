@@ -988,6 +988,10 @@ function recordPendingTerminalEvent(active: ActiveTurn, event: ActiveTurnTermina
   }
 }
 
+function tailRecoveryKey(tail: AgentInputTailRecovery | undefined): string {
+  return tail ? `${tail.id}:${tail.action}` : '';
+}
+
 function requiresTailRecoveryChange(error: string): boolean {
   return requiresAgentErrorConfigurationChange(error) || error.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')
     || isPiImageInputUnsupportedError(error);
@@ -1225,6 +1229,7 @@ export class AgentInputCoordinator {
   private readonly states = new Map<string, SessionInputState>();
   private readonly accountWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
   private readonly tailFailureEpochs = new WeakMap<SessionInputState, number>();
+  private readonly emittedTailRecoveries = new WeakMap<SessionInputState, string>();
   private readonly tailRecoveryIds = new WeakMap<SessionInputState, {
     epoch: number; queueHead: AgentInputRecovery; error: string; id: string;
   }>();
@@ -1466,7 +1471,19 @@ export class AgentInputCoordinator {
   }
 
   refreshProjection(sessionId: string): void {
-    this.deps.emitProjection(this.getProjection(sessionId));
+    this.emitProjection(sessionId);
+  }
+
+  private emitProjection(sessionId: string): void {
+    const projection = this.getProjection(sessionId);
+    this.emittedTailRecoveries.set(this.getState(sessionId), tailRecoveryKey(projection.tailRecovery));
+    this.deps.emitProjection(projection);
+  }
+
+  private republishTailRecoveryIfChanged(sessionId: string, state: SessionInputState): void {
+    if (this.states.get(sessionId) !== state) return;
+    const tail = tailRecoveryKey(this.getProjection(sessionId).tailRecovery);
+    if (tail !== (this.emittedTailRecoveries.get(state) ?? '')) this.emitProjection(sessionId);
   }
 
   retryQueueSnapshotPersistence(sessionId: string): void {
@@ -5181,7 +5198,7 @@ export class AgentInputCoordinator {
   }
 
   private emit(sessionId: string): void {
-    this.deps.emitProjection(this.getProjection(sessionId));
+    this.emitProjection(sessionId);
     this.maybePersistQueueSnapshot(sessionId);
   }
 
@@ -7116,6 +7133,8 @@ export class AgentInputCoordinator {
   }
 
   onExternalTurnSettled(settledSessionId: string): void {
+    const settled = this.states.get(settledSessionId);
+    if (settled) this.republishTailRecoveryIfChanged(settledSessionId, settled);
     for (const [sessionId, state] of this.states) {
       if (sessionId === settledSessionId) continue;
       const wait = state.credentialSwitchWait;

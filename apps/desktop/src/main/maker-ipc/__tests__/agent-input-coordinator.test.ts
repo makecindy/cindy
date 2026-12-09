@@ -24509,6 +24509,29 @@ describe('tail recovery', () => {
     expect(h.coordinator.clearError('worker', { expectedTailRecoveryId: first }).error).toBe('upstream went silent');
   });
 
+  it('republishes Continue once the failed turn settles after its terminal events', async () => {
+    const h = createHarness();
+    const runtime = { instanceId: 'worker-runtime' };
+    h.setTurnSessionIdentity(runtime);
+    h.setTurnGeneration(1);
+    const item = makeItem('assignment', 'write the third draft');
+    item.createOpts.orcaRole = 'worker';
+    h.coordinator.rememberDirectWorkerInput(runtime, 1, item, h.coordinator.getInputAbortSignal('worker'));
+    h.setRunning(true);
+    const meta = { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 };
+    h.coordinator.onTurnEvent('worker', 'error', 'upstream went silent', undefined, meta);
+    h.coordinator.onTurnEvent('worker', 'done', undefined, undefined, meta);
+    await flush();
+    expect(latestProjection(h.projections).tailRecovery).toMatchObject({ action: 'dismiss' });
+    h.setRunning(false);
+    const emitted = h.projections.length;
+    h.coordinator.onExternalTurnSettled('worker');
+    expect(h.projections).toHaveLength(emitted + 1);
+    expect(latestProjection(h.projections)).toMatchObject({ errorCanContinue: true, tailRecovery: { action: 'continue' } });
+    h.coordinator.onExternalTurnSettled('worker');
+    expect(h.projections).toHaveLength(emitted + 1);
+  });
+
   it('rejects Retry when the host only offers Continue', async () => {
     const h = failWorkerTurn(true);
     await flush();
