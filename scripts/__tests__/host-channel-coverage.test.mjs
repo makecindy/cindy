@@ -935,6 +935,33 @@ test('patterned keys are unresolved only when a registration method matches', ()
   assert.deepEqual(result.unresolved.map(({ expression }) => expression), ['port[method]']);
 });
 
+test('generic patterned keys use their possible instantiations for registration', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain, type IpcMain } from 'electron';
+    type MetadataPort = Pick<IpcMain, 'on' | 'once'> & { [key: \`meta:\${string}\`]: string };
+    function register<Part extends 'n' | 'nce'>(key: \`o\${Part}\`) {
+      ipcMain[key]('fixture:registered-once', () => {});
+    }
+    register<'nce'>('once');
+    function registerSuffix<Part extends 'o'>(suffix: \`\${Part}n\`) {
+      ipcMain[suffix]('fixture:registered-on', () => {});
+    }
+    function registerMapped<Part extends 'ON' | 'ONCE'>(mapped: Lowercase<Part>) {
+      ipcMain[mapped]('fixture:registered-mapped', () => {});
+    }
+    function readMixed<Part extends 'ON' | 'ONCE'>(port: MetadataPort, mixed: Lowercase<Part> | \`meta:\${string}\`) {
+      return port[mixed];
+    }
+    function readMetadata<Part extends string, Upper extends 'META:ON' | 'META:ONCE'>(
+      port: MetadataPort, metadata: \`meta:\${Part}\`, mapped: Lowercase<Upper>) {
+      return [port[metadata], port[mapped]];
+    }
+  `);
+  assert.deepEqual(result.unresolved.map(({ expression }) => expression), [
+    'ipcMain[key]', 'ipcMain[suffix]', 'ipcMain[mapped]', 'port[mixed]',
+  ]);
+});
+
 test('loading the coverage scanner produces no ambiguous module type warning', () => {
   const scanner = new URL('../host-channel-coverage.mjs', import.meta.url).href;
   const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `await import(${JSON.stringify(scanner)})`], { encoding: 'utf8' });

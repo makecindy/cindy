@@ -23,11 +23,20 @@ export function receiverScope(receiver: ts.Expression, classify: (value: ts.Expr
   return receiverScope(receiver.whenFalse, classify) ?? left;
 }
 
+function hasUnresolvedPatternInput(type: ts.Type): boolean {
+  if (type.isUnionOrIntersection()) return type.types.some(hasUnresolvedPatternInput);
+  if (type.flags & ts.TypeFlags.TemplateLiteral) return (type as ts.TemplateLiteralType).types.some(hasUnresolvedPatternInput);
+  if (type.flags & ts.TypeFlags.StringMapping) return hasUnresolvedPatternInput((type as ts.StringMappingType).type);
+  return !!(type.flags & (ts.TypeFlags.InstantiableNonPrimitive | ts.TypeFlags.Index));
+}
+
 function couldMatchRegistrationKey(type: ts.Type, key: string, checker: ts.TypeChecker): boolean {
   if (type.isUnion()) return type.types.some(part => couldMatchRegistrationKey(part, key, checker));
   if (type.isStringLiteral()) return type.value === key;
   if (type.flags & (ts.TypeFlags.TemplateLiteral | ts.TypeFlags.StringMapping)) {
-    return checker.isTypeAssignableTo(checker.getStringLiteralType(key), type);
+    if (!hasUnresolvedPatternInput(type)) return checker.isTypeAssignableTo(checker.getStringLiteralType(key), type);
+    const constraint = checker.getBaseConstraintOfType(type);
+    return !constraint || hasUnresolvedPatternInput(constraint) || couldMatchRegistrationKey(constraint, key, checker);
   }
   const constraint = checker.getBaseConstraintOfType(type);
   if (constraint && constraint !== type) return couldMatchRegistrationKey(constraint, key, checker);
