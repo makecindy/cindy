@@ -1777,11 +1777,11 @@ export class LibraryVault {
         }
       } catch (err) {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
-        return this.tmpFailure(err, '分块写入失败(主机 IO 错误)');
+        return (await this.probeRoot()) ?? this.tmpFailure(err, '分块写入失败(主机 IO 错误)');
       }
       if (stagedChanged || !nextIdentity) {
         await this.abortStreamUnlocked(stream.streamId).catch(() => {});
-        return fail('INTERNAL', '暂存文件在分块之间已变更，分块流已中止');
+        return (await this.probeRoot()) ?? fail('INTERNAL', '暂存文件在分块之间已变更，分块流已中止');
       }
       stream.stagedIdentity = nextIdentity;
       stream.hash.update(decoded.bytes);

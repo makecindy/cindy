@@ -737,18 +737,115 @@ test('the readonly issuance gate probes the root again after status has read rea
   assert.equal(f.readonlySessions.length, 1);
 });
 
-test('the readonly issuance gate drops a native grant if its root disappears before reply', async t => {
-  const customParent = path.join(profile(t), 'custom');
-  const f = await routed(t, customParent);
-  const grant = f.ports.grantReadonly;
-  f.ports.grantReadonly = async (root, check) => {
-    const handle = await grant(root, check);
-    assert.ok(handle?.isGranted());
-    fs.renameSync(root, path.join(customParent, 'offline'));
-    return handle;
-  };
-  assertUnavailableWithoutGrant(await f.dispatch({ op: 'open' }));
-  assert.equal(f.state.grant, '');
+test('routed readonly issuance requires a usable root and a live epoch through native delivery', async t => {
+  const entries = [
+    { name: 'open', op: 'open', reconnect: false },
+    { name: 'status', op: 'status', reconnect: false },
+    { name: 'reconnect open', op: 'open', reconnect: true },
+    { name: 'reconnect status', op: 'status', reconnect: true },
+  ];
+  for (const { name, op, reconnect } of entries) {
+    for (const scenario of ['unreadable root', 'untraversable root', 'revoked epoch', 'root lost during delivery']) {
+      await t.test(`${name}: ${scenario}`, async t => {
+        const customParent = path.join(profile(t), 'custom');
+        const f = await routed(t, customParent, 'split');
+        const root = path.dirname(f.source);
+        const offline = path.join(customParent, 'offline');
+        const doc = reconnect ? { ...f.doc, document: 'new-document', window: 'new-window', connection: 'new-connection' } : f.doc;
+        assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+        const original = f.readonlySessions.at(-1);
+        const issue = () => f.dispatch({ op }, undefined, doc);
+
+        if (scenario === 'unreadable root' || scenario === 'untraversable root') {
+          const unreadable = scenario === 'unreadable root';
+          const mode = fs.statSync(root).mode & 0o777;
+          fs.chmodSync(root, unreadable ? 0o111 : 0o666);
+          try {
+            const denied = unreadable ? fs.constants.R_OK : fs.constants.X_OK;
+            const canAccess = await fs.promises.access(root, denied).then(() => true, () => false);
+            if (canAccess) {
+              const originalAccess = fs.promises.access;
+              t.mock.method(fs.promises, 'access', async (target: fs.PathLike, mode?: number) => {
+                if (target === root && ((mode ?? 0) & denied) !== 0) {
+                  throw Object.assign(new Error('Library root permission denied'), { code: 'EACCES' });
+                }
+                return originalAccess(target, mode);
+              });
+            }
+            assertUnavailableWithoutGrant(await issue());
+            assert.deepEqual(f.readonlySessions, [original]);
+          } finally {
+            fs.chmodSync(root, mode);
+          }
+        } else if (scenario === 'revoked epoch') {
+          fs.renameSync(root, offline);
+          try {
+            assertUnavailableWithoutGrant(await f.dispatch({ op: 'read', path: 'work.bin' }));
+            assert.equal(f.state.grant, '');
+          } finally {
+            fs.renameSync(offline, root);
+          }
+          const result = await issue();
+          if (op === 'open') {
+            assert.equal((result as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+            assert.notEqual(f.readonlySessions.at(-1), original);
+            assert.ok(original);
+            f.desktop.invalidateLibraryReadonly(original);
+            assert.equal(f.state.grant, root);
+            return;
+          }
+          assertUnavailableWithoutGrant(result);
+          assert.deepEqual(f.readonlySessions, [original]);
+        } else {
+          const grant = f.ports.grantReadonly;
+          f.ports.grantReadonly = async (target, check) => {
+            const handle = await grant(target, check);
+            assert.ok(handle?.isGranted());
+            fs.renameSync(root, offline);
+            return handle;
+          };
+          assertUnavailableWithoutGrant(await issue());
+          assert.deepEqual(f.readonlySessions, [original, original]);
+        }
+        assert.equal(f.state.grant, '');
+        assert.equal(f.revokedSessions.at(-1), original);
+      });
+    }
+  }
+});
+
+test('writeChunk revokes on root loss during append but preserves the grant for a missing stream path', async t => {
+  for (const loseRoot of [true, false]) {
+    await t.test(loseRoot ? 'library root lost' : 'only stream path missing', async t => {
+      const customParent = path.join(profile(t), 'custom');
+      const f = await routed(t, customParent, 'split');
+      const root = path.dirname(f.source);
+      assert.equal((await f.dispatch({ op: 'open' }) as { authorizedReadonly?: boolean }).authorizedReadonly, true);
+      const started = await f.endpoint.library(f.id, { op: 'writeBegin', path: 'stream.bin', totalBytes: 1 });
+      assert.ok(started.ok && 'op' in started && started.op === 'writeBegin');
+      const open = fs.promises.open;
+      let moved = false;
+      t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+        const [file, flags] = args;
+        if (typeof file === 'string' && flags === 'a' && path.basename(file) === `${started.streamId}.stream`) {
+          fs.renameSync(loseRoot ? root : path.dirname(file), path.join(customParent, 'offline'));
+          moved = true;
+        }
+        return open(...args);
+      });
+      const result = await f.endpoint.library(f.id, { op: 'writeChunk', streamId: started.streamId, seq: 1, content: 'X' });
+      assert.ok(moved);
+      if (loseRoot) {
+        assertUnavailableWithoutGrant(result);
+        assert.equal(f.state.grant, '');
+        assert.deepEqual(f.revokedSessions, f.readonlySessions);
+      } else {
+        assert.ok(!result.ok && result.errorCode === 'NOT_FOUND');
+        assert.equal(f.state.grant, root);
+        assert.deepEqual(f.revokedSessions, []);
+      }
+    });
+  }
 });
 
 test('a late root observation cannot revoke a freshly reopened readonly epoch', async t => {
