@@ -94,6 +94,32 @@ it('records a failed busy probe while that actor scan is still in flight', async
   expect(() => f.gate.check()).toThrow(WorkRequestDeferred);
 });
 
+it('backs off busy probes on shared transport cooldown and per-actor errors while scanning', async () => {
+  const f = fixture(2);
+  Object.assign(f.actors[1]!, { busy: true, probeWhileBusy: true, ready: false });
+  f.probe.mockRejectedValueOnce(new Error('REQUEST_TIMEOUT'));
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(0);
+  f.actors[1]!.ready = true;
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(f.probe).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.probe.mock.lastCall![0]).toEqual(['actor-0', 'actor-1']);
+  f.stop(); f.poller.dispose();
+
+  const g = fixture(1);
+  Object.assign(g.actors[0]!, { busy: true, probeWhileBusy: true });
+  g.scan.mockReturnValue(new Promise<void>(() => {}));
+  g.probe.mockRejectedValue({ status: 503 });
+  for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(i === 0 ? 2000 : 30_000);
+  expect(g.probe).toHaveBeenCalledTimes(5);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(g.probe).toHaveBeenCalledTimes(5);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(g.probe).toHaveBeenCalledTimes(6);
+});
+
 it('does not let a stale empty probe erase newer hints even after the intervening claim returned empty', async () => {
   const f = fixture(1), read = deferred<WorkAvailability[]>();
   f.probe.mockReturnValueOnce(read.promise);

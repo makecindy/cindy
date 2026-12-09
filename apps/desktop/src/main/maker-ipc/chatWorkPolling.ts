@@ -133,7 +133,7 @@ export function createChatWorkPolling<E>(deps: {
         if (!actor || !actor.ready || value.revision !== revisions.get(actor.id)) continue;
         if (actor.busy) {
           value.probeFailures = 0; value.probeAfter = 0;
-          if (item.enabled && item.pending) deps.unnoticed(actor.id);
+          if (actor.probeWhileBusy && item.enabled && item.pending) deps.unnoticed(actor.id);
           continue;
         }
         if (acting.has(actor.id)) continue;
