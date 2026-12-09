@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual as equal } from 'node:util';
@@ -12,7 +12,8 @@ import { durableOwnerScopeKey } from './ghostOwnerScope.js';
 import { holdBothLibrarySlots } from './libraryDrain.js';
 import { isLegacyLibraryReattachJournal, type LegacyLibraryReattachJournal } from './libraryLegacyReattach.js';
 import { type LibraryOperationRequest, type LibraryOperationStore } from '../localDb/libraryOperationStore.js';
-import { assertLibraryStagingRelocatable, relocateLibraryStagingOwner } from './libraryStaging.js';
+import { assertLibraryStagingRelocatable, detachLibraryStagingTmp, relocateLibraryStagingOwner,
+  type LibraryStagingTmpPlan } from './libraryStaging.js';
 import { tryAcquirePluginStorageLock, type PluginStorageResources, type PluginStorageWriter } from './pluginStorageLock.js';
 
 type Pending = NonNullable<LibraryBindingFileData['pendingRelocation']>;
@@ -216,9 +217,9 @@ function contains(parent: string, child: string) {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
-async function protectOtherLibraries(deps: RecoveryPorts, view: View, moves: Rename[]) {
-  if (!moves.length) return;
-  const changed = await Promise.all([...new Set(moves.flatMap(move => [move.from,move.to]))].map(pathFootprint));
+async function protectOtherLibraries(deps: RecoveryPorts, view: View, changedPaths: string[]) {
+  if (!changedPaths.length) return;
+  const changed = await Promise.all([...new Set(changedPaths)].map(pathFootprint));
   const other = new Set([...Object.keys(view.data.bindings),...deps.records().map(record => record.instanceKey)]);
   for (const id of other) {
     if (view.ids.includes(id)) continue;
@@ -268,6 +269,7 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
     witnessed.bindingGeneration === (p?.record.generation ?? null));
   if (p && j) requireEvidence(j.oldLocation === 'custom' && p.fromGhostId === from && p.toGhostId === to);
   const moves: Rename[] = [];
+  const stagingTmp: LibraryStagingTmpPlan[] = [];
   let library = deps.defaultRoot(to);
   let beforeCommit = false;
   if (p) {
@@ -310,18 +312,33 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
       const stagingMoves = await planMoves(read,oldStaging,newStaging,stagingTrash,sourceIdentity,displacedIdentity);
       if (sourceIdentity) {
         const source = stagingMoves.some(move => move.from === oldStaging) ? oldStaging : newStaging;
-        await assertLibraryStagingRelocatable(source,from,to,ownerScopeKey,check);
+        const tmp = await assertLibraryStagingRelocatable(source,from,to,ownerScopeKey,check);
+        if (tmp) stagingTmp.push(tmp);
         requireEvidence(equal(await read(source),sourceIdentity));
       }
       if (displacedIdentity) {
         const displaced = stagingMoves.some(move => move.from === newStaging) ? newStaging : stagingTrash;
-        await assertLibraryStagingRelocatable(displaced,to,to,ownerScopeKey,check);
+        const tmp = await assertLibraryStagingRelocatable(displaced,to,to,ownerScopeKey,check);
+        if (tmp) stagingTmp.push(tmp);
         requireEvidence(equal(await read(displaced),displacedIdentity));
       }
       moves.push(...stagingMoves);
     }
   }
-  await protectOtherLibraries(deps,view,moves);
+  const movedPaths = moves.flatMap(move => [move.from,move.to]);
+  let quarantine: string | null = null;
+  if (stagingTmp.some(tmp => tmp.streams.length)) {
+    const parent = await fs.promises.realpath(deps.writer.contentRoot);
+    const identity = await readLibraryDirectoryIdentity(parent);
+    requireEvidence(identity && stagingTmp.every(tmp => !tmp.streams.length || tmp.identity.dev === identity.dev));
+    quarantine = path.join(parent,'.library-recovery-streams-' + randomUUID());
+    for (const protectedPath of [library,deps.trashRoot,path.dirname(deps.stagingRoot(from)),
+      path.dirname(deps.stagingRoot(to)),...movedPaths]) {
+      const reference = await pathFootprint(protectedPath);
+      requireEvidence(!contains(reference.canonical,quarantine));
+    }
+  }
+  await protectOtherLibraries(deps,view,quarantine ? [...movedPaths,quarantine] : movedPaths);
   for (const move of moves) {
     const displaced = j && (move.from === deps.defaultRoot(to) || move.from === deps.stagingRoot(to));
     await assertLibraryMetaOwner(move.from,displaced ? to : from);
@@ -334,6 +351,12 @@ async function executeLocked(deps: RecoveryPorts, view: View, ownerScopeKey: str
   check();
   const op = deps.operations.acceptRecovery(anchor,request,durableScope,p ? JSON.stringify(p) : null,witnessed?.operationId);
   if (op.committed) requireEvidence(!moves.length && !beforeCommit);
+  if (quarantine) {
+    check();
+    await fs.promises.mkdir(quarantine,{ mode: 0o700 });
+    await syncDirectory(path.dirname(quarantine));
+  }
+  for (const tmp of stagingTmp) await detachLibraryStagingTmp(tmp,quarantine,check);
   if (!op.committed) {
     for (const move of moves) {
       check();

@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, opendir, realpath } from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
+import { lstat, opendir, realpath, rename, rmdir } from 'node:fs/promises';
 import * as path from 'node:path';
 import { isStrictBase64Chars } from '@cindy/maker-shared';
 import type { GhostLibraryErrorReason } from '../../shared/ghost.js';
 import { durableOwnerScopeKey } from './ghostOwnerScope.js';
-import { relocateLibraryMetaOwner } from './libraryBinding.js';
+import { relocateLibraryMetaOwner, syncDirectory } from './libraryBinding.js';
 
 import {
   LibraryVault,
@@ -386,9 +387,19 @@ function parseStagingRelocationRecord(raw: string, parse: typeof parseManifest |
   return { owner, value: parsed.value };
 }
 
+export interface LibraryStagingTmpPlan {
+  path: string;
+  identity: BigIntStats;
+  streams: { name: string; identity: BigIntStats }[];
+}
+
+function sameStagingEntry(actual: BigIntStats, expected: BigIntStats) {
+  return actual.dev === expected.dev && actual.ino === expected.ino && actual.birthtimeNs === expected.birthtimeNs;
+}
+
 export async function assertLibraryStagingRelocatable(
   root: string, fromId: string, toId: string, ownerScopeKey: string, assertCurrent: () => void,
-): Promise<void> {
+): Promise<LibraryStagingTmpPlan | null> {
   const rootStat = await lstat(root, { bigint: true });
   if (!rootStat.isDirectory()) throw new Error('staging relocation root is not a directory');
   const canonicalRoot = await realpath(root);
@@ -398,7 +409,7 @@ export async function assertLibraryStagingRelocatable(
   });
   const assertUnchanged = async (directory: string, expected: typeof rootStat) => {
     const actual = await lstat(directory, { bigint: true });
-    if (!actual.isDirectory() || actual.dev !== expected.dev || actual.ino !== expected.ino ||
+    if (!actual.isDirectory() || !sameStagingEntry(actual, expected) ||
       actual.mtimeNs !== expected.mtimeNs || actual.ctimeNs !== expected.ctimeNs) {
       throw new Error('staging relocation directory changed');
     }
@@ -406,6 +417,7 @@ export async function assertLibraryStagingRelocatable(
   };
   const metadata = path.join(root, '.cindy-library');
   const metadataStat = await statIfPresent(metadata);
+  let tmpPlan: LibraryStagingTmpPlan | null = null;
   assertCurrent();
   if (metadataStat) {
     if (!metadataStat.isDirectory()) throw new Error('staging metadata path is not a directory');
@@ -414,14 +426,16 @@ export async function assertLibraryStagingRelocatable(
     assertCurrent();
     if (tmpStat) {
       if (!tmpStat.isDirectory()) throw new Error('staging temporary path is not a directory');
+      tmpPlan = { path: tmp, identity: tmpStat, streams: [] };
       for await (const entry of await opendir(tmp)) {
         assertCurrent();
-        if (!entry.name.toLowerCase().endsWith('.stream')) continue;
+        if (!entry.name.toLowerCase().endsWith('.stream')) throw new Error('staging temporary entry is unproven');
         const streamStat = await lstat(path.join(tmp, entry.name), { bigint: true });
         assertCurrent();
-        if (!streamStat.isFile() || streamStat.size !== 0n) {
+        if (!streamStat.isFile() || streamStat.nlink !== 1n || streamStat.dev !== tmpStat.dev || streamStat.size !== 0n) {
           throw new Error('staging upload stream owner scope is unproven');
         }
+        tmpPlan.streams.push({ name: entry.name, identity: streamStat });
       }
       await assertUnchanged(tmp, tmpStat);
     }
@@ -430,7 +444,10 @@ export async function assertLibraryStagingRelocatable(
   const tasks = path.join(root, 'tasks');
   const tasksStat = await statIfPresent(tasks);
   assertCurrent();
-  if (!tasksStat) return assertUnchanged(root, rootStat);
+  if (!tasksStat) {
+    await assertUnchanged(root, rootStat);
+    return tmpPlan;
+  }
   if (!tasksStat.isDirectory()) throw new Error('staging tasks path is not a directory');
   for await (const entry of await opendir(tasks)) {
     assertCurrent();
@@ -464,6 +481,36 @@ export async function assertLibraryStagingRelocatable(
   }
   await assertUnchanged(tasks, tasksStat);
   await assertUnchanged(root, rootStat);
+  return tmpPlan;
+}
+
+export async function detachLibraryStagingTmp(plan: LibraryStagingTmpPlan, quarantine: string | null,
+  assertCurrent: () => void): Promise<void> {
+  const assertTmp = async () => {
+    const named = await lstat(plan.path, { bigint: true });
+    if (!named.isDirectory() || !sameStagingEntry(named, plan.identity)) {
+      throw new Error('staging temporary directory changed');
+    }
+    assertCurrent();
+  };
+  for (const stream of plan.streams) {
+    if (!quarantine) throw new Error('staging stream quarantine is unavailable');
+    await assertTmp();
+    const file = path.join(plan.path, stream.name);
+    const named = await lstat(file, { bigint: true });
+    if (!named.isFile() || named.nlink !== 1n || !sameStagingEntry(named, stream.identity)) {
+      throw new Error('staging temporary stream changed');
+    }
+    assertCurrent();
+    await rename(file, path.join(quarantine, randomUUID() + '.stream'));
+  }
+  if (quarantine && plan.streams.length) {
+    await syncDirectory(quarantine);
+    await syncDirectory(plan.path);
+  }
+  await assertTmp();
+  await rmdir(plan.path);
+  await syncDirectory(path.dirname(plan.path));
 }
 
 export async function relocateLibraryStagingOwner(

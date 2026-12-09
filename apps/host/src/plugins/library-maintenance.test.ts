@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
@@ -1174,7 +1175,7 @@ test('recovery refuses blob-only staging without changing the profile', async t 
 
 for (const mode of ['local','cloud'] as const) {
   for (const side of ['source','displaced'] as const) {
-    test('recovery preserves aborted staging stream bytes: ' + mode + ' ' + side, async t => {
+    test('recovery isolates late writes to staging streams: ' + mode + ' ' + side, async t => {
       const { deps, fixture, source, from, to } = await recoveryFixture(t);
       const scope = mode + ':owner:7';
       deps.captureOwnerScope = () => scope;
@@ -1233,7 +1234,39 @@ for (const mode of ['local','cloud'] as const) {
       assert.equal(deps.operations.getOutcome(operationId,request),'unknown');
 
       fs.truncateSync(stream,0);
-      assert.equal(await beginLibraryRecovery(deps,view)!.finish(),operationId);
+      const oldTmp = identify(tmp);
+      const oldStream = identify(stream);
+      const child = spawn(process.execPath,['-e',
+        'const fs = require("node:fs"); const fd = fs.openSync(process.argv[1], "r+");' +
+        'process.stdin.on("end", () => { fs.writeFileSync(fd, Buffer.from(process.argv[2], "hex")); fs.closeSync(fd); });' +
+        'process.stdin.resume(); process.stdout.write("ready");',stream,content.toString('hex')],
+      { stdio: ['pipe','pipe','inherit'] });
+      const closed = once(child,'close');
+      try {
+        await Promise.race([once(child.stdout,'data'),closed.then(() => { throw new Error('stream writer did not open'); })]);
+        assert.equal(await beginLibraryRecovery(deps,view)!.finish(),operationId);
+        child.stdin.end();
+        assert.deepEqual(await closed,[0,null]);
+      } finally {
+        if (child.exitCode === null) child.kill();
+        await closed;
+      }
+      const newStaging = deps.stagingRoot(to);
+      const displacedStaging = path.join(deps.trashRoot,'replaced-staging');
+      for (const root of [newStaging,displacedStaging]) {
+        const movedTmp = path.join(root,'.cindy-library','tmp');
+        if (!fs.existsSync(movedTmp)) continue;
+        assert.deepEqual(fs.readdirSync(movedTmp),[],'late writes must not appear in moved staging');
+        assert.notDeepEqual(identify(movedTmp),oldTmp,'the original tmp directory must not be moved');
+      }
+      const quarantines = fs.readdirSync(fixture.root).filter(name => name.startsWith('.library-recovery-streams-'));
+      assert.equal(quarantines.length,1);
+      const quarantine = path.join(fixture.root,quarantines[0]!);
+      const quarantined = fs.readdirSync(quarantine);
+      assert.equal(quarantined.length,1);
+      const isolated = path.join(quarantine,quarantined[0]!);
+      assert.deepEqual(identify(isolated),oldStream);
+      assert.deepEqual(fs.readFileSync(isolated),content);
       assert.deepEqual(fs.readFileSync(path.join(deps.defaultRoot(to),'art.bin')),content);
     });
   }
