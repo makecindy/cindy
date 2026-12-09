@@ -14026,11 +14026,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} tidak mulai memproses dalam batas waktu tunggu. Permintaan ini diakhiri.\nMinta pemilik Rekan memeriksa apakah Cindy berjalan dan jaringan terhubung di komputernya."
         },
+        "modelUnavailableRecovery": {
+          "assistant": "Minta pemilik grup memeriksa komputer yang menjalankan asisten di pengaturan grup. Di komputer itu, pilih model yang tersedia atau rute cerdas di Tugas baru, lalu coba lagi di topik baru.",
+          "buddy": "Pilih model tersedia yang sudah terhubung di pengaturan Rekan, lalu kirim ulang pesanmu.",
+          "unknown": "Minta pemilik grup memeriksa anggota mana yang akan membalas dan memastikan modelnya tersedia, lalu kirim ulang pesan."
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} tidak bisa membalas: perangkat Rekan sudah mencapai batas sesi jarak jauh.\nMinta pemilik Rekan mengarsipkan sesi yang tidak dipakai, atau minta pemilik komputer jarak jauh menaikkan batas di “Jarak jauh & berbagi”.",
           "REMOTE_TOTAL_LIMIT": "{{name}} tidak bisa membalas: komputer jarak jauh sudah mencapai batas total sesi jarak jauh.\nMinta pemilik komputer itu melepaskan sesi yang tidak dipakai atau menaikkan batas di “Jarak jauh & berbagi”.",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}} tidak bisa membalas: model saat ini tidak mendukung gambar.\nPilih model yang mendukung gambar, atau aktifkan dan konfigurasikan model visi di “Pengaturan → Personalisasi → Jembatan visi”, lalu kirim ulang pesanmu.",
-          "MODEL_UNAVAILABLE": "{{name}} tidak bisa membalas: tidak ada model yang tersedia.\nPilih model tersedia yang sudah terhubung di pengaturan Rekan, lalu kirim ulang pesanmu.",
+          "MODEL_UNAVAILABLE": "{{name}} tidak bisa membalas: tidak ada model yang tersedia.",
           "AUTH_REQUIRED": "{{name}} tidak bisa membalas: koneksi model perlu autentikasi ulang.\nSambungkan lagi penyedia model terkait di Pengaturan, lalu kirim ulang pesanmu.",
           "RATE_LIMITED": "{{name}} tidak bisa membalas: permintaan ke model terlalu sering.\nKirim ulang nanti, atau pilih model lain yang tersedia.",
           "UPSTREAM_OVERLOADED": "{{name}} tidak bisa membalas: layanan model sedang sibuk.\nKirim ulang nanti, atau pilih model lain yang tersedia.",

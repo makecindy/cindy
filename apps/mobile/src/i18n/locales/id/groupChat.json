@@ -144,6 +144,16 @@
         "details": "Setelah Cindy dan jaringan kembali normal, kirim ulang pesanmu."
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Periksa komputer yang menjalankan asisten di pengaturan grup.",
+        "details": "Minta pemilik grup memeriksa komputer yang menjalankan asisten di pengaturan grup. Di komputer itu, pilih model yang tersedia atau rute cerdas di Tugas baru, lalu coba lagi di topik baru."
+      },
+      "unknown": {
+        "advice": "Tanyakan kepada pemilik grup siapa yang akan membalas.",
+        "details": "Minta pemilik grup memeriksa anggota mana yang akan membalas dan memastikan modelnya tersedia, lalu kirim ulang pesan."
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}} tidak bisa membalas: perangkat Rekan sudah mencapai batas sesi jarak jauh.",

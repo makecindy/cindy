@@ -148,6 +148,16 @@
         "details": "Cuando Cindy y la conexión vuelvan a funcionar, envía el mensaje de nuevo."
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Comprueba en los ajustes del grupo en qué equipo se ejecuta el asistente.",
+        "details": "Pide a quien administra el grupo que compruebe en los ajustes del grupo en qué equipo se ejecuta el asistente. En ese equipo, elige un modelo disponible o una ruta inteligente en Nueva tarea y vuelve a probar en un tema nuevo."
+      },
+      "unknown": {
+        "advice": "Pregunta a quien administra el grupo qué miembro iba a responder.",
+        "details": "Pide a quien administra el grupo que compruebe qué miembro iba a responder y si su modelo está disponible. Después, reenvía el mensaje."
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
         "summary": "{{name}} no puede responder: el dispositivo del amigo ha alcanzado su límite de sesión remota.",
