@@ -688,6 +688,30 @@ it('draws shared plugin engine accounts, scoped quota, and standalone shared plu
   expect(emptyMulti.scopedLeft).toEqual({});
   expect(emptyMulti.usageCard?.windows).toEqual([]);
   expect(emptyMulti.resetSoon).toBeUndefined();
+  const geminiRoute: ModelGroupSourceRoute = {
+    id: 'auto:antigravity', name: 'Google Gemini', strategy: 'expiring',
+    sources: [{ providerId: pluginProviderId, agentDeviceId: shareSingleId }],
+  };
+  const geminiChild: ModelGroupRoute = {
+    id: 'auto:antigravity:gemini', name: 'Gemini', strategy: 'expiring',
+    parent: { id: geminiRoute.id, name: geminiRoute.name, model: 'gemini-4-neon' },
+    candidates: [{ agentKind: 'acp', providerId: pluginProviderId, agentDeviceId: shareSingleId, model: 'gemini-4-neon' }],
+  };
+  const claudeOnlyWindow = { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 3 * HOUR * 1000, windowMinutes: 10_080 };
+  const opaqueGeminiWindow = { kind: 'week' as const, label: 'Gemini Models · weekly', models: ['MODEL_PLACEHOLDER_M37'], remainingPercent: 72, resetsAt: now + 48 * HOUR * 1000, windowMinutes: 10_080 };
+  for (const geminiWindows of [[], [opaqueGeminiWindow], [{ ...opaqueGeminiWindow, resetsAt: now - 1 }]]) {
+    const shareGraph = buildRelationGraph({
+      ...input, userRoutes: [], standalone: [], providerRoutes: [{ route: geminiRoute, children: [geminiChild] }],
+      shareQuota: new Map([[shareSingleBareId, { ...sharedSingleQuota, accounts: [{ ...sharedSingleQuota.accounts[0]!, windows: [claudeOnlyWindow, ...geminiWindows] }] }]]),
+    });
+    const source = shareGraph.groups.find((group) => group.key === 'provider')!.sources[0]!;
+    const hasLiveGemini = geminiWindows.some((window) => window.resetsAt > now);
+    expect(source.left).toBe(hasLiveGemini ? 72 : null);
+    expect(source.usageCard?.windows).toEqual(hasLiveGemini ? [expect.objectContaining({ title: opaqueGeminiWindow.label, window: { utilization: 28, resetsAt: opaqueGeminiWindow.resetsAt / 1000 } })] : []);
+    expect(source.poolMembers?.flatMap((member) => member.windows ?? []).map((window) => window.label)).toEqual(hasLiveGemini ? [opaqueGeminiWindow.label] : []);
+    expect(source.resetSoon ?? []).toEqual([]);
+    expect(source.poolSummary?.recovery.waves.map((wave) => wave.atMs) ?? []).not.toContain(claudeOnlyWindow.resetsAt);
+  }
   const sharedWindow = { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 80, resetsAt: now + 2 * HOUR * 1000, windowMinutes: 10_080 };
   const local = account('local', 20, 48 * HOUR, { usage: { plugin: { updatedAt: now, windows: [
     { label: sharedWindow.label, remainingPercent: 80, windowMinutes: 10_080, resetsAt: now + 48 * HOUR * 1000 },
@@ -1311,6 +1335,18 @@ it('scopes Google Gemini smart provider balances, recovery waves, probes, and ho
   expect(emptyStandalone.scopedLeft).toEqual({});
   expect(emptyStandalone.usageCard?.windows).toEqual([]);
   expect(emptyStandalone.resetSoon).toBeUndefined();
+  for (const only of [sub1, claudeOnlyLegacy]) {
+    const singleGraph = buildRelationGraph({
+      ...baseInput, standalone: [],
+      providerRoutes: [{ route: { ...geminiRoute, sources: [{ providerId: agyProviderId }] }, children: [{ ...agyGeminiChild, candidates: [agyGeminiChild.candidates[0]!] }] }],
+      pools: new Map([[agyProviderId, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [only] }]]),
+      remotePools: new Map(),
+    });
+    const singleSource = singleGraph.groups.find((group) => group.key === 'provider')!.sources[0]!;
+    expect(singleSource.left).toBe(only === sub1 ? 80 : null);
+    expect(singleSource.usageCard?.windows.map((window) => window.title)).toEqual(only === sub1 ? [expect.stringContaining('Gemini'), expect.stringContaining('Gemini')] : []);
+    expect(singleSource.resetSoon ?? []).not.toContainEqual(expect.objectContaining({ resetsAt: claudeResetA / 1000 }));
+  }
 
   const explicitClaudeGraph = buildRelationGraph({
     ...baseInput,

@@ -41,7 +41,7 @@ import { useLiveQuotaForeground } from '@/hooks/useLiveQuotaForeground';
 import { useProviders } from '@/hooks/useProviders';
 import { createLogger } from '@/lib/logger';
 import { averageRemainingPercent, tightestRemainingPercent } from '@/lib/quotaHeadline';
-import { parsePluginQuotaWindowLabel, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
+import { parsePluginQuotaWindowLabel, selectPluginWindowsForModel, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
 
 import type { ModelGroupDecision } from '../../../shared/modelGroupDecisions';
 import {
@@ -622,33 +622,36 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       payAsYouGo: Boolean(account.apiKey),
       hasCreditsBackup: Boolean(account.usage?.codex?.credits?.hasCredits || account.usage?.codex?.credits?.unlimited),
     });
-    const shareWindowsOf = (account: ShareQuotaView['accounts'][number], models: readonly PluginQuotaModelRef[]): QuotaPoolWindow[] =>
-      shareAccountQuotaWindows(account, now, models)
-        .map((w) => ({
-          remainingPercent: w.remainingPercent,
-          resetsAtMs: w.resetsAt,
-          windowMinutes: w.windowMinutes && w.windowMinutes > 0 ? w.windowMinutes : w.kind === 'session' ? 300 : 10_080,
-          kind: w.kind,
-          label: w.label,
-          groupKey: models.length === 1 ? '' : undefined,
-        }));
-    const shareWindowsFor = (
+    const readShareQuota = (
       account: ShareQuotaView['accounts'][number],
       models: readonly PluginQuotaModelRef[],
       geminiFallback = false,
-    ): QuotaPoolWindow[] => {
-      const direct = shareWindowsOf(account, models);
-      if (direct.length > 0 || !geminiFallback) return direct;
-      return shareWindowsOf(account, geminiModelsFromWindows(account.windows));
+    ) => {
+      let effectiveModels = models;
+      let windows = shareAccountQuotaWindows(account, now, effectiveModels);
+      if (windows.length === 0 && geminiFallback) {
+        effectiveModels = geminiModelsFromWindows(account.windows);
+        windows = shareAccountQuotaWindows(account, now, effectiveModels);
+      }
+      const poolWindows: QuotaPoolWindow[] = windows.map((window) => ({
+        remainingPercent: window.remainingPercent,
+        resetsAtMs: window.resetsAt,
+        windowMinutes: window.windowMinutes && window.windowMinutes > 0 ? window.windowMinutes : window.kind === 'session' ? 300 : 10_080,
+        kind: window.kind,
+        label: window.label,
+        groupKey: effectiveModels.length === 1 ? '' : undefined,
+      }));
+      return { account: { ...account, windows }, poolWindows };
     };
-    const poolMemberForShare = (
-      id: string,
-      family: string,
-      name: string,
-      account: ShareQuotaView['accounts'][number],
-      models: readonly PluginQuotaModelRef[],
-      geminiFallback = false,
-    ) => ({ id, name, family, windows: shareWindowsFor(account, models, geminiFallback) });
+    const scopedAccountCard = (account: SubscriptionAccountView, cardOptions: Parameters<typeof accountUsageCard>[1], options?: PluginWindowMatchOptions): UsageCardAccount | null => {
+      const model = cardOptions.model;
+      if (!model || !options?.knownMultiPool || !account.usage?.plugin) return accountUsageCard(account, cardOptions);
+      const plugin = account.usage.plugin;
+      const { windows } = selectPluginWindowsForModel(plugin.windows, model, now, { ...options, includeExpired: false });
+      const scopedWindows = windows.map((window) => ({ ...window, ...(window.models ? { models: [...window.models] } : { models: undefined }) }));
+      const card = accountUsageCard({ ...account, usage: { ...account.usage, plugin: { ...plugin, windows: scopedWindows } } }, cardOptions);
+      return card && windows.length === 0 ? { ...card, emptyText: t('modelGroups.overview.balance.unreadable') } : card;
+    };
 
     const sameLogin = new Map<string, { key: string; make: () => Omit<MapNode, 'id' | 'kind'> }>();
     const accountCell = (providerId: string, providerLabel: string, account: SubscriptionAccountView, index: number,
@@ -664,7 +667,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         left,
         ...(key && left != null ? { quotaParts: new Map([[key, left]]) } : {}),
         poolMembers: [poolMemberForAccount(memberId, providerId, account, label, scopedModel, matchOptions)],
-        usageCard: accountUsageCard(account, { providerName: providerLabel, label, t, nowMs: now, locale, model: scopedModel }),
+        usageCard: scopedAccountCard(account, { providerName: providerLabel, label, t, nowMs: now, locale, model: scopedModel }, matchOptions),
         ...resetSoonOf(account, label, scopedModel, matchOptions),
         icon: providerIcon(providerId, where?.iconDataUrl),
         ...(where ? openProvider({ providerId, agentDeviceId: where.agentDeviceId }, providerLabel) : openAccounts(providerId, providerLabel)),
@@ -706,14 +709,15 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       view.accounts.slice(0, SHARE_ACCOUNT_CELLS).forEach((account, index) => {
         const label = t('providerShare.insights.account', { number: index + 1 });
         const shareMemberId = `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`;
-        const member = poolMemberForShare(shareMemberId, candidate.providerId, label, account, scopedModel ? [scopedModel] : []);
+        const reading = readShareQuota(account, scopedModel ? [scopedModel] : []);
+        const member = { id: shareMemberId, family: candidate.providerId, name: label, windows: reading.poolWindows };
         const shareLeft = windowsRemainingPercent(member.windows);
         const node = leaf(from, shareMemberId, () => ({
           name: label,
           ...(location ? { detail: location } : {}),
           left: shareLeft,
           poolMembers: [member],
-          usageCard: shareAccountUsageCard(account, { title: `${providerLabel} · ${label}`, t }),
+          usageCard: shareAccountUsageCard(scopedModel ? reading.account : account, { title: `${providerLabel} · ${label}`, t }),
           ...openProvider(candidate, providerLabel),
         }), false);
         if (node.left != null) read = true;
@@ -999,11 +1003,12 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           const effectiveModels = scopedModel
             ? [scopedModel]
             : geminiModels;
-          const matchedWindows = shareWindowsOf(only, effectiveModels);
+          const reading = readShareQuota(only, effectiveModels);
+          const matchedWindows = reading.poolWindows;
           singleLeft = windowsRemainingPercent(matchedWindows);
           singleMember = { id, name: item.name, family: item.providerId, windows: matchedWindows };
           if (singleLeft != null || only.windows.length > 0) {
-            singleCard = shareAccountUsageCard({ ...only, windows: shareAccountQuotaWindows(only, now, effectiveModels) }, {
+            singleCard = shareAccountUsageCard(reading.account, {
               title: item.location ? `${item.name} · ${item.location}` : item.name,
               t,
             });
@@ -1152,7 +1157,8 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             : scopedModel
               ? [{ id: candidate.model || scopedModel.id, displayName: scopedModel.displayName }]
               : []);
-        const matchedWindows = shareWindowsFor(only, models, node.geminiScope);
+        const reading = readShareQuota(only, models, node.geminiScope);
+        const matchedWindows = reading.poolWindows;
         const left = windowsRemainingPercent(matchedWindows);
         if (left != null) node.left = left;
         else if (models.length > 0) node.left = null;
@@ -1160,7 +1166,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           ? [{ id: node.id, name: node.name, family: candidate.providerId, windows: matchedWindows }]
           : [];
         if (left != null || only.windows.length > 0) {
-          node.usageCard = shareAccountUsageCard(only, { title: node.detail ? `${node.name} · ${node.detail}` : node.name, t });
+          node.usageCard = shareAccountUsageCard(reading.account, { title: node.detail ? `${node.name} · ${node.detail}` : node.name, t });
         }
         continue;
       }
@@ -1184,7 +1190,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       node.poolMembers = node.left != null
         ? [poolMemberForAccount(node.id, candidate.providerId, only, only.identity || providerLabel, model, matchOptions)]
         : [];
-      node.usageCard = accountUsageCard(only, { providerName: providerLabel, label: only.identity || providerLabel, t, nowMs: now, locale, model });
+      node.usageCard = scopedAccountCard(only, { providerName: providerLabel, label: only.identity || providerLabel, t, nowMs: now, locale, model }, matchOptions);
       Object.assign(node, resetSoonOf(only, only.identity || providerLabel, model, matchOptions));
     }
     for (const node of [...sources.values(), ...members.values()]) {
@@ -1220,7 +1226,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           if (!view || view.accounts.length < 2) continue;
           const rows = view.accounts.slice(0, SHARE_ACCOUNT_CELLS)
             .map((account, index) => {
-              const windows = shareWindowsFor(account, models, node.geminiScope);
+              const windows = readShareQuota(account, models, node.geminiScope).poolWindows;
               return {
                 key: nodeId('account', `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`),
                 id: `#${index}`,
@@ -1405,7 +1411,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       if (!node) continue;
       const rows = view.accounts.slice(0, SHARE_ACCOUNT_CELLS)
         .map((account, index) => {
-          const windows = shareWindowsOf(account, geminiModelsFromWindows(account.windows));
+          const windows = readShareQuota(account, geminiModelsFromWindows(account.windows)).poolWindows;
           return {
             key: nodeId('account', `${item.agentDeviceId}\u0000${item.providerId}\u0000#${index}`),
             id: `#${index}`,
