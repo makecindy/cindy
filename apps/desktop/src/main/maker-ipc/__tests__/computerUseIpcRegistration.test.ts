@@ -216,6 +216,18 @@ describe('computer-use IPC registration', () => {
     });
   });
 
+  it('embedded Maker registers the shared chat display cache handler once', () => {
+    const registration = slice(registerSource, '  ipcMain.handle(MAKER_INVOKE.BOT_GROUP_DELETE,',
+      '  const botWindowAccess = createBotWindowAccess(');
+    const registerChatDisplayCacheIpc = vi.fn();
+    compile<() => void>(`return () => {
+${registration}{});
+};`, {
+      ipcMain: createFakeIpcMain([]), MAKER_INVOKE, registerChatDisplayCacheIpc, createBotWindowAccess: vi.fn(),
+    })();
+    expect(registerChatDisplayCacheIpc).toHaveBeenCalledTimes(1);
+  });
+
   it('embedded mode keeps the tail of registerMakerIpc in the same order', () => {
     const order: string[] = [];
     const ipcMain = createFakeIpcMain(order);
