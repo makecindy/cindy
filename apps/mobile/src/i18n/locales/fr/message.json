@@ -153,6 +153,12 @@
     "stop": "Arrêter cette tâche",
     "upgrade": "La version de l'application sur l'appareil distant est trop ancienne pour prendre en charge cette commande dans les sessions à distance. Veuillez mettre à jour {{appName}} sur cet appareil.",
     "controlFailed": "Impossible de transmettre la consigne. Vérifiez que le sous-Agent est toujours disponible, puis réessayez.",
+    "controlRejection": {
+      "targetTerminal": "La cible ne reçoit plus de consignes. Choisissez une cible disponible et réessayez.",
+      "stopped": "Un arrêt a été demandé : la consigne n’a pas été transmise.",
+      "unsupportedControl": "Cette consigne n’est pas prise en charge. Essayez une autre action.",
+      "unknown": "Impossible de transmettre la consigne. Vérifiez que le sous-Agent est toujours disponible, puis réessayez."
+    },
     "childEndedControlHint": "Ce sous-Agent est terminé. Choisissez Vue d'ensemble ou un sous-Agent en cours d'exécution pour envoyer une autre consigne.",
     "remoteStopUnsupported": "La version de {{appName}} sur l'ordinateur distant est trop ancienne pour arrêter les tâches en arrière-plan depuis ici. Mettez-la à jour et réessayez",
     "remoteStopUnreachable": "L'ordinateur distant ne répond pas pour le moment : la tâche en arrière-plan n'a donc pas été arrêtée. Réessayez plus tard"

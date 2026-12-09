@@ -13161,6 +13161,12 @@
       "sendShortcutHint": "{{shortcut}} pour envoyer · Shift+Enter pour un saut de ligne",
       "childEndedControlHint": "Ce sous-Agent est terminé. Choisissez Vue d'ensemble ou un sous-Agent en cours d'exécution pour envoyer une autre consigne.",
       "controlFailed": "Impossible de transmettre la consigne. Vérifiez que le sous-Agent est toujours disponible, puis réessayez.",
+      "controlRejection": {
+        "targetTerminal": "La cible ne reçoit plus de consignes. Choisissez une cible disponible et réessayez.",
+        "stopped": "Un arrêt a été demandé : la consigne n’a pas été transmise.",
+        "unsupportedControl": "Cette consigne n’est pas prise en charge. Essayez une autre action.",
+        "unknown": "Impossible de transmettre la consigne. Vérifiez que le sous-Agent est toujours disponible, puis réessayez."
+      },
       "controlActions": {
         "steer": "Réorienter après les outils en cours",
         "follow_up": "Mettre une suite en file",

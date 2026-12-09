@@ -12980,6 +12980,12 @@
       "sendShortcutHint": "{{shortcut}} 遣 · Shift+Enter 换行",
       "childEndedControlHint": "此 Subagent 已毕。请择「综览」或仍方行之 Subagent，再遣指令。",
       "controlFailed": "指令未达。请确 Subagent 尚可用，再试之。",
+      "controlRejection": {
+        "targetTerminal": "目标已不能受指令。请选择可用目标，再试之。",
+        "stopped": "已请求停止，指令未达。",
+        "unsupportedControl": "此指令不支持。请试其他操作。",
+        "unknown": "指令未达。请确 Subagent 尚可用，再试之。"
+      },
       "controlActions": {
         "steer": "当前工具毕后纠之",
         "follow_up": "列入跟进",

@@ -13031,6 +13031,12 @@
       "sendShortcutHint": "{{shortcut}} kirim · Shift+Enter baris baru",
       "childEndedControlHint": "Subagent ini sudah berakhir. Pilih “Ringkasan” atau Subagent yang masih berjalan untuk mengirim instruksi.",
       "controlFailed": "Instruksi tidak terkirim. Pastikan Subagent masih tersedia lalu coba lagi.",
+      "controlRejection": {
+        "targetTerminal": "Target tidak lagi menerima instruksi. Pilih target yang tersedia dan coba lagi.",
+        "stopped": "Penghentian diminta, sehingga instruksi tidak dikirim.",
+        "unsupportedControl": "Instruksi ini tidak didukung. Coba tindakan lain.",
+        "unknown": "Instruksi tidak terkirim. Pastikan Subagent masih tersedia lalu coba lagi."
+      },
       "controlActions": {
         "steer": "Arahkan setelah tool saat ini selesai",
         "follow_up": "Antrekan tindak lanjut",

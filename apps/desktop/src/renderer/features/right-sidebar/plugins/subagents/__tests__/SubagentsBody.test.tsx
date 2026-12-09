@@ -1668,7 +1668,7 @@ describe('SubagentsBody', () => {
     const requests = container.querySelectorAll('details');
     expect(requests).toHaveLength(2);
     const error = screen.getByText('delivery failed');
-    expect(screen.getByText('rightSidebar.subagents.controlFailed')).toBeTruthy();
+    expect(screen.getByText('rightSidebar.subagents.controlRejection.targetTerminal')).toBeTruthy();
     expect(screen.queryByText('Control request rejected: target-terminal')).toBeNull();
     const refused = screen.getByText('rightSidebar.subagents.systemEvents.command-refused');
     expect(requests[0]!.compareDocumentPosition(bubbles[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

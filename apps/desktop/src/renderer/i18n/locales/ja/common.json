@@ -12980,6 +12980,12 @@
       "sendShortcutHint": "{{shortcut}} で送信 · Shift+Enter で改行",
       "childEndedControlHint": "このサブエージェントは終了しました。概要または実行中のサブエージェントを選んで指示を送ってください。",
       "controlFailed": "指示を送信できませんでした。サブエージェントが利用可能か確認して再試行してください。",
+      "controlRejection": {
+        "targetTerminal": "対象は指示を受け付けなくなりました。利用可能な対象を選んで再試行してください。",
+        "stopped": "停止が要求されたため、指示は送信されませんでした。",
+        "unsupportedControl": "この指示には対応していません。別の操作を試してください。",
+        "unknown": "指示を送信できませんでした。サブエージェントが利用可能か確認して再試行してください。"
+      },
       "controlActions": {
         "steer": "現在のツール完了後に修正",
         "follow_up": "フォローアップを追加",

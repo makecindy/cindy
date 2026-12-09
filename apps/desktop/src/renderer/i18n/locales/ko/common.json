@@ -12980,6 +12980,12 @@
       "sendShortcutHint": "{{shortcut}} 전송 · Shift+Enter 줄바꿈",
       "childEndedControlHint": "이 하위 에이전트는 종료되었습니다. 개요 또는 실행 중인 하위 에이전트를 선택해 지시를 보내세요.",
       "controlFailed": "지시를 전달하지 못했습니다. 하위 에이전트를 계속 사용할 수 있는지 확인한 후 다시 시도하세요.",
+      "controlRejection": {
+        "targetTerminal": "대상이 더 이상 지시를 받지 않습니다. 사용 가능한 대상을 선택하고 다시 시도하세요.",
+        "stopped": "중지가 요청되어 지시가 전달되지 않았습니다.",
+        "unsupportedControl": "이 지시는 지원되지 않습니다. 다른 작업을 시도하세요.",
+        "unknown": "지시를 전달하지 못했습니다. 하위 에이전트를 계속 사용할 수 있는지 확인한 후 다시 시도하세요."
+      },
       "controlActions": {
         "steer": "현재 도구 완료 후 수정",
         "follow_up": "후속 지시 추가",

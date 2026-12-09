@@ -114,7 +114,7 @@ it('keeps control requests collapsed and shows their contents on demand', async 
   ]} />));
   expect(host.textContent?.match(/inspect again/g)).toHaveLength(1);
   expect(host.textContent).toContain('delivery failed');
-  expect(host.textContent).toContain('message.piSubagentControl.controlFailed');
+  expect(host.textContent).toContain('message.piSubagentControl.controlRejection.stopped');
   expect(host.textContent).not.toContain('Control request rejected: stopped');
   const body = host.textContent!;
   expect(body.indexOf('requestRecorded')).toBeLessThan(body.indexOf('inspect again'));
@@ -125,6 +125,19 @@ it('keeps control requests collapsed and shows their contents on demand', async 
   expect(host.textContent).toContain('message.piSubagentControl.requestRecorded');
   await act(async () => host.querySelector('button')!.click());
   expect(host.textContent?.match(/inspect again/g)).toHaveLength(2);
+});
+
+it.each([
+  ['target-terminal', 'targetTerminal'],
+  ['stopped', 'stopped'],
+  ['unsupported-control', 'unsupportedControl'],
+  ['future-reason', 'unknown'],
+])('localizes rejected control reason %s', async (reason, key) => {
+  await act(async () => root.render(<SubagentConversation entries={[
+    { id: 'rejected', sequence: 1, role: 'system', content: `Control request rejected: ${reason}`, occurredAt: 1, systemEvent: { kind: 'control-error' } },
+  ]} />));
+  expect(host.textContent).toContain(`message.piSubagentControl.controlRejection.${key}`);
+  expect(host.textContent).not.toContain('Control request rejected:');
 });
 
 it('shows Codex tool progress as read-only activity', async () => {

@@ -7,7 +7,10 @@ import type { SubagentTranscriptEntry } from '@cindy/maker-shared/subagent-works
 const STRINGS: Record<string, string> = {
   'rightSidebar.subagents.systemEvents.stop-requested': '父任务请求了停止。',
   'rightSidebar.subagents.systemEvents.turn-ended': 'Subagent 本轮已结束。',
-  'rightSidebar.subagents.controlFailed': '指令未送达。',
+  'rightSidebar.subagents.controlRejection.stopped': '已请求停止。',
+  'rightSidebar.subagents.controlRejection.targetTerminal': '目标不可用。',
+  'rightSidebar.subagents.controlRejection.unsupportedControl': '不支持指令。',
+  'rightSidebar.subagents.controlRejection.unknown': '指令未送达。',
 };
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -37,10 +40,15 @@ describe('SystemLogRow localization', () => {
     expect(screen.queryByText('A stop was requested from the parent task.')).toBeNull();
   });
 
-  it('localizes a rejected control in the runtime log', () => {
-    render(<SystemLogRow entry={entry({ id: 'rejected', content: 'Control request rejected: stopped', systemEvent: { kind: 'control-error' } })} />);
-    expect(screen.getByText('指令未送达。')).toBeTruthy();
-    expect(screen.queryByText(/target-terminal|Control request rejected/)).toBeNull();
+  it.each([
+    ['stopped', '已请求停止。'],
+    ['target-terminal', '目标不可用。'],
+    ['unsupported-control', '不支持指令。'],
+    ['future-reason', '指令未送达。'],
+  ])('localizes rejection reason %s in the runtime log', (reason, expected) => {
+    render(<SystemLogRow entry={entry({ id: 'rejected', content: `Control request rejected: ${reason}`, systemEvent: { kind: 'control-error' } })} />);
+    expect(screen.getByText(expected)).toBeTruthy();
+    expect(screen.queryByText(/Control request rejected/)).toBeNull();
   });
 
   it('shows runtime output verbatim', () => {

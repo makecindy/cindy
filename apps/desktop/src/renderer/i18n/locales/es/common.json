@@ -13161,6 +13161,12 @@
       "sendShortcutHint": "{{shortcut}} para enviar · Shift+Enter para una nueva línea",
       "childEndedControlHint": "Este Subagent secundario ha terminado. Elige Descripción general o un Subagent secundario en ejecución para enviar otra instrucción.",
       "controlFailed": "No se pudo entregar la instrucción. Verifica que el Subagent siga disponible e inténtalo de nuevo.",
+      "controlRejection": {
+        "targetTerminal": "El destino ya no acepta instrucciones. Elige un destino disponible y vuelve a intentarlo.",
+        "stopped": "Se solicitó la detención, por lo que no se entregó la instrucción.",
+        "unsupportedControl": "Esta instrucción no es compatible. Prueba otra acción.",
+        "unknown": "No se pudo entregar la instrucción. Verifica que el Subagent siga disponible e inténtalo de nuevo."
+      },
       "controlActions": {
         "steer": "Orientar después de las herramientas actuales",
         "follow_up": "Poner seguimiento en cola",

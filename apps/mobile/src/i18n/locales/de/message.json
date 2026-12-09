@@ -153,6 +153,12 @@
     "stop": "Diese Aufgabe stoppen",
     "upgrade": "Die App-Version auf dem Remote-Gerät ist zu alt, um diesen Befehl in Remote-Sitzungen zu unterstützen. Aktualisiere {{appName}} auf diesem Gerät.",
     "controlFailed": "Die Anweisung konnte nicht zugestellt werden. Prüfe, ob der Subagent noch verfügbar ist, und versuche es erneut.",
+    "controlRejection": {
+      "targetTerminal": "Das Ziel nimmt keine Anweisungen mehr an. Wähle ein verfügbares Ziel und versuche es erneut.",
+      "stopped": "Ein Stopp wurde angefordert, daher wurde die Anweisung nicht zugestellt.",
+      "unsupportedControl": "Diese Anweisung wird nicht unterstützt. Versuche eine andere Aktion.",
+      "unknown": "Die Anweisung konnte nicht zugestellt werden. Prüfe, ob der Subagent noch verfügbar ist, und versuche es erneut."
+    },
     "childEndedControlHint": "Dieser Subagent ist beendet. Wähle „Übersicht“ oder einen laufenden Subagent, um eine weitere Anweisung zu senden.",
     "remoteStopUnsupported": "Die Version von {{appName}} auf dem Remote-Rechner ist zu alt, um Hintergrundaufgaben von hier aus zu stoppen. Aktualisiere sie und versuche es erneut",
     "remoteStopUnreachable": "Der Remote-Rechner antwortet gerade nicht. Die Hintergrundaufgabe wurde daher nicht gestoppt. Versuche es später erneut"

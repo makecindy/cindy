@@ -13047,6 +13047,12 @@
       "sendShortcutHint": "{{shortcut}} zum Senden · Shift+Enter für eine neue Zeile",
       "childEndedControlHint": "Dieser Subagent ist beendet. Wähle „Übersicht“ oder einen laufenden Subagent, um eine weitere Anweisung zu senden.",
       "controlFailed": "Die Anweisung konnte nicht zugestellt werden. Prüfe, ob der Subagent noch verfügbar ist, und versuche es erneut.",
+      "controlRejection": {
+        "targetTerminal": "Das Ziel nimmt keine Anweisungen mehr an. Wähle ein verfügbares Ziel und versuche es erneut.",
+        "stopped": "Ein Stopp wurde angefordert, daher wurde die Anweisung nicht zugestellt.",
+        "unsupportedControl": "Diese Anweisung wird nicht unterstützt. Versuche eine andere Aktion.",
+        "unknown": "Die Anweisung konnte nicht zugestellt werden. Prüfe, ob der Subagent noch verfügbar ist, und versuche es erneut."
+      },
       "controlActions": {
         "steer": "Nach aktuellen Tools steuern",
         "follow_up": "Folgeanweisung einreihen",

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SubagentTranscriptEntry } from '@cindy/maker-shared/subagent-workspace';
+import { subagentControlRejectionReason } from '@cindy/maker-shared/subagent-conversation';
 
 import {
   buildSubagentConversation,
@@ -19,6 +20,14 @@ function entry(overrides: Partial<SubagentTranscriptEntry> & { id: string }): Su
 }
 
 describe('buildSubagentConversation', () => {
+  it('extracts recorded rejection reasons without treating external errors as rejection codes', () => {
+    for (const reason of ['target-terminal', 'stopped', 'unsupported-control']) {
+      expect(subagentControlRejectionReason(entry({ id: reason, content: `Control request rejected: ${reason}`, systemEvent: { kind: 'control-error' } }))).toBe(reason);
+    }
+    expect(subagentControlRejectionReason(entry({ id: 'external', content: 'Control request rejected: connection failed', systemEvent: { kind: 'control-error' } }))).toBeUndefined();
+    expect(subagentControlRejectionReason(entry({ id: 'message', content: 'Control request rejected: stopped' }))).toBeUndefined();
+  });
+
   it('keeps transcript order and routes system rows out of the reading flow', () => {
     const conversation = buildSubagentConversation([
       entry({ id: 'a', role: 'parent', content: 'assignment' }),

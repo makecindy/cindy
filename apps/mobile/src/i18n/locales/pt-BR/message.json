@@ -153,6 +153,12 @@
     "stop": "Parar esta tarefa",
     "upgrade": "A versão do aplicativo no dispositivo remoto é antiga demais para oferecer suporte a este comando em sessões remotas. Atualize o {{appName}} nesse dispositivo.",
     "controlFailed": "Não foi possível entregar a instrução. Verifique se o Subagent ainda está disponível e tente novamente.",
+    "controlRejection": {
+      "targetTerminal": "O destino não aceita mais instruções. Escolha um destino disponível e tente novamente.",
+      "stopped": "Uma parada foi solicitada, então a instrução não foi entregue.",
+      "unsupportedControl": "Esta instrução não é compatível. Tente outra ação.",
+      "unknown": "Não foi possível entregar a instrução. Verifique se o Subagent ainda está disponível e tente novamente."
+    },
     "childEndedControlHint": "Este Subagent filho foi encerrado. Escolha Visão geral ou um Subagent filho em execução para enviar outra instrução.",
     "remoteStopUnsupported": "A versão do {{appName}} no computador remoto é antiga demais para parar tarefas em segundo plano por aqui. Atualize e tente novamente",
     "remoteStopUnreachable": "O computador remoto não está respondendo agora, então a tarefa em segundo plano não foi interrompida. Tente novamente mais tarde"

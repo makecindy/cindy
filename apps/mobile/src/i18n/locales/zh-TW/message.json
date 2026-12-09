@@ -153,6 +153,12 @@
     "stop": "停止該任務",
     "upgrade": "對方裝置的應用版本過舊，暫不支援在遠端任務使用此命令，請先升級遠端裝置的 {{appName}}",
     "controlFailed": "指令未能送達。請確認 Subagent 仍可用後再試一次。",
+    "controlRejection": {
+      "targetTerminal": "目標已無法接收指令。請選擇可用目標後再試一次。",
+      "stopped": "已要求停止，指令未送達。",
+      "unsupportedControl": "不支援這則指令。請嘗試其他操作。",
+      "unknown": "指令未能送達。請確認 Subagent 仍可用後再試一次。"
+    },
     "childEndedControlHint": "該 Subagent 已結束。請選擇「總覽」或仍在執行的 Subagent 再傳送指令。",
     "remoteStopUnsupported": "遠端電腦上的 {{appName}} 版本過舊，暫不支援在這裡停止背景任務，請更新後重試",
     "remoteStopUnreachable": "遠端電腦暫時無法回應，背景任務沒有停止，請稍後重試"

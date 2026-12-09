@@ -12980,6 +12980,12 @@
       "sendShortcutHint": "{{shortcut}} 发送 · Shift+Enter 换行",
       "childEndedControlHint": "该 Subagent 已结束。请选择“总览”或仍在运行的 Subagent 再发送指令。",
       "controlFailed": "指令未能送达。请确认 Subagent 仍可用后重试。",
+      "controlRejection": {
+        "targetTerminal": "目标已无法接收指令。请选择可用目标后重试。",
+        "stopped": "已请求停止，指令未送达。",
+        "unsupportedControl": "不支持这条指令。请尝试其他操作。",
+        "unknown": "指令未能送达。请确认 Subagent 仍可用后重试。"
+      },
       "controlActions": {
         "steer": "当前工具结束后纠正",
         "follow_up": "排队跟进",

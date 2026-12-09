@@ -37,6 +37,17 @@ export function subagentControlRejectionReason(entry: SubagentTranscriptEntry): 
   return /^Control request rejected: ([a-z][a-z-]*)$/.exec(entry.content)?.[1];
 }
 
+export function subagentControlRejectionKey(entry: SubagentTranscriptEntry): 'targetTerminal' | 'stopped' | 'unsupportedControl' | 'unknown' | undefined {
+  const reason = subagentControlRejectionReason(entry);
+  if (!reason) return undefined;
+  switch (reason) {
+    case 'target-terminal': return 'targetTerminal';
+    case 'stopped': return 'stopped';
+    case 'unsupported-control': return 'unsupportedControl';
+    default: return 'unknown';
+  }
+}
+
 export function presentSubagentTool(item: Pick<SubagentToolItem, 'toolName' | 'summary' | 'inputJson'>) {
   const name = item.toolName?.toLowerCase();
   const command = name === 'exec' || name === 'bash';

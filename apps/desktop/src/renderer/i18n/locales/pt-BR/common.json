@@ -13161,6 +13161,12 @@
       "sendShortcutHint": "{{shortcut}} para enviar · Shift+Enter para nova linha",
       "childEndedControlHint": "Este Subagent filho foi encerrado. Escolha Visão geral ou um Subagent filho em execução para enviar outra instrução.",
       "controlFailed": "Não foi possível entregar a instrução. Verifique se o Subagent ainda está disponível e tente novamente.",
+      "controlRejection": {
+        "targetTerminal": "O destino não aceita mais instruções. Escolha um destino disponível e tente novamente.",
+        "stopped": "Uma parada foi solicitada, então a instrução não foi entregue.",
+        "unsupportedControl": "Esta instrução não é compatível. Tente outra ação.",
+        "unknown": "Não foi possível entregar a instrução. Verifique se o Subagent ainda está disponível e tente novamente."
+      },
       "controlActions": {
         "steer": "Orientar após as ferramentas atuais",
         "follow_up": "Enfileirar continuação",

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { AssistantMessage } from '@/components/chat/AssistantMessage';
 import { UserMessage } from '@/components/chat/UserMessage';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
-import { subagentControlRejectionReason } from '@cindy/maker-shared/subagent-conversation';
+import { subagentControlRejectionKey } from '@cindy/maker-shared/subagent-conversation';
 import type { SubagentConversationItem } from './subagentConversation';
 import { SubagentToolCard } from './SubagentToolCard';
 import { Badge } from '@/components/ui/badge';
@@ -49,6 +49,7 @@ export function ConversationStream({
         }
         if (item.kind === 'system-event') {
           const entry = item.entry;
+          const rejectionKey = subagentControlRejectionKey(entry);
           return entry.systemEvent?.kind === 'control-message-requested' ? (
             <details key={item.id} className="text-12 text-[var(--text-secondary)]">
               <summary className="cursor-pointer">{t('rightSidebar.subagents.systemEvents.control-requested')} {entry.controlAction ? t(`rightSidebar.subagents.controlBadges.${entry.controlAction}`) : null}</summary>
@@ -56,7 +57,7 @@ export function ConversationStream({
             </details>
           ) : (
             <p key={item.id} className="select-text whitespace-pre-wrap break-words text-12 text-[var(--error-fg)]">
-              {subagentControlRejectionReason(entry) ? t('rightSidebar.subagents.controlFailed') : entry.systemEvent?.kind === 'command-refused' ? t('rightSidebar.subagents.systemEvents.command-refused') : entry.content}
+              {rejectionKey ? t(`rightSidebar.subagents.controlRejection.${rejectionKey}`) : entry.systemEvent?.kind === 'command-refused' ? t('rightSidebar.subagents.systemEvents.command-refused') : entry.content}
             </p>
           );
         }

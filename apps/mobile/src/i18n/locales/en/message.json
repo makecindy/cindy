@@ -153,6 +153,12 @@
     "stop": "Stop this task",
     "upgrade": "The remote device's app version is too old to support this command in remote sessions. Update {{appName}} on that device.",
     "controlFailed": "The instruction could not be delivered. Check that the Subagent is still available and try again.",
+    "controlRejection": {
+      "targetTerminal": "The target is no longer accepting instructions. Choose an available target and try again.",
+      "stopped": "A stop was requested, so the instruction was not delivered.",
+      "unsupportedControl": "This instruction is not supported. Try a different action.",
+      "unknown": "The instruction could not be delivered. Check that the Subagent is still available and try again."
+    },
     "childEndedControlHint": "This child has ended. Choose Overview or a running child to send another instruction.",
     "remoteStopUnsupported": "The {{appName}} version on the remote computer is too old to stop background tasks from here. Update it and try again",
     "remoteStopUnreachable": "The remote computer isn't responding right now, so the background task wasn't stopped. Try again later"

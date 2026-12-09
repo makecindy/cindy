@@ -153,6 +153,12 @@
     "stop": "止此差事",
     "upgrade": "彼方设备之应用版本过旧，暂不支持于远程差事用此命令，请先升级远程设备之 {{appName}}",
     "controlFailed": "指令未达。请确 Subagent 尚可用，再试之。",
+    "controlRejection": {
+      "targetTerminal": "目标已不能受指令。请选择可用目标，再试之。",
+      "stopped": "已请求停止，指令未达。",
+      "unsupportedControl": "此指令不支持。请试其他操作。",
+      "unknown": "指令未达。请确 Subagent 尚可用，再试之。"
+    },
     "childEndedControlHint": "此 Subagent 已毕。请择「综览」或仍方行之 Subagent，再遣指令。",
     "remoteStopUnsupported": "远方之机所装 {{appName}} 版本过旧，暂不能于此止后台差事，请升级后再试",
     "remoteStopUnreachable": "远方之机暂无回应，后台差事未止，请稍后再试"

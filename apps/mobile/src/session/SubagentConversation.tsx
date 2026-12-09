@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { buildSubagentConversation, presentSubagentTool, subagentControlRejectionReason } from '@cindy/maker-shared/subagent-conversation';
+import { buildSubagentConversation, presentSubagentTool, subagentControlRejectionKey } from '@cindy/maker-shared/subagent-conversation';
 import type { SubagentTranscriptEntry } from '@cindy/maker-shared/subagent-workspace';
 import { Text } from '@/components/AppText';
 import { spacing, useThemedStyles, type ThemeColors } from '@/theme';
@@ -39,12 +39,13 @@ export function SubagentConversation({ entries, assignment, result, renderMessag
     {items.map(item => {
       if (item.kind === 'system-event') {
         const entry = item.entry;
+        const rejectionKey = subagentControlRejectionKey(entry);
         return entry.systemEvent?.kind === 'control-message-requested'
           ? <ControlRequest key={entry.id} entry={entry} color={styles.note.color} label={`${t('message.piSubagentControl.requestRecorded')} · ${entry.controlAction
             ? t(`message.piSubagentControl.${entry.controlAction === 'follow_up' ? 'followUp' : entry.controlAction}`)
             : t('message.piSubagentControl.message')}`} />
-          : <Text key={entry.id} selectable style={styles.note}>{subagentControlRejectionReason(entry)
-            ? t('message.piSubagentControl.controlFailed') : entry.systemEvent?.kind === 'command-refused'
+          : <Text key={entry.id} selectable style={styles.note}>{rejectionKey
+            ? t(`message.piSubagentControl.controlRejection.${rejectionKey}`) : entry.systemEvent?.kind === 'command-refused'
               ? t('message.piSubagentControl.commandRefused') : entry.content}</Text>;
       }
       if (item.kind !== 'tool') return message(item.content, `message:${item.id}`, item.kind === 'parent');

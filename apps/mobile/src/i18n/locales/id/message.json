@@ -153,6 +153,12 @@
     "stop": "Hentikan tugas ini",
     "upgrade": "Versi aplikasi di perangkat jarak jauh terlalu lama untuk mendukung perintah ini di sesi jarak jauh. Perbarui {{appName}} di perangkat itu.",
     "controlFailed": "Instruksi tidak dapat dikirim. Pastikan Subagent masih tersedia lalu coba lagi.",
+    "controlRejection": {
+      "targetTerminal": "Target tidak lagi menerima instruksi. Pilih target yang tersedia dan coba lagi.",
+      "stopped": "Penghentian diminta, sehingga instruksi tidak dikirim.",
+      "unsupportedControl": "Instruksi ini tidak didukung. Coba tindakan lain.",
+      "unknown": "Instruksi tidak dapat dikirim. Pastikan Subagent masih tersedia lalu coba lagi."
+    },
     "childEndedControlHint": "Subagent ini sudah berakhir. Pilih Ringkasan atau Subagent yang sedang berjalan untuk mengirim instruksi lain.",
     "remoteStopUnsupported": "Versi {{appName}} di komputer jarak jauh terlalu lama untuk menghentikan tugas latar belakang dari sini. Perbarui lalu coba lagi",
     "remoteStopUnreachable": "Komputer jarak jauh tidak merespons saat ini, jadi tugas latar belakang tidak dihentikan. Coba lagi nanti"

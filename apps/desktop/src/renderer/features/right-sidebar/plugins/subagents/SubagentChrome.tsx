@@ -3,7 +3,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowLeft, type LucideIcon } from 'lucide-react';
-import { subagentControlRejectionReason } from '@cindy/maker-shared/subagent-conversation';
+import { subagentControlRejectionKey } from '@cindy/maker-shared/subagent-conversation';
 import type {
   SubagentActivityEntry,
   SubagentRun,
@@ -164,7 +164,8 @@ export function ActivityRow({ entry }: { entry: SubagentActivityEntry }) {
 
 export function useSystemLogText(entry: SubagentTranscriptEntry): string {
   const { t } = useTranslation();
-  if (subagentControlRejectionReason(entry)) return t('rightSidebar.subagents.controlFailed');
+  const rejectionKey = subagentControlRejectionKey(entry);
+  if (rejectionKey) return t(`rightSidebar.subagents.controlRejection.${rejectionKey}`);
   const kind = entry.systemEvent?.kind;
   if (!kind) return entry.content;
   const key = `rightSidebar.subagents.systemEvents.${kind}`;
