@@ -168,6 +168,7 @@ export async function authorizeSharedTaskExecutor(
   deviceId: string, releaseOnFailure: boolean | (() => void) = false, signal?: AbortSignal,
   retainedHistory?: SharedTaskAuthorization,
   deadlineAt?: number,
+  preSend = typeof releaseOnFailure === 'function' ? releaseOnFailure : undefined,
 ): Promise<SharedTaskAuthorization> {
   signal?.throwIfAborted();
   const shareId = parseProviderShareAgentDeviceId(ownerRoute);
@@ -214,11 +215,11 @@ export async function authorizeSharedTaskExecutor(
   }
   const requestedAt = performance.now();
   const requestedWall = Date.now();
-  const requestAllocate = () => (saved ? allocateShareAvailability(shareId, sessionId, agentKind, model)
+  const requestAllocate = () => (saved ? allocateShareAvailability(shareId, sessionId, agentKind, model, preSend)
     : remoteAgentInvoker(ownerRoute, remoteBackgroundInvoke)([{
       op: 'allocate', sessionId, agentKind, model, preferredExecutorDeviceId: deviceId,
       ...(hasLinkedProviderShareGuest(shareId) ? { linkedShareExecutor: true as const } : {}),
-    }]));
+    }], preSend ? { preSend } : undefined));
   const value = await requestAllocate().catch(error => {
     signal?.throwIfAborted();
     const replayScope = transportProvedNotInFlight(error) ? 'full-bootstrap' : 'none';
@@ -295,7 +296,6 @@ export async function authorizeSharedTaskExecutor(
     rememberSharedTaskAuthorization(ownerRoute, sessionId, agentKind, model, grant);
     return grant;
   } catch (error) {
-    const preSend = typeof releaseOnFailure === 'function' ? releaseOnFailure : undefined;
     preSend?.();
     if (signal?.aborted) {
       void releaseSharedTaskAuthorization(ownerRoute, sessionId, generation, preSend).catch(() => undefined);
@@ -311,6 +311,7 @@ export async function authorizeSharedTaskHistory(
   agentDeviceId: string, sessionId: string, agentKind: RemoteAgentKind, model: string, signal?: AbortSignal,
   knownPlacement?: AgentNetStandbyPlacement | null,
   deadlineAt?: number,
+  preSend?: () => void,
 ): Promise<SharedTaskAuthorization> {
   signal?.throwIfAborted();
   const shareId = parseProviderShareAgentDeviceId(agentDeviceId);
@@ -342,7 +343,7 @@ export async function authorizeSharedTaskHistory(
         if (error instanceof Error && sharedTaskRecoveryReason(error.message)) throw error;
         throw sharedTaskRecoveryError('capability', sharedTaskFailureReason(error), error);
       }
-      return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, peer.deviceId, false, signal, retained, deadlineAt);
+      return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, peer.deviceId, false, signal, retained, deadlineAt, preSend);
     }
   }
   const placement = knownPlacement === undefined ? await readAgentNetStandbyPlacement(shareId, sessionId) : knownPlacement;
@@ -351,7 +352,7 @@ export async function authorizeSharedTaskHistory(
     const share = findReceivedShare(shareId), target = parseProviderSharePeer(placement.target);
     if (share?.status !== 'active' || share.memberId !== placement.memberId || share.hostDeviceId !== placement.ownerDeviceId
       || target?.role !== 'host' || target.shareId !== shareId) throw sharedTaskRecoveryError('authorization', 'denied');
-    return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, target.deviceId, false, signal, undefined, deadlineAt);
+    return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, target.deviceId, false, signal, undefined, deadlineAt, preSend);
   }
   let location: unknown;
   try {
@@ -409,7 +410,7 @@ export async function authorizeSharedTaskHistory(
   const deviceId = location && typeof location === 'object' ? (location as { deviceId?: unknown }).deviceId : undefined;
   if (typeof deviceId !== 'string') throw new Error('[REMOTE_AGENT_INVALID] invalid shared task location');
   assertHistoryCurrent();
-  return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, deviceId, false, signal, undefined, deadlineAt);
+  return authorizeSharedTaskExecutor(agentDeviceId, sessionId, agentKind, model, deviceId, false, signal, undefined, deadlineAt, preSend);
 }
 
 const liveTargets = new Map<string, { target: string; authorized(): boolean }>();

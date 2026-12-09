@@ -193,11 +193,11 @@ test('hold after commit preserves the receipt while unavailable reconciliation r
 });
 
 test('legacy preparing, failed and malformed published files cannot be taken over', async t => {
-  const root = temp(t);
-  const file = receiptFile(root);
-  fs.mkdirSync(path.dirname(file));
   const { fingerprint } = forkRequestIdentity('fixture-owner', 'fixture-caller', forkRequest);
   for (const body of ['preparing', 'failed', 'native-write', 'partial']) {
+    const root = temp(t);
+    const file = receiptFile(root);
+    fs.mkdirSync(path.dirname(file));
     fs.writeFileSync(file, body === 'partial' ? '{' : JSON.stringify({ version: 1, childId: 'legacy', fingerprint, phase: body }));
     const f = await openForkFixture(root);
     try {
@@ -206,6 +206,33 @@ test('legacy preparing, failed and malformed published files cannot be taken ove
       assert.equal(fs.existsSync(f.calls), false);
     } finally { await f.close(); }
   }
+});
+
+test('a conflicting history claim never dispatches and the same child can retry after restart', async t => {
+  const root = temp(t);
+  const file = receiptFile(root);
+  const first = await openForkFixture(root);
+  let childId: string;
+  try {
+    first.isolation.claim('other-fork', { resources: [first.target], executor: 'other', baseline: 'before' });
+    await assert.rejects(first.requests.run(forkRequest, first.ports), /pending reconciliation/);
+    const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+    childId = record.childId;
+    assert.equal(record.reservation.state, 'reserved');
+    assert.equal(first.isolation.hasExecution(record.reservation.execution), false);
+    assert.equal((await first.requests.run(status, first.ports)).state, 'failed');
+    assert.equal(fs.existsSync(first.calls), false);
+  } finally { await first.close(); }
+
+  const recovered = await openForkFixture(root);
+  try {
+    assert.equal((await recovered.requests.run(status, recovered.ports)).state, 'failed');
+    assert.equal(await recovered.isolation.reconcile('other-fork', { terminated: async () => true, consistent: async () => true }), true);
+    const result = await recovered.requests.run(forkRequest, recovered.ports);
+    assert.equal(result.state, 'complete');
+    assert.equal(result.session?.id, childId);
+    assert.equal(fs.readFileSync(recovered.calls, 'utf8'), 'native\n');
+  } finally { await recovered.close(); }
 });
 
 test('target admission and shared history authorization see a durable effect marker before their first write', async t => {

@@ -45,7 +45,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RemoteConnectionPool } from '../controller/connectionPool';
 import { RemoteAgentPoller } from '../controller/poller';
-import { RemoteAgentRunClient } from '../controller/runClient';
+import { RemoteAgentRunClient, remoteAgentInvoker } from '../controller/runClient';
+import { forkRemoteAgentSession } from '../controller/fork';
+import { allocateShareAvailability } from '../../device-link/providerShareAvailability';
 import { RemoteExecutor, executorCcToolDefinitions } from '../executor/executor';
 import { ExecServerRelay } from '../controller/execServerRelay';
 import { createDeviceAgentStarter, liveDirectGuestSession } from '../controller/service';
@@ -5956,6 +5958,42 @@ describe('shared startup lease budget', () => {
     expect(f.calls.filter(call => call.op === 'direct-release')).toEqual([]);
   });
 
+  it.each(['source', 'child', 'native'] as const)('rechecks %s fork write admission after a cold link opens', async operation => {
+    for (const retired of [true, false]) {
+      const f = fixture();
+      const preparing = deferred(), ready = deferred();
+      const writer = new AbortController();
+      const sent = vi.fn();
+      const checkWrite = () => writer.signal.throwIfAborted();
+      const invoke = historyInvoke.getMockImplementation()!;
+      historyInvoke.mockImplementation(async (device, channel, [request], options) => {
+        if (request.op === 'caps' && operation === 'native') {
+          return { ok: true, result: { version: 1, maxRuns: 1, uploadChunkBytes: 65536, maxPayloadBytes: 1000000, agents: [], nativeFork: true } };
+        }
+        if (request.op !== (operation === 'native' ? 'fork' : 'allocate')) return invoke(device, channel, [request], options);
+        preparing.resolve();
+        await ready.promise;
+        options?.preSend?.();
+        sent();
+        return operation === 'native' ? { ok: true, result: { newSdkSessionId: 'native-child', uuidMap: [] } }
+          : invoke(device, channel, [request], options);
+      });
+      const pending = operation === 'source'
+        ? authorizeSharedTaskHistory(f.owner, 'history', 'codex', 'm', undefined, null, undefined, checkWrite)
+        : operation === 'child'
+          ? authorizeSharedTaskExecutor(f.owner, 'child', 'codex', 'm', 'executor-m', checkWrite)
+          : forkRemoteAgentSession(remoteAgentInvoker(f.target, historyInvoke), {
+            sourceSessionId: 'history', newSessionId: 'child', agentKind: 'codex', sourceSdkSessionId: 'native-source', model: 'm',
+          }, undefined, checkWrite);
+      await Promise.race([preparing.promise, pending]);
+      if (retired) writer.abort(new Error('fork writer retired'));
+      ready.resolve();
+      if (retired) await expect(pending).rejects.toThrow();
+      else await pending;
+      expect(sent).toHaveBeenCalledTimes(Number(!retired));
+    }
+  });
+
   it.each([false, true])('rechecks fork release admission after a cold link opens (retired=%s)', async retired => {
     const f = fixture();
     const opening = deferred(), ready = deferred();
@@ -5986,7 +6024,7 @@ describe('shared startup lease budget', () => {
   it.each([
     { retry: false, retired: true }, { retry: false, retired: false },
     { retry: true, retired: true }, { retry: true, retired: false },
-  ])('rechecks fork release admission on availability dispatch (retry=$retry, retired=$retired)', async ({ retry, retired }) => {
+  ].flatMap(entry => ['release', 'allocate'].map(operation => ({ ...entry, operation }))))('rechecks fork $operation admission on availability dispatch (retry=$retry, retired=$retired)', async ({ retry, retired, operation }) => {
     const f = fixture();
     rememberSharedTaskAuthorization(f.owner, 'child', 'codex', 'm', {
       target: f.target, direct: true, availability: true, generation: f.generation,
@@ -6003,7 +6041,10 @@ describe('shared startup lease budget', () => {
         attempts++;
         if (retry && attempts === 1) return Response.json({ error: { code: 'TOKEN_EXPIRED' } }, { status: 401 });
         writes(new URL(String(url)).pathname, JSON.parse(String(init?.body)));
-        return Response.json({});
+        return Response.json(operation === 'release' ? {} : {
+          shareId: 'startup-budget', sessionId: 'child', kind: 'codex', model: 'm', executorDeviceId: 'executor-m',
+          generation: f.generation, expiresAt: Date.now() + 30_000,
+        });
       },
     });
     vi.spyOn(desktopApi, 'serverApiFetch').mockImplementation((path, options) => http(path, {
@@ -6014,15 +6055,19 @@ describe('shared startup lease budget', () => {
       },
     }));
 
-    const pending = releaseSharedTaskAuthorization(f.owner, 'child', f.generation, () => writer.signal.throwIfAborted());
+    const checkWrite = () => writer.signal.throwIfAborted();
+    const pending = operation === 'release'
+      ? releaseSharedTaskAuthorization(f.owner, 'child', f.generation, checkWrite)
+      : allocateShareAvailability('startup-budget', 'child', 'codex', 'm', checkWrite);
     await preparing.promise;
     if (retired) writer.abort(new Error('fork writer retired'));
     ready.resolve();
     await (retired ? pending.catch(() => undefined) : pending);
     expect(attempts).toBe(Number(retry) + Number(!retired));
-    expect(writes.mock.calls).toEqual(retired ? [] : [['/api/device-link/provider-shares/availability/startup-budget/status', {
-      sessionId: 'child', generation: f.generation, running: false,
-    }]]);
+    expect(writes.mock.calls).toEqual(retired ? [] : [[
+      '/api/device-link/provider-shares/availability/startup-budget/' + (operation === 'release' ? 'status' : 'allocate'),
+      operation === 'release' ? { sessionId: 'child', generation: f.generation, running: false } : { sessionId: 'child', kind: 'codex', model: 'm' },
+    ]]);
   });
 
   it.each(['TIMEOUT', 'ACCESS_REVOKED'] as const)('bounds pinned history handshake recovery for %s', async code => {

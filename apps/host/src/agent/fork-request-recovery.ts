@@ -12,7 +12,7 @@ import {
 } from '../../../desktop/src/main/maker-orchestration/forkRequestRecord.js';
 import { ForkReceiptPublication } from './fork-receipt-publication.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import type { HistoryWriteIsolation, HistoryWriteTarget, HistoryWriteVerifier } from './history-write-isolation.js';
+import { HistoryWriteTargetBusy, type HistoryWriteIsolation, type HistoryWriteTarget, type HistoryWriteVerifier } from './history-write-isolation.js';
 
 type Fork = ForkOrchestration['forkSessionAtMessage'];
 type ForkSession = Awaited<ReturnType<Fork>>;
@@ -91,7 +91,7 @@ export async function openHostForkRequests(scope: RecoveryScope) {
         return readForkRequestRecord(file);
       })().catch(() => null);
       if (record && reserved(record) && !scope.isolation.hasExecution(record.reservation!.execution)) {
-        allowRetryWhileOwned(file, record);
+        retryable.add(file);
       } else if (record?.phase === 'failed') {
         publication.save(file, { ...record, phase: 'unknown' }, checkOwner);
       }
@@ -130,7 +130,7 @@ export async function openHostForkRequests(scope: RecoveryScope) {
         return { state: 'complete', session, outcome: record.outcome ?? (session.sdkSessionId ? 'native' : 'history-handoff') };
       }
       if (record.phase === 'complete') throwIpcError('NOT_FOUND', 'Fork result is unavailable');
-      return { state: record.phase === 'failed' && retryable.has(file) ? 'failed' : 'unknown' };
+      return { state: (reserved(record) || record.phase === 'failed') && retryable.has(file) ? 'failed' : 'unknown' };
     }
     if (request.action === 'status') {
       const record = await readForkRequestRecord(file, fingerprint);
@@ -160,6 +160,7 @@ export async function openHostForkRequests(scope: RecoveryScope) {
       retryable.delete(file);
       published();
       let claimed = false;
+      let claimRejected = false;
       let bound: ReturnType<ForkExecution['bindExecution']>;
       const beforeEffect = () => {
         checkWrite();
@@ -167,11 +168,22 @@ export async function openHostForkRequests(scope: RecoveryScope) {
           if (!scope.isolation.hasExecution(execution)) throwIpcError('PRECONDITION_FAILED', 'History write is no longer current');
           return;
         }
+        if (record.reservation?.state !== 'reserved') throwIpcError('PRECONDITION_FAILED', 'History write admission is unknown');
+        const previous = { ...record, outcome: undefined, nativeSessionId: undefined };
         record.phase = 'native-write';
-        record.reservation!.state = 'effect';
+        record.reservation = { version: 2, execution, state: 'effect' };
         publication.save(file, record, checkWrite);
-        scope.isolation.claim(execution, bound.target);
-        claimed = true;
+        try {
+          scope.isolation.claim(execution, bound.target);
+          claimed = true;
+        } catch (error) {
+          if (error instanceof HistoryWriteTargetBusy) {
+            publication.save(file, previous, checkOwner);
+            Object.assign(record, previous);
+            claimRejected = true;
+          }
+          throw error;
+        }
       };
       try {
         bound = ports.bindExecution(record.childId, execution);
@@ -203,8 +215,9 @@ export async function openHostForkRequests(scope: RecoveryScope) {
         return { state: 'complete', session, outcome: session.forkOutcome };
       } catch (error) {
         checkOwner();
-        if (!reserved(record)) return project(record);
-        allowRetryWhileOwned(file, record);
+        if (!reserved(record) || scope.isolation.hasExecution(execution)) return project(record);
+        if (claimRejected) retryable.add(file);
+        else allowRetryWhileOwned(file, record);
         ports.assertReply();
         throw error;
       } finally {

@@ -1172,7 +1172,8 @@ async function forkSessionAtMessage(
     const forkRemote = async () => {
       const ownerRoute = forkSource.agentDeviceId!;
       options.beforeEffect?.();
-      const location = await ports.sharedTask.authorizeHistory(ownerRoute, sourceSessionId, agentKind, forkSource.model);
+      const location = await ports.sharedTask.authorizeHistory(ownerRoute, sourceSessionId, agentKind, forkSource.model,
+        undefined, undefined, undefined, options.beforeEffect);
       let childGeneration: string | undefined;
       if (location.direct) {
         const deviceId = parseProviderSharePeer(location.target)?.deviceId;
@@ -1193,7 +1194,7 @@ async function forkSessionAtMessage(
           agentKind,
           model: forkSource.model,
           providerId: forkSource.providerId,
-        }, options.beforeNativeWrite ? () => options.beforeNativeWrite!('remote') : undefined);
+        }, options.beforeNativeWrite ? () => options.beforeNativeWrite!('remote') : undefined, options.beforeEffect);
       } catch (error) {
         if (location.direct) {
           options.beforeEffect?.();

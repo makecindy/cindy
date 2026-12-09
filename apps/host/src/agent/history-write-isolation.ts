@@ -28,6 +28,12 @@ export function physicalHistoryDirectory(directory: string): string {
   return JSON.stringify(['directory', stat.dev.toString(), stat.ino.toString()]);
 }
 
+export class HistoryWriteTargetBusy extends Error {
+  readonly code = 'PRECONDITION_FAILED';
+
+  constructor() { super('History write target is pending reconciliation'); }
+}
+
 export class HistoryWriteIsolation {
   private readonly db: Database.Database;
 
@@ -58,7 +64,7 @@ export class HistoryWriteIsolation {
       if (this.inspect(execution)) throw new Error('History write has already been dispatched');
       for (const resource of resources) {
         if (this.db.prepare('SELECT 1 FROM history_write WHERE resource = ?').get(resource)) {
-          throw Object.assign(new Error('History write target is pending reconciliation'), { code: 'PRECONDITION_FAILED' });
+          throw new HistoryWriteTargetBusy();
         }
         insert.run(resource, execution, target.executor, target.baseline, claimId);
       }

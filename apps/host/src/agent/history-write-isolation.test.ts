@@ -20,7 +20,18 @@ async function message(child: ChildProcess, expected: string) {
 
 test('a late Git write remains isolated across route bail and Host exit until both proofs agree', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'history-isolation-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let successor: HistoryWriteIsolation | undefined;
+  const children: ChildProcess[] = [];
+  t.after(async () => {
+    successor?.close();
+    await Promise.all(children.map(async child => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const closed = once(child, 'close');
+      child.kill();
+      await closed;
+    }));
+    fs.rmSync(root, { recursive: true, force: true });
+  });
   const git = (args: string[], input?: string) => execFileSync('git', ['-C', root, ...args], { input, encoding: 'utf8' }).trim();
   git(['init', '--quiet']);
   const object = git(['hash-object', '--stdin'], 'final\n');
@@ -34,11 +45,11 @@ test('a late Git write remains isolated across route bail and Host exit until bo
   const holder = fork(fileURLToPath(new URL('../test-support/history-write-holder.ts', import.meta.url)), [root, operation], {
     cwd, execArgv: ['--import', 'tsx', '--import', './src/loaders/test-slow-fs.ts'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
   });
-  t.after(() => { if (holder.exitCode === null && holder.signalCode === null) holder.kill(); });
+  children.push(holder);
   await message(holder, 'claimed');
   const writer = spawn('git', ['-C', root, 'hash-object', '-w', '--stdin'], { stdio: ['pipe', 'pipe', 'inherit'] });
   const finished = once(writer, 'exit');
-  t.after(() => { if (writer.exitCode === null && writer.signalCode === null) writer.kill(); });
+  children.push(writer);
   const bailed = message(holder, 'bailed');
   holder.send('bail');
   await bailed;
@@ -50,9 +61,9 @@ test('a late Git write remains isolated across route bail and Host exit until bo
   const exited = once(holder, 'exit');
   holder.send('exit');
   assert.equal((await exited)[0], 73);
-  const successor = new HistoryWriteIsolation(path.join(root, 'isolation.db'));
-  t.after(() => successor.close());
-  const claim = (resource: string) => successor.claim(randomUUID(), { resources: [resource], executor: 'next', baseline: 'verified' });
+  const reopened = new HistoryWriteIsolation(path.join(root, 'isolation.db'));
+  successor = reopened;
+  const claim = (resource: string) => reopened.claim(randomUUID(), { resources: [resource], executor: 'next', baseline: 'verified' });
   assert.equal(successor.pending(target), operation);
   claim(otherTarget);
   let checks = 0;
