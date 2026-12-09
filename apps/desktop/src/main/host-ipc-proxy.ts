@@ -15,6 +15,7 @@ import {
   HOST_IPC_MANIFEST_PATH,
   HOST_IPC_MANIFEST_TIMEOUT_MS,
   HOST_IPC_PROTOCOL,
+  PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES,
   HOST_IPC_REJECTION,
   checkHostIpcValue,
   findHostIpcEntry,
@@ -333,7 +334,14 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   ): Promise<unknown> {
     const instance = explicitInstance ?? instanceId ?? (await attach());
     if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
-    const { entries: offered, focusConfirmation } = await negotiated(instance);
+    const { entries: offered, focusConfirmation } = await negotiated(instance).catch(error => {
+      if (entry.channel.startsWith('billing:') && entry.access === 'write') {
+        document?.signal.throwIfAborted();
+        if (error instanceof ReattachNeeded) forgetFailedWrite(error);
+        throw unsupported(entry);
+      }
+      throw error;
+    });
     if (GROUP_SCHEDULE_CHANNELS.has(entry.channel)) {
       const extended = findHostIpcEntry(`${entry.channel}:v2`);
       if (extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel)) {
@@ -351,7 +359,17 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (offered.get(entry.channel) !== fingerprint || mismatched.has(entry.channel)) throw unsupported(entry);
     let wireEnd = args.length;
     while (wireEnd > 0 && args[wireEnd - 1] === undefined) wireEnd -= 1;
-    const trimmed = wireEnd === args.length ? args : args.slice(0, wireEnd);
+    let trimmed = wireEnd === args.length ? args : args.slice(0, wireEnd);
+    if (entry.channel === PROFILE_UPDATE_CHANNEL) {
+      const input = trimmed[0] as { avatar?: { type?: unknown; data?: unknown } } | null;
+      if (input?.avatar?.type === 'set') {
+        const { data } = input.avatar;
+        if (!(data instanceof Uint8Array) || data.byteLength > PROFILE_AVATAR_MAX_BYTES) {
+          throw createIpcError('INVALID_PARAMS', 'Profile avatar bytes are invalid');
+        }
+        trimmed = [{ ...input, avatar: { ...input.avatar, data: Buffer.from(data).toString('base64') } }, ...trimmed.slice(1)];
+      }
+    }
     const wireArgs = trimmed.map((value, index) => {
       const schema = entry.params[index];
       return schema ? encodeNullableUndefined(schema, value) : value;
@@ -525,7 +543,9 @@ export function registerHostIpcProxies(input: {
     return document;
   }
   for (const entry of entries) {
-    if (typeof input.admit[entry.sender] !== 'function') throw new Error(`No sender admission for ${entry.sender}`);
+    if (!Object.prototype.hasOwnProperty.call(input.admit, entry.sender) || typeof input.admit[entry.sender] !== 'function') {
+      throw new Error(`No sender admission for ${entry.sender}`);
+    }
     if (entry.ipcKind === 'event' && typeof input.ipcMain.on !== 'function') {
       throw new Error(`ipcMain.on is required for event entry ${entry.channel}`);
     }

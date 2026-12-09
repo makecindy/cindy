@@ -97,10 +97,16 @@ export function formatProfileBlock(shards: ProfileShard[]): string {
 }
 
 export async function collectUserProfile(originWorkdir: string | null): Promise<ProfileBundle> {
-  try {
-    if (!readMemorySettings().maker) return { block: '', used: false };
+  return collectLearnProfile(originWorkdir, () => readMemorySettings().maker ? memoryRoot() : null);
+}
 
-    const root = memoryRoot();
+export async function collectLearnProfile(
+  originWorkdir: string | null,
+  memoryDirectory: () => string | null,
+): Promise<ProfileBundle> {
+  try {
+    const root = memoryDirectory();
+    if (!root) return { block: '', used: false };
     let dirs: string[];
     try {
       dirs = (await fs.readdir(root, { withFileTypes: true }))

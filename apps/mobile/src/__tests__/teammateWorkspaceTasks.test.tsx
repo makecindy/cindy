@@ -1,0 +1,520 @@
+// @vitest-environment jsdom
+import { act, createElement as el } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
+import type { MobileHomePresentation } from '@cindy/maker-shared/mobile-home';
+import type { RemoteSession } from '@/session/types';
+
+vi.mock('react-native', () => ({
+  View: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
+  Pressable: ({ children, testID, onPress, accessibilityLabel }: any) =>
+    el('button', { 'data-testid': testID, 'aria-label': accessibilityLabel, onClick: onPress }, children),
+  StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
+  LayoutAnimation: { configureNext: vi.fn(), Presets: { easeInEaseOut: {} } },
+}));
+vi.mock('lucide-react-native', () => ({
+  ChevronDown: () => null,
+  ChevronRight: () => null,
+  CircleCheck: () => null,
+  CircleDashed: () => null,
+  LoaderCircle: () => null,
+}));
+vi.mock('@/session/SessionRightSpinner', () => ({
+  SessionRightSpinner: ({ testID }: any) => el('span', { 'data-testid': testID }),
+}));
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }),
+}));
+vi.mock('@/components/AppText', () => ({
+  Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children),
+}));
+vi.mock('@/components/RemoteCompanionAvatar', () => ({
+  RemoteCompanionAvatar: ({ name }: any) => el('i', { 'data-testid': `mini-avatar.${name}` }),
+}));
+vi.mock('@/theme', async () => {
+  const tokens = await import('@/theme/tokens');
+  return {
+    ...tokens,
+    useTheme: () => ({ colors: tokens.lightColors }),
+    useThemedStyles: (fn: (c: typeof tokens.lightColors) => unknown) => fn(tokens.lightColors),
+  };
+});
+vi.mock('@/session/CompanionListRow', () => ({ COMPANION_ROW_AVATAR_SIZE: 44 }));
+vi.mock('@/session/listDisclosureTransition', () => ({
+  DisclosureItem: ({ children }: any) => el('div', null, children),
+}));
+vi.mock('@/utils/useMinuteNow', () => ({ useMinuteNow: () => Date.now() }));
+vi.mock('@/session/sessionList', () => ({
+  formatRemoteSessionSidebarTime: () => '2m',
+}));
+
+const {
+  classifyMobileTeammateTasks,
+  groupHomeTeammateTasks,
+  mergeMobileTeammateStatus,
+  omitClaimedTeammateTasks,
+} = await import('@/session/teammateWorkspaceTasks');
+const { HomeTeammateNestedTasks, HomeTeammatesStripActiveTasks } = await import(
+  '@/session/HomeTeammateTasks'
+);
+
+const BOT_WS = '/Users/chris/.config/Cindy/owners/owner-1/bots/cindy-default/workspace';
+
+function makeSession(overrides: Partial<RemoteSession> & { id: string; title: string }): RemoteSession {
+  return {
+    status: 'active',
+    agentKind: 'codex',
+    deviceLinkDeviceId: 'mac-1',
+    deviceLinkDeviceName: 'Mac Studio',
+    workingDir: BOT_WS,
+    projectDir: BOT_WS,
+    updatedAt: '2026-12-06T09:30:00Z',
+    createdAt: '2026-12-06T09:00:00Z',
+    taskTeammate: { id: 'cindy-default', name: 'Cindy' },
+    ...overrides,
+  } as RemoteSession;
+}
+
+function makeTeammateRow(botId: string, deviceId = 'mac-1', mainSessionId = 'main-s1'): HostedRemoteCollectionItem {
+  return {
+    key: `${deviceId}:${botId}`,
+    host: { deviceId, deviceName: 'Mac Studio' },
+    item: {
+      ref: { collectionId: 'teammates', kind: 'bot', id: botId },
+      revision: '1',
+      links: [
+        { rel: 'conversation', target: { kind: 'session', sessionId: mainSessionId } },
+      ],
+      display: { title: botId === 'cindy-default' ? 'Cindy' : botId },
+    },
+  } as HostedRemoteCollectionItem;
+}
+
+let root: Root;
+let container: HTMLDivElement;
+
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  container = document.createElement('div');
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+});
+
+describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
+  it('groups active partner tasks using shared Inbox rules, recedes settled teammate tasks, and deduplicates lower Home list without touching pinned tasks', () => {
+    const errTask = makeSession({ id: 't-err', title: 'Fix CI timeout', updatedAt: '2026-12-06T09:40:00Z' });
+    const runTask = makeSession({ id: 't-run', title: 'Run OIDC tests', updatedAt: '2026-12-06T09:45:00Z' });
+    const unreadDone = makeSession({ id: 't-unread', title: 'Fresh summary', workingDir: '/repo/app', projectDir: '/repo/app', updatedAt: '2026-12-06T09:35:00Z' });
+    const settledTask = makeSession({ id: 't-settled', title: 'Old read summary', createdAt: '2026-12-01T08:00:00Z', updatedAt: '2026-12-01T09:00:00Z', lastActivityAt: '2026-12-01T09:00:00Z' });
+    const pinnedTask = makeSession({ id: 't-pinned', title: 'Pinned active task', pinnedAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T09:50:00Z' });
+    const mainChat = makeSession({ id: 'main-s1', title: 'Cindy' });
+    const userTask = makeSession({ id: 't-user', title: 'Owner standalone task', workingDir: '/repo/app', projectDir: '/repo/app', taskTeammate: null });
+
+    const activities = new Map<string, any>([
+      ['t-err', { phase: 'error', attention: true }],
+      ['t-unread', { phase: 'completed', attention: true }],
+    ]);
+
+    const grouping = groupHomeTeammateTasks({
+      sessions: [errTask, runTask, unreadDone, settledTask, pinnedTask, mainChat, userTask],
+      teammates: [makeTeammateRow('cindy-default')],
+      cloudIds: new Set(),
+      cindyIds: new Set(['cindy-default']),
+      signals: {
+        runningSessionIds: new Set(['t-run', 't-pinned']),
+        getLiveActivity: (id) => activities.get(id) ?? null,
+      },
+      nowMs: Date.parse('2026-12-06T10:00:00Z'),
+    });
+
+    const cindyKey = JSON.stringify(['teammate', 'cindy']);
+    const summary = grouping.byTeammateKey.get(cindyKey)!;
+    expect(summary).toBeDefined();
+    expect(summary.sidebarTasks.map((t) => t.session.id)).toEqual([
+      't-err',
+      't-unread',
+      't-pinned',
+      't-run',
+    ]);
+    expect(summary.archived.map((t) => t.session.id)).toContain('t-settled');
+    expect(mergeMobileTeammateStatus('idle', summary)).toBe('error');
+
+    expect(grouping.claimedSessionKeys.has('mac-1:t-err')).toBe(true);
+    expect(grouping.claimedSessionKeys.has('mac-1:t-run')).toBe(true);
+    expect(grouping.claimedSessionKeys.has('mac-1:t-pinned')).toBe(false);
+
+    const home = {
+      pinned: [{ session: pinnedTask, pendingInteractionCount: 0 }],
+      chats: [{ session: errTask, pendingInteractionCount: 1 }, { session: userTask, pendingInteractionCount: 0 }],
+      projects: [{ key: 'p1', sessionCount: 2, pendingInteractionCount: 0, sessions: [{ session: runTask, pendingInteractionCount: 0 }, { session: userTask, pendingInteractionCount: 0 }] }],
+      overview: { all: 5, chats: 2, devices: 1, pinned: 1, projects: 1, waiting: 1 },
+      deviceFilters: [],
+      selectedDeviceId: null,
+      primaryDevice: null,
+    } as unknown as MobileHomePresentation;
+
+    const deduped = omitClaimedTeammateTasks(home, grouping.claimedSessionKeys);
+    expect(deduped.chats.map((i) => i.session.id)).toEqual(['t-user']);
+    expect(deduped.projects[0]?.sessions.map((i) => i.session.id)).toEqual(['t-user']);
+    expect(deduped.projects[0]?.sessionCount).toBe(1);
+    expect(deduped.overview.chats).toBe(1);
+    expect(deduped.overview.all).toBe(3);
+    expect(deduped.pinned.map((i) => i.session.id)).toEqual(['t-pinned']);
+  });
+
+  it('excludes archived and snoozed tasks from needsYou/attention, decays offline running tasks, and resolves cross-device delegations', () => {
+    const now = Date.parse('2026-12-06T10:00:00Z');
+    const archivedErr = makeSession({
+      id: 't-arch',
+      title: 'Archived error',
+      status: 'archived',
+      interruptedTurnStartedAt: now - 1000,
+    });
+    const snoozedWait = makeSession({
+      id: 't-snooze',
+      title: 'Snoozed wait',
+      snoozedUntil: '2026-12-07T00:00:00Z',
+      snoozedAt: '2026-12-06T09:00:00Z',
+    });
+    const offlineRun = makeSession({
+      id: 't-offline',
+      title: 'Stale running on offline mac',
+      deviceLinkDeviceId: 'mac-offline',
+      taskTeammate: { id: 'bot-a', name: 'Bot A' },
+      createdBySession: { kind: 'session', sessionId: 'main-a', deviceId: 'mac-1', botId: 'bot-a' },
+    });
+    const orcaWait = makeSession({
+      id: 't-orca',
+      title: 'Orca lead asking question',
+      orcaHasPendingQuestion: true,
+      taskTeammate: { id: 'bot-a', name: 'Bot A' },
+      deviceLinkDeviceId: 'mac-2',
+      createdBySession: { kind: 'session', sessionId: 'main-a', deviceId: 'mac-1', botId: 'bot-a' },
+    });
+
+    const grouping = groupHomeTeammateTasks({
+      sessions: [archivedErr, snoozedWait, offlineRun, orcaWait],
+      teammates: [makeTeammateRow('cindy-default', 'mac-1'), makeTeammateRow('bot-a', 'mac-1', 'main-a')],
+      cloudIds: new Set(),
+      cindyIds: new Set(['cindy-default']),
+      signals: {
+        runningSessionIds: new Set(['t-offline']),
+        getLiveActivity: (id) =>
+          id === 't-snooze'
+            ? ({ phase: 'needs-interaction', attention: true } as any)
+            : id === 't-offline'
+              ? ({ phase: 'running', attention: false } as any)
+              : null,
+        isDeviceOnline: (devId) => devId !== 'mac-offline',
+      },
+      nowMs: now,
+    });
+
+    const cindySummary = grouping.byTeammateKey.get(JSON.stringify(['teammate', 'cindy']))!;
+    expect(cindySummary.inbox).toHaveLength(0);
+    expect(cindySummary.snoozed.map((t) => t.session.id)).toEqual(['t-snooze']);
+    expect(cindySummary.archived.map((t) => t.session.id)).toEqual(['t-arch']);
+    expect(cindySummary.sidebarTasks).toHaveLength(0);
+    expect(mergeMobileTeammateStatus('idle', cindySummary)).toBe('idle');
+
+    const botASummary = grouping.byTeammateKey.get(JSON.stringify(['mac-1', 'bot-a']))!;
+    expect(botASummary).toBeDefined();
+    expect(botASummary.inbox.map((t) => t.session.id)).toEqual(['t-orca']);
+    expect(botASummary.working).toHaveLength(0);
+    expect(mergeMobileTeammateStatus('idle', botASummary)).toBe('awaiting');
+  });
+
+  it('attributes modern V2 send_to_session tasks via teammates following links even without legacy taskTeammate', () => {
+    const now = Date.parse('2026-12-06T10:00:00Z');
+    const v2Task = makeSession({
+      id: 'v2-project-task',
+      title: 'Project task via send_to_session',
+      workingDir: '/Users/alice/projects/app',
+      projectDir: '/Users/alice/projects/app',
+      taskTeammate: null,
+      createdBySession: null,
+    });
+    const teammateWithFollowing = makeTeammateRow('bot-v2', 'mac-1', 'main-v2');
+    teammateWithFollowing.item.links.push({
+      rel: 'following',
+      target: { kind: 'session', sessionId: 'v2-project-task' },
+    });
+
+    const grouping = groupHomeTeammateTasks({
+      sessions: [v2Task],
+      teammates: [teammateWithFollowing],
+      cloudIds: new Set(),
+      cindyIds: new Set(),
+      signals: {
+        runningSessionIds: new Set(['v2-project-task']),
+        getLiveActivity: () => null,
+      },
+      nowMs: now,
+    });
+
+    const summary = grouping.byTeammateKey.get(JSON.stringify(['mac-1', 'bot-v2']))!;
+    expect(summary).toBeDefined();
+    expect(summary.working.map((t) => t.session.id)).toEqual(['v2-project-task']);
+    expect(summary.sidebarTasks.map((t) => t.session.id)).toEqual(['v2-project-task']);
+  });
+
+  it('keeps finished group default Cindy tasks in bots/cindy-default/workspace under the group and out of cindy-default partner and inbox', () => {
+    const now = Date.parse('2026-10-16T09:00:00.000Z');
+    const cindyHost: HostedRemoteCollectionItem = {
+      key: 'mac-1:companion:cindy-default',
+      host: { deviceId: 'mac-1', deviceName: 'Mac' },
+      item: {
+        ref: { kind: 'companion', id: 'cindy-default' },
+        title: 'Cindy',
+        updatedAt: now,
+        links: [{ rel: 'main-session', target: { kind: 'session', sessionId: 'cindy-main' } }],
+        data: {
+          templateId: 'cindy',
+          name: 'Cindy',
+          status: 'active',
+        },
+      } as any,
+    };
+    const groupRow: HostedRemoteCollectionItem = {
+      key: 'mac-1:group:group-live',
+      host: { deviceId: 'mac-1', deviceName: 'Mac' },
+      item: {
+        ref: { kind: 'bot-group', id: 'group-live' },
+        title: 'QA Group',
+        updatedAt: now,
+        links: [{ rel: 'assistant-session', target: { kind: 'session', sessionId: 'group-cindy-idle' } }],
+        data: { name: 'QA Group' },
+      } as any,
+    };
+    const idleGroupCindy = makeSession({
+      id: 'group-cindy-idle',
+      title: '群聊·Cindy · 回复OK',
+      workingDir: '/Users/dev/owners/u1/bots/cindy-default/workspace',
+      deviceLinkDeviceId: 'mac-1',
+      taskTeammate: undefined,
+      source: 'desktop',
+    });
+
+    const grouping = groupHomeTeammateTasks({
+      sessions: [idleGroupCindy],
+      teammates: [cindyHost],
+      groups: [groupRow],
+      cloudIds: new Set(),
+      cindyIds: new Set(['cindy-default']),
+      signals: { runningSessionIds: new Set(), getLiveActivity: () => null },
+      nowMs: now,
+    });
+
+    expect(grouping.byGroupId.get('group-live')?.sidebarTasks.map((t) => t.session.id)).toEqual(['group-cindy-idle']);
+    expect(grouping.byTeammateKey.size).toBe(0);
+    expect(grouping.claimedSessionKeys.has('mac-1:group-cindy-idle')).toBe(true);
+  });
+});
+
+describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
+  it('renders List Mode nested active tasks without a home-chat row and opens the task directly on tap', async () => {
+    const tRun = makeSession({ id: 't-run', title: 'Run unit tests' });
+    const tSettled = makeSession({ id: 't-settled', title: 'Old done task' });
+    const summary = classifyMobileTeammateTasks(
+      [tRun, tSettled],
+      { runningSessionIds: new Set(['t-run']), getLiveActivity: () => null },
+      Date.now(),
+    );
+    const onOpenTask = vi.fn();
+
+    await act(async () => {
+      root.render(
+        el(HomeTeammateNestedTasks, {
+          teammateKey: 'cindy',
+          summary,
+          expanded: true,
+          lastPartner: false,
+          onOpenTask,
+        }),
+      );
+    });
+
+    expect(container.textContent).toContain('Run unit tests');
+    expect(container.textContent).not.toContain('Old done task');
+    const btn = container.querySelector<HTMLButtonElement>('[data-testid="home.teammateTask.t-run"]');
+    expect(btn).toBeTruthy();
+    await act(async () => btn!.click());
+    expect(onOpenTask).toHaveBeenCalledWith(tRun);
+
+    await act(async () => {
+      root.render(
+        el(HomeTeammateNestedTasks, {
+          teammateKey: 'cindy',
+          summary,
+          expanded: false,
+          lastPartner: false,
+          onOpenTask,
+        }),
+      );
+    });
+    expect(container.querySelector('[data-testid="home.teammateTasks.cindy"]')).toBeNull();
+  });
+
+  it('renders Avatar Mode collapsible active tasks strip and opens the tapped task directly', async () => {
+    const tErr = makeSession({ id: 't-err', title: 'Fix login bug' });
+    const summary = classifyMobileTeammateTasks(
+      [tErr],
+      {
+        runningSessionIds: new Set(),
+        getLiveActivity: () => ({ phase: 'error', attention: true } as any),
+      },
+      Date.now(),
+    );
+    const onToggle = vi.fn();
+    const onOpenTask = vi.fn();
+
+    await act(async () => {
+      root.render(
+        el(HomeTeammatesStripActiveTasks, {
+          entries: [
+            {
+              teammateKey: 'cindy',
+              teammateName: 'Cindy',
+              deviceId: 'mac-1',
+              avatar: undefined,
+              online: true,
+              item: summary.sidebarTasks[0]!,
+            },
+          ],
+          expanded: true,
+          onToggleExpand: onToggle,
+          onOpenTask,
+        }),
+      );
+    });
+
+    expect(container.querySelector('[data-testid="home.teammatesStripTasks"]')).toBeTruthy();
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="home.teammatesStripTasksToggle"]');
+    await act(async () => toggle!.click());
+    expect(onToggle).toHaveBeenCalledTimes(1);
+
+    const taskBtn = container.querySelector<HTMLButtonElement>('[data-testid="home.teammatesStripTask.t-err"]');
+    await act(async () => taskBtn!.click());
+    expect(onOpenTask).toHaveBeenCalledWith(tErr);
+  });
+
+  it('groups default group Cindy tasks under the group and keeps group-partner tasks under their own teammate while claiming snoozed partner tasks', () => {
+    const now = Date.parse('2026-12-06T10:00:00Z');
+    const teammateRow: HostedRemoteCollectionItem = {
+      key: 'mac-1:bot-1',
+      host: { deviceId: 'mac-1', deviceName: 'Mac' },
+      item: {
+        ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
+        display: { title: 'Mimi' },
+        links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'main-bot-1' } }],
+        revision: '1',
+      },
+    };
+    const groupRow: HostedRemoteCollectionItem = {
+      key: 'mac-1:group-1',
+      host: { deviceId: 'mac-1', deviceName: 'Mac' },
+      item: {
+        ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group-1' },
+        display: { title: 'Dev Group' },
+        links: [{ rel: 'assistant-session', target: { kind: 'session', sessionId: 'group-cindy-main' } }],
+        revision: '1',
+      },
+    };
+
+    const groupMain = makeSession({
+      id: 'group-cindy-main',
+      title: 'Group Cindy Main',
+      workingDir: '/Users/dev/app',
+      projectDir: '/Users/dev/app',
+      taskTeammate: undefined,
+      userSendAt: '2026-12-06T09:50:00Z',
+    });
+    const groupChild = makeSession({
+      id: 'group-cindy-child',
+      title: 'Group Cindy Child',
+      workingDir: '/Users/dev/app',
+      projectDir: '/Users/dev/app',
+      taskTeammate: undefined,
+      userSendAt: '2026-12-06T09:51:00Z',
+      createdBySession: { kind: 'session', sessionId: 'group-cindy-main' },
+    });
+    const groupSnoozed = makeSession({
+      ...groupChild,
+      id: 'group-cindy-snoozed',
+      title: 'Snoozed group task',
+      snoozedUntil: '2026-12-06T18:00:00Z',
+      snoozedAt: '2026-12-06T09:55:00Z',
+    });
+    const groupHandled = makeSession({ ...groupChild, id: 'group-cindy-handled', status: 'archived' });
+    const partnerGroupTask = makeSession({
+      id: 'partner-group-child',
+      title: 'Partner Group Child',
+      workingDir: '/Users/dev/app',
+      projectDir: '/Users/dev/app',
+      taskTeammate: undefined,
+      userSendAt: '2026-12-06T09:52:00Z',
+      createdBySession: { kind: 'session', sessionId: 'lane-1', botId: 'bot-1', botName: 'Mimi' },
+    });
+    const partnerSnoozed = makeSession({
+      id: 'partner-snoozed',
+      title: 'Snoozed Partner Task',
+      workingDir: '/Users/dev/app',
+      projectDir: '/Users/dev/app',
+      taskTeammate: undefined,
+      snoozedUntil: '2026-12-06T18:00:00Z',
+      createdBySession: { kind: 'session', sessionId: 'main-bot-1', botId: 'bot-1' },
+    });
+    const partnerPinned = makeSession({
+      id: 'partner-pinned',
+      title: 'Pinned Partner Task',
+      workingDir: '/Users/dev/app',
+      projectDir: '/Users/dev/app',
+      taskTeammate: undefined,
+      userSendAt: '2026-12-06T09:53:00Z',
+      pinnedAt: '2026-12-06T09:00:00Z',
+      createdBySession: { kind: 'session', sessionId: 'main-bot-1', botId: 'bot-1' },
+    });
+
+    const classifyAt = (nowMs: number) => groupHomeTeammateTasks({
+      sessions: [groupMain, groupChild, groupSnoozed, groupHandled, partnerGroupTask, partnerSnoozed, partnerPinned],
+      teammates: [teammateRow],
+      groups: [groupRow],
+      cloudIds: new Set(),
+      cindyIds: new Set(),
+      signals: {
+        runningSessionIds: new Set(),
+        getLiveActivity: () => null,
+      },
+      nowMs,
+    });
+
+    const grouped = classifyAt(now);
+    const groupSummary = grouped.byGroupId.get('group-1');
+    expect(groupSummary?.sidebarTasks.map((t) => t.session.id).sort()).toEqual([
+      'group-cindy-child',
+      'group-cindy-main',
+    ]);
+
+    const botKey = JSON.stringify(['mac-1', 'bot-1']);
+    const botSummary = grouped.byTeammateKey.get(botKey);
+    expect(botSummary?.sidebarTasks.map((t) => t.session.id)).toEqual(['partner-group-child']);
+    expect(botSummary?.snoozed.map((t) => t.session.id)).toEqual(['partner-snoozed']);
+
+    expect(grouped.claimedSessionKeys.has('mac-1:group-cindy-main')).toBe(true);
+    expect(grouped.claimedSessionKeys.has('mac-1:group-cindy-child')).toBe(true);
+    expect(grouped.claimedSessionKeys.has('mac-1:partner-group-child')).toBe(true);
+    expect(grouped.claimedSessionKeys.has('mac-1:partner-snoozed')).toBe(true);
+    expect(grouped.claimedSessionKeys.has('mac-1:partner-pinned')).toBe(false);
+    expect(groupSummary?.snoozed.map(({ session }) => session.id)).toEqual(['group-cindy-snoozed']);
+    expect(grouped.claimedSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(false);
+    expect(grouped.claimedSessionKeys.has('mac-1:group-cindy-handled')).toBe(false);
+    const expired = classifyAt(Date.parse('2026-12-06T18:00:00Z'));
+    expect(expired.byGroupId.get('group-1')?.sidebarTasks.map(({ session }) => session.id)).toContain('group-cindy-snoozed');
+    expect(expired.claimedSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(true);
+
+  });
+});

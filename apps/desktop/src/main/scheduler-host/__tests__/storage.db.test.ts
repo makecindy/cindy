@@ -105,6 +105,7 @@ const SCHEDULER_DDL = [
       model TEXT,
       provider_id TEXT,
       sdk_session_id TEXT,
+      context_tokens INTEGER NOT NULL DEFAULT 0,
       agent_device_id TEXT,
       effort TEXT,
       fast_mode INTEGER,
@@ -1293,6 +1294,11 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(afterRestartCheck.find((r) => r.runId === 'restart-script')).toMatchObject({ status: 'interrupted', failureRecovered: false });
       expect(afterRestartCheck.find((r) => r.runId === 'restart-post-check')).toMatchObject({ status: 'interrupted', failureRecovered: false });
       expect(afterRestartCheck.find((r) => r.runId === 'restart-in-session')).toMatchObject({ status: 'interrupted', failureRecovered: false });
+      await insert('latest-backoff-b', 'recovery-b', 12, 'skipped');
+      expect(await harness.storage.pruneOldSkippedRuns(13, 1)).toBe(2);
+      const afterPrune = await harness.storage.listRuns('recovery-b', 50);
+      expect(afterPrune.find((run) => run.id === 'check-b')).toMatchObject({ failureRecovered: true });
+      expect(afterPrune.find((run) => run.id === 'restart-pre-session')).toMatchObject({ failureRecovered: true });
     } finally { harness.close(); }
   });
 
@@ -3229,6 +3235,64 @@ it('round-trips schedule groupDelivery through SQLite and clears it on update', 
 
     await storage.update('sch-group-1', { groupDelivery: undefined });
     expect((await storage.get('sch-group-1'))?.groupDelivery).toBeUndefined();
+  } finally {
+    h.close();
+  }
+});
+
+it('pruneOldSkippedRuns preserves all skipped runs within the retention window and trims older rows beyond keepPerSchedule', async () => {
+  const h = createStorageHarness();
+  try {
+    const storage = h.storage;
+    const now = Date.UTC(2026, 6, 10, 12, 0, 0);
+    const cutoff = now - 8 * 24 * 3_600_000;
+    await storage.insert(baseSchedule({ id: 'sch-a', createdAt: now - 30 * 24 * 3_600_000, updatedAt: now }));
+    await storage.insert(baseSchedule({ id: 'sch-b', createdAt: now - 30 * 24 * 3_600_000, updatedAt: now }));
+
+    for (let i = 1; i <= 4; i++) {
+      await storage.insertRun({
+        id: `a-old-skip-${i}`,
+        scheduleId: 'sch-a',
+        firedAt: cutoff - (5 - i) * 3_600_000,
+        finishedAt: cutoff - (5 - i) * 3_600_000 + 50,
+        status: 'skipped',
+      });
+    }
+    for (let i = 1; i <= 3; i++) {
+      await storage.insertRun({
+        id: `a-recent-skip-${i}`,
+        scheduleId: 'sch-a',
+        firedAt: cutoff + i * 60_000,
+        finishedAt: cutoff + i * 60_000 + 50,
+        status: 'skipped',
+      });
+    }
+    await storage.insertRun({
+      id: 'a-old-success',
+      scheduleId: 'sch-a',
+      firedAt: cutoff - 10 * 3_600_000,
+      finishedAt: cutoff - 10 * 3_600_000 + 500,
+      status: 'success',
+    });
+
+    for (let i = 1; i <= 3; i++) {
+      await storage.insertRun({
+        id: `b-old-skip-${i}`,
+        scheduleId: 'sch-b',
+        firedAt: cutoff - (4 - i) * 3_600_000,
+        finishedAt: cutoff - (4 - i) * 3_600_000 + 50,
+        status: 'skipped',
+      });
+    }
+
+    const removed = await storage.pruneOldSkippedRuns(cutoff, 2);
+    expect(removed).toBe(5);
+
+    const aRuns = (await storage.listRuns('sch-a', 20)).map((r) => r.id).sort();
+    expect(aRuns).toEqual(['a-old-success', 'a-recent-skip-1', 'a-recent-skip-2', 'a-recent-skip-3']);
+
+    const bRuns = (await storage.listRuns('sch-b', 20)).map((r) => r.id).sort();
+    expect(bRuns).toEqual(['b-old-skip-2', 'b-old-skip-3']);
   } finally {
     h.close();
   }

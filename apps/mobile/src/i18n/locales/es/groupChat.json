@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Chats de grupo ocultos",
+    "empty": "No hay chats de grupo ocultos",
+    "restore": "Mostrar",
+    "loading": "Cargando…",
+    "conflict": "La visibilidad del grupo cambió. Inténtalo de nuevo."
+  },
   "assistant": {
     "actingFor": "{{name}} · por {{person}}"
   },
@@ -208,7 +215,8 @@
       "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Algunos adjuntos no llegaron a {{name}} por un fallo de descarga y por el límite de adjuntos. Vuelve a enviar los archivos necesarios para esta solicitud.",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, conecta tu Cindy para que Cindy pueda trabajar por ti (ahora no tienes ningún Cindy conectado).",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, elige un equipo para este grupo para continuar con la solicitud.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "El equipo que {{name}} eligió para este grupo está desconectado."
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "El equipo que {{name}} eligió para este grupo está desconectado.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} no puede responder aquí: su modelo actual no admite abrir el proyecto en modo de solo lectura. La persona propietaria del amigo puede cambiarlo en este grupo a un modelo de Codex, Claude Code o Pi de su equipo."
     }
   },
   "plan": {
@@ -659,6 +667,8 @@
     "nickname": "Mi nombre en este grupo",
     "nicknameHint": "Solo se muestra aquí. Déjalo vacío para usar el nombre de tu perfil.",
     "groupAvatarHint": "Solo se muestra en este grupo. Tu cuenta y los demás grupos no cambian. Restablécelo para usar el avatar de tu cuenta.",
+    "changeGroupPicture": "Cambiar foto del grupo",
+    "resetGroupPicture": "Mostrar fotos de los miembros",
     "companionTitle": "{{name}} en este grupo",
     "accessQuestion": "¿Cómo pueden usar los demás miembros a {{name}}?",
     "accessNoneTitle": "Solo tú",
@@ -688,6 +698,7 @@
     "changeAvatar": "Cambiar mi foto en este grupo",
     "resetAvatar": "Usar foto predeterminada",
     "avatarFailed": "No se pudo cambiar tu foto en este grupo. Inténtalo de nuevo.",
+    "groupPictureFailed": "No se pudo cambiar la foto del grupo. Inténtalo de nuevo.",
     "inviteLinkNote": "Envía el enlace a un amigo. Se unirá después de confirmar.",
     "publicAddressHint": "Este es el enlace público del grupo. Todos los miembros comparten el mismo.",
     "copy": "Copiar",
@@ -760,5 +771,15 @@
     "unknownMember": "Miembro",
     "you": "Tú",
     "formerMember": "Exmiembro"
+  },
+  "failureHint": {
+    "title": "Respuestas fallidas",
+    "one": "{{name}} no pudo responder",
+    "oneAnonymous": "1 respuesta fallida",
+    "many_one": "{{count}} respuesta fallida",
+    "many_many": "{{count}} respuestas fallidas",
+    "many_other": "{{count}} respuestas fallidas",
+    "inlineMany": "{{names}} y {{count}} amigos no pudieron responder",
+    "dismissAll": "Borrar todo"
   }
 }

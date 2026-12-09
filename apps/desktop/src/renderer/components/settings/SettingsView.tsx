@@ -35,6 +35,12 @@ import { getApprovedGhostHostUi, type InstalledGhost } from '../../../shared/gho
 import { isLegacyAppearanceDeepLink, isLegacyModelSettingsDeepLink, resolveSettingsSearchEntry } from './settingsSearchCatalog';
 import { SettingsCard, SettingsPageScope, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
 import { SettingsSearchNavigationContext } from './SettingsSearchNavigation';
+import {
+  MEMORY_ENTRIES_PANEL,
+  MEMORY_ENTRIES_PARAMS,
+  readMemoryEntriesEntry,
+  readMemoryEntriesTask,
+} from './memoryEntriesRoute';
 import type { SettingsSearchContext } from './settingsSearchTypes';
 import { useSettingsSectionTarget } from './useSettingsSectionTarget';
 import { SettingsSubpageBackContext, useSettingsEscape } from './useSettingsEscape';
@@ -91,6 +97,7 @@ const StorageManagementCard = lazy(() => import('./StorageManagementCard').then(
 const UserPromptSection = lazy(() => import('./UserPromptSection').then(module => ({ default: module.UserPromptSection })));
 const MemorySection = lazy(() => import('./MemorySection').then(module => ({ default: module.MemorySection })));
 const CompactionSection = lazy(() => import('./CompactionSection').then(module => ({ default: module.CompactionSection })));
+const MemoryEntriesPanel = lazy(() => import('./MemoryEntriesPanel').then(module => ({ default: module.MemoryEntriesPanel })));
 const StreamFadeSection = lazy(() => import('./StreamFadeSection').then(module => ({ default: module.StreamFadeSection })));
 const SessionImportSection = lazy(() => import('./SessionImportSection').then(module => ({ default: module.SessionImportSection })));
 const HelpSection = lazy(() => import('./HelpSection').then(module => ({ default: module.HelpSection })));
@@ -214,6 +221,18 @@ function SettingsViewContent() {
     activeTab === 'general' &&
     (rawTab === 'pi-extensions' || searchParams.get('openPanel') === 'pi-extensions');
 
+  const memoryPanelOpen =
+    activeTab === 'personalization' && searchParams.get('openPanel') === MEMORY_ENTRIES_PANEL;
+  const memoryPanelTask = useMemo(() => readMemoryEntriesTask(searchParams), [searchParams]);
+  const memoryPanelEntry = useMemo(() => readMemoryEntriesEntry(searchParams), [searchParams]);
+  const memoryBackRef = useRef<(() => Promise<boolean>) | null>(null);
+  const memoryLeaveRef = useRef<(() => Promise<boolean>) | null>(null);
+  const afterMemoryPanelLeave = useCallback((run: () => void) => {
+    const leave = memoryLeaveRef.current;
+    if (!leave) run();
+    else void leave().then((ok) => { if (ok) run(); });
+  }, []);
+
   useEffect(() => {
     if (rawTab !== 'billing' || canAccessBilling) return;
     const next = new URLSearchParams(searchParams);
@@ -240,7 +259,7 @@ function SettingsViewContent() {
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (contentScrollRef.current) contentScrollRef.current.scrollTop = 0;
-  }, [activeTab, selectedPluginPage?.id]);
+  }, [activeTab, memoryPanelOpen, selectedPluginPage?.id]);
 
   const pendingTabRef = useRef<SettingsTab | null>(null);
   useEffect(() => {
@@ -248,12 +267,13 @@ function SettingsViewContent() {
   }, [isTabPending]);
 
   const navigateToTab = useCallback(
-    (tab: SettingsTab) => {
-      const staysOnTab = tab === activeTab && !piExtensionsPanelOpen && !searchParams.has('plugin');
+    (tab: SettingsTab) => afterMemoryPanelLeave(() => {
+      const staysOnTab = tab === activeTab && !piExtensionsPanelOpen && !memoryPanelOpen && !searchParams.has('plugin');
       if (staysOnTab && !isTabPending) return;
       const next = new URLSearchParams(searchParams);
       if (!staysOnTab) {
         next.delete('openPanel');
+        for (const key of MEMORY_ENTRIES_PARAMS) next.delete(key);
         next.delete('ghost');
         next.delete('panel');
         next.delete('imGroup');
@@ -272,8 +292,8 @@ function SettingsViewContent() {
       }
       pendingTabRef.current = tab;
       startTransition(() => setSearchParams(next, { replace: true }));
-    },
-    [activeTab, isTabPending, piExtensionsPanelOpen, searchParams, setSearchParams],
+    }),
+    [activeTab, afterMemoryPanelLeave, isTabPending, memoryPanelOpen, piExtensionsPanelOpen, searchParams, setSearchParams],
   );
 
   const handleSelectSidebarTab = useCallback(
@@ -303,20 +323,20 @@ function SettingsViewContent() {
   }, [setSearchParams]);
 
   const handleSelectSearchResult = useCallback(
-    ({ tab, sectionId }: { tab: SettingsTab; sectionId: string }) => {
+    ({ tab, sectionId }: { tab: SettingsTab; sectionId: string }) => afterMemoryPanelLeave(() => {
       setSearchActivation((value) => value + 1);
       const pluginResult = pluginSearchDocuments.find(document => document.entry.id === sectionId);
       if (tab === 'ghosts' && pluginResult) { selectPluginPage(pluginResult.page, sectionId); return; }
       const next = new URLSearchParams(searchParams);
-      for (const key of ['openPanel', 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
+      for (const key of ['openPanel', ...MEMORY_ENTRIES_PARAMS, 'ghost', 'panel', 'imGroup', 'connect', 'wizard', 'intent', 'route', 'plugin', 'pluginView']) {
         next.delete(key);
       }
       if (tab === 'general') next.delete('tab');
       else next.set('tab', tab);
       next.set('section', sectionId);
       startTransition(() => setSearchParams(next, { replace: true }));
-    },
-    [searchParams, setSearchParams, pluginSearchDocuments, selectPluginPage],
+    }),
+    [afterMemoryPanelLeave, searchParams, setSearchParams, pluginSearchDocuments, selectPluginPage],
   );
 
   const handleOpenPiExtensions = useCallback(() => {
@@ -334,12 +354,26 @@ function SettingsViewContent() {
     startTransition(() => setSearchParams(next, { replace: true }));
   }, [searchParams, setSearchParams]);
 
-  const exitSettings = useCallback(() => navigate('/'), [navigate]);
+  const handleMemoryPanelBack = useCallback(async () => {
+    if (await memoryBackRef.current?.()) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('openPanel');
+    for (const key of MEMORY_ENTRIES_PARAMS) next.delete(key);
+    startTransition(() => setSearchParams(next, { replace: true }));
+  }, [searchParams, setSearchParams]);
+
+  const exitSettings = useCallback(
+    () => afterMemoryPanelLeave(() => navigate('/')),
+    [afterMemoryPanelLeave, navigate],
+  );
   const settingsRootRef = useRef<HTMLDivElement | null>(null);
 
-  const subpageBack = useSettingsEscape(
-    settingsRootRef, !helpAssistantOpen, piExtensionsPanelOpen ? handleClosePiExtensions : exitSettings,
-  );
+  const handleSettingsEscape = useCallback(() => {
+    if (piExtensionsPanelOpen) handleClosePiExtensions();
+    else if (memoryPanelOpen) void handleMemoryPanelBack();
+    else exitSettings();
+  }, [exitSettings, handleClosePiExtensions, handleMemoryPanelBack, memoryPanelOpen, piExtensionsPanelOpen]);
+  const subpageBack = useSettingsEscape(settingsRootRef, !helpAssistantOpen, handleSettingsEscape);
 
   useEffect(() => {
     if (activeTab !== 'help') {
@@ -371,6 +405,7 @@ function SettingsViewContent() {
     membershipKind: user?.membershipKind ?? null,
     platform: window.electronAPI?.platform ?? '',
     linuxX11: getAppShortcutLinuxX11(),
+    osRelease: window.electronAPI?.osRelease,
     supportsBetaUpdateChannel: window.electronAPI?.supportsBetaUpdateChannel,
     hostClientMode: window.electronAPI?.hostClientMode,
     linuxTrayCardAvailable: linuxTrayCard.available,
@@ -396,7 +431,7 @@ function SettingsViewContent() {
   const requestedEntry = selectedPluginPage
     ? pluginSearchDocuments.find(document => document.page.id === selectedPluginPage.id && document.entry.id === rawSection)?.entry ?? null
     : resolveSettingsSearchEntry(activeTab, searchParams.get('section'));
-  const searchEntry = piExtensionsPanelOpen || (requestedEntry?.isVisible && !requestedEntry.isVisible(searchContext))
+  const searchEntry = piExtensionsPanelOpen || memoryPanelOpen || (requestedEntry?.isVisible && !requestedEntry.isVisible(searchContext))
     ? null : requestedEntry;
   const searchNavigation = useMemo(() => ({ entry: searchEntry, activation: searchActivation }), [searchEntry, searchActivation]);
   useSettingsSectionTarget(searchEntry?.targetId ?? null, contentScrollRef, searchParams.toString() + ':' + searchActivation, searchEntry?.fallbackTargetId);
@@ -414,7 +449,7 @@ function SettingsViewContent() {
       role="main"
       aria-label={t('settings.title')}
     >
-      <div className="flex h-full min-h-0 w-full justify-start pb-5">
+      <div className="flex h-full min-h-0 w-full justify-start pb-5 max-sm:flex-col">
         <SettingsSidebar title={t('settings.title')} width={menuWidth} onBack={exitSettings}>
           <SettingsSidebarNav
             requestedQuery={searchParams.get('query') ?? ''}
@@ -443,7 +478,7 @@ function SettingsViewContent() {
           )}
         >
           <div
-            key={`${activeTab === 'model-groups' ? 'providers' : activeTab}:${selectedPluginPage?.id ?? 'root'}`}
+            key={`${activeTab === 'model-groups' ? 'providers' : activeTab}:${selectedPluginPage?.id ?? (memoryPanelOpen ? 'memory' : 'root')}`}
             className={cn(
               settingsPanelClass,
               (activeTab === 'providers' || activeTab === 'model-groups') && 'max-w-[1200px]',
@@ -615,6 +650,15 @@ function SettingsViewContent() {
                 id={personalizationSettings.personalization.targetId}
                 aria-labelledby="settings-tab-personalization"
               >
+                {memoryPanelOpen ? (
+                  <MemoryEntriesPanel
+                    initialTask={memoryPanelTask}
+                    initialEntry={memoryPanelEntry}
+                    onBack={() => void handleMemoryPanelBack()}
+                    backRef={memoryBackRef}
+                    leaveRef={memoryLeaveRef}
+                  />
+                ) : (
                 <SettingsSection variant="page" title={t('settings.personalization.title')}>
                   <section id={personalizationSettings.userPrompt.targetId} aria-label={t(personalizationSettings.userPrompt.titleKey)}>
                     <UserPromptSection />
@@ -635,6 +679,7 @@ function SettingsViewContent() {
                     <TipsSection />
                   </section>
                 </SettingsSection>
+                )}
               </div>
             )}
 

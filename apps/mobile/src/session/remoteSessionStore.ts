@@ -41,7 +41,7 @@ import {
 } from '@cindy/maker-shared/agent-task';
 import type { MobileGoalStatusPayload } from '@cindy/maker-shared/device-link-contract';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
-import { applyCodexPlanSnapshotOnDone, markCodexPlanTurnFailed } from '@cindy/maker-shared/message-render';
+import { applyCodexPlanSnapshotOnDone, markCodexPlanTurnFailed, readAcpPlanTerminal } from '@cindy/maker-shared/message-render';
 import {
   buildSessionMessagePreviewIndex,
   sessionRowMessagePreview,
@@ -74,6 +74,7 @@ import {
   replaceCachedSessionMessages,
 } from '@/session/mobileSessionMessageCache';
 import { readComposerDocumentDraftSync, readComposerDraftSync } from '@/session/composerDraftStore';
+import { hasSyncedComposerDraftSync } from '@/session/syncedComposerDraftStore';
 import { composerDocumentHasContent } from '@/session/composerDocument';
 import { getQuotes } from '@/session/chatQuoteStore';
 import { companionReplyQuoteScope, getPendingCompanionReplyQuote, setPendingCompanionReplyQuote } from '@/session/companionReplyQuote';
@@ -100,6 +101,12 @@ import {
   projectSessionWithOfflineInboxIntent,
   type OfflineInboxIntent,
 } from '@cindy/maker-shared/offline-inbox-intent';
+import {
+  createRemoteAttentionSuppression,
+  isRemoteActivitySuppressed,
+  type OptimisticRemoteAttentionSuppression,
+  type RemoteAttentionReadIntent,
+} from '@cindy/maker-shared/optimistic-read-state';
 import {
   getMobileOfflineInboxIntent,
   subscribeMobileOfflineInboxIntents,
@@ -632,6 +639,35 @@ let inputProjectionRemoteEpochFloor = 0;
 const inputProjectionRemoteQueuedEvidence = new Map<string, Map<string, number>>();
 const INPUT_PROJECTION_REMOTE_EVIDENCE_LIMIT = 256;
 const sessionLiveActivity = new Map<string, RemoteSessionLiveActivity>();
+type StoredSessionActivitySuppression = OptimisticRemoteAttentionSuppression & {
+  confirmed: boolean;
+  receiptVersion: number;
+  previous: RemoteSessionLiveActivity;
+  sessionMarker?: string;
+};
+const suppressedSessionActivity = new Map<string, StoredSessionActivitySuppression>();
+let nextSessionAttentionReceiptVersion = 0;
+function readSessionActivityMarker(sessionId: string): string | undefined {
+  const deviceId = sessionDeviceIndex.get(sessionId);
+  const shard = deviceId ? shards.get(deviceId) : undefined;
+  return sessionActivityMarker(shard?.sessions.find((item) => item.id === sessionId));
+}
+
+function sessionActivityMarker(session: RemoteSession | undefined): string | undefined {
+  if (!session || !session.updatedAt) return undefined;
+  return `${session.updatedAt}\u0000${session._count?.messages ?? ''}`;
+}
+const sessionActivityIncomingEpochs = new Map<string, number>();
+let nextSessionActivityIncomingEpoch = 0;
+const sessionActivitySupersedeListeners = new Set<(deviceId: string | undefined, sessionId: string) => void>();
+
+function bumpSessionActivityIncomingEpoch(deviceId: string | undefined, sessionId: string): void {
+  sessionActivityIncomingEpochs.set(sessionId, ++nextSessionActivityIncomingEpoch);
+  for (const listener of [...sessionActivitySupersedeListeners]) {
+    listener(deviceId, sessionId);
+  }
+}
+
 const sessionRunning = new Map<string, boolean>();
 const sessionRunStatus = new Map<string, RemoteSessionRunStatus>();
 const sessionRuntimeSources = new Map<string, string>();
@@ -1151,6 +1187,7 @@ function hasComposerDraft(sessionId: string): boolean {
   if ((readComposerDraftSync(sessionId) ?? '').trim().length > 0) return true;
   const document = readComposerDocumentDraftSync(sessionId);
   if (document && composerDocumentHasContent(document)) return true;
+  if (hasSyncedComposerDraftSync(sessionId)) return true;
   return getQuotes(sessionId).length > 0;
 }
 
@@ -1207,6 +1244,8 @@ function clearSourcedSessionState(sessionId: string, sources: Map<string, string
     deletePendingInteractionState(sessionId);
     pendingInteractionsAuthoritative.delete(sessionId);
   } else {
+    suppressedSessionActivity.delete(sessionId);
+    sessionActivityIncomingEpochs.delete(sessionId);
     deleteSessionLiveActivity(sessionId);
     writeSessionRunStatus(sessionId, EMPTY_SESSION_RUN_STATUS);
     writeMakerTurnRunning(sessionId, false);
@@ -1300,6 +1339,8 @@ function removeSessionRuntimeState(sessionId: string): void {
   inputProjectionRemoteEpochs.delete(sessionId);
   inputProjectionRemoteQueuedEvidence.delete(sessionId);
   bumpInputProjectionAuthorityEpoch(sessionId);
+  suppressedSessionActivity.delete(sessionId);
+  sessionActivityIncomingEpochs.delete(sessionId);
   deleteSessionLiveActivity(sessionId);
   if (sessionRunning.delete(sessionId)) bumpHomeStatusVersion();
   sessionRunStatus.delete(sessionId);
@@ -1999,12 +2040,16 @@ function rememberLivePlanContent(
 function overlayLivePlanSnapshot(sessionId: string, message: RemoteMessage): RemoteMessage {
   if (message.role !== 'tool_use') return message;
   const sessionSnapshots = livePlanSnapshots.get(sessionId);
-  if (!sessionSnapshots) return message;
   const contentToolUseId = readString(message.content, 'toolUseId');
-  const snapshot = sessionSnapshots.get(`persist:${message.id}`)
-    ?? sessionSnapshots.get(`persist:${message.clientId}`)
-    ?? (message.toolUseId ? sessionSnapshots.get(`tool:${message.toolUseId}`) : undefined)
-    ?? (contentToolUseId ? sessionSnapshots.get(`tool:${contentToolUseId}`) : undefined);
+  const toolUseId = message.toolUseId || contentToolUseId;
+  const snapshot = sessionSnapshots?.get(`persist:${message.id}`)
+    ?? sessionSnapshots?.get(`persist:${message.clientId}`)
+    ?? (toolUseId ? sessionSnapshots?.get(`tool:${toolUseId}`) : undefined);
+  if (toolUseId?.startsWith('plan:') && isRecord(message.content) && message.content.toolName === 'update_plan' &&
+      (message.content.terminalPlanSnapshot === true || message.content.turnCompleted === false)) {
+    rememberLivePlanSnapshot(sessionId, { toolUseId, persistId: message.clientId || message.id, content: message.content });
+    return message;
+  }
   return snapshot
     ? { ...message, content: snapshot.content, toolUseId: snapshot.toolUseId }
     : message;
@@ -2016,6 +2061,7 @@ function completeLivePlanSnapshotOnDone(
   turnId: string | null,
   terminalStatus: string | null,
   cancelled: boolean,
+  preserveTerminalStamp: boolean,
 ): boolean {
   if (!turnId) return false;
   const toolUseId = `plan:${turnId}`;
@@ -2029,6 +2075,7 @@ function completeLivePlanSnapshotOnDone(
     terminalStatus,
     undefined,
     cancelled,
+    preserveTerminalStamp,
   );
   const content = completed.messages[0]?.content;
   if (!completed.changed || !isRecord(content)) return false;
@@ -2066,6 +2113,11 @@ function applyLivePlanToolUseMessage(
 
   const toolUseId = readString(data, 'toolUseId');
   if (!toolUseId) return { handled: true, changed: false };
+  const previous = livePlanSnapshots.get(sessionId)?.get(`tool:${toolUseId}`)?.content;
+  if (event.source == null && data.runtimeActivity === 'snapshot' &&
+      (previous?.terminalPlanSnapshot === true || previous?.turnCompleted === false)) {
+    return { handled: true, changed: false };
+  }
   const content = {
     toolUseId,
     toolName: 'update_plan',
@@ -3781,6 +3833,92 @@ export const remoteSessionStore = {
     return changed;
   },
 
+  acknowledgeSessionAttentionOptimistically(
+    sessionId: string,
+    intent: RemoteAttentionReadIntent,
+  ): { cleared: boolean; previous: RemoteSessionLiveActivity | null; incomingEpoch: number; receiptVersion?: number } {
+    const incomingEpoch = sessionActivityIncomingEpochs.get(sessionId) ?? 0;
+    const previous = sessionLiveActivity.get(sessionId) ?? null;
+    const suppression = createRemoteAttentionSuppression(
+      previous ? { ...previous, attention: previous.attention === true } : null,
+      intent,
+    );
+    if (!suppression || !previous) {
+      const existing = suppressedSessionActivity.get(sessionId);
+      if (existing && !existing.confirmed && (existing.phase !== 'error' || intent === 'explicit')) {
+        const receiptVersion = ++nextSessionAttentionReceiptVersion;
+        suppressedSessionActivity.set(sessionId, { ...existing, receiptVersion });
+        return { cleared: true, previous: existing.previous, incomingEpoch, receiptVersion };
+      }
+      return { cleared: false, previous, incomingEpoch };
+    }
+    markSessionMakerActivity(sessionId);
+    const receiptVersion = ++nextSessionAttentionReceiptVersion;
+    suppressedSessionActivity.set(sessionId, {
+      ...suppression,
+      confirmed: false,
+      receiptVersion,
+      previous,
+      sessionMarker: readSessionActivityMarker(sessionId),
+    });
+    const changed = previous.turnInboxPolicy !== undefined
+      ? writeSessionLiveActivity(sessionId, { ...previous, attention: false })
+      : deleteSessionLiveActivity(sessionId);
+    if (changed) emit();
+    return { cleared: true, previous, incomingEpoch, receiptVersion };
+  },
+
+  isSessionAttentionReceiptCurrent(sessionId: string, incomingEpoch: number, receiptVersion?: number): boolean {
+    const suppression = suppressedSessionActivity.get(sessionId);
+    return (sessionActivityIncomingEpochs.get(sessionId) ?? 0) === incomingEpoch
+      && (suppression?.confirmed ? undefined : suppression?.receiptVersion) === receiptVersion;
+  },
+
+  revertOptimisticSessionAttention(
+    sessionId: string,
+    expectedIncomingEpoch: number,
+    receiptVersion?: number,
+  ): void {
+    if ((sessionActivityIncomingEpochs.get(sessionId) ?? 0) !== expectedIncomingEpoch) return;
+    const suppression = suppressedSessionActivity.get(sessionId);
+    if (!suppression || suppression.confirmed || suppression.receiptVersion !== receiptVersion) return;
+    suppressedSessionActivity.delete(sessionId);
+    if (writeSessionLiveActivity(sessionId, suppression.previous)) emit();
+  },
+
+  confirmOptimisticSessionAttentionCleared(
+    sessionId: string,
+    expectedIncomingEpoch?: number,
+    receiptVersion?: number,
+  ): void {
+    if (
+      expectedIncomingEpoch !== undefined
+      && (sessionActivityIncomingEpochs.get(sessionId) ?? 0) !== expectedIncomingEpoch
+    ) {
+      return;
+    }
+    const existing = suppressedSessionActivity.get(sessionId);
+    if (!existing || existing.receiptVersion !== receiptVersion) return;
+    if (!existing.completionToken) {
+      suppressedSessionActivity.delete(sessionId);
+    } else {
+      existing.confirmed = true;
+    }
+  },
+
+  getSessionActivityIncomingEpoch(sessionId: string): number {
+    return sessionActivityIncomingEpochs.get(sessionId) ?? 0;
+  },
+
+  subscribeSessionActivitySuperseded(
+    listener: (deviceId: string | undefined, sessionId: string) => void,
+  ): () => void {
+    sessionActivitySupersedeListeners.add(listener);
+    return () => {
+      sessionActivitySupersedeListeners.delete(listener);
+    };
+  },
+
   applySessionPatch(deviceId: string, sessionId: string, patch: Partial<RemoteSession>): void {
     if (patch.status === 'deleted' || patch.status === 'archived') bumpDeviceSessionListMutationEpoch(deviceId);
     const shard = shards.get(deviceId);
@@ -3866,7 +4004,8 @@ export const remoteSessionStore = {
   ): void {
     if (!messageWriteAllowed(sessionId, options.authority)) return;
     const textFlushed = flushPendingTextDelta(sessionId);
-    const next = normalizeWindowForRetention(sessionId, normalizeMessages(list));
+    const next = normalizeWindowForRetention(sessionId, normalizeMessages(list))
+      .map(message => overlayLivePlanSnapshot(sessionId, message));
     const projectionSettled = settleInputProjectionFromMessages(sessionId, next);
     coverReplacedWindow(sessionId, next);
     if (next.length === 0) clearSessionMessageCache(sessionId);
@@ -3901,7 +4040,9 @@ export const remoteSessionStore = {
       }
     }
     const existingKeys = new Set(existing.map(messageKey));
-    const next = normalizeMessages([...list.filter((message) => !existingKeys.has(messageKey(message))), ...existing]);
+    const added = list.filter(message => !existingKeys.has(messageKey(message)))
+      .map(message => overlayLivePlanSnapshot(sessionId, message));
+    const next = normalizeMessages([...added, ...existing]);
     if (next.length === 0) {
       if (textFlushed) emit();
       return;
@@ -4563,6 +4704,7 @@ export const remoteSessionStore = {
     deviceId: string,
     response: unknown,
     activityEpochAtFetchStart = makerActivityEpoch,
+    scope?: { sessionIds: ReadonlySet<string>; freshSessions: ReadonlyMap<string, RemoteSession> },
   ): void {
     const completeResponse = isRecord(response) && response.format === 'active-sessions-v2'
       && Array.isArray(response.sessions) ? response : null;
@@ -4573,21 +4715,24 @@ export const remoteSessionStore = {
       running: boolean;
       activityPhase: string | null;
       activityAttention: unknown;
+      activityCompletionToken: string | null;
     }>();
     for (const item of list) {
       if (!isRecord(item)) continue;
       const sessionId = readString(item, 'sessionId');
+      if (scope && (!sessionId || !scope.sessionIds.has(sessionId))) continue;
       if (sessionId && typeof item.isTurnRunning === 'boolean') {
         if (!sessionStateWriteAllowed(sessionId, deviceId)) continue;
         snapshotStates.set(sessionId, {
           running: item.isTurnRunning,
           activityPhase: readString(item, 'activityPhase'),
           activityAttention: item.activityAttention,
+          activityCompletionToken: readString(item, 'activityCompletionToken') ?? readString(item, 'completionToken'),
         });
       }
     }
     let changed = false;
-    for (const [sessionId, { running, activityPhase, activityAttention }] of snapshotStates) {
+    for (const [sessionId, { running, activityPhase, activityAttention, activityCompletionToken }] of snapshotStates) {
       const hasNewerMakerActivity = (sessionMakerActivityEpochs.get(sessionId) ?? 0)
         > activityEpochAtFetchStart;
       const hasNewerTurnBoundary = (sessionTurnBoundaryEpochs.get(sessionId) ?? 0)
@@ -4601,18 +4746,50 @@ export const remoteSessionStore = {
       const current = readSessionRunStatus(sessionId);
       if (!hasNewerMakerActivity && typeof activityAttention === 'boolean'
         && (isRemoteSessionLiveActivityPhase(activityPhase) || activityPhase === 'idle')) {
-        if (activityPhase === 'running' || activityPhase === 'needs-interaction'
-          || (activityAttention && activityPhase !== 'idle')) {
+        if (activityPhase === 'running' || activityPhase === 'needs-interaction') {
+          suppressedSessionActivity.delete(sessionId);
           const previous = sessionLiveActivity.get(sessionId);
-          changed = writeSessionLiveActivity(sessionId, {
+          const activityChanged = writeSessionLiveActivity(sessionId, {
             sessionId,
             phase: activityPhase,
             compactDetail: previous?.phase === activityPhase ? previous.compactDetail : '',
             workingPhase: previous?.phase === activityPhase ? previous.workingPhase : undefined,
             interactionKind: previous?.phase === activityPhase ? previous.interactionKind : undefined,
             attention: activityAttention,
-          }) || changed;
+          });
+          if (activityChanged) bumpSessionActivityIncomingEpoch(deviceId, sessionId);
+          changed = activityChanged || changed;
+        } else if (activityAttention && activityPhase !== 'idle') {
+          const suppression = suppressedSessionActivity.get(sessionId);
+          let shouldSuppress = false;
+          if (suppression) {
+            if (activityCompletionToken) {
+              shouldSuppress = isRemoteActivitySuppressed(
+                { phase: activityPhase, attention: true, compactDetail: '', completionToken: activityCompletionToken },
+                suppression,
+              );
+            } else if (!suppression.confirmed && suppression.phase === activityPhase && suppression.sessionMarker) {
+              const liveMarker = scope ? sessionActivityMarker(scope.freshSessions.get(sessionId)) : readSessionActivityMarker(sessionId);
+              shouldSuppress = liveMarker !== undefined && liveMarker === suppression.sessionMarker;
+            }
+          }
+          if (!shouldSuppress) {
+            suppressedSessionActivity.delete(sessionId);
+            const previous = sessionLiveActivity.get(sessionId);
+            const activityChanged = writeSessionLiveActivity(sessionId, {
+              ...(activityCompletionToken ? { completionToken: activityCompletionToken } : {}),
+              sessionId,
+              phase: activityPhase,
+              compactDetail: previous?.phase === activityPhase ? previous.compactDetail : '',
+              workingPhase: previous?.phase === activityPhase ? previous.workingPhase : undefined,
+              interactionKind: previous?.phase === activityPhase ? previous.interactionKind : undefined,
+              attention: activityAttention,
+            });
+            if (activityChanged) bumpSessionActivityIncomingEpoch(deviceId, sessionId);
+            changed = activityChanged || changed;
+          }
         } else {
+          suppressedSessionActivity.delete(sessionId);
           changed = deleteSessionLiveActivity(sessionId) || changed;
         }
       }
@@ -4629,11 +4806,12 @@ export const remoteSessionStore = {
       }
     }
     if (completeResponse) {
-      for (const sessionId of sessionDeviceIndex.keys()) {
+      for (const sessionId of scope?.sessionIds ?? sessionDeviceIndex.keys()) {
         if (!sessionStateWriteAllowed(sessionId, deviceId) || snapshotStates.has(sessionId)
           || (sessionMakerActivityEpochs.get(sessionId) ?? 0) > activityEpochAtFetchStart) continue;
         changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
         changed = writeMakerTurnRunning(sessionId, false) || changed;
+        suppressedSessionActivity.delete(sessionId);
         changed = deleteSessionLiveActivity(sessionId) || changed;
         const current = readSessionRunStatus(sessionId);
         changed = writeSessionRunStatus(sessionId, {
@@ -5064,9 +5242,13 @@ export const remoteSessionStore = {
       || !acceptSessionStateSource(sessionId, deviceId, sessionRuntimeSources)) return;
     markSessionMakerActivity(sessionId);
     const compactDetail = typeof payload.compactDetail === 'string' ? payload.compactDetail : '';
+    const rawCompletionToken = readString(payload, 'completionToken');
+    const completionToken = rawCompletionToken && rawCompletionToken.length <= 128 ? rawCompletionToken : undefined;
     let changed = false;
     if (phase === 'running' || phase === 'needs-interaction') {
+      suppressedSessionActivity.delete(sessionId);
       const next: RemoteSessionLiveActivity = {
+        ...(completionToken ? { completionToken } : {}),
         sessionId,
         phase,
         compactDetail,
@@ -5075,6 +5257,7 @@ export const remoteSessionStore = {
         attention: payload.attention === true,
       };
       changed = writeSessionLiveActivity(sessionId, next) || changed;
+      bumpSessionActivityIncomingEpoch(deviceId, sessionId);
       const current = readSessionRunStatus(sessionId);
       changed = writeSessionRunStatus(sessionId, clearLiveGenerationOnWideRunStart(current, {
         ...current,
@@ -5088,17 +5271,33 @@ export const remoteSessionStore = {
     } else {
       const turnInboxPolicy = phase === 'completed' && (payload.turnInboxPolicy === 'silent' || payload.turnInboxPolicy === 'notify')
         ? payload.turnInboxPolicy : undefined;
-      if (payload.attention === true || turnInboxPolicy !== undefined) {
-        changed = writeSessionLiveActivity(sessionId, {
-          sessionId,
-          phase,
-          compactDetail,
-          interactionKind: readString(payload, 'interactionKind') ?? undefined,
-          attention: payload.attention === true,
-          turnInboxPolicy,
-        }) || changed;
+      const suppression = suppressedSessionActivity.get(sessionId);
+      const candidate: RemoteSessionLiveActivity = {
+        ...(completionToken ? { completionToken } : {}),
+        sessionId,
+        phase,
+        compactDetail,
+        interactionKind: readString(payload, 'interactionKind') ?? undefined,
+        attention: payload.attention === true,
+        turnInboxPolicy,
+      };
+      if (payload.attention === true) {
+        if (suppression && isRemoteActivitySuppressed({ ...candidate, attention: true }, suppression)) {
+          changed = (turnInboxPolicy !== undefined
+            ? writeSessionLiveActivity(sessionId, { ...candidate, attention: false })
+            : deleteSessionLiveActivity(sessionId)) || changed;
+        } else {
+          suppressedSessionActivity.delete(sessionId);
+          changed = writeSessionLiveActivity(sessionId, candidate) || changed;
+          bumpSessionActivityIncomingEpoch(deviceId, sessionId);
+        }
       } else {
-        changed = deleteSessionLiveActivity(sessionId) || changed;
+        suppressedSessionActivity.delete(sessionId);
+        if (turnInboxPolicy !== undefined) {
+          changed = writeSessionLiveActivity(sessionId, candidate) || changed;
+        } else {
+          changed = deleteSessionLiveActivity(sessionId) || changed;
+        }
       }
       markSessionTurnBoundary(sessionId);
       changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
@@ -5158,11 +5357,12 @@ export const remoteSessionStore = {
       || (!isTurnContinuationBoundaryEvent(event) && isTerminalMakerErrorEvent(event))
     ) {
       let terminalPlanChanged = false;
-      if (fullMessageWriteAllowed && type === 'done' && readString(event, 'source') === 'codex') {
+      const acpPlan = readAcpPlanTerminal(event);
+      if (fullMessageWriteAllowed && (acpPlan || (type === 'done' && readString(event, 'source') === 'codex'))) {
         const data = isRecord(event.data) ? event.data : null;
         const rawTurn = isRecord(data?.raw) ? data.raw : null;
-        const turnId = readString(rawTurn, 'id');
-        const turnStatus = readString(rawTurn, 'status');
+        const turnId = acpPlan?.turnId ?? readString(rawTurn, 'id');
+        const turnStatus = acpPlan?.status ?? readString(rawTurn, 'status');
         const turnCancelled = data?.cancelled === true;
         const currentMessages = messages.get(sessionId) ?? [];
         const completed = applyCodexPlanSnapshotOnDone(
@@ -5172,6 +5372,7 @@ export const remoteSessionStore = {
           turnStatus,
           undefined,
           turnCancelled,
+          Boolean(acpPlan),
         );
         completeLivePlanSnapshotOnDone(
           sessionId,
@@ -5179,6 +5380,7 @@ export const remoteSessionStore = {
           turnId,
           turnStatus,
           turnCancelled,
+          Boolean(acpPlan),
         );
         terminalPlanChanged = completed.changed;
         if (completed.changed) {
@@ -5540,6 +5742,8 @@ export const remoteSessionStore = {
       sessionRunning.clear();
       bumpHomeStatusVersion();
     }
+    suppressedSessionActivity.clear();
+    sessionActivityIncomingEpochs.clear();
     sessionRunStatus.clear();
     sessionRuntimeSources.clear();
     sessionInteractionSources.clear();

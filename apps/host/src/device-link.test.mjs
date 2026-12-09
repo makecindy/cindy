@@ -109,6 +109,13 @@ const waitFor = async condition => {
   }
 };
 
+async function withoutTaskActionLease(args, pending) {
+  const reply = await pending;
+  if (args[0]?.action !== 'task-action-capability' || !reply.ok || !reply.result) return reply;
+  const { taskActionLease: _lease, ...result } = reply.result;
+  return { ...reply, result };
+}
+
 function loadMobileOutbox() {
   const previous = process.env.TSX_TSCONFIG_PATH;
   process.env.TSX_TSCONFIG_PATH = fileURLToPath(new URL('../../mobile/tsconfig.json', import.meta.url));
@@ -312,10 +319,17 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     } },
   });
   const worktreeCreates = [];
-  const worktreeLifecycle = { ...createHostWorktreeLifecycle(profile), createWorktree: async (request, options) => {
+  let afterWorktreeCommit = null;
+  const realWorktreeLifecycle = createHostWorktreeLifecycle(profile);
+  const worktreeLifecycle = { ...realWorktreeLifecycle, createWorktree: async (request, options) => {
     worktreeCreates.push({ request, options });
+    afterWorktreeCommit?.();
     return { ok: true, meta: { sessionId: request.sessionId, path: path.join(profile, 'created-worktree'),
       sourceBranch: request.sourceBranch } };
+  }, discardPrecreatedWorktreeByRecoveryKey: async (...args) => {
+    if (!afterWorktreeCommit) return realWorktreeLifecycle.discardPrecreatedWorktreeByRecoveryKey(...args);
+    if (afterWorktreeCommit() === 'mismatch') return { status: 'path-mismatch' };
+    return { status: 'discarded', branchDeleted: true };
   } };
   const activeTurns = new Set(['status-running', 'status-waiting']);
   const settlingTurns = new Set();
@@ -360,6 +374,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     requestGracefulStop: async () => { controlMutations.push('stop-turn'); return { status: 'requested', turnGeneration: 1 }; },
     getTurnControlSnapshot: () => ({ turnGeneration: 1, gracefulStopState: 'none' }),
   };
+  let visibleQueueBlock;
   const controlCoordinator = {
     ensureQueueRestored: async () => { controlQueueRestored = true; },
     isQueueRestored: () => controlQueueRestored,
@@ -385,7 +400,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       controlWriteHolders = Math.max(0, controlWriteHolders + (active ? 1 : -1));
       syncControlPause();
     },
-    isExecutionPaused: () => controlPaused, getQueueBlockAfterResume: () => undefined,
+    isExecutionPaused: () => controlPaused, getQueueBlock: () => undefined, getVisibleQueueBlock: () => visibleQueueBlock,
     resume: () => {}, retryLastErrorWithOutcome: async () => { controlMutations.push('retry'); return { outcome: 'resumed' }; },
   };
   const controlInput = {
@@ -1551,6 +1566,53 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.equal(createdWorktree.ok, true, JSON.stringify(createdWorktree));
   assert.equal(worktreeCreates.length, 1);
   assert.equal(worktreeCreates[0].options.awaitFullCheckout, true);
+  const replacementSqlite = new Database(sqlite.serialize());
+  t.after(() => replacementSqlite.close());
+  const replacementDb = createDbClientForHandle({ db: replacementSqlite, drizzle: drizzle(replacementSqlite) });
+  const lateWorktreeCalls = [
+    { channel: 'worktree:create', args: [{ sessionId: 'remote-worktree-late', baseRepo: profile, name: 'late', sourceBranch: 'main' }] },
+    { channel: 'worktree:discard-precreated', args: [{ sessionId: 'remote-worktree-late', recoveryKey: 'fixture-recovery-key-0002' }] },
+  ];
+  for (const call of lateWorktreeCalls) {
+    try {
+      afterWorktreeCommit = () => { held = projectHold; };
+      const heldAfterCommit = await clients[0].invoke('host', call);
+      assert.equal(heldAfterCommit.ok, true, `${call.channel} after a hold: ${JSON.stringify(heldAfterCommit)}`);
+      if (call.channel === 'worktree:discard-precreated') {
+        assert.deepEqual(heldAfterCommit.result, { discarded: true, branchDeleted: true });
+      }
+      held = null;
+      afterWorktreeCommit = () => setCurrentDbClient(replacementDb, 'test-headless-owner');
+      const switchedAfterCommit = await clients[0].invoke('host', call);
+      assert.deepEqual(switchedAfterCommit, { ok: false, error: { code: 'IPC_ERROR',
+        message: '[OWNER_CHANGED] Worktree request belongs to an inactive account' } }, call.channel);
+      setCurrentDbClient(db, 'test-headless-owner');
+      let endBoundary = null;
+      try {
+        afterWorktreeCommit = () => { endBoundary = beginAppSessionBoundary(); return 'mismatch'; };
+        const boundaryReply = await clients[0].invoke('host', call);
+        assert.deepEqual(boundaryReply, { ok: false, error: { code: 'IPC_ERROR',
+          message: '[OWNER_CHANGED] Worktree request belongs to an inactive account' } }, `${call.channel} across an account boundary`);
+      } finally {
+        endBoundary?.();
+      }
+      if (call.channel === 'worktree:discard-precreated') {
+        setCurrentDbClient(db, 'test-headless-owner');
+        afterWorktreeCommit = () => 'mismatch';
+        const businessError = await clients[0].invoke('host', call);
+        assert.equal(businessError.ok, false);
+        assert.match(businessError.error.message, /^\[PERMISSION_DENIED\]/, JSON.stringify(businessError));
+        afterWorktreeCommit = () => { setCurrentDbClient(replacementDb, 'test-headless-owner'); return 'mismatch'; };
+        const switchedError = await clients[0].invoke('host', call);
+        assert.deepEqual(switchedError, { ok: false, error: { code: 'IPC_ERROR',
+          message: '[OWNER_CHANGED] Worktree request belongs to an inactive account' } });
+      }
+    } finally {
+      afterWorktreeCommit = null;
+      held = null;
+      setCurrentDbClient(db, 'test-headless-owner');
+    }
+  }
   const detected = await clients[0].invoke('host', { channel: 'worktree:detect-cwd', args: [{ cwd: profile }] });
   assert.equal(detected.ok, true, JSON.stringify(detected));
   assert.equal(detected.result.gitInstalled, true);
@@ -1890,7 +1952,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       ['local-db:messages:created', 'other-task'],
     ]);
   });
-  await t.test('source control-off is explained for desktop and Host handoffs before any write', async () => {
+  await t.test('source control-off is explained for older targets and does not block a one-way send to a current one', async () => {
     const connectPeer = (id, enabled) => new DeviceLinkClient({ getWsUrl: () => url,
       getToken: async () => `synthetic-${id}`,
       getHello: () => ({ deviceName: id, platform: 'darwin', appVersion: 'test', remoteControlEnabled: enabled }),
@@ -1900,6 +1962,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     const desktop = connectPeer('receipt-desktop', true);
     let sourceValidators = 0;
     let desktopWrites = 0;
+    let acceptWrites = false;
     const bindDesktop = (peer, remoteControlEnabled, deps) => {
       const registry = createInvokeRegistry();
       registerSessionHandoffHandlers({
@@ -1921,7 +1984,11 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       });
       return dispatch.wireInboundDispatch(peer);
     };
-    const write = async () => { desktopWrites++; throw new Error('receipt refusal must precede writing'); };
+    const write = async () => {
+      desktopWrites++;
+      if (!acceptWrites) throw new Error('receipt refusal must precede writing');
+      return { ok: true, agentKind: 'codex', wakeKind: 'queued', targetTitle: null, targetLastUserSendAt: null };
+    };
     const offSource = bindDesktop(source, false, { send: write });
     const offDesktop = bindDesktop(desktop, true, {
       send: write, sessionControl: { steerSession: write, updateQueuedMessage: write },
@@ -1944,9 +2011,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
         options?.preSend?.();
         return source.invoke(deviceId, { channel, args });
       };
+      const legacyInvoke = (...input) => withoutTaskActionLease(input[2], invoke(...input));
       const sender = async () => ({ sessionId: 'receipt-source-task', title: 'Receipt test' });
-      const send = createRemoteSessionHandoff({ captureAccess: () => () => {}, invoke });
-      const remote = createRemoteSessionControl({ captureAccess: () => () => {}, resolveSender: sender, invoke });
+      const send = createRemoteSessionHandoff({ captureAccess: () => () => {}, invoke: legacyInvoke });
+      const remote = createRemoteSessionControl({ captureAccess: () => () => {}, resolveSender: sender, invoke: legacyInvoke });
       const sqliteChanges = () => sqlite.prepare('SELECT total_changes() AS count').get().count;
       const before = { sqlite: sqliteChanges(), control: controlMutations.length, writes };
       async function expectSourceControlOff() {
@@ -1975,6 +2043,15 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       assert.equal(sourceValidators, 0);
       assert.deepEqual({ sqlite: sqliteChanges(), control: controlMutations.length, writes }, before);
       assert.equal(desktopWrites, 0);
+
+      acceptWrites = true;
+      const oneWay = createRemoteSessionHandoff({ captureAccess: () => () => {}, invoke, inboundAccessBlock: () => 'remote-control' });
+      const delivered = await oneWay({ kind: 'remote', deviceId: 'receipt-desktop', sessionId: 'task' }, { sender, message: 'One way' });
+      assert.equal(delivered.ok, true, JSON.stringify(delivered));
+      assert.equal(delivered.replyAccess, 'remote-control');
+      assert.equal(desktopWrites, 1);
+      assert.equal(sourceValidators, 0);
+      assert.equal(denials, 6, 'a leased send never calls the source back');
     } finally {
       offSource(); offDesktop(); source.stop(); desktop.stop();
     }
@@ -1983,6 +2060,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     const desktop = clients[2];
     const releases = [];
     const denyNextValidation = new Set();
+    let validateFrames = 0;
     let beforeReceiptValidation = () => {};
     const off = desktop.onFrame(frame => {
       if (frame.kind === 'link-open') desktop.sendLinkAccept(frame.src, frame.id, {
@@ -1991,6 +2069,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       if (frame.kind !== 'invoke' || frame.payload.channel !== DL_SESSION_HANDOFF_CHANNEL) return;
       const [input] = frame.payload.args;
       assert.equal(input.action, 'validate-task-action');
+      validateFrames++;
       if (!input.release) beforeReceiptValidation(input.targetSessionId);
       const validation = !input.release && denyNextValidation.delete(input.targetSessionId)
         ? Promise.resolve(false)
@@ -2054,7 +2133,11 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
             return desktop.invoke('host', { channel, args });
           },
         });
+        visibleQueueBlock = { code: 'NOT_FOUND', queuedMessageId: 'queue-head', nextAction: 'list_session_queue' };
         const read = await remote.getSessionRuntime('host', 'task');
+        assert.deepEqual(read.runtime?.queueBlock, visibleQueueBlock);
+        visibleQueueBlock = undefined;
+        assert.equal((await remote.getSessionRuntime('host', 'task')).runtime?.queueBlock, undefined);
         assert.equal(read.ok, true, JSON.stringify(read));
         assert.equal(read.runtime.effectiveProfile.model, 'fixture-model');
         const written = await remote.setSessionRuntime({ deviceId: 'host', sessionId: 'task',
@@ -2238,7 +2321,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
             lastWrite = args[0];
             handoffWrites++;
           }
-          const reply = await desktop.invoke('host', { channel, args });
+          const reply = await withoutTaskActionLease(args, desktop.invoke('host', { channel, args }));
           if (args[0].taskActionReceipt && args[0].sessionId === droppedReceiptTarget) {
             droppedReceiptTarget = undefined;
             throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'Synthetic lost acknowledgement'), { inFlight: true });
@@ -2303,7 +2386,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       const bypassPlugin = createRemoteSessionHandoff({
         captureAccess: () => () => {},
         invoke: async (_id, channel, args) => {
-          const res = await desktop.invoke('host', { channel, args });
+          const res = await withoutTaskActionLease(args, desktop.invoke('host', { channel, args }));
           if (args[0]?.action === 'task-action-capability' && res.ok && res.result)
             return { ...res, result: { ...res.result, ordinaryCreatePluginEngine: 1 } };
           return res;
@@ -2321,6 +2404,26 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       await assert.rejects(handoffQueue[1].handoff.taskActionDeliveryGuard(), /TASK_ACTION_AUTHORIZATION_EXPIRED/);
       assert.equal((await handoff([lastWrite])).result?.errorCode, 'UNSUPPORTED_CAPABILITY');
       assert.equal(handoffQueue.length, 2);
+
+      await t.test('a leased send reaches the Host without calling the desktop back, and the desktop can revoke it', async () => {
+        const leased = createRemoteSessionHandoff({ captureAccess: () => () => {},
+          invoke: async (_id, channel, args) => desktop.invoke('host', { channel, args }) });
+        const queued = handoffQueue.length;
+        const validationsBefore = validateFrames;
+        try {
+          const delivered = await leased({ deviceId: 'host', sessionId: id }, { sender, message: 'One way to the Host' });
+          assert.equal(delivered.ok, true, JSON.stringify(delivered));
+          const [{ handoff: item }] = handoffQueue.slice(queued);
+          const receipt = item.clientId.replace('remote-task-action:', '');
+          await item.taskActionDeliveryGuard();
+          const revoked = await handoff([{ action: 'task-action-lease', renew: [], revoke: [receipt] }]);
+          assert.deepEqual(revoked.result, { settled: [], unknown: [] });
+          await assert.rejects(item.taskActionDeliveryGuard(), /TASK_ACTION_AUTHORIZATION_EXPIRED/);
+          assert.equal(validateFrames, validationsBefore);
+        } finally {
+          handoffQueue.splice(queued);
+        }
+      });
 
       await t.test('a visible buddy target reports unsupported without enqueueing', async () => {
         const targets = [

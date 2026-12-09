@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-import { compositeFill, contrastRatio } from './wallpaperContrast';
-import { WallpaperContext } from '@/theme/wallpaper';
+import { WallpaperContext, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
 import { palettes, type ThemeMode } from '@/theme/tokens';
 import { act, createElement, useContext, useImperativeHandle, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -430,14 +429,18 @@ beforeAll(async () => {
   await i18n.changeLanguage("zh-CN");
 });
 
-it.each(['light', 'dark'] as const)('protects a reply and live work rows on full artwork in %s mode', mode => {
+it.each(['light', 'dark'] as const)('keeps message and live work rows transparent over wallpaper while tinting user bubbles in %s mode', mode => {
   wall.mode = mode;
   const previousPlatform = Platform.OS;
   Platform.OS = 'android';
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const host = document.createElement('div');
   const root = createRoot(host);
-  const items = buildMobileMessageRenderItems([{ ...msg('answer', 'Ordinary answer', null), role: 'assistant' }], {});
+  const appearance = { visibility: 100, blur: 0 };
+  const items = buildMobileMessageRenderItems([
+    { ...msg('question', 'Ordinary question', null), role: 'user' },
+    { ...msg('answer', 'Ordinary answer\n\n| Col | Val |\n| --- | --- |\n| A | 1 |', null), role: 'assistant' },
+  ], {});
   items.push({ type: 'work_group', key: 'active-work', isStreaming: true, children: [], deferred: {
     expanded: false, loading: false, failed: false, toggle: vi.fn(), retry: vi.fn(),
     lines: [
@@ -447,27 +450,29 @@ it.each(['light', 'dark'] as const)('protects a reply and live work rows on full
   } });
   function Conversation() {
     const defaults = useContext(WallpaperContext);
-    return <WallpaperContext.Provider value={{ ...defaults, selected: 'custom', appearance: { visibility: 100, blur: 0 } }}>
+    return <WallpaperContext.Provider value={{ ...defaults, selected: 'custom', appearance }}>
       <MessageRenderer items={items} />
     </WallpaperContext.Provider>;
   }
   try {
     act(() => root.render(<Conversation />));
+    const userBubble = host.querySelector<HTMLElement>('[data-testid="message.userBubble"]')!;
+    expect(userBubble.textContent).toContain('Ordinary question');
+    expect(userBubble.dataset.readingFill).toBe(wallpaperRaisedFill(palettes[mode].surfaceElevated, mode, appearance));
+    expect(userBubble.parentElement?.closest('[data-reading-fill^="#"]')).toBeNull();
     const bubble = host.querySelector<HTMLElement>('[data-testid="message.agentBubble"]')!;
     expect(bubble.textContent).toContain('Ordinary answer');
+    const tableScroll = host.querySelector<HTMLElement>('[data-testid="message.markdownTable"]')!;
+    const tableSurface = wallpaperTableSurface('custom', palettes[mode], mode, appearance)!;
+    const tableBox = tableScroll.firstElementChild as HTMLElement;
+    expect(tableBox.dataset.readingFill).toBe(tableSurface.bodyFill);
+    expect((tableBox.firstElementChild as HTMLElement).dataset.readingFill).toBe(tableSurface.headerFill);
     const work = host.querySelector<HTMLElement>('[data-testid="message.workGroupToggle"]')!;
     const steps = [...host.querySelectorAll<HTMLElement>('[data-testid="message.workLine"]')];
     expect(steps).toHaveLength(2);
     expect(steps[0]!.textContent).toContain('Reviewing the change');
-    const frame = mode === 'dark' ? '#ffffff' : '#000000';
     for (const row of [bubble, work, ...steps]) {
-      const fill = row.closest<HTMLElement>('[data-reading-fill^="#"]')?.dataset.readingFill;
-      const pixel = compositeFill(fill, frame);
-      expect(contrastRatio(palettes[mode].textTertiary, pixel)).toBeGreaterThanOrEqual(4.5);
-      if (row === bubble) continue;
-      const texts = [...row.querySelectorAll<HTMLElement>('[data-reading-ink^="#"]')].filter(el => el.textContent);
-      expect(texts.length).toBeGreaterThan(0);
-      for (const text of texts) expect(contrastRatio(text.dataset.readingInk!, pixel)).toBeGreaterThanOrEqual(4.5);
+      expect(row.closest<HTMLElement>('[data-reading-fill^="#"]')).toBeNull();
     }
   } finally {
     act(() => root.unmount());
@@ -1026,7 +1031,7 @@ describe("source labels reveal their ids on long press", () => {
       [msg("app", "run", { sourcePlugin: { pluginId: "mcp-app:reports", name: "Reports" } })],
       "message.sourcePlugin",
     );
-    expect(appSource).toContain("由 MCP App「Reports」发送");
+    expect(appSource).toContain("由交互视图「Reports」发送");
     expect(appSource).toContain("MCP 服务器 ID：reports");
     expect(appSource).not.toContain("mcp-app:reports");
     expect(

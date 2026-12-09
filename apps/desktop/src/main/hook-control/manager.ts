@@ -2485,9 +2485,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           {
             listWorkspaces: async () => {
               await syncProjectWorkspaces?.();
-              return [
-                ...new Set([HOOK_CHAT_WORKSPACE_ALIAS, ...Object.keys(store.get().workspaces)]),
-              ];
+              const config = store.get();
+              return {
+                workspaces: [...new Set([HOOK_CHAT_WORKSPACE_ALIAS, ...Object.keys(config.workspaces)])],
+                ...(expectedProvider === 'slack' && config.companionBotIds?.slack ? { replyTarget: 'companion' as const } : {}),
+              };
             },
             listAgentModels: () => listAgentModels?.() ?? [],
             listSessions: () =>

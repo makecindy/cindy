@@ -62,6 +62,8 @@ const bot = z.object({
   skillFileMedia: z.record(z.string(), z.string()).optional(),
   skillFileGaps: z.record(z.string(), z.object({ omitted: z.array(z.string()), truncated: z.boolean().optional(), stale: z.record(z.string(), z.string()).optional() })).optional(),
   retirePending: z.boolean().optional(),
+  cloudClear: z.object({ stage: z.enum(['values', 'room']), before: z.string().optional(), disablePending: z.literal(true).optional() }).optional(),
+  cloudCleared: z.boolean().optional(),
 });
 const file = z.object({ version: z.literal(1), bots: z.record(z.string(), bot) });
 
@@ -99,6 +101,7 @@ export function createCompanionCloudState(options: {
     bot: (botId: string): CompanionBotState | null => load().bots[botId] ?? null,
     isDemoted: (botId: string) => load().bots[botId]?.demoted === true,
     demotedBotIds: (): string[] => Object.entries(load().bots).flatMap(([botId, entry]) => entry.demoted ? [botId] : []),
+    clearingBotIds: (): string[] => Object.entries(load().bots).flatMap(([botId, entry]) => entry.cloudClear ? [botId] : []),
     botForRoom: (roomId: string): string | null =>
       Object.entries(load().bots).find(([, entry]) => entry.roomId === roomId)?.[0] ?? null,
     update(botId: string, actorId: string, mutate: (entry: CompanionBotState) => void): CompanionBotState {

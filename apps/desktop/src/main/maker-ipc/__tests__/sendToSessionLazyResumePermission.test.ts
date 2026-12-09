@@ -50,7 +50,7 @@ import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../gh
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
 import { providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
-import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
+import { buildSessionCreatedBy, parseSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import { toGroupTaskFile } from '../groupTaskFiles.js';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(
@@ -281,6 +281,8 @@ function botTaskDispatchHarness(
     getDbClient: () => dbClient,
     getCurrentDbClientSnapshot: () => dbClient,
     buildSessionCreatedBy,
+    parseSessionCreatedBy,
+    readGroupToolSource: () => undefined,
     serializeSessionCreatedBy,
     normalizeAutoTitle,
     checkWorktreeBaseRefArg,
@@ -291,11 +293,15 @@ function botTaskDispatchHarness(
     messages: {},
     sessions: {},
     botSessionLinks: {},
+    botProfiles: {},
     isShadowedCompanionSession: () => false,
     isCompanionShadowed: () => false,
     SHADOWED_COMPANION_INPUT_MESSAGE: 'shadowed',
     and: noop,
     eq: noop,
+    ne: noop,
+    inArray: noop,
+    isNull: noop,
     log: { info: noop, warn: noop, debug: noop, error: noop },
     createId: () => 'generated-client-id',
     permissionModeOrAsk,
@@ -2160,6 +2166,7 @@ describe('sendToSessionInternal create non-escalating permission inheritance', (
       const openSessionCalls: Array<Record<string, unknown>> = [];
       const dbChain = {
         from: () => dbChain,
+        innerJoin: () => dbChain,
         where: () => dbChain,
         limit: async () => [{ id: 'source', title: 'Source', permissionMode: sourceMode, effort: 'medium', fastMode: false, providerId: 'anthropic' }],
       };
@@ -2411,4 +2418,23 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
     expect(runModelGroup).not.toHaveBeenCalled();
     expect(h.sentTo).toEqual([]);
   });
+});
+
+it('queues a host refusal receipt once and absorbs a replay after it is persisted', async () => {
+  const known = new Set<string>();
+  const persisted = new Set<string>();
+  const enqueue = vi.fn(async ({ clientId }: { clientId: string }) => { known.add(clientId); });
+  const h = botTaskDispatchHarness({ creator: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
+    getPersistedInputClientIds: async () => persisted,
+    awaitAgentInputQueueSnapshotPersistence: async () => {},
+    inputCoordinator: { ensureQueueRestored: async () => {}, hasKnownClientId: (_id: string, key: string) => known.has(key) },
+    enqueueSendToSessionMessage: enqueue,
+  });
+  const receipt = { targetSessionId: 'creator', clientId: 'teammate-refusal:fixture',
+    forceQueue: true, message: 'Synthetic stopped task', silent: true };
+  for (let i = 0; i < 2; i++) expect(await h.sendToSessionInternal(receipt)).toMatchObject({ok:true, wakeKind:'queued'});
+  known.clear();
+  persisted.add(receipt.clientId);
+  expect(await h.sendToSessionInternal(receipt)).toMatchObject({ok:true, wakeKind:'queued'});
+  expect(enqueue).toHaveBeenCalledTimes(1);
 });

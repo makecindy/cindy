@@ -212,6 +212,9 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.listRecentWorkdirs() };
     }
     if (url.pathname === '/api/sessions/create') {
+        if (deps.sshTaskPort && context.runSshTask && body?.remoteHostId) {
+          return context.runSshTask(201, check => deps.sshTaskPort.create(body, check));
+        }
         return { status: 201, body: await deps.createSession(body) };
     }
     if (url.pathname === '/api/sessions/update') {
@@ -290,7 +293,20 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.dismissError(body.sessionId, body.clientId) };
     }
     if (url.pathname === '/api/messages/create') {
-        return { status: 201, body: await deps.createMessage(String(body.sessionId ?? ''), body.message ?? {}) };
+        const message = { ...(body.message ?? {}) };
+        let agentMeta = message.agentMeta;
+        if (typeof agentMeta === 'string') {
+            try {
+                agentMeta = JSON.parse(agentMeta);
+            } catch {
+                agentMeta = null;
+            }
+        }
+        if (agentMeta && typeof agentMeta === 'object' && !Array.isArray(agentMeta)) {
+            message.agentMeta = { ...agentMeta };
+            delete message.agentMeta.botOpening;
+        }
+        return { status: 201, body: await deps.createMessage(String(body.sessionId ?? ''), message) };
     }
     if (url.pathname === '/api/messages/list') {
         return { status: 200, body: await (deps.messagesList ? deps.messagesList(String(body.sessionId ?? ''), Number(body.limit ?? 200), body.before ?? null) : deps.history(String(body.sessionId ?? ''), Number(body.limit ?? 200))) };
@@ -445,7 +461,11 @@ export function createHostService(deps) {
         return { status: 200, body: await deps.input.projection(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/enqueue') {
-        return { status: 200, body: await deps.input.enqueue(String(body.sessionId ?? ''), body.item ?? {}, body.options) };
+        const id = String(body.sessionId ?? '');
+        if (deps.sshTaskPort && context.runSshTask) {
+          return context.runSshTask(200, check => deps.sshTaskPort.enqueue(id, body.item ?? {}, body.options, check));
+        }
+        return { status: 200, body: await deps.input.enqueue(id, body.item ?? {}, body.options) };
     }
     if (url.pathname === '/api/input/stop') {
         return { status: 200, body: await deps.input.stop(String(body.sessionId ?? '')) };

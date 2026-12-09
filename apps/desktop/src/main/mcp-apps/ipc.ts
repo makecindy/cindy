@@ -414,7 +414,7 @@ export function registerMcpAppsIpc(
                         assertMcpAppDocumentCaller(document.viewId, boundCaller);
                         openMcpAppCindyLink(target);
                       } },
-                    ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext),
+                    ), () => slots.released(owner, boundCaller, boundCaller, 'document'), hostContext, host.localPackageAssets(document.viewId)),
               },
           async id => {
             const { bindPluginSessionPage } = await import('./pluginSession.js');

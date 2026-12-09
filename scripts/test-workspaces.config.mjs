@@ -120,6 +120,7 @@ const mobileGuardInclude = [
   'src/__tests__/statusBarVcMigration.test.ts',
 ];
 const desktopGuardInclude = [
+  'src/main/file-browser/__tests__/fileBrowserClientMode.guard.test.ts',
   'src/renderer/features/cc-agent/__tests__/sessionSlashDispatch.guard.test.ts',
   'src/main/maker-host/__tests__/hostDesktopSourceContracts.guard.test.ts',
   'src/main/maker-ipc/__tests__/silentStopRegisterWiring.guard.test.ts',

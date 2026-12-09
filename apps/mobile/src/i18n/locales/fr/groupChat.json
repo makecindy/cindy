@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Discussions de groupe masquées",
+    "empty": "Aucune discussion de groupe masquée",
+    "restore": "Afficher",
+    "loading": "Chargement…",
+    "conflict": "La visibilité du groupe a changé. Réessayez."
+  },
   "assistant": {
     "actingFor": "{{name}} · pour {{person}}"
   },
@@ -208,7 +215,8 @@
       "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Certaines pièces jointes n’ont pas été transmises à {{name}} en raison d’un échec de téléchargement et de la limite de pièces jointes. Renvoyez celles nécessaires à cette demande.",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, connectez votre Cindy pour que Cindy puisse travailler pour vous (aucun de vos Cindy n'est en ligne pour le moment).",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, choisissez un ordinateur pour ce groupe afin de poursuivre cette demande.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "L’ordinateur choisi par {{name}} pour ce groupe est hors ligne."
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "L’ordinateur choisi par {{name}} pour ce groupe est hors ligne.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} ne peut pas répondre ici : son modèle actuel ne permet pas d’ouvrir le projet en lecture seule. Le propriétaire de l’ami peut, pour ce groupe, passer à un modèle Codex, Claude Code ou Pi sur son ordinateur."
     }
   },
   "plan": {
@@ -659,6 +667,8 @@
     "nickname": "Mon nom dans ce groupe",
     "nicknameHint": "Affiché uniquement ici. Laissez vide pour utiliser le nom de votre profil.",
     "groupAvatarHint": "Affiché uniquement dans ce groupe. Votre compte et les autres groupes restent inchangés. Réinitialisez pour utiliser l’avatar de votre compte.",
+    "changeGroupPicture": "Changer la photo du groupe",
+    "resetGroupPicture": "Afficher les photos des membres",
     "companionTitle": "{{name}} dans ce groupe",
     "accessQuestion": "Comment les autres membres peuvent-ils utiliser {{name}} ?",
     "accessNoneTitle": "Vous uniquement",
@@ -688,6 +698,7 @@
     "changeAvatar": "Modifier ma photo dans ce groupe",
     "resetAvatar": "Utiliser la photo par défaut",
     "avatarFailed": "Impossible de modifier votre photo dans ce groupe. Réessayez.",
+    "groupPictureFailed": "Impossible de changer la photo du groupe. Réessayez.",
     "inviteLinkNote": "Envoyez le lien à un ami. Il rejoindra le groupe après confirmation.",
     "publicAddressHint": "Voici le lien public du groupe. Tous les membres partagent le même.",
     "copy": "Copier",
@@ -760,5 +771,15 @@
     "unknownMember": "Membre",
     "you": "Vous",
     "formerMember": "Ancien membre"
+  },
+  "failureHint": {
+    "title": "Réponses échouées",
+    "one": "{{name}} n’a pas pu répondre",
+    "oneAnonymous": "1 réponse échouée",
+    "many_one": "{{count}} réponse échouée",
+    "many_many": "{{count}} réponses échouées",
+    "many_other": "{{count}} réponses échouées",
+    "inlineMany": "{{names}} et {{count}} compagnons n’ont pas pu répondre",
+    "dismissAll": "Tout effacer"
   }
 }

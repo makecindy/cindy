@@ -172,6 +172,17 @@ describe('BotAvatar rendering', () => {
     expect(botAvatarInitial('')).toBe('?');
   });
 
+  it('renders the avatar glyph inside a size container with a tight line height', () => {
+    const { container } = render(
+      <BotAvatar bot={{ name: 'join', avatar: 'j', avatarColor: 'teal' }} size="sm" />,
+    );
+    const mark = container.firstElementChild as HTMLElement;
+    expect(mark.getAttribute('style')).toContain('container-type: size');
+    const glyph = mark.querySelector('span') as HTMLElement;
+    expect(glyph.className).toContain('leading-none');
+    expect(mark.textContent).toBe('j');
+  });
+
   it('falls back to the initial for a sentinel this build cannot (or no longer) resolve', () => {
     for (const value of [
       'cindy://avatar/preset/unicorn',

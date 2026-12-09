@@ -7,6 +7,7 @@ import {
   HOST_IPC_ENTRIES,
   HOST_IPC_PROTOCOL,
   HOST_IPC_REJECTION,
+  PROFILE_UPDATE_CHANNEL,
   checkHostIpcArgs,
   checkHostIpcValue,
   hostIpcAccessForArgs,
@@ -44,6 +45,7 @@ function handlerFailure(error, signal) {
  *   instanceId?: string,
  *   bindings: Record<string, import('./ipc-bindings/index.js').HostIpcBinding>,
  *   unsupported?: readonly string[],
+ *   nativeOnlyChannels?: readonly string[],
  *   entries?: readonly import('@cindy/maker-shared/host-ipc-registry').HostIpcEntry[],
  *   readOwnerStamp: () => { dataOwnerId: string | null, ownerGeneration: number },
  *   isOwnerBoundaryPending?: () => boolean,
@@ -58,6 +60,7 @@ export function createHostIpcRoute(deps) {
   const entries = deps.entries ?? HOST_IPC_ENTRIES;
   const byChannel = new Map(entries.map(entry => [entry.channel, entry]));
   const unsupported = new Set(deps.unsupported ?? []);
+  const nativeOnly = new Set(deps.nativeOnlyChannels ?? []);
   const silentChannels = new Set(deps.silentChannels ?? []);
   for (const entry of entries) {
     const bound = Object.prototype.hasOwnProperty.call(deps.bindings, entry.channel);
@@ -80,7 +83,7 @@ export function createHostIpcRoute(deps) {
     return current !== null && sameOwner(expected, current);
   };
 
-  async function admit({ channel, caller, headers, body, signal: callerSignal, trustedNativeClient }) {
+  async function admit({ channel, caller, headers, body, signal: callerSignal, trustedNativeClient, onReplyFinished, assertCallerAuthorized }) {
     const audience = callerAudience(caller);
     if (audience !== 'local') return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
     const instance = headers[HOST_INSTANCE_HEADER];
@@ -90,10 +93,15 @@ export function createHostIpcRoute(deps) {
     if (!deps.instanceId || instance !== deps.instanceId) {
       return reject(409, HOST_IPC_REJECTION.instanceChanged, 'Host instance changed');
     }
+    if (channel === PROFILE_UPDATE_CHANNEL && !trustedNativeClient) {
+      return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
+    }
     const entry = byChannel.get(channel);
     if (!entry) return reject(404, HOST_IPC_REJECTION.channelUnknown, 'Channel is not registered');
     if (!entry.audience.includes(audience)) return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
-    if (isOwnerLocationChooser(channel) && !trustedNativeClient) return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
+    if ((entry.nativeOnly || isOwnerLocationChooser(channel) || nativeOnly.has(channel)) && !trustedNativeClient) {
+      return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
+    }
     if (unsupported.has(channel)) return reject(501, HOST_IPC_REJECTION.channelUnsupported, 'Channel is not served by this Host');
     if (headers[HOST_IPC_CONTRACT_HEADER] !== fingerprints.get(channel)) {
       return reject(409, HOST_IPC_REJECTION.contractMismatch, 'Channel contract differs on this Host');
@@ -131,6 +139,8 @@ export function createHostIpcRoute(deps) {
       signal,
       registerReplyCheck(check) { requestReplyChecks.push(check); },
       checkBeforeReply: check => { checkReply = check; },
+      onReplyFinished,
+      ...(assertCallerAuthorized ? { assertCallerAuthorized } : {}),
     });
     let result;
     let isReplyCurrent;
@@ -145,6 +155,7 @@ export function createHostIpcRoute(deps) {
       }
     };
     try {
+      assertCallerAuthorized?.();
       if (!clearsDocumentFocus && hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
       isReplyCurrent = deps.captureReplyScope?.(channel);
       result = await deps.bindings[channel](body.args, ctx);

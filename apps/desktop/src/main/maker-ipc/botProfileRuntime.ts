@@ -1,4 +1,5 @@
 import {
+  effectiveBotLanePermissionMode,
   groupLaneGuestPolicy,
   groupLaneUsesChatWorkspace,
   isReadOnlyProjectGroupLane,
@@ -9,6 +10,7 @@ import { buildTeammateGuide as buildBotCapabilityContextPrompt } from './teammat
 import { and, desc, eq, inArray, or } from 'drizzle-orm';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey } from '@cindy/maker-core';
 import { createHash, randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
@@ -21,6 +23,8 @@ import {
   type BotSystemPromptInput,
 } from './botSystemPrompt.js';
 import { getDbClient } from '../localDb/client/current.js';
+import { ownerScopedPath } from '../ownerContext.js';
+import { botGroupAttachmentsPath } from './botGroupWorkDir.js';
 import {
   botProfileVersions,
   botProfiles,
@@ -517,7 +521,7 @@ export async function hydrateBotProfileRuntime(
   );
   const isGuestGroupLane = row.role === 'group' && !isOwnerGroupLane;
   const chatOnly = row.role === 'group' && groupLaneUsesChatWorkspace(row.routeKey ?? '');
-  const readOnlyProject = row.role === 'group' && isReadOnlyProjectGroupLane(row.routeKey);
+  const readOnlyProject = groupId !== null && isReadOnlyProjectGroupLane(row.routeKey);
   const restrictedGuest = chatOnly || readOnlyProject;
   const rawCapabilities = parseObject(version.capabilitiesJson);
   const groupSettings = groupId
@@ -527,6 +531,7 @@ export async function hydrateBotProfileRuntime(
     toolCapabilityVersion: 1, memory: false, userContextSource: '', skills: [], skillMode: 'allowlist',
     mcpServers: [], mcpMode: 'allowlist', toolsets: [], toolsetMode: 'allowlist',
   } : rawCapabilities);
+  opts.permissionMode = effectiveBotLanePermissionMode(opts.permissionMode, row.role, row.routeKey);
   if (chatOnly) {
     opts.extraDirs = [];
     opts.writableDirs = [];
@@ -534,13 +539,12 @@ export async function hydrateBotProfileRuntime(
     opts.makerMemoryScopeKey = undefined;
   } else if (readOnlyProject) {
     opts.readOnlyTools = true;
-    opts.permissionMode = 'ask';
-    opts.extraDirs = [];
+    const attachmentsDir = botGroupAttachmentsPath(ownerScopedPath(), groupId);
+    await mkdir(attachmentsDir, { recursive: true });
+    opts.extraDirs = [attachmentsDir];
     opts.writableDirs = [];
     opts.makerMemoryIndexSnapshot = '';
     opts.makerMemoryScopeKey = undefined;
-  } else if (guestPolicy === 'auto' && opts.permissionMode === 'bypassPermissions') {
-    opts.permissionMode = 'auto';
   }
   const configuredSkills = Array.isArray(config.skills)
     ? config.skills.filter((item): item is string => typeof item === 'string')
@@ -1026,9 +1030,14 @@ export async function hydrateBotProfileRuntime(
           pluginAuthorizationCardsEnabled: opts.remoteHostId == null })]
         : []),
       ...(privateChat ? [
-        'From this private chat you cannot post to a Cindy group or @mention its members there. '
-        + 'If asked, explain that nothing was sent and provide text the user can paste in the target group, '
-        + 'where they can select the member to mention.',
+        helperAvailable
+          ? 'When asked to post to a Cindy group as this teammate, check this turn’s cindy_helper group tools. '
+            + 'Use the available tool for the requested destination: send_group_message for the main timeline, or reply_group_thread with target_message_id for a thread. '
+            + 'Pass as_teammate=true and the target group_id. '
+            + 'For an @mention, resolve the member in that group and pass mention_actor_ids. '
+            + 'Report the host receipt or the specific blocker. Keep the requested sender identity.'
+          : 'The Cindy group posting tools are unavailable in this private chat. If asked to post, explain that nothing was sent '
+            + 'and provide text the user can paste in the target group, where they can select the member to mention.',
       ] : []),
     ],
   };
