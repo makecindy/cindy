@@ -60,7 +60,8 @@ vi.mock('@/components/settings/useProviderTasksInUse', () => ({
 vi.mock('react-i18next', () => ({
   Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, values?: { total?: string }) =>
+      key === 'providerAccountUsage.deepSeek.balanceLine' ? values?.total : key,
     i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' },
   }),
 }));
@@ -399,6 +400,74 @@ it('shows Command Code monthly credits only when the provider reports the grant'
   render(<ProviderAccountUsageModule provider={provider} />);
   expect(await screen.findByText('47%')).toBeTruthy();
   expect(screen.queryByText('providerAccountUsage.commandCode.creditsLine')).toBeNull();
+});
+
+function renderUsageDetail(routing: ProviderView['routing']) {
+  const provider: ProviderView = {
+    id: 'custom-usage-detail', name: 'Usage detail', source: 'user', connected: true,
+    auth: { method: 'apiKey' }, access: { kind: 'api' }, agents: ['claude-code', 'codex'],
+    models: { 'claude-code': [{ id: 'qa-model', name: 'QA model' }] }, routing,
+  };
+  providersState.providers = [provider];
+  renderSection();
+}
+
+const deepSeekRoute = { upstream: 'https://api.deepseek.com/anthropic', authStrategy: 'api-key-header' } as const;
+const mimoRoute = { upstream: 'https://token-plan-sgp.xiaomimimo.com/v1', authStrategy: 'api-key-header' } as const;
+
+it.each(['mixed', 'mimo'] as const)('only refreshes MiMo quota in provider details (%s)', async (routes) => {
+  const now = Date.now();
+  const quota = { status: 'ready', stale: false, snapshot: {
+    kind: 'mimo-token-plan-quota', planCode: 'pro', periodStartAt: now - 1000, resetsAt: now + 86_400_000,
+    totalCredits: 100, usedCredits: 15, remainingCredits: 85, usedPercent: 15, autoRenew: true, fetchedAt: now,
+  } };
+  const fetchUsage = vi.fn()
+    .mockResolvedValueOnce({ status: 'unavailable', error: 'auth' })
+    .mockResolvedValueOnce(quota)
+    .mockResolvedValueOnce({ ...quota, stale: true, error: 'server' });
+  Object.assign(window.electronAPI.maker, { fetchProviderAccountUsage: fetchUsage });
+  renderUsageDetail(routes === 'mixed' ? { 'claude-code': deepSeekRoute, codex: mimoRoute } : { codex: mimoRoute });
+  const usage = within(await screen.findByTestId('provider-usage-module'));
+  for (const state of ['providerAccountUsage.mimo.error.auth', '85%', 'providerAccountUsage.kimi.stale']) {
+    await usage.findByText(state);
+    expect(usage.queryByRole('button', { name: 'providerAccountUsage.deepSeek.refresh' })).toBeNull();
+    expect(usage.queryByText('providerAccountUsage.deepSeek.refreshFailed')).toBeNull();
+    expect(usage.queryByText('providerAccountUsage.deepSeek.lastSuccessfulRead')).toBeNull();
+    const refresh = usage.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' });
+    if (state !== 'providerAccountUsage.kimi.stale') fireEvent.click(refresh);
+  }
+  expect(fetchUsage.mock.calls).toEqual([false, true, true].map(forceRefresh => [{ providerId: 'custom-usage-detail', forceRefresh }]));
+});
+
+it('keeps balance and successful read time together across DeepSeek retries in provider details', async () => {
+  const balance = (totalBalance: string, fetchedAt: number) => ({ status: 'ready', stale: false, snapshot: {
+    kind: 'deepseek-balance', isAvailable: true, fetchedAt,
+    balances: [{ currency: 'CNY', totalBalance, grantedBalance: '0.00', toppedUpBalance: totalBalance }],
+  } });
+  const now = Date.now();
+  const fetchUsage = vi.fn()
+    .mockResolvedValueOnce({ status: 'unavailable', error: 'server' })
+    .mockResolvedValueOnce(balance('19.41', now))
+    .mockResolvedValueOnce(balance('17.32', now + 1000))
+    .mockRejectedValueOnce(new Error('offline'));
+  Object.assign(window.electronAPI.maker, { fetchProviderAccountUsage: fetchUsage });
+  renderUsageDetail({ 'claude-code': deepSeekRoute });
+  const usage = within(await screen.findByTestId('provider-usage-module'));
+  const readTime = () => usage.queryByText('providerAccountUsage.deepSeek.lastSuccessfulRead')?.getAttribute('datetime');
+  await usage.findByText('providerAccountUsage.error.server');
+  expect(readTime()).toBeUndefined();
+  expect(usage.queryByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeNull();
+  const refresh = usage.getByRole('button', { name: 'providerAccountUsage.deepSeek.refresh' });
+  fireEvent.click(refresh);
+  await usage.findByText(/19\.41/);
+  expect(readTime()).toBe(new Date(now).toISOString());
+  fireEvent.click(refresh);
+  await usage.findByText(/17\.32/);
+  expect(readTime()).toBe(new Date(now + 1000).toISOString());
+  fireEvent.click(refresh);
+  await usage.findByText('providerAccountUsage.deepSeek.refreshFailed');
+  expect(usage.getByText(/17\.32/)).toBeTruthy();
+  expect(readTime()).toBe(new Date(now + 1000).toISOString());
 });
 
 it('renders MiMo Token Plan quota, dashboard action, auth error, and hides on remote reader', async () => {
