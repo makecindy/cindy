@@ -18,7 +18,8 @@ export interface MaintenanceTarget {
 }
 
 type Phase = 'draining' | 'deferred' | 'stop-accepted' | 'tree-exited' | 'awaiting-writer'
-  | 'reader-skipped' | 'writer-entered' | 'completed' | 'backup-retained' | 'failed' | 'cancelled';
+  | 'reader-skipped' | 'startup-failed' | 'startup-cancelled' | 'writer-entered'
+  | 'completed' | 'backup-retained' | 'failed' | 'cancelled';
 
 type StopCheck = {
   phase: 'pending' | 'other';
@@ -100,8 +101,20 @@ function createAttempt(target: MaintenanceTarget) {
     },
     observeRecovery(current: MaintenanceTarget, event: 'reader-skipped' | 'writer-entered' | 'failed' | 'cancelled') {
       if (phase !== 'awaiting-writer' || !successor || !sameTarget(successor, current)) return false;
-      phase = event;
-      return true;
+      switch (event) {
+        case 'reader-skipped':
+        case 'writer-entered':
+          phase = event;
+          return true;
+        case 'failed':
+          phase = 'startup-failed';
+          return true;
+        case 'cancelled':
+          phase = 'startup-cancelled';
+          return true;
+        default:
+          return false;
+      }
     },
     settle(current: MaintenanceTarget, result: 'completed' | 'backup-retained' | 'failed' | 'cancelled') {
       if (phase !== 'writer-entered' || !successor || !sameTarget(successor, current)) return false;

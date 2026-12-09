@@ -148,6 +148,26 @@ test('a reader skips the original receipt until a new click explicitly authorize
   assert.equal(retry.acceptStop(second, drained), true);
 });
 
+test('startup failure or cancellation never settles the receipt before writer entry', () => {
+  for (const [event, expected] of [['failed', 'startup-failed'], ['cancelled', 'startup-cancelled']] as const) {
+    const { coordinator, attempt } = handoff();
+    assert.equal(attempt.observeRecovery({ ...second, ownerGeneration: second.ownerGeneration + 1 }, event), false);
+    for (const result of ['completed', 'backup-retained'] as const) {
+      assert.equal(Reflect.apply(attempt.observeRecovery, attempt, [second, result]), false);
+    }
+    assert.equal(attempt.phase, 'awaiting-writer');
+    assert.equal(attempt.observeRecovery(second, event), true);
+    assert.equal(attempt.phase, expected);
+    assert.equal(attempt.settle(second, event), false);
+    assert.equal(attempt.observeRecovery(second, 'writer-entered'), false);
+    assert.equal(coordinator.prepareOnClick(second, 'pending'), undefined);
+    const retry = coordinator.prepareOnClick(second, 'pending', registrar);
+    assert.ok(retry);
+    assert.notEqual(retry, attempt);
+    assert.equal(retry.phase, 'draining');
+  }
+});
+
 test('writer entry and durable outcome must refer to the launched successor, owner and exact receipt', () => {
   for (const outcome of ['failed', 'cancelled', 'backup-retained', 'completed'] as const) {
     const { attempt } = handoff();
