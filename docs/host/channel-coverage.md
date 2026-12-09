@@ -1431,7 +1431,7 @@
 | `plugin-market:add-source` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:author-usage` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `plugin-market:cached-server-icon` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
-| `plugin-market:cancel-official-model-plugins` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
+| `plugin-market:cancel-official-model-plugins` | invoke | contract | — | 0 | `plugin-market/registerIpc.ts` 等 2 个文件 |
 | `plugin-market:consume-removal-notice` | invoke | A（插件、技能与 MCP） | — | 1 | `plugin-market/registerIpc.ts` |
 | `plugin-market:delete-my-review` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:detail` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
@@ -1443,7 +1443,7 @@
 | `plugin-market:local-share-detail` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:lookup` | invoke | A（插件、技能与 MCP） | — | 1 | `plugin-market/registerIpc.ts` |
 | `plugin-market:my-review` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
-| `plugin-market:official-model-plugins` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
+| `plugin-market:official-model-plugins` | invoke | contract | — | 0 | `plugin-market/registerIpc.ts` 等 2 个文件 |
 | `plugin-market:pick-local-source` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:prepare-local-share` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:prepare-share` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |

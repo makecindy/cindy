@@ -1,5 +1,6 @@
 import './boot-env.js';
 import './boot-settings.js';
+import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import {confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
@@ -2872,6 +2873,10 @@ const pluginMarketApi = new PluginMarketApi(
   () => layout.version,
   pluginMarketBaseUrl,
 );
+const officialModelPages = createHostOfficialModelPages({
+  request: serverApi, version: () => layout.version, endpoint: pluginMarketBaseUrl,
+  ownerKey: () => JSON.stringify([getActiveDataOwnerPushStamp(), account.authenticated, isAppSessionBoundaryPending()]),
+});
 const pluginMarketReads = createHostPluginMarketReads({
   api: pluginMarketApi,
   endpoint: pluginMarketBaseUrl,
@@ -3330,6 +3335,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     pluginMarket: {
       reads: pluginMarketReads,
+      pages: officialModelPages,
       owner: () => {
         const stamp = getActiveDataOwnerPushStamp();
         return { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
@@ -3550,6 +3556,7 @@ const serverDeps = {
   requiresNativeOwnerEvent, workerChangeOwner,
   readSessionOwnerStamp,
   connectProjectSearch: projectSearch.connect,
+  officialModelPages,
   connectGitWatch: (stream: string, owner: HostIpcOwnerStamp) => connectAssembledGitWatch(hostAssemblyContext, stream, owner),
   beginOwnerBoundaryStop: () => ownerBoundary.begin(),
   isNativeSkillDraining: () => nativeSkillDraining?.() ?? false,

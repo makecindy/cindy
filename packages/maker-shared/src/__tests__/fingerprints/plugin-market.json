@@ -1,4 +1,6 @@
 {
   "plugin-market:author-usage": "3f86b60f29787b93",
-  "plugin-market:git-preflight": "c4c81c4f8dc6106e"
+  "plugin-market:cancel-official-model-plugins": "8ab6b12c048fabfb",
+  "plugin-market:git-preflight": "c4c81c4f8dc6106e",
+  "plugin-market:official-model-plugins": "818240ec8bdc404c"
 }

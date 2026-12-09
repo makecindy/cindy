@@ -1,3 +1,7 @@
+import { request as requestHttp } from 'undici';
+import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
+import { MODEL_PAGE, CANCEL_MODEL_PAGE, MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_SEQUENCE_HEADER,
+  isModelPageChannel, type ModelPageConnection } from '../shared/officialModelPaging.js';
 import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
 import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../shared/ghostDisplayLocale.js';
 import type { SupportedLocale } from '../shared/locale.js';
@@ -40,6 +44,8 @@ export interface HostIpcOwnerView {
 }
 
 export interface HostIpcProxyDeps {
+  readonly reconnectModelStream?: () => void;
+  readonly modelConnection?: () => ModelPageConnection | undefined;
   readonly baseUrl: string;
   readonly token: string;
   readonly instanceId?: string;
@@ -55,6 +61,7 @@ export interface HostIpcProxyDeps {
 interface CallerScope {
   readonly id?: string;
   readonly signal: AbortSignal;
+  readonly paging?: { sequence: number; connection: string; locale?: SupportedLocale };
   readonly focusRelease?: number;
   readonly focus?: {
     generation: number;
@@ -125,7 +132,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   const waitingForAcceptedWork = new Set<AbortController>();
 
   async function post(path: string, body: unknown, options: {
-    timeoutMs: number; instance?: string | null; contract?: string; document?: CallerScope;
+    timeoutMs: number | null; instance?: string | null; contract?: string; document?: CallerScope;
     uiLocale?: SupportedLocale; focusHeader?: string;
     acceptedWork?: boolean;
   }): Promise<Reply> {
@@ -136,12 +143,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     try { payload = JSON.stringify(body ?? null); }
     catch { throw createIpcError('INVALID_PARAMS', 'Host request could not be encoded'); }
     const signal = document ? AbortSignal.any([controller.signal, document.signal]) : controller.signal;
-    const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+    const timer = options.timeoutMs === null ? undefined : setTimeout(() => controller.abort(), options.timeoutMs);
     if (options.acceptedWork) waitingForAcceptedWork.add(controller);
     try {
-      const response = await doFetch(`${deps.baseUrl}${path}`, {
+      const init = {
         method: 'POST',
-        redirect: 'error',
+        redirect: 'error' as const,
         signal,
         headers: {
           'content-type': 'application/json',
@@ -149,11 +156,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           ...(options.uiLocale ? { 'accept-language': options.uiLocale } : {}),
           ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance } : {}),
           ...(document?.id !== undefined ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
+          ...(document?.paging ? { [MODEL_CONNECTION_HEADER]: document.paging.connection,
+            [MODEL_SEQUENCE_HEADER]: String(document.paging.sequence) } : {}),
           ...(options.focusHeader ? { [HOST_IPC_FOCUS_HEADER]: options.focusHeader } : {}),
           ...(options.contract ? { [HOST_IPC_CONTRACT_HEADER]: options.contract } : {}),
         },
         body: payload,
-      });
+      };
+      const url = deps.baseUrl + path;
+      const response = options.timeoutMs === null && !deps.fetch
+        ? await requestHttp(url, { ...init, method: 'POST', headersTimeout: 0, bodyTimeout: 0 })
+          .then(reply => ({ status: reply.statusCode, text: () => reply.body.text() }))
+        : await doFetch(url, init);
       const text = await response.text();
       let parsed: unknown = null;
       try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
@@ -376,6 +390,8 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         }
       }
     }
+    if (isModelPageChannel(entry.channel) && [MODEL_PAGE, CANCEL_MODEL_PAGE].some(channel =>
+      offered.get(channel) !== hostIpcFingerprint(findHostIpcEntry(channel)!) || mismatched.has(channel))) throw unsupported(entry);
     const fingerprint = hostIpcFingerprint(entry);
     document?.signal.throwIfAborted();
     if (offered.get(entry.channel) !== fingerprint || mismatched.has(entry.channel)) {
@@ -404,13 +420,13 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const reply = await post(hostIpcPath(entry.channel), {
         args: wireArgs, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
       }, {
-        timeoutMs: entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS,
+        timeoutMs: entry.channel === MODEL_PAGE ? null : entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS,
         acceptedWork: entry.awaitsAcceptedWork === true,
         instance,
         contract: fingerprint,
         document: caller,
         focusHeader,
-        uiLocale: usesGhostDisplayLocale(entry.channel) ? readGhostDisplayLocale(deps.readUiLocale?.()) : undefined,
+        uiLocale: caller?.paging?.locale ?? (usesGhostDisplayLocale(entry.channel) ? readGhostDisplayLocale(deps.readUiLocale?.()) : undefined),
       });
       if (caller?.signal.aborted) {
         if (entry.awaitsAcceptedWork) {
@@ -446,10 +462,39 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     }
   }
 
+  const captureModelPage = createModelPageConnection(async (stream, id, sequence, open) => {
+    const { entries } = await negotiated(stream.instance);
+    for (const key of [MODEL_PAGE, CANCEL_MODEL_PAGE]) {
+      const entry = findHostIpcEntry(key)!;
+      if (entries.get(key) !== hostIpcFingerprint(entry) || mismatched.has(key)) throw unsupported(entry);
+    }
+    const reply = await post(MODEL_DOCUMENT_CONTROL, { connection: stream.id, document: id, sequence, open }, {
+      instance: stream.instance, document: { signal: stream.signal }, timeoutMs: HOST_IPC_MANIFEST_TIMEOUT_MS,
+    });
+    if (reply.status !== 200) throw createIpcError('CONNECTION_CANCELLED', 'The model picker connection ended');
+  }, stream => { if (deps.modelConnection?.() === stream) deps.reconnectModelStream?.(); });
   return {
     async invoke(entry, args, document) {
       document?.signal.throwIfAborted();
       const before = { instanceId, owner: deps.readOwner() };
+      if (isModelPageChannel(entry.channel)) {
+        const stream = deps.modelConnection?.();
+        if (!document?.id || !stream || !matchesHostIpcOwnerStamp(before.owner, stream.owner)
+          || deps.isOwnerBoundaryPending?.()) throw createIpcError('CONNECTION_CANCELLED', 'The model picker connection ended');
+        const locale = readGhostDisplayLocale(deps.readUiLocale?.());
+        const ticket = captureModelPage(stream, document.id, document.signal, entry.channel === CANCEL_MODEL_PAGE);
+        if (!ticket) return;
+        const check = () => {
+          ticket.signal.throwIfAborted();
+          if (deps.modelConnection?.() !== stream || deps.isOwnerBoundaryPending?.() || !matchesHostIpcOwnerStamp(before.owner, deps.readOwner()))
+            throw createIpcError('OWNER_CHANGED', 'The model picker account changed');
+        };
+        try {
+          await ticket.ready;
+          check();
+          return await attempt(entry, args, before.owner, { ...document, signal: ticket.signal, paging: { ...ticket, locale } }, stream.instance);
+        } finally { check(); }
+      }
       const sessionAction = entry.channel === 'local-db:sessions:touchUserSend' || entry.channel === 'local-db:sessions:dismiss-pending-alerts';
       if (sessionAction) {
         const origin = args.at(-1);

@@ -1,3 +1,7 @@
+import { market, official, rows, scenarios } from './officialModelMarketFixture.js';
+import { createServerApiClient } from '../../serverApiClient.js';
+import { isIpcError } from '../../../shared/ipc-errors.js';
+import { pluginMarketIpcError } from '../ipcError.js';
 import { MarketSourceStore } from '../sources/store';
 import { compareCindyVersions, getPluginToolUi, parsePluginResolveRequest, pluginHasToolUi, pluginToolVisible } from '@cindy/plugin-protocol';
 import crypto from 'node:crypto';
@@ -883,6 +887,23 @@ describe('PluginMarketService migration and defaultInstall', () => {
     h.api.detail.mockRejectedValueOnce(Object.assign(new Error('HTTP request failed'), { statusCode: 404 }));
     await expect(h.service.detail(summary().id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(h.api.detail).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(scenarios)('matches the official model picker fixture for %s', async scenario => {
+    const fixture = market(scenario);
+    const client = createServerApiClient({ ...fixture, locale: () => 'zh-CN', log: { debug() {}, warn() {}, error() {} } });
+    const api = new PluginMarketApi((url, opts) => client(url, { ...opts, baseUrl: 'https://market.invalid' }));
+    const service = new PluginMarketService(api, harness([]).ledger);
+    const result = await service.officialModelPlugins().catch(e => {
+      const error = pluginMarketIpcError(e);
+      return isIpcError(error) ? error.code : 'INTERNAL';
+    });
+    if (['catalog403', 'legacy403'].includes(scenario)) expect(result).toBe('PERMISSION_DENIED');
+    else if (['defaults200', 'defaults403'].includes(scenario)) expect(typeof result).toBe('string');
+    else expect(result).toEqual({ items: scenario === 'detail403' ? [] : [{ pluginId: rows[100].id,
+      ghostId: rows[100].ghostId, namespace: null, name: rows[100].name, description: null }],
+      incomplete: scenario === 'detail403', nextCursor: null, officialIds: official.map(item => item.id),
+      totalOfficial: ['modern', 'detail403'].includes(scenario) ? null : 2 });
   });
 
   it('classifies public official engines by release without opening custom sources or scanning installations', async () => {
