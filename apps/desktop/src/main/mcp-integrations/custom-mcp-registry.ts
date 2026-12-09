@@ -140,6 +140,7 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
         createAppServerProxy,
         serverGenerations.get(config.id),
         (id) => liveConfigs.get(id) ?? null,
+        () => serverGenerations.get(config.id),
       );
       return [provider];
     });

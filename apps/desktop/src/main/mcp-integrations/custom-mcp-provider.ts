@@ -47,6 +47,7 @@ export class CustomMcpProvider implements McpProvider {
     options?: AppServerProxyOptions,
   ) => McpServer;
   private readonly generation?: number;
+  private readonly liveGeneration?: () => number | undefined;
 
   constructor(
     config: CustomMcpConfig,
@@ -54,6 +55,7 @@ export class CustomMcpProvider implements McpProvider {
     appProxy?: CustomMcpProvider['appProxy'],
     generation?: number,
     liveConfig?: CustomMcpLiveConfigReader,
+    liveGeneration?: () => number | undefined,
   ) {
     this.config = config;
     this.liveConfig = liveConfig;
@@ -62,6 +64,7 @@ export class CustomMcpProvider implements McpProvider {
     this.tokenReader = tokenReader;
     this.appProxy = appProxy;
     this.generation = generation;
+    this.liveGeneration = liveGeneration;
     this.supportsApps = Boolean(appProxy);
   }
 
@@ -72,13 +75,14 @@ export class CustomMcpProvider implements McpProvider {
 
   appServerConfig(): AppServerConfig {
     const config = this.currentConfig();
+    const generation = this.liveGeneration?.() ?? this.generation;
     return {
       id: config.id,
       name: config.name.trim(),
       url: config.url,
       transport: config.transport,
       headers: this.buildHeaders(config),
-      ...(this.generation === undefined ? {} : { generation: this.generation }),
+      ...(generation === undefined ? {} : { generation }),
     };
   }
 

@@ -216,6 +216,30 @@ describe('refreshCustomMcpProviders', () => {
     });
   });
 
+  it('carries the live generation into facades a stale provider still creates', async () => {
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers: storeMock.listCustomMcpServers,
+      readCustomMcpToken: () => null,
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer: () => {},
+      resetAppServers: () => {},
+      clearAppServerConfigs: () => {},
+    });
+    const providers: McpProvider[] = [];
+    registry.registerCustomMcpArrays(providers);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('reused')]);
+    await registry.refreshCustomMcpProviders();
+    const stale = providers[0] as CustomMcpProvider;
+    expect(stale.appServerConfig().generation).toBe(1);
+
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([]);
+    await registry.refreshCustomMcpProviders();
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('reused')]);
+    await registry.refreshCustomMcpProviders();
+
+    expect(stale.appServerConfig().generation).toBe(2);
+  });
+
   it('rejects an unread registry and retries on the next explicit startup', async () => {
     registerCustomMcpArrays([]);
     storeMock.listCustomMcpServers.mockRejectedValueOnce(new Error('read failed'));
