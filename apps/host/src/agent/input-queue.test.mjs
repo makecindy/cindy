@@ -2031,6 +2031,9 @@ test('failed reply persistence pauses the queue and resume saves without rerunni
   await waitFor(() => !h.queue.projection('task-save').turnInProgress);
   assert.equal(h.queue.projection('task-save').error, 'disk full');
   assert.equal(h.queue.projection('task-save').queuePaused, true);
+  assert.equal(h.queue.projection('task-save').tailRecovery, undefined);
+  await h.queue.clearError('task-save', { expectedTailRecoveryId: 'any' });
+  assert.equal(h.queue.projection('task-save').error, 'disk full');
   assert.deepEqual(session.sent, ['first']);
   assert.equal(saved.some(row => row.role === 'user' && row.clientId === 'b'), false);
   failWrite = false;
@@ -2573,6 +2576,27 @@ test('a model startup failure keeps the accepted queue head for explicit retry',
   await h.queue.retryLastError('s');
   await waitFor(() => h.maker.getSession('s')?.sent.length === 1);
   assert.deepEqual(h.maker.getSession('s').sent, ['keep this input']);
+  await h.queue.dispose();
+});
+
+test('retry and clear-error act only on the tail recovery they name', async () => {
+  const h = createHarness();
+  const create = h.maker.createSession;
+  h.maker.createSession = async () => { throw new Error('binary unavailable'); };
+  await h.queue.enqueue('s', { clientId: 'retry-head', text: 'keep this input' });
+  await waitFor(() => Boolean(h.queue.projection('s').error));
+  const tail = h.queue.projection('s').tailRecovery;
+  assert.equal(tail.action, 'retry');
+  assert.equal(tail.targetClientId, 'retry-head');
+  await assert.rejects(h.queue.clearError('s', { expectedTailRecoveryId: 7 }), { code: 'INVALID_PARAMS' });
+  await assert.rejects(h.queue.retryLastError('s', { expectedTailRecoveryId: '' }), { code: 'INVALID_PARAMS' });
+  await h.queue.clearError('s', { expectedTailRecoveryId: 'stale' });
+  await h.queue.retryLastError('s', { expectedTailRecoveryId: 'stale' });
+  assert.deepEqual(h.queue.projection('s').tailRecovery, tail);
+  h.maker.createSession = create;
+  await h.queue.retryLastError('s', { expectedTailRecoveryId: tail.id });
+  await waitFor(() => h.maker.getSession('s')?.sent.length === 1);
+  assert.equal(h.queue.projection('s').tailRecovery, undefined);
   await h.queue.dispose();
 });
 

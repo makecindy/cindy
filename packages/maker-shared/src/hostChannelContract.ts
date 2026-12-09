@@ -2,6 +2,12 @@ export { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 export const SKILLHUB_PUBLISH_PROGRESS = 'skillhub:publish-progress';
 export const SKILLHUB_LOCAL_STATE_CHANGED = 'skillhub:local-state-changed';
 
+function tailRecoveryGuardBody(opts: unknown): { expectedTailRecoveryId?: unknown } {
+  return opts && typeof opts === 'object' && Object.hasOwn(opts, 'expectedTailRecoveryId')
+    ? { expectedTailRecoveryId: (opts as { expectedTailRecoveryId?: unknown }).expectedTailRecoveryId }
+    : {};
+}
+
 export interface HostChannelDef {
   readonly desktopChannel: string;
   readonly webPath: string;
@@ -451,6 +457,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
       return {
         sessionId,
         ...(ownerConfirmed ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}),
+        ...tailRecoveryGuardBody(opts),
       };
     },
   },
@@ -458,7 +465,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'maker:input:clear-error',
     webPath: 'maker.input.clearError',
     hostPath: '/api/input/clear-error',
-    body: ([sessionId]) => ({ sessionId }),
+    body: ([sessionId, opts]) => ({ sessionId, ...tailRecoveryGuardBody(opts) }),
   },
 
   {
