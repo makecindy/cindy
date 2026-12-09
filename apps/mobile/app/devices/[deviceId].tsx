@@ -92,7 +92,6 @@ import {
 import {
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
-  invalidateScheduleIndexForExplicitRefresh,
   isCurrentSessionScheduleIndex,
   loadSharedSessionScheduleIndex,
 } from '@/session/scheduleIndex';
@@ -230,6 +229,10 @@ function DeviceDetailScreenContent() {
     [deviceId, requestedListFilter, includeScheduleHistory],
   );
   const listQueryScopeRef = useRef(listQueryScope);
+  const scheduleRefreshRequestRef = useRef<{
+    scope: typeof listQueryScope;
+    owner: ReturnType<typeof getMobileAuthOwner>;
+  } | null>(null);
   listQueryScopeRef.current = listQueryScope;
   const [syncedListQueryScope, setSyncedListQueryScope] = useState<typeof listQueryScope | null>(null);
   const [searchOpen, setSearchOpen] = useState(() => readRouteString(params.search) === '1');
@@ -362,7 +365,12 @@ function DeviceDetailScreenContent() {
       remoteSessionStore.setDeviceSessions(deviceId, deviceName, Array.isArray(list) ? list : []);
       remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
       invalidateOfflineScheduleIndexFailureFor(deviceId);
-      void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })
+      const refreshRequest = scheduleRefreshRequestRef.current;
+      const explicitRefresh = refreshRequest?.scope === listQueryScope && isMobileAuthOwnerCurrent(refreshRequest.owner);
+      scheduleRefreshRequestRef.current = null;
+      void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, {
+        includeHistory: includeScheduleHistory, explicitRefresh,
+      })
         .then((nextIndex) => {
           if (!isCurrentQuery() || !canLoadScheduleIndex()) return;
           if (!isCurrentSessionScheduleIndex(deviceId, nextIndex, includeScheduleHistory)) return;
@@ -379,9 +387,13 @@ function DeviceDetailScreenContent() {
   }, [canLoadScheduleIndex, deviceId, deviceName, includeScheduleHistory, invoke, listQueryScope, maker, requestedListFilter, subscribe]);
   const loadSessions = useRemoteSyncTask(syncSessions);
   const refreshSessions = useCallback(() => {
-    invalidateScheduleIndexForExplicitRefresh(deviceId);
-    return loadSessions();
-  }, [deviceId, loadSessions]);
+    if (listQueryScopeRef.current !== listQueryScope) return Promise.resolve();
+    const request = { scope: listQueryScope, owner: getMobileAuthOwner() };
+    scheduleRefreshRequestRef.current = request;
+    return loadSessions().finally(() => {
+      if (scheduleRefreshRequestRef.current === request) scheduleRefreshRequestRef.current = null;
+    });
+  }, [listQueryScope, loadSessions]);
 
   useEffect(() => {
     const unregisterReseed = remoteSessionStore.registerReseedHandler(deviceId, () => void loadSessions());

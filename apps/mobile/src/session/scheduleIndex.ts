@@ -265,19 +265,6 @@ export function invalidateScheduleIndexForDevice(deviceId: string): void {
   for (const cache of scheduleIndexCaches) invalidateScheduleIndexEntry(cache, deviceId, false);
 }
 
-export function invalidateScheduleIndexForExplicitRefresh(deviceId?: string): void {
-  for (const cache of scheduleIndexCaches) {
-    const keys = deviceId === undefined
-      ? new Set([...cache.entries.keys(), ...cache.eventInvalidated, ...cache.coalesced.keys()])
-      : [deviceId];
-    for (const key of keys) {
-      if (!cache.entries.has(key) && !cache.eventInvalidated.has(key) && !cache.coalesced.has(key)) continue;
-      invalidateScheduleIndexEntry(cache, key, false);
-      cache.coalesced.get(key)?.flush();
-    }
-  }
-}
-
 function invalidateScheduleIndexEntry(cache: ScheduleIndexCache, deviceId: string, byEvent: boolean): void {
   if (byEvent) cache.eventInvalidated.add(deviceId);
   else cache.eventInvalidated.delete(deviceId);
@@ -333,18 +320,19 @@ export function isSessionBoundToScheduleInIndexCache(
 }
 
 type ScheduleIndexTaskRunner = <T>(task: () => Promise<T>) => Promise<T>;
+type ScheduleIndexReadOptions = { explicitRefresh?: boolean; run?: ScheduleIndexTaskRunner };
 
 export function loadDeviceSessionScheduleIndex(
   deviceId: string,
   invoke: RemoteInvoke,
   canStart?: () => boolean,
-  options?: { run?: ScheduleIndexTaskRunner },
+  options?: ScheduleIndexReadOptions,
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
   return loadSharedSessionScheduleIndex(
     deviceId,
     createMobileMakerTransport({ deviceId, invoke }),
     canStart,
-    { coalesceEvents: true, run: options?.run },
+    { ...options, coalesceEvents: true },
   );
 }
 
@@ -352,7 +340,7 @@ export async function loadSharedSessionScheduleIndex(
   deviceId: string,
   maker: Pick<MobileMakerTransport, 'schedule'>,
   canStart: () => boolean = () => true,
-  { includeHistory = false, coalesceEvents = includeHistory, run }: { includeHistory?: boolean; coalesceEvents?: boolean; run?: ScheduleIndexTaskRunner } = {},
+  { includeHistory = false, coalesceEvents = includeHistory, explicitRefresh = false, run }: ScheduleIndexReadOptions & { includeHistory?: boolean; coalesceEvents?: boolean } = {},
 ): Promise<Map<string, RemoteSessionScheduleInfo>> {
   const cache = scheduleIndexCache(includeHistory);
   const cacheGeneration = scheduleIndexCacheGeneration;
@@ -403,41 +391,52 @@ export async function loadSharedSessionScheduleIndex(
     includeHistory,
     reloadInvalidated: async () => {
       if (cacheGeneration !== scheduleIndexCacheGeneration) throw new Error('Schedule index cache cleared');
-      return loadSharedSessionScheduleIndex(deviceId, maker, canStart, { includeHistory, coalesceEvents, run });
+      return read();
     },
   });
 
-  if (!coalesceEvents) return start();
-  const pending = cache.coalesced.get(deviceId);
-  if (pending) {
-    if (canStart()) pending.start = start;
-    return pending.promise;
-  }
-  const lastLoadAt = cache.lastLoadAt.get(deviceId);
-  const elapsed = lastLoadAt === undefined ? Number.POSITIVE_INFINITY : Date.now() - lastLoadAt;
-  if (!cache.eventInvalidated.has(deviceId) || elapsed < 0 || elapsed >= SCHEDULE_INDEX_EVENT_COALESCE_MS) {
-    return start();
+  function read(): Promise<Map<string, RemoteSessionScheduleInfo>> {
+    if (!coalesceEvents && !explicitRefresh) return start();
+    const pending = cache.coalesced.get(deviceId);
+    if (pending) {
+      if (canStart()) {
+        pending.start = start;
+        if (explicitRefresh) pending.flush();
+      }
+      return pending.promise;
+    }
+    const lastLoadAt = cache.lastLoadAt.get(deviceId);
+    const elapsed = lastLoadAt === undefined ? Number.POSITIVE_INFINITY : Date.now() - lastLoadAt;
+    if (explicitRefresh || !cache.eventInvalidated.has(deviceId) || elapsed < 0 || elapsed >= SCHEDULE_INDEX_EVENT_COALESCE_MS) {
+      return start();
+    }
+
+    const entry = { start, flush: () => {}, cancel: () => {} };
+    const promise = new Promise<Map<string, RemoteSessionScheduleInfo>>((resolve, reject) => {
+      entry.flush = () => {
+        clearTimeout(timer);
+        const pending = cache.coalesced.get(deviceId);
+        cache.coalesced.delete(deviceId);
+        void Promise.resolve().then(() => {
+          if (cacheGeneration !== scheduleIndexCacheGeneration) throw new Error('Schedule index cache cleared');
+          return (pending?.start ?? entry.start)();
+        }).then(resolve, reject);
+      };
+      const timer = setTimeout(entry.flush, SCHEDULE_INDEX_EVENT_COALESCE_MS - elapsed);
+      entry.cancel = () => {
+        clearTimeout(timer);
+        reject(new Error('Schedule index cache cleared'));
+      };
+    });
+    cache.coalesced.set(deviceId, { ...entry, promise });
+    return promise;
   }
 
-  const entry = { start, flush: () => {}, cancel: () => {} };
-  const promise = new Promise<Map<string, RemoteSessionScheduleInfo>>((resolve, reject) => {
-    entry.flush = () => {
-      clearTimeout(timer);
-      const pending = cache.coalesced.get(deviceId);
-      cache.coalesced.delete(deviceId);
-      void Promise.resolve().then(() => {
-        if (cacheGeneration !== scheduleIndexCacheGeneration) throw new Error('Schedule index cache cleared');
-        return (pending?.start ?? entry.start)();
-      }).then(resolve, reject);
-    };
-    const timer = setTimeout(entry.flush, SCHEDULE_INDEX_EVENT_COALESCE_MS - elapsed);
-    entry.cancel = () => {
-      clearTimeout(timer);
-      reject(new Error('Schedule index cache cleared'));
-    };
-  });
-  cache.coalesced.set(deviceId, { ...entry, promise });
-  return promise;
+  if (explicitRefresh) {
+    if (!canStart()) throw new Error('Schedule index consumer inactive');
+    invalidateScheduleIndexEntry(cache, deviceId, false);
+  }
+  return read();
 }
 
 export function invalidateRunningSessionScheduleEntries(

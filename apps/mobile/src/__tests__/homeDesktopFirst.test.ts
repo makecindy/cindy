@@ -1121,8 +1121,13 @@ describe('Home list sync wiring', () => {
     expect(hydrate).toContain('nextSessions.length >= LIST_LIMIT');
     expect(hydrate).toContain('remoteSessionStore.captureDeviceSessionListMutationEpoch(device.deviceId)');
     expect(refresh).toContain('run: (task) => homeDeviceSyncLimiterRef.current.run(task)');
+    expect(refresh).toContain('explicitRefresh: options?.explicitRefresh');
     const pullRefresh = source.slice(source.indexOf('const refreshHome = useCallback('), source.indexOf('loadHomeRef.current = loadHome;'));
-    expect(pullRefresh).toContain('invalidateScheduleIndexForExplicitRefresh(deviceId)');
+    expect(pullRefresh).toContain('loadHome({ visible: true, explicitScheduleRefresh: true })');
+    const load = source.slice(source.indexOf('const loadHome = useCallback('), source.indexOf('const homeRoster = teammatesSectionContext.shared;'));
+    expect(load).toContain('explicitScheduleRefresh: options.explicitScheduleRefresh || syncQueuedRef.current?.explicitScheduleRefresh');
+    expect(load).toMatch(/const result = await hydrateDeviceSessions\(item.device, accountGenerationAtStart\);\s*if \(options.explicitScheduleRefresh/);
+    expect(load).toMatch(/refreshDeviceScheduleIndex\(deviceId, sessionIds, \{[^}]*explicitRefresh: true/);
   });
 
   it('marks a device stale whenever its list asks for a reseed, even while Home is covered', () => {

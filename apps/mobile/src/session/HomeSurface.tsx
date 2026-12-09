@@ -383,7 +383,6 @@ import {
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
   invalidateScheduleIndexForDevice,
-  invalidateScheduleIndexForExplicitRefresh,
   isCurrentSessionScheduleIndex,
   loadDeviceSessionScheduleIndex,
   replaceSessionScheduleIndexEntries,
@@ -522,6 +521,8 @@ type PinnedDragSession = {
   width: number;
   x: number;
 };
+type HomeLoadOptions = { visible?: boolean; explicitScheduleRefresh?: boolean };
+
 type HydrateDeviceSessionsResult = {
   failure: HomeDeviceFailure | null;
   needsRerun?: boolean;
@@ -679,8 +680,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const sessions = useRemoteHomeSessions();
   const projectAliases = useRemoteProjectAliases();
   const syncInFlightRef = useRef<Promise<void> | null>(null);
-  const syncQueuedRef = useRef<{ visible?: boolean } | null>(null);
-  const loadHomeRef = useRef<(options?: { visible?: boolean }) => Promise<void>>(async () => undefined);
+  const syncQueuedRef = useRef<HomeLoadOptions | null>(null);
+  const loadHomeRef = useRef<(options?: HomeLoadOptions) => Promise<void>>(async () => undefined);
   const homeLiveActivityIndexRef = useRef(new Map<string, RemoteSessionLiveActivity>());
   const devicesRef = useRef<DeviceView[]>([]);
   const directoryBudgetRef = useRef<{
@@ -1306,7 +1307,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const refreshDeviceScheduleIndex = useCallback((
     deviceId: string,
     sessionIds: readonly string[],
-    options?: { accountGeneration?: number; homeSyncGeneration?: number },
+    options?: { accountGeneration?: number; homeSyncGeneration?: number; explicitRefresh?: boolean },
   ) => {
     const expectedAccountGeneration = options?.accountGeneration ?? accountGeneration;
     if (homeAccountGenerationRef.current !== expectedAccountGeneration) return;
@@ -1324,6 +1325,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         && homeAccountGenerationRef.current === expectedAccountGeneration
         && isCurrentHomeSyncTarget(deviceId, expectedHomeSyncGeneration),
       {
+        explicitRefresh: options?.explicitRefresh,
         run: (task) => homeDeviceSyncLimiterRef.current.run(task),
       })
       .then((nextIndex) => {
@@ -1609,7 +1611,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }
   }, [accountGeneration, invoke]);
 
-  const loadHome = useCallback(async (options: { visible?: boolean } = {}) => {
+  const loadHome = useCallback(async (options: HomeLoadOptions = {}) => {
     const rosterVersionAtStart = rosterVersionRef.current;
     const accountGenerationAtStart = accountGeneration;
     if (homeAccountGenerationRef.current !== accountGenerationAtStart) return;
@@ -1617,7 +1619,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const visible = options.visible === true;
     if (visible) setRefreshing(true);
     if (syncInFlightRef.current) {
-      syncQueuedRef.current = options;
+      syncQueuedRef.current = {
+        ...options,
+        explicitScheduleRefresh: options.explicitScheduleRefresh || syncQueuedRef.current?.explicitScheduleRefresh,
+      };
       return syncInFlightRef.current.finally(() => {
         if (visible && homeAccountGenerationRef.current === accountGenerationAtStart) {
           setRefreshing(false);
@@ -1741,8 +1746,21 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       const failures: HomeDeviceFailure[] = [];
       const offlineDeviceIds = new Set<string>();
       const hydrateResults = await runHomeDeviceSyncBatch(syncRows, async (item) => {
+        const deviceId = item.device.deviceId;
+        const homeSyncGeneration = homeSyncGenerationByDeviceRef.current.get(deviceId);
         const result = await hydrateDeviceSessions(item.device, accountGenerationAtStart);
-        return { deviceId: item.device.deviceId, result };
+        if (options.explicitScheduleRefresh && !result.superseded && !result.failure && !result.offline
+          && homeSyncGeneration !== undefined && rosterVersionRef.current === rosterVersionAtStart) {
+          const sessionIds = remoteSessionStore.getSessions()
+            .filter((session) => session.deviceLinkDeviceId === deviceId)
+            .map((session) => session.id);
+          refreshDeviceScheduleIndex(deviceId, sessionIds, {
+            accountGeneration: accountGenerationAtStart,
+            homeSyncGeneration,
+            explicitRefresh: true,
+          });
+        }
+        return { deviceId, result };
       }, HOME_DEVICE_HYDRATE_CONCURRENCY);
       for (const { deviceId, result } of hydrateResults) {
         if (result.superseded || homeAccountGenerationRef.current !== accountGenerationAtStart) continue;
@@ -1817,17 +1835,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (visible && homeAccountGenerationRef.current === accountGenerationAtStart) setRefreshing(false);
     });
   }, [HOME_LIST_SUBSCRIPTION_OWNER, accountGeneration, armDirectoryBudget, clearDirectoryBudget, readDeviceList, deviceIdentityCacheReady,
-    homeCacheUserId, hydrateDeviceSessions, reconcileDeviceViews, reconcileHomeDeviceSyncScope,
+    homeCacheUserId, hydrateDeviceSessions, reconcileDeviceViews, reconcileHomeDeviceSyncScope, refreshDeviceScheduleIndex,
     revokedDevices, softInvalidateDeviceMirror]);
   const homeRoster = teammatesSectionContext.shared;
   const refreshHome = useCallback(() => {
     const owner = accountGeneration;
     const scope = displayOrderScopeRef.current;
-    const refreshDeviceIds = homeSyncTargetDeviceIdsRef.current.size > 0
-      ? [...homeSyncTargetDeviceIdsRef.current]
-      : selectedDeviceIdRef.current ? [selectedDeviceIdRef.current] : [];
-    for (const deviceId of refreshDeviceIds) invalidateScheduleIndexForExplicitRefresh(deviceId);
-    const completion = loadHome({ visible: true }).then(async () => {
+    const completion = loadHome({ visible: true, explicitScheduleRefresh: true }).then(async () => {
       while (syncInFlightRef.current) await syncInFlightRef.current;
       if (homeAccountGenerationRef.current !== owner || displayOrderScopeRef.current !== scope) return;
       await reloadHostProjectOrderRef.current?.();
