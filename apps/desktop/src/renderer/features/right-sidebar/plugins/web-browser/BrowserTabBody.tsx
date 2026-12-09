@@ -394,6 +394,7 @@ export function BrowserTabBody({ state, ctx, active, shellVisible }: BrowserTabB
         ref={slotRef}
         className="relative min-h-0 flex-1 overflow-hidden"
         data-browser-tab-slot={tabId}
+        data-swipe-nav-ignore=""
       >
         <BrowserResourceNotices tabId={tabId} tabVisible={tabVisible} crash={browser.crash}
           resourceAlert={browser.resourceAlert} dismissResourceAlert={browser.dismissResourceAlert} onRecover={handleRecover} />

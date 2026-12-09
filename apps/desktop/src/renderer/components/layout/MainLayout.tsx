@@ -108,6 +108,7 @@ import {
   resetCachesForHostTransition,
   setActiveTab,
 } from '@/features/right-sidebar/store';
+import { isTabKindDetachable } from '@/features/right-sidebar/registry';
 import { browserWebviewPool } from '@/features/right-sidebar/lib/browserWebviewPool';
 import {
   findGlobalTab,
@@ -1036,6 +1037,12 @@ export function MainLayout() {
     setIsRightSidebarCollapsed(true);
   });
 
+  const handleAutoCollapseRightSidebar = useStableCallback(() => {
+    if (rsbDetached || isRightSidebarCollapsed || isRightSidebarMaximized) return;
+    rightSidebarRef.current?.requestAnimateNextChange();
+    setIsRightSidebarCollapsed(true);
+  });
+
   const handleToggleRightSidebar = useStableCallback(() => {
     if (!rsbWindow.loaded) return;
     if (rsbDetached) {
@@ -1350,6 +1357,7 @@ export function MainLayout() {
     };
     const globalTab = findGlobalTab(tabId);
     if (globalTab) {
+      if (!isTabKindDetachable(globalTab.kind)) return;
       const instanceId = (globalTab.state as PluginViewTabState | null)?.instanceId;
       void api
         .open({ tabId, sessionId: null, context, handoff: null, ...target })
@@ -1364,7 +1372,7 @@ export function MainLayout() {
     const sessionId = rightSidebarSessionIdRef.current;
     if (!sessionId) return;
     const tab = getBucket(sessionId).tabs.find((candidate) => candidate.id === tabId);
-    if (!tab) return;
+    if (!tab || !isTabKindDetachable(tab.kind)) return;
     const topicKey = topicKeyForTab(tab, sessionId);
     void api
       .open({
@@ -2024,6 +2032,7 @@ export function MainLayout() {
   const rightSidebarHostBridge = useMemo<RightSidebarHostBridge>(
     () => ({
       isCollapsed: () => rsbDetachedRef.current || isRightSidebarCollapsedRef.current,
+      isDetached: () => rsbDetachedRef.current,
       subscribeCollapsed: (listener) => {
         rightSidebarCollapsedListenersRef.current.add(listener);
         return () => {
@@ -2312,6 +2321,7 @@ export function MainLayout() {
               rightTabsCollapsed={
                 !rightSidebarMounted || isRightSidebarCollapsed || rightSidebarForceCollapsed
               }
+              onRightTabsAutoCollapse={handleAutoCollapseRightSidebar}
             />
           </TabGroupHostProvider>
         </BuiltinPanelBridgeProvider>

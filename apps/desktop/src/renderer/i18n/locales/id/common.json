@@ -5979,6 +5979,17 @@
       "migrationPending": "Pengaturan memori sedang menunggu migrasi.",
       "title": "Memori",
       "description": "Menyediakan memori per ruang kerja. Setelah mengubah pengaturan, biasanya perlu sesi Agent baru agar berlaku; kalau memori tidak normal, klik “Reset” atau matikan.",
+      "entries": {
+        "open": "Lihat Memori",
+        "title": "Memori Tersimpan",
+        "description": "Memori di bagian “Tentangmu” berlaku di semua proyek. Memori proyek hanya berlaku di repositori atau folder proyek tersebut. Perubahan dan penghapusan berlaku pada sesi Agent berikutnya.",
+        "disabledNotice": "Memori Cindy dinonaktifkan sehingga memori tidak dibaca atau disimpan. Kamu tetap bisa melihat, mengedit, dan menghapus memori yang tersimpan.",
+        "scope": "Pilih memori yang ingin dilihat",
+        "userScope": "Tentangmu",
+        "userScopeNote": "Berlaku di semua proyek",
+        "deleteConfirm": "Cindy tidak akan lagi merujuk ke “{{title}}”.",
+        "changed": "Cindy baru saja memperbarui memori ini"
+      },
       "maker": {
         "label": "Cindy",
         "description": "Memori dikelola per entri Agent, bukan per model; dalam direktori kerja yang sama, sesi Claude Code dan Codex dapat berbagi memori.",
@@ -6008,10 +6019,6 @@
         "codex": {
           "label": "Codex",
           "description": "Semua model yang dipakai lewat entri Codex berbagi memori yang sama."
-        },
-        "pi": {
-          "label": "Pi",
-          "description": "Menyimpan ringkasan kompresi sesi panjang ke memori Cindy untuk dipakai sesi Pi berikutnya."
         }
       },
       "agent": {
@@ -9049,6 +9056,10 @@
         "globalOccupied": "Sudah dipakai aplikasi lain. Pilih kombinasi lain."
       },
       "items": {
+        "away-guard": {
+          "label": "Buka Layar privasi",
+          "description": "Tutupi layar agar pekerjaan tetap berjalan saat Anda pergi. Aktif setelah 3 detik; input di komputer ini mengunci Mac. macOS 14+."
+        },
         "region-screenshot": {
           "label": "Tangkapan layar",
           "description": "Ambil tangkapan layar di aplikasi mana pun, lalu beri anotasi, tempelkan ke layar, atau kirim ke {{appName}}"
@@ -13388,7 +13399,8 @@
       "unread": "Hasil belum dibaca",
       "outputs": "Output",
       "outputMeta": "{{time}} · {{task}}",
-      "openFailed": "Berkas tidak dapat dibuka"
+      "openFailed": "Berkas tidak dapat dibuka",
+      "tabTitle": "Ringkasan"
     },
     "remoteSettings": {
       "empty": "Belum ada apa pun di sini.",
@@ -14037,7 +14049,8 @@
           "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh dan batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, sambungkan Cindy-mu agar Cindy bisa bekerja untukmu (saat ini belum ada Cindy yang online di komputermu).",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "Pilih komputer yang harus menangani permintaan ini untuk {{name}}.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline."
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline.",
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} tidak bisa membalas di sini: modelnya saat ini tidak mendukung akses proyek hanya-baca. Minta pemilik Rekan menggantinya di grup ini ke model Codex, Claude Code, atau Pi di komputernya."
         }
       },
       "settings": {
@@ -14864,7 +14877,9 @@
     "learning": {
       "memory": "Diingat: {{title}}",
       "skillCreated": "Skill dibuat: {{title}}",
-      "skillUpdated": "Skill diperbarui: {{title}}"
+      "skillUpdated": "Skill diperbarui: {{title}}",
+      "memoryReads_other": "Membaca {{count}} memori",
+      "memoryScopeProject": "Proyek"
     },
     "cloud": {
       "homeLabel": "Komputer utama",
@@ -15457,6 +15472,55 @@
       "aria": "Pilihan latar belakang teman",
       "followApp": "Ikuti aplikasi",
       "followAppHint": "Saat ini mengikuti latar belakang aplikasi: {{name}}"
+    },
+    "workspace": {
+      "needsYou": "Perlu tindakan",
+      "inProgress": "Sedang berjalan",
+      "openInMain": "Buka di tampilan utama",
+      "prevTask": "Tugas sebelumnya",
+      "nextTask": "Tugas berikutnya",
+      "summaryNeedsYou_one": "{{count}} perlu tindakan",
+      "summaryNeedsYou_other": "{{count}} perlu tindakan",
+      "summaryInProgress_one": "{{count}} berjalan",
+      "summaryInProgress_other": "{{count}} berjalan",
+      "summaryTotal_one": "{{count}} tugas terbaru",
+      "summaryTotal_other": "{{count}} tugas terbaru",
+      "summaryIdle": "Tidak ada tugas aktif",
+      "emptyTitle": "Belum ada tugas",
+      "emptyHint": "Tugas yang diberikan akan muncul di sini agar kamu bisa memantau progres atau membalas tanpa meninggalkan obrolan.",
+      "showMoreCount_one": "Tampilkan {{count}} lagi",
+      "showMoreCount_other": "Tampilkan {{count}} lagi",
+      "nestedCount_one": "{{count}} tugas",
+      "nestedCount_other": "{{count}} tugas",
+      "viewAllTasks_one": "Lihat semua ({{count}})",
+      "viewAllTasks_other": "Lihat semua ({{count}})",
+      "collapseNested": "Ciutkan tugas",
+      "separateWindowNotice": "Buka tugas ini di jendela utama untuk melihat progres langsung.",
+      "addAutomation": "Baru",
+      "noAutomations": "Belum ada otomatisasi",
+      "channelsSubtitle": "Platform pesan yang terhubung untuk {{name}}",
+      "manage": "Kelola",
+      "channelsEmptyTitle": "Belum ada platform pesan terhubung",
+      "channelsEmptyHint": "Hubungkan Feishu, WeChat, Telegram, atau Discord untuk berkolaborasi dari obrolan eksternal.",
+      "connectChannel": "Hubungkan",
+      "memorySubtitle": "Preferensi dan konteks yang diingat oleh {{name}}",
+      "memorySearchPlaceholder": "Cari memori…",
+      "memoryEmptyTitle": "Belum ada memori tersimpan",
+      "memoryEmptyHint": "Aturan dan preferensi dari percakapan akan tampil di sini.",
+      "outputsEmptyTitle": "Belum ada keluaran",
+      "outputsEmptyHint": "Pull request dan berkas yang dihasilkan akan tampil di sini.",
+      "viewAllShort": "Semua",
+      "prevShort": "Sblm",
+      "nextShort": "Brkt",
+      "homeChat": "Obrolan utama",
+      "homeChatWithPartner": "Obrolan utama {{name}}",
+      "done": "Selesai",
+      "planned": "Direncanakan",
+      "summaryDone_other": "{{count}} selesai",
+      "metaSource": "Sumber",
+      "metaWorkspace": "Ruang kerja",
+      "metaGoal": "Tujuan",
+      "summaryDone_one": "{{count}} selesai"
     }
   },
   "common": {
@@ -19383,6 +19447,10 @@
       "expandFields": "Bentangkan",
       "collapseFields": "Ciutkan",
       "formSyncFailed": "Perubahan kartu belum tersinkron; periksa koneksi lalu lanjutkan mengubah, pesan belum dikirim.",
+      "actionSlow": "Jaringan lambat. Masih diproses…",
+      "actionUnconfirmed": "Klik terakhir belum dikonfirmasi. Kamu bisa mencoba lagi.",
+      "actionRejected": "Tindakan itu tidak dijalankan. Coba lagi.",
+      "actionNotSent": "Tindakan itu tidak dapat dikirim. Periksa koneksi lalu coba lagi.",
       "attachmentNotAdded": "Lampiran tidak ditambahkan. Pilih berkasnya lagi.",
       "linkOpenFailed": "Gagal membuka tautan",
       "modelSelectFailed": "Model tidak diubah. Pilih lagi.",
@@ -19393,7 +19461,6 @@
       "mailRemoveAttachment": "Hapus {{name}}",
       "mailUpdated": "Draf diperbarui (hanya baca)",
       "mailLegacy": "Riwayat draf (hanya baca)",
-      "mailSending": "Mengirim…",
       "taskAutoArchived": "Diarsipkan “{{title}}”",
       "taskAutoArchivedUndo": "Batalkan",
       "taskAutoArchivePending": "Akan diarsipkan otomatis saat kamu meninggalkan tugas ini",
@@ -19483,6 +19550,17 @@
         "needsAction": "Menunggu kamu",
         "error": "Galat",
         "idle": "Menganggur"
+      },
+      "replyAccess": {
+        "offSent": "Pesan terkirim, tetapi komputer ini tidak mengizinkan kontrol dari perangkat dengan akun yang sama, jadi balasan tidak bisa kembali.",
+        "offNotSent": "Tidak terkirim. Komputer lain memakai versi lama dan hanya bisa menerimanya jika komputer ini mengizinkan kontrol dari perangkat dengan akun yang sama.",
+        "revokedSent": "Pesan terkirim, tetapi Anda telah mencabut kontrol komputer itu atas komputer ini, jadi balasan tidak bisa kembali.",
+        "revokedNotSent": "Tidak terkirim. Komputer lain memakai versi lama dan baru bisa menerimanya setelah Anda memulihkan kontrolnya atas komputer ini.",
+        "allow": "Izinkan kontrol",
+        "restore": "Pulihkan kontrol",
+        "grantedSent": "Diizinkan. Balasan kini bisa kembali ke sini.",
+        "grantedNotSent": "Diizinkan. Minta tugas ini mengirim ulang.",
+        "failed": "Tidak dapat mengubah pengaturan. Coba lagi nanti."
       }
     },
     "botTaskLetter": {
@@ -19993,10 +20071,11 @@
         "expand": "Bentangkan perangkat ini"
       },
       "deviceView": {
-        "label": "Tampilan daftar",
-        "list": "Satu daftar",
         "devices": "Per perangkat",
-        "moreDevices": "Perangkat lainnya"
+        "moreDevices": "Perangkat lainnya",
+        "deviceBar": "Bilah perangkat",
+        "barShown": "Tampilkan",
+        "barHidden": "Sembunyikan"
       },
       "foldAll": {
         "collapseGroups": "Ciutkan semua grup",
@@ -21140,6 +21219,9 @@
     "remotePiNotFoundHint": "Sesi Pi di komputer jarak jauh yang dipilih melaporkan galat ini selama giliran. Periksa log Pi dan koneksi model di komputer itu.",
     "billingWait": "Menunggu kredit atau pemulihan langganan. Setelah akses pulih, kirim pesan memakai koneksi ini untuk melanjutkan jalan terjadwal.",
     "prTrigger": {
+      "githubReviewHint": "Aktivitas tinjauan tidak mencakup komentar biasa dalam percakapan PR. Tanpa peristiwa GitHub App, balasan baru di utas tinjauan yang ada juga dapat terlewat.",
+      "githubHookTimedHint": "Pemeriksaan terjadwal hanya membaca status PR. Skrip pemeriksaan awal dijalankan ketika perubahan yang dipilih terjadi. Pilih “Ada aktivitas baru di PR” untuk menjalankannya pada setiap pemeriksaan terjadwal.",
+      "githubHookEventHint": "Skrip pemeriksaan awal hanya berjalan untuk perubahan yang dipilih. Pilih “Ada aktivitas baru di PR” agar skrip menyaring peristiwa PR dan aktifkan pemeriksaan terjadwal untuk menjalankannya secara berkala.",
       "fallback": "Notifikasi GitHub App belum terhubung; pemeriksaan tetap berjalan sesuai jadwal.",
       "label": "PR",
       "url": "Tautan PR",
@@ -21349,6 +21431,9 @@
       "manualTrigger": "Pemicu manual",
       "deferredBanner": "{{reason}} · ditunda {{count}} kali sejak {{since}}",
       "recentRuns": "OPERASI TERAKHIR · {{count}}",
+      "runsBreakdown": "{{executed}} dijalankan · {{skipped}} dilewati",
+      "totalTokensSummary": "Total {{tokens}} token",
+      "highRoundsNotice": "Frekuensi operasi tinggi ({{count}})",
       "noRunsHeading": "Belum ada operasi",
       "noRunsHint": "Klik “Jalankan sekarang”, atau tunggu pemicu terjadwal berikutnya.",
       "runsLoadFailed": "Gagal memuat: {{error}}",
@@ -21381,6 +21466,7 @@
       "boundPluginEngineTaskLocationRecovery": "Lokasi mesin plugin tugas tertaut tidak dapat menjalankan otomasi ini. Pindahkan mesin tugas ke komputer yang didukung atau hubungkan tugas yang kompatibel.",
       "boundPluginEngineModelRecovery": "Pengaturan model otomasi tidak cocok dengan mesin plugin tugas tertaut. Atur otomasi agar mengikuti model tugas.",
       "queueWaitTimeoutRecovery": "Waktu tunggu dalam antrean habis dan prompt tidak terkirim. Setelah tugas tujuan menganggur, klik “{{action}}” untuk menjalankannya lagi.",
+      "prHookStatusOnlyRecovery": "Putaran ini hanya memeriksa status PR; skrip pemeriksaan awal tidak dijalankan. Skrip berjalan saat perubahan yang dipilih terjadi. Untuk menjalankannya setiap putaran, pilih “Ada aktivitas baru di PR”.",
       "automationHost": {
         "notSelected": "Belum ada komputer Otomasi yang dipilih untuk Plugin ini.",
         "mismatch": "Komputer ini bukan komputer Otomasi yang dipilih.",
@@ -23631,10 +23717,10 @@
         "dirUnavailable": "Direktori di {{device}} sementara tidak bisa diakses. Periksa koneksi atau drive jaringan, lalu coba lagi. Worker tidak dibuat."
       },
       "memberLabel": "Kolaborator",
-      "temporaryWorker": "Worker Sementara",
+      "plainWorker": "Worker",
       "companionHint": "Menggunakan model, memori, Skill, dan kemampuan rekan ini.",
       "enableBotCollabTitle": "Mulai kolaborasi dengan {{name}}",
-      "enableBotCollabDescription": "Buat tugas kolaborasi terpisah yang dipimpin {{name}} dan pilih partner atau Worker sementara.",
+      "enableBotCollabDescription": "Buat tugas kolaborasi terpisah yang dipimpin {{name}} dan pilih partner atau Worker.",
       "companionLeadDefaultTitle": "{{name}} · Kolaborasi",
       "companionGoalLabel": "Apa yang ingin dikerjakan bersama?",
       "carrySourceContext": "Sertakan percakapan terbaru dengan {{name}} ({{count}} pesan)",
@@ -25715,8 +25801,8 @@
     "sharedTaskReadOnly": "Hanya pemilik tugas yang bisa berinteraksi dengan kartu ini.",
     "retry": "Muat ulang",
     "loadFailed": "Aplikasi gagal dimuat. Periksa koneksi lalu muat ulang.",
-    "updateRequired": "Komputer ini belum mendukung MCP Apps. Perbarui Cindy di komputer ini lalu coba lagi.",
-    "appName": "MCP App",
+    "updateRequired": "Komputer ini belum mendukung tampilan interaktif. Perbarui Cindy di komputer ini lalu coba lagi.",
+    "appName": "Tampilan interaktif",
     "cardTitle": "{{title}} · $t(mcpApps.appName)",
     "messageSource": "Dikirim oleh $t(mcpApps.appName) “{{name}}”",
     "serverId": "ID Server MCP: {{id}}",
@@ -25731,6 +25817,7 @@
     "pluginRevoked": "Plugin dinonaktifkan atau berubah. Halaman ini sudah tidak berlaku.",
     "invalidCspDomain": "Aplikasi mendeklarasikan domain yang tidak valid dalam kebijakan keamanan kontennya. Pratinjau diblokir.",
     "pluginCspRejected": "Halaman meminta domain yang tidak dideklarasikan dan diblokir.",
+    "openOnPluginComputer": "Buka halaman ini di komputer yang menjalankan plugin ini.",
     "filesOnExecutionComputer": "Lihat isi berkas di komputer eksekutor",
     "awaitingApproval": "Menunggu persetujuanmu",
     "pendingApprovals": "{{count}} menunggu persetujuan",

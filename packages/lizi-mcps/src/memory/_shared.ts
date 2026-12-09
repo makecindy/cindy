@@ -1,9 +1,15 @@
 import { z } from 'zod';
 
 import {
+  isMemoryType,
+  isSafeMemoryMarkdownFilename,
+  MemoryError,
+  parseFilename,
   resolveMemoryScopeKey,
+  validateSlug,
   type MakerMemoryManager,
   type MakerMemoryStore,
+  type WriteOptions,
 } from '@cindy/maker-core';
 
 import type { MemoryToolResult } from '../cindy_memoryToolRegistry.js';
@@ -23,22 +29,201 @@ export function buildJsonResult(payload: unknown, isError = false): MemoryToolRe
 }
 
 export type WithStoreContext = {
-  store: MakerMemoryStore;
+  store: MakerMemoryStore | null;
   scopeKey: string;
   manager: MakerMemoryManager;
+  scopes: { user: string | null; project: string | null };
+  open(scope: MemoryScopeName, opts?: { createIfMissing?: boolean }): Promise<MakerMemoryStore | null>;
 };
+
+export type MemoryScopeName = 'user' | 'project';
+const SCOPE_NAMES: readonly MemoryScopeName[] = ['project', 'user'];
+
+export const memoryScopeArg = z
+  .enum(['user', 'project'])
+  .optional()
+  .describe('哪一份记忆: user = 关于用户本人、每个项目都生效; project = 只属于当前仓库或目录');
+
+export const memoryProjectArg = z
+  .string()
+  .min(1)
+  .max(4096)
+  .optional()
+  .describe('可选: 改为操作另一个项目的记忆, 值取自 memory_scopes 返回的 project。不传 = 当前任务所在的项目');
+
+async function holds(
+  store: MakerMemoryStore,
+  filename: string,
+  opts?: { allowSeparatorFallback?: boolean },
+): Promise<boolean> {
+  try {
+    await store.read(filename, opts);
+    return true;
+  } catch (err) {
+    if (err instanceof MemoryError && err.code === 'not-found') return false;
+    throw err;
+  }
+}
+
+const SLUG_REGEX = /^[a-z0-9_-]+$/;
+
+function validateMissingTarget(
+  ctx: WithStoreContext,
+  filename: string,
+  candidates: readonly MemoryScopeName[],
+  type?: WriteOptions['type'],
+): never {
+  if (type) {
+    if (!isMemoryType(type)) {
+      throw new MemoryError('invalid-type', `type 必须是 user/feedback/project/reference, 收到 "${type}"`);
+    }
+    const supplied = filename.trim().replace(/\.md$/i, '.md');
+    const explicit = supplied.endsWith('.md') ? parseFilename(supplied) : null;
+    if (explicit && explicit.type !== type) {
+      throw new MemoryError(
+        'invalid-type',
+        `文件名 "${supplied}" 属于 type "${explicit.type}", 与传入的 type "${type}" 不符`,
+      );
+    }
+    const stem = supplied.replace(/\.md$/, '');
+    if (!SLUG_REGEX.test(stem)) {
+      throw new MemoryError('invalid-slug', `slug 只允许 [a-z0-9_-], 收到 "${stem}"`);
+    }
+    const key = stem.replace(new RegExp(`^(?:${type}[_-])+`), '');
+    validateSlug(key, 64);
+    throw new MemoryError('not-found', `memory not found: ${filename}`);
+  }
+  if (filename.includes('..') || filename.includes('/') || filename.includes('\\') || filename.includes('\0')) {
+    throw new MemoryError('path-traversal', `非法文件名: "${filename}"`);
+  }
+  const allowsFreeform = candidates.some((name) => {
+    const key = ctx.scopes[name];
+    return key ? ctx.manager.getProjectMemoryDirectory?.(key) !== undefined : false;
+  });
+  if (allowsFreeform) {
+    if (!isSafeMemoryMarkdownFilename(filename, { allowIndex: true })) {
+      throw new MemoryError('invalid-filename', `非法记忆文件名: "${filename}"`);
+    }
+  } else if (!parseFilename(filename)) {
+    throw new MemoryError('invalid-filename', `不符合 <type>_<slug>.md 格式: "${filename}"`);
+  }
+  throw new MemoryError('not-found', `memory not found: ${filename}`);
+}
+
+export async function storeForNew(
+  ctx: WithStoreContext,
+  scope: MemoryScopeName | undefined,
+  type: string,
+): Promise<{ store: MakerMemoryStore; scope: MemoryScopeName }> {
+  const wanted = scope ?? (type === 'user' ? 'user' : 'project');
+  const name = ctx.scopes[wanted] ? wanted : wanted === 'user' ? 'project' : 'user';
+  return { store: (await ctx.open(name, { createIfMissing: true }))!, scope: name };
+}
+
+export async function findStoreHolding(
+  ctx: WithStoreContext,
+  filename: string,
+  scope?: MemoryScopeName,
+  type?: WriteOptions['type'],
+  opts?: { allowSeparatorFallback?: boolean },
+): Promise<{ store: MakerMemoryStore; scope: MemoryScopeName } | null> {
+  const names = SCOPE_NAMES.filter((name) => ctx.scopes[name] && (!scope || name === scope));
+  const candidates = names.length > 0 ? names : SCOPE_NAMES.filter((name) => ctx.scopes[name]);
+  const found: Array<{ store: MakerMemoryStore; scope: MemoryScopeName }> = [];
+  let unresolved: unknown;
+  for (const name of candidates) {
+    const store = await ctx.open(name, { createIfMissing: false });
+    if (!store) continue;
+    try {
+      const resolved = type ? await store.resolveFilename(type, filename) : filename;
+      if (await holds(store, resolved, opts)) found.push({ store, scope: name });
+    } catch (error) {
+      if (!(error instanceof MemoryError) || error.code !== 'invalid-slug') throw error;
+      unresolved ??= error;
+    }
+  }
+  if (found.length > 1) {
+    throw new MemoryError(
+      'invalid-filename',
+      `${filename} 在 user 和 project 两份记忆里都有; 传 scope 指明要操作哪一份`,
+    );
+  }
+  if (!found.length && unresolved) throw unresolved;
+  return found[0] ?? null;
+}
+
+export async function storeHolding(
+  ctx: WithStoreContext,
+  filename: string,
+  scope?: MemoryScopeName,
+  type?: WriteOptions['type'],
+  opts?: { allowSeparatorFallback?: boolean },
+): Promise<{ store: MakerMemoryStore; scope: MemoryScopeName }> {
+  const names = SCOPE_NAMES.filter((name) => ctx.scopes[name] && (!scope || name === scope));
+  const candidates = names.length > 0 ? names : SCOPE_NAMES.filter((name) => ctx.scopes[name]);
+  const found: Array<{ store: MakerMemoryStore; scope: MemoryScopeName }> = [];
+  let first: { store: MakerMemoryStore; scope: MemoryScopeName } | null = null;
+  let unresolved: unknown;
+  for (const name of candidates) {
+    const store = await ctx.open(name, { createIfMissing: false });
+    if (!store) continue;
+    first ??= { store, scope: name };
+    if (candidates.length === 1) return first;
+    try {
+      const resolved = type ? await store.resolveFilename(type, filename) : filename;
+      if (await holds(store, resolved, opts)) found.push({ store, scope: name });
+    } catch (error) {
+      if (!(error instanceof MemoryError) || error.code !== 'invalid-slug') throw error;
+      unresolved ??= error;
+    }
+  }
+  if (found.length > 1) {
+    throw new MemoryError(
+      'invalid-filename',
+      `${filename} 在 user 和 project 两份记忆里都有; 传 scope 指明要操作哪一份`,
+    );
+  }
+  if (!found.length && unresolved) throw unresolved;
+  if (found[0]) return found[0];
+  if (first) return first;
+  validateMissingTarget(ctx, filename, candidates, type);
+}
 
 export async function withStore(
   deps: MemoryMcpDeps,
   fn: (store: MakerMemoryStore, ctx: WithStoreContext) => Promise<unknown>,
+  options?: { project?: string; accountWide?: boolean; createIfMissing?: true; mutating?: boolean },
+): Promise<MemoryToolResult>;
+export async function withStore(
+  deps: MemoryMcpDeps,
+  fn: (store: MakerMemoryStore | null, ctx: WithStoreContext) => Promise<unknown>,
+  options: { project?: string; accountWide?: boolean; createIfMissing: false; mutating?: boolean },
+): Promise<MemoryToolResult>;
+export async function withStore(
+  deps: MemoryMcpDeps,
+  fn:
+    | ((store: MakerMemoryStore, ctx: WithStoreContext) => Promise<unknown>)
+    | ((store: MakerMemoryStore | null, ctx: WithStoreContext) => Promise<unknown>),
+  options: { project?: string; accountWide?: boolean; createIfMissing?: boolean; mutating?: boolean } = {},
 ): Promise<MemoryToolResult> {
-  let store: MakerMemoryStore;
+  let store: MakerMemoryStore | null;
   let manager: MakerMemoryManager;
   let scopeKey: string;
+  let scopes: WithStoreContext['scopes'];
   let scopeAtEntry: string | null = null;
   try {
     manager = deps.getManager();
     const ctx = deps.getSessionContext?.();
+    if (options.mutating && ctx?.vendorOptions?.orcaRole === 'worker') {
+      return buildJsonResult(
+        {
+          ok: false,
+          code: 'INVALID_PARAMS',
+          message: 'Orca worker sessions cannot modify long-term memory (read-only); report durable preferences or project rules to the Lead instead.',
+        },
+        true,
+      );
+    }
     if (!manager.isEnabled(ctx?.memoryScopeKey)) {
       return buildJsonResult(
         { ok: false, code: 'MAKER_MEMORY_NOT_READY', message: 'maker memory disabled (mode != "maker")' },
@@ -60,12 +245,53 @@ export async function withStore(
         true,
       );
     }
-    store = await manager.getStore(scopeKey);
+    scopes = manager.memoryScopesFor(scopeKey);
+    if ((options.project !== undefined || options.accountWide) && !scopes.user) {
+      return buildJsonResult(
+        { ok: false, code: 'INVALID_PARAMS', message: 'this task has only its own memory; other projects are not available' },
+        true,
+      );
+    }
+    if (options.project !== undefined) {
+      const listed = await manager.listScopes();
+      if (!listed.some((scope) => scope.kind === 'project' && scope.scopeKey === options.project)) {
+        return buildJsonResult(
+          { ok: false, code: 'NOT_FOUND', message: 'no memory for that project; call memory_scopes for the valid values' },
+          true,
+        );
+      }
+      scopeKey = options.project;
+      scopes = { user: scopes.user, project: options.project };
+    }
+    const primaryKey = scopes.project ?? scopes.user!;
+    store = options.createIfMissing === false
+      ? await manager.getStore(primaryKey, { createIfMissing: false })
+      : await manager.getStore(primaryKey);
   } catch (err) {
     return buildJsonResult({ ok: false, ...classifyMemoryError(err) }, true);
   }
   try {
-    const data = await fn(store, { store, scopeKey, manager });
+    const opened = manager;
+    const open = async (
+      scope: MemoryScopeName,
+      openOpts?: { createIfMissing?: boolean },
+    ): Promise<MakerMemoryStore | null> => {
+      const key = scopes[scope];
+      if (!key) return null;
+      if (scopeAtEntry !== null && deps.getManager().currentOwnerScopeKey?.() !== scopeAtEntry) {
+        throw new MemoryError(
+          'not-ready',
+          'owner scope changed during async memory operation; aborting (retry against current scope)',
+        );
+      }
+      return openOpts?.createIfMissing === false
+        ? opened.getStore(key, { createIfMissing: false })
+        : opened.getStore(key);
+    };
+    const data = await (fn as (store: MakerMemoryStore | null, ctx: WithStoreContext) => Promise<unknown>)(
+      store,
+      { store, scopeKey, manager, scopes, open },
+    );
     if (scopeAtEntry !== null && deps.getManager().currentOwnerScopeKey?.() !== scopeAtEntry) {
       return buildJsonResult(
         {

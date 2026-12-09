@@ -1031,7 +1031,7 @@ describe("source labels reveal their ids on long press", () => {
       [msg("app", "run", { sourcePlugin: { pluginId: "mcp-app:reports", name: "Reports" } })],
       "message.sourcePlugin",
     );
-    expect(appSource).toContain("由 MCP App「Reports」发送");
+    expect(appSource).toContain("由交互视图「Reports」发送");
     expect(appSource).toContain("MCP 服务器 ID：reports");
     expect(appSource).not.toContain("mcp-app:reports");
     expect(

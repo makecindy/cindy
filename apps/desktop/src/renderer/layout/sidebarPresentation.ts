@@ -90,6 +90,7 @@ export function useSidebarPresentation(
   passiveReveal = false,
   retractOnUnready = true,
   tasklessRoute = false,
+  skipNextNativeCollapseRef?: { current: boolean },
 ): SidebarPresentation {
   const [presentation, setPresentation] = useState<SidebarPresentation>({ collapsed, instant: false });
   const expansion = useRef(expansionWidth);
@@ -130,6 +131,12 @@ export function useSidebarPresentation(
     frame.current = null;
     const resize = window.electronAPI.windowSidebarExpansion;
     const width = root.current?.getBoundingClientRect().width ?? 0;
+    if (collapsed && skipNextNativeCollapseRef?.current) {
+      skipNextNativeCollapseRef.current = false;
+      preExpandViewport.current = null;
+      setPresentation({ collapsed: true, instant: false });
+      return;
+    }
     const openingFromMount = ready && wasCollapsed === null && !collapsed;
     const gap = beforeGap.current;
     const relanded = openingFromMount && !userResize.current
