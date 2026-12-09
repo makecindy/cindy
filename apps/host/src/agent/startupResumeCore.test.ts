@@ -134,6 +134,7 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
     unreadable: new Set<string>(),
     released: true,
     abandons: new Map<string, () => void>(),
+    abandonBeforeAcceptance: new Set<string>(),
     ineligible: new Set<string>(),
     goalOwns: async (_sessionId: string) => false,
     onReceipt: (_sessionId: string) => {},
@@ -175,6 +176,10 @@ function testDispatcher(store: Map<string, StartupResumeReceipt>) {
     async resume(sessionId, itemId, isCurrent, onAbandoned) {
       calls.resume.push(`${sessionId}:${itemId}`);
       if (onAbandoned) control.abandons.set(sessionId, onAbandoned);
+      if (control.abandonBeforeAcceptance.has(sessionId)) {
+        onAbandoned?.();
+        return 'accepted';
+      }
       const gate = control.resumeGate;
       if (gate) {
         control.resumeGate = null;
@@ -641,6 +646,21 @@ test('a continuation the scheduler took but could not queue returns to the manua
   core.cancel();
   h.control.abandons.get('sent-task')!();
   assert.deepEqual(h.patches.map(event => event.sessionId), ['abandoned-task']);
+});
+
+test('a scheduler abandonment before the acceptance reply does not hide the interrupted task', async (t) => {
+  const { root, open } = await fixture(t);
+  seed(await open('owner-a'), 'deferred-task', 1_000);
+  const h = harness(root, new Map());
+  h.control.abandonBeforeAcceptance.add('deferred-task');
+  const core = h.create();
+  core.start();
+  assert.deepEqual(await core.summary(), { mode: 'resumed', count: 1 });
+  h.timers.flushStagger();
+  await core.settled();
+  assert.equal(core.receiptId('deferred-task'), null);
+  assert.deepEqual((await core.candidates()).map(row => row.sessionId), ['deferred-task']);
+  await patchArrives(h.patches, 'deferred-task', { interruptedTurnStartedAt: 1_000, autoContinuePending: false });
 });
 
 test('a task whose goal is active or waiting on a usage limit is left to the user, and other goal states continue once as ordinary tasks', async (t) => {

@@ -2602,7 +2602,7 @@ const startupResume = createStartupResumeCore(hostStartupResumePorts({
     scope: activeOwnerScopeKey,
     isBoundaryPending: isAppSessionBoundaryPending,
     probeUrl: startupConnectivityProbeUrl,
-    fetch: (url, init) => fetch(url, init),
+    fetch: (url, init) => hostOutbound.outboundFetch(url, init),
     log: (message, fields) => hostLog.info(message, fields),
   }),
   profileDir, isHeld: () => inputQueue.isHeldForDesktop(), holdGeneration: () => inputQueue.profileHoldGeneration(),

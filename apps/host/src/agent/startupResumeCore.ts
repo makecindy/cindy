@@ -29,7 +29,7 @@ export interface StartupResumeDispatcher {
     sessionId: string, itemId: string, isCurrent: () => boolean, onAbandoned?: () => void,
   ): Promise<StartupResumeOutcome>;
   park(sessionId: string, itemId: string, isCurrent: () => boolean): Promise<StartupResumeOutcome>;
-  releaseRestored(sessionId: string): Promise<boolean>;
+  releaseRestored(sessionId: string, isCurrent: () => boolean): Promise<boolean>;
 }
 
 export const STARTUP_RESUME_SUMMARY_WAIT_MS = 25_000;
@@ -156,7 +156,12 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
 
   const release = async (b: Batch, sessionId: string) => {
     try {
-      if (await writable(b)) await dispatcher!.releaseRestored(sessionId);
+      while (await writable(b)) {
+        const generation = ports.holdGeneration();
+        const released = await dispatcher!.releaseRestored(sessionId, () => isCurrent(b)
+          && !ports.isHeld() && ports.holdGeneration() === generation);
+        if (released || ports.holdGeneration() === generation) return;
+      }
     } catch (error) {
       ports.log('startup resume restored release failed', { sessionId, error: errorText(error) });
     }
@@ -195,7 +200,9 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
       }
       const generation = ports.holdGeneration();
       let outcome: StartupResumeOutcome;
+      let abandoned = false;
       const abandon = () => {
+        abandoned = true;
         if (!isCurrent(b) || b.covered.get(sessionId) !== itemId) return;
         b.covered.delete(sessionId);
         b.abandoned.add(sessionId);
@@ -212,6 +219,10 @@ export function createStartupResumeCore(ports: StartupResumeCorePorts) {
       }
       if (outcome === 'accepted') {
         b.covered.set(sessionId, itemId);
+        if (abandoned) {
+          abandon();
+          return false;
+        }
         if (kind === 'offline') b.kinds.set(sessionId, 'offline');
         return true;
       }

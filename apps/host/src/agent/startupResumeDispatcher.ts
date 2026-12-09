@@ -158,20 +158,24 @@ export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPort
         && coordinator.getGeneration(sessionId) === generation && !ports.isBoundaryPending()
         && coordinator.canResumeStartupInterruptedTurn(sessionId);
       const item = startupContinueQueuedItem(row, itemId);
+      let enqueued = false;
       const enqueue = async (continuation: AgentInputQueuedMessage) => {
         if (!isCurrent() || !(await ports.enqueue(sessionId, continuation, isCurrent))) {
           throw new Error('Startup continuation was superseded');
         }
+        enqueued = true;
       };
       if (!isCurrent()) return settle(false, isCurrentBatch);
       const scheduled = await ports.resumeScheduled(sessionId, item, isCurrent, enqueue);
       if (scheduled) {
-        void scheduled.completion.catch((error) => {
+        void scheduled.completion.then(() => {
+          if (!enqueued) onAbandoned?.();
+        }, (error) => {
           ports.log('startup auto-resume scheduled continuation failed', {
             sessionId,
             error: error instanceof Error ? error.message : String(error),
           });
-          onAbandoned?.();
+          if (!enqueued) onAbandoned?.();
         });
         return 'accepted';
       }
@@ -183,8 +187,14 @@ export function createStartupResumeDispatcher(ports: StartupResumeDispatcherPort
       return 'rejected';
     },
 
-    releaseRestored(sessionId) {
-      return ports.releaseRestored(sessionId);
+    async releaseRestored(sessionId, isCurrentBatch) {
+      const coordinator = ports.coordinator();
+      const scope = ports.scope();
+      const isCurrent = () => coordinator !== null && ports.coordinator() === coordinator
+        && scope === ports.scope() && isCurrentBatch() && !ports.isBoundaryPending();
+      if (!isCurrent()) return false;
+      await ports.ensureQueueRestored(sessionId);
+      return isCurrent() && await ports.releaseRestored(sessionId);
     },
   };
 }

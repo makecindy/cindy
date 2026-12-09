@@ -373,6 +373,38 @@ test('a scheduled continuation the scheduler took but could not queue is reporte
   assert.equal(f.coordinator.getProjection('scheduled-refused').pendingQueue.length, 0);
 });
 
+test('a scheduler completion that defers without enqueueing abandons the startup continuation', async t => {
+  const f = await fixture(t);
+  f.seed('scheduled-deferred');
+  const abandoned: string[] = [];
+  f.state.scheduled = async () => ({ completion: Promise.resolve({ deferred: true }) });
+  assert.equal(await f.dispatcher.resume('scheduled-deferred', 'item-deferred', () => true,
+    () => abandoned.push('scheduled-deferred')), 'accepted');
+  await eventually(() => abandoned.length === 1, 'the deferred continuation to be reported');
+  assert.deepEqual(abandoned, ['scheduled-deferred']);
+  assert.equal(f.coordinator.getProjection('scheduled-deferred').pendingQueue.length, 0);
+  assert.equal(continuations(f.sent), 0);
+});
+
+test('a persisted startup continuation restores its queue before release and refuses a retired batch', async t => {
+  const f = await fixture(t);
+  for (const id of ['cold-start', 'retired-batch']) {
+    f.seed(id);
+    const row = (await getSessionRowSnapshot(id))!;
+    await saveAgentInputQueueSnapshot(id, [{ ...startupContinueQueuedItem(row, `item-${id}`), hostAcceptedAtMs: Date.now() }]);
+    assert.equal(f.coordinator.isQueueRestored(id), false);
+    assert.deepEqual(await f.dispatcher.receipt(id), { kind: 'queued', id: `item-${id}` });
+  }
+  assert.equal(await f.dispatcher.releaseRestored('cold-start', () => true), true);
+  await eventually(() => continuations(f.sent) === 1, 'the restored continuation to be sent');
+  let current = true;
+  f.state.onRestore = async () => { current = false; };
+  assert.equal(await f.dispatcher.releaseRestored('retired-batch', () => current), false);
+  await quiesce();
+  assert.equal(continuations(f.sent), 1);
+  assert.equal(f.coordinator.getProjection('retired-batch').queuePaused, true);
+});
+
 test('any continuation already in the saved queue counts as queued, whoever wrote it and however old it is', async t => {
   const f = await fixture(t);
   for (const id of ['window', 'legacy', 'older', 'scheduled-old', 'plain', 'empty']) f.seed(id);
