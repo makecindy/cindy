@@ -726,7 +726,7 @@ async function directoryIdentity(value: string, fsOps: HibernateFsOps): Promise<
 
 async function hasKeepSentinel(worktreePath: string, fsOps: HibernateFsOps): Promise<boolean> {
   try {
-    await fsOps.lstat(path.join(worktreePath, '.worktree-keep'));
+    await fsOps.lstat(path.join(worktreePath, '.worktree-keep'), { bigint: true });
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
@@ -1003,7 +1003,7 @@ export async function findAlreadyHibernatedWorktree(
   if (!worktreePath || !path.isAbsolute(worktreePath)) return null;
   if (!parseManagedWorktreePath(path.resolve(worktreePath))) return null;
   try {
-    await fsOps.lstat(worktreePath);
+    await fsOps.lstat(worktreePath, { bigint: true });
     return null;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
@@ -1344,13 +1344,6 @@ export async function hibernateManagedWorktreeWith(
             } catch (error) {
               return fail('OWNER_CHANGED', 'admission-revoked', error instanceof Error ? error.message : String(error));
             }
-            if (!(await verifyDiskInventoryUnchanged(meta.path, recheckCoverage.diskEntries, fsOps))) {
-              return fail(
-                'WORKTREE_BUSY',
-                'worktree-changed-before-removal',
-                'Worktree files changed right before removal; checkout preserved.',
-              );
-            }
             const uncapturedRightBeforeExec = await assertNoUncapturedWorktreeGitState(meta.path, fsOps, verifyOptions);
             if (!uncapturedRightBeforeExec.ok) return uncapturedRightBeforeExec;
             if (!(await worktreeStagedContentMatches(meta.path, snapshot))) {
@@ -1358,6 +1351,13 @@ export async function hibernateManagedWorktreeWith(
                 'WORKTREE_BUSY',
                 'worktree-changed-before-removal',
                 'Worktree HEAD or index changed right before removal; checkout preserved.',
+              );
+            }
+            if (!(await verifyDiskInventoryUnchanged(meta.path, recheckCoverage.diskEntries, fsOps))) {
+              return fail(
+                'WORKTREE_BUSY',
+                'worktree-changed-before-removal',
+                'Worktree files changed right before removal; checkout preserved.',
               );
             }
 

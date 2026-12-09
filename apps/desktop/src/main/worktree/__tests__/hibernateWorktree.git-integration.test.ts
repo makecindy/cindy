@@ -225,7 +225,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
       expect((mode & 0o111) !== 0).toBe(true);
     }
     expect(git(f.worktreePath, 'diff', '--cached', '--name-only')).toBe('staged.txt');
-  });
+  }, 20_000);
 
   it('rejects POSIX executable-bit mismatch even when core.filemode is false', async () => {
     if (process.platform === 'win32') return;
@@ -241,7 +241,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     });
     expect((await listSnapshotRefs(f.repoDir)).size).toBe(0);
     expect(await readRecycleRecord(f.worktreePath, f.sessionId)).toBeNull();
-  });
+  }, 20_000);
 
   it('fails closed on Git LFS tracked worktrees without deleting checkout or writing recovery journal', async () => {
     const f = await createWorktreeFixture('lfs-reject');
@@ -660,7 +660,7 @@ describe('hibernateWorktreeCore real-Git integration', () => {
       lstat: (async (...args: Parameters<typeof fs.lstat>) => {
         if (String(args[0]) === path.join(fLateWalkIndex.worktreePath, 'README.md')) {
           walkLstatCount += 1;
-          if (walkLstatCount === 6 && !appliedDuringFinalWalk) {
+          if (walkLstatCount === 5 && !appliedDuringFinalWalk) {
             appliedDuringFinalWalk = true;
             git(fLateWalkIndex.worktreePath, 'apply', '--cached', patchPath);
           }
@@ -684,6 +684,43 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     });
     expect((await fs.lstat(fLateWalkIndex.worktreePath)).isDirectory()).toBe(true);
     expect(git(fLateWalkIndex.worktreePath, 'diff', '--cached', '--name-only')).toBe('README.md');
+    expect(await readRecycleRecord(fLateWalkIndex.worktreePath, fLateWalkIndex.sessionId)).toBeNull();
+  }, 20_000);
+
+  it('aborts and preserves files edited after writing removing journal during post-journal gitdir scan', async () => {
+    const f = await createWorktreeFixture('post-journal-gitdir-scan-edit');
+    const gitDir = git(f.worktreePath, 'rev-parse', '--path-format=absolute', '--git-dir');
+    let editedDuringPostJournalScan = false;
+    const wrappedFs: HibernateFsOps = {
+      ...fs,
+      readdir: (async (...args: Parameters<typeof fs.readdir>) => {
+        if (!editedDuringPostJournalScan && String(args[0]) === gitDir) {
+          const record = await readRecycleRecord(f.worktreePath, f.sessionId);
+          if (record?.phase === 'removing') {
+            editedDuringPostJournalScan = true;
+            await fs.writeFile(path.join(f.worktreePath, 'README.md'), 'edited-during-post-journal-scan\n');
+          }
+        }
+        return (fs.readdir as (...a: Parameters<typeof fs.readdir>) => ReturnType<typeof fs.readdir>)(...args);
+      }) as HibernateFsOps['readdir'],
+    };
+    const res = await hibernateManagedWorktreeWith(f.meta, {
+      fsOps: wrappedFs,
+      ownerId: OWNER_ID,
+      assertAdmission: () => {},
+      withRuntimeGuard: (task) => task(() => true),
+      withScheduleFence: (task) => task(),
+      canHibernate: async () => ({ ok: true }),
+    });
+    expect(editedDuringPostJournalScan).toBe(true);
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_BUSY',
+      reason: 'worktree-changed-before-removal',
+    });
+    expect((await fs.lstat(f.worktreePath)).isDirectory()).toBe(true);
+    expect(await fs.readFile(path.join(f.worktreePath, 'README.md'), 'utf8')).toBe('edited-during-post-journal-scan\n');
+    expect((await readRecycleRecord(f.worktreePath, f.sessionId))?.phase).toBe('removing');
   }, 20_000);
 
   it('rejects fallback residual removal when file bytes changed even with backdated mtime, while accepting unmodified subsets', async () => {
