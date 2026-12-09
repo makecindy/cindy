@@ -1474,12 +1474,12 @@ interface ElectronAPI {
     set: (
       layout: import('../shared/layoutTree').Layout,
     ) => Promise<{ layout: import('../shared/layoutTree').Layout; persisted: boolean }>;
-    reset: () => Promise<{
+    reset: (tabGroupResetToken?: string) => Promise<{
       layout: import('../shared/layoutTree').Layout;
       persisted: boolean;
     }>;
     onChanged: (
-      callback: (payload: { layout: import('../shared/layoutTree').Layout }) => void,
+      callback: (payload: { layout: import('../shared/layoutTree').Layout; tabGroupResetToken?: string }) => void,
     ) => () => void;
   };
 
@@ -5224,6 +5224,7 @@ interface ElectronAPI {
   worktreeSyncBranch: (req: import('../shared/worktreeBranchSync').BranchSyncRequest) => Promise<import('../shared/worktreeBranchSync').BranchSyncReply>;
   worktreeWorkspaceClutterSummary?: (req: import('../shared/worktreeWorkspaceClutter').WorkspaceClutterRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorkspaceClutterSummary>;
   worktreeCleanupCandidates?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeCleanupCandidatesResponse>;
+  worktreeOpenMultiboxUi?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeOpenMultiboxUiResult>;
   worktreeCleanupIdle?: (req: import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupRequest) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeDirectCleanupResult>;
   worktreeGetAutoCleanupPolicy?: () => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
   worktreeSetAutoCleanupPolicy?: (patch: import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicyPatch) => Promise<import('../shared/worktreeWorkspaceClutter').WorktreeAutoCleanupPolicy>;
@@ -5834,7 +5835,7 @@ interface ElectronAPI {
        * 单字段 bump：把 user_send_at 设为 atMs（默认当前时间）。
        * fire-and-forget；renderer 应在 emitPatch userSendAt 之后调用，作为持久化兜底。
        */
-      touchUserSend: (id: string, atMs?: number) => Promise<void>;
+      touchUserSend: (id: string, atMs: number | undefined, owner: import('../shared/dataOwnerPush').DataOwnerPushStamp) => Promise<void>;
       /** 置顶段切到卡片模式才生成/回填任务摘要。 */
       setPinnedCardSummaries: (enabled: boolean) => Promise<void>;
       /** interrupted-turn-resume:「疑似中断」(startedAt > endedAt)的 active 会话 id。 */
@@ -5852,7 +5853,7 @@ interface ElectronAPI {
       errorTailPending: () => Promise<string[]>;
       /** 批量处置未处理告警(「全部标为已读」)。failed = 未处置成功的会话 id。 */
       dismissPendingAlerts: (
-        sessionIds: string[],
+        sessionIds: string[], owner: import('../shared/dataOwnerPush').DataOwnerPushStamp,
       ) => Promise<{ dismissed: number; processed: string[]; failed: string[] }>;
       ackInterrupted: (id: string) => Promise<void>;
       // Stage 2 C2: fork 已迁到 electronAPI.maker.fork (走 maker:fork IPC)。
@@ -6171,6 +6172,7 @@ interface ElectronAPI {
         workerId: string,
         status: 'idle' | 'running' | 'done' | 'error',
       ) => Promise<void>;
+      onHostMembersChanged?: (cb: (leads: string[] | null, stamp?: unknown) => void) => () => void;
       onOrcaWorkerChanged: (cb: (payload: unknown) => void) => () => void;
       createWorker: (input: Record<string, unknown>) => Promise<unknown>;
       switchFocus: (input: Record<string, unknown>) => Promise<unknown>;

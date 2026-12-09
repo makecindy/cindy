@@ -1,3 +1,4 @@
+import { createOrcaMemberRefresh, deliverOrcaMemberRead } from './orcaMemberReadCore.js';
 import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
 import { runNativeSkillDestinationPicker, runNativeSkillPicker } from './skillhub/nativeLocalPick.js';
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
@@ -1579,6 +1580,14 @@ function hostDelegation(): HostDelegationConfig | null {
 const hostClientMode = hostDelegation() !== null;
 let syncHostMirrorOwner: ((auth: authManager.AuthState) => void) | null = null;
 let hostGhostComposerRead: ReturnType<typeof createHostGhostComposerRead> | undefined;
+function sendStampedSessionEvent(channel: string, payload: unknown, stamp: unknown) {
+  if (!isDataOwnerPushStamp(stamp) || !stamp.dataOwnerId || isAppSessionBoundaryPending()
+    || authManager.getAuthState().ownerBoundaryPending || !matchesHostIpcOwnerStamp(stamp, projectWindowOwnerStamp())) return;
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, payload, stamp);
+  }
+}
+
 function projectWindowOwnerStamp() {
   if (!hostClientMode) return getActiveDataOwnerPushStamp();
   const { dataOwnerId, ownerGeneration } = authManager.getAuthState();
@@ -1715,6 +1724,7 @@ function installHostClientMode(): boolean {
   const installed = registerHostDelegatedIpc(delegatedIpcDeps);
   const hostIpcLog = createLogger('host-ipc');
   const ipcProxy = createHostIpcProxy({
+    isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
     preconditionMessage: () => t('ipcError.PRECONDITION_FAILED'),
     readUiLocale: getResolvedMainLocale,
     baseUrl: delegation.baseUrl,
@@ -1748,6 +1758,15 @@ function installHostClientMode(): boolean {
     boundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
   });
   const worktreeCreates = new Map<string, { sender: Electron.WebContents; signal: AbortSignal; count: number }>();
+  const readMemberOwner = () => {
+    const auth = authManager.getAuthState();
+    return auth.canEnterApp && !isAppSessionBoundaryPending() && !auth.ownerBoundaryPending ? projectWindowOwnerStamp() : null;
+  };
+  const memberRefresh = createOrcaMemberRefresh(readMemberOwner, (leads, owner) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (isTrustedAppRendererWindow(win)) win.webContents.send('host-client:orca-members-changed', leads, owner);
+    }
+  });
   const routed = registerHostIpcProxies({
     ipcMain,
     observeEvent: (channel, event, [sessionId]) => {
@@ -1759,6 +1778,18 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
+      if (entry.channel === 'local-db:orca-workflows:get-by-worker-session'
+        || entry.channel === 'local-db:orca-workflows:list-workers-by-lead' || entry.channel === 'local-db:orca-workflows:list-workers-by-leads') {
+        if (entry.channel !== 'local-db:orca-workflows:get-by-worker-session') {
+          const { sender } = event;
+          memberRefresh.observeListRead(args[0], document.signal, (leads, owner) => {
+            if (!sender.isDestroyed() && isTrustedAppRendererWindow(BrowserWindow.fromWebContents(sender))) {
+              sender.send('host-client:orca-members-changed', leads, owner);
+            }
+          });
+        }
+        return deliverOrcaMemberRead(readMemberOwner, document.signal, () => ipcProxy.invoke(entry, args, document));
+      }
       if (entry.channel === 'media:cache-for-session') {
         return forwardSessionImage(args, {
           check: captureSessionImageOwner(() => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending
@@ -2071,6 +2102,7 @@ function installHostClientMode(): boolean {
     token: delegation.token,
     instanceId: delegation.instanceId,
     owner: projectWindowOwnerStamp,
+    orcaMemberRefresh: memberRefresh,
     onGitWatchStream: gitWatchClient.update,
     beforeEvents: async (signal, instanceId) => {
       ipcProxy.invalidate();
@@ -2303,6 +2335,10 @@ function installHostClientMode(): boolean {
       }
     },
     onSessionChanged: (event: any) => {
+      if (event?.sessionAction === true) {
+        sendStampedSessionEvent('local-db:sessions:patched', { sessionId: event.sessionId, patch: event.patch }, event.ownerStamp);
+        return;
+      }
       if (event?.action === 'create') {
         sendToAllWindows('local-db:sessions:created', {
           sessionId: event.sessionId,
@@ -2316,6 +2352,10 @@ function installHostClientMode(): boolean {
       }
     },
     onMessageCreated: (event: any) => {
+      if (event?.sessionAction === true) {
+        sendStampedSessionEvent('local-db:messages:created', { sessionId: event.sessionId, message: event.message }, event.ownerStamp);
+        return;
+      }
       sendToAllWindows('local-db:messages:created', { sessionId: event?.sessionId, message: event?.message });
     },
     onMessageDeleted: event => sendToAllWindows('local-db:messages:deleted', event),
