@@ -11459,6 +11459,7 @@
         "conflict": "Konflik merge yang belum selesai",
         "submodule": "Berisi submodul Git yang sudah diinisialisasi",
         "missing": "Data Git hilang",
+        "locked": "Terblokir oleh file kunci Git",
         "failed": "Pembersihan tidak selesai",
         "pending": "Dalam antrean"
       },
@@ -20720,6 +20721,7 @@
           "worktreeRecycleConflictDesc": "Konflik merge Git yang belum selesai menghentikan pembersihan otomatis. Selesaikan atau simpan direktorinya.",
           "worktreeRecycleSubmoduleDesc": "Submodul Git yang sudah diinisialisasi menghentikan pembersihan otomatis. Hapus atau simpan direktorinya.",
           "worktreeRecycleMissingDesc": "Data Git di direktori ini hilang, mungkin dibersihkan sistem atau dipindahkan. Pembersihan otomatis dihentikan. Hapus sendiri jika tidak diperlukan lagi, atau simpan direktorinya.",
+          "worktreeRecycleLockedDesc": "File kunci Git (seperti index.lock atau locked) menghentikan pembersihan otomatis. Pastikan tidak ada proses Git yang berjalan, hapus file kunci yang tersisa, lalu coba lagi atau simpan direktorinya.",
           "worktreeRecycleIdentityDesc": "Identitas direktori perlu ditinjau sebelum pembersihan otomatis bisa lanjut.",
           "worktreeRecycleStorageDesc": "Ruang disk atau izin menghalangi pembersihan otomatis.",
           "worktreeRecycleIntegrityDesc": "Verifikasi cadangan gagal; direktori disimpan utuh.",

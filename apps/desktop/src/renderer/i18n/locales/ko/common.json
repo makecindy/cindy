@@ -11412,6 +11412,7 @@
         "conflict": "해결되지 않은 병합 충돌이 있습니다",
         "submodule": "초기화된 Git 서브모듈이 포함되어 있습니다",
         "missing": "Git 정보가 사라졌습니다",
+        "locked": "Git 잠금 파일로 인해 차단됨",
         "failed": "정리를 완료하지 못함",
         "pending": "대기 중"
       },
@@ -20622,6 +20623,7 @@
           "worktreeRecycleConflictDesc": "해결되지 않은 Git 병합 충돌로 인해 자동 정리가 중지되었습니다. 충돌을 해결하거나 디렉터리를 유지하세요.",
           "worktreeRecycleSubmoduleDesc": "초기화된 Git 서브모듈로 인해 자동 정리가 중지되었습니다. 직접 정리하거나 디렉터리를 유지하세요.",
           "worktreeRecycleMissingDesc": "디렉터리의 Git 정보가 사라졌습니다. 시스템이 정리했거나 이동되었을 수 있습니다. 자동 정리를 중지했습니다. 더 이상 필요하지 않으면 직접 삭제하거나 디렉터리를 유지하세요.",
+          "worktreeRecycleLockedDesc": "Git 잠금 파일(index.lock 또는 locked 등)로 인해 자동 정리가 중지되었습니다. 실행 중인 Git 프로세스가 없는지 확인한 뒤 잔여 잠금 파일을 삭제하고 다시 시도하거나 디렉터리를 유지하세요.",
           "worktreeRecycleIdentityDesc": "자동 정리를 계속하기 전에 디렉터리 확인이 필요합니다.",
           "worktreeRecycleStorageDesc": "디스크 공간 또는 권한 문제로 자동 정리가 중단되었습니다.",
           "worktreeRecycleIntegrityDesc": "백업 검증에 실패하여 디렉터리를 그대로 유지했습니다.",

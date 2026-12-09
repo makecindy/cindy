@@ -11474,6 +11474,7 @@
         "conflict": "Unresolved merge conflicts",
         "submodule": "Contains initialized Git submodules",
         "missing": "Git data is missing",
+        "locked": "Blocked by a Git lock file",
         "failed": "Cleanup could not finish",
         "pending": "Queued"
       },
@@ -20736,6 +20737,7 @@
           "worktreeRecycleConflictDesc": "Unresolved Git merge conflicts stopped automatic cleanup. Resolve them or keep the directory.",
           "worktreeRecycleSubmoduleDesc": "Initialized Git submodules stopped automatic cleanup. Remove them or keep the directory.",
           "worktreeRecycleMissingDesc": "The directory’s Git data is missing, likely cleared by the system or moved. Automatic cleanup stopped. Delete it yourself if you no longer need it, or keep the directory.",
+          "worktreeRecycleLockedDesc": "A Git lock file (such as index.lock or locked) stopped automatic cleanup. Make sure no Git process is running, remove the stale lock file, then retry or keep the directory.",
           "worktreeRecycleIdentityDesc": "Directory identity needs review before automatic cleanup can continue.",
           "worktreeRecycleStorageDesc": "Disk space or permissions blocked automatic cleanup.",
           "worktreeRecycleIntegrityDesc": "Backup verification failed; the directory was kept intact.",

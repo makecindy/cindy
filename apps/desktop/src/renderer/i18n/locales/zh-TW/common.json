@@ -11412,6 +11412,7 @@
         "conflict": "存在未解決的合併衝突",
         "submodule": "包含已初始化的 Git 子模組",
         "missing": "Git 資訊已遺失",
+        "locked": "存在 Git 鎖定檔案",
         "failed": "回收未能完成",
         "pending": "已排入佇列"
       },
@@ -20622,6 +20623,7 @@
           "worktreeRecycleConflictDesc": "存在未解決的 Git 合併衝突，已暫停自動回收。請解決衝突或選擇保留目錄。",
           "worktreeRecycleSubmoduleDesc": "包含已初始化的 Git 子模組，已暫停自動回收。請手動清理或選擇保留目錄。",
           "worktreeRecycleMissingDesc": "目錄裡的 Git 資訊已遺失，可能被系統清理或被移動過，已暫停自動回收。不再需要時請手動刪除，或選擇保留目錄。",
+          "worktreeRecycleLockedDesc": "存在 Git 鎖定檔案（如 index.lock 或 locked），已暫停自動回收。確認無 Git 行程執行後清理殘留鎖定檔案，再重試或選擇保留目錄。",
           "worktreeRecycleIdentityDesc": "目錄身分需要確認，已暫停自動回收。",
           "worktreeRecycleStorageDesc": "磁碟空間或權限不足，已暫停自動回收。",
           "worktreeRecycleIntegrityDesc": "備份驗證失敗，已保留原目錄等待處理。",
