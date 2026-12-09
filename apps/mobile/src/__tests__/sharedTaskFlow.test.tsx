@@ -41,6 +41,10 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ isAuthenticated: true, 
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => h.link }));
 vi.mock('@/device-link/useSharedTaskApi', () => ({ useSharedTaskApi: () => h.api }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: h.store }));
+vi.mock('@/session/SessionHeaderNativeControls', () => ({
+  SessionHeaderNativeBlur: ({ height }: { height: number }) => createElement('div', { 'data-testid': 'sharedTask.headerBlur', 'data-height': height }),
+}));
+vi.mock('@/session/useOptionalHeaderHeight', () => ({ useOptionalHeaderHeight: () => 88 }));
 vi.mock('@/session/messageActions', () => ({ writeClipboardText: vi.fn() }));
 vi.mock('@/session/useSharedTaskConfirmation', async () => {
   const { showConfirm } = await import('@/platform/chrome/showActionMenu');
@@ -110,7 +114,7 @@ beforeEach(() => {
   element = document.createElement('div'); root = createRoot(element);
 });
 afterEach(async () => { await act(async () => root.unmount()); clearSharedTaskInvitationIntent(); setMobileDebugSink(undefined); vi.useRealTimers(); });
-it.each(['dark', 'light'] as const)('backs the native shared-task title over artwork in %s mode', async mode => {
+it.each(['dark', 'light'] as const)('keeps the native iOS shared-task header transparent with feathered blur over artwork in %s mode', async mode => {
   const header = await vi.importActual<typeof import('@/platform/chrome/SimpleStackHeader')>('@/platform/chrome/SimpleStackHeader');
   const live = vi.spyOn(await import('@/platform/chrome/SimpleStackHeader'), 'SimpleStackHeader').mockImplementation(header.SimpleStackHeader);
   onTestFinished(() => { live.mockRestore(); });
@@ -119,13 +123,9 @@ it.each(['dark', 'light'] as const)('backs the native shared-task title over art
     h.selected = selected;
     await render();
     const bar = element.querySelector('header[data-native-fill]')!;
-    expect(bar.getAttribute('data-native-fill')).toBe(selected === 'none' ? 'transparent' :
-      wallpaperReadingFill(palettes[mode].surface, mode, { visibility: 100, blur: 0 }));
-    expect(bar.getAttribute('data-material')).toBe(selected === 'none' ? null : mode === 'dark' ? 'systemMaterialDark' : 'systemMaterialLight');
-    if (selected !== 'none') {
-      const frame = mode === 'dark' ? '#ffffff' : '#000000';
-      expect(contrastRatio(palettes[mode].textPrimary, compositeFill(bar.getAttribute('data-native-fill')!, frame))).toBeGreaterThanOrEqual(4.5);
-    }
+    expect(bar.getAttribute('data-native-fill')).toBe('transparent');
+    expect(bar.getAttribute('data-material')).toBeNull();
+    expect(Boolean(element.querySelector('[data-testid="sharedTask.headerBlur"]'))).toBe(selected !== 'none');
   }
 });
 
