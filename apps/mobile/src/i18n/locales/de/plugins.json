@@ -325,6 +325,9 @@
       "routineEvents": "Automatisierungsereignisse",
       "mcpUi": "Kann interaktive Seiten in Unterhaltungen anzeigen",
       "mcpUiDomains": "Domains, mit denen sich die Seiten verbinden können: {{domains}}",
+      "pageBrowserFeatures": "{{page}}: {{features}}",
+      "pageWorker": "Hintergrundthreads",
+      "pageWasm": "WASM",
       "uiPageAccess": "Seiten: {{pages}}\nDomains, mit denen sich die Seiten verbinden können: {{domains}}\nTools, die die Seiten aufrufen können: {{tools}}",
       "nodeSecretCount": "Lokales Node-Programm kann {{count}} gespeicherte Zugangsdaten erhalten",
       "nodeSecretOne": "Lokales Node-Programm kann gespeicherte Zugangsdaten erhalten"
