@@ -455,7 +455,10 @@ export function buildUserProvider(
         return [base.id, ...base.aliases].map(id => ({ id, protocol, metadata: base.defaults }));
       }),
     );
-    const generationModels = [...(followsPreset ? presetRuntime.models : []), ...rt.models];
+    const presetGenerationModels = followsPreset ? [...new Set(rt.models.flatMap(model =>
+      previousModelGenerations(model.id, presetRuntime.models, candidate => candidate.id),
+    ))] : [];
+    const generationModels = [...presetGenerationModels, ...rt.models];
     const resolvedModels = generationModels.map((storedModel) => {
       const interfaceDefault = (options.modelRegistry?.schemaVersion ?? 0) < 6 && followsPreset && !storedModel.api && !storedModel.piApi && !storedModel.route
         ? presetRuntime.models.find(model => model.id === storedModel.id) : undefined;
@@ -561,7 +564,8 @@ export function buildUserProvider(
             (candidate.route?.requestPath ?? rt.requestPath) !== (m.route?.requestPath ?? rt.requestPath)) continue;
         const candidateRow = providerModelRecord(candidate.id, candidate.route?.baseUrl ?? resolvedBaseUrl, candidateProtocol);
         generationCandidates.push({ id: candidate.id, metadata: mergeModelMetadata(
-          ...registrySources.map(source => findBaseModel(source, candidate.id)?.defaults),
+          ...registrySources.map(source => resolveCatalogModelNativeApi(source, candidate.id) === candidateProtocol
+            ? findBaseModel(source, candidate.id)?.defaults : undefined),
           candidateRow ? providerModelMetadata(candidateRow) : undefined,
           candidate.discoveredMetadata,
           runtimeUserModelMetadata(candidate),

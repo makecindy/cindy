@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as interfaceRoutes from '../providerInterfaceRoutes.js';
 import { BUNDLED_CATALOG } from '../catalog.js';
 import { parseModelsListResponse } from '../modelDiscovery.js';
 import { mergeDiscoveredRuntimeModels } from '../modelMetadataLayers.js';
@@ -25,6 +26,53 @@ function runtime(models = discoveredModels()): Runtime {
 }
 
 describe('generation capabilities follow the effective protocol', () => {
+  it.each(['anthropic-messages', 'openai-responses'] as const)('checks the catalog protocol of configured predecessors using %s', api => {
+    const provider = project(runtime([
+      { id: 'gpt-6.2-sol', name: 'Source', api },
+      { id: 'gpt-9-sol', name: 'Target', api },
+    ]));
+    for (const agent of agents) {
+      const target = provider.models[agent]![1];
+      expect(target.api).toBe(api);
+      if (api === 'anthropic-messages') {
+        expect(target.contextWindow).toBe(DEFAULT_CUSTOM_CONTEXT_WINDOW);
+        expect(target.efforts).toEqual([]);
+      } else {
+        expect(target.contextWindow).toBe(1050000);
+        expect(target.efforts).toContain('high');
+      }
+    }
+  });
+
+  it('keeps declared candidate capabilities when its catalog protocol differs', () => {
+    const provider = project(runtime([
+      { id: 'gpt-6.2-sol', name: 'Source', api: 'anthropic-messages', contextWindow: 77777,
+        supportsImageInput: false, reasoning: true, reasoningEfforts: ['high'] },
+      { id: 'gpt-9-sol', name: 'Target', api: 'anthropic-messages' },
+    ]));
+    for (const agent of agents) expect(provider.models[agent]![1]).toMatchObject({
+      contextWindow: 77777, supportsImageInput: false, efforts: ['high'],
+    });
+  });
+
+  it('resolves only configured models and relevant preset predecessors', () => {
+    const route = vi.spyOn(interfaceRoutes, 'providerInterfaceModelRoute');
+    try {
+      const source = { id: 'fixture-series-1', name: 'Source', api: 'openai-responses' as const, contextWindow: 77777 };
+      const configured = { id: 'fixture-series-2', name: 'Target', api: 'openai-responses' as const };
+      const presetRuntime = { baseUrl: 'https://relay.example/v1', wireProtocol: 'openai-chat' as const,
+        models: [source, configured, ...Array.from({ length: 100 }, (_, n) => ({ id: `unrelated-${n}`, name: 'Unrelated' }))] };
+      const provider = buildUserProvider({ id: 'fixture-connection', name: 'Fixture', runtimes: {
+        pi: { ...presetRuntime, catalogPresetId: 'fixture-preset', models: [configured] },
+      } }, { presets: [{ id: 'fixture-preset', name: 'Fixture', runtimes: { pi: presetRuntime } }] });
+      expect(provider.models.pi).toHaveLength(1);
+      expect(provider.models.pi![0].contextWindow).toBe(77777);
+      expect(route.mock.calls.map(call => call[0].id).sort()).toEqual(['fixture-series-1', 'fixture-series-2']);
+    } finally {
+      route.mockRestore();
+    }
+  });
+
   it.each(['individual', 'business', 'enterprise'])('rejects cross-protocol discovered candidates on %s', account => {
     const provider = project({ ...runtime(), baseUrl: `https://api.${account}.githubcopilot.com` });
     for (const agent of agents) {
