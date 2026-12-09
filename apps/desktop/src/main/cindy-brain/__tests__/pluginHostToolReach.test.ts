@@ -42,7 +42,7 @@ function hostFixture(): Parameters<typeof createXdtHelperMcpServer>[0] {
     files: { call: success },
     storage: { call: success },
     hostServices: { list: success },
-    subscriptionUsage: { read: success, readSession: success },
+    subscriptionUsage: { read: success, readSession: success, readProviderAccounts: success },
     providerReads: { call: success },
     providerSharing: { call: success },
     providerSettings: { call: success },

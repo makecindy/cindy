@@ -213,7 +213,7 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
   files: '通过同一宿主文件服务访问真实任务工作目录或用户亲选的插件目录；读、写、列举、删除与有界监听。',
   storage: '插件自身 KV、私有文件、作品库、媒体与交接文件的统一调用接口；跨插件快照分享每次经宿主确认，仅同账号本机和同一组织范围。',
   discovery: '只读发现执行宿主实际提供的服务与本插件的批准事实；仅本机，不安装、启停或撤销其他插件。',
-  usage: '只读查询订阅额度、任务额度、已记录供应商用量与供应组状态。get_subscription_usage、供应商历史与组状态均可用 device 指定同账号已授权电脑，缺省本机；get_session_quota 按任务读取实际执行来源的额度，包含已授权的同账号电脑和供应商分享。插件需声明 usage 组。',
+  usage: '只读查询订阅额度、任务额度、已记录供应商用量与供应组状态。get_provider_account_usage（菜单栏供应商套餐额度）、get_subscription_usage（Claude/Codex 订阅）、供应商历史与组状态均可用 device 指定同账号已授权电脑，缺省本机；get_session_quota 按任务读取实际执行来源的额度，包含已授权的同账号电脑和供应商分享。插件需声明 usage 组。',
   feedback: `向 ${BRAND_NAME} 官方提交反馈。`,
   handoff: [
     '用于跨任务发消息，或为独立业务工作流新建用户侧边栏可见的普通任务（只服务当前任务的临时检查、复核或子步骤优先用引擎原生 subagent，多 worker 协同用 cindy_orca）。',

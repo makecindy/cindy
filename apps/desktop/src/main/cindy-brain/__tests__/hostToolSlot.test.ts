@@ -256,7 +256,7 @@ it('admits GitHub through the current whole-install approval and denies missing 
   expect(call).toHaveBeenCalledTimes(1);
 });
 
-it('requires usage permission and suppresses a quota result after plugin revocation', async () => {
+it.each(['get_subscription_usage', 'get_provider_account_usage'])('requires usage permission and suppresses %s after plugin revocation', async tool => {
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['settings'];
   let revoke = false;
@@ -265,12 +265,12 @@ it('requires usage permission and suppresses a quota result after plugin revocat
     return { scope: 'local', accounts: [{ accountId: 'only-owner-account' }] };
   });
   const ports: PluginHostToolPorts = { ...f.ports, createRuntime: (_server, caller) => {
-    const server = createXdtHelperMcpServer({ subscriptionUsage: { read }, authorizeCall: authorizePluginHostToolCall },
+    const server = createXdtHelperMcpServer({ subscriptionUsage: { read, readProviderAccounts: read }, authorizeCall: authorizePluginHostToolCall },
       { agentKind: 'codex', workingDir: '', hostCaller: caller });
     return { ...server.hostTools, close: () => server.close() };
   } };
   const request = () => handlePluginHostToolRequest('dashboard', {
-    type: 'host-tool-request', server: 'cindy_helper', tool: 'get_subscription_usage', args: {},
+    type: 'host-tool-request', server: 'cindy_helper', tool, args: {},
   }, () => true, ports);
   expect(code(await request())).toBe('PERMISSION_DENIED');
   expect(read).not.toHaveBeenCalled();

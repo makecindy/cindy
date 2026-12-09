@@ -114,6 +114,8 @@ export interface MenubarSubscriptionInput {
   plan: string | null;
   capacityPlan?: string | null;
   windows: MenubarWindowInput[];
+  localPoolAccountId?: string;
+  quotaReadStatus?: 'stale' | 'unlimited';
   codexBuckets?: Readonly<Record<string, MenubarCodexBucketInput>>;
   balances?: readonly MenubarCurrencyBalance[];
   credits: number | null;
@@ -564,7 +566,7 @@ function quotaWindowScope(window: MenubarWindowInput) {
   return { label: window.displayLabel ?? window.label, models: window.models };
 }
 
-function isLiveQuotaWindow(window: MenubarWindowInput, nowMs: number): boolean {
+export function isLiveQuotaWindow(window: MenubarWindowInput, nowMs: number): boolean {
   const deadline = window.resetsAtMs ?? window.expiresAtMs;
   return Number.isFinite(window.usedPercent) && (deadline === undefined || deadline > nowMs);
 }

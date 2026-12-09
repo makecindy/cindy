@@ -1,0 +1,52 @@
+import { publicQuotaAccountId, type ProviderAccountQuotaResult } from '../../shared/providerAccountQuota.js';
+import { ADAPTIVE_QUOTA_TIERS } from '../usage/adaptiveQuotaRefresh.js';
+import { SUBSCRIPTION_USAGE_TTL_MS } from '../subscription-accounts/usageView.js';
+import { isLiveQuotaWindow, type MenubarSourceInput } from '../menubar/snapshot.js';
+
+export function projectProviderAccountUsage(
+  sources: readonly MenubarSourceInput[], providerId: string | undefined, nowMs: number, stale = false,
+  staleProviderIds: readonly string[] = [],
+): ProviderAccountQuotaResult {
+  const accounts: ProviderAccountQuotaResult['accounts'] = [];
+  for (const source of sources) {
+    if (source.kind !== 'subscription' || source.device || source.shared
+      || (providerId !== undefined && source.providerId !== providerId)) continue;
+    const windows = source.windows.filter(window => isLiveQuotaWindow(window, nowMs)).map(window => ({
+      kind: window.kind,
+      label: window.displayLabel ?? window.label ?? null,
+      usedPercent: Math.max(0, Math.min(100, window.usedPercent)),
+      windowMinutes: window.windowMinutes > 0 ? window.windowMinutes : null,
+      resetsAtMs: window.resetsAtMs,
+      ...(window.expiresAtMs !== undefined ? { expiresAtMs: window.expiresAtMs } : {}),
+      ...(window.allowance ? { allowance: {
+        remaining: window.allowance.remaining, total: window.allowance.total, unit: window.allowance.unit,
+      } } : {}),
+    }));
+    const balances = (source.balances ?? []).filter(row => /^[A-Z]{3}$/.test(row.currency) && Number.isFinite(row.amount))
+      .map(({ currency, amount }) => ({ currency, amount }));
+    const unlimited = source.quotaReadStatus === 'unlimited';
+    const measured = windows.length > 0 || balances.length > 0 || unlimited
+      || source.credits !== null || source.creditsUnlimited || source.prepaidUsd !== null;
+    const maxAgeMs = source.family === 'claude' || source.family === 'codex' ? SUBSCRIPTION_USAGE_TTL_MS
+      : source.family === 'grok' ? ADAPTIVE_QUOTA_TIERS.xaiSubscription.idleThrottleMs
+      : source.family === 'plugin' ? ADAPTIVE_QUOTA_TIERS.pluginHarness.idleThrottleMs
+      : ADAPTIVE_QUOTA_TIERS.officialProviderApi.idleThrottleMs;
+    const oldReading = source.updatedAtMs !== null && nowMs - source.updatedAtMs >= maxAgeMs;
+    let status: ProviderAccountQuotaResult['accounts'][number]['status'] = 'unavailable';
+    if (source.quotaReadStatus === 'stale' || (measured && (stale || oldReading))
+      || (!measured && windows.length < source.windows.length)) status = 'stale';
+    else if (unlimited || (source.creditsUnlimited && !windows.length)) status = 'unlimited';
+    else if (measured) status = 'available';
+    const accountId = publicQuotaAccountId(source.localPoolAccountId);
+    accounts.push({
+      ...(accountId ? { accountId } : {}),
+      providerId: source.providerId, status, updatedAtMs: source.updatedAtMs, windows, balances,
+      credits: source.credits, creditsUnlimited: source.creditsUnlimited || (source.credits !== null ? false : null),
+      prepaidUsd: source.prepaidUsd,
+    });
+  }
+  const staleProvider = providerId ? staleProviderIds.includes(providerId) : staleProviderIds.length > 0;
+  const status = accounts.some(row => row.status === 'available' || row.status === 'unlimited') ? 'available'
+    : staleProvider || accounts.some(row => row.status === 'stale') ? 'stale' : 'unavailable';
+  return { status, accounts };
+}

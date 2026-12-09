@@ -343,6 +343,7 @@ import {
   needsSubscriptionAccountHandoff as probeSubscriptionAccountHandoff,
   readSubscriptionPool,
   readSubscriptionUsage,
+  canReadSubscriptionAccountQuota,
   refreshSubscriptionPool,
   refreshSubscriptionPoolCodexModels,
   refreshSubscriptionPoolClaudeModels,
@@ -447,7 +448,14 @@ import { readAccountBinding } from '../store.js';
 import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { resolveSubscriptionPoolProvider } from '../placement.js';
 import { createAccountCodexImageChannel, createCodexImageAuthAcquirer, setCodexImageAuthBinding } from '../../cindy-brain/codexImageAuthBinding.js';
-import { subscriptionPoolSources } from '../../menubar/collect.js';
+import { projectProviderAccountUsage } from '../../quota-overview/providerAccountUsage.js';
+import { collectMenubarInputs, subscriptionPoolSources } from '../../menubar/collect.js';
+import { buildMenubarView } from '../../menubar/snapshot.js';
+import { buildMenubarUiStrings, createMenubarTranslate } from '../../menubar/strings.js';
+import { MENUBAR_HARNESS_LOGOS } from '../../menubar/logos.js';
+import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop.js';
+import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota.js';
+import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
 import { codexCapacityAccountKey, getSubscriptionCapacityStore } from '../../usage/subscriptionCapacityQuota.js';
 import { setAnthropicModelProbe, refreshAnthropicModelsFromProbe, syncAnthropicModelsWithClaudeLogin } from '../../maker-host/model-discovery/anthropic.js';
 import { createClaudeNativeCli } from '../../maker-host/claude-native-cli.js';
@@ -1950,6 +1958,63 @@ it('finishes account removal when clearing its custom name fails', async () => {
 });
 
 describe('read-only subscription usage', () => {
+  it('keeps local provider accounts distinct from native subscriptions for the same Kimi reading', async () => {
+    const now = Date.UTC(2026, 9, 11);
+    const shortReset = now + 3_600_000;
+    const weekReset = now + 2 * 86_400_000;
+    const providerId = 'kimi-coding';
+    const kimi = buildUserProvider({
+      id: providerId, name: 'Kimi Coding', auth: { method: 'apiKey' },
+      runtimes: { pi: { baseUrl: 'https://api.kimi.com/coding/v1', wireProtocol: 'openai-chat',
+        models: [{ id: 'kimi-for-coding', name: 'Kimi' }] } },
+    });
+    const inputs = await collectMenubarInputs({
+      nowMs: now, listProviders: async () => [{ ...kimi, connected: true, suspended: false, removed: false }],
+      readKimi: async () => ({ status: 'ready', stale: false, snapshot: { kind: 'kimi-coding-quota', fetchedAt: now,
+        windows: [
+          { id: 'limit_5h', usedPercent: 20, resetsAt: shortReset },
+          { id: 'limit_7d', usedPercent: 35, resetsAt: weekReset },
+        ] } }),
+      readClaude: async () => null, readCodex: async () => null, readXai: async () => null,
+      readBalance: async () => null, readUsage: async () => null, activities: () => [], sessionRow: async () => null,
+      selfDeviceName: 'Fixture',
+    });
+    const raw = (key: string) => rawMainString(key, 'en');
+    const menu = buildMenubarView({ ...inputs, nowMs: now, locale: 'en', moneySymbol: '$',
+      settings: DEFAULT_MENUBAR_SETTINGS, harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'), t: createMenubarTranslate('en', raw),
+    });
+    expect(menu.sources).toMatchObject([{ id: providerId, value: '65', resetsAtMs: weekReset }]);
+    expect(menu.details[providerId].rings.map(ring => ring.fraction)).toEqual([0.8, 0.65]);
+    const server = createXdtHelperMcpServer({ subscriptionUsage: {
+      read: (_, id) => readSubscriptionUsage(id),
+      readProviderAccounts: async (_, id) => projectProviderAccountUsage(inputs.sources, id, now),
+    } }, { sessionId: 'usage-fixture', agentKind: 'codex', workingDir: '' });
+    const call = async (tool: string, args: Record<string, string>) => {
+      const result = await server.hostTools.call(tool, args);
+      const first = result.content[0];
+      expect(first?.type).toBe('text');
+      return JSON.parse(first?.type === 'text' ? first.text : '{}');
+    };
+    try {
+      const legacy = await call('get_subscription_usage', {});
+      expect(legacy.ok).toBe(true);
+      expect(legacy.accounts.length).toBeGreaterThan(0);
+      expect(legacy.accounts.map((row: { providerId: string }) => row.providerId)).not.toContain(providerId);
+      expect(await call('get_subscription_usage', { providerId })).toEqual({ ok: true, scope: 'local', accounts: [] });
+      const all = await call('get_provider_account_usage', {});
+      expect(all).toMatchObject({ ok: true, status: 'available', accounts: [{ providerId, status: 'available', updatedAtMs: now,
+        windows: [
+          { kind: 'session', usedPercent: 20, windowMinutes: 300, resetsAtMs: shortReset },
+          { kind: 'week', usedPercent: 35, windowMinutes: 10080, resetsAtMs: weekReset },
+        ] }] });
+      expect(await call('get_provider_account_usage', { providerId })).toEqual(all);
+      expect(await call('get_provider_account_usage', { providerId: 'missing' })).toEqual({
+        ok: true, status: 'unavailable', accounts: [],
+      });
+    } finally { await server.close(); }
+  });
+
   it.each(['anthropic', 'openai'] as const)('projects each %s account without native identity or secret fields', async provider => {
     h.pools[provider] = { strategy: 'rotate', accounts: [account('default'), account('second')] };
     h.read.mockImplementation(async (_kind: string, directory: string) => ({ authenticated: true,
@@ -2038,6 +2103,9 @@ describe('read-only subscription usage', () => {
     expect(h.read).toHaveBeenCalledTimes(1);
     expect((await readSubscriptionUsage('anthropic')).accounts).toEqual([]);
     expect((await readSubscriptionUsage('not-a-local-provider')).accounts).toEqual([]);
+    expect(canReadSubscriptionAccountQuota('anthropic', 'anthropic', 'default')).toBe(false);
+    expect(canReadSubscriptionAccountQuota('anthropic', 'anthropic', 'second')).toBe(false);
+    expect(canReadSubscriptionAccountQuota('anthropic', 'my-claude', 'second')).toBe(true);
   });
 
   it.each(['remove', 'move', 'revoke'] as const)('drops a %s during another account read', async change => {

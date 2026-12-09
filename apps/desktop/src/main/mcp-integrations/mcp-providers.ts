@@ -230,7 +230,7 @@ import { withRemotePluginTaskCreation } from '../maker-ipc/remotePluginTaskRetur
 import { createRemoteSessionHandoff, type ReplyAccessBlock, type TaskMovedTo } from './sessionHandoffRemote.js';
 import { createRemoteSessionControl } from './sessionControlRemote.js';
 import { createRemoteHostDiagnostics } from './hostDiagnosticsRemote.js';
-import { runSubscriptionUsageRequest } from './subscriptionUsageRemote.js';
+import { runSubscriptionUsageRequest, type SubscriptionUsageAction } from './subscriptionUsageRemote.js';
 import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from './sessionStatusRemote.js';
 import { DeviceLinkError, DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
 import { asWechatIlinkError } from '@cindy/wechat-ilink';
@@ -696,6 +696,44 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     return result;
   };
 
+  const readAccountUsage = (action: SubscriptionUsageAction, context: LiziMcpSessionContext, providerId?: string, device?: string) =>
+    withAccountDataAccess(context.sessionId, async assertCurrent => {
+      const plugin = !context.sessionId ? getPluginHostToolCaller() : undefined;
+      const owner = activeOwnerScopeKey();
+      const assertSync = () => {
+        plugin?.assertCurrent();
+        if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('OWNER_SCOPE_CHANGED');
+      };
+      const normalizedDevice = device === getDeviceId() ? 'local' : device;
+      return runSubscriptionUsageRequest(
+        { action, providerId, device: normalizedDevice },
+        {
+          local: action === 'usage' ? readSubscriptionUsage : async id =>
+            (await import('../quota-overview/service.js')).readLocalProviderAccountUsage(id),
+          ...(deps.historyRemote
+            ? {
+                remote: async (deviceId, payload, preSend) => {
+                  const assertAccess = deps.historyRemote!.captureAccess();
+                  const assertTarget = deps.captureRemoteControlTargetAccess?.(deviceId);
+                  const assertRemoteCurrent = () => {
+                    assertAccess();
+                    assertTarget?.();
+                    preSend();
+                  };
+                  const result = await deps.invokeRemote(deviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [payload], {
+                    preSend: assertRemoteCurrent,
+                  });
+                  assertRemoteCurrent();
+                  return result;
+                },
+              }
+            : {}),
+        },
+        assertCurrent,
+        assertSync,
+      );
+    });
+
   const providers = createLiziMcpProviders({
     enabled: BUILTIN_LIZI_MCP_IDS,
     android: getAndroidMcpDeps({
@@ -1070,36 +1108,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           pluginCall: getPluginHostToolCaller, getGhost: findGhostForInstanceId,
         })(request, assertCurrent)) },
       subscriptionUsage: {
-        read: (context, providerId, device) => withAccountDataAccess(context.sessionId, async assertCurrent => {
-          const plugin = !context.sessionId ? getPluginHostToolCaller() : undefined;
-          const owner = activeOwnerScopeKey();
-          const assertSync = () => {
-            plugin?.assertCurrent();
-            if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('OWNER_SCOPE_CHANGED');
-          };
-          const normalizedDevice = device === getDeviceId() ? 'local' : device;
-          return runSubscriptionUsageRequest(
-            { providerId, device: normalizedDevice },
-            {
-              local: readSubscriptionUsage,
-              ...(deps.historyRemote
-                ? {
-                    remote: (deviceId, payload, preSend) => {
-                      const assertRemoteAccess = deps.historyRemote!.captureAccess();
-                      return deps.invokeRemote(deviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [payload], {
-                        preSend: () => {
-                          assertRemoteAccess();
-                          preSend();
-                        },
-                      });
-                    },
-                  }
-                : {}),
-            },
-            assertCurrent,
-            assertSync,
-          );
-        }),
+        read: (context, providerId, device) => readAccountUsage('usage', context, providerId, device),
+        readProviderAccounts: (context, providerId, device) => readAccountUsage('provider-account-usage', context, providerId, device),
         readSession: (context, sessionId) => withAccountDataAccess(context.sessionId, async assertCurrent => {
           const preSend = captureTaskActionSyncGuard();
           return readSessionQuota(sessionId, {

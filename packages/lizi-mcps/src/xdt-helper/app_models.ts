@@ -57,7 +57,7 @@ export const appModelConfiguration = z.discriminatedUnion('setting', [
   z.strictObject({ setting: z.literal('imageInput'), value: z.boolean().nullable() }),
   z.strictObject({ setting: z.literal('price'), value: quote.nullable() }),
 ]);
-const accountProviderId = z.string().regex(/^(?:[a-z0-9_-]{1,40}|acp-plugin:[A-Za-z0-9._-]{1,200}:[a-z][a-z0-9-]{0,31}(?:~[a-z0-9]{8})?)$/);
+export const accountProviderId = z.string().regex(/^(?:[a-z0-9_-]{1,40}|acp-plugin:[A-Za-z0-9._-]{1,200}:[a-z][a-z0-9-]{0,31}(?:~[a-z0-9]{8})?)$/);
 export const appProviderChange = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('rename'), providerId: id, name: z.string().trim().min(1).max(128) }),
   z.strictObject({ action: z.literal('resetName'), providerId: id }),

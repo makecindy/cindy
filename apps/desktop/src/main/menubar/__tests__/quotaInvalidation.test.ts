@@ -134,7 +134,7 @@ vi.mock('../collect.js', async (importOriginal) => ({ ...await importOriginal<ty
 import { MenubarService } from '../service';
 import { QuotaPanelController, refreshQuotaPanelsControlState } from '../../quota-overview/panelController';
 import { acceptMenubarDeviceIconPrefs, resetMenubarDeviceIconPrefsForTests } from '../deviceIcons';
-import { getQuotaOverviewService, QuotaOverviewService, readUsageWidgetSnapshot } from '../../quota-overview/service';
+import { getQuotaOverviewService, QuotaOverviewService, readLocalProviderAccountUsage, readUsageWidgetSnapshot } from '../../quota-overview/service';
 import { beginAppSessionBoundary } from '../../appSessionState';
 import { registerMenubarRouteCatalogRefresh } from '../routeConfig';
 const { collectMenubarInputs: collectActual } = await vi.importActual<typeof import('../collect')>('../collect');
@@ -800,6 +800,32 @@ it('rebuilds when finite quota arrives after invalidation cached a temporary nul
   expect(schedule).toHaveBeenCalledWith(0);
   expect((await overview['readBalance'](false, Date.now()))?.available).toBe(17);
   service.stop();
+});
+
+it('serves local provider quota from the displayed snapshot without a second provider read', async () => {
+  const now = Date.now(), reset = now + 86_400_000;
+  const providerId = 'kimi-coding';
+  const { buildUserProvider } = await import('@cindy/model-providers');
+  const provider = buildUserProvider({ id: providerId, name: 'Kimi Code', auth: { method: 'apiKey' },
+    runtimes: { pi: { baseUrl: 'https://api.kimi.com/coding/v1', wireProtocol: 'openai-chat',
+      models: [{ id: 'kimi-for-coding', name: 'Kimi' }] } },
+  });
+  const readKimi: NonNullable<MenubarCollectDeps['readKimi']> = vi.fn(async () => ({
+    status: 'ready' as const, stale: false, snapshot: { kind: 'kimi-coding-quota' as const, fetchedAt: now,
+      windows: [{ id: 'limit_7d' as const, usedPercent: 35, resetsAt: reset }] },
+  }));
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps, readKimi,
+    listProviders: async () => [{ ...provider, connected: true }], readUsage: async () => null, activities: () => [],
+  }));
+  const service = getQuotaOverviewService();
+  const release = service.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(service.latest()?.view.sources.find(s => s.id === providerId)).toMatchObject({ value: '65', resetsAtMs: reset });
+    expect(await readLocalProviderAccountUsage(providerId)).toMatchObject({ accounts: [{ providerId, status: 'available',
+      windows: [{ usedPercent: 35, resetsAtMs: reset, windowMinutes: 10080 }], updatedAtMs: now }] });
+    expect(readKimi).toHaveBeenCalledOnce();
+  } finally { release(); }
 });
 
 it('answers a widget request with no panel running and stops collecting when the lease ends', async () => {

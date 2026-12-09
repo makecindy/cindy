@@ -1,11 +1,14 @@
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../shared/subscriptionAccounts.js';
+import { parseProviderAccountUsage } from '../../shared/providerAccountQuota.js';
+
+export type SubscriptionUsageAction = 'usage' | 'provider-account-usage';
 
 export interface SubscriptionUsageRemotePorts {
   local(providerId?: string): Promise<Record<string, unknown>>;
   remote?(
     deviceId: string,
-    payload: { action: 'usage'; providerId?: string },
+    payload: { action: SubscriptionUsageAction; providerId?: string },
     preSend: () => void,
   ): Promise<InvokeResultPayload>;
 }
@@ -56,7 +59,7 @@ function mapRemoteUsageError(code: string, message: string): Error {
 }
 
 export async function runSubscriptionUsageRequest(
-  request: { providerId?: string; device?: string },
+  request: { action?: SubscriptionUsageAction; providerId?: string; device?: string },
   ports: SubscriptionUsageRemotePorts,
   assertCurrent: () => void | Promise<void>,
   assertCurrentSync?: () => void,
@@ -70,8 +73,8 @@ export async function runSubscriptionUsageRequest(
   if (!ports.remote) {
     throw codedError('REMOTE_UNSUPPORTED', 'Remote subscription usage is unavailable on this host');
   }
-  const payload: { action: 'usage'; providerId?: string } = {
-    action: 'usage',
+  const payload: { action: SubscriptionUsageAction; providerId?: string } = {
+    action: request.action ?? 'usage',
     ...(request.providerId !== undefined ? { providerId: request.providerId } : {}),
   };
   let response: InvokeResultPayload;
@@ -89,6 +92,11 @@ export async function runSubscriptionUsageRequest(
   await assertCurrent();
   if (!response.ok) {
     throw mapRemoteUsageError(response.error.code, response.error.message);
+  }
+  if (request.action === 'provider-account-usage') {
+    const usage = parseProviderAccountUsage(response.result, request.providerId);
+    if (!usage) throw new Error('SUBSCRIPTION_USAGE_UNAVAILABLE');
+    return { scope: 'remote', device: request.device, ...usage };
   }
   const result = response.result as { accounts?: unknown } | null;
   if (!result || typeof result !== 'object' || Array.isArray(result) || !Array.isArray(result.accounts)) {

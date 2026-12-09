@@ -58,7 +58,7 @@ import {
   readMenubarCapacityEstimates,
 } from '../usage/subscriptionCapacityQuota.js';
 import { readUsageHistory, type UsageHistoryPayload } from '../usage/usageHistory.js';
-import { onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
+import { canReadSubscriptionAccountQuota, onSubscriptionAccountsChanged, readSubscriptionPool, refreshSubscriptionPool } from '../subscription-accounts/runtime.js';
 import { readPool } from '../subscription-accounts/store.js';
 import { observeUsageChanges, readCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
 import { CreditSampleStore, estimateDailyBurn, largestCreditSample } from '../menubar/creditSamples.js';
@@ -86,6 +86,7 @@ import {
 } from '../menubar/snapshot.js';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../menubar/strings.js';
 import { nextResetDeadlineMs, quotaResetReads, type QuotaResetReads } from './resetDeadline.js';
+import { projectProviderAccountUsage } from './providerAccountUsage.js';
 import { buildUsageWidgetSnapshot } from './widgetSnapshot.js';
 
 const log = createLogger('quota-overview');
@@ -121,6 +122,7 @@ export interface QuotaOverviewBuild {
   input: MenubarBuildInput;
   usage: MenubarCollected['usage'];
   routing?: QuotaRoutingSnapshot;
+  staleProviderIds?: MenubarCollected['staleProviderIds'];
   stale: boolean;
   builtAtMs: number;
   ownerId: string | null;
@@ -500,6 +502,7 @@ export class QuotaOverviewService {
     const build = this.currentBuild();
     if (!build || build.input.gate) return;
     this.publish({
+      ...(build.staleProviderIds ? { staleProviderIds: build.staleProviderIds } : {}),
       sources: build.input.sources.filter((source) => !isSharedSource(source)),
       ...(build.input.routes?.length ? { routes: [...build.input.routes] } : {}),
       tasks: build.input.tasks,
@@ -693,6 +696,7 @@ export class QuotaOverviewService {
       : undefined;
     const build: QuotaOverviewBuild = {
       view: buildMenubarView(input),
+      ...(collected.staleProviderIds ? { staleProviderIds: collected.staleProviderIds } : {}),
       input,
       usage: collected.usage,
       ...(routing ? { routing } : {}),
@@ -1035,6 +1039,29 @@ let service: QuotaOverviewService | null = null;
 export function getQuotaOverviewService(): QuotaOverviewService {
   service ??= new QuotaOverviewService();
   return service;
+}
+
+export async function readLocalProviderAccountUsage(providerId?: string) {
+  const overview = getQuotaOverviewService();
+  const release = overview.acquire();
+  try {
+    const owner = getActiveAppSession();
+    const build = await overview.fresh(WIDGET_WAIT_MS);
+    const now = Date.now();
+    if (!build || build.input.gate || !owner.dataOwnerId || build.ownerId !== owner.dataOwnerId
+      || isAppSessionBoundaryPending() || getActiveAppSession().generation !== owner.generation) {
+      return projectProviderAccountUsage([], providerId, now);
+    }
+    const sources = build.input.sources.filter(source => {
+      if (source.kind !== 'subscription' || source.device || source.shared) return false;
+      if (source.family !== 'claude' && source.family !== 'codex') return true;
+      return canReadSubscriptionAccountQuota(source.family === 'claude' ? 'anthropic' : 'openai',
+        source.providerId, source.localPoolAccountId ?? 'default');
+    });
+    return projectProviderAccountUsage(sources, providerId, now, now - build.builtAtMs >= FRESH_BUILD_MS, build.staleProviderIds);
+  } finally {
+    release();
+  }
 }
 
 export async function readUsageWidgetSnapshot(): Promise<MobileUsageWidgetSnapshotResult> {

@@ -83,7 +83,7 @@ Desktop 信任来源已经完成的版本选择，不再按 `minCindyVersion` �
 `mcpApps.ui` 声明页面资源与工具可见性，完整写法见[§4.23](plugin-interactive-pages.md)。
 
 `agent.hostTools: string[]` 声明插件直接调用的宿主工具组，包括 `history`、`control`、`handoff`、`settings`、`scheduler`、`terminal`、`files`、`storage`、`browser`、`computer`、`ssh`、`docs`、`discovery`、`usage` 和 `github`。
-`usage` 只读本机订阅配额，以及本机和同账号已授权电脑的已记录用量、供应商组状态和可见成员信息。
+`usage` 只读本机订阅配额，以及本机和同账号已授权电脑的菜单栏供应商额度、已记录用量、供应商组状态和可见成员信息。
 `github` 在 Desktop 读取 GitHub PR，并查询或管理本机和同账号电脑的任务关联。
 安装/更新确认整体授予该版本的全部已知声明能力，不另存分项批准。未知组会被保留，是否支持取决于执行宿主。
 UI 与随包 Node 工作进程均使用 `cindy.host.call`，详见[宿主工具调用](plugin-host-tools.md)。

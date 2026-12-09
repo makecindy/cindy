@@ -46,7 +46,7 @@
 | `control` | `cindy_helper` | 任务运行、改名、移动、标签写入与项目管理 |
 | `handoff` | `cindy_helper` | 工具目录中归属此组的协作能力 |
 | `settings` | `cindy_helper` | 应用设置与运行配置，包括普通任务的应用默认模型 |
-| `usage` | `cindy_helper` | 本机订阅配额、任务额度、已记录用量与供应商组状态，只读；任务额度可包含已授权的同账号电脑与分享供应商 |
+| `usage` | `cindy_helper` | 菜单栏供应商额度、订阅账号与任务额度、已记录用量和供应商组状态，只读；任务额度可包含获准查看的分享供应商 |
 | `scheduler` | `cindy_scheduler` | 定时任务管理 |
 | `terminal` | `cindy_helper` | 宿主管理的命令、交互终端与后台作业 |
 | `files` | `cindy_helper` | 授权目录的文件操作与监听；调用 `file_request` |
@@ -269,7 +269,7 @@ Node Host 的插件 computer 调用与未装配的 scheduler、SSH 和文档服�
 已声明且获整体安装批准的 `usage` 插件可调用该组内的读取，宿主新增组内工具不触发补批、分项批准或逐次确认。
 `usage` 安装说明覆盖本机订阅配额、已记录的按日/型号用量与估算费用、供应商组配置/状态和
 可见成员/设备标识、名称与头像；后两类读取含同账号已授权的其它电脑，不代表跨账号读取。
-仅声明 `settings` 不允许调用下面两个读取。订阅额度使用已有的 `get_subscription_usage`，字段与本机范围见下文「读取订阅用量」。
+这些查询需要 `usage`。用 `get_provider_account_usage` 读取与菜单栏同源的供应商额度；需要 Claude/Codex 订阅账号详情时，见下文「读取订阅用量」。
 
 ```js
 await cindy.host.call('cindy_helper', 'get_provider_usage_history', {
@@ -299,6 +299,21 @@ await cindy.host.call('cindy_helper', 'get_provider_group', {
 memberId/displayName/avatarUrl 和批准状态。分享来的电脑仍沿原匿名与额度可见性边界；缺 quota 是未知，不是零。
 两个读取的 device 默认本机，异机只经既有同账号授权管理通道，旧端不支持就明确报错，不退回本机数据。
 不新增页面轮询、跨电脑额度协议或宿主聚合；额度分配、暂停/恢复策略、看板与提醒属于插件，不能保证严格零超用。
+
+### 读取菜单栏供应商额度
+
+声明 `agent.hostTools: ["usage"]` 后，使用额度工作台发现的实际 `providerId` 查询，也可以省略该参数列出当前可见的本机来源。
+
+```js
+const usage = await cindy.host.call('cindy_helper', 'get_provider_account_usage', {
+  providerId: selectedProviderId
+});
+```
+
+读取沿用宿主菜单栏的额度采集和缓存。供应商或声明了 `reportsUsage` 的插件引擎提供读数后，插件可以直接展示其额度窗口、已用百分比、重置时间或余额，无需另配密钥。
+成功结果的 `accounts` 每项有 `providerId`、`status`、`windows`、`balances` 和 `updatedAtMs`。窗口的 `usedPercent` 是已用百分比，`resetsAtMs` 和 `updatedAtMs` 均为 Unix 毫秒。货币余额使用 `{ currency, amount }`，零是有效读数。
+账号状态为 `available`、`unlimited`、`stale` 或 `unavailable`。空列表时也要检查顶层的 `status`。缺失值表示未知，展示过期读数时应标明状态。
+指定 `device` 时，目标必须是已授权的同账号电脑；旧端不支持时应显示不可用。分享来源的任务额度仍通过下文的任务查询获取。
 
 ### 读取任务额度
 

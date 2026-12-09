@@ -1,5 +1,6 @@
 import type { Provider, ProviderView } from '@cindy/model-providers';
 import { providerShareHostPeer } from '@cindy/device-link';
+import { projectProviderAccountUsage } from '../../quota-overview/providerAccountUsage';
 import { buildUsageWidgetSnapshot } from '../../quota-overview/widgetSnapshot';
 import { codexAccountDisplayKey } from '../../maker-host/codex-auth-identity';
 import {
@@ -1717,6 +1718,28 @@ it('maps Kimi periods and removes expired or stale numbers from the menu bar', (
   expect(source.windows).toMatchObject([{ kind: 'session', usedPercent: 20, windowMinutes: 300 }, { kind: 'period', usedPercent: 30, windowMinutes: 0 }]);
   expect(kimiSource(account, { ...result, stale: true } as never, NOW).windows).toEqual([]);
   expect(kimiSource(account, { status: 'unavailable', error: 'auth' }, NOW).windows).toEqual([]);
+});
+
+it('retains distinct local accounts and only the measured quota fields for the selected provider', () => {
+  const source = kimiSource(provider({ id: 'test-plan' }), null, NOW);
+  const credits = { ...source, id: 'account-a', localPoolAccountId: 'default', account: 'fixture@example.test', accountKeys: ['private-key'],
+    credits: 0, prepaidUsd: 0, balances: [{ currency: 'CNY', amount: 8 }], updatedAtMs: NOW };
+  const unlimited = { ...source, id: 'account-b', localPoolAccountId: 'fixture@example.test', creditsUnlimited: true };
+  const expired = { ...source, id: 'account-c', windows: [{ kind: 'week' as const, usedPercent: 33,
+    windowMinutes: 10080, resetsAtMs: NOW }] };
+  const sources = [
+    credits, unlimited, expired, source, { ...source, device: { id: 'peer', name: 'paired' } },
+    { ...source, shared: { label: 'share', note: 'another owner' } }, { ...source, providerId: 'different' },
+  ];
+  const result = projectProviderAccountUsage(sources, source.providerId, NOW);
+  expect(result.accounts).toMatchObject([
+    { providerId: source.providerId, accountId: 'default', status: 'available', credits: 0, prepaidUsd: 0, balances: [{ currency: 'CNY', amount: 8 }] },
+    { providerId: source.providerId, status: 'unlimited', creditsUnlimited: true, windows: [] },
+    { providerId: source.providerId, status: 'stale', windows: [] },
+    { providerId: source.providerId, status: 'unavailable', windows: [], credits: null, creditsUnlimited: null, prepaidUsd: null },
+  ]);
+  expect(JSON.stringify(result)).not.toMatch(/fixture@example|private-key|logoSvg|another owner|accountKeys/);
+  expect(projectProviderAccountUsage([credits], undefined, NOW, true).accounts[0].status).toBe('stale');
 });
 
 it('maps OpenCode Go rolling, weekly and monthly windows without showing stale numbers', () => {

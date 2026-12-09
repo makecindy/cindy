@@ -651,6 +651,26 @@ describe('createRemoteSessionControl', () => {
 });
 
 describe('runSubscriptionUsageRequest', () => {
+  it('returns only validated quota fields from the selected remote provider', async () => {
+    const request = { action: 'provider-account-usage' as const, device: 'paired', providerId: 'kimi-coding' };
+    const account = { providerId: request.providerId, status: 'available', windows: [{
+      kind: 'session', label: '5h', usedPercent: 20, windowMinutes: 300, resetsAtMs: 1_900_000_000_000,
+    }], updatedAtMs: null, balances: [], credits: null, creditsUnlimited: null, prepaidUsd: null };
+    const remote = vi.fn(async (): Promise<InvokeResultPayload> => ({ ok: true, result: {
+      status: 'available', accounts: [{ ...account, identity: 'private' }], privateMetadata: 'private',
+    } }));
+    const local = vi.fn(), assertCurrent = vi.fn();
+    const result = await runSubscriptionUsageRequest(request, { local, remote }, assertCurrent);
+    expect(result).toEqual({ scope: 'remote', device: request.device, status: 'available', accounts: [account] });
+    expect(remote).toHaveBeenCalledWith('paired', { action: request.action, providerId: request.providerId }, expect.any(Function));
+    expect(assertCurrent).toHaveBeenCalledTimes(2);
+    expect(local).not.toHaveBeenCalled();
+    remote.mockResolvedValueOnce({ ok: true, result: { status: 'available', accounts: [{ ...account, providerId: 'other' }] } });
+    await expect(runSubscriptionUsageRequest(request, { local, remote }, assertCurrent)).rejects.toThrow('UNAVAILABLE');
+    remote.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid account command' } });
+    await expect(runSubscriptionUsageRequest(request, { local, remote }, assertCurrent)).rejects.toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
+  });
+
   it('routes local vs remote usage and maps old peers, offline/revoked peers, and owner switches cleanly', async () => {
     const local = vi.fn(async () => ({ scope: 'local', accounts: [{ providerId: 'anthropic', accountId: 'default' }] }));
     const preSendSync = vi.fn();
