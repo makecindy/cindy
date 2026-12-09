@@ -19,6 +19,10 @@ interface GroupHandoffContext {
   actorId(localBotId: string): string | undefined;
 }
 
+function activeGroup(room: Snapshot['room']): boolean {
+  return room.kind === 'group' && room.archived === false && !room.dissolved_at;
+}
+
 export function inspectHostGroupHistory(ctx: GroupHandoffContext, sourceId: string) {
   const { db } = ctx;
   return inspectImportedGroup(sourceId, {
@@ -40,8 +44,8 @@ export function inspectHostGroupHistory(ctx: GroupHandoffContext, sourceId: stri
     async snapshot(room) {
       try {
         const data = await ctx.get<Snapshot>(`/conversations/${room}/snapshot`);
-        return { id: data.room.id, archived: data.room.archived !== false || !!data.room.dissolved_at,
-          joined: data.room.kind === 'group' && data.members.some(member => member.id === ctx.selfId && member.state === 'joined') };
+        return { id: data.room.id, archived: !activeGroup(data.room),
+          joined: data.members.some(member => member.id === ctx.selfId && member.state === 'joined') };
       } catch (error) {
         if (error instanceof ChatResponseError && error.status === 404 && error.message === 'CONVERSATION_NOT_FOUND') return null;
         throw error;
@@ -76,7 +80,7 @@ export async function inspectWaitingGroupSession(ctx: GroupHandoffContext, room:
       next.position !== current.position + 1 || next.status !== 'pending' || next.botId !== ctx.actorId(original.botId)) return null;
   if (original.access.mode !== 'owner' || original.access.maskOwnerId || original.access.guestPolicy || !original.deviceId) return null;
   const snapshot = await ctx.get<Snapshot>(`/conversations/${room}/snapshot`);
-  if (!ctx.current() || snapshot.room.id !== room || snapshot.room.archived ||
+  if (!ctx.current() || snapshot.room.id !== room || !activeGroup(snapshot.room) ||
       !snapshot.members.some(member => member.id === ctx.selfId && member.state === 'joined')) return null;
   const member = snapshot.members.find(member => member.id === next.botId);
   if (member?.kind !== 'bot' || member.state !== 'joined' || member.ownerActorId !== ctx.selfId ||

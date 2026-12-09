@@ -52,29 +52,66 @@ it('distinguishes the original, backup, missing and failed receipts without repa
   expect(f.receipts.inspect(f.source)).toEqual({ source: 'missing' });
 });
 
-it.each(['delete', 'set-members'])('refuses %s for the other visible room and preserves the source receipt bytes', async action => {
+function snapshotTree(dir: string): Map<string, Buffer | null> {
+  const files = new Map<string, Buffer | null>();
+  function visit(relative: string) {
+    for (const entry of fs.readdirSync(path.join(dir, relative), { withFileTypes: true })) {
+      const key = path.join(relative, entry.name);
+      if (entry.isDirectory()) {
+        files.set(key, null);
+        visit(key);
+      } else {
+        files.set(key, fs.readFileSync(path.join(dir, key)));
+      }
+    }
+  }
+  visit('');
+  return files;
+}
+
+it.each(['delete', 'set-members'])('refuses %s for the other visible room with zero writes across the profile', async action => {
   const f = fixture();
-  const upstream = vi.fn();
+  const rooms = path.join(profile.path, 'rooms');
+  fs.mkdirSync(rooms);
+  const store = (id: string) => path.join(rooms, id + '.json');
+  const initial = { members: ['alice', 'mimi'], archived: false, revision: 7, cursor: f.progress };
+  for (const id of [f.room, f.other]) {
+    fs.writeFileSync(store(id), JSON.stringify({ ...initial, cursor: id === f.room ? f.progress : null }));
+  }
+  const read = (id: string): typeof initial => JSON.parse(fs.readFileSync(store(id), 'utf8'));
+  f.ports.cursor.mockImplementation(async id => read(id).cursor);
+  f.ports.snapshot.mockImplementation(async id => {
+    if (!fs.existsSync(store(id))) return null;
+    const room = read(id);
+    return { id, archived: room.archived, joined: room.members.includes('alice') };
+  });
   const attempt = async () => {
     const result = await inspectImportedGroup(f.source, f.ports);
-    if (result.status === 'matched') upstream(result.roomId, action);
+    if (result.status !== 'matched') return;
+    const state = read(result.roomId);
+    if (action === 'delete') state.archived = true;
+    else state.members = ['alice'];
+    state.revision++;
+    fs.writeFileSync(store(result.roomId), JSON.stringify(state));
   };
-  const wrong = { ...f.value, roomId: f.other };
-  f.receipts.save(f.source, wrong);
-  const bytes = fs.readFileSync(f.file);
+  f.receipts.save(f.source, { ...f.value, roomId: f.other });
   fs.renameSync(f.file, f.file + '.bak');
+  const backup = snapshotTree(profile.path);
   await attempt();
+  expect(snapshotTree(profile.path)).toEqual(backup);
   expect(f.ports.snapshot).not.toHaveBeenCalled();
-  expect(fs.existsSync(f.file)).toBe(false);
-  expect(fs.readFileSync(f.file + '.bak')).toEqual(bytes);
   fs.renameSync(f.file + '.bak', f.file);
+  const primary = snapshotTree(profile.path);
   await attempt();
   expect(f.ports.snapshot).toHaveBeenCalledWith(f.other);
-  expect(upstream).not.toHaveBeenCalled();
-  expect(fs.readFileSync(f.file)).toEqual(bytes);
+  expect(snapshotTree(profile.path)).toEqual(primary);
   f.receipts.save(f.source, f.value);
+  const expected = snapshotTree(profile.path);
+  const changed = { ...initial, revision: 8, ...(action === 'delete' ? { archived: true } : { members: ['alice'] }) };
+  expected.set(path.relative(profile.path, store(f.room)), Buffer.from(JSON.stringify(changed)));
   await attempt();
-  expect(upstream).toHaveBeenCalledExactlyOnceWith(f.room, action);
+  expect(read(f.room)).toEqual(changed);
+  expect(snapshotTree(profile.path)).toEqual(expected);
 });
 
 it('rejects unfinished import parts, old receipts, growing history and changing account generations', async () => {

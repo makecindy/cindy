@@ -23,7 +23,16 @@ export async function withRetiredGroupExecutor<T>(scope: GroupExecutorScope,
     { label: 'group-executor', waitMs: 0, beforeAttempt: assertCurrent }, async lock => {
       if (!lock.held) return { status: 'busy' } as const;
       assertCurrent();
-      const value = await work(assertCurrent);
-      return { status: 'completed', value } as const;
+      let held = true;
+      const check = () => {
+        if (!held) throw new Error('Group room lock has been released');
+        assertCurrent();
+      };
+      try {
+        const value = await work(check);
+        return { status: 'completed', value } as const;
+      } finally {
+        held = false;
+      }
     });
 }

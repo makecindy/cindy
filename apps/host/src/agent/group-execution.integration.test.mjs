@@ -94,7 +94,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   const database = createDbClientForHandle({ db: db.db, drizzle: db.drizzle, dispose: async () => db.db.close() });
   setCurrentDbClient(database, ownerId);
   setSessionOpeningModelAdmission(async body => ({ model: 'stored-model', agentKind: 'cc', providerId: 'xd', ...body }));
-  const scope = { id: randomUUID(), kind: roomKind, name: 'Design review', state: 'joined', response_mode: 'mentioned',
+  const scope = { id: randomUUID(), kind: roomKind, archived: false, name: 'Design review', state: 'joined', response_mode: 'mentioned',
     revision: 1, created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() };
   const rooms = [scope, ...Array.from({ length: extraRooms }, (_, index) => ({ ...scope, id: randomUUID(), name: `Review ${index + 1}` }))];
   const [humanId, botActor, assistantId, guestId, peerActor] = Array.from({ length: 5 }, () => randomUUID());
@@ -1659,6 +1659,13 @@ test('proves a waiting successor uses the same active lane across a Host restart
     get: route => f.chat(route, null, 'GET'), actorId: local => f.actors.find(actor => actor.externalId === local)?.id };
   const inspect = expected => inspectWaitingGroupSession(ctx, f.scope.id, plan.id, expected);
   assert.equal(await inspect(original), first.id);
+  const originalRoom = { ...f.scope };
+  for (const patch of [{ dissolved_at: new Date().toISOString(), archived: false }, { kind: 'direct' }]) {
+    Object.assign(f.scope, patch);
+    assert.equal(await inspect(original), null, JSON.stringify(patch));
+    for (const key of Object.keys(patch)) delete f.scope[key];
+    Object.assign(f.scope, originalRoom);
+  }
   assert.equal(await inspect({ ...original, sessionId: randomUUID() }), null);
   assert.equal(await inspect({ ...original, deviceId: deskId }), null);
   assert.equal(await inspect({ ...original, access: { ...original.access, revision: original.access.revision + 1 } }), null);

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { withRetiredGroupExecutor } from './group-handoff-executor.js';
 import { once } from 'node:events';
 
 test('two enrolled executors contend for a canonical room, respect retirement and fence delayed dispatch', { timeout: 60000 }, async t => {
@@ -45,3 +46,28 @@ test('two enrolled executors contend for a canonical room, respect retirement an
   second.send('invalidate');
   assert.equal(await request(second, 'release'), 'revoked');
 });
+
+for (const outcome of ['return', 'throw']) {
+  test(`a delayed callback cannot write during the next lock tenure after ${outcome}`, async t => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'group-tenure-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const scope = { ownerRoot: root, ownerId: 'owner', endpoint: 'http://127.0.0.1',
+      actorId: 'actor', deviceId: 'device', roomId: 'room' };
+    const retirement = () => () => {};
+    let delayed!: () => void;
+    const first = withRetiredGroupExecutor(scope, retirement, async check => {
+      delayed = () => { check(); writeFileSync(path.join(root, 'late'), 'first'); };
+      if (outcome === 'throw') throw new Error('worker stopped');
+    });
+    if (outcome === 'throw') await assert.rejects(first, /worker stopped/);
+    else assert.equal((await first).status, 'completed');
+    const second = await withRetiredGroupExecutor(scope, retirement, async check => {
+      assert.throws(delayed, /room lock/i);
+      check();
+      writeFileSync(path.join(root, 'current'), 'second');
+    });
+    assert.equal(second.status, 'completed');
+    assert.equal(existsSync(path.join(root, 'current')), true);
+    assert.equal(existsSync(path.join(root, 'late')), false);
+  });
+}

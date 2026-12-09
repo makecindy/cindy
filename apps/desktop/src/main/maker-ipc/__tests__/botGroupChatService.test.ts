@@ -12,6 +12,7 @@ vi.mock('../../localDb/client/current.js', async () => {
   const { tx } = await import('../../localDb/worker/opHandlers/tx.js');
   const { drizzle: wrap } = await import('drizzle-orm/better-sqlite3');
   return {
+    ...await vi.importActual<typeof import('../../localDb/client/current.js')>('../../localDb/client/current.js'),
     getDbClient: () => ({
       drizzle: wrap(h.sqlite!),
       tx: async (name: string, args: unknown) => tx(h.sqlite!, { name, args }),
@@ -156,6 +157,7 @@ function createHarness(
   script: Script,
   overrides: Partial<BotGroupChatServiceDeps> = {},
   delays: Record<string, number> = {},
+  botForSession = (id: string) => id.replace(/^(lane|plan)-/, ''),
 ): Harness {
   const dispatches: Harness['dispatches'] = [];
   const lanes: Harness['lanes'] = [];
@@ -169,7 +171,7 @@ function createHarness(
       return { ok: true, sessionId: `${input.plan ? 'plan' : 'lane'}-${input.botId}` };
     },
     dispatch: async (params) => {
-      const botId = params.targetSessionId.replace(/^(lane|plan)-/, '');
+      const botId = botForSession(params.targetSessionId);
       const index = dispatches.length;
       dispatches.push({
         botId,
@@ -243,9 +245,50 @@ describe('botGroupChatService', () => {
     const { inspectHostGroupHistory, inspectWaitingGroupSession } = await import('../../../../../host/src/agent/group-handoff-inspection.js');
     configureUserDataDir(root);
     commitVolatileAppSession('cloud', 'fixture-owner');
-    const harness = createHarness(() => 'draft complete', { createId: randomUUID,
+    const { createBetterSqliteDatabase } = await import('../../localDb/betterSqliteFactory.js');
+    const { runMigrationReplay } = await import('../../localDb/migrationRunner.js');
+    const { ensureBotGroupLane } = await import('../../localDb/ipc/botGroupLaneCore.js');
+    const { getDbClient, setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current.js');
+    const { createBotGroupWorkDir, botGroupFolderPath } = await import('../botGroupWorkDir.js');
+    const { setSessionOpeningModelAdmission } = await import('../../localDb/sessionOpening.js');
+    const database = path.join(root, 'legacy.db');
+    h.sqlite!.close();
+    const desktop = path.resolve(__dirname, '../../../..');
+    const open = () => {
+      const handle = createBetterSqliteDatabase(database);
+      const extension = process.platform === 'win32' ? 'dll' : process.platform === 'darwin' ? 'dylib' : 'so';
+      handle.loadExtension(path.join(desktop, 'native/sqlite-vec', process.platform + '-' + process.arch, 'vec0.' + extension));
+      return handle;
+    };
+    h.sqlite = open();
+    runMigrationReplay(h.sqlite, { drizzleDir: path.join(desktop, 'drizzle') });
+    for (const id of ['mimi', 'xiaoman', 'abu']) {
+      h.sqlite.prepare('INSERT INTO bot_profiles (id, display_name, created_at, updated_at) VALUES (?, ?, 1, 1)').run(id, id);
+      h.sqlite.prepare('INSERT INTO bot_profile_versions (id, bot_id, version, created_at) VALUES (?, ?, 1, 1)').run(randomUUID(), id);
+    }
+    setCurrentDbClient(getDbClient(), 'fixture-owner');
+    setSessionOpeningModelAdmission(async body => body);
+    const workDir = createBotGroupWorkDir({
+      ownerRoot: () => root,
+      defaultFolder: async id => {
+        const dir = botGroupFolderPath(root, id);
+        await fs.promises.mkdir(dir, { recursive: true });
+        return dir;
+      },
+      detectRepo: async () => ({ gitInstalled: false, isGitRepo: false }),
+      git: async () => '', prepareWorktree: async () => { throw new Error('unexpected worktree'); },
+      trashItem: async () => { throw new Error('unexpected trash'); },
+    });
+    const legacyService = () => createHarness(() => 'draft complete', { createId: randomUUID,
+      ensureLane: input => ensureBotGroupLane({
+        captureOwner: () => ({ userDataDir: root, assertCurrent() {} }), db: getDbClient,
+        readPrimaryRoute: async () => ({ model: 'fixture', harness: 'claude', providerId: null, effort: '', fastMode: false }),
+        syncLanePermission: async () => {}, syncLinkedPermissions: async () => {}, sessionCreated() {}, sessionArchived() {},
+      }, input),
       decidePlan: async () => ({ ...THREE_STEPS, steps: [THREE_STEPS.steps[0]!, THREE_STEPS.steps[1]!,
-        { botId: 'mimi', task: 'Review the result' }] }), workDir: fakeWorkDir() });
+        { botId: 'mimi', task: 'Review the result' }] }), workDir }, {},
+      id => (h.sqlite!.prepare('SELECT bot_id FROM bot_session_links WHERE session_id = ?').get(id) as { bot_id: string }).bot_id);
+    let harness = legacyService();
     try {
       const groupId = await createGroup(harness);
       const localPlan = await proposePlan(harness, groupId);
@@ -253,6 +296,7 @@ describe('botGroupChatService', () => {
       await waitForIdle(harness, groupId);
       const original = harness.dispatches.at(-1)!;
       expect(original.botId).toBe('mimi');
+      expect(original.sessionId).toMatch(/^[0-9a-f-]{36}$/);
       expect(await harness.service.continuePlan({ groupId, planId: localPlan.id })).toEqual({ ok: true });
       const group = await waitForIdle(harness, groupId);
       expect(openPlan(group)).toMatchObject({ status: 'waiting', currentStep: 1 });
@@ -296,7 +340,7 @@ describe('botGroupChatService', () => {
       const ctx = { db, endpoint, selfId, current, actorId, get: api };
       const before = writes.length;
       expect(workspaces().read(roomId)).toEqual({ projectDir: null, plans: {
-        [serverPlanId]: { workDir: '/work/site-wt', branch: 'cindy/brave-lin', ownerSessionId: null },
+        [serverPlanId]: { workDir: botGroupFolderPath(root, groupId), branch: null, ownerSessionId: null },
       } });
       expect(chatServerAutoContinueRooms(endpoint, selfId, current).readPrimary()).toEqual([]);
       expect(await inspectHostGroupHistory(ctx, groupId)).toEqual({
@@ -304,6 +348,10 @@ describe('botGroupChatService', () => {
       });
       const links = () => h.sqlite!.prepare('SELECT * FROM bot_session_links ORDER BY id').all();
       const beforeLinks = links();
+      expect(beforeLinks).toContainEqual(expect.objectContaining({ session_id: original.sessionId, bot_id: 'mimi', role: 'group', archived_at: null }));
+      const sessions = () => h.sqlite!.prepare('SELECT id, status FROM sessions ORDER BY id').all();
+      const beforeSessions = sessions();
+      expect(beforeSessions).toContainEqual({ id: original.sessionId, status: 'active' });
       const dispatches = harness.dispatches.length;
       expect(await inspectWaitingGroupSession(ctx, roomId, serverPlanId, {
         deviceId: 'desk', botId: original.botId, sessionId: original.sessionId, access: { mode: 'owner', revision: 1 },
@@ -311,11 +359,28 @@ describe('botGroupChatService', () => {
       expect(links()).toEqual(beforeLinks);
       expect(writes).toHaveLength(before);
       expect(harness.dispatches).toHaveLength(dispatches);
+      harness.service.dispose();
+      h.sqlite!.close();
+      h.sqlite = open();
+      setCurrentDbClient(getDbClient(), 'fixture-owner');
+      harness = legacyService();
+      const settlements = vi.spyOn(harness.service, 'settleLaneTurn');
       expect(await harness.service.continuePlan({ groupId, planId: localPlan.id })).toEqual({ ok: true });
-      await waitForIdle(harness, groupId);
-      expect(harness.dispatches.at(-1)).toMatchObject({ botId: original.botId, sessionId: original.sessionId });
+      const finished = await waitForIdle(harness, groupId);
+      expect(settlements).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: original.sessionId, outcome: 'done' }));
+      expect(harness.dispatches).toHaveLength(1);
+      expect(harness.dispatches[0]).toMatchObject({ botId: original.botId, sessionId: original.sessionId });
+      expect(finished.plans.find(p => p.id === localPlan.id)).toMatchObject({ status: 'done' });
+      const lastStep = finished.plans.find(p => p.id === localPlan.id)!.steps[2]!;
+      expect(lastStep.status).toBe('done');
+      expect(finished.messages.filter(m => m.id === lastStep.resultMessageId)).toHaveLength(1);
+      expect(links()).toEqual(beforeLinks);
+      expect(sessions()).toEqual(beforeSessions);
     } finally {
       harness.service.dispose();
+      clearCurrentDbClient();
+      h.sqlite?.close();
+      h.sqlite = null;
       commitVolatileAppSession('signed-out');
       fs.rmSync(root, { recursive: true, force: true });
     }
