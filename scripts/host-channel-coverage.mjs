@@ -71,6 +71,11 @@ export const OWNERSHIP_RULES = [
     module: /^(rsb-browser-bridge)\b/,
   },
   {
+    owner: 'W',
+    reason: '窗口持有的新任务偏好，Host 经平台连接按需读取，无连接时用内置默认值',
+    channel: /^desktop:cc-prefs-changed$/,
+  },
+  {
     owner: 'B',
     reason: '本机输入设备与语音',
     channel: /^(voice-input|voice-conversation|xbox-gamepad|worklouder-codex|codex-micro-guard|app-shortcuts:set-recording)/,

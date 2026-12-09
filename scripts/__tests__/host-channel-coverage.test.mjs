@@ -166,6 +166,7 @@ test('sync channels form their own class: local settings or Host data behind a w
   assert.equal(sync('ghosts:unread', 'cindy-brain/index.ts'), 'S:mirror');
   assert.equal(sync('auth:has-persisted-session-hint-sync', 'bootstrap-electron.ts'), 'S:local');
   assert.equal(sync('voice-input:history:get', 'voice-input/index.ts'), 'B');
+  assert.equal(owner({ channel: 'desktop:cc-prefs-changed', kind: 'event', file: main('im/index.ts') }), 'W');
   assert.equal(owner({ channel: 'sidebar-settings:get-project-order', file: main('projectOrderStore.ts') }), 'W');
 });
 

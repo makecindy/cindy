@@ -3179,7 +3179,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     permissionMode: string;
     fastMode: boolean | 'ultrafast';
     providerId: string | null;
-  }): void => ipcRenderer.send('desktop:cc-prefs-changed', prefs),
+  }, owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): void => ipcRenderer.send('desktop:cc-prefs-changed', prefs, owner),
 
   syncNewMakerDraft: (snapshot: {
     appDefaultModelRequestId?: string;
