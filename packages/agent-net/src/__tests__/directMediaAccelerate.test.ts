@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DIRECT_ACCELERATE_PREFERENCE_TTL_MS,
+  DIRECT_UPLOAD_DEFAULT_TIMEOUT_MS,
   DIRECT_UPLOAD_PROBE_CHUNK_BYTES,
+  DirectMediaRouteState,
   MEDIA_ENCRYPTED_HEADER_BYTES,
   MEDIA_PLAINTEXT_CHUNK_BYTES,
   MEDIA_TRANSFER_DIRECT,
@@ -24,8 +26,11 @@ function jsonResponse(body: unknown, headers: Record<string, string> = {}, statu
 function createPortableAccelerateFixture(options: {
   onStorage?: (kind: 'primary' | 'accelerate', url: URL, init: RequestInit, stored: Map<string, Buffer>) => Promise<Response | undefined> | Response | undefined;
   now?: () => number;
+  mediaRoute?: DirectMediaRouteState;
+  grantAccelerate?: boolean;
   directReadHedgeDelayMs?: number;
   directReadHeaderTimeoutMs?: number;
+  directReadBodyTimeoutMs?: number;
   directUploadTimeoutMs?: number;
   directUploadPrimaryCutoffMs?: (bytes: number) => number;
 } = {}) {
@@ -67,7 +72,9 @@ function createPortableAccelerateFixture(options: {
       const expiresAt = (options.now?.() ?? Date.now()) + 60_000;
       return jsonResponse({
         request: { method: 'POST', url: `https://storage.example.test/${id}?position=${body.offset}`, headers: { 'content-md5': body.md5 }, expiresAt },
-        accelerate: { method: 'POST', url: `https://storage-acc.example.test/${id}?position=${body.offset}`, headers: { 'content-md5': body.md5 }, expiresAt },
+        ...(options.grantAccelerate !== false
+          ? { accelerate: { method: 'POST', url: `https://storage-acc.example.test/${id}?position=${body.offset}`, headers: { 'content-md5': body.md5 }, expiresAt } }
+          : {}),
       });
     }
     if (url.pathname.endsWith('/commit')) {
@@ -114,8 +121,10 @@ function createPortableAccelerateFixture(options: {
       md5: value => new Uint8Array(createHash('md5').update(value).digest()),
       createWebSocket() { throw new Error('No WebSocket'); },
       now: options.now,
+      mediaRoute: options.mediaRoute,
       directReadHedgeDelayMs: options.directReadHedgeDelayMs,
       directReadHeaderTimeoutMs: options.directReadHeaderTimeoutMs,
+      directReadBodyTimeoutMs: options.directReadBodyTimeoutMs,
       directUploadTimeoutMs: options.directUploadTimeoutMs,
       directUploadPrimaryCutoffMs: options.directUploadPrimaryCutoffMs,
     },
@@ -292,5 +301,113 @@ describe('mobile PortableAgentNetClient direct media acceleration and nativeMedi
       { offset: 0, length: DIRECT_UPLOAD_PROBE_CHUNK_BYTES },
       { offset: DIRECT_UPLOAD_PROBE_CHUNK_BYTES, length: 2 * (MEDIA_PLAINTEXT_CHUNK_BYTES + 16) },
     ]);
+  });
+
+  it('falls back to healthy primary when accelerate refuses with 403, switches on stalled 206 body, preserves 600s timeout without accelerate, and shares route state', async () => {
+    let blockPrimary = true;
+    let refuseAccelerate = false;
+    const f = createPortableAccelerateFixture({
+      directReadHedgeDelayMs: 25,
+      directReadBodyTimeoutMs: 80,
+      onStorage: async (kind) => {
+        if (kind === 'primary' && blockPrimary) throw new TypeError('primary blocked');
+        if (kind === 'accelerate' && refuseAccelerate) return new Response('AccessDenied', { status: 403 });
+        return undefined;
+      },
+    });
+    const created1 = await f.api.createMedia('peer', 5);
+    await expect(f.api.putMediaChunk(created1.id, 0, Buffer.from('hello'))).resolves.toEqual({ received: 5, complete: true });
+
+    blockPrimary = false;
+    refuseAccelerate = true;
+    f.calls.length = 0;
+    const created2 = await f.api.createMedia('peer', 10);
+    await expect(f.api.putMediaChunk(created2.id, 5, Buffer.from('world'))).resolves.toEqual({ received: 10, complete: true });
+    expect(f.calls.filter(c => c.includes('storage'))).toEqual([
+      'POST storage-acc.example.test/obj-1',
+      'POST storage.example.test/obj-1',
+    ]);
+
+    blockPrimary = true;
+    refuseAccelerate = false;
+    await expect(f.api.withMediaResponse('obj-1', 'bytes=0-4', r => r.text())).resolves.toBe('hello');
+
+    blockPrimary = false;
+    refuseAccelerate = true;
+    f.calls.length = 0;
+    await expect(f.api.withMediaResponse('obj-1', 'bytes=5-9', r => r.text())).resolves.toBe('world');
+    expect(f.calls.filter(c => c.includes('storage'))).toEqual([
+      'GET storage-acc.example.test/obj-1',
+      'GET storage.example.test/obj-1',
+    ]);
+
+    let stallPrimaryBody = true;
+    const fStall = createPortableAccelerateFixture({
+      directReadHedgeDelayMs: 25,
+      directReadHeaderTimeoutMs: 120,
+      directReadBodyTimeoutMs: 80,
+      onStorage: async (kind, _url, init, stored) => {
+        if (kind === 'primary' && init.method !== 'POST' && stallPrimaryBody) {
+          const body = new ReadableStream<Uint8Array>({
+            start() {},
+          });
+          return new Response(body, { status: 206, headers: { 'content-range': `bytes 0-4/${stored.get('obj-1')!.length}` } });
+        }
+        return undefined;
+      },
+    });
+    fStall.stored.set('obj-1', Buffer.from('helloworld'));
+    await expect(fStall.api.withMediaResponse('obj-1', 'bytes=0-4', r => r.text())).resolves.toBe('hello');
+    expect(fStall.calls.filter(c => c.includes('storage'))).toEqual([
+      'GET storage.example.test/obj-1',
+      'GET storage-acc.example.test/obj-1',
+    ]);
+
+    stallPrimaryBody = false;
+    fStall.calls.length = 0;
+    await expect(fStall.api.withMediaResponse('obj-1', 'bytes=5-9', r => r.text())).resolves.toBe('world');
+    expect(fStall.calls.filter(c => c.includes('storage'))).toEqual(['GET storage-acc.example.test/obj-1']);
+
+    const seenTimeouts: number[] = [];
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const fNoAcc = createPortableAccelerateFixture({
+        grantAccelerate: false,
+        onStorage: () => {
+          for (const call of setTimeoutSpy.mock.calls) {
+            if (typeof call[1] === 'number') seenTimeouts.push(call[1]);
+          }
+          return undefined;
+        },
+      });
+      const created = await fNoAcc.api.createMedia('peer', 5);
+      await fNoAcc.api.putMediaChunk(created.id, 0, Buffer.from('hello'));
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+    expect(seenTimeouts).toContain(DIRECT_UPLOAD_DEFAULT_TIMEOUT_MS);
+
+    const sharedRoute = new DirectMediaRouteState();
+    let failSharedPrimary = true;
+    const f1 = createPortableAccelerateFixture({
+      mediaRoute: sharedRoute,
+      onStorage: (kind) => { if (kind === 'primary' && failSharedPrimary) throw new TypeError('blocked'); return undefined; },
+    });
+    const c1 = await f1.api.createMedia('peer', 5);
+    await f1.api.putMediaChunk(c1.id, 0, Buffer.from('hello'));
+    const f2 = createPortableAccelerateFixture({
+      mediaRoute: sharedRoute,
+      onStorage: (kind) => { if (kind === 'primary' && failSharedPrimary) throw new TypeError('blocked'); return undefined; },
+    });
+    const c2 = await f2.api.createMedia('peer', 5);
+    await f2.api.putMediaChunk(c2.id, 0, Buffer.from('hello'));
+    expect(f2.calls.filter(c => c.includes('storage'))).toEqual(['POST storage-acc.example.test/obj-1']);
+
+    failSharedPrimary = false;
+    sharedRoute.reset();
+    f2.calls.length = 0;
+    const c3 = await f2.api.createMedia('peer', 10);
+    await f2.api.putMediaChunk(c3.id, 5, Buffer.from('world'));
+    expect(f2.calls.filter(c => c.includes('storage'))).toEqual(['POST storage.example.test/obj-1']);
   });
 });

@@ -31,6 +31,7 @@ export interface DirectMediaGrant {
 
 export const DIRECT_ACCELERATE_PREFERENCE_TTL_MS = 30 * 60_000;
 export const DIRECT_READ_HEDGE_DELAY_MS = 1_500;
+export const DIRECT_UPLOAD_DEFAULT_TIMEOUT_MS = 600_000;
 export const DIRECT_UPLOAD_FALLBACK_TIMEOUT_MS = 60_000;
 export const DIRECT_UPLOAD_PRIMARY_CUTOFF_MIN_MS = 6_000;
 export const DIRECT_UPLOAD_PRIMARY_CUTOFF_MAX_MS = 15_000;
@@ -78,8 +79,13 @@ export function isSlowDirectUpload(bytes: number, elapsedMs: number): boolean {
 export class DirectMediaRouteState {
   private accelerateUntil = 0;
   private primaryCalibrated = false;
+  private resetGeneration = 0;
 
   constructor(private readonly now: () => number = Date.now) {}
+
+  get generation(): number {
+    return this.resetGeneration;
+  }
 
   prefersAccelerate(): boolean {
     return this.now() < this.accelerateUntil;
@@ -120,5 +126,6 @@ export class DirectMediaRouteState {
   reset(): void {
     this.accelerateUntil = 0;
     this.primaryCalibrated = false;
+    this.resetGeneration += 1;
   }
 }
