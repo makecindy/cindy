@@ -436,6 +436,34 @@ describe('mobileHomeListCache', () => {
     }
   });
 
+  it('preserves snooze fields when a host push coalesces restore and snooze', async () => {
+    const task = makeSession('restored-and-snoozed', 'mac', { status: 'archived', archivedAt: isoAt(4) });
+    setMobileAuthOwner(USER_ID);
+    try {
+      await cacheHomeListSnapshot(USER_ID, [task]);
+      remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
+        sessionId: task.id,
+        patch: { status: 'active', archivedAt: null, snoozedAt: isoAt(6), snoozedUntil: isoAt(12) },
+      });
+      remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
+        sessionId: task.id, patch: { status: 'active' },
+      });
+      expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0]).toMatchObject({
+        status: 'active', archivedAt: null, snoozedAt: isoAt(6), snoozedUntil: isoAt(12),
+      });
+
+      remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
+        sessionId: task.id, patch: { status: 'active', snoozedAt: null, snoozedUntil: null },
+      });
+      expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0]).toMatchObject({
+        status: 'active', snoozedAt: null, snoozedUntil: null,
+      });
+    } finally {
+      remoteSessionStore.clear();
+      setMobileAuthOwner(null);
+    }
+  });
+
   it.each([true, false])('persists a restore after sending only if the host confirms it (%s)', async confirmed => {
     const task = makeSession(
       confirmed ? 'send-restore-confirmed' : 'send-restore-rejected', 'mac',

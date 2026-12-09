@@ -71,16 +71,18 @@ async function unarchiveOnce(
         [sessionId, ACTIVE_PATCH],
         { preSend: assertStillLatest },
       ),
-    ));
+    ).then(confirmed => {
+      if (confirmed?.status === 'active') {
+        void cacheConfirmedHomeSessionStatus(owner.accountId, shardId, sessionId, confirmed,
+          () => isMobileAuthOwnerCurrent(owner));
+      }
+      return confirmed;
+    }));
     if (updated && write.isLatest()) {
       const currentUpdatedAt = remoteSessionStore.getSessions()
         .find((item) => item.id === sessionId)?.updatedAt ?? null;
       const settled = pickWriteFields(updated, fields, currentUpdatedAt);
       remoteSessionStore.applySessionPatch(shardId, sessionId, settled);
-      if (settled.status === 'active') {
-        void cacheConfirmedHomeSessionStatus(owner.accountId, shardId, sessionId, settled,
-          () => isMobileAuthOwnerCurrent(owner) && write.isLatest());
-      }
       if (!row || sessionPendingWrites.consumeMaskedPush(sessionId, fields)) {
         remoteSessionStore.requestReseed(shardId);
       }

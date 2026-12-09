@@ -256,7 +256,13 @@ export function useSessionListActions(options?: {
           throw error;
         })),
         patch.status === 'deleted' ? 1 : undefined,
-      )), () => write.isLatest() && deletionCurrent(), error => !!missingTargetError && error === missingTargetError);
+      ).then(confirmed => {
+        if (confirmed && (patch.status === 'archived' || patch.status === 'active')) {
+          void cacheConfirmedHomeSessionStatus(cacheUserId, shardId, session.id, confirmed,
+            () => isMobileAuthOwnerCurrent(cacheOwner) && deletionCurrent());
+        }
+        return confirmed;
+      })), () => write.isLatest() && deletionCurrent(), error => !!missingTargetError && error === missingTargetError);
       if (patch.snoozedUntil !== undefined && write.isLatest() && updated?.snoozedUntil !== patch.snoozedUntil) {
         throw new Error('UNSUPPORTED_CAPABILITY');
       }
@@ -272,10 +278,6 @@ export function useSessionListActions(options?: {
           session.id,
           settled,
         );
-        if (settled.status === 'archived' || settled.status === 'active') {
-          void cacheConfirmedHomeSessionStatus(cacheUserId, shardId, session.id, settled,
-            () => isMobileAuthOwnerCurrent(cacheOwner) && write.isLatest() && deletionCurrent());
-        }
         if (sessionPendingWrites.consumeMaskedPush(session.id, fields) && patch.status !== 'deleted') {
           remoteSessionStore.requestReseed(shardId);
         }

@@ -10780,16 +10780,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             [sessionId, patch],
             { preSend: assertStillLatest },
           ),
-        )), write.isLatest);
+        ).then(confirmed => {
+          if (confirmed && patch.status === 'active') {
+            void cacheConfirmedHomeSessionStatus(cacheOwner.accountId, shardId, sessionId, confirmed,
+              () => isMobileAuthOwnerCurrent(cacheOwner));
+          }
+          return confirmed;
+        })), write.isLatest);
         if (updated && write.isLatest()) {
           const currentUpdatedAt = remoteSessionStore.getSessions()
             .find((s) => s.id === sessionId)?.updatedAt ?? null;
           const settled = pickWriteFields(updated, fields, currentUpdatedAt);
           remoteSessionStore.applySessionPatch(shardId, sessionId, settled);
-          if (settled.status === 'active') {
-            void cacheConfirmedHomeSessionStatus(cacheOwner.accountId, shardId, sessionId, settled,
-              () => isMobileAuthOwnerCurrent(cacheOwner) && write.isLatest());
-          }
           if (sessionPendingWrites.consumeMaskedPush(sessionId, fields)) {
             remoteSessionStore.requestReseed(shardId);
           }
