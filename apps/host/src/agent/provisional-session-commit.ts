@@ -60,7 +60,7 @@ export interface HostProvisionalDiscardDeps extends HostTaskWriteAdmissionDeps {
   readonly isBusy: (id: string) => boolean;
   readonly getLiveSession: (id: string) => { isTurnRunning(): boolean; closeIfIdle(): Promise<boolean> } | null | undefined;
   readonly forgetRuntimeIntent: (id: string) => void;
-  readonly suspendInput: <T>(id: string, work: () => Promise<T>) => Promise<T>;
+  readonly suspendInput: <T>(id: string, work: () => Promise<T>, admit: () => boolean) => Promise<T | undefined>;
 }
 
 export function createHostProvisionalSessionDiscard(deps: HostProvisionalDiscardDeps) {
@@ -74,13 +74,15 @@ export function createHostProvisionalSessionDiscard(deps: HostProvisionalDiscard
       const live = deps.getLiveSession(id);
       if (deps.isBusy(id) || live?.isTurnRunning()) return false;
       if (live) await live.closeIfIdle();
-      return deps.suspendInput(id, async () => {
+      const removed = await deps.suspendInput(id, async () => {
+        const deleted = await discardProvisionalSessionRow(id, deps.drafts);
+        if (deleted) deps.forgetRuntimeIntent(id);
+        return deleted;
+      }, () => {
         assertCurrent();
-        if (!isProvisionalSession(id) || deps.isBusy(id) || deps.getLiveSession(id)) return false;
-        const removed = await discardProvisionalSessionRow(id, deps.drafts);
-        if (removed) deps.forgetRuntimeIntent(id);
-        return removed;
+        return isProvisionalSession(id) && !deps.isBusy(id) && !deps.getLiveSession(id);
       });
+      return removed === true;
     });
     return { discarded, remaining: !discarded && isProvisionalSession(id) };
   };

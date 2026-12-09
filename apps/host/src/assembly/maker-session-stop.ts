@@ -33,7 +33,7 @@ export interface HostSessionStopPorts {
     hasRunningTurns(): boolean;
     resetAutoResumeForExplicitStop(sessionId: string): void;
     pauseGoalForExplicitStop(sessionId: string): Promise<void> | undefined;
-    withTaskInputSuspended<T>(sessionIds: string[], work: () => Promise<T>): Promise<T>;
+    withTaskInputSuspended<T>(sessionIds: string[], work: () => Promise<T>, admit?: () => boolean): Promise<T | undefined>;
   };
   readonly isProvisional: (sessionId: string) => boolean;
   readonly hasPendingInteraction: (sessionId: string) => boolean;
@@ -80,7 +80,7 @@ export function createHostSessionStop(ports: HostSessionStopPorts) {
       isBusy: busy.forDraftDiscard,
       getLiveSession: sessionId => ports.maker()?.getSession(sessionId),
       forgetRuntimeIntent: ports.forgetRuntimeIntent,
-      suspendInput: (sessionId, work) => ports.queue.withTaskInputSuspended([sessionId], work),
+      suspendInput: (sessionId, work, admit) => ports.queue.withTaskInputSuspended([sessionId], work, admit),
     }),
     anySessionInTurn,
   };

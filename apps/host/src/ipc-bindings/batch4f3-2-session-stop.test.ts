@@ -143,7 +143,7 @@ async function fixture(input: TestContext, hooks: { beforeGoalStop?: (id: string
       hasQueuedItems: id => queue.hasQueuedItems(id),
       resetAutoResumeForExplicitStop: id => queue.resetAutoResumeForExplicitStop(id),
       pauseGoalForExplicitStop: id => queue.pauseGoalForExplicitStop(id),
-      withTaskInputSuspended: (ids, work) => queue.withTaskInputSuspended(ids, work),
+      withTaskInputSuspended: (ids, work, admit) => queue.withTaskInputSuspended(ids, work, admit),
     },
     isProvisional: isProvisionalSession,
     hasPendingInteraction: id => broker.hasPending(id),
@@ -524,6 +524,23 @@ test('discard turns away input still on its way in, so nothing is accepted for t
   assert.deepEqual(f.created, []);
 });
 
+test('a late abort leaves a prompt raised by the next turn of the same task', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const live = await f.started('task');
+  await f.queue.enqueue('task', { clientId: 'task-second', text: 'second' });
+  const release = heldAbort(live);
+  const aborting = f.call(ABORT, ['task']);
+  await until(() => live.aborted === 1);
+  await until(() => live.sent.length === 2);
+  void ask(live, 'perm-turn2');
+  await until(() => f.broker.hasPending('task'));
+
+  release.resolve();
+  assert.equal(await aborting, undefined);
+  await settled();
+  assert.deepEqual(f.broker.pending('task').map(entry => entry.requestId), ['perm-turn2']);
+});
+
 test('a late abort after an owner change leaves that task\'s prompts and queue alone', { timeout: 20_000 }, async t => {
   const f = await fixture(t);
   const live = await f.started('task');
@@ -540,6 +557,42 @@ test('a late abort after an owner change leaves that task\'s prompts and queue a
   await settled();
   assert.equal(answered, false);
   assert.deepEqual(f.created, ['task']);
+});
+
+test('discard that keeps a busy draft leaves input still on its way in alone', { timeout: 20_000 }, async t => {
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let hold = false;
+  const f = await fixture(t, { readSession: async () => {
+    if (!hold) return;
+    hold = false;
+    reading.resolve();
+    await release.promise;
+  } });
+  f.draft('draft');
+  const live = await f.idle('draft');
+  await f.queue.setInteractionLock('draft', 'fixture', true);
+  const closing = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  const closeIfIdle = live.closeIfIdle.bind(live);
+  live.closeIfIdle = async () => {
+    closing.resolve();
+    await proceed.promise;
+    return closeIfIdle();
+  };
+  const discarding = f.call(DISCARD, ['draft']);
+  await closing.promise;
+  await f.queue.enqueue('draft', { clientId: 'draft-1', text: 'hello' });
+  hold = true;
+  const second = f.queue.enqueue('draft', { clientId: 'draft-2', text: 'world' });
+  void second.catch(() => {});
+  await reading.promise;
+  proceed.resolve();
+
+  assert.deepEqual(await discarding, { discarded: false, remaining: true });
+  release.resolve();
+  await second;
+  assert.ok(f.row('draft'));
 });
 
 test('discard that waited for the task lock leaves a draft committed meanwhile and its runtime alone', { timeout: 20_000 }, async t => {

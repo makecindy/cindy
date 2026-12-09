@@ -693,13 +693,19 @@ export function createInputQueue(deps) {
       pauseGoal: pauseGoalForStop,
       resetAutoResume: id => autoResume.resetForExplicitStop(id),
       isLive: id => executor.isRunning(id) || Boolean(deps.getMaker()?.getSession(id)),
-      captureBoundary: id => ({ session: liveSessionOf(id), interactions: deps.interactions?.captureSessionBinding?.(id) }),
+      captureBoundary: id => {
+        const session = liveSessionOf(id);
+        return { session, turn: session?.getTurnGeneration?.() ?? null, interactions: deps.interactions?.captureSessionBinding?.(id) };
+      },
       abortTurn: id => directAbort.around(id, () => coordinatorDeps.abortSession(id)),
       settlePendingInteractions: (id, boundary) => {
         if (closing || !isCurrent()) return;
-        deps.interactions?.settlePendingForBinding?.(boundary.interactions, 'session_aborted');
         const live = liveSessionOf(id);
-        if (live && live === boundary.session && !states.get(id)?.closed) {
+        const sameSession = live !== null && live === boundary.session;
+        if (!sameSession || (live.getTurnGeneration?.() ?? null) === boundary.turn) {
+          deps.interactions?.settlePendingForBinding?.(boundary.interactions, 'session_aborted');
+        }
+        if (sameSession && !states.get(id)?.closed) {
           coordinator.wakeSession(id, 'abort-interactions-settled');
         }
       },
@@ -870,8 +876,9 @@ export function createInputQueue(deps) {
         assertCurrent();
         companionResourceRefreshes.set(id, {});
       },
-      async withTaskInputSuspended(ids, work) {
+      async withTaskInputSuspended(ids, work, admit) {
         assertCurrent();
+        if (admit && !admit()) return undefined;
         const targets = ids.map(stateFor);
         for (const state of targets) {
           state.removalHolds += 1;
