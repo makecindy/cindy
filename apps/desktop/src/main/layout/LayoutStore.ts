@@ -16,7 +16,7 @@ export interface LayoutStoreLogger {
 
 export interface LayoutStoreOptions {
   getFilePath: () => string;
-  onChanged?: (layout: Layout, reset?: true) => void;
+  onChanged?: (layout: Layout, tabGroupResetToken?: string) => void;
   log?: LayoutStoreLogger;
 }
 
@@ -88,11 +88,11 @@ export class LayoutStore {
     return { layout: cloned, persisted };
   }
 
-  reset(): LayoutMutationResult {
+  reset(tabGroupResetToken?: string): LayoutMutationResult {
     const layout = createDefaultLayout();
     this.cached = layout;
     const persisted = this.persist(layout);
-    if (persisted) this.options.onChanged?.(layout, true);
+    if (persisted && tabGroupResetToken) this.options.onChanged?.(layout, tabGroupResetToken);
     else this.options.onChanged?.(layout);
     return { layout, persisted };
   }

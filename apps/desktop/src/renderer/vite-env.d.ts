@@ -1474,12 +1474,12 @@ interface ElectronAPI {
     set: (
       layout: import('../shared/layoutTree').Layout,
     ) => Promise<{ layout: import('../shared/layoutTree').Layout; persisted: boolean }>;
-    reset: () => Promise<{
+    reset: (tabGroupResetToken?: string) => Promise<{
       layout: import('../shared/layoutTree').Layout;
       persisted: boolean;
     }>;
     onChanged: (
-      callback: (payload: { layout: import('../shared/layoutTree').Layout; reset?: true }) => void,
+      callback: (payload: { layout: import('../shared/layoutTree').Layout; tabGroupResetToken?: string }) => void,
     ) => () => void;
   };
 

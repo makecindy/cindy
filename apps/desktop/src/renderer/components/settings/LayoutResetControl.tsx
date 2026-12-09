@@ -17,15 +17,20 @@ export function LayoutResetControl() {
   const handleReset = async (): Promise<void> => {
     if (resetting) return;
     const resetTabGroups = prepareTabGroupReset();
+    if (!resetTabGroups) {
+      toast.error(t('settings.appearance.layout.resetFailed'));
+      return;
+    }
     setResetting(true);
     try {
-      const result = await window.electronAPI.layout.reset();
-      if (result.persisted && resetTabGroups()) {
+      const result = await window.electronAPI.layout.reset(resetTabGroups.token);
+      if (resetTabGroups.finish(result.persisted)) {
         toast.success(t('settings.appearance.layout.resetSuccess'));
       } else {
         toast.error(t('settings.appearance.layout.resetFailed'));
       }
     } catch {
+      resetTabGroups.finish(false);
       toast.error(t('settings.appearance.layout.resetFailed'));
     } finally {
       setResetting(false);
