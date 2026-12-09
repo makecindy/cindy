@@ -3855,6 +3855,52 @@ describe('Chat Server result delivery and refresh', () => {
       if (!granted) expect(fixture.handle.mock.calls.filter(([route]) => route === `/conversations/${otherRoom}/executions`)).toHaveLength(reads);
     });
 
+    it.each(['bound here', 'just moved here', 'moved during a reset'] as const)('takes own request in another group (%s) while busy when only the availability probe reports it', async binding => {
+      const disk = new Map<string, ChatHistoryState>();
+      deps.chatHistoryStore = () => ({ read: async room => structuredClone(disk.get(room)),
+        write: async (room, state) => { if (state) disk.set(room, structuredClone(state)); else disk.delete(room); } });
+      const [roomB, roomC] = ['10000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000003'];
+      const other = { ...request(7), conversation_id: roomB, source_message_id: '50000000-0000-4000-8000-000000000777' };
+      const followUp = request(6);
+      const devices: Record<string, string> = { [roomB]: binding === 'bound here' ? 'studio-device' : 'laptop-device', [roomC]: 'laptop-device' };
+      let queuedB = false, queuedA = false;
+      const base = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId }, deviceId: 'studio-device',
+          capabilities: { groupAssistant: 1, groupAssistantDevice: 1, workAvailabilityVersion: 1 }, groupAssistantActorId: cindyId } };
+        if (route === '/executions/availability') return { body: { items: body.botIds.map((botId: string) => ({ botId, enabled: true, pending: queue.length > 0 || queuedA || queuedB })) } };
+        if (route === `/conversations/${roomId}/executions`) return { body: queuedA ? [roomExecution(followUp, 'queued')] : [] };
+        if (route === `/conversations/${roomB}/executions`) return { body: queuedB ? [roomExecution(other, 'queued')] : [] };
+        if (route === '/executions/claim' && body?.executionId === other.id) { queuedB = false; return { body: { execution: other } }; }
+        if (route === `/conversations/${roomB}/messages/${other.source_message_id}`) return { body: { ...message(7, selfId, 'Quick question in group B'), id: other.source_message_id } };
+        for (const id of [roomB, roomC])
+          if (route === `/conversations/${id}/snapshot`) return { body: { room: { ...room(id), project: null, assistant_device_id: devices[id] }, members, messages: [], cursor: '1' } };
+        return base(route, method, body);
+      });
+      await vi.advanceTimersByTimeAsync(2000);
+      await ask(5, 'Long work in group A');
+      for (const id of [roomB, roomC]) if (!(await service.getGroup(id)).ok) throw new Error(`group ${id} unreadable`);
+      if (binding !== 'bound here') {
+        devices[roomB] = 'studio-device';
+        const socket = fixture.sockets.at(-1)!;
+        Object.defineProperty(socket, 'readyState', { value: 1 });
+        socket.emit('message', JSON.stringify(binding === 'just moved here'
+          ? { type: 'changes', scope: `actor:${selfId}`, cursor: '9', changes: [{ type: 'membership.changed', entityId: roomB, data: { state: 'joined' } }] }
+          : { type: 'scope_error', scope: `actor:${selfId}`, error: { code: 'RESET_REQUIRED', details: { head: '20' } } }));
+      }
+      const calls = (match: (route: string, body?: Record<string, unknown>) => boolean) => fixture.handle.mock.calls.filter(([route, , body]) => match(route, body)).length;
+      const broadClaims = () => calls((route, body) => route === '/executions/claim' && !body?.executionId);
+      const readsC = () => calls(route => route === `/conversations/${roomC}/executions`);
+      const [claimsBefore, readsCBefore] = [broadClaims(), readsC()];
+      history.push(message(6, selfId, 'Follow-up in group A'));
+      queuedA = true; queuedB = true;
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(dispatched().map(input => input.message.split('\n')[0])).toEqual(['Long work in group A', 'Quick question in group B']);
+      expect(calls((route, body) => route === '/executions/claim' && body?.executionId === followUp.id)).toBe(0);
+      expect(broadClaims()).toBe(claimsBefore);
+      if (binding !== 'moved during a reset') expect(readsC()).toBe(readsCBefore);
+    });
+
     it.each(['main to thread', 'thread to main'] as const)('claims own group Cindy request across %s in the same group when /executions omits conversation_id', async direction => {
       await vi.advanceTimersByTimeAsync(2000);
       const socket = fixture.sockets.at(-1)!;
