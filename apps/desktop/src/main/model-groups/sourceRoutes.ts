@@ -493,7 +493,8 @@ export function flattenManualSourceRoute(route: ModelGroupSourceRoute, catalog: 
     if (!source.agentDeviceId && !source.accountId) {
       const pool = catalog.localAccounts?.get(source.providerId);
       const single = pool?.length === 1 ? pool[0] : undefined;
-      const accounts = single && !single.paused && settings.has(modelGroupSourceKey({ ...source, accountId: single.id }))
+      const singleKey = single && modelGroupSourceKey({ ...source, accountId: single.id });
+      const accounts = single && !single.paused && singleKey && (settings.has(singleKey) || route.sourceOrder?.includes(singleKey))
         ? [single] : flattenableAccounts(catalog, source.providerId);
       if (accounts) {
         changed = true;

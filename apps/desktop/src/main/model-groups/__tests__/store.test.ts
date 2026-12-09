@@ -214,6 +214,25 @@ describe('model groups store', () => {
     expect(readStoredModelGroupsConfig().sourceRoutes).toEqual([{ ...route, sources: [] }]);
   });
 
+  it('keeps a reordered account behind another provider after its sibling is removed', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const pool = { providerId: 'openai' };
+    const other = { providerId: 'other' };
+    const route = { id: 'pool', name: 'Pool', strategy: 'order' as const, sources: [pool, other] };
+    const publish = (...ids: string[]) => setModelGroupSourceCatalog({
+      views: [], agents: [], available: () => true,
+      localAccounts: new Map([[pool.providerId, ids.map(id => ({ id, label: id }))]]),
+    });
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [route] });
+    publish('a', 'b');
+    const [a, b] = readModelGroupsConfig().sourceRoutes![0]!.sources;
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [{ ...route, sources: [other, b!, a!] }] },
+      [], [{ id: route.id, change: 'order' }]);
+    publish('b');
+    expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([other, b]);
+    expect(readStoredModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([pool, other]);
+  });
+
   it('preserves new account order beyond the visible window and rejects stale or over-capacity row edits', () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     const providerId = 'openai';
