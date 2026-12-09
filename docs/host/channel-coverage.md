@@ -17,7 +17,7 @@
 | client | 客户端模式自己的通道（连接状态、重连） |
 | **A** | 必须由后台处理：读写后台持有的数据或运行状态 |
 | **B** | 由 Desktop 承担：窗口能力及明确保留的过渡期通道 |
-| **W** | 窗口本地设置：窗口直接读写同一份 profile，不经 Host |
+| **W** | 窗口本地职责：本机设置、展示缓存和桌面启动状态 |
 | **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host |
 | 　S·本地 | 同步·本地（窗口读 profile：界面设置与首帧提示） |
 | 　S·镜像 | 同步·数据归 Host（需窗口缓存镜像） |
@@ -28,11 +28,11 @@
 | 　C-窗口本地 | |
 | 　C-专项设计（安全边界） | |
 
-**真正要 Host 做的 = A + C-后台 + C-两段式。** 同步通道（S）与回执通道（R）单列，不在 A 里；C-窗口本地与 C-专项设计不计入。**窗口类** = B + W + S·本地 + C-窗口本地，客户端模式下应由窗口本地照常处理。
+**真正要 Host 做的 = A + C-后台 + C-两段式中需 Host 处理的通道。** 同步通道（S）与回执通道（R）单列，不在 A 里；C-窗口本地与 C-专项设计不计入。**窗口类** = B + W + S·本地 + C-窗口本地 + C-两段式的纯窗口半段，客户端模式下应由窗口本地照常处理。
 
 - S·本地：界面设置与登录首帧提示，由窗口本地读同一份 profile 文件，客户端模式下照常注册（登录状态本身仍以 Host 为准）。S·镜像：数据归 Host（插件状态），需要“窗口缓存镜像”（Host 经事件流推送、窗口同步回答缓存）或把界面改成异步，单独设计，放进对应的小批（插件那批），不混进 1a。
 - R：主进程发请求、界面用本地存储里的数据回执。Host 要这些数据得经窗口往返一次，不是普通的“接一个接口”；先标出来，不排期。
-- C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做的（终端优先级低）。C-两段式：窗口保留处理者做界面动作，数据那一半调 Host，每个需要一个 Host 接口，计入但低频、排在后面。C-窗口本地：路径来自用户在本窗口的选择，客户端模式下照常注册，不计入。C-专项设计：安全边界，先读 docs/product-rules/input-handoff.md，方案出来前不动。
+- C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做的（终端优先级低）。C-两段式：窗口保留处理者做界面动作，数据那一半调 Host，仅承担窗口半段的通道不计入 Host 工作，其余计入。C-窗口本地：路径来自用户在本窗口的选择，客户端模式下照常注册，不计入。C-专项设计：安全边界，先读 docs/product-rules/input-handoff.md，方案出来前不动。
 
 合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。插件同步镜像按 `host-ghost-mirrors.ts` 的 `HOST_GHOST_MIRROR_REQUIREMENTS` 计入合同：只有它要求的读写通道都已在上述合同里，才算客户端模式由 Host 回答。
 
@@ -47,6 +47,17 @@
 
 | 归属 | 原因 | 通道名 | 注册模块 |
 |---|---|---|---|
+| W | 窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新 | `^maker:sync-new-maker-draft$` | — |
+| W | 可信窗口按账号和端点读写对话展示缓存 | `^maker:chat:display-cache$` | — |
+| C-两段式（窗口半段） | 窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道 | `^ghosts:take-pending-install$` | — |
+| W | 窗口读取本机外观设置，并向本机窗口广播当前外观 | `^appearance-settings:get$` | — |
+| W | 客户端登记窗口启动服务并跳过本机引擎检查，引擎就绪由 Host 管理 | `^check-environment$` | — |
+| W | 窗口读取 Desktop 存量迁移执行进程的阶段和进度 | `^legacy-migration:get-state$` | — |
+| W | 窗口刷新选中的本机主题，与桌面主题目录监视共用刷新器 | `^local-themes:list$` | — |
+| W | 可信窗口发出就绪信号，由桌面启动编排接收 | `^app:ready-for-bot$` | — |
+| W | 可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口 | `^safe-storage-read$` | — |
+| C-两段式（窗口半段） | 窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口 | `^setup-migration:state$` | — |
+| W | 客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手 | `^local-db:ensure-ready$` | — |
 | B | 插件 UI 提示的稍后状态随桌面进程退出清空 | `^ghosts:defer-ui-prompt$` | — |
 | B | 窗口外壳、窗口布局与多窗口 | <code>^(window[-:]&#124;window$&#124;win:&#124;titlebar&#124;fullscreen&#124;toggle-fullscreen&#124;get-fullscreen-state&#124;get-window-maximized-state&#124;find-in-page&#124;page-zoom&#124;theme:&#124;app-menu:&#124;app-locale:&#124;startup-gate&#124;maker:secondary-window:&#124;maker:open-session-in-new-window&#124;maker:session-drag-preview&#124;maker:sidebar-tab-drag-preview&#124;maker:sidebar-tab-window&#124;sidebar-tab-window&#124;maker:rsb-window&#124;rsb-window&#124;resource-usage-window&#124;agent-island&#124;menubar)</code> | <code>^(sidebar-tab-window&#124;sidebarWindowExpansionIpc&#124;right-sidebar-window&#124;resource-usage-window&#124;agent-island&#124;menubar&#124;windowMaximizedStateIpc)&#92;b</code> |
 | B | 窗口快捷键的本机注册、设置与通知 | <code>^app-shortcuts:(set-override&#124;clear-override&#124;reset-all)$</code> | — |
@@ -157,12 +168,12 @@
 | `app:open-logs-dir` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `app:open-subagent-runs-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `bootstrap-electron.ts` |
 | `app:prepare-cindy-make-workspace` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
-| `app:ready-for-bot` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `bootstrap-electron.ts` |
+| `app:ready-for-bot` | invoke | W（可信窗口发出就绪信号，由桌面启动编排接收） | 窗口本地照常处理 | 1 | `bootstrap-electron.ts` |
 | `app:set-cindy-make-sync-latest-before-build` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
 | `app:start-cindy-make-task` | invoke | A（Cindy Make） | — | 0 | `bootstrap-electron.ts` |
 | `appearance-settings:ensure-wallpaper-image` | invoke | A（设置与偏好） | — | 0 | `appearance-settings-ipc.ts` |
 | `appearance-settings:ensure-wallpaper-video` | invoke | A（设置与偏好） | — | 0 | `appearance-settings-ipc.ts` |
-| `appearance-settings:get` | invoke | A（设置与偏好） | — | 1 | `appearance-settings-ipc.ts` |
+| `appearance-settings:get` | invoke | W（窗口读取本机外观设置，并向本机窗口广播当前外观） | 窗口本地照常处理 | 1 | `appearance-settings-ipc.ts` |
 | `appearance-settings:get-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 窗口本地照常处理 | 3 | `appearance-settings-ipc.ts` |
 | `appearance-settings:import-wallpaper` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设置与偏好，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `appearance-settings-ipc.ts` |
 | `appearance-settings:plugin-font` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设置与偏好，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `appearance-settings-ipc.ts` |
@@ -276,7 +287,7 @@
 | `chat-attachment:cleanup` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
 | `chat-attachment:save-as` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `chat-attachment:stage` | invoke | A（附件与媒体库） | — | 0 | `bootstrap-electron.ts` |
-| `check-environment` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `bootstrap-electron.ts` |
+| `check-environment` | invoke | W（客户端登记窗口启动服务并跳过本机引擎检查，引擎就绪由 Host 管理） | 窗口本地照常处理 | 1 | `bootstrap-electron.ts` |
 | `cindy-files:open` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `cindy-files/register.ts` |
 | `cindy-media:chat-attachments-clear` | invoke | C-两段式（窗口做界面动作，数据调 Host）（附件与媒体库，但处理函数用到窗口 API：BrowserWindow.fromWebContents；窗口做界面动作，数据那一半调 Host） | — | 0 | `bootstrap-electron.ts` |
 | `cindy-media:chat-attachments-open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `bootstrap-electron.ts` |
@@ -532,7 +543,7 @@
 | `ghosts:set-enabled` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:setup-status` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:start-task:route` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:take-pending-install` | invoke | A（插件、技能与 MCP） | — | 1 | `cindy-brain/index.ts` |
+| `ghosts:take-pending-install` | invoke | C-两段式（窗口半段）（窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道） | 窗口本地照常处理 | 1 | `cindy-brain/index.ts` |
 | `ghosts:task-archive-status` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:ui-prompts` | invoke | contract | — | 19 | `cindy-brain/index.ts` |
 | `ghosts:uninstall` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
@@ -609,7 +620,7 @@
 | `learn:list-runs` | invoke | contract | — | 18 | `learn-host/registerIpc.ts` |
 | `learn:start` | invoke | contract | — | 0 | `learn-host/registerIpc.ts` |
 | `legacy-migration:confirm` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `legacyUserDataMigration.ts` |
-| `legacy-migration:get-state` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 1 | `legacyUserDataMigration.ts` |
+| `legacy-migration:get-state` | invoke | W（窗口读取 Desktop 存量迁移执行进程的阶段和进度） | 窗口本地照常处理 | 1 | `legacyUserDataMigration.ts` |
 | `live-screen-embed:channel-reply` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `remote-desktop-viewer/windows.ts` |
 | `live-screen-embed:close` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `remote-desktop-viewer/windows.ts` |
 | `live-screen-embed:ice` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `remote-desktop-viewer/windows.ts` |
@@ -663,7 +674,7 @@
 | `local-db:bots:workspace-migration:startup-progress` | invoke | A（伙伴与 IM） | — | 0 | `bootstrap-electron.ts` |
 | `local-db:bots:workspace-migration:status` | invoke | A（伙伴与 IM） | — | 0 | `bootstrap-electron.ts` |
 | `local-db:conversations:search` | invoke | contract | — | 0 | `localDb/ipc/search.desktop.ts` |
-| `local-db:ensure-ready` | invoke | A（任务、消息与输入队列） | — | 1 | `localDb/ipc/registerAll.ts` |
+| `local-db:ensure-ready` | invoke | W（客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手） | 窗口本地照常处理 | 1 | `localDb/ipc/registerAll.ts` |
 | `local-db:history:messages` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/history.desktop.ts` |
 | `local-db:history:query` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/historyQuery.ts` |
 | `local-db:maintenance:cancel-startup` | invoke | A（任务、消息与输入队列） | — | 0 | `bootstrap-electron.ts` |
@@ -738,7 +749,7 @@
 | `local-network:request` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `local-network/index.ts` |
 | `local-network:status` | invoke | B（本机屏幕截取、录制、远程桌面与本机隐私权限） | 两次快照都未注册（按需注册或未走到） | 0 | `local-network/index.ts` |
 | `local-themes:import` | invoke | C-两段式（窗口做界面动作，数据调 Host）（设置与偏好，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `local-themes/register.ts` |
-| `local-themes:list` | invoke | A（设置与偏好） | — | 1 | `local-themes/register.ts` |
+| `local-themes:list` | invoke | W（窗口刷新选中的本机主题，与桌面主题目录监视共用刷新器） | 窗口本地照常处理 | 1 | `local-themes/register.ts` |
 | `local-themes:list-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·界面设置：窗口本地读同一份 profile 文件） | 窗口本地照常处理 | 3 | `local-themes/register.ts` |
 | `local-themes:open-dir` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `local-themes/register.ts` |
 | `local-themes:write` | invoke | A（设置与偏好） | — | 0 | `local-themes/register.ts` |
@@ -834,7 +845,7 @@
 | `maker:chat-server:shareToMain` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:status` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:thread` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
-| `maker:chat:display-cache` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 2 | `maker-ipc/register.ts` |
+| `maker:chat:display-cache` | invoke | W（可信窗口按账号和端点读写对话展示缓存） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 2 | `maker-ipc/chatDisplayCacheIpc.ts` |
 | `maker:claude-oauth:cancel` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `maker:claude-oauth:login` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `maker:claude-oauth:logout` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
@@ -1261,7 +1272,7 @@
 | `maker:subscription-accounts` | invoke | contract | — | 8 | `subscription-accounts/ipc.ts` |
 | `maker:subscription-pool:quota` | invoke | contract | — | 0 | `subscription-accounts/ipc.ts` |
 | `maker:switch-session-agent` | invoke | contract | — | 0 | `maker-ipc/sessionAgentSwitchHandler.ts` |
-| `maker:sync-new-maker-draft` | event | A（未登记前缀，处理函数没有用到窗口 API） | — | 4 | `maker-ipc/register.ts` |
+| `maker:sync-new-maker-draft` | event | W（窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新） | 窗口本地照常处理 | 4 | `maker-ipc/register.ts` |
 | `maker:sync-provider-model-memory` | event | A（供应商与模型） | — | 1 | `maker-ipc/register.ts` |
 | `maker:sync-session-model-pref` | event | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:sync-worker-creation-prefs` | event | contract | — | 5 | `maker-ipc/workerCreationPrefsIpc.ts` |
@@ -1532,7 +1543,7 @@
 | `rsb-window:presentation-ready` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `right-sidebar-window/ipc.ts` |
 | `rsb-window:refresh-context` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `right-sidebar-window/ipc.ts` |
 | `rsb-window:renderer-ready` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `right-sidebar-window/ipc.ts` |
-| `safe-storage-read` | invoke | A（账号与凭据） | — | 1 | `bootstrap-electron.ts` |
+| `safe-storage-read` | invoke | W（可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口） | 窗口本地照常处理 | 1 | `bootstrap-electron.ts` |
 | `safe-storage-remove` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `safe-storage-store` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `self-hosted-relay:command` | invoke | A（设备互联与远程执行） | — | 3 | `device-link/selfHostedRelayRuntime.ts` |
@@ -1544,7 +1555,7 @@
 | `setup-migration:preview` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `setup-migration/register.ts` |
 | `setup-migration:reload-resume` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `setup-migration/register.ts` |
 | `setup-migration:sources` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `setup-migration/register.ts` |
-| `setup-migration:state` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 2 | `setup-migration/register.ts` |
+| `setup-migration:state` | invoke | C-两段式（窗口半段）（窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口） | 窗口本地照常处理 | 2 | `setup-migration/register.ts` |
 | `shared-task:account` | invoke | A（设备互联与远程执行） | — | 0 | `device-link/sharedTaskIpc.ts` |
 | `shell:open-chatgpt-app` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `shell:open-external` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |

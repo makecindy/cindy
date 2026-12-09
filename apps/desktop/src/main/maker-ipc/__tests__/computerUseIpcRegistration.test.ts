@@ -216,6 +216,18 @@ describe('computer-use IPC registration', () => {
     });
   });
 
+  it('embedded Maker registers the shared chat display cache handler once', () => {
+    const registration = slice(registerSource, '  ipcMain.handle(MAKER_INVOKE.BOT_GROUP_DELETE,',
+      '  const botWindowAccess = createBotWindowAccess(');
+    const registerChatDisplayCacheIpc = vi.fn();
+    compile<() => void>(`return () => {
+${registration}{});
+};`, {
+      ipcMain: createFakeIpcMain([]), MAKER_INVOKE, registerChatDisplayCacheIpc, createBotWindowAccess: vi.fn(),
+    })();
+    expect(registerChatDisplayCacheIpc).toHaveBeenCalledTimes(1);
+  });
+
   it('embedded mode keeps the tail of registerMakerIpc in the same order', () => {
     const order: string[] = [];
     const ipcMain = createFakeIpcMain(order);
@@ -254,13 +266,15 @@ describe('computer-use IPC registration', () => {
       '      return;\n    }\n',
     );
     const registerClientDesktopCommands = vi.fn();
+    const registerChatDisplayCacheIpc = vi.fn();
     const registerFileBrowserTreeIpc = vi.fn();
+    const projectWindowOwnerStamp = vi.fn(() => ({ dataOwnerId: 'owner', ownerGeneration: 7 }));
     const run = (registerComputerUseIpc: () => void, consoleError = vi.fn()) =>
       compile<() => { runtimeAssembled: boolean; registered: boolean }>(
         `return () => {\n  let makerIpcsRegistered = false;\n  const runtimeAssembled = (() => {\n${branch}\n    return true;\n  })() === true;\n  return { runtimeAssembled, registered: makerIpcsRegistered };\n};`,
         {
-          hostClientMode: true, registerComputerUseIpc, registerClientDesktopCommands, registerFileBrowserTreeIpc,
-          ipcMain: {}, console: { error: consoleError },
+          hostClientMode: true, registerComputerUseIpc, registerClientDesktopCommands, registerFileBrowserTreeIpc, registerChatDisplayCacheIpc,
+          ipcMain: {}, console: { error: consoleError }, projectWindowOwnerStamp,
         },
       )();
 
@@ -268,6 +282,8 @@ describe('computer-use IPC registration', () => {
     expect(run(register)).toEqual({ runtimeAssembled: false, registered: true });
     expect(register).toHaveBeenCalledTimes(1);
     expect(registerClientDesktopCommands).toHaveBeenCalledTimes(1);
+    expect(registerChatDisplayCacheIpc).toHaveBeenCalledTimes(1);
+    expect(registerChatDisplayCacheIpc).toHaveBeenCalledWith(projectWindowOwnerStamp);
 
     const consoleError = vi.fn();
     const failing = vi.fn(() => { throw new Error('Attempted to register a second handler'); });
