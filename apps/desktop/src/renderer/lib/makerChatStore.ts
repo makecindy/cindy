@@ -15047,15 +15047,8 @@ function disposeLiveErrorPersist(sessionId: string): Promise<boolean> {
   if (persistId) {
     return markLiveErrorRowDisposed(sessionId, persistId);
   }
-  const pending = currentPendingErrorRow(sessionId);
-  if (pending) {
-    const hostReceipt = hostErrorReceiptRequired(sessionId);
-    const dataOwner = getDataOwnerGeneration();
-    const incarnation = sessionIncarnations.get(sessionId);
-    return pending.then((id) => id && (!hostReceipt || (isDataOwnerGenerationCurrent(dataOwner) &&
-      sessions.has(sessionId) && sessionIncarnations.get(sessionId) === incarnation))
-      ? markLiveErrorRowDisposed(sessionId, id) : false);
-  }
+  const dismissPending = capturePendingErrorDismissal(sessionId);
+  if (dismissPending) return dismissPending();
   if (!state?.error || hostErrorReceiptRequired(sessionId)) return Promise.resolve(false);
   const tailRowId = getLiveErrorMessageClientId(state);
   const persistPromise = tailRowId ? markLiveErrorRowDisposed(sessionId, tailRowId) : Promise.resolve(false);
@@ -15064,6 +15057,17 @@ function disposeLiveErrorPersist(sessionId: string): Promise<boolean> {
     queueIds: new Set(state.pendingQueue.map((item) => item.clientId)),
   });
   return persistPromise;
+}
+
+function capturePendingErrorDismissal(sessionId: string): (() => Promise<boolean>) | undefined {
+  const pending = currentPendingErrorRow(sessionId);
+  if (!pending) return;
+  const hostReceipt = hostErrorReceiptRequired(sessionId);
+  const dataOwner = getDataOwnerGeneration();
+  const incarnation = sessionIncarnations.get(sessionId);
+  return () => pending.then((id) => id && (!hostReceipt || (isDataOwnerGenerationCurrent(dataOwner) &&
+    sessions.has(sessionId) && sessionIncarnations.get(sessionId) === incarnation))
+    ? markLiveErrorRowDisposed(sessionId, id) : false);
 }
 
 function currentPendingErrorRow(sessionId: string): Promise<string | undefined> | undefined {
@@ -15193,6 +15197,7 @@ function clearError(sessionId: string): Promise<boolean> {
   const state = sessions.get(sessionId);
   const expectedTailRecoveryId = hostErrorReceiptRequired(sessionId) && !state?.errorPersistId
     ? state?.hostErrorTailRecoveryId : undefined;
+  const dismissPending = expectedTailRecoveryId ? capturePendingErrorDismissal(sessionId) : undefined;
   const disposed = expectedTailRecoveryId ? undefined : disposeLiveErrorPersist(sessionId);
   const boundaryOpts = expectedTailRecoveryId ? { expectedTailRecoveryId } : getRemoteInputClearBoundaryOpts(sessionId);
   const cleared = runInputProjectionOperation(sessionId, (input) =>
@@ -15221,7 +15226,12 @@ function clearError(sessionId: string): Promise<boolean> {
       errorPersistId: null,
     };
   });
-  return disposed ?? cleared.then(() => false);
+  return disposed ?? cleared.then((result) => {
+    const projection = result?.projection;
+    const replacement = projection?.error && projection.tailRecovery?.id !== expectedTailRecoveryId &&
+      (projection.tailRecovery || (projection.errorInstanceId && projection.errorInstanceId !== state?.errorInstanceId));
+    return replacement && dismissPending ? dismissPending() : false;
+  });
 }
 
 function retryLastError(

@@ -4232,6 +4232,50 @@ describe('makerChatStore text delta batching', () => {
     },
   );
 
+  it.each(['replacement', 'replacement without recovery', 'accepted', 'same recovery', 'owner changed', 'session reopened'] as const)(
+    'settles the in-flight receipt exactly once when a guarded Host dismissal is %s',
+    async (outcome) => {
+      Object.assign(window.electronAPI, { hostClientMode: true });
+      const receipt = Promise.withResolvers<string>();
+      input.persistTurnErrorDeferred.mockReturnValueOnce(receipt.promise);
+      const error = LITELLM_INVALID_PROXY_TOKEN;
+      emitGatewayProxyTokenFailure({
+        isTerminal: true, reason: 'gateway-proxy-token-invalid', message: error, errorInstanceId: 'first',
+      });
+      const first = projection(SESSION_ID, { error, errorInstanceId: 'first',
+        tailRecovery: { id: 'first-recovery', action: 'dismiss' } });
+      const second = projection(SESSION_ID, { error, errorInstanceId: 'second',
+        tailRecovery: { id: 'second-recovery', action: 'dismiss' } });
+      onInputProjection?.(first);
+      expect(input.persistTurnErrorDeferred).toHaveBeenCalledTimes(1);
+      expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+        errorInstanceId: 'first', errorPersistId: null, hostErrorTailRecoveryId: 'first-recovery',
+      });
+      const reply = outcome === 'accepted' ? projection(SESSION_ID) : outcome === 'same recovery' ? first :
+        outcome === 'replacement without recovery' ? { ...second, tailRecovery: undefined } : second;
+      input.clearError.mockResolvedValueOnce(reply);
+      const dismissed = makerChatStore.clearError(SESSION_ID);
+      await flushPromises();
+      expect(input.clearError).toHaveBeenCalledExactlyOnceWith(SESSION_ID, { expectedTailRecoveryId: 'first-recovery' });
+      expect(messageService.dismissError).not.toHaveBeenCalled();
+      if (outcome === 'owner changed') setDataOwnerGeneration('owner-a', 2);
+      if (outcome === 'session reopened') makerChatStore.purgeSession(SESSION_ID);
+      if (outcome === 'owner changed' || outcome === 'session reopened') onInputProjection?.(second);
+
+      receipt.resolve('row-a');
+      const disposesOriginal = outcome === 'replacement' || outcome === 'replacement without recovery';
+      await expect(dismissed).resolves.toBe(disposesOriginal);
+      if (disposesOriginal) {
+        expect(messageService.dismissError).toHaveBeenCalledExactlyOnceWith(SESSION_ID, 'row-a');
+      } else {
+        expect(messageService.dismissError).not.toHaveBeenCalled();
+      }
+      expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({
+        errorInstanceId: reply.errorInstanceId, errorPersistId: null,
+      });
+    },
+  );
+
   it('Host snapshots repair missed terminal events and keep the newest complete projection', () => {
     Object.assign(window.electronAPI, { hostClientMode: true });
     const version = (sequence: number) => ({ host: 'fixture', sequence });
