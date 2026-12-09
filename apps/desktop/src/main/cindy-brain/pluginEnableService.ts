@@ -1,4 +1,3 @@
-import { withGhostInstallLock } from './ghostInstallLock.js';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostPhysicalRelId, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 
@@ -14,17 +13,6 @@ export interface PluginEnableServicePorts {
 }
 
 export async function setPluginEnabled(
-  ports: PluginEnableServicePorts, id: string, enabled: boolean,
-  expectedApproval?: string, assertCurrent?: () => void,
-): Promise<{ ok: true }> {
-  assertCurrent?.();
-  const initial = ports.find(id);
-  if (!initial) return ports.notFound('目标插件实例已不存在');
-  return withGhostInstallLock(initial.manifest.id, () =>
-    setPluginEnabledLocked(ports, id, enabled, expectedApproval, assertCurrent));
-}
-
-async function setPluginEnabledLocked(
   ports: PluginEnableServicePorts, id: string, enabled: boolean,
   expectedApproval?: string, assertCurrent?: () => void,
 ): Promise<{ ok: true }> {

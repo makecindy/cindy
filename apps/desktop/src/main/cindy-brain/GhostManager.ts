@@ -611,6 +611,7 @@ export async function readLegacyGhostApprovalProjection(
 }
 
 export interface GhostExclusiveMutation {
+  setEnabled: GhostManager['setEnabled'];
   writeDisabledMarker(id: string): void;
   publishTrustedBundledSeed(
     id: string,
@@ -2210,6 +2211,13 @@ export class GhostManager {
         }
       };
       const mutation: GhostExclusiveMutation = {
+        setEnabled: async (id, enabled, approval, check, afterDisabled) => {
+          assertCapabilityActive();
+          check?.();
+          const result = await this.setEnabledUnlocked(id, enabled, approval, check);
+          if (!enabled && 'ok' in result) await afterDisabled?.();
+          return result;
+        },
         writeDisabledMarker: (id) => {
           assertCapabilityActive();
           if (!isValidPluginInstallRelId(id) || !this.isRealDirChildRel(id)) {
@@ -3503,12 +3511,8 @@ export class GhostManager {
     assertCurrent?: () => void,
     afterDisabled?: () => Promise<void>,
   ): Promise<{ ok: true } | { rejection: UninstallRejection }> {
-    return this.runExclusiveMutation(async () => {
-      assertCurrent?.();
-      const result = await this.setEnabledUnlocked(id, enabled, expectedInstalledApproval, assertCurrent);
-      if (!enabled && 'ok' in result) await afterDisabled?.();
-      return result;
-    });
+    return this.runExclusiveMutation(mutation =>
+      mutation.setEnabled(id, enabled, expectedInstalledApproval, assertCurrent, afterDisabled));
   }
 
   private async setEnabledUnlocked(

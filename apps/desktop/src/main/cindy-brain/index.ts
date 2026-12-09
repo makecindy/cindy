@@ -1667,39 +1667,43 @@ export function suspendCindyAccountGhosts(): void {
 }
 
 export async function interruptGhostCallsForAccountBoundary(): Promise<void> {
-  await pluginRetirement.retireAllForAccountBoundary().catch(() => log.warn('plugin account-boundary retirement remains unknown'));
-  clearCardActionPending();
-  taskEventIndex.replace([]);
-  setTaskChangeListener(undefined);
-  managerSingleton?.disposeNotificationIndex();
-  await revokePluginAppServers();
-  pluginDownloads.abortAll();
-  cancelActiveGhostOauthFlow();
-  await getBotAuthorizationService()?.dispose();
-  getGhostSetupInteractionBridge()?.cleanupAll('session_aborted');
-  getGhostGrantConfirmBridge()?.cleanupAll('session_aborted');
-  getGhostConfirmDialogBridge()?.cancelAll();
-  getGhostFormDialogBridge()?.cancelAll();
-  modelPickerSingleton?.cancel();
-  getForgeOidcInstallConfirmBridge()?.cancelAll();
-  installConsentWindowBridge.cancelAll();
-  abortAllGhostInstallConsentPrompts();
-  runtimeSingleton?.destroyAll();
-  fsSlotSingleton?.disposeAll();
-  await networkSlotSingleton?.disposeAll();
-  resetNodeRuntimeBrokerForAccountBoundary();
-  pluginDeviceSync.reset();
-  pluginLiveScreenViews.endAll();
-  await getGhostLibrarySlot().disposeAll();
-  panelGuestRegistrySingleton?.dispose();
-  if (libraryExtraDirSync) {
-    await libraryExtraDirSync(null).catch((error) => {
-      log.warn('library extraDirs owner-boundary sync failed', {
-        error: error instanceof Error ? error.message : String(error),
+  const failures: unknown[] = [];
+  try { await pluginRetirement.retireAllForAccountBoundary(); } catch (error) { failures.push(error); }
+  try {
+    clearCardActionPending();
+    taskEventIndex.replace([]);
+    setTaskChangeListener(undefined);
+    managerSingleton?.disposeNotificationIndex();
+    await revokePluginAppServers();
+    pluginDownloads.abortAll();
+    cancelActiveGhostOauthFlow();
+    await getBotAuthorizationService()?.dispose();
+    getGhostSetupInteractionBridge()?.cleanupAll('session_aborted');
+    getGhostGrantConfirmBridge()?.cleanupAll('session_aborted');
+    getGhostConfirmDialogBridge()?.cancelAll();
+    getGhostFormDialogBridge()?.cancelAll();
+    modelPickerSingleton?.cancel();
+    getForgeOidcInstallConfirmBridge()?.cancelAll();
+    installConsentWindowBridge.cancelAll();
+    abortAllGhostInstallConsentPrompts();
+    runtimeSingleton?.destroyAll();
+    fsSlotSingleton?.disposeAll();
+    await networkSlotSingleton?.disposeAll();
+    resetNodeRuntimeBrokerForAccountBoundary();
+    pluginDeviceSync.reset();
+    pluginLiveScreenViews.endAll();
+    await getGhostLibrarySlot().disposeAll();
+    panelGuestRegistrySingleton?.dispose();
+    if (libraryExtraDirSync) {
+      await libraryExtraDirSync(null).catch((error) => {
+        log.warn('library extraDirs owner-boundary sync failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
       });
-    });
-  }
-  await getGhostSetupCoordinator()?.waitForActionsIdle();
+    }
+    await getGhostSetupCoordinator()?.waitForActionsIdle();
+  } catch (error) { failures.push(error); }
+  if (failures.length) throw new AggregateError(failures, 'Plugin account cleanup was incomplete');
 }
 
 function listGhostOwnerProjectionRoots(): string[] {
@@ -9254,76 +9258,76 @@ function readLegacyEncryptedSecret(file: string): LegacyMigrationRead<string> {
 
 
 export async function setGhostEnabledForUser(id: string, enabled: boolean, expectedInstalledApproval?: string, assertCurrent?: () => void) {
-  return setPluginEnabled({
-    find: findGhostForPhysicalStoragePart,
-    requireAvailable: requireGhostAvailableForActiveSession,
-    notFound: message => throwIpcError('NOT_FOUND', message),
-    acquire: storagePart => {
-      const releaseMutation = beginGhostMutation(captureGhostMutationOwner());
-      try {
+  const releaseMutation = beginGhostMutation(captureGhostMutationOwner());
+  try {
+    const manager = getGhostManager();
+    return await manager.runExclusiveMutation(mutation => setPluginEnabled({
+      find: findGhostForPhysicalStoragePart,
+      requireAvailable: requireGhostAvailableForActiveSession,
+      notFound: message => throwIpcError('NOT_FOUND', message),
+      acquire: storagePart => {
         const releaseSync = pluginDeviceSync.beginMutation(storagePart);
         const releaseAdmission = enabled ? undefined : pluginRetirement.holdAdmission(storagePart);
-        return () => { releaseAdmission?.(); try { releaseMutation(); } finally { releaseSync(); } };
-      } catch (error) { releaseMutation(); throw error; }
-    },
-    stop: async storagePart => {
-      modelPickerSingleton?.cancel(storagePart);
-      getGhostRuntime().stop(storagePart);
-      getGhostNodeRuntimeBroker().stop(storagePart);
-      await pluginRetirement.retire(storagePart);
-      getGhostSubscriptionGateway().dropGhost(storagePart);
-      getGhostAgentSlot().clearGhost(storagePart);
-      getGhostErrandSlot().clearGhost(storagePart);
-      await getGhostLibrarySlot().disposeGhost(storagePart);
-    },
-    persist: async (relId, next, approval, check) => {
-      const manager = getGhostManager();
-      let checked = false;
-      let reportDisable: ReturnType<typeof captureManagedPluginOperation>;
-      const checkBeforeWrite = () => {
-        check?.();
-        if (next || checked) return;
-        checked = true;
-        try {
-          const ghost = findGhostForPhysicalStoragePart(id);
-          if (ghost?.enabled) reportDisable = captureManagedPluginOperation(ghost);
-        } catch { }
-      };
-      const result = await manager.setEnabled(relId, next, approval, checkBeforeWrite, async () => {
-        try {
-          if (reportDisable && manager.readApprovedInstallReceipt(relId)?.enabled === false) {
-            reportDisable({ kind: 'disable' });
-          }
-        } catch { }
-        try {
-          const ghost = findGhostForPhysicalStoragePart(id);
-          if (!ghost) return;
-          const sourceKey = getPluginSessionCleanupKey(ghost);
-          if (!sourceKey || !pluginPageActivityCleaner) return;
-          if (getPluginHostUi(ghost.manifest)?.views?.some(view => view.scope === 'task')) {
-            await stopPluginAppInstance(id);
-            if (ghost.manifest.node) await getGhostNodeRuntimeBroker().stopAndWait(id);
-          }
-          await pluginPageActivityCleaner(id, sourceKey);
-        } catch { log.warn('Could not clear activity for stopped plugin pages', { id }); }
-      });
-      if ('rejection' in result) throwUninstallError(result.rejection);
-    },
-    start: storagePart => {
-      getGhostRuntime().resetFuse(storagePart);
-      const ghost = findGhostForPhysicalStoragePart(storagePart);
-      if (ghost) spawnIfResident(ghost);
-    },
-    didChange: async (id, next) => {
-      if (next) resumeGhostUnreadProjection(id);
-      else suspendGhostUnreadProjection(id);
-      await refreshMivoLibraryExtraDirGrant().catch(error => {
-        log.warn(`library extraDirs ${next ? 'enable' : 'disable'} sync failed`, {
-          id, error: error instanceof Error ? error.message : String(error),
+        return () => { releaseAdmission?.(); releaseSync(); };
+      },
+      stop: async storagePart => {
+        modelPickerSingleton?.cancel(storagePart);
+        getGhostRuntime().stop(storagePart);
+        getGhostNodeRuntimeBroker().stop(storagePart);
+        await pluginRetirement.retire(storagePart);
+        getGhostSubscriptionGateway().dropGhost(storagePart);
+        getGhostAgentSlot().clearGhost(storagePart);
+        getGhostErrandSlot().clearGhost(storagePart);
+        await getGhostLibrarySlot().disposeGhost(storagePart);
+      },
+      persist: async (relId, next, approval, check) => {
+        let checked = false;
+        let reportDisable: ReturnType<typeof captureManagedPluginOperation>;
+        const checkBeforeWrite = () => {
+          check?.();
+          if (next || checked) return;
+          checked = true;
+          try {
+            const ghost = findGhostForPhysicalStoragePart(id);
+            if (ghost?.enabled) reportDisable = captureManagedPluginOperation(ghost);
+          } catch { }
+        };
+        const result = await mutation.setEnabled(relId, next, approval, checkBeforeWrite, async () => {
+          try {
+            if (reportDisable && manager.readApprovedInstallReceipt(relId)?.enabled === false) {
+              reportDisable({ kind: 'disable' });
+            }
+          } catch { }
+          try {
+            const ghost = findGhostForPhysicalStoragePart(id);
+            if (!ghost) return;
+            const sourceKey = getPluginSessionCleanupKey(ghost);
+            if (!sourceKey || !pluginPageActivityCleaner) return;
+            if (getPluginHostUi(ghost.manifest)?.views?.some(view => view.scope === 'task')) {
+              await stopPluginAppInstance(id);
+              if (ghost.manifest.node) await getGhostNodeRuntimeBroker().stopAndWait(id);
+            }
+            await pluginPageActivityCleaner(id, sourceKey);
+          } catch { log.warn('Could not clear activity for stopped plugin pages', { id }); }
         });
-      });
-    },
-  }, id, enabled, expectedInstalledApproval, assertCurrent);
+        if ('rejection' in result) throwUninstallError(result.rejection);
+      },
+      start: storagePart => {
+        getGhostRuntime().resetFuse(storagePart);
+        const ghost = findGhostForPhysicalStoragePart(storagePart);
+        if (ghost) spawnIfResident(ghost);
+      },
+      didChange: async (id, next) => {
+        if (next) resumeGhostUnreadProjection(id);
+        else suspendGhostUnreadProjection(id);
+        await refreshMivoLibraryExtraDirGrant().catch(error => {
+          log.warn(`library extraDirs ${next ? 'enable' : 'disable'} sync failed`, {
+            id, error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      },
+    }, id, enabled, expectedInstalledApproval, assertCurrent));
+  } finally { releaseMutation(); }
 }
 
 export async function installLocalPluginSharePackage(file: string, options: {

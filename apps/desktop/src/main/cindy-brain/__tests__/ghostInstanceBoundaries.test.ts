@@ -56,6 +56,7 @@ function harness() {
     installedGhostPhysicalKeys,
     modelPickerSingleton: { cancel: cancelModelPicker },
     requireGhostAvailableForActiveSession: vi.fn(), getGhostManager: () => ({
+      runExclusiveMutation: async (run: (mutation: { setEnabled: typeof setEnabled }) => Promise<unknown>) => run({ setEnabled }),
       setEnabled, readApprovedInstallReceipt: () => ({ enabled: receiptEnabled }),
       findInstalledInstance: (key: string) => ghosts.find((ghost) => installedGhostStoragePart(ghost) === key) }),
     beginGhostMutation: () => vi.fn(), captureGhostMutationOwner: vi.fn(),
