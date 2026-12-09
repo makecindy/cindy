@@ -1,1 +1,1 @@
-Document lifecycle-invalidated confirmation outcomes without changing ordinary approval or cancellation semantics.
+Document instance retirement receipts and lifecycle-invalidated confirmation outcomes.
