@@ -193,6 +193,30 @@ it('counts transport failure by request and keeps newly ready actors inside the 
   expect(f.empty).toHaveBeenCalledTimes(14);
 });
 
+it('starts a fresh cooldown when one recovery batch succeeds before its sibling fails', async () => {
+  const f = fixture(129);
+  const timeout = new Error('REQUEST_TIMEOUT');
+  const late = deferred<WorkAvailability[]>();
+  const healthy = f.probe.getMockImplementation()!;
+  f.probe.mockRejectedValueOnce(timeout).mockRejectedValueOnce(timeout)
+    .mockImplementationOnce(healthy).mockReturnValueOnce(late.promise);
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(f.probe).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.probe).toHaveBeenCalledTimes(4);
+  expect(f.empty).toHaveBeenCalledTimes(128);
+  late.reject(timeout);
+  await vi.advanceTimersByTimeAsync(0);
+  f.actors.push({ id: 'new', busy: false, ready: true });
+  f.poller.tick();
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(f.probe).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.probe.mock.calls.slice(4).flatMap(([ids]) => ids)).toEqual(expect.arrayContaining(['actor-128', 'new']));
+  expect(f.failed).toHaveBeenCalledTimes(3);
+});
+
 it('keeps direct work available and ignores an old in-flight failure after reconnect', async () => {
   const f = fixture(129);
   const late = deferred<WorkAvailability[]>(), recovering = deferred<WorkAvailability[]>();

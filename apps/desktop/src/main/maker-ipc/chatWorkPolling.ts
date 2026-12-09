@@ -121,7 +121,10 @@ export function createChatWorkPolling<E>(deps: {
       deps.gate.check();
       const items = await deps.probe(ids);
       if (!current()) return;
-      if (transport === attempt && attempt.failures) transport = { failures: 0, retryAt: 0 };
+      if (transport === attempt) {
+        transport.failures = 0;
+        transport.retryAt = 0;
+      }
       for (const item of items) {
         const actor = deps.actors().find(actor => actor.id === item.botId);
         const value = state(item.botId);
