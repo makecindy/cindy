@@ -485,7 +485,6 @@ export class ScheduleWebhookRemote {
     }
     this.github = state;
     this.githubCheckedAt = Date.now();
-    this.githubError = null;
     if (!state.available || !state.login) { this.githubSynced = ''; return; }
     const prs = [...new Set(githubPrsSnapshot.map(url => url.toLowerCase()))].sort().map(url => ({
       repository: url.split('/').slice(3, 5).join('/'), number: Number(url.split('/')[6]),
@@ -676,6 +675,11 @@ export class ScheduleWebhookRemote {
   }
 
   private async reconcile(): Promise<void> {
+    if (!this.running) return;
+    if (Date.now() < this.rateLimitedUntil) {
+      this.scheduleRetry();
+      return;
+    }
     const generation = this.generation;
     const wantedSnapshot = new Map(this.wanted);
     const githubPrsSnapshot = [...this.githubPrs];
@@ -686,7 +690,7 @@ export class ScheduleWebhookRemote {
       wantedSnapshot,
     );
     try {
-      if (!this.running || !this.deps.baseUrl() || !(await this.deps.getAccessToken()) || generation !== this.generation) return;
+      if (!this.deps.baseUrl() || !(await this.deps.getAccessToken()) || generation !== this.generation) return;
       if (!this.loaded || this.isStale()) {
         const reloading = this.reloadRequested;
         const { endpoints } = await this.request<{ endpoints: RemoteEndpointView[] }>('GET', '/endpoints');
@@ -744,8 +748,12 @@ export class ScheduleWebhookRemote {
       for (const scheduleId of this.identities.keys()) {
         if (!wantedSnapshot.has(scheduleId)) this.rememberIdentity(scheduleId, undefined);
       }
-      try { await this.syncGithub(githubPrsSnapshot, githubAutomationsSnapshot); }
-      catch (error) {
+      try {
+        await this.syncGithub(githubPrsSnapshot, githubAutomationsSnapshot);
+        if (generation !== this.generation) return;
+        this.githubError = null;
+        this.githubFailingSince = 0;
+      } catch (error) {
         if (generation !== this.generation) return;
         if (!this.githubError) this.githubFailingSince = Date.now();
         this.githubError = error;
@@ -803,7 +811,7 @@ export class ScheduleWebhookRemote {
       this.views.set(scheduleId, view);
       this.problems.delete(scheduleId);
     } catch (error) {
-      if (!(error instanceof RemoteRequestError) || error.status >= 500 || error.status === 403) throw error;
+      if (!(error instanceof RemoteRequestError) || error.status >= 500 || error.status === 403 || error.status === 429) throw error;
       this.problems.set(scheduleId, error.code === 'WEBHOOK_ENDPOINT_LIMIT' ? 'limit'
         : error.code === 'WEBHOOK_ENDPOINT_RELEASED' ? 'released'
           : error.status === 400 || error.status === 422 ? 'unsupported' : 'failed');

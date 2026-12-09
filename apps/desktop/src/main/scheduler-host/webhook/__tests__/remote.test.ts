@@ -74,7 +74,8 @@ class FakeServer {
   endpointLimit = Infinity;
   suspended = false;
   unavailable = false;
-  rateLimit: { retryAfter?: string } | null = null;
+  rateLimit: { retryAfter?: string; route?: string } | null = null;
+  githubSubscriptionUnavailable = false;
   rejectDeletes = false;
   rejectUpsert = false;
   dropNextUpsertResponse = false;
@@ -126,7 +127,7 @@ class FakeServer {
       };
       if (req.headers.authorization !== `Bearer ${this.validToken}`) return reply(401, { error: { code: 'UNAUTHORIZED' } });
       if (this.unavailable) return reply(503);
-      if (this.rateLimit) {
+      if (this.rateLimit && (!this.rateLimit.route || this.rateLimit.route === route)) {
         res.writeHead(429, { 'content-type': 'application/json',
           ...(this.rateLimit.retryAfter ? { 'retry-after': this.rateLimit.retryAfter } : {}) });
         return res.end(JSON.stringify({ error: { code: 'RATE_LIMITED' } }));
@@ -169,6 +170,7 @@ class FakeServer {
       }
       if (this.github && route === 'PUT /api/v1/github/repositories') {
         this.githubSubscriptionBodies.push(body());
+        if (this.githubSubscriptionUnavailable) return reply(503);
         const requested = body().repositories as string[];
         const accepted = requested.filter(repo => !this.githubAllowedRepositories || this.githubAllowedRepositories.includes(repo));
         this.github.repositories = accepted;
@@ -866,6 +868,84 @@ it('coalesces per-run and status refreshes into one reload and reuses a fresh sn
     await Promise.all([remote.refresh(), remote.refresh(), remote.refresh({ passive: true })]);
     expect(reloads()).toBe(5);
     expect(remote.canDeliver('s1')).toBe(true);
+  } finally { clock.mockRestore(); remote.stop(); await server.close(); }
+});
+
+it('honors a rate limit discovered after a follow-up refresh has already been queued', async () => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  let finish!: (response: Response) => void;
+  const limitedResponse = new Promise<Response>(resolve => { finish = resolve; });
+  const request = vi.fn(fetch);
+  const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false, fetch: request, socketOptions: async () => ({}), logger: {}, onBatch: async () => {} });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    await remote.sync([]);
+    request.mockClear();
+    request.mockReturnValueOnce(limitedResponse);
+    const first = remote.refresh();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    const queued = remote.refresh();
+    finish(new Response(null, { status: 429, headers: { 'retry-after': '120' } }));
+    await Promise.all([first, queued]);
+    expect(request).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(request).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(server.requests.filter(route => route === 'GET /api/v1/endpoints')).toHaveLength(2));
+  } finally { remote.stop(); vi.clearAllTimers(); vi.useRealTimers(); await server.close(); }
+});
+
+it('stops the endpoint sync on a rate-limited upsert and retries the pending writes after Retry-After', async () => {
+  const server = new FakeServer();
+  const baseUrl = await server.listen();
+  const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false, fetch, socketOptions: async () => ({}), logger: {}, onBatch: async () => {} });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  try {
+    const limitedRoute = 'PUT /api/v1/endpoints/by-schedule/first';
+    server.rateLimit = { retryAfter: '120', route: limitedRoute };
+    await remote.sync([schedule('first'), schedule('second')]);
+    expect(server.requests.at(-1)).toBe(limitedRoute);
+    expect(server.endpoints.size).toBe(0);
+    const requests = server.requests.length;
+    server.rateLimit = null;
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(server.requests).toHaveLength(requests);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect([...server.endpoints.keys()]).toEqual(['first', 'second']));
+  } finally { remote.stop(); vi.clearAllTimers(); vi.useRealTimers(); await server.close(); }
+});
+
+it('expires the delivery grace period across repeated failed GitHub subscription writes', async () => {
+  const server = new FakeServer();
+  server.github = { available: true, login: 'example-user', endpointId: 'whk-github', repositories: [], automationSubscriptions: true };
+  const baseUrl = await server.listen();
+  const remote = new ScheduleWebhookRemote({ baseUrl: () => baseUrl, getAccessToken: async () => 'token-1',
+    refreshAccessToken: async () => false, fetch, socketOptions: async () => ({}), logger: {}, onBatch: async () => {} });
+  const existing = schedule('existing', ['push'], { preset: 'github-app', repositories: ['example/project'] });
+  const added = schedule('added', ['push'], { preset: 'github-app', repositories: ['example/other'] });
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    await remote.sync([existing]);
+    await vi.waitFor(() => expect(remote.isConnected()).toBe(true));
+    await remote.refresh();
+    expect(remote.canDeliverGithub(existing.id)).toBe(true);
+    server.githubSubscriptionUnavailable = true;
+    await remote.sync([existing, added]);
+    expect(remote.canDeliverGithub(existing.id)).toBe(true);
+    clock.mockReturnValue(now + 5 * 60_000);
+    await remote.refresh();
+    expect(remote.canDeliverGithub(existing.id)).toBe(true);
+    clock.mockReturnValue(now + 10 * 60_000);
+    await remote.refresh();
+    expect(remote.canDeliverGithub(existing.id)).toBe(false);
+    server.githubSubscriptionUnavailable = false;
+    await remote.refresh();
+    expect(remote.canDeliverGithub(existing.id)).toBe(true);
+    expect(remote.canDeliverGithub(added.id)).toBe(true);
   } finally { clock.mockRestore(); remote.stop(); await server.close(); }
 });
 
