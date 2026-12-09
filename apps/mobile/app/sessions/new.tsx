@@ -567,6 +567,7 @@ interface WorktreeBranchListSnapshot {
   target: { deviceId: string; workingDir: string };
   branches: string[];
   remoteDefaultBranch?: string;
+  remoteBranches?: string[];
   loading: boolean;
   failed: boolean;
 }
@@ -3840,6 +3841,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           target,
           branches,
           remoteDefaultBranch,
+          remoteBranches: result.remoteBranches,
           loading: false,
           failed: false,
         });
@@ -7823,6 +7825,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         supportsCheckout={worktreeHostSupportsCheckout}
         activeBranch={displayedWorktreeBranch}
         remoteDefaultBranch={worktreeBranchListMatchesTarget ? worktreeBranchList?.remoteDefaultBranch : undefined}
+        remoteBranches={worktreeBranchListMatchesTarget && branchSelectsWorktreeSource ? worktreeBranchList.remoteBranches : undefined}
         branches={worktreeBranchListMatchesTarget ? worktreeBranchList.branches : []}
         loading={Boolean(worktreeBranchList?.loading)}
         failed={Boolean(worktreeBranchList?.failed)}

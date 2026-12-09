@@ -180,6 +180,7 @@ export function projectManagedGhost(g: InstalledGhost, exposeLocation = true): I
     iconDataUrl: g.iconDataUrl,
     builtin: g.builtin,
     retirement: g.retirement,
+    ...(g.organizationAdopted === true ? { organizationAdopted: true as const } : {}),
     ...(g.uiCapabilityApproved === true ? { uiCapabilityApproved: true as const } : {}),
     taskCapabilityApproved: g.taskCapabilityApproved,
     targetCapabilityApproved: g.targetCapabilityApproved,

@@ -32,6 +32,10 @@ const unavailable = (error: Extract<Result, { status: 'unavailable' }>['error'])
 const standardUnixBinDirs = [
   join('/', 'opt', 'homebrew', 'bin'), join('/', 'usr', 'local', 'bin'), join('/', 'usr', 'bin'), join('/', 'bin'),
 ];
+const linuxBrowserEnvKeys = [
+  'HOME', 'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR',
+  'DBUS_SESSION_BUS_ADDRESS', 'XDG_CURRENT_DESKTOP', 'XDG_DATA_DIRS',
+];
 
 async function installedCli(): Promise<string | undefined> {
   const home = homedir();
@@ -106,6 +110,12 @@ export function createBailianPersonalUsageAdapter(currentOwner: () => string, pl
       PATH: process.platform === 'win32' ? process.env.SystemRoot && join(process.env.SystemRoot, 'System32') : standardUnixBinDirs.join(delimiter),
       ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}),
     };
+    if (process.platform === 'linux' && args[0] === 'auth' && args[1] === 'login') {
+      for (const key of linuxBrowserEnvKeys) {
+        const value = process.env[key];
+        if (value) env[key] = value;
+      }
+    }
     return new Promise<{ stdout: string }>((resolve, reject) => {
       const child = execFile(session.executable, args, {
         cwd: session.dir, env, timeout, maxBuffer: 32_768, signal: session.abort.signal, windowsHide: true,

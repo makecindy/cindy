@@ -3510,7 +3510,21 @@
       "autoUpdateWindowDescriptionWithTimezone": "Usa a hora local ({{timeZone}}). Aplicado apenas nesta janela em inatividade e sem tarefas em execução.",
       "autoUpdateWindowAnytime": "Sempre que estiver inativo",
       "autoUpdateWindowDailyRange": "Diariamente {{range}}",
-      "autoUpdateWindowSavedToast": "Janela de atualização automática guardada"
+      "autoUpdateWindowSavedToast": "Janela de atualização automática guardada",
+      "scheduledRelaunchConfirm": "Ativar",
+      "scheduledRelaunchLabel": "Forçar a instalação agendada de atualizações",
+      "scheduledRelaunchDescription": "À hora definida, se houver uma atualização transferida, o {{appName}} reinicia para a instalar após um aviso de 1 minuto, sem esperar que o computador fique inativo nem que as tarefas terminem.",
+      "scheduledRelaunchEnabledToast": "Instalação forçada agendada ativada",
+      "scheduledRelaunchDisabledToast": "Instalação forçada agendada desativada",
+      "scheduledRelaunchConfirmTitle": "Forçar a instalação agendada de atualizações?",
+      "scheduledRelaunchConfirmDescription": "À hora definida (todos os dias às {{time}} por predefinição, pode ser alterada), se houver uma atualização transferida, o {{appName}} reiniciará para a instalar após um aviso de 1 minuto, mesmo que esteja a utilizar o computador ou haja tarefas em curso. No aviso, pode ignorar esse dia. As tarefas em curso continuam automaticamente após o reinício, mas os comandos em segundo plano e o conteúdo a ser gerado serão interrompidos. Esta opção só pode ser desativada nas definições deste computador.",
+      "scheduledRelaunchTimeLabel": "Hora de instalação",
+      "scheduledRelaunchTimeSavedToast": "Hora de instalação guardada",
+      "scheduledRelaunchDaysLabel": "Repetir",
+      "scheduledRelaunchDaysDescription": "Escolha pelo menos um dia.",
+      "scheduledRelaunchDaysSavedToast": "Dias de repetição guardados",
+      "scheduledRelaunchTimeDescription": "Usa a hora local. Escolha pelo menos um dia. Se a hora for perdida (por exemplo, com o computador em suspensão), a atualização aguarda pelo próximo dia escolhido.",
+      "scheduledRelaunchTimeDescriptionWithTimezone": "Usa a hora local ({{timeZone}}). Escolha pelo menos um dia. Se a hora for perdida (por exemplo, com o computador em suspensão), a atualização aguarda pelo próximo dia escolhido."
     },
     "apiKey": {
       "showKey": "Mostrar chave",
@@ -6498,6 +6512,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "A indexação semântica das conversas não está disponível neste modo. A tua preferência é mantida.",
         "label": "Ativar indexação semântica das conversas",
         "description": "As novas mensagens e as consultas de pesquisa semântica são enviadas para o modelo vetorial (voyage-4) para criar vetores. Os vetores das mensagens são guardados num índice local. Apenas são indexadas as mensagens criadas após ativar esta definição; o histórico de conversas existente não é indexado retroativamente."
       },
@@ -13417,6 +13432,12 @@
       "enableDescription": "Quando a transferência de uma atualização termina, {{appName}} reinicia para a instalar assim que este computador estiver inativo há 10 minutos e não houver tarefas em execução.",
       "disableDescription": "As atualizações transferidas aguardarão até reiniciar manualmente.",
       "settingsHint": "Pode alterar esta opção a qualquer momento em Definições → Acerca de."
+    },
+    "scheduledRelaunch": {
+      "title": "A reiniciar para instalar a atualização",
+      "message": "O {{appName}} vai reiniciar dentro de 1 minuto para instalar uma atualização. As tarefas em curso continuam automaticamente após o reinício.",
+      "restartNow": "Reiniciar agora",
+      "skipToday": "Ignorar hoje"
     }
   },
   "sidebar": {
@@ -20763,15 +20784,15 @@
         "removedArchived": "Tarefas que serão movidas para o arquivo: {{count}}.",
         "removeAndArchive": "Remover projeto e arquivar tarefas",
         "removeKeepFiles": "A fixação, o nome personalizado e o ícone do projeto serão removidos. Os ficheiros e pastas serão mantidos.",
-        "showFiles": "Ver ficheiros da tarefa na barra lateral",
+        "showFiles": "Ver ficheiros da tarefa",
         "archivedAll": "Arquivar todas as tarefas",
         "unarchiveAll": "Restaurar todas as tarefas",
-        "openInFinder": "Abrir pasta do projeto no Finder",
-        "openInExplorer": "Abrir pasta do projeto no Explorador de Ficheiros",
-        "openInFileManager": "Abrir pasta do projeto no gestor de ficheiros",
+        "openInFinder": "Abrir no Finder",
+        "openInExplorer": "Abrir no Explorador de Ficheiros",
+        "openInFileManager": "Abrir no gestor de ficheiros",
         "newInDirectory": "Nova sessão neste diretório",
         "copyDeepLink": "Copiar ligação do projeto",
-        "search": "Pesquisar sessões neste projeto"
+        "search": "Pesquisar sessões"
       },
       "deepLink": {
         "copied": "Ligação copiada",
