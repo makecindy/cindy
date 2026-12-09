@@ -1,3 +1,4 @@
+import { hiddenChatGroupsAction, runHiddenChatGroups } from './hiddenChatGroupsCore.js';
 import type { BotGroupGetOptions } from '@cindy/maker-shared/botGroupChat';
 import {
   attachmentPlaceholder, bodyBlocks, bodyText, chatAttachmentName, chatGroupAvatarUrl, chatGroupCapabilities, chatGroupPublicAddress, chatId as id, chatMediaNames, createChatGroupProjection, displayText,
@@ -2942,16 +2943,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const commitThreadPost = (post: ThreadPost) => { post.prepared?.commit(); post.prepared = undefined; };
   const chatServer: ChatServerApi = {
     hiddenGroups: input => result(async () => {
-      const action = z.discriminatedUnion('type', [
-        z.object({ type: z.literal('list') }).strict(),
-        z.object({ type: z.literal('restore'), id, revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict(),
-      ]).parse(input);
+      const action = hiddenChatGroupsAction.parse(input);
       await ensureRegistered();
-      if (!supportsListRemoval) throw new Error('LIFECYCLE_UNAVAILABLE');
-      if (action.type === 'list') return { groups: await personalList.listHiddenGroups(api) };
-      await personalList.restoreHiddenGroup(api, action.id, action.revision, randomUUID());
-      changed(action.id);
-      return { groups: [] };
+      return runHiddenChatGroups(action, personalList, api, supportsListRemoval, changed);
     }),
     mask: input => result(async () => {
       await register('foreground');
