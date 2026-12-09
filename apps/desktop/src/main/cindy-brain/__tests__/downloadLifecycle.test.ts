@@ -9,7 +9,7 @@ import { configureUserDataDir } from '../../userDataPath.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import { PluginMarketLedger } from '../../plugin-market/ledger.js';
 import { ghostSecretStorageKey } from '../../../shared/providerSecrets.js';
-import type { InstalledGhost } from '../../../shared/ghost.js';
+import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost.js';
 import { installedGhostPhysicalRelId, installedGhostStoragePart, LOCAL_PLUGIN_NAMESPACE, parsePluginInstanceId } from '../../../shared/pluginIdentity.js';
 import { GhostManager, type GhostManagerOptions, type InstallRejection } from '../GhostManager.js';
 import { readConfirmedGhostUninstall } from '../confirmedGhostUninstall.js';
@@ -144,7 +144,7 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
     beginGhostMutation: () => noop, requireGhostAvailableForActiveSession: noop,
     withActiveOwnerGhostOauthMutationLock: async (_id: string, task: () => unknown) => task(),
     findGhostForInstanceId: () => ghost, getBotAuthorizationService: () => null,
-    getGhostManager: () => manager, getGhostRuntime: () => ({ stop: noop }),
+    getGhostManager: () => ({ ...manager, withInstallApprovalLock: (_id: string, run: () => Promise<void>) => run() }), getGhostRuntime: () => ({ stop: noop }),
     pluginDeviceSync: { beginMutation: () => noop },
     stopPluginAppInstance: async () => { await exit; if (failed) throw new Error('stop failed'); events.push('ui-revoked'); },
     getGhostNodeRuntimeBroker: () => ({ stopAndWait: async () => {} }),
@@ -320,7 +320,7 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
     expect(fs.existsSync(ghost.dir)).toBe(true);
   }
   const pending = {
-    state: 'valid', mutation: { kind: 'uninstall', privateStateStoragePart: part },
+    state: 'valid', mutation: { kind: 'uninstall', approval: ghostInstallApprovalToken(ghost.approval), privateStateStoragePart: part },
   };
   expect(receipts.readPendingMutationSync(relId)).toEqual(pending);
 

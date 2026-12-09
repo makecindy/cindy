@@ -124,6 +124,7 @@ import {
   collectRootInstallCensusCandidates,
   PluginInstanceRegistryService,
 } from './pluginInstanceRegistryService.js';
+import { LedgerBusy } from '../plugin-market/ledgerWriteLock.js';
 import { acquireApprovalLockSync, withApprovalLock } from './ghostApprovalLock.js';
 import {
   assertManagedPluginParentSync,
@@ -684,6 +685,7 @@ export class GhostManager {
     contentRoot: string;
     stateRoot: string;
   } | null = null;
+  private readonly contendedUninstalls = new Map<string, string>();
   private readonly untrustedApprovals = new Set<string>();
   private readonly recoveryBlockedApprovalNamespaces = new Set<string>();
   private readonly pendingRecoverySideEffects = new Set<Promise<void>>();
@@ -1503,6 +1505,23 @@ export class GhostManager {
     } else {
       this.recoveryBlockedApprovalNamespaces.delete(this.approvalNamespaceKey());
     }
+    for (const [key, id] of this.contendedUninstalls) {
+      if (key !== this.isolationKey(id) || pendingScan.blocked) continue;
+      if (pendingScan.ids.includes(id)) { this.contendedUninstalls.delete(key); continue; }
+      try {
+        using lock = acquireApprovalLockSync(this.receiptStore.rootDir(), id);
+        if (this.hasPendingMutationJournal(id) || !this.isRealDirChildRel(id)) continue;
+        const receipt = this.receiptStore.read(id);
+        if (receipt.state !== 'approved') continue;
+        const file = resolveGhostContentPathSync(this.contentPath(id), GHOST_MANIFEST_FILE, { expect: 'file', label: 'installed manifest' });
+        const bytes = readBoundedFileNoFollowSync(file, MAX_GHOST_MANIFEST_BYTES);
+        const installed = bytes && parseInstalledGhostManifest(JSON.parse(bytes.toString('utf8')));
+        if (!installed?.ok || !isDeepStrictEqual(installed.manifest, receipt.receipt.manifest) ||
+            approvalTokenFor(this.receiptStore.read(id)) !== 'approved:' + receipt.receipt.revision) continue;
+        this.untrustedApprovals.delete(key);
+        this.contendedUninstalls.delete(key);
+      } catch { /* Unreadable or still busy: keep this installation quarantined. */ }
+    }
     for (const id of pendingScan.ids) {
       const markerResult = this.receiptStore.readPendingMutationSync(id);
       const finalDir = path.join(root, ...id.split('/'));
@@ -1525,7 +1544,10 @@ export class GhostManager {
       try {
         if (marker.kind === 'uninstall') {
           using lock = acquireApprovalLockSync(this.receiptStore.rootDir(), id);
-          if (JSON.stringify(markerResult) !== JSON.stringify(this.receiptStore.readPendingMutationSync(id))) continue;
+          if (JSON.stringify(markerResult) !== JSON.stringify(this.receiptStore.readPendingMutationSync(id))) {
+            this.contendedUninstalls.set(this.isolationKey(id), id);
+            continue;
+          }
           const trashDir = marker.trashId && uninstallTrashPath(finalDir, marker.trashId);
           const packageDir = trashDir || finalDir;
           const replacementPresent = () => Boolean(trashDir) && this.recoveryEntryKind(finalDir) !== 'missing';
@@ -1779,6 +1801,7 @@ export class GhostManager {
         this.receiptStore.clearPendingMutationSync(id);
         this.untrustedApprovals.delete(this.isolationKey(id));
       } catch (err) {
+        if (marker.kind === 'uninstall' && err instanceof LedgerBusy) this.contendedUninstalls.set(this.isolationKey(id), id);
         blockedMutationIds.add(id);
         recoveryHeuristicsBlocked = true;
         (this.options.log?.error ?? this.options.log?.warn)?.call(

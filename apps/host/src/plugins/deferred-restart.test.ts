@@ -7,6 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { acquireApprovalLockSync } from '../../../desktop/src/main/cindy-brain/ghostApprovalLock.ts';
+import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
 import { chromium } from 'playwright-core';
 
 import { commitVolatileAppSession, LOCAL_DATA_OWNER_ID } from '../../../desktop/src/main/appSessionState.ts';
@@ -861,6 +865,83 @@ test('configuration import re-enables an installed resident through the Host and
   await starts.mock.calls.at(-1)!.result;
   assert.ok(f.runtime.node.isRunningInstall(f.current()));
   assert.deepEqual(await f.request('version'), { ok: true, result: '1.0.0' });
+});
+
+async function holdApproval(f: Awaited<ReturnType<typeof fixture>>, run: () => Promise<void>) {
+  const dir = path.join(path.dirname(f.manager.approvalStateRoot()), '.plugin-approval-locks');
+  const peer = spawn(process.execPath, ['-e', `
+    const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    db.exec('BEGIN IMMEDIATE'); process.send('ready'); process.on('disconnect', () => db.close());
+  `, path.join(dir, (await fs.readdir(dir))[0]!)], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const closed = once(peer, 'exit');
+  try {
+    await Promise.race([once(peer, 'message'), closed.then(() => { throw Error('lock holder exited'); })]);
+    await run();
+  } finally { if (peer.connected) peer.disconnect(); await closed; }
+}
+
+test('approval contention leaves a local plugin and its task untouched', bounded, async t => {
+  const f = await fixture(t);
+  const ghost = f.current();
+  const raw = new Database(':memory:');
+  raw.exec("CREATE TABLE sessions(id TEXT,title TEXT,status TEXT,updated_at INTEGER,source TEXT,hidden_at INTEGER); CREATE TABLE plugin_task_requests(id TEXT,plugin_id TEXT,operation TEXT,payload TEXT,revision INTEGER)");
+  raw.prepare("INSERT INTO plugin_task_requests VALUES('task',?,'create','{}',1)").run(f.id);
+  raw.pragma('query_only = ON');
+  setCurrentDbClient({ drizzle: drizzle(raw) } as unknown as Parameters<typeof setCurrentDbClient>[0], LOCAL_DATA_OWNER_ID);
+  t.after(() => { clearCurrentDbClient(); raw.close(); });
+  const manifest = path.join(ghost.dir, 'ghost.json');
+  const initial = await fs.readFile(manifest);
+  const stops = t.mock.method(f.runtime.node, 'stopAndWait');
+  await holdApproval(f, async () => {
+    let last = performance.now(), largestGap = 0;
+    const sample = () => { const now = performance.now(); largestGap = Math.max(largestGap, now - last); last = now; };
+    const timer = setInterval(sample, 25);
+    try { await assert.rejects(f.runtime.uninstall(f.id, ghostInstallApprovalToken(ghost.approval), () => {}), /busy/); }
+    finally { clearInterval(timer); }
+    sample();
+    assert.ok(largestGap < 500, `Host event loop stalled for ${largestGap} ms`);
+  });
+  assert.equal(stops.mock.callCount(), 0);
+  assert.deepEqual(raw.prepare('SELECT payload,revision FROM plugin_task_requests').get(), { payload: '{}', revision: 1 });
+  assert.deepEqual(await fs.readFile(manifest), initial);
+  assert.deepEqual(f.current().approval, ghost.approval);
+  assert.equal(f.manager.hasPendingMutationRecovery(), false);
+});
+
+test('approval contention reconciles the current installation on rescan', bounded, async t => {
+  const f = await fixture(t);
+  const id = installedGhostPhysicalRelId(f.current());
+  const receipts = new GhostInstallReceiptStore(() => f.manager.approvalStateRoot());
+  await receipts.writePendingMutation(id, { kind: 'uninstall', approval: ghostInstallApprovalToken(f.current().approval) });
+  let cold!: ReturnType<typeof createHostGhostManager>;
+  await holdApproval(f, async () => {
+    cold = createHostGhostManager({ userDataDir: f.profile, ownerId: LOCAL_DATA_OWNER_ID });
+    t.after(() => cold.disposeNotificationIndex());
+    assert.equal(cold.hasPendingMutationRecovery(), true);
+    receipts.clearPendingMutationSync(id);
+  });
+  const next = await f.update('2.0.0');
+  await holdApproval(f, async () => {
+    await cold.retryInterruptedMutationsAfterDbReady();
+    assert.equal(cold.hasPendingMutationRecovery(), true);
+  });
+  await cold.retryInterruptedMutationsAfterDbReady();
+  assert.equal(cold.hasPendingMutationRecovery(), false);
+  assert.deepEqual(cold.list().find(item => item.dir === next.dir)?.approval, next.approval);
+  assert.equal(cold.findInstalledInstance(f.id)?.enabled, true);
+});
+
+test('approval contention covers aliases of the same physical root', bounded, async t => {
+  const f = await fixture(t);
+  const root = f.manager.approvalStateRoot();
+  const link = path.join(f.profile, 'approval-alias');
+  await fs.symlink(root, link, 'junction');
+  await holdApproval(f, async () => {
+    for (const alias of [link, path.join(path.dirname(root), path.basename(root).toUpperCase())]) {
+      if (!syncFs.existsSync(alias)) continue;
+      assert.throws(() => { using lock = acquireApprovalLockSync(alias, installedGhostPhysicalRelId(f.current())); }, /busy/);
+    }
+  });
 });
 
 test('an approved legacy market installation keeps its worker, receipt and settings after a sibling uninstall', bounded, async t => {

@@ -6,7 +6,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 
 const waitLimitMs = 3_000;
 
-class LedgerBusy extends Error {}
+export class LedgerBusy extends Error {}
 
 function openLock(file: string): DatabaseSync {
   const root = path.dirname(file);
@@ -25,10 +25,10 @@ function begin(db: DatabaseSync): Disposable {
   return { [Symbol.dispose]: () => db.close() };
 }
 
-export function acquireSqliteWriteLock(file: string): Disposable {
+export function acquireSqliteWriteLock(file: string, wait = true): Disposable {
   const db = openLock(file);
   try {
-    if (!process.versions.electron) db.exec('PRAGMA busy_timeout = 3000');
+    if (wait && !process.versions.electron) db.exec('PRAGMA busy_timeout = 3000');
     return begin(db);
   } catch (error) {
     db.close();

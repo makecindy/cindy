@@ -1278,8 +1278,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             commitMarketRemoval?.();
           };
           try {
-            if (withMarketRemoval) await options.manager.withInstallApprovalLock(installedGhostPhysicalRelId(target), () => withMarketRemoval(check, remove));
-            else await remove();
+            await options.manager.withInstallApprovalLock(installedGhostPhysicalRelId(target), async () => {
+              check();
+              requireInstallation(id, approval);
+              return withMarketRemoval ? withMarketRemoval(check, remove) : remove();
+            });
           } catch (error) {
             removalFailure = { error };
           }

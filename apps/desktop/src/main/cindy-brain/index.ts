@@ -9086,8 +9086,16 @@ async function uninstallGhostAndCleanupLocked(
           commitMarketRemoval?.();
         }, pageSourceKey);
       };
-      if (withLedger) await manager.withInstallApprovalLock(relId, () => withLedger(remove));
-      else await remove();
+      await manager.withInstallApprovalLock(relId, async () => {
+        options?.assertCurrent?.();
+        if (options?.confirmed) {
+          assertConfirmedGhostUninstallOwner(options.confirmed);
+          const current = findInstalledGhostByInstanceId(manager.readUninstallRoster() ?? [], id);
+          if (!current || installedGhostPhysicalRelId(current) !== relId || ghostInstallApprovalToken(current.approval) !== options.confirmed.approval)
+            throwIpcError('PRECONDITION_FAILED', 'The confirmed plugin installation changed');
+        }
+        return withLedger ? withLedger(remove) : remove();
+      });
     }).catch((error: unknown) => {
       if (!packageRemoved) throw error;
       removalFailure = { error };

@@ -9,7 +9,7 @@ import { acquireSqliteWriteLock, acquireSqliteWriteLockAsync } from '../plugin-m
 const held = new AsyncLocalStorage<{ key: string; active: boolean }>();
 
 function lockPath(root: string, id: string) {
-  const physicalRoot = fs.existsSync(root) ? fs.realpathSync(root) : path.join(fs.realpathSync(path.dirname(root)), path.basename(root));
+  const physicalRoot = fs.existsSync(root) ? fs.realpathSync.native(root) : path.join(fs.realpathSync.native(path.dirname(root)), path.basename(root));
   const filename = createHash('sha256').update(path.basename(physicalRoot) + '\0' + id).digest('hex') + '.sqlite';
   return path.join(path.dirname(physicalRoot), '.plugin-approval-locks', filename);
 }
@@ -18,7 +18,7 @@ export function acquireApprovalLockSync(root: string, id: string): Disposable {
   const key = lockPath(root, id);
   const lease = held.getStore();
   if (lease?.active && lease.key === key) return { [Symbol.dispose]() {} };
-  return acquireSqliteWriteLock(key);
+  return acquireSqliteWriteLock(key, false);
 }
 
 export async function withApprovalLock<T>(root: string, id: string, run: () => Promise<T>): Promise<T> {
