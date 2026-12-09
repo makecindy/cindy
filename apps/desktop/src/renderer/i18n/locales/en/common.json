@@ -2819,7 +2819,7 @@
       "macRestartNote": "On macOS, restart the app for changes to take effect.",
       "awayGuard": {
         "label": "Use privacy screen instead of locking",
-        "hint": "While you’re away, a privacy screen covers the display and AI keeps working behind it. A key press or click locks it right away.",
+        "hint": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
         "permission": "Allow Cindy in System Settings > Privacy & Security > Accessibility so it can lock the screen as soon as someone touches this Mac. Until then, the screen sleeps and locks as usual.",
         "preview": "Try it now",
         "previewStarting": "Opening the privacy screen. Once it covers the screen, press any key to test locking.",
@@ -2831,10 +2831,10 @@
           "300": "5 min",
           "label": "Show privacy screen after",
           "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
-          "system": "System"
+          "system": "Display-off time"
         },
-        "hintWindows": "While you’re away, a privacy screen covers the display and AI keeps working behind it. A key press or click locks it right away.",
-        "hintLinux": "While you’re away, a privacy screen covers the display and AI keeps working behind it. A key press or click locks it right away.",
+        "hintWindows": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
+        "hintLinux": "The system stops turning off and locking the screen on its own. A privacy screen covers it while you’re away so AI can keep working; a key press or click locks it.",
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",
         "checkFailed": "Cindy couldn’t check the privacy screen permissions on this computer.",
         "saveFailed": "Could not save the privacy screen setting.",
@@ -8188,7 +8188,6 @@
       "allowControl": "Allow same-account devices to control this machine",
       "allowControlHint": "When enabled, other devices signed in with the same account can control this machine without per-connection approval. A visible indicator is shown while being controlled, and you can disconnect at any time.",
       "keepAwake": "Keep computer awake",
-      "keepAwakeHint": "This computer won’t sleep, so background agents and scheduled tasks keep running. The display can still turn off and lock.",
       "linkStatus": {
         "stopped": "Not connected",
         "connecting": "Connecting…",
@@ -8277,7 +8276,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Included in the privacy screen: this computer won't sleep.",
       "localNetwork": {
         "label": "Local network",
         "deniedHint": "Without this permission, computers and phones on the same network can't connect to this computer directly. They go through the relay, which is slower.",
@@ -11479,7 +11477,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "When You're Away"
+      "title": "When You're Away",
+      "mode": {
+        "system": {
+          "label": "Follow system",
+          "hint": "The screen turns off, locks and sleeps per your system settings. AI tasks pause while the computer sleeps."
+        },
+        "awake": {
+          "label": "Screen off, stay awake",
+          "hint": "The computer doesn’t sleep, so AI keeps running in the background. The screen still turns off and locks, and AI can’t use it while it’s locked."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Could not open settings on the target computer. Check that it is online and allows remote control; update Cindy if it is an older version."

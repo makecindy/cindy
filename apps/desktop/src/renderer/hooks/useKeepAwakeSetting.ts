@@ -8,7 +8,7 @@ const log = createLogger('useKeepAwakeSetting');
 
 export function useKeepAwakeSetting(): {
   keepAwake: boolean;
-  setKeepAwake: (next: boolean) => Promise<void>;
+  setKeepAwake: (next: boolean, options?: { announce?: boolean }) => Promise<void>;
 } {
   const { t } = useTranslation();
   const [keepAwake, setKeepAwakeState] = useState(false);
@@ -33,13 +33,13 @@ export function useKeepAwakeSetting(): {
   }, []);
 
   const setKeepAwake = useCallback(
-    async (next: boolean) => {
+    async (next: boolean, { announce = true }: { announce?: boolean } = {}) => {
       const prev = keepAwake;
       hasLocalEdit.current = true;
       setKeepAwakeState(next);
       try {
         await window.electronAPI.deviceLink.setKeepAwake(next);
-        toast.success(
+        if (announce) toast.success(
           t(next ? 'settings.devices.toast.keepAwakeOn' : 'settings.devices.toast.keepAwakeOff'),
         );
       } catch (err) {

@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 export default {
   name: 'privacy-screen-permission',
   entry: './fixture.tsx',
-  viewport: { width: 640, height: 860 },
+  viewport: { width: 640, height: 1000 },
   real: 'AwayFromComputerSection: its switch, the rows it reveals, the permission action and focus recheck.',
   notCovered: 'The OS permission decision and the input helper are simulated.',
   cases: {
-    off: { about: 'Privacy screen off: the section is just three switches with one-line hints.' },
-    default: { about: 'Privacy screen off shows only its switch; turning it on while this Cindy copy lacks access on macOS 27.3 reveals the permission notice, delay and shortcut rows; Try it now appears once access is granted.' },
-    shortcut: { about: 'Privacy screen on with access granted: delay and the shortcut row with ⌃⌘L and the Touch ID and ⌃⌘Q note.' },
+    off: { about: 'Follow system selected: three choices for when you leave, each with one line, and remote sleep in its own card.' },
+    default: { about: 'Choosing the privacy screen while this Cindy copy lacks access on macOS 27.3 reveals the permission notice, delay and shortcut under it; Try it now appears once access is granted.' },
+    shortcut: { about: 'Privacy screen chosen with access granted: Try it now, delay and the shortcut row with ⌃⌘L and the Touch ID and ⌃⌘Q note nested under it.' },
   },
   async check(page, ui) {
     const shortcutLabel = await ui.t('settings.windowBehavior.awayGuard.shortcut.label');
@@ -23,14 +23,16 @@ export default {
       await ui.capture('shortcut-row');
       return;
     }
-    const toggle = page.getByRole('switch', { name: await ui.t('settings.windowBehavior.awayGuard.label') });
+    const toggle = page.getByRole('radio', { name: await ui.t('settings.windowBehavior.awayGuard.label') });
     await toggle.waitFor();
     assert.equal(await page.getByText(shortcutLabel).count(), 0);
     assert.equal(await preview.count(), 0);
     assert.equal(await page.getByRole('alert').count(), 0);
+    assert.equal(await page.getByRole('radio', { name: await ui.t('settings.awayFromComputer.mode.system.label') }).getAttribute('aria-checked'), 'true');
     await ui.capture('off');
     if (ui.case === 'off') return;
     await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-checked'), 'true');
     const alert = page.getByRole('alert');
     await alert.getByText(await ui.t('settings.windowBehavior.awayGuard.permissionMissing')).waitFor();
     assert.match(await alert.innerText(), /\/Applications\/Cindy Personal\.app/);

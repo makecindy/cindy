@@ -2781,7 +2781,7 @@
       "macRestartNote": "macOS 上須重啟應用方生效。",
       "awayGuard": {
         "label": "以隱私畫面代鎖屏",
-        "hint": "離席則以隱私畫面覆屏，AI 於其後續作；有人按鍵或點按即鎖屏。",
+        "hint": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
         "permission": "須於「系統設定 → 隱私權與安全性 → 輔助使用」許 Cindy，方能於有人觸機時即鎖屏。未許之前，屏照常熄而鎖。",
         "preview": "即試之",
         "previewStarting": "正啟隱私畫面。既蔽，按任意鍵，即可試鎖屏。",
@@ -2793,10 +2793,10 @@
           "300": "5 分",
           "label": "離座幾時啟隱私畫面",
           "hint": "鍵鼠無人觸及滿此時，乃覆隱私畫面。默與系統熄屏之時同。",
-          "system": "隨系統"
+          "system": "從系統熄屏之時"
         },
-        "hintWindows": "離席則以隱私畫面覆屏，AI 於其後續作；有人按鍵或點按即鎖屏。",
-        "hintLinux": "離席則以隱私畫面覆屏，AI 於其後續作；有人按鍵或點按即鎖屏。",
+        "hintWindows": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
+        "hintLinux": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
         "permissionMissing": "隱私畫面未開啟。Cindy 需要系統授權，才能在有人按鍵或點按時鎖定 Mac。",
         "checkFailed": "目前無法確認這台電腦的隱私畫面權限。",
         "saveFailed": "無法儲存隱私畫面設定。",
@@ -8127,7 +8127,6 @@
       "allowControl": "許同名籍裝置控此機",
       "allowControlHint": "開啟之後，以同一名籍登入之他裝置無須逐次確認即可控此機；此機將顯遠端操控之示，可隨時斷開。慎之。",
       "keepAwake": "令機常醒",
-      "keepAwakeHint": "此機不入休眠，後臺 Agent 與定時差事續行；顯示器照常熄、鎖。",
       "linkStatus": {
         "stopped": "未連",
         "connecting": "方連…",
@@ -8216,7 +8215,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "已含於隱私畫面：此機不眠。",
       "localNetwork": {
         "label": "區域網路",
         "deniedHint": "無此權，同網之電腦與手機不得直連此機，唯經中繼，其速遲矣。",
@@ -11417,7 +11415,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "離座之時"
+      "title": "離座之時",
+      "mode": {
+        "system": {
+          "label": "從系統",
+          "hint": "熄屏、鎖屏、休眠悉從系統之設；機眠則 AI 之務暫止。"
+        },
+        "awake": {
+          "label": "熄屏而不眠",
+          "hint": "機不入眠，AI 於後臺續行；屏仍熄而鎖，既鎖則 AI 不能操屏。"
+        }
+      }
     },
     "navigation": {
       "unavailable": "未能開啟彼機設定。請驗其在線且已允遠控；版本舊則先更新 Cindy。"

@@ -2819,7 +2819,7 @@
       "macRestartNote": "Starte unter macOS die App neu, damit die Änderungen wirksam werden.",
       "awayGuard": {
         "label": "Sichtschutz statt Sperren verwenden",
-        "hint": "In deiner Abwesenheit verdeckt ein Sichtschutz den Bildschirm, während die KI dahinter weiterarbeitet. Ein Tastendruck oder Klick sperrt ihn sofort.",
+        "hint": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
         "permission": "Erlaube Cindy unter Systemeinstellungen > Datenschutz & Sicherheit > Bedienungshilfen, damit der Bildschirm sofort gesperrt wird, wenn jemand diesen Mac berührt. Bis dahin geht der Bildschirm wie gewohnt in den Ruhezustand und wird gesperrt.",
         "preview": "Jetzt ausprobieren",
         "previewStarting": "Der Sichtschutz wird geöffnet. Sobald der Bildschirm verdeckt ist, drücke eine beliebige Taste, um die Sperre zu testen.",
@@ -2831,10 +2831,10 @@
           "300": "5 Min.",
           "label": "Sichtschutz anzeigen nach",
           "hint": "So lange darf niemand Tastatur oder Maus berühren, bevor der Sichtschutz erscheint. Standard ist die Zeit, nach der das System den Bildschirm ausschaltet.",
-          "system": "System"
+          "system": "Zeit bis Bildschirm aus"
         },
-        "hintWindows": "In deiner Abwesenheit verdeckt ein Sichtschutz den Bildschirm, während die KI dahinter weiterarbeitet. Ein Tastendruck oder Klick sperrt ihn sofort.",
-        "hintLinux": "In deiner Abwesenheit verdeckt ein Sichtschutz den Bildschirm, während die KI dahinter weiterarbeitet. Ein Tastendruck oder Klick sperrt ihn sofort.",
+        "hintWindows": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
+        "hintLinux": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
         "permissionMissing": "Der Sichtschutz ist aus. Cindy benötigt die Berechtigung, den Mac bei einem Klick oder Tastendruck zu sperren.",
         "checkFailed": "Cindy konnte die Berechtigung für den Sichtschutz auf diesem Computer nicht prüfen.",
         "saveFailed": "Die Einstellung für den Sichtschutz konnte nicht gespeichert werden.",
@@ -8189,7 +8189,6 @@
       "allowControl": "Geräten mit demselben Konto die Steuerung dieses Computers erlauben",
       "allowControlHint": "Wenn aktiviert, können andere Geräte mit demselben Konto diesen Computer ohne Freigabe jeder einzelnen Verbindung steuern. Während der Fernsteuerung wird ein sichtbarer Hinweis angezeigt, und du kannst die Verbindung jederzeit trennen.",
       "keepAwake": "Computer wach halten",
-      "keepAwakeHint": "Dieser Computer wechselt nicht in den Ruhezustand, damit Agents im Hintergrund und geplante Aufgaben weiterlaufen. Das Display kann sich trotzdem ausschalten und sperren.",
       "linkStatus": {
         "stopped": "Nicht verbunden",
         "connecting": "Verbindung wird hergestellt…",
@@ -8278,7 +8277,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Im Sichtschutz enthalten: Dieser Computer geht nicht in den Ruhezustand.",
       "localNetwork": {
         "label": "Lokales Netzwerk",
         "deniedHint": "Ohne diese Berechtigung können sich Computer und Telefone im selben Netzwerk nicht direkt mit diesem Computer verbinden. Sie laufen über das Relay, was langsamer ist.",
@@ -11480,7 +11478,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "Wenn du weg bist"
+      "title": "Wenn du weg bist",
+      "mode": {
+        "system": {
+          "label": "Systemeinstellung",
+          "hint": "Bildschirm aus, Sperre und Ruhezustand folgen deinen Systemeinstellungen. Im Ruhezustand pausieren KI-Aufgaben."
+        },
+        "awake": {
+          "label": "Bildschirm aus, wach bleiben",
+          "hint": "Der Computer schläft nicht ein, die KI arbeitet im Hintergrund weiter. Der Bildschirm schaltet sich trotzdem aus und sperrt; gesperrt kann die KI ihn nicht bedienen."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Die Einstellungen des Zielcomputers konnten nicht geöffnet werden. Prüfe, ob er online ist und Fernsteuerung erlaubt. Aktualisiere Cindy bei einer älteren Version."

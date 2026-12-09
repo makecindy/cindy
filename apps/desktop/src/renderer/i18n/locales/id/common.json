@@ -2816,7 +2816,7 @@
       "macRestartNote": "Di macOS, mulai ulang aplikasi agar berlaku.",
       "awayGuard": {
         "label": "Pakai penutup layar alih-alih mengunci",
-        "hint": "Saat kamu pergi, penutup layar menutupi layar dan AI tetap bekerja di belakangnya. Menekan tombol atau mengeklik langsung mengunci komputer.",
+        "hint": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
         "permission": "Izinkan Cindy di “Pengaturan Sistem → Privasi & Keamanan → Aksesibilitas” agar layar langsung terkunci begitu ada yang menyentuh komputer. Sebelum diizinkan, layar tetap akan mati dan terkunci seperti biasa.",
         "preview": "Coba sekarang",
         "previewStarting": "Membuka penutup layar. Setelah layar tertutup, tekan tombol apa saja untuk menguji penguncian.",
@@ -2828,10 +2828,10 @@
           "300": "5 menit",
           "label": "Tutup layar setelah",
           "hint": "Berapa lama keyboard dan mouse tidak disentuh saat AI bekerja sebelum penutup layar muncul. Default sama dengan waktu mati layar sistem.",
-          "system": "Ikuti sistem"
+          "system": "Waktu layar mati"
         },
-        "hintWindows": "Saat kamu pergi, penutup layar menutupi layar dan AI tetap bekerja di belakangnya. Menekan tombol atau mengeklik langsung mengunci komputer.",
-        "hintLinux": "Saat kamu pergi, penutup layar menutupi layar dan AI tetap bekerja di belakangnya. Menekan tombol atau mengeklik langsung mengunci komputer.",
+        "hintWindows": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
+        "hintLinux": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
         "permissionMissing": "Layar privasi belum aktif. Cindy butuh izin sistem untuk mengunci Mac saat ada orang menekan tombol atau mengklik.",
         "checkFailed": "Belum bisa memastikan izin Layar privasi di komputer ini.",
         "saveFailed": "Pengaturan Layar privasi gagal disimpan.",
@@ -8174,7 +8174,6 @@
       "allowControl": "Izinkan perangkat dengan akun sama mengendalikan komputer ini",
       "allowControlHint": "Setelah diaktifkan, perangkat lain yang masuk dengan akun yang sama bisa mengendalikan komputer ini tanpa konfirmasi tiap kali; di komputer ini akan muncul indikator kontrol jarak jauh, dan kamu bisa memutusnya kapan saja.",
       "keepAwake": "Jaga komputer tetap bangun",
-      "keepAwakeHint": "Komputer ini tidak masuk mode tidur, sehingga Agent dan tugas terjadwal di latar belakang tetap berjalan. Layar tetap bisa mati dan terkunci.",
       "linkStatus": {
         "stopped": "Tidak tersambung",
         "connecting": "Menyambungkan…",
@@ -8263,7 +8262,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Sudah termasuk dalam penutup layar: komputer tidak tidur.",
       "localNetwork": {
         "label": "Jaringan lokal",
         "deniedHint": "Tanpa izin ini, komputer dan ponsel di jaringan yang sama tidak bisa terhubung langsung ke komputer ini; koneksi harus lewat relay dan jadi lebih lambat.",
@@ -11464,7 +11462,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "Saat kamu pergi"
+      "title": "Saat kamu pergi",
+      "mode": {
+        "system": {
+          "label": "Ikuti sistem",
+          "hint": "Layar mati, terkunci, dan komputer tidur sesuai pengaturan sistem. Tugas AI berhenti sementara saat komputer tidur."
+        },
+        "awake": {
+          "label": "Layar mati, tanpa tidur",
+          "hint": "Komputer tidak tidur, jadi AI tetap berjalan di latar belakang. Layar tetap mati dan terkunci, dan AI tidak bisa memakainya saat terkunci."
+        }
+      }
     },
     "navigation": {
       "unavailable": "Tidak dapat membuka pengaturan komputer tujuan. Pastikan komputer online dan mengizinkan kontrol jarak jauh; jika versinya lama, perbarui Cindy dulu."

@@ -43,5 +43,5 @@ tab: remote-control
 **Notes:**
 
 - Remote project sessions **can** be the lead in a collaboration workflow — workers then run on the same remote host (see the Collaboration topic).
-- To keep a computer reachable while you're away, turn on **Keep computer awake** in **Settings > General > App Behavior**.
+- To keep a computer reachable while you're away, choose **Screen off, stay awake** in **Settings > General > When You're Away** (or **Use privacy screen instead of locking**, which also keeps it awake).
 - Device control works only between devices on the **same account**; the relay just routes between them — your session data isn't stored on it.

@@ -20,7 +20,7 @@ void mountPage({
     return {
       platform: 'darwin',
       osRelease: '27.3.0',
-      deviceLink: { getState: async () => ({ keepAwake: false }) },
+      deviceLink: { getState: async () => ({ keepAwake: false }), setKeepAwake: async () => {}, onKeepAwakeChanged: () => () => {} },
       windowBehavior: {
         getAwayGuardState: async () => ({ ...state }),
         setAwayGuardEnabled: async (enabled: boolean) => {

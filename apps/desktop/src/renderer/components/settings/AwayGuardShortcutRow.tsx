@@ -40,7 +40,7 @@ export function useAwayGuardShortcutAvailable(): boolean {
   return isAppShortcutAvailableOnPlatform(ID, platform, getAppShortcutLinuxX11(), window.electronAPI?.osRelease);
 }
 
-export function AwayGuardShortcutRow() {
+export function AwayGuardShortcutRow({ flush }: { flush?: boolean }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const platform = useSyncExternalStore(subscribeAppShortcuts, getAppShortcutPlatform);
@@ -76,6 +76,7 @@ export function AwayGuardShortcutRow() {
 
   return (
     <SettingsRow
+      flush={flush}
       id={awayFromComputerSettings.awayGuardShortcut.targetId}
       data-setting-id={setting.id}
       title={t(setting.titleKey)}

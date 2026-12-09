@@ -2867,7 +2867,7 @@
       "macRestartNote": "En macOS, reinicia la aplicación para que los cambios surtan efecto.",
       "awayGuard": {
         "label": "Usar pantalla de privacidad en lugar de bloquear",
-        "hint": "Cuando no estás, una pantalla de privacidad oculta lo que hay en pantalla y la IA sigue trabajando detrás. Al pulsar una tecla o hacer clic se bloquea de inmediato.",
+        "hint": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
         "permission": "Permite a Cindy en Ajustes del Sistema > Privacidad y seguridad > Accesibilidad para que pueda bloquear la pantalla en cuanto alguien toque esta Mac. Hasta entonces, la pantalla se apaga y se bloquea como siempre.",
         "preview": "Probar ahora",
         "previewStarting": "Abriendo la pantalla de privacidad. Cuando cubra la pantalla, pulsa cualquier tecla para probar el bloqueo.",
@@ -2879,10 +2879,10 @@
           "300": "5 min",
           "label": "Mostrar pantalla de privacidad después de",
           "hint": "Tiempo sin tocar el teclado ni el mouse antes de mostrar la pantalla de privacidad. De forma predeterminada, el tiempo en que el sistema apaga la pantalla.",
-          "system": "Sistema"
+          "system": "Tiempo de apagado"
         },
-        "hintWindows": "Cuando no estás, una pantalla de privacidad oculta lo que hay en pantalla y la IA sigue trabajando detrás. Al pulsar una tecla o hacer clic se bloquea de inmediato.",
-        "hintLinux": "Cuando no estás, una pantalla de privacidad oculta lo que hay en pantalla y la IA sigue trabajando detrás. Al pulsar una tecla o hacer clic se bloquea de inmediato.",
+        "hintWindows": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
+        "hintLinux": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
         "permissionMissing": "La pantalla de privacidad está desactivada. Cindy necesita permiso para bloquear el Mac cuando alguien haga clic o pulse una tecla.",
         "checkFailed": "Cindy no pudo comprobar los permisos de la pantalla de privacidad en este equipo.",
         "saveFailed": "No se pudo guardar el ajuste de la pantalla de privacidad.",
@@ -8277,7 +8277,6 @@
       "allowControl": "Permitir que los dispositivos de la misma cuenta controlen esta computadora",
       "allowControlHint": "Cuando está activado, otros dispositivos con la misma cuenta pueden controlar esta computadora sin aprobación por conexión. Se muestra un indicador visible mientras se controla y puedes desconectarla en cualquier momento.",
       "keepAwake": "Mantener la computadora activa",
-      "keepAwakeHint": "Esta computadora no entra en suspensión, así que los Agents en segundo plano y las tareas programadas siguen ejecutándose. La pantalla puede apagarse y bloquearse igual.",
       "linkStatus": {
         "stopped": "No conectado",
         "connecting": "Conectando…",
@@ -8366,7 +8365,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "Incluido en la pantalla de privacidad: esta computadora no entrará en reposo.",
       "localNetwork": {
         "label": "Red local",
         "deniedHint": "Sin este permiso, los ordenadores y teléfonos de la misma red no pueden conectarse directamente a este ordenador. Pasan por el relé, que es más lento.",
@@ -11582,7 +11580,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "Cuando no estás"
+      "title": "Cuando no estás",
+      "mode": {
+        "system": {
+          "label": "Según el sistema",
+          "hint": "La pantalla se apaga, se bloquea y el equipo entra en suspensión según la configuración del sistema. Las tareas de IA se pausan durante la suspensión."
+        },
+        "awake": {
+          "label": "Pantalla apagada, sin suspender",
+          "hint": "El equipo no entra en suspensión, así que la IA sigue en segundo plano. La pantalla se apaga y se bloquea igual, y la IA no puede usarla mientras está bloqueada."
+        }
+      }
     },
     "navigation": {
       "unavailable": "No se pudo abrir la configuración del equipo de destino. Comprueba que esté conectado y permita el control remoto; actualiza Cindy si usa una versión antigua."

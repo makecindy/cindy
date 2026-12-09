@@ -2781,7 +2781,7 @@
       "macRestartNote": "macOS 上须重启应用方生效。",
       "awayGuard": {
         "label": "以隐私画面代锁屏",
-        "hint": "离席则以隐私画面覆屏，AI 于其后续作；有人按键或点按即锁屏。",
+        "hint": "系统不复自熄自锁，离席则以隐私画面覆之，AI 可续作；有人按键或点按方锁屏。",
         "permission": "须于「系统设置 → 隐私与安全性 → 辅助功能」许 Cindy，方能于有人触机时即锁屏。未许之前，屏照常熄而锁。",
         "preview": "即试之",
         "previewStarting": "正启隐私画面。既蔽，按任意键，即可试锁屏。",
@@ -2793,10 +2793,10 @@
           "300": "5 分",
           "label": "离座几时启隐私画面",
           "hint": "键鼠无人触及满此时，乃覆隐私画面。默与系统熄屏之时同。",
-          "system": "随系统"
+          "system": "从系统熄屏之时"
         },
-        "hintWindows": "离席则以隐私画面覆屏，AI 于其后续作；有人按键或点按即锁屏。",
-        "hintLinux": "离席则以隐私画面覆屏，AI 于其后续作；有人按键或点按即锁屏。",
+        "hintWindows": "系统不复自熄自锁，离席则以隐私画面覆之，AI 可续作；有人按键或点按方锁屏。",
+        "hintLinux": "系统不复自熄自锁，离席则以隐私画面覆之，AI 可续作；有人按键或点按方锁屏。",
         "permissionMissing": "隐私屏未开启。Cindy 需要系统授权，才能在有人按键或点击时锁定 Mac。",
         "checkFailed": "暂时无法确认这台电脑的隐私屏权限。",
         "saveFailed": "未能保存隐私屏设置。",
@@ -8127,7 +8127,6 @@
       "allowControl": "许同名籍设备控此机",
       "allowControlHint": "打开之后，以同一名籍登录之他设备无须逐次确认即可控此机；此机将显远程操控之示，可随时断开。慎之。",
       "keepAwake": "令机常醒",
-      "keepAwakeHint": "此机不入休眠，后台 Agent 与定时差事续行；显示器照常熄、锁。",
       "linkStatus": {
         "stopped": "未连",
         "connecting": "方连…",
@@ -8216,7 +8215,6 @@
         "cindy": "Cindy",
         "cindyFriend": "Cindy Friend"
       },
-      "keepAwakeIncluded": "已含于隐私画面：此机不眠。",
       "localNetwork": {
         "label": "本地网络",
         "deniedHint": "无此权，同网之电脑与手机不得直连此机，唯经中继，其速迟矣。",
@@ -11417,7 +11415,17 @@
       }
     },
     "awayFromComputer": {
-      "title": "离座之时"
+      "title": "离座之时",
+      "mode": {
+        "system": {
+          "label": "从系统",
+          "hint": "熄屏、锁屏、休眠悉从系统之设；机眠则 AI 之务暂止。"
+        },
+        "awake": {
+          "label": "熄屏而不眠",
+          "hint": "机不入眠，AI 于后台续行；屏仍熄而锁，既锁则 AI 不能操屏。"
+        }
+      }
     },
     "navigation": {
       "unavailable": "未能开启彼机设置。请验其在线且已允远控；版本旧则先更新 Cindy。"

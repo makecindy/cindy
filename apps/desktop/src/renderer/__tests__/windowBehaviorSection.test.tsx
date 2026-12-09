@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,12 +15,20 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
+const writes = vi.hoisted(() => [] as string[]);
+const keepAwakeState = vi.hoisted(() => ({ keepAwake: false }));
 vi.mock('@/hooks/useKeepAwakeSetting', () => ({
-  useKeepAwakeSetting: () => ({ keepAwake: false, setKeepAwake: vi.fn() }),
+  useKeepAwakeSetting: () => ({
+    keepAwake: keepAwakeState.keepAwake,
+    setKeepAwake: async (next: boolean, options?: { announce?: boolean }) => {
+      writes.push(`keepAwake:${next}:${options?.announce ?? true}`);
+    },
+  }),
 }));
 
 const awayGuard = vi.hoisted(() => ({
   available: true,
+  readFailed: false,
   state: { available: true, enabled: false, delaySeconds: null, permission: 'granted' } as {
     available: boolean;
     enabled: boolean;
@@ -29,7 +37,7 @@ const awayGuard = vi.hoisted(() => ({
   },
   busy: false,
   preview: null,
-  setEnabled: () => {},
+  setEnabled: async (enabled: boolean) => { writes.push(`privacy:${enabled}`); },
   setDelay: () => {},
   startPreview: () => {},
 }));
@@ -332,18 +340,74 @@ describe('WindowBehaviorSection close behavior', () => {
 });
 
 describe('AwayFromComputerSection', () => {
-  it.each([false, true])('shows keep-awake as included when the privacy screen is %s', (enabled) => {
+  const option = (id: string) => document.getElementById(id);
+  const ids = {
+    system: awayFromComputerSettings.awayModeSystem.targetId,
+    awake: awayFromComputerSettings.devicesKeepAwake.targetId,
+    privacy: awayFromComputerSettings.awayGuard.targetId,
+  };
+
+  beforeEach(() => {
+    writes.length = 0;
+    keepAwakeState.keepAwake = false;
+    awayGuard.available = true;
+    awayGuard.readFailed = false;
+    awayGuard.state = { available: true, enabled: false, delaySeconds: null, permission: 'granted' };
+  });
+
+  it.each([
+    [false, false, 'system'],
+    [true, false, 'awake'],
+    [false, true, 'privacy'],
+    [true, true, 'privacy'],
+  ] as const)('with keep-awake %s and the privacy screen %s, selects %s', (keepAwake, enabled, selected) => {
+    keepAwakeState.keepAwake = keepAwake;
     awayGuard.state = { ...awayGuard.state, enabled };
     render(<AwayFromComputerSection />);
-    const keepAwake = document
-      .getElementById(awayFromComputerSettings.devicesKeepAwake.targetId)
-      ?.querySelector('[role="switch"]');
-    expect(keepAwake?.getAttribute('aria-checked')).toBe(String(enabled));
-    expect(keepAwake?.hasAttribute('disabled')).toBe(enabled);
-    expect(screen.queryByText('settings.devices.keepAwakeIncluded') !== null).toBe(enabled);
-    expect(document.getElementById(awayFromComputerSettings.awayGuardDelay.targetId) !== null).toBe(
-      enabled,
-    );
+    const modes = screen.getByRole('radiogroup', { name: 'settings.awayFromComputer.title' });
+    expect(within(modes).getAllByRole('radio')).toHaveLength(3);
+    for (const [mode, id] of Object.entries(ids)) {
+      expect(option(id)?.getAttribute('aria-checked')).toBe(String(mode === selected));
+    }
+    expect(option(awayFromComputerSettings.awayGuardDelay.targetId) !== null).toBe(enabled);
+  });
+
+  it('keeps the computer awake before turning the privacy screen off', async () => {
+    awayGuard.state = { ...awayGuard.state, enabled: true };
+    render(<AwayFromComputerSection />);
+    fireEvent.click(option(ids.awake)!);
+    await waitFor(() => expect(writes).toEqual(['keepAwake:true:false', 'privacy:false']));
+  });
+
+  it('returns to the system behavior by turning both off', async () => {
+    keepAwakeState.keepAwake = true;
+    awayGuard.state = { ...awayGuard.state, enabled: true };
+    render(<AwayFromComputerSection />);
+    fireEvent.click(option(ids.system)!);
+    await waitFor(() => expect(writes).toEqual(['keepAwake:false:false', 'privacy:false']));
+  });
+
+  it('only turns the privacy screen on when it is chosen', async () => {
+    keepAwakeState.keepAwake = true;
+    render(<AwayFromComputerSection />);
+    fireEvent.click(option(ids.privacy)!);
+    await waitFor(() => expect(writes).toEqual(['privacy:true']));
+    fireEvent.click(option(ids.awake)!);
+    expect(writes).toEqual(['privacy:true']);
+  });
+
+  it('moves the choice with the arrow keys', async () => {
+    render(<AwayFromComputerSection />);
+    fireEvent.keyDown(option(ids.system)!, { key: 'ArrowDown' });
+    await waitFor(() => expect(writes).toEqual(['keepAwake:true:false']));
+  });
+
+  it('falls back to a keep-awake switch where the privacy screen is unavailable', () => {
+    awayGuard.available = false;
+    render(<AwayFromComputerSection />);
+    expect(screen.queryByRole('radiogroup', { name: 'settings.awayFromComputer.title' })).toBeNull();
+    expect(option(awayFromComputerSettings.devicesKeepAwake.targetId)?.querySelector('[role="switch"]')).not.toBeNull();
+    expect(option(awayFromComputerSettings.devicesRemotePowerControl.targetId)).not.toBeNull();
   });
 });
 
@@ -371,11 +435,13 @@ describe('AwayFromComputerSection privacy screen shortcut', () => {
   beforeEach(() => {
     shortcutStore.combos = [];
     shortcutStore.failures = [];
+    awayGuard.available = true;
+    awayGuard.readFailed = false;
     awayGuard.preview = null;
     awayGuard.state = { available: true, enabled: true, delaySeconds: null, permission: 'granted' };
   });
 
-  it('keeps the off state to the switch alone', () => {
+  it('shows no privacy screen settings until it is chosen', () => {
     installMac('24.0.0');
     shortcutStore.combos = [L];
     awayGuard.state = { ...awayGuard.state, enabled: false, permission: 'missing' };
@@ -383,6 +449,7 @@ describe('AwayFromComputerSection privacy screen shortcut', () => {
     renderSection();
     expect(row()).toBeNull();
     expect(document.getElementById(awayFromComputerSettings.awayGuardDelay.targetId)).toBeNull();
+    expect(document.getElementById(awayFromComputerSettings.awayGuard.targetId)?.getAttribute('aria-checked')).toBe('false');
     expect(screen.queryByRole('button', { name: 'settings.windowBehavior.awayGuard.preview' })).toBeNull();
     expect(screen.queryByText('settings.windowBehavior.awayGuard.permissionMissing')).toBeNull();
   });
