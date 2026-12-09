@@ -533,6 +533,7 @@ const TOOLBAR_COMPACT_MAX_WIDTH = 448;
 const TOOLBAR_NARROW_MAX_WIDTH = 600;
 const TOOLBAR_ULTRA_COMPACT_MAX_WIDTH = 420;
 const TOOLBAR_TIGHT_MAX_WIDTH = 320;
+const TOOLBAR_EXTRA_ACTION_WIDTH = 34;
 
 type ToolbarWidthMode = 'unmeasured' | 'wide' | 'narrow' | 'dense' | 'compact' | 'ultra' | 'tight';
 
@@ -1232,11 +1233,19 @@ export function ChatInput({
   const paletteAnchorRef = useRef<HTMLDivElement | null>(null);
   const [toolbarWidthMode, setToolbarWidthMode] = useState<ToolbarWidthMode>('unmeasured');
   const [composerExpanded, setComposerExpanded] = useState(false);
+  const [composerAvailableHeight, setComposerAvailableHeight] = useState(() =>
+    typeof window === 'undefined' ? 720 : window.innerHeight,
+  );
+  const composerExpandedRevisionRef = useRef(0);
+  const toggleComposerExpanded = useCallback(() => {
+    composerExpandedRevisionRef.current += 1;
+    setComposerExpanded((value) => !value);
+  }, []);
   useLayoutEffect(() => {
     const el = mergedCardRef.current;
     if (!el) return;
     const update = () => {
-      const nextMode = resolveToolbarWidthMode(el.clientWidth);
+      const nextMode = resolveToolbarWidthMode(el.clientWidth - TOOLBAR_EXTRA_ACTION_WIDTH);
       setToolbarWidthMode((currentMode) => (currentMode === nextMode ? currentMode : nextMode));
     };
     update();
@@ -1259,6 +1268,31 @@ export function ChatInput({
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
   }, []);
+  useLayoutEffect(() => {
+    const el = mergedCardRef.current;
+    if (!el) return;
+    const pane = el.closest<HTMLElement>('[data-split-pane]');
+    const measure = () => {
+      const height = pane?.clientHeight ?? window.innerHeight;
+      if (height > 0) {
+        setComposerAvailableHeight((current) => (current === height ? current : height));
+      }
+    };
+    measure();
+    if (!pane) {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(pane);
+    return () => ro.disconnect();
+  }, []);
+  const composerCardMaxHeight = Math.max(180, Math.min(720, composerAvailableHeight - 48));
+  const composerEditorMaxHeight = Math.max(120, Math.min(520, composerCardMaxHeight - 96));
+  const composerEditorMinHeight = Math.max(
+    96,
+    Math.min(360, Math.floor(composerEditorMaxHeight * 0.75)),
+  );
   const toolbarWidthMeasured = toolbarWidthMode !== 'unmeasured';
   const autoNarrowToolbar =
     toolbarWidthMode === 'narrow' ||
@@ -4839,6 +4873,7 @@ export function ChatInput({
   );
   const dispatchSend = useCallback(
     async (deliveryMode: MessageDeliveryMode = 'queue') => {
+      const expandedRevisionAtSend = composerExpandedRevisionRef.current;
       if (!editor) return;
       if (disabled || sendBlocked || sessionModelLoading) return;
       if ((folderTransfers.hasPending || waitingForFoldersRef.current) &&
@@ -5594,7 +5629,9 @@ export function ChatInput({
           restoreRemoteComposerAndRelease();
           return;
         }
-        setComposerExpanded(false);
+        if (composerExpandedRevisionRef.current === expandedRevisionAtSend) {
+          setComposerExpanded(false);
+        }
         if (!sourceSessionId) clearSentComposer();
         releaseRemoteComposerTransition();
         markRecentPluginUsage();
@@ -8144,13 +8181,14 @@ export function ChatInput({
           <ComposerCard
             framed={!showFusedWrapper}
             style={composerExpanded ? {
-              maxHeight: 'min(70vh, 720px)',
-              '--composer-editor-min-h': 'min(34vh, 360px)',
-              '--composer-editor-max-h': 'min(48vh, 520px)',
+              maxHeight: composerCardMaxHeight,
+              '--composer-editor-min-h': `${composerEditorMinHeight}px`,
+              '--composer-editor-max-h': `${composerEditorMaxHeight}px`,
             } as CSSProperties : undefined}
             className={cn(
               COMPOSER_CONTENT_CLASS,
               'max-h-[300px]',
+              composerExpanded && 'overflow-y-auto',
               isCreateAgentVariant && 'min-h-[140px]',
             )}
             data-split-group-composer-drop-target
@@ -8918,10 +8956,8 @@ export function ChatInput({
                         if (event.button === 0 && editor?.isFocused) event.preventDefault();
                       }}
                       onClick={() => {
-                        if (!editor?.isFocused) {
-                          editor?.commands.focus('end', { scrollIntoView: false });
-                        }
-                        setComposerExpanded((value) => !value);
+                        if (!editor?.isFocused) editor?.view.focus();
+                        toggleComposerExpanded();
                       }}
                       className={cn(
                         'flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full',

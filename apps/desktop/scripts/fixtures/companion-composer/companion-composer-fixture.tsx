@@ -147,7 +147,13 @@ function Fixture() {
       <div className="text-16 font-medium">{ctx.data.pluginHeader
         ? ctx.data.headerNewTask ? '新建页回归：无新增入口（验收样本）' : '已有本机任务 · 输入区验收样本（非产品界面）'
         : 'Cindy'}</div>
-      <div data-fixture-composer data-plugin-ui-task={ctx.data.headerRuntime ? 'fixture-companion' : undefined}>
+      <div
+        data-fixture-composer
+        data-plugin-ui-task={ctx.data.headerRuntime ? 'fixture-companion' : undefined}
+        {...(typeof ctx.data.paneHeight === 'number'
+          ? { 'data-split-pane': '', style: { height: ctx.data.paneHeight } }
+          : {})}
+      >
         {ctx.data.headerRuntime && <RunningStatusBar status="Generating..." visible={running}
           sessionKey="fixture-companion" startedAt={running ? 1000 : null} tokenUsage={ctx.data.headerRate ? 1280 : 0}
           tokenSpeed={ctx.data.headerRate ? { rate: 64, average: 64, tokens: 1280, elapsedMs: 20000, streaming: true } : undefined}
