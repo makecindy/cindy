@@ -1452,3 +1452,106 @@ it('refreshes cached history when an unanswered question leaves the live queue',
   }));
   expect(after.items).not.toEqual(before.items);
 });
+
+it('keeps sealed delivery-prose replies suppressed across truncated-turn cache hits and steer rows while streaming', () => {
+  const turnFinalKeys = (items: readonly MobileMessageRenderItem[]): string[] => {
+    const keys: string[] = [];
+    const visit = (item: MobileMessageRenderItem) => {
+      if (item.type === 'message' && item.message.isTurnFinalAssistant === true) keys.push(item.message.key);
+      if (item.type === 'work_group') item.children.forEach(visit);
+      if (item.type === 'subagent_group') item.childItems.forEach(visit);
+    };
+    items.forEach(visit);
+    return keys;
+  };
+  const prefixCache = { current: null as ReturnType<typeof buildMobileStreamingRenderWindow>['prefix'] };
+  const baseMessages: RemoteMessage[] = [
+    message({ id: 'u0', role: 'user', content: 'prev', createdAt: timestamp(1) }),
+    message({ id: 'a0', role: 'assistant', content: 'Previous answer', agentMeta: { turnCompleted: true }, createdAt: timestamp(2) }),
+    message({ id: 'u1', role: 'user', content: 'current', createdAt: timestamp(3) }),
+    message({ id: 'w1', role: 'tool_use', toolUseId: 'w1', content: { toolName: 'Read', input: {} }, createdAt: timestamp(4) }),
+    message({
+      id: 'main-summary',
+      role: 'assistant',
+      content: '## Summary\n\n- Item 1\n- Item 2\n- Item 3',
+      agentMeta: { turnCompleted: true, turnUsageDetails: { totalTokens: 21_300_000 } },
+      createdAt: timestamp(5),
+    }),
+    message({ id: 't2', role: 'tool_use', toolUseId: 't2', content: { toolName: 'Bash', input: {} }, createdAt: timestamp(6) }),
+  ];
+
+  const first = buildMobileStreamingRenderWindow({
+    cacheKey: 'en', messages: baseMessages, options: { isSessionStreaming: true, sessionId: 's1' }, prefixCache,
+  });
+  expect(first.prefix?.mode).toBe('truncated-turn');
+  expect(turnFinalKeys(first.items)).toEqual(['a0']);
+
+  const withThinking: RemoteMessage[] = [
+    ...baseMessages,
+    message({ id: 'th2', role: 'thinking', content: { kind: 'thinking', text: 'Working', isStreaming: true }, createdAt: timestamp(7) }),
+  ];
+  const cached = buildMobileStreamingRenderWindow({
+    cacheKey: 'en', messages: withThinking, options: { isSessionStreaming: true, sessionId: 's1' }, prefixCache,
+  });
+  expect(cached.stablePrefixItemCount).toBeGreaterThan(0);
+  expect(turnFinalKeys(cached.items)).toEqual(['a0']);
+
+  const settled = buildMobileStreamingRenderWindow({
+    cacheKey: 'en', messages: withThinking, options: { isSessionStreaming: false, sessionId: 's1' }, prefixCache,
+  });
+  expect(turnFinalKeys(settled.items)).toEqual(['a0', 'main-summary']);
+
+  const steerPrefixCache = { current: null as ReturnType<typeof buildMobileStreamingRenderWindow>['prefix'] };
+  const steeredMessages: RemoteMessage[] = [
+    message({ id: 'u1', role: 'user', content: 'current', createdAt: timestamp(1) }),
+    message({
+      id: 'a1',
+      role: 'assistant',
+      content: 'Intermediate sealed update',
+      agentMeta: { turnCompleted: true },
+      createdAt: timestamp(2),
+    }),
+    message({ id: 'steer1', role: 'user', content: 'also check this', agentMeta: { delivery: 'steer' }, createdAt: timestamp(3) }),
+    message({ id: 't2', role: 'tool_use', toolUseId: 't2', content: { toolName: 'Bash', input: {} }, createdAt: timestamp(4) }),
+  ];
+  const steered = buildMobileStreamingRenderWindow({
+    cacheKey: 'en', messages: steeredMessages, options: { isSessionStreaming: true, sessionId: 's2' }, prefixCache: steerPrefixCache,
+  });
+  expect(turnFinalKeys(steered.items)).toEqual([]);
+
+  const unsealedAfterSealedCache = { current: null as ReturnType<typeof buildMobileStreamingRenderWindow>['prefix'] };
+  const unsealedBoundaryBase: RemoteMessage[] = [
+    message({ id: 'u1', role: 'user', content: 'current', createdAt: timestamp(1) }),
+    message({
+      id: 'main-summary',
+      role: 'assistant',
+      content: '## Summary\n\n- Item 1\n- Item 2\n- Item 3',
+      agentMeta: { turnCompleted: true },
+      createdAt: timestamp(2),
+    }),
+    message({ id: 't2', role: 'tool_use', toolUseId: 't2', content: { toolName: 'Bash', input: {} }, createdAt: timestamp(3) }),
+    message({ id: 'r2', role: 'tool_result', toolUseId: 't2', content: 'ok', createdAt: timestamp(4) }),
+    message({
+      id: 'mid-delivery',
+      role: 'assistant',
+      content: '## Continuing\n\n- Step 1\n- Step 2\n- Step 3',
+      createdAt: timestamp(5),
+    }),
+    message({ id: 't3', role: 'tool_use', toolUseId: 't3', content: { toolName: 'Bash', input: {} }, createdAt: timestamp(6) }),
+  ];
+  buildMobileStreamingRenderWindow({
+    cacheKey: 'en', messages: unsealedBoundaryBase, options: { isSessionStreaming: true, sessionId: 's3' }, prefixCache: unsealedAfterSealedCache,
+  });
+  const unsealedBoundaryNext: RemoteMessage[] = [
+    ...unsealedBoundaryBase,
+    message({ id: 'r3', role: 'tool_result', toolUseId: 't3', content: 'ok', createdAt: timestamp(7) }),
+    message({ id: 'progress-2', role: 'assistant', content: 'Still verifying logs', createdAt: timestamp(8) }),
+  ];
+  const nextWindow = buildMobileStreamingRenderWindow({
+    cacheKey: 'en', messages: unsealedBoundaryNext, options: { isSessionStreaming: true, sessionId: 's3' }, prefixCache: unsealedAfterSealedCache,
+  });
+  expect(turnFinalKeys(nextWindow.items)).toEqual(
+    turnFinalKeys(buildMobileMessageRenderItems(unsealedBoundaryNext, { isSessionStreaming: true, sessionId: 's3' })),
+  );
+  expect(turnFinalKeys(nextWindow.items)).toEqual([]);
+});
