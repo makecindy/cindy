@@ -50,7 +50,11 @@ function deadline<T>(promise: Promise<T>): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
-function preserveBindingProjection(previous: readonly ByokProvider[], next: readonly ByokProvider[]): ByokProvider[] {
+function preserveBindingProjection(
+  previous: readonly ByokProvider[],
+  next: readonly ByokProvider[],
+  incompatibleModels: Map<string, Set<string>>,
+): ByokProvider[] {
   const out = next.map<ByokProvider>(({ pluginEngine: _binding, invalidPluginEngine: _invalid, ...ordinary }) => ({
     ...ordinary,
     models: ordinary.models.filter(model => model.agents?.length || model.mode === 'image_generation')
@@ -61,16 +65,21 @@ function preserveBindingProjection(previous: readonly ByokProvider[], next: read
     const target = out.find(provider => provider.id === prior.id);
     const bindingModels = prior.models.filter(model => model.pluginEngine || model.invalidPluginEngineModel);
     const models = target?.models ?? [];
+    const reported = next.find(provider => provider.id === prior.id);
+    let incompatible = incompatibleModels.get(prior.id);
     for (const model of bindingModels) {
       const current = models.find(m => m.id === model.id);
-      if (current) {
-        if (model.pluginEngine && (current.nativeApi === undefined || current.nativeApi === model.pluginEngine.wireProtocol)) {
-          current.pluginEngine = model.pluginEngine;
-        } else current.invalidPluginEngineModel = true;
-      } else {
-        const { newSessionDefault: _default, ...metadata } = model;
-        models.push({ ...metadata, agents: [], perAgent: {} });
+      const { pluginEngine, newSessionDefault: _default, ...metadata } = model;
+      const nativeApi = (current ?? reported?.models.find(m => m.id === model.id))?.nativeApi;
+      if (pluginEngine && nativeApi !== undefined && nativeApi !== pluginEngine.wireProtocol) {
+        if (!incompatible) incompatibleModels.set(prior.id, (incompatible = new Set()));
+        incompatible.add(model.id);
       }
+      const route = pluginEngine && !incompatible?.has(model.id)
+        ? { pluginEngine }
+        : { invalidPluginEngineModel: true as const };
+      if (current) Object.assign(current, route);
+      else models.push({ ...metadata, ...route, agents: [], perAgent: {} });
     }
     const projection = { ...(prior.pluginEngine ? { pluginEngine: prior.pluginEngine } : {}),
       ...(prior.invalidPluginEngine ? { invalidPluginEngine: prior.invalidPluginEngine } : {}), models };
@@ -96,6 +105,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
   let authoritativeDirectory = false;
   let lastResponseCatalog: ByokProvidersResponse | null = null;
   let retainedBindings: readonly ByokProvider[] = [];
+  const incompatibleModels = new Map<string, Set<string>>();
 
   function current(generation: number) {
     return generation === epoch && owner !== null;
@@ -208,13 +218,14 @@ export function createByokSync(deps: ByokSyncDependencies) {
       const accepted = parsed.value.schemaVersion === 3 && parsed.value.capabilities?.includes(BYOK_PLUGIN_ENGINES_CAPABILITY) === true;
       authoritativeDirectory = accepted;
       if (accepted) {
+        incompatibleModels.clear();
         liveDirectory = true;
         retainedBindings = parsed.value.providers.filter(provider => provider.pluginEngine || provider.invalidPluginEngine);
       }
       lastResponseCatalog = parsed.value;
       const nextCatalog = accepted ? parsed.value : {
         ...parsed.value,
-        providers: preserveBindingProjection(retainedBindings, parsed.value.providers),
+        providers: preserveBindingProjection(retainedBindings, parsed.value.providers, incompatibleModels),
       };
       const retained = nextCatalog.providers.flatMap((provider) => {
         const existing = connections.find(
@@ -289,6 +300,7 @@ export function createByokSync(deps: ByokSyncDependencies) {
       liveDirectory = false;
       authoritativeDirectory = false;
       retainedBindings = [];
+      incompatibleModels.clear();
       lastResponseCatalog = null;
       if (next) {
         const cached = deps.cache?.load(next);

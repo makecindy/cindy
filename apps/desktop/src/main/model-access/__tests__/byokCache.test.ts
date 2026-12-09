@@ -128,21 +128,32 @@ describe('encrypted BYOK snapshot contract', () => {
     expect(onDirectoryAccepted).toHaveBeenCalledOnce();
   });
 
-  it('retains the provider binding across key rotation but suspends a model with a different native API until confirmation', async () => {
+  it('keeps an incompatible plugin route paused across old replicas until a confirmed directory arrives', async () => {
     const binding = { market: 'organization', pluginId: 'c' + 'a'.repeat(24), ghostId: 'droid', name: 'Droid' };
     const route = { wireProtocol: 'anthropic-messages' };
-    const model = { ...provider.models[0], nativeApi: 'anthropic-messages' };
+    const model = { ...provider.models[0]!, nativeApi: 'anthropic-messages' };
+    const sibling = { ...model, id: 'byok/a/sibling' };
+    const other = { ...provider, id: 'byok-b', models: [model] };
+    const first = { ...provider, pluginEngine: binding, models: [model, sibling].map(entry => ({ ...entry, pluginEngine: route })) };
     const confirmed = { ...directory, schemaVersion: 3, capabilities: ['byok_plugin_engines'],
-      providers: [{ ...provider, pluginEngine: binding, models: [{ ...model, pluginEngine: route }] }] };
-    const rotated = { ...credentials, credentials: [{ ...credentials.credentials[0], connectionRevision: 2 }] };
-    const legacy = (revision: string, nativeApi: string) => ({ ...directory, schemaVersion: 3, revision,
-      providers: [{ ...provider, connectionRevision: 2, models: [{ ...model, nativeApi }] }] });
+      providers: [first, { ...other, pluginEngine: binding, models: [{ ...model, pluginEngine: route }] }] };
+    const secondCredential = { ...credentials.credentials[0]!, providerId: other.id };
+    const initialKeys = { ...credentials, credentials: [...credentials.credentials, secondCredential] };
+    const rotated = { ...credentials, credentials: [{ ...credentials.credentials[0], connectionRevision: 2 }, secondCredential] };
+    const legacy = (revision: string, models: (typeof model | Omit<typeof model, 'nativeApi'>)[]) =>
+      ({ ...directory, schemaVersion: 3, revision, providers: [{ ...provider, connectionRevision: 2, models }, other] });
+    const { nativeApi: _omitted, ...unknownApi } = model;
     const replace = vi.fn();
-    const fetch = vi.fn().mockResolvedValueOnce(confirmed).mockResolvedValueOnce(credentials)
-      .mockResolvedValueOnce(legacy('2', 'anthropic-messages')).mockResolvedValueOnce(rotated)
-      .mockResolvedValueOnce(legacy('3', 'openai-completions')).mockResolvedValueOnce(rotated)
-      .mockResolvedValueOnce({ ...confirmed, revision: '4', providers: [{ ...confirmed.providers[0], connectionRevision: 2 }] })
-      .mockResolvedValueOnce(rotated)
+    const fetch = vi.fn().mockResolvedValueOnce(confirmed).mockResolvedValueOnce(initialKeys)
+      .mockResolvedValueOnce(legacy('2', [model, sibling])).mockResolvedValueOnce(rotated)
+      .mockResolvedValueOnce(legacy('3', [{ ...model, nativeApi: 'openai-completions' }, sibling])).mockResolvedValueOnce(rotated)
+      .mockResolvedValueOnce(legacy('4', [model, sibling])).mockResolvedValueOnce(rotated)
+      .mockResolvedValueOnce(legacy('5', [unknownApi, sibling])).mockResolvedValueOnce(rotated)
+      .mockResolvedValueOnce(legacy('6', [sibling])).mockResolvedValueOnce(rotated)
+      .mockResolvedValueOnce({ ...confirmed, revision: '7', providers: [
+        { ...first, connectionRevision: 2 }, confirmed.providers[1],
+      ] }).mockResolvedValueOnce(rotated)
+      .mockResolvedValueOnce(legacy('8', [model, sibling])).mockResolvedValueOnce(rotated)
       .mockRejectedValueOnce(new Error('offline'));
     const runtime = createByokSync({ fetch, replace });
     runtime.setOwner(owner);
@@ -150,14 +161,26 @@ describe('encrypted BYOK snapshot contract', () => {
     await expect(runtime.sync()).resolves.toBe(false);
     expect(replace.mock.lastCall?.[1][0]).toMatchObject({
       credential: { connectionRevision: 2 },
-      provider: { id: provider.id, pluginEngine: binding, models: [{ pluginEngine: route }] },
+      provider: { id: provider.id, pluginEngine: binding, models: [{ pluginEngine: route }, { pluginEngine: route }] },
     });
-    await expect(runtime.sync()).resolves.toBe(false);
-    expect(replace.mock.lastCall?.[2][0]).toMatchObject({
-      pluginEngine: binding, models: [{ nativeApi: 'openai-completions', invalidPluginEngineModel: true }],
-    });
-    expect(replace.mock.lastCall?.[2][0].models[0]).not.toHaveProperty('pluginEngine');
+    for (const ordinaryModel of [
+      { nativeApi: 'openai-completions', agents: ['pi'] },
+      { nativeApi: 'anthropic-messages', agents: ['pi'] },
+      { agents: ['pi'] },
+      { agents: [], perAgent: {} },
+    ]) {
+      await expect(runtime.sync()).resolves.toBe(false);
+      const [projected, otherProvider] = replace.mock.lastCall?.[2] ?? [];
+      const paused = projected.models.find((entry: { id: string }) => entry.id === model.id);
+      expect(paused).toMatchObject({ ...ordinaryModel, invalidPluginEngineModel: true });
+      expect(paused).not.toHaveProperty('pluginEngine');
+      expect(projected.models.find((entry: { id: string }) => entry.id === sibling.id)).toMatchObject({ pluginEngine: route });
+      expect(otherProvider.models[0]).toMatchObject({ id: model.id, pluginEngine: route });
+      expect(replace.mock.lastCall?.[1][0].credential).toMatchObject({ connectionRevision: 2 });
+    }
     await expect(runtime.sync()).resolves.toBe(true);
+    expect(replace.mock.lastCall?.[2][0].models[0]).toMatchObject({ pluginEngine: route });
+    await expect(runtime.sync()).resolves.toBe(false);
     expect(replace.mock.lastCall?.[2][0].models[0]).toMatchObject({ pluginEngine: route });
     await expect(runtime.sync()).resolves.toBe(false);
     expect(replace.mock.lastCall?.[2][0].models[0]).toMatchObject({ pluginEngine: route });
