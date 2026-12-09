@@ -58,7 +58,6 @@ function skipJsxOpeningTag(source, start, ranges) {
   while (cursor < source.length) {
     const ch = source[cursor];
     if (quote) {
-      if (ch === '\\') { cursor += 2; continue; }
       if (ch === quote) {
         if (!isStylesheetText(source.slice(quoteStart + 1, cursor))) {
           appendRanges(ranges, markdownLinksInText(source, quoteStart + 1, cursor));
@@ -128,6 +127,22 @@ function markdownLinksInText(source, start, end, { jsxExpressions = false } = {}
   let cursor = start;
   while (cursor < end) {
     const ch = source[cursor];
+    if (ch === '<') {
+      const closingTagEnd = skipJsxClosingTag(source, cursor);
+      if (closingTagEnd >= 0) {
+        opens.length = 0;
+        cursor = closingTagEnd;
+        continue;
+      }
+      const openingTagEnd = skipJsxOpeningTag(source, cursor, ranges);
+      if (openingTagEnd >= 0) {
+        // Each HTML attribute is its own text region; never pair a label across
+        // attributes or through executable/style text between them.
+        opens.length = 0;
+        cursor = openingTagEnd;
+        continue;
+      }
+    }
     if (ch === '\\') {
       cursor += 2;
       continue;
@@ -159,6 +174,7 @@ function markdownLinksInText(source, start, end, { jsxExpressions = false } = {}
 
     let depth = 1;
     let titleQuote = null;
+    let angleDestination = false;
     let destinationEnd = cursor + 2;
     while (destinationEnd < end && depth > 0) {
       const targetChar = source[destinationEnd];
@@ -168,6 +184,16 @@ function markdownLinksInText(source, start, end, { jsxExpressions = false } = {}
       }
       if (titleQuote) {
         if (targetChar === titleQuote) titleQuote = null;
+        destinationEnd++;
+        continue;
+      }
+      if (angleDestination) {
+        if (targetChar === '>') angleDestination = false;
+        destinationEnd++;
+        continue;
+      }
+      if (targetChar === '<' && destinationEnd === cursor + 2) {
+        angleDestination = true;
         destinationEnd++;
         continue;
       }
@@ -273,6 +299,12 @@ function markdownLinkLabels(source) {
         if (jsxDepth > 0) jsxDepth--;
         i = tagEnd;
         setToken('value');
+        if (jsxDepth > 0) {
+          let textEnd = source.indexOf('<', i);
+          if (textEnd < 0) textEnd = source.length;
+          appendRanges(ranges, markdownLinksInText(source, i, textEnd, { jsxExpressions: true }));
+          i = textEnd;
+        }
         continue;
       }
       const openingTagEnd = skipJsxOpeningTag(source, i, ranges);
@@ -290,8 +322,8 @@ function markdownLinkLabels(source) {
         }
         const selfClosing = source[openingTagEnd - 2] === '/';
         i = openingTagEnd;
-        if (!selfClosing) {
-          jsxDepth++;
+        if (!selfClosing) jsxDepth++;
+        if (jsxDepth > 0) {
           let textEnd = source.indexOf('<', i);
           if (textEnd < 0) textEnd = source.length;
           appendRanges(ranges, markdownLinksInText(source, i, textEnd, { jsxExpressions: true }));
@@ -522,3 +554,4 @@ export function findBareColors(text) {
 export function matchBareColors(text) {
   return findBareColors(text).map((hit) => hit.value);
 }
+
