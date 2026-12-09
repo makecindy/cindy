@@ -166,6 +166,22 @@ describe('model groups store', () => {
     expect(JSON.stringify(JSON.parse(fs.readFileSync(paths.file, 'utf8')))).not.toContain('autoSwitch');
   });
 
+  it('applies explicit settings member edits, creates and removals by id while keeping unedited routes', () => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const route = { id: 'edit', name: 'Pool', strategy: 'order' as const, sources: [{ providerId: 'fixture' }] };
+    const pinned = { ...route, sources: [{ providerId: 'fixture', accountId: 'slot-a' }] };
+    const removed = { ...route, id: 'remove' };
+    const added = { ...pinned, id: 'new' };
+    const elsewhere = { ...route, id: 'added-in-another-window' };
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [route, removed, elsewhere] });
+    const saved = writeModelGroupsConfig({ routes: [], sourceRoutes: [added, pinned] }, [], [
+      { id: removed.id, change: 'remove' },
+      { id: pinned.id, change: 'members' },
+      { id: added.id, change: 'members' },
+    ]);
+    expect(saved.sourceRoutes).toEqual([pinned, elsewhere, added]);
+  });
+
   it('keeps the exceptions of an automatic provider route on disk', () => {
     paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
     const vision = { when: { type: 'image' as const }, use: 'vision' as const };

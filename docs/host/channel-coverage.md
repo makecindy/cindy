@@ -23,7 +23,7 @@
 | 　S·本地 | 同步·本地（窗口读 profile：界面设置与首帧提示） |
 | 　S·镜像 | 同步·数据归 Host（需窗口缓存镜像） |
 | **R** | 回执通道：主进程向界面要数据，界面回执；先不排期 |
-| **C** | 跨两边。已接通的两段式和设备互联入口不计入 Host 待办 |
+| **C** | 跨两边。两段式按接通状态区分；已接通的两段式和设备互联入口不计入 Host 待办 |
 | 　C-后台 | |
 | 　C-两段式（窗口做界面动作，数据调 Host） | |
 | 　C-两段式（两半已接通） | |
@@ -56,7 +56,7 @@
 | legacy | 界面选择目录后调用 libraryRelocate。libraryBind 是独立旧桥；保留底层目录绑定与数据迁移。 见 apps/desktop/src/renderer/features/plugin/GhostLibrarySection.tsx:76。 | `invoke:^ghosts:library-bind$` | — |
 | legacy | GhostPluginPage 放弃预览用 discard，撤审另有 cancel-review。MCP 的 cancel 直接调 community.cancelContribution，不经过这个桌面 IPC。保留该服务。 见 apps/desktop/src/main/mcp-integrations/ghost.ts:2124、apps/desktop/src/renderer/features/plugin/GhostPluginPage.tsx:2005。 | `invoke:^plugin-contributions:cancel$` | — |
 | legacy | 预载公开 transferId 取消；窗口有发布、状态及确认流程。未见调用该取消桥；保留取消执行者。 见 apps/desktop/src/main/plugin-publisher/registerIpc.ts:62。 | `invoke:^plugin-publisher:cancel$` | — |
-| legacy | 旧来宾任务已退役；处理器固定返回 UNSUPPORTED_CAPABILITY。白名单仍含通道，仅保留协议兼容。 见 apps/desktop/src/main/maker-ipc/register.ts:16439。 | `invoke:^maker:bot-delegation:cancel$` | — |
+| legacy | 旧来宾任务已退役；处理器固定返回 UNSUPPORTED_CAPABILITY。白名单仍含通道，仅保留协议兼容。 见 apps/desktop/src/main/maker-ipc/retiredBotDelegationIpc.ts:7。 | `invoke:^maker:bot-delegation:cancel$` | — |
 | legacy | chatServer.refreshProfile 的预载存在；生产群界面调 thread、reply 等方法。刷新处理函数调用 chat.refreshProfile，未找到外部 IPC 发起点。 见 apps/desktop/src/main/maker-ipc/chatServer.ts:3007。 | `invoke:^maker:chat-server:refreshProfile$` | — |
 | legacy | 云设置同名方法发送 set-enabled。管理服务撤销时直接调用 manager.bindRevoke，二者都不使用此 IPC。保留底层撤销。 见 apps/desktop/src/renderer/features/cloud-settings/cloudImTarget.ts:141、apps/desktop/src/main/host-settings/managementBots.ts:159。 | `invoke:^maker:hook-control:bind-revoke$` | — |
 | legacy | 预载的布尔查询无消费者。读取目录的 list 有真实设置页调用，不能把整个 SSH 家族一起改归属。 见 apps/desktop/src/main/remote-ssh/ssh-host-prefs-store.ts:77、apps/desktop/src/renderer/components/new-chat/AddRemoteProjectDialog.tsx:162。 | `invoke:^maker:remote-ssh:has-any-auto-connect-host$` | — |
@@ -70,6 +70,11 @@
 | C-设备互联（两半已接通） | 设备能力探测由目标设备处理，正式 Host 提供 receiver.caps。 见 apps/host/src/device-link.ts:1141、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。 | `invoke:^maker:orca:remote-worker:caps$` | — |
 | C-设备互联（两半已接通） | 结束运行时向成员设备释放；Host receiver 处理 release。 见 apps/host/src/device-link.ts:1145、apps/host/src/device-link.ts:1148、apps/host/src/main.ts:5262。 | `invoke:^maker:orca:remote-worker:release$` | — |
 | C-设备互联（两半已接通） | Desktop 唯一的 idleWorker 动作传 done，实际发 acknowledge-done。手机不传 done，实际发 idle。Host 装配共享控制处理器；main 与 MCP 还直接使用 idleWorker 服务。 见 apps/desktop/src/renderer/features/cc-agent/hooks/useOrcaWorkerSelection.ts:271、apps/host/src/agent/orca.ts:892、apps/desktop/src/main/maker-ipc/orcaWorkerControlHandlers.ts:45、apps/host/src/device-link.ts:1065、apps/host/src/main.ts:5261。 | `invoke:^maker:worker:idle$` | — |
+| C-设备互联（两半已接通） | 设备协商交接版本与本机接收能力（apps/host/src/device-link.ts:447） | `invoke:^maker:companion-cloud:caps$` | — |
+| C-设备互联（两半已接通） | 当前主力按可选 botId 列出实际可接收的目标（apps/host/src/agent/companion-runtime.ts:932） | `invoke:^maker:companion-cloud:targets$` | — |
+| C-设备互联（两半已接通） | 当前主力按伙伴、目标及忙时策略执行交接（apps/host/src/agent/companion-runtime.ts:933） | `invoke:^maker:companion-cloud:hand-over$` | — |
+| C-设备互联（两半已接通） | 当前主力按 botId 刷写源伙伴副本（apps/host/src/agent/companion-runtime.ts:937） | `invoke:^maker:companion-cloud:flush$` | — |
+| C-设备互联（两半已接通） | 设备端按 sessionKey 读取当前账号的草稿和修订（apps/host/src/device-link.ts:727） | `invoke:^maker:composer-draft:get$` | — |
 | W | 窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新 | `^maker:sync-new-maker-draft$` | — |
 | W | 可信窗口按账号和端点读写对话展示缓存 | `^maker:chat:display-cache$` | — |
 | C-两段式（窗口半段） | 窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道 | `^ghosts:take-pending-install$` | — |
@@ -826,7 +831,7 @@
 | `maker:auxiliary-model-settings:set` | invoke | contract | — | 0 | `maker-ipc/auxiliary-model-settings.ts` 等 2 个文件 |
 | `maker:auxiliary-model-settings:test` | invoke | contract | — | 0 | `maker-ipc/auxiliary-model-settings.ts` 等 2 个文件 |
 | `maker:background-task:output-tail` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
-| `maker:bot-delegation:cancel` | invoke | legacy（旧来宾任务已退役；处理器固定返回 UNSUPPORTED_CAPABILITY。白名单仍含通道，仅保留协议兼容。 见 apps/desktop/src/main/maker-ipc/register.ts:16439。） | — | 0 | `maker-ipc/register.ts` |
+| `maker:bot-delegation:cancel` | invoke | legacy（旧来宾任务已退役；处理器固定返回 UNSUPPORTED_CAPABILITY。白名单仍含通道，仅保留协议兼容。 见 apps/desktop/src/main/maker-ipc/retiredBotDelegationIpc.ts:7。） | — | 0 | `maker-ipc/retiredBotDelegationIpc.ts` |
 | `maker:bot-delegations:list` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-direct-message-thread:get` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:bot-group:continue` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
@@ -897,11 +902,11 @@
 | `maker:compaction:set-pct` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:companion-avatar:resolve` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:attachment` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
-| `maker:companion-cloud:caps` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
+| `maker:companion-cloud:caps` | invoke | C-设备互联（两半已接通）（设备协商交接版本与本机接收能力（apps/host/src/device-link.ts:447）） | — | 0 | `companion-cloud/control.ts` |
 | `maker:companion-cloud:cindy-copies` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:companion-cloud:dismiss-notices` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
-| `maker:companion-cloud:flush` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
-| `maker:companion-cloud:hand-over` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
+| `maker:companion-cloud:flush` | invoke | C-设备互联（两半已接通）（当前主力按 botId 刷写源伙伴副本（apps/host/src/agent/companion-runtime.ts:937）） | — | 0 | `companion-cloud/control.ts` |
+| `maker:companion-cloud:hand-over` | invoke | C-设备互联（两半已接通）（当前主力按伙伴、目标及忙时策略执行交接（apps/host/src/agent/companion-runtime.ts:933）） | — | 0 | `companion-cloud/control.ts` |
 | `maker:companion-cloud:home-choices` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:companion-cloud:merge` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
 | `maker:companion-cloud:merge-cindy` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
@@ -910,11 +915,11 @@
 | `maker:companion-cloud:state` | invoke | contract | — | 1 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:companion-cloud:switch-home` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:companion-cloud:take-over` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
-| `maker:companion-cloud:targets` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
+| `maker:companion-cloud:targets` | invoke | C-设备互联（两半已接通）（当前主力按可选 botId 列出实际可接收的目标（apps/host/src/agent/companion-runtime.ts:932）） | — | 0 | `companion-cloud/control.ts` |
 | `maker:companion-cloud:transcript` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:companion-live:read` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-payload-plugins` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:composer-draft:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
+| `maker:composer-draft:get` | invoke | C-设备互联（两半已接通）（设备端按 sessionKey 读取当前账号的草稿和修订（apps/host/src/device-link.ts:727）） | — | 0 | `maker-ipc/composerDraftSync.ts` |
 | `maker:composer-draft:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
 | `maker:composer-draft:mutate` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
 | `maker:computer:cancel-permission-grant` | invoke | B（图形能力，由窗口替 Agent 执行（平台 RPC）） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `maker-ipc/register.ts` |

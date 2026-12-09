@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
@@ -10,15 +10,20 @@ import type { ComposerSuggestionEntry } from '@/lib/composerSuggestion';
 import type { UnifiedCommand } from '@/lib/slashCommands';
 import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { getProviderModelThinking, setProviderModelThinking } from '@/state/providerModelMemory';
-import { sharedTaskHostPeer } from '@cindy/device-link';
+import { COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_NEW_SESSION_KEY, sharedTaskHostPeer } from '@cindy/device-link';
 import { sshNativeCodexProvider, sshModel } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import { useSshCodexDraftSelection } from '@/features/cc-agent/useSshCodexDraftSelection';
+import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { ChatInput } from '../ChatInput';
 import { SessionSubscriptionAccountProvider } from '../SessionSubscriptionAccount';
 import * as providerMemory from '@/state/providerModelMemory';
 import * as draftMemory from '@/state/newMakerDraft';
 import { getEffortChangeCoordinator } from '../effortChangeQueue';
-import { clearDraft, getDraft as getComposerDraft, saveDraft as saveComposerDraft } from '@/lib/composerDraftStore';
+import {
+  clearDraft, getDraft as getComposerDraft, plainTextToTiptapDoc, resetComposerDraftSyncForTest,
+  saveDraft as saveComposerDraft, setComposerDraftOwner,
+} from '@/lib/composerDraftStore';
+import { remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectMentions';
 import { peekComposerSubmitRequest, requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
 import { buildCreateOptsForCurrentSession, makerChatStore } from '@/lib/makerChatStore';
@@ -47,6 +52,8 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: { shortcut?: string })
   setThinkingEnabled: vi.fn(), selectThinking: undefined as undefined | ((enabled: boolean) => void | boolean | Promise<void | boolean>), thinkingValue: undefined as boolean | undefined,
   switchSessionAgent: vi.fn(),
   localProviders: [] as ProviderView[],
+  deviceProviders: [] as ProviderView[],
+  deviceCapabilities: null as AgentCapabilities | null,
   renderRealModelSelector: false,
   remoteStatus: 'ready' as 'ready' | 'loading' | 'error',
   sshCatalogHosts: [] as (string | null)[],
@@ -72,7 +79,10 @@ vi.mock('@/lib/slashCommands', async (original) => {
 });
 vi.mock('react-i18next', async (original) => ({ ...await original<typeof import('react-i18next')>(), useTranslation: () => ({ t: h.t, i18n: { language: 'en', resolvedLanguage: 'en' } }) }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
-vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: h.confirm }) }));
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useConfirmDialog: () => ({ confirm: h.confirm }),
+  useOptionalConfirmDialog: () => ({ confirm: h.confirm }),
+}));
 vi.mock('@/components/sidebar/SortableList', () => ({
   SortableList: ({
     items,
@@ -141,11 +151,18 @@ vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor |
   return { state: h.processing ?? (h.listening ? 'listening' : 'idle'), isListening: h.listening, isBusy: h.listening || h.processing !== null, draftText: h.voiceDraftText, start: vi.fn(), stop: h.stop, cancel: h.cancel };
 } }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, loading: false }) }));
-vi.mock('@/hooks/useDeviceProviders', () => ({ useDeviceProviders: () => ({ providers: [], loading: false, unsupported: false }) }));
+vi.mock('@/hooks/useDeviceProviders', () => ({
+  useDeviceProviders: () => ({ providers: h.deviceProviders, loading: false, unsupported: false }),
+  prefetchDeviceProviders: vi.fn(),
+}));
 vi.mock('@/hooks/useModelAccessStatus', () => ({ useModelAccessStatus: () => ({ accountTier: null }) }));
 vi.mock('@/hooks/useConnectedSource', () => ({ useConnectedSource: () => ({ hasConnectedSource: true, loading: false }) }));
 vi.mock('@/hooks/useAvailableAgents', () => ({ useAvailableAgents: () => ({ agents: [], loading: false }) }));
-vi.mock('@/hooks/useAgentCapabilities', async (original) => ({ ...await original<typeof import('@/hooks/useAgentCapabilities')>(), useAgentCapabilities: () => ({ capabilities: null, loading: false }) }));
+vi.mock('@/hooks/useAgentCapabilities', async (original) => ({
+  ...await original<typeof import('@/hooks/useAgentCapabilities')>(),
+  useAgentCapabilities: () => ({ capabilities: h.deviceCapabilities, loading: false }),
+  prefetchDeviceCapabilities: vi.fn(),
+}));
 
 vi.mock('@/state/newMakerDraft', async (original) => {
   const actual = await original<typeof import('@/state/newMakerDraft')>();
@@ -185,6 +202,115 @@ const props = {
   vendorKey: 'codex' as const, deviceLinkDeviceId: 'test-host', attachmentState: attachments,
   hideRuntimeControls: true, showFolderPicker: false, disableAutofocus: true,
 };
+
+it.each(['new', 'existing'] as const)('keeps the model picker open when the %s remote draft syncs', task => {
+  const deviceId = 'draft-focus-mac';
+  const sessionId = task === 'existing' ? 'draft-focus-session' : undefined;
+  const sessionKey = sessionId ?? COMPOSER_DRAFT_NEW_SESSION_KEY;
+  const draftKey = sessionId ?? remoteNewMakerDraftKey(deviceId);
+  const originalOwner = getDataOwnerGeneration();
+  type RemoteListener = Parameters<typeof api.deviceLink.onRemotePush>[0];
+  const listeners = new Set<RemoteListener>();
+  const testLink = new Proxy(api.deviceLink, {
+    get: (link, name) => name === 'onRemotePush'
+      ? (callback: RemoteListener) => {
+        listeners.add(callback);
+        return () => { listeners.delete(callback); };
+      }
+      : Reflect.get(link, name),
+  });
+  const composerDraft = {
+    list: async () => ({ drafts: [], revision: 0, clearedBySessionKey: {} }),
+    onChanged: () => noOp,
+  };
+  window.electronAPI = new Proxy(api, {
+    get: (target, name) => name === 'deviceLink' ? testLink
+      : name === 'composerDraft' ? composerDraft : Reflect.get(target, name),
+  });
+  const pushDraft = (text: string, revision: number) => {
+    const record = { sessionKey, text, attachments: [], revision, updatedAt: revision };
+    act(() => {
+      for (const listener of listeners) {
+        listener({
+          deviceId, channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+          payload: { ...record, op: 'setText', draft: record },
+        });
+      }
+    });
+  };
+  const advanceFocusFrame = () => act(() => vi.advanceTimersToNextFrame());
+  vi.useFakeTimers();
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1000);
+  h.renderRealModelSelector = true;
+  const model = sshModel('gpt-6-astra');
+  h.deviceProviders = [sshNativeCodexProvider([model])];
+  h.deviceCapabilities = {
+    availableModels: [{ id: model.id, displayName: model.name, contextWindow: model.contextWindow,
+      efforts: ['low', 'high'], defaultEffort: 'high' }],
+    hasFastMode: false, effortLevels: [], permissionModes: [],
+  };
+  setDataOwnerGeneration('draft-focus-owner');
+  setComposerDraftOwner('draft-focus-owner');
+  try {
+    const view = render(<ChatInput {...props} sessionId={sessionId} draftKey={draftKey}
+      deviceLinkDeviceId={deviceId} initialModel="gpt-6-astra" initialProviderId="openai"
+      initialEffort="high" hideRuntimeControls={false} onSend={vi.fn()} />);
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    pushDraft('Unsent text', 1);
+    advanceFocusFrame();
+    expect(h.editor?.getText()).toBe('Unsent text');
+
+    const trigger = view.container.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!;
+    expect(trigger).not.toBeNull();
+    fireEvent.click(trigger);
+    advanceFocusFrame();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const menuFocus = document.querySelector<HTMLInputElement>('[data-morph-side] input')!;
+    expect(menuFocus).not.toBeNull();
+    act(() => menuFocus.focus());
+    expect(document.activeElement).toBe(menuFocus);
+
+    pushDraft('Unsent text', 2);
+    advanceFocusFrame();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(menuFocus);
+
+    pushDraft('Updated on Mac', 3);
+    advanceFocusFrame();
+    expect(h.editor?.getText()).toBe('Updated on Mac');
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(menuFocus);
+
+    fireEvent.keyDown(menuFocus, { key: 'Escape' });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    const effortTrigger = view.container.querySelector<HTMLButtonElement>('[data-composer-effort-trigger]')!;
+    expect(effortTrigger, trigger.textContent ?? '').not.toBeNull();
+    fireEvent.click(effortTrigger);
+    const effortMenu = screen.getByRole('dialog', { name: 'newChat.modelSelector.effortLabel' });
+    const effortFocus = within(effortMenu).getByRole('slider');
+    act(() => effortFocus.focus());
+    expect(document.activeElement).toBe(effortFocus);
+    pushDraft('Updated on Mac', 4);
+    advanceFocusFrame();
+    expect(effortTrigger.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(effortFocus);
+    fireEvent.click(effortTrigger);
+    expect(effortTrigger.getAttribute('aria-expanded')).toBe('false');
+
+    act(() => saveComposerDraft(draftKey, { text: plainTextToTiptapDoc('Explicit replacement'), attachments: [] }));
+    advanceFocusFrame();
+    expect(h.editor?.getText()).toBe('Explicit replacement');
+    expect(document.activeElement).toBe(h.editor!.view.dom);
+  } finally {
+    cleanup();
+    resetComposerDraftSyncForTest();
+    setComposerDraftOwner(originalOwner.dataOwnerId);
+    setDataOwnerGeneration(originalOwner.dataOwnerId, originalOwner.generation);
+    h.renderRealModelSelector = false;
+    h.deviceProviders = [];
+    h.deviceCapabilities = null;
+  }
+});
 
 afterEach(() => {
   h.setThinkingEnabled.mockReset();

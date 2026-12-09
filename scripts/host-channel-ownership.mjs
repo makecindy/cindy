@@ -32,7 +32,7 @@ const legacyInvokes = [
     'apps/desktop/src/main/plugin-publisher/registerIpc.ts:62'],
   ['maker:bot-delegation:cancel',
     '旧来宾任务已退役；处理器固定返回 UNSUPPORTED_CAPABILITY。白名单仍含通道，仅保留协议兼容。',
-    'apps/desktop/src/main/maker-ipc/register.ts:16439'],
+    'apps/desktop/src/main/maker-ipc/retiredBotDelegationIpc.ts:7'],
   ['maker:chat-server:refreshProfile',
     'chatServer.refreshProfile 的预载存在；生产群界面调 thread、reply 等方法。刷新处理函数调用 chat.refreshProfile，未找到外部 IPC 发起点。',
     'apps/desktop/src/main/maker-ipc/chatServer.ts:3007'],
