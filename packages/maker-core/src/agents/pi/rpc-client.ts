@@ -44,7 +44,6 @@ export interface PiRpcSpawnOptions {
   onExit: (info: { code: number | null; signal: NodeJS.Signals | null; turnDiagnostic?: string }) => void;
   onDisconnect?: (reason: PiDisconnectReason) => void;
   onStderrLine?: (line: string) => void;
-  /** Local filesystem diagnostics are only valid when Pi runs on this machine. */
   localExtensionDiagnostics?: boolean;
 }
 
@@ -168,7 +167,6 @@ export class PiRpcProcess {
       return conflict?.[1] === 'cindy-bridge.ts' || conflict?.[2] === 'cindy-bridge.ts';
     });
     const hint = hasBridgeToolConflict ? `\n${CINDY_TOOL_CONFLICT_HINT}` : '';
-    // 仅为本机执行器附加本机临时卷信息；错误本身不证明失败发生在该卷。
     const diagnostics = this.opts.localExtensionDiagnostics
       ? describeExtensionLoadFailure(this.startupStderr)
       : null;
