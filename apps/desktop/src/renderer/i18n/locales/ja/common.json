@@ -6371,6 +6371,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "このモードではチャットのセマンティックインデックスを作成できません。設定は保持されます。",
         "label": "チャット履歴の意味索引を有効化",
         "description": "新しいメッセージと意味検索のクエリは、ベクトル生成のためにベクトルモデル（voyage-4）へ送信されます。メッセージのベクトルはローカル索引に保存されます。有効化後のメッセージのみが索引化され、既存のチャット履歴は遡って索引化されません。"
       },
@@ -20446,15 +20447,15 @@
         "removedArchived": "{{count}} 件のタスクをアーカイブに移動します。",
         "removeAndArchive": "プロジェクトを削除してタスクをアーカイブ",
         "removeKeepFiles": "プロジェクトのピン留め、カスタム名、アイコンは解除されます。ファイルとフォルダーは保持されます。",
-        "showFiles": "サイドバーでタスクのファイルを表示",
+        "showFiles": "タスクのファイルを表示",
         "archivedAll": "すべてのタスクをアーカイブ",
         "unarchiveAll": "すべてのタスクのアーカイブを解除",
-        "openInFinder": "Finder でプロジェクトフォルダを開く",
-        "openInExplorer": "エクスプローラーでプロジェクトフォルダーを開く",
-        "openInFileManager": "ファイルマネージャーでプロジェクトフォルダーを開く",
+        "openInFinder": "Finder で開く",
+        "openInExplorer": "エクスプローラーで開く",
+        "openInFileManager": "ファイルマネージャーで開く",
         "newInDirectory": "このディレクトリで新規セッション",
         "copyDeepLink": "プロジェクトリンクをコピー",
-        "search": "このプロジェクト内のセッションを検索"
+        "search": "セッションを検索"
       },
       "deepLink": {
         "copied": "リンクをコピーしました",

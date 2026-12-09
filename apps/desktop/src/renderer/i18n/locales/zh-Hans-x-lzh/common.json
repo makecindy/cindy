@@ -6371,6 +6371,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "此模式不可建对话语义索引，开关之设仍存。",
         "label": "启言谈录语义索引",
         "description": "新讯与语义搜索之查询，将传予向量模型（voyage-4）以生向量；讯之向量存于此机索引中。唯索引启用后之讯，不为既有言谈录补建索引。"
       },
@@ -20446,15 +20447,15 @@
         "removedArchived": "差事 {{count}} 将入归档。",
         "removeAndArchive": "移案并归档差事",
         "removeKeepFiles": "案之置顶、别名、图记皆除。机中卷册与卷夹俱留。",
-        "showFiles": "于侧栏览差事之卷",
+        "showFiles": "览差事之卷",
         "archivedAll": "尽归档诸差事",
         "unarchiveAll": "尽复诸差事",
-        "openInFinder": "于访达中启案之卷夹",
-        "openInExplorer": "于文件资源管理器中启案之卷夹",
-        "openInFileManager": "于卷管理器中启案之卷夹",
+        "openInFinder": "于访达中启之",
+        "openInExplorer": "于资源管理器中启之",
+        "openInFileManager": "于卷管理器中启之",
         "newInDirectory": "于此目录新开差事",
         "copyDeepLink": "录案之链接",
-        "search": "于案内寻差事"
+        "search": "寻差事"
       },
       "deepLink": {
         "copied": "链接已录",

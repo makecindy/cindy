@@ -6371,6 +6371,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "当前模式无法建立对话语义索引。你的开关设置会保留。",
         "label": "启用对话记录语义索引",
         "description": "新消息和语义搜索查询会发送给向量模型（voyage-4）生成向量；消息向量保存在本机索引中。仅索引启用后的消息，不会为既有对话记录补建索引。"
       },
@@ -20446,15 +20447,15 @@
         "removedArchived": "{{count}} 个任务将移入「已归档」。",
         "removeAndArchive": "移除项目并归档任务",
         "removeKeepFiles": "项目的置顶、自定义名称和图标会清除。电脑上的文件和文件夹会保留。",
-        "showFiles": "在侧边栏查看任务文件",
+        "showFiles": "查看任务文件",
         "archivedAll": "归档所有任务",
         "unarchiveAll": "恢复所有任务",
-        "openInFinder": "在访达中打开项目文件夹",
-        "openInExplorer": "在文件资源管理器中打开项目文件夹",
-        "openInFileManager": "在文件管理器中打开项目文件夹",
+        "openInFinder": "在访达中打开",
+        "openInExplorer": "在资源管理器中打开",
+        "openInFileManager": "在文件管理器中打开",
         "newInDirectory": "在此目录新建任务",
         "copyDeepLink": "复制项目链接",
-        "search": "在项目内搜索任务"
+        "search": "搜索任务"
       },
       "deepLink": {
         "copied": "链接已复制",

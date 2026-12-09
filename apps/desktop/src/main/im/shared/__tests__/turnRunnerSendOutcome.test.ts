@@ -31,6 +31,11 @@ import { createWechatTurnPermissionPolicy } from '../../wechat/permissionPolicy'
 import { withGuestMemoryConfirmation } from '../channelToolPolicy';
 import { forgetNotedChannelSessionsForTest, noteSessionStartAccountIndex } from '../channelSessionLanes';
 import { enqueueAskCardPatch } from '../askCardPatchQueue';
+import * as messages from '../../../localDb/ipc/messages';
+import { drainPersistQueue, recordStartupError } from '../../../messagePersistBroadcaster.desktop';
+import { readImRuntimePorts } from '../runtimePorts';
+import { createMessageHandler } from '../messageHandler';
+import type { ImSlashHandlers } from '../slashCommands';
 import { createSerializedConnectionLifecycle } from '../../connectionLifecycle';
 
 const mocks = vi.hoisted(() => ({
@@ -220,6 +225,7 @@ bindImRuntimeFixture({
   sessionControl: control,
   listProviders: mocks.listProviders,
   persistUserMessage,
+  recordStartupError,
   readGatewayKey: readXdGatewayApiKey,
   interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
   pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
@@ -650,6 +656,89 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
   afterEach(async () => {
     await runner?.disposeAllSessions();
     runner = null;
+  });
+
+  it('records one safe startup error for each failed Feishu topic mention and accepts the next send', async () => {
+    const createMessage = vi.spyOn(messages, 'createMessage').mockImplementation(async (sessionId, row) => ({
+      id: row.clientId, clientId: row.clientId, sessionId, role: row.role, content: row.content,
+      agentMeta: row.agentMeta ?? null, toolUseId: null, createdAt: new Date().toISOString(),
+    }));
+    const topic = 'g/oc_chat/omt_original';
+    const sessionId = 'feishu-session';
+    const failure = Object.assign(new Error('private provider detail /private/fixture'), { code: 'SESSION_CLOSING' });
+    const h = setupSession(async () => ({ accepted: true }));
+    const stream = { messageId: 'om_reply', append: vi.fn(), replace: vi.fn(), finalize: vi.fn(), close: vi.fn() };
+    mocks.feishuIm.startStreamingText.mockResolvedValue(stream);
+    const im = {
+      ...mocks.feishuIm,
+      onMessage: vi.fn((_handler: (event: IMMessageEvent) => void) => () => {}),
+    };
+    const adapter = { ...fakeAdapter, im: im as unknown as ChannelIM, prepareAgentTurnText: async () => null };
+    runner = createTurnRunner(adapter, fakeRepo, fakeCards);
+    const detach = createMessageHandler(adapter, {} as ImSlashHandlers, runner)(adapter.im);
+    const deliver = im.onMessage.mock.calls[0]![0];
+    const mention = (messageId: string) => deliver({ channelName: 'feishu', chatId: 'oc_chat',
+      senderId: topic, contextId: 'cli_bot', invoked: true, messageId, text: 'test question',
+      speaker: { id: 'ou_owner', name: '', isOwner: true }, attachments: [], unsupported: [] });
+    try {
+      mocks.persistUserMessage.mockResolvedValue({ clientId: 'user-row' });
+      mocks.readXdGatewayApiKey.mockReturnValue(null);
+      await mention('om_missing_auth');
+      mocks.readXdGatewayApiKey.mockReturnValue('xd-gateway-key');
+      for (const messageId of ['om_first', 'om_second']) {
+        h.send.mockRejectedValueOnce(failure);
+        await mention(messageId);
+      }
+      h.send.mockRejectedValueOnce(new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] private provider detail'));
+      await mention('om_quota');
+      await mention('om_success');
+      h.emit({ type: 'text', data: { text: 'normal answer', isFinal: true } });
+      h.emit({ type: 'done', data: {} });
+      await waitForAssertion(() => expect(stream.finalize).toHaveBeenCalledWith('normal answer'));
+      await drainPersistQueue();
+      expect(h.send).toHaveBeenCalledTimes(4);
+      expect(mocks.persistUserMessage.mock.calls.filter(([input]) => !input.existingClientId)).toHaveLength(5);
+      const notices = im.sendText.mock.calls.map(([lane, text]) => [lane, text]);
+      const expectedNotice = '❌ 启动 Agent 失败：SESSION_CLOSING';
+      const quotaNotice = '此任务使用的订阅账号用量已达上限。可等用量重置后重试，或选择其他模型来源。';
+      const authNotice = ui.agent.authMissing!({
+        agentKind: 'claude-code', model: 'claude-opus-4-7', providerId: 'xd', providerLabel: 'XD',
+        missing: 'gateway-key', attached: false,
+      });
+      expect(notices).toEqual([[topic, authNotice], [topic, expectedNotice], [topic, expectedNotice], [topic, quotaNotice]]);
+      expect(createMessage.mock.calls.map(([id, row]) => [id, row.role, row.content])).toEqual([
+        [sessionId, 'error', { message: authNotice }],
+        [sessionId, 'error', { message: expectedNotice }],
+        [sessionId, 'error', { message: expectedNotice }],
+        [sessionId, 'error', { message: quotaNotice }],
+      ]);
+      expect(createMessage.mock.calls.map(([, , options]) => options?.shouldBroadcast?.())).toEqual([true, true, true, true]);
+      expect(JSON.stringify(mocks.logger.error.mock.calls)).not.toContain('private provider detail');
+    } finally {
+      detach();
+      createMessage.mockRestore();
+    }
+  });
+
+  it('keeps private wiring diagnostics out of the Feishu topic opener and its error receipt', async () => {
+    const topic = 'g/oc_chat/omt_wire';
+    mocks.getMaker.mockReturnValue({
+      ...createMakerCreateSessionFailureHarness(new Error('private provider diagnostic')),
+      getSession: () => undefined,
+    });
+    const record = vi.spyOn(readImRuntimePorts(), 'recordStartupError').mockImplementation(() => {});
+    const opener = vi.fn(() => true);
+    try {
+      await getRunner().runAgentTurn({ botContextId: 'cli_bot', userId: topic, userMessageId: 'om_wire',
+        text: 'test question', attachments: [], onEarlyReject: opener });
+      const notice = ui.agent.sendInternalError('Error');
+      expect(opener.mock.calls).toEqual([['Error', notice]]);
+      expect(record.mock.calls).toEqual([['feishu-session', notice, expect.any(String)]]);
+      expect(mocks.feishuIm.sendText).not.toHaveBeenCalled();
+      expect(JSON.stringify(mocks.logger.error.mock.calls)).not.toContain('private provider diagnostic');
+    } finally {
+      record.mockRestore();
+    }
   });
 
   it('explains an iMessage image budget rejection, retains input and accepts the next small image', async () => {

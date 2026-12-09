@@ -6433,6 +6433,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "Die semantische Chat-Indizierung ist in diesem Modus nicht verfügbar. Deine Einstellung bleibt gespeichert.",
         "label": "Semantische Chat-Indexierung aktivieren",
         "description": "Neue Nachrichten und semantische Suchanfragen werden an das Vektormodell (voyage-4) gesendet, um Vektoren zu erstellen. Nachrichtenvektoren werden in einem lokalen Index gespeichert. Nur Nachrichten, die nach der Aktivierung dieser Einstellung erstellt wurden, werden indiziert. Vorhandener Chatverlauf wird nicht aufgefüllt."
       },
@@ -20557,15 +20558,15 @@
         "removedArchived": "Aufgaben, die ins Archiv verschoben werden: {{count}}.",
         "removeAndArchive": "Projekt entfernen und Aufgaben archivieren",
         "removeKeepFiles": "Anheftung, eigener Name und Symbol werden entfernt. Dateien und Ordner bleiben erhalten.",
-        "showFiles": "Aufgabendateien in der Seitenleiste anzeigen",
+        "showFiles": "Aufgabendateien anzeigen",
         "archivedAll": "Alle Aufgaben archivieren",
         "unarchiveAll": "Alle Aufgaben wiederherstellen",
-        "openInFinder": "Projektordner im Finder öffnen",
-        "openInExplorer": "Projektordner im Explorer öffnen",
-        "openInFileManager": "Projektordner im Dateimanager öffnen",
+        "openInFinder": "Im Finder öffnen",
+        "openInExplorer": "Im Datei-Explorer öffnen",
+        "openInFileManager": "Im Dateimanager öffnen",
         "newInDirectory": "Neue Sitzung in diesem Verzeichnis",
         "copyDeepLink": "Projektlink kopieren",
-        "search": "Sitzungen in diesem Projekt durchsuchen"
+        "search": "Sitzungen durchsuchen"
       },
       "deepLink": {
         "copied": "Link kopiert",

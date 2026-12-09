@@ -6371,6 +6371,7 @@
     },
     "chatEmbedding": {
       "cell": {
+        "runtimeUnavailable": "이 모드에서는 대화 의미 색인을 만들 수 없습니다. 설정은 유지됩니다.",
         "label": "채팅 기록 의미 색인 활성화",
         "description": "새 메시지와 의미 검색 쿼리는 벡터 생성을 위해 벡터 모델(voyage-4)로 전송됩니다. 메시지 벡터는 로컬 색인에 저장됩니다. 활성화 후 생성된 메시지만 색인되며 기존 채팅 기록은 소급하여 색인되지 않습니다."
       },
@@ -20446,15 +20447,15 @@
         "removedArchived": "작업 {{count}}개가 보관함으로 이동합니다.",
         "removeAndArchive": "프로젝트 제거 및 작업 보관",
         "removeKeepFiles": "프로젝트 고정, 사용자 지정 이름과 아이콘이 해제됩니다. 파일과 폴더는 유지됩니다.",
-        "showFiles": "사이드바에서 작업 파일 보기",
+        "showFiles": "작업 파일 보기",
         "archivedAll": "모든 작업 보관",
         "unarchiveAll": "모든 작업 보관 해제",
-        "openInFinder": "Finder에서 프로젝트 폴더 열기",
-        "openInExplorer": "파일 탐색기에서 프로젝트 폴더 열기",
-        "openInFileManager": "파일 관리자에서 프로젝트 폴더 열기",
+        "openInFinder": "Finder에서 열기",
+        "openInExplorer": "파일 탐색기에서 열기",
+        "openInFileManager": "파일 관리자에서 열기",
         "newInDirectory": "이 디렉터리에서 새 세션",
         "copyDeepLink": "프로젝트 링크 복사",
-        "search": "이 프로젝트에서 세션 검색"
+        "search": "세션 검색"
       },
       "deepLink": {
         "copied": "링크를 복사했습니다",
