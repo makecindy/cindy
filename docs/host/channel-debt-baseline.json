@@ -331,7 +331,6 @@
     "invoke:maker:chat-server:acceptInvite",
     "invoke:maker:chat-server:createInvite",
     "invoke:maker:chat-server:followThread",
-    "invoke:maker:chat-server:hiddenGroups",
     "invoke:maker:chat-server:listThreads",
     "invoke:maker:chat-server:manage",
     "invoke:maker:chat-server:mask",

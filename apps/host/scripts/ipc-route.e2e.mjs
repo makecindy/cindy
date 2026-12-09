@@ -129,14 +129,20 @@ try {
 
   const forwardedEntries = HOST_IPC_ENTRIES.filter(entry => entry !== moveEntry);
   for (const entry of forwardedEntries) {
-    const args = sessionActionArgs.get(entry.channel);
+    const sessionArgs = sessionActionArgs.get(entry.channel);
+    const hiddenGroups = entry.channel === 'maker:chat-server:hiddenGroups';
+    const args = hiddenGroups ? [{ type: 'list' }] : sessionArgs ? [...sessionArgs, desktopOwner] : undefined;
     if (args) {
       const requestsBefore = sent.length;
-      await assert.rejects(pinnedProxy.invoke(entry, [...args, desktopOwner]), { code: 'OWNER_CHANGED' }, entry.channel);
+      await assert.rejects(pinnedProxy.invoke(entry, args), { code: 'OWNER_CHANGED' }, entry.channel);
+      if (hiddenGroups) {
+        await assert.rejects(pinnedProxy.invoke(entry, [{ type: 'restore', id: 'fixture-room', revision: 1 }]),
+          { code: 'OWNER_CHANGED' }, entry.channel);
+      }
       assert.equal(sent.length, requestsBefore, entry.channel);
       currentOwner = desktopOwner;
       try {
-        await assert.rejects(pinnedProxy.invoke(entry, [...args, desktopOwner]), { code: 'PRECONDITION_FAILED' }, entry.channel);
+        await assert.rejects(pinnedProxy.invoke(entry, args), { code: 'PRECONDITION_FAILED' }, entry.channel);
       } finally {
         currentOwner = signedOut();
       }
