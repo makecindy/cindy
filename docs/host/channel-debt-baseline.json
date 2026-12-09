@@ -173,7 +173,6 @@
     "invoke:ghost-pipe:send",
     "invoke:ghosts:acknowledge-retirement",
     "invoke:ghosts:acquire-panel-slot",
-    "invoke:ghosts:background-tasks:list",
     "invoke:ghosts:background-tasks:reveal",
     "invoke:ghosts:card:action",
     "invoke:ghosts:card:get-remote",

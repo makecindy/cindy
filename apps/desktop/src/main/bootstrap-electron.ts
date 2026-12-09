@@ -1,5 +1,5 @@
 import { createOrcaMemberRefresh, deliverOrcaMemberRead } from './orcaMemberReadCore.js';
-import { deliverPluginUsageHistory } from './plugin-usage/historyDelivery.js';
+import { deliverPluginRead, isAccountScopedPluginRead } from './plugin-usage/historyDelivery.js';
 import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
 import { runNativeSkillDestinationPicker, runNativeSkillPicker } from './skillhub/nativeLocalPick.js';
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
@@ -1816,8 +1816,8 @@ function installHostClientMode(): boolean {
           signal: document.signal, openExternal: url => shell.openExternal(url),
         });
       }
-      if (entry.channel === 'ghosts:usage-history' || entry.channel === 'ghosts:usage-history-summary') {
-        return deliverPluginUsageHistory(document.signal, () =>
+      if (isAccountScopedPluginRead(entry.channel)) {
+        return deliverPluginRead(document.signal, () =>
           isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
         () => ipcProxy.invoke(entry, args, document));
       }
