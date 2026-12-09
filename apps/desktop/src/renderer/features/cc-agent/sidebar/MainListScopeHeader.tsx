@@ -6,7 +6,6 @@ import { cn } from '@/lib/utils';
 import { Tip } from '@/components/ui/tooltip';
 import { useMachineSwitcher } from '@/features/device-link/useMachineSwitcher';
 import { DeviceChipStrip } from './DeviceChipStrip';
-import { DeviceViewToggle } from './DeviceViewToggle';
 import { useSidebarDeviceView } from './deviceViewPrefs';
 import { MachineSwitcherMenu } from './MachineSwitcherMenu';
 import { sidebarContentFilterCount } from '../hooks/helpers/sidebarFilterCore';
@@ -54,7 +53,6 @@ export function MainListScopeHeader({
         </div>
         <div className="flex shrink-0 items-center gap-0.5 -mt-px">
           <div className="flex items-center gap-0.5 -mt-px">
-            {multipleDevices ? <DeviceViewToggle /> : null}
             {fold ? (
               <div className={HEADER_HOVER_ACTION_CLASS}>
                 <Tip text={fold.label} side="bottom">

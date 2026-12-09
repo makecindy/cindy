@@ -247,6 +247,8 @@ export interface RemoteAgentCaps {
   sharedBuiltinOpenAiImage?: true;
   pluginEngines?: true;
   pluginEngineLocalApplication?: true;
+  pluginEngineHostedSkills?: true;
+  pluginEngineGroupAssigned?: true;
   version: number;
   agents: Array<{ kind: RemoteAgentKind; available: boolean }>;
   maxRuns: number;
@@ -832,6 +834,8 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.sharedBuiltinOpenAiImage === true ? { sharedBuiltinOpenAiImage: true as const } : {}),
     ...(v.pluginEngines === true ? { pluginEngines: true as const } : {}),
     ...(v.pluginEngineLocalApplication === true ? { pluginEngineLocalApplication: true as const } : {}),
+    ...(v.pluginEngineHostedSkills === true ? { pluginEngineHostedSkills: true as const } : {}),
+    ...(v.pluginEngineGroupAssigned === true ? { pluginEngineGroupAssigned: true as const } : {}),
     ...(v.guestRelay === true ? { guestRelay: true } : {}),
     ...(v.directGuestExecution === true ? { directGuestExecution: true } : {}),
     ...(v.directGuestStandby === true ? { directGuestStandby: true as const } : {}),

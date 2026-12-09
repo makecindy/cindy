@@ -1,4 +1,4 @@
-import { constants, promises as fs } from 'node:fs';
+import { constants, promises as fs, type BigIntStats } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
@@ -17,10 +17,14 @@ export async function entry(file: string) {
   });
 }
 
+export function workspaceEntryIdentity(info: BigIntStats): string {
+  return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+}
+
 export async function directoryIdentity(dir: string): Promise<string> {
   const info = await entry(dir);
   if (!info?.isDirectory() || info.isSymbolicLink()) throw new Error('DIRECTORY_CHANGED');
-  return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
+  return workspaceEntryIdentity(info);
 }
 
 function relocatedLink(link: string, relativeFile: string, logicalRoot: string): string {

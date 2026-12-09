@@ -207,7 +207,7 @@ export function ensureBotGroupLaneSession(input: BotGroupLaneInput, registeredPr
   return ensureBotGroupLane({
     captureOwner: () => captureBotOperationOwner(),
     db: () => getDbClient(),
-    readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
+    readPrimaryRoute: (config, options, pick) => readEffectiveBotPrimaryRoute(config, options, pick),
     syncLanePermission: id => syncBotLanePermission(id),
     syncLinkedPermissions: id => syncBotLinkedLanePermissions(id),
     sessionCreated: id => emitSessionCreated(id),

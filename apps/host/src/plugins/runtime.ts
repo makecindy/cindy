@@ -26,8 +26,10 @@ import { LibrarySqlService } from '../../../desktop/src/main/cindy-brain/library
 import { LibraryStagingStore } from '../../../desktop/src/main/cindy-brain/libraryStaging.js';
 import { GhostNetworkSlot } from '../../../desktop/src/main/cindy-brain/networkSlot.js';
 import { GhostCardService } from '../../../desktop/src/main/cindy-brain/cardService.js';
+import { MailCardService } from '../../../desktop/src/main/cindy-brain/mailCards.js';
+import { createMailDraftRecordStore } from '../../../desktop/src/main/cindy-brain/mailRecordStore.js';
 import { sanitizeGhostCardHtml } from '../../../desktop/src/main/cindy-brain/cardSanitizer.js';
-import { upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
+import { getGhostCard, listGhostCardsBySession, upsertGhostCard } from '../../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { trackCardPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { resolveGhostFsSessionSnapshot } from '../../../desktop/src/main/maker-ipc/ghostFsSessionSnapshot.js';
 import { recordGhostCallMedia } from '../../../desktop/src/main/cindy-brain/ghostMediaLedger.js';
@@ -268,6 +270,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const kv = createGhostKvStore({ getRootDir: () => root('ghost-kv'), log });
   const models = createGhostKvStore({ getRootDir: () => root('ghost-published-models'), log });
   const harnesses = createGhostKvStore({ getRootDir: () => root('ghost-published-harnesses'), log });
+  const mailRecords = createMailDraftRecordStore({ getRootDir: () => root('ghost-mail-records'), log });
   const identityLookup = {
     getGhostManager: () => options.manager,
     isGhostAvailableForActiveSession: (id: string) => isGhostAvailableForSessionIn(options.manager, id),
@@ -332,6 +335,19 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (current()) trackCardPrRefs(row);
     },
     broadcast: payload => { if (current()) publish('ghosts:card-updated', payload); }, log,
+  });
+  const mailCards = new MailCardService({
+    cards,
+    read: async callId => (activeOwnerScopeKey() === owner ? getGhostCard(callId) : null),
+    list: async sessionId => (activeOwnerScopeKey() === owner ? listGhostCardsBySession(sessionId) : []),
+    persist: async row => {
+      if (activeOwnerScopeKey() !== owner) throw new Error('PLUGIN_OWNER_CHANGED');
+      await upsertGhostCard(row);
+    },
+    broadcast: payload => { if (current()) publish('ghosts:card-updated', payload); },
+    records: mailRecords,
+    legacyKv: kv,
+    log,
   });
   const fsSlot = new GhostFsSlot({ getGhost, dataRootDir: () => root('ghost-fs'),
     ownerKey: () => owner, resolvePickedDirectory: getGhostPickedDirectory,
@@ -444,7 +460,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const cleanupUninstalledData = createGhostUninstallDataCleanup({
     withCredentialMutation: (id, remove) => authorization.withMutationLock(id, remove),
     removeSecrets: id => secret.removeGhostSecrets(id, { requireRemoved: true }),
-    stores: () => ({ kv, 'published-models': models, 'published-harnesses': harnesses }),
+    stores: () => ({ kv, 'published-models': models, 'published-harnesses': harnesses, 'mail-records': mailRecords }),
     removeDownloads: (id, check) => download.removePlugin(id, undefined, undefined, check),
     privateFiles: id => root('ghost-fs', id),
     removeHandoff: (id, check) => handoff.removeInstance(id, check),
@@ -508,6 +524,20 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (request?.type === 'event-verdict') {
         taskPlugins.getGhostSubscriptionGateway().handleVerdict(id, payload);
         return Promise.resolve({ ok: true });
+      }
+      if (request?.type === 'mail-draft-update' || request?.type === 'mail-draft-read' || request?.type === 'mail-draft-records') {
+        const liveGhost = getGhost(id);
+        if (!liveGhost?.enabled || (liveGhost.manifest as { mail?: unknown }).mail !== true) {
+          return Promise.resolve({ ok: false });
+        }
+        const isMailCurrent = () => !signal.aborted && canWritePluginProjection() && isCurrent(ghost);
+        return track(
+          request.type === 'mail-draft-read'
+            ? mailCards.restore(id, payload, isMailCurrent)
+            : request.type === 'mail-draft-records'
+              ? mailCards.handleRecords(id, payload, isMailCurrent)
+              : mailCards.handle(id, payload, isMailCurrent),
+        );
       }
       if (request?.type === 'card-update') { cards.handleCardUpdate(id, payload); return Promise.resolve({ ok: true }); }
       if (request?.type === 'host-request' && request.kind === 'app-context') return Promise.resolve(options.appContext());
@@ -1275,7 +1305,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     };
   };
   return {
-    list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, cards, library, fsSlot, storage, network, secret, node, authorization,
+    list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
     captureGitlabCredentialReader,
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {
       assertCurrent();
@@ -1309,6 +1339,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     isAvailableForSessionReadOnly: (id: string, roster?: readonly InstalledGhost[]) => current()
       && isGhostAvailableForSessionIn(options.manager, id, { readOnly: true, roster }),
     ownerId: options.ownerId,
+    readScheduleGhosts() {
+      if (!current()) return null;
+      const states = options.manager.readRegisteredGhostStates();
+      return current() ? states : null;
+    },
     profileDir: options.profileDir,
     root,
     appContext: options.appContext,

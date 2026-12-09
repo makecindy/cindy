@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "Ausgeblendete Gruppenchats",
+    "empty": "Keine ausgeblendeten Gruppenchats",
+    "restore": "Einblenden",
+    "loading": "Wird geladen…",
+    "conflict": "Die Sichtbarkeit der Gruppe hat sich geändert. Versuche es erneut."
+  },
   "assistant": {
     "actingFor": "{{name}} · für {{person}}"
   },
@@ -204,7 +211,8 @@
       "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers und der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, verbinde dein Cindy, damit Cindy für dich arbeiten kann (gerade ist kein Cindy von dir online).",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, wähle einen Computer für diese Gruppe, um die Anfrage fortzusetzen.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline."
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell unterstützt keinen schreibgeschützten Projektzugriff. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen."
     }
   },
   "plan": {
@@ -649,6 +657,8 @@
     "nickname": "Mein Name in dieser Gruppe",
     "nicknameHint": "Nur hier sichtbar. Lass das Feld leer, um deinen Profilnamen zu verwenden.",
     "groupAvatarHint": "Nur in dieser Gruppe sichtbar. Dein Konto und andere Gruppen bleiben unverändert. Setze das Bild zurück, um dein Kontoprofilbild zu verwenden.",
+    "changeGroupPicture": "Gruppenbild ändern",
+    "resetGroupPicture": "Mitgliederbilder anzeigen",
     "companionTitle": "{{name}} in dieser Gruppe",
     "accessQuestion": "Wie dürfen andere Mitglieder {{name}} nutzen?",
     "accessNoneTitle": "Nur du",
@@ -678,6 +688,7 @@
     "changeAvatar": "Mein Profilbild in der Gruppe ändern",
     "resetAvatar": "Standardfoto verwenden",
     "avatarFailed": "Dein Profilbild in dieser Gruppe konnte nicht geändert werden. Versuche es erneut.",
+    "groupPictureFailed": "Das Gruppenbild konnte nicht geändert werden. Versuche es erneut.",
     "inviteLinkNote": "Sende den Link an einen Freund. Nach der Bestätigung tritt er der Gruppe bei.",
     "publicAddressHint": "Das ist der öffentliche Link der Gruppe. Alle Mitglieder teilen denselben.",
     "copy": "Kopieren",
@@ -749,5 +760,14 @@
     "unknownMember": "Mitglied",
     "you": "Du",
     "formerMember": "Ehemaliges Mitglied"
+  },
+  "failureHint": {
+    "title": "Fehlgeschlagene Antworten",
+    "one": "{{name}} konnte nicht antworten",
+    "oneAnonymous": "1 fehlgeschlagene Antwort",
+    "many_one": "{{count}} fehlgeschlagene Antwort",
+    "many_other": "{{count}} fehlgeschlagene Antworten",
+    "inlineMany": "{{names}} und {{count}} Begleiter konnten nicht antworten",
+    "dismissAll": "Alle löschen"
   }
 }

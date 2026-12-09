@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "已隱藏的群聊",
+    "empty": "沒有已隱藏的群聊",
+    "restore": "取消隱藏",
+    "loading": "載入中…",
+    "conflict": "群聊的顯示狀態已變更，請重試。"
+  },
   "assistant": {
     "actingFor": "{{name}} · 替 {{person}}"
   },
@@ -204,7 +211,8 @@
       "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下載失敗，另一些超出本輪數量上限，未能交給 {{name}}。請分批重新傳送需要的附件。",
       "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，連接你的 Cindy 後才能讓 Cindy 替你工作（你的電腦上現在沒有在線的 Cindy）。",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，請先選擇本群組的執行電腦，選好後會繼續這項請求。",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 在本群組選擇的執行電腦已離線。"
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 在本群組選擇的執行電腦已離線。",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 目前的模型不支援唯讀查閱專案，這次無法回覆。請該夥伴的所屬成員在本群組為它改用其電腦上的 Codex、Claude Code 或 Pi 模型。"
     }
   },
   "plan": {
@@ -649,6 +657,8 @@
     "nickname": "我在本群的暱稱",
     "nicknameHint": "僅在本群顯示；留空使用個人暱稱。",
     "groupAvatarHint": "僅在本群顯示，不影響帳號或其他群。恢復預設後使用帳號頭像。",
+    "changeGroupPicture": "更換群頭像",
+    "resetGroupPicture": "顯示成員頭像",
     "companionTitle": "{{name}} 在本群",
     "accessQuestion": "群組裡其他人可以怎樣使用 {{name}}？",
     "accessNoneTitle": "只有你能用",
@@ -678,6 +688,7 @@
     "changeAvatar": "更換本群頭像",
     "resetAvatar": "恢復預設頭像",
     "avatarFailed": "本群頭像沒能更換，請再試一次。",
+    "groupPictureFailed": "群頭像沒改成，請重試。",
     "inviteLinkNote": "把連結傳給朋友，對方確認後加入。",
     "publicAddressHint": "這是本群的公開地址，所有成員分享的都是同一個連結。",
     "copy": "複製",
@@ -749,5 +760,14 @@
     "unknownMember": "群成員",
     "you": "你",
     "formerMember": "已退出"
+  },
+  "failureHint": {
+    "title": "回覆失敗",
+    "one": "{{name}} 回覆失敗",
+    "oneAnonymous": "1 則回覆失敗",
+    "many_one": "{{count}} 則回覆失敗",
+    "many_other": "{{count}} 則回覆失敗",
+    "inlineMany": "{{names}} 等 {{count}} 位夥伴未能回覆",
+    "dismissAll": "全部清除"
   }
 }

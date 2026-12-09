@@ -143,6 +143,15 @@ describe('controlled model catalogs', () => {
     await f.read({ ...request(), args });
     expect(f.invoke).toHaveBeenCalledWith('device-a', 'maker:provider:list', args, f.assertOwner);
   });
+  it('forwards a live catalog check only for an authorized shared source', async () => {
+    const f = fixture();
+    const args = [{ liveShareCatalog: true }];
+    await expect(f.read({ ...request(), args })).rejects.toThrow('INVALID_PARAMS');
+    await expect(f.read({ ...request('share:missing'), args })).rejects.toThrow('PRECONDITION_FAILED');
+    expect(f.invoke).not.toHaveBeenCalled();
+    await expect(f.read({ ...request('share:b-only'), args })).resolves.toEqual({ providers: [{ id: 'a-provider' }] });
+    expect(f.invoke).toHaveBeenCalledExactlyOnceWith('share:b-only', 'maker:provider:list', args, f.assertOwner);
+  });
   it('forwards anonymous group status only for an authorized share', async () => {
     const f = fixture();
     const args = [{ includeSharedGroupStatus: true }];

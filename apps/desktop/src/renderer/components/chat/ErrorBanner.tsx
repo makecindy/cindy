@@ -91,6 +91,7 @@ interface ErrorBannerProps {
   onRetry: (text: string, confirmedRecoveryClientId?: string | null) => void;
   getRecoveryClientId?: () => string | null;
   queuedSendRecovery?: boolean;
+  inputNotDispatched?: boolean;
   onContinueAfterError?: () => Promise<void>;
   onCancel?: () => void;
   dismissOnEscape?: boolean;
@@ -153,6 +154,7 @@ export function ErrorBanner({
   onRetry,
   getRecoveryClientId,
   queuedSendRecovery,
+  inputNotDispatched = false,
   onContinueAfterError,
   onCancel,
   dismissOnEscape = false,
@@ -694,6 +696,10 @@ export function ErrorBanner({
             ? 'chat.errorBanner.networkUnreachable'
             : 'chat.errorBanner.networkUnreachableNoRetry',
         );
+  } else if (errorReasonI18nKey === 'chat.errorBanner.upstreamServerError') {
+    displayError = externalProviderName
+      ? t('chat.errorBanner.upstreamServerErrorWithProvider', { provider: externalProviderName })
+      : t('chat.errorBanner.upstreamServerError');
   } else if (upstreamStatusError) {
     displayError = externalProviderName
       ? t('chat.errorBanner.upstreamStatusErrorWithProvider', {
@@ -725,8 +731,9 @@ export function ErrorBanner({
         displayError = t('newChat.pendingQueue.queued');
         showQueuedSendRecovery = true;
       } else {
-        displayError = localizedReasonError ?? t(preconditionMessage === undefined
-          ? 'chat.errorBanner.replyFailed' : 'ipcError.PRECONDITION_FAILED');
+        displayError = localizedReasonError ?? t(inputNotDispatched && !isRecoverable
+          ? 'chat.errorBanner.messageNotSent'
+          : preconditionMessage === undefined ? 'chat.errorBanner.replyFailed' : 'ipcError.PRECONDITION_FAILED');
       }
     }
     hasSpecialGuidance = false;

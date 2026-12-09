@@ -948,14 +948,17 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   const updatableToolUsePersistIdBySession = new Map<string, Map<string, string>>();
   const agentTaskToolUsePersistIdBySession = new Map<string, Map<string, string>>();
-  const pendingAgentTaskStatusBySession = new Map<string, Map<string, AgentTaskTerminalStatus>>();
+  type AgentTaskHistoryPatch = { agentTaskStatus?: AgentTaskTerminalStatus; observedThinking?: string | null };
+  const pendingAgentTaskMetaBySession = new Map<string, Map<string, AgentTaskHistoryPatch>>();
+  const lastTaskThinkingBySession = new Map<string, Map<string, string | null>>();
   const agentTaskPersistScopeBySession = new Map<string, object>();
 
   type AgentTaskPersistLink = { alias: string; persistId: string };
 
   function clearAgentTaskPersistState(sessionId: string): void {
     agentTaskToolUsePersistIdBySession.delete(sessionId);
-    pendingAgentTaskStatusBySession.delete(sessionId);
+    pendingAgentTaskMetaBySession.delete(sessionId);
+    lastTaskThinkingBySession.delete(sessionId);
     agentTaskPersistScopeBySession.delete(sessionId);
   }
 
@@ -988,34 +991,32 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     for (const alias of aliases) persistIds.set(alias, persistId);
   }
 
-  async function patchAgentTaskTerminalStatus(
+  async function patchAgentTaskHistory(
     sessionId: string,
     link: AgentTaskPersistLink,
-    status: AgentTaskTerminalStatus,
+    patch: AgentTaskHistoryPatch,
     ownerScope: OwnerScope,
   ): Promise<void> {
     const isLinkCurrent = () =>
       agentTaskToolUsePersistIdBySession.get(sessionId)?.get(link.alias) === link.persistId;
     if (!isLinkCurrent()) return;
-    const patched = await patchMessageAgentMetaWithResult(sessionId, link.persistId, {
-      agentTaskStatus: status,
-    });
+    const patched = await patchMessageAgentMetaWithResult(sessionId, link.persistId, patch);
     if (patched && isLinkCurrent()) {
       await broadcastMessageAgentMetaUpdate(sessionId, link.persistId, ownerScope);
     }
   }
 
-  function clearRecoveredPendingAgentTaskStatus(
+  function clearRecoveredAgentTaskMeta(
     sessionId: string,
     aliases: readonly string[],
-    status: AgentTaskTerminalStatus,
+    patch: AgentTaskHistoryPatch,
   ): void {
-    const pending = pendingAgentTaskStatusBySession.get(sessionId);
+    const pending = pendingAgentTaskMetaBySession.get(sessionId);
     if (!pending) return;
     for (const alias of aliases) {
-      if (pending.get(alias) === status) pending.delete(alias);
+      if (pending.get(alias) === patch) pending.delete(alias);
     }
-    if (pending.size === 0) pendingAgentTaskStatusBySession.delete(sessionId);
+    if (pending.size === 0) pendingAgentTaskMetaBySession.delete(sessionId);
   }
 
   function agentTaskMetaForToolUse(
@@ -1025,10 +1026,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     agentMeta: AgentMeta | null,
   ): AgentMeta | null {
     if (!toolUseId || !isAgentTaskToolName(toolName)) return agentMeta;
-    const pendingStatus = pendingAgentTaskStatusBySession.get(sessionId)?.get(toolUseId);
-    if (!pendingStatus) return agentMeta;
-    pendingAgentTaskStatusBySession.get(sessionId)?.delete(toolUseId);
-    return { ...(agentMeta ?? {}), agentTaskStatus: pendingStatus };
+    const pendingMeta = pendingAgentTaskMetaBySession.get(sessionId)?.get(toolUseId);
+    if (!pendingMeta) return agentMeta;
+    pendingAgentTaskMetaBySession.get(sessionId)?.delete(toolUseId);
+    return { ...(agentMeta ?? {}), ...pendingMeta };
   }
 
   function rememberAgentTaskToolUse(
@@ -1062,16 +1063,27 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       observation?.kind === 'terminal'
         ? normalizeAgentTaskTerminalStatus(update.status)
         : undefined;
-    if (!status) return false;
+    const level = update.provider === 'pi' ? update.observedThinking : undefined;
+    if (level === undefined && !status) return false;
+    const pendingAlias = update.parentToolUseId ?? update.taskId;
+    if (level !== undefined) {
+      const last = getOrCreateSessionMap(lastTaskThinkingBySession, sessionId);
+      if (!status && last.get(pendingAlias) === level) return false;
+      last.set(pendingAlias, level);
+    }
+    const patch: AgentTaskHistoryPatch = {
+      ...(!link ? pendingAgentTaskMetaBySession.get(sessionId)?.get(pendingAlias) : undefined),
+      ...(status ? { agentTaskStatus: status } : {}),
+      ...(level !== undefined ? { observedThinking: level } : {}),
+    };
     if (!link) {
-      const pending = getOrCreateSessionMap(pendingAgentTaskStatusBySession, sessionId);
-      const pendingAlias = update.parentToolUseId ?? update.taskId;
-      pending.set(pendingAlias, status);
+      const pending = getOrCreateSessionMap(pendingAgentTaskMetaBySession, sessionId);
+      pending.set(pendingAlias, patch);
       const persistScope = captureAgentTaskPersistScope(sessionId);
-      const isTerminalStillPending = () =>
-        pendingAgentTaskStatusBySession.get(sessionId)?.get(pendingAlias) === status;
+      const isPatchStillPending = () =>
+        pendingAgentTaskMetaBySession.get(sessionId)?.get(pendingAlias) === patch;
       const isRecoveryCurrent = () =>
-        agentTaskPersistScopeBySession.get(sessionId) === persistScope && isTerminalStillPending();
+        agentTaskPersistScopeBySession.get(sessionId) === persistScope && isPatchStillPending();
       enqueueWrite(
         `agent_task_terminal_rehydrate:${sessionId}:${aliases.join(':')}`,
         async (ownerScope) => {
@@ -1103,8 +1115,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             rememberAgentTaskAliases(sessionId, aliases, link.persistId);
           }
 
-          clearRecoveredPendingAgentTaskStatus(sessionId, aliases, status);
-          await patchAgentTaskTerminalStatus(sessionId, link, status, ownerScope);
+          clearRecoveredAgentTaskMeta(sessionId, aliases, patch);
+          await patchAgentTaskHistory(sessionId, link, patch, ownerScope);
         },
       );
       return true;
@@ -1112,7 +1124,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     const linkedTask = link;
     enqueueWrite(`agent_task_terminal:${sessionId}:${linkedTask.persistId}`, async (ownerScope) => {
-      await patchAgentTaskTerminalStatus(sessionId, linkedTask, status, ownerScope);
+      await patchAgentTaskHistory(sessionId, linkedTask, patch, ownerScope);
     });
     return true;
   }

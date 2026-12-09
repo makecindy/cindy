@@ -42,6 +42,7 @@ import type { RemotePushChannelListener } from '../device-link.ts';
 
 export interface FixtureOptions {
   receivedShares?: Parameters<typeof createHostProviderGroupRuntime>[0]['receivedShares'];
+  profileHold?: { held: boolean };
 }
 
 const claude = (id: string) => ({ id, name: 'Claude', source: 'builtin', auth: { method: 'oauth' }, agents: ['claude-code'], connected: true,
@@ -253,7 +254,8 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
     return desktop;
   }
 
-  let held = true;
+  const profileHold = options.profileHold ?? { held: true };
+  profileHold.held = true;
   let afterBinding: (() => void | Promise<void>) | undefined;
   const readBindings = providerGroupReadBindings({
     groups,
@@ -276,7 +278,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
     },
     captureReplyScope: (channel: string) => (PROVIDER_GROUP_REPLY_SCOPE.replyChannels as readonly string[]).includes(channel)
       ? PROVIDER_GROUP_REPLY_SCOPE.replyScope(assemblyContext, channel) : undefined,
-    assertWritable: () => { if (held) throw holdError('Fixture profile is held'); },
+    assertWritable: () => { if (profileHold.held) throw holdError('Fixture profile is held'); },
     readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
   });
   const token = 'synthetic-loopback-token';
@@ -325,7 +327,7 @@ export async function providerGroupFixture(context: TestContext, options: Fixtur
     command: (command: Record<string, unknown>) => proxy.invoke(PROVIDER_GROUP_COMMAND_IPC, [command]),
     afterBinding(hook: (() => void | Promise<void>) | undefined) { afterBinding = hook; },
     replaceLink() { currentLink = { ...link }; },
-    release: () => { held = false; },
-    hold: () => { held = true; },
+    release: () => { profileHold.held = false; },
+    hold: () => { profileHold.held = true; },
   };
 }

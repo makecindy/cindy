@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { lstatSync, readlinkSync, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { teammateFolderName } from '@cindy/maker-shared/teammate-project';
 
@@ -11,7 +11,7 @@ import {
   type DesktopProcessIdentity,
 } from '../desktopProcessIdentity.js';
 import type { WorkspaceMigrationPhase } from '../../shared/workspaceMigration.js';
-import { copyTree, directoryIdentity, entry, inside, inspectTree } from './tree.js';
+import { copyTree, directoryIdentity, entry, inside, inspectTree, workspaceEntryIdentity } from './tree.js';
 import {
   beginWorkspaceMigrationStartupProgress,
   type WorkspaceMigrationStartupProgressJob,
@@ -427,6 +427,25 @@ export async function cancelWorkspaceMove(
   });
 }
 
+export async function withWorkspaceMoveDeletion<T>(
+  ownerRoot: string,
+  botId: string,
+  assertCurrent: () => void,
+  remove: (cancelPending: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  return locked(ownerRoot, async () => {
+    const receipt = await read(ownerRoot, botId);
+    if (receipt && !['pending', 'failed', 'cancelled', 'completed'].includes(receipt.phase))
+      throw new Error('WORKSPACE_MOVE_IN_PROGRESS');
+    assertCurrent();
+    return remove(async () => {
+      assertCurrent();
+      if (receipt?.phase === 'pending')
+        await save(ownerRoot, { ...receipt, phase: 'cancelled' }, assertCurrent);
+    });
+  });
+}
+
 async function sameDirectory(dir: string, identity: string | undefined): Promise<boolean> {
   return (
     !!identity &&
@@ -673,6 +692,7 @@ async function execute(
 export async function recoverWorkspaceMovesAtStartup(
   ownerRoot: string,
   exclusiveStartup: boolean,
+  isBotDeleted?: (botId: string) => Promise<boolean>,
 ): Promise<void> {
   const directory = path.join(ownerRoot, 'workspace-migrations');
   const names = await fs.readdir(directory).catch((error: NodeJS.ErrnoException) => {
@@ -725,6 +745,10 @@ export async function recoverWorkspaceMovesAtStartup(
             });
             continue;
           }
+          if (isBotDeleted && await untouchedDeletedWorkspace(ownerRoot, receipt, isBotDeleted)) {
+            await save(ownerRoot, { ...receipt, phase: 'cancelled' });
+            continue;
+          }
           executedIndex += 1;
           if (!progressJob) {
             progressJob = beginWorkspaceMigrationStartupProgress(
@@ -766,6 +790,26 @@ export async function recoverWorkspaceMovesAtStartup(
   });
 }
 
+async function untouchedDeletedWorkspace(
+  ownerRoot: string,
+  receipt: Receipt,
+  isBotDeleted: (botId: string) => Promise<boolean>,
+): Promise<boolean> {
+  if (receipt.phase !== 'pending' || receipt.previousTarget !== undefined ||
+    receipt.targetIdentity !== undefined || receipt.backupRemaining !== undefined ||
+    receipt.digest !== undefined || !/^\d+:[1-9]\d*:\d+$/.test(receipt.sourceIdentity)) return false;
+  const { source, backup, staging } = locations(ownerRoot, receipt.botId, receipt);
+  const bots = path.dirname(path.dirname(source));
+  const physicalOwner = await fs.realpath(ownerRoot);
+  if (await entry(bots)) {
+    if ((await fs.realpath(bots)) !== path.join(physicalOwner, 'bots')) return false;
+  }
+  if (await entry(path.dirname(source)) || await entry(source) || await entry(backup) ||
+    await entry(staging) || await entry(receipt.target)) return false;
+  if (!await sameDirectory(path.dirname(receipt.target), receipt.parentIdentity)) return false;
+  return await isBotDeleted(receipt.botId) === true;
+}
+
 async function canStartWithPreviousLocation(ownerRoot: string, receipt: Receipt): Promise<boolean> {
   await assertBotHome(ownerRoot, receipt.botId);
   if (receipt.previousTarget) {
@@ -783,6 +827,49 @@ export async function assertWorkspaceMoveReady(ownerRoot: string, botId: string)
       ? 'MOVED_WORKSPACE_UNAVAILABLE'
       : 'WORKSPACE_MOVE_RECOVERY_REQUIRED',
   );
+}
+
+export class WorkspaceResourceError extends Error {}
+
+export async function captureWorkspaceResources(ownerRoot: string, botId: string) {
+  const { source, journal } = locations(ownerRoot, botId);
+  const stat = (file: string) => lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  const message = 'Companion workspace is unavailable or changed; reconnect it and retry';
+  try {
+    const journalDir = stat(path.dirname(journal));
+    if (journalDir && !journalDir.isDirectory()) throw new WorkspaceResourceError(message);
+    const receipt = await read(ownerRoot, botId);
+    const redirect = activeRedirect(source, receipt);
+    const logical = stat(source);
+    const link = redirect && logical?.isSymbolicLink() ? readlinkSync(source) : undefined;
+    if (receipt && (redirect || !['pending', 'cancelled'].includes(receipt.phase)) && !await usableWorkspace(ownerRoot, receipt)) {
+      throw new WorkspaceResourceError(message);
+    }
+    if (logical && (redirect ? !logical.isSymbolicLink() : !logical.isDirectory())) throw new WorkspaceResourceError(message);
+    if (redirect && !logical) throw new WorkspaceResourceError(message);
+    const directory = redirect ?? source;
+    const expected = receipt?.phase === 'completed' ? receipt.targetIdentity : redirect ? receipt?.sourceIdentity
+      : logical ? workspaceEntryIdentity(logical) : undefined;
+    const logicalId = logical ? workspaceEntryIdentity(logical) : undefined;
+    const assertCurrent = () => {
+      try {
+        const current = stat(source);
+        const target = redirect ? stat(directory) : current;
+        if ((current && (redirect ? !current.isSymbolicLink() : !current.isDirectory())) ||
+          (logicalId && (!current || workspaceEntryIdentity(current) !== logicalId)) ||
+          (expected && (!target?.isDirectory() || workspaceEntryIdentity(target) !== expected)) ||
+          (redirect && (!current || readlinkSync(source) !== link))) {
+          throw new WorkspaceResourceError(message);
+        }
+        for (const relative of ['.agents', '.agents/skills']) {
+          const child = stat(path.join(directory, relative));
+          if (child && !child.isDirectory()) throw new WorkspaceResourceError(message);
+        }
+      } catch { throw new WorkspaceResourceError(message); }
+    };
+    assertCurrent();
+    return { directory, assertCurrent };
+  } catch { throw new WorkspaceResourceError(message); }
 }
 
 export async function provisionDecoupledWorkspace(

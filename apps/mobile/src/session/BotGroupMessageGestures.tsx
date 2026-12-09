@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Modal, Pressable, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
+import { Modal, Platform, Pressable, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
 import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { GlassView } from 'expo-glass-effect';
 import { Check, Copy, CornerDownRight, FileText, MessageSquare, Plus, Reply, Share } from 'lucide-react-native';
@@ -16,6 +16,7 @@ import { BlurBackdrop } from './BlurBackdrop';
 import { BotGroupChildLongPressContext, BotGroupMessageLongPressTriggerContext, BotGroupSwipeSuppressionContext } from './botGroupMessageGestureContext';
 import { useQuickGroupReactions } from '@/chat/optimisticReactions';
 import type { ChatReaction } from '@cindy/maker-shared/optimistic-reactions';
+import { useNativeSheetPresentation } from './nativeModalPresentation';
 import { CompanionSheet } from './CompanionSheet';
 import { MarkdownSelectableText } from './MarkdownSelectableText';
 import { copyMessageText, type CopyMessageStatus } from './messageActions';
@@ -287,6 +288,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   const { height: windowHeight } = useWindowDimensions();
 
   const [renderedTarget, setRenderedTarget] = useState<BotGroupMessageOverlayTarget | null>(target);
+  const presentation = useNativeSheetPresentation({ kind: 'sheet-modal', name: 'group-message-menu', visible: !!renderedTarget, awaitDismiss: Platform.OS === 'ios' });
   const [copyState, setCopyState] = useState<CopyMessageStatus | 'idle' | 'copying'>('idle');
   const copyOperation = useRef(0);
   const closeEpoch = useRef(0);
@@ -394,7 +396,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   }
 
   return (
-    <Modal visible transparent animationType="none" statusBarTranslucent
+    <Modal visible transparent animationType="none" statusBarTranslucent onDismiss={presentation.markDismissed}
       supportedOrientations={['portrait', 'portrait-upside-down', 'landscape-left', 'landscape-right']}
       onRequestClose={onClose}>
       <View style={styles.overlayRoot} testID="botGroup.messageMenu">
