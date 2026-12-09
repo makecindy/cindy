@@ -661,8 +661,12 @@ rl.on('line', line => {
   if (frame.type === 'event') emit({ type: 'event_result', seq: frame.seq, ok: true, summary: 'resident fixture' });
   if (frame.type === 'stop') { emit({ type: 'complete' }); process.exit(0); }
 });`);
+  const residentTargetId = 'resident-owner-fixture';
+  await storage.create({ id: residentTargetId, title: residentTargetId, agentKind: 'claude-code',
+    model: 'fixture-model', providerId: 'fixture-source', workDir: profile });
   const residentPlan = await invoke('create', {
     ...scriptInput, name: 'Host resident plan', workspaceKind: 'project', executionMode: 'script', lifecycle: 'resident',
+    targetSessionId: residentTargetId,
     scriptConfig: { command: `${quote(process.execPath)} ${quote(residentFile)}`, capabilities: [] },
   });
   const residentFire = await invoke('run-now', residentPlan.id);
@@ -689,7 +693,15 @@ rl.on('line', line => {
   assert.equal((await leaseStore.read(residentPlan.id))?.state, 'stopped');
   assert.throws(() => process.kill(residentLease.pid, 0), { code: 'ESRCH' });
   await assert.rejects(invoke('run-now', residentPlan.id), { code: 'PRECONDITION_FAILED' });
+  opened.db.prepare("UPDATE sessions SET status = 'deleted' WHERE id = ?").run(residentTargetId);
   hold = null;
+  await hostScheduler.resumeResidents();
+  const deniedLease = await leaseStore.read(residentPlan.id);
+  assert.equal(deniedLease?.generation, residentLease.generation);
+  assert.equal(deniedLease?.state, 'stopped');
+  assert.equal(deniedLease?.pid, null);
+  assert.equal((await invoke('list-runs', residentPlan.id, 10)).length, 1);
+  opened.db.prepare("UPDATE sessions SET status = 'active' WHERE id = ?").run(residentTargetId);
   await hostScheduler.resumeResidents();
   const resumedLease = await leaseStore.read(residentPlan.id);
   assert.ok(resumedLease?.pid);

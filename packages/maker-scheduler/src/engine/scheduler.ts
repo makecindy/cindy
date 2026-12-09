@@ -285,6 +285,7 @@ function validateScheduleExecutionShape(
 export interface SchedulerOptions {
   storage: ScheduleStorage;
   runner: ScheduleRunner;
+  residentDeliveryOwner?: 'scheduler' | 'runner';
   captureFireContext?: () => () => void;
   createBackgroundInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof setInterval>;
   canTick?: (due?: { scheduleId: string; plannedFireAt: number; lateMs: number }) => boolean;
@@ -479,6 +480,7 @@ export class Scheduler extends EventEmitter {
   private readonly storage: ScheduleStorage;
   private readonly replanStorage: ScheduleRowStorage;
   private readonly runner: ScheduleRunner;
+  private readonly residentDeliveryOwner: 'scheduler' | 'runner';
   private readonly captureFireContext?: () => () => void;
   private readonly createBackgroundInterval: NonNullable<SchedulerOptions['createBackgroundInterval']>;
   private readonly canTick?: SchedulerOptions['canTick'];
@@ -588,6 +590,7 @@ export class Scheduler extends EventEmitter {
     this.storage = opts.storage;
     this.replanStorage = replanRowStorage(opts.storage);
     this.runner = opts.runner;
+    this.residentDeliveryOwner = opts.residentDeliveryOwner ?? 'scheduler';
     this.captureFireContext = opts.captureFireContext;
     this.createBackgroundInterval = opts.createBackgroundInterval ?? ((callback, delayMs) => setInterval(callback, delayMs));
     this.canTick = opts.canTick;
@@ -639,7 +642,7 @@ export class Scheduler extends EventEmitter {
   private async ensureResidentExecutorForFire(
     schedule: Schedule,
     outerSignal: AbortSignal,
-    budgetMs?: number,
+    warmup = false,
   ): Promise<void> {
     if (this.passive) {
       throw new Error('Resident schedules cannot run on a passive instance');
@@ -648,7 +651,7 @@ export class Scheduler extends EventEmitter {
       throw new Error('Resident executor is not ready: runner does not implement ensureResidentExecutor');
     }
     const config = resolveResidentConfig(schedule.residentConfig);
-    const capMs = budgetMs ?? config.eventHardCapMs;
+    const capMs = warmup ? config.startTimeoutMs : config.eventHardCapMs;
     const controller = new AbortController();
     const { id } = schedule;
     let controllers = this.residentEnsureControllers.get(id);
@@ -676,11 +679,7 @@ export class Scheduler extends EventEmitter {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let hookPromise: ReturnType<NonNullable<ScheduleRunner['ensureResidentExecutor']>> | undefined;
     try {
-      hookPromise = this.runner.ensureResidentExecutor({
-        schedule,
-        config,
-        signal: controller.signal,
-      });
+      hookPromise = this.runner.ensureResidentExecutor({ schedule, config, signal: controller.signal });
       void hookPromise.then(settle, settle);
       const ensured = await Promise.race([
         hookPromise,
@@ -711,9 +710,19 @@ export class Scheduler extends EventEmitter {
     }
   }
 
+  private async prepareResidentFire(schedule: Schedule, signal: AbortSignal): Promise<void> {
+    if (schedule.lifecycle !== 'resident') return;
+    if (this.residentDeliveryOwner === 'runner') {
+      if (this.passive) throw new Error('Resident schedules cannot run on a passive instance');
+      this.residentExecutorHolders.set(schedule.id, schedule);
+      return;
+    }
+    await this.ensureResidentExecutorForFire(schedule, signal);
+    if (signal.aborted) throw new Error('resident executor wait aborted');
+  }
+
   private ensureResidentExecutorQuiet(schedule: Schedule): Promise<void> {
-    return this.ensureResidentExecutorForFire(schedule, new AbortController().signal,
-      resolveResidentConfig(schedule.residentConfig).startTimeoutMs)
+    return this.ensureResidentExecutorForFire(schedule, new AbortController().signal, true)
       .catch((err) => {
         this.logger?.warn?.('scheduler: resident executor ensure failed', {
           scheduleId: schedule.id,
@@ -1695,12 +1704,7 @@ export class Scheduler extends EventEmitter {
     try {
       if (!deferred) {
       assertAgentContext?.();
-      if (schedule.lifecycle === 'resident') {
-        await this.ensureResidentExecutorForFire(schedule, controller.signal);
-        if (controller.signal.aborted) {
-          throw new Error('resident executor wait aborted');
-        }
-      }
+      await this.prepareResidentFire(schedule, controller.signal);
       if (schedule.targetSessionId) {
         await this.validateTargetSession?.(schedule.targetSessionId, 'fire', schedule);
       }
@@ -2309,12 +2313,7 @@ export class Scheduler extends EventEmitter {
         await this.validateTargetSession?.(targetSessionId, 'fire', schedule);
       }
       assertAgentContext?.();
-      if (schedule.lifecycle === 'resident') {
-        await this.ensureResidentExecutorForFire(schedule, controller.signal);
-        if (controller.signal.aborted) {
-          throw new Error('resident executor wait aborted');
-        }
-      }
+      await this.prepareResidentFire(schedule, controller.signal);
       const result = await runner.fire(schedule, {
         runId,
         firedAt,

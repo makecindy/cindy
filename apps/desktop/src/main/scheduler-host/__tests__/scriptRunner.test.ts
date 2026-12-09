@@ -142,6 +142,37 @@ describe('ScriptScheduleRunner', () => {
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
+  it.each(['deleted', 'missing', 'moving', 'moved', 'archived'] as const)('checks warm resident admission for a %s owner', async (status) => {
+    const pause = vi.fn();
+    const owner = { status: status === 'archived' ? 'archived' : status === 'deleted' ? 'deleted' : 'active' };
+    const db = { select: () => ({ from: () => ({ where: () => ({
+      limit: async () => status === 'missing' ? [] : [owner],
+    }) }) }) };
+    const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {},
+      getDb: () => db as never, scheduler: { pause } as never });
+    if (status === 'moving' || status === 'moved') {
+      readTaskMoveStateSafely.mockReturnValue({ state: status, deviceId: 'other', sessionId: 'target' });
+    }
+    restoreArchivedSessionForSend.mockImplementation(async () => { owner.status = 'active'; });
+    try {
+      const outcome = await runner.admitResidentExecutor({ ...schedule(), lifecycle: 'resident', targetSessionId: 'owner' }, {
+        signal: new AbortController().signal,
+      });
+      if (status === 'archived') {
+        expect(outcome).toBeNull();
+        expect(owner.status).toBe('active');
+      } else {
+        expect(outcome).toMatchObject(status === 'moving' ? { deferred: true, deferReason: 'task-moving' } : { skipped: true });
+        expect(restoreArchivedSessionForSend).not.toHaveBeenCalled();
+      }
+    } finally {
+      readTaskMoveStateSafely.mockReturnValue(null);
+    }
+    expect(pause).not.toHaveBeenCalled();
+    expect(executePreRunHookMock).not.toHaveBeenCalled();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['moved at fire', 'moved', 'fire', { skipped: true, resultText: expect.stringMatching(/^TASK_MOVED: .*other::moved-copy/) }],
     ['moving at fire', 'moving', 'fire', { deferred: true, deferReason: 'task-moving' }],

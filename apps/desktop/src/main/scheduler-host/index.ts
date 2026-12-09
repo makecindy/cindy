@@ -240,6 +240,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     const scheduler = new Scheduler({
       storage,
       runner,
+      residentDeliveryOwner: 'runner',
       getMaxConcurrentRuns: () => computeDynamicMaxConcurrentRuns(),
       captureFireContext: runtime.captureFireContext,
       createBackgroundInterval: runtime.createBackgroundInterval,

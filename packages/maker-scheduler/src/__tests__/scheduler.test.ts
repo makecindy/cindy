@@ -685,6 +685,7 @@ interface Harness {
 function makeHarness(opts?: {
   runnerImpl?: (s: Schedule, ctx: FireContext) => Promise<FireResult>;
   runnerOverride?: ScheduleRunner & { fire: (s: Schedule, ctx: FireContext) => Promise<FireResult> };
+  residentDeliveryOwner?: 'scheduler' | 'runner';
   ensureResidentExecutor?: (input: ResidentExecutorEnsureInput) => Promise<void>;
   releaseResidentExecutor?: (input: ResidentExecutorReleaseInput) => Promise<void>;
   refreshResidentSchedule?: (schedule: Schedule) => void;
@@ -731,6 +732,7 @@ function makeHarness(opts?: {
   const scheduler = new Scheduler({
     storage,
     runner,
+    residentDeliveryOwner: opts?.residentDeliveryOwner,
     captureFireContext: opts?.captureFireContext,
     clock,
     generateId: opts?.generateId ?? makeIdGen(),
@@ -10237,6 +10239,37 @@ describe('resident lifecycle (持续运行)', () => {
     expect(calls).toBe(1);
     await expect(h.scheduler.update(s.id, { name: 'renamed' })).resolves.toBeTruthy();
     expect(calls).toBe(1);
+  });
+
+  it('warms once and lets the runner own timed delivery, preserving blocked outcomes', async () => {
+    const clock = new FakeClock();
+    const ensure = vi.fn(async () => { throw new Error('owner missing'); });
+    const h = makeHarness({ clock, residentDeliveryOwner: 'runner', ensureResidentExecutor: ensure,
+      runnerImpl: async () => ({ sessionId: '', skipped: true, resultText: 'owner missing' }) });
+    await h.scheduler.start();
+    await h.scheduler.create(residentInput);
+    await tickOnce(h, clock);
+    expect(ensure).toHaveBeenCalledTimes(1);
+    expect(h.fireCalls).toHaveLength(1);
+    expect([...h.storage.runs.values()]).toEqual([expect.objectContaining({ status: 'skipped', resultText: 'owner missing' })]);
+  });
+
+  it('warms on restore and lets the runner own manual delivery, preserving deferral', async () => {
+    const clock = new FakeClock();
+    const ensure = vi.fn(async () => {});
+    const h = makeHarness({ clock, residentDeliveryOwner: 'runner', ensureResidentExecutor: ensure,
+      runnerImpl: async () => ({ sessionId: '', deferred: true, deferReason: 'task-moving' }) });
+    await h.scheduler.start();
+    const schedule = await h.scheduler.create(residentInput);
+    await yieldUntil(() => ensure.mock.calls.length === 1);
+    await h.scheduler.stop();
+    ensure.mockClear();
+    ensure.mockRejectedValue(new Error('task-moving'));
+    await h.scheduler.start();
+    await h.scheduler.runNow(schedule.id);
+    expect(ensure).toHaveBeenCalledTimes(1);
+    expect(h.fireCalls).toHaveLength(1);
+    expect([...h.storage.runs.values()]).toHaveLength(0);
   });
 
   it('resident ensure failure does not release the executor and cancel its recovery', async () => {

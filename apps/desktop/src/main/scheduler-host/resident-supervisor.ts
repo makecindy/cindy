@@ -69,6 +69,7 @@ export interface ResidentSupervisorDeps {
   readProcessStartTime?: (pid: number) => Promise<number | null>;
   killProcessTree?: (pid: number) => void;
   isPassive?: () => boolean;
+  admitGeneration?: (schedule: Schedule, signal: AbortSignal) => Promise<FireResult | null>;
 }
 
 interface PendingEvent {
@@ -126,6 +127,12 @@ function codeError(code: string, message: string): Error {
   return error;
 }
 
+class ResidentAdmissionDenied extends Error {
+  constructor(readonly outcome: FireResult) {
+    super(outcome.resultText ?? outcome.deferReason ?? 'Resident target is unavailable');
+  }
+}
+
 export class ResidentSupervisor {
   private readonly instances = new Map<string, Instance>();
   private readonly now: () => number;
@@ -155,7 +162,7 @@ export class ResidentSupervisor {
     if (!inst.executor || inst.executor.hasExited) inst.stopping = false;
     inst.panelStopped = false;
     inst.desired = true;
-    await this.ensureReady(inst, input.signal, inst.config.eventHardCapMs, true);
+    await this.ensureReady(inst, input.signal, inst.config.eventHardCapMs);
   }
 
   async release(input: ResidentExecutorReleaseInput): Promise<void> {
@@ -194,12 +201,12 @@ export class ResidentSupervisor {
     const config = resolveResidentConfig(schedule.residentConfig);
     const inst = this.instanceFor(schedule, config);
     if (ctx.signal.aborted) throw abortError();
-    if (inst.panelStopped && (!inst.executor || inst.executor.hasExited)) {
-      inst.panelStopped = false;
-      inst.stopping = false;
-      inst.desired = true;
+    try {
+      await this.ensure({ schedule, config, signal: ctx.signal });
+    } catch (error) {
+      if (error instanceof ResidentAdmissionDenied) return error.outcome;
+      throw error;
     }
-    await this.ensureReady(inst, ctx.signal, config.eventHardCapMs, false);
     if (ctx.signal.aborted) throw abortError();
     const executor = inst.executor;
     if (!executor || executor.hasExited) throw new Error('执行体未就绪');
@@ -500,7 +507,6 @@ export class ResidentSupervisor {
     inst: Instance,
     signal: AbortSignal,
     waitMs: number,
-    viaHook: boolean,
   ): Promise<void> {
     if (inst.stopping || inst.stopJob) throw codeError('RESIDENT_STOP_UNCONFIRMED', 'Previous resident executor is stopping');
     if (inst.executor && !inst.executor.hasExited && (inst.state === 'ready' || inst.state === 'busy')) {
@@ -530,7 +536,6 @@ export class ResidentSupervisor {
       return;
     }
     await this.startInstance(inst, signal);
-    if (!viaHook) await this.waitForReady(inst, signal, waitMs);
   }
 
   private waitForReady(inst: Instance, signal: AbortSignal, waitMs: number): Promise<void> {
@@ -592,6 +597,16 @@ export class ResidentSupervisor {
 
     if (inst.stopping || !inst.desired) throw abortError();
     const job = (async () => {
+      const admissionSignal = signal ?? new AbortController().signal;
+      if (this.deps.admitGeneration) {
+        const blocked = await this.deps.admitGeneration(inst.schedule, admissionSignal);
+        if (blocked) {
+          const error = new ResidentAdmissionDenied(blocked);
+          this.settleReady(inst, error);
+          throw error;
+        }
+      }
+      if (this.shuttingDown || inst.stopping || !inst.desired || admissionSignal.aborted) throw abortError();
       const lease = await this.deps.leaseStore.takeover(inst.schedule.id, this.now());
       if (!lease) {
         const current = await this.deps.leaseStore.read(inst.schedule.id);
@@ -852,18 +867,20 @@ export class ResidentSupervisor {
     this.scheduleRestart(inst, inst.lastError);
   }
 
-  private scheduleRestart(inst: Instance, reason: string): void {
+  private scheduleRestart(inst: Instance, reason: string, countFailure = true): void {
     if (!inst.desired || this.shuttingDown) return;
-    const now = this.now();
-    const recent = inst.restartTimestamps.filter(at => now - at < ONE_HOUR_MS);
-    if (recent.length + 1 > inst.config.maxRestartsPerHour) {
-      this.openCircuit(inst, reason, false);
-      return;
+    if (countFailure) {
+      const now = this.now();
+      const recent = inst.restartTimestamps.filter(at => now - at < ONE_HOUR_MS);
+      if (recent.length + 1 > inst.config.maxRestartsPerHour) {
+        this.openCircuit(inst, reason, false);
+        return;
+      }
+      recent.push(now);
+      inst.restartTimestamps = recent;
+      inst.restartCount += 1;
+      inst.attempt += 1;
     }
-    recent.push(now);
-    inst.restartTimestamps = recent;
-    inst.restartCount += 1;
-    inst.attempt += 1;
     inst.state = 'backoff';
     inst.lastError = reason;
     void this.flushLease(inst, {
@@ -887,6 +904,10 @@ export class ResidentSupervisor {
           error: inst.lastError,
         });
         if (inst.restartScheduledGeneration === inst.generation || inst.state === 'circuit_open') return;
+        if (error instanceof ResidentAdmissionDenied) {
+          this.scheduleRestart(inst, inst.lastError, false);
+          return;
+        }
         if (!inst.everReady && inst.restartCount === 0) {
           this.openCircuit(inst, inst.lastError, true);
           return;
@@ -1097,6 +1118,10 @@ export class ResidentSupervisor {
             return;
           }
           inst.lastError = error instanceof Error ? error.message : String(error);
+          if (error instanceof ResidentAdmissionDenied) {
+            inst.circuitUntil = this.now() + inst.config.breakerCooldownMs;
+            return;
+          }
           this.openCircuit(inst, inst.lastError, false);
         });
         continue;

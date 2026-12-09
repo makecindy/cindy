@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { Schedule, ScheduleResidentConfig } from '@cindy/maker-scheduler';
 
@@ -123,6 +123,45 @@ function fakeExecutor(events: {
 }
 
 describe('ResidentSupervisor', () => {
+  it('checks admission before every generation, including cold delivery and explicit restart', async () => {
+    const leaseStore = new MemoryLeaseStore();
+    let eligible = false;
+    let created = 0;
+    const admitGeneration = vi.fn(async () => eligible ? null : { sessionId: '', skipped: true, resultText: 'owner unavailable' });
+    const supervisor = new ResidentSupervisor({
+      leaseStore,
+      callCapability: async () => null,
+      admitGeneration,
+      createExecutor: options => {
+        created++;
+        const fake = fakeExecutor({ onOptions: () => {} });
+        fake.setOptions(options);
+        return fake.executor;
+      },
+    });
+    const input = schedule();
+    const signal = new AbortController().signal;
+    const ctx = { runId: 'run', firedAt: Date.now(), signal };
+    try {
+      await expect(supervisor.deliver(input, ctx)).resolves.toMatchObject({ skipped: true, resultText: 'owner unavailable' });
+      expect(leaseStore.rows.size).toBe(0);
+      expect(created).toBe(0);
+      eligible = true;
+      await expect(supervisor.deliver(input, ctx)).resolves.toMatchObject({ resultText: 'done' });
+      expect(created).toBe(1);
+      await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal });
+      await expect(supervisor.deliver(input, ctx)).resolves.toMatchObject({ resultText: 'done' });
+      expect(admitGeneration).toHaveBeenCalledTimes(2);
+      eligible = false;
+      await expect(supervisor.restart(input)).rejects.toThrow('owner unavailable');
+      expect(admitGeneration).toHaveBeenCalledTimes(3);
+      expect(created).toBe(1);
+      expect(leaseStore.rows.get(input.id)?.generation).toBe(1);
+    } finally {
+      await supervisor.shutdown(2_000);
+    }
+  });
+
   it('starts an executor, reports ready, and records the lease generation', async () => {
     const leaseStore = new MemoryLeaseStore();
     const pending: ReturnType<typeof fakeExecutor>[] = [];

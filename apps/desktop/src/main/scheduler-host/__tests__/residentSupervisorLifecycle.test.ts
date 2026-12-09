@@ -263,6 +263,35 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(leaseStore.rows.get(input.id)?.generation).toBe(2);
   });
 
+  it('rechecks admission before a backoff restart can take over a lease', async () => {
+    let allowed = true;
+    const admit = vi.fn(async () => allowed ? null : { sessionId: '', skipped: true, resultText: 'target moved' });
+    const { supervisor, leaseStore, fakes } = harness({ supervisor: { admitGeneration: admit } });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    expect(admit).toHaveBeenCalledTimes(1);
+    allowed = false;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(supervisor.statusFor(input.id).state).toBe('backoff');
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(admit).toHaveBeenCalledTimes(2);
+    expect(fakes).toHaveLength(1);
+    expect(leaseStore.rows.get(input.id)?.generation).toBe(1);
+    expect(supervisor.statusFor(input.id).lastError).toBe('target moved');
+    const restartCount = leaseStore.rows.get(input.id)?.restartCount;
+    const restartTimestamps = leaseStore.rows.get(input.id)?.restartTimestamps;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(admit.mock.calls.length).toBeGreaterThan(2);
+    expect(fakes).toHaveLength(1);
+    expect(leaseStore.rows.get(input.id)).toMatchObject({ generation: 1, restartCount, restartTimestamps });
+    expect(supervisor.statusFor(input.id).state).toBe('backoff');
+    allowed = true;
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(fakes).toHaveLength(2);
+    expect(leaseStore.rows.get(input.id)).toMatchObject({ generation: 2, restartCount, restartTimestamps });
+    supervisor.dispose();
+  });
+
   it('ignores a script self-reported memory reading when the host samples a leak', async () => {
     const sampled: number[] = [];
     const { supervisor, fakes } = harness({

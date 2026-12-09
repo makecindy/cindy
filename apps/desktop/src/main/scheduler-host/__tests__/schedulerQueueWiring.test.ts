@@ -2,6 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MakerScheduleRunnerDeps } from '../runner.desktop';
 import type { StartSchedulerDeps } from '../index.desktop';
 import type { SchedulerOptions } from '@cindy/maker-scheduler';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ownerScopedPath } from '../../dataOwnerPath.js';
+import { ResidentStateStore } from '../resident-state-store.js';
+import type { ResidentSupervisorDeps } from '../resident-supervisor.js';
+import type { Schedule } from '@cindy/maker-scheduler';
 
 const mocks = vi.hoisted(() => ({
   pendingInput: vi.fn<(sessionId: string) => boolean>(),
@@ -9,10 +16,16 @@ const mocks = vi.hoisted(() => ({
   quotaWait: vi.fn<(scheduleId: string) => Promise<string | null>>(),
   lastUserActionAt: vi.fn<(sessionId: string) => number | null>(),
   runnerDeps: null as MakerScheduleRunnerDeps | null,
+  ownerId: 'account-a',
+  profile: 'fixture-profile',
+  residentStateStoreFactory: null as (() => ResidentStateStore) | null,
   schedulerOptions: null as SchedulerOptions | null,
   runnerFire: vi.fn(),
   notifierNotify: vi.fn(),
   accountRun: vi.fn(),
+  accountRead: vi.fn(async () => ({ selected: false, isPrimary: false })),
+  admitTarget: vi.fn(),
+  admitGeneration: null as ResidentSupervisorDeps['admitGeneration'] | null,
   captureGuard: vi.fn<() => () => void>(),
   storageGet: vi.fn(),
   storageUpdate: vi.fn(),
@@ -20,7 +33,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../device-link/pluginAutomationHost.desktop.js', () => ({
-  pluginAutomationAccount: () => ({ run: mocks.accountRun }),
+  pluginAutomationAccount: () => ({ run: mocks.accountRun, read: mocks.accountRead }),
 }));
 vi.mock('electron', () => ({ app: { isPackaged: true } }));
 vi.mock('@cindy/maker-scheduler', () => ({ SCHEDULER_SUSPEND_GAP_MS: 30_000, Scheduler: class {
@@ -31,7 +44,8 @@ vi.mock('@cindy/maker-scheduler', () => ({ SCHEDULER_SUSPEND_GAP_MS: 30_000, Sch
 } }));
 vi.mock('../../localDb/dialogueWorkspace', () => ({ dialogueWorkspaceRoots: () => [] }));
 vi.mock('../../localDb/schema.js', () => ({ sessions: {} }));
-vi.mock('../../localDb/client/current', () => ({ getDbClient: vi.fn() }));
+vi.mock('../../localDb/client/current', () => ({ getDbClient: vi.fn(), getCurrentDbClientUserId: () => mocks.ownerId }));
+vi.mock('../../userDataPath.js', () => ({ getUserDataDir: () => mocks.profile }));
 vi.mock('../../maker-ipc/scheduledModelSelection', () => ({ assertScheduledHarnessSupported: vi.fn() }));
 vi.mock('../../maker-host/bot-model-chain-settings-store.js', () => ({ readEffectiveBotModelChain: vi.fn() }));
 vi.mock('../../maker-host/model-route-guard-live.js', () => ({
@@ -72,8 +86,25 @@ vi.mock('../runner.desktop', () => ({ MakerScheduleRunner: class {
 } }));
 vi.mock('../../localDb/ipc/messages.js', () => ({ listMessagesForAgentHandoff: vi.fn() }));
 vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({ drainPersistQueue: vi.fn() }));
-vi.mock('../script-runner.desktop', () => ({ ScriptScheduleRunner: class { attachScheduler() {} } }));
-vi.mock('../script-capability-broker.desktop', () => ({ SchedulerScriptCapabilityBroker: class {} }));
+vi.mock('../script-runner.desktop', () => ({ ScriptScheduleRunner: class {
+  attachScheduler() {}
+  admitResidentExecutor = mocks.admitTarget;
+} }));
+vi.mock('../resident-supervisor.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../resident-supervisor.js')>();
+  return { ...actual, ResidentSupervisor: class extends actual.ResidentSupervisor {
+    constructor(deps: ResidentSupervisorDeps) {
+      super(deps);
+      mocks.admitGeneration = deps.admitGeneration;
+    }
+  } };
+});
+vi.mock('../ownTeammateProject.js', () => ({ ownTeammateProjectState: async () => null, ownTeammateProjectPrimaryModel: vi.fn() }));
+vi.mock('../script-capability-broker.desktop', () => ({ SchedulerScriptCapabilityBroker: class {
+  constructor(deps: { residentStateStoreFactory: () => ResidentStateStore }) {
+    mocks.residentStateStoreFactory = deps.residentStateStoreFactory;
+  }
+} }));
 vi.mock('../notifier.desktop', () => ({ DesktopNotifier: class { notify = mocks.notifierNotify; } }));
 vi.mock('../../im/feishu/notificationOrigin', () => ({ sendFeishuSessionNotification: vi.fn() }));
 vi.mock('../../wecomGroupNotification', () => ({ wecomGroupNotificationService: {} }));
@@ -88,17 +119,68 @@ afterEach(async () => {
   mocks.quotaWait.mockReset();
   mocks.lastUserActionAt.mockReset();
   mocks.runnerDeps = null;
+  mocks.ownerId = 'account-a';
+  mocks.profile = 'fixture-profile';
+  mocks.residentStateStoreFactory = null;
   mocks.schedulerOptions = null;
   mocks.runnerFire.mockReset();
   mocks.notifierNotify.mockReset();
   mocks.accountRun.mockReset();
   mocks.captureGuard.mockReset();
+  mocks.accountRead.mockReset().mockResolvedValue({ selected: false, isPrimary: false });
+  mocks.admitTarget.mockReset();
+  mocks.admitGeneration = null;
   mocks.storageGet.mockReset();
   mocks.storageUpdate.mockReset();
   mocks.hasSuccessfulRunSince.mockReset();
 });
 
 describe('scheduler queue wiring', () => {
+  it('wires supervisor generation admission to the captured owner, primary host and script target', async () => {
+    mocks.captureGuard.mockReturnValue(() => {});
+    mocks.admitTarget.mockResolvedValue({ sessionId: '', skipped: true, resultText: 'target missing' });
+    await startScheduler({
+      maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {},
+    });
+    expect(mocks.schedulerOptions?.residentDeliveryOwner).toBe('runner');
+    const schedule = { id: 'resident', lifecycle: 'resident', primaryHostKey: 'local/example' } as Schedule;
+    const signal = new AbortController().signal;
+    mocks.accountRead.mockResolvedValue({ selected: true, isPrimary: false });
+    await expect(mocks.admitGeneration!(schedule, signal)).resolves.toMatchObject({ skipped: true });
+    expect(mocks.admitTarget).not.toHaveBeenCalled();
+    mocks.accountRead.mockResolvedValue({ selected: true, isPrimary: true });
+    await expect(mocks.admitGeneration!(schedule, signal)).resolves.toMatchObject({ resultText: 'target missing' });
+    expect(mocks.admitTarget).toHaveBeenCalledWith(schedule, { signal });
+    mocks.ownerId = 'account-b';
+    await expect(mocks.admitGeneration!(schedule, signal)).rejects.toThrow('owner changed');
+    expect(mocks.admitTarget).toHaveBeenCalledTimes(1);
+  });
+  it('uses the Host resident state directory for the captured database owner and isolates accounts', async () => {
+    mocks.profile = mkdtempSync(join(tmpdir(), 'resident-state-wiring-'));
+    const deps = {
+      maker: {} as StartSchedulerDeps['maker'], getDb: vi.fn(), getMainWindow: () => null,
+      feishuIm: {} as StartSchedulerDeps['feishuIm'], logger: {},
+    };
+    try {
+      await startScheduler(deps);
+      const firstFactory = mocks.residentStateStoreFactory!;
+      const hostState = new ResidentStateStore(ownerScopedPath(mocks.profile, 'account-a', 'automation-state'));
+      hostState.set('same-schedule', 'cursor', 42);
+      mocks.ownerId = 'account-b';
+      expect(firstFactory().read('same-schedule')).toEqual({ cursor: 42 });
+      await resetScheduler();
+      await startScheduler(deps);
+      const secondStore = mocks.residentStateStoreFactory!();
+      expect(secondStore.read('same-schedule')).toEqual({});
+      secondStore.set('same-schedule', 'cursor', 99);
+      expect(hostState.read('same-schedule')).toEqual({ cursor: 42 });
+      expect(new ResidentStateStore(ownerScopedPath(mocks.profile, 'account-b', 'automation-state')).read('same-schedule')).toEqual({ cursor: 99 });
+    } finally {
+      await resetScheduler();
+      rmSync(mocks.profile, { recursive: true, force: true });
+    }
+  });
   it.each(['any', 'review', 'merged', 'ci'] as const)('only explains the non-any timed GitHub PR script skip (%s)', async (change) => {
     const refreshSchedulePr = vi.fn(async () => null);
     const readPrMergedAt = vi.fn(async () => null);

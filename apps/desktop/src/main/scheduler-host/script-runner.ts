@@ -173,7 +173,7 @@ export class ScriptScheduleRunner {
     }
   }
 
-  private async retireUnavailableOwner(schedule: Schedule, ctx: FireContext, restore = false): Promise<FireResult | null> {
+  private async retireUnavailableOwner(schedule: Schedule, ctx: Pick<FireContext, 'signal'> & { runId?: string }, restore = false): Promise<FireResult | null> {
     if (schedule.targetSessionId) {
       if (!this.deps.getDb || !this.deps.scheduler) {
         throw new Error('bound script execution requires session storage and scheduler');
@@ -183,7 +183,9 @@ export class ScriptScheduleRunner {
           source: sessions.source, orcaRole: sessions.orcaRole, orcaRemoteLead: sessions.orcaRemoteLead }).from(sessions)
         .where(eq(sessions.id, schedule.targetSessionId)).limit(1);
       if (!owner || owner.status === 'deleted' || (owner.status === 'archived' && this.targets.isManagedScheduledTarget(owner))) {
-        await this.deps.scheduler.pause(schedule.id, { exemptRunId: ctx.runId });
+        if (ctx.runId !== undefined) {
+          await this.deps.scheduler.pause(schedule.id, { exemptRunId: ctx.runId });
+        }
         return { sessionId: '', skipped: true,
           resultText: `Script stopped: target session ${owner?.status ?? 'missing'}` };
       }
@@ -204,11 +206,19 @@ export class ScriptScheduleRunner {
     return null;
   }
 
-  private async fireInner(
-    schedule: Schedule,
-    ctx: FireContext,
-    hookState: { quietFailure?: boolean; preRunHookResult?: ScheduleRun['preRunHookResult'] },
-  ): Promise<FireResult> {
+  async admitResidentExecutor(schedule: Schedule, ctx: Pick<FireContext, 'signal'>): Promise<FireResult | null> {
+    this.validateScriptConfig(schedule);
+    return this.admitScriptTarget(schedule, ctx);
+  }
+
+  private async admitScriptTarget(schedule: Schedule, ctx: Pick<FireContext, 'signal'> & { runId?: string }): Promise<FireResult | null> {
+    if (!schedule.targetSessionId) return null;
+    const moved = taskMoveOutcome(schedule);
+    const retired = await this.retireUnavailableOwner(schedule, ctx, !moved);
+    return retired ?? moved ?? taskMoveOutcome(schedule);
+  }
+
+  private validateScriptConfig(schedule: Schedule) {
     const config = schedule.scriptConfig;
     if (schedule.executionMode !== 'script' || !config?.command.trim()) {
       throw new Error('script execution requires a non-empty command');
@@ -220,11 +230,18 @@ export class ScriptScheduleRunner {
       throw new Error('script execution does not support worktrees or persistent sessions');
     }
 
+    return config;
+  }
+
+  private async fireInner(
+    schedule: Schedule,
+    ctx: FireContext,
+    hookState: { quietFailure?: boolean; preRunHookResult?: ScheduleRun['preRunHookResult'] },
+  ): Promise<FireResult> {
+    const config = this.validateScriptConfig(schedule);
     if (schedule.targetSessionId) {
-      const moved = taskMoveOutcome(schedule);
-      const retired = await this.retireUnavailableOwner(schedule, ctx, !moved);
-      if (retired) return retired;
-      if (moved) return moved;
+      const blocked = await this.admitScriptTarget(schedule, ctx);
+      if (blocked) return blocked;
     }
 
     if ((ctx.confirmDispatch && !await ctx.confirmDispatch()) || ctx.canDispatch?.() === false) {
@@ -310,6 +327,8 @@ export class ScriptScheduleRunner {
     const movedBeforeSpawn = taskMoveOutcome(schedule);
     if (movedBeforeSpawn) return movedBeforeSpawn;
     if (schedule.lifecycle === 'resident') {
+      ctx.assertFireContext?.();
+      ctx.signal.throwIfAborted();
       const supervisor = this.deps.residentSupervisor;
       if (!supervisor) throw new Error('resident executor supervisor is not wired');
       return supervisor.deliver(schedule, ctx);

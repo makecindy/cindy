@@ -284,7 +284,34 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       const notifier = { async notify() {} };
       const leaseStore = new DrizzleResidentLeaseStore(deps.getDb);
       const broker = typeof ports.scriptBroker === 'function' ? ports.scriptBroker(leaseStore) : ports.scriptBroker;
+      const scriptRunner = new ScriptScheduleRunner({
+        ...deps, broker, residentSupervisor: { deliver: (schedule, ctx) => residentSupervisor!.deliver(schedule, ctx) }, notifier, hookEnv: buildHostScheduleHookEnv,
+      }, { isManagedScheduledTarget, restoreScheduledTarget });
       createResidentSupervisor = () => new ResidentSupervisor({
+        async admitGeneration(schedule, signal) {
+          assertFireWritable();
+          signal.throwIfAborted();
+          assertActive();
+          assertSupportedSchedule(schedule);
+          const skip = (resultText: string) => ({ sessionId: '', skipped: true, resultText });
+          if (schedule.primaryHostKey) return skip('This automation needs its selected execution computer.');
+          if (schedule.source === 'project') {
+            if (!projects || !schedule.workingDir) return skip('Skipped: this is not an active buddy project');
+            const home = await captureTeammateProjectHome(schedule.workingDir);
+            assertFireWritable();
+            if (home === 'elsewhere') return skip('Skipped: this buddy runs on another computer now');
+            if (home === 'inactive') return skip('Skipped: this is not an active buddy project');
+            if (!home?.canDispatch() || !await home.confirmDispatch()) {
+              return { sessionId: '', deferred: true, deferRetryMs: 60_000, deferReason: 'buddy-home-unconfirmed' };
+            }
+          }
+          assertFireWritable();
+          signal.throwIfAborted();
+          const blocked = await scriptRunner.admitResidentExecutor(schedule, { signal });
+          assertFireWritable();
+          signal.throwIfAborted();
+          return blocked;
+        },
         createExecutor: options => new ResidentScriptExecutor({ ...options, windowsProcessJobAddon: hostRuntimeLayout().windowsProcessJobAddon ?? undefined }),
         leaseStore,
         logger: deps.logger,
@@ -445,9 +472,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
             return moved ? { state: moved.state, message: taskMoveInputMessage(moved) } : null;
           },
         }),
-        scriptRunner: new ScriptScheduleRunner({
-          ...deps, broker, residentSupervisor: { deliver: (schedule, ctx) => residentSupervisor!.deliver(schedule, ctx) }, notifier, hookEnv: buildHostScheduleHookEnv,
-        }, { isManagedScheduledTarget, restoreScheduledTarget }),
+        scriptRunner,
       };
     },
     isPassive: () => false,
@@ -780,18 +805,13 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       residentSupervisor = supervisor;
       const schedules = await scheduler.list();
       if (residentSupervisor !== supervisor || stopping || ports.profileHold()) return;
-      const runner = guardTeammateProject({
-        async fire() { throw new Error('Resident resume does not dispatch events'); },
-        async ensureResidentExecutor(input) {
-          if (residentSupervisor !== supervisor || stopping || ports.profileHold()) return;
-          await supervisor.ensure(input);
-        },
-        releaseResidentExecutor: input => supervisor.release(input),
-      });
       await Promise.all(schedules.filter(schedule => schedule.status === 'active' && schedule.lifecycle === 'resident' &&
         (schedule.source !== 'project' || !!projects) && !scheduleUnavailableMessage(schedule, !!ports.agentLocation))
-        .map(schedule => runner.ensureResidentExecutor!({ schedule, config: resolveResidentConfig(schedule.residentConfig), signal: new AbortController().signal })
-          .catch(error => ports.logger.warn?.('[scheduler-host] resident resume failed', { error: String(error) }))));
+        .map(async schedule => {
+          if (residentSupervisor !== supervisor || stopping || ports.profileHold()) return;
+          await supervisor.ensure({ schedule, config: resolveResidentConfig(schedule.residentConfig), signal: new AbortController().signal })
+            .catch(error => ports.logger.warn?.('[scheduler-host] resident resume failed', { error: String(error) }));
+        }));
     },
     beginStop() { stopping = true; },
     hasRunningRuns(): Promise<boolean> {

@@ -16,7 +16,9 @@ import type { FeishuIM } from '@cindy/im';
 
 import { dialogueWorkspaceRoots } from '../localDb/dialogueWorkspace';
 import { sessions } from '../localDb/schema.js';
-import { getDbClient } from '../localDb/client/current';
+import { getDbClient, getCurrentDbClientUserId } from '../localDb/client/current';
+import { ownerScopedPath } from '../dataOwnerPath.js';
+import { getUserDataDir } from '../userDataPath.js';
 import { startRewoundSchedulerPromptCleanup, stopRewoundSchedulerPromptCleanup } from './rewoundSchedulerPromptCleanup.js';
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import {
@@ -66,7 +68,7 @@ import { SchedulerScriptCapabilityBroker } from './script-capability-broker.desk
 import { DesktopNotifier } from './notifier.desktop';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
 import { wecomGroupNotificationService } from '../wecomGroupNotification';
-import { withTeammateHomeGuard } from './teammateHomeGuard.js';
+import { isTeammateProjectElsewhere, withTeammateHomeGuard } from './teammateHomeGuard.js';
 import { ownTeammateProjectPrimaryModel, ownTeammateProjectState } from './ownTeammateProject.js';
 import { readEffectiveBotModelChain } from '../maker-host/bot-model-chain-settings-store.js';
 import { resolveTeammateScheduleModel } from './teammateScheduleModel.js';
@@ -199,6 +201,10 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         cancelAutoResume: cancelSchedulerAutoResume,
       },
     });
+    const ownerId = getCurrentDbClientUserId();
+    if (!ownerId) throw new Error('Scheduler resident state requires an active database owner');
+    const assertResidentOwner = captureScheduledOwnerGuard();
+    const residentStateDir = ownerScopedPath(getUserDataDir(), ownerId, 'automation-state');
     const leaseStore = new DrizzleResidentLeaseStore(deps.getDb);
     const showAutomationNotification = (title: string, body: string): void => {
       if (!Notification.isSupported() || !getDesktopNotificationsEnabled()) return;
@@ -209,9 +215,35 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       notifyUser: ({ schedule, title, body }) => showAutomationNotification(`${schedule.name} · ${title}`, body),
       projectForNewTask,
       resolveDefaultModelRoute: resolveDefaultScheduleRoute,
-      residentStateStoreFactory: () => new ResidentStateStore(path.join(app.getPath('userData'), 'automation-state')),
+      residentStateStoreFactory: () => new ResidentStateStore(residentStateDir),
     });
     const supervisor = new ResidentSupervisor({
+      async admitGeneration(schedule, signal) {
+        const assertOwner = () => {
+          signal.throwIfAborted();
+          assertResidentOwner();
+          if (getCurrentDbClientUserId() !== ownerId) throw new Error('Scheduled session owner changed');
+        };
+        assertOwner();
+        const skip = (resultText: string) => ({ sessionId: '', skipped: true, resultText });
+        if (isTeammateProjectElsewhere(schedule.workingDir, companionHomes.snapshot().demotedBotIds)) {
+          return skip('Skipped: this buddy runs on another computer now');
+        }
+        const state = await ownTeammateProjectState(schedule.workingDir);
+        assertOwner();
+        if (state === 'stopped' || state === 'deleted') return skip('Skipped: this buddy is not active');
+        if (schedule.primaryHostKey) {
+          if ((schedule.modelAgentDeviceId ?? schedule.agentDeviceId) || (schedule.targetSessionId && !schedule.persistentSession)) {
+            return skip('This automation needs its selected execution computer.');
+          }
+          const choice = await pluginAutomationAccount(schedule.primaryHostKey).read(signal);
+          assertOwner();
+          if (!choice.selected || !choice.isPrimary) return skip('This automation needs its selected execution computer.');
+        }
+        const blocked = await scriptRunner.admitResidentExecutor(schedule, { signal });
+        assertOwner();
+        return blocked;
+      },
       createExecutor: options => new ResidentScriptExecutor({ ...options, windowsProcessJobAddon: app.isPackaged
         ? path.join(process.resourcesPath, 'windows-process-job', 'cindy-windows-process-job.node')
         : path.join(app.getAppPath(), 'native', 'windows-process-job', 'dist', process.arch, 'cindy-windows-process-job.node') }),

@@ -1,5 +1,5 @@
 import { and, eq, isNotNull, sql } from 'drizzle-orm';
-import { machineId } from 'node-machine-id';
+import machineIdentity from 'node-machine-id';
 import { readSchemaMigrationBootIdentity } from '../localDb/schemaMigrationBootIdentity.js';
 import { schedules } from '../localDb/schema.js';
 import type { SchedulerDrizzleDb } from './storage.js';
@@ -57,7 +57,7 @@ const bootPattern = /^([0-9a-f]{64}:(?:win32|linux|darwin)):([0-9a-f]{8}(?:-[0-9
 
 let localBoot: Promise<string | null> | undefined;
 function readLocalBoot(): Promise<string | null> {
-  return localBoot ??= Promise.all([machineId(), readSchemaMigrationBootIdentity()])
+  return localBoot ??= Promise.all([machineIdentity.machineId(), readSchemaMigrationBootIdentity()])
     .then(([machine, boot]) => boot && bootPattern.test(`${machine}:${boot}`) ? `${machine}:${boot}` : null)
     .catch(() => null);
 }
