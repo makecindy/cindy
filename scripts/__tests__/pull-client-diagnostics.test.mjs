@@ -11,6 +11,7 @@ import {
   MAX_REPEAT_COUNT,
   UsageError,
   buildGetLogsRequest,
+  cacheFileBase,
   clusterDiagnosticEvents,
   desktopLogDirCandidates,
   detectDesktopLogDir,
@@ -240,6 +241,8 @@ test('one failing region becomes a warning while network errors and partial resu
   assert.match(report.warnings.join('\n'), /global 拉取失败.*HTTP 401 Unauthorized/);
   assert.ok(!deps.stdout.text.includes(SECRET));
 
+  assert.deepEqual(report.source.excludedTargets.map((t) => t.region), ['global']);
+
   const allDown = mockSls(() => new Response('{}', { status: 403 }));
   const failing = { ...deps, fetchImpl: allDown.fetchImpl, stdout: sink(), stderr: sink() };
   assert.equal(await runCli(['--out', out, '--days', '1', '--json'], failing), 1);
@@ -301,10 +304,11 @@ test('SLS mode pages GetLogs, caches finished days and only refreshes today', as
   assert.ok(!deps.stdout.text.includes(SECRET));
 
   const cacheDir = path.join(out, '2026-12-08');
-  const cacheFile = path.join(cacheDir, 'cn--cn-proj--cn-log--cindy-diag-event.ndjson');
+  const cacheBase = cacheFileBase(TARGETS.cn, DIAG_EVENT_TOPIC);
+  const cacheFile = path.join(cacheDir, `${cacheBase}.ndjson`);
   assert.equal(fs.readFileSync(cacheFile, 'utf8').trim().split('\n').length, 250);
   assert.equal(JSON.parse(fs.readFileSync(cacheFile.replace(/\.ndjson$/, '.meta.json'), 'utf8')).complete, true);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(out, '2026-12-09', 'cn--cn-proj--cn-log--cindy-diag-event.meta.json'), 'utf8')).complete, false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(out, '2026-12-09', `${cacheBase}.meta.json`), 'utf8')).complete, false);
   assert.deepEqual(fs.readdirSync(cacheDir).filter((name) => name.endsWith('.tmp')), []);
 
   const rerun = { ...deps, now: () => NOW + 60_000, stdout: sink() };
@@ -521,10 +525,12 @@ test('pruneOldLocalDays removes only expired date directories', async () => {
   for (const name of ['2026-11-20', '2026-11-25', '2026-11-26', '2026-12-09', 'notes', '2026-02-30']) {
     fs.mkdirSync(path.join(out, name));
   }
-  writeFile(out, '2026-11-20/cn--p--l--cindy-diag-event.ndjson', '');
-  writeFile(out, '2026-11-20/cn--p--l--cindy-diag-event.meta.json', '{}');
-  writeFile(out, '2026-11-25/gl--p--l--cindy-client-log.meta.json', '{}');
-  writeFile(out, '2026-11-26/gl--p--l--cindy-client-log.meta.json', '{}');
+  const diagBase = cacheFileBase(TARGETS.cn, DIAG_EVENT_TOPIC);
+  const clientBase = cacheFileBase(TARGETS.global, CLIENT_LOG_TOPIC);
+  writeFile(out, `2026-11-20/${diagBase}.ndjson`, '');
+  writeFile(out, `2026-11-20/${diagBase}.meta.json`, '{}');
+  writeFile(out, `2026-11-25/${clientBase}.meta.json`, '{}');
+  writeFile(out, `2026-11-26/${clientBase}.meta.json`, '{}');
   fs.mkdirSync(path.join(out, '2026-11-12'));
   writeFile(out, '2026-11-10/personal-notes.txt', 'not ours');
   fs.mkdirSync(path.join(out, '2026-11-11', 'nested'), { recursive: true });
@@ -537,8 +543,9 @@ test('pruneOldLocalDays removes only expired date directories', async () => {
 
 test('SLS mode prunes old cache days but keeps the requested window', async () => {
   const out = makeTempDir();
-  writeFile(out, '2026-11-01/cn--cn-proj--cn-log--cindy-diag-event.meta.json', '{}');
-  writeFile(out, '2026-11-20/cn--cn-proj--cn-log--cindy-diag-event.meta.json', '{}');
+  const base = cacheFileBase(TARGETS.cn, DIAG_EVENT_TOPIC);
+  writeFile(out, `2026-11-01/${base}.meta.json`, '{}');
+  writeFile(out, `2026-11-20/${base}.meta.json`, '{}');
   const { fetchImpl } = mockSls(() => jsonResponse([]));
   const deps = { fetchImpl, sleep: async () => {}, env: CREDS_ENV, now: () => NOW, loadTargets: () => ({ cn: TARGETS.cn }), homedir: out, platform: 'linux', exists: async () => false, stdout: sink(), stderr: sink() };
   assert.equal(await runCli(['--out', out, '--days', '20', '--prune-days', '3', '--json'], deps), 0, deps.stderr.text);
@@ -607,4 +614,62 @@ test('--json report exposes a stable top-level shape', async () => {
   assert.equal(await runCli(['--file', hostile, '--json'], raw), 0);
   assert.ok(!/[\u0080-\u009f\u202e]/.test(raw.stdout.text));
   assert.equal(JSON.parse(raw.stdout.text).clusters[0].sampleMessage, 'a\u009b2Jb\u202ec');
+});
+
+test('a region failing on a later day is excluded entirely instead of reported as partial data', async () => {
+  const out = makeTempDir();
+  const { fetchImpl } = mockSls(({ url, params }) => {
+    const isToday = Number(params.from) * 1000 === Date.UTC(2026, 11, 9);
+    if (url.host.startsWith('cn-proj.') && isToday) return new Response('{"errorCode":"Unauthorized"}', { status: 403 });
+    const region = url.host.startsWith('cn-proj.') ? 'cn' : 'global';
+    return jsonResponse([slsLog(1, { code: `E_${region.toUpperCase()}`, meta: undefined, ts: isToday ? '2026-12-09T01:00:00.000Z' : '2026-12-08T01:00:00.000Z' })]);
+  });
+  const deps = { fetchImpl, sleep: async () => {}, env: CREDS_ENV, now: () => NOW, loadTargets: () => TARGETS, homedir: out, platform: 'linux', exists: async () => false, stdout: sink(), stderr: sink() };
+  assert.equal(await runCli(['--out', out, '--json'], deps), 0, deps.stderr.text);
+  const report = JSON.parse(deps.stdout.text);
+  assert.deepEqual(report.clusters.map((c) => c.code), ['E_GLOBAL']);
+  assert.equal(report.totals.events, 2);
+  assert.ok(report.source.days.every((day) => day.region === 'global'));
+  assert.deepEqual(report.source.excludedTargets.map((t) => t.region), ['cn']);
+  assert.match(report.warnings.join('\n'), /cn 拉取失败，本次报告已整体排除该区域/);
+});
+
+test('cache entries are keyed by the full target so look-alike targets never share data', async () => {
+  const a = { region: 'cn', project: 'alpha--beta', logstore: 'events', endpointHost: 'cn-shanghai.log.aliyuncs.com' };
+  const b = { region: 'cn', project: 'alpha', logstore: 'beta--events', endpointHost: 'cn-shanghai.log.aliyuncs.com' };
+  const c = { ...a, endpointHost: 'cn-beijing.log.aliyuncs.com' };
+  assert.notEqual(cacheFileBase(a, DIAG_EVENT_TOPIC), cacheFileBase(b, DIAG_EVENT_TOPIC));
+  assert.notEqual(cacheFileBase(a, DIAG_EVENT_TOPIC), cacheFileBase(c, DIAG_EVENT_TOPIC));
+  assert.notEqual(cacheFileBase(a, DIAG_EVENT_TOPIC), cacheFileBase(a, CLIENT_LOG_TOPIC));
+
+  const out = makeTempDir();
+  const base = cacheFileBase(TARGETS.cn, DIAG_EVENT_TOPIC);
+  writeFile(out, `2026-12-08/${base}.ndjson`, `${JSON.stringify(slsLog(1, { code: 'E_FOREIGN', meta: undefined }))}\n`);
+  writeFile(out, `2026-12-08/${base}.meta.json`, JSON.stringify({ complete: true, region: 'cn', project: 'other', logstore: 'cn-log', endpointHost: TARGETS.cn.endpointHost, topic: DIAG_EVENT_TOPIC }));
+  const { calls, fetchImpl } = mockSls(() => jsonResponse([slsLog(2, { code: 'E_OWN', meta: undefined })]));
+  const deps = { fetchImpl, sleep: async () => {}, env: CREDS_ENV, now: () => NOW, loadTargets: () => ({ cn: TARGETS.cn }), homedir: out, platform: 'linux', exists: async () => false, stdout: sink(), stderr: sink() };
+  assert.equal(await runCli(['--out', out, '--json'], deps), 0, deps.stderr.text);
+  assert.equal(calls.length, 2);
+  const report = JSON.parse(deps.stdout.text);
+  assert.ok(!report.clusters.some((cluster) => cluster.code === 'E_FOREIGN'));
+  assert.deepEqual(report.source.days.map((d) => d.status), ['fetched', 'fetched']);
+});
+
+test('offline input reads each file once and survives out-of-range timestamps', async () => {
+  const dir = makeTempDir();
+  const exportsDir = path.join(dir, 'exports');
+  const file = writeFile(exportsDir, 'a.ndjson', [
+    JSON.stringify(diagEvent({ code: 'E_ONE', meta: undefined })),
+    JSON.stringify(diagEvent({ code: 'E_BAD_TS', meta: undefined, ts: 10000000000000000 })),
+    JSON.stringify(diagEvent({ code: 'E_BAD_TS_STR', meta: undefined, ts: '99999999999999999', __time__: '1765242000' })),
+  ].join('\n'));
+  const deps = { env: {}, now: () => NOW, homedir: dir, platform: 'linux', exists: async () => false, stdout: sink(), stderr: sink() };
+  assert.equal(await runCli(['--input-dir', exportsDir, '--file', file, '--file', path.join(exportsDir, '.', 'a.ndjson'), '--json'], deps), 0, deps.stderr.text);
+  const report = JSON.parse(deps.stdout.text);
+  assert.equal(report.source.files.length, 1);
+  assert.equal(report.totals.events, 3);
+  const badTs = report.clusters.find((cluster) => cluster.code === 'E_BAD_TS');
+  assert.equal(badTs.lastSeen, null);
+  assert.equal(report.clusters.find((cluster) => cluster.code === 'E_BAD_TS_STR').lastSeen, new Date(1765242000 * 1000).toISOString());
+  assert.equal(normalizeRecord({ message: 'm', ts: Number.MAX_VALUE }).tsMs, null);
 });

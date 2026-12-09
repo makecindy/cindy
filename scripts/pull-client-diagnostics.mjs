@@ -34,7 +34,7 @@ const TOPICS = ['all', ...KNOWN_TOPICS];
 const ERROR_LEVELS = new Set(['error', 'fatal', 'critical', 'crash']);
 const LOCAL_FILE_EXT = /\.(?:ndjson|jsonl|json)$/i;
 const DATE_DIR_RE = /^\d{4}-\d{2}-\d{2}$/;
-const CACHE_ENTRY_RE = /^[a-z0-9-]+--[a-z0-9-]+--[a-z0-9-]+--[a-z0-9-]+\.(?:ndjson|meta\.json)(?:\.\d+\.[0-9a-f]+\.tmp)?$/;
+const CACHE_ENTRY_RE = /^[a-z0-9-]+\.[0-9a-f]{24}\.(?:ndjson|meta\.json)(?:\.\d+\.[0-9a-f]+\.tmp)?$/;
 const SLS_NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
 const CREDENTIAL_RE = /^[\x21-\x7e]+$/;
 export const SLS_REQUEST_TIMEOUT_MS = 30_000;
@@ -447,8 +447,19 @@ export async function fetchSlsWindow(ctx, { target, credentials, topic, fromMs, 
   return { logs, incomplete, truncated };
 }
 
+function cacheIdentity(target, topic) {
+  return { region: target.region, project: target.project, logstore: target.logstore, endpointHost: target.endpointHost, topic };
+}
+
 export function cacheFileBase(target, topic) {
-  return `${target.region}--${target.project}--${target.logstore}--${topic}`;
+  const identity = cacheIdentity(target, topic);
+  const digest = crypto.createHash('sha256').update(JSON.stringify(Object.values(identity))).digest('hex').slice(0, 24);
+  return `${topic}.${digest}`;
+}
+
+function metaMatchesTarget(meta, target, topic) {
+  if (!meta || typeof meta !== 'object') return false;
+  return Object.entries(cacheIdentity(target, topic)).every(([key, value]) => meta[key] === value);
 }
 
 export async function writeFileAtomic(file, content) {
@@ -493,8 +504,8 @@ export async function syncSlsCache(ctx, { targets, credentials, topics, fromMs, 
         const metaFile = safeResolveUnder(dayDir, `${base}.meta.json`);
         if (failedTargets.has(target)) continue;
         const meta = await readJsonIfExists(metaFile);
-        if (meta?.complete === true && await fileExists(dataFile)) {
-          days.push({ date, region: target.region, topic, status: 'cached', records: meta.records ?? null, file: dataFile, truncated: false, incomplete: false });
+        if (meta?.complete === true && metaMatchesTarget(meta, target, topic) && await fileExists(dataFile)) {
+          days.push({ target, date, region: target.region, topic, status: 'cached', records: meta.records ?? null, file: dataFile, truncated: false, incomplete: false });
           continue;
         }
         const dayEnd = dayStart + DAY_MS;
@@ -514,17 +525,14 @@ export async function syncSlsCache(ctx, { targets, credentials, topics, fromMs, 
         await writeFileAtomic(metaFile, `${JSON.stringify({
           schemaVersion: 1,
           date,
-          region: target.region,
-          project: target.project,
-          logstore: target.logstore,
-          topic,
+          ...cacheIdentity(target, topic),
           records: result.logs.length,
           complete,
           truncated: result.truncated,
           incomplete: result.incomplete,
           fetchedAt: new Date(startedAt).toISOString(),
         }, null, 2)}\n`);
-        days.push({ date, region: target.region, topic, status: 'fetched', records: result.logs.length, file: dataFile, truncated: result.truncated, incomplete: result.incomplete });
+        days.push({ target, date, region: target.region, topic, status: 'fetched', records: result.logs.length, file: dataFile, truncated: result.truncated, incomplete: result.incomplete });
       }
     }
   }
@@ -532,7 +540,10 @@ export async function syncSlsCache(ctx, { targets, credentials, topics, fromMs, 
   if (failures.length > 0 && failures.length === targets.length) {
     throw new Error(failures.map((failure) => `${failure.region}: ${failure.message}`).join('\n'));
   }
-  return { days, failures };
+  const covered = days
+    .filter((day) => !failedTargets.has(day.target))
+    .map(({ target, ...day }) => day);
+  return { days: covered, failures };
 }
 
 function expandEnvelope(value) {
@@ -611,13 +622,17 @@ async function collectLocalFiles(rootDir, warnings) {
 
 export async function loadLocalRecords({ inputDir, files }) {
   const warnings = [];
-  const paths = [...(inputDir ? await collectLocalFiles(inputDir, warnings) : []), ...files];
+  const candidates = [...(inputDir ? await collectLocalFiles(inputDir, warnings) : []), ...files];
   const records = [];
   const sources = [];
-  for (const file of paths) {
+  const seen = new Set();
+  for (const file of candidates) {
     const stat = await fs.stat(file).catch((error) => {
       throw new Error(`无法读取文件 ${file}: ${error.code ?? error.message}`);
     });
+    const identity = await fs.realpath(file).catch(() => path.resolve(file));
+    if (seen.has(identity)) continue;
+    seen.add(identity);
     if (stat.size > MAX_LOCAL_FILE_BYTES) {
       warnings.push(`跳过超过 ${MAX_LOCAL_FILE_BYTES} 字节的文件: ${file}`);
       continue;
@@ -690,19 +705,27 @@ function resolveTopic(raw, contextTopic) {
   return '';
 }
 
+const MAX_DATE_MS = 8.64e15;
+
+function validTimestamp(ms) {
+  return Number.isFinite(ms) && Math.abs(ms) <= MAX_DATE_MS ? ms : null;
+}
+
+function epochToMs(n) {
+  return validTimestamp(n < 1e12 ? n * 1000 : n);
+}
+
 function resolveTimestamp(raw) {
   const ts = field(raw, 'ts');
-  if (typeof ts === 'number' && Number.isFinite(ts)) return ts < 1e12 ? ts * 1000 : ts;
-  if (typeof ts === 'string' && ts.trim()) {
-    if (/^\d+(?:\.\d+)?$/.test(ts.trim())) {
-      const n = Number(ts);
-      return n < 1e12 ? n * 1000 : n;
-    }
-    const parsed = Date.parse(ts);
-    if (Number.isFinite(parsed)) return parsed;
+  let resolved = null;
+  if (typeof ts === 'number' && Number.isFinite(ts)) {
+    resolved = epochToMs(ts);
+  } else if (typeof ts === 'string' && ts.trim()) {
+    resolved = /^\d+(?:\.\d+)?$/.test(ts.trim()) ? epochToMs(Number(ts)) : validTimestamp(Date.parse(ts));
   }
+  if (resolved !== null) return resolved;
   const time = Number(field(raw, '__time__'));
-  return Number.isFinite(time) && time > 0 ? time * 1000 : null;
+  return time > 0 ? epochToMs(time) : null;
 }
 
 function normalizeLevel(value) {
@@ -808,7 +831,7 @@ function sortedValues(set) {
 }
 
 function isoOrNull(ms) {
-  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  return validTimestamp(ms) === null ? null : new Date(ms).toISOString();
 }
 
 export function clusterDiagnosticEvents(events, filters = {}) {
@@ -1117,7 +1140,7 @@ export async function runCli(argv, deps = {}) {
         outDir: options.out,
         maxPages: options.maxPages,
       });
-      for (const failure of failures) warnings.push(`${failure.region} 拉取失败，本次报告不含该区域: ${failure.message}`);
+      for (const failure of failures) warnings.push(`${failure.region} 拉取失败，本次报告已整体排除该区域（含此前成功的日期）: ${failure.message}`);
       for (const day of days) {
         if (day.truncated) warnings.push(`${day.date} ${day.region} ${day.topic} 超过翻页上限 ${options.maxPages}，结果被截断；可调大 --max-pages`);
         if (day.incomplete) warnings.push(`${day.date} ${day.region} ${day.topic} SLS 返回不完整结果，下次运行会重新拉取`);
@@ -1136,6 +1159,7 @@ export async function runCli(argv, deps = {}) {
         mode: 'sls',
         targets: targets.map(({ region, project, logstore, endpointHost }) => ({ region, project, logstore, endpoint: endpointHost })),
         days: days.map(({ date, region, topic, status, records, truncated, incomplete }) => ({ date, region, topic, status, records, truncated, incomplete })),
+        excludedTargets: failures,
       };
     }
 
