@@ -1,4 +1,6 @@
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
+import { isHostClientMode } from '../host-client-mode.js';
+import { notifyHostRosterChanged } from './hostRosterNotifications.js';
 import { confirmInWindow } from '../mainConfirmation.js';
 import { readGhostCardSupersededBy } from '@cindy/maker-shared/ghost-card-form';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
@@ -1330,6 +1332,7 @@ async function retryLegacyGhostRecoveryForActiveSession(): Promise<LegacyGhostRe
       }
     }
     const restoreGhostRuntimes = (ghost: InstalledGhost, stopped: StoppedActiveGhost): void => {
+      if (isHostClientMode()) return;
       spawnIfResident(ghost);
       if (
         stopped.browserRuntimeRunning &&
@@ -2174,6 +2177,13 @@ async function reconcileBuiltinGhostsLocked(
   ) {
     return approvalNeedsRetry;
   }
+  for (const [reason, ids] of [
+    ['restore-builtin', outcome.installed.map(item => item.id)],
+    ['builtin-update', outcome.updated.map(item => item.id)],
+    ['builtin-remove', outcome.removed],
+  ] as const) {
+    if (ids.length) notifyHostRosterChanged(reason, ids, dataOwnerId);
+  }
   log.info('builtin ghost reconcile applied changes', {
     reason,
     installed: outcome.installed.map((m) => m.id),
@@ -2348,6 +2358,7 @@ export function getGhostManager(): GhostManager {
         }
       },
       onNamespaceCommitted: (ghostId, namespace) => {
+        notifyHostRosterChanged('namespace-migration', [ghostId], getActiveAppSession().dataOwnerId);
         revokeLegacyGhostProtocolPartition(ghostId);
         getNamespaceMigrationHost().forgetOfflineResident(ghostId);
         getNamespaceMigrationHost().clearPendingResidentMigrationRetry(ghostId);
@@ -7762,7 +7773,7 @@ async function withLibrariesHeld<T>(fromId: string, toId: string, run: () => Pro
   const partition = ghostBefore
     ? ownerScopedGhostPartitionForInstalledGhost(ghostBefore, swapOwner)
     : null;
-  return withPluginHeldForLibrarySwap({
+  const result = await withPluginHeldForLibrarySwap({
     stopRuntime: async () => {
       const running = {
         browser: getGhostRuntime().stateOf(toId) === 'running',
@@ -7788,6 +7799,7 @@ async function withLibrariesHeld<T>(fromId: string, toId: string, run: () => Pro
       if (partition) await electronSession.fromPartition(partition).clearStorageData();
     },
     restartRuntime: (running) => {
+      if (isHostClientMode()) return;
       const ghost = findGhostForInstanceId(toId);
       if (!ghost?.enabled || !isGhostAvailableForActiveSession(installedGhostStoragePart(ghost))) return;
       spawnIfResident(ghost);
@@ -7808,6 +7820,8 @@ async function withLibrariesHeld<T>(fromId: string, toId: string, run: () => Pro
     if (error instanceof LibrarySwapNeedsRestartError) libraryRestartRequired.add(libraryRestartRequiredKey(toId));
     throw error;
   });
+  notifyHostRosterChanged('library-reattach', [toId], swapOwner.dataOwnerId);
+  return result;
 }
 
 let pendingLegacyLibraryReattach: Promise<void> | null = null;
@@ -8061,6 +8075,10 @@ function throwUninstallError(rejection: UninstallRejection): never {
 }
 
 export const installAndDock = createDesktopGhostPackageInstaller({
+  captureCommitNotification: () => {
+    const ownerId = getActiveAppSession().dataOwnerId;
+    return ghost => notifyHostRosterChanged('install', [installedGhostStoragePart(ghost)], ownerId);
+  },
   reject: rejection => throwInstallError(rejection),
   rememberAddition: instanceKey => recordGhostAdded(instanceKey),
   startIfResident: ghost => spawnIfResident(ghost),
@@ -8285,6 +8303,7 @@ async function updateLocalGhostPackageLocked(
       }
       throwInstallError(result.rejection);
     }
+    notifyHostRosterChanged('update', [instanceId], mutationOwner.dataOwnerId);
     runtime.resetFuse(instanceId);
     if (result.ghost.namespaceState === 'unconfirmed') {
       recheckOwner();
@@ -8835,6 +8854,7 @@ async function installOrUpdateMarketGhostPackageLocked(
       }
       throwInstallError(result.rejection);
     }
+    notifyHostRosterChanged('update', [installedGhostStoragePart(result.ghost)], mutationOwner.dataOwnerId);
     runtime.resetFuse(installedGhostStoragePart(result.ghost));
     let resumedAfterCommit = false;
     let clearedStaleActivity = false;
@@ -9101,6 +9121,7 @@ function activatePluginEventListeners(): void {
 }
 
 function spawnIfResident(ghost: InstalledGhost, allowPendingLegacy = false): void {
+  if (isHostClientMode()) return;
   const storagePart = installedGhostStoragePart(ghost);
   if (ghost.enabled && isGhostAvailableForActiveSession(storagePart)) {
     nodeRuntimeBrokerSingleton?.resumeHarnesses(storagePart);
@@ -10097,6 +10118,7 @@ export function registerGhostIpc(
   });
 
   stableOwnerPostCommitTask = async (reason, scope) => {
+    if (isHostClientMode()) return 'completed';
     warmRuntimePluginSettings();
     scheduleHandoffSweep(scope);
     const outcome = await scheduleBuiltinReconcile(reason, scope);

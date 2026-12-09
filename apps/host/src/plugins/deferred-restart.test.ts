@@ -19,6 +19,8 @@ import { createHostGhostManager } from '../plugins-installed.ts';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { prepareHostPluginAssets } from './assets.mjs';
+import { createHostServer } from '../server.mjs';
+import { createRosterChanged } from './roster-changed.ts';
 import { createHostPluginRuntime } from './runtime.ts';
 
 type Runtime = Awaited<ReturnType<typeof createHostPluginRuntime>>;
@@ -28,10 +30,12 @@ const bounded = { timeout: 20_000 };
 const silentLog = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return silentLog; } };
 
 const worker = (version: string) => String.raw`
+  const identity = Math.random().toString(36);
   require('node:readline').createInterface({ input: process.stdin }).on('line', async line => {
     const request = JSON.parse(line);
     if (request.id === undefined) return;
     const reply = result => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+    if (request.method === 'identity') { reply(identity); return; }
     if (request.method === 'fetch') {
       try { await cindy.fetch({ url: 'https://example.invalid/data' }); reply('fetched'); }
       catch { reply('refused'); }
@@ -91,7 +95,7 @@ function installBrowserSubstitute(t: TestContext, beforeToolAnswer?: () => Promi
 }
 
 async function fixture(t: TestContext, extra: Record<string, unknown> = {},
-  hostToolRequest?: Parameters<typeof createHostPluginRuntime>[0]['hostToolRequest']) {
+  hostToolRequest?: Parameters<typeof createHostPluginRuntime>[0]['hostToolRequest'], failNodeStartup = false) {
   const cleanup = lifoCleanup(t);
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-plugin-defer-'));
   cleanup.after(() => fs.rm(profile, { recursive: true, force: true }));
@@ -110,15 +114,14 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
   const writePackage = (version: string, more: Record<string, unknown> = {}) =>
     writeTestCindyPackage(path.join(profile, `defer-${++packages}.cindy`), manifest(version, { ...extra, ...more }),
       { 'main.js': '', 'worker.cjs': worker(version) });
-  const installed = await manager.install(await writePackage('1.0.0'), { namespace: null, uiCapabilityApproved: true });
-  assert.ok('ghost' in installed, JSON.stringify(installed));
-  const id = installedGhostStoragePart(installed.ghost);
   const assets = await prepareHostPluginAssets();
   cleanup.after(() => assets.close());
+  const failedWorker = path.join(profile, 'failed-worker.cjs');
+  if (failNodeStartup) await fs.writeFile(failedWorker, 'process.exit(1)');
   const checks: Array<() => void> = [];
   let cancelled = 0;
   const created = await createHostPluginRuntime({
-    profileDir: profile, ownerId, manager, assets, log: silentLog as never,
+    profileDir: profile, ownerId, manager, assets: failNodeStartup ? { ...assets, nodeWorker: failedWorker } : assets, log: silentLog as never,
     credentials: { read: () => null, write: () => {}, remove: () => true },
     getLoginEmail: () => null, getSession: () => undefined, requestFileConfirmation: async () => false,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
@@ -128,6 +131,9 @@ async function fixture(t: TestContext, extra: Record<string, unknown> = {},
   } as never);
   runtime = created;
   cleanup.after(() => created.close());
+  const installed = await manager.install(await writePackage('1.0.0'), { namespace: null, uiCapabilityApproved: true });
+  assert.ok('ghost' in installed, JSON.stringify(installed));
+  const id = installedGhostStoragePart(installed.ghost);
   const current = () => {
     const ghost = manager.findInstalledInstance(id);
     assert.ok(ghost);
@@ -193,6 +199,15 @@ test('a busy resident Node worker keeps its old revision until idle, then restar
   assert.equal(f.cancelled(), 1);
 });
 
+function holdOutboundFetch(t: TestContext) {
+  const entered = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  const fetch = () => { entered.resolve(); return response.promise; };
+  t.mock.method(hostOutbound, 'guardedOutboundFetch', fetch);
+  t.mock.method(hostOutbound, 'outboundFetch', fetch);
+  return { entered: entered.promise, release: () => response.resolve(new Response('ok')) };
+}
+
 test('an in-flight Node request defers the restart and a later version replaces the old one directly', bounded, async t => {
   const response = Promise.withResolvers<Response>();
   const entered = Promise.withResolvers<void>();
@@ -248,9 +263,11 @@ test('a busy worker stops at once when the new revision cannot run in the curren
   const f = await fixture(t);
   const v1 = await f.started();
   f.engineTurn();
-  await f.update('2.0.0', { cindy: { image: ['generate'] }, node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio' } });
+  await f.update('2.0.0', { cindy: { image: ['generate'] } });
+  const starts = t.mock.method(f.runtime.node, 'startResident');
   await f.runtime.reconcile();
   assert.equal(f.runtime.node.isRunningInstall(v1), false);
+  assert.equal(starts.mock.callCount(), 0);
   assert.equal(f.checks.length, 0);
 });
 
@@ -451,4 +468,113 @@ test('an idle Node runtime with a busy engine turn starts the new resident revis
   assert.equal(f.checks.length, 0);
   await starts.mock.calls[0]!.result;
   assert.equal(f.runtime.node.isRunningInstall(v2), true);
+});
+
+test('loopback roster changes start one resident and replace it once after its last busy turn', bounded, async t => {
+  const f = await fixture(t);
+  const stamp = { dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: 3 };
+  let held = false;
+  const refresh = t.mock.fn(async () => {});
+  const publish = t.mock.fn();
+  const sync = createRosterChanged({ owner: () => stamp, runtime: () => f.runtime, held: () => held, publish, refresh });
+  const server = createHostServer({ token: 'fixture', instanceId: 'test-host', ghostRosterChanged: sync,
+    profileHold: () => held ? 'desktop' : null });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const post = async (ownerId = stamp.dataOwnerId, generation = 3, trusted = true) => {
+    const res = await fetch(`http://127.0.0.1:${address.port}/api/ghosts/roster-changed`, {
+      method: 'POST', headers: { authorization: 'Bearer fixture', 'content-type': 'application/json',
+        ...(trusted ? { 'x-cindy-host-instance': 'test-host' } : {}) },
+      body: JSON.stringify({ ownerId, ownerGeneration: generation, reason: 'install' }),
+    });
+    await res.text();
+    return res.status;
+  };
+  const starts = t.mock.method(f.runtime.node, 'startResident');
+  assert.equal(await post('another'), 409);
+  assert.equal(await post(stamp.dataOwnerId, 2), 409);
+  assert.equal(await post(stamp.dataOwnerId, 3, false), 403);
+  held = true;
+  assert.equal(await post(), 409);
+  held = false;
+  const current = t.mock.method(f.runtime, 'current', () => false);
+  assert.equal(await post(), 202);
+  current.mock.restore();
+  assert.equal(publish.mock.callCount(), 0);
+  assert.equal(starts.mock.callCount(), 0);
+
+  const workers = () => f.runtime.node.getDiagnosticsSnapshot().byGhost[f.id]?.liveProcessCount ?? 0;
+  const v1 = f.current();
+  assert.equal(workers(), 0);
+  assert.equal(await post(), 200);
+  assert.equal(starts.mock.callCount(), 1);
+  await starts.mock.calls[0]!.result;
+  assert.ok(f.runtime.node.isRunningInstall(v1));
+  assert.equal(workers(), 1);
+  const identity = await f.request('identity');
+  assert.ok(identity.ok);
+  assert.equal(await post(), 200);
+  assert.deepEqual(await f.request('identity'), identity);
+  const v2 = await f.update('2.0.0');
+  assert.equal(await post(), 200);
+  await starts.mock.calls.at(-1)!.result;
+  assert.notDeepEqual(await f.request('identity'), identity);
+  assert.ok(!f.runtime.node.isRunningInstall(v1) && f.runtime.node.isRunningInstall(v2));
+  assert.equal(workers(), 1);
+
+  const gate = holdOutboundFetch(t);
+  const call = f.request('fetch');
+  const upgrade = async () => {
+    await gate.entered;
+    const v3 = await f.update('3.0.0');
+    assert.equal(await post(), 200);
+    assert.ok(f.runtime.node.isRunningInstall(v2));
+    assert.equal(refresh.mock.callCount(), 4);
+    assert.equal(publish.mock.callCount(), 4);
+    const denied = await f.request('identity');
+    assert.ok(!denied.ok && denied.errorCode === 'PERMISSION_DENIED');
+    return v3;
+  };
+  const v3 = await upgrade().finally(gate.release);
+  assert.deepEqual(await call, { ok: true, result: 'refused' });
+  await f.runCheck();
+  await starts.mock.calls.at(-1)!.result;
+  assert.ok(!f.runtime.node.isRunningInstall(v2) && f.runtime.node.isRunningInstall(v3));
+  assert.equal(workers(), 1);
+  assert.deepEqual(await f.manager.uninstall(installedGhostPhysicalRelId(v3)), { ok: true });
+  assert.equal(await post(), 200);
+  assert.equal(workers(), 0);
+});
+
+test('Host close settles a failed resident startup while its retry timer is still parked', bounded, async t => {
+  const f = await fixture(t, {}, undefined, true);
+  const parked = Promise.withResolvers<void>();
+  const schedule = globalThis.setTimeout;
+  const cancel = globalThis.clearTimeout;
+  const retryTimer = { unref() {} };
+  let cancellations = 0;
+  t.mock.method(globalThis, 'clearTimeout', (timer: Parameters<typeof cancel>[0]) => {
+    if (timer === retryTimer) cancellations++;
+    else cancel(timer);
+  });
+  let retries = 0;
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void, delay: number, ...args: unknown[]) => {
+    if (delay === 250) {
+      retries++;
+      parked.resolve();
+      return retryTimer;
+    }
+    return schedule(callback, delay, ...args);
+  });
+  await f.runtime.reconcile();
+  await parked.promise;
+  await f.runtime.close();
+  assert.equal(retries, 1);
+  assert.equal(cancellations, 1);
+  const state = f.runtime.node.getDiagnosticsSnapshot();
+  assert.ok(state.destroyed);
+  assert.equal(state.byGhost[f.id]?.liveProcessCount ?? 0, 0);
+  assert.deepEqual(state.byGhost[f.id]?.startingWorkerEntries ?? [], []);
 });

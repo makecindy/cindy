@@ -325,6 +325,10 @@ export function createHostService(deps) {
     if (url.pathname === '/api/ghosts') {
         return { status: 200, body: await deps.ghosts() };
     }
+    if (url.pathname === '/api/ghosts/roster-changed') {
+        if (!context.trustedNativeClient) throwIpcError('PERMISSION_DENIED', 'A trusted desktop client is required');
+        return deps.ghostRosterChanged(body);
+    }
     if (url.pathname === '/api/ghosts/mirrors') {
         if (!context.trustedNativeClient) {
             throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');

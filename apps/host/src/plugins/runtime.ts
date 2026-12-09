@@ -772,13 +772,17 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     ownerScopeKey: activeOwnerScopeKey,
     log,
   });
+  function canStartResident(ghost: InstalledGhost): boolean {
+    return !pausedReason() && isCurrent(ghost)
+      && identityLookup.isGhostAvailableForActiveSession(installedGhostStoragePart(ghost));
+  }
   function startResident(ghost: InstalledGhost) {
     const storagePart = installedGhostStoragePart(ghost);
-    if (!pausedReason() && isCurrent(ghost) && identityLookup.isGhostAvailableForActiveSession(storagePart)) {
+    if (canStartResident(ghost)) {
       node.resumeHarnesses(storagePart);
     }
     spawnResidentGhost(ghost, {
-      isAvailable: () => !pausedReason() && isCurrent(ghost),
+      isAvailable: () => canStartResident(ghost),
       startNode: item => track(node.startResident(item)),
       spawnBrowser: item => track(runtime.spawn(item)),
       warn: (message, fields) => log.warn(message, fields),
@@ -825,8 +829,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   function shouldDeferRestart(id: string): boolean {
     const next = getGhost(id);
-    return !!next && next.approval.state === 'approved' && isCurrent(next)
-      && identityLookup.isGhostAvailableForActiveSession(id)
+    return !!next && next.approval.state === 'approved' && canStartResident(next)
       && node.stateOf(id) === 'running' && runtime.stateOf(id) === 'off'
       && isPluginBusy(id);
   }

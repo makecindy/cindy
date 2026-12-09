@@ -73,6 +73,9 @@ export function createHostClient(config: HostDelegationConfig): HostClient {
       });
       const text = await response.text();
       if (!response.ok) {
+        if (path === '/api/ghosts/roster-changed') {
+          throw Object.assign(new Error('Host refused the roster change'), { status: response.status });
+        }
         if ((path === '/api/auth/state' || path === '/control/attachment') && response.status === 401) {
           throw new HostEventAuthorizationError('Host authorization is required');
         }
@@ -128,6 +131,14 @@ export const HOST_CLIENT_CAPABILITIES = {
 } as const;
 
 export const HOST_ATTACHMENT_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY] } as const;
+
+export async function readHostCapability(client: HostClient, name: string): Promise<boolean | undefined> {
+  try {
+    const reply = await client.request('/control/attachment', null, AbortSignal.timeout(5000)) as { capabilities?: unknown; protocol?: unknown } | null;
+    if (Array.isArray(reply?.capabilities)) return reply.capabilities.includes(name);
+    if (reply?.protocol === 1 && reply.capabilities === undefined) return false;
+  } catch { }
+}
 
 export async function readHostCapabilities(client: HostClient): Promise<ReadonlySet<string>> {
   try {
