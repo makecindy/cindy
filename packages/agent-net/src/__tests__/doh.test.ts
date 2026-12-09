@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  isFakeIp, isIpv4Literal, parseDohIpv4, parseDohIpv4All, resolveHostViaFetchDoh, resolveUdpServerPortable, splitHostPort,
+  isFakeIp, isIpv4Literal, parseDohIpv4, parseDohIpv4All, resolveHostViaFetchDoh, resolveHostsViaFetchDoh,
+  resolveUdpServerCandidatesPortable, resolveUdpServerPortable, selectRelayServerAddress, splitHostPort,
 } from '../doh.js';
 
 describe('portable Fake-IP and DoH UDP server resolution', () => {
@@ -61,14 +62,30 @@ describe('portable Fake-IP and DoH UDP server resolution', () => {
       if (target.startsWith('https://223.5.5.5/')) {
         return new Response('server error', { status: 500 });
       }
-      return new Response(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '198.51.100.77' }] }), { status: 200 });
+      return new Response(JSON.stringify({
+        Status: 0,
+        Answer: [
+          { type: 1, data: '198.51.100.77' },
+          { type: 1, data: '203.0.113.88' },
+          { type: 1, data: '198.51.100.77' },
+        ],
+      }), { status: 200 });
     }) as unknown as typeof fetch;
 
     expect(await resolveUdpServerPortable('relay.example.com:3478', {
       systemLookup: async () => '198.18.0.42',
       fetchImpl: fetchMock,
     })).toBe('198.51.100.77:3478');
+    expect(await resolveUdpServerCandidatesPortable('relay.example.com:3478', {
+      systemLookup: async () => '198.18.0.42',
+      fetchImpl: fetchMock,
+    })).toEqual(['198.51.100.77:3478', '203.0.113.88:3478']);
+    expect(await resolveHostsViaFetchDoh('relay.example.com', { fetchImpl: fetchMock })).toEqual(['198.51.100.77', '203.0.113.88']);
     expect(fetchMock).toHaveBeenCalled();
+
+    expect(selectRelayServerAddress('A', ['A', 'B', 'C'], true)).toBe('B');
+    expect(selectRelayServerAddress('B', ['A', 'B', 'C'], true)).toBe('C');
+    expect(selectRelayServerAddress('C', ['A', 'B', 'C'], true)).toBe('A');
 
     expect(await resolveUdpServerPortable('relay.example.com:3478', {
       systemLookup: async () => '198.19.0.12',

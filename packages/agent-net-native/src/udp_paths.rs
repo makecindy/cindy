@@ -501,11 +501,11 @@ const PROBE_COOLDOWNS_US: [u64; 5] = [15_000_000, 30_000_000, 60_000_000, 120_00
 const MAX_PENDING_REGISTRATIONS: usize = 16;
 
 fn select_relay_server(current: Option<SocketAddr>, candidates: &[SocketAddr], prefer_alternate: bool) -> Option<SocketAddr> {
-    if candidates.is_empty() { return None; }
-    let Some(cur) = current else { return candidates.first().copied(); };
-    if !candidates.contains(&cur) { return candidates.first().copied(); }
+    let first = *candidates.first()?;
+    let Some(cur) = current else { return Some(first); };
+    let Some(idx) = candidates.iter().position(|addr| *addr == cur) else { return Some(first); };
     if prefer_alternate {
-        candidates.iter().copied().find(|&addr| addr != cur).or(Some(cur))
+        Some(candidates[(idx + 1) % candidates.len()])
     } else {
         Some(cur)
     }
@@ -1580,9 +1580,11 @@ mod tests {
         let addr_b: SocketAddr = "47.102.146.103:3479".parse().unwrap();
         let addr_c: SocketAddr = "198.51.100.7:3479".parse().unwrap();
 
-        assert_eq!(select_relay_server(None, &[addr_a, addr_b], false), Some(addr_a));
-        assert_eq!(select_relay_server(Some(addr_a), &[addr_b, addr_a], false), Some(addr_a));
-        assert_eq!(select_relay_server(Some(addr_a), &[addr_a, addr_b], true), Some(addr_b));
+        assert_eq!(select_relay_server(None, &[addr_a, addr_b, addr_c], false), Some(addr_a));
+        assert_eq!(select_relay_server(Some(addr_a), &[addr_b, addr_a, addr_c], false), Some(addr_a));
+        assert_eq!(select_relay_server(Some(addr_a), &[addr_a, addr_b, addr_c], true), Some(addr_b));
+        assert_eq!(select_relay_server(Some(addr_b), &[addr_a, addr_b, addr_c], true), Some(addr_c));
+        assert_eq!(select_relay_server(Some(addr_c), &[addr_a, addr_b, addr_c], true), Some(addr_a));
         assert_eq!(select_relay_server(Some(addr_a), &[addr_c], false), Some(addr_c));
         assert_eq!(select_relay_server(Some(addr_a), &[], false), None);
 

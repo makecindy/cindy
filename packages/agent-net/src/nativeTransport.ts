@@ -425,6 +425,9 @@ export class NativeTransport implements Transport {
       const raw = await resolveAll(server).catch(() => [] as string[]);
       const unique = [...new Set(raw.map(entry => entry.trim()).filter(Boolean))];
       if (unique.length > 0) return unique;
+      return this.options.resolveUdpServer
+        ? [await this.options.resolveUdpServer(server).catch(() => server)]
+        : [server];
     }
     return [await this.resolveUdpServer(server)];
   }
@@ -434,6 +437,7 @@ export class NativeTransport implements Transport {
     if (this.options.resolveUdpServerCandidates) {
       const candidates = await this.resolveUdpServerCandidates(this.relayUdpName);
       if (this.closed) return;
+      if (!networkChange && this.relayUdpUp && this.relayUdpServer && candidates.length === 1) return;
       const staleDown = !this.relayUdpUp && this.relayCredentials !== null && now() - this.relayUdpSince >= RELAY_UDP_DIAL_WAIT_MS;
       const preferAlternate = !this.relayUdpUp && (this.relayUdpPreferAlternate || staleDown);
       next = selectRelayServerAddress(this.relayUdpServer ?? null, candidates, preferAlternate);

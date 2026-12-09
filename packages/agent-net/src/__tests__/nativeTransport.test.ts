@@ -1018,6 +1018,48 @@ it('keeps a healthy relay UDP IP sticky across 5-minute DNS round-robin and rota
   } finally { await transport.close(); vi.useRealTimers(); }
 });
 
+it('falls back to the original server name without looping when only resolveUdpServerCandidates fails or returns empty', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] });
+  const local = generateIdentity('native-empty-candidates');
+  const commands: Record<string, unknown>[] = [];
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      commands.push(command);
+      let value: unknown = null;
+      if (command.op === 'identity') {
+        value = { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 4000, features: ['stun', 'relay-udp-v2'] };
+      }
+      if (command.op === 'poll') value = { packets: [], connections: [], relayUdp: false };
+      return value as T;
+    }, async destroy() {},
+  };
+  const credentials = { session: new Uint8Array(8), key: new Uint8Array(32) };
+  let calls = 0;
+  const transport = await NativeTransport.create(engine, {
+    admit: () => true,
+    admittedPeers: () => [],
+    onIncoming: () => undefined,
+    relayUdpServer: 'relay-empty.example:3479',
+    stunServers: ['relay-empty.example:3479'],
+    resolveUdpServerCandidates: async () => {
+      calls += 1;
+      if (calls === 1) return [];
+      throw new Error('DNS_FAILED');
+    },
+    relay: {
+      deviceId: local.deviceId,
+      udpCredentials: () => credentials,
+      uplink: { kind: 'agent-net', send: () => undefined, onDatagram: () => undefined, close: () => undefined },
+    },
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls).toBe(2);
+    expect(commands.filter(c => c.op === 'relayUdp').at(-1)).toMatchObject({ server: 'relay-empty.example:3479' });
+    expect(commands.filter(c => c.op === 'stun').at(-1)).toMatchObject({ servers: ['relay-empty.example:3479'] });
+  } finally { await transport.close(); vi.useRealTimers(); }
+});
+
 it('syncs dial port, re-announces candidates, and notifies onLocalPortChanged once per udpRebind generation', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const local = generateIdentity('native-rebind'), remote = generateIdentity('remote-rebind');
