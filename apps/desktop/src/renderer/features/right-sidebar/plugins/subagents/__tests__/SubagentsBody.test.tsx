@@ -2428,6 +2428,135 @@ describe('SubagentsBody', () => {
     }
   });
 
+  it.each(['push', 'poll'] as const)('refreshes an older loaded run through %s without moving the tail cursor', async (trigger) => {
+    vi.useFakeTimers();
+    try {
+      const refreshedOlderPage = Promise.withResolvers<SubagentRunsListResponse>();
+      const olderRun = { ...adjacentRun, status: 'running' as const, title: 'Older run in progress' };
+      const completedOlderRun = { ...olderRun, status: 'completed' as const, title: 'Older run finished' };
+      const firstPage = { supported: true, runs: [targetRun], nextCursor: 'page-2' };
+      const loadEarlier = { name: 'rightSidebar.subagents.loadEarlier' };
+      list
+        .mockResolvedValueOnce(firstPage)
+        .mockResolvedValueOnce({ supported: true, runs: [olderRun], nextCursor: 'page-3' })
+        .mockResolvedValueOnce(firstPage)
+        .mockImplementationOnce(() => refreshedOlderPage.promise)
+        .mockResolvedValueOnce({ supported: true, runs: [parentlessRun] });
+      render(<SubagentsBody state={listSelection} ctx={deletionListContext} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => fireEvent.click(screen.getByRole('button', loadEarlier)));
+      expect(screen.getByRole('button', { name: /chat\.agentTask\.status\.running.*Older run in progress/ })).toBeTruthy();
+
+      await act(async () => {
+        if (trigger === 'push') {
+          onChanged({ ...runChange, runId: olderRun.id }, OWNER_STAMP);
+          await vi.advanceTimersByTimeAsync(100);
+        } else {
+          await vi.advanceTimersByTimeAsync(4_000);
+        }
+      });
+      expect(list).toHaveBeenNthCalledWith(3, { sessionId: 'session-1' });
+      expect(list).toHaveBeenNthCalledWith(4, { sessionId: 'session-1', cursor: 'page-2' });
+      expect(screen.getByText(targetRun.title)).toBeTruthy();
+      expect(screen.getByText(olderRun.title)).toBeTruthy();
+
+      await act(async () => refreshedOlderPage.resolve({
+        supported: true, runs: [completedOlderRun], nextCursor: 'refresh-only-cursor',
+      }));
+      expect(screen.getByRole('button', { name: /chat\.agentTask\.status\.completed.*Older run finished/ })).toBeTruthy();
+      expect(screen.queryByText(olderRun.title)).toBeNull();
+      await act(async () => fireEvent.click(screen.getByRole('button', loadEarlier)));
+      expect(list).toHaveBeenNthCalledWith(5, { sessionId: 'session-1', cursor: 'page-3' });
+      expect(screen.getByText(parentlessRun.title)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('pauses Device Link polling for a slow earlier page and resumes once pagination settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const olderPage = Promise.withResolvers<{ supported: boolean; runs: SubagentRunDetail[] }>();
+      const resumedPoll = Promise.withResolvers<{ supported: boolean; runs: SubagentRunDetail[] }>();
+      const firstPage = { supported: true, runs: [targetRun], nextCursor: 'remote-page-2' };
+      const loadEarlier = { name: 'rightSidebar.subagents.loadEarlier' };
+      deviceInvoke
+        .mockResolvedValueOnce(firstPage)
+        .mockImplementationOnce(() => olderPage.promise)
+        .mockImplementationOnce(() => resumedPoll.promise);
+      render(<SubagentsBody
+        state={listSelection}
+        ctx={{ ...deletionListContext, deviceLinkDeviceId: 'device-1' }}
+      />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      fireEvent.click(screen.getByRole('button', loadEarlier));
+      expect(deviceInvoke).toHaveBeenNthCalledWith(
+        2, 'device-1', 'local-db:subagent-runs:list', [{ sessionId: 'session-1', cursor: 'remote-page-2' }],
+      );
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(deviceInvoke).toHaveBeenCalledTimes(2);
+      expect(screen.getByText(targetRun.title)).toBeTruthy();
+      expect(screen.getByRole<HTMLButtonElement>('button', loadEarlier).disabled).toBe(true);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+        olderPage.resolve({ supported: true, runs: [adjacentRun] });
+      });
+      expect(screen.getByText(adjacentRun.title)).toBeTruthy();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(deviceInvoke).toHaveBeenNthCalledWith(
+        3, 'device-1', 'local-db:subagent-runs:list', [{ sessionId: 'session-1' }],
+      );
+      await act(async () => resumedPoll.resolve({ supported: true, runs: [targetRun, adjacentRun] }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('paginates after reopening the same panel while a previous append is still pending', async () => {
+    vi.useFakeTimers();
+    try {
+      const oldAppend = Promise.withResolvers<SubagentRunsListResponse>();
+      const newAppend = Promise.withResolvers<SubagentRunsListResponse>();
+      const staleOlderRun = { ...parentlessRun, id: 'run-old-page', title: 'Run from hidden panel' };
+      const loadEarlier = { name: 'rightSidebar.subagents.loadEarlier' };
+      list
+        .mockResolvedValueOnce({ supported: true, runs: [targetRun], nextCursor: 'old-page-2' })
+        .mockImplementationOnce(() => oldAppend.promise)
+        .mockResolvedValueOnce({ supported: true, runs: [adjacentRun], nextCursor: 'new-page-2' })
+        .mockImplementationOnce(() => newAppend.promise);
+      const panel = (shellVisible: boolean) => <SubagentsBody
+        state={listSelection} ctx={deletionListContext} shellVisible={shellVisible}
+      />;
+      const view = render(panel(true));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      fireEvent.click(screen.getByRole('button', loadEarlier));
+      expect(list).toHaveBeenNthCalledWith(2, { sessionId: 'session-1', cursor: 'old-page-2' });
+
+      view.rerender(panel(false));
+      view.rerender(panel(true));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText(adjacentRun.title)).toBeTruthy();
+      expect(screen.queryByText(targetRun.title)).toBeNull();
+      const newButton = screen.getByRole<HTMLButtonElement>('button', loadEarlier);
+      expect(newButton.disabled).toBe(false);
+      fireEvent.click(newButton);
+      expect(list).toHaveBeenNthCalledWith(4, { sessionId: 'session-1', cursor: 'new-page-2' });
+
+      await act(async () => oldAppend.resolve({ supported: true, runs: [staleOlderRun], nextCursor: 'stale-page-3' }));
+      expect(screen.queryByText(staleOlderRun.title)).toBeNull();
+      expect(screen.getByRole<HTMLButtonElement>('button', loadEarlier).disabled).toBe(true);
+
+      await act(async () => newAppend.resolve({ supported: true, runs: [parentlessRun] }));
+      expect(screen.getByText(parentlessRun.title)).toBeTruthy();
+      expect(screen.queryByRole('button', loadEarlier)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops listening when hidden and keeps a late deletion read out of a newly opened session', async () => {
     vi.useFakeTimers();
     try {

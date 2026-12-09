@@ -40,12 +40,18 @@ function newRunListReads() {
     revision: 0,
     cursor: null as string | null,
     appending: false,
-    hasAppended: false,
     hasFirstPage: false,
     prefixBoundary: null as RunListBoundary | null,
+    rows: [] as SubagentRun[],
+    tailPages: new Map<string, string>(),
+    pendingPages: new Set<string>(),
     refresh: null as Promise<void> | null,
     refreshQueued: false,
   };
+}
+
+function isUnfinishedRun(run: SubagentRun) {
+  return run.status !== 'completed' && run.status !== 'failed' && run.status !== 'stopped';
 }
 
 function isOlderThanRunListBoundary(run: SubagentRun, boundary: RunListBoundary) {
@@ -146,16 +152,17 @@ function ScopedSubagentsBody({
     reads.revision += 1;
     reads.cursor = null;
     reads.appending = false;
-    reads.hasAppended = false;
     reads.hasFirstPage = false;
     reads.prefixBoundary = null;
+    reads.tailPages.clear();
+    reads.pendingPages.clear();
     setNextCursor(null);
     setLoadingMore(false);
   }, []);
 
   const loadRuns = useCallback(
-    async (cursor?: string) => {
-      const append = Boolean(cursor);
+    async (cursor?: string, refreshPage = false) => {
+      const append = Boolean(cursor) && !refreshPage;
       const reads = listReadsRef.current;
       const revision = reads.revision;
       const requestOwner = getDataOwnerGeneration();
@@ -165,11 +172,15 @@ function ScopedSubagentsBody({
         reads.cursor = next;
         setNextCursor(next);
       };
+      const publishRows = (rows: SubagentRun[]) => {
+        reads.rows = rows;
+        setRuns(rows);
+      };
       if (append) {
         if (reads.appending || cursor !== reads.cursor) return;
         reads.appending = true;
         setLoadingMore(true);
-      } else {
+      } else if (!refreshPage) {
         setLoadState((current) => (current === 'ready' ? current : 'loading'));
       }
       try {
@@ -182,40 +193,55 @@ function ScopedSubagentsBody({
             ) as SubagentRunsListResponse
           : await window.electronAPI.localDb.subagentRuns.list(input);
         if (!isCurrent()) return;
+        if (refreshPage) {
+          if (!response.supported) return;
+          const refreshed = new Map(response.runs.map((run) => [run.id, run]));
+          const boundary = response.nextCursor ? response.runs.at(-1) : undefined;
+          const rows = reads.rows.flatMap((run) => {
+            if (reads.tailPages.get(run.id) !== cursor) return [run];
+            const updated = refreshed.get(run.id);
+            if (updated) return [updated.updatedAt >= run.updatedAt ? updated : run];
+            if (response.nextCursor && (!boundary || isOlderThanRunListBoundary(run, boundary))) return [run];
+            reads.tailPages.delete(run.id);
+            return [];
+          });
+          publishRows(rows);
+          return;
+        }
         if (!response.supported) {
           invalidateRunList();
-          setRuns([]);
+          publishRows([]);
           setLoadState('unsupported');
           return;
         }
         const visibleRuns = response.runs;
         const next = response.nextCursor ?? null;
         if (append) {
-          reads.hasAppended = true;
           const boundary = reads.prefixBoundary;
-          setRuns((current) => {
-            const ids = new Set(current.map((run) => run.id));
-            return [...current, ...visibleRuns.filter((run) => !ids.has(run.id)
-              && (!boundary || isOlderThanRunListBoundary(run, boundary)))];
-          });
+          const ids = new Set(reads.rows.map((run) => run.id));
+          const older = visibleRuns.filter((run) => !ids.has(run.id)
+            && (!boundary || isOlderThanRunListBoundary(run, boundary)));
+          for (const run of older) reads.tailPages.set(run.id, cursor!);
+          publishRows([...reads.rows, ...older]);
           publishCursor(next);
           return;
         }
         const boundary = next ? visibleRuns.at(-1) : undefined;
-        const keepTail = boundary && (reads.appending || reads.hasAppended);
+        const keepTail = boundary && (reads.appending || reads.tailPages.size > 0);
         if (!keepTail) {
           if (reads.appending) invalidateRunList();
-          reads.hasAppended = false;
+          reads.tailPages.clear();
           publishCursor(next);
         }
         reads.hasFirstPage = true;
         reads.prefixBoundary = boundary ?? null;
-        setRuns((current) => {
-          return keepTail ? reconcileRunListPrefix(current, visibleRuns, boundary) : visibleRuns;
-        });
+        const rows = keepTail ? reconcileRunListPrefix(reads.rows, visibleRuns, boundary) : visibleRuns;
+        const tail = boundary ? new Set(rows.filter((run) => isOlderThanRunListBoundary(run, boundary)).map((run) => run.id)) : null;
+        for (const id of reads.tailPages.keys()) if (!tail?.has(id)) reads.tailPages.delete(id);
+        publishRows(rows);
         setLoadState('ready');
       } catch {
-        if (isCurrent() && !append && !reads.hasFirstPage && !reads.refreshQueued) setLoadState('error');
+        if (isCurrent() && !append && !refreshPage && !reads.hasFirstPage && !reads.refreshQueued) setLoadState('error');
       } finally {
         if (isCurrent() && append) {
           reads.appending = false;
@@ -238,7 +264,14 @@ function ScopedSubagentsBody({
       try {
         while (isCurrent()) {
           reads.refreshQueued = false;
+          const revision = reads.revision;
+          const pages = [...reads.pendingPages];
+          reads.pendingPages.clear();
           await loadRuns();
+          for (const page of pages) {
+            if (!isCurrent() || reads.revision !== revision) break;
+            if ([...reads.tailPages.values()].includes(page)) await loadRuns(page, true);
+          }
           if (!reads.refreshQueued) break;
         }
       } finally {
@@ -250,8 +283,9 @@ function ScopedSubagentsBody({
 
   useEffect(() => {
     if (!visible) return;
+    invalidateRunList();
     return () => { listReadsRef.current = newRunListReads(); };
-  }, [visible]);
+  }, [invalidateRunList, visible]);
 
   useEffect(() => {
     if (!visible) return;
@@ -264,7 +298,7 @@ function ScopedSubagentsBody({
       };
       const runRound = async (): Promise<void> => {
         if (cancelled) return;
-        if (detailReadsInFlightRef.current > 0 || transcriptReadsInFlightRef.current > 0) {
+        if (listReadsRef.current.appending || detailReadsInFlightRef.current > 0 || transcriptReadsInFlightRef.current > 0) {
           armNextRound();
           return;
         }
@@ -287,8 +321,11 @@ function ScopedSubagentsBody({
     }
     void refreshRuns();
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const queueRefresh = (invalidate: boolean) => {
+    const queueRefresh = (invalidate: boolean, changedId?: string | null) => {
       if (invalidate) invalidateRunList();
+      const reads = listReadsRef.current;
+      const tailPage = changedId ? reads.tailPages.get(changedId) : undefined;
+      if (tailPage) reads.pendingPages.add(tailPage);
       const owner = getDataOwnerGeneration();
       if (timer !== null) return;
       timer = setTimeout(() => {
@@ -301,7 +338,7 @@ function ScopedSubagentsBody({
     };
     const unsubscribeRuns = window.electronAPI.localDb.subagentRuns.onChanged((payload, ownerStamp) => {
       if (isCurrentSubagentRunsChange(payload, ownerStamp, ctx.sessionId)) {
-        queueRefresh(payload.runId === null || payload.created);
+        queueRefresh(payload.runId === null || payload.created, payload.runId);
       }
     });
     const unsubscribeDeleted = window.electronAPI.localDb.messages.onDeleted((payload, ownerStamp) => {
@@ -315,9 +352,7 @@ function ScopedSubagentsBody({
   }, [ctx.sessionId, invalidateRunList, refreshRuns, remoteDevice, visible]);
 
   const hasUnfinishedLocalRun = useMemo(
-    () => !remoteDevice && runs.some((run) => (
-      run.status !== 'completed' && run.status !== 'failed' && run.status !== 'stopped'
-    )),
+    () => !remoteDevice && runs.some(isUnfinishedRun),
     [remoteDevice, runs],
   );
 
@@ -332,6 +367,12 @@ function ScopedSubagentsBody({
     const runRound = async (): Promise<void> => {
       if (cancelled) return;
       try {
+        const reads = listReadsRef.current;
+        for (const run of reads.rows) {
+          if (!isUnfinishedRun(run)) continue;
+          const page = reads.tailPages.get(run.id);
+          if (page) reads.pendingPages.add(page);
+        }
         await refreshRuns();
       } finally {
         if (!cancelled) {
