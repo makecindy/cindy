@@ -690,5 +690,10 @@
   },
   "sharing": {
     "title": "공유 및 기프트 카드"
+  },
+  "community": {
+    "sectionTitle": "커뮤니티",
+    "officialGroupLabel": "Cindy 공식 커뮤니티",
+    "officialGroupHint": "Cindy 공식 그룹 채팅에 참여해 팀 및 다른 사용자와 피드백과 활용 팁을 나눠보세요."
   }
 }

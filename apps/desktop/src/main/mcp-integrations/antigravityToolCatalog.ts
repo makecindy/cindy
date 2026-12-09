@@ -35,6 +35,7 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
     ['create_workers', 'Create multiple Workers with initial tasks.'],
     ['send_to_worker', 'Send a message to a Worker.'],
     ['list_workers', 'List the team\'s Workers.'],
+    ['read_report', 'Read one Worker report by report_id.'],
     ['read_worker', 'Read a Worker\'s latest output.'],
     ['list_available_models', 'List available Worker models.'],
     ['set_worker_runtime', 'Change a Worker runtime.'],
@@ -47,6 +48,17 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
     ['request_input_handoff'],
   ],
   cindy_feishu_bot: [['list_tools'], ['call_tool'], ['send_text'], ['send_markdown']],
+  cindy_im: [
+    ['list_targets', 'List IM chats, capabilities, and formatting guides.'],
+    ['send_message', 'Send a message to an IM target_id.'],
+    ['send_file', 'Send an authorized local file to an IM target_id.'],
+    ['edit_message', 'Edit a bot-sent IM message in place.'],
+    ['delete_message', 'Retract/delete one or more bot-sent IM messages.'],
+    ['set_reaction', 'Add or remove an emoji reaction on an IM message.'],
+    ['pin_message', 'Pin or unpin an IM message.'],
+    ['read_messages', 'Read recent messages from an IM target_id.'],
+    ['send_poll', 'Send a native poll to a supported IM chat.'],
+  ],
 };
 const GATEWAY_NAME = /(^|_)(list_tools|call_tool)$/;
 

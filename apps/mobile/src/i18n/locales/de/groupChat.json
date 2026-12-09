@@ -93,7 +93,14 @@
     "placeholderPlanProposed": "Sag einfach, wenn du die Aufgabenverteilung ändern möchtest…",
     "placeholderPlanWaiting": "Soll {{name}} etwas ändern? Sag es einfach…",
     "placeholderPlanRunning": "{{name}} arbeitet gerade daran und erhält deine Nachricht…",
-    "send": "Senden"
+    "send": "Senden",
+    "topicPlaceholder": "Neues Thema starten…",
+    "titlePlaceholder": "Titel hinzufügen (optional)",
+    "addTitle": "Titel hinzufügen",
+    "removeTitle": "Titel entfernen",
+    "managersOnlyTopicNotice": "Nur der Gruppeninhaber und Admins können neue Themen starten. Öffne ein bestehendes Thema, um zu antworten.",
+    "newTopic": "Neues Thema",
+    "closeNewTopic": "Eingabefeld schließen"
   },
   "timeline": {
     "newMessages_one": "{{count}} neue Nachricht",
@@ -142,6 +149,16 @@
         "summary": "{{name}} hat die Verarbeitung nicht innerhalb der Wartezeit begonnen. Diese Anfrage ist beendet.",
         "advice": "Bitte den Besitzer des Freundes, zu prüfen, ob Cindy auf dem zugehörigen Computer läuft und eine Netzwerkverbindung besteht.",
         "details": "Sobald Cindy und das Netzwerk wieder funktionieren, sende die Nachricht erneut."
+      }
+    },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Prüfe den Ausführungscomputer des Gruppenassistenten in den Gruppeneinstellungen.",
+        "details": "Wenn du die Anfrage gesendet hast, prüfe deinen Ausführungscomputer in den Gruppeneinstellungen. Wähle dort unter Neue Aufgabe ein verfügbares Modell oder eine intelligente Route und versuche es in einem neuen Thema erneut."
+      },
+      "unknown": {
+        "advice": "Prüfe, welches Mitglied antworten wollte.",
+        "details": "Prüfe, welches Mitglied antworten wollte und ob dessen Modell verfügbar ist. Sende die Nachricht dann erneut."
       }
     },
     "runtimeFailure": {
@@ -203,15 +220,15 @@
     },
     "runtimeFailureSetupHint": "Ändere das Modell oder die Einstellungen auf dem Computer, auf dem dieser Freund läuft.",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} konnte dieses Werkzeug nicht ausführen: Die Gruppenberechtigung ist abgelaufen oder erlaubt diese Aktion nicht. Der Besitzer des Freundes kann die Anfrage in dieser Gruppe erneut stellen.",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "Die Gruppenberechtigung für {{name}} konnte nicht überprüft werden. Dieses Werkzeug wurde daher nicht ausgeführt. Versuche es erneut, sobald die Verbindung wiederhergestellt ist.",
-      "ATTACHMENTS_UNAVAILABLE": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers oder der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-      "ATTACHMENTS_LIMIT_REACHED": "Einige Anhänge wurden {{name}} wegen der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers und der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, verbinde dein Cindy, damit Cindy für dich arbeiten kann (gerade ist kein Cindy von dir online).",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, wähle einen Computer für diese Gruppe, um die Anfrage fortzusetzen.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline.",
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} konnte diese Aktion nicht ausführen, da die Gruppenberechtigung abgelaufen oder nicht erlaubt ist.\nDie zugehörige Person kann die Anfrage in dieser Gruppe erneut starten.",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "Die Gruppenberechtigung für {{name}} konnte nicht geprüft werden, daher wurde die Aktion nicht ausgeführt.\nVersuche es erneut, sobald die Verbindung wiedersteht.",
+      "ATTACHMENTS_UNAVAILABLE": "Einige Anhänge konnten {{name}} wegen eines Downloadfehlers oder des Anhangslimits nicht übergeben werden.\nSende die benötigten Anhänge erneut.",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "Einige Anhänge konnten nicht heruntergeladen und {{name}} nicht übergeben werden.\nSende die benötigten Anhänge erneut.",
+      "ATTACHMENTS_LIMIT_REACHED": "Das Anhangslimit für diese Runde wurde erreicht, sodass einige Dateien {{name}} nicht übergeben wurden.\nSende die übrigen Anhänge aufgeteilt erneut.",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Einige Anhänge konnten nicht heruntergeladen werden und andere überschritten das Limit für {{name}}.\nSende die benötigten Anhänge in kleineren Paketen erneut.",
+      "GROUP_ASSISTANT_UNAVAILABLE": "Für {{name}} ist gerade kein Cindy auf einem Computer online.\nÖffne und verbinde Cindy auf deinem Computer und versuche es erneut.",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} hat für diese Gruppe noch keinen Computer ausgewählt.\nWähle einen Computer aus, dann läuft diese Anfrage automatisch weiter.",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline.\nBringe Cindy dort online oder wähle einen anderen Computer.",
       "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell unterstützt keinen schreibgeschützten Projektzugriff. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen."
     }
   },
@@ -360,7 +377,17 @@
       "noneHint": "Deaktiviere alle Systembenachrichtigungen für diese Gruppe. Ungelesene Nachrichten bleiben erhalten.",
       "saving": "Wird gespeichert…",
       "saveFailed": "Benachrichtigungseinstellungen konnten nicht gespeichert werden. Versuche es erneut."
-    }
+    },
+    "topicModeSection": "Themenmodus",
+    "topicMode": "Themenmodus",
+    "topicModeHint": "Ordnet den Gruppen-Feed in Themen. Antworten bleiben im jeweiligen Thema und können nicht zurück in den Haupt-Feed geteilt werden.",
+    "topicModeSwitchTitle": "Themenmodus aktivieren?",
+    "topicModeSwitchMessage": "Die automatische Antwort steht auf „Alle Freunde antworten“. Beim Aktivieren des Themenmodus wird zugleich auf „Nur mit @ Erwähnte antworten“ umgestellt.",
+    "topicModeSwitchConfirm": "Themenmodus aktivieren",
+    "topicPostPermission": "Wer darf neue Themen starten",
+    "topicPostPermissionAll": "Alle Mitglieder",
+    "topicPostPermissionManagers": "Nur Gruppeninhaber und Admins",
+    "replyModeTopicAllNote": "Im Themenmodus gilt die automatische Antwort nur für neue Themen im Haupt-Feed. Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat."
   },
   "errors": {
     "memberLimit": "Ein Gruppenchat braucht 2–6 Freunde",
@@ -390,7 +417,11 @@
     "allHumansMentionForbidden": "Nur der Gruppeninhaber und Admins können @Alle verwenden.",
     "turnAlreadyStarted": "Dieser Freund hat bereits begonnen und kann nicht übersprungen werden",
     "stopOwnershipUnknown": "Ein Teil der Arbeit konnte nicht gestoppt werden, da nicht überprüft werden konnte, wer sie angefordert hat.",
-    "nothingToStop": "Es gibt keine laufende Arbeit zum Stoppen."
+    "nothingToStop": "Es gibt keine laufende Arbeit zum Stoppen.",
+    "topicPostForbidden": "Nur der Gruppeninhaber und Admins können neue Themen starten.",
+    "threadShareForbidden": "Das Teilen von Antworten in den Haupt-Feed ist im Themenmodus nicht verfügbar.",
+    "topicRootDeleted": "Dieses Thema wurde gelöscht und akzeptiert keine Antworten mehr.",
+    "messageDeleteForbidden": "Du hast keine Berechtigung, diese Nachricht zu löschen."
   },
   "followUp": {
     "next": "Plan · Nächster Schritt",
@@ -512,7 +543,14 @@
       "card": "Karte"
     },
     "selectText": "Text auswählen",
-    "repliedToTopic": "Auf Thema geantwortet"
+    "repliedToTopic": "Auf Thema geantwortet",
+    "rootDeletedReadOnly": "Das ursprüngliche Thema wurde gelöscht. Vorhandene Antworten bleiben schreibgeschützt.",
+    "deleteMessage": "Nachricht löschen",
+    "deleteMessageTitle": "Diese Nachricht löschen?",
+    "deleteMessageBody": "Diese Nachricht wird für alle Gruppenmitglieder dauerhaft entfernt.",
+    "deleteTopicTitle": "Dieses Thema löschen?",
+    "deleteTopicMessage": "Das ursprüngliche Thema wird dauerhaft entfernt. Vorhandene Antworten bleiben schreibgeschützt.",
+    "deleteMessageConfirm": "Löschen"
   },
   "mask": {
     "toolAccess": "Tool-Zugriff",
@@ -769,5 +807,10 @@
     "many_other": "{{count}} fehlgeschlagene Antworten",
     "inlineMany": "{{names}} und {{count}} Begleiter konnten nicht antworten",
     "dismissAll": "Alle löschen"
+  },
+  "topicCard": {
+    "replyTopic": "Auf Thema antworten",
+    "expand": "Erweitern",
+    "collapse": "Einklappen"
   }
 }

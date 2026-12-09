@@ -1001,6 +1001,17 @@ describe('plugin engine account pool', () => {
     expect((await acquirePluginEngineAccount(PROVIDER, 'deepseek-reasoner', ['task:t2']))!.accountId).toBe(B);
   });
 
+  it('reports a confirmed start rejection before starting the native plugin when every ready account excludes the model', async () => {
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, models: ['other'] });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['another'] });
+    const start = vi.fn();
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    await expect(agent.startSession({ providerId: PROVIDER, sessionId: 'model-unavailable', model: 'missing', workingDir: '/w' }))
+      .rejects.toMatchObject({ name: 'AgentStartupStoppedError', code: 'PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE', message: 'No subscription account is available' });
+    expect(start).not.toHaveBeenCalled();
+    expect(readPluginEngineBinding(ENGINE, 'task:model-unavailable')).toBeUndefined();
+  });
+
   it('keeps the original login taking tasks when the plugin cannot report it', async () => {
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(account => account.id === 'default') }));
     h.status.delete('default');
@@ -1028,7 +1039,7 @@ describe('plugin engine account pool', () => {
     }));
 
     const pooled = await readPluginEnginePoolAccountUsages(PROVIDER);
-    expect(pooled).toEqual([{ usage: h.usage.get(A) }]);
+    expect(pooled).toEqual([{ usage: h.usage.get(A), routing: { admissible: true, coolingScopes: {}, supportedModels: undefined } }]);
     expect(JSON.stringify(pooled)).not.toContain('example.com');
 
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, accounts: undefined }];
@@ -1038,6 +1049,48 @@ describe('plugin engine account pool', () => {
     expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toBe('unsupported');
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, availability: { state: 'unavailable' } }];
     expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([]);
+  });
+
+  it('projects the dispatch cooldown and model catalog without exposing account identity', async () => {
+    const now = Date.now();
+    const gemini = 'gemini-4-neon';
+    const opus = 'claude-opus-4-6-thinking';
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool, strategy: 'order',
+      accounts: pool.accounts.map(account => account.id === 'default' ? { ...account, paused: true } : account),
+    }));
+    h.status.set(A, { state: 'signed-in', models: [gemini, opus], fingerprint: 'private-a' });
+    h.status.set(B, { state: 'signed-in', models: [gemini, opus], fingerprint: 'private-b' });
+    for (const [id, depleted] of [[A, opus], [B, gemini]]) {
+      h.usage.set(id, { updatedAt: now, windows: [gemini, opus].map(model => ({
+        label: 'Weekly', remainingPercent: model === depleted ? 0 : 90, resetsAt: now + 86_400_000, models: [model],
+      })) });
+    }
+    const until = now + 120_000;
+    h.cooling = { [ENGINE]: { [B]: { '': until } } };
+    resetPluginEngineAccountsRuntimeForTests();
+    const readings = await readPluginEnginePoolAccountUsages(PROVIDER);
+    expect(readings).toMatchObject([
+      { usage: h.usage.get(A), routing: { supportedModels: [gemini, opus], coolingScopes: {} } },
+      { usage: h.usage.get(B), routing: { supportedModels: [gemini, opus], coolingScopes: { '': until } } },
+    ]);
+    expect(JSON.stringify(readings)).not.toMatch(/private-[ab]/);
+    const geminiLease = await acquirePluginEngineAccount(PROVIDER, gemini, ['task:gemini']);
+    expect(geminiLease?.accountId).toBe(A);
+    geminiLease?.release();
+    await expect(acquirePluginEngineAccount(PROVIDER, opus, ['task:opus'])).rejects.toThrow('No subscription account is available');
+
+    h.status.set(B, { state: 'signed-in', models: [gemini, opus], fingerprint: 'private-a' });
+    resetPluginEngineAccountsRuntimeForTests();
+    const duplicateReadings = await readPluginEnginePoolAccountUsages(PROVIDER);
+    expect(duplicateReadings).toMatchObject([
+      { routing: { coolingScopes: {} } },
+      { routing: { coolingScopes: {} } },
+    ]);
+    const opusLease = await acquirePluginEngineAccount(PROVIDER, opus, ['task:opus']);
+    expect(opusLease?.accountId).toBe(B);
+    opusLease?.release();
   });
 
   it('detects immediate switch eligibility for native-only and pre-pool default plugin engine tasks', async () => {

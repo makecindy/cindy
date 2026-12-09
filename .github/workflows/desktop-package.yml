@@ -1,0 +1,84 @@
+name: Desktop package build
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Desktop package {0} ({1})', inputs.version, inputs.region) || github.event.pull_request.title || 'Nightly Desktop package build' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Native platform to package
+        type: choice
+        options: [all, linux-x64, darwin-arm64, win32-x64]
+        default: all
+      region:
+        description: Release region of the functional build
+        type: choice
+        options: [global, cn]
+        default: global
+      version:
+        description: Explicit nonzero x.y.z baked into the functional build
+        type: string
+        required: true
+        default: 0.0.1
+  schedule:
+    - cron: '23 4 * * *'
+  pull_request:
+    paths:
+      - '.github/workflows/desktop-package.yml'
+      - 'apps/desktop/scripts/desktop-package-ci.mts'
+      - 'apps/desktop/scripts/package-desktop.mjs'
+      - 'apps/desktop/scripts/ci/package-lib.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-package-${{ github.event.pull_request.number || format('{0}-{1}-{2}', github.sha, inputs.target || 'all', inputs.region || 'global') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  desktop-package-build:
+    name: Package Desktop (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.target == 'linux-x64' && '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04","timeout":60}]}' || (inputs.target == 'darwin-arm64' && '{"include":[{"target":"darwin-arm64","runner":"macos-15","timeout":75}]}') || (inputs.target == 'win32-x64' && '{"include":[{"target":"win32-x64","runner":"windows-2025","timeout":90}]}') || '{"include":[{"target":"linux-x64","runner":"ubuntu-24.04","timeout":60},{"target":"darwin-arm64","runner":"macos-15","timeout":75},{"target":"win32-x64","runner":"windows-2025","timeout":90}]}') }}
+    env:
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+      DESKTOP_TARGET: ${{ matrix.target }}
+      DESKTOP_REGION: ${{ inputs.region || 'global' }}
+      DESKTOP_VERSION: ${{ inputs.version || '0.0.1' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          lfs: true
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+        with:
+          run_install: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version-file: .nvmrc
+      - if: runner.os == 'Windows'
+        run: rustup toolchain install stable --profile minimal
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            fakeroot dpkg desktop-file-utils build-essential pkg-config \
+            libwayland-bin libwayland-dev libxkbcommon-dev libjson-c-dev libpng-dev \
+            libx11-dev libxtst-dev libxfixes-dev libxext-dev libxcomposite-dev \
+            libglib2.0-dev libpipewire-0.3-dev libxcursor-dev
+      - run: pnpm install --frozen-lockfile
+      - id: build
+        env:
+          NODE_OPTIONS: ${{ runner.os != 'macOS' && '--max-old-space-size=12288' || '' }}
+        run: pnpm --filter desktop package:ci build
+      - run: pnpm --filter desktop package:ci verify
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.build.outputs.artifact }}
+          path: ${{ runner.temp }}/desktop-package/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 90 || 7 }}

@@ -57,7 +57,7 @@ describe('production credential recovery wiring', () => {
       /const authCredentialRecovery = createAuthCredentialRecovery\(\{([\s\S]*?)\n\}\);/,
     )?.[1];
     expect(wiring).toBeDefined();
-    expect(wiring).toContain("enabled: process.platform === 'darwin' && app.isPackaged");
+    expect(wiring).toContain("enabled: (process.platform === 'darwin' || process.platform === 'win32') && app.isPackaged");
     expect(wiring).toContain('authManager.needsCredentialProcessRecovery()');
     expect(wiring).not.toContain('safeStorage');
     expect(wiring).toContain('authManager.isAuthFlowBusy()');

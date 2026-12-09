@@ -380,7 +380,7 @@ export class DeviceLinkEdge {
     targetDeviceId: string,
     payload: InvokePayload,
     timeoutMs?: number,
-    options?: { preSend?: () => void; preSendAsync?: () => Promise<void> },
+    options?: { preSend?: () => void; preSendAsync?: () => Promise<void>; onRequestWritten?: () => void },
   ): Promise<InvokeResultPayload> {
     if (!payload || typeof payload.channel !== 'string' || !REMOTE_INVOKE_ALLOWLIST.has(payload.channel)) {
       throw new DeviceLinkError(

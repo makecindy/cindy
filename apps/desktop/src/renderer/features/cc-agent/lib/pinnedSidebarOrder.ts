@@ -1,5 +1,7 @@
 import { sidebarPinnedEntryComparisonKey } from '../../../../shared/sidebarSettings';
 import type { Session } from '@/lib/ccAgent.types';
+import type { TaskListMode } from '@/hooks/useTaskListMode';
+import { isOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import type { PinnedSortBy } from '../hooks/helpers/sidebarFilterCore';
 import { sessionActivityMs } from './dateSessionGrouping';
 import type { ProjectNode } from './projectGrouping';
@@ -12,6 +14,15 @@ export type PinnedSidebarEntry =
       project: ProjectNode;
       displaySessions: ProjectNode['sessions'];
     };
+
+export function pinnedProjectDisplaySessions(
+  sessions: readonly Session[],
+  mode: TaskListMode,
+): Session[] {
+  return sessions.filter((session) => session.pinnedAt == null && (
+    mode !== 'inbox' || (session.status === 'active' && !isOrcaWorkerSession(session))
+  ));
+}
 
 export function sortPinnedSidebarEntries(
   entries: readonly PinnedSidebarEntry[],
