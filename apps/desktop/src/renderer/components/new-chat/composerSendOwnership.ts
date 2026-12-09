@@ -4,6 +4,7 @@ import {
   captureDraftDiscardToken,
   getDraft as getComposerDraft,
   isDraftDiscardTokenCurrent,
+  markComposerVoiceDictation,
   saveDraft as saveComposerDraft,
   type ComposerDraftDiscardToken,
 } from '@/lib/composerDraftStore';
@@ -149,6 +150,7 @@ export function persistDetachedVoiceToDraft(
     },
     { silent: false },
   );
+  markComposerVoiceDictation(storageKey);
 }
 
 export function armDetachedVoiceDraftPersist(

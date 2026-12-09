@@ -16,7 +16,10 @@ import { createDesktopEmbeddedBackend } from '../mcp-integrations/browser.deskto
 import { pauseDesktopInputForClientUpgrade } from '../remote-desktop/inputOwnership.js';
 import { pauseComputerDriverMaintenanceForClientUpgrade } from './computer-maintenance-lease.js';
 
-export function connectHostPlatformClient(config: HostDelegationConfig, getMainWindow?: () => Electron.BrowserWindow | null) {
+import type { createWindowImTaskDefaults } from '../../shared/imTaskDefaultsCore.js';
+
+export function connectHostPlatformClient(config: HostDelegationConfig, getMainWindow?: () => Electron.BrowserWindow | null,
+  imTaskDefaults?: Pick<ReturnType<typeof createWindowImTaskDefaults>, 'read'>) {
   if (!config.instanceId) throw Error('PLATFORM_HOST_IDENTITY_REQUIRED');
   const id = randomUUID();
   let ownerId: string | null = null;
@@ -67,7 +70,7 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
         ownerId = op.ownerId; ownerScope = activeOwnerScopeKey();
         retryMs = 250;
         const registrationId = registeredDesktopClientId();
-        return { protocol: 1, id, pid: process.pid, frozen: pause !== null,
+        return { protocol: 1, id, pid: process.pid, frozen: pause !== null, imTaskDefaults: Boolean(imTaskDefaults),
           ...(registrationId && { sshWindowRegistrationId: registrationId }),
         };
       }
@@ -99,6 +102,7 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
       }
       if (pause) throw Object.assign(Error('Client upgrade in progress'), { code: 'DESKTOP_CLIENT_UPGRADING' });
       switch (op.method) {
+        case 'im.readTaskDefaults': return imTaskDefaults?.read() ?? null;
         case 'ssh.window-confirmation': {
           if (!isSshWindowConfirmation(value) || value.ownerId !== ownerId
             || value.registrationId !== registeredDesktopClientId()) {

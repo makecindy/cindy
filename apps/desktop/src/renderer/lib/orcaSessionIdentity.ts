@@ -11,6 +11,14 @@ export function isOrcaWorkerSession(session: { orcaRole?: OrcaRole | null }): bo
   return session.orcaRole === 'worker';
 }
 
+export function isArchivedOrcaWorkerSession(session: { orcaRole?: OrcaRole | null; status?: string }): boolean {
+  return isOrcaWorkerSession(session) && session.status === 'archived';
+}
+
+export function isTaskListSession(session: { orcaRole?: OrcaRole | null; status?: string }): boolean {
+  return !isOrcaWorkerSession(session) || isArchivedOrcaWorkerSession(session);
+}
+
 export function formatOrcaLeadTitle(title: string | null | undefined): string {
   const t = (title ?? '').trim();
   return t || 'Orca Session';
@@ -46,7 +54,7 @@ function loadedBotChatRoute(sessionId: string): string | null {
 
 export async function resolveSessionRoute(
   sessionId: string,
-  session?: Pick<Session, 'orcaRole'> & Partial<Pick<Session, 'source'>> | null,
+  session?: Pick<Session, 'orcaRole'> & Partial<Pick<Session, 'source' | 'status'>> | null,
   options?: { remote?: boolean },
 ): Promise<string> {
   const targetSession = session ?? (await getSessionFor(sessionId).catch(() => null));
@@ -57,6 +65,7 @@ export async function resolveSessionRoute(
   }
 
   if (targetSession && isOrcaWorkerSession(targetSession)) {
+    if (isArchivedOrcaWorkerSession(targetSession)) return standardSessionRoute(sessionId);
     const workflow = await orcaWorkflowsFor(sessionId)
       .getByWorkerSession(sessionId)
       .catch(() => null);

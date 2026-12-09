@@ -376,6 +376,10 @@ type WithdrawnModelsOwnedReview = WithdrawnModelsReview & {
 };
 
 type ProviderOwnerScope = { dataOwnerId: string | null; ownerGeneration: number };
+async function readProviderOwnerScope(pageApi: ProvidersPageSourceApi): Promise<ProviderOwnerScope> {
+  const { dataOwnerId, ownerGeneration } = await pageApi.maker.listProviders();
+  return { dataOwnerId, ownerGeneration };
+}
 function supportsBuiltinConnectionManagement(provider: ProviderView): boolean {
   return (
     provider.source === 'builtin' &&
@@ -416,9 +420,10 @@ function useProviderChangeConfirmation() {
 async function disconnectProvider(
   pageApi: ProvidersPageSourceApi,
   provider: ProviderView,
-  scope: ProviderOwnerScope,
+  { dataOwnerId, ownerGeneration }: ProviderOwnerScope,
   options?: CustomProviderUpdateOptions,
 ): Promise<CustomProviderUpdateResult | void> {
+  const scope = { dataOwnerId, ownerGeneration };
   if (provider.source === 'builtin') {
     if (!supportsBuiltinConnectionManagement(provider))
       throw new Error('Provider connection management is unavailable');
@@ -513,7 +518,8 @@ function useProviderManagement(provider?: ProviderView) {
   const removeBuiltin = async () => {
     if (!provider || busy) return;
     try {
-      const scope = await pageApi.maker.listProviders();
+      const { dataOwnerId, ownerGeneration } = await pageApi.maker.listProviders();
+      const scope = { dataOwnerId, ownerGeneration };
       if (
         !(await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
@@ -534,8 +540,7 @@ function useProviderManagement(provider?: ProviderView) {
       await pageApi.maker.setProviderPresentation({
         providerId: provider.id,
         action: 'remove',
-        dataOwnerId: scope.dataOwnerId,
-        ownerGeneration: scope.ownerGeneration,
+        ...scope,
       });
       toast.success(t('settings.providers.custom.toast.deleted'));
     } catch {
@@ -1007,12 +1012,19 @@ function NativeSubscriptionHeader({ provider, onChanged, children, providerId, o
       await pageApi.subscriptionAccounts.command({ action: 'cancel', providerId, loginKey: login.current }).catch(() => {});
       return;
     }
-    const prefix = providerId === 'anthropic' ? 'claude' : 'codex';
-    if (connected && !(await confirm({ title: t(`settings.connections.${prefix}.logoutConfirm.title`), description: t(`settings.connections.${prefix}.logoutConfirm.description`), confirmText: t(`settings.connections.${prefix}.logoutConfirm.confirm`) }))) return;
     setBusy(true);
     try {
-      if (connected && provider) await disconnectProvider(pageApi, provider, await pageApi.maker.listProviders());
-      else if (signIn) {
+      if (connected) {
+        if (!provider) return;
+        const scope = await pageApi.maker.listProviders();
+        const prefix = providerId === 'anthropic' ? 'claude' : 'codex';
+        if (!(await confirm({
+          title: t(`settings.connections.${prefix}.logoutConfirm.title`),
+          description: t(`settings.connections.${prefix}.logoutConfirm.description`),
+          confirmText: t(`settings.connections.${prefix}.logoutConfirm.confirm`),
+        }))) return;
+        await disconnectProvider(pageApi, provider, scope);
+      } else if (signIn) {
         login.current = crypto.randomUUID();
         await pageApi.subscriptionAccounts.command({ ...signIn, providerId, loginKey: login.current });
       }
@@ -2252,7 +2264,7 @@ function CustomProviderHeader({
   const [disconnecting, setDisconnecting] = useState(false);
   const disconnect = async () => {
     try {
-      const scope = await pageApi.maker.listProviders();
+      const scope = await readProviderOwnerScope(pageApi);
       if (
         !(await confirm({
           title: t('settings.providers.genericOAuth.logoutConfirm.title', { name: provider.name }),
@@ -3114,7 +3126,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const handleDelete = useCallback(
     async (p: ProviderView) => {
       try {
-        const scope = await pageApi.maker.listProviders();
+        const scope = await readProviderOwnerScope(pageApi);
         const ok = await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
           description: t('settings.providers.custom.deleteConfirm.description', { name: p.name }),
@@ -3129,12 +3141,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.custom.toast.deleteFailed'));
       }
     },
-    [confirm, confirmProviderChange, t],
+    [confirm, confirmProviderChange, pageApi, t],
   );
 
   const handleDeleteOllama = useCallback(async () => {
     try {
-      const scope = await pageApi.maker.listProviders();
+      const scope = await readProviderOwnerScope(pageApi);
       const ok = await confirm({
         title: t('settings.providers.local.deleteConfirmTitle'),
         description: t('settings.providers.local.deleteConfirmBody'),
@@ -3147,7 +3159,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     } catch {
       toast.error(t('settings.providers.custom.toast.deleteFailed'));
     }
-  }, [confirm, t]);
+  }, [confirm, pageApi, t]);
 
   const handleRefreshModels = useCallback(
     async (p: ProviderView) => {

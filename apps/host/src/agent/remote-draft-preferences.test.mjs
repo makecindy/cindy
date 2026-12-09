@@ -87,6 +87,15 @@ test('draft preference validation rejects unsupported agents and missing model I
   await assert.rejects(applyHostNewMakerDraftPref({ agent: 'other', modelId: 'm' }), /INVALID_PARAMS/);
   await assert.rejects(applyHostNewMakerDraftPref({ agent: 'pi', modelId: '' }), /INVALID_PARAMS/);
   await assert.rejects(applyHostNewMakerWorktreePref({ worktreeEnabled: 'yes' }), /INVALID_PARAMS/);
+  await assert.rejects(
+    applyHostNewMakerDraftPref({
+      agent: 'claude-code', providerId: 'anthropic-sub-1', modelId: 'claude-opus-5-5', active: true,
+      markModelChoice: true, agentDeviceId: 'share:40e7a801',
+    }),
+    /INVALID_PARAMS/,
+  );
+  assert.equal(getRemoteNewMakerDefaults('claude-code').model, undefined);
+  assert.equal(getRemoteNewMakerDefaults('claude-code').selectedAgentDevice, undefined);
 });
 
 test('a draft write that does not mark a choice keeps the model the user chose', async t => {

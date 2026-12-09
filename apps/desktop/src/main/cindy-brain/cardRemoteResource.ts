@@ -3,6 +3,7 @@ import { GHOST_CARD_ACTION_ID_RE, isGhostCardIconName, isGhostCardLinkAllowed, i
 import { readMailCard, readGhostCardSupersededBy, isLegacyMailCard, readGhostCardFormChange, readGhostCardForm, parseGhostCardFormValues, omitGhostCardFormPreview, ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
 import type { GhostCardRow } from './cardService.js';
 import type { TaskArchiveSnapshot } from '@cindy/maker-shared/ghost-card-task-archive';
+import { PLUGIN_CARD_PENDING_PRIMITIVE, readGhostCardPendingLabel, type GhostCardPendingView } from '@cindy/maker-shared/ghost-card-action';
 import { createHash } from 'node:crypto';
 import { REMOTE_RESOURCE_CHANGED_CHANNEL, type RemoteResourceBlock } from '@cindy/device-link';
 import { managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
@@ -465,6 +466,7 @@ export interface RemotePluginCardAction {
   disclosure?: 'open' | 'closed';
   zone?: 'details';
   modelSelect?: true;
+  pendingLabel?: string;
 }
 
 function readControlPresentation(inner: string): { body: string; icon?: GhostCardIconName } {
@@ -564,6 +566,7 @@ export function projectGhostCardActions(
 interface CardInteractions {
   externalLinks(ghostId: string): boolean;
   dispatch(callId: string, actionId: string, prompt: string | undefined, pageId: string, ghostId: string, controllerId: string, formValues?: Record<string, string>, formChange?: boolean, upload?: MailAttachmentUpload, modelSelection?: GhostCardModelSelection): Promise<boolean>;
+  pendingView?(callId: string): GhostCardPendingView | null;
 }
 function mailUploadAction(html: string): RemotePluginCardAction | undefined {
   const mail = readMailCard(html);
@@ -641,6 +644,7 @@ export function createGhostCardRemoteProvider(deps: {
       const { card, callId, valid, revision } = await read(request.ref.id);
       const supportsForms = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions') && request.client.primitives.includes('plugin-card-forms');
       const linksAsActions = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions');
+      const pendingAware = linksAsActions && !!deps.interactions?.pendingView && request.client.primitives.includes(PLUGIN_CARD_PENDING_PRIMITIVE);
       const supersededBy = readGhostCardSupersededBy(card.html);
       let warmedNotified = false;
       const onWarmed = deps.notifyChanged && !supersededBy
@@ -708,9 +712,12 @@ export function createGhostCardRemoteProvider(deps: {
         sessionLinks, Boolean(rich?.structured)).map(async (action) => {
         const prKey = rich && action.url ? githubPrKey(action.url) : undefined;
         const status = prKey ? await readPrStatus?.(prKey) : undefined;
-        const next = action.submit && !supportsForms ? { ...action, disabled: true } : action;
+        const disabled = action.submit && !supportsForms ? { ...action, disabled: true } : action;
+        const pendingLabel = pendingAware && !action.url ? readGhostCardPendingLabel(html, action.id) : undefined;
+        const next = pendingLabel ? { ...disabled, pendingLabel } : disabled;
         return status?.ok ? { ...next, prState: status.status } : next;
       }));
+      const pending = pendingAware && !obsolete ? deps.interactions!.pendingView!(callId) : null;
       const markup = request.client.primitives.includes(PLUGIN_CARD_HTML_PRIMITIVE) && !mail && !legacyMail
         ? { html: card.html, height: card.height, externalLinks } : undefined;
       if (deps.interactions && request.client.primitives.includes('plugin-card-actions')) blocks.push({
@@ -722,7 +729,8 @@ export function createGhostCardRemoteProvider(deps: {
           ...(rich?.prSettings ? { prSettings: rich.prSettings } : {}),
           ...(prStatus?.length ? { prStatus } : {}),
           ...(rich?.structured ? { structured: rich.structured } : {}),
-          ...(taskArchive ? { taskArchive } : {}) },
+          ...(taskArchive ? { taskArchive } : {}),
+          ...(pendingAware ? { pending } : {}) },
       });
       return { ref: request.ref, display: { title: card.ghostId }, links: [], revision, blocks };
     },

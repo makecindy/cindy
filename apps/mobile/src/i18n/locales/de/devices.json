@@ -140,7 +140,7 @@
       "confirm": {
         "title": "Cindy auf „{{name}}“ aktualisieren?",
         "description": "Cindy wird von {{from}} auf {{to}} aktualisiert und auf diesem Gerät neu gestartet. Die Fernverbindung wird kurz unterbrochen.",
-        "busyWarning": "Laufende Aufgaben oder Hintergrundprozesse auf diesem Gerät werden durch den Neustart unterbrochen.",
+        "busyWarning": "Auf diesem Gerät laufen Aufgaben oder Hintergrundarbeiten. Geeignete Gesprächsaufgaben werden nach dem Neustart automatisch fortgesetzt, während Hintergrundbefehle und laufende Generierungen beendet werden.",
         "linuxPermissionHint": "Bei verwalteten Linux-Installationen ist auf dem Zielcomputer ggf. ein Systempasswort erforderlich.",
         "windowsPermissionHint": "Bei Installationen in einem geschützten Ordner ist auf dem Zielcomputer ggf. eine Systemberechtigung erforderlich.",
         "action": "Jetzt aktualisieren"

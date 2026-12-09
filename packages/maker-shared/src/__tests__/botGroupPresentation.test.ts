@@ -14,6 +14,7 @@ import {
   canSkipBotGroupPlanStep,
   isBotGroupDivisionBlocked,
   mergeBotGroupMessages,
+  groupOwnBotGroupMessageFailures,
   projectBotGroupExecutionFailures,
   botGroupExecutionFailureBatches,
   botGroupSidebarPlanPreview,
@@ -47,7 +48,7 @@ import {
   ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
   splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
 } from '../botGroupMentions.js';
-import { botGroupDeletedThreadRootIds, botGroupThreadMutationSignature, botGroupThreadReadSignature, chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+import { botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMutationSignature, botGroupThreadReadSignature, canDeleteBotGroupMessage, canPostNewBotGroupTopic, chatGroupTalkRouteKey, groupLaneOfRouteKey, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupTopicTitle, resolveBotGroupEffectiveThreadRootId, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 it('labels eligible group computers from the directory without changing their routing IDs', () => {
   const computers = ['c', 'a', 'b'].map(id => ({ id, name: id }));
@@ -1218,4 +1219,96 @@ it('evicts deleted historical thread roots from preserved older pages and live o
 
   const overlaid = mergeBotGroupLiveThreadOverlay([...head, ...tail], [], 'all', false, undefined, undefined, mutSig);
   expect(overlaid.map(item => item.rootId)).toEqual(['root-100', 'root-81', 'root-61']);
+
+  const tombstone = { ...row(70), rootDeleted: true as const, rootText: '' };
+  const refreshed = mergeBotGroupServerThreadHeadPage(merged, { threads: [tombstone], hasMore: false, nextBefore: null }, { deletedRootIds: deleted });
+  expect(refreshed.items).toEqual([tombstone]);
+  expect(mergeBotGroupLiveThreadOverlay([row(70)], [tombstone], 'all', true, undefined, undefined, mutSig)).toEqual([tombstone]);
+});
+
+it('groups only viewer-relevant runtime failures onto live source messages', () => {
+  const members = [
+    { botId: 'my-bot', actorId: 'my-bot', assistant: false, isOwned: true },
+    { botId: 'peer-bot', actorId: 'peer-bot', assistant: false, isOwned: false },
+    { botId: 'group-cindy', actorId: 'group-cindy', assistant: true, isOwned: false },
+  ];
+  const messages = [
+    { id: 'm-self', authorKind: 'user' as const, isSelf: true, deleted: false },
+    { id: 'm-peer-mine', authorKind: 'user' as const, isSelf: false, deleted: false },
+    { id: 'm-peer-other', authorKind: 'user' as const, isSelf: false, deleted: false },
+    { id: 'm-plan-own', authorKind: 'user' as const, isSelf: false, deleted: false },
+    { id: 'm-deleted', authorKind: 'user' as const, isSelf: true, deleted: true },
+  ];
+  const failures = [
+    { executionId: 'e1', epoch: 1, sourceMessageId: 'm-self', botId: 'group-cindy', botName: 'Cindy', code: 'AUTH_REQUIRED' as const, planId: null },
+    { executionId: 'e2', epoch: 1, sourceMessageId: 'm-peer-mine', botId: 'my-bot', botName: '小满', code: 'RUNTIME_TIMEOUT' as const, planId: null },
+    { executionId: 'e3', epoch: 1, sourceMessageId: 'm-peer-other', botId: 'peer-bot', botName: 'PeerBot', code: 'RUNTIME_ERROR' as const, planId: null },
+    { executionId: 'e4', epoch: 1, sourceMessageId: 'm-peer-other', botId: 'group-cindy', botName: 'Cindy', code: 'RUNTIME_ERROR' as const, planId: null },
+    { executionId: 'e5', epoch: 1, sourceMessageId: 'm-deleted', botId: 'my-bot', botName: '小满', code: 'RUNTIME_ERROR' as const, planId: null },
+    { executionId: 'e6', epoch: 1, sourceMessageId: 'm-plan-own', botId: 'peer-bot', botName: 'PeerBot', code: 'RUNTIME_TIMEOUT' as const, planId: 'plan-1', requesterId: 'peer-actor', planCreatorId: 'self-actor' },
+  ];
+  const grouped = groupOwnBotGroupMessageFailures(messages, failures, members, 'self-actor');
+  expect([...grouped.keys()]).toEqual(['m-self', 'm-peer-mine', 'm-plan-own']);
+  expect(grouped.get('m-self')?.map(f => f.executionId)).toEqual(['e1']);
+  expect(grouped.get('m-peer-mine')?.map(f => f.executionId)).toEqual(['e2']);
+  expect(grouped.get('m-plan-own')?.map(f => f.executionId)).toEqual(['e6']);
+  expect(grouped.has('m-peer-other')).toBe(false);
+  expect(grouped.has('m-deleted')).toBe(false);
+});
+
+describe('topic mode pure rules and permissions', () => {
+  it.each([
+    [null, null],
+    ['   \n\t  ', null],
+    ['  Q4\n\nLaunch   Plan  ', 'Q4 Launch Plan'],
+    ['🚀'.repeat(BOT_GROUP_TOPIC_TITLE_MAX_CHARS + 5), '🚀'.repeat(BOT_GROUP_TOPIC_TITLE_MAX_CHARS)],
+  ] as const)('normalizes topic title %j to %j', (raw, expected) => {
+    expect(normalizeBotGroupTopicTitle(raw)).toBe(expected);
+  });
+
+  it.each([
+    [{ chatMode: 'standard', sourceMessageId: 'm1', sourceThreadRootId: null }, null],
+    [{ chatMode: 'standard', sourceMessageId: 'm2', sourceThreadRootId: 'm1' }, 'm1'],
+    [{ chatMode: 'topic', sourceMessageId: 'm1', sourceThreadRootId: null }, 'm1'],
+    [{ chatMode: 'topic', sourceMessageId: 'm2', sourceThreadRootId: 'm1' }, 'm1'],
+    [{ chatMode: 'standard', sourceMessageId: 'm1', sourceThreadRootId: null, targetThreadRootId: 'm1' }, 'm1'],
+    [{ chatMode: 'topic', sourceMessageId: 'm1', sourceThreadRootId: null, targetThreadRootId: null }, null],
+  ] as const)('resolves effective thread root for %j', (input, expected) => {
+    expect(resolveBotGroupEffectiveThreadRootId(input)).toBe(expected);
+  });
+
+  it.each([
+    [{ chatMode: 'standard', topicPostPermission: 'managers', viewerRole: 'member' }, true],
+    [{ chatMode: 'topic', topicPostPermission: 'all', viewerRole: 'member' }, true],
+    [{ chatMode: 'topic', topicPostPermission: 'managers', viewerRole: 'member' }, false],
+    [{ chatMode: 'topic', topicPostPermission: 'managers', viewerRole: 'admin' }, true],
+    [{ chatMode: 'topic', topicPostPermission: 'managers', viewerRole: 'owner' }, true],
+  ] as const)('enforces new topic post permission %j', (input, expected) => {
+    expect(canPostNewBotGroupTopic(input)).toBe(expected);
+  });
+
+  it.each([
+    [{ supportsMessageDelete: false, viewerActorId: 'u1', viewerRole: 'owner', messageAuthorId: 'u1', messageAuthorKind: 'human' }, false],
+    [{ supportsMessageDelete: true, viewerActorId: 'u1', viewerRole: 'owner', messageAuthorId: 'u1', messageOrigin: 'system', messageAuthorKind: 'system' }, false],
+    [{ supportsMessageDelete: true, viewerActorId: 'u1', viewerRole: 'member', messageAuthorId: 'u1', messageAuthorKind: 'human' }, true],
+    [{ supportsMessageDelete: true, viewerActorId: 'u1', viewerRole: 'member', messageAuthorId: 'u2', messageAuthorRole: 'member', messageAuthorKind: 'human' }, false],
+    [{ supportsMessageDelete: true, viewerActorId: 'adm', viewerRole: 'admin', messageAuthorId: 'u2', messageAuthorRole: 'member', messageAuthorKind: 'human' }, true],
+    [{ supportsMessageDelete: true, viewerActorId: 'adm', viewerRole: 'admin', messageAuthorId: 'bot1', messageAuthorRole: 'member', messageAuthorKind: 'bot' }, true],
+    [{ supportsMessageDelete: true, viewerActorId: 'adm', viewerRole: 'admin', messageAuthorId: 'own', messageAuthorRole: 'owner', messageAuthorKind: 'human' }, false],
+    [{ supportsMessageDelete: true, viewerActorId: 'adm', viewerRole: 'admin', messageAuthorId: 'adm2', messageAuthorRole: 'admin', messageAuthorKind: 'human' }, false],
+    [{ supportsMessageDelete: true, viewerActorId: 'own', viewerRole: 'owner', messageAuthorId: 'adm', messageAuthorRole: 'admin', messageAuthorKind: 'human' }, true],
+  ] as const)('enforces message deletion authority %j', (input, expected) => {
+    expect(canDeleteBotGroupMessage(input)).toBe(expected);
+  });
+
+  it('disables thread-share in topic mode and exposes topic-mode error variants and headline', () => {
+    expect(isBotGroupThreadShareAllowed('standard')).toBe(true);
+    expect(isBotGroupThreadShareAllowed('topic')).toBe(false);
+    expect(botGroupMessageHeadline({ title: '  Release Checklist  ', content: 'Body text' })).toBe('Release Checklist');
+    expect(botGroupMessageHeadline({ title: '   ', content: 'Body text' })).toBe('Body text');
+    expect(botGroupErrorVariant('TOPIC_POST_FORBIDDEN')).toBe('topicPostForbidden');
+    expect(botGroupErrorVariant('THREAD_SHARE_FORBIDDEN')).toBe('threadShareForbidden');
+    expect(botGroupErrorVariant('TOPIC_ROOT_DELETED')).toBe('topicRootDeleted');
+    expect(botGroupErrorVariant('MESSAGE_DELETE_FORBIDDEN')).toBe('messageDeleteForbidden');
+  });
 });

@@ -50,7 +50,10 @@ export function resolveProviderCompatibilityProfile(route: CompatibilityRoute): 
   if (isXaiSchemaTarget({ baseUrl: route.upstreamBase })) {
     return (profiles as ProviderCompatibilityProfile[]).find(profile => profile.id === 'xai') ?? null;
   }
-  const matches = (profiles as ProviderCompatibilityProfile[]).filter(profile => servesEndpoint(profile.baseUrl, route.upstreamBase));
+  const matches = (profiles as ProviderCompatibilityProfile[]).filter(profile =>
+    servesEndpoint(profile.baseUrl, route.upstreamBase) ||
+    (profile.id === 'opencode-go' && servesEndpoint('https://opencode.ai/inference/go/openai/v1', route.upstreamBase)),
+  );
   matches.sort((a, b) => b.baseUrl.length - a.baseUrl.length);
   if (!matches.length) return null;
   let candidates = matches.filter(profile => profile.baseUrl === matches[0]!.baseUrl);

@@ -71,6 +71,7 @@ import {
 import { radius, spacing, typeScale } from '@/theme/tokens';
 import { createReadingStyles } from '@/theme/useReadingStyles';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
+import { isWallpaperActive, useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 
 function sourceIcon(kind: MobilePendingSendSourceKind): LucideIcon {
   switch (kind) {
@@ -284,7 +285,8 @@ export function PendingSendBubble({
   onOpenImage?: (payload: MessagePayload) => void;
 }) {
   const styles = usePendingReadingStyles();
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
+  const { selected: wallpaper, appearance: paperAppearance } = useWallpaper();
   const { t } = useTranslation();
   const { colors: userBubbleColors } = useUserBubbleAppearance();
   const spinning = pendingSendSpins(item.phase);
@@ -500,6 +502,7 @@ export function PendingSendBubble({
                 styles.bubble,
                 density === 'compact' && styles.bubbleCompact,
                 density === 'rich' && styles.bubbleRich,
+                isWallpaperActive(wallpaper, paperAppearance) && { backgroundColor: wallpaperRaisedFill(colors.surfaceElevated, mode, paperAppearance) },
                 userBubbleColors && { backgroundColor: userBubbleColors.background, borderColor: userBubbleColors.border },
               ]}
               testID={`pendingSend.body.${item.clientId}`}

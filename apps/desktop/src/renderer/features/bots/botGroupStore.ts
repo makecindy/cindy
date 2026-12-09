@@ -1,5 +1,5 @@
 import { newerGroupSummary, withBotGroupMembership } from './botGroupRouteDetail';
-import { clearBotGroupDetails, forgetBotGroupDetail, preloadBotGroupDetail } from './botGroupDetailCache';
+import { clearBotGroupDetails, forgetBotGroupDetail, patchBotGroupDetailRead, preloadBotGroupDetail } from './botGroupDetailCache';
 import { useCallback, useSyncExternalStore } from 'react';
 import { seedBotGroupReadState } from './botReadState';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
@@ -59,6 +59,7 @@ let unsubscribePush: (() => void) | null = null;
 let unsubscribeAuth: (() => void) | null = null;
 const listeners = new Set<() => void>();
 const removalListeners = new Set<(groupId: string) => void>();
+const optimisticThreadReadListeners = new Set<(groupId: string, rootId: string) => void>();
 
 export function botGroupApi(): MakerApi | null {
   if (typeof window === 'undefined') return null;
@@ -403,6 +404,31 @@ export function subscribeBotGroupRemoval(listener: (groupId: string) => void): (
   return () => removalListeners.delete(listener);
 }
 
+export function subscribeOptimisticBotGroupThreadRead(
+  listener: (groupId: string, rootId: string) => void,
+): () => void {
+  optimisticThreadReadListeners.add(listener);
+  return () => optimisticThreadReadListeners.delete(listener);
+}
+
+export function applyOptimisticBotGroupMainRead(
+  groupId: string,
+  readSeq: string,
+): (ok: boolean) => void {
+  if (!groupId) return () => {};
+  const revert = patchBotGroupDetailRead(groupId, { readSeq });
+  return ok => { if (!ok) revert(); };
+}
+
+export function applyOptimisticBotGroupThreadRead(
+  groupId: string,
+  rootId: string,
+): void {
+  if (!groupId || !rootId) return;
+  patchBotGroupDetailRead(groupId, { clearedThreadRootId: rootId });
+  for (const listener of [...optimisticThreadReadListeners]) listener(groupId, rootId);
+}
+
 export function useBotGroupList(): BotGroupListSnapshot {
   return useSyncExternalStore(subscribeBotGroups, getBotGroupListSnapshot, getBotGroupListSnapshot);
 }
@@ -481,4 +507,5 @@ export function resetBotGroupStoreForTests(): void {
   personalList.clear();
   listeners.clear();
   removalListeners.clear();
+  optimisticThreadReadListeners.clear();
 }

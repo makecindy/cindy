@@ -27,6 +27,7 @@ function fixture() {
     captureBotCreatedTaskResponsibility: capture,
     beginTeammateTaskCreation: begin,
     reportGroupTaskCreated: report,
+    reportGroupTaskResumed: vi.fn(),
     normalizeAutoTitle,
     getDeviceId: () => 'local',
     checkWorktreeBaseRefArg: () => ({ ok: true }),
@@ -35,6 +36,8 @@ function fixture() {
     withRemotePluginTaskCreation,
     remoteSessionHandoff: async () => ({ ok: true, wakeKind: 'created', targetTitle: 'Fixture' }),
     movedTaskRejection: () => null,
+    withReplyAccessPrompt: <T>(result: T) => result,
+    replyAccessReceipt: () => ({}),
   };
   const call = new Function(...Object.keys(dependencies), wired)(...Object.values(dependencies)) as
     (params: { targetSessionId?: string; dispatcherSessionId: string; message: string; workingDir?: string; device?: string }) => Promise<Record<string, unknown>>;
@@ -66,7 +69,9 @@ it('binds the actual device-mode creation to the opening turn and the returned q
 it('does not turn a message to an existing task into responsibility', async () => {
   const f = fixture();
   f.send.mockResolvedValueOnce({ ok: true, wakeKind: 'queued', targetSessionId: 'existing' });
-  await f.call({ targetSessionId: 'existing', dispatcherSessionId: 'canonical-bot', message: 'A message' });
+  await expect(f.call({ targetSessionId: 'existing', dispatcherSessionId: 'canonical-bot', message: 'A message' }))
+    .resolves.toMatchObject({ ok: true, targetSessionId: 'existing' });
+  expect(f.report).not.toHaveBeenCalled();
   expect(f.capture).not.toHaveBeenCalled();
   expect(f.record).not.toHaveBeenCalled();
   expect(f.begin).not.toHaveBeenCalled();

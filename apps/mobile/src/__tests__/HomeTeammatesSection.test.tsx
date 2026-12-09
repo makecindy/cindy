@@ -6,11 +6,12 @@ const selection = createContext<'none' | 'custom'>('none');
 const h = vi.hoisted(() => ({ mode: 'dark' as 'dark' | 'light', selected: 'none' as 'none' | 'custom', cloudRefresh: vi.fn(async () => {}), cloudError: null as string | null, push: vi.fn(),
   openTeammate: vi.fn(async (_row: unknown) => {}),
   setTeammatesCollapsed: vi.fn(async (_collapsed: boolean) => {}),
-  startBot: vi.fn(), startGroup: vi.fn(),
+  startBot: vi.fn(), startGroup: vi.fn(), listHiddenGroups: vi.fn(), restoreHiddenGroup: vi.fn(),
   cloudActor: null as null | { id: string }, createOptions: null as any, collapsed: false, showAvatars: true, unread: false,
   cacheRevision: 0, cacheListeners: new Set<() => void>(), unreadIds: new Set<string>(),
   stripRenders: [] as string[], avatarRenders: [] as string[], identityReads: 0 }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { subscribe: () => () => {}, getPendingInteractions: () => [], getSessionLiveActivity: () => null } }));
+vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => el('i', { 'data-testid': testID }) }));
 vi.mock('react-native', () => ({
   View: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
   ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
@@ -26,6 +27,7 @@ vi.mock('react-native', () => ({
     }, children);
   },
   ActivityIndicator: () => el('i', { 'data-testid': 'spinner' }),
+  AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
   Keyboard: { dismiss: () => {} },
   StyleSheet: { create: (v: unknown) => v, hairlineWidth: 1 },
 }));
@@ -35,9 +37,13 @@ vi.mock('expo-router/react-navigation', () => ({
 vi.mock('expo-router', () => ({ useFocusEffect: () => {} }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('lucide-react-native', () => ({
-  Check: () => null, ChevronDown: () => null, ChevronRight: () => null, ChevronUp: () => null,
-  CircleUserRound: () => null, LayoutList: () => null,
-  Link2: () => null, Plus: () => null, RefreshCw: () => null, UserPlus: () => null, UsersRound: () => null,
+  AlertCircle: () => null, Check: () => null, ChevronDown: () => null, ChevronRight: () => null, ChevronUp: () => null,
+  Circle: () => null, CircleCheck: () => null, CircleUserRound: () => null, Clock: () => null, LayoutList: () => null,
+  MessageCircleQuestion: () => null, Eye: () => null, Link2: () => null, Plus: () => null, RefreshCw: () => null, UserPlus: () => null, UsersRound: () => null,
+}));
+vi.mock('@/chat/useChatServer', () => ({
+  useChatClient: () => ({ owner: 'owner', enabled: true, current: () => true,
+    client: { listHiddenGroups: h.listHiddenGroups, restoreHiddenGroup: h.restoreHiddenGroup } }),
 }));
 vi.mock('@/chat/chatInviteIntent', () => ({ openManualChatInvite: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }));
@@ -422,6 +428,53 @@ it.each([
   expect(byId(disclosure)?.getAttribute('aria-label')).not.toContain('devices.companions.awaiting');
 });
 
+it('consistently claims visible teammate and group tasks even when collapsed or behind show-all', async () => {
+  const items = ['one', 'two', 'three', 'four'].map(id => ({
+    ...item, key: `host:${id}`, item: { ...item.item, ref: { ...item.item.ref, id }, display: { title: id } },
+  }));
+  const groupRow = {
+    host: item.host,
+    key: 'host:group-1',
+    item: {
+      ref: { collectionId: 'bot-groups', kind: 'group', id: 'group-1' },
+      display: { title: 'Dev Group', timestamp: 10 },
+      links: [],
+      revision: '1',
+    },
+  };
+  const onNestedTaskKeys = vi.fn();
+  const options = {
+    context: {
+      navigation: null,
+      route: null,
+      shared: { roster: { ...roster, items }, groups: { ...groups, items: [groupRow] } },
+    },
+    onOpenTask: vi.fn(),
+    onNestedTaskKeys,
+    activeTasksByTeammate: new Map([[JSON.stringify(['host', 'four']), {
+      sidebarTasks: [{ session: { id: 'follow-up', status: 'active', deviceLinkDeviceId: 'host', title: 'Follow-up' }, status: 'running' }],
+      inbox: [], working: [], snoozed: [], archived: [], allTasks: [],
+      inboxCount: 0, workingCount: 1, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 0,
+    }]]),
+    activeTasksByGroup: new Map([['group-1', {
+      sidebarTasks: [{ session: { id: 'group-task', status: 'active', deviceLinkDeviceId: 'host', title: 'Group Cindy task' }, status: 'pending' }],
+      inbox: [], working: [], snoozed: [], archived: [], allTasks: [],
+      inboxCount: 1, workingCount: 0, snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0, unreadDoneCount: 0,
+    }]]),
+  } as unknown as Partial<Parameters<typeof HomeTeammatesSection>[0]>;
+  await render(0, options);
+  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-task']));
+  await act(async () => byId('home.teammatesShowAll')!.click());
+  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-task']));
+  await act(async () => byId('home.teammatesHeader')!.click());
+  expect(onNestedTaskKeys).toHaveBeenLastCalledWith(new Set(['host:follow-up', 'host:group-task']));
+  const collapsedTasksToggle = byId('home.teammatesStripTasksToggle');
+  expect(collapsedTasksToggle).not.toBeNull();
+  expect(byId('home.teammatesStripTask.follow-up')).toBeNull();
+  await act(async () => collapsedTasksToggle!.click());
+  expect(byId('home.teammatesStripTask.follow-up')).not.toBeNull();
+});
+
 it('switches between list and avatar modes inside header options and gates collapsed avatars to list mode', async () => {
   const onChangeViewMode = vi.fn();
   const onChangeShowCollapsedAvatars = vi.fn();
@@ -464,4 +517,20 @@ it('switches between list and avatar modes inside header options and gates colla
   await act(async () => byId('home.teammatesOptions.view.icons')!.click());
   expect(onChangeViewMode).toHaveBeenCalledWith('icons');
   expect(h.setTeammatesCollapsed).toHaveBeenCalledWith(false);
+});
+
+it('restores a personally hidden group from the home companions section', async () => {
+  h.listHiddenGroups.mockResolvedValue([{ id: 'hidden-group', name: 'Hidden project', revision: 3 }]);
+  h.restoreHiddenGroup.mockResolvedValue(undefined);
+  await render(0);
+  expect(node.textContent).not.toContain('Hidden project');
+  expect(h.listHiddenGroups).not.toHaveBeenCalled();
+  await act(async () => byId('home.hiddenChatGroups')!.click());
+  const sheet = byId('home.hiddenChatGroupsSheet')!;
+  const restore = sheet.querySelector<HTMLButtonElement>('[aria-label="Hidden project, groupChat.hiddenGroups.restore"]');
+  expect(restore).not.toBeNull();
+  await act(async () => restore!.click());
+  expect(h.restoreHiddenGroup).toHaveBeenCalledWith('hidden-group', 3, expect.any(String));
+  expect(groups.refresh).toHaveBeenCalledOnce();
+  expect(sheet.textContent).toContain('groupChat.hiddenGroups.empty');
 });

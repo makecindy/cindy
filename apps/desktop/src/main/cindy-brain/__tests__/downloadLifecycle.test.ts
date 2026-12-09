@@ -23,7 +23,7 @@ import { createDesktopGhostPackageInstaller } from '../ghostPackageInstall.deskt
 import { createDesktopGhostUninstallDataCleanup } from '../ghostUninstallData.desktop.js';
 import { createGhostUninstallDataCleanup } from '../ghostUninstallDataCore.js';
 import { GhostHandoffStore } from '../handoffStore.js';
-import { projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginPublishingSource } from '../pluginPublishingSource.js';
+import { projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginOrganizationAdopted, projectPluginPublishingSource } from '../pluginPublishingSource.js';
 import { writeTestCindyPackage } from './cindyPackageFixture.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 
@@ -126,7 +126,7 @@ it.each([false, true])('uninstall cannot delete private data before MCP exits (f
   onTestFinished(() => fs.promises.rm(privateDir, { recursive: true, force: true }));
   const cleanup = createGhostUninstallDataCleanup({
     withCredentialMutation: async (_id, remove) => remove(), removeSecrets: noop,
-    stores: () => ({ kv: { remove: noop }, 'published-models': { remove: noop }, 'published-harnesses': { remove: noop } }),
+    stores: () => ({ kv: { remove: noop }, 'published-models': { remove: noop }, 'published-harnesses': { remove: noop }, 'mail-records': { remove: noop } }),
     removeDownloads: async () => { events.push('downloads-removed'); },
     privateFiles: () => privateDir,
     removeHandoff: async () => { events.push('handoff-removed'); },
@@ -220,7 +220,7 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
       listBuiltinSeedIds: () => [], builtinSeedRootDirs: () => [], readBuiltinSeededIds: () => [],
       getPluginMarketLedger: () => marketLedger, getActiveAppSession,
       resolveDefaultInstallSubject: (session: { dataOwnerId: string | null }) => session.dataOwnerId,
-      projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginPublishingSource,
+      projectPluginDefaultSidebarPlacement, projectPluginInstallationSource, projectPluginOrganizationAdopted, projectPluginPublishingSource,
       getGhostSetupManifestTracker: () => ({ seed: noop }), log,
       pluginDownloads: download, getGhostHandoffStore: () => handoff,
       captureGhostMutationOwner: activeOwnerScopeKey, isSameGhostMutationOwner: (ownerScope: string) => ownerScope === scope,
@@ -259,10 +259,16 @@ it.each(['restart-kv', 'restart-credential', 'reinstall', 'reinstall-blocked'] a
   const kv = ownerScopedUserDataPath('ghost-kv', `${part}.json`);
   const secret = path.join(profile, 'safe-storage', `owner_${dataOwnerStorageKey(owner)}_${ghostSecretStorageKey(part, 'sample')}.enc`);
   const blocked = scenario === 'restart-credential' ? secret : kv;
-  const privateFiles = ['ghost-fs', 'plugin-downloads', 'ghost-handoff', 'plugin-engine-accounts']
-    .map(dir => ownerScopedUserDataPath(dir, part, 'fixture.txt'));
-  const retained = [ownerScopedUserDataPath('libraries', part, 'work.txt'),
-    ownerScopedUserDataPath('ghost-kv', `${installedGhostStoragePart(neighbor.ghost)}.json`)];
+  const privateFiles = [
+    ...['ghost-fs', 'plugin-downloads', 'ghost-handoff', 'plugin-engine-accounts']
+      .map(dir => ownerScopedUserDataPath(dir, part, 'fixture.txt')),
+    ownerScopedUserDataPath('ghost-mail-records', `${part}.json`),
+  ];
+  const retained = [
+    ownerScopedUserDataPath('libraries', part, 'work.txt'),
+    ownerScopedUserDataPath('ghost-kv', `${installedGhostStoragePart(neighbor.ghost)}.json`),
+    ownerScopedUserDataPath('ghost-mail-records', `${installedGhostStoragePart(neighbor.ghost)}.json`),
+  ];
   for (const file of [kv, secret, ...privateFiles, ...retained]) {
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     if (file === blocked) await fs.promises.mkdir(file);

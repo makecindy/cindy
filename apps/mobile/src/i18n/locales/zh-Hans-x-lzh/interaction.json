@@ -63,7 +63,13 @@
       "auto": "操作由 AI 模型裁可，审之或须多候；必要时仍请君确认。",
       "bypass": "常规操作径许，可访工作区外之卷、联网执行命令。",
       "plan": "惟析事定策，不改卷。"
-    }
+    },
+    "trustShareTitle": "信 {{name}}",
+    "trustShareTitleWithProvider": "信 {{name}}（{{provider}}）",
+    "trustShareScope": "及于差事所在机之此分享，此后不复弹出。",
+    "trustShareAction": "信任并准许",
+    "trustShareConfirm": "再点以确信任并准许",
+    "trustShareAccessibility": "信 {{name}} 之此分享并准许此举"
   },
   "planMode": {
     "label": "谋划式",

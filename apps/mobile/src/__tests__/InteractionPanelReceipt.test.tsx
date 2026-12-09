@@ -3,7 +3,11 @@ import { act, useLayoutEffect, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
-import { classifyAskUserCard } from '@cindy/maker-shared/interaction';
+import {
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+  classifyAskUserCard,
+} from '@cindy/maker-shared/interaction';
 import { AuthorizationMessageCard } from '@/session/AuthorizationMessageCard';
 import { AskUserHistoryCard } from '@/session/AskUserHistoryCard';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
@@ -1823,4 +1827,62 @@ it('renders compact step badges for unlabeled questions and inlines follow-up to
   );
   const firstItem = host.querySelector('[data-testid="message.askUserCard.item.0"]');
   expect(firstItem?.querySelector('[data-testid="message.askUserCard.followUpToggle"]')).not.toBeNull();
+});
+
+it('requires two taps to trust a shared provider on mobile and hides the trust box for shared-task guests', async () => {
+  const trustRequest = {
+    request: {
+      kind: 'permission',
+      requestId: 'perm-share-trust-1',
+      toolName: 'Read',
+      input: { file_path: '/project/.env.local' },
+      description: 'shared by Li Yi',
+      metadata: {
+        hostOwnedConfirmation: 'shared_provider_credential',
+        sharedProviderOwnerName: 'Li Yi',
+        sharedProviderLabel: 'Antigravity',
+      },
+      suggestions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+    },
+  };
+  remoteSessionStore.setPendingInteractions('s1', [trustRequest]);
+  await act(async () => root.render(<Harness />));
+
+  expect(host.querySelector('[data-testid="interaction.permission.trustShareBox"]')).not.toBeNull();
+  const trustButton = host.querySelector('[data-testid="interaction.permission.trustShareButton"]');
+  expect(trustButton?.textContent).toBe('interaction.permission.trustShareAction');
+
+  await click('interaction.permission.trustShareButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  expect(host.querySelector('[data-testid="interaction.permission.trustShareButton"]')?.textContent)
+    .toBe('interaction.permission.trustShareConfirm');
+
+  await click('interaction.permission.trustShareButton');
+  expect(resolveInteraction).toHaveBeenCalledWith('perm-share-trust-1', {
+    kind: 'permission',
+    behavior: 'allow',
+    permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+  });
+
+  resolveInteraction.mockClear();
+  await act(async () => {
+    remoteSessionStore.setPendingInteractions('s1', [
+      { ...trustRequest, request: { ...trustRequest.request, requestId: 'perm-share-trust-2' } },
+    ]);
+  });
+  await act(async () => root.render(<Harness />));
+  await click('interaction.permission.alwaysAllowButton');
+  expect(resolveInteraction).toHaveBeenCalledWith('perm-share-trust-2', {
+    kind: 'permission',
+    behavior: 'allow',
+    permissionUpdates: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+  });
+
+  await act(async () => {
+    remoteSessionStore.setPendingInteractions('s1', [
+      { ...trustRequest, request: { ...trustRequest.request, requestId: 'perm-share-trust-3' } },
+    ]);
+  });
+  await act(async () => root.render(<Harness deviceId={sharedTaskHostPeer('shared', 'd1')} />));
+  expect(host.querySelector('[data-testid="interaction.permission.trustShareBox"]')).toBeNull();
 });

@@ -199,6 +199,26 @@ describe('overloadFailureNotice', () => {
 });
 
 describe('terminalErrorText', () => {
+  it.each([
+    ['zh-CN', '消息未发送。请减少本次发送的图片数量，或缩小图片后重试。'],
+    ['en', 'Your message was not sent. Send fewer images at once or reduce their size and try again.'],
+  ] as const)('localizes the explicit ACP image budget rejection in %s', (locale, expected) => {
+    setMainLocale(locale);
+    expect(terminalErrorText({ reason: 'provider-rejected-before-dispatch', message: 'acp-image-prompt-too-large' }))
+      .toBe(expected);
+  });
+
+  it.each([
+    { reason: 'provider-rejected-before-dispatch', message: 'provider-rejected-before-dispatch' },
+    { reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' },
+    { reason: 'acp-agent-exited', message: 'acp-image-prompt-too-large' },
+    { reason: 'provider-rejected-before-dispatch', message: 'acp-image-prompt-too-large: other failure' },
+    { message: 'acp-image-prompt-too-large' },
+    { reason: 'peer-exited', message: 'exit 143' },
+  ])('preserves other failures without claiming an image budget rejection: %j', data => {
+    expect(terminalErrorText(data)).toBe(data.message);
+  });
+
   it('maps output-limit for user turns, scheduler relay and hook failures', () => {
     expect(terminalErrorText({ reason: 'output-limit', message: 'Pi reached the model output limit.' }))
       .toBe('模型已达到输出长度上限，本轮回复可能不完整。可以发送新消息继续；若反复触发，请降低推理强度或先压缩对话记录。');
@@ -514,6 +534,17 @@ describe('subscriptionAccountErrorNotice (#16251)', () => {
 
     expect(terminalErrorText({ message: err.message }, { surface: 'personal' })).toBe(localized);
     expect(terminalErrorText({ message: err.message })).toBe(err.message);
+  });
+
+  it('localizes paused provider-group member error to computer-group guidance without exposing raw code', () => {
+    const err = new Error(
+      '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member is paused and no replacement is available',
+    );
+    const localized = subscriptionAccountErrorNotice(err);
+    expect(localized).toContain('电脑组');
+    expect(localized).toContain('暂停分配');
+    expect(localized).not.toContain('订阅账号');
+    expect(localized).not.toContain('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
   });
 
   it('returns null for ordinary internal errors', () => {

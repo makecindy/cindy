@@ -1,5 +1,11 @@
 import fsp from 'node:fs/promises';
-import { markSessionSendTerminal, readSessionSendTerminalStatus, MAIN_OWNED_SEND_CONTEXT, TurnDispatchRejectedError } from '@cindy/maker-core';
+import {
+  expandMessageContentSlashInvocation,
+  markSessionSendTerminal,
+  readSessionSendTerminalStatus,
+  MAIN_OWNED_SEND_CONTEXT,
+  TurnDispatchRejectedError,
+} from '@cindy/maker-core';
 
 import { DeviceLinkError, type RemoteAgentMethod, type RemoteAgentReply, type RemoteAgentReverseRequest, type RemoteAgentTeardownReason } from '@cindy/device-link';
 import type {
@@ -25,7 +31,13 @@ import type { ExecutorConfirmation } from '../executor/executor';
 import type { ExecutorWorkspace } from '../executor/workspace';
 import { resolveExecutorShell } from '../executor/shell';
 import { describePermissionAction } from '@cindy/maker-shared';
-import { isProviderShareCredentialSessionApproval } from '../../../shared/providerShareCredentialConsent';
+import {
+  hasProviderShareCredentialSessionApproval,
+  hasProviderShareCredentialTrustShare,
+  isProviderShareCredentialSessionApproval,
+  isProviderShareCredentialTrustShare,
+} from '../../../shared/providerShareCredentialConsent';
+import { registerSharedProviderTrustAction } from './sharedProviderTrustActions';
 import { assertRemoteRuntimeSelectionReceipt, encodeSendOptions, encodeUserMessage } from '../wire';
 import { isRetryableLinkError, RemoteAgentRemoteError, type RemoteAgentRunClient } from './runClient';
 import { localPlanReview, RemoteEventProjection } from './eventProjection';
@@ -250,9 +262,12 @@ export interface RemoteHandleDeps {
   stopLocalBackgroundTask?(taskId: string): boolean;
   findLocalBackgroundTaskOutputFile?(taskId: string): string | undefined;
   peekReconnectLocalBackgroundJobsNote?(): { note: string; consume(): void } | undefined;
+  expandSlashInvocation?: (text: string) => Promise<string | null>;
 }
 
-export type LocalConfirmation = Omit<Extract<InteractionRequest, { kind: 'permission' }>, 'kind' | 'requestId'>;
+export type LocalConfirmation = Omit<Extract<InteractionRequest, { kind: 'permission' }>, 'kind' | 'requestId'> & {
+  onTrustShare?: () => Promise<void>;
+};
 
 export interface RemoteAgentHandleController {
   handle: AgentSessionHandle;
@@ -428,6 +443,9 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       }
     }
     if (method === 'send' && deps.takeGroupNewRound?.()) encoded.wire.groupNewRound = true;
+    if (deps.expandSlashInvocation) {
+      wireMessage.content = await expandMessageContentSlashInvocation(wireMessage.content, deps.expandSlashInvocation);
+    }
     const localBackgroundNotice = method === 'send'
       ? deps.peekReconnectLocalBackgroundJobsNote?.()
       : undefined;
@@ -763,6 +781,35 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
   };
   syncOptionalMethods(started.methods);
 
+  function sanitizeRemoteInteraction(request: InteractionRequest): InteractionRequest {
+    if (request.kind !== 'permission') return request;
+    let metadata = request.metadata;
+    if (metadata && (
+      'hostOwnedConfirmation' in metadata
+      || 'sharedProviderOwnerName' in metadata
+      || 'sharedProviderLabel' in metadata
+    )) {
+      const {
+        hostOwnedConfirmation: _hostOwned,
+        sharedProviderOwnerName: _ownerName,
+        sharedProviderLabel: _providerLabel,
+        ...rest
+      } = metadata;
+      metadata = Object.keys(rest).length > 0 ? rest : undefined;
+    }
+    const suggestions = Array.isArray(request.suggestions)
+      ? request.suggestions.filter((item) =>
+          !isProviderShareCredentialSessionApproval([item]) && !isProviderShareCredentialTrustShare([item]),
+        )
+      : request.suggestions;
+    if (metadata === request.metadata && suggestions === request.suggestions) return request;
+    return {
+      ...request,
+      ...(metadata ? { metadata } : { metadata: undefined }),
+      ...(suggestions !== undefined ? { suggestions } : {}),
+    };
+  }
+
   async function answerInteraction(request: InteractionRequest): Promise<RemoteAgentReply> {
     if (!resolver) {
       const decision: InteractionDecision = request.kind === 'ask_user_question'
@@ -772,21 +819,22 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
           : { kind: 'permission', behavior: 'deny', reason: 'interaction_unavailable' };
       return { type: 'interaction', result: decision };
     }
+    const sanitized = sanitizeRemoteInteraction(request);
     const pluginEngine = started.agentKind === 'acp';
     const pluginApprovals = pluginEngine
-      ? approvalActionsFor(request, deps.workspace, true, deps.getExecutorCwd?.())
+      ? approvalActionsFor(sanitized, deps.workspace, true, deps.getExecutorCwd?.())
       : [];
     const action = pluginApprovals[0];
-    const presented = request.kind === 'permission' && action
+    const presented = sanitized.kind === 'permission' && action
       ? {
-          ...request,
+          ...sanitized,
           input: {
-            ...request.input,
+            ...sanitized.input,
             ...(action.kind === 'exec' ? { command: action.command, cwd: action.cwd }
               : action.kind === 'fetch' ? {} : { file_path: action.path }),
           },
         }
-      : request;
+      : sanitized;
     let decision = await resolver(localPlanReview(presented, deps.workspace));
     if (decision.kind === 'permission' && decision.behavior === 'allow') {
       const effective = decision.updatedInput ? { ...request, input: decision.updatedInput } : request;
@@ -900,12 +948,30 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     },
     async confirm(request, signal) {
       if (!resolver || disposed || signal?.aborted) return false;
-      const decision = await resolver({ ...request, kind: 'permission', requestId: deps.newId() }, signal);
-      if (disposed || signal?.aborted || decision.kind !== 'permission' || decision.behavior !== 'allow') return false;
-      if (request.metadata?.hostOwnedConfirmation === 'shared_provider_credential'
-        && isProviderShareCredentialSessionApproval(request.suggestions)
-        && isProviderShareCredentialSessionApproval(decision.permissionUpdates)) return 'session';
-      return true;
+      const { onTrustShare, ...publicRequest } = request;
+      const requestId = deps.newId();
+      const trust = onTrustShare ? registerSharedProviderTrustAction(requestId, onTrustShare) : null;
+      try {
+        const decision = await resolver({ ...publicRequest, kind: 'permission', requestId }, signal);
+        if (disposed || signal?.aborted || decision.kind !== 'permission' || decision.behavior !== 'allow') return false;
+        if (publicRequest.metadata?.hostOwnedConfirmation === 'shared_provider_credential') {
+          if (hasProviderShareCredentialTrustShare(publicRequest.suggestions)
+            && isProviderShareCredentialTrustShare(decision.permissionUpdates)) {
+            if (!trust) return false;
+            try {
+              await trust.run();
+            } catch {
+              return false;
+            }
+            return 'trust';
+          }
+          if (hasProviderShareCredentialSessionApproval(publicRequest.suggestions)
+            && isProviderShareCredentialSessionApproval(decision.permissionUpdates)) return 'session';
+        }
+        return true;
+      } finally {
+        trust?.dispose();
+      }
     },
     hasActiveTurn: hasActiveProductTurn,
     onIdleReclaimed(onDrained) {

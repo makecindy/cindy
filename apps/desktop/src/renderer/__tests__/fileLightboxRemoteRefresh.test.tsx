@@ -37,6 +37,13 @@ const CACHE_PATH = '/tmp/cindy-cache/notes.txt';
 
 const chatFetch = vi.fn();
 const readFile = vi.fn();
+const openPath = vi.fn();
+const stat = vi.fn(({ relPath }: { relPath: string }) => ({
+  relPath,
+  type: 'file',
+  size: 42,
+  mtimeMs: 1,
+}));
 
 let cachedContent = 'v1';
 let sessionMessages: ChatMessage[] = [];
@@ -86,6 +93,14 @@ function HostHarness() {
   );
 }
 
+function LocalPreview({ filePath }: { filePath: string }) {
+  return (
+    <FilePreviewLightboxProvider>
+      <OpenPreview filePath={filePath} />
+    </FilePreviewLightboxProvider>
+  );
+}
+
 const editMessage: ChatMessage = {
   clientId: 'tool-edit',
   role: 'tool_use',
@@ -109,6 +124,7 @@ beforeEach(() => {
   notifyStore = null;
   chatFetch.mockReset();
   chatFetch.mockResolvedValue({ ok: true, cachePath: CACHE_PATH, size: 2, stale: false });
+  openPath.mockReset();
   readFile.mockReset();
   readFile.mockImplementation(async ({ relPath }: { relPath: string }) => ({
     ok: true,
@@ -124,9 +140,11 @@ beforeEach(() => {
     configurable: true,
     value: {
       platform: 'darwin',
+      openPath,
       fileBrowser: {
         chatFetch,
         readFile,
+        stat,
         onEvent: () => () => {},
       },
     },
@@ -146,6 +164,54 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+it('closes the chat preview after the file opens successfully', async () => {
+  readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  openPath.mockResolvedValue({ success: true });
+  render(<LocalPreview filePath="/workdir/report.docx" />);
+  const openButton = await screen.findByRole('button', {
+    name: i18n.t('ccAgent.workdirBrowse.unrenderable.openInSystem'),
+  });
+
+  await act(async () => fireEvent.click(openButton));
+
+  expect(openPath).toHaveBeenCalledWith('/workdir/report.docx');
+  expect(screen.queryByRole('dialog', { name: 'report.docx' })).toBeNull();
+});
+
+it.each([
+  { success: false, error: 'Open failed' },
+  { success: false, failureKind: 'ipc_lifecycle' },
+])('keeps the chat preview open when opening does not succeed (%j)', async (result) => {
+  readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  openPath.mockResolvedValue(result);
+  render(<LocalPreview filePath="/workdir/report.docx" />);
+  const openButton = await screen.findByRole('button', {
+    name: i18n.t('ccAgent.workdirBrowse.unrenderable.openInSystem'),
+  });
+
+  await act(async () => fireEvent.click(openButton));
+
+  expect(openPath).toHaveBeenCalledWith('/workdir/report.docx');
+  expect(screen.getByRole('dialog', { name: 'report.docx' })).toBeTruthy();
+});
+
+it('keeps a replacement preview open when the previous file finishes opening', async () => {
+  readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  const opening = Promise.withResolvers<{ success: boolean }>();
+  openPath.mockReturnValue(opening.promise);
+  const label = i18n.t('ccAgent.workdirBrowse.unrenderable.openInSystem');
+  const { rerender } = render(<LocalPreview filePath="/workdir/report.docx" />);
+  fireEvent.click(await screen.findByRole('button', { name: label }));
+
+  rerender(<LocalPreview filePath="/workdir/other.docx" />);
+  await screen.findByRole('dialog', { name: 'other.docx' });
+  await screen.findByRole('button', { name: label });
+  await act(async () => opening.resolve({ success: true }));
+
+  expect(openPath).toHaveBeenCalledWith('/workdir/report.docx');
+  expect(screen.getByRole('dialog', { name: 'other.docx' })).toBeTruthy();
 });
 
 it('re-fetches the remote file when the preview is refreshed', async () => {

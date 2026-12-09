@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "非表示のグループチャット",
+    "empty": "非表示のグループチャットはありません",
+    "restore": "再表示",
+    "loading": "読み込み中…",
+    "conflict": "グループの表示状態が変わりました。もう一度お試しください。"
+  },
   "assistant": {
     "actingFor": "{{name}} · {{person}} の代わり"
   },
@@ -86,7 +93,14 @@
     "placeholderPlanProposed": "担当や手順を変えたいときは、そのまま話しかけてください…",
     "placeholderPlanWaiting": "{{name}} に直してほしいことがあれば、そのまま話しかけてください…",
     "placeholderPlanRunning": "送った内容は作業中の {{name}} に届きます…",
-    "send": "送信"
+    "send": "送信",
+    "topicPlaceholder": "新しいトピックを作成…",
+    "titlePlaceholder": "タイトルを追加（任意）",
+    "addTitle": "タイトルを追加",
+    "removeTitle": "タイトルを削除",
+    "managersOnlyTopicNotice": "新しいトピックを作成できるのはグループ所有者と管理者のみです。既存のトピックを開いて返信できます。",
+    "newTopic": "新しいトピック",
+    "closeNewTopic": "作成欄を閉じる"
   },
   "timeline": {
     "newMessages_one": "新着メッセージ {{count}} 件",
@@ -135,6 +149,16 @@
         "summary": "{{name}}は待機期限内に処理を開始できませんでした。今回のリクエストは終了しました。",
         "advice": "仲間の所有者に、その仲間のパソコンで Cindy が正常に動作し、ネットワークに接続されているか確認してもらってください。",
         "details": "Cindy とネットワークが正常に戻ったら、メッセージを再送してください。"
+      }
+    },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "グループ設定でアシスタントの実行コンピューターを確認してください。",
+        "details": "リクエストを送った方は、グループ設定で自分が選んだ実行コンピューターを確認してください。そのコンピューターの「新しいタスク」で利用可能なモデルかスマートルートを選び、新しいトピックで再試行してください。"
+      },
+      "unknown": {
+        "advice": "どのメンバーが返信しようとしたのか確認してください。",
+        "details": "どのメンバーが返信しようとしたのか、そのモデルが利用可能かを確認してから再送してください。"
       }
     },
     "runtimeFailure": {
@@ -196,15 +220,16 @@
     },
     "runtimeFailureSetupHint": "モデルや設定を変更する場合は、この仲間が動作するパソコンで行ってください。",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} のツールは実行されませんでした。グループの許可が失効しているか、この操作が許可されていません。仲間の所有者がこのグループで改めて依頼してください。",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "{{name}} のグループでの許可を確認できず、ツールは実行されませんでした。接続が回復してから再試行してください。",
-      "ATTACHMENTS_UNAVAILABLE": "ダウンロードの失敗または添付数の上限により、一部の添付ファイルを {{name}} に渡せませんでした。今回必要なファイルを再送してください。",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "ダウンロードの失敗により、一部の添付ファイルを {{name}} に渡せませんでした。今回必要なファイルを再送してください。",
-      "ATTACHMENTS_LIMIT_REACHED": "添付数の上限により、一部の添付ファイルを {{name}} に渡せませんでした。今回必要なファイルを再送してください。",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "ダウンロードの失敗と添付数の上限により、一部の添付ファイルを {{name}} に渡せませんでした。今回必要なファイルを再送してください。",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} さん、Cindy に代わりに作業してもらうには、あなたの Cindy を接続してください（現在オンラインの Cindy がありません）。",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}さん、このグループで使うコンピュータを選ぶと、この依頼を続行できます。",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}}さんがこのグループで選んだコンピュータはオフラインです。"
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} の操作は実行されませんでした。グループ内の許可が失効しているか、許可されていません。\n仲間の所有者がこのグループからもう一度依頼してください。",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "{{name}} のグループ許可を確認できなかったため、操作は実行されませんでした。\n接続が回復してからもう一度お試しください。",
+      "ATTACHMENTS_UNAVAILABLE": "ダウンロード失敗または上限超過のため、一部の添付ファイルを {{name}} に渡せませんでした。\n必要なファイルをもう一度送信してください。",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "一部の添付ファイルのダウンロードに失敗し、{{name}} に渡せませんでした。\n必要なファイルをもう一度送信してください。",
+      "ATTACHMENTS_LIMIT_REACHED": "添付数の上限を超えたため、一部のファイルを {{name}} に渡せませんでした。\n数回に分けて送信してください。",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "一部はダウンロードに失敗し、一部は上限を超えたため、{{name}} に渡せませんでした。\n数回に分けてもう一度送信してください。",
+      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} のパソコンでオンラインの Cindy が見つかりません。\nパソコンで Cindy を開いて接続してからもう一度お試しください。",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} はこのグループで使うパソコンをまだ選んでいません。\nパソコンを選ぶと、このリクエストが自動で再開されます。",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} がこのグループに選んだパソコンがオフラインです。\nそのパソコンの Cindy をオンラインにするか、別のパソコンを選んでください。",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} は今回返信できません。現在のモデルはプロジェクトの読み取り専用アクセスに対応していません。仲間の所有者がこのグループで、自分のコンピューター上の Codex・Claude Code・Pi のモデルに切り替えてください。"
     }
   },
   "plan": {
@@ -352,7 +377,17 @@
     "allowMemberMentionAll": "すべてのメンバーに @全員 を許可",
     "allowMemberMentionAllHint": "オンにすると全メンバーが @全員 を使用でき、オフのときはグループオーナーと管理者のみ使用できます。変更できるのはグループオーナーと管理者のみです。",
     "allowMentionAllBots": "すべての仲間への @ を許可",
-    "allowMentionAllBotsHint": "変更できるのはオーナーのみです。全員が返信する可能性があるため、大人数のグループでは慎重に有効にしてください。本人に代わる AI の返信には影響しません。"
+    "allowMentionAllBotsHint": "変更できるのはオーナーのみです。全員が返信する可能性があるため、大人数のグループでは慎重に有効にしてください。本人に代わる AI の返信には影響しません。",
+    "topicModeSection": "トピックモード",
+    "topicMode": "トピックモード",
+    "topicModeHint": "有効にすると、グループのメイン画面にトピックが並び、返信は各トピック内に収まります。メイン画面への共有はできません。",
+    "topicModeSwitchTitle": "トピックモードを有効にしますか？",
+    "topicModeSwitchMessage": "自動返信が「すべての仲間が返信」になっています。有効にすると、会話が散らばらないよう「@ された仲間だけ返信」に同時に切り替わります。",
+    "topicModeSwitchConfirm": "トピックモードを有効化",
+    "topicPostPermission": "新しいトピックを作成できる人",
+    "topicPostPermissionAll": "すべてのメンバー",
+    "topicPostPermissionManagers": "グループ所有者と管理者のみ",
+    "replyModeTopicAllNote": "トピックモードでは、自動返信はメイン画面の新規トピックのみに適用されます。トピック内の返信は @ メンションまたは引用が必要です。"
   },
   "errors": {
     "memberLimit": "グループチャットには仲間が 2〜6 人必要です",
@@ -382,7 +417,11 @@
     "allHumansMentionForbidden": "@全員 を使用できるのはグループ所有者と管理者のみです。",
     "turnAlreadyStarted": "この仲間はすでに実行を開始しているため、スキップできません",
     "stopOwnershipUnknown": "一部の作業を停止できませんでした。依頼者を確認できません。",
-    "nothingToStop": "停止できる進行中の作業はありません。"
+    "nothingToStop": "停止できる進行中の作業はありません。",
+    "topicPostForbidden": "新しいトピックを作成できるのはグループ所有者と管理者のみです。",
+    "threadShareForbidden": "トピックモードでは返信をメイン画面に共有できません。",
+    "topicRootDeleted": "元のトピックが削除されたため、返信できません。",
+    "messageDeleteForbidden": "このメッセージを削除する権限がありません。"
   },
   "followUp": {
     "next": "分担 · 次のステップ",
@@ -504,7 +543,14 @@
       "card": "カード"
     },
     "selectText": "テキストを選択",
-    "repliedToTopic": "トピックに返信"
+    "repliedToTopic": "トピックに返信",
+    "rootDeletedReadOnly": "元のトピックは削除されました。過去の返信のみ閲覧できます。",
+    "deleteMessage": "メッセージを削除",
+    "deleteMessageTitle": "このメッセージを削除しますか？",
+    "deleteMessageBody": "削除すると元に戻せず、グループの全メンバーから非表示になります。",
+    "deleteTopicTitle": "このトピックを削除しますか？",
+    "deleteTopicMessage": "元のトピックは完全に削除され、既存の返信は読み取り専用として残ります。",
+    "deleteMessageConfirm": "削除"
   },
   "mask": {
     "toolAccess": "ツールの権限",
@@ -649,6 +695,8 @@
     "nickname": "このグループでの名前",
     "nicknameHint": "このグループだけに表示。空欄ならプロフィール名を使用します。",
     "groupAvatarHint": "このグループにのみ表示されます。アカウントや他のグループには影響しません。リセットするとアカウントのアバターに戻ります。",
+    "changeGroupPicture": "グループ画像を変更",
+    "resetGroupPicture": "メンバーのアバターを表示",
     "companionTitle": "このグループでの {{name}}",
     "accessQuestion": "ほかのメンバーは {{name}} をどう使えますか？",
     "accessNoneTitle": "自分だけ",
@@ -678,6 +726,7 @@
     "changeAvatar": "このグループのアイコンを変更",
     "resetAvatar": "デフォルトに戻す",
     "avatarFailed": "このグループのアイコンを変更できませんでした。もう一度お試しください。",
+    "groupPictureFailed": "グループ画像を変更できませんでした。もう一度お試しください。",
     "inviteLinkNote": "リンクを友だちに送ると、相手が確認して参加します。",
     "publicAddressHint": "このグループの公開リンクです。メンバー全員が同じリンクを共有します。",
     "copy": "コピー",
@@ -749,5 +798,19 @@
     "unknownMember": "メンバー",
     "you": "あなた",
     "formerMember": "退出済み"
+  },
+  "failureHint": {
+    "title": "返信に失敗",
+    "one": "{{name}} の返信に失敗",
+    "oneAnonymous": "1 件の返信に失敗",
+    "many_one": "{{count}} 件の返信に失敗",
+    "many_other": "{{count}} 件の返信に失敗",
+    "inlineMany": "{{names}}ほか{{count}}人の仲間が返信できませんでした",
+    "dismissAll": "すべてクリア"
+  },
+  "topicCard": {
+    "replyTopic": "トピックに返信",
+    "expand": "展開",
+    "collapse": "折りたたむ"
   }
 }

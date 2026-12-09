@@ -129,7 +129,7 @@ const useMainViewPreference = createSidebarModePreference(
   },
 );
 
-export function useSidebarMainViewMode() {
-  const { value: mode, store } = useMainViewPreference();
+export function useSidebarMainViewMode(forMode?: TaskListMode) {
+  const { value: mode, store } = useMainViewPreference(forMode);
   return { mode, setMode: store.set };
 }

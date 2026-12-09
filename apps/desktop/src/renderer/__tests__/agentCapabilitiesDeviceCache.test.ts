@@ -405,6 +405,15 @@ describe('useAgentCapabilities deviceId-aware cache', () => {
     else expect(mod.getCachedCapabilities('claude-code', 'dev-dialogue')?.supportsOrcaWorkerDialogue).toBe(capability);
   });
 
+  it.each([true, false, undefined, 'true'])('validates the optional Agent device draft preference capability: %s', async capability => {
+    const invoke = vi.fn(async () => ({ ...caps('agent-device-pref'), supportsNewMakerAgentDevicePref: capability }));
+    vi.stubGlobal('window', { electronAPI: { deviceLink: { invoke } } });
+    const mod = await import('@/hooks/useAgentCapabilities');
+    await mod.prefetchDeviceCapabilities('dev-agent-device-pref');
+    if (capability === 'true') expect(mod.getCachedCapabilities('claude-code', 'dev-agent-device-pref')).toBeNull();
+    else expect(mod.getCachedCapabilities('claude-code', 'dev-agent-device-pref')?.supportsNewMakerAgentDevicePref).toBe(capability);
+  });
+
   it('非法 capabilities 响应进入 error，不得发布 ready 或落缓存', async () => {
     const invoke = vi.fn(async () => null);
     const getCapabilities = vi.fn(async (k: string) => caps(`local:${k}`));

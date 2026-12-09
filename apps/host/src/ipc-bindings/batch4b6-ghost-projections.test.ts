@@ -272,7 +272,7 @@ function windowFocus(proxy: ReturnType<typeof createHostIpcProxy>) {
   registerHostIpcProxies({
     entries: [findHostIpcEntry(focus)!],
     ipcMain: { handle() {}, removeHandler() {}, on(_channel, handler) { listener = handler; } },
-    admit: { 'trusted-app-renderer'() {}, 'trusted-main-shell-renderer'() {} },
+    admit: { 'trusted-app-renderer'() {}, 'trusted-main-shell-renderer'() {}, 'trusted-main-window-main-frame'() {} },
     proxy: {
       ...proxy,
       captureEvent(entry, args, document) {

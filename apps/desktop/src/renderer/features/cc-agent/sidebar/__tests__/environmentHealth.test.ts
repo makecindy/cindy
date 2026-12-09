@@ -354,6 +354,50 @@ describe('buildEnvironmentHealthAlerts', () => {
     expect(providerAlert && shouldDismissEnvironmentHealthAlertOnAction(providerAlert)).toBe(false);
   });
 
+  it('does not fall back to an older failure once the latest run is read', () => {
+    const previous = {
+      runId: 'old-run',
+      scheduleId: 'daily',
+      scheduleName: 'Daily digest',
+      scheduleStatus: 'active',
+      status: 'failed',
+      firedAt: 100,
+    } as const;
+    const latest = { ...previous, runId: 'latest-run', firedAt: 200 };
+    const read = { ...latest, readAt: 210 };
+
+    expect(buildEnvironmentHealthAlerts({ scheduleRuns: [previous, latest] })[0]?.fingerprint)
+      .toBe('automation-stalled:daily:latest-run');
+    expect(buildEnvironmentHealthAlerts({ scheduleRuns: [previous, read] })).toEqual([]);
+  });
+
+  it('shows only the new automation failure when an already-read run is still in the index', () => {
+    const read = {
+      runId: 'read-run',
+      scheduleId: 'daily',
+      scheduleName: 'Daily digest',
+      scheduleStatus: 'active',
+      status: 'failed',
+      firedAt: 100,
+      readAt: 120,
+    } as const;
+    const fresh = {
+      runId: 'new-run',
+      scheduleId: 'weekly',
+      scheduleName: 'Weekly digest',
+      scheduleStatus: 'active',
+      status: 'failed',
+      firedAt: 200,
+    } as const;
+
+    expect(buildEnvironmentHealthAlerts({ scheduleRuns: [read, fresh] })).toMatchObject([
+      {
+        fingerprint: 'automation-stalled:weekly:new-run',
+        action: { type: 'resolve-automations-with-ai', failures: [{ runId: 'new-run' }] },
+      },
+    ]);
+  });
+
   it('prioritizes provider auth errors ahead of warnings and maps one-click actions', () => {
     const alerts = buildEnvironmentHealthAlerts({
       providers: [

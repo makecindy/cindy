@@ -1,8 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import { and, eq, inArray, isNull, ne } from 'drizzle-orm';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import type { createLiziMcpProviders } from '@cindy/mcps';
+import {
+  activeOwnerScopeKey,
+  isAppSessionBoundaryPending,
+  ownerScopedUserDataPath,
+} from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { botProfiles, botSessionLinks } from '../../../desktop/src/main/localDb/schema.js';
+import { setTaskResponsibility } from '../../../desktop/src/main/maker-ipc/botTaskResponsibility.js';
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
 import { readSessionSenderMessageAnchor } from '../../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
 import { assertTaskActionCurrent, captureTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
@@ -25,7 +33,7 @@ export function createHostGroupTaskTool(ports: {
   readSource(sessionId: string): Promise<{ title: string; projectDir?: string | null; workingDir?: string | null;
     workspaceKind?: string | null; permissionMode?: string | null; agentKind?: string | null; model?: string | null } | null | undefined>;
 }): Send {
-  return async ({ dispatcherSessionId, device, targetSessionId: target, message, ...options }) => {
+  return async ({ dispatcherSessionId, device, targetSessionId: target, message, silent, ...options }) => {
     const unavailable = { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Group task handoff is unavailable.' } as const;
     if (!dispatcherSessionId || (device && device !== 'local' && device !== ports.deviceId())) return unavailable;
     const input = ports.activeInput(dispatcherSessionId);
@@ -54,12 +62,31 @@ export function createHostGroupTaskTool(ports: {
     await guard();
     const id = target ?? randomUUID();
     const provenance = ports.provenance(dispatcherSessionId);
-    const [forwarded, senderMessageClientId] = await Promise.all([
+    const dbDrizzle = getCurrentDbClientSnapshot()?.client.drizzle;
+    const [forwarded, senderMessageClientId, [senderBotRow]] = await Promise.all([
       captureAgentRequest(dispatcherSessionId, message, provenance, async () => [], !returningResult, false, id),
-      readSessionSenderMessageAnchor(getCurrentDbClientSnapshot()?.client.drizzle, dispatcherSessionId, {
+      readSessionSenderMessageAnchor(dbDrizzle, dispatcherSessionId, {
         candidateClientIds: [input, provenance?.clientId],
       }),
+      dbDrizzle
+        ? dbDrizzle
+          .select({ botId: botSessionLinks.botId, botName: botProfiles.displayName })
+          .from(botSessionLinks)
+          .innerJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+          .where(and(
+            eq(botSessionLinks.sessionId, dispatcherSessionId),
+            isNull(botSessionLinks.archivedAt),
+            inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine', 'collab']),
+            ne(botProfiles.status, 'deleting'),
+          ))
+          .limit(1)
+          .catch(() => [])
+        : Promise.resolve([]),
     ]);
+    const senderBotId = senderBotRow?.botId ?? undefined;
+    const senderBotName = senderBotId ? (senderBotRow?.botName || senderBotId) : undefined;
+    const ownerScope = !target && senderBotId && !isAppSessionBoundaryPending() ? activeOwnerScopeKey() : null;
+    const ownerRoot = ownerScope ? ownerScopedUserDataPath() : null;
     let created: Extract<Awaited<ReturnType<typeof handoff.create>>, { ok: true }> | undefined;
     if (!target) {
       const agent = source.agentKind === 'cc' ? 'claude-code' : source.agentKind;
@@ -76,12 +103,22 @@ export function createHostGroupTaskTool(ports: {
         createdBySession: buildSessionCreatedBy({
           sessionId: dispatcherSessionId,
           title: source.title,
+          botId: senderBotId,
+          botName: senderBotName,
+          groupId: senderBotId ? undefined : proof?.sourceGroup?.groupId,
+          groupName: senderBotId ? undefined : proof?.sourceGroup?.name,
           messageClientId: senderMessageClientId,
         }) ?? undefined,
       });
       if (!result.ok) return { ok: false, errorCode: result.errorCode === 'DELIVERY_UNKNOWN' ? 'DELIVERY_UNKNOWN' : 'INVALID_ARGS',
         message: result.message, ...(result.errorCode === 'DELIVERY_UNKNOWN' ? { recoverySessionId: id } : {}) };
       created = result;
+      if (senderBotId && ownerScope && ownerRoot) {
+        const assertScopeCurrent = () => {
+          if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScope) throw new Error('OWNER_SCOPE_CHANGED');
+        };
+        await setTaskResponsibility(ownerRoot, senderBotId, id, true, assertScopeCurrent, { created: true }).catch(() => undefined);
+      }
     }
     try {
       const delivery: SessionHandoffSendParams = {
@@ -90,7 +127,7 @@ export function createHostGroupTaskTool(ports: {
           ...(senderMessageClientId ? { senderMessageClientId } : {}),
           ...(proof?.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}) },
         taskActionDeliveryGuard: guard, resumeWithStoredPermissionMode: true,
-        ...(options.silent === true
+        ...(silent === true
           ? {
               silent: true,
               ...(!target
@@ -107,9 +144,36 @@ export function createHostGroupTaskTool(ports: {
       const opening = created;
       const result = opening && input
         ? await handoff.sendFirstGroupTaskInput(delivery, () =>
-          ports.authority.reportTaskCreated(dispatcherSessionId, input,
-            { taskId: id, title: opening.targetTitle ?? normalizeAutoTitle(message), deviceId: null }))
+          ports.authority.reportTaskCreated(dispatcherSessionId, input, {
+            taskId: id,
+            title: opening.targetTitle ?? normalizeAutoTitle(message),
+            deviceId: null,
+            ...(silent === true ? { silent: true } : {}),
+          }))
         : await handoff.send(delivery);
+      if (result.ok && !opening && !returningResult && input && target) {
+        const [buddyLink] = dbDrizzle
+          ? await dbDrizzle
+            .select({ botId: botSessionLinks.botId })
+            .from(botSessionLinks)
+            .where(and(
+              eq(botSessionLinks.sessionId, id),
+              isNull(botSessionLinks.archivedAt),
+              inArray(botSessionLinks.role, ['canonical', 'thread', 'channel', 'group', 'routine', 'collab']),
+            ))
+            .limit(1)
+            .catch(() => [])
+          : [];
+        if (!buddyLink) {
+          ports.authority.reportTaskCreated(dispatcherSessionId, input, {
+            taskId: id,
+            title: result.targetTitle || options.title?.trim() || normalizeAutoTitle(message),
+            deviceId: null,
+            resumed: true,
+            ...(silent === true ? { silent: true } : {}),
+          });
+        }
+      }
       if (result.ok && created && input) {
         return { ...created, wakeKind: created.worktreeStatus === 'provisioning' ? 'provisioning' : 'created',
           targetLastUserSendAt: result.targetLastUserSendAt };

@@ -523,6 +523,24 @@ describe('parseCatalog presets 容错', () => {
   });
 });
 
+describe('OpenCode bundled recommendations', () => {
+  it.each([
+    ['opencode', 'https://opencode.ai/inference/openai/v1', ['amazon-ergo-1.0'], 'tinsel-alpha-free'],
+    ['opencode-go', 'https://opencode.ai/inference/go/openai/v1', ['glm-5.4', 'minimax-m4'], 'subq-savant-1.4-free'],
+  ] as const)('routes the new recommended and optional models on %s', (id, baseUrl, recommended, preview) => {
+    const models = BUNDLED_CATALOG.presets?.find(preset => preset.id === id)?.runtimes.pi?.models ?? [];
+    expect(models.slice(0, recommended.length).map(model => model.id)).toEqual(recommended);
+    for (const modelId of recommended) {
+      expect(models.find(model => model.id === modelId)).toMatchObject({
+        defaultEnabled: true, route: { baseUrl, wireProtocol: 'openai-chat' },
+      });
+    }
+    expect(models.find(model => model.id === preview)).toMatchObject({
+      defaultEnabled: false, route: { baseUrl, wireProtocol: 'openai-responses' },
+    });
+  });
+});
+
 describe('mergeWithBundled presets 兜底', () => {
   it('远端 xAI 目录缺少 Pi 时不在 bundled 合并层复活静态成员', () => {
     const bundledXai = BUNDLED_CATALOG.providers.find((provider) => provider.id === 'xai')!;
@@ -1005,23 +1023,45 @@ describe('官方渠道预设契约', () => {
     }
   });
 
+  it('offers supported Ark and iFLYTEK models without changing defaults', () => {
+    const ark = preset('volcengine-agent-plan')?.runtimes.pi?.models;
+    expect(ark?.filter(model => model.defaultEnabled !== false).map(model => model.id)).toEqual(['ark-code-latest']);
+    expect(ark).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'glm-5.4', defaultEnabled: false }),
+      expect.objectContaining({ id: 'deepseek-v4.1-flash-economy', defaultEnabled: false }),
+    ]));
+    expect(preset('iflytek-maas')?.runtimes.pi?.models).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'spark-x2.6-preview', defaultEnabled: false }),
+      expect.objectContaining({ id: 'xop3qwencodernext', defaultEnabled: false }),
+    ]));
+    expect(preset('tencentcloud-coding-plan')?.runtimes.pi?.models.find(model => model.id === 'glm-5'))
+      .toMatchObject({ defaultEnabled: false });
+  });
+
+  it('omits the two retired MiMo chat IDs from the China API setup', () => {
+    const ids = preset('xiaomi-mimo-api-cn')?.runtimes.pi?.models.map(model => model.id);
+    expect(ids).toContain('mimo-v2.6-pro');
+    expect(ids).not.toContain('mimo-v2.5');
+    expect(ids).not.toContain('mimo-v2.5-pro');
+  });
+
   it('LongCat 同时提供 Anthropic Messages、Codex 与 Pi Chat 端点', () => {
     expect(preset('longcat')?.runtimes).toMatchObject({
       'claude-code': {
         baseUrl: 'https://api.longcat.chat/anthropic',
         modelsUrl: 'https://api.longcat.chat/openai/v1/models',
-        models: [{ id: 'LongCat-2.0', name: 'LongCat 2.0', contextWindow: 1_000_000 }],
+        models: [{ id: 'LongCat-2.5', name: 'LongCat 2.5', contextWindow: 1_000_000, supportsImageInput: true }, { id: 'LongCat-2.0', defaultEnabled: false }],
       },
       codex: {
         baseUrl: 'https://api.longcat.chat/openai/v1',
         modelsUrl: 'https://api.longcat.chat/openai/v1/models',
-        models: [{ id: 'LongCat-2.0', name: 'LongCat 2.0', contextWindow: 1_000_000, api: 'openai-responses', route: { baseUrl: 'https://api.longcat.chat/openai/v1', wireProtocol: 'openai-responses' } }],
+        models: [{ id: 'LongCat-2.5', name: 'LongCat 2.5', contextWindow: 1_000_000, supportsImageInput: true, api: 'openai-responses', route: { baseUrl: 'https://api.longcat.chat/openai/v1', wireProtocol: 'openai-responses' } }, { id: 'LongCat-2.0', defaultEnabled: false }],
       },
       pi: {
         baseUrl: 'https://api.longcat.chat/openai/v1',
         wireProtocol: 'openai-chat',
         modelsUrl: 'https://api.longcat.chat/openai/v1/models',
-        models: [{ id: 'LongCat-2.0', name: 'LongCat 2.0', contextWindow: 1_000_000 }],
+        models: [{ id: 'LongCat-2.5', name: 'LongCat 2.5', contextWindow: 1_000_000, supportsImageInput: true }, { id: 'LongCat-2.0', defaultEnabled: false }],
       },
     });
   });

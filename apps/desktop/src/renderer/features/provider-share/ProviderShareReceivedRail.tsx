@@ -144,25 +144,39 @@ function useCredentialConsent(shareId: string) {
   const [saving, setSaving] = useState(false);
   const revision = useRef(0);
   const source = useRef(useProviderShareSource());
+  const savingRef = useRef(false);
   const command: Window['electronAPI']['providerShare']['command'] = (value) =>
     (source.current?.command ?? window.electronAPI.providerShare.command)(value);
   useEffect(() => {
-    const currentRevision = ++revision.current;
+    savingRef.current = false;
     setSkip(null);
     setSaving(false);
-    void command({ action: 'get-credential-consent', shareId })
-      .then((view) => {
-        if (revision.current === currentRevision) setSkip(view.skip === true);
-      })
-      .catch(() => {
-        if (revision.current === currentRevision) setSkip(false);
-      });
+    const refresh = () => {
+      const currentRevision = ++revision.current;
+      void command({ action: 'get-credential-consent', shareId })
+        .then((view) => {
+          if (revision.current === currentRevision) setSkip(view.skip === true);
+        })
+        .catch(() => {
+          if (revision.current === currentRevision) setSkip((previous) => previous ?? false);
+        });
+    };
+    refresh();
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'hidden' || savingRef.current) return;
+      refresh();
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       revision.current += 1;
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
   }, [shareId]);
   const update = (next: boolean) => {
-    const currentRevision = revision.current;
+    const currentRevision = ++revision.current;
+    savingRef.current = true;
     setSaving(true);
     void command({ action: 'set-credential-consent', shareId, skip: next })
       .then((view) => {
@@ -173,7 +187,10 @@ function useCredentialConsent(shareId: string) {
         toast.error(t('providerShare.received.credentialConsent.writeFailed'));
       })
       .finally(() => {
-        if (revision.current === currentRevision) setSaving(false);
+        if (revision.current === currentRevision) {
+          savingRef.current = false;
+          setSaving(false);
+        }
       });
   };
   return { skip, saving, update };

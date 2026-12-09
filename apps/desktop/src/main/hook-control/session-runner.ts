@@ -857,7 +857,7 @@ export function createMakerHookSessionRunner(
   const runner = {
     isBusy: (sessionId) => readImRuntimePorts().sessionControl.isSessionInTurn(sessionId),
 
-    async inspect(sessionId, checkArchivedDir) {
+    async inspect(sessionId) {
       const [meta, row] = await Promise.all([
         readImRuntimePorts().maker().getSessionMeta(sessionId),
         getSessionRowSnapshotStrict(sessionId),
@@ -866,15 +866,6 @@ export function createMakerHookSessionRunner(
       const localTask = !!row && row.remoteHostId == null && row.orcaRole !== 'worker';
       const usable = localTask && row.status !== 'archived' && row.status !== 'deleted';
       const workingDir = meta?.workDir ?? row?.workingDir ?? null;
-      if (localTask && row.status === 'archived' && !row.orcaRemoteLead && row.source !== 'bot'
-        && workingDir && checkArchivedDir?.(workingDir)) {
-        try {
-          return { workingDir, usable, resumableArchive: (await fs.stat(workingDir)).isDirectory() };
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
-        }
-      }
       return { workingDir, usable, companionOwned: row?.source === 'bot' };
     },
 

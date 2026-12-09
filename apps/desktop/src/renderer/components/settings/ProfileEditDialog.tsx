@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -23,6 +23,8 @@ interface ProfileEditDialogProps {
   avatarEditor?: {
     title: string;
     hint: string;
+    saveLabel?: string;
+    placeholder?: ReactNode;
     getState(): Promise<ProfileState>;
     save(avatar: Parameters<Window['electronAPI']['profileUpdate']>[0]['avatar']): Promise<void>;
   };
@@ -317,7 +319,7 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
       open={open}
       onOpenChange={handleOpenChange}
       title={avatarEditor?.title ?? t('settings.userProfile.edit.title')}
-      confirmText={t('settings.userProfile.edit.save')}
+      confirmText={avatarEditor?.saveLabel ?? t('settings.userProfile.edit.save')}
       cancelText={t('settings.userProfile.edit.cancel')}
       autoFocusConfirm
       loading={saving}
@@ -334,6 +336,10 @@ export function ProfileEditDialog({ open, onOpenChange, avatarEditor }: ProfileE
                   'border border-[var(--settings-profile-card-border)]',
                 )}
               />
+            ) : avatarEditor?.placeholder ? (
+              <span aria-hidden className="flex h-[52px] w-[52px] shrink-0 items-center justify-center">
+                {avatarEditor.placeholder}
+              </span>
             ) : (
               <div
                 className={cn(

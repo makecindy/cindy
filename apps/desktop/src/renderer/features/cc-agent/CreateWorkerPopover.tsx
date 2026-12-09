@@ -39,7 +39,7 @@ import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Check, ChevronDown, CircleAlert, Folder, MessageCircle, Plus, TriangleAlert, X } from 'lucide-react';
+import { Bot, Check, ChevronDown, CircleAlert, Folder, MessageCircle, Plus, TriangleAlert, X } from 'lucide-react';
 import { AddRemoteProjectDialog } from '@/components/new-chat/AddRemoteProjectDialog';
 import { FolderPickerPopover, type FolderPickerOption, type FolderPickerDeviceScope } from '@/components/new-chat/FolderPickerPopover';
 import { useDeviceLinkProjects } from '@/hooks/useDeviceLinkProjects';
@@ -2150,10 +2150,19 @@ function CreateWorkerPopoverForm({
                 type="button"
                 role="radio"
                 aria-checked={selectedCompanion === null}
-                className={cn(choiceChipClass(selectedCompanion === null), 'max-w-full truncate')}
+                className={cn(
+                  choiceChipClass(selectedCompanion === null),
+                  'inline-flex max-w-full items-center gap-1.5 pl-1.5 pr-3',
+                )}
                 onClick={() => selectCompanion(null)}
               >
-                {t('orca.createWorker.temporaryWorker')}
+                <span
+                  aria-hidden
+                  className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-[var(--surface-chip)]"
+                >
+                  <Bot size={12} />
+                </span>
+                <span className="min-w-0 truncate">{t('orca.createWorker.plainWorker')}</span>
               </button>
               {eligibleCompanions.map((item) => {
                 const active = selectedCompanion?.key === item.key;

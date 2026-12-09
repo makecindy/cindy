@@ -1,4 +1,5 @@
 import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js';
+import { taskMediaFromBytes } from '../cindy-media/taskMediaProvenance.js';
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async () => [
   { kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' },
 ]) }));
@@ -252,6 +253,7 @@ import {
   flushOrphanToolResults,
   isSuccessfulCodexDoneEventData,
   onTurnErrorEvent,
+  recordStartupError,
   captureDeferredTurnError,
   persistDeferredTurnError,
   reserveTurnErrorPersistId,
@@ -1641,6 +1643,20 @@ describe('agent task terminal persistence', () => {
       );
     },
   );
+
+  it('persists observed Pi thinking changes once on the parent tool row', async () => {
+    const persistId = onToolUseEvent(SESSION, { toolUseId: 'pi-1', toolName: 'subagent', input: {} }, null);
+    const progress = { provider: 'pi', taskId: 'pi-1', status: 'running', observedThinking: 'low' };
+    expect(onAgentTaskUpdateEvent(SESSION, progress)).toBe(true);
+    expect(onAgentTaskUpdateEvent(SESSION, progress)).toBe(false);
+    await flushWrites();
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledExactlyOnceWith(
+      SESSION, persistId, { observedThinking: 'low' },
+    );
+    onAgentTaskUpdateEvent(SESSION, { ...progress, observedThinking: null });
+    await flushWrites();
+    expect(patchMessageAgentMetaWithResult).toHaveBeenLastCalledWith(SESSION, persistId, { observedThinking: null });
+  });
 
   it('does not persist running progress updates', async () => {
     onToolUseEvent(
@@ -4206,6 +4222,26 @@ describe('onTurnErrorEvent — terminal error 持久化', () => {
     );
   });
 
+  it('publishes one independent startup receipt without settling another active turn', async () => {
+    noteTurnStarted(SESSION);
+    noteSessionAgentKind(SESSION, 'pi');
+    const first = onAssistantTextEvent(SESSION, { text: 'Hello ', isFinal: false }, null);
+    recordStartupError(SESSION, 'missing credentials', 'failed-mention');
+    recordStartupError(SESSION, 'missing credentials', 'failed-mention');
+    await flushWrites();
+    expect(vi.mocked(createMessage).mock.calls.map(([, row]) => row.role)).toEqual(['error']);
+    expect(mockSend).not.toHaveBeenCalled();
+    const final = onAssistantTextEvent(SESSION, { text: 'Hello world', isFinal: true, isFullText: true }, null);
+    flushAssistantBlock(SESSION);
+    await flushWrites();
+    expect(first).toBeTruthy();
+    expect(final).toBe(first);
+    expect(vi.mocked(createMessage).mock.calls.map(([, row]) => [row.role, row.content])).toEqual([
+      ['error', { message: 'missing credentials' }],
+      ['assistant', 'Hello world'],
+    ]);
+  });
+
   it('message 为空 → 不落库也不发脏信号', async () => {
     expect(onTurnErrorEvent(SESSION, { reason: 'turn-failed' })).toBeUndefined();
     expect(onTurnErrorEvent(SESSION, null)).toBeUndefined();
@@ -5081,6 +5117,11 @@ it('persists process media on its accepted result and broadcasts the durable row
   ] });
   expect(broadcastMessageRow).toHaveBeenCalledWith(SESSION, expect.anything(), ownerScopeState.scope);
   expect(materializeToolProcessMedia).toHaveBeenCalled();
+  const storedFromBytes = vi.mocked(materializeToolProcessMedia).mock.calls.at(-1)![4]!;
+  const stored = 'cindy-media://blobs/' + 'e'.repeat(64) + '.png';
+  storedFromBytes(stored);
+  expect(taskMediaFromBytes.has(SESSION, stored)).toBe(true);
+  expect(taskMediaFromBytes.has(SESSION + '-other', stored)).toBe(false);
 });
 
 it('keeps unrelated writes flowing and merges later summaries with process media', async () => {

@@ -17,6 +17,7 @@ import { GhostManager } from '../GhostManager.js';
 import { createGhostInstallReceipt, GhostInstallReceiptStore, hashApprovedSkillContent, isValidGhostSourceStateArchiveId } from '../ghostInstallReceipt.js';
 import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess.js';
 import { relocateGhostUserDataResources, type GhostUserDataRelocationResources } from '../ghostUserDataRelocation.js';
+import { createMailDraftRecordStore, type MailDraftRecordDocument } from '../mailRecordStore.js';
 import { createToolResultRetention } from '../toolResultRetention.js';
 import * as runtimePreferences from '../../maker-host/runtime-plugin-settings.js';
 import { withGhostOauthMutationLock } from '../ghostOauthMutationLock.js';
@@ -121,6 +122,8 @@ async function seedSourceResources() {
   }), { skillSourceDir: path.join(root, from) });
   fs.mkdirSync(path.join(scope.dir, 'ghost-kv'));
   fs.writeFileSync(path.join(scope.dir, 'ghost-kv', from + '.json'), JSON.stringify({ private: 'org' }));
+  fs.mkdirSync(path.join(scope.dir, 'ghost-mail-records'));
+  fs.writeFileSync(path.join(scope.dir, 'ghost-mail-records', from + '.json'), JSON.stringify({ version: 1, migratedFromKv: true, legacyKvCleaned: true, records: {} }));
   fs.mkdirSync(path.join(scope.dir, 'ghost-handoff', from, 'copy'), { recursive: true });
   cindy.writeGhostCindyInflightLimit(from, 3);
   errand.writePluginTaskConfig(from, { permissionMode: 'auto', workingDir: '/org-workspace' });
@@ -169,6 +172,8 @@ it('archives and restores source-owned data without changing logical UI placemen
   await relocateGhostUserDataResources(from, archive, resources);
   expect(fs.existsSync(path.join(scope.dir, 'ghost-handoff', archive, 'copy'))).toBe(true);
   expect(fs.existsSync(path.join(scope.dir, 'ghost-handoff', from))).toBe(false);
+  expect(fs.existsSync(path.join(scope.dir, 'ghost-mail-records', archive + '.json'))).toBe(true);
+  expect(fs.existsSync(path.join(scope.dir, 'ghost-mail-records', from + '.json'))).toBe(false);
   expect(await tasks.find(from, 'create', '', task.requestKey)).toBeUndefined();
   expect(await tasks.get(task.id)).toEqual({ ...task, pluginId: archive, revision: 1 });
   expect(await tasks.get(run.id)).toEqual({ ...run, pluginId: archive, revision: 1 });
@@ -187,6 +192,40 @@ it('archives and restores source-owned data without changing logical UI placemen
   expect(errand.readGhostErrandSessionId(from, 'draft')).toBe('org-keyed-session');
   expect(await cards.getGhostCard('org-card', db)).toMatchObject({ ghostId: from });
   expect(unread.readGhostUnread(from)).toMatchObject({ summary: 'org activity', at: 100 });
+  expect(fs.existsSync(path.join(scope.dir, 'ghost-mail-records', from + '.json'))).toBe(true);
+  expect(fs.existsSync(path.join(scope.dir, 'ghost-mail-records', archive + '.json'))).toBe(false);
+});
+
+it.each([true, false])('archives and restores mail records and their backup (primary present: %s)', async hasPrimary => {
+  const archive = '_ns__cindy-archive-00000000-0000-4000-8000-000000000002__helper';
+  const directory = resources.userDataPath('ghost-mail-records');
+  const primary = (part: string) => path.join(directory, part + '.json');
+  const backup = (part: string) => primary(part) + '.bak';
+  const key = '60000000-0000-4000-8000-000000000001';
+  const backupDocument: MailDraftRecordDocument = {
+    version: 1, migratedFromKv: true, legacyKvCleaned: true,
+    records: { [key]: { account: 'account', draftId: 'draft', callId: 'call', state: 'sent', continuePending: true } },
+  };
+  const primaryDocument = { ...backupDocument, records: {} };
+  const store = createMailDraftRecordStore({ getRootDir: () => directory });
+  fs.mkdirSync(directory, { recursive: true });
+  if (hasPrimary) store.write(from, primaryDocument);
+  fs.writeFileSync(backup(from), JSON.stringify(backupDocument));
+
+  const expectRelocated = (source: string, destination: string) => {
+    expect(store.readStrict(source)).toBeNull();
+    expect(fs.existsSync(backup(source))).toBe(false);
+    expect(fs.existsSync(primary(destination))).toBe(hasPrimary);
+    expect(JSON.parse(fs.readFileSync(backup(destination), 'utf8'))).toEqual(backupDocument);
+    expect(store.readStrict(destination)).toEqual(hasPrimary ? primaryDocument : backupDocument);
+  };
+
+  await relocateGhostUserDataResources(from, archive, resources);
+  expectRelocated(from, archive);
+  await relocateGhostUserDataResources(from, archive, resources);
+  expectRelocated(from, archive);
+  await relocateGhostUserDataResources(archive, from, resources);
+  expectRelocated(archive, from);
 });
 
 it('keeps companion grants on same-source updates and rotates them on source rollback', async () => {

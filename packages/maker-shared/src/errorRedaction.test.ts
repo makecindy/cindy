@@ -543,6 +543,24 @@ describe('subscription account startup guidance', () => {
     expect(localizeSubscriptionAccountError('An upstream diagnostic mentions quota reset', t)).toBeNull();
     expect(localizeSubscriptionAccountError('[REMOTE_FUTURE] quota reset', t)).toBeNull();
   });
+
+  it.each(['', 'LAZY_CREATE_FAILED: ', 'REHYDRATE_FAILED: '])(
+    'localizes provider-group member blocked errors distinctly from subscription account errors (%s)',
+    prefix => {
+      expect(localizeSubscriptionAccountError(
+        `${prefix}[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member is paused and no replacement is available`, t,
+      )).toBe('chat.subscriptionAccountError.providerGroupMemberPaused');
+      expect(localizeSubscriptionAccountError(
+        `${prefix}[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The assigned provider group member was removed from the group and no replacement is available`, t,
+      )).toBe('chat.subscriptionAccountError.providerGroupMemberRemoved');
+      expect(localizeSubscriptionAccountError(
+        `${prefix}[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] the assigned provider group member is paused or no longer available`, t,
+      )).toBe('chat.subscriptionAccountError.providerGroupMemberUnavailable');
+      expect(localizeSubscriptionAccountError(
+        `${prefix}[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable`, t,
+      )).toBe('chat.subscriptionAccountError.unavailable');
+    },
+  );
 });
 
 describe('remote native resume rejection', () => {

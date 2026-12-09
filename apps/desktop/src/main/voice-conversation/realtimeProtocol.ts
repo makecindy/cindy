@@ -597,15 +597,41 @@ export class RealtimeProtocolAdapter {
       ? { client_timestamp: Date.now(), ...event } : event);
   }
 
-  decodeEvents(raw: string): WireEvent[] {
+  decodeIncoming(raw: string): { events: WireEvent[]; rawTypes: string[] } {
     if (this.protocol === 'gemini-live') {
-      return this.decodeGeminiEvents(raw);
+      const msg = JSON.parse(raw);
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+        throw new Error('invalid_event');
+      }
+      const rawTypes: string[] = [];
+      if (msg.setupComplete) rawTypes.push('gemini.setupComplete');
+      if (msg.goAway) rawTypes.push('gemini.goAway');
+      if (msg.toolCallCancellation) rawTypes.push('gemini.toolCallCancellation');
+      if (msg.toolCall) rawTypes.push('gemini.toolCall');
+      if (msg.voiceActivity) rawTypes.push('gemini.voiceActivity');
+      if (msg.serverContent && typeof msg.serverContent === 'object') {
+        const sc = msg.serverContent as Record<string, unknown>;
+        if (sc.interrupted === true) rawTypes.push('gemini.serverContent.interrupted');
+        if (sc.modelTurn) rawTypes.push('gemini.serverContent.modelTurn');
+        if (sc.outputTranscription) rawTypes.push('gemini.serverContent.outputTranscription');
+        if (sc.inputTranscription) rawTypes.push('gemini.serverContent.inputTranscription');
+        if (sc.turnComplete) rawTypes.push('gemini.serverContent.turnComplete');
+        if (!rawTypes.some((t) => t.startsWith('gemini.serverContent.'))) {
+          rawTypes.push('gemini.serverContent');
+        }
+      }
+      if (msg.usageMetadata && !rawTypes.length) rawTypes.push('gemini.usageMetadata');
+      return { events: this.decodeGeminiPayload(msg), rawTypes };
     }
-    const event = this.parseWireEvent(raw);
+    const { event, rawType } = this.parseWireEventWithRawType(raw);
     if (this.dashScope) {
-      return this.dashScope.handleIncoming(event);
+      return { events: this.dashScope.handleIncoming(event), rawTypes: [rawType] };
     }
-    return [event];
+    return { events: [event], rawTypes: [rawType] };
+  }
+
+  decodeEvents(raw: string): WireEvent[] {
+    return this.decodeIncoming(raw).events;
   }
 
   private finishGeminiTranscription(out: WireEvent[], allowUnmarked: boolean): void {
@@ -650,11 +676,7 @@ export class RealtimeProtocolAdapter {
     });
   }
 
-  private decodeGeminiEvents(raw: string): WireEvent[] {
-    const msg = JSON.parse(raw);
-    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
-      throw new Error('invalid_event');
-    }
+  private decodeGeminiPayload(msg: Record<string, any>): WireEvent[] {
     const out: WireEvent[] = [];
     if (msg.setupComplete) {
       out.push({
@@ -831,26 +853,27 @@ export class RealtimeProtocolAdapter {
     return out;
   }
 
-  private parseWireEvent(raw: string): WireEvent {
+  private parseWireEventWithRawType(raw: string): { event: WireEvent; rawType: string } {
     const event = JSON.parse(raw);
     if (!event || typeof event.type !== 'string') throw new Error('invalid_event');
+    const rawType = event.type;
     switch (event.type) {
       case 'response.output_audio.delta': event.type = 'response.audio.delta'; break;
       case 'response.output_audio_transcript.delta': event.type = 'response.audio_transcript.delta'; break;
       case 'response.output_audio_transcript.done': event.type = 'response.audio_transcript.done'; break;
     }
-    return event;
+    return { event, rawType };
   }
 
   decode(raw: string): WireEvent {
+    const { events } = this.decodeIncoming(raw);
     if (this.protocol === 'gemini-live') {
-      return this.decodeGeminiEvents(raw)[0] ?? { type: 'gemini.noop' };
+      return events[0] ?? { type: 'gemini.noop' };
     }
-    const event = this.parseWireEvent(raw);
     if (this.dashScope) {
-      return this.dashScope.handleIncoming(event)[0] ?? { type: 'dashscope.noop' };
+      return events[0] ?? { type: 'dashscope.noop' };
     }
-    return event;
+    return events[0]!;
   }
 
   inputAudio(pcm: ArrayBuffer) {
