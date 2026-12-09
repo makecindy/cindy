@@ -131,6 +131,7 @@ export interface HostIpcEntry {
   readonly audience: readonly HostIpcAudience[];
   readonly access: HostIpcAccess;
   readonly ipcKind?: 'invoke' | 'event';
+  readonly readActionField?: 'type';
   readonly readActions?: readonly string[];
   readonly readWhenFalseAt?: number;
   readonly sender: HostIpcSenderKind;
@@ -138,7 +139,7 @@ export interface HostIpcEntry {
   readonly params: readonly HostIpcSchema[];
   readonly result: HostIpcSchema;
   readonly timeoutMs?: number;
-  readonly awaitsAcceptedWork?: true;
+  readonly awaitsAcceptedWork?: true | 'write';
 }
 
 export const HOST_IPC_PROTOCOL = 1;
@@ -319,7 +320,7 @@ export function hostIpcAccessForArgs(entry: HostIpcEntry, args: readonly unknown
   if (entry.access === 'write' && entry.readWhenFalseAt !== undefined && args[entry.readWhenFalseAt] === false) return 'read';
   if (entry.access === 'write' && entry.readActions?.length) {
     const action = args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])
-      ? (args[0] as { action?: unknown }).action : undefined;
+      ? (args[0] as Record<string, unknown>)[entry.readActionField ?? 'action'] : undefined;
     if (typeof action === 'string' && entry.readActions.includes(action)) return 'read';
   }
   return entry.access;

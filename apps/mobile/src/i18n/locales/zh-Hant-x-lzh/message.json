@@ -387,6 +387,7 @@
     "networkRecoveryAutoContinue": "待網路復通後自續",
     "networkRecoveryRemoteDeviceAutoContinue": "待裝置重連後自續",
     "noRetryContent": "無可重遣之內容，請清謬誤後重書。",
+    "piRestoreTimeoutQueued": "Pi 復此差事逾時。訊未發，仍在列中。",
     "piImageInputUnsupported": "今 Pi 模型未啟圖之輸入。請轉至支圖之模型；若為自定模型，請於供方規制中啟“支援圖輸入”，然後新開 Pi 差事。",
     "codexResumeNotReady": "Codex 暫不能復此差事，請稍後再試",
     "credentialSwitchWait": "方候他 Codex 差事終了，終則自遣",
@@ -604,7 +605,15 @@
     "memoryReads_other": "已閱記憶 {{count}} 則",
     "memoryScopeUser": "關於君",
     "memoryScopeProject": "案",
-    "memoryReads_one": "已閱記憶 {{count}} 則"
+    "memoryReads_one": "已閱記憶 {{count}} 則",
+    "memoryHostUnsupported": "此機上 Cindy 版本暫未支援遙覽所存記憶，更新機端後即可徑直閱修。",
+    "memoryDeleteTitle": "刪此記憶乎？",
+    "memoryDeleteConfirm": "Cindy 此後不復參考「{{title}}」。",
+    "memoryTitleLabel": "標題",
+    "memoryBodyLabel": "內容",
+    "memoryTypeFeedback": "君之所求",
+    "memoryTypeProject": "案",
+    "memoryTypeReference": "參考"
   },
   "richAnswer": {
     "send": "遣訊",
