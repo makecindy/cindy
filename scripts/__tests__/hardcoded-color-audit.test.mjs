@@ -1044,3 +1044,60 @@ test('a valid link inside a malformed destination keeps its label exclusion', ()
   assert.deepEqual(inspect(`${renderer}components/Example.tsx`, source), [], source);
 });
 
+// Test value
+// - Production entry: JSX destination expressions cannot join separate call arguments into a label exemption.
+// - Bug basis: PR #8543 review; nested destination scanning crossed `{...}` and paired JavaScript strings.
+// - Existing gap: JSX text labels were covered, but executable expressions inside destinations were not.
+// - Minimal input: one Markdown-like destination wrapping a call with bracket strings around a style assignment.
+// - Tier: unit; matcher and added-line inspector must retain the blocking HEX finding.
+test('Markdown destination scanning stops at JSX expression boundaries', () => {
+  const source = `const view = <p>[copy]({render('[',node.style.color='#fff','](help.md)')})</p>;`;
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  const finding = inspect(`${renderer}components/Example.tsx`, source).find(hit => hit.rule === 'bare-color');
+  assert.equal(finding?.value, '#fff');
+  assert.equal(finding?.disposition, 'block');
+});
+
+// Test value
+// - Production entry: the outer template literal boundary survives templates nested in `${...}`.
+// - Bug basis: PR #8543 review; an inner backtick was mistaken for the enclosing template terminator.
+// - Existing gap: simple templates and interpolations were covered separately, not nested templates in expressions.
+// - Minimal input: inner `render(`x`, ...)` string arguments around a style assignment.
+// - Tier: unit; matcher and added-line inspector must retain the blocking HEX finding.
+test('nested templates cannot create Markdown exemptions across interpolation code', () => {
+  const tick = String.fromCharCode(96);
+  const source = 'const label = ' + tick + 'before ${render(' + tick + 'x' + tick + ", '[', node.style.color = '#fff', '](help.md)')}" + tick + ';';
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  const finding = inspect(`${renderer}components/Example.tsx`, source).find(hit => hit.rule === 'bare-color');
+  assert.equal(finding?.value, '#fff');
+  assert.equal(finding?.disposition, 'block');
+});
+
+// Test value
+// - Production entry: a call-style JavaScript source line is never treated as a whole Markdown document.
+// - Bug basis: PR #8543 review; the raw-text heuristic joined independent call arguments.
+// - Existing gap: declaration syntax was excluded from raw text, but a no-semicolon call expression was not.
+// - Minimal input: console.log with bracket strings surrounding a DOM style assignment.
+// - Tier: unit; matcher and added-line inspector must retain the blocking HEX finding.
+test('call-style scripts cannot receive whole-source Markdown exemptions', () => {
+  const source = `console.log('[', document.body.style.setProperty('color', '#fff'), '](help.md)')`;
+  assert.deepEqual(matchBareColors(source), ['#fff']);
+  const finding = inspect(`${renderer}components/Example.tsx`, source).find(hit => hit.rule === 'bare-color');
+  assert.equal(finding?.value, '#fff');
+  assert.equal(finding?.disposition, 'block');
+});
+
+// Test value
+// - Production entry: nested comparison syntax does not recursively probe the same suffix as a JSX element.
+// - Bug basis: PR #8543 review; a 376-byte nested comparison caused exponential JSX/tag probing.
+// - Existing gap: the flat `a<b;` perf guard did not exercise nested call/object expressions.
+// - Minimal input: twenty levels of `a<b + f({child: ...})` ending in zero.
+// - Tier: bounded-time regression over the production matcher.
+test('nested comparisons do not recursively probe JSX suffixes', () => {
+  let expression = '0';
+  for (let level = 0; level < 20; level++) expression = `a<b + f({child: ${expression}})`;
+  const started = performance.now();
+  assert.deepEqual(findBareColors(`const nested = ${expression};`), []);
+  assert.ok(performance.now() - started < 1500, 'nested comparison probes should stay bounded');
+});
+
