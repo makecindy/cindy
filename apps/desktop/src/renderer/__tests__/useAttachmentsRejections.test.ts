@@ -515,6 +515,64 @@ describe('useAttachments inline rejections', () => {
     clearDraft('device-draft-B');
   });
 
+  it('keeps a reopened source draft independent while an older attachment follows the move', async () => {
+    const sourceKey = 'attachment-reopened-local';
+    const targetKey = 'attachment-previous-remote';
+    const peek = deferred<{ success: true; actualBytes: number; data: string }>();
+    Object.assign(window.electronAPI, { peekFileHeader: vi.fn(() => peek.promise) });
+    const initial = renderHook(() => useAttachments(undefined, sourceKey));
+    let pendingFile!: Promise<void>;
+    act(() => { pendingFile = initial.result.current.addFiles(fileListOf([{ name: 'README', size: 5 }])); });
+    initial.unmount();
+    act(() => { moveDraftToSession(sourceKey, targetKey, null); });
+
+    const reopened = renderHook(() => useAttachments(undefined, sourceKey));
+    await act(async () => { await reopened.result.current.addFiles(fileListOf([{ name: 'fresh.pdf', size: 5 }])); });
+    expect(reopened.result.current.attachments.map(file => file.name)).toEqual(['fresh.pdf']);
+    expect(getDraft(sourceKey)?.attachments.map(file => file.name)).toEqual(['fresh.pdf']);
+    expect(getDraft(targetKey)?.attachments ?? []).toEqual([]);
+    await act(async () => {
+      peek.resolve({ success: true, actualBytes: 5, data: 'aGVsbG8=' });
+      await pendingFile;
+    });
+    expect(getDraft(targetKey)?.attachments.map(file => file.name)).toEqual(['README']);
+    expect(reopened.result.current.attachments.map(file => file.name)).toEqual(['fresh.pdf']);
+    reopened.unmount();
+    clearDraft(sourceKey);
+    clearDraft(targetKey);
+  });
+
+  it.each(['sent', 'discarded'] as const)('does not revive a moved draft after it was %s', async reason => {
+    const sourceKey = 'attachment-ended-source-' + reason;
+    const targetKey = 'attachment-ended-target-' + reason;
+    const peek = deferred<{ success: true; actualBytes: number; data: string }>();
+    Object.assign(window.electronAPI, { peekFileHeader: vi.fn(() => peek.promise) });
+    const { result, rerender, unmount } = renderHook(
+      ({ key }: { key: string }) => useAttachments(undefined, key),
+      { initialProps: { key: sourceKey } },
+    );
+    let pendingFile!: Promise<void>;
+    act(() => { pendingFile = result.current.addFiles(fileListOf([{ name: 'README', size: 5 }])); });
+    act(() => {
+      moveDraftToSession(sourceKey, targetKey, null);
+      rerender({ key: targetKey });
+    });
+    act(() => {
+      if (reason === 'sent') clearDraft(targetKey, { reason });
+      else discardDraft(targetKey);
+    });
+    await act(async () => {
+      peek.resolve({ success: true, actualBytes: 5, data: 'aGVsbG8=' });
+      await pendingFile;
+    });
+    expect(result.current.attachments).toEqual([]);
+    expect(getDraft(targetKey)).toBeUndefined();
+    expect(getDraft(sourceKey)?.attachments ?? []).toEqual([]);
+    unmount();
+    clearDraft(sourceKey);
+    clearDraft(targetKey);
+  });
+
   it('starts the plugin for a file that finishes reading after a device switch', async () => {
     enableAttachmentProvider(['.fixture']);
     const peek = deferred<{ success: true; actualBytes: number; data: string }>();
