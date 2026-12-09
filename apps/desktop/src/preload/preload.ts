@@ -1836,9 +1836,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:reusable-accounts', id),
     reuseAccount: (id: string, request: import('../shared/pluginAccountReuse').GhostAccountReuseAction): Promise<import('../shared/pluginAccountReuse').GhostAccountReuseResult> =>
       ipcRenderer.invoke('ghosts:reuse-account', id, request),
-    handoffList: (id: string): Promise<import('../shared/ghost').GhostHandoffFile[]> =>
-      ipcRenderer.invoke('ghosts:handoff-list', id),
-    handoffFolder: (id: string): Promise<string | null> => ipcRenderer.invoke('ghosts:handoff-folder', id),
+    handoffList: (id: string, withSource?: true | string) => ipcRenderer.invoke('ghosts:handoff-list', id, withSource),
+    handoffFolder: (id: string, source?: string, open?: true): Promise<string | null> =>
+      ipcRenderer.invoke('ghosts:handoff-folder', id, source, open),
     handoffDelete: (id: string, ref: string): Promise<{ existed: boolean }> =>
       ipcRenderer.invoke('ghosts:handoff-delete', id, ref),
     libraryPickLocation: (
@@ -8460,8 +8460,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
         clientId: string,
         targetIndex: number,
         opts?: { expectedClearBoundaryMs?: number | null },
+        windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp,
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
-        ipcRenderer.invoke('maker:input:move', sessionId, clientId, targetIndex, opts),
+        ipcRenderer.invoke('maker:input:move', sessionId, clientId, targetIndex, opts, ...(windowOwner ? [windowOwner] : [])),
       setExpanded: (
         sessionId: string,
         expanded: boolean,

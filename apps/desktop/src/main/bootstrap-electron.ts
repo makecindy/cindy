@@ -14,7 +14,7 @@ import { createHostRosterSync } from './host-roster-sync.js';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
-import { bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { handoffFolders, bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
@@ -1524,6 +1524,7 @@ import { registerDesktopSshCodexProvidersReader } from './model-groups/desktopRe
 import { registerModelGroupsIpc } from './model-groups/ipc.js';
 import { registerImChatSettingsIpc } from './im/shared/chatSettingsIpc.js';
 import { wireFeishuGroupProjectPorts } from './im/feishu/groupProjectPortsWiring.js';
+import { isGhostInstanceId } from '../shared/pluginIdentity.js';
 import { requireObject, requireString, throwIpcError } from './utils/ipcValidate.js';
 import { pickNativeAtResource } from './nativeAtResourcePicker.js';
 import {
@@ -1794,6 +1795,11 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
+      if (entry.channel === 'ghosts:handoff-folder') {
+        if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
+        return handoffFolders.folder(event.sender, args[0], args[1], args[2] === true,
+          (key, identity) => ipcProxy.invoke(entry, [args[0], key, identity], document));
+      }
       if (entry.channel === SET_PINNED_CARD_SUMMARIES_CHANNEL) {
         pinnedCardMode.remember(args[0]);
         return ipcProxy.invoke(entry, args, document);

@@ -23,6 +23,7 @@ import {
   hasComposerVoiceDictation,
   isDraftDiscardTokenCurrent,
   markComposerVoiceDictation,
+  moveDraftToSession,
   plainTextToTiptapDoc,
   quickStartTextToTiptapDoc,
   removeRemoteOptimisticDraftFragment,
@@ -274,6 +275,26 @@ describe('owner isolation', () => {
     } finally {
       setComposerDraftOwner('owner-a');
       clearDraft(key);
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('keeps the New Maker permission override on the local draft after its text moves to another device', () => {
+    const key = '__new_maker_draft__';
+    const remoteKey = '__new_maker_draft__:remote:mac-a';
+    setComposerDraftOwner('owner-a');
+    try {
+      saveDraft(key, draft({ text: textDoc, pendingGhostId: 'plugin-1' }), { silent: true });
+      setDraftPermissionOverride(key, 'auto');
+
+      expect(moveDraftToSession(key, remoteKey, textDoc)).toBe(true);
+
+      expect(getDraft(remoteKey)).toMatchObject({ text: textDoc, pendingGhostId: 'plugin-1' });
+      expect(getDraft(key)?.text ?? null).toBeNull();
+      expect(getDraft(key)?.permissionModeOverride).toBe('auto');
+    } finally {
+      clearDraft(key);
+      clearDraft(remoteKey);
       setComposerDraftOwner(null);
     }
   });

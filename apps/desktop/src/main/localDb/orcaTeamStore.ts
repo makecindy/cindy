@@ -1,4 +1,5 @@
-import { and, desc, eq, gt, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
+import { createOrcaTeamRosterNotes } from '../maker-ipc/orcaTeamRosterNote.js';
+import { and, desc, eq, exists, gt, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 import { orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
 import type { OrcaRemotePendingReport } from '../../shared/orcaRemoteWorker.js';
@@ -9,7 +10,7 @@ import type { DbClient } from './client/DbClient.js';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { orcaWorkerModelSessionIds, type OrcaRemoteWorkerModelIdentity } from '@cindy/device-link';
 import { projectSessionRuntimeFields } from './mapper.js';
-import { getDbClient, getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from './client/current.js';
+import { getDbClient, getCurrentDbClientSnapshot, onCurrentDbClientInstalled, type CurrentDbClientSnapshot } from './client/current.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from './client/tx/types.js';
 import { botProfiles, botSessionLinks, orcaWorkers, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, sessions } from './schema.js';
 import { createLogger } from '../logger.js';
@@ -240,6 +241,50 @@ export async function getActiveTeamByLead(
   return teamToRecord(latest);
 }
 
+function selectActiveRosterTeam(owner: CurrentDbClientSnapshot, leadSessionId: string) {
+  return owner.client.drizzle.select({ id: orcaTeams.id }).from(orcaTeams)
+    .where(and(eq(orcaTeams.leadSessionId, leadSessionId), sql`${orcaTeams.status} = 'active'`))
+    .orderBy(desc(orcaTeams.updatedAt), desc(orcaTeams.createdAt))
+    .limit(1);
+}
+
+let rosterOwnerResetRegistered = false;
+
+export const orcaTeamRosterNotes = createOrcaTeamRosterNotes({
+  getOwner(): CurrentDbClientSnapshot | null {
+    if (!rosterOwnerResetRegistered) {
+      onCurrentDbClientInstalled(orcaTeamRosterNotes.reset);
+      rosterOwnerResetRegistered = true;
+    }
+    return getCurrentDbClientSnapshot();
+  },
+  async readTeamId(owner, leadSessionId) {
+    const [team] = await selectActiveRosterTeam(owner, leadSessionId);
+    return team?.id ?? null;
+  },
+  async readRoster(owner, leadSessionId) {
+    const db = owner.client.drizzle;
+    const team = selectActiveRosterTeam(owner, leadSessionId).as('roster_team');
+    const rows = await db.select({
+      teamId: team.id,
+      workerId: orcaWorkers.id,
+      label: orcaWorkers.label,
+      role: orcaWorkers.role,
+    }).from(team)
+      .leftJoin(orcaWorkers, and(eq(orcaWorkers.teamId, team.id), exists(
+        db.select({ id: sessions.id }).from(sessions)
+          .where(and(eq(sessions.id, orcaWorkers.sessionId), eq(sessions.status, 'active'))),
+      )))
+      .orderBy(orcaWorkers.createdAt, orcaWorkers.id);
+    if (!rows.length) return null;
+    return {
+      teamId: rows[0]!.teamId,
+      members: rows.flatMap(({ workerId, label, role }) =>
+        workerId === null || role === null ? [] : [{ workerId, label, role }]),
+    };
+  },
+});
+
 const ORPHAN_TEAM_MIN_AGE_MS = 60_000;
 
 export async function isOrphanedTeamInit(teamId: string): Promise<boolean> {
@@ -313,12 +358,15 @@ export async function markTeamEnded(
   teamId: string,
   status: 'completed' | 'cancelled' | 'failed',
 ): Promise<void> {
+  const owner = getCurrentDbClientSnapshot();
   const db = getDbClient().drizzle;
   const now = Date.now();
-  await db
+  const [ended] = await db
     .update(orcaTeams)
     .set({ status, completedAt: now, updatedAt: now })
-    .where(eq(orcaTeams.id, teamId));
+    .where(eq(orcaTeams.id, teamId))
+    .returning({ leadSessionId: orcaTeams.leadSessionId });
+  if (ended && getCurrentDbClientSnapshot() === owner) orcaTeamRosterNotes.forgetTeam(ended.leadSessionId, teamId);
 }
 
 export async function archiveWorkersByTeam(teamId: string, beforeMutation?: () => Promise<void>): Promise<string[]> {
