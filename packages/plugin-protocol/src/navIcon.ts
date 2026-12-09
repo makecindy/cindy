@@ -2,7 +2,7 @@ import { TokenType, tokenize } from '@csstools/css-tokenizer';
 import { DOMParser, XMLSerializer, onWarningStopParsing, type Element } from '@xmldom/xmldom';
 import postcss from 'postcss';
 import { svgAttributes, svgElements } from './navIconProfile.js';
-import { navIconWarnings, type NavIconWarning } from './navIconWarnings.js';
+import { navIconWarnings, stopPaintValueKind, type NavIconWarning } from './navIconWarnings.js';
 
 export type { NavIconWarning } from './navIconWarnings.js';
 
@@ -81,13 +81,17 @@ function moveStopStyle(el: Element, changes: Set<string>, hasStylesheet: boolean
     changes.add('已移除无效的 <stop> 行内样式');
     return;
   }
-  declarations.each(decl => {
-    if (decl.type !== 'decl' || !/^stop-(color|opacity)$/i.test(decl.prop) || decl.important) return;
-    if (hasStylesheet && el.getAttribute(decl.prop.toLowerCase()) === decl.value) return;
-    el.setAttribute(decl.prop.toLowerCase(), decl.value);
-    if (!hasStylesheet) decl.remove();
+  for (const prop of ['stop-color', 'stop-opacity']) {
+    const candidates = declarations.nodes.filter((node): node is postcss.Declaration => node.type === 'decl' && node.prop.toLowerCase() === prop);
+    if (candidates.some(decl => stopPaintValueKind(prop, decl.value) === 'contextual')) continue;
+    const valid = candidates.filter(decl => stopPaintValueKind(prop, decl.value) === 'literal');
+    const winner = valid.filter(decl => decl.important).at(-1) ?? valid.at(-1);
+    if (!winner || winner.important) continue;
+    if (hasStylesheet && el.getAttribute(prop) === winner.value) continue;
+    el.setAttribute(prop, winner.value);
+    if (!hasStylesheet) for (const decl of candidates) decl.remove();
     changes.add('已将渐变色标的行内样式移到 <stop> 属性');
-  });
+  }
   const rest = declarations.toString().trim();
   if (rest) el.setAttribute('style', rest);
   else el.removeAttribute('style');

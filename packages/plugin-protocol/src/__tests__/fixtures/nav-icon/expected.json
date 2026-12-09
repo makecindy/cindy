@@ -383,5 +383,18 @@
         "source": "样式规则 .stop 的 stop-color"
       }
     ]
+  },
+  "gradient-inline-fallback.svg": {
+    "ok": true,
+    "contains": [
+      "<stop offset=\"0\" stop-color=\"#767676\" stop-opacity=\".8\"/>",
+      "<stop offset=\".2\" stop-color=\"#767676\" stop-opacity=\"75%\"/>",
+      "stop-color:#767676!important;stop-color:#fff",
+      "<stop offset=\".6\" stop-color=\"#767676\" stop-opacity=\"1\"/>",
+      "stop-opacity:0!important;stop-opacity:1",
+      "stop-color:#767676;stop-color:oklch(.6 .1 200)",
+      "stop-color:#fff!important;stop-color:#767676!important;stop-color:not-a-color!important;stop-opacity:1!important;stop-opacity:0!important;stop-opacity:invalid!important"
+    ],
+    "warnings": []
   }
 }

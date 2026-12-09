@@ -15,6 +15,28 @@ const unpainted = new Set(['mask', 'clippath', 'filter']);
 const shapes = new Set(['path', 'circle', 'rect', 'ellipse', 'polyline', 'polygon', 'text', 'tspan', 'line']);
 type Declared = { value: string; source: string };
 type Finding = { color: string; ratio: number; scheme: Scheme; source: string; origin: 'explicit' | 'currentColor' | 'default'; prop: string; text: boolean };
+const contextualColor = new Set(('currentcolor accentcolor accentcolortext activetext buttonborder buttonface buttontext canvas canvastext field fieldtext graytext highlight highlighttext linktext mark marktext selecteditem selecteditemtext visitedtext activeborder activecaption appworkspace background buttonhighlight buttonshadow captiontext inactiveborder inactivecaption inactivecaptiontext infobackground infotext menu menutext scrollbar threeddarkshadow threedface threedhighlight threedlightshadow threedshadow window windowframe windowtext').split(' '));
+const cssWide = new Set(['inherit', 'initial', 'unset', 'revert', 'revert-layer']);
+
+export function stopPaintValueKind(prop: string, value: string): 'literal' | 'contextual' | 'invalid' {
+  if (prop === 'stop-color' && color(value)) return 'literal';
+  const tokens = tokenize({ css: value }).filter(t => t[0] !== TokenType.Whitespace && t[0] !== TokenType.Comment && t[0] !== TokenType.EOF);
+  const first = tokens[0];
+  if (tokens.length === 1 && first[0] === TokenType.Ident) {
+    const name = first[4].value.toLowerCase();
+    if (cssWide.has(name) || prop === 'stop-color' && (contextualColor.has(name) || color(name) || name.startsWith('-') || first[1].includes('\\'))) return 'contextual';
+    return 'invalid';
+  }
+  if (prop === 'stop-color' && tokens.length === 1 && first[0] === TokenType.Hash && color('#' + first[4].value)) return 'contextual';
+  if (prop === 'stop-opacity' && tokens.length === 1 && (first[0] === TokenType.Number || first[0] === TokenType.Percentage)) return 'literal';
+  if (tokens.some(t => t[0] === TokenType.Function)) return 'contextual';
+  return 'invalid';
+}
+
+function isStopPaint(prop: string) {
+  return prop === 'stop-color' || prop === 'stop-opacity';
+}
+
 function mediaScheme(media: string): Scheme | undefined {
   const match = /^(?:(?:all|screen)\s+and\s+)?\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)$/i.exec(media.trim());
   return match?.[1].toLowerCase() as Scheme | undefined;
@@ -76,8 +98,10 @@ function readRules(elements: Element[]) {
         const schemes = (['light', 'dark'] as const).filter(scheme => conditions.every(condition => mediaScheme(condition) === scheme));
         if (!schemes.length) return;
         hasDark ||= schemes.length === 1 && schemes[0] === 'dark';
-        if (paints.has(decl.prop) || opacities.has(decl.prop) || decl.prop.startsWith('--')) {
-          rules.push({ selectors: rule.selectors, schemes, unconditional: !conditions.length, prop: decl.prop, value: decl.value, important: !!decl.important });
+        const prop = isStopPaint(decl.prop.toLowerCase()) ? decl.prop.toLowerCase() : decl.prop;
+        if (isStopPaint(prop) && stopPaintValueKind(prop, decl.value) === 'invalid') return;
+        if (paints.has(prop) || opacities.has(prop) || prop.startsWith('--')) {
+          rules.push({ selectors: rule.selectors, schemes, unconditional: !conditions.length, prop, value: decl.value, important: !!decl.important });
         }
       });
     } catch { continue; }
@@ -134,14 +158,19 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
         if (priority < (priorities.get(rule.prop) ?? -1)) continue;
         priorities.set(rule.prop, priority);
         computed.set(rule.prop, { value: rule.value, source: `样式规则 ${rule.selectors.join(', ')} 的 ${rule.prop}` });
-        if (rule.prop === 'stop-color') defaultStopPaint = rule.unconditional;
+        if (rule.prop === 'stop-color') defaultStopPaint = rule.unconditional && stopPaintValueKind(rule.prop, rule.value) === 'literal';
       }
       const style = el.getAttribute('style');
       if (style) {
         try {
           postcss.parse(style).each(decl => {
             if (decl.type !== 'decl') return;
-            if (decl.important || (priorities.get(decl.prop) ?? 0) < 10000) computed.set(decl.prop, { value: decl.value, source: `${describe(el)} 的 style 中的 ${decl.prop}` });
+            const prop = isStopPaint(decl.prop.toLowerCase()) ? decl.prop.toLowerCase() : decl.prop;
+            if (isStopPaint(prop) && stopPaintValueKind(prop, decl.value) === 'invalid') return;
+            const priority = 1000 + (decl.important ? 10000 : 0);
+            if (priority < (priorities.get(prop) ?? -1)) return;
+            priorities.set(prop, priority);
+            computed.set(prop, { value: decl.value, source: `${describe(el)} 的 style 中的 ${prop}` });
           });
         } catch { }
       }
