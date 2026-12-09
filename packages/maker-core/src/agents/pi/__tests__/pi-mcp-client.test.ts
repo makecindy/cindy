@@ -177,11 +177,13 @@ describe('Pi MCP request lifecycle', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('keeps hidden canonical Bot memory out of Ghost recovery suggestions', async () => {
+  it('keeps hidden canonical Bot memory out of gateway call and recovery hints', async () => {
     const fetchImpl = vi.fn();
     const h = gatewayWithFetch(fetchImpl);
     h.gateway.add('cindy', h.client, [{ name: 'ghost_info' }, { name: 'ghost_call' }]);
-    h.gateway.add('cindy_memory', h.client, [{ name: 'call_tool' }], 'Bot memory MCP');
+    h.gateway.add('cindy_memory', h.client, [{ name: 'call_tool', inputSchema: {
+      type: 'object', required: ['name'],
+    } }], 'Bot memory MCP');
     const registered: any[] = [];
     h.gateway.register({ registerTool: (tool: unknown) => registered.push(tool) }, { botMemoryFacade: true });
     expect(registered.some(tool => tool.name === 'bot_memory')).toBe(true);
@@ -192,10 +194,14 @@ describe('Pi MCP request lifecycle', () => {
       expect(result.hint).toBeUndefined();
       expect(result.availableServers).not.toContain('Bot memory MCP');
       expect((await h.list({ server, tool: 'call_tool' })).details.errorCode).toBe('UNKNOWN_TOOL');
+      const input = { server, tool: 'call_tool' };
+      await h.approveInput(input);
+      await expect(h.invoke(input)).rejects.toThrow('Unknown Cindy MCP tool');
     }
     expect((await h.list({ server: 'example-ghost' })).details.suggested).toEqual({
       server: 'cindy', tool: 'ghost_info', args: { ghost_id: 'example-ghost' },
     });
+    expect(h.approvals).toEqual([]);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -815,7 +821,7 @@ describe('Pi MCP request lifecycle', () => {
     { args: undefined },
     { args: { ghost_id: 'demo' }, arguments: { ghost_id: 'other' } },
     { args: { ghost_id: 'demo' }, ghost_id: 'other' },
-  ])('rejects a malformed gateway wrapper before approval or dispatch: %j', async (fields) => {
+  ])('rejects missing or malformed gateway arguments before approval or dispatch: %j', async (fields) => {
     const fetchImpl = vi.fn();
     const h = gatewayWithFetch(fetchImpl);
     h.gateway.add('third_party', h.client, [{ name: 'lookup', inputSchema: {
@@ -846,6 +852,22 @@ describe('Pi MCP request lifecycle', () => {
     expect(h.approvals).toEqual([{ toolName: 'mcp__cindy__ghost_call', input: args, resolvedCredentialPaths: [] }]);
     await expect(h.invoke(input)).resolves.toMatchObject({ content: [{ text: 'retained' }] });
     expect(sent).toEqual([{ name: 'ghost_call', arguments: args }]);
+  });
+
+  it.each([
+    { type: 'object', required: [] },
+    { type: 'object', allOf: [{ required: ['query'] }] },
+  ])('leaves schemas without root requirements to the MCP server: %j', async inputSchema => {
+    const fetchImpl = vi.fn(async (_url: unknown, _options?: RequestInit) =>
+      Response.json({ result: { content: [{ type: 'text', text: 'ok' }] } }));
+    const h = gatewayWithFetch(fetchImpl);
+    const input = { server: 'custom', tool: 'lookup' };
+    h.gateway.add('custom', h.client, [{ name: input.tool, inputSchema }]);
+    await h.list(input);
+    await h.approveInput(input);
+    await h.invoke(input);
+    expect(h.approvals).toEqual([{ toolName: 'mcp__custom__lookup', input: {}, resolvedCredentialPaths: [] }]);
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]!.body)).params).toEqual({ name: 'lookup', arguments: {} });
   });
 
   it.each(['ask', 'auto', 'bypassPermissions'])('keeps invocation approval bound across omitted-args schema recovery in %s', async mode => {
@@ -882,5 +904,4 @@ describe('Pi MCP request lifecycle', () => {
       expect(JSON.parse(String(options!.body)).params).toEqual({ name: 'lookup', arguments: {} });
     }
   });
-
 });

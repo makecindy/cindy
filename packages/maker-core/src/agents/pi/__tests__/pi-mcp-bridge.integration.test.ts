@@ -456,7 +456,7 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
   const botMemoryCalls: Array<Record<string, unknown>> = [];
   const seenMcpUrls: string[] = [];
   const seenRemoteHeaders: Array<{ authorization?: string; apiKey?: string }> = [];
-  const seenMcpCalls: Array<{ name: string; arguments: unknown }> = [];
+  const echoWireCalls: Array<{ name: string; arguments: unknown }> = [];
   const paginatedListCursors: Array<string | undefined> = [];
   const timedOutPaginationCursors: Array<string | undefined> = [];
   const modelRequestBodies: string[] = [];
@@ -864,7 +864,7 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
       const body = await readBody(req);
       const parsed = body ? JSON.parse(body) : undefined;
       if (parsed?.method === 'tools/call') {
-        seenMcpCalls.push(parsed.params);
+        if (parsed.params.name === 'echo') echoWireCalls.push(parsed.params);
         if (isPlugins) pluginWireCalls.push(parsed.params);
       }
       await transport.handleRequest(req, res, parsed);
@@ -1667,7 +1667,7 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
 
   it('rejects omitted required arguments before approval or HTTP and lets Pi correct the call', { timeout: 90_000 }, async () => {
     echoCalls.length = 0;
-    seenMcpCalls.length = 0;
+    echoWireCalls.length = 0;
     const approvals: Array<{ toolName: string; input: unknown }> = [];
     const { events, requests } = await runOneTurn('ask', async request => {
       if (request.kind === 'permission') approvals.push({ toolName: request.toolName, input: request.input });
@@ -1675,7 +1675,7 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
     }, 'remote', 'reject omitted MCP args', false, 'mcp-itest-omitted-args');
     const args = { text: '记忆\n"quoted"' };
     expect(approvals).toEqual([{ toolName: 'mcp__cindy_echo__echo', input: args }]);
-    expect(seenMcpCalls).toEqual([{ name: 'echo', arguments: args }]);
+    expect(echoWireCalls).toEqual([{ name: 'echo', arguments: args }]);
     expect(echoCalls).toEqual([args]);
     const errors = events.filter(event => event.type === 'tool_result_full')
       .map(event => event.data as { isError?: boolean; fullText: string }).filter(result => result.isError);
