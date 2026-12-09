@@ -104,6 +104,25 @@ describe('device-hosted guest session root', () => {
   });
 });
 
+describe('deviceHostedClaudeNote', () => {
+  it.each([
+    ['linux', 'darwin', 'zsh', true],
+    ['darwin', 'linux', 'bash', false],
+    ['linux', 'win32', 'powershell', true],
+    ['darwin', 'darwin', 'zsh', true],
+  ] as const)('attributes the workspace to the execution computer (%s to %s)', (model, platform, shell, isGitRepo) => {
+    const workingDir = '/fs/workspace/p/p';
+    const note = deviceHostedClaudeNote(hosted({ workingDir, platform, shell, isGitRepo }), '/private/model-home', model);
+    expect(note).toContain(`model computer (${model})`);
+    expect(note).toContain('Use the platform, shell and Git status in the Workspace section');
+    expect(note).toContain(`\`${workingDir}\` (${platform}, shell: ${shell})`);
+    expect(note).toContain(`Is a git repository: ${isGitRepo ? 'yes' : 'no'}`);
+    expect(note).toContain('Start in the current workspace');
+    expect(note).toContain('temporary directory through cindy_exec');
+    expect(note).not.toContain('/private/model-home');
+  });
+});
+
 describe('deviceHostedEnvironmentNote', () => {
   it('uses an agent-local workspace while preserving the execution platform and shell', () => {
     const note = deviceHostedEnvironmentNote(hosted({ workingDir: '/Users/agent/ws', platform: 'win32', shell: 'bash', extraDirs: ['/Users/agent/additional'] }), '/Users/agent/ws');

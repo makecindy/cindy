@@ -155,11 +155,17 @@ export function deviceHostedEnvironmentNote(hosted: DeviceHostedSession, _localW
   return lines.join('\n');
 }
 
-export function deviceHostedClaudeNote(hosted: DeviceHostedSession, localWorkingDir: string): string {
+export function deviceHostedClaudeNote(hosted: DeviceHostedSession, localWorkingDir: string, modelPlatform = process.platform): string {
   const tools = DEVICE_HOSTED_EXEC_TOOL_NAMES.map((name) => deviceHostedExecToolName(name)).join(', ');
   return [
-    deviceHostedEnvironmentNote(hosted, localWorkingDir),
+    '# Cross-computer execution',
+    `Claude Code runs on the model computer (${modelPlatform}). Its built-in Environment describes that process, including its shell, Git status and scratchpad.`,
+    'The task workspace is on a separate execution computer. Use the platform, shell and Git status in the Workspace section below for all project commands.',
+    'Start in the current workspace. The displayed path identifies it to the tools and can look like a path on the model computer. Look for project files relative to it.',
+    'For temporary files, use the execution computer’s temporary directory through cindy_exec. The Claude Code scratchpad belongs to the model computer.',
     `File and shell tools are provided as ${tools}. Use them wherever these instructions mention Bash, Read, Write, Edit or NotebookEdit; search files with Bash (rg, find).`,
+    '',
+    deviceHostedEnvironmentNote(hosted, localWorkingDir),
   ].join('\n');
 }
 

@@ -234,6 +234,7 @@ describe('Claude Code device-hosted guest sessions', () => {
     expect(options.settings?.claudeMdExcludes).toContain(parentClaudeMd);
     expect(options.plugins).toBeUndefined();
     expect(options.systemPrompt?.append).not.toContain(GHOST_ROSTER);
+    expect(options.systemPrompt?.append).toContain('separate execution computer');
   });
 
   it('injects the task computer roster instead of this computer roster when its plugin tools are tunnelled', async () => {
@@ -304,6 +305,7 @@ describe('Claude Code device-hosted guest sessions', () => {
     expect(await preToolUseDenial(options, 'Agent', { description: 'd', prompt: 'p', isolation: 'worktree' })).toBeNull();
     expect(options.plugins?.length).toBe(1);
     expect(options.systemPrompt?.append).toContain(GHOST_ROSTER);
+    expect(options.systemPrompt?.append).toContain('separate execution computer');
     expect(options.env?.ANTHROPIC_CUSTOM_HEADERS).toBeUndefined();
     expect(options.settings?.env).toBeUndefined();
     expect(options.settings?.availableModels).toEqual(['shared/model-a', 'shared/model-b', 'other/model-c']);
@@ -314,6 +316,7 @@ describe('Claude Code device-hosted guest sessions', () => {
     expect((await startHostedSession(false)).options.env?.CINDY_INPUT_HANDOFF_ROUTE).toBeUndefined();
     expect((await startHostedSession(true)).options.env?.CINDY_INPUT_HANDOFF_ROUTE).toBeUndefined();
     const { options } = await startHostedSession(false, { local: true });
+    expect(options.systemPrompt?.append ?? '').not.toContain('separate execution computer');
     expect(options.env?.CINDY_INPUT_HANDOFF_ROUTE).toBe('route-hosted-session');
   });
 
