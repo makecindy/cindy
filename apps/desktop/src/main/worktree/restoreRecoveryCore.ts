@@ -29,12 +29,15 @@ import {
 } from './resourceSafety';
 import * as store from './worktreeStore';
 import type { withLegacyWorktreeRuntimeGuard } from './legacyRuntimeGuard';
+import { execFileWithDiagnostics } from '../utils/execFileDiagnostics';
 import {
   checkoutMissingSnapshotFiles, liveConflictStateMatches,
   presentFilesMatchSnapshotTree, readWorktreeHeadRef, releaseSnapshotRef,
   restoreWorktreeConflictState, worktreeContentMatches,
 } from './contentSnapshot';
-import { verifyLosslessWorktreeCoverage } from './hibernateWorktreeCore';
+import {
+  LOSSLESS_POSIX_CHECKOUT_UMASK, LOSSLESS_POSIX_DIRECTORY_MODE, verifyLosslessWorktreeCoverage,
+} from './hibernateWorktreeCore';
 import { restoreWorktreeHeadHistory } from './conflictSnapshot';
 
 function restoreCheckoutPathIsSafe(value: string): boolean {
@@ -80,6 +83,25 @@ function restoreGitConfig(record: RecycleRecord): string[] {
   return recordedHeadHistory(record) ? ['-c', 'core.logAllRefUpdates=false'] : [];
 }
 
+function restoreCheckoutUmask(record: RecycleRecord): number | undefined {
+  return process.platform !== 'win32' && record.standardPosixCheckoutPermissions
+    ? LOSSLESS_POSIX_CHECKOUT_UMASK
+    : undefined;
+}
+
+async function createRestoreRoot(worktreePath: string, posixUmask?: number): Promise<void> {
+  if (posixUmask === undefined) {
+    await fs.mkdir(worktreePath);
+    return;
+  }
+  await execFileWithDiagnostics({
+    source: 'worktree.restore.mkdir',
+    file: '/bin/sh',
+    args: ['-c', 'umask "$1" && exec /bin/mkdir "$2"', 'cindy-mkdir', posixUmask.toString(8), worktreePath],
+    options: { timeout: 10_000 },
+  });
+}
+
 async function finishRestore(record: RecycleRecord, guardHeld: () => boolean): Promise<boolean> {
   if (!guardHeld()) return false;
   record.phase = 'restored';
@@ -112,7 +134,9 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
     await gitExec(['worktree', 'prune'], record.meta.baseRepo);
     const added = await withMultiboxHeavyOpQueue(
       () => guardHeld()
-        ? gitExec([...restoreGitConfig(record), ...buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true })], record.meta.baseRepo, { extraEnv: buildMultiboxGitEnv() })
+        ? gitExec([...restoreGitConfig(record), ...buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true })], record.meta.baseRepo, {
+          extraEnv: buildMultiboxGitEnv(), posixUmask: restoreCheckoutUmask(record),
+        })
         : Promise.resolve(null),
       { baseRepo: record.meta.baseRepo },
     );
@@ -172,7 +196,9 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
   if (snapshot.headRef && headRef === null) {
     const { stdout: branchHead } = await gitExec(['rev-parse', '--verify', `${snapshot.headRef}^{commit}`], record.meta.baseRepo);
     if (branchHead.trim() !== snapshot.head || !guardHeld()) return false;
-    await gitExec([...restoreGitConfig(record), 'switch', '--no-guess', snapshot.headRef.slice('refs/heads/'.length)], worktreePath);
+    await gitExec([...restoreGitConfig(record), 'switch', '--no-guess', snapshot.headRef.slice('refs/heads/'.length)], worktreePath, {
+      posixUmask: restoreCheckoutUmask(record),
+    });
     headRef = await readWorktreeHeadRef(worktreePath);
   }
   if (snapshot.headRef !== undefined && headRef !== snapshot.headRef) return false;
@@ -199,6 +225,7 @@ export async function restoreRecordedWorktreeWith(
   return withWorktreeResourceLock(worktreePath, () => withRuntimeGuard(async (legacyGuardHeld) => {
     const record = await readRecycleRecord(worktreePath, sessionId);
     if (!record?.snapshot || !restorableRecord(record)) return null;
+    const posixUmask = restoreCheckoutUmask(record);
     if ([record.snapshot.head, record.snapshot.tree, record.snapshot.indexTree, record.snapshot.commit]
       .some((value) => typeof value !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value))
       || (record.snapshot.conflictTree !== undefined
@@ -250,6 +277,10 @@ export async function restoreRecordedWorktreeWith(
         if (!sameContent) return false;
         return finishRestore(record, legacyGuardHeld);
       }
+      if (posixUmask !== undefined) {
+        const stat = await fs.lstat(worktreePath, { bigint: true });
+        if ((stat.mode & 0o7777n) !== BigInt(LOSSLESS_POSIX_DIRECTORY_MODE)) return false;
+      }
       await assertManagedResourcePath(record.meta, [worktreePath]);
       if (record.archive) {
         if (!sameWorktreeFiles(await inventoryWorktree(worktreePath), record.archive.files, true)) return false;
@@ -285,8 +316,9 @@ export async function restoreRecordedWorktreeWith(
       if (!legacyGuardHeld()) return false;
       await writeRecycleRecord(record);
       if (!legacyGuardHeld()) return false;
-      await fs.mkdir(worktreePath, { recursive: false });
+      await createRestoreRoot(worktreePath, posixUmask);
       const stat = await fs.lstat(worktreePath, { bigint: true });
+      if (!stat.isDirectory() || (posixUmask !== undefined && (stat.mode & 0o7777n) !== BigInt(LOSSLESS_POSIX_DIRECTORY_MODE))) return false;
       record.directoryIdentity = formatDirectoryIdentity(stat);
     }
     record.phase = 'restoring';
@@ -359,7 +391,7 @@ export async function restoreRecordedWorktreeWith(
     } else {
       if (!(await recordedFilesMatch(record, worktreePath))) return false;
       if (!legacyGuardHeld()) return false;
-      await checkoutMissingSnapshotFiles(worktreePath, record.snapshot.tree);
+      await checkoutMissingSnapshotFiles(worktreePath, record.snapshot.tree, posixUmask);
       if (record.losslessVerify) {
         if (!legacyGuardHeld()) return false;
         const verified = await verifyLosslessWorktreeCoverage(
@@ -370,6 +402,7 @@ export async function restoreRecordedWorktreeWith(
           fs,
           {
             mode: 'restore',
+            checkPermissions: posixUmask !== undefined,
             ...(record.multiboxRestore
               ? { allowExtraFile: (relative) => isCarriedMultiboxConfig(record.meta.baseRepo, worktreePath, relative) }
               : {}),

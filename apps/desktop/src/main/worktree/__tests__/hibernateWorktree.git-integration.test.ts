@@ -317,6 +317,97 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     expect(git(f.worktreePath, 'diff', '--cached', '--name-only')).toBe('staged.txt');
   }, 20_000);
 
+  it('keeps a POSIX file whose private permissions Git checkout cannot reproduce', async () => {
+    if (process.platform === 'win32') return;
+    const fixture = await createWorktreeFixture('private-mode');
+    const readme = path.join(fixture.worktreePath, 'README.md');
+    await fs.chmod(readme, 0o600);
+    expect(await runHibernate(fixture.meta)).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'file-permissions-mismatch',
+    });
+    expect((await fs.lstat(readme, { bigint: true })).mode & 0o777n).toBe(0o600n);
+    expect(await fs.readFile(readme, 'utf8')).toBe('base\n');
+    expect(await readRecycleRecord(fixture.worktreePath, fixture.sessionId)).toBeNull();
+    expect((await listSnapshotRefs(fixture.repoDir)).size).toBe(0);
+  });
+
+  it.each([true, false])('keeps a private POSIX directory with an otherwise reproducible file (root: %s)', async (atRoot) => {
+    if (process.platform === 'win32') return;
+    const fixture = await createWorktreeFixture('private-dir');
+    const directory = atRoot ? fixture.worktreePath : path.join(fixture.worktreePath, 'private');
+    await fs.mkdir(directory, { recursive: true });
+    const file = path.join(directory, 'note.txt');
+    await fs.writeFile(file, 'private\n');
+    await fs.chmod(file, 0o644);
+    await fs.chmod(directory, 0o700);
+    expect(await runHibernate(fixture.meta)).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'directory-permissions-mismatch',
+    });
+    expect((await fs.lstat(directory, { bigint: true })).mode & 0o777n).toBe(0o700n);
+    expect(await fs.readFile(file, 'utf8')).toBe('private\n');
+    expect(await readRecycleRecord(fixture.worktreePath, fixture.sessionId)).toBeNull();
+  });
+
+  it('keeps a standard worktree when its parent would add setgid at restore', async () => {
+    if (process.platform === 'win32') return;
+    const fixture = await createWorktreeFixture('setgid-parent');
+    const parent = path.dirname(fixture.worktreePath);
+    await fs.chmod(fixture.worktreePath, 0o755);
+    const wrappedFs: HibernateFsOps = {
+      ...fs,
+      lstat: (async (...args: Parameters<typeof fs.lstat>) => {
+        const stat = await (fs.lstat as (...params: Parameters<typeof fs.lstat>) => ReturnType<typeof fs.lstat>)(...args);
+        if (String(args[0]) === parent && typeof stat?.mode === 'bigint') stat.mode |= 0o2000n;
+        return stat;
+      }) as HibernateFsOps['lstat'],
+    };
+    expect(await runHibernate(fixture.meta, undefined, wrappedFs)).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_UNSUPPORTED_STATE',
+      reason: 'directory-permissions-mismatch',
+    });
+    expect(await fs.readFile(path.join(fixture.worktreePath, 'README.md'), 'utf8')).toBe('base\n');
+    expect(await readRecycleRecord(fixture.worktreePath, fixture.sessionId)).toBeNull();
+  });
+
+  it.each(['fresh', 'reserved', 'legacy'] as const)('restores POSIX permissions across retries and journal versions (%s)', async (scenario) => {
+    if (process.platform === 'win32') return;
+    const fixture = await createWorktreeFixture('checkout-mode');
+    const readme = path.join(fixture.worktreePath, 'README.md');
+    const directory = path.join(fixture.worktreePath, 'scripts');
+    const executable = path.join(directory, 'run.sh');
+    await fs.chmod(fixture.worktreePath, 0o755);
+    await fs.chmod(readme, 0o644);
+    await fs.mkdir(directory);
+    await fs.chmod(directory, 0o755);
+    await fs.writeFile(executable, 'exit 0\n');
+    await fs.chmod(executable, 0o755);
+    expect(await runHibernate(fixture.meta)).toMatchObject({ ok: true });
+    const record = await readRecycleRecord(fixture.worktreePath, fixture.sessionId);
+    expect(record).toMatchObject({ losslessVerify: { preserveBranch: true }, standardPosixCheckoutPermissions: true });
+    if (!record) throw new Error('expected a hibernated worktree journal');
+    if (scenario === 'legacy') {
+      delete record.standardPosixCheckoutPermissions;
+      await writeRecycleRecord(record);
+    } else if (scenario === 'reserved') {
+      record.phase = 'restoring';
+      record.directoryIdentity = null;
+      await writeRecycleRecord(record);
+      await fs.mkdir(fixture.worktreePath);
+      await fs.chmod(fixture.worktreePath, 0o755);
+    }
+    expect(await runRestore(fixture.sessionId, fixture.worktreePath)).toBe(true);
+    const expectedMask = scenario === 'legacy' ? BigInt(process.umask()) : 0o022n;
+    expect((await fs.lstat(readme, { bigint: true })).mode & 0o777n).toBe(0o666n & ~expectedMask);
+    for (const target of [fixture.worktreePath, directory, executable]) {
+      expect((await fs.lstat(target, { bigint: true })).mode & 0o777n).toBe(0o777n & ~expectedMask);
+    }
+  }, 20_000);
+
   it('rejects POSIX executable-bit mismatch even when core.filemode is false', async () => {
     if (process.platform === 'win32') return;
     const f = await createWorktreeFixture('filemode');
@@ -916,6 +1007,32 @@ describe('hibernateWorktreeCore real-Git integration', () => {
     git(f.repoDir, '--git-dir', resolvedGitDir, 'apply', '--cached', stagedOnlyPatch);
     expect(await residualFilesCovered(f.meta, snapshot, fs, { gitDir: resolvedGitDir })).toBe(false);
   }, 20_000);
+
+  it('rejects a POSIX permission change during the fallback Git directory scan', async () => {
+    if (process.platform === 'win32') return;
+    const fixture = await createWorktreeFixture('residual-mode');
+    const readme = path.join(fixture.worktreePath, 'README.md');
+    const gitDir = git(fixture.worktreePath, 'rev-parse', '--path-format=absolute', '--git-dir');
+    const snapshot = await captureWorktreeContent(
+      fixture.worktreePath,
+      `${SNAPSHOT_REF_PREFIX}test-residual-mode/${randomUUID()}`,
+      { includeUntracked: true, captureConflictState: false },
+    );
+    let modeChanged = false;
+    const wrappedFs: HibernateFsOps = {
+      ...fs,
+      readdir: (async (...args: Parameters<typeof fs.readdir>) => {
+        if (String(args[0]) === gitDir && !modeChanged) {
+          modeChanged = true;
+          await fs.chmod(readme, 0o600);
+        }
+        return (fs.readdir as (...params: Parameters<typeof fs.readdir>) => ReturnType<typeof fs.readdir>)(...args);
+      }) as HibernateFsOps['readdir'],
+    };
+    expect(await residualFilesCovered(fixture.meta, snapshot, wrappedFs, { gitDir, checkPermissions: true })).toBe(false);
+    expect(modeChanged).toBe(true);
+    expect((await fs.lstat(readme, { bigint: true })).mode & 0o777n).toBe(0o600n);
+  });
 
   it('distinguishes 64-bit NTFS inodes above Number.MAX_SAFE_INTEGER using BigIntStats', async () => {
     const baseIno = 1n << 60n;

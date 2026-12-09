@@ -56,6 +56,7 @@ export interface WorktreeRecycleRecord {
   emptiedTreeRetry?: true;
   removingSince?: number;
   removalDiscardable?: string[];
+  standardPosixCheckoutPermissions?: true;
   losslessVerify?: {
     preserveBranch?: true;
   };
@@ -138,6 +139,8 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
       || typeof record.discardedSnapshot.ref !== 'string'
       || typeof record.discardedSnapshot.commit !== 'string'))
     || (record.multiboxRestore !== undefined && record.multiboxRestore !== true)
+    || (record.standardPosixCheckoutPermissions !== undefined
+      && (record.standardPosixCheckoutPermissions !== true || record.losslessVerify?.preserveBranch !== true || record.archive !== undefined))
     || !isValidLosslessVerify(record.losslessVerify)
     || typeof record.requestedAt !== 'string' || !Number.isFinite(Date.parse(record.requestedAt))
     || !Number.isInteger(record.attempts) || record.attempts < 0

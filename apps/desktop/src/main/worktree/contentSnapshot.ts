@@ -219,10 +219,10 @@ export async function presentFilesMatchSnapshotTree(
   });
 }
 
-export async function checkoutMissingSnapshotFiles(worktreePath: string, tree: string): Promise<void> {
+export async function checkoutMissingSnapshotFiles(worktreePath: string, tree: string, posixUmask?: number): Promise<void> {
   await withTemporaryIndex(async (extraEnv) => {
     await gitExec(['read-tree', tree], worktreePath, { extraEnv });
-    await gitExec(['checkout-index', '--all', '--quiet'], worktreePath, { extraEnv }).catch(() => undefined);
+    await gitExec(['checkout-index', '--all', '--quiet'], worktreePath, { extraEnv, posixUmask }).catch(() => undefined);
     await gitExec(['update-index', '-q', '--refresh'], worktreePath, { extraEnv }).catch(() => undefined);
     const { stdout } = await gitExec(['diff-files', '--name-status', '-z', '--diff-filter=D'], worktreePath, { extraEnv, maxBuffer: GIT_LISTING_MAX_BUFFER });
     if (stdout.length > 0) throw new Error('snapshot files could not be restored');
