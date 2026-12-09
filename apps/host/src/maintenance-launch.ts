@@ -1,0 +1,88 @@
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
+import { withWorkspaceMaintenanceLaunch, type WorkspaceMaintenanceCheck } from '../../desktop/src/main/workspace-migration/service.js';
+import type { MaintenanceTarget } from './maintenance-restart.js';
+import type { createMaintenanceEvidenceStore, MaintenanceGeneration, MaintenanceMachine } from './maintenance-exit-proof.js';
+import { launchObservedGeneration, watchObservedExit, type MaintenanceTreePlatform } from './maintenance-observer.js';
+
+type Store = ReturnType<typeof createMaintenanceEvidenceStore>;
+type Observation = Parameters<MaintenanceTreePlatform['arm']>[0];
+
+export interface SuspendedMaintenanceChild {
+  child: ChildProcess;
+  tree: Awaited<ReturnType<MaintenanceTreePlatform['arm']>>;
+}
+
+export type BoundReceipt = { target: MaintenanceTarget; stamp: MaintenanceGeneration };
+
+export function createMaintenanceSpawn(options: {
+  store: Store;
+  ownerRoot: string;
+  machine: MaintenanceMachine;
+  prior: readonly BoundReceipt[];
+  arm: (command: string, args: readonly string[], options: SpawnOptions, observation: Observation) => Promise<SuspendedMaintenanceChild>;
+  ownerGeneration: (host: MaintenanceTarget['host']) => number;
+  waitForEndpointRevocation: MaintenanceTreePlatform['verifyEndpointRevoked'];
+  onObservedHost: (host: MaintenanceTarget['host'], observation: Observation) => void;
+  onBound: (bound: BoundReceipt, observation: Observation, retirement: Promise<boolean>) => void;
+}) {
+  const { store, prior, machine } = options;
+  return async (command: string, args: readonly string[], spawnOptions: SpawnOptions) => {
+    let child: ChildProcess | undefined;
+    const platform = {
+      async arm(observation: Observation) {
+        const suspended = await options.arm(command, args, spawnOptions, observation);
+        child = suspended.child;
+        return suspended.tree;
+      },
+    };
+    await withWorkspaceMaintenanceLaunch(options.ownerRoot, async receipts => {
+      for (const receipt of receipts) {
+        const bound = prior.find(p => p.target.receipt.receiptId === receipt.id);
+        if (!bound) throw new Error('Missing maintenance handover for persisted receipt');
+        assertRegistrar(bound, receipt);
+        await store.requireRegistrar(bound.stamp, receipt.processToken);
+      }
+      if (!prior.length) {
+        await store.launchInitial(() => launchObservedGeneration(platform, async (tree, obs) => {
+          options.onObservedHost(tree.host, obs);
+        }));
+      } else {
+        await store.launchSuccessors(prior, machine, bind => launchObservedGeneration(platform, async (tree, observation) => {
+          options.onObservedHost(tree.host, observation);
+          const ownerGeneration = options.ownerGeneration(tree.host);
+          const successors = prior.map(original => ({ ...original.target, host: tree.host, ownerGeneration }));
+          const retirements: Promise<boolean>[] = [];
+          const stamps = await bind(tree.host, ownerGeneration, observation.observerId, planned => {
+            for (const [index, stamp] of planned.entries()) {
+              retirements.push(watchObservedExit(store, successors[index]!, machine, stamp, observation, options.waitForEndpointRevocation));
+            }
+          });
+          for (const [index, stamp] of stamps.entries()) {
+            options.onBound({ target: successors[index]!, stamp }, observation, retirements[index]!);
+          }
+        }));
+      }
+    });
+    if (!child) throw new Error('Missing maintenance child');
+    return child;
+  };
+}
+
+function assertRegistrar(bound: BoundReceipt, receipt: Parameters<WorkspaceMaintenanceCheck>[0]) {
+  const original = bound.target.receipt;
+  if (original.receiptId !== receipt.id || original.botId !== receipt.botId || original.registrar.pid !== receipt.pid
+    || original.registrar.startedAtMs !== receipt.processIdentity?.startedAtMs
+    || original.registrar.executablePath !== receipt.processIdentity?.executablePath)
+    throw new Error('Wrong maintenance registrar');
+}
+
+export function createMaintenanceWriterCheck(
+  store: Store, machine: MaintenanceMachine, resolve: (id: string) => BoundReceipt | undefined,
+): WorkspaceMaintenanceCheck {
+  return async receipt => {
+    const bound = resolve(receipt.id);
+    if (!bound) throw new Error('Missing writer handover');
+    assertRegistrar(bound, receipt);
+    await store.requireWriter(bound.stamp, bound.target, machine, receipt.processToken);
+  };
+}

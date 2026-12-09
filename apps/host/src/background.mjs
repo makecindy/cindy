@@ -37,9 +37,10 @@ export async function ensureBackgroundHost({ profile, command, args, cwd, env = 
   let child, launchError;
   try {
     fs.fchmodSync(output, 0o600);
-    child = (deps.spawn ?? spawn)(command, args, {
+    const options = {
       cwd, env: childEnv, detached: true, windowsHide: true, stdio: ['ignore', output, output],
-    });
+    };
+    child = deps.maintenanceSpawn ? await deps.maintenanceSpawn(command, args, options) : (deps.spawn ?? spawn)(command, args, options);
     child.once('error', error => { launchError = error; });
     child.unref();
   } finally { fs.closeSync(output); }
