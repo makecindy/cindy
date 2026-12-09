@@ -1,3 +1,4 @@
+import { useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { isCindyMakeFamilySource } from '../../../../../shared/cindyMakeMerge';
 
@@ -293,7 +294,7 @@ export function ProjectsSection({
     () => new Map(remoteDevices.map((device) => [device.deviceId, device.deviceName])),
     [remoteDevices],
   );
-  const localPlatform = window.electronAPI.platform;
+  const localPlatform = useRemoteProjectKeyScope(window.electronAPI.platform);
   const projectComparisonKey = useCallback(
     (projectKey: string) => projectKeyComparisonKey(projectKey, localPlatform) ?? projectKey,
     [localPlatform],
@@ -583,6 +584,7 @@ export function ProjectsSection({
     [unclassified, unclassifiedHidden, deviceGroupingActive],
   );
   const mixedEntries = useMainListEntries({
+    projectKeyScope: localPlatform,
     projects,
     dialogues,
     unclassified: mixedUnclassified,
@@ -687,6 +689,7 @@ export function ProjectsSection({
   const deviceSections = useMemo<MainListDeviceSection[]>(() => {
     if (!deviceGroupingActive) return [{ deviceId: null, entries: [...visibleMixedEntries] }];
     return splitEntriesByDevice(mixedEntries, [...(remoteDeviceIndex?.keys() ?? [])], {
+      projectKeyScope: localPlatform,
       onlineDeviceIds: onlineDeviceSectionIds(remoteDeviceIndex, selectedMachineId),
       sortBy: filter.sortBy,
       projectOrder: displayedProjectOrder.projectOrder,
@@ -702,6 +705,7 @@ export function ProjectsSection({
     filter.sortBy,
     displayedProjectOrder.projectOrder,
     displayedProjectOrder.manualProjectOrder,
+    localPlatform,
     priorityContext,
   ]);
   const deviceNameSources = useMemo(() => deviceSections.flatMap((section) => section.deviceId ? [{

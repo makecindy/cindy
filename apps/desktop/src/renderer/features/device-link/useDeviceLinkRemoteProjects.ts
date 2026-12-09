@@ -508,34 +508,37 @@ export function useDeviceLinkRemoteProjects(
       return remoteProjectAliases.refresh(deviceId, () => canBootstrap(deviceId, lifecycleEpoch), invalidate);
     };
     const recentWorkdirReads = new Map<string, {
-      epoch: number; owner: ReturnType<typeof getDataOwnerGeneration>; rerun: boolean;
+      epoch: number; owner: ReturnType<typeof getDataOwnerGeneration>; rerun: boolean; promise: Promise<void>;
     }>();
-    const refreshRecentWorkdirs = async (deviceId: string, invalidate = false): Promise<void> => {
+    const refreshRecentWorkdirs = (deviceId: string, invalidate = false): Promise<void> => {
       const epoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
       const owner = getDataOwnerGeneration();
       const canRead = () => !!owner.dataOwnerId && isDataOwnerGenerationCurrent(owner)
         && !isScopedPeer(deviceId) && canBootstrap(deviceId, epoch) && isDeviceConnected(deviceId);
-      if (!canRead()) return;
+      if (!canRead()) return Promise.resolve();
       const pending = recentWorkdirReads.get(deviceId);
       if (pending?.epoch === epoch && pending.owner === owner) {
         pending.rerun ||= invalidate;
-        return;
+        return pending.promise;
       }
-      const read = { epoch, owner, rerun: false };
+      const read = { epoch, owner, rerun: false, promise: Promise.resolve() };
       recentWorkdirReads.set(deviceId, read);
-      try {
-        do {
-          read.rerun = false;
-          try {
-            const rows = await readDeviceLinkRecentWorkdirs(deviceId);
-            if (canRead() && !read.rerun) remoteProjectsStore.setRecentWorkdirs(deviceId, rows);
-          } catch (error) {
-            if (canRead() && isAccessRevoked(error)) handleRevoked(deviceId);
-          }
-        } while (read.rerun && canRead());
-      } finally {
-        if (recentWorkdirReads.get(deviceId) === read) recentWorkdirReads.delete(deviceId);
-      }
+      read.promise = (async () => {
+        try {
+          do {
+            read.rerun = false;
+            try {
+              const rows = await readDeviceLinkRecentWorkdirs(deviceId);
+              if (canRead() && !read.rerun) remoteProjectsStore.setRecentWorkdirs(deviceId, rows);
+            } catch (error) {
+              if (canRead() && isAccessRevoked(error)) handleRevoked(deviceId);
+            }
+          } while (read.rerun && canRead());
+        } finally {
+          if (recentWorkdirReads.get(deviceId) === read) recentWorkdirReads.delete(deviceId);
+        }
+      })();
+      return read.promise;
     };
     const runSubscribeAndBootstrap = async (
       deviceId: string,
@@ -580,8 +583,21 @@ export function useDeviceLinkRemoteProjects(
       }
       if (!canContinue()) return;
       void refreshAliases(deviceId);
-      const result = await refreshRemoteDeviceSessions(deviceId, name, { scope: 'both' });
-      if (!canContinue()) return;
+      const finishInitialCatalog = isScopedPeer(deviceId)
+        ? () => {}
+        : remoteProjectsStore.beginInitialRecentWorkdirsLoad(deviceId);
+      let result: Awaited<ReturnType<typeof refreshRemoteDeviceSessions>>;
+      let catalogScheduled = false;
+      try {
+        result = await refreshRemoteDeviceSessions(deviceId, name, { scope: 'both' });
+        if (!canContinue()) return;
+        if (result === 'ok') {
+          catalogScheduled = true;
+          void refreshRecentWorkdirs(deviceId, true).finally(finishInitialCatalog);
+        }
+      } finally {
+        if (!catalogScheduled) finishInitialCatalog();
+      }
       if (result === 'revoked') return void handleRevoked(deviceId);
       if (result !== 'ok') log.debug(`sessions bootstrap ended peer=${deviceId.slice(0, 8)} result=${result}`);
       if (result === 'gave-up') {
@@ -590,7 +606,6 @@ export function useDeviceLinkRemoteProjects(
         remoteProjectsStore.clearBootstrapLoading(deviceId);
       }
       if (result === 'ok') {
-        void refreshRecentWorkdirs(deviceId, true);
         if (!firstRemoteDeviceBootstrapLogged) {
           firstRemoteDeviceBootstrapLogged = true;
           log.info(`startup milestone first-remote-device-bootstrapped +${Math.round(performance.now())}ms since renderer start peer=${deviceId.slice(0, 8)}`);

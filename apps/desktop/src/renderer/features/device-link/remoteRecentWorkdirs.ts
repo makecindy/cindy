@@ -1,4 +1,4 @@
-import { deviceLinkProjectKey, projectKeyComparisonKey } from '../../../shared/projectKeys';
+import { deviceLinkProjectKey, projectKeyComparisonKey, type ProjectKeyComparisonScope } from '../../../shared/projectKeys';
 
 export interface RecentWorkdirRow {
   path: string;
@@ -13,7 +13,7 @@ export type RemoteProjectCatalogs = ReadonlyMap<string, readonly RecentWorkdirRo
 export function keepUnavailableOrHiddenRemoteKeys(
   active: readonly string[],
   saved: readonly string[],
-  localPlatform: string,
+  localPlatform: ProjectKeyComparisonScope,
   catalogs?: RemoteProjectCatalogs,
   remoteOnly = false,
 ): readonly string[] {

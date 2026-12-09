@@ -247,6 +247,27 @@ it.each(['visible', 'hidden', 'missing'] as const)('reconciles saved settings wh
 });
 
 describe('pinned sidebar persistence', () => {
+  it.each([false, true])('unpins the saved UNC spellings, with duplicates: %s', async (duplicate) => {
+    const empty = 'project:device:windows://server/share/Repo';
+    const withTask = 'project:device:windows://SERVER/SHARE/Repo';
+    const differentDevice = 'project:device:other://server/share/Repo';
+    const kept = ['other-session', differentDevice];
+    durablePinnedOrder = [...kept, empty, ...(duplicate ? [withTask] : [])];
+    pinnedOrderIsAuthoritative = true;
+    const scope = {
+      localPlatform: 'linux',
+      remotePlatforms: new Map([['windows', { platform: 'win32' }]]),
+    };
+    const snapshot = window.electronAPI.sidebarSettings.loadSnapshot();
+    const view = renderHook(() => useSidebarFilter(new Set(), snapshot, [], undefined, scope));
+    await act(() => view.result.current.removePin(withTask));
+    expect(mutatePinnedOrder.mock.calls.map(([mutation]) => mutation)).toEqual(
+      [empty, ...(duplicate ? [withTask] : [])].map(entryId => ({ kind: 'remove', entryId })),
+    );
+    expect(durablePinnedOrder).toEqual(kept);
+    expect(view.result.current.manualPinnedOrder).toEqual(kept);
+  });
+
   it('ignores drag reorders in recency mode and keeps manual dragging available', async () => {
     durablePinnedOrder = ['older', 'newer'];
     pinnedOrderIsAuthoritative = true;

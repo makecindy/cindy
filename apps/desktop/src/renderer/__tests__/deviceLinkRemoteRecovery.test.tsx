@@ -134,6 +134,31 @@ afterEach(() => {
 });
 
 describe('multi-device recovery lifecycle', () => {
+  it.each(['success', 'failure'])('settles the first project catalog on %s after the task list settles', async (outcome) => {
+    setDataOwnerGeneration('catalog-owner', 1);
+    onTestFinished(() => setDataOwnerGeneration(null));
+    const pending = deferred<unknown>();
+    invoke.mockImplementation(async (peer, channel) => {
+      if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+      if (peer === 'slow' && channel === 'local-db:recent-workdirs:list') return pending.promise;
+      return [];
+    });
+    renderHook(() => useDeviceLinkRemoteProjects());
+    await settle();
+    expect(remoteProjectsStore.getBootstrapLoadingDeviceIds().has('slow')).toBe(false);
+    expect(remoteProjectsStore.getRecentWorkdirs().has('slow')).toBe(false);
+    expect([...remoteProjectsStore.getInitialRecentWorkdirsLoading().keys()]).toEqual(['slow']);
+
+    if (outcome === 'success') {
+      pending.resolve([{ path: '/empty-project', lastUsedAt: '2026-12-01T00:00:00.000Z' }]);
+    } else {
+      pending.reject(new Error('catalog unavailable'));
+    }
+    await settle();
+    expect(remoteProjectsStore.getRecentWorkdirs().get('slow')?.[0]?.path)
+      .toBe(outcome === 'success' ? '/empty-project' : undefined);
+    expect(remoteProjectsStore.getInitialRecentWorkdirsLoading().size).toBe(0);
+  });
   it('tracks empty projects through bootstrap, coalesced changes, and revocation', async () => {
     setDataOwnerGeneration('test-owner', 1);
     onTestFinished(() => {

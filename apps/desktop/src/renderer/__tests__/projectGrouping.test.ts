@@ -16,6 +16,7 @@ import {
   gcProjectsAgainstActive,
   normalizeManualPinnedOrder,
   normalizeManualProjectOrder,
+  projectFilterIncludes,
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
 import {
   pinnedProjectEntryId,
@@ -366,9 +367,20 @@ describe('groupSessions', () => {
       }],
       remoteProjectAliases: new Map([['windows', { platform: 'win32', aliases: [] }]]),
     };
+    const empty = groupSessions([], { ...options, projectAliasMembers: [] }).projects[0];
     const projects = groupSessions([], options).projects;
     expect(projects).toHaveLength(1);
     expect(projects[0].projectKey).toBe(legacyKey);
+    const scope = { localPlatform: 'darwin', remotePlatforms: options.remoteProjectAliases };
+    const saved = new Set([empty.projectKey]);
+    expect(projectFilterIncludes(saved, legacyKey, scope)).toBe(true);
+    expect(gcProjectsAgainstActive([empty.projectKey], [legacyKey], scope)).toEqual([empty.projectKey]);
+    expect(visibleSidebarProjects(projects, saved, scope)).toEqual([]);
+    expect(pinnedSidebarEntryComparisonKey(pinnedProjectEntryId(empty.projectKey), scope)).toBe(
+      pinnedSidebarEntryComparisonKey(pinnedProjectEntryId(legacyKey), scope),
+    );
+    expect(projectFilterIncludes(saved, legacyKey, 'darwin')).toBe(false);
+    expect(projectFilterIncludes(saved, deviceLinkProjectKey('other', workingDir), scope)).toBe(false);
     expect(visibleSidebarProjects(projects, new Set([legacyKey]), 'darwin')).toEqual([]);
     expect(groupSessions([task], options).projects).toHaveLength(1);
     expect(groupSessions([task], { ...options, includeEmptyRemoteProjects: false }).projects[0].projectKey)

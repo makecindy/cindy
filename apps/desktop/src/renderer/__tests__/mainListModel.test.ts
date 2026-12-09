@@ -1213,6 +1213,35 @@ describe('buildMainListEntries — 排序口径', () => {
 });
 
 describe('splitEntriesByDevice — 拆段后按本段重排', () => {
+  it('keeps saved Windows UNC custom positions in mixed and per-device lists when a key changes spelling', () => {
+    const makeProject = (workingDir: string) => ({
+      ...project(workingDir, []),
+      scope: 'remote' as const,
+      deviceLinkDeviceId: 'win',
+      projectKey: 'device:win:' + workingDir,
+      isPersistentRemote: true,
+    });
+    const repo = makeProject('//SERVER/SHARE/Repo');
+    const other = makeProject('//server/share/Other');
+    const options = {
+      projectOrder: 'custom' as const,
+      sortBy: 'recency' as const,
+      manualProjectOrder: ['device:win://server/share/Repo', other.projectKey],
+      projectKeyScope: {
+        localPlatform: 'darwin',
+        remotePlatforms: new Map([['win', { platform: 'win32' }]]),
+      },
+    };
+    const mixed = buildMainListEntries({
+      ...options, projects: [other, repo], dialogues: [], unclassified: [],
+      groupBy: 'project', groupDialogue: true, groupAutomation: true,
+    });
+    const expected = ['p://SERVER/SHARE/Repo', 'p://server/share/Other'];
+    expect(labels(mixed)).toEqual(expected);
+    const sections = splitEntriesByDevice([...mixed].reverse(), ['win'], options);
+    expect(labels(sections[0].entries)).toEqual(expected);
+  });
+
   it('retains online empty devices in device order and removes them after going offline', () => {
     const devices = new Map([
       ['online', { online: true }],
