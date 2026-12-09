@@ -1,8 +1,8 @@
 ## 2. ghost.json 身份卡
 
-新版 `ghost.json` 的编辑器检查可使用同一公开版本 v3.1.0 的
-[TypeScript 声明](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.1.0/ghost.d.ts)和
-[JSON Schema](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.1.0/ghost.schema.json)。
+新版 `ghost.json` 的编辑器检查可使用同一公开版本 v3.4.0 的
+[TypeScript 声明](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.4.0/ghost.d.ts)和
+[JSON Schema](https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/v3.4.0/ghost.schema.json)。
 将声明文件复制进自己的项目并用 `import type` 导入 `GhostManifest`，或在 `ghost.json` 中将
 `"$schema"` 设为 Schema 链接。清单内仍写 `"schemaVersion": 3`。Forge 打包和安装还会核对包内文件、
 字段间引用、字节数和宿主批准要求。
@@ -36,7 +36,7 @@
   // (仅检查插件启用状态与 tools 声明)。除非你的插件完全靠 panel 或 subscribe 驱动,
   // 否则请始终声明一个 command。
   "tools": [ /* 见 §3；下方 open_view 必须在此声明 */ ],
-  // 可选交互页面，完整示例见 §4.23；需要 minCindyVersion >= 0.1.122-beta
+  // 可选插件交互视图，完整示例见 §4.23；需要 minCindyVersion >= 0.1.122-beta
   "mcpApps": { "ui": {
     "resources": [{ "uri": "ui://records/v1", "file": "ui/page.html" }],
     "tools": { "open_view": { "resourceUri": "ui://records/v1" } }

@@ -47,6 +47,7 @@ Use when implementing plugin code, calling host APIs or declaring access to reso
 - [插件处理 Agent 在途调用：网络与工作目录（§4.2）](references/plugin-agent-call-context.md)
 - [插件读取可用 Agent 模型列表（§4.0.3a）](references/plugin-agent-models.md)
 - [插件打开宿主统一模型选择器 pickModel（§4.0.3b）](references/plugin-agent-models.md)
+- [插件调用决策与重排模型 decisions / rerank（§4.0.3c）](references/plugin-decisions-rerank.md)
 - [插件接入媒体模型与生成结果（§4.0.4）](references/plugin-media.md)
 - [插件联网与凭证代发 network（§4.7）](references/plugin-network.md)
 - [插件文件操作、持久作品库与对话文件交接 fs / library / cindy_handoff_files（§4.10）](references/plugin-files-and-library.md)
@@ -56,9 +57,9 @@ Use when implementing plugin code, calling host APIs or declaring access to reso
 
 Use for the UI surfaces and interactions the plugin actually exposes; mobile pages are optional.
 
-- [插件界面扩展：具名 MCP Apps 页面、原生入口、上下文与宿主操作](references/plugin-host-ui.md)
+- [插件界面扩展：具名插件交互视图、原生入口、上下文与宿主操作](references/plugin-host-ui.md)
 
-- [插件交互页面：生成首屏、SDK 交互与完整示例（§4.23）](references/plugin-interactive-pages.md)
+- [插件交互视图：生成首屏、SDK 交互与完整示例（§4.23）](references/plugin-interactive-pages.md)
 - [插件面板与主题适配（§5）](references/plugin-panels.md)
 - [插件一级主视图 mainView（§4.20）](references/plugin-main-view.md)
 - [插件跟对话的任务页 taskView（§4.22）](references/plugin-task-view.md)

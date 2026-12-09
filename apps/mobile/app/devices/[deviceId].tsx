@@ -658,6 +658,7 @@ function DeviceDetailScreenContent() {
               params: {
                 deviceId,
                 deviceName,
+                deviceExplicit: '1',
                 workingDir: projectWorkingDir,
                 deviceOptions: serializeNewSessionDeviceOptions([{ deviceId, name: deviceName }]),
               },

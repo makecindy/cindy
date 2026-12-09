@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useSyncExternalStore } from 're
 
 export interface RightSidebarHostBridge {
   isCollapsed: () => boolean;
+  isDetached?: () => boolean;
   subscribeCollapsed?: (listener: () => void) => () => void;
   getVisibleTabId?: (sessionId: string) => string | null;
   subscribeVisibleTab?: (listener: () => void) => () => void;
@@ -38,6 +39,15 @@ export function useRightSidebarCollapsed(host: RightSidebarHostBridge | null): b
   );
   const getSnapshot = useCallback(() => host?.isCollapsed() ?? true, [host]);
   return useSyncExternalStore(subscribe, getSnapshot, () => true);
+}
+
+export function useRightSidebarDetached(host: RightSidebarHostBridge | null): boolean {
+  const subscribe = useCallback(
+    (listener: () => void) => host?.subscribeCollapsed?.(listener) ?? NOOP_SUBSCRIBE(),
+    [host],
+  );
+  const getSnapshot = useCallback(() => host?.isDetached?.() ?? false, [host]);
+  return useSyncExternalStore(subscribe, getSnapshot, () => false);
 }
 
 export function useRightSidebarVisibleTabId(host: RightSidebarHostBridge | null, sessionId: string | null) {

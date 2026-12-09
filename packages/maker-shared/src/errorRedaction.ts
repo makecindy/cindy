@@ -1,5 +1,6 @@
 export { parseGeminiInputRateLimit } from './geminiInputRateLimit.js';
 
+export const UPSTREAM_SERVER_ERROR_REASON = 'upstream-server-error';
 export const REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON = 'remote-compact-encrypted-content';
 export const PROVIDER_SAFETY_REFUSAL_REASON = 'provider-safety-refusal';
 
@@ -599,6 +600,7 @@ const AGENT_CHAT_ERROR_CODES: ReadonlySet<string> = new Set([
   'SUBSCRIPTION_ACCOUNT_UNAVAILABLE',
   'SSH_HARNESS_SWITCH_UNSUPPORTED',
   'MODEL_SELECTION_UNAVAILABLE',
+  'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN',
   'CONTEXT_COMPACTION_MODEL_UNAVAILABLE',
   'MODEL_CATALOG_UNCONFIRMED',
   'SNAPSHOT_DISPATCH_INTENT_TIMEOUT',
@@ -738,7 +740,19 @@ export function localizeSubscriptionAccountError(
       const resetAt = new Intl.DateTimeFormat(locale?.replace(/-x-lzh$/, ''), { timeStyle: 'medium' }).format(at);
       return translate('chat.subscriptionAccountError.rechecking', { resetAt });
     }
-    case 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE': return translate('chat.subscriptionAccountError.unavailable');
+    case 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE': {
+      const detail = parsed.fallback.trim();
+      if (/^the assigned provider group member is paused and no replacement is available$/i.test(detail)) {
+        return translate('chat.subscriptionAccountError.providerGroupMemberPaused');
+      }
+      if (/^the assigned provider group member was removed from the group and no replacement is available$/i.test(detail)) {
+        return translate('chat.subscriptionAccountError.providerGroupMemberRemoved');
+      }
+      if (/^the assigned provider group member is paused or no longer available$/i.test(detail)) {
+        return translate('chat.subscriptionAccountError.providerGroupMemberUnavailable');
+      }
+      return translate('chat.subscriptionAccountError.unavailable');
+    }
     case 'SUBSCRIPTION_ACCOUNT_LIMITED': {
       const resetAt = subscriptionRetryTime(parsed.fallback, locale);
       return resetAt ? translate('chat.subscriptionAccountError.limitedUntil', { resetAt })

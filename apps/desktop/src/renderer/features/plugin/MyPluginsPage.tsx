@@ -31,7 +31,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { useTeamPublishProgress } from '@/contexts/TeamPublishProgressContext';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
-import { contributionErrorKey, useContributionPreview } from './lib/useContributionPreview';
+import { contributionBlockerText, contributionErrorKey, useContributionPreview } from './lib/useContributionPreview';
 export { contributionErrorKey } from './lib/useContributionPreview';
 import type {
   PluginContributionsApi,
@@ -776,7 +776,9 @@ export function MyPluginsPage({
   if (updateContext.current.key !== updateKey) updateContext.current = { key: updateKey, token: {} };
   const currentUpdateDraft = useContributionPreview(updateKey,
     canPrepareUpdate ? updateInstanceId : undefined, updateVersion, preparePreview, reader.discard);
-  const updateBlocker = currentUpdateDraft?.prepared?.preflight?.blockers[0];
+  const updatePreflight = currentUpdateDraft?.prepared?.preflight;
+  const updateBlocker = updatePreflight?.blockers[0];
+  const updateBlocked = Boolean(updateBlocker) || updatePreflight?.actions.canSubmit === false;
   const published = publishedContent?.key === publishedKey ? publishedContent : null;
   const listedDetail = plugin?.market.state === 'available' ? published?.value : null;
   const listedVersion = plugin?.market.state === 'available' ? plugin.market.version : null;
@@ -850,8 +852,8 @@ export function MyPluginsPage({
         preparing: canPrepareUpdate && !currentUpdateDraft?.prepared && !currentUpdateDraft?.error,
         versionAlreadySubmitted: updateBlocker?.code === 'VERSION_ALREADY_SUBMITTED',
         error: currentUpdateDraft?.error ?? undefined,
-        blocker: updateBlocker
-          ? t(`${copy}.errors.${updateBlocker.code}`, { defaultValue: t(`${copy}.errors.PRECONDITION_FAILED`) })
+        blocker: updateBlocked
+          ? contributionBlockerText(t, updateBlocker?.code)
           : plugin.publisherKind === 'official' ? undefined : updateUnavailable,
       }}
       published={listedDetail ?? null}

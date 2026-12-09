@@ -31,9 +31,10 @@ import {
 } from '@/features/device-link/offlineInboxIntentsStore';
 
 import { TASK_INFO_KEY, type TaskInfoField } from '../../hooks/helpers/sidebarFilterCore';
+import { applyLocalProjectInfoSnapshot } from '../../hooks/useProjectInfo';
 import { SessionCard } from '../SessionCard';
 import type { Session } from '@/lib/ccAgent.types';
-import { SessionItem } from '../SessionItem';
+import { isNestedSessionRowAction, SessionItem } from '../SessionItem';
 import { useMarkActiveTaskUnpinned } from '../../lib/scrollIntoNearestView';
 import { sessionCardVisualCases } from '../__fixtures__/sessionCardVisualCases';
 import { SPLIT_GROUP_SESSION_MIME } from '../../splitGroupDnd';
@@ -301,6 +302,24 @@ describe('SessionCard visual cases', () => {
       Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView);
     } else {
       delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
+  });
+
+  it('distinguishes row content and buttons from elements outside the row', () => {
+    const { container } = render(createElement('div', { role: 'button' },
+      createElement('span', null, 'Task title'),
+      createElement('button', null, createElement('span', null, 'Task action')),
+    ));
+    const row = container.firstElementChild!;
+    const outside = document.createElement('div');
+    document.body.append(outside);
+    try {
+      expect(isNestedSessionRowAction(row, row)).toBe(false);
+      expect(isNestedSessionRowAction(screen.getByText('Task title'), row)).toBe(false);
+      expect(isNestedSessionRowAction(screen.getByText('Task action'), row)).toBe(true);
+      expect(isNestedSessionRowAction(outside, row)).toBe(true);
+    } finally {
+      outside.remove();
     }
   });
 
@@ -1687,14 +1706,44 @@ describe('SessionCard visual cases', () => {
       );
 
     it.each(['text', 'list', 'card'] as const)(
-      '%s: 沿用收件箱显示（默认无项目图标、无项目名与自动化标识）且不显示稍后处理／完成按钮',
+      '%s: hovering project settings opened from the task menu does not show the row tooltip',
+      async (variant) => {
+        const { container } = renderVariant(variant);
+        act(() => applyLocalProjectInfoSnapshot({
+          aliases: [],
+          icons: {},
+          platform: 'darwin',
+          settingsVersion: 6,
+          ownerStamp: { dataOwnerId: null, ownerGeneration: 0 },
+        }));
+        const row = container.querySelector<HTMLElement>('[data-sidebar-session-row="true"]')!;
+        fireEvent.pointerOver(row);
+        expect(screen.getByRole('tooltip').textContent).toContain('Cindy');
+
+        fireEvent.contextMenu(row);
+        await act(async () => {
+          fireEvent.click(screen.getByRole('menuitem', { name: 'projectSettings.title' }));
+        });
+        const dialog = screen.getByRole('dialog', { name: 'projectSettings.title' });
+        expect(row.contains(dialog)).toBe(false);
+
+        fireEvent.pointerOver(dialog);
+        expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
+        fireEvent.pointerOver(within(dialog).getByRole('textbox', { name: 'projectSettings.name' }));
+        fireEvent.pointerOver(dialog);
+        expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
+      },
+    );
+
+    it.each(['text', 'list', 'card'] as const)(
+      '%s: 收件箱置顶行默认显示项目图标、无项目名与自动化标识，且不显示稍后处理／完成按钮',
       (variant) => {
         mocks.boundSchedulesBySession.set(pinnedProjectTask.id, [
           scheduleForCase(pinnedProjectTask.id, 'active'),
         ]);
-        const { container } = renderVariant(variant, { inboxMode: true, hideInboxActions: true });
+        const { container } = renderVariant(variant, { inboxMode: true, hideInboxActions: true, pinnedRow: true });
 
-        expect(container.querySelector('[data-project-monogram]')).toBeNull();
+        expect(container.querySelector('[data-project-monogram]')).not.toBeNull();
         expect(container.querySelector('[data-project-source]')).toBeNull();
         expect(container.querySelector('.lucide-timer')).toBeNull();
         expect(screen.queryByRole('button', { name: '查看自动化任务' })).toBeNull();
@@ -1906,8 +1955,9 @@ describe('SessionCard visual cases', () => {
           sourceLabel: 'Cindy',
           inboxMode: false,
           isRunning: true,
+          pinnedRow: true,
         });
-        expect(defaultRunningView.container.querySelector('[data-project-icon-running="true"]')).toBeNull();
+        expect(defaultRunningView.container.querySelector('[data-project-icon-running="true"]')).not.toBeNull();
         expect(defaultRunningView.container.querySelectorAll('[data-sidebar-right-status="running"]')).toHaveLength(1);
         defaultRunningView.unmount();
 

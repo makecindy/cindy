@@ -20,6 +20,7 @@ import { fileRefusedHere } from './chatServerErrors.js';
 import { isNetworkOrDevicePath, missingReplyFile, ReplyFileUnavailable } from './chatServerReplyAttachments.js';
 import { BOT_GROUP_ATTACHMENTS_MAX } from '../../shared/botGroupChat.js';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
+import { hasLocalChatReplyImages } from './chatServerReplyImagesCore.js';
 
 const parser = unified().use(remarkParse).use(remarkGfm);
 const MAX_BYTES = 100 * 1024 * 1024;
@@ -204,8 +205,17 @@ export async function readReplyFile(source: string, root: string, assertCurrent:
   } finally { await handle.close(); }
 }
 
+interface PreparedChatReplyFiles {
+  text: string;
+  attachments: ChatUploadAttachment[];
+  relativeImageUrls?: string[];
+  allowLocalImageImport?: false;
+  omittedFiles?: number;
+  unavailableFiles?: number;
+}
+
 export async function prepareChatReplyFiles(text: string, sessionId: string, assertExecution: () => void,
-  fallbackMessageClientId?: string | null, allowUploads = true, originalWorkingDir?: string | null) {
+  fallbackMessageClientId?: string | null, allowUploads = true, originalWorkingDir?: string | null): Promise<PreparedChatReplyFiles> {
   const snapshot = getCurrentDbClientSnapshot();
   let markdown = text;
   if (fallbackMessageClientId && snapshot) {
@@ -241,7 +251,8 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
     assertExecution();
     return { text: parsed.links.length ? parsed.text : text, attachments: [] as ChatUploadAttachment[], ...handledImages };
   }
-  if (!attachmentLinks.length && !relativeImages.length) {
+  const localImages = hasLocalChatReplyImages(parsed.text);
+  if (!attachmentLinks.length && !relativeImages.length && !localImages) {
     return {
       text: parsed.links.length ? parsed.text : text,
       attachments: [] as ChatUploadAttachment[],
@@ -259,6 +270,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       text: parsed.text,
       attachments: [] as ChatUploadAttachment[],
       ...handledImages,
+      allowLocalImageImport: false,
       unavailableFiles: attachmentLinks.length + relativeImages.length + invalidRelativeImages,
     };
   }
@@ -278,6 +290,7 @@ export async function prepareChatReplyFiles(text: string, sessionId: string, ass
       text: parsed.text,
       attachments: [] as ChatUploadAttachment[],
       ...handledImages,
+      allowLocalImageImport: false,
       unavailableFiles: attachmentLinks.length + relativeImages.length + invalidRelativeImages,
     };
   }

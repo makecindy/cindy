@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { BrowserWindow } from 'electron';
 
+import { getEffectiveAppShortcuts, type AppShortcutCombo } from '../../../shared/appShortcuts';
 import type { VoiceInputShortcut } from '../../../shared/voiceInputData.js';
 import type { GlobalVoiceInputIpcDeps } from '../global.js';
 
@@ -144,6 +145,7 @@ const mocks = vi.hoisted(() => {
   const voiceInputReadyListeners: Array<() => void> = [];
 
   return {
+    shortcutOverrides: {} as Record<string, AppShortcutCombo | null>,
     handlers,
     onHandlers,
     registeredShortcuts,
@@ -310,10 +312,21 @@ vi.mock('../WindowsFunctionKeyShortcutListener.js', () => ({
     }),
 }));
 
+vi.mock('../../app-shortcuts', () => ({
+  getAppShortcutStore: () => ({
+    getOverrides: () => mocks.shortcutOverrides,
+    getEffectiveMap: (yieldTo: readonly AppShortcutCombo[] = []) => getEffectiveAppShortcuts({}, 'darwin', yieldTo),
+    subscribe: () => () => {},
+  }),
+  isAppShortcutRecordingActive: () => false,
+  subscribeAppShortcutRecording: () => () => {},
+  setGlobalShortcutRegistrationFailures: vi.fn(),
+}));
 vi.mock('../VoiceInputDataStore.js', () => ({
   voiceInputDataStore: {
     updateSettings: mocks.updateSettings,
     getSettings: mocks.getSettings,
+    subscribeShortcut: () => () => {},
   },
 }));
 
@@ -336,6 +349,7 @@ function setPlatform(value: NodeJS.Platform): void {
 describe('voice input global shortcut registration', () => {
   beforeEach(() => {
     vi.resetModules();
+    mocks.shortcutOverrides = {};
     setTimeoutSpy = vi
       .spyOn(globalThis, 'setTimeout')
       .mockImplementation(() => 0 as unknown as ReturnType<typeof setTimeout>);
@@ -404,6 +418,127 @@ describe('voice input global shortcut registration', () => {
     setPlatform(originalPlatform);
     setTimeoutSpy?.mockRestore();
     setTimeoutSpy = null;
+  });
+
+  it('rejects a retained away key before changing the saved voice key or its registration', async () => {
+    setPlatform('darwin');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    const { onVoiceShortcutRegistrationChanged } = await import('../shortcutRegistrationEvents');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    const previous: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: false, ctrl: true, alt: false, shift: true, fn: false } };
+    const candidate: VoiceInputShortcut = { ...previous, code: 'KeyK', key: 'k' };
+    mocks.setStoredShortcut(previous);
+    await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, previous);
+    const callback = mocks.registeredShortcuts.get('Ctrl+Shift+L');
+    expect(callback).toBeTypeOf('function');
+    mocks.shortcutOverrides = { 'away-guard': { code: 'KeyK', meta: false, ctrl: true, alt: false, shift: true } };
+    mocks.registerShortcut.mockClear();
+    const changed = vi.fn();
+    const unsubscribe = onVoiceShortcutRegistrationChanged(changed);
+    try {
+      expect(await mocks.handlers.get('voice-input:settings:update-shortcut')?.({}, candidate)).toMatchObject({ ok: false });
+      expect(mocks.getSettings().shortcut).toEqual(previous);
+      expect(mocks.updateSettings).not.toHaveBeenCalled();
+      expect(mocks.registerShortcut).not.toHaveBeenCalled();
+      expect(mocks.registeredShortcuts.size).toBe(1);
+      expect(mocks.registeredShortcuts.get('Ctrl+Shift+L')).toBe(callback);
+      expect(changed).not.toHaveBeenCalled();
+    } finally { unsubscribe(); }
+  });
+
+  it('hands the away default to a newly selected voice key before persisting it', async () => {
+    setPlatform('darwin');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    const { installAwayGuardShortcut } = await import('../../remote-desktop/awayGuardShortcut');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    mocks.registerShortcut.mockImplementation((key: string) => !mocks.registeredShortcuts.has(key));
+    const activate = vi.fn(async () => {});
+    const { stop: dispose } = installAwayGuardShortcut(() => true, activate);
+    try {
+      const originalCallback = mocks.registeredShortcuts.get('Ctrl+Command+L');
+      expect(originalCallback).toBeTypeOf('function');
+      const shortcut: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, alt: false, shift: false, fn: false } };
+      mocks.updateSettings.mockImplementation((patch: { shortcut: VoiceInputShortcut | null }) => {
+        mocks.setStoredShortcut(patch.shortcut);
+        return patch;
+      });
+      const update = mocks.handlers.get('voice-input:settings:update-shortcut');
+      const result = await update?.({}, shortcut);
+      expect(result).toEqual({ ok: true, settings: { shortcut } });
+      expect(mocks.getSettings().shortcut).toEqual(shortcut);
+      expect(mocks.registeredShortcuts.get('Ctrl+Command+L')).not.toBe(originalCallback);
+      expect(activate).not.toHaveBeenCalled();
+    } finally { dispose(); }
+  });
+
+  it.each(['registration', 'persistence'] as const)('restores the away binding after a failed voice %s', async (failure) => {
+    setPlatform('darwin');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    const { installAwayGuardShortcut } = await import('../../remote-desktop/awayGuardShortcut');
+    const { getPendingVoiceShortcutCandidate } = await import('../shortcutRegistrationEvents');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    mocks.registerShortcut.mockImplementation((key: string) => !mocks.registeredShortcuts.has(key));
+    const activate = vi.fn(async () => {});
+    const { stop: dispose } = installAwayGuardShortcut(() => true, activate);
+    try {
+      const shortcut: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, alt: false, shift: false, fn: false } };
+      const update = mocks.handlers.get('voice-input:settings:update-shortcut');
+      if (failure === 'registration') {
+        mocks.registerShortcut.mockReturnValueOnce(false);
+        expect(await update?.({}, shortcut)).toMatchObject({ ok: false });
+        expect(mocks.updateSettings).not.toHaveBeenCalled();
+      } else {
+        mocks.updateSettings.mockImplementationOnce(() => { throw new Error('disk full'); });
+        await expect(update?.({}, shortcut)).rejects.toThrow('disk full');
+      }
+      await Promise.resolve();
+      expect(getPendingVoiceShortcutCandidate()).toBeUndefined();
+      expect(mocks.getSettings().shortcut).toBeNull();
+      expect(mocks.registeredShortcuts.has('Ctrl+Command+L')).toBe(true);
+      mocks.registeredShortcuts.get('Ctrl+Command+L')?.();
+      expect(activate).toHaveBeenCalledOnce();
+    } finally { dispose(); }
+  });
+
+  it('restores the original voice key when clearing it cannot be persisted', async () => {
+    setPlatform('darwin');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    const { installAwayGuardShortcut } = await import('../../remote-desktop/awayGuardShortcut');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    mocks.registerShortcut.mockImplementation((key: string) => !mocks.registeredShortcuts.has(key));
+    const shortcut: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, alt: false, shift: false, fn: false } };
+    mocks.setStoredShortcut(shortcut);
+    await mocks.handlers.get('voice-input:global-shortcut:set')?.({}, shortcut);
+    const originalCallback = mocks.registeredShortcuts.get('Ctrl+Command+L');
+    const activate = vi.fn(async () => {});
+    const { stop: dispose } = installAwayGuardShortcut(() => true, activate);
+    try {
+      mocks.updateSettings.mockImplementationOnce(() => { throw new Error('disk full'); });
+      await expect(mocks.handlers.get('voice-input:settings:update-shortcut')?.({}, null)).rejects.toThrow('disk full');
+      await Promise.resolve();
+      expect(mocks.getSettings().shortcut).toEqual(shortcut);
+      expect(mocks.registeredShortcuts.get('Ctrl+Command+L')).toBe(originalCallback);
+      expect(activate).not.toHaveBeenCalled();
+    } finally { dispose(); }
+  });
+
+  it('notifies other shortcuts only after a successful voice registration has released its old key', async () => {
+    setPlatform('darwin');
+    const { registerGlobalVoiceInputIpc } = await import('../global.js');
+    const { onVoiceShortcutRegistrationChanged } = await import('../shortcutRegistrationEvents');
+    registerGlobalVoiceInputIpc(mocks.ipcDeps);
+    const setShortcut = mocks.handlers.get('voice-input:global-shortcut:set');
+    const shortcut: VoiceInputShortcut = { code: 'KeyL', key: 'l', modifiers: { meta: true, ctrl: true, shift: false, alt: false, fn: false } };
+    mocks.setStoredShortcut(shortcut);
+    await setShortcut?.({}, shortcut);
+    expect(mocks.registeredShortcuts.size).toBe(1);
+    const released = vi.fn(() => expect(mocks.registeredShortcuts.size).toBe(0));
+    const unsubscribe = onVoiceShortcutRegistrationChanged(released);
+    try {
+      mocks.setStoredShortcut(null);
+      await setShortcut?.({}, null);
+      expect(released).toHaveBeenCalledTimes(1);
+    } finally { unsubscribe(); }
   });
 
   it('uses the macOS native listener for F16 phases and Electron only to reserve the key', async () => {

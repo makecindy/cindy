@@ -9,9 +9,12 @@ import {
 } from '../../../desktop/src/main/maker-ipc/dialogueRecoveryWorkspace.ts';
 import { dialogueWorkspaceRoots } from '../../../desktop/src/main/dialogue-workspace-settings.ts';
 import {
-  findSimilarWorkingDirectory, mkdirWorkingDirectory, realpathWorkingDirectory, statWorkingDirectory,
+  findSimilarWorkingDirectory, mkdirWorkingDirectory, realpathWorkingDirectory, runBoundedWorkdirOperation, statWorkingDirectory,
 } from '../../../desktop/src/main/workdir-probe-host/index.ts';
 import { getManagedWorktreeBasePath } from '../../../desktop/src/shared/managedWorktreePaths.ts';
+import { hasRecordedRecovery } from '../../../desktop/src/main/worktree/recycleRecordCore.js';
+import { physicalWorktreeKey } from '../../../desktop/src/main/worktree/resourceLock.js';
+import { readHostWorktreeRecycleRecords } from './worktree-restore-status.js';
 import { isCindyMakeWorktreePath } from '../../../desktop/src/main/cindy-make/sourcePaths.ts';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
@@ -24,6 +27,7 @@ export function createHostWorkingDirectory(deps: {
   stat?: Stat;
   readBoundWorkingDir(sessionId: string): Promise<readonly (string | null)[]>;
   listActiveSessions(): { id: string; workDir: string; remoteHostId?: string | null }[];
+  restoreManagedWorktree(sessionId: string, workingDir: string): Promise<'ready' | 'gone' | 'retry'>;
   log: Pick<Logger, 'debug' | 'info' | 'warn'>;
 }) {
   const stat = deps.stat ?? statWorkingDirectory;
@@ -44,9 +48,29 @@ export function createHostWorkingDirectory(deps: {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support managed product tasks');
     },
     getManagedWorktreeBasePath,
-    getManagedWorktreeReadinessForSession: async (_sessionId, workingDir) => {
-      try { return (await fs.stat(workingDir)).isDirectory() ? 'ready' : 'retry'; }
-      catch { return 'retry'; }
+    getManagedWorktreeReadinessForSession: async (sessionId, workingDir) => {
+      const normalized = path.resolve(workingDir);
+      const baseRepo = getManagedWorktreeBasePath(normalized.replace(/\\/g, '/'));
+      if (!baseRepo) return 'retry';
+      const [container, name] = path.relative(baseRepo, normalized).split(path.sep);
+      try {
+        const dirExists = await fs.stat(workingDir).then((entry) => entry.isDirectory(), () => false);
+        const { current, record } = await runBoundedWorkdirOperation(workingDir, Symbol('worktree-send-journal'), 5000, async () => {
+          const profile = await fs.realpath(getUserDataDir());
+          const key = await physicalWorktreeKey(path.join(baseRepo, container, name));
+          return readHostWorktreeRecycleRecords(profile, key, sessionId);
+        });
+        const currentTransitioning = current?.phase === 'removing' || current?.phase === 'restoring';
+        if (currentTransitioning) {
+          const isOwnRecoverable = Boolean(record && current && record.id === current.id
+            && record.meta.sessionId === sessionId && hasRecordedRecovery(record));
+          return isOwnRecoverable ? await deps.restoreManagedWorktree(sessionId, workingDir) : 'retry';
+        }
+        if (dirExists && !(record?.phase === 'removed' && hasRecordedRecovery(record))) return 'ready';
+        return await deps.restoreManagedWorktree(sessionId, workingDir);
+      } catch {
+        return 'retry';
+      }
     },
     findSimilarDirOnDisk: dir => findSimilarWorkingDirectory(dir).catch((error) => {
       if (isUnavailableFilesystemError(error)) throw error;

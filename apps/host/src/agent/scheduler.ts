@@ -1,4 +1,5 @@
-import { scheduledFeishuTarget } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
+import { requireString } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { localFeishuDeliveryStatus, scheduledFeishuTarget } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
   authorizeSavedCindyGroupSchedule,
   beginScheduledCindyGroupDelivery,
@@ -7,10 +8,9 @@ import {
 import type { GroupChatAgentService } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import fs from 'node:fs/promises';
 import { formatScheduleUnsupportedMessage } from '@cindy/maker-shared/schedule-errors';
 import type { SchedulerMcpDeps } from '@cindy/mcps';
-import type { CreateScheduleInput, Schedule, ScheduleRunner, SchedulerEvent } from '@cindy/maker-scheduler';
+import { BUILTIN_TEMPLATES, type CreateScheduleInput, type Schedule, type ScheduleRunner, type SchedulerEvent } from '@cindy/maker-scheduler';
 import { createSchedulerHost, type SchedulerHostStartDeps } from '../../../desktop/src/main/scheduler-host/index.js';
 import { MakerScheduleRunner, ScheduledFireDeferredError, type SchedulerRunnerRuntime } from '../../../desktop/src/main/scheduler-host/runner.js';
 import { ScriptScheduleRunner, type ScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-runner.js';
@@ -96,6 +96,7 @@ export interface HostSchedulerPorts extends TaskPorts {
   }): Promise<boolean>;
   scriptBroker: ScriptCapabilityBroker;
   restoreArchivedSessionForSend: Parameters<typeof createScheduledTargetRestorer>[0]['restoreArchivedSessionForSend'];
+  getManagedWorktreeReadinessForSession: Parameters<typeof createScheduledTargetRestorer>[0]['getManagedWorktreeReadinessForSession'];
   teammateProjects?: {
     readModelChain: Parameters<typeof ownTeammateProjectPrimaryModel>[1];
     captureHome(botId: string): Promise<{ assertCurrent(): void } | 'elsewhere' | null>;
@@ -159,10 +160,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
   const restoreScheduledTarget = createScheduledTargetRestorer({
     getSessionRowSnapshotStrict,
     restoreArchivedSessionForSend: ports.restoreArchivedSessionForSend,
-    async getManagedWorktreeReadinessForSession(_id, workingDir) {
-      try { return (await fs.stat(workingDir)).isDirectory() ? 'ready' : 'retry'; }
-      catch { return 'retry'; }
-    },
+    getManagedWorktreeReadinessForSession: ports.getManagedWorktreeReadinessForSession,
   });
   const assertActive = () => {
     if (stopping) throwIpcError('PRECONDITION_FAILED', 'Host scheduler is not ready');
@@ -654,6 +652,13 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
     return {
       ...local,
       ...groupDeliveryUi,
+      'maker:schedule:feishu-delivery': (id: unknown, registerReplyCheck: unknown) => withScheduler(async ({ scheduler }) => {
+        const schedule = await scheduler.get(requireString(id, 'id'));
+        return schedule ? localFeishuDeliveryStatus(schedule, check => {
+          if (typeof registerReplyCheck === 'function') registerReplyCheck(check);
+        }) : null;
+      }),
+      'maker:schedule:list-templates': () => withScheduler(async () => [...BUILTIN_TEMPLATES]),
       'maker:schedule:create': async (input: unknown) => {
         const schedule = input as Partial<CreateScheduleInput> & Pick<Schedule, 'source'> | null;
         if (!schedule || typeof schedule !== 'object' || schedule.source === 'project' || !schedule.notify?.desktop)
@@ -706,6 +711,10 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         pause: (id: string) => importingCompanionAutomation.run(true, () => scheduler.pause(id)),
         resume: (id: string) => importingCompanionAutomation.run(true, () => scheduler.resume(id)),
       };
+    },
+    getSchedulerIfInitialized() {
+      if (stopping || ports.profileHold()) return null;
+      return host.getSchedulerIfInitialized();
     },
     mcp: {
       getScheduler, listModels, supportsScheduleDesktopNotification, hookScript,

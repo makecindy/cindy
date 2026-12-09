@@ -1,5 +1,8 @@
 {
   "picker": {
+    "windowUnverified": "Context window unverified",
+    "nativePermissions": "Local app · Full Access",
+    "clientPermissions": "Local app · App tools only",
     "adjust": "Adjust",
     "chooseToAdjust": "Choose a model to adjust",
     "useModel": "Use model",

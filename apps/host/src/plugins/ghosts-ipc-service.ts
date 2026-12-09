@@ -1,5 +1,9 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
+import { verifiedHandoffDirectory } from '../../../desktop/src/main/cindy-brain/handoffFolder.js';
+import { listReusableAccounts } from '../../../desktop/src/main/cindy-brain/listReusableAccounts.js';
 
 import type { GhostReadmeContent } from '@cindy/plugin-protocol';
 import type { HostIpcFocusRequest, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -12,7 +16,7 @@ import type {
   GhostSetupStatus,
   InstalledGhost,
 } from '../../../desktop/src/shared/ghost.js';
-import { isGhostControlPointId } from '../../../desktop/src/shared/ghost.js';
+import { ghostInstallApprovalToken, ghostRequiresCindyAccount, isGhostControlPointId } from '../../../desktop/src/shared/ghost.js';
 import { modernLocaleOf, type SupportedLocale } from '../../../desktop/src/shared/locale.js';
 import {
   projectGhostComposerEntries,
@@ -614,6 +618,22 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       );
     },
 
+    handoffFolder(id: string, key: string, identity: string, owner: HostIpcOwnerStamp,
+      checkBeforeReply?: (check: () => boolean) => void) {
+      if (!isGhostInstanceId(id)) throwIpcError('INVALID_PARAMS', '非法插件 id');
+      const runtime = deps.getPlugins();
+      if (!runtime) return null;
+      const read = () => {
+        if (deps.getPlugins() !== runtime || !runtime.current() || deps.isOwnerBoundaryPending() || !deps.isOwnerCurrent(owner)) return null;
+        if (runtime.manager.readHandoffStorageKey(id, manifest =>
+          getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(manifest)) !== key) return null;
+        return verifiedHandoffDirectory(runtime.handoff.currentRoot(), key, identity);
+      };
+      const folder = read();
+      if (folder) checkBeforeReply?.(() => read() === folder);
+      return folder;
+    },
+
     async readReadme(
       id: string,
       locale: string | null | undefined,
@@ -685,6 +705,33 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
         state.prepared = { ticket, sessionId: normalized, commit };
       }));
       return ticket;
+    },
+
+    reusableAccounts(id: string, locale: SupportedLocale | undefined, registerReplyCheck: (check: () => boolean) => void) {
+      if (!isGhostInstanceId(id)) throwIpcError('INVALID_PARAMS', 'Invalid plugin instance');
+      const runtime = requireRuntime();
+      const read = () => {
+        runtime.assertCurrent();
+        const roster = runtime.readOnlyRoster(locale);
+        const available = (key: string) => runtime.isAvailableForSessionReadOnly(key, roster.ghosts);
+        if (!available(id)) throwIpcError('PERMISSION_DENIED', 'This Plugin requires a Cindy account.');
+        const ghost = roster.lookup(id);
+        if (!ghost) throwIpcError('NOT_FOUND', 'Plugin not found');
+        const visible = runtime.availableGhostsReadOnly({ roster: roster.ghosts });
+        const views = runtime.authorization.reuseViews({
+          lookup: key => available(key) ? roster.lookup(key) : null, readFacts: roster.readFacts,
+        }, visible.map(installedGhostStoragePart));
+        const groups = listReusableAccounts(id, ghost, () => views.saved, () => views.oauth);
+        const ids = new Set([id, ...groups.flatMap(group => group.options.map(option => option.instanceKey))]);
+        const revisions = Array.from(ids, key => {
+          const item = roster.lookup(key)!;
+          return [installedGhostStoragePart(item), item.dir, item.enabled, ghostInstallApprovalToken(item.approval)];
+        });
+        return { groups, revisions };
+      };
+      const captured = read();
+      registerReplyCheck(() => isDeepStrictEqual(captured, read()));
+      return captured.groups;
     },
 
     getSetupStatus(id: string, locale?: SupportedLocale): GhostSetupStatus {

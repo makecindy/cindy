@@ -1,4 +1,11 @@
 {
+  "hiddenGroups": {
+    "title": "已隐群聊",
+    "empty": "并无已隐群聊",
+    "restore": "复显",
+    "loading": "载入中…",
+    "conflict": "群聊显隐有变，请重试。"
+  },
   "assistant": {
     "actingFor": "{{name}} · 代 {{person}}"
   },
@@ -86,7 +93,14 @@
     "placeholderPlanProposed": "欲易人或改步骤，直言之…",
     "placeholderPlanWaiting": "欲令{{name}}改之，直言之…",
     "placeholderPlanRunning": "所言将转告方行事之{{name}}…",
-    "send": "遣"
+    "send": "遣",
+    "topicPlaceholder": "开新题…",
+    "titlePlaceholder": "拟题名（可省）",
+    "addTitle": "加题名",
+    "removeTitle": "去题名",
+    "managersOnlyTopicNotice": "今唯群主与管事可开新题，君可入旧题共议。",
+    "newTopic": "新启一题",
+    "closeNewTopic": "敛此撰框"
   },
   "timeline": {
     "newMessages_one": "新讯 {{count}} 则",
@@ -135,6 +149,16 @@
         "summary": "{{name}}逾候未始处理，此请已终。",
         "advice": "请带入该同伴之成员察其机上 Cindy 是否运行、网络是否连接。",
         "details": "待 Cindy 与网络复常，请重遣讯。"
+      }
+    },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "请发此讯者于群设中察己所择之机。",
+        "details": "请发此讯者于群设中察己所择之机，于其「新建任务」择可用模型或智能路由，另启话题再试。"
+      },
+      "unknown": {
+        "advice": "请察应答者为何人。",
+        "details": "请察应答者为何人，俟其模型可用，再遣此讯。"
       }
     },
     "runtimeFailure": {
@@ -196,15 +220,16 @@
     },
     "runtimeFailureSetupHint": "如须调模型或设置，请于同伴所属之机上为之。",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具调用未执行：群内授权已失效或不允许此操作。请由该伙伴的所属成员在当前群重新发起。",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "暂时无法核验 {{name}} 的群聊授权，这次工具调用未执行。请在连接恢复后重试。",
-      "ATTACHMENTS_UNAVAILABLE": "部分附件未交给 {{name}}（下载失败或数量限制）。请重新发送本次需要的附件。",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下载失败，未能交给 {{name}}。请重新发送需要的附件。",
-      "ATTACHMENTS_LIMIT_REACHED": "本轮附件数量超过上限，部分附件未能交给 {{name}}。请分批发送需要的附件。",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下载失败，另一些超出本轮数量上限，未能交给 {{name}}。请分批重新发送需要的附件。",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，连君之 Cindy，而后 Cindy 可代君行事（君之电脑今无在线之 Cindy）。",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，请择本群执行之机，既择即续此事。",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 于本群所择之机已离线。"
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 未能行此举，群中授权已逾或未许。\n请由携该同伴之成员于群中重发。",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "暂未能核验 {{name}} 之群议授权，此举未行。\n俟连线复常后再试。",
+      "ATTACHMENTS_UNAVAILABLE": "部分附件未能递予 {{name}}，或因取之未成，或因逾额。\n请重发此番所需之附件。",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件取之未成，未能递予 {{name}}。\n请重发所需之附件。",
+      "ATTACHMENTS_LIMIT_REACHED": "本轮附件逾限，部分未能递予 {{name}}。\n请分批遣之。",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件取之未成，余者逾限，未能递予 {{name}}。\n请分批重发所需之附件。",
+      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 之机今无在线之 Cindy，暂未能代君行事。\n请启机上 Cindy 并连之，而后重试。",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 尚未择定本群执行之机。\n先择一机，既择即自续此事。",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 为本群所择之机已离线。\n请先确其机上 Cindy 已在线，或改择他机。",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以只读观项目，此番无以回应。请其所属之人于本群改用其机上之 Codex、Claude Code 或 Pi 模型。"
     }
   },
   "plan": {
@@ -352,7 +377,17 @@
       "noneHint": "止本群一切系统告知，未读之讯仍存。",
       "saving": "方存…",
       "saveFailed": "告知之设未能存，请再试。"
-    }
+    },
+    "topicModeSection": "话题之制",
+    "topicMode": "话题之制",
+    "topicModeHint": "既启，群首以新题陈列，诸议各归其题，不复同步至群首。",
+    "topicModeSwitchTitle": "欲启话题之制乎？",
+    "topicModeSwitchMessage": "今同伴自答设于「诸同伴皆答」。为免喧扰，启话题之制时将并改作「唯被 @ 者答」。",
+    "topicModeSwitchConfirm": "启话题之制",
+    "topicPostPermission": "孰可开新题",
+    "topicPostPermissionAll": "诸成员皆可",
+    "topicPostPermissionManagers": "唯群主与管事",
+    "replyModeTopicAllNote": "话题之制下，自答唯行于群首新题；题内对答须 @ 或引述该同伴。"
   },
   "errors": {
     "memberLimit": "一群议须同伴 2–6 位",
@@ -382,7 +417,11 @@
     "allHumansMentionForbidden": "惟群主与管事可 @所有人。",
     "turnAlreadyStarted": "此同伴已启，不可略过",
     "stopOwnershipUnknown": "部分工作未能停止：无从确认由谁发起",
-    "nothingToStop": "目前无可停止之工作"
+    "nothingToStop": "目前无可停止之工作",
+    "topicPostForbidden": "今唯群主与管事可开新题。",
+    "threadShareForbidden": "话题之制下不可同步回复至群首。",
+    "topicRootDeleted": "原题已删，不可续议。",
+    "messageDeleteForbidden": "君无权删此言。"
   },
   "followUp": {
     "next": "分职 · 次步",
@@ -504,7 +543,14 @@
       "card": "笺卡"
     },
     "selectText": "择文",
-    "repliedToTopic": "复话题"
+    "repliedToTopic": "复话题",
+    "rootDeletedReadOnly": "原题已删，今唯可阅旧议。",
+    "deleteMessage": "删此言",
+    "deleteMessageTitle": "欲删此言乎？",
+    "deleteMessageBody": "既删不可复，群中诸人皆不复见。",
+    "deleteTopicTitle": "欲删此题乎？",
+    "deleteTopicMessage": "原题既删不可复，旧议唯留只读。",
+    "deleteMessageConfirm": "删除"
   },
   "mask": {
     "toolAccess": "工具之权柄",
@@ -649,6 +695,8 @@
     "nickname": "吾于此群之昵称",
     "nicknameHint": "仅示于此群；留空则用个人昵称。",
     "groupAvatarHint": "仅示于此群，不涉名籍与他群。复预设后用名籍之头像。",
+    "changeGroupPicture": "更群头像",
+    "resetGroupPicture": "显成员头像",
     "companionTitle": "{{name}} 于此群",
     "accessQuestion": "群中他人可如何使用 {{name}}？",
     "accessNoneTitle": "唯君可用",
@@ -678,6 +726,7 @@
     "changeAvatar": "易此群之头像",
     "resetAvatar": "复预设头像",
     "avatarFailed": "此群头像未能更换，请再试。",
+    "groupPictureFailed": "群头像未改，请复试。",
     "inviteLinkNote": "将链接传予友人，彼确认后即加入。",
     "publicAddressHint": "此乃本群公开之址，众人所分享者皆同一链。",
     "copy": "录之",
@@ -749,5 +798,19 @@
     "unknownMember": "群中人",
     "you": "君",
     "formerMember": "已去"
+  },
+  "failureHint": {
+    "title": "复语未遂",
+    "one": "{{name}} 未克作复",
+    "oneAnonymous": "一语未复",
+    "many_one": "{{count}} 语未复",
+    "many_other": "{{count}} 语未复",
+    "inlineMany": "{{names}} 等 {{count}} 伴未克作复",
+    "dismissAll": "尽释"
+  },
+  "topicCard": {
+    "replyTopic": "续议此题",
+    "expand": "展阅",
+    "collapse": "收卷"
   }
 }

@@ -288,6 +288,7 @@ describe('companion invitation with SQLite and real skill files', () => {
         role: 'assistant',
         agentKind: null,
         content: '嗨，Chris，我是 Cindy。有事直接跟我说。',
+        agentMeta: { botOpening: { botId: 'bot-3', invitationId: 'invitation-1', text: '嗨，Chris，我是 Cindy。有事直接跟我说。' } },
       }, expect.objectContaining({ requireNoUserMessage: true }));
       sqlite.prepare("UPDATE bot_profiles SET status='archived' WHERE id != 'bot-3'").run();
       await vi.advanceTimersByTimeAsync(5000);
@@ -316,6 +317,7 @@ describe('companion invitation with SQLite and real skill files', () => {
       role: 'assistant',
       agentKind: null,
       content: expected,
+      agentMeta: { botOpening: { botId: 'bot-1', invitationId: 'invitation-1', text: expected } },
     }, expect.objectContaining({ requireNoUserMessage: true }));
     expect(state().welcomeContext).toBeUndefined();
     expect(state().welcomeClientId).toBeUndefined();
@@ -339,6 +341,7 @@ describe('companion invitation with SQLite and real skill files', () => {
       role: 'assistant',
       agentKind: null,
       content: '嗨，Chris，我是阿橙。有事直接跟我说。',
+      agentMeta: { botOpening: { botId: 'bot-1', invitationId: 'invitation-1', text: '嗨，Chris，我是阿橙。有事直接跟我说。' } },
     }]);
     expect(written()[0]!.content).not.toContain(draft.greeting);
     expect(state().draft).toBeUndefined();
@@ -589,7 +592,7 @@ describe('Bot Market package opening', () => {
     expect(h.createMessage).toHaveBeenCalledWith('chat-1', {
       clientId: 'bot-opening:import-welcome:req-1', role: 'assistant', agentKind: null,
       content: scripted,
-      agentMeta: { botStarterOptions: opening.starterOptions } }, expect.objectContaining({ requireNoUserMessage: true }));
+      agentMeta: { botOpening: { botId: 'bot-1', invitationId: 'import-welcome:req-1', text: scripted }, botStarterOptions: opening.starterOptions } }, expect.objectContaining({ requireNoUserMessage: true }));
     expect(state()).toMatchObject({ stage: 'ready' });
   });
 
@@ -602,7 +605,7 @@ describe('Bot Market package opening', () => {
     expect(h.auxiliary).not.toHaveBeenCalled();
     expect(written()).toEqual([{ clientId: 'bot-opening:import-welcome:req-1', role: 'assistant', agentKind: null,
       content: 'Hello! I can follow your code changes.\n\n- Follow an open PR/MR\n- Split a requirement\n- Check the branch',
-      agentMeta: { botStarterOptions: localized.starterOptions } }]);
+      agentMeta: { botOpening: { botId: 'bot-1', invitationId: 'import-welcome:req-1', text: written()[0]!.content }, botStarterOptions: localized.starterOptions } }]);
     expect(written()[0]!.content).not.toMatch(/[\u3400-\u9fff]/);
   });
 

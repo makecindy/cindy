@@ -44,6 +44,7 @@ function bridge({ cloud = false }: { cloud?: boolean } = {}) {
     getProviderSecretStore: vi.fn(() => ({ get: readXdKey })),
     noteCindyGatewayKeyReplaced: vi.fn(),
     noteManualXdKeySaved: vi.fn(), noteManualXdKeyRemoved: vi.fn(),
+    notifyLocalProvidersChanged: vi.fn(),
     getGhostSetupChangeBus: () => ({ emitAll: vi.fn() }),
     BrowserWindow: { getAllWindows: () => [] },
     safeStorageReadLog: log, console: log,
@@ -149,6 +150,7 @@ describe('generic safeStorage companion boundary', () => {
       expect(await api.invoke('remove', key)).toEqual(allowed ? { success: true } : { success: false, error: 'invalid key' });
       expect(fs.existsSync(file)).toBe(!allowed);
       expect(api.noteManualXdKeyRemoved).toHaveBeenCalledTimes(allowed && key === 'api_key' ? 1 : 0);
+      expect(api.notifyLocalProvidersChanged).toHaveBeenCalledTimes(allowed && key === 'api_key' ? 1 : 0);
     }
     if (!allowed) {
       expect(api.resolveOwnerScopedSecretStorageKey).not.toHaveBeenCalled();
@@ -223,5 +225,6 @@ describe('cloud providers page removal', () => {
     expect(api.resolveOwnerScopedSecretStorageKey).not.toHaveBeenCalled();
     expect(await api.invoke('remove', 'api_key')).toEqual({ success: true });
     expect(api.noteManualXdKeyRemoved).toHaveBeenCalledOnce();
+    expect(api.notifyLocalProvidersChanged).toHaveBeenCalledOnce();
   });
 });

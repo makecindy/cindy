@@ -1,3 +1,5 @@
+import { useEffect } from 'react';
+import { registerEmbeddedSidebarHost } from '../../lib/embeddedSidebarHost';
 import { pluginSourceTooltip } from '@cindy/maker-shared/mcp-apps';
 
 import { Puzzle } from 'lucide-react';
@@ -19,6 +21,8 @@ export interface PluginTaskTabState {
   resourceViewId?: string;
   resourceWorkingDir?: string;
   resourceInput?: Record<string, unknown>;
+  targetSessionId?: string;
+  targetDeviceId?: string | null;
 }
 
 function useInstalledGhostByInstance(instanceId: string): InstalledGhost | undefined {
@@ -69,14 +73,20 @@ function RemotePluginTaskWebview({
   );
 }
 
-function PluginTaskBody({ state, ctx }: TabKindBodyProps<PluginTaskTabState>) {
+function PluginTaskBody({ state, ctx, active = true, shellVisible = true }: TabKindBodyProps<PluginTaskTabState>) {
   const ghost = useInstalledGhostByInstance(state.instanceId);
   const runtimeState = useGhostRuntimeState(state.instanceId);
-  if (ctx.remoteHostId || ctx.deviceLinkDeviceId === undefined) return null;
+  const remoteDevice = state.targetSessionId ? state.targetDeviceId : ctx.deviceLinkDeviceId;
+  const effectiveSessionId = state.targetSessionId ?? ctx.sessionId;
+  useEffect(() => {
+    if (!active || !shellVisible || !state.targetSessionId || remoteDevice === undefined || ctx.remoteHostId
+      || !ghost || ghost.enabled === false || (remoteDevice && ghost.manifest.taskView?.remote !== true)) return;
+    return registerEmbeddedSidebarHost(state.targetSessionId, ctx.sessionId, remoteDevice);
+  }, [active, ctx.remoteHostId, ctx.sessionId, ghost, remoteDevice, shellVisible, state.targetSessionId]);
+  if (ctx.remoteHostId || remoteDevice === undefined) return null;
   if (!ghost || ghost.enabled === false) return null;
-  const remoteDevice = ctx.deviceLinkDeviceId;
   if (state.resourceViewId) return remoteDevice === null
-    ? <PluginUiView chrome="panel" sizing="fill" ghost={ghost} viewId={state.resourceViewId} sessionId={ctx.sessionId} composerPlacement={ctx.tabId} input={state.resourceInput}
+    ? <PluginUiView chrome="panel" sizing="fill" ghost={ghost} viewId={state.resourceViewId} sessionId={effectiveSessionId} composerPlacement={ctx.tabId} input={state.resourceInput}
         context={state.resourceWorkingDir ? { workingDir: state.resourceWorkingDir } : undefined} />
     : null;
   if (!ghost.manifest.taskView) return null;
@@ -90,14 +100,14 @@ function PluginTaskBody({ state, ctx }: TabKindBodyProps<PluginTaskTabState>) {
         <RemotePluginTaskWebview
           ghost={ghost}
           html={ghost.manifest.taskView.html}
-          sessionId={ctx.sessionId}
+          sessionId={effectiveSessionId}
           deviceId={remoteDevice}
         />
       ) : (
         <GhostWebviewBody
           ghost={ghost}
           html={ghost.manifest.taskView.html}
-          query={`session=${encodeURIComponent(ctx.sessionId)}`}
+          query={`session=${encodeURIComponent(effectiveSessionId)}`}
         />
       )}
     </div>
@@ -122,6 +132,10 @@ const plugin: TabKindPlugin<PluginTaskTabState> = {
     ...(typeof (raw as PluginTaskTabState | null)?.resourceWorkingDir === 'string' ? { resourceWorkingDir: (raw as PluginTaskTabState).resourceWorkingDir } : {}),
     ...((raw as PluginTaskTabState | null)?.resourceInput && typeof (raw as PluginTaskTabState).resourceInput === 'object' && !Array.isArray((raw as PluginTaskTabState).resourceInput) ? { resourceInput: (raw as PluginTaskTabState).resourceInput } : {}),
     ...(typeof (raw as PluginTaskTabState | null)?.resourceViewId === 'string' ? { resourceViewId: (raw as PluginTaskTabState).resourceViewId } : {}),
+    ...(typeof (raw as PluginTaskTabState | null)?.targetSessionId === 'string' ? { targetSessionId: (raw as PluginTaskTabState).targetSessionId } : {}),
+    ...((raw as PluginTaskTabState | null)?.targetDeviceId === null ||
+      typeof (raw as PluginTaskTabState | null)?.targetDeviceId === 'string'
+      ? { targetDeviceId: (raw as PluginTaskTabState).targetDeviceId } : {}),
     instanceId:
       raw &&
       typeof raw === 'object' &&
