@@ -36,6 +36,7 @@ import {
   resetPendingCreatedTaskWorkspacesForTests,
 } from '@/state/lastCreatedTaskWorkspace';
 import {
+  getDraft,
   patchDraft,
   rebaseDraftFromStorage,
   setNewMakerDraftOwner,
@@ -331,7 +332,11 @@ describe('unified new-task route state and entry helpers', () => {
     });
   });
 
-  it('calibrates direct local session defaults without auto-picking xAI Grok over other providers', () => {
+  it.each([null, 'xai'])('calibrates direct local session defaults with automatic Grok provider %s', (providerId) => {
+    const draft = getDraft();
+    patchDraft({ lastByVendor: { ...draft.lastByVendor, cc: {
+      ...draft.lastByVendor.cc, model: 'grok-4.6', providerId,
+    } } });
     const xai = makeProvider(
       'xai',
       {
@@ -384,7 +389,7 @@ describe('unified new-task route state and entry helpers', () => {
     expect(withCustom.effort).toBe('medium');
 
     const xaiOnly = resolveDirectLocalSessionDefaults('cc', { providers: [xai] });
-    expect(xaiOnly.providerId).toBeNull();
+    expect(xaiOnly.providerId).toBe(providerId);
     expect(xaiOnly.model).toBe('grok-4.7');
     expect(xaiOnly.effort).toBe('medium');
   });

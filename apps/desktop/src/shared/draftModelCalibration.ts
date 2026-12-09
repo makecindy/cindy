@@ -31,7 +31,7 @@ function factoryModelForAgent(
   return tuple ? { model: tuple.model, providerId: tuple.providerId } : null;
 }
 
-function isFallbackOnlyDefaultProvider(provider: ProviderView | null | undefined): boolean {
+export function isFallbackOnlyDefaultProvider(provider: ProviderView | null | undefined): boolean {
   if (!provider) return false;
   return provider.auth ? providerCatalogId(provider) === 'xai' : provider.id === 'xai';
 }
@@ -137,10 +137,8 @@ export function pickDraftProviderForModel(
   if (preferredProviderId && sources.some((provider) => provider.id === preferredProviderId)) {
     return preferredProviderId;
   }
-  const subscription =
-    sources.find(isPreferredSubscriptionProvider) ??
-    sources.find((provider) => provider.access?.kind === 'subscription');
-  return subscription?.id ?? sources[0]?.id ?? null;
+  return (sources.find(isPreferredSubscriptionProvider) ??
+    sources.find((provider) => !isFallbackOnlyDefaultProvider(provider)) ?? sources[0])?.id ?? null;
 }
 
 export function resolveDraftProviderForModel(
@@ -187,8 +185,10 @@ export function pickConnectedModelForAgent(
   preferredModelId: string,
   isModelEnabled?: ModelEnabledPredicate,
 ): PickedConnectedModel | null {
-  const ranked = providersByPreference(providers, agent);
-  if (ranked.length === 0) return null;
+  const connected = providersByPreference(providers, agent);
+  const ranked = connected.filter(
+    (provider) => !isFallbackOnlyDefaultProvider(provider),
+  );
   const factory = factoryModelForAgent(ranked, agent, isModelEnabled);
   if (factory) return factory;
   const flaggedModelId = markedDefaultModelIdForAgent(ranked, agent, isModelEnabled);
@@ -213,7 +213,7 @@ export function pickConnectedModelForAgent(
       return { model: preferredModelId, providerId: provider.id };
     }
   }
-  for (const provider of ranked) {
+  for (const provider of connected) {
     const visibleFirst = firstModelByOrder(provider, agent, isModelEnabled, true);
     if (visibleFirst) return { model: visibleFirst.id, providerId: provider.id };
   }
@@ -227,7 +227,7 @@ export function pickConnectedModelForAgent(
       return { model: preferredModelId, providerId: provider.id };
     }
   }
-  return pickFirstConnectedModelForAgent(ranked, agent, isModelEnabled);
+  return pickFirstConnectedModelForAgent(connected, agent, isModelEnabled);
 }
 
 export interface DraftModelCalibrationInput {
@@ -245,6 +245,19 @@ export interface DraftModelCalibrationResult {
   providerId: string | null;
 }
 
+export function resolveCalibratedDraftProviderPreference(
+  providers: readonly ProviderView[],
+  preferredProviderId: string | null | undefined,
+  calibratedProviderId: string | null,
+): string | null {
+  if (!preferredProviderId) return null;
+  if (calibratedProviderId && calibratedProviderId !== preferredProviderId &&
+    isFallbackOnlyDefaultProvider(providers.find((provider) => provider.id === preferredProviderId))) {
+    return null;
+  }
+  return preferredProviderId;
+}
+
 export function calibrateDraftModel({
   providers,
   agent,
@@ -255,11 +268,12 @@ export function calibrateDraftModel({
   isModelEnabled,
 }: DraftModelCalibrationInput): DraftModelCalibrationResult {
   if (chosenByUser || providersLoading) return { model, providerId: null };
-  const connectedPreferred = preferredProviderId
+  const preferred = preferredProviderId
     ? connectedProvidersForAgent([...providers], agent).find(
         (provider) => provider.id === preferredProviderId,
       )
     : undefined;
+  const connectedPreferred = isFallbackOnlyDefaultProvider(preferred) ? undefined : preferred;
   if (connectedPreferred) {
     const followsGroupDefault =
       isCindyDistributedProvider(connectedPreferred) &&
@@ -401,7 +415,7 @@ export function resolveDraftEffectiveProviderId(args: {
   });
   return effectiveSourceIdForModel(
     [...candidates],
-    providerId ?? calibration.providerId,
+    resolveCalibratedDraftProviderPreference(candidates, providerId, calibration.providerId) ?? calibration.providerId,
     calibration.model,
     agent,
   );

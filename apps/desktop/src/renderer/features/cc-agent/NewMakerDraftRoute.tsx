@@ -242,7 +242,9 @@ import { base64ToUint8Array } from '@/lib/fileTypeInference';
 import {
   calibrateDraftModel,
   filterHealthyDraftProviders,
+  isFallbackOnlyDefaultProvider,
   pickDraftProviderForModel,
+  resolveCalibratedDraftProviderPreference,
   resolveDraftFastProviderId,
   resolveDraftProviderForModel,
   resolveDraftSessionProviderId,
@@ -2141,7 +2143,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       wantedModel,
       capabilityAgentKind,
     );
-    if (wantedSources.length > 0) {
+    if (wantedSources.length > 0 && (
+      remembered?.modelChosenByUser === true ||
+      (!remembered?.model && draftModelChosenByUser) ||
+      wantedSources.some((provider) => !isFallbackOnlyDefaultProvider(provider))
+    )) {
       return {
         model: wantedModel,
         providerId: pickDraftProviderForModel(wantedSources, rememberedProviderId),
@@ -2167,6 +2173,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     effectiveAgentDeviceId,
     chatPrefs.model,
     deviceProvidersLoading,
+    draftModelChosenByUser,
   ]);
   const draftCalibration = useMemo<DraftModelCalibrationResult>(() => {
     if (usesDeviceCatalog && remoteCatalogCalibration) return remoteCatalogCalibration;
@@ -2192,12 +2199,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     defaultVisibilityVersion,
   ]);
   const calibratedDraftModel = draftCalibration.model;
+  const localDraftExplicitProviderId = resolveCalibratedDraftProviderPreference(
+    calibrationProviders, draftPreferredProviderId, draftCalibration.providerId,
+  );
 
   const effectiveSourceId = useMemo<string | null>(() => {
     const source = usesDeviceCatalog ? providers : autoCalibrationProviders;
     return effectiveSourceIdForModel(
       source,
-      draftPreferredProviderId ?? draftCalibration.providerId ?? null,
+      localDraftExplicitProviderId ?? draftCalibration.providerId ?? null,
       calibratedDraftModel,
       capabilityAgentKind,
     );
@@ -2206,7 +2216,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     providers,
     autoCalibrationProviders,
     capabilityAgentKind,
-    draftPreferredProviderId,
+    localDraftExplicitProviderId,
     draftCalibration.providerId,
     calibratedDraftModel,
   ]);
@@ -2794,11 +2804,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       providers: draftLocalProviders,
       agent: capabilityAgentKind,
       model: calibratedDraftModel,
-      explicitProviderId: draftPreferredProviderId,
+      explicitProviderId: localDraftExplicitProviderId,
       effectiveProviderId: effectiveSourceId,
     });
   }, [
-    draftPreferredProviderId,
+    localDraftExplicitProviderId,
     effectiveSourceId,
     draftLocalProviders,
     calibratedDraftModel,

@@ -8,6 +8,7 @@ import {
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../../../shared/agentKindConversion';
 import {
   calibrateDraftModel,
+  resolveCalibratedDraftProviderPreference,
   resolveDraftSessionProviderId,
 } from '@/lib/draftModelCalibration';
 import { filterChatBridgedCodexProviders } from '@/lib/providerModels';
@@ -88,9 +89,12 @@ export function resolveDirectLocalSessionDefaults(
   });
 
   const model = calibration.model;
+  const explicitProviderId = resolveCalibratedDraftProviderPreference(
+    calibrationProviders, preferredProviderId, calibration.providerId,
+  );
   const effectiveProviderId = effectiveSourceIdForModel(
     calibrationProviders,
-    preferredProviderId ?? calibration.providerId ?? null,
+    explicitProviderId ?? calibration.providerId,
     model,
     makerAgent,
   );
@@ -98,7 +102,7 @@ export function resolveDirectLocalSessionDefaults(
     providers: calibrationProviders,
     agent: makerAgent,
     model,
-    explicitProviderId: preferredProviderId,
+    explicitProviderId,
     effectiveProviderId,
   });
 

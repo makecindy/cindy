@@ -1446,7 +1446,23 @@ describe('xAI Grok fallback-only default policy', () => {
   });
 
   it('falls back to xAI using catalog sortOrder only when no other provider has selectable models', () => {
-    const sole = pickConnectedModelForAgent([xaiSub], 'claude-code', 'nonexistent-model');
+    const sole = pickConnectedModelForAgent([xaiSub], 'claude-code', 'grok-4.6');
     expect(sole).toEqual({ providerId: 'xai', model: 'grok-4.7' });
+  });
+
+  it.each([null, 'xai'])('replaces an old automatic Grok selection with provider %s', (providerId) => {
+    const providers = [xaiSub, customApi];
+    const draft = { model: 'grok-4.6', providerId, chosenByUser: false };
+    expect(resolveNewTaskDefaultRoute({ providers, agent: 'claude-code', draft }))
+      .toEqual({ providerId: 'custom-api', model: 'custom-claude' });
+  });
+
+  it('keeps Grok when the user chose it or the route requires xAI', () => {
+    const providers = [xaiSub, customApi];
+    const draft = { model: 'grok-4.6', providerId: 'xai', chosenByUser: true };
+    expect(resolveNewTaskDefaultRoute({ providers, agent: 'claude-code', draft }))
+      .toEqual({ providerId: 'xai', model: 'grok-4.6' });
+    expect(resolveNewTaskDefaultRoute({ providers, agent: 'claude-code', requiredProviderId: 'xai' }))
+      .toEqual({ providerId: 'xai', model: 'grok-4.7' });
   });
 });

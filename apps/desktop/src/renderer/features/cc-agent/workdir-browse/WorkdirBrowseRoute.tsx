@@ -21,7 +21,7 @@ import {
   loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import * as sessionService from '@/lib/sessionService';
-import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { rememberCreatedTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
 import { resolveDirectLocalSessionDefaults } from '../lib/directLocalSessionDefaults';
 import { isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
@@ -219,6 +219,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
   const handleCreateNewSession = useCallback(async (agentKind: AgentKind) => {
     if (!browsableWorkdir) return;
     if (deviceId) return;
+    const owner = getDataOwnerGeneration();
     try {
       const defaults = resolveDirectLocalSessionDefaults(agentKind, {
         remoteHostId: remoteHostId ?? null,
@@ -233,11 +234,12 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         workingDir: browsableWorkdir,
         remoteHostId: remoteHostId ?? undefined,
       });
+      if (!isDataOwnerGenerationCurrent(owner)) return;
       if (!newSession) {
         log.warn('createSession returned null in doc mode');
         return;
       }
-      rememberCreatedTaskWorkspace(getDataOwnerGeneration().dataOwnerId, {
+      rememberCreatedTaskWorkspace(owner.dataOwnerId, {
         deviceId: null,
         deviceName: null,
         remoteHostId: remoteHostId ?? null,
