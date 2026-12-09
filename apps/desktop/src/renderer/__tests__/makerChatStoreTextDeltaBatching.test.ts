@@ -4176,6 +4176,39 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).errorPersistId).toBe('row-b');
   });
 
+  it.each(['same session', 'new owner generation', 'reopened session'] as const)(
+    'keeps a late Host receipt for the clicked error only in the %s',
+    async (boundary) => {
+      Object.assign(window.electronAPI, { hostClientMode: true });
+      let resolveReceipt = (_id: string): void => {};
+      input.persistTurnErrorDeferred.mockImplementationOnce(() => new Promise((resolve) => {
+        resolveReceipt = resolve;
+      }));
+      emitGatewayProxyTokenFailure({
+        isTerminal: true, reason: 'gateway-proxy-token-invalid',
+        message: LITELLM_INVALID_PROXY_TOKEN, errorInstanceId: 'first',
+      });
+      expect(input.persistTurnErrorDeferred).toHaveBeenCalledTimes(1);
+      expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({ errorInstanceId: 'first', errorPersistId: null });
+
+      const dismissed = makerChatStore.clearError(SESSION_ID);
+      expect(makerChatStore.getSnapshot(SESSION_ID).error).toBeNull();
+      await flushPromises();
+      if (boundary === 'new owner generation') setDataOwnerGeneration('owner-a', 2);
+      if (boundary === 'reopened session') makerChatStore.purgeSession(SESSION_ID);
+      onInputProjection?.({ ...projection(SESSION_ID, { error: LITELLM_INVALID_PROXY_TOKEN }), errorInstanceId: 'second' });
+
+      resolveReceipt('row-a');
+      await expect(dismissed).resolves.toBe(boundary === 'same session');
+      expect(makerChatStore.getSnapshot(SESSION_ID)).toMatchObject({ errorInstanceId: 'second', errorPersistId: null });
+      if (boundary === 'same session') {
+        expect(messageService.dismissError).toHaveBeenCalledExactlyOnceWith(SESSION_ID, 'row-a');
+      } else {
+        expect(messageService.dismissError).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it('Host snapshots repair missed terminal events and keep the newest complete projection', () => {
     Object.assign(window.electronAPI, { hostClientMode: true });
     const version = (sequence: number) => ({ host: 'fixture', sequence });

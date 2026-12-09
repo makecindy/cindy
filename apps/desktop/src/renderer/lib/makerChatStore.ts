@@ -3793,15 +3793,21 @@ function persistTurnErrorDeferredTracked(
   errData: Record<string, unknown> | null,
   agentMeta: AgentMeta | null = null,
 ): void {
-  const instance = hostErrorReceiptRequired(sessionId) ? errData?.errorInstanceId : undefined;
+  const hostReceipt = hostErrorReceiptRequired(sessionId);
+  const instance = errData?.errorInstanceId;
+  const state = sessions.get(sessionId);
+  const matchesRequestedError = !hostReceipt || (typeof instance === 'string' && instance.length > 0 &&
+    state?.errorInstanceId === instance);
+  const dataOwner = getDataOwnerGeneration();
+  const incarnation = sessionIncarnations.get(sessionId);
   const epoch = _liveErrorEpoch.get(sessionId) ?? 0;
   const pending: Promise<string | undefined> = makerApiFor(sessionId)
     .input.persistTurnErrorDeferred(sessionId, errData, agentMeta)
     .then((persistId) => {
-      const current = !hostErrorReceiptRequired(sessionId) || (typeof instance === 'string' &&
-        sessions.get(sessionId)?.errorInstanceId === instance && (_liveErrorEpoch.get(sessionId) ?? 0) === epoch);
-      const id = current && typeof persistId === 'string' && persistId ? persistId : undefined;
-      if (id) {
+      const scopeCurrent = !hostReceipt || (isDataOwnerGenerationCurrent(dataOwner) &&
+        sessions.has(sessionId) && sessionIncarnations.get(sessionId) === incarnation);
+      const id = scopeCurrent && matchesRequestedError && typeof persistId === 'string' && persistId ? persistId : undefined;
+      if (id && (!hostReceipt || sessions.get(sessionId)?.errorInstanceId === instance)) {
         if ((_liveErrorEpoch.get(sessionId) ?? 0) !== epoch) {
           const stale = _staleDeferredErrorPersistIds.get(sessionId) ?? new Set();
           stale.add(id);
@@ -15033,7 +15039,12 @@ function disposeLiveErrorPersist(sessionId: string): Promise<boolean> {
   }
   const pending = currentPendingErrorRow(sessionId);
   if (pending) {
-    return pending.then((id) => (id ? markLiveErrorRowDisposed(sessionId, id) : false));
+    const hostReceipt = hostErrorReceiptRequired(sessionId);
+    const dataOwner = getDataOwnerGeneration();
+    const incarnation = sessionIncarnations.get(sessionId);
+    return pending.then((id) => id && (!hostReceipt || (isDataOwnerGenerationCurrent(dataOwner) &&
+      sessions.has(sessionId) && sessionIncarnations.get(sessionId) === incarnation))
+      ? markLiveErrorRowDisposed(sessionId, id) : false);
   }
   if (!state?.error || hostErrorReceiptRequired(sessionId)) return Promise.resolve(false);
   const tailRowId = getLiveErrorMessageClientId(state);
@@ -15213,6 +15224,8 @@ function retryLastError(
       ?? (hostErrorReceiptRequired(sessionId) ? null : getLiveErrorMessageClientId(clickedState))
     : null;
   const incarnation = sessionIncarnations.get(sessionId);
+  const hostReceipt = hostErrorReceiptRequired(sessionId);
+  const dataOwner = getDataOwnerGeneration();
   const preRetryQueueHeadClientId =
     preRetryRecovery?.kind === 'queue-head' ? preRetryRecovery.clientId : null;
   const preRetryQueueIds = new Set(
@@ -15248,7 +15261,8 @@ function retryLastError(
       if (retryTookEffect) {
         if (clickedErrorRow && matchesRetriedInput(projection.pendingQueue[0], preRetryRecovery, preRetryQueueIds)) {
           void Promise.resolve(clickedErrorRow).then((id) => {
-            if (id && sessionIncarnations.get(sessionId) === incarnation) {
+            if (id && sessionIncarnations.get(sessionId) === incarnation &&
+                (!hostReceipt || isDataOwnerGenerationCurrent(dataOwner))) {
               markLiveErrorRowDisposed(sessionId, id);
             }
           });
