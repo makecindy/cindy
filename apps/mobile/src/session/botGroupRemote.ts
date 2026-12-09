@@ -8,6 +8,7 @@ import {
   BOT_GROUP_REMOTE_COLLECTION_ID,
   BOT_GROUP_REMOTE_RESOURCE_KIND,
   isBotGroupRuntimeFailureCode,
+  normalizeBotGroupTopicTitle,
   readBotGroupRuntimeFailureReason,
   isBotGroupCapabilityNoticeCode,
   parseBotGroupQuoteView,
@@ -262,6 +263,7 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
   const runtimeFailureDiagnostic = kind === 'notice' && authorKind === 'system' && isBotGroupRuntimeFailureCode(record.runtimeFailureCode)
     ? parseLocalFailureDiagnostic(record.runtimeFailureDiagnostic)
     : undefined;
+  const title = typeof record.title === 'string' ? normalizeBotGroupTopicTitle(record.title) : null;
   return {
     id: messageId,
     sequence,
@@ -273,6 +275,8 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     ...(optionalId(record.threadRootId) ? { threadRootId: optionalId(record.threadRootId) } : {}),
     authorBotId: optionalId(record.authorBotId),
     authorName: text(record.authorName, MAX_NAME) ?? '',
+    ...(title ? { title } : {}),
+    ...(record.canDelete === true ? { canDelete: true as const } : {}),
     content,
     mentions: parseMentions(record.mentions),
     noticeCode,
@@ -453,6 +457,10 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     allowMemberMentionAll: record.allowMemberMentionAll === true,
     supportsMemberInvites: record.supportsMemberInvites === true,
     allowMemberInvites: record.allowMemberInvites === true,
+    ...(record.supportsTopicMode === true ? { supportsTopicMode: true } : {}),
+    ...(record.supportsMessageDelete === true ? { supportsMessageDelete: true } : {}),
+    ...(record.chatMode === 'topic' || record.chatMode === 'standard' ? { chatMode: record.chatMode } : {}),
+    ...(record.topicPostPermission === 'all' || record.topicPostPermission === 'managers' ? { topicPostPermission: record.topicPostPermission } : {}),
     supportsDivision: record.supportsDivision === true,
     archived: record.archived === true,
     dissolvedAt: text(record.dissolvedAt, 64),
@@ -539,6 +547,7 @@ const ERROR_CODES: readonly BotGroupErrorCode[] = [
   'MEMBER_LIMIT',
   'MEMBER_UNAVAILABLE',
   'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
+  'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'MESSAGE_DELETE_FORBIDDEN',
   'PLAN_OPEN',
   'PLAN_CLOSED',
   'TURN_ALREADY_STARTED',
