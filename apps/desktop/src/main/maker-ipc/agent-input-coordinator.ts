@@ -231,6 +231,7 @@ function hasRetryableQueuedContent(item: AgentInputQueuedMessage): boolean {
 }
 
 export interface AgentInputSendOpts {
+  [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   [ACCEPTED_ATTACHMENT_REPLAY]?: true;
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
@@ -1221,6 +1222,7 @@ export class AgentInputCoordinator {
   private readonly queueHeadWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
   private readonly workerSubscriptionRetryUsed = new WeakSet<AgentInputQueuedMessage>();
   private readonly localAcpStartupRetryUsed = new WeakSet<AgentInputQueuedMessage>();
+  private readonly localAcpRetryGenerations = new WeakMap<AgentInputQueuedMessage, number>();
   private readonly voiceDictationNoteAppliedItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly remoteAccountFallbackUsed = new WeakSet<AgentInputQueuedMessage>();
   private readonly botRouteIdleWaits = new WeakMap<AgentInputQueuedMessage, () => boolean>();
@@ -6242,7 +6244,10 @@ export class AgentInputCoordinator {
           attachedStartupRemainingMs = false;
         }
       };
+      const acpRetryGeneration = this.localAcpRetryGenerations.get(head);
+      this.localAcpRetryGenerations.delete(head);
       const result = await this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
+        ...(acpRetryGeneration !== undefined ? { [LOCAL_ACP_STARTUP_RETRY_GENERATION]: acpRetryGeneration } : {}),
         ...(items.length === 1 && head.agentReferences?.some(reference => reference.kind === 'bot') ? {
           [QUEUED_MESSAGE_PROJECTION]: (hints) => {
             const projected = buildMakerUserMessage(head, referenceContextsByItem.get(head), hints);
@@ -6815,6 +6820,7 @@ export class AgentInputCoordinator {
             return;
           }
           log.info('retrying local ACP startup after shared service timeout', { sessionId, clientId: item.clientId });
+          this.localAcpRetryGenerations.set(item, retryGeneration);
           this.resumeQueueHeadWait(sessionId, recovery, 'local-acp-startup-retry');
         }, 2_000);
         timer.unref?.();

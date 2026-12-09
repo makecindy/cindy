@@ -16902,7 +16902,7 @@ describe('Bot subscription startup admission', () => {
   });
 
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
-    routed?: { failure: string | Error; failingSources?: number; byokRelay?: boolean }) {
+    routed?: { failure: string | Error; failingSources?: number; byokRelay?: boolean; restoreBeforeSend?: () => Promise<void>; beforeProviderStart?: () => Promise<void> }) {
     const scheduledQuotaInputs = new WeakSet<object>();
     const modelGroupOpts = new WeakSet<object>();
     const networkRecovery = vi.fn();
@@ -16947,6 +16947,8 @@ describe('Bot subscription startup admission', () => {
       readSessionExtraDirsFromDb: async () => [], readSessionWorkingDirFromDb: async () => '/repo',
       readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'claude-code', workingDir: '/repo', model: 'claude-opus-5-5' }),
       withRehydrateCloseSuppressed: async (_id, fn) => fn(), bootstrapSession: bootstrap,
+      restoreArchivedSessionForSend: routed?.restoreBeforeSend,
+      beforeProviderStart: routed?.beforeProviderStart,
       markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated: () => {},
       prepareSendUserMessage: async (_id, message) => message as string,
       createDbMessage: async (id, row) => { await mocks.createMessage(id, row); },
@@ -17000,7 +17002,7 @@ describe('Bot subscription startup admission', () => {
       setAvailable: () => { backup = true; } };
   }
 
-  it.each(['recover', 'exhaust', 'stop', 'withdraw', 'switch', 'edit', 'remote', 'unknown-exit', 'cleanup-pending'] as const)(
+  it.each(['recover', 'exhaust', 'stop', 'withdraw', 'switch', 'edit', 'remote', 'unknown-exit', 'cleanup-pending', 'switch-during-preparation', 'switch-before-provider'] as const)(
     'restores the original local ACP shared-service startup input: %s', async mode => {
       vi.useFakeTimers();
       try {
@@ -17010,7 +17012,13 @@ describe('Bot subscription startup admission', () => {
         const failure = mode === 'cleanup-pending'
           ? new AgentStartupCleanupPendingError(cause.message, { cause, whenStopped: Promise.resolve() })
           : new AgentStartupStoppedError(cause);
-        const h = startupHarness(false, false, false, false, { failure, byokRelay: true, failingSources: mode === 'exhaust' ? 2 : 1 });
+        const entered = deferred<void>(), release = deferred<void>();
+        const waitForSwitch = async () => { entered.resolve(); await release.promise; };
+        const h = startupHarness(false, false, false, false, {
+          failure, byokRelay: true, failingSources: mode === 'exhaust' ? 2 : 1,
+          restoreBeforeSend: mode === 'switch-during-preparation' ? vi.fn(waitForSwitch).mockResolvedValueOnce(undefined) : undefined,
+          beforeProviderStart: mode === 'switch-before-provider' ? waitForSwitch : undefined,
+        });
         h.item.fromDeviceLinkClient = true;
         if (mode === 'remote') h.item.createOpts.agentDeviceId = 'peer-device';
         h.coordinator.enqueue(h.sid, h.item);
@@ -17023,6 +17031,19 @@ describe('Bot subscription startup admission', () => {
         if (mode === 'edit') h.coordinator.setInteractionLock(h.sid, 'editing', true);
         if (mode === 'recover') h.coordinator.enqueue(h.sid, makeItem('next', 'next message'));
         await vi.advanceTimersByTimeAsync(20_000);
+        if (mode === 'switch-during-preparation' || mode === 'switch-before-provider') {
+          await entered.promise;
+          recordUserSessionRuntimeMutation(h.sid);
+          release.resolve();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(h.onAcceptedQueuedMessage).not.toHaveBeenCalled();
+          expect(mocks.createMessage).not.toHaveBeenCalled();
+          expect(h.coordinator.getProjection(h.sid)).toMatchObject({ recovery: { kind: 'queue-head', clientId: h.item.clientId } });
+          await h.coordinator.retryLastError(h.sid, h.item.clientId);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(h.onAcceptedQueuedMessage.mock.calls.map(([, item]) => item.clientId)).toEqual([h.item.clientId]);
+          return;
+        }
         if (mode === 'exhaust') {
           expect(h.bootstrap).toHaveBeenCalledTimes(2);
           expect(h.coordinator.getProjection(h.sid)).toMatchObject({
