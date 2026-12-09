@@ -40,7 +40,7 @@ export interface HostRuntimeSessionCreatePorts {
     assertCurrent(): void; beforeInsert(): void; didInsert(): void; expectedWorkspaceKind?: 'project' | 'dialogue';
   }): Promise<{ id: string; workingDir?: string | null }> };
   getAgentGraph(): {
-    maker: Pick<Maker, 'createSession'> & Partial<Pick<Maker, 'closeSessionIfCurrent' | 'on'>> & { listAvailableAgents?: Maker['listAvailableAgents'] };
+    maker: Pick<Maker, 'createSession'> & Partial<Pick<Maker, 'closeSessionIfCurrent'>> & { listAvailableAgents?: Maker['listAvailableAgents'] };
     hasEngine?(kind: 'claude-code' | 'codex' | 'pi' | 'acp'): boolean;
   } | null;
   isPiSelectionInvalid(): boolean;

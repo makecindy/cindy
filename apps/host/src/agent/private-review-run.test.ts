@@ -196,19 +196,33 @@ test('document cancellation ends at prompt acceptance and a replaced reviewer or
   t.after(() => db.close());
   for (const [point, expected, sent] of [
     ['busy-replace-alive','failed',1], ['busy-replace-closed','failed',1], ['hold-terminal-archived','failed',1], ['hold-terminal-missing','failed',1], ['hold-terminal-deleted','failed',1],
-    ['busy-terminal','completed',1], ['cancel-before','failed',0], ['hold-terminal','completed',1], ['cancel-after','completed',1],
+    ['hold-terminal-closing','failed',1],
+    ['busy-terminal','failed',1], ['cancel-before','failed',0], ['hold-terminal','failed',1], ['cancel-after','completed',1],
     ['replaced','failed',0], ['stale','failed',1], ['replaced-at-publish','failed',1], ['replaced-at-commit','failed',1],
   ] as const) {
     const live = actor(t, dir, 'host', point, point);
-    const reply = await live.next();
-    if (point === 'cancel-before' || point === 'replaced') assert.ok(reply.error);
-    else assert.equal(reply.done, point);
+    if (point === 'hold-terminal-closing') {
+      assert.deepEqual(await live.next(), { settled: true });
+      const next = actor(t, dir, 'host', 'following', 'card-created');
+      assert.deepEqual(await next.next(), { paused: 'card-created' });
+      const snapshot = () => ['sessions','messages','review_start_receipts','agent_input_queue_snapshots'].map(table => db.prepare('SELECT * FROM ' + table + ' ORDER BY rowid').all());
+      const held = snapshot();
+      live.child.send('release-close');
+      assert.deepEqual(await live.next(), { done: point }); await live.exit;
+      assert.deepEqual(snapshot(), held);
+      next.child.send('continue');
+      assert.deepEqual(await next.next(), { done: 'following' }); await next.exit;
+    } else {
+      const reply = await live.next();
+      if (point === 'cancel-before' || point === 'replaced') assert.ok(reply.error);
+      else assert.equal(reply.done, point);
+    }
     await live.exit;
     const card = db.prepare('SELECT content,agent_meta FROM messages WHERE client_id=?').get('host-review-card:' + point) as
       { content: string; agent_meta: string };
     assert.equal(JSON.parse(card.agent_meta).reviewRun.status, expected);
     if (expected === 'completed') assert.equal(card.content, 'Finding in the fixture');
-    if (point.startsWith('replaced-at-') || point.startsWith('busy-replace') || point.startsWith('hold-terminal-')) assert.equal(card.content, '');
+    if (point.startsWith('replaced-at-') || point.startsWith('busy-') || point.startsWith('hold-terminal')) assert.equal(card.content, '');
     if (point === 'stale') {
       assert.equal(card.content, 'Finding in the fixture');
       assert.equal(JSON.parse(card.agent_meta).reviewRun.failureCode, 'artifact-changed');

@@ -6,7 +6,8 @@ export type ReviewRunStep =
   | { step: 'link' }
   | { step: 'accept'; prompt: string; basis: { version: 1; [field: string]: unknown } }
   | { step: 'dispatch' }
-  | { step: 'finish'; status: 'completed' | 'failed'; inactiveChildOnly?: boolean; result: string; completedAt: number; failureCode?: ReviewRunMeta['failureCode']; error?: string }
+  | { step: 'finish'; status: 'completed' | 'failed'; result: string; completedAt: number; failureCode?: ReviewRunMeta['failureCode']; error?: string }
+  | { step: 'interrupt'; completedAt: number; inactiveChildOnly?: boolean }
   | { step: 'recover'; completedAt: number }
   | { step: 'release' };
 
@@ -50,11 +51,15 @@ export function transitionReviewRun(db: Database.Database, r: ReviewStartReceipt
     }
   } else {
     if (cmd.step === 'finish') {
-      if (cmd.inactiveChildOnly && childExists()) return false;
       if (cmd.status === 'completed' && (r.phase !== 'dispatch-intent' || meta?.reviewerSessionId !== r.childId)) return false;
-      if ((cmd.status === 'completed' || cmd.result) && !childExists()) cmd = { ...cmd, status: 'failed', result: '', failureCode: 'reviewer-closed' };
+      if ((cmd.status === 'completed' || cmd.result) && !childExists()) cmd = { step: 'interrupt', completedAt: cmd.completedAt };
     }
-    phase = cmd.step === 'finish' ? cmd.status : 'interrupted';
+    if (cmd.step === 'interrupt') {
+      if (r.holderToken !== r.originalToken || (cmd.inactiveChildOnly && childExists())) return false;
+      db.prepare('DELETE FROM messages WHERE session_id=? AND client_id=? AND content=?').run(key[0], leaseKey, r.originalToken);
+      db.prepare('UPDATE review_start_receipts SET holder_token=NULL WHERE source_session_id=? AND operation_id=?').run(...key);
+    }
+    phase = cmd.step === 'finish' ? cmd.status : cmd.step === 'interrupt' ? 'failed' : 'interrupted';
     if (r.phase !== 'reserved' && card && meta) {
       const terminalMeta: ReviewRunMeta = { ...meta, completedAt: cmd.completedAt,
         status: phase === 'completed' ? 'completed' : 'failed',

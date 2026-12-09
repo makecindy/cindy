@@ -69,8 +69,9 @@ async function main() {
       sqlite.pragma('busy_timeout=30');
       try { return await write(...args); } finally { locker.close(); }
     }
-    if (pause.startsWith('busy-replace') && command.command?.step === 'finish' && !replacement) {
-      if (maker.getSession(childId)) throw new Error('Original reviewer has not closed');
+    if (pause.startsWith('busy-replace') && command.command?.step === 'interrupt' && !replacement) {
+      const original = maker.getSession(childId);
+      if (original) await maker.closeSessionIfCurrent(original, 'runtime-refresh');
       replacement = true;
       const next = await maker.createSession({ ...opts, parentSessionId: source });
       if (maker.getSession(childId) !== next) throw new Error('Replacement was not registered');
@@ -82,7 +83,7 @@ async function main() {
     const out = await write(...args);
     if (args[0] === 'reviewStart.receipt' && out) {
       const step = command.command?.step ?? command.action;
-      if (step === 'release') released.resolve();
+      if (step === 'release' || step === 'interrupt') released.resolve();
       if (step === 'createCard' && pause === 'cancel-before') abort.abort(new Error('window left'));
       if (step === 'accept' && pause === 'cancel-after') abort.abort(new Error('window left'));
       if (step === 'link' && pause === 'replaced') replaced = true;
@@ -100,6 +101,7 @@ async function main() {
   const childId = 'child-' + operationId;
   const terminal = Promise.withResolvers<AgentEvent>();
   const closed = Promise.withResolvers<void>();
+  const closeEntered = Promise.withResolvers<void>();
   const logEvent = (event: string) => appendFileSync(path.join(profile,'received'), operationId + ' ' + event + '\n');
   const processOwner = { instanceId: mode + '-' + process.pid, processId: process.pid,
     ...(pause === 'createCard' ? { liveness: (await startReviewOwnerLiveness()).identity } : {}) };
@@ -110,7 +112,11 @@ async function main() {
       if (!opts.reviewMode || opts.permissionMode !== 'ask' || opts.makerMemoryEnabled !== false) throw new Error('unsafe reviewer options');
       await checkpoint('inserted');
       return { id: childId + '-native', agentKind: 'pi', model: 'fixture', setInteractionResolver() {},
-        isTurnRunning: () => false, async close() { closed.resolve(); },
+        isTurnRunning: () => false, async close() {
+          closeEntered.resolve();
+          if (pause === 'hold-terminal-closing') await once(process, 'message');
+          closed.resolve();
+        },
         async *events() { if (replacement) await new Promise(() => {}); yield await terminal.promise; await closed.promise; },
         async send() {
           logEvent('prompt');
@@ -151,11 +157,12 @@ async function main() {
       if (!pause.startsWith('hold-terminal') || error.code !== 'PRECONDITION_FAILED') throw error;
     });
     if (pause.startsWith('hold-terminal')) {
-      await closed.promise;
-      if (pause === 'hold-terminal-archived') await db.tx('sessions.setStatus', { sessionIds: [childId], status: 'archived', closeSharedTasks: true });
+      await closeEntered.promise;
+      if (pause === 'hold-terminal-archived' || pause === 'hold-terminal-closing') await db.tx('sessions.setStatus', { sessionIds: [childId], status: 'archived', closeSharedTasks: true });
       if (pause === 'hold-terminal-deleted') sqlite.prepare("UPDATE sessions SET status='deleted' WHERE id=?").run(childId);
       if (pause === 'hold-terminal-missing') sqlite.prepare('DELETE FROM sessions WHERE id=?').run(childId);
       await reconcilePrivateReview(ports, owner, source, operationId);
+      if (pause === 'hold-terminal-closing') process.send!({ settled: true });
     }
     if (mode === 'observe') { process.send!({ phase: observed && observed.phase }); return; }
   } else {

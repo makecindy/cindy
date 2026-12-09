@@ -173,6 +173,7 @@ export interface ReviewCardWrite {
 }
 
 export interface ReviewStartHandlerDeps {
+  onTerminalWriteError?(): void;
   assertCaller(event: unknown): void;
   captureSourceAccessGuard(sourceSessionId: string): () => Promise<void>;
   waitUntilReady(sourceSessionId: string): Promise<void>;
@@ -404,6 +405,11 @@ export function createReviewStartHandler(deps: ReviewStartHandlerDeps, cardKey =
           status: card.meta.status,
           error: error instanceof Error ? error.message : String(error),
         });
+        deps.onTerminalWriteError?.();
+        if (deps.onTerminalWriteError && (card.meta.failureCode !== 'interrupted' || card.result)) {
+          completedResult = '';
+          return persistTerminalCard({ ...card, result: '', meta: { ...card.meta, status: 'failed', failureCode: 'interrupted' } });
+        }
         scheduleTerminalCardRetry();
         return;
       }
