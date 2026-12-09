@@ -376,6 +376,61 @@ test('a living worker that drops a close receipt accepts another attempt under t
   hold.release();
 });
 
+test('revocation during a pending readonly grant keeps it closed while the outer reply is delayed', async t => {
+  const f = await routed(t);
+  const entered = deferred();
+  const completeGrant = deferred();
+  const completeReply = deferred();
+  const observed = deferred();
+  let oldPermission = false;
+  let completed = false;
+  const ports: LibraryWindowPorts = { ...f.ports, async grantReadonly() {
+    entered.resolve();
+    await completeGrant.promise;
+    oldPermission = true;
+    return { isGranted: () => oldPermission, revoke: () => { oldPermission = false; } };
+  } };
+  const outer = f.desktop.request(f.doc,{ op: 'open' },ports,async ticket => {
+    const delivery = f.desktop.deliver(ticket,{ op: 'readonly',root: path.dirname(f.source) });
+    await entered.promise;
+    await f.desktop.deliver(ticket,{ op: 'revokeReadonly' });
+    completeGrant.resolve();
+    await delivery.catch(() => {});
+    observed.resolve();
+    await completeReply.promise;
+    return { ok: false };
+  }).finally(() => { completed = true; });
+  await observed.promise;
+  try {
+    assert.equal(completed,false);
+    assert.equal(oldPermission,false);
+    await f.dispatch({ op: 'open' });
+    assert.equal(f.state.grant,path.dirname(f.source));
+  } finally {
+    completeReply.resolve();
+    await outer;
+  }
+  assert.equal(f.state.grant,path.dirname(f.source));
+});
+
+test('an early readonly revocation matches the document and cannot disturb a later window request', async t => {
+  const f = await routed(t);
+  const root = path.dirname(f.source);
+  await f.desktop.request(f.doc,{ op: 'open' },f.ports,async ticket => {
+    await f.desktop.deliver(ticket,{ op: 'revokeReadonly' });
+    await f.dispatch({ op: 'open' });
+    await assert.rejects(f.desktop.deliver(ticket,{ op: 'readonly',root }));
+    assert.equal(f.state.grant,root);
+  });
+  await f.desktop.request(f.doc,{ op: 'open' },f.ports,async ticket => {
+    await f.desktop.deliver({ ...ticket, document: { ...ticket.document, installation: 'different' } },{ op: 'revokeReadonly' });
+    const result = await f.desktop.deliver(ticket,{ op: 'readonly',root });
+    assert.deepEqual(result,{ op: 'readonly',granted:true });
+    return { ok:true,authorizedReadonly:true };
+  });
+  assert.equal(f.state.grant,root);
+});
+
 function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>(done => { resolve = done; });

@@ -131,6 +131,7 @@ export class DesktopLibraryWindows {
     request: { op?: unknown; path?: unknown; content?: unknown };
     ports: LibraryWindowPorts;
     consumed: boolean;
+    readonlyRevoked: boolean;
   }>();
 
   async request<T>(document: LibraryDocument, request: { op?: unknown; path?: unknown; content?: unknown },
@@ -138,7 +139,7 @@ export class DesktopLibraryWindows {
     ports.assertCurrent();
     const requestId = randomUUID();
     const binding = { ...document };
-    this.pending.set(requestId, { document: binding, ports, request: { ...request }, consumed: false });
+    this.pending.set(requestId, { document: binding, ports, request: { ...request }, consumed: false, readonlyRevoked: false });
     let confirmed = false;
     try {
       const reply = await send({ requestId, document: { ...binding } });
@@ -153,6 +154,8 @@ export class DesktopLibraryWindows {
   }
 
   private revokeAttempt(requestId: string, document: LibraryDocument) {
+    const pending = this.pending.get(requestId);
+    if (pending && isDeepStrictEqual(pending.document,document)) pending.readonlyRevoked = true;
     if (this.grant?.requestId === requestId && isDeepStrictEqual(this.grant.document,document)) {
       this.grant.handle.revoke();
       this.grant = undefined;
@@ -170,6 +173,7 @@ export class DesktopLibraryWindows {
     }
     const { request, ports } = entry;
     const assertCurrent = () => {
+      if (action.op === 'readonly' && entry.readonlyRevoked) throw new Error('Library readonly grant revoked');
       if (this.pending.get(ticket.requestId) !== entry) throw new Error('Library window document expired');
       ports.assertCurrent();
     };
