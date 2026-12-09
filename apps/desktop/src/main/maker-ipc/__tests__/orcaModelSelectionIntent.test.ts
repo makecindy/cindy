@@ -548,6 +548,38 @@ describe('complete selection commit boundaries', () => {
     }
   });
 
+  it('restores the owner baseline after consuming a temporary Auto relocation on an ordinary send', async () => {
+    const sessionId = 'temporary-auto-relocation-unavailable-owner';
+    const pending = createPendingAgentSwitchRegistry();
+    const intent: PendingAgentSwitchIntent = {
+      runtimeSource: 'system', configStaged: true, sameAgentSelection: true,
+      cindyAutoRelocation: { fromProviderId: 'old-auto-provider', targetProviderId: 'new-auto-provider' },
+      targetAgentKind: 'pi', model: 'auto/group', providerId: 'new-auto-provider',
+    };
+    pending.set(sessionId, intent);
+    const restore = vi.fn().mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('saved owner route unavailable'));
+    const selectSameAgentModel = vi.fn(async () => ({ deferred: false }));
+    const deps = {
+      pendingSwitches: pending, getLiveSession: () => undefined, selectSameAgentModel,
+      log: { info: vi.fn(), warn: vi.fn() },
+    } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    const adapter = compile(directSendAdapter, {
+      takeOverLocalAgentVisibleSession, acquireSendToSessionLock,
+      scheduledModelScope: { restore }, agentSwitchPending: pending, isUserPendingAgentSwitchIntent,
+      restoreArchivedSessionForSend: vi.fn(), reconcileBotModelRoute: vi.fn(async () => {}),
+      applyPendingAgentSwitchIfIdle, agentSwitchDeps: deps,
+      replayPendingSessionContextWindowBudgetUnderLock: vi.fn(async () => {}),
+      contextOverflowRolloverHolder: null,
+    });
+    const directSend = compile(directSendEntry, { pendingAgentSwitchApplyHolder: adapter });
+
+    await expect(directSend(sessionId)).rejects.toThrow('saved owner route unavailable');
+    expect(restore).toHaveBeenCalledTimes(2);
+    expect(selectSameAgentModel).toHaveBeenCalledOnce();
+    expect(pending.get(sessionId)).toBeUndefined();
+  });
+
   it('reads a picker intent staged while the direct send waits for the real route lock', async () => {
     const pending = createPendingAgentSwitchRegistry();
     let status = 'archived';
