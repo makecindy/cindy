@@ -1648,7 +1648,7 @@ export async function performSessionAgentSwitch(
     }
     if (commitProviderGroupBinding) {
       await commitBindingAfterSwitch();
-    } else if (toDbKind === 'acp') {
+    } else if ((toDbKind === 'acp' || sourceIsPluginEngine) && !params.providerGroupRelocation) {
       await clearBindingAfterSwitch();
     }
     if (params.applyNow === true && params.localSubscriptionAccount) {

@@ -6,6 +6,7 @@ import { ErrorBanner } from '../../../src/renderer/components/chat/ErrorBanner';
 import { EMPTY_SESSION_STATE, getLiveErrorMessageClientId, handleStreamEvent, makerChatStore, type ChatMessage } from '../../../src/renderer/lib/makerChatStore';
 import { findErrorTailMessage } from '../../../src/renderer/lib/errorTailMessage';
 import { ErrorTailErrorBanner } from '../../../src/renderer/components/chat/InterruptedTurnBanner';
+import { usePluginGroupContinueOffer } from '../../../src/renderer/features/provider-group/PluginGroupContinueOffer';
 import type { AgentInputProjection } from '../../../src/shared/agentInputQueue';
 
 const sessionId = 'error-identity-fixture';
@@ -139,6 +140,28 @@ function RoutedCapacityRecovery() {
   </div>;
 }
 
+function PluginGroupErrorTask() {
+  const [continued, setContinued] = useState(false);
+  const continueTask = async () => setContinued(true);
+  const providerGroupSwitch = usePluginGroupContinueOffer({
+    sessionId: 'plugin-group-fixture', errorId: continued ? undefined : 'plugin-error', onContinue: continueTask,
+  });
+  return <div className="flex h-screen min-w-0 flex-col bg-[var(--surface)]" data-ui-page-subject>
+    <div className="min-h-0 flex-1">
+      <MessageStream workingDir="" historyLoaded messages={[
+        row('plugin-request', 'user', '检查项目当前状态。'),
+        row('plugin-response', 'assistant', '已完成项目检查，正在整理结果。'),
+      ]} />
+    </div>
+    <div className="shrink-0 p-4" data-testid="tail-error">
+      {continued ? <div data-testid="plugin-group-continued">已请求继续任务</div> : <>
+        <ErrorTailErrorBanner errorText="The subscription account requires sign-in." errorReason="acp-auth-required"
+          agentKind="acp" onContinue={continueTask} onDismiss={() => setContinued(true)} providerGroupSwitch={providerGroupSwitch} style={{ width: '100%' }} />
+      </>}
+    </div>
+  </div>;
+}
+
 function Subject() {
   const [generation, setGeneration] = useState(0);
   return <>
@@ -150,7 +173,12 @@ function Subject() {
 }
 void mountPage({
   route: '/fixture',
-  host: () => ({
+  host: (context) => ({
+    ...(context.data.pluginGroupError ? {
+      providerGroup: { command: async (request: { action: string }) => request.action === 'rebalance-suggestion'
+        ? { kind: 'plugin-switch', memberKey: 'device:fixture:acp-plugin:example:engine', label: typeof context.data.computerName === 'string' ? context.data.computerName : 'Studio Mac' }
+        : { ok: request.action === 'rebalance-decision' } },
+    } : {}),
     agentIsland: { onSessionActivity: subscription('activity') },
     maker: {
       polishWorkingStatus: async () => null,
@@ -159,7 +187,7 @@ void mountPage({
       auth: { onStateChanged: subscription('authStateChanged') },
     },
   }),
-  render: (context) => context.data.engineRetry ? <EngineRetry /> : context.data.routedCapacity ? <RoutedCapacityRecovery /> : context.data.autoResume
+  render: (context) => context.data.pluginGroupError ? <PluginGroupErrorTask /> : context.data.engineRetry ? <EngineRetry /> : context.data.routedCapacity ? <RoutedCapacityRecovery /> : context.data.autoResume
     ? <div className="p-4" data-ui-page-subject data-testid="auto-resume">
         <SystemCard cardType="auto-resume-pending" data={{
           reason: 'codex_reconnect_stalled', error: 'Last reconnect attempt: 3/5. Pending tools: 1.',
