@@ -881,6 +881,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Zu {{label}} wechseln und fortfahren",
+    "pluginSwitchUnavailable": "Dieser Computer ist nicht mehr verfügbar. Versuche es erneut.",
     "management": {
       "note": "Du verwaltest die Computergruppe auf {{device}}. Änderungen werden auf diesem Computer gespeichert. Lass ihn online.",
       "unsupported": "Die Cindy-Version auf dem Computer mit dieser Gruppe unterstützt noch keine Fernverwaltung. Aktualisiere zuerst Cindy auf diesem Computer."
@@ -3238,8 +3240,8 @@
       },
       "social": {
         "title": "Mit Cindy vernetzen",
-        "discordLabel": "Discord",
-        "discordDescription": "Der Community beitreten",
+        "officialGroupLabel": "Cindy-Community",
+        "officialGroupDescription": "Offizieller Gruppe in Cindy beitreten",
         "xLabel": "X",
         "xDescription": "Updates verfolgen",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -11035,6 +11037,9 @@
           "CONTRIBUTION_REVISION_STALE": "Die Zielversion hat sich geändert. Aktualisiere die Ansicht, prüfe die Version und bereite sie dann ausdrücklich erneut vor.",
           "RELEASE_VERSION_CONFLICT": "Diese Version kann ihren bestehenden Laufzeitinhalt nicht ersetzen. Aktualisiere die Plugin-Version vor dem Einreichen.",
           "PLUGIN_GHOST_ID_CONFLICT": "Diese Plugin-Kennung wird bereits verwendet. Wähle für ein neues Plugin eine andere Kennung oder melde dich mit dem ursprünglichen Veröffentlichungskonto an, um das bestehende Plugin zu aktualisieren.",
+          "PLUGIN_GHOST_ID_RESERVED": "Diese Plugin-ID ist reserviert. Verwende in ghost.json eine ID ohne das Präfix cindy- und installiere das aktualisierte Paket erneut.",
+          "PUBLISH_GHOST_ID_INVALID": "Eine neue Plugin-ID muss mit einem Buchstaben beginnen. Ändere die ID in ghost.json und installiere das aktualisierte Paket erneut.",
+          "PLUGIN_AUTHOR_UNVERIFIED": "Die Autorenschaft des Plugins wurde noch nicht bestätigt. Wende dich vor dem Einreichen an die Administration.",
           "CONTRIBUTION_OPERATION_NOT_FOUND": "Dieses Konto kann diese Einreichung nicht anzeigen.",
           "PRECONDITION_FAILED": "Dieses Plugin kann derzeit nicht zur Prüfung eingereicht werden.",
           "PERSONAL_CONTEXT_REQUIRED": "Melde dich an, um Plugins zu verwalten, die du beim öffentlichen Marktplatz einreichst.",
@@ -11079,7 +11084,7 @@
         "releaseSha": "SHA-256 des Release-Pakets",
         "uploadedSha": "SHA-256 des hochgeladenen Pakets",
         "publishPlugin": "Plugin veröffentlichen",
-        "chooseLocal": "Wähle ein lokal installiertes Plugin, das du entwickelt hast, prüfe seine Version und reiche es zur Prüfung ein.",
+        "chooseLocal": "Wähle ein selbst entwickeltes Plugin auf diesem Gerät, prüfe die Version und reiche es zur Community-Prüfung ein.",
         "noLocalPlugins": "Noch keine Plugins installiert. Installiere und nutze zuerst ein Plugin, das du entwickelt hast.",
         "noPublishablePlugins": "Keine installierten Plugins zur Veröffentlichung verfügbar. Installiere und nutze ein Plugin, das du entwickelt hast, und prüfe dann in den Details seine Installationsidentität und die Freigabe der Berechtigungen.",
         "unavailable": {
@@ -11112,7 +11117,7 @@
         "loadMoreVersions": "Weitere Versionen laden",
         "notSubmitted": "Nicht zur Prüfung eingereicht",
         "publishingVersion": "Version zur Prüfung · {{version}}",
-        "refreshSummary": "Veröffentlichungsübersicht aktualisieren",
+        "refreshSummary": "Erneut prüfen",
         "versionConsumedHint": "Sobald eine Einreichung zur Prüfung angenommen wurde, kann ihre Versionsnummer nicht erneut verwendet werden, auch nicht nach Abbruch oder Ablehnung.",
         "cancelReview": "Diese Prüfung abbrechen",
         "cancelReviewTitle": "Prüfung von {{name}} {{version}} abbrechen?",
@@ -12954,7 +12959,11 @@
       "touchCountAria_one": "{{count}} Mal bearbeitet",
       "touchCountAria_other": "{{count}} Mal bearbeitet",
       "expandAllAria": "Alle Dateien ausklappen",
-      "collapseAllAria": "Alle Dateien einklappen"
+      "collapseAllAria": "Alle Dateien einklappen",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "Der Fingerabdruck dieses Servers wurde noch nicht bestätigt. Verbinde dich einmal in den Einstellungen unter Remote-Verbindung und bestätige den Fingerabdruck. Danach kannst du die Änderungen hier ansehen.",
+        "SSH_PASSPHRASE_REQUIRED": "Der Schlüssel für diesen Server braucht seine Passphrase. Verbinde dich einmal in den Einstellungen unter Remote-Verbindung und gib die Passphrase ein. Danach kannst du die Änderungen hier ansehen."
+      }
     },
     "subagents": {
       "running": "Wird ausgeführt",
@@ -14047,11 +14056,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} hat die Verarbeitung nicht innerhalb der Wartezeit begonnen. Diese Anfrage ist beendet.\nBitte den Besitzer des Freundes zu prüfen, ob Cindy auf dem zugehörigen Computer läuft und eine Netzwerkverbindung besteht."
         },
+        "modelUnavailableRecovery": {
+          "assistant": "Wenn du die Anfrage gesendet hast, prüfe deinen Ausführungscomputer in den Gruppeneinstellungen. Wähle dort unter Neue Aufgabe ein verfügbares Modell oder eine intelligente Route und versuche es in einem neuen Thema erneut.",
+          "buddy": "Wähle in den Einstellungen des Freundes ein verbundenes, verfügbares Modell und sende deine Nachricht erneut.",
+          "unknown": "Prüfe, welches Mitglied antworten wollte und ob dessen Modell verfügbar ist. Sende die Nachricht dann erneut."
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} kann nicht antworten: Das Gerät des Freundes hat sein Limit für Remote-Sitzungen erreicht.\nBitte den Besitzer des Freundes, ungenutzte Sitzungen zu archivieren, oder den Besitzer des Remote-Computers, das Limit unter „Remote & Freigabe“ zu erhöhen.",
           "REMOTE_TOTAL_LIMIT": "{{name}} kann nicht antworten: Der Remote-Computer hat sein Gesamtlimit für Remote-Sitzungen erreicht.\nBitte den Besitzer dieses Computers, ungenutzte Sitzungen freizugeben oder das Limit unter „Remote & Freigabe“ zu erhöhen.",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}} konnte nicht antworten: Das aktuelle Modell unterstützt keine Bilder.\nWähle ein Modell mit Bildunterstützung.",
-          "MODEL_UNAVAILABLE": "{{name}} konnte nicht antworten: Kein Modell verfügbar.\nWähle in den Einstellungen des Freundes ein verbundenes, verfügbares Modell und sende deine Nachricht erneut.",
+          "MODEL_UNAVAILABLE": "{{name}} konnte nicht antworten: Kein Modell verfügbar.",
           "AUTH_REQUIRED": "{{name}} konnte nicht antworten: Die Modellverbindung erfordert eine Authentifizierung.\nVerbinde den Modellanbieter in den Einstellungen erneut und sende deine Nachricht noch einmal.",
           "RATE_LIMITED": "{{name}} konnte nicht antworten: Zu viele Modellanfragen.\nSende deine Nachricht später erneut oder wähle ein anderes verfügbares Modell.",
           "UPSTREAM_OVERLOADED": "{{name}} konnte nicht antworten: Der Modelldienst ist vorübergehend überlastet.\nVersuche es später erneut oder wähle ein anderes verfügbares Modell.",

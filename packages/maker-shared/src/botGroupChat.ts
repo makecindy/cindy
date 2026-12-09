@@ -256,6 +256,11 @@ export interface BotGroupMemberView {
   status: BotGroupMemberStatus;
 }
 
+export function botGroupModelRecoveryTarget(member?: Pick<BotGroupMemberView, 'assistant' | 'actorKind'>): 'assistant' | 'buddy' | 'unknown' {
+  if (member?.assistant) return 'assistant';
+  return member?.actorKind === 'bot' ? 'buddy' : 'unknown';
+}
+
 export function botGroupStopRunEpoch(execution: { epoch?: number; status: string }): number | undefined {
   const epoch = execution.epoch;
   if (typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 0) return undefined;

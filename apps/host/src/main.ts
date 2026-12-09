@@ -3,6 +3,7 @@ import './boot-settings.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import {confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
+import { assembleProjectAliases } from './assembly/project-aliases.js';
 import { readProjectIconImage, readProjectInfo } from '../../desktop/src/main/projectInfoCore.js';
 import { bindHostProfileServices } from './agent/profile-services.js';
 import { reconcileDeletedTaskViewState } from '../../desktop/src/main/mcp-apps/viewStateStore.js';
@@ -201,9 +202,9 @@ import { createProviderGroupStore } from '../../desktop/src/main/provider-group/
 import { createProviderGroupBindings } from '../../desktop/src/main/provider-group/bindings.js';
 import { withProviderGroupMutation } from '../../desktop/src/main/provider-group/managementScope.js';
 import { bundledHarnessBinary, createHostHarnessBinaries, HOST_HARNESS_KINDS, resolveHarnessBinaryPath } from './agent/harness-binary.js';
-import { createHostHarnessVersionReader } from './agent/harness-version.js';
 import { openOwnerDatabase, OwnerDatabaseError } from '../../desktop/src/main/localDb/startupCore.js';
-import { discoverHostOwner, ownerDatabasePath, resolveHostDataDir, resolveHostRegion, resolveHostAppDataDir } from './profile-path.mjs';
+import { assembleMakerBinaryVersion } from './assembly/maker-binary-version.js';
+import { discoverHostOwner, resolveHostDataDir, resolveHostRegion, resolveHostAppDataDir } from './profile-path.mjs';
 import { acquireHostRuntimeLease, acquireHostServiceLease, type HostRuntimeLease } from './runtime-lock.js';
 import { publishHostEndpoint, readHostProcessStatus, requestHostStop, requestHostRemote } from './control.mjs';
 import { readAdoptedSessionState } from './credentials/session.mjs';
@@ -248,6 +249,7 @@ import { assembleWindowTerminal } from './assembly/window-terminal.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
 import { createHostProfile } from './ipc-bindings/profile.js';
+import { assembleDatabaseSizeWarning } from './assembly/database-size-warning.js';
 import { createHostAssemblyContext } from './assembly/context.js';
 import { hostBackgroundTaskReadSources } from './assembly/maker-background-task-control.js';
 import { createHostReplyScopes } from './assembly/manifest.js';
@@ -256,6 +258,7 @@ import { migrateAssembledBotResources } from './assembly/bot-resources.js';
 import { createHostCompanionCloudReadPort } from './ipc-bindings/companion-cloud.js';
 import { isCindyLearnSkillEnabled } from '../../desktop/src/main/skillhub/activationPreferences.js';
 import { getNewTaskDraftSelection } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
+import { assembleMakerMemorySettings } from './assembly/maker-memory-settings.js';
 import { invokeHostLearnFromDevice, learnRuntimeFor } from './assembly/learn.js';
 import { createHostBotProfiles } from './ipc-bindings/bot-profiles.js';
 import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
@@ -404,11 +407,12 @@ import { createHostAttachments } from './attachments.js';
 import { createSubagentReadService } from '../../desktop/src/main/localDb/ipc/subagentReadService.js';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.js';
 import { configureUserDataDir, configureAppDataDir, getAppDataDir, getUserDataDir } from '../../desktop/src/main/userDataPath.js';
-import { botProfiles, messages as messageTable, projectAliases as projectAliasTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
+import { botProfiles, messages as messageTable, sessions as sessionTable } from '../../desktop/src/main/localDb/schema.js';
 import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';
 import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
-import { createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
+import { captureHostTaskWriteAdmission, createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
+import { setBotSkillMigrationWriteAdmission } from '../../desktop/src/main/maker-ipc/botSkillMigrationAdmission.js';
 import { createHostAutoTitle } from './agent/auto-title.ts';
 import { createHostModelGroups } from './agent/model-groups.ts';
 import { installTaskTitleWriter } from '../../desktop/src/main/maker-ipc/createdTaskTitles.js';
@@ -2866,6 +2870,7 @@ const taskWriteAdmission = {
 };
 const skillhubMarketFetch = createSkillhubMarketFetcher(serverApi, () =>
   readAuthEndpoints(account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion()).cindySkillHubApiBaseUrl);
+setBotSkillMigrationWriteAdmission(() => captureHostTaskWriteAdmission(taskWriteAdmission));
 const commitClientProvisionalSession = createHostProvisionalSessionCommit({
   ...taskWriteAdmission,
   drafts: sessionDraftPorts,
@@ -3014,6 +3019,10 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
   ownerLocationResets: () => ({ ...ownerLocations, ...taskWriteAdmission }),
   profile: hostProfile,
+  companionProfile: {
+    ...taskWriteAdmission, ...companionProfilePorts,
+    onChanged: publishCompanionProfileChanged,
+  },
   github: {
     owner: taskWriteAdmission.readOwnerStamp, isBoundaryPending: taskWriteAdmission.isOwnerBoundaryPending,
     profileHoldGeneration: taskWriteAdmission.profileHoldGeneration, held: () => !!hostWriteRefusal(),
@@ -3079,7 +3088,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   },
   agentBinaries: { piKernel: () => agentGraph?.piKernel ?? null },
   getGhostsIpcService: () => ghostsIpcService,
-  gitReview: { getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir) },
+  gitReview: { getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir), getSshPool: () => hostSsh?.pool ?? null },
   worktreeWrites: {
     ...taskWriteAdmission,
     getLifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
@@ -3111,33 +3120,23 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     ownerLocations,
     readDesktopGroups: () => groupEntry?.listDesktopGroups(),
-    readHarnessVersion: createHostHarnessVersionReader({
-      binaries: harnessBinaries, isRuntimeReady: () => runtime.state === 'ready' && agentGraph !== null,
+    ...assembleMakerBinaryVersion({
+      binaries: harnessBinaries,
+      isRuntimeReady: () => runtime.state === 'ready' && agentGraph !== null,
       profileDir,
-      manifestBaseUrl: () => process.env.XDT_CDN_BASE_URL?.trim() || readAuthEndpoints(resolveHostRegion()).cdnBaseUrl,
     }),
     memoryEntries: {
       ...taskWriteAdmission,
       getManager: () => makerMemory,
       profileHold: () => inputQueue.profileHoldReason(),
     },
-    memorySettings: {
-      ...taskWriteAdmission,
+    ...assembleMakerMemorySettings({
+      taskWriteAdmission,
       profileDir,
       onChanged: publishMemorySettingsChanged,
-      getRuntime: () => {
-        const graph = agentGraph;
-        if (!graph || !makerMemory) return null;
-        const restart = graph.deferredCodexRestart;
-        return { maker: graph.maker, manager: makerMemory, codex: {
-          setMemory: (enabled, options) => graph.codex?.setMemory(enabled, options)
-            ?? Promise.resolve({ effective: 'next-session' }),
-          schedule: (reason, apply) => restart.schedule(reason, apply),
-          isPending: () => restart.isPending(),
-          flushBeforeLocalCodexSessionStart: () => restart.flushBeforeLocalCodexSessionStart(),
-        } };
-      },
-    },
+      getGraph: () => agentGraph,
+      getManager: () => makerMemory,
+    }),
     getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     listWorktreeProvisioning: () => hostWorktreeProvisioning?.listSnapshots() ?? [],
     taskProjections: {
@@ -3205,11 +3204,8 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     getLiveSession: id => agentGraph?.maker.getSession(id),
     getContextLiveSession: id => agentGraph?.maker.getSession(id),
-    getUserDataDir: () => profileDir,
-    getCurrentDbPath: () => (runtime.owner ? ownerDatabasePath(profileDir, runtime.owner) : null),
-    getCurrentUserId: () => runtime.owner ?? null,
-    resolveDbPathForUser: userId => ownerDatabasePath(profileDir, userId),
-    onSettingsChanged: () => eventHub.publish({ type: 'plugin_push', channel: 'database-size-warning:changed', payload: undefined }),
+    ...assembleDatabaseSizeWarning(profileDir, runtime, () =>
+      eventHub.publish({ type: 'plugin_push', channel: 'database-size-warning:changed', payload: undefined })),
     getBotModelChain: () => botModelChainStore,
     getImProjectionPorts: async () => ({
       providers: await readImProjectionProviders(),
@@ -3695,26 +3691,7 @@ const serverDeps = {
     platform: () => platformClient,
     changed: catalogChanged => eventHub.publish({ type: 'project_aliases_changed', catalogChanged }),
   }),
-  listProjectAliases: async () => {
-    const rows = await getDbClient().drizzle.select().from(projectAliasTable);
-    return rows.map((row: Record<string, unknown>) => ({
-      projectKey: String(row.projectKey ?? ''),
-      alias: String(row.alias ?? ''),
-      updatedAt: new Date(Number(row.updatedAt ?? 0)).toISOString(),
-    }));
-  },
-  setProjectAlias: async (input: { projectKey?: unknown; alias?: unknown }) => {
-    const { upsertProjectAlias } = await import('../../desktop/src/main/localDb/ipc/projectAliasesCore.ts');
-    const result = await upsertProjectAlias(input.projectKey, input.alias);
-    eventHub.publish({ type: 'project_aliases_changed' });
-    return result;
-  },
-  deleteProjectAlias: async (input: { projectKey?: unknown }) => {
-    const { deleteProjectAlias } = await import('../../desktop/src/main/localDb/ipc/projectAliasesCore.ts');
-    await deleteProjectAlias(input.projectKey);
-    eventHub.publish({ type: 'project_aliases_changed' });
-    return { ok: true };
-  },
+  ...assembleProjectAliases(() => eventHub.publish({ type: 'project_aliases_changed' })),
   listRecentWorkdirs: async () => {
     const { listRecentWorkdirs } = await import('../../desktop/src/main/localDb/ipc/recentWorkdirsCore.ts');
     return listRecentWorkdirs();

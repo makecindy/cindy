@@ -284,35 +284,43 @@ export async function readWorkspaceRepositoryStatus(workspace: string): Promise<
 
 const repositoryPreparations = new Map<string, Promise<'initialized' | 'already-git' | 'unavailable'>>();
 
-export function ensureWorkspaceRepository(workspace: string): Promise<'initialized' | 'already-git' | 'unavailable'> {
+export function ensureWorkspaceRepository(workspace: string, assertWritable?: () => void): Promise<'initialized' | 'already-git' | 'unavailable'> {
+  assertWritable?.();
   const key = path.resolve(workspace);
   const pending = repositoryPreparations.get(key);
   if (pending) return pending;
-  const attempt = initializeWorkspaceRepository(workspace).finally(() => {
+  const attempt = initializeWorkspaceRepository(workspace, assertWritable).finally(() => {
     if (repositoryPreparations.get(key) === attempt) repositoryPreparations.delete(key);
   });
   repositoryPreparations.set(key, attempt);
   return attempt;
 }
 
-async function initializeWorkspaceRepository(workspace: string): Promise<'initialized' | 'already-git' | 'unavailable'> {
-  const state = await inspectWorkspaceRepository(workspace);
+async function initializeWorkspaceRepository(workspace: string, assertWritable?: () => void): Promise<'initialized' | 'already-git' | 'unavailable'> {
+  const state = await inspectWorkspaceRepository(workspace, !assertWritable);
   if (state === 'unavailable') return state;
   if (state === 'ready') return 'already-git';
-  if (await ensureTeammateProjectIgnored({ workspace }) === 'failed') throw new Error('Buddy project .gitignore could not be completed');
-  if (state === 'missing') {
-    await writeIfMissing(path.join(workspace, '.gitignore'), BOT_PROJECT_GITIGNORE);
-    await gitExec(['init'], workspace, { timeoutMs: 10_000 });
+  if (await ensureTeammateProjectIgnored({ workspace, assertWritable }) === 'failed') {
+    assertWritable?.();
+    throw new Error('Buddy project .gitignore could not be completed');
   }
-  await createInitialWorkspaceSnapshot(workspace);
+  if (state === 'missing') {
+    assertWritable?.();
+    await writeIfMissing(path.join(workspace, '.gitignore'), BOT_PROJECT_GITIGNORE);
+    await gitExec(['init'], workspace, {
+      timeoutMs: 10_000, assertBeforeSpawn: assertWritable, ...(assertWritable ? { repairSafeDirectory: false } : {}),
+    });
+  }
+  await createInitialWorkspaceSnapshot(workspace, assertWritable);
   return 'initialized';
 }
 
-async function createInitialWorkspaceSnapshot(workspace: string): Promise<void> {
+async function createInitialWorkspaceSnapshot(workspace: string, assertWritable?: () => void): Promise<void> {
   const snapshot = await createSnapshotDetailed(workspace, {
     label: 'Start teammate project',
     meta: { sessionId: 'bot-project', kind: 'manual' },
     allowEmpty: true,
+    assertCurrent: assertWritable,
   });
   if (!snapshot.commit) throw new Error('Buddy initial version was not created');
 }

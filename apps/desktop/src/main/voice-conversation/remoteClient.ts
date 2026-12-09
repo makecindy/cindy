@@ -26,7 +26,7 @@ import type { Logger } from '../logger.js';
 import { acquireVoiceConversationLease, releaseVoiceConversationLease } from './lease.js';
 
 const UPLINK_TARGET_BYTES = 2_560;
-const UPLINK_MAX_BUFFER_BYTES = 16_000;
+const UPLINK_MAX_BUFFER_BYTES = 64_000;
 const UPLINK_FLUSH_DELAY_MS = 100;
 const MAX_CONSECUTIVE_PING_FAILURES = 2;
 const MAX_SPEECH_STREAMS = 64;

@@ -1264,7 +1264,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: false, errorCode: 'PHONE_UNAVAILABLE', message: 'No current local task. Ask the owner to export logs from Settings → Developer → Debug logs.' };
         return requestPhoneDiagnosticLogs(context.sessionId, purpose);
       },
-      inputHandoff: {
+      inputHandoff: process.platform !== 'darwin' ? undefined : {
         start: async (context, request) => {
           const ready = await admitInputHandoff(context);
           if (!ready.ok) return ready;
