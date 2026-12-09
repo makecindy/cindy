@@ -6,8 +6,10 @@ import test, { type TestContext } from 'node:test';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { ProviderShareListUnavailableError } from '../../../desktop/src/main/device-link/providerShareListContinuity.ts';
+import { ACCESS_FAILURE_GOLDEN } from '../../../desktop/src/main/device-link/__tests__/providerShareAccessFailureGolden.ts';
 import {
-  PARITY_SCENARIOS, PARITY_START_MS, createParityServer, runParityScenario, type ParityServer,
+  ACCESS_FAILURE_SCENARIOS, PARITY_SCENARIOS, PARITY_START_MS, createParityServer, runAccessFailureScenario, runParityScenario,
+  type ParityServer,
 } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParity.ts';
 import { PARITY_GOLDEN } from '../../../desktop/src/main/device-link/__tests__/providerShareReceivedParityGolden.ts';
 import { assembleHostReceivedShares } from '../test-support/received-shares.ts';
@@ -62,3 +64,37 @@ test('with encrypted-only or Agent-Net sharing on, the Host reports the list una
   assert.deepEqual(guest.list(), []);
   assert.equal(guest.state(), 'unavailable');
 });
+
+const HOST_ACCESS_FAILURE_TAIL: Record<string, { epochs: number[]; events: string[] }[]> = {
+  'refusal of a listed share': [{ epochs: [1, 0, 0], events: ['get', 'notify false'] }],
+  'refusal without a share id': [{ epochs: [1, 0, 0], events: ['get', 'notify false'] }],
+  'refusal of an unknown share id': [{ epochs: [1, 0, 0], events: ['get', 'notify false'] }],
+  'two refusals within the refresh throttle': [
+    { epochs: [1, 2, 0], events: ['get', 'notify false'] },
+    { epochs: [1, 2, 0], events: [] },
+    { epochs: [0, 2, 0], events: ['get', 'notify true', 'notify true'] },
+  ],
+};
+
+for (const name of ACCESS_FAILURE_SCENARIOS) {
+  test(`the Host access-failure refresh tail sends the desktop entry's list GETs without its epoch bump or denial notification: ${name}`, async t => {
+    const events: string[] = [];
+    const server = createParityServer(events);
+    const { guest, authority } = hostShares(t, server);
+    t.after(guest.onChanged(changed => { events.push('notify ' + changed); }));
+    const trace = await runAccessFailureScenario(name, {
+      start: async () => { guest.start(); await settle(); },
+      refresh: () => guest.refresh('parity'),
+      listDirect: () => authority.listReceived().catch(error => error),
+      advance: ms => { t.mock.timers.setTime(Date.now() + ms); },
+      settle,
+      snapshot: () => guest.snapshot(),
+      list: options => guest.list(options),
+      accessEpoch: guest.accessEpoch,
+      accessFailure: () => guest.refreshAfterAccessFailure(),
+    }, server, events);
+    const desktop = ACCESS_FAILURE_GOLDEN[name] as typeof trace;
+    assert.deepEqual(trace.map(step => [step.label, step.hits, step.available]), desktop.map(step => [step.label, step.hits, step.available]));
+    assert.deepEqual(trace.map(step => ({ epochs: step.epochs, events: step.events })), HOST_ACCESS_FAILURE_TAIL[name]);
+  });
+}
