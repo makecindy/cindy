@@ -120,6 +120,10 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
 }));
 vi.mock('../../device-link/invoke-context.js', () => ({
   getDeviceLinkInvokeContext: () => state.remote,
+  readDeviceLinkModelSelectionOrigin: () => {
+    if (!state.remote) return undefined;
+    return state.remote.sharedTask ? 'scoped' : 'owner';
+  },
 }));
 import { sessions } from '../../localDb/schema.js';
 import { readAppServer } from '../runtime.js';
@@ -709,16 +713,18 @@ describe('MCP App persistence and IPC wiring', () => {
     expect(await state.handle!({ sender: { id: 1 } }, 'task', { op: 'open', clientId: 'card', sdkCacheHashes }))
       .toEqual({ viewId: 'remote-view', transport: 'sandbox', prefersBorder: true });
 
-    expect(state.open).toHaveBeenLastCalledWith('renderer:1', 'task', 'card', {}, undefined, undefined);
+    expect(state.open).toHaveBeenLastCalledWith('renderer:1', 'task', 'card', {}, undefined, undefined, false);
 
     state.remote = { controllerDeviceId: 'phone' };
     state.open.mockResolvedValue(document);
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card' })).toEqual(document);
-    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined);
+    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, false);
     expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', sdkCacheHashes,
       context: { 'cindy/open-link': true } })).toEqual(document);
-    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, expect.any(Function));
+    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, expect.any(Function), false);
     expect(state.allowCindyLinks).toHaveBeenLastCalledWith('device:phone', 'task', 'remote-view', expect.any(Function));
+    expect(await state.handle!({}, 'task', { op: 'open', clientId: 'card', viewPackage: 1 })).toEqual(document);
+    expect(state.open).toHaveBeenLastCalledWith('device:phone', 'task', 'card', {}, undefined, undefined, true);
     await state.handle!({}, 'task', { op: 'message', viewId: 'remote-view', message });
     expect(state.dispatch).toHaveBeenCalledWith('device:phone', 'task', 'remote-view', message);
   });
