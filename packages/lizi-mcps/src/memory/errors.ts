@@ -24,6 +24,7 @@ export function classifyMemoryError(err: unknown): MemoryToolError {
     if (code === 'not-found') return { code: 'NOT_FOUND', message };
     if (code === 'already-exists') return { code: 'ALREADY_EXISTS', message };
     if (
+      code === 'invalid-scope' ||
       code === 'invalid-type' ||
       code === 'invalid-slug' ||
       code === 'invalid-frontmatter' ||
@@ -33,7 +34,8 @@ export function classifyMemoryError(err: unknown): MemoryToolError {
       code === 'description-has-newline' ||
       code === 'shard-too-large' ||
       code === 'path-traversal' ||
-      code === 'ambiguous-address'
+      code === 'ambiguous-address' ||
+      code === 'index-too-large'
     ) {
       return { code: 'INVALID_PARAMS', message };
     }

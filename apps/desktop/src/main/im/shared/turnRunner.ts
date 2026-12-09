@@ -119,7 +119,13 @@ import {
   registerPendingExternal,
   rejectAllPending,
 } from './pendingInteractions';
-import { checkChannelDestructiveToolCall } from './channelToolPolicy';
+import { checkChannelDestructiveToolCall, withGuestMemoryConfirmation } from './channelToolPolicy';
+import {
+  SharedMemoryScrubBlockedError,
+  isSharedChannelTurn,
+  noteSharedChannelSession,
+  sharedSessionCarriesAccountIndex,
+} from './channelSessionLanes';
 import {
   hasAuthForImRoute,
   checkImRouteAuthDetailed,
@@ -1050,6 +1056,7 @@ export function createTurnRunner(
         return { kind: 'rejected', reason: 'companion_unavailable' };
       }
     }
+    if (isSharedChannelTurn(args)) await noteSharedChannelSession(target.row.id);
     const cold = deps.prepareUnhealthySession && deps.acquirePendingAgentSwitch
       && !sessionStates.has(target.row.id) && !wiringInFlight.has(target.row.id)
       && !getMaker().getSession(target.row.id);
@@ -1575,7 +1582,10 @@ export function createTurnRunner(
       ...(args.onRouteResolved ? { onRouteResolved: args.onRouteResolved } : {}),
       ...(args.turnPermissionPolicy && !(args.inheritCompanionOwnerPermissions === true
         && args.requesterIsOwner === true && target.botOwned)
-        ? { turnPermissionPolicy: args.turnPermissionPolicy } : {}),
+        ? {
+            turnPermissionPolicy: withGuestMemoryConfirmation(args.turnPermissionPolicy),
+          }
+        : {}),
       ...(args.requesterIsOwner === true ? { requesterIsOwner: true } : {}),
       ...(guestCapped ? { guestCapped: true } : {}),
       ...(args.onEarlyReject ? { onEarlyReject: args.onEarlyReject } : {}),
@@ -2030,6 +2040,28 @@ export function createTurnRunner(
         await refreshSessionAfterPendingAgentSwitch(state, state.makerSession.id, userId);
         log.info('im send: project resources drifted, recycled runtime before dispatch');
       }
+      if (sharedSessionCarriesAccountIndex(state.makerSession.id)) {
+        if (!deps.acquirePendingAgentSwitch) {
+          throw new SharedMemoryScrubBlockedError();
+        }
+        const previousSession = state.makerSession;
+        let indexRecycled = false;
+        try {
+          indexRecycled = (await getMaker().closeSessionIfCurrent(previousSession, 'runtime-refresh')) === 'closed';
+        } catch (err) {
+          indexRecycled = previousSession.getStatus() !== 'active';
+          log.warn('im send: could not restart a shared conversation task without the account memory index',
+            err instanceof Error ? err.message : String(err));
+        }
+        if (!indexRecycled) {
+          throw new SharedMemoryScrubBlockedError();
+        }
+        await refreshSessionAfterPendingAgentSwitch(state, previousSession.id, userId);
+        if (state.makerSession === previousSession) {
+          throw new SharedMemoryScrubBlockedError();
+        }
+        log.info('im send: restarted task without the account memory index before dispatch');
+      }
       const turnTerminalNow = (): 'done' | 'aborted' | 'error' => item.turn.terminalKind;
       if (turnTerminalNow() === 'aborted') {
         const index = state.queue.indexOf(item.turn);
@@ -2322,6 +2354,7 @@ export function createTurnRunner(
           reason: outcome.reason,
           context: outcome.context,
           rawError: startupErrorData,
+          ...(rejected?.diagnostic === 'acp-image-prompt-too-large' ? { diagnostic: rejected.diagnostic } : {}),
           ...(localizedStartupError ? { localizedError: localizedStartupError } : {}),
           onEarlyReject: item.onEarlyReject,
         });
@@ -4063,6 +4096,7 @@ export function createTurnRunner(
       context: string;
       error?: SanitizedSendOutcomeError;
       rawError?: unknown;
+      diagnostic?: 'acp-image-prompt-too-large';
       localizedError?: string;
       onEarlyReject?: (reason: string, text: string) => Promise<boolean> | boolean;
     },
@@ -4078,6 +4112,7 @@ export function createTurnRunner(
       action: 'send-user-message',
       reason: failure.reason,
       context: failure.context,
+      ...(failure.diagnostic ? { diagnostic: failure.diagnostic } : {}),
       ...(failure.error ? { error: failure.error } : {}),
     });
     const index = state.queue.indexOf(failure.turn);

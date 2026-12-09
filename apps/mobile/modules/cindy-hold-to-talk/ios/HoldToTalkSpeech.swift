@@ -302,6 +302,7 @@ final class HoldToTalkMicrophone: HoldToTalkAudioSource, @unchecked Sendable {
       guard await AVAudioApplication.requestRecordPermission() else { throw HoldToTalkFailure.microphoneDenied }
     default: break
     }
+    stop()
     let session = AVAudioSession.sharedInstance()
     let saved = (category: session.category, mode: session.mode, options: session.categoryOptions)
     do {
@@ -313,22 +314,51 @@ final class HoldToTalkMicrophone: HoldToTalkAudioSource, @unchecked Sendable {
       throw HoldToTalkFailure.microphoneUnavailable
     }
     let engine = AVAudioEngine()
-    let input = engine.inputNode
-    let hardware = input.outputFormat(forBus: 0)
-    guard hardware.sampleRate > 0, hardware.channelCount > 0,
+    var inputNode: AVAudioInputNode?
+    var hardwareFormat: AVAudioFormat?
+    do {
+      try CindyHoldToTalkObjCException.tryExecute {
+        let node = engine.inputNode
+        inputNode = node
+        hardwareFormat = node.outputFormat(forBus: 0)
+      }
+    } catch {
+      Self.log.error("microphone input unavailable: \(error.localizedDescription, privacy: .public)")
+      deactivate(saved)
+      throw HoldToTalkFailure.microphoneUnavailable
+    }
+    guard let input = inputNode,
+          let hardware = hardwareFormat,
+          hardware.sampleRate > 0, hardware.channelCount > 0,
           let converter = HoldToTalkAudioConverter(from: hardware, to: format.format) else {
       deactivate(saved)
       throw HoldToTalkFailure.microphoneUnavailable
     }
     let (stream, continuation) = AsyncStream.makeStream(of: HoldToTalkAudioChunk.self)
-    input.installTap(onBus: 0, bufferSize: Self.tapFrames, format: hardware) { buffer, _ in
-      if let chunk = converter.convert(buffer) { continuation.yield(chunk) }
-    }
-    engine.prepare()
     do {
-      try engine.start()
+      try CindyHoldToTalkObjCException.tryExecute {
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: Self.tapFrames, format: hardware) { buffer, _ in
+          if let chunk = converter.convert(buffer) { continuation.yield(chunk) }
+        }
+        engine.prepare()
+      }
+      var startError: Error?
+      try CindyHoldToTalkObjCException.tryExecute {
+        do {
+          try engine.start()
+        } catch {
+          startError = error
+        }
+      }
+      if let startError {
+        throw startError
+      }
     } catch {
-      input.removeTap(onBus: 0)
+      try? CindyHoldToTalkObjCException.tryExecute {
+        input.removeTap(onBus: 0)
+        engine.stop()
+      }
       deactivate(saved)
       Self.log.error("microphone failed to start: \(error.localizedDescription, privacy: .public)")
       throw HoldToTalkFailure.microphoneUnavailable
@@ -351,8 +381,10 @@ final class HoldToTalkMicrophone: HoldToTalkAudioSource, @unchecked Sendable {
       return (self.engine, self.continuation, self.previous)
     }
     guard let engine else { return }
-    engine.inputNode.removeTap(onBus: 0)
-    engine.stop()
+    try? CindyHoldToTalkObjCException.tryExecute {
+      engine.inputNode.removeTap(onBus: 0)
+      engine.stop()
+    }
     continuation?.finish()
     if let saved { deactivate(saved) }
   }

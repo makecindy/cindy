@@ -31,13 +31,16 @@ export function createChatAttachments(ports: ChatAttachmentPorts) {
   };
 
   async function ingestChatImageBuffer(
-    params: { buffer: Uint8Array; mimeType: string },
+    params: { buffer: Uint8Array; mimeType: string; assertStillValid?: () => void },
     db?: LedgerDb,
   ): Promise<IngestedChatImage> {
+    if (!db) getDbClient();
     const written = await blobStore.writeBlob({
       buffer: params.buffer,
       mimeType: params.mimeType,
+      assertStillValid: params.assertStillValid,
     });
+    params.assertStillValid?.();
     await ledger.recordBlob(
       {
         hash: written.hash,

@@ -1,6 +1,7 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { MetadataContinuityReader } from '@cindy/device-link';
 import { effectivePluginWindowMinutes } from '@cindy/maker-shared/plugin-engine-quota';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { MAX_PROVIDER_SHARE_QUOTA_ACCOUNTS } from '../../shared/providerShareInsights.js';
 import type {
@@ -24,6 +25,7 @@ import { readPluginEnginePoolAccountUsages } from '../plugin-engine-accounts/run
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { invokeProviderManagement } from '../provider-group/managementClient.js';
 import { readProviderGroup } from '../provider-group/store.js';
+import { coolingScope } from '../provider-group/cooling.js';
 import { readSubscriptionPoolAccountUsages } from '../subscription-accounts/runtime.js';
 import type { CodexAccountUsagePayload } from '../usageBroadcaster.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
@@ -167,7 +169,21 @@ async function readPluginEngineQuotaAccounts(
   if (entries === 'unsupported') return [empty('unsupported')];
   if (!entries || entries.length === 0) return [empty('unavailable')];
   const now = Date.now();
-  return entries.map((entry) => pluginEngineQuotaAccount(entry.usage, now));
+  const accounts = entries.map((entry) => pluginEngineQuotaAccount(entry.usage, now));
+  if (!isAntigravityProviderId(providerId)) return accounts;
+  const models = [...new Set(accounts.flatMap(account => account.windows.flatMap(window => window.models ?? [])))];
+  if (models.length > MAX_WINDOW_MODELS) return accounts;
+  return accounts.map((account, index) => {
+    const routing = entries[index]?.routing;
+    if (!routing || account.state !== 'ready' || account.balance) return account;
+    const eligible = routing.admissible ? models.filter(model =>
+      (!routing.supportedModels || routing.supportedModels.includes(model))
+      && account.windows.some(window => window.models === undefined || window.models.includes(model))) : [];
+    const scopes = new Set(['', ...eligible.map(model => coolingScope(model))]);
+    const coolingScopes = Object.fromEntries(Object.entries(routing.coolingScopes).filter(([scope, until]) =>
+      scopes.has(scope) && validTimestamp(until) && until > now));
+    return { ...account, routing: { models: eligible, coolingScopes } };
+  });
 }
 
 function windowsAccount(value: ReturnType<typeof claudeSource>): ProviderShareQuotaAccount {
@@ -340,9 +356,13 @@ export async function readProviderShareQuotaAccounts(
   });
 }
 
+function readShareGroup(providerId: string) {
+  return pluginEngineKeyFromProviderId(providerId) ? null : readProviderGroup(providerId);
+}
+
 async function readGroupQuota(providerId: string) {
   const assertCurrent = captureProviderManagementScope();
-  const group = readProviderGroup(providerId);
+  const group = readShareGroup(providerId);
   if (!group) {
     const accounts = await readProviderShareQuotaAccounts(providerId);
     return { group: accounts.length > 1, partial: false, accounts };
@@ -385,7 +405,7 @@ async function readGroupQuota(providerId: string) {
     );
   }
   assertCurrent();
-  if (JSON.stringify(group) !== JSON.stringify(readProviderGroup(providerId)))
+  if (JSON.stringify(group) !== JSON.stringify(readShareGroup(providerId)))
     throwIpcError('PRECONDITION_FAILED', 'Provider group changed');
   return {
     group: true,
@@ -467,7 +487,7 @@ function sanitizeQuotaAccount(raw: ProviderShareQuotaAccount): ProviderShareQuot
 export async function readProviderShareQuota(providerId: string) {
   const scope = captureQuotaScope();
   const { assertCurrent } = scope;
-  const config = JSON.stringify(readProviderGroup(providerId));
+  const config = JSON.stringify(readShareGroup(providerId));
   const key = JSON.stringify([providerId, config]);
   const { value: result } = await quotaReader.read(
     {
@@ -488,7 +508,7 @@ export async function readProviderShareQuota(providerId: string) {
     throw error;
   });
   assertCurrent();
-  if (config !== JSON.stringify(readProviderGroup(providerId)))
+  if (config !== JSON.stringify(readShareGroup(providerId)))
     throwIpcError('PRECONDITION_FAILED', 'Provider group changed');
   return result;
 }

@@ -881,6 +881,71 @@ describe('collectMenubarInputs', () => {
     expect(agyCollected.routes).toMatchObject([
       { kind: 'custom', id: 'expert', sources: [{ model: { id: 'gemini-4-neon', name: 'Gemini 4 Neon' } }] },
     ]);
+
+    const remoteAgyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const remoteStudio = { id: 'studio', name: 'Studio' };
+    const remoteAgyAccounts: MenubarSubscriptionInput[] = [
+      {
+        kind: 'subscription',
+        id: `remote:studio:${remoteAgyProviderId}`,
+        providerId: remoteAgyProviderId,
+        family: 'plugin',
+        logoSvg: '',
+        brand: 'Google Gemini',
+        account: 'sub1@huang.co',
+        plan: 'Google AI Ultra',
+        windows: [{ kind: 'week', label: 'Gemini Models · weekly', displayLabel: 'Gemini Models · weekly', models: ['gemini-4-neon'], usedPercent: 100, resetsAtMs: NOW + 3 * 86_400_000, windowMinutes: 10_080 }],
+        credits: null,
+        creditsUnlimited: false,
+        prepaidUsd: null,
+        updatedAtMs: NOW,
+        pooled: true,
+        device: remoteStudio,
+        accountKeys: [`plugin:account:studio:_root__cindy-antigravity-acp:agy:default`],
+      },
+      {
+        kind: 'subscription',
+        id: `remote:studio:${remoteAgyProviderId}:account:sub2`,
+        providerId: remoteAgyProviderId,
+        family: 'plugin',
+        logoSvg: '',
+        brand: 'Google Gemini',
+        account: 'sub2@huang.co',
+        plan: 'Google AI Ultra',
+        windows: [{ kind: 'week', label: 'Gemini Models · weekly', displayLabel: 'Gemini Models · weekly', models: ['gemini-4-neon'], usedPercent: 53, resetsAtMs: NOW + 4 * 86_400_000, windowMinutes: 10_080 }],
+        credits: null,
+        creditsUnlimited: false,
+        prepaidUsd: null,
+        updatedAtMs: NOW,
+        pooled: true,
+        device: remoteStudio,
+        accountKeys: [`plugin:account:studio:_root__cindy-antigravity-acp:agy:sub2`],
+      },
+    ];
+    const remoteRouteConfig: ModelGroupsConfig = {
+      sourceRoutes: [{
+        id: 'auto:antigravity',
+        name: 'Google Gemini',
+        strategy,
+        sources: [{ providerId: remoteAgyProviderId, agentDeviceId: 'studio' }],
+      }],
+      routes: [{
+        id: 'expert',
+        name: 'Expert',
+        strategy,
+        candidates: [{ agentKind: 'acp', providerId: remoteAgyProviderId, agentDeviceId: 'studio', model: 'gemini-4-neon' }],
+      }],
+    };
+    const remoteCollected = await collectMenubarInputs(deps({
+      listProviders: async () => [],
+      listPluginEngines: () => [],
+      readRemoteSubscriptions: async () => remoteAgyAccounts,
+      readRoutes: () => remoteRouteConfig,
+    }));
+    expect(remoteCollected.routes).toMatchObject([
+      { kind: 'merged', id: 'auto:antigravity', members: [{ providerId: remoteAgyProviderId, agentDeviceId: 'studio', name: 'Google Gemini' }] },
+      { kind: 'custom', id: 'expert', sources: [{ name: 'Google Gemini', members: [{ providerId: remoteAgyProviderId, agentDeviceId: 'studio', name: 'Google Gemini' }] }] },
+    ]);
   });
 
   it.each(['local', 'remote'])('reads a legacy Codex target pool on %s', async location => {

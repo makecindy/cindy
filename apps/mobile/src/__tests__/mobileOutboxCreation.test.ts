@@ -93,7 +93,7 @@ function makeMockHarness(initial: DurableOutboxRecord) {
     })),
     getSession: vi.fn(async () => null),
     getNewMakerWorktreeBranchPref: vi.fn(async (_baseRepo: string) => ({ baseRepo: '/repo', sourceBranch: 'release', revision: 1 })),
-    patchSessionMeta: vi.fn(async () => ({})),
+    patchSessionMeta: vi.fn(async () => ({ id: 'sess-1', status: 'deleted' })),
     worktree: {
       detectCwd: vi.fn(async () => ({
         isGitRepo: true,
@@ -487,6 +487,18 @@ describe('createMobileOutboxCreationHandlers', () => {
       recoveryKey: 'cancel-key-absent-1234',
     });
     expect(absent.forgetPrecreatedWorktree).toHaveBeenCalledTimes(1);
+
+    const unknown = makeMockHarness(absentRecord);
+    unknown.host.getSession.mockResolvedValueOnce({ id: 'different-session', status: 'active' } as never);
+    await expect(unknown.handlers.cancelUncreatedSession(unknown.stored, unknown.updateRecord)).rejects.toThrow();
+    expect(unknown.host.patchSessionMeta).not.toHaveBeenCalled();
+    expect(unknown.host.worktree.cancelPrecreated).not.toHaveBeenCalled();
+    unknown.host.worktree.cancelPrecreated.mockResolvedValueOnce({ discarded: false });
+    await expect(unknown.handlers.cancelUncreatedSession(unknown.stored, unknown.updateRecord)).rejects.toThrow();
+    expect(unknown.forgetPrecreatedWorktree).not.toHaveBeenCalled();
+    expect(unknown.stored.creation?.worktree?.recoveryKey).toBe('cancel-key-absent-1234');
+    await expect(unknown.handlers.cancelUncreatedSession(unknown.stored, unknown.updateRecord)).resolves.toBe(true);
+    expect(unknown.forgetPrecreatedWorktree).toHaveBeenCalledOnce();
 
     const legacy = makeMockHarness(absentRecord);
     legacy.host.getSession.mockRejectedValueOnce(new DeviceLinkError('NOT_FOUND', 'Session 不存在'));

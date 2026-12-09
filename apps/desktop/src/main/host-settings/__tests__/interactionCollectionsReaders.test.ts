@@ -80,13 +80,17 @@ describe('actual interaction preference readers', () => {
     expect(fs.readdirSync(root)).toEqual([]);
   });
   it('preserves explicit default-valued overrides and platform-specific shortcut definitions', () => {
-    write('app-shortcuts.v1.json', { version: 1, overrides: {
+    const shortcutsFile = write('app-shortcuts.v1.json', { version: 1, overrides: {
       'toggle-sidebar': null,
       'new-maker': { code: 'KeyQ', key: 'private display text', meta: true },
       'copy-session-link': { code: 'KeyL', ctrl: true, alt: true, shift: true },
+      'away-guard': { code: 'KeyK', ctrl: true, shift: true },
     } }, false);
+    const shortcutsBefore = fs.readFileSync(shortcutsFile);
     write('browser-backend-settings.json', { kind: 'external', useRealProfile: true }, false);
     const result = noWrites(read);
+    expect(result.fields).not.toHaveProperty('shortcuts.away-guard');
+    expect(fs.readFileSync(shortcutsFile)).toEqual(shortcutsBefore);
     expect(value(result, 'shortcuts.toggle-sidebar')).toEqual([]);
     expect(result.fields['browser.backend']).toMatchObject({ source: 'override', value: 'external' });
     write('browser-backend-settings.json', { kind: 'user-browser', useRealProfile: false }, false);
@@ -112,6 +116,22 @@ describe('actual interaction preference readers', () => {
       value: [{ code: 'KeyL', meta: false, ctrl: true, alt: true, shift: true }],
     });
   });
+  it('does not let an unavailable local away override suppress a published shortcut snapshot', () => {
+    const file = write('app-shortcuts.v1.json', { version: 1, overrides: {
+      'away-guard': { code: 'KeyJ', meta: true },
+    } }, false);
+    const before = fs.readFileSync(file);
+    const older = { ...context(), osRelease: '22.6.0' };
+    const result = noWrites(() => inspectInteractionSettings(older));
+    expect(value(result, 'shortcuts.focus-composer')).toEqual([
+      { code: 'KeyJ', meta: true, ctrl: false, alt: false, shift: false },
+    ]);
+    expect(result.fields).not.toHaveProperty('shortcuts.away-guard');
+    expect(fs.readFileSync(file)).toEqual(before);
+    const newer = { ...context(), osRelease: '23.0.0' };
+    expect(value(noWrites(() => inspectInteractionSettings(newer)), 'shortcuts.focus-composer')).toEqual([]);
+  });
+
   it('reads saved owner preferences, not live model eligibility, and drops sensitive payloads', () => {
     write('voice-input-data.v1.json', { settings: { language: 'ja', microphoneDeviceId: 'private-mic', refinementInstructions: 'private-prompt', dictionaryEntries: [{ text: 'private-dictionary' }], dictionarySyncEnabledOverride: false }, history: [{ transcript: 'private-history' }] });
     write('voice-input-models.json', { serviceMode: 'byok', customAsr: { protocol: 'openai-realtime', websocketUrl: 'wss://example.test/private', model: 'private-asr-model' } });

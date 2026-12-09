@@ -372,6 +372,60 @@ it('revokes old Views and transports when the approved package moves directories
   }
 });
 
+it('opens an already approved pre-assetRoot installation without changing its grants', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'plugin-app-upgrade-'));
+  state.realFiles = true;
+  const manager = new GhostManager({ getRootDir: () => path.join(tmp, 'brain') });
+  let host: McpAppsHost | undefined;
+  try {
+    await fs.cp(new URL('./fixtures/pre-asset-root/', import.meta.url), tmp, { recursive: true });
+    const receiptPath = path.join(tmp, 'brain-install-state', '_ns', '_root', 'perf-app.json');
+    const before = await fs.readFile(receiptPath, 'utf8');
+    const receipt = JSON.parse(before);
+    const ghosts = manager.list();
+    expect(ghosts).toHaveLength(1);
+    const ghost = ghosts[0]!;
+    expect(ghost).toMatchObject({ enabled: true, approval: { state: 'approved', revision: receipt.revision } });
+
+    let configs = new Map<string, () => AppServerConfig>();
+    const registry = createPluginAppRegistry(next => { configs = next; });
+    registry.refreshPluginApps(ghosts, {
+      available: () => true,
+      find: id => manager.findInstalledInstance(id) ?? null,
+      evidence: id => manager.approvedInstallEvidence(id),
+      verify: id => manager.readInstalledInstanceAppAuth(id),
+    });
+    const config = configs.get(pluginAppServerId(ghost))!();
+    const uri = 'ui://page';
+    expect(config.plugin!.assetPage(uri)).toBeUndefined();
+    expect(config.plugin!.browserFeatures(uri)).toBeUndefined();
+    const owner = {};
+    host = new McpAppsHost({
+      owner: () => owner, config: id => configs.get(id)?.(),
+      readCard: async () => { throw new Error('unexpected card read'); },
+      writeCard: async () => {}, authorizeTool: async () => {}, sendMessage: async () => {},
+      pluginFiles: { describe: async () => null, read: async () => new Response(null, { status: 404 }) },
+    });
+    const doc = await host.openResource('renderer:1', 'task', {
+      config, id: 'main', title: 'Main', serverId: config.id, serverRevision: host.serverRevision(config),
+      resourceUri: uri, assertCurrent: () => config.plugin!.assertCurrent(),
+    }, {});
+    expect(doc.html).toContain('<body>Page</body>');
+    await host.dispatch('renderer:1', 'task', doc.viewId, { jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+      params: { protocolVersion: '2026-01-26', appInfo: { name: 'Perf App', version: '1' }, appCapabilities: {} } });
+    const events = await host.poll('renderer:1', 'task', doc.viewId, 0);
+    const initialized = events.map(event => event.message).find(message => message && 'id' in message && message.id === 1);
+    const capabilities = initialized && 'result' in initialized ? initialized.result.hostCapabilities : undefined;
+    expect(capabilities).toBeDefined();
+    expect(capabilities).not.toHaveProperty(['experimental', 'cindy/package-assets']);
+    expect(await fs.readFile(receiptPath, 'utf8')).toBe(before);
+  } finally {
+    await host?.reset();
+    manager.disposeNotificationIndex();
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
 async function installRealUiPlugin(tmp: string, id = 'perf-app') {
   const rootDir = path.join(tmp, 'brain');
   const ledgerDir = path.join(tmp, 'plugin-market');

@@ -754,7 +754,9 @@
     "certificateError": "Certificate verification failed. Check that the base URL hostname matches the certificate, as well as the certificate chain and your organization’s CA trust configuration.",
     "networkUnreachable": "Network error: the service is temporarily unreachable.",
     "networkUnreachableRetry": "Network error: the service is temporarily unreachable. Tap Retry to try again.",
+    "upstreamServerError": "The model provider service returned an error (server_error). This reply did not complete.",
     "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
+    "upstreamServerErrorWithProvider": "{{provider}} returned an error (server_error). This reply did not complete.",
     "upstreamStatusErrorWithProvider": "{{provider}} returned an error (HTTP {{status}}). This reply did not complete.",
     "modelAccessDenied": "Your current model provider account does not have access to this model. Switch models or verify access with the provider.",
     "modelAccessDeniedWithProvider": "Your {{provider}} account does not have access to this model. Switch models or verify model access.",
@@ -1031,6 +1033,8 @@
     "restore": "Restore defaults"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Switch to {{label}} and continue",
+    "pluginSwitchUnavailable": "This computer is no longer available. Try again.",
     "title": "Continue on {{label}}?",
     "body": "To use every account’s quota evenly, send this message from {{label}} ({{quota}}). Context from this chat will carry over. Earlier messages may be condensed, and the full chat history will remain available.",
     "quota": "{{left}}% left",
