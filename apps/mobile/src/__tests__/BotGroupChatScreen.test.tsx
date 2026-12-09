@@ -1250,18 +1250,20 @@ describe('group timeline', () => {
       authorName: 'Bot', noticeCode: 'member-failed', runtimeFailureCode })] }));
     const text = all('botGroup.notice')[0]?.textContent;
     expect(text).toContain(`groupChat.notice.runtimeFailure.${runtimeFailureCode}.summary(name=Bot)`);
-    expect(text).toContain(`groupChat.notice.runtimeFailure.${runtimeFailureCode}.advice`);
-    expect(text).not.toContain(`groupChat.notice.runtimeFailure.${runtimeFailureCode}.details`);
+    const guidanceKey = runtimeFailureCode === 'MODEL_UNAVAILABLE'
+      ? 'groupChat.notice.modelUnavailableRecovery.unknown' : `groupChat.notice.runtimeFailure.${runtimeFailureCode}`;
+    expect(text).toContain(`${guidanceKey}.advice`);
+    expect(text).not.toContain(`${guidanceKey}.details`);
     expect(text).not.toContain('groupChat.notice.runtimeFailureSetupHint');
     expect(text).not.toContain('groupChat.notice.memberFailed');
     const toggle = [...all('botGroup.notice')[0]!.querySelectorAll('button')]
       .find(button => button.textContent === 'session.tail.showErrorDetails')!;
     expect(toggle).toBeTruthy();
     await act(async () => toggle.click());
-    expect(all('botGroup.notice')[0]?.textContent).toContain(`groupChat.notice.runtimeFailure.${runtimeFailureCode}.details`);
+    expect(all('botGroup.notice')[0]?.textContent).toContain(`${guidanceKey}.details`);
     expect(h.chat.act).not.toHaveBeenCalled();
     await act(async () => toggle.click());
-    expect(all('botGroup.notice')[0]?.textContent).not.toContain(`groupChat.notice.runtimeFailure.${runtimeFailureCode}.details`);
+    expect(all('botGroup.notice')[0]?.textContent).not.toContain(`${guidanceKey}.details`);
   });
 
   it.each([false, true])('shows unclaimed timeout guidance in main and thread without model setup advice (thread=%s)', async thread => {
@@ -6095,6 +6097,35 @@ it('renders Scheme C inline failure note on the thread summary row for own failu
   expect(pillAction?.textContent).toContain('groupChat.failureHint.one(name=Cindy)');
   await act(async () => { pillAction!.click(); });
   expect(byId('botGroup.failureHint')).toBeNull();
+});
+
+it('opens role-specific model recovery for same-name responders and neutral advice for historical notices', async () => {
+  h.chat.server = true;
+  const members = [
+    { botId: 'group-cindy', assistant: true },
+    { botId: 'invited-cindy', isOwned: true },
+  ].map(member => ({ ...member, name: 'Cindy', actorKind: 'bot' as const, avatar: '', avatarColor: '', status: 'active' as const }));
+  await render(group({
+    serverBacked: true, members,
+    messages: [
+      message('ask', 1, { authorKind: 'user', isSelf: true, content: '@Cindy' }),
+      message('history', 2, { kind: 'notice', authorKind: 'system', authorBotId: null, authorName: 'Cindy',
+        noticeCode: 'member-failed', runtimeFailureCode: 'MODEL_UNAVAILABLE' }),
+    ],
+    executionFailures: members.map(member => ({ executionId: member.botId, epoch: 1, sourceMessageId: 'ask',
+      botId: member.botId, botName: member.name, code: 'MODEL_UNAVAILABLE', planId: null })),
+  }), 'ready', undefined, '');
+  expect(byId('botGroup.notice')?.textContent).toContain('modelUnavailableRecovery.unknown');
+  await act(async () => { (byId('botGroup.inlineFailure') as HTMLButtonElement).click(); });
+  const notices = byId('botGroup.inlineFailureSheet')!.querySelectorAll('[data-testid="botGroup.notice"]');
+  expect(Array.from(notices, notice => notice.textContent)).toEqual([
+    expect.stringContaining('modelUnavailableRecovery.assistant'), expect.stringContaining('runtimeFailure.MODEL_UNAVAILABLE.advice'),
+  ]);
+  const toggle = (notice: Element) => Array.from(notice.querySelectorAll('button')).find(button => button.textContent === 'session.tail.showErrorDetails')!;
+  await act(async () => { toggle(notices[0]!).click(); toggle(notices[1]!).click(); });
+  expect(notices[0]?.textContent).toContain('modelUnavailableRecovery.assistant.details');
+  expect(notices[0]?.textContent).not.toContain('runtimeFailureSetupHint');
+  expect(notices[1]?.textContent).toContain('runtimeFailureSetupHint');
 });
 
 it('opens the multi-failure sheet from the failure locate pill and supports dismiss all', async () => {

@@ -60,7 +60,7 @@ describe('group failure notice', () => {
       disconnect() {}
     });
     onTestFinished(() => { focus.mockRestore(); vi.unstubAllGlobals(); });
-    render(<BotGroupInlineFailureNote groupId="g1" failures={[{
+    render(<BotGroupInlineFailureNote members={[]} groupId="g1" failures={[{
       executionId: 'e9',
       epoch: 3,
       sourceMessageId: 'm1',
