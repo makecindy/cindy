@@ -102,17 +102,37 @@ describe('handoff folder receipts', () => {
     }
   });
 
-  it('delivers files only to the original document with a verifiable local owner', async () => {
+  it('delivers files without a folder receipt when only the Host is unavailable', async () => {
     const f = fixture();
     await f.add('a.csv');
     f.loseHost();
     expect(await f.list()).toMatchObject({ files: [{ name: 'a.csv' }], source: null });
-    const revoked = f.list();
+  });
+
+  it('rejects an in-flight list when its document is revoked', async () => {
+    const f = fixture();
+    await f.add('a.csv');
+    f.loseHost();
+    const pending = f.list();
     f.receipts.revoke(f.document);
-    const changed = f.list();
+    await expect(pending).rejects.toThrow('Handoff list context changed');
+  });
+
+  it('rejects an in-flight list when the local owner becomes unavailable', async () => {
+    const f = fixture();
+    await f.add('a.csv');
+    f.loseHost();
+    const pending = f.list();
     f.loseOwner();
-    const results = await Promise.allSettled([revoked, changed, f.list()]);
-    expect(results.map(r => r.status)).toEqual(['rejected', 'rejected', 'rejected']);
+    await expect(pending).rejects.toThrow('Handoff list context changed');
+  });
+
+  it('rejects a list started without a verifiable local owner', async () => {
+    const f = fixture();
+    await f.add('a.csv');
+    f.loseHost();
+    f.loseOwner();
+    await expect(f.list()).rejects.toThrow('Handoff list owner unavailable');
   });
 
   it('leaves disk evidence intact for missing, linked and foreign-owner directories', async () => {
