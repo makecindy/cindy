@@ -250,12 +250,8 @@ describe('OrcaWorkflowRoute source invariants', () => {
 
   it('does not block collaboration tab opening on worker SDK bootstrap', () => {
     const requestEnable = sessionViewSource.indexOf('const requestEnableCollab = useCallback');
-    const remoteEnableCall = sessionViewSource.indexOf(
-      'await enableRemoteCollabForSession({',
-      requestEnable,
-    );
-    const localEnableCall = sessionViewSource.indexOf(
-      'await window.electronAPI.maker.enableOrca(collabSessionId, enableOptions)',
+    const enableCall = sessionViewSource.indexOf(
+      'await requestEnableOrcaMember({',
       requestEnable,
     );
     const openTab = sessionViewSource.indexOf(
@@ -264,11 +260,9 @@ describe('OrcaWorkflowRoute source invariants', () => {
     );
 
     expect(requestEnable).toBeGreaterThan(-1);
-    expect(remoteEnableCall).toBeGreaterThan(requestEnable);
-    expect(localEnableCall).toBeGreaterThan(requestEnable);
-    expect(openTab).toBeGreaterThan(requestEnable);
-    expect(openTab).toBeLessThan(remoteEnableCall);
-    expect(openTab).toBeLessThan(localEnableCall);
+    expect(enableCall).toBeGreaterThan(requestEnable);
+    expect(openTab).toBeGreaterThan(enableCall);
+    expect(openTab).toBeLessThan(sessionViewSource.indexOf("if (result.status !== 'single-complete')", enableCall));
     expect(sessionViewSource).not.toContain(
       `/cc-agent/orca/${templatePlaceholder('collabSessionId')}`,
     );
@@ -277,10 +271,7 @@ describe('OrcaWorkflowRoute source invariants', () => {
   it('starts manual collaboration through the detailed worker form', () => {
     expect(sessionViewSource).toContain('<CreateWorkerPopover');
     expect(sessionViewSource).toContain('onOpenDetails');
-    expect(sessionViewSource).toContain('role: form.role');
     expect(sessionViewSource).toContain('label: createWorkerLabel(form.role, [])');
-    expect(sessionViewSource).toContain('model: form.model');
-    expect(sessionViewSource).toContain('delegateTask: form.initialTask || undefined');
     expect(chatInputSource).toContain('if (collaboration) {');
     expect(chatInputSource).toContain('collaboration.onOpenDetails();');
   });

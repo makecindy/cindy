@@ -366,7 +366,6 @@ import {
 } from '@/lib/makerChatStore';
 import { openBackgroundTasksTab } from '@/features/right-sidebar/lib/openBackgroundTasksTab';
 import { openSubagentsTab } from '@/features/right-sidebar/lib/openSubagentsTab';
-import { teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import { useBotProfiles } from '@/features/bots/botStore';
 import { BotSessionContentHeaderRegistration } from '@/features/bots/BotSessionContentHeader';
@@ -486,7 +485,8 @@ import {
 import { getCollaborationStartErrorMessage, getWorkerCreationErrorMessage, hasWorkerProjectFields, remoteWorkerProjectFailure } from './collaborationErrors';
 import { useCollabProjectPolicy } from './hooks/useCollabProjectPolicy';
 import { resolveCollabEntryPolicy } from './collabEntryPolicy';
-import { consumePendingRemoteCollab, enableRemoteCollabForSession } from './remoteCollabHandoff';
+import { consumePendingRemoteCollab } from './remoteCollabHandoff';
+import { createOrcaEnableRequest } from './orcaMemberCreation';
 import {
   dispatchDeferredUiAssignment,
   getRecoverableDeferredUiAssignment,
@@ -3283,6 +3283,7 @@ function CCAgentSessionContent({
 
   const [collabWorker, setCollabWorker] = useState<CollabWorkerKind>('codex');
   const [enableBusy, setEnableBusy] = useState(false);
+  const [requestEnableOrcaMember] = useState(createOrcaEnableRequest);
   const [createWorkerOpen, setCreateWorkerOpen] = useState(false);
   const collabEnabled = isOrcaLeadSessionView;
   const showOrcaLeadIdentityBar = ownsRoute && collabEnabled;
@@ -3534,103 +3535,64 @@ function CCAgentSessionContent({
   const requestEnableCollab = useCallback(
     async (form: CreateWorkerForm) => {
       if (!collabSessionId || enableBusy) return;
-      setEnableBusy(true);
       const previousWorker = collabWorker;
       const orcaDeviceId = getStickySessionDeviceId(collabSessionId);
       const remoteProject = !!orcaDeviceId && hasWorkerProjectFields(form);
+      let started = false;
       let workersTabOpened = false;
-      const launchingFromBotChat = Boolean(botChatIdentity);
-      const revealWorkersTab = !isCompactRail && !launchingFromBotChat
-        ? revealOrcaWorkersWithRetry({
-            reveal: () => revealOrcaWorkersTab(collabSessionId),
-          })
-            .then((routeResult) => {
-              workersTabOpened = didOpenOrcaWorkersTab(routeResult);
-              if (routeResult === 'stale-context') {
-                log.warn('revealOrcaWorkersTab remained stale after bounded retries', {
-                  sessionId: collabSessionId,
-                });
-              }
-            })
-            .catch((err) => {
-              log.warn('revealOrcaWorkersTab failed before enableOrca', err);
-            })
-        : Promise.resolve();
-      try {
-        const workerAgent = form.agent;
-        const normalizedWorker = normalizeDbAgentKind(workerAgent);
-        setCollabWorker(normalizedWorker === 'cc' ? 'cc' : 'codex');
-        if (!remoteProject) setCreateWorkerOpen(false);
-        const enableOptions = {
-          workerAgent,
-          role: form.role,
-          label: createWorkerLabel(form.role, []),
-          ...(form.botId ? { botId: form.botId } : {}),
-          model: form.model,
-          ...(form.modelGroup ? { modelGroup: form.modelGroup } : {}),
-          effort: form.effort as
-            'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | undefined,
-          fast: form.fast,
-          providerId: form.providerId ?? undefined,
-          delegateTask: form.initialTask || undefined,
-          workerPermissionMode: form.workerPermissionMode,
-          ...(form.executionDeviceId
-            ? {
-                executionDeviceId: form.executionDeviceId,
-              }
-            : {}),
-          ...(form.workingDir !== undefined ? {workingDir: form.workingDir} : {}),
-          ...(form.worktree ? {worktree: form.worktree} : {}),
-          ...(form.projectPath ? {projectPath: form.projectPath} : {}),
-          ...(form.workerDialogue === true ? { workerDialogue: true as const } : {}),
-          ...(form.agentDeviceId !== undefined ? { agentDeviceId: form.agentDeviceId } : {}),
-        };
-        if (launchingFromBotChat && botChatIdentity) {
-          const defaultContinuePrompt = t('orca.createWorker.companionDefaultContinueTask', {
-            name: botChatIdentity.name,
-          });
-          const trimmedTask = form.initialTask.trim();
-          const leadTitle =
-            (trimmedTask && trimmedTask !== defaultContinuePrompt
-              ? trimmedTask.replace(/\s+/g, ' ').slice(0, 48)
-              : companionLaunchContext?.latestTopic)
-            || t('orca.createWorker.companionLeadDefaultTitle', { name: botChatIdentity.name });
-          const createdLead = await sessionService.create({
-            title: leadTitle,
-            ...(!form.executionDeviceId && form.workingDir ? { workingDir: form.workingDir, workspaceKind: 'project' as const } : {
-              ...(session?.workingDir ? { workingDir: session.workingDir } : {}),
-              workspaceKind:
-                session?.workspaceKind === 'project'
-                || Boolean(session?.workingDir && teammateFolderOfProjectPath(session.workingDir))
-                  ? 'project' as const
-                  : 'dialogue' as const,
-            }),
-            agentKind: session?.agentKind,
-            model: session?.model,
-            effort: session?.effort,
-            permissionMode: session?.permissionMode,
-            fastMode: session?.fastMode,
-            providerId: session?.providerId ?? undefined,
-            agentDeviceId: session?.agentDeviceId ?? undefined,
-          });
-          try {
-            await window.electronAPI.maker.enableOrca(createdLead.id, {
-              ...enableOptions,
-              leadBotId: botChatIdentity.id,
-              sourceSessionId: collabSessionId,
-              carrySourceContext: form.carrySourceContext !== false,
-            });
-          } catch (enableErr) {
-            await sessionService.setStatus(createdLead.id, 'archived').catch(() => undefined);
-            throw enableErr;
+      let revealWorkersTab = Promise.resolve();
+      const companion = botChatIdentity
+        ? {
+            botId: botChatIdentity.id,
+            defaultContinueTask: t('orca.createWorker.companionDefaultContinueTask', { name: botChatIdentity.name }),
+            fallbackTitle: t('orca.createWorker.companionLeadDefaultTitle', { name: botChatIdentity.name }),
+            latestTopic: companionLaunchContext?.latestTopic,
+            sourceSession: session,
           }
+        : undefined;
+      try {
+        const result = await requestEnableOrcaMember({
+          leadSessionId: collabSessionId,
+          deviceId: orcaDeviceId,
+          form,
+          label: createWorkerLabel(form.role, []),
+          companion,
+        }, () => {
+          started = true;
+          setEnableBusy(true);
+          if (!isCompactRail && !companion) {
+            revealWorkersTab = revealOrcaWorkersWithRetry({
+              reveal: () => revealOrcaWorkersTab(collabSessionId),
+            })
+              .then((routeResult) => {
+                workersTabOpened = didOpenOrcaWorkersTab(routeResult);
+                if (routeResult === 'stale-context') {
+                  log.warn('revealOrcaWorkersTab remained stale after bounded retries', {
+                    sessionId: collabSessionId,
+                  });
+                }
+              })
+              .catch((err) => {
+                log.warn('revealOrcaWorkersTab failed before enableOrca', err);
+              });
+          }
+          const normalizedWorker = normalizeDbAgentKind(form.agent);
+          setCollabWorker(normalizedWorker === 'cc' ? 'cc' : 'codex');
+          if (!remoteProject) setCreateWorkerOpen(false);
+        });
+        if (result.status !== 'single-complete') {
+          if (result.error.code === 'BUSY') return;
+          throw result.error.cause;
+        }
+
+        if (botChatIdentity) {
           if (composerDraftKey && companionLaunchContext?.initialDraft) {
             clearComposerDraftAndNotify(composerDraftKey, { reason: 'sent' });
           }
           void sessionsStore.forceRefresh('active');
           if (!isCompactRail) {
             void revealOrcaWorkersWithRetry({
-              reveal: () => revealOrcaWorkersTab(createdLead.id),
+              reveal: () => revealOrcaWorkersTab(result.leadSessionId),
             }).catch((err) => {
               log.warn('revealOrcaWorkersTab failed after companion collab launch', err);
             });
@@ -3644,23 +3606,13 @@ function CCAgentSessionContent({
                 }
               : null;
           if (carriedSource) {
-            rememberCarriedCompanionCollabSource(createdLead.id, carriedSource);
+            rememberCarriedCompanionCollabSource(result.leadSessionId, carriedSource);
           }
           navigate(
-            `/cc-agent/${createdLead.id}`,
+            `/cc-agent/${result.leadSessionId}`,
             carriedSource ? { state: { carriedSourceContext: carriedSource } } : undefined,
           );
           return;
-        }
-        if (orcaDeviceId) {
-          await enableRemoteCollabForSession({
-            deviceId: orcaDeviceId,
-            leadSessionId: collabSessionId,
-            options: enableOptions,
-            logTag: 'session enable collab',
-          });
-        } else {
-          await window.electronAPI.maker.enableOrca(collabSessionId, enableOptions);
         }
         if (remoteProject) setCreateWorkerOpen(false);
         void sessionsStore.forceRefresh('active');
@@ -3679,10 +3631,10 @@ function CCAgentSessionContent({
         if (remoteProject) setCreateWorkerOpen(false);
         toast.error(getWorkerCreationErrorMessage(err, t, form, Boolean(remoteDeviceId)));
       } finally {
-        setEnableBusy(false);
+        if (started) setEnableBusy(false);
       }
     },
-    [botChatIdentity, collabSessionId, collabWorker, companionLaunchContext, composerDraftKey, enableBusy, isCompactRail, navigate, remoteDeviceId, session?.agentKind, session?.effort, session?.fastMode, session?.model, session?.permissionMode, session?.providerId, session?.workingDir, session?.workspaceKind, t],
+    [botChatIdentity, collabSessionId, collabWorker, companionLaunchContext, composerDraftKey, enableBusy, isCompactRail, navigate, remoteDeviceId, requestEnableOrcaMember, session, t],
   );
 
   const refreshServerSession = useCallback(async () => {

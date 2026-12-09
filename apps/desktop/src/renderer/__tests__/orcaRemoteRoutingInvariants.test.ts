@@ -47,7 +47,7 @@ describe('orca 远程路由接线不变式', () => {
   it('协同开关的 enable / disable 都用粘滞归属,不用非粘滞 makerApiFor', () => {
     const view = read('features/cc-agent/CCAgentSessionView.tsx');
     expect(view).toContain('const orcaDeviceId = getStickySessionDeviceId(collabSessionId);');
-    expect(view).toContain('await enableRemoteCollabForSession({');
+    expect(view).toContain('await requestEnableOrcaMember({');
     expect(view).toContain('deviceId: orcaDeviceId,');
     expect(view).not.toContain('makerApiFor(collabSessionId).enableOrca(');
     expect(view).toContain('getStickySessionDeviceId(collabSessionId)');
