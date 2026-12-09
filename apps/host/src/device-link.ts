@@ -199,6 +199,7 @@ export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   syncRemoteControlAccessGeneration: 'read',
   requestPluginOauth: 'refused-at-entry',
   invalidatePluginOauth: 'read',
+  captureMessageDeleteAccess: 'service-gate',
   dispatchLocalInvoke: 'service-gate',
   hasLocalChannel: 'read',
   assertRemoteBotInvocationAllowed: 'read',
@@ -282,6 +283,7 @@ export interface HostDeviceLinkPorts {
   preparePiSkillRuntime(id: string, workingDir: string, route?: { model: string; nextInputChars?: number }): Promise<void>;
   createRuntimeSession(input: unknown): Promise<unknown>;
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
+  deleteMessage?: (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => Promise<unknown>;
   atContext: (check: () => void) => Pick<ReturnType<typeof import('./assembly/maker-at-context.js').assembleAtContext>, 'scan' | 'usage'>;
   abortRuntimeSession: HostSessionAbort;
   send(sessionId: string, message: unknown, createOpts?: unknown, sendOpts?: unknown): Promise<unknown>;
@@ -1302,6 +1304,21 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       : captureControllerAccess(source.controllerDeviceId, true);
     return deps.atContext(() => { assertCurrent(); check(); }).usage(id, !!source.sharedTask || options != null);
   });
+  if (deps.deleteMessage) registry.register(MAKER_INVOKE.DELETE_MESSAGE, async ([sid, cid]) => {
+    const caller = getDeviceLinkInvokeContext();
+    if (!caller || caller.sharedTask || isScopedPeer(caller.controllerDeviceId)) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
+    if (typeof sid !== 'string' || !sid || typeof cid !== 'string' || !cid) throwIpcError('INVALID_PARAMS', 'Invalid message');
+    const assert = caller.assertMessageDeleteAccess;
+    if (!assert) throwIpcError('PERMISSION_DENIED', 'Missing message delete admission');
+    const recheck = async () => {
+      assert();
+      const visibility = await readRemoteBotSessionAccess(sid, 'session');
+      if (visibility !== 'ordinary' && visibility !== 'visible') throwIpcError('NOT_FOUND', 'Session does not exist');
+      assert();
+    };
+    await recheck();
+    return deps.deleteMessage!(sid, cid, { assert, recheck });
+  });
   registry.register(MAKER_INVOKE.ABORT_SESSION, ([sessionId]) => deps.abortRuntimeSession(sessionId));
   registry.register(SESSION_DELETE_STATUS_CHANNEL, async args => {
     assertCurrent();
@@ -1525,6 +1542,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       finally { pending.delete(work); }
     },
     syncRemoteControlAccessGeneration: access.syncRemoteControlAccessGeneration,
+    captureMessageDeleteAccess(peer) {
+      const controllerCurrent = captureControllerAccess(peer, true);
+      const hold = deps.profileHoldGeneration?.();
+      const sameDatabase = captureReplyIdentity(getCurrentDbClientSnapshot);
+      const check = () => {
+        controllerCurrent();
+        if (hold !== deps.profileHoldGeneration?.() || !sameDatabase())
+          throwIpcError('PRECONDITION_FAILED', 'Profile ownership changed');
+      };
+      check();
+      return check;
+    },
     dispatchLocalInvoke: invoke,
     hasLocalChannel: (channel, args) => {
       if (!current()) return undefined;
@@ -2431,7 +2460,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     captureOrcaCatalogAuthority: orcaCatalogAuthority.capture,
     getSelfDeviceId: () => client.getSelfDeviceId(),
-    async listAccountDevices(guard?: DeviceDirectoryReadGuard): Promise<{ devices: DeviceLinkDeviceView[] }> {
+    async listAccountDevices(guard?: DeviceDirectoryReadGuard): Promise<{ devices: DeviceLinkDeviceView[]; accountDirectory?: true }> {
       assertCurrent();
       const holdGeneration = deps.profileHoldGeneration?.();
       const guarded = guard && { signal: guard.signal, assertCurrent() {
@@ -2456,7 +2485,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         name: device.name?.trim() || device.selfName?.trim() || device.deviceId.slice(0, 8),
         controlEnabled: !disabled.has(device.deviceId),
         isSelf: device.deviceId === client.getSelfDeviceId(),
-      })) };
+      })), ...(result.encryptedOnly !== true && result.accountDirectory !== false && deps.canRegister()
+        ? { accountDirectory: true as const } : {}) };
     },
     async invokeRemoteWorker(peer: string, channel: string, args: unknown[], assertRequestCurrent?: () => void, noResultCache?: boolean) {
       return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent, noResultCache);
