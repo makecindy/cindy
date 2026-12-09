@@ -22,6 +22,7 @@ import {
   createOrcaInterAgentDispatcher,
   type OrcaInterAgentDispatcherDeps,
   type OrcaInterAgentDispatcher,
+  rebuildQueuedOrcaWorkerMessage,
 } from '../orcaInterAgentDispatcher.js';
 import { AgentInputCoordinator, type AgentInputSendOpts } from '../agent-input-coordinator.js';
 import { finalizeAppliedSessionModelChoice } from '../../localDb/sessionModelChoice.js';
@@ -1742,6 +1743,59 @@ describe('Orca lead/worker dispatcher', () => {
         displayText: 'Done',
       },
     });
+  });
+
+  it('hands the Lead model a notice for a long Worker report while storing and showing the full text', async () => {
+    const longReport = `${'检查了登录流程。'.repeat(130)}结论：两处回归已修复，PR 已推送。`;
+    const params = {
+      targetSessionId: 'target-session',
+      rawContent: longReport,
+      source: 'worker' as const,
+      senderLabel: 'Worker',
+      workerId: 'worker-7',
+      reportSummary: '  两处回归已修复，\n PR 已推送。 ',
+      reportOutcome: 'done' as const,
+      meta: { source: 'orca', context: 'long-report-test' },
+    };
+    const resolveWorkerSenderLabel = vi.fn(async () => 'Backend');
+
+    const direct = createHarness({ resolveWorkerSenderLabel });
+    await direct.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(params);
+    const sent = (direct.liveSession.send.mock.calls[0]?.[0] as { content: string }).content;
+    expect(sent.split('\n')).toEqual([
+      '[From Orca Worker Backend (worker_id: worker-7)]',
+      `(Long report, ${Array.from(longReport).length} chars, report_id "client-1". Only this notice is in your context; the user still sees the full text.)`,
+      'Outcome: done',
+      'Summary: 两处回归已修复， PR 已推送。',
+      expect.stringContaining('read_report(report_id: "client-1")'),
+    ]);
+    expect(direct.deps.createDbMessage).toHaveBeenCalledWith('target-session', expect.objectContaining({
+      content: JSON.stringify({ orcaSource: 'worker', content: longReport }),
+      agentMeta: expect.objectContaining({
+        origin: expect.objectContaining({ displayText: longReport, reportSummary: '两处回归已修复， PR 已推送。', reportOutcome: 'done' }),
+      }),
+    }));
+
+    const queued = createHarness({ resolveWorkerSenderLabel, shouldQueueNewTurn: vi.fn(() => true) });
+    await queued.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...params, reportSummary: undefined });
+    const item = queued.queuedItems[0]!;
+    expect(item.text).toContain('report_id "client-1"');
+    expect(item.text).toMatch(/Summary: 检查了登录流程。.* … .*结论：两处回归已修复，PR 已推送。\n/);
+    expect(item.persistedContent).toBe(JSON.stringify({ orcaSource: 'worker', content: longReport }));
+
+    const edited = rebuildQueuedOrcaWorkerMessage(
+      { ...item, origin: { ...item.origin!, reportSummary: '旧摘要' } as never }, `${longReport}补充`, 'worker-7', 'Backend',
+    );
+    expect(edited.text).not.toContain('旧摘要');
+    expect(edited.text).toContain('Outcome: done');
+    expect(edited.origin).not.toHaveProperty('reportSummary');
+
+    const short = createHarness({ resolveWorkerSenderLabel });
+    await short.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...params, rawContent: 'x'.repeat(1000) });
+    expect(short.liveSession.send).toHaveBeenCalledWith(
+      { type: 'user', content: `[From Orca Worker Backend (worker_id: worker-7)]\n${'x'.repeat(1000)}` },
+      expect.anything(),
+    );
   });
   it('names the sending worker by role and worker_id on direct, internal and reserved paths', async () => {
     const resolveWorkerSenderLabel = vi.fn(async () => 'Backend');

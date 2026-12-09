@@ -128,6 +128,9 @@ export class RemoteDaemonBridgeClient {
       timer: ReturnType<typeof setTimeout>;
       preSend?: () => void;
       onRequestWritten?: () => void;
+      requestWritten?: boolean;
+      preSendApproved?: boolean;
+      preSendRefusedBeforeApproval?: boolean;
     }
   >();
   private intentionalDisconnect = false;
@@ -302,7 +305,11 @@ export class RemoteDaemonBridgeClient {
           return;
         }
         if (msg.type === 'outbound-request-written') {
-          this.pendingOutbound.get(msg.id)?.onRequestWritten?.();
+          const waiter = this.pendingOutbound.get(msg.id);
+          if (waiter) {
+            waiter.requestWritten = true;
+            waiter.onRequestWritten?.();
+          }
           return;
         }
         if (msg.type === 'outbound-pre-send-check') {
@@ -319,12 +326,14 @@ export class RemoteDaemonBridgeClient {
           }
           try {
             waiter.preSend();
+            waiter.preSendApproved = true;
             this.send({
               type: 'outbound-pre-send-check-result',
               checkId: msg.checkId,
               ok: true,
             });
           } catch (err) {
+            if (!waiter.preSendApproved) waiter.preSendRefusedBeforeApproval = true;
             this.send({
               type: 'outbound-pre-send-check-result',
               checkId: msg.checkId,
@@ -341,6 +350,9 @@ export class RemoteDaemonBridgeClient {
           this.pendingOutbound.delete(msg.id);
           clearTimeout(waiter.timer);
           if (msg.type === 'outbound-invoke-result' && msg.requestWritten === true) waiter.onRequestWritten?.();
+          const inFlight = waiter.requestWritten === true || msg.type !== 'outbound-invoke-result'
+            || (msg.requestWritten !== false && !(msg.requestWritten === undefined
+              && waiter.preSendRefusedBeforeApproval && !waiter.preSendApproved));
           if (msg.ok) {
             waiter.resolve(msg.result);
           } else if (typeof msg.errorCode === 'string' && msg.errorCode) {
@@ -348,12 +360,12 @@ export class RemoteDaemonBridgeClient {
               Object.assign(new DeviceLinkError(
                 msg.errorCode as DeviceLinkErrorCode,
                 msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED',
-              ), waiter.onRequestWritten ? { inFlight: msg.type !== 'outbound-invoke-result' || msg.requestWritten !== false } : {}),
+              ), waiter.onRequestWritten ? { inFlight } : {}),
             );
           } else {
             waiter.reject(waiter.onRequestWritten
               ? Object.assign(new DeviceLinkError('NOT_CONNECTED', msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED'),
-                { inFlight: msg.type !== 'outbound-invoke-result' || msg.requestWritten !== false })
+                { inFlight })
               : new Error(msg.error || 'REMOTE_DAEMON_OUTBOUND_FAILED'));
           }
           return;

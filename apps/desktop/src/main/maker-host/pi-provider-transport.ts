@@ -42,6 +42,34 @@ export function invocationModelRecord(model: CatalogModel, upstream: string, api
 
 export const NATIVE_ADAPTER_ERROR_BODY_LIMIT = 16 * 1024;
 
+const BEDROCK_FAILURE_CODES = new Set([
+  'AccessDeniedException', 'ResourceNotFoundException', 'ThrottlingException',
+  'ValidationException', 'InternalServerException', 'ServiceUnavailableException',
+  'ModelErrorException', 'ModelNotReadyException', 'ModelTimeoutException',
+  'ServiceQuotaExceededException', 'UnrecognizedClientException', 'ExpiredTokenException',
+]);
+
+export function bedrockFailureDiagnostic(message: Pick<AssistantMessage, 'diagnostics'>): {
+  status?: number; detail: string;
+} | undefined {
+  if (!Array.isArray(message.diagnostics) || message.diagnostics.length > 32) return;
+  for (const diagnostic of message.diagnostics) {
+    if (!diagnostic || diagnostic.type !== 'bedrock_response_failure') continue;
+    const details = diagnostic.details;
+    if (!details || typeof details !== 'object' || Array.isArray(details)) continue;
+    const status = typeof details.status === 'number' && Number.isInteger(details.status)
+      && details.status >= 400 && details.status < 600 ? details.status : undefined;
+    const errorCode = typeof details.errorCode === 'string' && BEDROCK_FAILURE_CODES.has(details.errorCode)
+      ? details.errorCode : undefined;
+    const requestId = typeof details.requestId === 'string' && details.requestId.length === 36
+      && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(details.requestId)
+      ? details.requestId : undefined;
+    if (status === undefined && !errorCode && !requestId) continue;
+    return { status, detail: [errorCode && `errorCode=${errorCode}`, requestId && `providerRequest=${requestId}`]
+      .filter(Boolean).join('; ') };
+  }
+}
+
 export async function readBoundedResponseText(
   response: Response,
   maxBytes = NATIVE_ADAPTER_ERROR_BODY_LIMIT,
@@ -328,17 +356,20 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
       }));
       return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     };
-    const failureMessage = (phase: 'adapter-event' | 'stream-read') => {
-      const category = httpStatus === 401 ? 'authentication'
-        : httpStatus === 403 ? 'permission'
-        : httpStatus === 429 ? 'rate_limit'
-        : httpStatus !== undefined && httpStatus >= 500 ? 'provider_unavailable'
-        : httpStatus !== undefined && httpStatus >= 400 ? 'request_rejected'
+    const failureMessage = (phase: 'adapter-event' | 'stream-read', error?: AssistantMessage) => {
+      const diagnostic = model.api === 'bedrock-converse-stream' && error ? bedrockFailureDiagnostic(error) : undefined;
+      const failureStatus = diagnostic?.status ?? httpStatus;
+      const category = failureStatus === 401 ? 'authentication'
+        : failureStatus === 403 ? 'permission'
+        : failureStatus === 429 ? 'rate_limit'
+        : failureStatus !== undefined && failureStatus >= 500 ? 'provider_unavailable'
+        : failureStatus !== undefined && failureStatus >= 400 ? 'request_rejected'
         : 'unknown';
-      const status = httpStatus !== undefined && httpStatus >= 400 && httpStatus < 600
-        ? `; HTTP ${httpStatus}` : '';
+      const status = failureStatus !== undefined && failureStatus >= 400 && failureStatus < 600
+        ? `; HTTP ${failureStatus}` : '';
       const reason = rejectionReason ? `; reason=${rejectionReason}` : '';
-      return `Native provider request failed [phase=${phase}${status}; category=${category}${reason}; request=${responseId}]`;
+      const provider = diagnostic?.detail ? `; ${diagnostic.detail}` : '';
+      return `Native provider request failed [phase=${phase}${status}; category=${category}${reason}${provider}; request=${responseId}]`;
     };
     const cloudflareGateway = model.provider === 'cloudflare-ai-gateway';
     const sessionId = nativeBridgeSessionId(init);
@@ -416,7 +447,7 @@ export function createPiProviderFetch(options: PiProviderTransportOptions): type
                   { type: 'response.output_item.done', output_index, item: historyItem }]);
               }
               emit(terminalEvents); ended = true;
-            } else if (event.type === 'error') { emit(translator.fail(failureMessage('adapter-event'))); ended = true; }
+            } else if (event.type === 'error') { emit(translator.fail(failureMessage('adapter-event', event.error))); ended = true; }
           }
           if (pending.length) controller.enqueue(pending.shift()!);
           else controller.close();

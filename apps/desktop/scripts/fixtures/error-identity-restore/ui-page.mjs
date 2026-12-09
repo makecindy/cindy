@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 
+const longComputerName = 'Studio Mac · ' + 'Production workstation for design and development · '.repeat(2) + 'Remote computer';
+
 export default {
   name: 'error-identity-restore',
   entry: './fixture.tsx',
@@ -9,11 +11,14 @@ export default {
       'export const GhostToolCard = () => null; export const MailCardEditor = () => null; export const CARD_EXPAND_TOGGLE_EVENT = "xdt-card-expand-toggle";',
     'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";',
   },
-  real: 'makerChatStore projection restore, light subscription, safe live error identity, MessageStream banner ownership and history fallback, findErrorTailMessage, ErrorTailErrorBanner, ErrorBanner',
+  real: 'makerChatStore projection restore, light subscription, safe live error identity, MessageStream banner ownership and history fallback, findErrorTailMessage, ErrorTailErrorBanner, ErrorBanner and PluginGroupContinueOffer',
   notCovered: 'Full CCAgentSessionView/RemoteWorkerSessionPane mounting, real database, Host/relay transport, upstream model execution; recovery enqueue and dismissal persistence (store unit tests cover dismissal)',
   cases: {
     default: { about: 'Snapshot-only restore with a later system row and an unrelated historical error' },
     narrow: { about: 'Same restore at 320 px', viewport: { width: 320, height: 640 } },
+    'plugin-group-error': { about: 'Plugin account stopped; explicit continue on another group computer', data: { pluginGroupError: true }, viewport: { width: 780, height: 480 } },
+    'plugin-group-error-narrow': { about: 'Plugin group continuation with a long computer name at 320 px', data: { pluginGroupError: true, computerName: longComputerName }, viewport: { width: 320, height: 480 } },
+    'plugin-group-error-compact': { about: 'Plugin group continuation with a long computer name at 560 px', data: { pluginGroupError: true, computerName: longComputerName }, viewport: { width: 560, height: 480 } },
     'engine-retry': { about: 'Unknown engine retry with and without a reported count', data: { engineRetry: true }, viewport: { width: 320, height: 160 } },
     'routed-capacity': { about: 'Capacity retries, smart route takeover and final recovery actions at 320 px', data: { routedCapacity: true }, viewport: { width: 320, height: 220 } },
     'automatic-reconnect': { about: 'A scheduled continuation shows its own attempt count after the model connection times out', data: { autoResume: true }, viewport: { width: 360, height: 200 } },
@@ -29,6 +34,33 @@ export default {
     await page.getByTestId('tail-error').or(page.getByTestId('restore')).or(page.getByTestId('auto-resume')).waitFor();
   },
   async check(page, ui) {
+    if (ui.data.pluginGroupError) {
+      const switchLabel = await ui.t('providerGroup.pluginSwitchContinue', { label: ui.data.computerName ?? 'Studio Mac' });
+      const button = page.getByRole('button', { name: switchLabel });
+      await button.waitFor();
+      const retry = page.getByRole('button', { name: await ui.t('chat.errorBanner.retry') });
+      const details = page.getByRole('button', { name: await ui.t('chat.errorBanner.networkShowRaw') });
+      await retry.waitFor();
+      await details.waitFor();
+      const actionRow = button.locator('..');
+      assert.equal(await actionRow.getByRole('button', { name: await ui.t('chat.errorBanner.retry') }).count(), 1);
+      assert.equal(await actionRow.getByRole('button', { name: await ui.t('chat.errorBanner.networkShowRaw') }).count(), 1);
+      assert.equal(await button.getAttribute('title'), switchLabel);
+      if (ui.data.computerName) {
+        assert.equal(await button.locator('span.truncate').evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'), true);
+        const rowBox = await actionRow.boundingBox();
+        for (const action of [button, retry, details]) {
+          const box = await action.boundingBox();
+          assert.ok(box && rowBox && box.x >= rowBox.x - 1 && box.x + box.width <= rowBox.x + rowBox.width + 1);
+        }
+      }
+      assert.equal(await page.getByTestId('plugin-group-continued').count(), 0);
+      await ui.capture('plugin-group-offer');
+      await button.click();
+      await page.getByTestId('plugin-group-continued').waitFor();
+      assert.equal(await button.count(), 0);
+      return;
+    }
     if (ui.data.engineRetry) {
       const subject = page.getByTestId('auto-resume');
       if (ui.role === 'after') {

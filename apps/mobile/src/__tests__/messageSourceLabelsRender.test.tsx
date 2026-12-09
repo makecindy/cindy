@@ -30,6 +30,7 @@ vi.mock('@cindy/maker-shared', async () => ({
   ...await import('../../../../packages/maker-shared/src/outputLimitError'),
   ...await import('../../../../packages/maker-shared/src/taskTags'),
   ...await import('../../../../packages/maker-shared/src/userBubbleAppearance'),
+  ...await import('../../../../packages/maker-shared/src/hostTurnIdentity'),
 }));
 vi.mock('@cindy/model-providers', async () => ({
   ...await import('../../../../packages/model-providers/src/classification'),

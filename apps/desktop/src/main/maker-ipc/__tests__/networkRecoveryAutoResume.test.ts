@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { startupContinueQueuedItem } from '../startupResumeRules.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   NETWORK_RECOVERY_EVENT_DEBOUNCE_MS,
@@ -717,7 +718,8 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       getSessionRowSnapshot: async () => row, parseOrcaRemoteLead: () => null,
       readHostAutoContinueInterruption, startupAutoContinuePending: { noteDispatchStarting },
       isSessionSharedTaskActive: () => false, goalOwnsUsageLimitProbe: undefined,
-      randomUUID: () => 'startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT, usageLimitSavedRoute: () => 'route',
+      randomUUID: () => 'startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT, startupContinueQueuedItem,
+      usageLimitSavedRoute: () => 'route',
       NETWORK_RECOVERY_MAX_WAIT_MS, savedNetworkRecoveryWaits: saved,
       networkRecoveryStore: { save: async (record: SavedNetworkRecoveryWait, isCurrent: () => boolean) => {
         if (!isCurrent()) return false;
@@ -824,7 +826,8 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       getWorkerLink: async () => ({ workerSessionId: sessionId, leadSessionId: 'lead' }),
       listWorkersByLead: async () => (placement === 'ended team' ? [] : [worker]),
       orcaTeamService: { dispatchWorkerTask },
-      randomUUID: () => 'startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT, usageLimitSavedRoute: () => 'route',
+      randomUUID: () => 'startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT, startupContinueQueuedItem,
+      usageLimitSavedRoute: () => 'route',
       NETWORK_RECOVERY_MAX_WAIT_MS, savedNetworkRecoveryWaits: saved,
       networkRecoveryStore: { save: async (record: SavedNetworkRecoveryWait) => { saved.set(sessionId, record); return true; } },
       restoreSavedNetworkRecoveryWait: async () => {},
@@ -888,7 +891,8 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
         isSessionSharedTaskActive: () => false, goalOwnsUsageLimitProbe: undefined,
         readCompanionFailoverSnapshot: async () => ({ role, profileStatus, hiddenAt, shadowed }),
         isStartupResumableBotSession,
-        randomUUID: () => 'startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT, usageLimitSavedRoute: () => 'route',
+        randomUUID: () => 'startup-continue', CONTINUE_AFTER_APP_EXIT_PROMPT, startupContinueQueuedItem,
+        usageLimitSavedRoute: () => 'route',
         NETWORK_RECOVERY_MAX_WAIT_MS, savedNetworkRecoveryWaits: new Map(),
         networkRecoveryStore: { save: async () => true }, restoreSavedNetworkRecoveryWait: async () => {},
         schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {}, resumeInterruptedScheduleRun: async () => null,
