@@ -419,25 +419,36 @@ test('close rechecks the owner after waiting for the task lock', { timeout: 20_0
 test('stopping all background work closes the task, pauses its goal and clears its activity', { timeout: 20_000 }, async t => {
   const f = await fixture(t);
   const live = await f.idle('work');
+  f.broker.attach(live as never, 'work');
+  const pending = ask(live, 'perm-stop');
+  await until(() => f.broker.hasPending('work'));
   live.backgroundTasks.push({ taskId: 'bash-1' });
   backgroundTool('work');
   assert.equal(getClaudeSessionBackgroundActivity('work'), true);
 
   assert.deepEqual(await f.call(STOP_ALL, ['work']), { ok: true });
   assert.equal(f.maker.getSession('work'), null);
+  assert.equal(f.broker.hasPending('work'), false);
+  assert.deepEqual(await pending, { kind: 'permission', behavior: 'deny', reason: 'session_closed' });
   assert.deepEqual(f.goalStops, ['work']);
   assert.equal(getClaudeSessionBackgroundActivity('work'), false);
 });
 
 test('a failed close keeps the background activity and reports the close error first', { timeout: 20_000 }, async t => {
   const f = await fixture(t, { beforeGoalStop: async () => { throw createIpcError('UNSUPPORTED_CAPABILITY', 'goal pause failed'); } });
-  await f.idle('work');
+  const live = await f.idle('work');
+  f.broker.attach(live as never, 'work');
+  const pending = ask(live, 'perm-stop-failed');
+  await until(() => f.broker.hasPending('work'));
   backgroundTool('work');
   f.failClose(createIpcError('PRECONDITION_FAILED', 'close failed'));
 
   await assert.rejects(f.call(STOP_ALL, ['work']), { code: 'PRECONDITION_FAILED' });
   assert.deepEqual(f.goalStops, ['work']);
   assert.equal(getClaudeSessionBackgroundActivity('work'), true);
+  assert.equal(f.broker.hasPending('work'), true);
+  f.broker.detach('work');
+  assert.deepEqual(await pending, { kind: 'permission', behavior: 'deny', reason: 'session_closed' });
 });
 
 test('an owner change during the goal pause stops background work from closing the task', { timeout: 20_000 }, async t => {

@@ -78,7 +78,7 @@ export function createHostSessionClose(ports: HostSessionClosePorts) {
 }
 
 export interface HostBackgroundTasksStopPorts {
-  readonly maker: () => Pick<HostCloseMaker, 'closeSession'> | null | undefined;
+  readonly closeSession: (sessionId: string, assertAuthority: () => void) => Promise<void>;
   readonly resetAutoResume: (sessionId: string) => void;
   readonly pauseGoal: (sessionId: string) => Promise<void> | undefined;
   readonly clearBackgroundActivity: (sessionId: string) => void;
@@ -88,10 +88,7 @@ export function createHostBackgroundTasksStop(ports: HostBackgroundTasksStopPort
   return (sessionId: unknown, assertAuthority: () => void): Promise<{ ok: true }> => {
     let handler: IpcHandler | undefined;
     registerStopSessionBackgroundTasksHandler({ handle: (_channel, registered) => { handler = registered; } }, {
-      closeSession: async id => {
-        assertAuthority();
-        await ports.maker()?.closeSession(id);
-      },
+      closeSession: id => ports.closeSession(id, assertAuthority),
       clearBackgroundActivity: ports.clearBackgroundActivity,
       noteSessionReset: id => {
         assertAuthority();

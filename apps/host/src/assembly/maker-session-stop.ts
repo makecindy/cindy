@@ -69,7 +69,7 @@ export function createHostSessionStop(ports: HostSessionStopPorts) {
     abort: (sessionId, assertAuthority) => ports.queue.abortSession(sessionId, assertAuthority),
     close,
     stopBackgroundTasks: createHostBackgroundTasksStop({
-      maker: ports.maker,
+      closeSession: (id, assertAuthority) => close(id, undefined, assertAuthority),
       resetAutoResume: sessionId => ports.queue.resetAutoResumeForExplicitStop(sessionId),
       pauseGoal: sessionId => ports.queue.pauseGoalForExplicitStop(sessionId),
       clearBackgroundActivity: ports.clearBackgroundActivity,
