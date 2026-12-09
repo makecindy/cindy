@@ -1,3 +1,4 @@
+import { parseSlackUploadReservation } from '@cindy/mcps';
 import type { SlackToolBridge } from '../hook-control/slackToolBridge.js';
 import type {
   ImOutboundChannelStatus,
@@ -30,7 +31,6 @@ interface SlackTeamToolCatalog {
 }
 
 const TOOL_CATALOG_TTL_MS = 60_000;
-const SLACK_UPLOAD_HOST_RE = /(?:^|\.)slack\.com$/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -298,15 +298,6 @@ function capabilitiesFromSlackTools(tools: Map<string, SlackMcpToolDef>): ImOutb
   };
 }
 
-function isAllowedSlackUploadUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.protocol === 'https:' && SLACK_UPLOAD_HOST_RE.test(parsed.hostname);
-  } catch {
-    return false;
-  }
-}
-
 export interface SlackImOutboundHelper {
   listTargets(
     targets: ImOutboundTargetEntry[],
@@ -361,10 +352,9 @@ export interface SlackImOutboundHelper {
 
 export function createSlackImOutboundHelper(deps: {
   getBridge: () => SlackToolBridge | null;
-  fetchFn?: typeof fetch;
+  outboundFetch: typeof fetch;
 }): SlackImOutboundHelper {
   const catalogCache = new Map<string, SlackTeamToolCatalog>();
-  const doFetch = deps.fetchFn ?? fetch;
 
   const DEFAULT_LEGACY_SCOPE = 'default';
 
@@ -622,21 +612,18 @@ export function createSlackImOutboundHelper(deps: {
         assertCurrent,
       );
       if (!urlRes.ok) return urlRes;
-      const parsedUrlObj = isRecord(urlRes.parsed) ? urlRes.parsed : {};
-      const uploadUrl = asString(parsedUrlObj.upload_url);
-      const fileId = asString(parsedUrlObj.file_id);
-      if (!uploadUrl || !fileId) {
-        return { ok: false, errorCode: 'SEND_FAILED', error: 'Slack did not return upload_url and file_id.' };
+      const reservation = parseSlackUploadReservation(urlRes.parsed);
+      if (!reservation) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Slack did not return a valid file upload reservation.' };
       }
-      if (!isAllowedSlackUploadUrl(uploadUrl)) {
-        return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Rejected untrusted Slack upload URL host.' };
-      }
+      const { upload_url: uploadUrl, file_id: fileId } = reservation;
       assertCurrent();
-      const postRes = await doFetch(uploadUrl, {
+      const postRes = await deps.outboundFetch(uploadUrl, {
         method: 'POST',
         headers: { 'Content-Type': params.mimeType || 'application/octet-stream' },
         body: new Uint8Array(params.bytes),
         redirect: 'error',
+        credentials: 'omit',
         signal: AbortSignal.timeout(30_000),
       });
       assertCurrent();

@@ -445,9 +445,9 @@ function defaultOfficialCapabilities(
   };
 }
 
-export function createDesktopImOutboundAdapter(): ImOutboundAdapter {
+export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImOutboundAdapter {
   const idempotency = new PersonalIdempotencyCache();
-  const slackHelper = createSlackImOutboundHelper({ getBridge: () => getSlackToolBridge() });
+  const slackHelper = createSlackImOutboundHelper({ getBridge: () => getSlackToolBridge(), outboundFetch });
   const feishuReactionIds = new Map<string, string>();
 
   function rememberFeishuReaction(appId: string, messageId: string, emoji: string, reactionId: string): void {

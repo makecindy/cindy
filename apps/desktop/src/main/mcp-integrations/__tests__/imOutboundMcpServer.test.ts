@@ -566,7 +566,9 @@ describe('PersonalIdempotencyCache & withTempFile hardening', () => {
 
 describe('Slack adapter for cindy_im', () => {
   it('discovers Slack tools dynamically, lists channels, sends/reads messages, and blocks untrusted upload hosts', async () => {
-    let uploadUrl = 'https://evil.example.com/upload';
+    let reservation: { upload_url: string; file_id: string } | { result: string } = {
+      upload_url: 'https://evil.example.com/upload', file_id: 'F1',
+    };
     const callTool = vi.fn(async (tool: string, args?: Record<string, unknown>) => {
       if (tool === 'listTools') {
         return {
@@ -620,7 +622,7 @@ describe('Slack adapter for cindy_im', () => {
         return {
           ok: true as const,
           result: {
-            content: [{ type: 'text', text: JSON.stringify({ upload_url: uploadUrl, file_id: 'F1' }) }],
+            content: [{ type: 'text', text: JSON.stringify(reservation) }],
           },
         };
       }
@@ -644,7 +646,7 @@ describe('Slack adapter for cindy_im', () => {
       callTool,
     };
     const fakeFetch = vi.fn();
-    const helper = createSlackImOutboundHelper({ getBridge: () => bridge, fetchFn: fakeFetch as unknown as typeof fetch });
+    const helper = createSlackImOutboundHelper({ getBridge: () => bridge, outboundFetch: fakeFetch });
     const noop = () => {};
 
     const targets: Parameters<typeof helper.listTargets>[0] = [];
@@ -686,9 +688,19 @@ describe('Slack adapter for cindy_im', () => {
     );
     expect(badUpload).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
     expect(fakeFetch).not.toHaveBeenCalled();
-    uploadUrl = 'https://files.slack.com/upload/v1/test';
-    fakeFetch.mockResolvedValue({ ok: true });
-    expect(await helper.sendFile(target, { bytes: Buffer.from('abc'), fileName: 'a.txt', mimeType: 'text/plain', threadId: null }, noop))
-      .toMatchObject({ ok: true, messageId: 'F1' });
+    const uploadUrl = 'https://files.slack.com/upload/v1/test';
+    fakeFetch.mockResolvedValue(new Response(null, { status: 200 }));
+    for (const payload of [
+      { upload_url: uploadUrl, file_id: 'F1' },
+      { result: 'Upload URL generated successfully!\n\nFile ID: F1\nUpload URL: ' + uploadUrl + '\n' },
+    ]) {
+      reservation = payload;
+      expect(await helper.sendFile(target, { bytes: Buffer.from('abc'), fileName: 'a.txt', mimeType: 'text/plain', threadId: null }, noop))
+        .toMatchObject({ ok: true, messageId: 'F1' });
+    }
+    expect(fakeFetch).toHaveBeenCalledTimes(2);
+    expect(fakeFetch).toHaveBeenLastCalledWith(uploadUrl, expect.objectContaining({
+      method: 'POST', redirect: 'error', credentials: 'omit', body: new Uint8Array(Buffer.from('abc')),
+    }));
   });
 });

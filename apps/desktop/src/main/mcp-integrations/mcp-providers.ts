@@ -2701,7 +2701,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     }) }),
   });
 
-  const desktopImOutboundAdapter = createDesktopImOutboundAdapter();
+  const desktopImOutboundAdapter = createDesktopImOutboundAdapter(outboundFetch);
   gated.push({
     name: 'cindy_im',
     capability: {
