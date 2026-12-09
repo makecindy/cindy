@@ -125,7 +125,7 @@ export function spawnResidentProcess(command: string, cwd: string | undefined, e
           if (outputClosed === 2) events.emit('close', exit, null);
         }
       }
-      if (exit !== null && job.activeProcesses() === 0 && job.release()) {
+      if (exit !== null && job.release()) {
         released = true;
         clearTimeout(timer);
         stdin.destroy();

@@ -683,7 +683,7 @@ it('dispose(账号边界):释放并发名额、丢弃在途报告、拒绝新启
   expect(capture).not.toHaveBeenCalled();
 }, 10_000);
 
-it.each(['missing callback', 'failed callback', 'success without exit'] as const)('dispose bounds an unconfirmed tree termination (%s) and permits retry', async (failure) => {
+it.each(['missing callback', 'failed callback', 'success without exit'] as const)('dispose bounds an unconfirmed tree termination (%s) and retries without another dispose', async (failure) => {
   const warn = vi.fn();
   const capture = vi.fn();
   const service = buildService(capture, logDir, { logger: { warn } });
@@ -707,17 +707,11 @@ it.each(['missing callback', 'failed callback', 'success without exit'] as const
     expect(JSON.parse(await readFile(`${started.logPath}.meta.json`, 'utf8'))).toMatchObject({ state: 'running' });
     expect(service.getStatusSnapshot().pendingReports).toHaveLength(0);
     expect(service.getStatusSnapshot().entries).toHaveLength(0);
-    if (failure === 'missing callback') {
-      await service.dispose();
-      expect(kill).toHaveBeenCalledTimes(1);
-      pendingCallback?.(false);
-    }
     kill.mockImplementation(realKill);
-    await service.dispose();
-    expect(kill).toHaveBeenCalledTimes(2);
     await vi.waitFor(() => expect(service.getStatusSnapshot().pendingReports).toMatchObject([
       { runId: started.runId, state: 'discarded' },
-    ]));
+    ]), { timeout: 15_000 });
+    expect(kill).toHaveBeenCalledTimes(2);
     expect(JSON.parse(await readFile(`${started.logPath}.meta.json`, 'utf8')).report.text).not.toContain('观察中断');
   } finally {
     pendingCallback?.(false);

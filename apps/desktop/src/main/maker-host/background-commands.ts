@@ -187,11 +187,9 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
     metaPath: string | null;
     terminationDelivered: boolean;
     terminationHandoff?: Promise<void>;
-    stopGovernance: () => void;
     killTree: () => Promise<boolean>;
     active: boolean;
   }>();
-  const disposalRetries = new Map(running);
   const activeCommandCount = (): number => {
     let n = 0;
     for (const entry of running.values()) if (entry.active) n += 1;
@@ -640,16 +638,26 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         requireTreeConfirmation: true,
         terminate: (settled) => {
           const deadline = Date.now() + TERMINATION_WAIT_MS;
+          let finished = false;
+          const finish = (confirmed: boolean) => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(deadlineTimer);
+            settled(confirmed);
+          };
+          const deadlineTimer = setTimeout(() => finish(false), TERMINATION_WAIT_MS);
+          deadlineTimer.unref?.();
           const confirm = async (delivered: boolean) => {
-            if (!delivered && Date.now() >= deadline) return settled(false);
+            if (finished) return;
+            if (!delivered && Date.now() >= deadline) return finish(false);
             const physical = await owner.waitForPhysical(Math.max(0, deadline - Date.now()));
-            if (!physical) return settled(false);
-            if (physical.kind === 'spawn-failure') return settled(true);
-            if (process.platform === 'win32') return settled(delivered);
+            if (!physical) return finish(false);
+            if (physical.kind === 'spawn-failure') return finish(true);
+            if (process.platform === 'win32') return finish(delivered);
             while (delivered && !groupGone() && Date.now() < deadline) {
               await new Promise(resolve => setTimeout(resolve, 100));
             }
-            settled(groupGone());
+            finish(groupGone());
           };
           if (groupGone()) void confirm(true);
           else killProcessTree(child.pid, child, delivered => { void confirm(delivered); });
@@ -703,12 +711,20 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       let timedOut = false;
       let hostKilled = false;
       let terminationDeadline: number | undefined;
-      const requestTermination = async () => {
+      let terminationAttempt: Promise<boolean> | undefined;
+      let nextTerminationRetry = 0;
+      const requestTermination = () => {
+        if (terminationAttempt) return terminationAttempt;
         terminationDeadline ??= Date.now() + TERMINATION_WAIT_MS;
         owner.boundCompletion(TERMINATION_WAIT_MS, () => {});
-        const confirmed = await owner.terminate(TERMINATION_WAIT_MS);
-        if (!confirmed) deps.logger.warn?.('[background-command] process tree termination unconfirmed', { runId });
-        return confirmed;
+        terminationAttempt = owner.terminate(TERMINATION_WAIT_MS).then(confirmed => {
+          if (!confirmed) deps.logger.warn?.('[background-command] process tree termination unconfirmed', { runId });
+          return confirmed;
+        }).finally(() => {
+          terminationAttempt = undefined;
+          nextTerminationRetry = Date.now() + TERMINATION_WAIT_MS;
+        });
+        return terminationAttempt;
       };
       const timeoutTimer = setTimeout(() => {
         timedOut = true;
@@ -733,21 +749,19 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
           utimesSync(metaPath, now, now);
         } catch {
         }
-        if (outputCapped || timedOut) {
-          if (!disposed && (process.platform !== 'win32' || !owner.exit)) void requestTermination();
-          return;
+        if (!outputCapped) {
+          try {
+            outputCapped = statSync(logPath).size > BACKGROUND_COMMAND_LOG_CAP_BYTES;
+          } catch {
+          }
+          if (outputCapped) deps.logger.warn?.(
+            '[background-command] output log exceeded cap; killing process tree',
+            { runId, logPath },
+          );
         }
-        try {
-          if (statSync(logPath).size <= BACKGROUND_COMMAND_LOG_CAP_BYTES) return;
-        } catch {
-          return;
+        if ((disposed || outputCapped || timedOut) && !terminationAttempt && Date.now() >= nextTerminationRetry) {
+          void requestTermination();
         }
-        outputCapped = true;
-        deps.logger.warn?.(
-          '[background-command] output log exceeded cap; killing process tree',
-          { runId, logPath },
-        );
-        requestTermination();
       }, 500);
       capPoll.unref?.();
 
@@ -808,7 +822,6 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
         ...record,
         metaPath,
         terminationDelivered: false,
-        stopGovernance,
         killTree: async () => {
           hostKilled = true;
           const [confirmed] = await Promise.all([requestTermination(), owner.completion]);
@@ -887,17 +900,12 @@ export function createBackgroundCommandService(deps: BackgroundCommandServiceDep
       disposed = true;
       if (orphanPoll) clearInterval(orphanPoll);
       for (const stop of [...activeDeliveryTouches]) stop();
-      for (const [runId, entry] of running) {
-        entry.stopGovernance();
+      const draining = [...running.values()].map(entry => {
         entry.active = false;
-        disposalRetries.set(runId, entry);
-      }
-      running.clear();
-      const draining = [...disposalRetries].map(async ([runId, entry]) => {
-        if (await entry.killTree()) disposalRetries.delete(runId);
+        return entry.killTree();
       });
       disposal = Promise.allSettled(draining).then(() => {
-        if (disposalRetries.size) disposal = undefined;
+        if (running.size) disposal = undefined;
       });
       return disposal;
     },
