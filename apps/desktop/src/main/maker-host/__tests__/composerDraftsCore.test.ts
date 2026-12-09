@@ -67,7 +67,10 @@ describe('composerDraftsCore', () => {
     expect(snapshot.clearedBySessionKey!.cleared).toBe(clock);
   });
 
-  it.each([['list', false], ['listSnapshot', false], ['list', true], ['list', 'missing file']] as const)(
+  it.each([
+    ['list', false], ['listSnapshot', false], ['list', true], ['listSnapshot', true],
+    ['list', 'missing file'], ['list', 'close'], ['listSnapshot', 'close'],
+  ] as const)(
     'rejects a changed directory identity during cold %s (restored before delivery = %s)', async (method, earlyRestore) => {
       const dir = path.join(tmpDir, owner);
       const file = path.join(dir, 'composer-drafts.json');
@@ -103,13 +106,21 @@ describe('composerDraftsCore', () => {
       const open = fs.open.bind(fs);
       const openSpy = vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
         await swap();
-        return open(...args);
+        const handle = await open(...args);
+        if (earlyRestore === 'close') {
+          const close = handle.close.bind(handle);
+          vi.spyOn(handle, 'close').mockImplementationOnce(async () => {
+            await close();
+            await restore();
+          });
+        }
+        return handle;
       });
       const readFile = fs.readFile.bind(fs);
       const read = vi.spyOn(fs, 'readFile').mockImplementationOnce(async (...args) => {
         await swap();
         const data = await readFile(...args);
-        if (earlyRestore) await restore();
+        if (earlyRestore === true) await restore();
         return data;
       });
       const readdir = fs.readdir.bind(fs);
@@ -119,7 +130,12 @@ describe('composerDraftsCore', () => {
         return entries;
       });
       try {
-        await expect(reader[method]()).rejects.toThrow();
+        if (earlyRestore === 'close') {
+          const [result] = await Promise.allSettled([reader[method]()]);
+          expect.soft(result).toMatchObject({ status: 'rejected', reason: { code: 'PRECONDITION_FAILED' } });
+        } else {
+          await expect(reader[method]()).rejects.toThrow();
+        }
       } finally {
         read.mockRestore();
         openSpy.mockRestore();
