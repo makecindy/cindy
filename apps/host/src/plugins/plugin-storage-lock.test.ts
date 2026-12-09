@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import {
+  tryAcquirePluginStorageLock,
+  type PluginStorageResources,
+  type PluginStorageWriter,
+} from '../../../desktop/src/main/cindy-brain/pluginStorageLock.ts';
+
+const archived = 'arch_' + 'ab'.repeat(16);
+const namespaced = '_ns/team/painter';
+const record = { instanceKey: '_ns__team__painter', contentRelId: namespaced };
+const install = (...installRelIds: string[]): PluginStorageResources => ({ installRelIds });
+const binding = { bindings: { storageParts: [record.instanceKey], records: [record] } };
+const archive = { archiveIds: [archived] };
+
+function fixture(t: TestContext) {
+  const contentRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-lock-')));
+  t.after(() => fs.rmSync(contentRoot, { recursive: true, force: true }));
+  const writer: PluginStorageWriter = { contentRoot, ownerId: 'fixture', generation: 1 };
+  const acquire = (resources: PluginStorageResources) => tryAcquirePluginStorageLock(writer, () => writer, resources);
+  return { writer, acquire, dir: path.join(contentRoot, '.cindy-install-locks') };
+}
+
+async function childHolder(t: TestContext, writer: PluginStorageWriter, resources: PluginStorageResources) {
+  const child = fork(new URL('../test-support/plugin-storage-lock-holder.ts', import.meta.url),
+    [JSON.stringify(writer), JSON.stringify(resources)], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const exit = new Promise<void>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', () => resolve());
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exit;
+  });
+  const message = await Promise.race([
+    new Promise(resolve => child.once('message', resolve)),
+    exit.then(() => { throw new Error('Lock holder exited before acquisition'); }),
+  ]);
+  assert.equal(message, 'held');
+  return {
+    async stop() { child.send('release'); await exit; },
+    async crash() { child.kill('SIGKILL'); await exit; },
+  };
+}
+
+test('physical installation, binding and archive contenders exclude each other in both directions', async t => {
+  const f = fixture(t);
+  const forward = await childHolder(t, f.writer, { ...install(namespaced), ...archive });
+  assert.equal(f.acquire(binding), null);
+  assert.equal(f.acquire(archive), null);
+  using other = f.acquire(install('_ns/other/painter'));
+  assert.ok(other);
+  await forward.crash();
+
+  const reverse = await childHolder(t, f.writer, { ...archive, ...binding });
+  assert.equal(f.acquire(install(namespaced)), null);
+  assert.equal(f.acquire(archive), null);
+  await reverse.stop();
+  using recovered = f.acquire({ ...install(namespaced), ...binding, ...archive });
+  assert.ok(recovered);
+  recovered.assertCovers(f.writer, binding);
+  recovered.assertCovers(f.writer, archive);
+});
+
+test('registry and journal evidence identifies historical directories without guessing a missing or ambiguous owner', t => {
+  const f = fixture(t);
+  const bare = { instanceKey: 'painter', contentRelId: 'painter' };
+  const migrated = { instanceKey: 'painter', contentRelId: '_ns/_root/painter' };
+  const resource = (records: typeof bare[]) => ({ bindings: { records, storageParts: ['painter'] } });
+  assert.throws(() => f.acquire(resource([])), /unique physical/);
+  assert.throws(() => f.acquire(resource([bare, migrated])), /unique physical/);
+  assert.throws(() => f.acquire({ ...install('painter'), archiveIds: ['../painter'] }), /archive/);
+  assert.throws(() => f.acquire(install(archived)));
+  assert.throws(() => f.acquire({}), /No plugin storage/);
+  assert.deepEqual(fs.readdirSync(f.writer.contentRoot), []);
+
+  using known = f.acquire(resource([migrated]));
+  assert.ok(known);
+  assert.equal(f.acquire(install(migrated.contentRelId)), null);
+  using legacy = f.acquire(install(bare.contentRelId));
+  assert.ok(legacy);
+  known.release();
+  legacy.release();
+
+  using rename = f.acquire({ ...install(bare.contentRelId), ...resource([migrated]) });
+  assert.ok(rename);
+  assert.equal(f.acquire(install(bare.contentRelId)), null);
+  assert.equal(f.acquire(install(migrated.contentRelId)), null);
+  const oldArchive = '_ns__cindy-archive-00000000-0000-4000-8000-000000000002__painter';
+  using arch = f.acquire({ archiveIds: [oldArchive] });
+  assert.ok(arch);
+  using similarlyNamedInstall = f.acquire(install('_ns/cindy-archive-00000000-0000-4000-8000-000000000002/painter'));
+  assert.ok(similarlyNamedInstall);
+});
+
+test('incomplete groups release partial ownership immediately, including after a file check fails', async t => {
+  const f = fixture(t);
+  const holder = await childHolder(t, f.writer, install(namespaced));
+  assert.equal(f.acquire({ ...binding, ...archive }), null);
+  using independent = f.acquire(archive);
+  assert.ok(independent);
+  independent.release();
+  await holder.stop();
+
+  const damaged = path.join(f.dir, 'install-zeta.db');
+  fs.mkdirSync(damaged);
+  assert.throws(() => f.acquire(install('alpha', 'zeta')), /Invalid plugin storage lock file/);
+  using alpha = f.acquire(install('alpha'));
+  assert.ok(alpha);
+  assert.doesNotThrow(() => assert.equal(f.acquire(install('zeta', 'alpha')), null));
+});
+
+test('nested mutations require every physical key, the live owner generation and an unreleased handle', t => {
+  const f = fixture(t);
+  let live: PluginStorageWriter | null = f.writer;
+  using lock = tryAcquirePluginStorageLock(f.writer, () => live, { ...install(namespaced), ...archive });
+  assert.ok(lock);
+  lock.assertCovers(f.writer, { ...binding, ...archive });
+  assert.throws(() => lock.assertCovers(f.writer, install(namespaced, 'other')), /does not cover/);
+  assert.throws(() => lock.assertCovers({ ...f.writer, ownerId: 'another' }, binding), /does not cover/);
+  for (const change of [{ ownerId: 'other' }, { generation: 2 }, { contentRoot: path.dirname(f.writer.contentRoot) }]) {
+    live = { ...f.writer, ...change };
+    assert.throws(() => lock.assertCovers(f.writer, binding), /no longer current/);
+    assert.throws(() => tryAcquirePluginStorageLock(f.writer, () => live, install('other')), /no longer current/);
+  }
+  live = null;
+  assert.throws(() => lock.assertCovers(f.writer, archive), /no longer current/);
+  live = f.writer;
+  lock.release();
+  using next = f.acquire(install(namespaced));
+  assert.ok(next);
+  assert.throws(() => lock.assertCovers(f.writer, binding), /no longer current/);
+  lock.release();
+  assert.equal(f.acquire(binding), null);
+});
+
+test('a context which observed loss of write authority cannot be revived by a reconnect', t => {
+  const f = fixture(t);
+  let current: PluginStorageWriter | null = f.writer;
+  using prior = tryAcquirePluginStorageLock(f.writer, () => current, binding);
+  assert.ok(prior);
+  current = null;
+  assert.throws(() => prior.assertCovers(f.writer, binding));
+  current = f.writer;
+  assert.throws(() => prior.assertCovers(f.writer, binding));
+  prior.release();
+  using fresh = f.acquire(binding);
+  assert.ok(fresh);
+  fresh.assertCovers(current, binding);
+});
+
+for (const target of ['root', 'directory', 'file'] as const) {
+  test(`a held context detects replacement of its physical ${target}`, t => {
+    const f = fixture(t);
+    using lock = f.acquire(install('alpha'));
+    assert.ok(lock);
+    const original = target === 'root' ? f.writer.contentRoot :
+      target === 'directory' ? f.dir : path.join(f.dir, 'install-alpha.db');
+    const moved = original + '-moved';
+    try {
+      fs.renameSync(original, moved);
+    } catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      lock.assertCovers(f.writer, install('alpha'));
+      return;
+    }
+    try {
+      if (target === 'file') fs.writeFileSync(original, '');
+      else fs.mkdirSync(original);
+      assert.throws(() => lock.assertCovers(f.writer, install('alpha')), /identity changed/);
+    } finally {
+      fs.rmSync(original, { recursive: true, force: true });
+      fs.renameSync(moved, original);
+    }
+  });
+}
+
+test('a redirected lock directory or hard-linked database cannot claim a user file', t => {
+  const f = fixture(t);
+  const other = fs.mkdtempSync(path.join(f.writer.contentRoot, 'other-'));
+  fs.symlinkSync(other, f.dir, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => f.acquire(install('a')), /Invalid plugin storage lock directory/);
+  assert.deepEqual(fs.readdirSync(other), []);
+  fs.unlinkSync(f.dir);
+  fs.mkdirSync(f.dir);
+  const untouched = path.join(other, 'content');
+  fs.writeFileSync(untouched, '');
+  fs.linkSync(untouched, path.join(f.dir, 'install-a.db'));
+  assert.throws(() => f.acquire(install('a')), /Invalid plugin storage lock file/);
+  assert.equal(fs.readFileSync(untouched).length, 0);
+});
