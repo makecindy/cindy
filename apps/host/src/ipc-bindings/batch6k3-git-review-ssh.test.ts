@@ -11,6 +11,7 @@ import { getTableColumns, getTableName } from 'drizzle-orm';
 import type { ExecOpts, ExecResult } from '@cindy/maker-remote-ssh';
 import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcFingerprint, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { readFileChunk, statEntry } from '../../../../packages/file-browser-core/src/scanner.ts';
+import { resolvePosixShell } from '../../../../scripts/lib/posix-shell.mjs';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { readDiffs } from '../../../desktop/src/main/git-review/diffReader.ts';
 import {
@@ -31,7 +32,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import type { GitReadAdmission } from '../agent/git-read-admission.ts';
 import {
-  createExecReviewFileBrowser, createHostSshReviewDeps, type GitReviewSshHost, type GitReviewSshPool,
+  buildRemoteFileCommand, createExecReviewFileBrowser, createHostSshReviewDeps, type GitReviewSshHost, type GitReviewSshPool,
 } from '../agent/git-review-ssh.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
@@ -41,13 +42,46 @@ const PNG_A = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QD
 const PNG_B = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const HOST_ID = 'ssh-fixture';
 
+const windowsLoopback = process.platform === 'win32';
+
+function remoteFixturePath(localPath: string): string {
+  if (!windowsLoopback) return localPath;
+  return localPath.replace(/\\/g, '/').replace(/^([A-Z]):/i, (_, drive: string) => '/' + drive.toLowerCase());
+}
+
+function nativeFixturePath(remotePath: string): string {
+  if (!windowsLoopback) return remotePath;
+  return path.win32.normalize(remotePath.replace(/^\/([a-z])(?=\/)/i, '$1:'));
+}
+
+const windowsGitLoopback = [
+  'git() {',
+  '  if [[ "\${*: -2}" == "rev-parse --show-toplevel" ]]; then',
+  '    local root; root=$(command git "$@") || return',
+  '    cygpath -u -- "$root"',
+  '  else',
+  '    command git "$@"',
+  '  fi',
+  '}',
+  'export -f git',
+].join('\n');
+
 function loopbackExec(home: string, env: Record<string, string> = {}) {
+  const shell = windowsLoopback ? resolvePosixShell('bash') : '/bin/sh';
+  assert.ok(shell, 'Git for Windows Bash is required for SSH loopback tests');
+  const shellEnv = {
+    ...(windowsLoopback ? { SystemRoot: process.env.SystemRoot } : {}),
+    PATH: windowsLoopback
+      ? [path.resolve(path.dirname(shell), '../usr/bin'), process.env.PATH].join(path.delimiter)
+      : process.env.PATH ?? '/usr/bin:/bin',
+    HOME: remoteFixturePath(home), LANG: windowsLoopback ? 'C.UTF-8' : 'C', ...env,
+  };
   return (command: string, opts: ExecOpts = {}): Promise<ExecResult> => {
     opts.beforeDispatch?.();
     opts.signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
-      const child = spawn('/bin/sh', ['-c', command], {
-        env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home, LANG: 'C', ...env },
+      const child = spawn(shell, ['-c', windowsLoopback ? windowsGitLoopback + '\n' + command : command], {
+        env: shellEnv,
         cwd: home,
         signal: opts.signal,
         timeout: opts.timeoutMs,
@@ -127,7 +161,7 @@ async function fixture(context: TestContext) {
   };
   const home = dir('remote-home');
   const git = (cwd: string, ...args: string[]) => execFileSync('git', [
-    '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', '-c', 'commit.gpgsign=false', ...args,
+    '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args,
   ], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HOME: home } }).trim();
 
   const repo = dir('remote-repo');
@@ -163,8 +197,10 @@ async function fixture(context: TestContext) {
     .map(column => column.name + ' ' + column.getSQLType() + (column.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
   const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
   const insert = db.prepare('INSERT INTO sessions (id, status, workspace_kind, working_dir, project_dir, remote_host_id) VALUES (?, ?, ?, ?, ?, ?)');
-  insert.run('session-ssh', 'idle', 'project', repo, repo, HOST_ID);
-  insert.run('session-ssh-plain', 'idle', 'project', plain, plain, HOST_ID);
+  const remoteRepo = remoteFixturePath(repo);
+  const remotePlain = remoteFixturePath(plain);
+  insert.run('session-ssh', 'idle', 'project', remoteRepo, remoteRepo, HOST_ID);
+  insert.run('session-ssh-plain', 'idle', 'project', remotePlain, remotePlain, HOST_ID);
   insert.run('session-ssh-relative', 'idle', 'project', 'relative/dir', 'relative/dir', HOST_ID);
   const owner = { dataOwnerId: 'synthetic-a', ownerGeneration: getActiveDataOwnerPushStamp().ownerGeneration };
   setCurrentDbClient(client, owner.dataOwnerId);
@@ -204,8 +240,9 @@ async function fixture(context: TestContext) {
     getFileBrowser: () => ({
       async request(_hostId, method, params) {
         const { workdir, relPath, offset, length } = params as { workdir: string; relPath: string; offset: number; length: number };
-        if (method === 'stat') return statEntry(workdir, relPath);
-        const chunk = await readFileChunk(workdir, relPath, offset, length);
+        const localWorkdir = nativeFixturePath(workdir);
+        if (method === 'stat') return statEntry(localWorkdir, relPath);
+        const chunk = await readFileChunk(localWorkdir, relPath, offset, length);
         return { dataBase64: chunk.data.toString('base64'), eof: chunk.eof, size: chunk.size, mtimeMs: chunk.mtimeMs };
       },
     }),
@@ -218,7 +255,7 @@ async function fixture(context: TestContext) {
   const direct = <T>(sessionId: string, task: () => Promise<T>) => withSessionReviewExecution(sessionId, task, directDeps);
 
   return {
-    root, home, repo, featureOid, fake, bindings, owner, call, read, panel, gitOnly, preview, direct,
+    root, home, repo, remoteRepo, featureOid, fake, bindings, owner, call, read, panel, gitOnly, preview, direct,
     setOwnerCurrent: (value: boolean) => { ownerCurrent = value; },
     setWithPool: (value: boolean) => { withPool = value; },
   };
@@ -378,7 +415,7 @@ test('a connection replaced or an account changed while a dispatched command run
 test('the SSH read shares the request budget and stops issuing commands once the request is cancelled', async t => {
   const f = await fixture(t);
   const admission = { owner: f.owner, client: null, assertCurrent() {} } as unknown as GitReadAdmission;
-  const row = { id: 'session-ssh', workingDir: f.repo, worktreePath: null, remoteHostId: HOST_ID };
+  const row = { id: 'session-ssh', workingDir: f.remoteRepo, worktreePath: null, remoteHostId: HOST_ID };
 
   const controller = new AbortController();
   const session = createHostSshReviewDeps({
@@ -419,6 +456,15 @@ test('the SSH read shares the request budget and stops issuing commands once the
   assert.equal(seen, 2);
 });
 
+test('SSH file stat and chunk commands anchor the basename to the validated working directory', () => {
+  for (const mode of ['stat', 'chunk'] as const) {
+    const relPath = 'docs/guide\n';
+    const command = buildRemoteFileCommand(mode, '/repo', relPath, 0, 64);
+    assert.match(command, /case "\$PWD\/" in [^\n]+\ntarget=\.\/\$base\n/);
+    assert.ok(command.includes("'" + Buffer.from(relPath).toString('base64') + "'"));
+  }
+});
+
 test('the one-shot SSH file read stays inside the repository and reads exact bytes', async t => {
   const f = await fixture(t);
   const outside = path.join(f.root, 'outside');
@@ -428,16 +474,21 @@ test('the one-shot SSH file read stays inside the repository and reads exact byt
   fs.writeFileSync(path.join(f.repo, 'blob.bin'), big);
   fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(f.repo, 'link-out.txt'));
   fs.symlinkSync('tracked.txt', path.join(f.repo, 'link-in.txt'));
-  fs.symlinkSync(outside, path.join(f.repo, 'linked-dir'));
-  const names = ['quote \'it\'.txt', '$(touch pwned).txt', '-dash.txt', 'line\nbreak.txt', 'trailing\n', '空 格.txt'];
+  fs.symlinkSync(outside, path.join(f.repo, 'linked-dir'), 'dir');
+  const names = ['quote \'it\'.txt', '$(touch pwned).txt', '-dash.txt', '空 格.txt'];
+  if (!windowsLoopback) names.push('line\nbreak.txt', 'trailing\n');
   for (const name of names) fs.writeFileSync(path.join(f.repo, name), `content of ${JSON.stringify(name)}`);
   const browser = createExecReviewFileBrowser({ exec: loopbackExec(f.home) });
   const chunk = (relPath: string, offset = 0, length = 1024 * 1024) =>
-    browser.request(HOST_ID, 'readFileChunk', { workdir: f.repo, relPath, offset, length }) as Promise<{ dataBase64: string; eof: boolean; size: number }>;
+    browser.request(HOST_ID, 'readFileChunk', { workdir: f.remoteRepo, relPath, offset, length }) as Promise<{ dataBase64: string; eof: boolean; size: number }>;
 
-  assert.deepEqual(await browser.request(HOST_ID, 'stat', { workdir: f.repo, relPath: 'docs' }), {
+  assert.deepEqual(await browser.request(HOST_ID, 'stat', { workdir: f.remoteRepo, relPath: 'docs' }), {
     type: 'directory', size: 0, mtimeMs: Math.floor(fs.statSync(path.join(f.repo, 'docs')).mtimeMs / 1000) * 1000,
   });
+  assert.deepEqual(
+    Buffer.from((await chunk('docs/guide.md')).dataBase64, 'base64'),
+    fs.readFileSync(path.join(f.repo, 'docs/guide.md')),
+  );
   const parts: Buffer[] = [];
   for (let offset = 0, eof = false; !eof;) {
     const next = await chunk('blob.bin', offset);
@@ -456,25 +507,25 @@ test('the one-shot SSH file read stays inside the repository and reads exact byt
 
   for (const [relPath, reason] of [
     ['../outside/secret.txt', /outside the repository/], ['docs/../../outside/secret.txt', /outside the repository/],
-    [path.join(outside, 'secret.txt'), /outside the repository/], ['linked-dir/secret.txt', /outside the repository/],
+    [remoteFixturePath(path.join(outside, 'secret.txt')), /outside the repository/], ['linked-dir/secret.txt', /outside the repository/],
     ['link-out.txt', /symbolic link/], ['link-in.txt', /symbolic link/], ['docs', /directory/], ['missing.txt', /unavailable/],
     ['', /outside the repository/], ['docs/', /outside the repository/], ['./tracked.txt', /outside the repository/],
   ] as const) {
     await assert.rejects(chunk(relPath), reason, relPath);
   }
-  await assert.rejects(browser.request(HOST_ID, 'stat', { workdir: f.repo, relPath: 'link-out.txt' }), /symbolic link/);
+  await assert.rejects(browser.request(HOST_ID, 'stat', { workdir: f.remoteRepo, relPath: 'link-out.txt' }), /symbolic link/);
   await assert.rejects(chunk('tracked.txt', -1), /invalid/);
-  await assert.rejects(browser.request(HOST_ID, 'stat', { workdir: f.repo, relPath: 7 }), /invalid/);
+  await assert.rejects(browser.request(HOST_ID, 'stat', { workdir: f.remoteRepo, relPath: 7 }), /invalid/);
 
   const oversize = path.join(f.repo, 'oversize.md');
   fs.writeFileSync(oversize, Buffer.alloc(5 * 1024 * 1024 + 1, 0x61));
   const growing = path.join(f.repo, 'growing.md');
   fs.writeFileSync(growing, Buffer.alloc(1024 * 1024 + 10, 0x62));
-  const scope = { source: 'remote', workingDir: f.repo, repoRoot: f.repo } as ReviewScope;
+  const scope = { source: 'remote', workingDir: f.remoteRepo, repoRoot: f.remoteRepo } as ReviewScope;
   let reads = 0;
   const viaHost = (filePath: string) => withSessionReviewExecution('session-ssh', async () =>
     createSshPreviewReaderDeps(scope).readFile(filePath), {
-    getSessionRow: async () => ({ id: 'session-ssh', workingDir: f.repo, worktreePath: null, remoteHostId: HOST_ID }),
+    getSessionRow: async () => ({ id: 'session-ssh', workingDir: f.remoteRepo, worktreePath: null, remoteHostId: HOST_ID }),
     ensureHostReady: async () => {},
     getHost: () => ({ exec: loopbackExec(f.home) }),
     getFileBrowser: () => createExecReviewFileBrowser({
@@ -485,8 +536,8 @@ test('the one-shot SSH file read stays inside the repository and reads exact byt
     }),
   });
   for (const [mode, params] of [
-    ['stat', { workdir: f.repo, relPath: 'tracked.txt' }],
-    ['readFileChunk', { workdir: f.repo, relPath: 'tracked.txt', offset: 0, length: 1024 }],
+    ['stat', { workdir: f.remoteRepo, relPath: 'tracked.txt' }],
+    ['readFileChunk', { workdir: f.remoteRepo, relPath: 'tracked.txt', offset: 0, length: 1024 }],
   ] as const) {
     const cut = createExecReviewFileBrowser({
       exec: async (command, opts) => ({ ...(await loopbackExec(f.home)(command, opts)), truncated: true }),
@@ -494,21 +545,30 @@ test('the one-shot SSH file read stays inside the repository and reads exact byt
     await assert.rejects(cut.request(HOST_ID, mode, params), /read failed/, mode);
   }
 
-  const race = path.join(f.repo, 'race.txt');
-  fs.writeFileSync(race, 'inside\n');
-  const trap = path.join(f.root, 'swap-before-open.sh');
-  fs.writeFileSync(trap, 'trap \'case $BASH_COMMAND in "exec 3<"*) rm -f "$RACE_TARGET"; ln -s "$RACE_LINK" "$RACE_TARGET";; esac\' DEBUG\n');
-  const swapped = createExecReviewFileBrowser({
-    exec: loopbackExec(f.home, { BASH_ENV: trap, RACE_TARGET: race, RACE_LINK: path.join(outside, 'secret.txt') }),
+  const postOpenProbe = path.join(f.root, 'post-open-probe.sh');
+  fs.writeFileSync(postOpenProbe, '\n'.concat(
+    '[() {\n',
+    '  if [[ "$1" == -L ]] && { : <&3; } 2>/dev/null; then printf "%s\\n" post-open-check >&2; return 0; fi\n',
+    '  builtin [ "$@"\n',
+    '}\n',
+  ));
+  let sawPostOpenCheck = false;
+  const postOpen = createExecReviewFileBrowser({
+    async exec(command, opts) {
+      const result = await loopbackExec(f.home, { BASH_ENV: remoteFixturePath(postOpenProbe) })(command, opts);
+      sawPostOpenCheck = result.stderr.includes('post-open-check');
+      assert.equal(result.stdout, '');
+      return result;
+    },
   });
   await assert.rejects(
-    swapped.request(HOST_ID, 'readFileChunk', { workdir: f.repo, relPath: 'race.txt', offset: 0, length: 1024 }),
+    postOpen.request(HOST_ID, 'readFileChunk', { workdir: f.remoteRepo, relPath: 'tracked.txt', offset: 0, length: 1024 }),
     /symbolic link/,
   );
-  assert.equal(fs.lstatSync(race).isSymbolicLink(), true);
+  assert.equal(sawPostOpenCheck, true);
 
-  await assert.rejects(viaHost(oversize), /exceeds the read limit/);
+  await assert.rejects(viaHost(remoteFixturePath(oversize)), /exceeds the read limit/);
   reads = 0;
-  await assert.rejects(viaHost(growing), /exceeds the read limit/);
-  assert.deepEqual(await viaHost(path.join(f.repo, 'blob.bin')), big);
+  await assert.rejects(viaHost(remoteFixturePath(growing)), /exceeds the read limit/);
+  assert.deepEqual(await viaHost(path.posix.join(f.remoteRepo, 'blob.bin')), big);
 });

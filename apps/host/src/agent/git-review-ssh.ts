@@ -41,7 +41,7 @@ const REMOTE_FILE_SCRIPT = [
   'case "$base" in ""|.|..) exit 4;; esac',
   'cd -P -- "$dir" 2>/dev/null || exit 3',
   'case "$PWD/" in "$root"/*) ;; *) exit 4;; esac',
-  'target=$PWD/$base',
+  'target=./$base',
   '[ -L "$target" ] && exit 5',
   'if [ -d "$target" ]; then type=directory; elif [ -f "$target" ]; then type=file; else exit 3; fi',
   'if [ "$mode" = chunk ]; then [ "$type" = file ] || exit 6; exec 3<"$target" || exit 3; [ -L "$target" ] && exit 5; fi',
