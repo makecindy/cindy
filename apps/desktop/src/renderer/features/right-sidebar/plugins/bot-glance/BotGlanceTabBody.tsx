@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { MemoryRouter, useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { prNumberLabel, prStatusKey, sessionPrUrl, type SessionPrRef } from '@cindy/maker-shared';
 
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
@@ -35,6 +36,10 @@ import {
 } from '@/features/bots/useBotWorkspaceData';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
 import { PR_STATUS_ICON, prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
+import {
+  usePartnerInboxTaskAction,
+  type PartnerInboxTaskActionKind,
+} from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { useAllProjectInfo } from '@/features/cc-agent/hooks/useProjectInfo';
 import { groupSessions } from '@/features/cc-agent/lib/projectGrouping';
 import { buildSessionSourceLabelMap } from '@/features/cc-agent/lib/sessionSourceLabel';
@@ -81,17 +86,21 @@ function TaskRow({
   sourceLabel,
   onDrillIn,
   onOpenInMain,
+  onTaskAction,
 }: {
   item: BotWorkspaceTaskItem;
   variant: SidebarMainViewMode;
   sourceLabel?: string;
   onDrillIn: () => void;
   onOpenInMain: () => void;
+  onTaskAction: (session: BotWorkspaceTaskItem['session'], action: PartnerInboxTaskActionKind) => void;
 }) {
   const { t } = useTranslation();
   const rowProps = {
     session: item.session,
     inboxMode: true,
+    hideInboxActions: item.bucket === 'working',
+    allowInboxActions: !isSharedTaskPeer(item.session.deviceLinkDeviceId ?? ''),
     taskInfoMode: 'inbox',
     sourceLabel,
     navigationOnly: true,
@@ -100,7 +109,11 @@ function TaskRow({
     inboxAttention: item.attention ?? undefined,
     hasAttentionNotification: item.attention != null,
     onClick: onDrillIn,
-    onAction: ignoreTaskMutation,
+    onAction: (_id: string, action: Parameters<SessionItemProps['onAction']>[1]) => {
+      if (action === 'complete' || action === 'unarchive') {
+        onTaskAction(item.session, action);
+      }
+    },
     onRename: ignoreTaskMutation,
     onTogglePin: ignoreTaskMutation,
     registerPrInfo: false,
@@ -247,6 +260,7 @@ function BotGlanceTabBodyInner({
   const [computersOpen, setComputersOpen] = useState(false);
   const expansion = useTaskInboxSectionExpansion();
   const { mode: sessionVariant } = useSidebarMainViewMode('inbox');
+  const handlePartnerTaskAction = usePartnerInboxTaskAction();
 
   const matchedLocalProfile = useMemo(
     () => (!state.deviceId ? localProfiles.find((b) => b.id === state.botId) : undefined),
@@ -669,6 +683,7 @@ function BotGlanceTabBodyInner({
                   sourceLabel={sourceLabels.get(taskRowKey(item))}
                   onDrillIn={() => selectTask(item.session.id, item.session.deviceLinkDeviceId ?? null)}
                   onOpenInMain={() => void openTaskInMain(item)}
+                  onTaskAction={(session, action) => void handlePartnerTaskAction(session, action)}
                 />
               )}
               {...preview}
