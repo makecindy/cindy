@@ -14,7 +14,7 @@ const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_PAGE_BYTES = 32 * 1024 * 1024;
 export const assetPrefix = '/__cindy/assets/';
 
-function decodeAssetPath(pathname: string): string | undefined {
+export function decodeAssetPath(pathname: string): string | undefined {
   if (pathname.length > 256 * 12) return;
   const segments = pathname.split('/').map(segment => decodeURIComponent(segment));
   for (const segment of segments) {
@@ -27,10 +27,29 @@ function decodeAssetPath(pathname: string): string | undefined {
   return relative.length <= 256 ? relative : undefined;
 }
 
-export function createPluginAssets(directory: string, root: string, entry: string, htmlBytes: number, assertCurrent: () => Promise<void>) {
+export function pluginAssetType(relative: string): string | undefined {
+  return mime.get(path.extname(relative).toLowerCase());
+}
+
+export function pluginAssetSource(directory: string, root: string) {
   const installParent = path.dirname(directory);
   const packageRoot = path.basename(directory) + '/' + root;
   const expectedRoot = realpath(installParent).then(parent => path.join(parent, packageRoot), () => undefined);
+  return {
+    async resolve(relative: string, expect: 'directory' | 'file') {
+      const anchor = await expectedRoot;
+      if (!anchor) throw new Error('MCP_APP_ASSET_UNAVAILABLE');
+      const file = await resolveGhostContentPath(installParent, relative ? packageRoot + '/' + relative : packageRoot,
+        { expect, label: 'plugin asset' });
+      if (path.relative(anchor, await realpath(path.join(directory, root))) !== '')
+        throw new Error('MCP_APP_ASSET_UNAVAILABLE');
+      return { file, anchor };
+    },
+  };
+}
+
+export function createPluginAssets(directory: string, root: string, entry: string, htmlBytes: number, assertCurrent: () => Promise<void>) {
+  const source = pluginAssetSource(directory, root);
   let used = htmlBytes;
   let generation = 0;
   return {
@@ -43,14 +62,10 @@ export function createPluginAssets(directory: string, root: string, entry: strin
       try {
         const relative = decodeAssetPath(pathname);
         if (!relative) return new Response(null, { status: 404 });
-        const type = mime.get(path.extname(relative).toLowerCase());
+        const type = pluginAssetType(relative);
         if (!type) return new Response(null, { status: 404 });
         await assertCurrent();
-        const anchor = await expectedRoot;
-        if (!anchor) return new Response(null, { status: 404 });
-        const file = await resolveGhostContentPath(installParent, packageRoot + '/' + relative, { expect: 'file', label: 'plugin asset' });
-        const realRoot = await realpath(path.join(directory, root));
-        if (path.relative(anchor, realRoot) !== '') return new Response(null, { status: 404 });
+        const { file, anchor } = await source.resolve(relative, 'file');
         const size = (await lstat(file)).size;
         if (size > MAX_FILE_BYTES || size > MAX_PAGE_BYTES - used) return new Response('MCP_APP_ASSET_TOO_LARGE', { status: 413 });
         used += size;
