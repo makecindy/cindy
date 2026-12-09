@@ -83,6 +83,7 @@ export interface MenubarWindowInput {
   displayLabel?: string | null;
   models?: readonly string[];
   usedPercent: number;
+  observedAtMs?: number | null;
   resetsAtMs: number | null;
   expiresAtMs?: number;
   allowance?: { remaining: number; total: number; unit: 'credits' | 'tokens' };

@@ -545,6 +545,7 @@ function codexWindows(bucket: RateLimitSnapshot | null, nowMs: number): MenubarW
   return [bucket?.primary, bucket?.secondary]
     .map((window) => windowFromCodex(window, nowMs))
     .filter((window): window is MenubarWindowInput => window !== null)
+    .map(window => ({ ...window, observedAtMs: bucket?.updatedAt ?? null }))
     .sort((a, b) => a.windowMinutes - b.windowMinutes);
 }
 
@@ -570,7 +571,8 @@ export function codexSource(
         ...(item === own ? {} : { windows: codexWindows(item, nowMs) }),
       }]))
     : null;
-  const credits = bucket?.credits ?? full?.credits ?? null;
+  const creditsSource = bucket?.credits ? bucket : full;
+  const credits = creditsSource?.credits ?? null;
   const balance = credits?.balance != null ? Number(credits.balance) : NaN;
   const creditAmount = !credits || credits.unlimited
     ? null
@@ -600,7 +602,7 @@ export function codexSource(
     credits: creditAmount,
     creditsUnlimited: credits?.unlimited === true,
     prepaidUsd: null,
-    updatedAtMs: bucket?.updatedAt ?? full?.updatedAt ?? null,
+    updatedAtMs: (credits ? creditsSource?.updatedAt : bucket?.updatedAt ?? full?.updatedAt) ?? null,
     accountKeys: identityKeys('codex', provider, ['id', (full as { accountId?: unknown } | null)?.accountId]),
   };
 }
@@ -789,6 +791,10 @@ export function xaiSource(
     }
   }
   const prepaid = snapshot?.prepaidBalance;
+  const prepaidUsd = typeof prepaid === 'number' && Number.isFinite(prepaid) ? prepaid : null;
+  const expired = !current && Number.isFinite(snapshot?.creditUsagePercent)
+    && (liveResetMs(snapshot?.resetsAt, nowMs) === undefined
+      || (Number.isFinite(snapshot?.updatedAt) && (snapshot?.updatedAt ?? 0) > 0));
   const customName = customSubscriptionProviderName(provider);
   return {
     kind: 'subscription',
@@ -803,7 +809,8 @@ export function xaiSource(
     windows,
     credits: null,
     creditsUnlimited: false,
-    prepaidUsd: typeof prepaid === 'number' && Number.isFinite(prepaid) ? prepaid : null,
+    prepaidUsd,
+    ...(expired && prepaidUsd === null ? { quotaReadStatus: 'stale' as const } : {}),
     updatedAtMs: snapshot?.updatedAt ?? null,
     accountKeys: identityKeys('xai', provider, ['fp', snapshot?.accountFingerprint]),
   };

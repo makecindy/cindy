@@ -2,7 +2,17 @@ import { GENERIC_BUCKET_KEYS } from '@cindy/maker-shared/codex-usage-buckets';
 import { publicQuotaAccountId, type ProviderAccountQuotaResult } from '../../shared/providerAccountQuota.js';
 import { ADAPTIVE_QUOTA_TIERS } from '../usage/adaptiveQuotaRefresh.js';
 import { SUBSCRIPTION_USAGE_TTL_MS } from '../subscription-accounts/usageView.js';
-import { isLiveQuotaWindow, type MenubarSourceInput } from '../menubar/snapshot.js';
+import { isLiveQuotaWindow, type MenubarSourceInput, type MenubarSubscriptionInput, type MenubarWindowInput } from '../menubar/snapshot.js';
+
+function quotaUpdatedAt(source: MenubarSubscriptionInput, liveWindows: MenubarWindowInput[]): number | null {
+  if (source.family !== 'codex' || !liveWindows.length) return source.updatedAtMs;
+  let latest = source.credits !== null || source.creditsUnlimited ? source.updatedAtMs : null;
+  for (const window of liveWindows) {
+    const at = window.observedAtMs === undefined ? source.updatedAtMs : window.observedAtMs;
+    if (at !== null && Number.isSafeInteger(at) && at > (latest ?? 0)) latest = at;
+  }
+  return latest;
+}
 
 export function projectProviderAccountUsage(
   sources: readonly MenubarSourceInput[], providerId: string | undefined, nowMs: number, stale = false,
@@ -18,7 +28,8 @@ export function projectProviderAccountUsage(
       return bucket.windows.map(window => ({ ...window, displayLabel }));
     }) : [];
     const allWindows = source.windows.concat(scopedWindows);
-    const windows = allWindows.filter(window => isLiveQuotaWindow(window, nowMs)).map(window => ({
+    const liveWindows = allWindows.filter(window => isLiveQuotaWindow(window, nowMs));
+    const windows = liveWindows.map(window => ({
       kind: window.kind,
       label: window.displayLabel ?? window.label ?? null,
       usedPercent: Math.max(0, Math.min(100, window.usedPercent)),
@@ -38,7 +49,8 @@ export function projectProviderAccountUsage(
       : source.family === 'grok' ? ADAPTIVE_QUOTA_TIERS.xaiSubscription.idleThrottleMs
       : source.family === 'plugin' ? ADAPTIVE_QUOTA_TIERS.pluginHarness.idleThrottleMs
       : ADAPTIVE_QUOTA_TIERS.officialProviderApi.idleThrottleMs;
-    const oldReading = source.updatedAtMs !== null && nowMs - source.updatedAtMs >= maxAgeMs;
+    const updatedAtMs = quotaUpdatedAt(source, liveWindows);
+    const oldReading = updatedAtMs !== null && nowMs - updatedAtMs >= maxAgeMs;
     let status: ProviderAccountQuotaResult['accounts'][number]['status'] = 'unavailable';
     if (source.quotaReadStatus === 'stale' || (measured && (stale || oldReading))
       || (!measured && windows.length < allWindows.length)) status = 'stale';
@@ -47,7 +59,7 @@ export function projectProviderAccountUsage(
     const accountId = publicQuotaAccountId(source.localPoolAccountId);
     accounts.push({
       ...(accountId ? { accountId } : {}),
-      providerId: source.providerId, status, updatedAtMs: source.updatedAtMs, windows, balances,
+      providerId: source.providerId, status, updatedAtMs, windows, balances,
       credits: source.credits, creditsUnlimited: source.creditsUnlimited || (source.credits !== null ? false : null),
       prepaidUsd: source.prepaidUsd,
     });

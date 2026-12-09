@@ -29,6 +29,7 @@ import {
   stepFunPlanSource,
   subscriptionPoolSources,
   usageScope,
+  xaiSource,
 } from '../collect';
 import { readRemoteSubscriptions, retainRemoteSubscriptions, REMOTE_RETAIN_MS, type RemoteSeen, type RemoteSubscriptionDeps } from '../remoteSubscriptions';
 import { buildMenubarView, topModels, type MenubarSubscriptionInput } from '../snapshot';
@@ -117,11 +118,11 @@ describe('source mapping', () => {
     const reset = nowSec + 60;
     const primary = { usedPercent: 23, windowMinutes: 300, resetsAt: reset };
     const codex = provider({ id: 'openai' });
-    const payload = { appServerBuckets: { codex_bengalfox: { limitName: 'GPT-5.3-Codex-Spark', primary } } };
+    const payload = { updatedAt: NOW, appServerBuckets: { codex_bengalfox: { limitName: 'GPT-5.3-Codex-Spark', primary } } };
     const source = codexSource(codex, payload, NOW);
     expect(source.windows).toEqual([]);
     const read = (at: number) => projectProviderAccountUsage([source], 'openai', at);
-    expect(read(NOW)).toMatchObject({ status: 'available', accounts: [{ windows: [
+    expect(read(NOW)).toMatchObject({ status: 'available', accounts: [{ updatedAtMs: null, windows: [
       { kind: 'session', label: 'GPT-5.3-Codex-Spark', usedPercent: 23, windowMinutes: 300, resetsAtMs: reset * 1000 },
     ] }] });
     expect(read(reset * 1000)).toMatchObject({ status: 'stale', accounts: [{ status: 'stale', windows: [] }] });
@@ -143,11 +144,39 @@ describe('source mapping', () => {
     expect(projectProviderAccountUsage([source], undefined, NOW).accounts[0].windows).toEqual([generic, spark]);
     expect(projectProviderAccountUsage([source], undefined, reset * 1000).accounts[0].windows).toEqual([generic]);
     const sparkWithExpiredGeneric = codexSource(provider({ id: 'openai' }), { appServerBuckets: {
-      codex: { primary: { usedPercent: 81, windowMinutes: 300, resetsAt: nowSec - 1 } },
-      codex_bengalfox: { secondary: { usedPercent: 15, windowMinutes: 10_080, resetsAt: reset } },
+      codex: { updatedAt: NOW - 600_000, primary: { usedPercent: 81, windowMinutes: 300, resetsAt: nowSec - 1 } },
+      codex_bengalfox: { updatedAt: NOW, secondary: { usedPercent: 15, windowMinutes: 10_080, resetsAt: reset } },
     } }, NOW);
     expect(projectProviderAccountUsage([sparkWithExpiredGeneric], 'openai', NOW)).toMatchObject({
-      status: 'available', accounts: [{ status: 'available', windows: [spark] }],
+      status: 'available', accounts: [{ status: 'available', updatedAtMs: NOW, windows: [spark] }],
+    });
+  });
+
+  it('uses the remaining Codex window timestamp when its fresh sibling resets in the cache', () => {
+    const old = NOW - 600_000;
+    const source = codexSource(provider({ id: 'openai' }), { appServerBuckets: {
+      codex: { updatedAt: NOW, primary: { usedPercent: 20, windowMinutes: 300, resetsAt: nowSec + 1 } },
+      codex_bengalfox: { updatedAt: old, secondary: { usedPercent: 45, windowMinutes: 10_080, resetsAt: nowSec + 600 } },
+    } }, NOW);
+    expect(projectProviderAccountUsage([source], 'openai', NOW + 1000)).toMatchObject({
+      status: 'stale', accounts: [{ status: 'stale', updatedAtMs: old, windows: [{ usedPercent: 45 }] }],
+    });
+  });
+
+  it('distinguishes an expired Grok reading from missing data and preserves a current prepaid balance', () => {
+    const grok = provider({ id: 'xai' });
+    const reading = { creditUsagePercent: 0, updatedAt: NOW, resetsAt: nowSec };
+    const project = (snapshot: Parameters<typeof xaiSource>[1]) =>
+      projectProviderAccountUsage([xaiSource(grok, snapshot, NOW)], 'xai', NOW);
+    expect(project(reading)).toMatchObject({ status: 'stale', accounts: [{ status: 'stale', windows: [], prepaidUsd: null }] });
+    const futureReset = nowSec + 3600;
+    expect(project({ ...reading, resetsAt: futureReset, updatedAt: NOW - 31 * 60_000 }).status).toBe('stale');
+    expect(project({ ...reading, resetsAt: futureReset, updatedAt: null }).status).toBe('unavailable');
+    expect(project({ ...reading, prepaidBalance: 0 })).toMatchObject({
+      status: 'available', accounts: [{ status: 'available', windows: [], prepaidUsd: 0 }],
+    });
+    expect(project({ ...reading, creditUsagePercent: null })).toMatchObject({
+      status: 'unavailable', accounts: [{ status: 'unavailable', windows: [], prepaidUsd: null }],
     });
   });
 
