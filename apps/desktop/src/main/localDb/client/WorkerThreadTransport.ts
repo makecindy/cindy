@@ -2180,6 +2180,13 @@ function forkSession(readyDb, args) {
   const toolParentUuids = normalizeStringSet(payload.toolParentUuids, 'toolParentUuids');
   const detachAgentSwitchSessions = payload.detachAgentSwitchSessions === true;
   const resetHandoffBoundaryClientId = nullableString(payload.resetHandoffBoundaryClientId);
+  const handoff = payload.resetHandoff == null ? null : asRecord(payload.resetHandoff, 'resetHandoff');
+  const resetHandoff = handoff ? {
+    handoff: expectString(handoff.handoff, 'resetHandoff.handoff'),
+    handoffChars: expectNumber(handoff.handoffChars, 'resetHandoff.handoffChars'),
+    handoffTokens: expectNumber(handoff.handoffTokens, 'resetHandoff.handoffTokens'),
+    handoffCoverage: expectString(handoff.handoffCoverage, 'resetHandoff.handoffCoverage'),
+  } : null;
   const newMessageIds = normalizeNewMessageIds(payload.newMessageIds);
   const insertMessage = readyDb.prepare(
     'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
@@ -2264,7 +2271,7 @@ function forkSession(readyDb, args) {
     for (let i = 0; i < sourceMessages.length; i += 1) {
       const message = sourceMessages[i];
       const ids = newMessageIds[i];
-      insertMessage.run(ids.id, ids.clientId, expectString(newSession.id, 'newSession.id'), message.role, sanitizeForkedMessageContent(message, { detachAgentSwitchSessions, resetHandoffBoundaryClientId }), message.tool_use_id, remapForkedAgentMeta(message.agent_meta, uuidMap, legacyTranscriptParentUuids, toolParentUuids, nativeForkAnchorSessionMap, message), message.agent_kind, message.created_at - historyTimeOffset);
+      insertMessage.run(ids.id, ids.clientId, expectString(newSession.id, 'newSession.id'), message.role, sanitizeForkedMessageContent(message, { detachAgentSwitchSessions, resetHandoffBoundaryClientId, resetHandoff }), message.tool_use_id, remapForkedAgentMeta(message.agent_meta, uuidMap, legacyTranscriptParentUuids, toolParentUuids, nativeForkAnchorSessionMap, message), message.agent_kind, message.created_at - historyTimeOffset);
     }
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
@@ -2310,7 +2317,7 @@ function sanitizeForkedMessageContent(message, opts) {
     return JSON.stringify({
       ...parsed,
       ...(opts.detachAgentSwitchSessions ? { fromSdkSessionId: null } : {}),
-      ...(resetConsumed ? { consumed: false } : {}),
+      ...(resetConsumed ? { ...opts.resetHandoff, consumed: false } : {}),
     });
   } catch (_) {
     return message.content;

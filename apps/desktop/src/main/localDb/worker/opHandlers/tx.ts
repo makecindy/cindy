@@ -2957,6 +2957,13 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
   const toolParentUuids = normalizeStringSet(payload.toolParentUuids, 'toolParentUuids');
   const detachAgentSwitchSessions = payload.detachAgentSwitchSessions === true;
   const resetHandoffBoundaryClientId = nullableString(payload.resetHandoffBoundaryClientId);
+  const handoff = payload.resetHandoff == null ? null : asRecord(payload.resetHandoff, 'resetHandoff');
+  const resetHandoff = handoff ? {
+    handoff: expectString(handoff.handoff, 'resetHandoff.handoff'),
+    handoffChars: expectNumber(handoff.handoffChars, 'resetHandoff.handoffChars'),
+    handoffTokens: expectNumber(handoff.handoffTokens, 'resetHandoff.handoffTokens'),
+    handoffCoverage: expectString(handoff.handoffCoverage, 'resetHandoff.handoffCoverage'),
+  } : null;
   const newMessageIds = normalizeNewMessageIds(payload.newMessageIds);
   const insertMessage = db.prepare(
     `INSERT INTO messages
@@ -3074,6 +3081,7 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
         sanitizeForkedMessageContent(message, {
           detachAgentSwitchSessions,
           resetHandoffBoundaryClientId,
+          resetHandoff,
         }),
         message.tool_use_id,
         remapForkedAgentMeta(
@@ -3126,7 +3134,7 @@ function forkSession(db: Database.Database, args: unknown): { messageCount: numb
 
 function sanitizeForkedMessageContent(
   message: { client_id: string; role: string; content: string },
-  opts: { detachAgentSwitchSessions: boolean; resetHandoffBoundaryClientId: string | null },
+  opts: { detachAgentSwitchSessions: boolean; resetHandoffBoundaryClientId: string | null; resetHandoff: Record<string, unknown> | null },
 ): string {
   const resetConsumed = message.client_id === opts.resetHandoffBoundaryClientId;
   if (message.role !== 'agent_switch' || (!opts.detachAgentSwitchSessions && !resetConsumed)) {
@@ -3138,7 +3146,7 @@ function sanitizeForkedMessageContent(
     return JSON.stringify({
       ...parsed,
       ...(opts.detachAgentSwitchSessions ? { fromSdkSessionId: null } : {}),
-      ...(resetConsumed ? { consumed: false } : {}),
+      ...(resetConsumed ? { ...opts.resetHandoff, consumed: false } : {}),
     });
   } catch {
     return message.content;

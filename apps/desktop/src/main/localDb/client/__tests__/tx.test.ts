@@ -2655,7 +2655,11 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
-  it('fork.session filters pre-clear/same-ms tail rows and detaches copied parked sessions', async () => {
+  it.each([
+    { useInlineWorker: false, rebuild: false },
+    { useInlineWorker: false, rebuild: true },
+    { useInlineWorker: true, rebuild: true },
+  ])('fork.session detaches copied switches and restores their handoff ($useInlineWorker, rebuild=$rebuild)', async ({ useInlineWorker, rebuild }) => {
     await withClient(async (client) => {
       await seedSession(client, 'src');
       const switchContent = JSON.stringify({
@@ -2710,6 +2714,7 @@ describe('db worker tx handlers', () => {
       );
       expect(target).not.toBeNull();
 
+      const rebuiltHandoff = { handoff: 'rebuilt before the switch', handoffChars: 25, handoffTokens: 7, handoffCoverage: 'complete' as const };
       await client.tx('fork.session', {
         sourceSessionId: 'src',
         sourceClearedAt: 75,
@@ -2719,6 +2724,7 @@ describe('db worker tx handlers', () => {
         uuidMap: [],
         detachAgentSwitchSessions: true,
         resetHandoffBoundaryClientId: 'switch-client',
+        ...(rebuild ? { resetHandoff: rebuiltHandoff } : {}),
         newMessageIds: [
           { id: 'copy-switch', clientId: 'copy-switch-client' },
           { id: 'copy-same-before', clientId: 'copy-same-before-client' },
@@ -2735,10 +2741,11 @@ describe('db worker tx handlers', () => {
       expect(copied.map((row) => row.id)).toEqual(['copy-switch', 'copy-same-before']);
       expect(JSON.parse(copied[0].content)).toMatchObject({
         fromSdkSessionId: null,
-        handoff: 'carry context',
+        ...(rebuild ? rebuiltHandoff : { handoff: 'carry context' }),
         consumed: false,
       });
-    });
+      expect(await client.queryOne('SELECT content FROM messages WHERE id = ?', ['switch'])).toEqual({ content: switchContent });
+    }, { useInlineWorker });
   });
 
   it('fork.session normalizes legacy Claude transcript parent metadata before remapping', async () => {
