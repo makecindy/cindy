@@ -66,6 +66,7 @@ export function GhostMainViewNavEntry({
     <PluginNavIcon
       fallback={Icon}
       src={item.navIconDataUrl}
+      staticSrc={item.navIconStaticDataUrl}
       selected={active}
       size={variant === 'row' ? 15 : 18}
       strokeWidth={1.8}

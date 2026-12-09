@@ -1,3 +1,4 @@
+import { staticNavIconSvg } from './navIconStatic.js';
 import { NAV_ICON_INPUT_BYTES, sanitizeNavIconFile } from '@cindy/plugin-protocol/nav-icon';
 import { getPluginToolUi, hasInvalidGhostNavIcon, pluginHasToolUi } from '@cindy/plugin-protocol';
 import { MCP_APPS_MAX_BYTES } from '../mcp-apps/protocol.js';
@@ -656,7 +657,7 @@ function canTakeBareKey(
 }
 
 export class GhostManager {
-  private readonly navIcons = new Map<string, { stamp: string; url: string | null }>();
+  private readonly navIcons = new Map<string, { stamp: string; icons: Pick<InstalledGhost, 'navIconDataUrl' | 'navIconStaticDataUrl'> }>();
   private readonly notificationIndex = new GhostNotificationIndex({
     roots: () => this.managedRootDirs(),
     scan: () => this.listAsync(),
@@ -3550,7 +3551,7 @@ export class GhostManager {
     return { ok: true };
   }
 
-  private readNavIcon(dir: string, manifest: GhostManifest): Pick<InstalledGhost, 'navIconDataUrl'> {
+  private readNavIcon(dir: string, manifest: GhostManifest): Pick<InstalledGhost, 'navIconDataUrl' | 'navIconStaticDataUrl'> {
     const file = manifest.mainView?.navIcon;
     if (!file) return {};
     try {
@@ -3558,17 +3559,24 @@ export class GhostManager {
       const stampOf = (stat: fs.BigIntStats) => `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
       const cached = this.navIcons.get(target);
       if (cached && cached.stamp === stampOf(fs.lstatSync(target, { bigint: true }))) {
-        return cached.url ? { navIconDataUrl: cached.url } : {};
+        return cached.icons;
       }
       const read = readBoundedFileNoFollowSyncWithStat(target, NAV_ICON_INPUT_BYTES, { containWithin: fs.realpathSync(dir) });
       if (!read) throw new Error('missing or oversized');
       const result = sanitizeNavIconFile(read.bytes, file);
-      const url = result.ok ? 'data:image/svg+xml;base64,' + Buffer.from(result.svg).toString('base64') : null;
+      const icons: Pick<InstalledGhost, 'navIconDataUrl' | 'navIconStaticDataUrl'> = {};
+      const dataUrl = (svg: string) => 'data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64');
+      if (result.ok) {
+        icons.navIconDataUrl = dataUrl(result.svg);
+        if (result.warnings.some(warning => warning.code === 'NAV_ICON_ANIMATION')) {
+          icons.navIconStaticDataUrl = dataUrl(staticNavIconSvg(result.svg));
+        }
+      }
       if (!result.ok) this.options.log?.warn('ghost navigation icon skipped', { id: manifest.id, code: result.code });
       this.navIcons.delete(target);
       if (this.navIcons.size >= 256) this.navIcons.delete(this.navIcons.keys().next().value!);
-      this.navIcons.set(target, { stamp: stampOf(read.stat), url });
-      return url ? { navIconDataUrl: url } : {};
+      this.navIcons.set(target, { stamp: stampOf(read.stat), icons });
+      return icons;
     } catch {
       this.options.log?.warn('ghost navigation icon unavailable', { id: manifest.id });
       return {};

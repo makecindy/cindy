@@ -767,14 +767,27 @@ describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => 
     const [ghost] = manager.list();
     expect(ghost.approval.state).toBe('approved');
     expect(Buffer.from(ghost.navIconDataUrl!.split(',')[1], 'base64').toString()).not.toContain('metadata');
+    expect(ghost.navIconStaticDataUrl).toBeUndefined();
     const svgFile = path.join(ghost.dir, 'nav.svg');
     expect(fs.readFileSync(svgFile, 'utf8')).toBe(source);
     const open = vi.spyOn(fs, 'openSync');
     expect(manager.list()[0].navIconDataUrl).toBe(ghost.navIconDataUrl);
     expect(open.mock.calls.filter(([file]) => String(file).endsWith('nav.svg'))).toHaveLength(0);
     open.mockRestore();
+    const motion = '<svg viewBox="0 0 24 24"><style>@keyframes pulse{to{opacity:.4}}.mark{animation:pulse 1s infinite!important}</style><circle class="mark" r="8" fill="#3b82f6"/></svg>';
+    fs.writeFileSync(svgFile, motion);
+    const animated = manager.list()[0];
+    const decode = (url: string) => Buffer.from(url.split(',')[1], 'base64').toString();
+    expect(decode(animated.navIconDataUrl!)).toContain('@keyframes pulse');
+    const paused = decode(animated.navIconStaticDataUrl!);
+    expect(paused).not.toContain('@keyframes');
+    expect(paused).toContain('animation:none!important');
+    expect(paused).toContain('fill="#3b82f6"');
+    expect(manager.list()[0].navIconStaticDataUrl).toBe(animated.navIconStaticDataUrl);
+    expect(fs.readFileSync(svgFile, 'utf8')).toBe(motion);
     fs.writeFileSync(svgFile, '<svg/>');
     expect(manager.list()[0]).not.toHaveProperty('navIconDataUrl');
+    expect(manager.list()[0]).not.toHaveProperty('navIconStaticDataUrl');
     expect(manager.list()[0].approval.state).toBe('approved');
   });
 

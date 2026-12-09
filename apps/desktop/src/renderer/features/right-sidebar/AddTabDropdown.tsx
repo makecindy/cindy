@@ -58,6 +58,7 @@ export function AddTabDropdown({
       key={item.kind}
       icon={item.icon}
       navIconDataUrl={item.navIconDataUrl}
+      navIconStaticDataUrl={item.navIconStaticDataUrl}
       label={item.labelText ?? t(item.labelKey)}
       trailing={item.alreadyOpen || (item.singleton && existingKinds?.has(item.kind))
         ? t('rightSidebar.tabs.menu.alreadyOpen') : undefined}
@@ -103,6 +104,7 @@ export function AddTabDropdown({
 function AddTabItem({
   icon: Icon,
   navIconDataUrl,
+  navIconStaticDataUrl,
   label,
   trailing,
   shortcut,
@@ -111,6 +113,7 @@ function AddTabItem({
 }: {
   icon: LucideIcon;
   navIconDataUrl?: string;
+  navIconStaticDataUrl?: string;
   label: string;
   trailing?: string;
   shortcut?: string;
@@ -119,7 +122,7 @@ function AddTabItem({
 }) {
   return (
     <DropdownMenuItem aria-label={label} disabled={disabled} onSelect={onSelect} className="gap-2">
-      <PluginNavIcon fallback={Icon} src={navIconDataUrl} size={14} className="shrink-0" />
+      <PluginNavIcon fallback={Icon} src={navIconDataUrl} staticSrc={navIconStaticDataUrl} size={14} className="shrink-0" />
       <span className="flex-1">{label}</span>
       {trailing && (
         <span className="pl-4 text-12 font-normal text-[var(--cmd-palette-item-meta)]">

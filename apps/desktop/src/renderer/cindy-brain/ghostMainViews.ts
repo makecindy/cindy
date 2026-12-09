@@ -19,6 +19,7 @@ export interface GhostMainViewItem {
   title: string;
   icon: MainViewIconName;
   navIconDataUrl?: string;
+  navIconStaticDataUrl?: string;
   manifest: GhostManifest;
   installedGhost: InstalledGhost;
 }
@@ -54,6 +55,7 @@ export function projectGhostMainViews(
         title: manifest.mainView?.title ?? manifest.name,
         icon: mainViewIconName(manifest.mainView),
         ...(installedGhost.navIconDataUrl ? { navIconDataUrl: installedGhost.navIconDataUrl } : {}),
+        ...(installedGhost.navIconStaticDataUrl ? { navIconStaticDataUrl: installedGhost.navIconStaticDataUrl } : {}),
         manifest,
         installedGhost,
       };

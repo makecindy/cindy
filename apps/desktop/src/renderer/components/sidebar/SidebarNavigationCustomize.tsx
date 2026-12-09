@@ -175,6 +175,7 @@ export function SidebarNavigationCustomize({ onDone }: SidebarNavigationCustomiz
               <PluginNavIcon
                 fallback={Icon}
                 src={apps.get(ghostIdOfEntry(id) ?? '')?.navIconDataUrl}
+                staticSrc={apps.get(ghostIdOfEntry(id) ?? '')?.navIconStaticDataUrl}
                 size={15}
                 strokeWidth={1.8}
                 className="shrink-0 text-[var(--sidebar-nav-text)]"

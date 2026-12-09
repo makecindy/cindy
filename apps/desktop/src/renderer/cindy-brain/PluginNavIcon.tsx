@@ -1,9 +1,13 @@
-import { useState } from 'react';
+import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { useSelectedSourceIconScheme } from '@/hooks/useSelectedSourceIconScheme';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
+
+export const PluginNavIconVisibilityContext = createContext(true);
 
 interface Props {
   src?: string;
+  staticSrc?: string;
   fallback: LucideIcon;
   size: number;
   className?: string;
@@ -11,7 +15,42 @@ interface Props {
   selected?: boolean;
 }
 
-export function PluginNavIcon({ src, fallback: Icon, size, className, strokeWidth, selected }: Props) {
+function windowForeground() {
+  return document.visibilityState !== 'hidden' && document.hasFocus();
+}
+
+function subscribeForeground(notify: () => void) {
+  window.addEventListener('focus', notify);
+  window.addEventListener('blur', notify);
+  document.addEventListener('visibilitychange', notify);
+  return () => {
+    window.removeEventListener('focus', notify);
+    window.removeEventListener('blur', notify);
+    document.removeEventListener('visibilitychange', notify);
+  };
+}
+
+function AnimatedPluginNavIcon(props: Props & { staticSrc: string }) {
+  const foreground = useSyncExternalStore(subscribeForeground, windowForeground);
+  const reduced = useReducedMotion();
+  const sidebarVisible = useContext(PluginNavIconVisibilityContext);
+  const play = foreground && !reduced && sidebarVisible;
+  useEffect(() => {
+    if (!play) return;
+    const image = new Image();
+    image.src = props.staticSrc;
+    void image.decode?.().catch(() => {});
+  }, [play, props.staticSrc]);
+  return <PluginNavIconImage {...props} src={play ? props.src : props.staticSrc} />;
+}
+
+export function PluginNavIcon(props: Props) {
+  return props.src && props.staticSrc
+    ? <AnimatedPluginNavIcon {...props} staticSrc={props.staticSrc} />
+    : <PluginNavIconImage {...props} />;
+}
+
+function PluginNavIconImage({ src, fallback: Icon, size, className, strokeWidth, selected }: Props) {
   const [failed, setFailed] = useState<string>();
   const visible = !!src && src !== failed;
   const ref = useSelectedSourceIconScheme(visible, 'navigation', selected);

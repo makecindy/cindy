@@ -1064,6 +1064,7 @@ export function ghostFallbackDisplayAuthor(ghost: Pick<InstalledGhost, 'manifest
 
 export interface InstalledGhost {
   navIconDataUrl?: string;
+  navIconStaticDataUrl?: string;
   defaultSidebarPlacement?: 'top';
   installationSource?: import('@cindy/maker-shared/mcp-apps').PluginInstallationSource;
   publishingSource?:

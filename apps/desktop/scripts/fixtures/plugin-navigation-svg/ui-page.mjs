@@ -6,6 +6,8 @@ export default {
     default: { about: 'Expanded and collapsed entries, selected backgrounds, More and Customize' },
     custom: { about: 'Selected background opposite to the sidebar theme, with reversed system appearance' },
     tabs: { about: 'Add Tab menu with a plugin navigation image' },
+    motion: { about: 'Five animated plugin icons paused by reduced motion' },
+    'motion-static': { about: 'Five static-only navigation icons for the performance baseline' },
   },
   viewport: { width: 420, height: 420 },
   real: 'SidebarTopNav, GhostMainViewNavEntries, SidebarNavigationCustomize and AddTabDropdown',
@@ -25,6 +27,41 @@ export default {
   async check(page, ui) {
     const image = page.locator('img[src^="data:image/svg+xml"]');
     await image.first().waitFor();
+    if (ui.case.startsWith('motion')) {
+      await page.bringToFront();
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const count = await image.count();
+      assert.equal(count, 5);
+      const staticCount = () => image.evaluateAll(images => images.filter(img => atob(img.getAttribute('src').split(',')[1]).includes('animation:none!important')).length);
+      await page.waitForFunction(expected => [...document.querySelectorAll('img[src^="data:image/svg+xml"]')].filter(img => atob(img.getAttribute('src').split(',')[1]).includes('animation:none!important')).length === expected, ui.case === 'motion-static' ? 5 : 0);
+      const measure = async (label) => {
+        if (!process.env.CINDY_NAV_MOTION_BENCH) return;
+        await page.waitForTimeout(1500);
+        const cdp = await page.context().newCDPSession(page);
+        try {
+          await cdp.send('Performance.enable');
+          const metrics = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(x => [x.name, x.value]));
+          const start = performance.now();
+          const before = await metrics();
+          await page.waitForTimeout(10000);
+          const after = await metrics();
+          process.stdout.write('NAV_MOTION ' + JSON.stringify({ label, msPerSecond: (after.TaskDuration - before.TaskDuration) * 1e6 / (performance.now() - start) }) + '\n');
+        } finally { await cdp.detach(); }
+      };
+      await measure(ui.case);
+      if (ui.case === 'motion') {
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        await page.waitForFunction(() => [...document.querySelectorAll('img[src^="data:image/svg+xml"]')].every(img => atob(img.getAttribute('src').split(',')[1]).includes('animation:none!important')));
+        assert.equal(await staticCount(), 5);
+        await measure('motion-paused');
+        await ui.capture('paused');
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        await page.waitForFunction(() => [...document.querySelectorAll('img[src^="data:image/svg+xml"]')].every(img => !atob(img.getAttribute('src').split(',')[1]).includes('animation:none!important')));
+        assert.equal(await staticCount(), 0);
+      }
+      await ui.capture('navigation');
+      return;
+    }
     await page.emulateMedia({ colorScheme: ui.theme === 'dark' ? 'light' : 'dark' });
     if (ui.case === 'custom') {
       const selected = page.locator('[aria-current="page"] img');
