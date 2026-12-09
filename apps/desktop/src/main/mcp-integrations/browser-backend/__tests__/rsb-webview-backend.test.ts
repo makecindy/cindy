@@ -131,7 +131,7 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
       const sessionId = (begin.data as { sessionId: string }).sessionId;
       for (const method of ['Input.dispatchKeyEvent', 'Input.insertText']) {
         const reply = await backend.call({ action: 'recipeCommand', targetId: 't', recipeCommand: { method, sessionId, params: { key: 'Enter', text: 'text' } } });
-        expect(reply).toMatchObject({ ok: false, message: expect.stringMatching(/unsupported.*act/) });
+        expect(reply).toMatchObject({ ok: false, message: expect.stringMatching(/not supported.*act/) });
         expect(send.mock.calls.some(([sent]) => sent === method)).toBe(false);
       }
       const reply = await backend.call({ action: 'act', targetId: 't', request: { kind: 'press', key: 'Shift+Enter' } });

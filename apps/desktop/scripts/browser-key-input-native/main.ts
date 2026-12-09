@@ -97,7 +97,7 @@ export async function run(root: string) {
     ] as const) {
       const result = await call({ action: 'recipeCommand', recipeCommand: { method, params, sessionId } });
       assert.equal(result.ok, false);
-      assert.match(result.message ?? '', /unsupported.*act/);
+    assert.match(result.message ?? '', /not supported.*act/);
     }
     const dom = await call({ action: 'recipeCommand', recipeCommand: { method: 'DOM.getDocument', sessionId } });
     assert.equal(dom.ok, true);
