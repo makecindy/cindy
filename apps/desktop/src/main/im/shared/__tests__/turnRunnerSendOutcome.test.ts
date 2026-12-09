@@ -8523,12 +8523,24 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           findActiveSession: vi.fn(async () => null),
           peekSessionById: vi.fn(async () => companionRow),
         };
+        let pauseNextRefresh = false;
+        const refreshGate: { markEntered?: () => void; release?: () => void } = {};
         const companionFallbackSpy = vi.fn(async (_sessionId: string, opts: { locationUnavailable?: boolean; allowBotFallback?: boolean }) => {
           expect(companionLockHeld).toBe(false);
           expect(opts.locationUnavailable).toBe(true);
           expect(opts.allowBotFallback).toBe(true);
           companionRow = { ...companionRow, agentDeviceId: null, providerId: 'xd', model: 'claude-opus-4-7' };
           activeCompanionSession = companionHarness2.session;
+          if (pauseNextRefresh) {
+            pauseNextRefresh = false;
+            mocks.desktopSessionRows.mockImplementationOnce(
+              () =>
+                new Promise((resolve) => {
+                  refreshGate.markEntered?.();
+                  refreshGate.release = () => resolve([companionRow]);
+                }),
+            );
+          }
           return {
             outcome: 'switched' as const,
             sourceSwitch: { from: 'Claude · Mac mini', to: 'Claude · Local' },
@@ -8577,6 +8589,36 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
           expect(companionFallbackSpy).toHaveBeenCalledTimes(1);
           expect(companionHarness2.send).toHaveBeenCalledTimes(1);
           expect(companionLockHeld).toBe(false);
+          companionHarness2.emit({ type: 'done', data: {} });
+          if (turn2.kind === 'accepted') await turn2.terminal;
+
+          companionRow = { ...companionRow, agentDeviceId: 'peer-mac-mini', providerId: 'anthropic', model: 'claude-opus-4-6' };
+          pauseNextRefresh = true;
+          const refreshEntered = new Promise<void>((resolve) => {
+            refreshGate.markEntered = resolve;
+          });
+          mocks.feishuIm.removeMessageReaction.mockClear();
+          const stopTurnComplete = vi.fn();
+          const turn3Promise = companionRunner.runAgentTurn({
+            botContextId: 'bot-comp',
+            userId: 'ou_comp',
+            text: '刷新期间取消',
+            attachments: [],
+            userMessageId: 'msg-comp-3-stop',
+            ackReactionIdPromise: Promise.resolve('rx-comp-3-stop'),
+            onTurnComplete: stopTurnComplete,
+            beforeProviderStart: async () => {},
+          });
+          await refreshEntered;
+          expect(await companionRunner.stopActiveTurn({ botContextId: 'bot-comp', userId: 'ou_comp' })).toEqual({
+            stopped: true,
+            droppedQueued: 0,
+          });
+          refreshGate.release?.();
+          await turn3Promise;
+          expect(companionHarness2.send).toHaveBeenCalledTimes(1);
+          expect(mocks.feishuIm.removeMessageReaction).toHaveBeenCalledWith('msg-comp-3-stop', 'rx-comp-3-stop');
+          expect(stopTurnComplete).toHaveBeenCalledTimes(1);
         } finally {
           await companionRunner.disposeAllSessions();
         }

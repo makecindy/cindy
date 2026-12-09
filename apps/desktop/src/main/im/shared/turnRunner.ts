@@ -1946,12 +1946,22 @@ export function createTurnRunner(
           const auth = await checkImRouteAuthDetailed(effectiveRuntimeAuthRow(landed), undefined, authCheckDeps());
           if (!auth.ok) {
             if (auth.remoteError) {
+              const isTurnStillCurrent = () =>
+                sessionStates.get(rowId) === state && !item.turn.stopRequested && !state.disposalIntent;
+              const abortQueuedTurn = async (): Promise<{ kind: 'rejected'; reason: string }> => {
+                await handleSendPreDispatchFailure(state, userId, {
+                  turn: item.turn,
+                  source: `${channel}-runner`,
+                  reason: 'aborted',
+                  context: buildSendContext(rowId),
+                  onEarlyReject: async () => true,
+                });
+                return { kind: 'rejected', reason: 'aborted' };
+              };
+              if (!isTurnStillCurrent()) return await abortQueuedTurn();
               if (
                 deps.tryModelGroupOverloadFallback &&
-                isPreDispatchFallbackCandidateError(auth.remoteError) &&
-                sessionStates.get(rowId) === state &&
-                !item.turn.stopRequested &&
-                !state.disposalIntent
+                isPreDispatchFallbackCandidateError(auth.remoteError)
               ) {
                 const [modelGroupAutoSwitch, botFallback] = await Promise.all([
                   deps.canUseModelGroupOverloadFallback
@@ -1961,6 +1971,7 @@ export function createTurnRunner(
                     ? deps.canUseBotRuntimeFallback(rowId).catch(() => false)
                     : Promise.resolve(false),
                 ]);
+                if (!isTurnStillCurrent()) return await abortQueuedTurn();
                 const decision = decideChannelFallbackRecovery({
                   errorData: auth.remoteError,
                   sameSourceAttempt: item.turn.sameSourceOverloadRetryCount,
@@ -1994,8 +2005,7 @@ export function createTurnRunner(
                       providerGroupExhausted: decision.providerGroupExhausted,
                       fallbackReason: decision.cause,
                       allowBotFallback: decision.allowBotFallback,
-                      isCurrent: () =>
-                        sessionStates.get(rowId) === state && !item.turn.stopRequested && !state.disposalIntent,
+                      isCurrent: isTurnStillCurrent,
                     });
                   } catch (fallbackErr) {
                     log.warn(
@@ -2004,20 +2014,7 @@ export function createTurnRunner(
                   } finally {
                     expectedSessionCloses.delete(rowId);
                   }
-                  if (
-                    sessionStates.get(rowId) !== state ||
-                    item.turn.stopRequested ||
-                    state.disposalIntent
-                  ) {
-                    await handleSendPreDispatchFailure(state, userId, {
-                      turn: item.turn,
-                      source: `${channel}-runner`,
-                      reason: 'aborted',
-                      context: buildSendContext(rowId),
-                      onEarlyReject: async () => true,
-                    });
-                    return { kind: 'rejected', reason: 'aborted' };
-                  }
+                  if (!isTurnStillCurrent()) return await abortQueuedTurn();
                   if (fallbackResult?.outcome === 'switched') {
                     item.turn.overloadRetryCount += 1;
                     item.turn.sameSourceOverloadRetryCount = 0;
@@ -2028,31 +2025,25 @@ export function createTurnRunner(
                       item.turn,
                       formatChannelSourceSwitchNotice(fallbackResult.sourceSwitch, decision.cause),
                     );
+                    try {
+                      await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
+                    } catch (refreshErr) {
+                      if (!isTurnStillCurrent()) return await abortQueuedTurn();
+                      throw refreshErr;
+                    }
+                    if (!isTurnStillCurrent()) return await abortQueuedTurn();
                     const idx = state.queue.indexOf(item.turn);
                     if (idx >= 0) state.queue.splice(idx, 1);
-                    await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
                     return await dispatchQueuedSend(state, userId, item);
                   }
                 }
               }
+              if (!isTurnStillCurrent()) return await abortQueuedTurn();
               const remoteRejection = await formatRemoteAuthRejection(auth.remoteError, rowId, {
                 modelLabel: landed.model,
                 agentDeviceId: landed.agentDeviceId,
               });
-              if (
-                sessionStates.get(rowId) !== state ||
-                item.turn.stopRequested ||
-                state.disposalIntent
-              ) {
-                await handleSendPreDispatchFailure(state, userId, {
-                  turn: item.turn,
-                  source: `${channel}-runner`,
-                  reason: 'aborted',
-                  context: buildSendContext(rowId),
-                  onEarlyReject: async () => true,
-                });
-                return { kind: 'rejected', reason: 'aborted' };
-              }
+              if (!isTurnStillCurrent()) return await abortQueuedTurn();
               if (remoteRejection) {
                 await handleSendPreDispatchFailure(state, userId, {
                   turn: item.turn,
