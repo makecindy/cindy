@@ -1468,6 +1468,8 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
 
   function isTextSynced(key: string, textDoc: JSONContent | null): boolean {
     return (
+      !inFlightTextByKey.has(key) &&
+      !queuedLocalTextByKey.has(key) &&
       !dirtyRemoteTextByKey.has(key) &&
       (lastSyncedTextByKey.get(key) ?? '') === composerDocumentToPlainText(textDoc) &&
       (lastSyncedRichByKey.get(key) ?? 'null') === JSON.stringify(textDoc ?? null)

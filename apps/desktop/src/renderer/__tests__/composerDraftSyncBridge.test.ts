@@ -283,6 +283,37 @@ describe('composerDraftSyncBridge', () => {
       expect(sentTexts).toEqual([typedText, composingText]);
     });
 
+    it('restores the last acknowledged local text when the IME commit supersedes a pending write', async () => {
+      const draftKey = 'local-ime-draft';
+      const bridge = createEditorBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+      const finalDoc = doc(committedText);
+      await bridge.pushText(draftKey, finalDoc);
+
+      let acknowledgeWrite!: (value: unknown) => void;
+      localMutate.mockImplementationOnce(() => new Promise(resolve => { acknowledgeWrite = resolve; }));
+      const earlierDoc = doc(typedText);
+      const earlierWrite = bridge.pushText(draftKey, earlierDoc);
+
+      activeText.set(draftKey, earlierDoc);
+      editorText.set(draftKey, earlierDoc);
+      bridge.setImeComposing(true, draftKey);
+      activeText.set(draftKey, finalDoc);
+      editorText.set(draftKey, finalDoc);
+      bridge.setImeComposing(false);
+      await bridge.pushText(draftKey, finalDoc);
+      await vi.advanceTimersByTimeAsync(IME_COMMIT_SETTLE_MS);
+
+      expect(localMutate).toHaveBeenCalledTimes(2);
+      acknowledgeWrite({ applied: true, draft: null, revision: 2 });
+      await earlierWrite;
+
+      expect(localMutate.mock.calls.map(([mutation]) => mutation.text)).toEqual([
+        committedText, typedText, committedText,
+      ]);
+    });
+
     it('keeps syncing committed words, never pinyin, while the user keeps typing through the IME', async () => {
       const bridge = await startComposing();
       type(committedText);
