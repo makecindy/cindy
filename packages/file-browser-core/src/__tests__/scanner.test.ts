@@ -1,4 +1,5 @@
-import fsPromises, {
+import { promises as fsPromises } from 'node:fs';
+import {
   lstat,
   mkdir,
   mkdtemp,
@@ -8,6 +9,7 @@ import fsPromises, {
   rm,
   stat as fsStat,
   symlink,
+  truncate as fsTruncate,
   writeFile as fsWriteFile,
 } from 'node:fs/promises';
 import os from 'node:os';
@@ -362,14 +364,43 @@ describe('readFile binary detection', () => {
     }
   });
 
+  it('returns only the available bytes when the file shrinks after stat', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    const file = path.join(root, 'notes.md');
+    const realOpen = fsPromises.open.bind(fsPromises);
+    const bytesRead: number[] = [];
+    const open = vi.spyOn(fsPromises, 'open').mockImplementation(async (...args) => {
+      await fsTruncate(file, 3);
+      const handle = await realOpen(...args);
+      const read = handle.read.bind(handle);
+      handle.read = (async (buffer, offset, length, position) => {
+        const result = await read(buffer, offset, length, position);
+        bytesRead.push(result.bytesRead);
+        return result;
+      }) as typeof handle.read;
+      return handle;
+    });
+    try {
+      await fsWriteFile(file, 'abcdef', 'utf8');
+      const result = await readFile(root, 'notes.md');
+      expect(bytesRead).toEqual([3, 0]);
+      expect(result.content).toBe('abc');
+      expect(result.size).toBe(6);
+      expect(result.truncated).toBe(false);
+    } finally {
+      open.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('keeps reading a text file when the first read returns only part of it', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
     const realOpen = fsPromises.open.bind(fsPromises);
     const open = vi.spyOn(fsPromises, 'open').mockImplementation(async (...args) => {
       const handle = await realOpen(...args);
       const read = handle.read.bind(handle);
-      handle.read = (async (buffer, offset, length, position) => {
-        const capped = Math.min(length ?? buffer.length, 3);
+      handle.read = (async (buffer: Buffer, offset: number, length: number, position: number | null) => {
+        const capped = Math.min(length, 3);
         return read(buffer, offset, capped, position);
       }) as typeof handle.read;
       return handle;

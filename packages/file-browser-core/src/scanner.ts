@@ -1,7 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import fsPromises, { type Stats, type Dirent } from 'node:fs/promises';
-
-const fs = fsPromises;
+import { promises as fs, type Stats, type Dirent } from 'node:fs';
 import path from 'node:path';
 
 import { scopedLogger } from './logging.js';
