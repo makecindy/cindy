@@ -70,6 +70,30 @@ it('rejects another display cache owner even at the same generation', () => {
   expect(() => accessChatDisplayCache({ action: 'read', key: 'groups', owner })).toThrow('OWNER_CHANGED');
 });
 
+it('uses the delegated owner generation for client display snapshots while retaining local owner boundaries', () => {
+  let hostOwner = { dataOwnerId: 'a', ownerGeneration: 7 };
+  const readRequestOwner = () => hostOwner;
+  const request = { key: 'groups', owner: { dataOwnerId: 'a', generation: 7 } };
+  accessChatDisplayCache({ ...request, action: 'write', value: 'saved' }, readRequestOwner);
+  expect(accessChatDisplayCache({ ...request, action: 'read' }, readRequestOwner)).toBe('saved');
+  expect(accessChatDisplayCache({ ...request, owner: state.owner, action: 'read' })).toBe('saved');
+  state.boundaryPending = true;
+  expect(() => accessChatDisplayCache({ ...request, action: 'remove' }, readRequestOwner)).toThrow('OWNER_CHANGED');
+  state.boundaryPending = false;
+  hostOwner = { dataOwnerId: 'b', ownerGeneration: 7 };
+  expect(() => accessChatDisplayCache({ ...request, action: 'read' }, readRequestOwner)).toThrow('OWNER_CHANGED');
+  hostOwner = { dataOwnerId: 'a', ownerGeneration: 7 };
+  hostOwner = { ...hostOwner, ownerGeneration: 8 };
+  expect(() => accessChatDisplayCache({ ...request, action: 'read' }, readRequestOwner)).toThrow('OWNER_CHANGED');
+  const currentRequest = { ...request, owner: { dataOwnerId: 'a', generation: 8 } };
+  expect(accessChatDisplayCache({ ...currentRequest, action: 'read' }, readRequestOwner)).toBe('saved');
+  state.owner = { dataOwnerId: 'b', generation: 2 };
+  expect(() => accessChatDisplayCache({ ...currentRequest, action: 'write', value: 'replacement' }, readRequestOwner)).toThrow('OWNER_CHANGED');
+  state.owner = { dataOwnerId: 'a', generation: 3 };
+  accessChatDisplayCache({ ...currentRequest, action: 'remove' }, readRequestOwner);
+  expect(accessChatDisplayCache({ ...currentRequest, action: 'read' }, readRequestOwner)).toBeNull();
+});
+
 it('holds display cache reads, writes and removal during an account boundary', () => {
   const request = { key: 'groups', owner: state.owner };
   accessChatDisplayCache({ ...request, action: 'write', value: 'original' });

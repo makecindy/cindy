@@ -7353,7 +7353,7 @@ const registerIpcHandlers = () => {
     if (makerIpcsRegistered) return;
     if (hostClientMode) {
       makerIpcsRegistered = true;
-      registerChatDisplayCacheIpc();
+      registerChatDisplayCacheIpc(projectWindowOwnerStamp);
       registerClientDesktopCommands(ipcMain, () =>
         isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp());
       try {
