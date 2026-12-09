@@ -1,7 +1,25 @@
 import type { GhostPermissionItem } from './ghost.js';
 
-/** Translate the existing approval projection at the presentation boundary only. */
-export function permissionItemDetail(item: GhostPermissionItem, t: (key: string, args?: Record<string, unknown>) => string): string | undefined {
+type PageFeatures = NonNullable<GhostPermissionItem['pageBrowserFeatures']>;
+type Translate = (key: string, args?: Record<string, string>) => string;
+
+function pageFeatureNames(features: PageFeatures[number]['features'], t: Translate): string {
+  return features.map(feature => t('settings.ghosts.perm.' + (feature === 'worker' ? 'pageWorker' : 'pageWasm')))
+    .join(t('settings.ghosts.installConsent.valueSeparator'));
+}
+
+export function pageBrowserFeatureSummary(pages: PageFeatures | undefined, t: Translate): string | undefined {
+  const features = [...new Set(pages?.flatMap(page => page.features))];
+  if (features.length) return t('settings.ghosts.perm.pageBrowserFeatureSummary', { features: pageFeatureNames(features, t) });
+}
+
+export function pageBrowserFeatureLines(pages: PageFeatures | undefined, t: Translate): string[] {
+  return (pages ?? []).map(({ uri, features }) => t('settings.ghosts.perm.pageBrowserFeatures', {
+    page: uri, features: pageFeatureNames(features, t),
+  }));
+}
+
+export function permissionItemDetail(item: GhostPermissionItem, t: (key: string, args?: Record<string, unknown>) => string, summary = false): string | undefined {
   if (item.detailKey !== 'uiHostAccess') {
     return item.detailKey ? t(`settings.ghosts.perm.${item.detailKey}`, item.detailArgs) : undefined;
   }
@@ -25,10 +43,11 @@ export function permissionItemDetail(item: GhostPermissionItem, t: (key: string,
     return input === null ? t(`${prefix}.nullValue`) : String(input);
   };
   const named = (details: string) => t(`${prefix}.namedAccess`, { name: id, details });
-  if (subject === 'view') return named(t(`${prefix}.view`, {
-    scope: t(`${prefix}.scopes.${detail.scope}`), name: detail.resource,
-  }));
-  if (subject === 'appearance-resource') return named(t(`${prefix}.resource`, {
+  if (subject === 'view') {
+    const scope = t(`${prefix}.scopes.${detail.scope}`);
+    return summary ? t(`${prefix}.viewScope`, { scope }) : named(t(`${prefix}.view`, { scope, name: detail.resource }));
+  }
+  if (subject === 'appearance-resource') return summary ? undefined : named(t(`${prefix}.resource`, {
     kind: t(`${prefix}.resources.${detail.kind}`), name: detail.path,
   }));
   const parts = [subject === 'setting' ? t(`${prefix}.setting`, { type: t(`${prefix}.settingTypes.${detail.type}`) }) :
@@ -36,6 +55,7 @@ export function permissionItemDetail(item: GhostPermissionItem, t: (key: string,
     kind: t(`${prefix}.kinds.${detail.kind}`),
     position: t(`${prefix}.positions.${String(detail.position).replace('.', '_')}`),
   }) : t(`${prefix}.command`)];
+  if (summary) return parts[0];
   if (detail.view) parts.push(t(`${prefix}.openView`, { name: detail.view }));
   if (detail.tool) parts.push(t(`${prefix}.tool`, { name: detail.tool }));
   if (detail.arguments) parts.push(t(`${prefix}.arguments`, { value: value(detail.arguments) }));

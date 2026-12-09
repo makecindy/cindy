@@ -1,4 +1,3 @@
-/** Desktop compatibility entry; Node Host imports the common factory. */
 import { desktopCodexLocalSessions } from './codexLocalSessions.desktop.js';
 import type { SqlRow, CodexThreadSummary, CodexThreadStateDump, ImportSharedCodexThreadParams, ImportSharedCodexThreadResult, CodexHistoryOversizedClass, CodexSessionIndexEntry } from './codexLocalSessionsCore.js';
 export type { SqlScalar, SqlRow, CodexThreadSummary, CodexThreadStateDump, ImportSharedCodexThreadParams, ImportSharedCodexThreadResult, CodexHistoryOversizedClass } from './codexLocalSessionsCore.js';
@@ -13,6 +12,10 @@ export async function readCodexThreadStorageForArchiveAsync(threadId: string): P
   historyHome: string; sqliteHome: string; rolloutPath: string;
 } | undefined> {
   return desktopCodexLocalSessions.readCodexThreadStorageForArchiveAsync(threadId);
+}
+
+export function locateChildRollout(storage: { sqliteHome: string; historyHome: string }, childId: string) {
+  return desktopCodexLocalSessions.locateChildRollout(storage, childId);
 }
 
 export async function prepareExternalCodexSessionForResume(threadId: string): Promise<string | undefined> {

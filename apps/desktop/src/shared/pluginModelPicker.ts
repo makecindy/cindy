@@ -8,15 +8,19 @@ export {
 export interface PluginModelPickerOptions {
   allowRemote?: boolean;
   initial?: PluginModelPickerRoute;
-  /** Host-issued origin; never use the most recently active phone. */
   mobilePageId?: string;
+}
+
+export interface PluginModelPickerClearOption {
+  label: string;
+  selected?: boolean;
 }
 
 export interface PluginModelPickerPresentation extends PluginModelPickerRequest {
   deviceId?: string;
   remoteViewId?: string;
-  /** Local page presentation, authored by Main, never sent over device-link. */
   pageAnchor?: { guestId: number; rect: PluginModelPickerRect; zoomFactor?: number };
+  clearOption?: { label: string; selected: boolean };
 }
 
 export interface PluginModelPickerRect {
@@ -26,12 +30,22 @@ export interface PluginModelPickerRect {
   height: number;
 }
 
-/** Page-local CSS pixels from the trigger's getBoundingClientRect(). */
 export interface PluginPageModelPickerOptions {
   anchor: PluginModelPickerRect;
   initial?: PluginModelPickerRoute;
-  /** New page API includes all execution sources by default. */
   allowRemote?: boolean;
+  clearOption?: PluginModelPickerClearOption;
+}
+
+export function isPluginModelPickerClearOption(value: unknown): value is PluginModelPickerClearOption {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const option = value as Record<string, unknown>;
+  if (Object.keys(option).some((key) => key !== 'label' && key !== 'selected')) return false;
+  if (typeof option.label !== 'string') return false;
+  const label = option.label.trim();
+  if (!label || label.length > 80) return false;
+  if (option.selected !== undefined && typeof option.selected !== 'boolean') return false;
+  return true;
 }
 
 export function isPluginModelPickerRect(value: unknown): value is PluginModelPickerRect {
@@ -51,7 +65,8 @@ export function isPluginModelPickerRect(value: unknown): value is PluginModelPic
 }
 
 export type PluginModelPickerResult =
-  | { ok: true; route: PluginModelPickerRoute }
+  | { ok: true; route: PluginModelPickerRoute; cleared?: false }
+  | { ok: true; route: null; cleared: true }
   | {
       ok: false;
       errorCode:

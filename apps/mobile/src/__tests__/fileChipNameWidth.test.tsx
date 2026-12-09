@@ -5,15 +5,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BotGroupAttachment } from '@cindy/maker-shared/botGroupChat';
 import type { ResolveRemoteMediaFn } from '@/session/remoteMedia';
 
-// This suite exercises attachment layout; keep the unrelated native App surface out of Node.
+vi.mock('react-native-reanimated', async () => ({
+  default: { View: (await import('react-native')).View },
+}));
+
 vi.mock('@/platform/gestureHandler', () => {
   const chain = (): any => new Proxy({}, { get: (_target, key) => key === 'then' ? undefined : () => chain() });
   return { GestureDetector: ({ children }: { children: unknown }) => children, Gesture: { LongPress: chain } };
 });
 vi.mock('@/session/McpAppCard', () => ({ McpAppCard: () => null }));
-// Card previews are covered separately; file-chip layout does not use Expo's native viewer.
 vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null }));
-// Model selection has its own card regression; keep native catalogs out of this layout test.
 vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null }));
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('expo-modules-core', () => ({
@@ -22,8 +23,6 @@ vi.mock('expo-modules-core', () => ({
 }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
 
-// Keeps the rendered React Native styles of the real file chip (#5875). Node has no Yoga, so the
-// content-sized width below applies Yoga's own flex-basis rule to those styles instead of a layout pass.
 vi.mock('react-native', async () => {
   const React = await import('react');
   const flatten = (style: unknown): Record<string, unknown> => Array.isArray(style)
@@ -104,14 +103,8 @@ afterEach(() => { act(() => root?.unmount()); root = undefined; host?.remove(); 
 type Style = Record<string, unknown>;
 const styleOf = (element: Element): Style => JSON.parse(element.getAttribute('data-style') ?? '{}');
 const px = (value: unknown) => (typeof value === 'number' ? value : 0);
-/** Deterministic stand-in for measured text: caption glyphs at about 7pt each. */
 const textWidth = (name: string) => name.length * 7;
 
-/**
- * The chip's width when its row is content-sized (left-aligned strip, unstretched wrapper), with
- * Yoga's rule from `Node::processFlexBasis`: `flex > 0` without an explicit basis resolves to 0 points,
- * otherwise the basis is the content. Only a shrinkable name gives way to the chip's max width.
- */
 function contentSizedChip(chip: Element) {
   const chipStyle = styleOf(chip);
   const [iconFrame, nameBox] = Array.from(chip.children);
@@ -178,5 +171,4 @@ describe('file chip names keep their width when the chip is content-sized (#5875
 
 vi.mock('@/session/RemoteAttachmentPreview', () => ({ RemoteAttachmentPreview: () => null }));
 
-// Native blur rendering is outside the attachment layout contract.
 vi.mock('expo-blur', () => ({ BlurView: () => null }));

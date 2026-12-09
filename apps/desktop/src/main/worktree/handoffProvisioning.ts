@@ -9,6 +9,7 @@ import type { PrepareHandoffWorktreeResult } from '../maker-ipc/handoffWorktree.
 import type { WorktreeMeta } from './types.js';
 import {
   WORKTREE_PROVISIONING_LOCK_ID,
+  type WorktreeProvisioningProgress,
   type WorktreeProvisioningSnapshot,
   type WorktreeProvisioningStage,
 } from '../../shared/worktreeProvisioning.js';
@@ -18,7 +19,6 @@ export { WORKTREE_PROVISIONING_LOCK_ID };
 const log = createLogger('worktree-provisioning');
 
 const FILE_NAME = 'worktree-provisioning.json';
-/** Keep foreign-owner entries around briefly until that account signs back in. */
 const FOREIGN_ENTRY_TTL_MS = 7 * 24 * 60 * 60_000;
 const ERROR_MAX_CHARS = 300;
 export const DEFAULT_FAST_WAIT_MS = 3_000;
@@ -50,7 +50,6 @@ export interface HandoffProvisioningPorts {
     sessionId: string,
   ) => Promise<{
     state: 'active' | 'terminal' | 'missing';
-    /** Set only when the session's workingDir is already bound to this worktree. */
     boundWorktreePath?: string | null;
   }>;
   getRegisteredWorktree?: (sessionId: string) => WorktreeMeta | null;
@@ -65,6 +64,7 @@ export interface HandoffProvisioningPorts {
     sourceRef?: string;
     signal: AbortSignal;
     onStageChange: (stage: WorktreeProvisioningStage) => void;
+    onProgress?: (progress: WorktreeProvisioningProgress) => void;
     onNameSelected: (name: string) => void;
   }) => Promise<PrepareHandoffWorktreeResult>;
   discardOrphanWorktree: (sessionId: string, worktreePath: string) => Promise<void>;
@@ -90,8 +90,25 @@ interface ActiveAttempt {
   handedOffToBackground: boolean;
   cancelled: boolean;
   yieldedToOtherOwner?: boolean;
+  progress?: WorktreeProvisioningProgress;
+  lastProgressEmitAt?: number;
   fastOutcome?: PrepareHandoffWorktreeResult;
   promise: Promise<void>;
+}
+
+function isSameProgress(
+  a: WorktreeProvisioningProgress | undefined,
+  b: WorktreeProvisioningProgress | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.phase === b.phase &&
+    a.percent === b.percent &&
+    a.filesDone === b.filesDone &&
+    a.filesTotal === b.filesTotal &&
+    a.bytesText === b.bytesText
+  );
 }
 
 function sanitizeProvisioningError(raw: string): string {
@@ -106,6 +123,7 @@ function sanitizeProvisioningError(raw: string): string {
 function toSnapshot(
   entry: PersistedProvisioningEntry,
   isLiveInProcess = true,
+  progress?: WorktreeProvisioningProgress,
 ): WorktreeProvisioningSnapshot {
   const effectiveStatus =
     entry.status === 'provisioning' && !isLiveInProcess ? 'failed' : entry.status;
@@ -121,6 +139,7 @@ function toSnapshot(
     ...(effectiveStatus === 'provisioning' && entry.stage ? { stage: entry.stage } : {}),
     ...(entry.name ? { name: entry.name } : {}),
     startedAt: entry.startedAt,
+    ...(effectiveStatus === 'provisioning' && progress ? { progress } : {}),
     ...(error ? { error } : {}),
     ...(interrupted ? { interruptedOnRestart: true } : {}),
   };
@@ -134,19 +153,6 @@ function isEntryOwnedByCurrent(
   return entry.ownerScopeKey === currentOwnerScope;
 }
 
-/**
- * Shared two-phase worktree provisioning coordinator (Electron-free; used by Desktop & Node Host).
- *
- * Invariants:
- *  - Persists active/failed provisioning state in `<userData>/worktree-provisioning.json`
- *    (no SQLite schema migration).
- *  - Holds `WORKTREE_PROVISIONING_LOCK_ID` (`preserveOnStop: true`) throughout provisioning AND
- *    after failure so queued turns can NEVER drain into `baseRepo`.
- *  - Only unlocks after verifying the owner is current, session is still `active`, and DB
- *    `workingDir`/`worktreePath` are updated to the new worktree.
- *  - Deleting/archiving a provisioning session aborts in-flight creation immediately and
- *    discards any orphan worktree that completed concurrently.
- */
 export function createHandoffProvisioningService(ports: HandoffProvisioningPorts) {
   const now = () => ports.now?.() ?? Date.now();
   const entries = new Map<string, PersistedProvisioningEntry>();
@@ -240,7 +246,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       try {
         listener(sessionId, snapshot);
       } catch {
-        // Isolate subscriber failures.
       }
     }
   }
@@ -279,8 +284,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           error: err instanceof Error ? err.message : String(err),
         });
         if (activeAttempts.get(sessionId) === attempt && ports.isOwnerTokenCurrent(attempt.ownerToken)) {
-          // A failed DB read cannot prove that another process has not claimed
-          // the registered worktree; leave it for reconciliation or retry.
           activeAttempts.delete(sessionId);
           const entry = entries.get(sessionId);
           if (entry) {
@@ -360,7 +363,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       return;
     }
 
-    // Failure branch: keep WORKTREE_PROVISIONING_LOCK_ID held so queued turns never drain into baseRepo.
     const entry = entries.get(sessionId);
     activeAttempts.delete(sessionId);
     if (!entry) return;
@@ -402,7 +404,26 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             if (entry.stage === stage) return;
             entry.stage = stage;
             if (attempt.handedOffToBackground) {
-              emitChange(entry.sessionId, toSnapshot(entry));
+              emitChange(entry.sessionId, toSnapshot(entry, true, attempt.progress));
+            }
+          },
+          onProgress: (progress) => {
+            if (activeAttempts.get(entry.sessionId) !== attempt || attempt.cancelled) return;
+            const prev = attempt.progress;
+            if (isSameProgress(prev, progress)) return;
+            const phaseChanged = prev?.phase !== progress.phase;
+            attempt.progress = progress;
+            if (attempt.handedOffToBackground) {
+              const t = now();
+              if (
+                attempt.lastProgressEmitAt === undefined ||
+                phaseChanged ||
+                progress.percent === 100 ||
+                t - attempt.lastProgressEmitAt >= 1_000
+              ) {
+                attempt.lastProgressEmitAt = t;
+                emitChange(entry.sessionId, toSnapshot(entry, true, attempt.progress));
+              }
             }
           },
           onNameSelected: (name) => {
@@ -411,7 +432,7 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             entry.name = name;
             persistToDisk();
             if (attempt.handedOffToBackground) {
-              emitChange(entry.sessionId, toSnapshot(entry));
+              emitChange(entry.sessionId, toSnapshot(entry, true, attempt.progress));
             }
           },
         });
@@ -449,13 +470,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
   }
 
   return {
-    /**
-     * Start worktree provisioning for a freshly inserted session row.
-     * Waits up to `fastWaitMs` (0ms if queue is already busy):
-     *  - `ready`: worktree already created, bound to DB, and unlocked (fast path).
-     *  - `failed`: failed within threshold; record cleared and unlocked so caller can roll back.
-     *  - `provisioning`: handed off to background; lock stays held and UI is notified.
-     */
     async beginProvisioning(input: {
       sessionId: string;
       baseRepo: string;
@@ -505,7 +519,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
         }
       }
 
-      // Single-threaded atomic handoff decision: either finished before deadline or moves to background.
       if (attempt.fastOutcome) {
         const outcome = attempt.fastOutcome;
         if (
@@ -520,8 +533,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             }
             return { state: 'failed', message: 'Task ended during worktree provisioning' };
           }
-          // The durable record survives a temporary Host hold or owner switch;
-          // recovery will bind the registered worktree or offer an explicit retry.
           return { state: 'provisioning', snapshot: toSnapshot(entry, false) };
         }
         activeAttempts.delete(input.sessionId);
@@ -554,12 +565,11 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       }
 
       attempt.handedOffToBackground = true;
-      const snapshot = toSnapshot(entry);
+      const snapshot = toSnapshot(entry, true, attempt.progress);
       emitChange(input.sessionId, snapshot);
       return { state: 'provisioning', snapshot };
     },
 
-    /** Explicitly retry a failed (or restart-interrupted) worktree provisioning for an active task. */
     async retryProvisioning(sessionId: string): Promise<RetryProvisioningResult> {
       ensureLoadedFromDisk();
       const entry = readOwnedEntry(sessionId);
@@ -573,8 +583,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           message: 'worktree 正在创建中，请勿重复重试。',
         };
       }
-      // Reserve this existing state before the first await so a second retry cannot
-      // pass the same failed-state check and launch a second worktree creation.
       const ownerToken = ports.captureOwnerToken();
       if (!ownerToken) {
         return { ok: false, errorCode: 'PRECONDITION_FAILED', message: '当前账号尚未就绪。' };
@@ -611,8 +619,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
         };
       }
 
-      // A previous attempt may have finished Git creation before a DB read or
-      // bind failed. Reuse its registered directory instead of making another.
       let registered: WorktreeMeta | null = null;
       try {
         registered = ports.getRegisteredWorktree?.(sessionId) ?? null;
@@ -662,7 +668,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       return { ok: true, snapshot };
     },
 
-    /** Abort any in-flight provisioning and clear state (called when task is deleted/archived). */
     cancelProvisioning(sessionId: string): void {
       ensureLoadedFromDisk();
       const attempt = activeAttempts.get(sessionId);
@@ -681,12 +686,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       }
     },
 
-    /**
-     * Startup / owner-ready reconciliation:
-     *  - Leftover `provisioning` records from a previous process become `failed` (`interruptedOnRestart`).
-     *  - Records whose session was deleted/archived or already has a bound worktree are cleaned up.
-     *  - Remaining failed records re-apply `WORKTREE_PROVISIONING_LOCK_ID` so queued inputs stay blocked.
-     */
     async reconcileForCurrentOwner(): Promise<void> {
       ensureLoadedFromDisk();
       const ownerToken = ports.captureOwnerToken();
@@ -740,8 +739,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
           }
 
           if (lifecycle.boundWorktreePath) {
-            // The DB bind may have committed immediately before a crash, while the
-            // persisted input queue still carries the base repository directory.
             ports.updateQueuedWorkingDir?.(entry.sessionId, lifecycle.boundWorktreePath);
             foreignEntries.delete(entry.sessionId);
             entries.delete(entry.sessionId);
@@ -751,7 +748,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             continue;
           }
 
-          // Crash right after worktreeStore.set but before DB update: recover seamlessly.
           let registered: WorktreeMeta | null = null;
           try {
             registered = ports.getRegisteredWorktree?.(entry.sessionId) ?? null;
@@ -799,7 +795,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       return run;
     },
 
-    /** Enforce the provisioning lock defensively whenever a session's queue is restored or touched. */
     enforceLockIfBlocked(sessionId: string): boolean {
       const blocked = readOwnedEntry(sessionId) !== null;
       if (blocked) {
@@ -808,14 +803,15 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       return blocked;
     },
 
-    /** True while worktree provisioning is in-flight OR has failed and awaits retry/deletion. */
     isBlocked(sessionId: string): boolean {
       return readOwnedEntry(sessionId) !== null;
     },
 
     getSnapshot(sessionId: string): WorktreeProvisioningSnapshot | null {
       const entry = readOwnedEntry(sessionId);
-      return entry ? toSnapshot(entry, activeAttempts.has(sessionId)) : null;
+      if (!entry) return null;
+      const attempt = activeAttempts.get(sessionId);
+      return toSnapshot(entry, Boolean(attempt), attempt?.progress);
     },
 
     listSnapshots(): WorktreeProvisioningSnapshot[] {
@@ -824,12 +820,14 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       const out = new Map<string, WorktreeProvisioningSnapshot>();
       for (const entry of foreignEntries.values()) {
         if (isEntryOwnedByCurrent(entry, ownerScope)) {
-          out.set(entry.sessionId, toSnapshot(entry, activeAttempts.has(entry.sessionId)));
+          const attempt = activeAttempts.get(entry.sessionId);
+          out.set(entry.sessionId, toSnapshot(entry, Boolean(attempt), attempt?.progress));
         }
       }
       for (const entry of entries.values()) {
         if (isEntryOwnedByCurrent(entry, ownerScope)) {
-          out.set(entry.sessionId, toSnapshot(entry, activeAttempts.has(entry.sessionId)));
+          const attempt = activeAttempts.get(entry.sessionId);
+          out.set(entry.sessionId, toSnapshot(entry, Boolean(attempt), attempt?.progress));
         }
       }
       return [...out.values()];
@@ -844,7 +842,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       };
     },
 
-    /** Wait for any active background attempt (useful in tests / graceful shutdown). */
     whenIdle(sessionId?: string): Promise<void> {
       if (sessionId) {
         return activeAttempts.get(sessionId)?.promise ?? Promise.resolve();
@@ -852,7 +849,6 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       return Promise.all([...activeAttempts.values()].map((a) => a.promise)).then(() => undefined);
     },
 
-    /** Yield active attempts on an owner switch or temporary Host profile hold, retaining disk records. */
     onOwnerChanged(): void {
       yieldActiveAttempts();
     },

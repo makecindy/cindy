@@ -15,6 +15,7 @@ import {
 import { resumeInputDeviceTaskSlots } from './input-devices/registry.js';
 import {
   assertTrustedAppRendererEvent,
+  guardTrustedAppRendererIpcOnEvent,
   isTrustedAppRendererWindow,
 } from './security/trustedAppRenderer.js';
 import { isAppContentWindow } from './windowFocusClassifier.js';
@@ -24,6 +25,7 @@ import type {
   SidebarMainViewHiddenWriteRequest,
 } from '../shared/sidebarSettings.js';
 export {
+  broadcastSidebarSettingsFromFile,
   commitHostSidebarHidden,
   inspectHostSidebarSettings,
   inspectSidebarSettings,
@@ -52,11 +54,22 @@ configureSidebarSettingsPlatform({
 
 export function registerSidebarSettingsIpc(): void {
   ipcMain.on('sidebar-settings:claim-renderer-legacy-owner-sync', (event) => {
-    assertTrustedAppRendererEvent(event);
+    if (
+      !guardTrustedAppRendererIpcOnEvent(
+        event,
+        'sidebar-settings:claim-renderer-legacy-owner-sync',
+      )
+    ) {
+      event.returnValue = null;
+      return;
+    }
     event.returnValue = claimLegacyRendererSidebarOwner();
   });
   ipcMain.on('sidebar-settings:load-snapshot-sync', (event) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, 'sidebar-settings:load-snapshot-sync')) {
+      event.returnValue = null;
+      return;
+    }
     event.returnValue = loadSidebarSettingsSnapshot();
   });
   ipcMain.handle('sidebar-settings:save-pinned-order', (event, request) => {

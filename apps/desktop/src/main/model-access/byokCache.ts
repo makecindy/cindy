@@ -14,7 +14,6 @@ export interface ByokCache {
     connections: readonly ByokConnection[],
   ): void;
 }
-/** One encrypted snapshot binds the identity, directory, endpoint and keys atomically. */
 export function createByokCache(
   io: { read(key: string): string | null; write(key: string, value: string): boolean },
   now = Date.now,
@@ -78,7 +77,6 @@ export function createByokCache(
           }),
         );
       } catch {
-        /* Network synchronization remains authoritative when local encryption is unavailable. */
       }
     },
   };

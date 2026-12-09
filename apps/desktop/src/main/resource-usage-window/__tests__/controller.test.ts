@@ -408,9 +408,6 @@ describe('ResourceUsageWindowController', () => {
     expect(owner.focus).not.toHaveBeenCalled();
   });
 
-  // Unit: native macOS reproduction—login completes while app.hide() makes
-  // isVisible false, then app.show() resurrects the cleared window. Existing
-  // hide tests only cover per-window visibility, not application-level hiding.
   it('keeps an explicitly closed window hidden when the whole app returns', () => {
     const { controller, windows, mainSender } = makeHarness(5000, 10_000, 30_000, 'darwin');
     controller.prewarm();
@@ -497,11 +494,6 @@ describe('ResourceUsageWindowController', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  // Regression: a slow renderer used up the snapshot budget before subscribing, so
-  // its late ready handshake left prewarm paused until an explicit open. Existing coverage
-  // only exercised a timeout followed by an idle renderer. Unit tier: real controller
-  // entrypoints + fake time/windows; no Electron process, OS scans or user data.
-  // Single-file Vitest run: 1.65s (2026-11-10).
   it.each([500, 1500])('gives the first renderer ready at %d ms one bounded snapshot attempt', (readyAt) => {
     const { controller, windows, mainSender } = makeHarness(5000, 1000);
     controller.prewarm();
@@ -517,7 +509,6 @@ describe('ResourceUsageWindowController', () => {
     expect(win.show).not.toHaveBeenCalled();
     expect(win.focus).not.toHaveBeenCalled();
 
-    // A repeated ready must not extend the snapshot budget.
     controller.markRendererReady(win.webContents);
     vi.advanceTimersByTime(1);
     expect(controller.allowsProcessMonitorSampling(win.webContents)).toBe(false);
@@ -525,7 +516,6 @@ describe('ResourceUsageWindowController', () => {
     expect(controller.allowsProcessMonitorSampling(win.webContents)).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
 
-    // A delayed snapshot may still populate the cache, but cannot show the window.
     controller.markPresentationReady(win.webContents);
     expect(win.show).not.toHaveBeenCalled();
     controller.open(mainSender);
@@ -589,8 +579,6 @@ describe('ResourceUsageWindowController', () => {
     expect(windows[0]?.show).toHaveBeenCalledOnce();
   });
 
-  // Unit regression: reloading a visible Windows tray used the ordinary hide
-  // animation, leaving the layer transparent when the custom show restored it.
   it('uses the surface hide policy when restoring a visible window after reload', () => {
     const win = fakeWindow(1);
     const nativeWin = win as unknown as BrowserWindow;
@@ -894,7 +882,6 @@ describe('ResourceUsageWindowController', () => {
     controller.open(mainSender);
     onActivityChanged.mockClear();
 
-    // macOS reports Space switches and fullscreen transitions as hide/show.
     for (const event of ['hide', 'show', 'minimize', 'restore'] as const) {
       windows[0]?.emitWindow(event);
     }
@@ -929,8 +916,33 @@ describe('ResourceUsageWindowController', () => {
     vi.advanceTimersByTime(1000);
     expect(windows[0]?.show).not.toHaveBeenCalled();
     expect(windows[0]?.focus).not.toHaveBeenCalled();
-    // The live session survives; only the reopening is cancelled.
     expect(onActivityChanged).not.toHaveBeenCalledWith(expect.anything(), false);
+  });
+
+  it('retains the bounded readiness timeout when a cold window ignores native hide', () => {
+    const windows: FakeWindow[] = [];
+    const mainSender = { id: 100 } as WebContents;
+    const controller = new ResourceUsageWindowController({
+      createWindow: () => {
+        const win = fakeWindow(windows.length + 1);
+        windows.push(win);
+        return win as unknown as BrowserWindow;
+      },
+      isOpenSender: (sender) => sender === mainSender,
+      keepPendingOpenOnNativeHide: true,
+      requirePresentationReady: true,
+      openTimeoutMs: 1000,
+    });
+    controller.open(mainSender);
+    const win = windows[0]!;
+    controller.markRendererReady(win.webContents);
+    win.emitWindow('hide');
+    vi.advanceTimersByTime(999);
+    expect(win.destroy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(win.destroy).toHaveBeenCalledOnce();
+    expect(win.show).not.toHaveBeenCalled();
+    expect(windows).toHaveLength(2);
   });
 
   it('shows a loading fallback only after the renderer shell has mounted', () => {

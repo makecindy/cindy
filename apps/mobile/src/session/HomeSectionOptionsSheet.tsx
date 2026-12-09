@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, View } from 'react-native';
 import { Check, type LucideIcon } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
@@ -28,16 +28,17 @@ export interface HomeSectionOptionsGroup {
 export interface HomeSectionOptionsSheetProps {
   visible: boolean;
   title: string;
+  header?: ReactNode;
   sections: readonly HomeSectionOptionsGroup[];
   testID?: string;
   onClose(): void;
   onClosed?(): void;
 }
 
-/** Shared Android (Compose bottom sheet) and non-iOS options sheet for Home section headers. */
 export function HomeSectionOptionsSheet({
   visible,
   title,
+  header,
   sections,
   testID,
   onClose,
@@ -49,9 +50,15 @@ export function HomeSectionOptionsSheet({
   const visibleSections = sections.filter((section) => section.items.length > 0);
 
   return (
-    <SessionActionSheetFrame visible={visible} onClose={onClose} onClosed={onClosed}>
+    <SessionActionSheetFrame scrollContent visible={visible} onClose={onClose} onClosed={onClosed}>
       <View style={[styles.card, nativeSheet && styles.nativeCard]} testID={testID}>
         <Text style={styles.title} numberOfLines={1}>{title}</Text>
+        {header ? (
+          <>
+            {header}
+            {visibleSections.length > 0 ? <View style={styles.divider} /> : null}
+          </>
+        ) : null}
         {visibleSections.map((section, sectionIndex) => (
           <Fragment key={section.id}>
             {sectionIndex > 0 ? <View style={styles.divider} /> : null}

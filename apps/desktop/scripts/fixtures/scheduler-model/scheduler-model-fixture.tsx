@@ -5,9 +5,6 @@ import { ctx, mountPage, subscription } from '../../ui-page/harness';
 import { ModelEffortChip } from '../../../src/renderer/features/scheduler/components/ScheduleChips';
 import { ScheduleFormDialog } from '../../../src/renderer/features/scheduler/components/ScheduleFormDialog';
 
-// UI integration: exercise the real editor and picker, including the modal's
-// stacking context. The fixture save boundary round-trips the submitted JSON;
-// it deliberately does not write to the user's scheduler or execute a task.
 let reviewConfig: Partial<ProjectScheduleConfig> = { id: 'future-default-task', model: 'gpt-6.1-sol', providerId: 'openai' };
 function SpeedEditor() {
   const buddy = ctx.case === 'buddy';
@@ -24,7 +21,7 @@ function SpeedEditor() {
   });
   const [open, setOpen] = useState(true);
   return <>
-    <button data-ui-page-control data-testid="reopen-editor" data-saved-speed={String(saved.fastMode)}
+    <button data-ui-page-control data-testid="reopen-editor" data-saved-speed={String(saved.fastMode)} data-saved-device={saved.modelAgentDeviceId}
       onClick={() => {
         if (buddy) setSaved(previous => ({ ...previous, model: reviewConfig.model,
           providerId: reviewConfig.providerId, modelAgentKind: reviewConfig.modelAgentKind,
@@ -67,8 +64,8 @@ void mountPage({
     onProvidersChanged: subscription('providersChanged'),
     getModelContextLimit: async () => ({ limit: 200000, isCustomized: false }),
   }, safeStorageRead: async () => null,
-    deviceLink: { invoke: async () => null, onRemotePush: subscription('remotePush'),
+    deviceLink: { invoke: async () => null, onRemotePush: subscription('remotePush'), onControlTargetChanged: subscription('controlTargetChanged'),
       onStatusChanged: subscription('remoteStatus'), onPresenceChanged: subscription('presence') },
   },
-  render: () => (ctx.case.endsWith('speed') || ctx.case === 'buddy') ? <SpeedEditor /> : <Fixture />,
+  render: () => ctx.case === 'default' ? <Fixture /> : <SpeedEditor />,
 });

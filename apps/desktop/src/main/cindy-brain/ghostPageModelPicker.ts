@@ -1,12 +1,12 @@
 import type { WebContents } from 'electron';
 import {
+  isPluginModelPickerClearOption,
   isPluginModelPickerRect,
   type PluginModelPickerPresentation,
   type PluginModelPickerResult,
 } from '../../shared/pluginModelPicker.js';
 import type { GhostModelPicker } from './ghostModelPicker.js';
 
-/** The attach gate supplies the physical installation and its owner/approval lease. */
 export function installGhostPageModelPicker(deps: {
   guest: WebContents;
   host: WebContents;
@@ -36,10 +36,19 @@ export function installGhostPageModelPicker(deps: {
         return { ok: false, errorCode: 'INVALID_REQUEST', message: 'Invalid model picker options' };
       const options = raw as Record<string, unknown>;
       if (
-        Object.keys(options).some((key) => !['anchor', 'initial', 'allowRemote'].includes(key)) ||
+        Object.keys(options).some((key) => !['anchor', 'initial', 'allowRemote', 'clearOption'].includes(key)) ||
         !isPluginModelPickerRect(options.anchor)
       )
         return { ok: false, errorCode: 'INVALID_REQUEST', message: 'Invalid model picker anchor' };
+      let clearOption: { label: string; selected: boolean } | undefined;
+      if (options.clearOption !== undefined) {
+        if (!isPluginModelPickerClearOption(options.clearOption))
+          return { ok: false, errorCode: 'INVALID_REQUEST', message: 'Invalid model picker clear option' };
+        clearOption = {
+          label: options.clearOption.label.trim(),
+          selected: options.clearOption.selected === true,
+        };
+      }
       const anchor = { ...options.anchor };
       const frame = guest.mainFrame;
       const controller = new AbortController();
@@ -80,6 +89,7 @@ export function installGhostPageModelPicker(deps: {
           {
             id: host.id,
             supportsRemoteRoutes: true,
+            allowClear: Boolean(clearOption),
             isCurrent: current,
             send: (request) => {
               if (!current()) return false;
@@ -90,6 +100,7 @@ export function installGhostPageModelPicker(deps: {
                   rect: anchor,
                   zoomFactor: guest.getZoomFactor() / host.getZoomFactor(),
                 },
+                ...(clearOption ? { clearOption } : {}),
               };
               deps.push('ghosts:model-picker:request', presentation);
               presented = true;

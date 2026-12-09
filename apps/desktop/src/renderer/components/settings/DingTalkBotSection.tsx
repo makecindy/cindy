@@ -1,7 +1,7 @@
 import { imBotSettings } from './ImBotSection.settings-search';
 import { Button } from '@/components/ui/button';
 import { ImConnectionError, ImReconnectButton } from './ImConnectionRecovery';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, ChevronDown, ChevronRight, Eye, EyeOff, Loader2, Trash2 } from 'lucide-react';
 
@@ -20,13 +20,12 @@ import {
   ImBotPersonalWay,
   ImBotSetupGuide,
   ImBotStatusText,
-  ImBotSubPage,
-  ImCompanionBotsSection,
+  ImPersonalBotLayout,
   useImBotNav,
   type ImBotStatusTone,
 } from './ImBotPageParts';
 import { ImChatSettingsCard } from './ImChatSettingsSection';
-import { ImChannelProjectRows } from './ImChannelProjectRows';
+import { ImBotDefaultsCard } from './ImChannelProjectRows';
 import { ImReplyTargetField, useImReplyTarget } from './ImReplyTargetField';
 
 const DEVELOPER_PORTAL_URL = 'https://open-dev.dingtalk.com/';
@@ -266,7 +265,9 @@ export function DingTalkBotSectionView({
                 className="flex-1"
               >
                 {bot.isSaving && (
-                  <Loader2 size={14} className="animate-spin motion-reduce:animate-none" />
+                  <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
+                    <Loader2 size={14} />
+                  </span>
                 )}
                 {t('settings.dingtalkBot.connect')}
               </Button>
@@ -390,10 +391,8 @@ export function useDingTalkListStatus(): { configured: boolean; tone: ImBotStatu
   return { configured: hasSecret || status.kind !== 'idle', tone: statusTone[status.kind], labelKey: statusKey[status.kind] };
 }
 
-/** 设置 → IM 机器人 → 钉钉。钉钉只有「你自己的机器人」一种方式, 未连接时表单直接在子页里。 */
 export function DingTalkBotSettings() {
   const bot = useDingTalkBot();
-  const nav = useImBotNav();
   const replyTarget = useImReplyTarget('dingtalk');
   const toCompanion = replyTarget.supported && !!replyTarget.companionBotId;
   const { confirm } = useConfirmDialog();
@@ -409,33 +408,28 @@ export function DingTalkBotSettings() {
     if (confirmed) await bot.clear();
   }, [bot, confirm, t]);
 
-  if (nav.page === 'model') {
-    return (
-      <ImBotSubPage title={t('settings.imBot.rows.model')} description={t('settings.imBot.apps.dingtalk')}>
-        <ImBotBlockCard><ImDefaultSettingsSection channel="dingtalk" embedded /></ImBotBlockCard>
-      </ImBotSubPage>
-    );
-  }
+  const nav = useImBotNav();
+  const connected = bot.status.kind === 'connected';
+  useEffect(() => {
+    if (connected && nav.page === 'setup') nav.open('personal');
+  }, [connected, nav]);
 
-  if (bot.status.kind !== 'connected') {
+  if (!connected) {
     return (
-      <>
-        <ImBotPersonalWay id={imBotSettings.dingtalk.targetId}>
-          <ImBotBlockCard><DingTalkSetupForm bot={bot} onClear={clear} /></ImBotBlockCard>
-        </ImBotPersonalWay>
-        <ImCompanionBotsSection channel="dingtalk" />
-      </>
+      <ImBotPersonalWay id={imBotSettings.dingtalk.targetId}>
+        <ImBotBlockCard><DingTalkSetupForm bot={bot} onClear={clear} /></ImBotBlockCard>
+      </ImBotPersonalWay>
     );
   }
 
   return (
-    <>
-      <ImBotPersonalWay id={imBotSettings.dingtalk.targetId}>
-        <SettingsCard>
-          <ImReplyTargetField target={replyTarget} setting="dingtalk" />
-          {toCompanion ? null : <ImChannelProjectRows channel="dingtalk" appName={t('settings.imBot.apps.dingtalk')} settingId={imBotSettings.dingtalk.id} />}
-        </SettingsCard>
-        {toCompanion ? null : <ImChatSettingsCard channel="dingtalk" />}
+    <ImPersonalBotLayout
+      id={imBotSettings.dingtalk.targetId}
+      toCompanion={toCompanion}
+      receive={<ImReplyTargetField target={replyTarget} setting="dingtalk" />}
+      defaults={<ImBotDefaultsCard channel="dingtalk" appName={t('settings.imBot.apps.dingtalk')} settingId={imBotSettings.dingtalk.id} />}
+      chats={<ImChatSettingsCard channel="dingtalk" />}
+      connection={(
         <SettingsCard>
           <SettingsRow
             title={bot.appKey}
@@ -446,9 +440,8 @@ export function DingTalkBotSettings() {
           <SettingsRow data-setting-id={imBotSettings.dingtalk.id} danger title={t('settings.imBot.rows.unbind')}
             disabled={bot.isClearing} onClick={() => void clear()} />
         </SettingsCard>
-      </ImBotPersonalWay>
-      <ImCompanionBotsSection channel="dingtalk" />
-    </>
+      )}
+    />
   );
 }
 
@@ -496,7 +489,11 @@ function DingTalkSetupForm({ bot, onClear }: { bot: ReturnType<typeof useDingTal
         ) : (
           <Button data-setting-id={imBotSettings.dingtalk.id} variant="cta" size="lg" loading={bot.isSaving} type="button"
             onClick={() => void bot.connect()} disabled={!bot.canConnect} className="flex-1">
-            {bot.isSaving && <Loader2 size={14} className="animate-spin motion-reduce:animate-none" />}
+            {bot.isSaving && (
+              <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
+                <Loader2 size={14} />
+              </span>
+            )}
             {t('settings.dingtalkBot.connect')}
           </Button>
         )}

@@ -1,17 +1,4 @@
 import { pickModelMetadata } from '@cindy/model-providers';
-/**
- * codex-model-discovery —— 从 codex 的 `models_cache.json` 派生出规范化的 Codex 模型快照。
- * active-catalog 再把同一份快照投影到 Codex 与 Claude bridge,避免两边名称、排序各维护一套。
- *
- * 数据源:codex app-server / CLI 维护的 `<codexHome>/models_cache.json`(与 live 端点
- * `chatgpt.com/backend-api/codex/models` 同结构)。筛选同时依赖后端可见性字段与客户端维护的
- * 内部模型 ID 集合，避免上游把内部别名标成可见时泄漏到用户模型列表。
- *
- * 只读、纯派生。读取失败返回 null(保留上次快照 / 静态兜底),合法空 cache 返回 []。
- * mapper 与 fs 读分离:`mapCodexModelsToCatalog` 是纯函数(单测覆盖),`readCodexDiscoveredModels`
- * 只负责验证 Cindy OAuth 边界并读自管 cache。
- */
-
 
 import { defaultEffortForCapabilities, type CatalogModel } from '@cindy/model-providers';
 import type { CodexModelListItem } from '@cindy/maker-core';
@@ -29,19 +16,12 @@ interface CodexModelRaw {
   default_reasoning_level?: unknown;
   supported_reasoning_levels?: unknown;
   priority?: unknown;
-  /** [{id:'priority', name:'Fast', ...}] —— 含 priority 即支持 Fast(bridge 映射 service_tier)。 */
   service_tiers?: unknown;
   additional_speed_tiers?: unknown;
 }
 
-/**
- * Codex runtime 可透传的推理档位(issue #352 起含 max/ultra)。
- * 这是「客户端能透传哪些档」的白名单,不是「某模型支持哪些档」——后者由每个模型
- * 自报的 supported_reasoning_levels 决定,过滤后只保留该模型真正声明的子集。
- */
 const CODEX_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
-/** Cindy 内部路由专用的 Codex 模型 ID，不应出现在任何用户可见模型目录。 */
 const INTERNAL_CODEX_MODEL_IDS: ReadonlySet<string> = new Set(['codex-auto-review']);
 
 function isInternalCodexModelId(id: string): boolean {
@@ -56,13 +36,6 @@ function str(v: unknown): string | null {
   return typeof v === 'string' && v.length > 0 ? v : null;
 }
 
-/**
- * codex models_cache 原始 JSON → 规范化的 Codex CatalogModel[]。纯函数。
- *
- * 只收 visibility:'list' && supported_in_api:true 且不在内部 ID 集合的模型；缺 slug 则跳过。
- * sortOrder 直接取 codex 的 priority(官方 picker 顺序);active-catalog 以它作为账号顺序
- * 重排 root,不再映射到 Registry 的排序锚点。
- */
 export function mapCodexModelsToCatalog(raw: unknown): CatalogModel[] {
   const models =
     raw && typeof raw === 'object' && Array.isArray((raw as { models?: unknown }).models)
@@ -80,13 +53,10 @@ export function mapCodexModelsToCatalog(raw: unknown): CatalogModel[] {
           .filter((e): e is string => e != null && CODEX_EFFORTS.has(e))
       : [];
     const displayName = str(m.display_name) ?? slug;
-    // cache 明示了才算真实上限;缺字段时补的 272k 只够展示(见下方 app-server mapper 注释)。
     const contextWindowVerified = positiveTokens(m.context_window);
     const contextWindow = contextWindowVerified
       ? (m.context_window as number)
       : Math.min(272_000, positiveTokens(m.max_context_window) ? m.max_context_window : 272_000);
-    // Native maximum and working default are separate facts. Never manufacture a
-    // maximum from the working window when the upstream omitted it.
     const contextWindowMax =
       positiveTokens(m.max_context_window) &&
       (!contextWindowVerified || m.max_context_window >= contextWindow)
@@ -136,7 +106,6 @@ export function mapCodexModelsToCatalog(raw: unknown): CatalogModel[] {
       efforts: efforts as CatalogModel['efforts'],
       defaultEffort,
       status: 'active',
-      // 新发现的模型默认可见；哪些不默认显示只由模型目录的 defaultEnabled 决定。
       defaultEnabled: true,
     };
     if (efforts.includes('xhigh')) model.effortDisplayNames = { xhigh: 'Extra High' };
@@ -147,13 +116,6 @@ export function mapCodexModelsToCatalog(raw: unknown): CatalogModel[] {
   return out;
 }
 
-/**
- * app-server `model/list` 快照 → 规范化目录。
- *
- * live 协议不暴露 cache 的 context_window / priority，故上下文使用 Codex 当前统一窗口
- * 272k，排序严格保留 app-server 返回顺序。后续 `models_cache.json` 可读时仍可用上面的
- * mapper 提供更细元数据；首次 OAuth 的关键是绝不能因为 cache 尚未落盘而发布空目录。
- */
 export function mapCodexAppServerModelsToCatalog(
   models: readonly CodexModelListItem[],
 ): CatalogModel[] {
@@ -202,12 +164,8 @@ export function mapCodexAppServerModelsToCatalog(
       }),
       name: str(raw.displayName) ?? slug,
       group: 'gpt',
-      // app-server 已按官方 picker 顺序返回；按返回位置记账户顺序。
       sortOrder: index,
       ...(str(raw.description) ? { description: raw.description } : {}),
-      // 刻意**不**设 contextWindowVerified: live 协议不给 context_window, 这 272k 是
-      // 统一兜底而非该模型的真实上限。标了它就会被拿去收敛运行期上报的窗口, 把真实
-      // 更大的窗口(例如 400k 的 gpt-5.6)压成 272k, 上下文占比与 memory flush 全偏早。
       contextWindow: 272_000,
       efforts: efforts as CatalogModel['efforts'],
       defaultEffort,

@@ -5,7 +5,6 @@ function normalize(value: string): string {
   return value.normalize('NFKC').trim().toLowerCase();
 }
 
-/** Build search terms for this roster only. Results keep the original member identity. */
 export function createBotGroupMemberSearch(
   members: readonly BotGroupMemberView[],
   directoryLabel?: (member: BotGroupMemberView) => string,
@@ -13,7 +12,7 @@ export function createBotGroupMemberSearch(
   const roster = members.map(member => ({
     member,
     name: normalize(directoryLabel ? directoryLabel(member) : member.name),
-    // The directory also supports literal searches by original name and organization.
+    originalName: directoryLabel && member.displayName ? normalize(member.displayName) : '',
     details: directoryLabel
       ? [member.name, member.displayName, member.orgName, member.department, member.departmentPath]
           .flatMap(value => value ? [normalize(value)] : [])
@@ -31,8 +30,6 @@ export function createBotGroupMemberSearch(
       terms = [syllables.join(''), syllables.map(syllable => syllable[0] ?? '').join('')];
       pinyinByName.set(name, terms);
     }
-    // The converted terms cover substrings inside syllables. The matcher also
-    // finds alternative readings and lets full syllables and initials coexist.
     return terms.some(term => term.includes(needle)) ||
       match(name, needle, { continuous: true, precision: 'start' }) !== null;
   }
@@ -47,13 +44,17 @@ export function createBotGroupMemberSearch(
     const inner: BotGroupMemberView[] = [];
     const phonetic: BotGroupMemberView[] = [];
     const directoryMatches: BotGroupMemberView[] = [];
-    for (const { member, name, details } of roster) {
+    const originalNamePhonetic: BotGroupMemberView[] = [];
+    for (const { member, name, originalName, details } of roster) {
       if (name === needle) exact.push(member);
       else if (name.startsWith(needle)) prefix.push(member);
       else if (name.includes(needle)) inner.push(member);
       else if (searchPinyin && matchesPinyin(name, phoneticNeedle)) phonetic.push(member);
       else if (details.some(value => value.includes(needle))) directoryMatches.push(member);
+      else if (searchPinyin && originalName && originalName !== name && matchesPinyin(originalName, phoneticNeedle)) {
+        originalNamePhonetic.push(member);
+      }
     }
-    return [...exact, ...prefix, ...inner, ...phonetic, ...directoryMatches];
+    return [...exact, ...prefix, ...inner, ...phonetic, ...directoryMatches, ...originalNamePhonetic];
   };
 }

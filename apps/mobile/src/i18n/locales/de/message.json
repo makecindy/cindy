@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Vorlesen",
+    "stopReadAloud": "Vorlesen stoppen",
+    "readAloudFailed": "Diese Antwort konnte nicht vorgelesen werden",
     "title": "Sprachanruf",
     "saved": "Anruftranskript gespeichert",
     "you": "Du",
@@ -19,7 +22,138 @@
       "accepted": "An deinen Freund übergeben",
       "failed": "Übergabe fehlgeschlagen. Dein Gesprochenes wurde beibehalten.",
       "completed": "Ergebnis erhalten"
+    },
+    "startCall": "Sprachanruf starten",
+    "inCallWith": "Im Anruf mit {{name}}",
+    "transcriptEmpty": "Sprich einfach los – die Live-Transkription erscheint hier.",
+    "transcriptLiveSpeaker": "Du · Erkennung läuft…",
+    "status": {
+      "connecting": "Verbindung wird hergestellt…",
+      "microphone": "Mikrofon wird gestartet…",
+      "listening": "Hört zu",
+      "thinking": "Denkt nach…",
+      "preparing": "Antwort wird vorbereitet…",
+      "speaking": "Spricht",
+      "muted": "Mikrofon stummgeschaltet",
+      "paused": "Anruf pausiert",
+      "reconnectingShort": "Verbinde neu…",
+      "error": "Anruf unterbrochen"
+    },
+    "hint": {
+      "speakNow": "Einfach lossprechen",
+      "muted": "Stumm – zum Sprechen Mikrofon antippen",
+      "tapForMore": "Einfach sprechen · Tippen für Verlauf & Einstellungen"
+    },
+    "actions": {
+      "mute": "Stumm",
+      "unmute": "Stummschaltung aufheben",
+      "interrupt": "Unterbrechen",
+      "stopTask": "Aktuelle Aufgabe stoppen",
+      "end": "Auflegen",
+      "reconnect": "Neu verbinden",
+      "dismiss": "Schließen",
+      "showTranscript": "Transkript anzeigen",
+      "hideTranscript": "Transkript schließen",
+      "openConversation": "Unterhaltung öffnen",
+      "collapse": "Anrufleiste einklappen",
+      "expand": "Anrufleiste ausklappen",
+      "sendUtterance": "Aussage jetzt senden",
+      "more": "Mehr"
+    },
+    "notice": {
+      "reconnecting": "Sprachverbindung unterbrochen – automatische Wiederverbindung ({{attempt}}/{{max}})…",
+      "pausedInBackground": "Anruf im Hintergrund pausiert. Tippe auf „Neu verbinden“, um fortzufahren.",
+      "speakerFiltered": "Andere Stimme ignoriert"
+    },
+    "exit": {
+      "countdown": "Verabschiedung erkannt – Anruf endet in {{seconds}} s",
+      "cancel": "Anruf fortsetzen"
+    },
+    "error": {
+      "unsupportedNative": "Aktualisiere die App auf den neuesten Build, um Echtzeit-Sprachanrufe zu nutzen.",
+      "unsupportedHost": "{{appName}} auf deinem Computer ist zu alt für mobile Sprachanrufe. Aktualisiere die Desktop-App und versuche es erneut.",
+      "permission": "Mikrofonberechtigung erforderlich. Aktiviere sie in den Systemeinstellungen und versuche es erneut.",
+      "microphone": "Mikrofon konnte nicht gestartet werden. Prüfe dein Audiogerät und versuche es erneut.",
+      "busy": "Es läuft bereits ein anderer Sprachanruf. Beende ihn zuerst.",
+      "modelUnavailable": "Auf dem Computer ist kein Sprachmodell verfügbar. Prüfe Einstellungen → Sprache.",
+      "hostOffline": "Dein Computer ist offline oder getrennt. Stelle die Verbindung wieder her und versuche es erneut.",
+      "invalidCompanion": "Sprachanrufe sind in dieser Unterhaltung nicht verfügbar.",
+      "connection": "Sprachverbindung getrennt. Tippe auf „Neu verbinden“.",
+      "invalidSession": "Diese Aufgabe ist nicht verfügbar oder unterstützt keinen Sprachanruf."
+    },
+    "settings": {
+      "title": "Sprachanruf-Einstellungen",
+      "open": "Sprachanruf-Einstellungen öffnen",
+      "refresh": "Sprachmodelle aktualisieren",
+      "close": "Sprachanruf-Einstellungen schließen",
+      "cindyProvider": "Cindy AI",
+      "cindyStandard": "Echtzeit-Sprache · Cindy AI",
+      "cindyPro": "Echtzeit-Sprache Pro · Cindy AI",
+      "cindyStandardHint": "Standard-Stufe · ca. {{price}}/Min. (schnelle Antwort, nutzungsbasiert)",
+      "cindyProHint": "Pro-Stufe · ca. {{price}}/Min. (besseres Verständnis, höherer Nutzungstarif)",
+      "byokBadge": "Eigener API-Schlüssel (BYOK)",
+      "modelSection": "Echtzeit-Sprachmodell",
+      "protocolSection": "Echtzeit-API-Protokoll",
+      "voiceSection": "Anrufstimme",
+      "followDefault": "Computer-Standard verwenden",
+      "followDefaultHint": "Standard: {{model}}",
+      "defaultNone": "Kein Modell verfügbar",
+      "modelUnavailable": "Das gespeicherte Modell ist derzeit nicht verfügbar. Bitte wähle ein anderes.",
+      "noModelsHint": "Aktiviere Cindy AI oder füge auf „{{device}}“ einen BYOK-Anbieter (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM) in den Einstellungen hinzu.",
+      "byokDesktopHint": "Unterstützt Cindy AI und lokale BYOK-Anbieter; neue API-Schlüssel kannst du auf „{{device}}“ unter Modellanbieter hinzufügen.",
+      "customVoiceActive": "Aktive benutzerdefinierte Stimme",
+      "manualVoice": "Stimmen-ID manuell eingeben",
+      "manualVoicePlaceholder": "Stimmen-ID eingeben, z. B. marin",
+      "applyVoice": "Speichern",
+      "scopeFootnote": "Modell und Stimme gelten nur für diesen Buddy und werden zwischen Mobilgerät und Computer synchronisiert.",
+      "nextCallHint": "Änderungen gelten ab dem nächsten Sprachanruf, ohne das laufende Gespräch zu unterbrechen.",
+      "offline": "„{{device}}“ ist offline. Stelle die Verbindung wieder her, um die Spracheinstellungen zu ändern.",
+      "hostUpgrade": "Cindy auf „{{device}}“ unterstützt noch keine Spracheinstellungen vom Mobilgerät. Aktualisiere die Desktop-App.",
+      "loadFailed": "Spracheinstellungen konnten nicht geladen werden. Bitte erneut versuchen.",
+      "saveFailed": "Speichern fehlgeschlagen. Bitte erneut versuchen.",
+      "retry": "Erneut versuchen",
+      "globalCurrentSection": "Aktuelle globale Spracheinstellungen",
+      "editGlobalVoice": "Globale Spracheinstellungen bearbeiten",
+      "voiceFallbackNotice": "Die gespeicherte Stimme passt nicht zum globalen Modell und nutzt vorübergehend die globale Stimme.",
+      "companionModeSection": "Gesprächsmodus des Freundes",
+      "companionVoiceSection": "Stimme des Freundes",
+      "followGlobal": "Global folgen",
+      "modeRealtime": "Echtzeit-Sprache",
+      "modeRealtimeShort": "Vollduplex-Audio mit geringer Latenz",
+      "modeSpeech": "Sprachsynthese",
+      "modeSpeechShort": "Nutzt das Chatmodell mit TTS",
+      "restoreFollowGlobal": "Global folgen wiederherstellen",
+      "companionOverrideFootnote": "Hier werden nur Modus und Stimme gespeichert. Modelle, Tempo und satzweise Wiedergabe liegen in den globalen Spracheinstellungen.",
+      "estimatedPerMinute": "Ca. {{price}} / Min., nutzungsabhängig"
     }
+  },
+  "piSubagentControl": {
+    "open": "Subagent steuern",
+    "title": "Subagent",
+    "loading": "Subagents werden geladen…",
+    "unavailable": "Subagent-Verlauf ist nicht verfügbar",
+    "loadFailed": "Subagents konnten nicht geladen werden",
+    "refreshFailed": "Subagents konnten nicht geladen werden",
+    "overview": "Übersicht",
+    "message": "Anweisung senden",
+    "status": {
+      "running": "Wird ausgeführt",
+      "completed": "Abgeschlossen",
+      "failed": "Fehlgeschlagen",
+      "stopped": "Angehalten",
+      "queued": "In der Warteschlange"
+    },
+    "resumeHint": "Diesen Subagent fortsetzen…",
+    "followUpHint": "Folgeanweisung einreihen – das zurückgegebene Ergebnis bleibt erhalten…",
+    "resume": "Subagent fortsetzen",
+    "followUp": "Folgeanweisung einreihen",
+    "steer": "Nach aktuellen Tools steuern",
+    "stop": "Diese Aufgabe stoppen",
+    "upgrade": "Die App-Version auf dem Remote-Gerät ist zu alt, um diesen Befehl in Remote-Sitzungen zu unterstützen. Aktualisiere {{appName}} auf diesem Gerät.",
+    "controlFailed": "Die Anweisung konnte nicht zugestellt werden. Prüfe, ob der Subagent noch verfügbar ist, und versuche es erneut.",
+    "childEndedControlHint": "Dieser Subagent ist beendet. Wähle „Übersicht“ oder einen laufenden Subagent, um eine weitere Anweisung zu senden.",
+    "remoteStopUnsupported": "Die Version von {{appName}} auf dem Remote-Rechner ist zu alt, um Hintergrundaufgaben von hier aus zu stoppen. Aktualisiere sie und versuche es erneut",
+    "remoteStopUnreachable": "Der Remote-Rechner antwortet gerade nicht. Die Hintergrundaufgabe wurde daher nicht gestoppt. Versuche es später erneut"
   },
   "renderer": {
     "sourceLocalApp": "Von lokaler App „{{name}}“ gesendet",
@@ -182,6 +316,7 @@
     "mediaDeviceLinkHint": "Vor dem Öffnen fordert dein Smartphone das Remote-Gerät auf, diese Medien hochzuladen.",
     "controlDelete": "Nachricht löschen",
     "controlEdit": "Bearbeiten",
+    "editQueuedBatchFollower": "Diese Nachricht wurde zusammen mit früheren Nachrichten im selben Durchlauf gesendet. Gehe zu dessen Anfang zurück und sende sie erneut.",
     "controlRewind": "Zurück hierher",
     "controlFork": "Neue Sitzung ab hier starten",
     "markdownDocAriaLabel": "Nachrichtentext",
@@ -196,6 +331,9 @@
     "groupSentNamed": "Aus der Gruppe „{{name}}“ gesendet",
     "groupSent": "Aus einer Gruppe gesendet",
     "sourceGroupId": "Gruppen-ID: {{id}}",
+    "groupRequestSent": "Aus der Gruppe „{{group}}“ · {{name}}",
+    "groupThreadSent": "Von „{{name}}“ in einem Thread von „{{group}}“ gesendet",
+    "groupViewChat": "Gruppenchat anzeigen",
     "selectText": "Text auswählen",
     "you": "Du",
     "recentActivity": "Letzte Aktivität"
@@ -246,6 +384,8 @@
     "clearError": "Fehler zurücksetzen",
     "usageLimitAutoContinueAt": "Wird um {{time}} automatisch fortgesetzt",
     "usageLimitAutoContinueCancel": "Automatisches Fortsetzen abbrechen",
+    "networkRecoveryAutoContinue": "Wird automatisch fortgesetzt, sobald das Netzwerk zurück ist",
+    "networkRecoveryRemoteDeviceAutoContinue": "Wird automatisch fortgesetzt, sobald das Gerät wieder verbunden ist",
     "noRetryContent": "Es gibt keinen Inhalt zum erneuten Senden. Setze den Fehler zurück und gib deine Eingabe erneut ein.",
     "piImageInputUnsupported": "Bildeingaben sind für das aktuelle Pi-Modell nicht aktiviert. Wechsle zu einem Modell, das Bilder unterstützt. Aktiviere bei einem benutzerdefinierten Modell „Unterstützt Bildeingaben“ in den Anbietereinstellungen und starte dann eine neue Pi-Aufgabe.",
     "codexResumeNotReady": "Codex kann diese Aufgabe gerade nicht fortsetzen. Versuch es in Kürze erneut.",
@@ -309,7 +449,7 @@
       "handoffTitleEnglishSource": "Übergabe — die Kontextzusammenfassung für den nächsten Abschnitt dieser Unterhaltung (nicht Teil des Chatverlaufs; nur hier angezeigt)"
     },
     "compact": {
-      "savedTokens": "{{tokens}} Tokens gespart",
+      "tokensBeforeAfter": "{{before}} → {{after}} Tokens",
       "manual": "Manuelle Komprimierung",
       "auto": "Automatische Komprimierung",
       "aria": "Chat komprimiert"
@@ -323,6 +463,7 @@
       "failed": "Erneute Verbindung fehlgeschlagen",
       "neutral": "Erneut verbinden",
       "usageReset": "Nutzung zurückgesetzt, automatisch fortgesetzt",
+      "networkRecovered": "Netzwerk wiederhergestellt — automatisch fortgesetzt",
       "pending": "Verbindung wird wiederhergestellt…",
       "continuingWithProgress": "Automatische Fortsetzung ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Verbindung wird wiederhergestellt {{attempt}}/{{total}}…",
@@ -359,7 +500,13 @@
     "learnFailed": "Skill-Lernen konnte nicht gestartet werden",
     "learnBusyBody": "Es läuft bereits eine Lernaufgabe. Versuche es nach deren Abschluss erneut.",
     "learnFailedBody": "Start fehlgeschlagen: {{detail}}",
-    "unknownError": "Unbekannter Fehler"
+    "unknownError": "Unbekannter Fehler",
+    "goalNetworkResumed": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt",
+    "taskMove": {
+      "moved": "Von {{from}} nach {{to}} verschoben",
+      "modelChanged": "{{from}} ist hier nicht verfügbar, daher geht es mit {{to}} weiter",
+      "anotherComputer": "einem anderen Computer"
+    }
   },
   "queuePresentation": {
     "panel": {
@@ -453,7 +600,11 @@
   "learning": {
     "memory": "Gemerkt: {{title}}",
     "skillCreated": "Skill erstellt: {{title}}",
-    "skillUpdated": "Skill aktualisiert: {{title}}"
+    "skillUpdated": "Skill aktualisiert: {{title}}",
+    "memoryReads_one": "{{count}} Erinnerung gelesen",
+    "memoryReads_other": "{{count}} Erinnerungen gelesen",
+    "memoryScopeUser": "Über dich",
+    "memoryScopeProject": "Projekt"
   },
   "richAnswer": {
     "send": "Nachricht senden",
@@ -467,7 +618,42 @@
     "downloadVideo": "Video herunterladen",
     "openVideoSource": "Originalvideo öffnen",
     "calculationUnavailable": "Dieser Wert kann nicht berechnet werden.",
-    "incomplete": "Einige Inhalte konnten nicht angezeigt werden."
+    "incomplete": "Einige Inhalte konnten nicht angezeigt werden.",
+    "run": "Ausführen",
+    "calling": "Wird ausgeführt…",
+    "callDone": "Gesendet",
+    "callUnavailable": "Die Aktion dieser Schaltfläche ist nicht verfügbar. Bitte den Assistenten, sie zu prüfen.",
+    "callFailed": "Hat nicht geklappt. Deine Eingaben bleiben erhalten; versuche es erneut.",
+    "callNeedsDesktopUpdate": "Aktualisiere Cindy auf dem Computer, der diese Aufgabe ausführt, um diese Schaltfläche zu nutzen.",
+    "resultTooLarge": "Ausgeführt, aber das Ergebnis ist zu groß für diese Ansicht.",
+    "addRow": "Zeile hinzufügen",
+    "removeRow": "Zeile entfernen",
+    "step": {
+      "done": "erledigt",
+      "current": "in Bearbeitung",
+      "pending": "nicht begonnen",
+      "failed": "abgelehnt"
+    },
+    "expand": "Im Vollbild ansehen",
+    "close": "Schließen",
+    "showMore": "Alles anzeigen",
+    "showLess": "Weniger anzeigen",
+    "annotate": {
+      "select": "Auswählen",
+      "pan": "Ansicht verschieben",
+      "point": "Punkt",
+      "box": "Rahmen",
+      "brush": "Pinsel",
+      "arrow": "Pfeil",
+      "undo": "Rückgängig",
+      "redo": "Wiederholen",
+      "remove": "Markierung löschen",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern",
+      "fit": "An Ansicht anpassen",
+      "imageUnavailable": "Dieses Bild ist nicht verfügbar."
+    },
+    "open": "Link öffnen"
   },
   "usageCost": {
     "title": "Kostendetails",
@@ -616,5 +802,31 @@
       "action1": "Prüfe die Fehlerkarte darunter, um die genaue Ursache zu sehen und ob sich ein Neuversuch lohnt.",
       "action2": "Klicke auf „Erneut versuchen“ oder sende eine neue Nachricht — den sichtbaren Teil kannst du weiterhin als Referenz nutzen."
     }
+  },
+  "botStartedTasks": {
+    "started": "Gestartete Aufgaben",
+    "handedTo": "Übergebene Aufgaben",
+    "open": "Aufgabe „{{title}}“ öffnen",
+    "untitled": "Unbenannte Aufgabe",
+    "startedOne": "Gestartet",
+    "handedToOne": "Übergeben an",
+    "orcaHandedTo": "Übergeben an",
+    "orcaSeparator": ", ",
+    "orcaAnd": " und ",
+    "orcaUnnamed_one": "{{count}} unbenannten Worker",
+    "orcaUnnamed_other": "{{count}} unbenannte Worker",
+    "orcaMore": "insgesamt {{count}} Worker",
+    "orcaCollapse": "Weniger anzeigen",
+    "status": {
+      "running": "Läuft",
+      "needsAction": "Wartet auf dich",
+      "error": "Fehler",
+      "idle": "Inaktiv"
+    }
+  },
+  "botTaskLetter": {
+    "replied": "hat geantwortet",
+    "toggle": "Antwort von „{{title}}“ ein- oder ausblenden",
+    "openTask": "Aufgabe öffnen"
   }
 }

@@ -1,3 +1,4 @@
+import { usePluginPickerEngines } from "./usePluginPickerEngines";
 import { useEffect, useRef, useState } from "react";
 import { Alert, Platform } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -27,21 +28,21 @@ import {
 import {
   isPluginEngineEffort,
   PLUGIN_ENGINE_DEFAULT_MODEL,
-  usePluginEngines,
   type MobilePluginEngineSelection,
 } from "@/session/pluginEngines";
 
-/** Native selector reads the execution computer's catalog; no local defaults are written. */
 export function PluginModelPicker({
   request,
   deviceId,
   onAnswer,
+  pushRefreshActive = true,
 }: {
   request: PluginModelPickerRequest;
   deviceId: string;
   onAnswer(
     route: PluginModelSelection | null,
   ): Promise<{ handled: boolean; accepted: boolean }>;
+  pushRefreshActive?: boolean;
 }) {
   const { t } = useTranslation();
   const providers = useDeviceProviders(deviceId),
@@ -60,8 +61,9 @@ export function PluginModelPicker({
   );
   const [pluginEngineSelection, setPluginEngineSelection] =
     useState<MobilePluginEngineSelection | null>(() =>
-      request.initial?.agentKind === "acp" && !request.initial.agentDeviceId
+      request.initial?.agentKind === "acp" && (!request.initial.agentDeviceId || request.allowRemote)
         ? {
+            deviceId: request.initial.agentDeviceId ?? null,
             providerId: request.initial.providerId,
             modelId: request.initial.model || PLUGIN_ENGINE_DEFAULT_MODEL,
             ...(isPluginEngineEffort(request.initial.effort)
@@ -70,16 +72,21 @@ export function PluginModelPicker({
           }
         : null,
     );
-  const pluginEngines = usePluginEngines(maker, deviceId, true);
   const [agentDeviceId, setAgentDeviceId] = useState<string | null>(
     request.initial?.agentKind === "acp" ? null : (request.initial?.agentDeviceId ?? null),
   );
   const [selectedModelGroup, setSelectedModelGroup] = useState<string | null>(
-    request.initial?.agentKind === "acp" ? null : (request.initial?.modelGroup ?? null),
+    request.initial?.modelGroup ?? null,
   );
   const hostModelGroupsPayload = useHostModelGroupsPayload(deviceId, maker, true);
+  const keepDeviceIds = [...new Set([agentDeviceId, pluginEngineSelection?.deviceId].filter((id): id is string => !!id))];
   const remoteCatalogs = useRemoteAgentCatalogs({ enabled: request.allowRemote === true, controlledDeviceId: deviceId,
-    keepDeviceIds: agentDeviceId ? [agentDeviceId] : [] });
+    keepDeviceIds });
+  const pluginEngines = usePluginPickerEngines({
+    maker, deviceId, pickerOpen: true, activePlugin: !!pluginEngineSelection,
+    activeDeviceId: pluginEngineSelection?.deviceId ?? null,
+    allowRemote: request.allowRemote === true, pushRefreshActive, remoteCatalogs,
+  });
   const remoteSupported = request.allowRemote
     ? { catalogs: remoteCatalogs, selectedDeviceId: agentDeviceId, hostDeviceId: deviceId }
     : undefined;
@@ -93,14 +100,20 @@ export function PluginModelPicker({
     selection?.agent ?? "codex";
   useEffect(() => {
     alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
     void maker
       .getCapabilities(agent)
       .then((raw) => {
-        if (current()) setCapabilities(normalizeMobileAgentCapabilities(raw));
+        if (!cancelled && current()) setCapabilities(normalizeMobileAgentCapabilities(raw));
       })
       .catch(() => {});
     return () => {
-      alive.current = false;
+      cancelled = true;
     };
   }, [maker, agent]);
   const answer = async (route: PluginModelSelection | null) => {
@@ -138,20 +151,21 @@ export function PluginModelPicker({
       return false;
     }
     const { route } = result;
-    if (route.agentKind === "acp") {
-      Alert.alert(t("models.modelGroups.picker.chooseUnavailable", { name: result.groupName }));
-      return false;
-    }
-    setPluginEngineSelection(null);
-    return answer({
+    const isAcp = route.agentKind === "acp";
+    const accepted = await answer({
       ...(route.agentDeviceId && request.allowRemote ? { agentDeviceId: route.agentDeviceId } : {}),
       agentKind: route.agentKind,
       providerId: route.providerId,
-      model: route.model,
+      model: isAcp ? (route.model || PLUGIN_ENGINE_DEFAULT_MODEL) : route.model,
       effort: route.effort ?? overrides?.effort ?? "",
-      fastMode: route.fastMode ?? overrides?.fastMode ?? false,
+      fastMode: isAcp ? false : (route.fastMode ?? overrides?.fastMode ?? false),
       modelGroup: id,
     });
+    if (accepted && current()) {
+      setPluginEngineSelection(null);
+      setSelectedModelGroup(id);
+    }
+    return accepted;
   };
   const pickerModelGroupOptions = useHostModelGroupPickerOptions(
     hostModelGroupsPayload?.groups ?? null,
@@ -219,18 +233,22 @@ export function PluginModelPicker({
                   setPluginEngineSelection(next);
                   return true;
                 },
-                onSelect: (next) => {
-                  setSelection(null);
-                  setAgentDeviceId(null);
-                  setSelectedModelGroup(null);
-                  setPluginEngineSelection(next);
-                  return answer({
+                onSelect: async (next) => {
+                  const accepted = await answer({
+                    ...(request.allowRemote && next.deviceId ? { agentDeviceId: next.deviceId } : {}),
                     agentKind: "acp",
                     providerId: next.providerId,
                     model: next.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
                     effort: next.effort ?? "",
                     fastMode: false,
                   });
+                  if (accepted && current()) {
+                    setSelection(null);
+                    setAgentDeviceId(null);
+                    setSelectedModelGroup(null);
+                    setPluginEngineSelection(next);
+                  }
+                  return accepted;
                 },
                 onOpen: pluginEngines.refresh,
               },
@@ -244,10 +262,8 @@ export function PluginModelPicker({
           setSelection(value);
           return true;
         },
-        onSelect: (value, source) => {
-          setPluginEngineSelection(null);
-          setSelectedModelGroup(null);
-          return answer({
+        onSelect: async (value, source) => {
+          const accepted = await answer({
             ...(source?.deviceId ? { agentDeviceId: source.deviceId } : {}),
             agentKind: value.agent === "claude-code" ? "cc" : value.agent,
             providerId: value.providerId,
@@ -255,6 +271,13 @@ export function PluginModelPicker({
             effort: value.effort ?? "",
             fastMode: value.fast,
           });
+          if (accepted && current()) {
+            setPluginEngineSelection(null);
+            setSelectedModelGroup(null);
+            setAgentDeviceId(source?.deviceId ?? null);
+            setSelection(value);
+          }
+          return accepted;
         },
       }}
     />

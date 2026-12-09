@@ -1,12 +1,3 @@
-/**
- * 测试价值
- * - 生产入口：manageNginx 的 prepare/activate/renew/rollback/remove；观察实际写出的配置与恢复结果。
- * - 规则依据：2026-10-29 用户要求自动兼容 Nginx；不得停用已有网站、覆盖其他人的配置或破坏证书续期。
- * - 现有覆盖缺口：Desktop SSH fake 只覆盖调度，未执行远端配置事务。
- * - 最小输入：带默认网站的 80/443 配置、同一个块监听两端口/多个 IP、NAT 公网地址、校验失败及中途断开。
- * - tier：unit。文件系统/进程为内存适配，独立 CLI 的真实 Nginx 验证另在 Docker 执行。
- * - 实测耗时：单独运行本文件 0.398 秒（22 例，2026-10-29）。
- */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -192,8 +183,6 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-// #12427 diagnostic follow-up: real prepare entry; existing quote tests only cover successful parsing.
-// Unit: included-file syntax failures must identify their source without returning argument values.
 it.each([
   ['# header\r\nserver {\r\n  proxy_set_header Authorization private-test-token\r\n}', 'Invalid Nginx directive', 3, 3, 'proxy_set_header'],
   ['# header\nserver {\n  set $secret "private-test-token', 'Invalid Nginx token', 3, 15, null],
@@ -307,7 +296,6 @@ it('restores the complete original configuration after failed validation and aut
   expect(h.files.get(site)).toBe(originalSite);
   h.failTest = 0;
   prepare();
-  // 模拟 SSH 中断；下一次 prepare 自行撤销未提交事务，不叠加重复配置。
   prepare();
   material('key-one');
   manageNginx('activate');
@@ -360,7 +348,6 @@ it('restores a separate HTTPS file after activation fails and preserves other ce
   expect(h.files.get(tlsFile)).toBe(originalTls);
 });
 
-// PR #7776：新增域名不能改变隐式默认网站，具体 IP 监听不能影响另一地址的站点。
 it('keeps the implicit TLS default when adding a domain relay', () => {
   const implicit = originalSite.replace('443 ssl default_server', '443 ssl').replace('server_name website.example.test;', 'server_name _;');
   h.files.set(site, implicit);
@@ -375,7 +362,6 @@ it('keeps the implicit TLS default when adding a domain relay', () => {
   expect(h.files.get(site)).toBe(implicit);
 });
 
-// PR #7776：Nginx 的省略 listen、只写地址两种语法仍占用 HTTP 80，不能新增站点抢走默认网页。
 it.each([
   ['', '203.0.113.10'],
   ['listen 203.0.113.10;', '203.0.113.10'],
@@ -411,7 +397,6 @@ it('uses the matching specific socket and leaves other IP defaults and HTTP site
   expect(h.files.get(site)).toBe(targeted + '\n' + unrelated);
 });
 
-// PR #7776：公网地址可能在 NAT 后；没有同族监听时不能把它当成本机网卡地址。
 it.each(['203.0.113.10', 'relay.example.test'])('opens an unbound port on a wildcard for a NAT public address (%s)', (address) => {
   const httpOnly = originalSite.slice(0, originalSite.indexOf('server { listen 443'));
   h.files.set(site, httpOnly);

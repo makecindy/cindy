@@ -1,10 +1,3 @@
-/**
- * Explicit user push operation for git-review.
- *
- * Pushes use normal Git credential helpers and pre-push hooks. The caller must
- * hold gitRepoWriteQueue for the repo root before invoking this module.
- */
-
 import { GitRunError, runGit } from './gitRunner.js';
 import { parseMergeTreeConflictFiles } from '../worktree/branchSync.js';
 import { isSafeAutomaticRebase } from '../worktree/rebaseSafety.js';
@@ -271,7 +264,6 @@ async function readAheadBehindForPush(
       return { ahead: aheadRaw, behind: behindRaw };
     }
   } catch {
-    // Fall back to status counts.
   }
   return fallback;
 }
@@ -451,7 +443,6 @@ export async function pushBranch(
     return syncAndPush(repoRoot, branch, status, target);
   }
   if (status.scope.aheadBehind.behind > 0) {
-    // 纯落后(本地无新提交)不给 needs-force:强推只会把远端回退。分叉(ahead>0)才进入确认流程。
     if (status.scope.aheadBehind.ahead === 0) {
       throw new GitReviewPushError('local branch has no new commits to push; pushing would rewind the remote');
     }

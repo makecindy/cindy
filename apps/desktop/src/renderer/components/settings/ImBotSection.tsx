@@ -1,18 +1,4 @@
 import { imBotSettings } from './ImBotSection.settings-search';
-/**
- * ImBotSection —— 「IM 机器人」设置页: 一个聊天软件一行, 点进去设置(2026-11-24 用户选定方案 A)。
- *
- *   - 主页: 「已连接」与「还可以连接」两组, 每个聊天软件只出现一次; 行内一句话说清状态和谁来回复。
- *     底部是声明了 IM 入口的插件。
- *   - 聊天软件子页: 同时有官方机器人与你自己的机器人时两种方式上下排列(官方一张卡, 自己的一组卡);
- *     只有一种方式时直接给那一种。最常改的(谁来回复、模型、群聊)在上, 不常改的收进下一层页面,
- *     连接与解绑在最下面。
- *   - 导航是页面内状态(主页 → 子页 → 更深一层), 返回逐级退回; 设置搜索的结果先打开对应子页,
- *     再由 useSettingsSectionTarget 定位到具体一项。
- *
- * 官方机器人整组只挂一份 HookConnectionsSection(固定在同一位置, 换页不重挂): 主页用它回报的状态画行,
- * 子页只显示对应那一张卡, 自动弹出的确认框也只有一份。本地模式没有官方机器人。
- */
 
 import {
   AtSign,
@@ -21,6 +7,7 @@ import {
   Gamepad2,
   Hash,
   MessageCircle,
+  Plus,
   Send,
   Zap,
   type LucideIcon,
@@ -31,7 +18,7 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/contexts/AuthContext';
 import { cn } from '@/lib/utils';
 import { useBotProfiles } from '@/features/bots/botStore';
-import type { BotImConnectionView } from '../../../shared/botImConnection';
+import type { BotImChannel, BotImConnectionView } from '../../../shared/botImConnection';
 import {
   SettingsCard,
   SettingsPageHeader,
@@ -52,7 +39,7 @@ import {
   type HookConnectionsShow,
   type OfficialImSummary,
 } from './HookConnectionsSection';
-import { ImBotNavProvider, ImBotStatusText, type ImBotNav, type ImBotStatusTone } from './ImBotPageParts';
+import { ImBotNavProvider, ImBotStatusText, ImCompanionBotRows, type ImBotNav, type ImBotStatusTone } from './ImBotPageParts';
 import { ImPluginEntrancesCard, useImEntrancePlugins } from './ImPluginEntrances';
 import { useImReplyTarget } from './ImReplyTargetField';
 import { TelegramBotSettings, useTelegramListStatus } from './TelegramBotSection';
@@ -60,7 +47,9 @@ import { WechatBotSettings, useWechatListStatus } from './WechatBotSection';
 import { WecomBotSettings, useWecomListStatus } from './WecomBotSection';
 import { showCindyGroup } from './imBotVisibility';
 
-/** 「IM 机器人」旧分区 id(?imGroup= 深链与设置跳转仍会带它); 新结构下都落在主页。 */
+const desktopOnlyTakeover = (id: string) => window.electronAPI?.hostClientMode === true &&
+  (id === 'dingtalk' || id === 'wecom' || id === 'wechat');
+
 export type ImBotSettingsGroup = 'cindy' | 'personal';
 
 export function isImBotSettingsGroup(value: string | null): value is ImBotSettingsGroup {
@@ -73,13 +62,10 @@ type PersonalApp = Exclude<ImBotApp, 'slack' | 'x'>;
 interface AppDef {
   id: ImBotApp;
   icon: LucideIcon;
-  /** 官方机器人渠道(没有 = 只有你自己的机器人)。 */
   official?: CindyImCard;
-  /** 有「你自己的机器人」这种方式。 */
   personal: boolean;
 }
 
-/** 主页顺序: 国内常用在前, 海外在后; 同组内按常用程度。 */
 const APPS: readonly AppDef[] = [
   { id: 'wechat', icon: MessageCircle, personal: true },
   { id: 'feishu', icon: Feather, official: 'feishu', personal: true },
@@ -93,19 +79,23 @@ const APPS: readonly AppDef[] = [
 
 type Nav =
   | { app: ImBotApp; page: string | null }
-  | { app: 'projects'; page: null; returnApp?: ImBotApp }
+  | { app: 'projects'; page: null; returnApp?: ImBotApp; returnPage?: string | null }
   | null;
 
-/** 设置搜索 / 深链的落点 → 该打开哪个子页(以及更深一层)。 */
+const TOP_PAGES = new Set(['personal', 'official', 'add', 'setup']);
+
 function navForTarget(targetId: string | undefined): Nav {
   if (!targetId) return null;
   if (targetId === imBotSettings.projects.targetId) return { app: 'projects', page: null };
-  if (targetId === 'personal-im-feishu-groups') return { app: 'feishu', page: null };
+  if (targetId === 'personal-im-feishu-groups') return { app: 'feishu', page: 'personal' };
   if (targetId === 'personal-im-discord-channels') return { app: 'discord', page: 'channels' };
-  if (targetId === 'cindy-im-feishu-working-device') return { app: 'feishu', page: null };
-  const match = /^(?:cindy|personal)-im-([a-z]+)$/.exec(targetId);
-  const app = match?.[1] as ImBotApp | undefined;
-  return app && APPS.some((item) => item.id === app) ? { app, page: null } : null;
+  if (targetId === 'cindy-im-feishu-working-device') return { app: 'feishu', page: 'official' };
+  const match = /^(cindy|personal)-im-([a-z]+)$/.exec(targetId);
+  const app = match?.[2] as ImBotApp | undefined;
+  if (!app || !APPS.some((item) => item.id === app)) return null;
+  const def = APPS.find((item) => item.id === app)!;
+  if (match![1] === 'cindy') return def.official ? { app, page: 'official' } : { app, page: null };
+  return def.personal ? { app, page: 'personal' } : { app, page: null };
 }
 
 const OFFICIAL_TONE: Record<ChannelBadgeTone, ImBotStatusTone> = {
@@ -121,7 +111,6 @@ function AppIcon({ icon: Icon }: { icon: LucideIcon }) {
 
 export function ImBotSection({ targetGroup: _targetGroup }: { targetGroup: ImBotSettingsGroup | null }) {
   const { mode, dataOwnerId } = useAuth();
-  // 换账号时整页从主页重新开始(各渠道状态都按数据主人缓存)。
   return <ImBotPages key={`${mode}:${dataOwnerId ?? 'none'}`} cindyGroupAvailable={showCindyGroup({ mode })} />;
 }
 
@@ -135,7 +124,6 @@ function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
   const [nav, setNav] = useState<Nav>(() => navForTarget(entry?.targetId) ?? navForTarget(entry?.fallbackTargetId));
   const rootRef = useRef<HTMLDivElement | null>(null);
 
-  // 订阅本机已在「伙伴 → 消息平台」里配置的伙伴专属机器人，升级后设置页主页与子页都能一眼看见。
   useEffect(() => {
     const api = (window as { electronAPI?: Partial<Window['electronAPI']> }).electronAPI?.botImConnection;
     if (!api || typeof api.list !== 'function') return;
@@ -149,8 +137,7 @@ function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
     return () => { cancelled = true; off?.(); };
   }, []);
 
-  // 各渠道状态(只读订阅, 与子页同一份 hook)。
-  const personal: Record<PersonalApp, { configured: boolean; tone: ImBotStatusTone; labelKey: string }> = {
+  const personal: Record<PersonalApp, { configured: boolean; tone: ImBotStatusTone; labelKey: string; name?: string | null }> = {
     wechat: useWechatListStatus(),
     feishu: useFeishuListStatus(),
     telegram: useTelegramListStatus(),
@@ -167,21 +154,30 @@ function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
   };
   const wechatCompanion = useWechatListStatus().companionBotId;
 
-  /** 官方渠道在这个账号 / 这次灰度里是否出现。 */
+  const configuredBefore = useRef<Partial<Record<PersonalApp, boolean>>>({});
+  useEffect(() => {
+    for (const app of Object.keys(personal) as PersonalApp[]) {
+      const was = configuredBefore.current[app];
+      const now = personal[app].configured;
+      configuredBefore.current[app] = now;
+      if (was && !now) {
+        setNav((current) => (current && current.app === app && current.page === 'personal' ? { ...current, page: null } : current));
+      }
+    }
+  });
+
   const officialVisible = useCallback(
     (app: AppDef) => cindyGroupAvailable && !!app.official && official[app.official]?.visible === true,
     [cindyGroupAvailable, official],
   );
   const availableApps = APPS.filter((app) => app.personal || officialVisible(app));
 
-  // 搜索结果 / 深链: 打开对应子页(官方渠道还没下发时留在主页)。
   useLayoutEffect(() => {
     const target = navForTarget(entry?.targetId) ?? navForTarget(entry?.fallbackTargetId);
     if (!target) return;
     setNav(target);
   }, [entry, activation]);
 
-  // 换页回到顶部(搜索定位在这之后接管滚动)。
   const navKey = nav ? `${nav.app}/${nav.page ?? ''}` : '';
   useLayoutEffect(() => {
     rootRef.current?.scrollIntoView({ block: 'start' });
@@ -194,9 +190,10 @@ function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
     setNav((current) => {
       if (!current) return null;
       if (current.app === 'projects') {
-        return current.returnApp ? { app: current.returnApp, page: null } : null;
+        return current.returnApp ? { app: current.returnApp, page: current.returnPage ?? null } : null;
       }
-      return current.page ? { ...current, page: null } : null;
+      if (!current.page) return null;
+      return TOP_PAGES.has(current.page) ? { ...current, page: null } : { ...current, page: 'personal' };
     });
   }, []);
   useSettingsSubpageBack(nav ? stepBack : null);
@@ -209,11 +206,10 @@ function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
       openProjects: () => setNav((current) => ({
         app: 'projects',
         page: null,
-        ...(current && current.app !== 'projects' ? { returnApp: current.app } : {}),
+        ...(current && current.app !== 'projects' ? { returnApp: current.app, returnPage: current.page } : {}),
       })),
       back: stepBack,
       appName: def ? appName(def.id) : undefined,
-      multiWay: !!def && def.personal && officialVisible(def),
       companionConnections,
     };
   }, [nav, officialVisible, stepBack, appName, companionConnections]);
@@ -221,7 +217,6 @@ function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
   const companionName = (id: string | null | undefined) =>
     id ? bots.find((bot) => bot.id === id)?.name ?? t('settings.imBot.replyTarget.missingCompanion') : null;
 
-  /** 主页一行的状态与说明。 */
   const rowFor = (app: AppDef): { inUse: boolean; hint: ReactNode } => {
     const parts: string[] = [];
     let tone: ImBotStatusTone = 'off';
@@ -277,7 +272,10 @@ function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
     const renderRows = (items: typeof rows) => (
       <SettingsCard>
         {items.map(({ app, hint }) => (
-          <SettingsRow key={app.id} lead={<AppIcon icon={app.icon} />} title={appName(app.id)} hint={hint}
+          <SettingsRow key={app.id} lead={<AppIcon icon={app.icon} />} title={appName(app.id)}
+            hint={desktopOnlyTakeover(app.id) ? (
+              <>{hint}<span className="block">{t('newChat.takeoverMask.desktopOnly')}</span></>
+            ) : hint}
             chevron onClick={() => openApp(app.id)} data-im-bot-app={app.id} />
         ))}
       </SettingsCard>
@@ -298,7 +296,6 @@ function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
               {renderRows(rest)}
             </SettingsSection>
           ) : null}
-          {/* 「项目与模型」独立成组，方便查找；官方机器人、选了项目的个人机器人和插件共用这一份。 */}
           <SettingsSection className="scroll-mt-4" title={t('settings.imBot.groups.shared')}>
             <SettingsCard>
               <SettingsRow title={t(imBotSettings.projects.titleKey)} hint={t(imBotSettings.projects.descriptionKey)}
@@ -325,44 +322,165 @@ function ImBotPages({ cindyGroupAvailable }: { cindyGroupAvailable: boolean }) {
     );
   } else {
     const def = APPS.find((app) => app.id === nav.app)!;
+    const backLabel = t('settings.imBot.nav.backTo', { page: nav.page ? appName(def.id) : rootTitle });
+    const appHeader = (title: ReactNode, adornment?: ReactNode, description?: ReactNode) => (
+      <SettingsPageHeader title={title} adornment={adornment} description={description}
+        onBack={appNav.back} backLabel={backLabel} backProps={{ title: backLabel }} />
+    );
+    const mine = def.personal ? personal[def.id as PersonalApp] : null;
+    const theirs = def.official && officialVisible(def) ? official[def.official] : undefined;
+    const officialAdded = !!theirs && (theirs.enabled || theirs.linked);
+    const companionRows = def.id === 'wechat' || def.id === 'x' || def.id === 'slack' ? null : def.id;
+    const hasCompanionBots = companionConnections.some((conn) => conn.channel === def.id);
+    const personalName = mine?.name ?? t('settings.imBot.ways.personal');
+    const replySummary = (companionId: string | null | undefined) => {
+      const name = companionName(companionId);
+      return name ? t('settings.imBot.replyTarget.summary', { name }) : t('settings.imBot.list.cindyReplies');
+    };
+
+    const ways = (
+      <SettingsCard>
+        {def.official && officialVisible(def) ? (
+          <SettingsRow
+            title={t('settings.imBot.ways.official')}
+            hint={t('settings.imBot.ways.officialHint')}
+            value={officialAdded ? t('settings.imBot.ways.added') : undefined}
+            chevron={!officialAdded}
+            disabled={officialAdded}
+            onClick={officialAdded ? undefined : () => appNav.open('official')}
+          />
+        ) : null}
+        {def.personal ? (
+          <SettingsRow
+            wrap
+            title={t('settings.imBot.ways.personalSetupTitle')}
+            hint={mine?.configured ? t('settings.imBot.ways.personalOnlyOne') : t(`settings.imBot.ways.personalSetupHint.${def.id}`)}
+            value={mine?.configured ? t('settings.imBot.ways.added') : undefined}
+            chevron={!mine?.configured}
+            disabled={mine?.configured}
+            onClick={mine?.configured ? undefined : () => appNav.open('setup')}
+          />
+        ) : null}
+      </SettingsCard>
+    );
+
     if (!nav.page) {
-      const backLabel = t('settings.imBot.nav.backTo', { page: rootTitle });
+      const anyBot = officialAdded || !!mine?.configured || hasCompanionBots;
       content = (
-        <SettingsPageHeader title={appName(def.id)} onBack={appNav.back} backLabel={backLabel} backProps={{ title: backLabel }} />
+        <>
+          {appHeader(appName(def.id))}
+          {anyBot ? (
+            <SettingsSection title={t('settings.imBot.bots.title')} description={t('settings.imBot.bots.description')}>
+              <SettingsCard>
+                {officialAdded && theirs ? (
+                  <SettingsRow
+                    data-im-bot-row="official"
+                    lead={<AppIcon icon={def.icon} />}
+                    title={<span className="inline-flex min-w-0 items-center gap-2">
+                      <span className="[overflow-wrap:anywhere]">{t('settings.imBot.ways.official')}</span>
+                      <OfficialBadge />
+                    </span>}
+                    hint={<ImBotStatusText tone={OFFICIAL_TONE[theirs.tone]}>
+                      {[theirs.label, theirs.enabled ? replySummary(theirs.companionBotId) : null].filter(Boolean).join(' · ')}
+                    </ImBotStatusText>}
+                    chevron
+                    onClick={() => appNav.open('official')}
+                  />
+                ) : null}
+                {mine?.configured ? (
+                  <SettingsRow
+                    data-im-bot-row="personal"
+                    lead={<BotInitial name={personalName} />}
+                    title={personalName}
+                    hint={<ImBotStatusText tone={mine.tone}>
+                      {[t(mine.labelKey), mine.tone === 'connected'
+                        ? replySummary(def.id === 'wechat' ? wechatCompanion : replyTargets[def.id as keyof typeof replyTargets]?.companionBotId)
+                        : null].filter(Boolean).join(' · ')}
+                    </ImBotStatusText>}
+                    chevron
+                    onClick={() => appNav.open('personal')}
+                  />
+                ) : null}
+                {companionRows ? <ImCompanionBotRows channel={companionRows as Exclude<BotImChannel, 'imessage'>} /> : null}
+                <SettingsRow
+                  data-im-bot-row="add"
+                  lead={<SettingsRowIcon><Plus size={16} aria-hidden /></SettingsRowIcon>}
+                  title={t('settings.imBot.bots.add')}
+                  chevron
+                  onClick={() => appNav.open('add')}
+                />
+              </SettingsCard>
+            </SettingsSection>
+          ) : (
+            <SettingsSection title={t('settings.imBot.bots.emptyTitle')} description={t('settings.imBot.bots.emptyDescription')}>
+              {ways}
+            </SettingsSection>
+          )}
+        </>
       );
+    } else if (nav.page === 'add') {
+      content = (
+        <>
+          {appHeader(t('settings.imBot.bots.addTitle'))}
+          {ways}
+        </>
+      );
+    } else if (nav.page === 'official') {
+      content = appHeader(t('settings.imBot.ways.official'), <OfficialBadge />);
       if (def.official && officialVisible(def)) officialShow = def.official;
-    }
-    if (def.personal) {
-      personalPart = def.id === 'wechat' ? <WechatBotSettings />
-        : def.id === 'feishu' ? <FeishuBotSettings
-            preferredService={entry?.id === 'imBot.lark' ? 'lark' : entry?.id === 'imBot.feishu' ? 'feishu' : null}
-            searchActivation={activation} />
-          : def.id === 'telegram' ? <TelegramBotSettings />
-            : def.id === 'discord' ? <DiscordBotSettings />
-              : def.id === 'wecom' ? <WecomBotSettings />
-                : <DingTalkBotSettings />;
+    } else {
+      if (nav.page === 'personal') {
+        content = appHeader(personalName);
+      } else if (nav.page === 'setup' && (def.id === 'telegram' || def.id === 'wecom' || def.id === 'dingtalk' || def.id === 'wechat')) {
+        content = appHeader(t('settings.imBot.ways.personalSetupTitle'));
+      }
+      if (def.personal) {
+        personalPart = def.id === 'wechat' ? <WechatBotSettings />
+          : def.id === 'feishu' ? <FeishuBotSettings
+              preferredService={entry?.id === 'imBot.lark' ? 'lark' : entry?.id === 'imBot.feishu' ? 'feishu' : null}
+              searchActivation={activation} />
+            : def.id === 'telegram' ? <TelegramBotSettings />
+              : def.id === 'discord' ? <DiscordBotSettings />
+                : def.id === 'wecom' ? <WecomBotSettings />
+                  : <DingTalkBotSettings />;
+      }
     }
   }
 
-  const appHeaderShown = !!nav && !(nav.app !== 'projects' && nav.page);
-  // 官方机器人那张卡与「用你自己的机器人」一行入口平级时(还没配好自己的), 两张卡贴近成一组(14px)。
-  const pairedCards = !!nav && nav.app !== 'projects' && appNav.multiWay
-    && !personal[nav.app as PersonalApp]?.configured;
+  const appHeaderShown = !!nav && nav.app !== 'projects' && content !== null;
 
   return (
     <ImBotNavProvider value={appNav}>
       <SettingsPageScope>
-        {/* 三个位置固定(页头 / 官方机器人 / 你自己的机器人): 官方那一份换页时不重挂。标题到内容 24px, 两组之间 36px。 */}
-        <div ref={rootRef} className={cn('flex min-w-0 flex-col', appHeaderShown && (pairedCards
-          ? 'gap-3.5 [&>*:first-child]:mb-2.5'
-          : 'gap-9 [&>*:first-child]:-mb-3'))}>
+        <div ref={rootRef} className={cn('flex min-w-0 flex-col', appHeaderShown && 'gap-9 [&>*:first-child]:-mb-3')}>
           {content}
           {cindyGroupAvailable || officialShow === 'projects' ? (
             <HookConnectionsSection show={officialShow} onSummary={cindyGroupAvailable ? setOfficial : undefined} />
           ) : null}
+          {personalPart && nav && desktopOnlyTakeover(nav.app) && (
+            <p className="text-13 text-[var(--text-secondary)]">{t('newChat.takeoverMask.desktopOnly')}</p>
+          )}
           {personalPart}
         </div>
       </SettingsPageScope>
     </ImBotNavProvider>
+  );
+}
+
+function OfficialBadge() {
+  const { t } = useTranslation();
+  return (
+    <span className="shrink-0 rounded-full border border-[var(--settings-badge-border)] bg-[var(--settings-badge-bg)] px-2 py-px text-10 font-medium leading-[1.5] text-[var(--text-secondary)]">
+      {t('settings.imBot.bots.officialBadge')}
+    </span>
+  );
+}
+
+function BotInitial({ name }: { name: string }) {
+  const first = Array.from(name.replace(/^@/, '').trim())[0]?.toLocaleUpperCase() ?? '?';
+  return (
+    <SettingsRowIcon>
+      <span aria-hidden className="text-13 font-medium leading-none">{first}</span>
+    </SettingsRowIcon>
   );
 }

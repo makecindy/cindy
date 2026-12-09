@@ -1,16 +1,3 @@
-/**
- * The local history view reader (moved from localDb/ipc/messages.ts, 2026-11-17): the page reader
- * `createHistoryViewReader` is given over the owner database, with list, outline, hydrate, validate,
- * revision and anchor as the desktop wrote them. Without Electron, so the Node Host binds the same
- * reader. What differs by process comes in as ports: whether a turn is still settling (`running`),
- * the in-flight rows (`live`), whether the caller is a device-link peer (`isDeviceLinkCaller`), the
- * external history import before a page (`importBeforeList`) and the task image restoration
- * (`restoreTaskImages`). The last two pull Electron in on the desktop; absent, nothing is imported
- * and rows are returned as read.
- *
- * `readPriorUserRoundCost` (moved from messages.ts unchanged, 2026-11-18) lives here too: the cost
- * already recorded in the visible user round, which turn cost recording adds to the final message.
- */
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import { sumUsageAmounts, supplementalConversationAmounts } from '@cindy/maker-shared/usage-cost-details';
 import { historyOutlineContent, historyOutlineContentStamp, withHistoryArtifacts } from './historyViewOutline';
@@ -34,54 +21,38 @@ import {
 } from '../../../shared/regionalMoney.js';
 import type { Message } from '../../../renderer/lib/ccAgent.types';
 import { createHistoryViewReader } from './historyViewReader';
+import { HISTORY_SESSION_WRITES_TABLE } from '../historySessionWrites';
 
 type MessageRow = typeof messages.$inferSelect;
 type MessageRowWithRowid = MessageRow & { rowid: number };
 
 export interface LocalHistoryReadPorts {
-  /** Before an unpaged read: the desktop's external history import (runMessagesListImportSideEffects). */
   importBeforeList?(sessionId: string, opts: { deviceLinkFirstPage: boolean }): Promise<void>;
-  /** Local task images on durable assistant rows (the desktop's restoreTaskImageRows). */
   restoreTaskImages?: typeof restoreTaskImageRows;
 }
 
 export interface LocalHistoryViewReaderPorts extends LocalHistoryReadPorts {
-  /** The turn has not settled yet (the desktop: isSessionTurnPendingCompletion). Read on every call. */
   running(sessionId: string): boolean;
-  /** Rows of the turn not yet in the database (the desktop: getSessionThinkingSnapshots). Read on every call. */
   live(sessionId: string): Message[];
-  /** The call comes from a device-link peer (the desktop: isDeviceLinkInvoke). */
   isDeviceLinkCaller?(): boolean;
 }
 
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 
-/**
- * Skip silent-stop autoResume user rows without letting one bad historical
- * agent_meta blob fail the whole page query. SQLite may evaluate
- * json_extract even when a sibling OR json_valid(...) = 0 is already true.
- */
 function notAutoResumeAgentMetaSql() {
   return sql`(${messages.agentMeta} IS NULL OR CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.autoResume') END IS NOT 1)`;
 }
 
-/**
- * The already-recorded cost segments for the visible user round immediately
- * before an assistant message. `turnCostUsd` remains deliberately segment
- * scoped; callers use this value only to produce a user-facing round total.
- */
 export interface PriorUserRoundCost {
   amounts?: RegionalMoney[];
   additionalCosts?: RegionalMoney[];
   money: RegionalMoney | null;
   costUsd: number;
   hasEstimatedValue: boolean;
-  /** 本轮是该任务（或 /clear 之后）第一条真实用户请求。 */
   isFirstUserRound?: boolean;
 }
 
-/** `readMessagesList` of the desktop, with its two process-specific steps as ports. */
 export function createReadMessagesList(ports: LocalHistoryReadPorts) {
   return async function readMessagesList(sessionId: unknown, opts: unknown, skipImport = false, outline = false) {
     const sid = requireString(sessionId, 'sessionId');
@@ -95,9 +66,6 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       void recoverGeneratedImagesForHistory(sid).catch(() => undefined);
     }
 
-    // 外部历史导入(Codex rollout / Claude transcript):device-link 隧道调用
-    // 只在首页请求跑(分页跳过,#318 性能语义;首页判定 = 无任何分页游标),
-    // 覆盖「被控端从未本机打开该会话」的导入缺口。
     if (!skipImport) await ports.importBeforeList?.(
       sid,
       {
@@ -129,7 +97,6 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       if (afterRow.length > 0) afterCursor = afterRow[0];
     }
 
-    // /clear：过滤 createdAt > session.clearedAt，本地 DB 旧消息也遵守 clearedAt 边界
     const sessionRow = await db
       .select({ clearedAt: sessions.clearedAt })
       .from(sessions)
@@ -137,7 +104,6 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
       .limit(1);
     const clearedAtMs = sessionRow[0]?.clearedAt ?? null;
 
-    // rewind-session：list 永远过滤 rewind_at IS NULL —— 被 rewind 软删的消息在 UI 上不可见
     const conds: (SQL<unknown> | undefined)[] = [
       eq(messages.sessionId, sid),
       isNull(messages.rewindAt),
@@ -184,24 +150,28 @@ export function createReadMessagesList(ports: LocalHistoryReadPorts) {
   };
 }
 
+export async function readHistorySessionRevision(sessionId: string): Promise<string> {
+  const current = getCurrentDbClientSnapshot();
+  if (!current) throw new Error('DbClient not ready');
+  const [version] = await current.client.query<{ changes: number; version: number; counted: number }>(
+    `SELECT total_changes() AS changes, data_version AS version,
+      (SELECT count(*) FROM temp.sqlite_master WHERE type = 'table' AND name = ?) AS counted
+    FROM pragma_data_version`, [HISTORY_SESSION_WRITES_TABLE]);
+  if (!version.counted) return `${current.clientEpoch}:${version.version}:${version.changes}`;
+  const [session] = await current.client.query<{ version: number }>(
+    `SELECT version FROM temp.${HISTORY_SESSION_WRITES_TABLE} WHERE session_id = ?`, [sessionId]);
+  return `${current.clientEpoch}:${version.version}:s${session?.version ?? 0}`;
+}
+
 export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts) {
   const readMessagesList = createReadMessagesList(ports);
   const readRunning = (sessionId: string) => ports.running(sessionId);
   const readLive = (sessionId: string) => ports.live(sessionId);
   return createHistoryViewReader({
     list: readMessagesList,
-    // readMessagesList skips paged imports only for device-link callers (#318).
     shareScope: () => (ports.isDeviceLinkCaller?.() ? 'device-link' : 'local'),
     isVolatileItemId: (id: string) => id.startsWith('history-live:'),
-    revision: async () => {
-      const current = getCurrentDbClientSnapshot();
-      if (!current) throw new Error('DbClient not ready');
-      // Own writes increment total_changes; writes through other connections
-      // increment data_version. Both run on the existing database worker.
-      const [version] = await current.client.query<{ changes: number; version: number }>(
-        'SELECT total_changes() AS changes, data_version AS version FROM pragma_data_version');
-      return `${current.clientEpoch}:${version.version}:${version.changes}`;
-    },
+    revision: readHistorySessionRevision,
     outline: (sid, opts, skipImport) => readMessagesList(sid, opts, skipImport, true),
     hydrate: async (sid, ids) => {
       const imageDbClient = getDbClient();
@@ -271,11 +241,6 @@ function clampLimit(raw: unknown): number {
   return Math.min(Math.max(Math.floor(n), 1), MAX_LIMIT);
 }
 
-/**
- * Same-ms message ordering must follow SQLite insertion order, not the random
- * cuid message id. `rowid` is stable for this local table and avoids a schema
- * migration solely for pagination tie-breaking.
- */
 export function getMessageSelectFields() {
   return {
     id: messages.id,
@@ -298,20 +263,6 @@ export function messageToCamelWithRowid(row: MessageRowWithRowid): Message {
   };
 }
 
-/**
- * Compatibility projection for messages created before userTurnCostUsd existed.
- *
- * This is deliberately read-only: a history page can immediately display the
- * correct user-round total without rewriting legacy data or changing the raw
- * segment values used by every billing aggregate. Media charges are committed
- * on the user row before the assistant follow-up. Rebuild their display snapshot
- * from that ledger: missing metadata and existing totals/snapshots cannot prove
- * that the latest fee was projected.
- *
- * Scan only from the oldest row on this page back to the previous real user
- * boundary. A full-session walk here used to re-read tens of thousands of
- * agent_meta blobs on every history page.
- */
 export async function hydrateLegacyUserTurnCosts(history: Message[]): Promise<Message[]> {
   const pageAssistantClientIds = new Set(history.filter(message => message.role === 'assistant')
     .map(message => message.clientId));
@@ -351,9 +302,6 @@ export async function hydrateLegacyUserTurnCosts(history: Message[]): Promise<Me
           and(eq(messages.createdAt, oldestCreatedAtMs), lt(messageRowid, oldestOnPage.rowid)),
         )
       : lt(messages.createdAt, oldestCreatedAtMs);
-  // A visible real user row already establishes this page's cost boundary.
-  // Looking behind it adds a round trip and reads an irrelevant earlier round.
-  // Continuations and pages starting midway through a round still query back.
   const priorUser = oldestOnPage.role === 'user' && oldestOnPage.agentMeta?.autoResume !== true
     && oldestOnPage.rowid != null
     ? [{ createdAt: oldestCreatedAtMs, rowid: oldestOnPage.rowid }]
@@ -447,7 +395,6 @@ export async function hydrateLegacyUserTurnCosts(history: Message[]): Promise<Me
     if (hasRealUserBoundary && roundAmounts.length > 1 && pageAssistantClientIds.has(row.clientId)) {
       mixedRoundByClientId.set(row.clientId, roundAmounts);
     }
-    // Only calculate recovery totals for messages on this history page, not every older segment.
     const needsProjection = additionalCosts.length > 0 || (roundAmounts.length > 1 && !meta?.userTurnCost);
     const roundMoney = needsProjection && pageAssistantClientIds.has(row.clientId)
       ? addCompatibleRegionalMoney(roundValues, segmentMoney?.currency) : null;
@@ -492,8 +439,6 @@ export async function hydrateLegacyUserTurnCosts(history: Message[]): Promise<Me
         } : {}),
         turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails), additionalCosts: additional, userTurnAmounts }) ?? undefined,
       } };
-      // The ledger projection already includes legacy USD segments and estimates.
-      // Do not overwrite it with the older USD-only compatibility subtotal.
       continue;
     }
     if (
@@ -528,16 +473,6 @@ export function isAutoResumeUserMessage(agentMeta: string | null): boolean {
   return parseAgentMetaRecord(agentMeta)?.autoResume === true;
 }
 
-/**
- * Sums prior assistant cost segments back to the latest real user message.
- *
- * An agent can emit several SDK `done` segments while completing one visible
- * user request (for example, background audit progress followed by a final
- * summary). Those segments must stay separate for billing and analytics, but
- * the final message needs their user-round total. This reads only the current
- * round, honours /clear + rewind visibility, and deliberately skips synthetic
- * `autoResume` user rows so an automatic "continue" cannot split a round.
- */
 export async function readPriorUserRoundCost(
   sessionId: string,
   assistantClientId: string,
@@ -586,7 +521,6 @@ export async function readPriorUserRoundCost(
   const realUserRows = userRows.filter((row) => !isAutoResumeUserMessage(row.agentMeta));
   const boundary = realUserRows[0];
   if (!boundary) return { money: null, costUsd: 0, hasEstimatedValue: false };
-  // 运行中插话（delivery: 'steer'）与界面一样归在同一轮，不算新的用户请求。
   const isFirstUserRound =
     realUserRows.filter((row) => parseAgentMetaRecord(row.agentMeta)?.delivery !== 'steer')
       .length === 1;

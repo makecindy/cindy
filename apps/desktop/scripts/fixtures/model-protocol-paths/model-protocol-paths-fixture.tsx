@@ -15,7 +15,6 @@ function snapshot(providerId: string, modelId: string, api: Api, baseUrl: string
 interface Scenario {
   provider: Omit<ProviderView, 'models'>;
   model: Omit<CatalogModel, 'id'> & { id: string };
-  /** Omitted for built-in subscriptions: the production resolver derives their real upstream. */
   selected?: Record<AgentKind, PiModelApi>;
   interfaces?: { api: Api; baseUrl: string; defaultFor: AgentKind[] }[];
   enabled: Record<AgentKind, boolean>;

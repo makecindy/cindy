@@ -1,11 +1,3 @@
-/**
- * Discord 服务器频道准入的纯函数：设置页的每个操作都是「旧配置 → 新配置」的变换。
- * 规范形状与主进程 / 传输层的 `normalizeDiscordChannelAccess`（packages/lizi-im discord/lane.ts）一致，
- * 主进程仍会重新规范化，这里不替它兜底：
- *  - `channels` 只放当前生效的显式选择；
- *  - 服务器被关闭 / 切到全部频道时，原选择收进该服务器的 `savedChannels`，重新开启 / 切回仅指定频道时恢复；
- *  - 没有服务器条目但 `channels` 里有它的频道 = 已开启 + 仅指定频道（存量配置，升级后不变）。
- */
 import type {
   BotImDiscordChannelAccess as Access,
   BotImDiscordGuildAccess as GuildEntry,
@@ -16,9 +8,7 @@ export type DiscordGuildMode = 'all' | 'selected';
 export interface DiscordGuildState {
   enabled: boolean;
   mode: DiscordGuildMode;
-  /** 仅指定频道模式下生效的选择。 */
   selectedChannelIds: ReadonlySet<string>;
-  /** 全部频道模式下是否允许成员。 */
   allowMembers: boolean;
 }
 
@@ -43,7 +33,6 @@ export function guildState(access: Access, guildId: string): DiscordGuildState {
   };
 }
 
-/** 已开启的服务器数（含已不可用的服务器：它们仍在白名单里生效，直到被移除）。 */
 export function enabledGuildCount(access: Access): number {
   const ids = new Set(access.channels.map((channel) => channel.guildId));
   for (const guild of access.guilds ?? []) {
@@ -53,7 +42,6 @@ export function enabledGuildCount(access: Access): number {
   return ids.size;
 }
 
-/** 写回一个服务器的条目（含它名下生效的频道），其余服务器原样不动。 */
 function withGuild(
   access: Access,
   guildId: string,
@@ -89,7 +77,6 @@ function stash(
   return merged.length > 0 ? merged : undefined;
 }
 
-/** 首次开启（没有配置记录）= 全部频道；关闭不丢选择，配置过的空选择也保留。 */
 export function setGuildEnabled(access: Access, guildId: string, enabled: boolean): Access {
   const entry = entryOf(access, guildId);
   const active = channelsOf(access, guildId);
@@ -110,7 +97,6 @@ export function setGuildEnabled(access: Access, guildId: string, enabled: boolea
       [],
     );
   }
-  // 开启：只有完全没有配置记录的服务器才是首次开启 = 全部频道；设置过的（含「仅指定 + 零选择」）按原样恢复。
   if (!entry) return withGuild(access, guildId, { guildId, enabled: true, mode: 'all' }, []);
   if (entry.mode === 'all') return withGuild(access, guildId, { ...entry, enabled: true }, []);
   return withGuild(
@@ -126,7 +112,6 @@ export function setGuildEnabled(access: Access, guildId: string, enabled: boolea
   );
 }
 
-/** 切换覆盖范围（仅对已开启的服务器有意义）：全部频道 ⇄ 仅指定频道；选择在两者之间保留。 */
 export function setGuildMode(access: Access, guildId: string, mode: DiscordGuildMode): Access {
   const state = guildState(access, guildId);
   if (!state.enabled || state.mode === mode) return access;
@@ -156,7 +141,6 @@ export function setGuildMode(access: Access, guildId: string, mode: DiscordGuild
   );
 }
 
-/** 仅指定频道模式下勾选 / 取消一个频道（总是确保服务器条目存在，取消最后一个也不会把服务器变成「未开启」）。 */
 export function setChannelSelected(
   access: Access,
   guildId: string,
@@ -179,7 +163,6 @@ export function setChannelSelected(
   );
 }
 
-/** 全部频道模式下的「允许成员」。 */
 export function setGuildMembersAllowed(access: Access, guildId: string, allowed: boolean): Access {
   const entry = entryOf(access, guildId);
   if (!entry || !entry.enabled || entry.mode !== 'all') return access;
@@ -188,7 +171,6 @@ export function setGuildMembersAllowed(access: Access, guildId: string, allowed:
   return withGuild(access, guildId, { ...rest, ...(allowed ? { allowMembers: true } : {}) }, []);
 }
 
-/** 仅指定频道模式下，某个已选频道的「允许成员」。 */
 export function setChannelMembersAllowed(
   access: Access,
   guildId: string,
@@ -212,12 +194,10 @@ export function setChannelMembersAllowed(
   );
 }
 
-/** 移除一个已不可用的服务器的全部设置（含保留的选择）。 */
 export function removeGuild(access: Access, guildId: string): Access {
   return withGuild(access, guildId, null, []);
 }
 
-/** 移除一个已不可用的频道（生效的和保留的选择里都去掉）。 */
 export function removeChannel(access: Access, guildId: string, channelId: string): Access {
   const entry = entryOf(access, guildId);
   const current = channelsOf(access, guildId);

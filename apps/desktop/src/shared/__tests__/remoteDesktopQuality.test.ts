@@ -27,7 +27,7 @@ const offer = [
 
 describe('remote desktop quality tiers', () => {
   it('lets the host own each tier while the viewer owns the frame rate', () => {
-    expect(desktopVideoProfile().degradation).toBe('maintain-framerate');
+    expect(desktopVideoProfile()).toMatchObject({ degradation: 'balanced', contentHint: 'detail' });
     expect(desktopVideoProfile({ fps: 60, quality: 'hd', audio: false })).toMatchObject({
       degradation: 'maintain-resolution',
       sharpWhenStill: false,
@@ -69,7 +69,6 @@ describe('remote desktop quality tiers', () => {
     expect(lines).toContain('a=fmtp:97 apt=96');
     expect(lines).toContain('a=fmtp:101 apt=100');
     expect(lines).toContain('a=fmtp:111 minptime=10;useinbandfec=1');
-    // The inserted VP8 line stays inside the video section, before the next m= line.
     expect(lines.indexOf(`a=fmtp:100 ${hints}`)).toBeLessThan(
       lines.indexOf('m=application 9 UDP/DTLS/SCTP webrtc-datachannel'),
     );

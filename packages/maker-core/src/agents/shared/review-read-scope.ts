@@ -2,7 +2,7 @@ import { promises as fs, type Stats } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { UserMessage } from "../../types/common.js";
+import type { UserContentBlock, UserMessage } from "../../types/common.js";
 import { isReviewSensitiveCredentialPath } from "./sensitive-credential-paths.js";
 
 export interface ReviewReadGrant {
@@ -94,11 +94,6 @@ async function readDeclaredPackageName(
   }
 }
 
-/**
- * pnpm mirrors local file packages into node_modules with hard links. A file
- * with exactly one denied mirror inside the same granted workspace cannot be
- * an alias for an outside inode: both filesystem links are accounted for.
- */
 export async function reviewFileLinkLayoutIsSafe(
   realPath: string,
   confinementRoot: string,
@@ -182,8 +177,6 @@ function normalizeReviewPath(
 ): string | null {
   const value = rawPath.trim();
   if (!value) return null;
-  // Check native absolute paths before the URL-scheme guard: on Windows,
-  // `C:\\work\\file.ts` begins with a colon-bearing drive prefix.
   if (path.isAbsolute(value)) return path.normalize(value);
   if (/^file:/i.test(value)) {
     try {
@@ -192,8 +185,6 @@ function normalizeReviewPath(
       return null;
     }
   }
-  // Review evidence is local-only. Refuse URL-like values instead of allowing
-  // path.resolve() to turn them into misleading local paths.
   if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return null;
   return path.resolve(workingDir, value);
 }
@@ -293,10 +284,66 @@ export async function resolveReviewReadPath(
   return realPath;
 }
 
-/**
- * Validate every direct attachment before a harness converts, resizes or
- * base64-encodes it. Tool permission hooks run too late for those operations.
- */
+const HOST_MEDIA_BLOB_URL = /^cindy-media:\/\/blobs\/([0-9a-f]{64})(\.[a-z0-9]+)$/;
+
+async function resolveHostManagedImagePath(
+  block: UserContentBlock,
+): Promise<string | null> {
+  if (block.type !== "image" || !block.managedUrl) return null;
+  const match = HOST_MEDIA_BLOB_URL.exec(block.managedUrl);
+  if (!match || !path.isAbsolute(block.path)) return null;
+  const hash = match[1]!;
+  const ext = match[2]!;
+  const realPath = await fs.realpath(block.path).catch(() => null);
+  if (
+    !realPath ||
+    path.basename(realPath) !== `${hash}${ext}` ||
+    path.basename(path.dirname(realPath)) !== hash.slice(0, 2) ||
+    isReviewSensitiveCredentialPath(realPath)
+  ) {
+    return null;
+  }
+  const stat = await fs.stat(realPath, { bigint: true }).catch(() => null);
+  if (!stat || !stat.isFile() || stat.nlink > 1n) return null;
+  return realPath;
+}
+
+export function readOnlyOmittedAttachmentsNotice(count: number): string {
+  return `[${count} attachment(s) omitted: this read-only task can only open files inside its bound project directories. Do not claim to have seen them; ask for the content as text or as an image posted in this conversation when it matters.]`;
+}
+
+export async function confineReadOnlyMessageContent(
+  content: UserMessage["content"],
+  workingDir: string,
+  grants: readonly ReviewReadGrant[],
+): Promise<UserMessage["content"]> {
+  if (typeof content === "string") return content;
+  const kept: UserContentBlock[] = [];
+  let omitted = 0;
+  for (const block of content) {
+    if (
+      block.type !== "image" &&
+      block.type !== "file" &&
+      block.type !== "mention"
+    ) {
+      kept.push(block);
+      continue;
+    }
+    const resolved =
+      (await resolveReviewReadPath(block.path, workingDir, grants)) ??
+      (await resolveHostManagedImagePath(block));
+    if (resolved) {
+      kept.push({ ...block, path: resolved });
+    } else {
+      omitted += 1;
+    }
+  }
+  if (omitted > 0) {
+    kept.push({ type: "text", text: readOnlyOmittedAttachmentsNotice(omitted) });
+  }
+  return kept;
+}
+
 export async function assertReviewMessageContentPaths(
   content: UserMessage["content"],
   workingDir: string,
@@ -320,8 +367,6 @@ export async function assertReviewMessageContentPaths(
         "Review refused an attachment outside its approved read scope",
       );
     }
-    // Downstream converters must receive the canonical path that was checked,
-    // not a symlink which could be swapped after validation.
     block.path = resolved;
   }
 }

@@ -1,5 +1,3 @@
-// Both picked files and legacy deposit_media spend the same ghost-deposit quota.
-// Keep the balance read and reference publication in one per-instance operation.
 const pending = new Map<string, Promise<void>>();
 
 export async function acquireGhostDepositLock(ghostId: string): Promise<() => void> {

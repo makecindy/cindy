@@ -5,18 +5,24 @@ import { getActiveAuthRealm, getCurrentUserId, isLocalMode } from '../authManage
 import { isAnalyticsAllowed } from '../analytics-settings-store.js';
 import { getClientEndpointForRealm } from '../clientEndpointsService.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import {
+  getBaseOfficialCatalog,
+  getMagpieDiscoveredProviderIds,
+} from '../maker-host/active-catalog.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import { createLogger } from '../logger.js';
+import { MODEL_FAMILY_RE, normalizeHarness } from './dimensions.js';
 import {
   contribution,
+  inferPublicModelFamily,
   newGrant,
-  normalizeHarness,
   publicModel,
   readAccountFirstDay,
   readLedger,
+  resolveModelFamily,
   type Grant,
-  type Harness,
+  type ModelFamily,
 } from './ledger.js';
 
 const log = createLogger('product-token-usage');
@@ -40,7 +46,6 @@ function identity() {
 let revision = 0;
 let active: AbortController | undefined;
 let sending = false;
-// Frequent turns using the same model should not re-read the grants file.
 let seenChoices: { owner: string; day: string; models: Set<string> } | undefined;
 export function interruptTokenReporting() {
   revision++;
@@ -60,8 +65,6 @@ export function revokeAllTokenReporting() {
       )
       .catch(() => log.warn('Local first-day window cleanup deferred'));
 }
-// Share enrollment across startup, selection and the periodic reporter. Otherwise two
-// first visits to the same profile could install different generations in its SQLite worker.
 let enrollment:
   | {
       owner: string;
@@ -123,18 +126,44 @@ export function prepareTokenReporting() {
   void ensureBaseline().catch(() => log.warn('Model usage baseline deferred'));
 }
 
-function encodeChoiceEntry(model: string, harness: Harness) {
-  return harness === 'unknown' ? model : `h:${harness}:${model}`;
+function encodeChoiceEntry(model: string, harness: string, modelFamily?: ModelFamily) {
+  const base = harness === 'unknown' ? model : `h:${harness}:${model}`;
+  return modelFamily && modelFamily !== 'other' && modelFamily !== 'unknown' &&
+    (model === 'other' || model === 'byok' || modelFamily !== inferPublicModelFamily(model))
+    ? `${base}:f:${modelFamily}`
+    : base;
 }
-function decodeChoiceEntry(entry: string): { model: string; harness: Harness } {
-  const match = /^h:(claude-code|codex|pi|auxiliary):(.+)$/.exec(entry);
-  return match
-    ? { harness: match[1] as Harness, model: match[2]! }
-    : { harness: 'unknown', model: entry };
+function hasChoiceEntry(entries: ReadonlySet<string> | readonly string[], entry: string, model: string) {
+  const choices = Array.isArray(entries) ? entries : [...entries];
+  if (model === 'other' || model === 'byok') return choices.includes(entry);
+  const base = entry.replace(/:f:[a-z0-9_-]+$/, '');
+  return choices.some((choice) => choice === base || choice.startsWith(`${base}:f:`));
+}
+function decodeChoiceEntry(entry: string): {
+  model: string;
+  harness: string;
+  modelFamily: ModelFamily;
+} {
+  let raw = entry;
+  let explicitFamily: ModelFamily | undefined;
+  const familyMatch = /^(.+):f:([a-z0-9_-]+)$/.exec(raw);
+  if (familyMatch && MODEL_FAMILY_RE.test(familyMatch[2]!)) {
+    raw = familyMatch[1]!;
+    explicitFamily = familyMatch[2] as ModelFamily;
+  }
+  const match = /^h:(plugin:[a-z0-9][a-z0-9._-]{0,80}|[a-z0-9][a-z0-9._-]{0,119}):(.+)$/.exec(raw);
+  const harness = normalizeHarness(match?.[1]);
+  const model = match ? match[2]! : raw;
+  const modelFamily = explicitFamily ?? inferPublicModelFamily(model);
+  return { model, harness, modelFamily };
 }
 
-// Capture permission and owner at dispatch. Keep just one public choice per UTC day and harness.
-export function captureModelChoice(rawModel: string, rawHarness?: string) {
+export function captureModelChoice(
+  rawModel: string,
+  rawHarness?: string,
+  rawProviderId?: string | null,
+  group?: string,
+) {
   const owner = identity();
   const version = revision;
   const snapshot = getCurrentDbClientSnapshot();
@@ -143,17 +172,21 @@ export function captureModelChoice(rawModel: string, rawHarness?: string) {
   const usageDay = day(Date.now());
   const harness = normalizeHarness(rawHarness);
   const choice = rawModel?.trim() || 'unknown';
+  const officialCatalog = getBaseOfficialCatalog();
   const dispatchModel = ['auto', 'automatic', 'default'].includes(choice.toLowerCase())
     ? 'auto'
-    : publicModel(choice);
+    : publicModel(choice, officialCatalog);
+  const magpieOwners = getMagpieDiscoveredProviderIds(rawProviderId).get(choice.toLowerCase());
+  const dispatchFamily = resolveModelFamily(choice, dispatchModel, magpieOwners, officialCatalog, group);
   return async (automatic = false) => {
     const model = automatic ? 'auto' : dispatchModel;
-    const entry = encodeChoiceEntry(model, harness);
+    const modelFamily: ModelFamily = automatic ? 'cindy' : dispatchFamily;
+    const entry = encodeChoiceEntry(model, harness, modelFamily);
     if (version !== revision || !isAnalyticsAllowed() || owner !== identity()) return;
     if (
       seenChoices?.owner === owner &&
       seenChoices.day === usageDay &&
-      seenChoices.models.has(entry)
+      hasChoiceEntry(seenChoices.models, entry, model)
     )
       return;
     await ensureBaseline();
@@ -170,7 +203,7 @@ export function captureModelChoice(rawModel: string, rawHarness?: string) {
     const oldest = day(Date.now() - 89 * 86400000);
     for (const d of Object.keys(account.choices)) if (d < oldest) delete account.choices[d];
     const choices = (account.choices[usageDay] ??= []);
-    if (!choices.includes(entry)) {
+    if (!hasChoiceEntry(choices, entry, model)) {
       choices.push(entry);
       atomicWriteFileSync(file(), JSON.stringify(grants));
     }
@@ -233,6 +266,10 @@ export async function reportTokenUsage() {
             windowId(grant.account.secret),
           )
         : [];
+    const contributionOpts = {
+      officialCatalog: getBaseOfficialCatalog(),
+      magpieHints: getMagpieDiscoveredProviderIds(),
+    };
     for (const version of [1, 2] as const) {
       const stream = version === 1 ? grant : grant.account;
       if (!stream) continue;
@@ -240,7 +277,7 @@ export async function reportTokenUsage() {
         version === 1 ? rows : [...partialDay, ...rows.filter((row) => row.day > stream.day)];
       const dirty = streamRows.flatMap((row) => {
         if (row.day < stream.day || row.day > today) return [];
-        const c = contribution(stream, row);
+        const c = contribution(stream, row, contributionOpts);
         return c && stream.acknowledged[c.day + ':' + c.cell] !== c.counts.join(',') ? [c] : [];
       });
       const choices =

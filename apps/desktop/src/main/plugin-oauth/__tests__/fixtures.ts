@@ -6,7 +6,6 @@ import {
   type OauthSigningKey,
 } from '../identityStore.js';
 
-/** Synthetic, process-local keys. Product wiring must always use its secure identity store. */
 export async function testOauthSigningKey(): Promise<OauthSigningKey> {
   const pair = generateKeyPairSync('ed25519');
   return {
@@ -15,7 +14,6 @@ export async function testOauthSigningKey(): Promise<OauthSigningKey> {
   };
 }
 
-/** OS secure storage stand-in for unit tests; callers own and clean their temporary directory. */
 export function testOauthIdentityStore(directory: string) {
   const encryptionKey = randomBytes(32);
   const deps = {

@@ -6,28 +6,14 @@ import type { Definition } from 'mdast';
 
 const parser = unified().use(remarkParse).use(remarkGfm);
 
-/** A scheme the IM recipient can open. A single letter is a Windows drive, `file:` is this computer. */
 function isOpenableTarget(url: string): boolean {
   const scheme = /^([a-z][a-z0-9+.-]+):/i.exec(url)?.[1]?.toLowerCase();
   return scheme !== undefined && scheme !== 'file';
 }
 
-/**
- * Cheap superset of what `unlinkLocalFileLinks` rewrites: a link or definition
- * target without an openable scheme, a `file:` target, or a `<file:` autolink.
- * Streaming calls this on every delta, so replies with only web links (or none)
- * must not pay for a Markdown parse.
- */
 const MAY_HAVE_LOCAL_LINK =
   /\][(:](?!\s*<?[a-z][a-z0-9+.-]+:)|\][(:]\s*<?file:|<file:/i;
 
-/**
- * IM recipients cannot open this computer's files, and channels without
- * Markdown links show `[label](</abs/path>)` verbatim. Keep only the label of
- * links to local paths, relative paths or `file:` URLs. Images, managed media
- * and attachment links (`xdt-file://`) carry a scheme and stay for the
- * channel's own delivery; code examples are not links in the AST.
- */
 export function unlinkLocalFileLinks(text: string): string {
   if (!MAY_HAVE_LOCAL_LINK.test(text)) return text;
   const tree = parser.parse(text);

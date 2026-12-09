@@ -15,7 +15,6 @@ import { BotGroupMenu } from './BotGroupMenu';
 import { BotGroupAvatar } from './BotGroupAvatars';
 import type { GroupPersonalMask } from './useGroupPersonalMask';
 
-// Overlapping avatar geometry belongs to this composition, like BotGroupDuoAvatar.
 const avatarSizes = { self: 28, companion: 18, reply: 20 } as const;
 const key = (name: string) => `groupChat.mask.${name}`;
 const maskIdentity = (value: ChatMaskIdentity) => ({ botId: value.id, name: value.name, ...chatMemberAvatar(value.avatarUrl), avatar: botGroupMemberAvatar({ name: value.name, ...chatMemberAvatar(value.avatarUrl), avatarColor: '' }) });
@@ -61,7 +60,6 @@ export function GroupMaskSettingsSheet({ visible, mask, onClose, onClosed }: { v
         {state.toolAccessSupported ? pick(t(key('toolAccess')), settings.access ?? 'chat', ['chat', 'tools'].map(id => ({ id, title: t(key(`access.${id}`)) })), async access => {
           const owner = state.self.id;
           if (access === 'tools' && !await showConfirm({ title: t(key('access.authorizeTitle'), { name: state.companions.find(c => c.id === settings.companionId)?.name ?? '' }), message: t(key('access.toolsHint')), cancelLabel: t('devices.common.cancel'), confirmLabel: t(key('access.confirm')) })) return;
-          // Bound to the companion the choice was confirmed for, even while a switch to it is still saving.
           if (live.current.visible && live.current.owner === owner && live.current.companionId === settings.companionId) live.current.update({ access: access as 'chat' | 'tools', companionId: settings.companionId });
         }) : null}
         {pick(t(key('triggerLabel')), settings.trigger, ['always', 'manual', 'scheduled'].map(id => ({ id, title: t(key(`trigger.${id}`)) })), trigger => mask.update({ trigger: trigger as typeof settings.trigger }))}
@@ -95,7 +93,7 @@ export function GroupMaskCatchupSheet({ visible, mask, history, hasOriginalOnScr
   onClose(): void; onClosed?(): void; onLocate(mention: ChatMaskMention): void;
 }) {
   const { t } = useTranslation(), styles = useThemedStyles(makeStyles);
-  return <CompanionSheet visible={visible} title={t(key('catchup.title'))} onClose={onClose} onClosed={onClosed}
+  return <CompanionSheet visible={visible} title={t(key('catchup.title'))} testID="botGroup.mask.catchup" onClose={onClose} onClosed={onClosed}
     footer={!history && mask.mentions.length ? <MainWindowActionButton action={{ label: t(key('catchup.markAll')), disabled: mask.saving, onPress: () => mask.markRead(mask.mentions.map(m => m.messageId)) }} /> : undefined}>
     <View style={styles.content}>
       {history ? visible && <MentionHistory mask={mask} hasOriginalOnScreen={hasOriginalOnScreen} onLocate={onLocate} /> : <>

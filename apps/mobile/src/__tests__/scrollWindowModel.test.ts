@@ -8,9 +8,6 @@ import {
   shouldPreserveMobileHistoryBrowseIntent,
 } from '@/session/messageScroll';
 
-// evaluateMessageWindowUpdate 是容器无关的纯函数,驱动「新消息红点 / 近底自动跟随」判定。
-// 迁移到 LegendList 后仍由它决定 hasNewMessages(贴底跟随交给 maintainScrollAtEnd,防跳交给
-// 应用层 key/offset 锚定);容器 prop 契约见 messageListVirtualization.test.ts。
 describe('scrollWindowModel', () => {
   it('auto-follows the initial visible window without showing a new-message chip', () => {
     expect(evaluateMessageWindowUpdate({
@@ -133,7 +130,6 @@ describe('evaluateMobileAnchorVerify (贴底锚定校验判定)', () => {
       ...base,
       metrics: { ...anchoredMetrics, offsetY: 1200 - MOBILE_ANCHOR_VERIFY_TOLERANCE },
     })).toBe('settled');
-    // iOS bounce belongs to the gesture; only correct a stale overshoot after it ends.
     expect(evaluateMobileAnchorVerify({
       ...base,
       userControllingScroll: true,
@@ -146,8 +142,6 @@ describe('evaluateMobileAnchorVerify (贴底锚定校验判定)', () => {
   });
 
   it('retries when the drop-to-bottom silently fell short of the content end', () => {
-    // 典型落空:落底被尚未真正关闭的 mVCP 吸收,或落底一刻 metrics 陈旧,
-    // 最新消息停在底部浮层后面(offset 距 end 一段距离且不再有事件纠正)。
     expect(evaluateMobileAnchorVerify({
       ...base,
       metrics: { ...anchoredMetrics, offsetY: 1000 },
@@ -192,7 +186,6 @@ describe('evaluateMobileAnchorVerify (贴底锚定校验判定)', () => {
       attempts: MOBILE_ANCHOR_VERIFY_MAX_ATTEMPTS,
       metrics: { ...anchoredMetrics, offsetY: 1000 },
     })).toBe('give-up');
-    // 预算耗尽但 offset 其实已到位:仍是 settled(give-up 只对"需要补滚却没额度"生效)。
     expect(evaluateMobileAnchorVerify({
       ...base,
       attempts: MOBILE_ANCHOR_VERIFY_MAX_ATTEMPTS,
@@ -200,15 +193,12 @@ describe('evaluateMobileAnchorVerify (贴底锚定校验判定)', () => {
   });
 
   it('keeps the retry budget intact while waiting on mVCP, with a separate wait cap (review P1)', () => {
-    // 等待不消耗补滚额度:mVCP 长开(open-settle cap 2s)期间即使补滚预算早已耗尽,
-    // 环仍继续等待——窗口关闭后才有机会真正补滚,不会"烧光预算后遮挡残留"。
     expect(evaluateMobileAnchorVerify({
       ...base,
       attempts: MOBILE_ANCHOR_VERIFY_MAX_ATTEMPTS,
       preserveVisibleContentPosition: true,
       metrics: { ...anchoredMetrics, offsetY: 0 },
     })).toBe('wait');
-    // 等待有独立上限,覆盖最长 mVCP 窗口后仍未就绪则结束环,不永转。
     expect(evaluateMobileAnchorVerify({
       ...base,
       preserveVisibleContentPosition: true,
