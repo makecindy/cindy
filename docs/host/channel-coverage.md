@@ -713,9 +713,9 @@
 | `local-db:messages:work-details` | invoke | contract | — | 0 | `localDb/ipc/messages.ts` |
 | `local-db:migration:startup-progress` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
 | `local-db:orca-workflows:get-by-lead` | invoke | A（Orca） | — | 0 | `localDb/ipc/orcaTeams.ts` |
-| `local-db:orca-workflows:get-by-worker-session` | invoke | A（Orca） | — | 0 | `localDb/ipc/orcaTeams.ts` |
-| `local-db:orca-workflows:list-workers-by-lead` | invoke | A（Orca） | — | 0 | `localDb/ipc/orcaTeams.ts` |
-| `local-db:orca-workflows:list-workers-by-leads` | invoke | A（Orca） | — | 0 | `localDb/ipc/orcaTeams.ts` |
+| `local-db:orca-workflows:get-by-worker-session` | invoke | contract | — | 0 | `localDb/ipc/orcaTeams.ts` 等 2 个文件 |
+| `local-db:orca-workflows:list-workers-by-lead` | invoke | contract | — | 0 | `localDb/ipc/orcaTeams.ts` 等 2 个文件 |
+| `local-db:orca-workflows:list-workers-by-leads` | invoke | contract | — | 0 | `localDb/ipc/orcaTeams.ts` 等 2 个文件 |
 | `local-db:orca-workflows:update-worker-status` | invoke | A（Orca） | — | 0 | `localDb/ipc/orcaTeams.ts` |
 | `local-db:project-aliases:delete` | invoke | contract | — | 0 | `localDb/ipc/projectAliases.ts` |
 | `local-db:project-aliases:list` | invoke | contract | — | 15 | `localDb/ipc/projectAliases.ts` |
@@ -777,7 +777,7 @@
 | `log-upload:upload-now` | invoke | B（桌面安装包自身：更新、版本、日志与诊断） | 窗口本地照常处理 | 0 | `log-upload/index.ts` |
 | `login-item:get` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 2 | `login-item-ipc.ts` |
 | `login-item:set` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `login-item-ipc.ts` |
-| `maker:abort-session` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
+| `maker:abort-session` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:agent-resource-settings:get` | invoke | contract | — | 2 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:agent-resource-settings:reset` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:agent-resource-settings:set` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
@@ -792,7 +792,7 @@
 | `maker:android:set-default-device` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/androidHandlers.ts` |
 | `maker:android:status` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/androidHandlers.ts` |
 | `maker:answer-plugin-call:v1` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `mcp-apps/ipc.ts` |
-| `maker:any-session-in-turn` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
+| `maker:any-session-in-turn` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:api-key:present` | invoke | contract | — | 0 | `maker-ipc/authHandlers.ts` 等 2 个文件 |
 | `maker:apply-new-maker-draft-pref` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:apply-new-maker-worktree-branch-pref` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/newMakerWorktreeBranchPreferenceHandler.ts` |
@@ -867,7 +867,7 @@
 | `maker:claude-oauth:logout` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `maker:claude-oauth:status` | invoke | contract | — | 6 | `bootstrap-electron.ts` |
 | `maker:claude-session-route:get` | invoke | contract | — | 7 | `bootstrap-electron.ts` |
-| `maker:close-session` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
+| `maker:close-session` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:codex-compaction:get` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:codex-compaction:set` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:codex-runtime-route:get` | invoke | contract | — | 7 | `bootstrap-electron.ts` |
@@ -1253,7 +1253,7 @@
 | `maker:session-background-activity` | invoke | contract | — | 15 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:session-background-activity:list` | invoke | contract | — | 1 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:session-background-tasks:list` | invoke | contract | — | 28 | `maker-ipc/register.ts` 等 2 个文件 |
-| `maker:session-background-tasks:stop` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/stopSessionBackgroundTasksHandler.ts` |
+| `maker:session-background-tasks:stop` | invoke | contract | — | 0 | `maker-ipc/stopSessionBackgroundTasksHandler.ts` 等 2 个文件 |
 | `maker:session-background-work:list` | invoke | contract | — | 1 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:session-drag-preview:end` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `maker:session-drag-preview:start` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
@@ -1263,7 +1263,7 @@
 | `maker:session-runtime-fallback:set` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:session:commit-provisional` | invoke | contract | — | 1 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:session:disable-orca` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
-| `maker:session:discard-provisional` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
+| `maker:session:discard-provisional` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:session:enable-orca` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
 | `maker:session:handoff` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/sessionHandoffCore.ts` |
 | `maker:session:prewarm` | invoke | contract | — | 1 | `maker-ipc/register.ts` 等 2 个文件 |

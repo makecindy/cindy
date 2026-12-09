@@ -678,6 +678,7 @@ async function stageCheckout(
 interface CreatedSnapshot {
   parentEnsured?: string;
   worktreeAdded?: { path: string; baseRepo: string; multibox?: boolean };
+  createdBranch?: CreatedBranchOrigin;
   backgroundCheckout?: Promise<void>;
   backgroundCheckoutAbort?: AbortController;
   checkoutIncomplete?: boolean;
@@ -685,68 +686,115 @@ interface CreatedSnapshot {
   pendingReceipt?: { sessionId: string; generation: string; path: string; branch: CreatedBranchOrigin };
 }
 
+async function isRegisteredWorktreePath(baseRepo: string, worktreePath: string): Promise<boolean> {
+  const { stdout } = await gitExec(['worktree', 'list', '--porcelain', '-z'], baseRepo);
+  for (const field of stdout.split('\0')) {
+    if (!field.startsWith('worktree ')) continue;
+    const candidate = field.slice('worktree '.length);
+    if (candidate && (await sameNormalizedPath(candidate, worktreePath))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?: () => void): Promise<boolean> {
   snap.backgroundCheckoutAbort?.abort();
   await snap.backgroundCheckout?.catch(() => undefined);
-  if (!snap.worktreeAdded) return true;
+  if (!snap.worktreeAdded && !snap.createdBranch) return true;
   if (snap.checkoutCleanupUnconfirmed) return false;
   const ownSessionId = snap.pendingReceipt?.sessionId;
   const readLiveKeys = () => loadLiveSessionPathKeys(ownSessionId ? { excludeSessionId: ownSessionId } : {});
-  const { path: wp, baseRepo, multibox } = snap.worktreeAdded;
-  try {
-    return await withWorktreeResourceLock(wp, async () => {
-      if (hasKeepSentinel(wp) || hasLiveSessionReference({ path: wp }, await readLiveKeys())) return false;
-      if (!multibox && (await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
-      if (!multibox && snap.checkoutIncomplete) {
-        if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
-        const quarantinePath = `${wp}.xdt-removing-${randomUUID()}`;
-        await gitExec(['worktree', 'move', wp, quarantinePath], baseRepo);
-        const restoreQuarantine = async (): Promise<void> => {
-          try {
-            await gitExec(['worktree', 'move', quarantinePath, wp], baseRepo);
-          } catch (restoreErr) {
-            log.warn(
-              `[worktree] failed to restore quarantined rollback worktree ${quarantinePath}:`,
-              restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
-            );
+  let removed = true;
+  if (snap.worktreeAdded) {
+    const { path: wp, baseRepo, multibox } = snap.worktreeAdded;
+    try {
+      removed = await withWorktreeResourceLock(wp, async () => {
+        if (hasKeepSentinel(wp) || hasLiveSessionReference({ path: wp }, await readLiveKeys())) return false;
+        if (multibox && snap.checkoutIncomplete) {
+          const dirExists = await pathExists(wp);
+          const registered = await isRegisteredWorktreePath(baseRepo, wp);
+          if (!dirExists && !registered) return true;
+          if (registered) {
+            try {
+              await gitExec(
+                buildMultiboxRemoveArgs(wp, { force: true }),
+                baseRepo,
+                { extraEnv: buildMultiboxGitEnv() },
+              );
+            } catch {
+              await gitExec(['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', wp], baseRepo);
+            }
           }
-        };
-        try {
-          const liveKeys = await readLiveKeys();
-          if (
-            hasKeepSentinel(quarantinePath)
-            || hasLiveSessionReference({ path: wp, quarantinePath }, liveKeys)
-            || (await listNonReproducibleIgnoredFiles(baseRepo, quarantinePath)).length > 0
-            || (await isIncompleteCheckoutWorktreeDirty(quarantinePath, assertWriteAllowed))
-          ) {
+          if (await pathExists(wp)) {
+            if (hasKeepSentinel(wp) || hasLiveSessionReference({ path: wp }, await readLiveKeys())) return false;
+            await fs.rm(wp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+          }
+          return !(await pathExists(wp));
+        }
+        if (!multibox && (await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return false;
+        if (!multibox && snap.checkoutIncomplete) {
+          if (await isIncompleteCheckoutWorktreeDirty(wp, assertWriteAllowed)) return false;
+          const quarantinePath = `${wp}.xdt-removing-${randomUUID()}`;
+          await gitExec(['worktree', 'move', wp, quarantinePath], baseRepo);
+          const restoreQuarantine = async (): Promise<void> => {
+            try {
+              await gitExec(['worktree', 'move', quarantinePath, wp], baseRepo);
+            } catch (restoreErr) {
+              log.warn(
+                `[worktree] failed to restore quarantined rollback worktree ${quarantinePath}:`,
+                restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
+              );
+            }
+          };
+          try {
+            const liveKeys = await readLiveKeys();
+            if (
+              hasKeepSentinel(quarantinePath)
+              || hasLiveSessionReference({ path: wp, quarantinePath }, liveKeys)
+              || (await listNonReproducibleIgnoredFiles(baseRepo, quarantinePath)).length > 0
+              || (await isIncompleteCheckoutWorktreeDirty(quarantinePath, assertWriteAllowed))
+            ) {
+              await restoreQuarantine();
+              return false;
+            }
+            await gitExec(['worktree', 'remove', '--force', quarantinePath], baseRepo);
+            return true;
+          } catch (quarantineErr) {
+            log.warn(
+              `[worktree] rollback quarantined remove failed for ${quarantinePath}:`,
+              quarantineErr instanceof Error ? quarantineErr.message : String(quarantineErr),
+            );
             await restoreQuarantine();
             return false;
           }
-          await gitExec(['worktree', 'remove', '--force', quarantinePath], baseRepo);
-          return true;
-        } catch (quarantineErr) {
-          log.warn(
-            `[worktree] rollback quarantined remove failed for ${quarantinePath}:`,
-            quarantineErr instanceof Error ? quarantineErr.message : String(quarantineErr),
-          );
-          await restoreQuarantine();
-          return false;
         }
-      }
-      if (multibox) {
-        await gitExec(buildMultiboxRemoveArgs(wp), baseRepo, { extraEnv: buildMultiboxGitEnv() });
-      } else {
-        await gitExec(['worktree', 'remove', wp], baseRepo);
-      }
-      return true;
-    }, undefined, assertWriteAllowed);
-  } catch (err) {
-    log.warn(
-      `[worktree] rollback git worktree remove failed for ${wp}:`,
-      err instanceof Error ? err.message : String(err),
-    );
-    return false;
+        if (multibox) {
+          await gitExec(buildMultiboxRemoveArgs(wp), baseRepo, { extraEnv: buildMultiboxGitEnv() });
+        } else {
+          await gitExec(['worktree', 'remove', wp], baseRepo);
+        }
+        return true;
+      }, undefined, assertWriteAllowed);
+    } catch (err) {
+      log.warn(
+        `[worktree] rollback git worktree remove failed for ${wp}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      return false;
+    }
   }
+  if (removed && !snap.pendingReceipt && snap.createdBranch) {
+    try {
+      await withdrawCreatedBranch(snap.createdBranch);
+    } catch (err) {
+      log.warn(
+        `[worktree] rollback branch cleanup failed for ${snap.createdBranch.branch}:`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+  return removed;
 }
 
 async function readLocalBranchTip(baseRepo: string, branch: string): Promise<string | null> {
@@ -1420,6 +1468,17 @@ async function createWorktreeInner(
 
       const useMultibox = await timed('detect multibox', () => shouldUseMultibox(baseRepo, { purpose: 'create' }));
       throwIfCreateAborted(signal);
+      const pathPreexisted = await pathExists(worktreePath);
+      const branchOrigin: CreatedBranchOrigin | undefined =
+        snap.pendingReceipt?.branch
+        ?? (useMultibox
+          ? {
+              baseRepo,
+              branch,
+              preexisted: (await readLocalBranchTip(baseRepo, branch).catch(() => null)) !== null,
+              sourceCommit: await revParseCommit(baseRepo, sourceBranch),
+            }
+          : undefined);
       const createGitOpts = signal ? { signal } : undefined;
       let multiboxEnv: Record<string, string> | undefined;
       let multiboxWarnings: string[] | undefined;
@@ -1461,6 +1520,15 @@ async function createWorktreeInner(
           }
           if (!assertWriteAllowed) maybeTriggerMultiboxAutoUpdate();
         } catch (err) {
+          if (err instanceof GitExecError && err.cleanupUnconfirmed) {
+            snap.checkoutCleanupUnconfirmed = true;
+          } else if (!pathPreexisted) {
+            snap.worktreeAdded = { path: worktreePath, baseRepo, multibox: true };
+            snap.checkoutIncomplete = true;
+            if (branchOrigin && !branchOrigin.preexisted) {
+              snap.createdBranch = branchOrigin;
+            }
+          }
           return { ok: false, error: classifyError(classifyAny(err)) };
         }
       } else {
@@ -1481,6 +1549,9 @@ async function createWorktreeInner(
         }
       }
       snap.worktreeAdded = { path: worktreePath, baseRepo, multibox: useMultibox };
+      if (branchOrigin && !branchOrigin.preexisted) {
+        snap.createdBranch = branchOrigin;
+      }
       snap.checkoutIncomplete = !useMultibox;
       throwIfCreateAborted(signal);
 
@@ -1655,8 +1726,13 @@ async function createWorktreeInner(
       log.info(`[worktree:create] total completed in ${Date.now() - totalStartedAt}ms`);
       return { ok: true, meta };
     }, signal, assertWriteAllowed);
-    if (!resp.ok && snap.pendingReceipt) {
-      return await settleFailedCreate(snap, resp, await rollbackPartialCreate(snap, assertWriteAllowed), assertWriteAllowed);
+    if (!resp.ok && (snap.pendingReceipt || snap.worktreeAdded || snap.createdBranch)) {
+      releaseRepoQueue();
+      const rolledBack = await rollbackPartialCreate(snap, assertWriteAllowed);
+      if (snap.pendingReceipt) {
+        return await settleFailedCreate(snap, resp, rolledBack, assertWriteAllowed);
+      }
+      return resp;
     }
     if (resp.ok && resp.meta.generation) {
       publishedGeneration = resp.meta.generation;

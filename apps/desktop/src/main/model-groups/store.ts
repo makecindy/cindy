@@ -2,6 +2,7 @@ import {
   MODEL_GROUP_SOURCE_PREFERENCE_LIMIT,
   DEFAULT_MODEL_GROUP_TIER,
   MODEL_GROUPS_DEFAULTS,
+  SOURCE_ROUTE_METADATA_FIELDS,
   findModelGroupRoute,
   modelGroupSourceKey,
   replaceModelGroupSources,
@@ -147,11 +148,16 @@ function applySourceRouteEdits(
       stored.delete(id);
     } else if (route && !route.auto) {
       const original = stored.get(id);
-      if (change === 'members') {
-        stored.set(id, replaceModelGroupSources(route, route.sources));
-      } else if (edit.change === 'setting' || edit.change === 'order') {
+      if (edit.change === 'setting' || edit.change === 'order') {
         if (!original) throw new Error('Source route removed before the edit was saved');
         stored.set(id, applySourceRowEdit(original, route, edit, catalog?.scope === ownerScope() ? catalog.value : null));
+      } else if (edit.metadataFields) {
+        if (!original) continue;
+        const fields = SOURCE_ROUTE_METADATA_FIELDS.filter(key => edit.metadataFields?.includes(key));
+        const updated = { ...original, ...Object.fromEntries(fields.map(key => [key, route[key]])) };
+        stored.set(id, change === 'members' ? replaceModelGroupSources(updated, route.sources) : updated);
+      } else if (change === 'members') {
+        stored.set(id, replaceModelGroupSources(route, route.sources));
       } else if (original) {
         stored.set(id, { ...route, sources: original.sources, accountSettings: original.accountSettings, sourceOrder: original.sourceOrder });
       }

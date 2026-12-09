@@ -1163,6 +1163,7 @@ it.each(['rename', 'autoSwitch', 'sourceSwitch'] as const)('keeps whole-provider
     get.mockImplementationOnce(() => { readStarted.resolve(); return readReply.promise; });
     const pendingRead = refreshModelGroups();
     await readStarted.promise;
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [{ ...manual, strategy: 'weighted' }, pinned] });
     if (edit === 'rename') {
       fireEvent.click(detail.querySelector('[data-model-group-title-edit]')!);
       const input = detail.querySelector('[data-model-group-title-input]')!;
@@ -1178,6 +1179,7 @@ it.each(['rename', 'autoSwitch', 'sourceSwitch'] as const)('keeps whole-provider
       expect(onDisk().autoSwitch).toBe(false);
     }
     expect(set).toHaveBeenCalledTimes(1);
+    expect(onDisk().strategy).toBe('weighted');
     view.rerender(<ModelGroupsSection focusRoute={{ routeId: pinned.id, at: 1 }} />);
     const activeRoute = () => screen.getByTestId('model-groups-source-route').getAttribute('data-source-route');
     expect(activeRoute()).toBe(pinned.id);
@@ -1200,7 +1202,7 @@ it.each(['rename', 'autoSwitch', 'sourceSwitch'] as const)('keeps whole-provider
       expect(toggle.getAttribute('aria-checked')).toBe('false');
       await act(async () => { fireEvent.click(toggle); });
       expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([{ ...whole, accountId: 'slot-a' }]);
-      expect(onDisk()).toEqual(before);
+      expect(onDisk()).toEqual({ ...before, strategy: 'weighted' });
     }
     const saved = onDisk();
     view.unmount();

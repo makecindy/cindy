@@ -282,12 +282,14 @@ export interface ModelGroupsConfig {
   autoModelShown?: Record<string, Record<string, boolean>>;
 }
 
+export const SOURCE_ROUTE_METADATA_FIELDS = ['name', 'strategy', 'effort', 'autoSwitch', 'exceptions', 'modelShown'] as const;
+
 export type ModelGroupSourceRowEdit =
   | { id: string; change: 'order' }
   | { id: string; change: 'setting'; key: string; field: 'off' | 'weight' | 'tier' };
 
 export type ModelGroupSourceRouteEdit = ModelGroupSourceRowEdit
-  | { id: string; change: 'metadata' | 'members' | 'remove' };
+  | { id: string; change: 'metadata' | 'members' | 'remove'; metadataFields?: (typeof SOURCE_ROUTE_METADATA_FIELDS[number])[] };
 
 export interface ModelGroupsSettingsUpdate extends ModelGroupsConfig {
   sourceRouteEdits?: ModelGroupSourceRouteEdit[];

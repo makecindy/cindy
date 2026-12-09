@@ -16136,7 +16136,9 @@
           "telegramOfficialBot": "Telegram 官方 bot"
         },
         "dispatch": {
-          "dirUnmapped": "这个任务所在的目录已不属于任何项目，本条消息没有执行。在侧栏把它所在的目录添加为项目后再发一次。"
+          "dirUnmapped": "这个任务所在的目录已不属于任何项目，本条消息没有执行。在侧栏把它所在的目录添加为项目后再发一次。",
+          "preparingWorktree": "正在准备 worktree…",
+          "preparingWorktreeProgress": "正在准备 worktree（{{percent}}%）…"
         }
       },
       "wecom": {

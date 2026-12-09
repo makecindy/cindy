@@ -16136,7 +16136,9 @@
           "telegramOfficialBot": "Telegram 官方 bot"
         },
         "dispatch": {
-          "dirUnmapped": "此差事所在之目录已不属任何一案，此讯未行。请于侧栏将其目录增为一案，再遣一次。"
+          "dirUnmapped": "此差事所在之目录已不属任何一案，此讯未行。请于侧栏将其目录增为一案，再遣一次。",
+          "preparingWorktree": "方备 worktree…",
+          "preparingWorktreeProgress": "方备 worktree（{{percent}}%）…"
         }
       },
       "wecom": {
