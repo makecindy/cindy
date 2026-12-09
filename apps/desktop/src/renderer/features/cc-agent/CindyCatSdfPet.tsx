@@ -132,6 +132,8 @@ const MIN_DWELL_MS: Partial<Record<CompanionCatState, number>> = {
   replying: 1050,
 };
 
+const DONE_DISPLAY_MS = 2800;
+
 export interface CompanionDwellTracker {
   effective: CompanionCatState;
   enteredAt: number;
@@ -143,7 +145,7 @@ export function createCompanionDwellTracker(initial: CompanionCatState, nowMs: n
   return {
     effective: initial,
     enteredAt: nowMs,
-    doneUntil: -9999,
+    doneUntil: initial === 'done' ? nowMs + DONE_DISPLAY_MS : -9999,
     lastRaw: initial,
   };
 }
@@ -182,12 +184,12 @@ export function resolveCompanionDwellState(
     const heldFor = nowMs - tracker.enteredAt;
     if (heldFor < minHold) {
       // Finish the minimum dwell for working/searching/replying first, then celebrate
-      tracker.doneUntil = tracker.enteredAt + minHold + 2800;
+      tracker.doneUntil = tracker.enteredAt + minHold + DONE_DISPLAY_MS;
       return tracker.effective;
     }
     tracker.effective = 'done';
     tracker.enteredAt = nowMs;
-    tracker.doneUntil = nowMs + 2800;
+    tracker.doneUntil = nowMs + DONE_DISPLAY_MS;
     return 'done';
   }
 
@@ -965,6 +967,7 @@ export function CindyCatSdfPet({
   const still = stillProp || appHidden || sysReduced;
   const hostRef = useRef<HTMLSpanElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const discardedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [leaseId] = useState(() => nextLeaseId++);
   useEffect(() => () => { waitingLeases.delete(leaseId); }, [leaseId]);
   const [inViewport, setInViewport] = useState(true);
@@ -1041,25 +1044,41 @@ export function CindyCatSdfPet({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    let releasedInstance = false;
+    if (discardedCanvasRef.current === canvas) {
+      setSlotEpoch((epoch) => epoch + 1);
+      return;
+    }
+    discardedCanvasRef.current = null;
+    let disposed = false;
     let gl: WebGL2RenderingContext | null = null;
     let prog: WebGLProgram | null = null;
     let vao: WebGLVertexArrayObject | null = null;
     let rafId = 0;
 
-    const releaseInstance = () => {
-      if (!releasedInstance) {
-        releasedInstance = true;
-        releaseWebglSlot(leaseId);
+    const onContextLost = (event: Event) => {
+      event.preventDefault();
+      disposeInstance(true);
+      setWebglFallback(true);
+    };
+
+    const disposeInstance = (alreadyLost = false) => {
+      if (disposed) return;
+      disposed = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      if (gl) {
+        discardedCanvasRef.current = canvas;
+        if (!alreadyLost && !gl.isContextLost?.()) {
+          if (vao) gl.deleteVertexArray(vao);
+          if (prog) gl.deleteProgram(prog);
+          gl.getExtension?.('WEBGL_lose_context')?.loseContext();
+        }
       }
+      releaseWebglSlot(leaseId);
     };
 
     const handleEvict = () => {
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-      releasedInstance = true;
+      disposeInstance();
       waitingLeases.set(leaseId, {
         id: leaseId,
         priority,
@@ -1100,7 +1119,7 @@ export function CindyCatSdfPet({
       gl = null;
     }
     if (!gl || typeof gl.createShader !== 'function' || typeof gl.createProgram !== 'function') {
-      releaseInstance();
+      disposeInstance();
       setWebglFallback(true);
       return;
     }
@@ -1134,7 +1153,7 @@ export function CindyCatSdfPet({
     if (!vs || !fs) {
       if (vs) gl.deleteShader(vs);
       if (fs) gl.deleteShader(fs);
-      releaseInstance();
+      disposeInstance();
       setWebglFallback(true);
       return;
     }
@@ -1143,7 +1162,7 @@ export function CindyCatSdfPet({
     if (!prog) {
       gl.deleteShader(vs);
       gl.deleteShader(fs);
-      releaseInstance();
+      disposeInstance();
       setWebglFallback(true);
       return;
     }
@@ -1155,7 +1174,7 @@ export function CindyCatSdfPet({
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
       gl.deleteProgram(prog);
       prog = null;
-      releaseInstance();
+      disposeInstance();
       setWebglFallback(true);
       return;
     }
@@ -1374,12 +1393,6 @@ export function CindyCatSdfPet({
       resetDrag();
     };
 
-    const onContextLost = (e: Event) => {
-      e.preventDefault();
-      releaseInstance();
-      setWebglFallback(true);
-    };
-
     canvas.addEventListener('webglcontextlost', onContextLost);
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('pointerleave', onPointerLeave);
@@ -1436,7 +1449,11 @@ export function CindyCatSdfPet({
       const hasDirectInteraction =
         isDragging || pokeTimer > 0.01 || Boolean(activeTrick) || hopStartMs >= 0 || petRubEnergy > 0.15;
 
-      const cs = resolveCompanionDwellState(dwellTrackerRef.current, companionStateRef.current, nowMs);
+      const raw = companionStateRef.current;
+      if (staticOnly && (dwellTrackerRef.current.effective !== raw || dwellTrackerRef.current.lastRaw !== raw)) {
+        dwellTrackerRef.current = createCompanionDwellTracker(raw, nowMs);
+      }
+      const cs = staticOnly ? raw : resolveCompanionDwellState(dwellTrackerRef.current, raw, nowMs);
       const dtPhase = Math.max(0, (nowMs - dwellTrackerRef.current.enteredAt) * 0.001);
       const idleMs = nowMs - lastInteractionAt;
       const isIdleSleeping =
@@ -1958,6 +1975,7 @@ export function CindyCatSdfPet({
     };
 
     const syncRunState = () => {
+      if (disposed) return;
       if (stillRef.current) {
         if (rafId) {
           cancelAnimationFrame(rafId);
@@ -1978,9 +1996,7 @@ export function CindyCatSdfPet({
 
     return () => {
       syncRunStateRef.current = null;
-      if (rafId) cancelAnimationFrame(rafId);
       resetDrag();
-      canvas.removeEventListener('webglcontextlost', onContextLost);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerleave', onPointerLeave);
       if (interactive) {
@@ -1990,10 +2006,7 @@ export function CindyCatSdfPet({
         canvas.removeEventListener('lostpointercapture', onPointerCancel);
         window.removeEventListener('blur', onWindowBlur);
       }
-      if (vao) gl?.deleteVertexArray(vao);
-      if (prog) gl?.deleteProgram(prog);
-      if (releasedInstance) gl?.getExtension('WEBGL_lose_context')?.loseContext();
-      releaseInstance();
+      disposeInstance();
     };
   }, [size, interactive, webglFallback, slotEpoch]);
 
@@ -2026,6 +2039,7 @@ export function CindyCatSdfPet({
       className="inline-flex shrink-0 items-center justify-center"
     >
       <canvas
+        key={slotEpoch}
         ref={canvasRef}
         data-testid={testId}
         data-companion-cat-interactive={interactive ? 'true' : undefined}

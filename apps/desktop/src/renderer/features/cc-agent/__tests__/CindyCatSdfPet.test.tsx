@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -31,8 +32,24 @@ import {
   stepSpring,
 } from '../CindyCatSdfPet';
 
+function mockWebGL() {
+  const loseContext = vi.fn();
+  const context = {
+    createShader: () => ({}), createProgram: () => ({}), getShaderParameter: () => true,
+    getProgramParameter: () => true, getParameter: () => '', getExtension: (name: string) => name === 'WEBGL_lose_context' ? { loseContext } : null,
+    shaderSource: vi.fn(), compileShader: vi.fn(), attachShader: vi.fn(), linkProgram: vi.fn(),
+    deleteShader: vi.fn(), useProgram: vi.fn(), createVertexArray: () => ({}), bindVertexArray: vi.fn(),
+    getUniformLocation: (_program: unknown, name: string) => name, viewport: vi.fn(), deleteVertexArray: vi.fn(), deleteProgram: vi.fn(),
+    clearColor: vi.fn(), clear: vi.fn(), uniform2f: vi.fn(), uniform1f: vi.fn(), uniform1i: vi.fn(), drawArrays: vi.fn(),
+  };
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
+    .mockImplementation(() => context as unknown as WebGL2RenderingContext);
+  return { context, getContext, loseContext };
+}
+
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   resetSidebarCompanionVisibilityForTest();
 });
 
@@ -122,6 +139,16 @@ describe('resolveCompanionCatState & MCP/plugin tool classification', () => {
 });
 
 describe('minimum dwell, read-safe completion celebration, and low-FPS spring stability', () => {
+  it('celebrates a newly mounted done avatar once, including an immediately read completion', () => {
+    for (const raw of ['done', 'idle'] as const) {
+      const tracker = createCompanionDwellTracker('done', 5000);
+      expect(resolveCompanionDwellState(tracker, 'done', 5000)).toBe('done');
+      expect(resolveCompanionDwellState(tracker, raw, 7799)).toBe('done');
+      expect(resolveCompanionDwellState(tracker, raw, 7800)).toBe('idle');
+      expect(resolveCompanionDwellState(tracker, raw, 7900)).toBe('idle');
+    }
+  });
+
   it('holds short working/searching states long enough to be seen, preempts immediately on urgent states, and celebrates done even when read', () => {
     const tracker = createCompanionDwellTracker('idle', 0);
     expect(resolveCompanionDwellState(tracker, 'working', 100)).toBe('working');
@@ -176,17 +203,55 @@ describe('CindyCatSdfPet, per-companion live avatar selection, and drag isolatio
     expect(getByTestId('companion-cat').querySelector('svg')).not.toBeNull();
   });
 
+  it('loses the context once on ordinary unmount, ignoring its own context-loss event', () => {
+    const { loseContext } = mockWebGL();
+    const { container, unmount } = render(<CindyCatSdfPet still />);
+    const canvas = container.querySelector('canvas')!;
+    const event = new Event('webglcontextlost', { cancelable: true });
+    loseContext.mockImplementation(() => canvas.dispatchEvent(event));
+    unmount();
+    expect(loseContext).toHaveBeenCalledTimes(1);
+    expect(event.defaultPrevented).toBe(false);
+  });
+
+  it('does not request another loss when the browser already discarded the context', () => {
+    const { loseContext } = mockWebGL();
+    const { container, unmount } = render(<CindyCatSdfPet still />);
+    act(() => {
+      container.querySelector('canvas')!.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+    });
+    expect(container.querySelector('svg')).toBeTruthy();
+    unmount();
+    expect(loseContext).not.toHaveBeenCalled();
+  });
+
+  it('uses a fresh canvas after a Strict Mode effect restart or a size change', () => {
+    const { getContext, loseContext } = mockWebGL();
+    const avatar = (size: number) => <StrictMode><CindyCatSdfPet size={size} still /></StrictMode>;
+    const { container, rerender, unmount } = render(avatar(32));
+    const previous = container.querySelector('canvas');
+    rerender(avatar(48));
+    expect(container.querySelector('canvas')).toBeTruthy();
+    expect(container.querySelector('canvas')).not.toBe(previous);
+    expect(new Set(getContext.mock.contexts).size).toBe(getContext.mock.calls.length);
+    unmount();
+    expect(loseContext.mock.calls.length).toBe(getContext.mock.calls.length);
+  });
+
+  it.each(['idle', 'done'] as const)('renders the current still pose when working ends early in %s', (next) => {
+    const { context } = mockWebGL();
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    const { rerender } = render(<CindyCatSdfPet still companionState="working" />);
+    expect(context.uniform1f).toHaveBeenCalledWith('u_pawShow', 1);
+    context.uniform1f.mockClear();
+    now.mockReturnValue(1100);
+    rerender(<CindyCatSdfPet still companionState={next} />);
+    expect(context.uniform1f).toHaveBeenCalledWith('u_pawShow', 0);
+    expect(context.uniform1f).toHaveBeenCalledWith('u_happy', next === 'done' ? 1 : 0);
+  });
+
   it('reserves scarce WebGL slots for visible high-priority cats and restores a waiting avatar', () => {
-    const context = {
-      createShader: () => ({}), createProgram: () => ({}), getShaderParameter: () => true,
-      getProgramParameter: () => true, getParameter: () => '', getExtension: () => null,
-      shaderSource: vi.fn(), compileShader: vi.fn(), attachShader: vi.fn(), linkProgram: vi.fn(),
-      deleteShader: vi.fn(), useProgram: vi.fn(), createVertexArray: () => ({}), bindVertexArray: vi.fn(),
-      getUniformLocation: () => null, viewport: vi.fn(), deleteVertexArray: vi.fn(), deleteProgram: vi.fn(),
-      clearColor: vi.fn(), clear: vi.fn(), uniform2f: vi.fn(), uniform1f: vi.fn(), uniform1i: vi.fn(), drawArrays: vi.fn(),
-    };
-    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
-      .mockImplementation(() => context as unknown as WebGL2RenderingContext);
+    const { getContext } = mockWebGL();
     const avatars = (high: boolean) => <>
       {Array.from({ length: MAX_WEBGL_INSTANCES + 1 }, (_, i) =>
         <CindyCatSdfPet key={i} testId={`normal-${i}`} />)}
