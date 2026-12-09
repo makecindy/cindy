@@ -5132,6 +5132,43 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(runtime.install).not.toHaveBeenCalled();
   });
 
+  it('records the organization-added mark on an installed public plugin and clears it once the server stops reporting it', async () => {
+    runtime.ghosts = [{ manifest: manifest(), dir: '/userData/cindy-brain/cindy-test', enabled: true }];
+    const items: VisiblePluginSummary[] = [summary({ organizationAdopted: true })];
+    const h = harness(items);
+    h.ledger.upsertInstallation(recordForTest(items[0]!));
+
+    let snapshot = await h.service.snapshot();
+    expect(snapshot.items[0]).toMatchObject({ scope: 'public', organizationId: null, installState: 'installed', organizationAdopted: true });
+    expect(h.ledger.installationForGhost('cindy-test')).toMatchObject({
+      scope: 'public', organizationId: null, source: 'market', installed: true, organizationAdopted: true,
+    });
+
+    delete items[0]!.organizationAdopted;
+    await h.service.refreshCatalogForForeground();
+    snapshot = await h.service.snapshot();
+    expect(snapshot.items[0]).toMatchObject({ scope: 'public', installState: 'installed' });
+    expect(snapshot.items[0]).not.toHaveProperty('organizationAdopted');
+    const record = h.ledger.installationForGhost('cindy-test');
+    expect(record).toMatchObject({ scope: 'public', installed: true });
+    expect(record).not.toHaveProperty('organizationAdopted');
+    expect(runtime.install).not.toHaveBeenCalled();
+  });
+
+  it('passes the organization-added mark through a market page without changing the plugin scope', async () => {
+    const adopted = summary({ publisherKind: 'official', organizationAdopted: true });
+    const h = harness([adopted, summary({ id: `c${'b'.repeat(24)}`, ghostId: 'plain-helper', publisherKind: 'official' })]);
+    const page = await h.service.query({ scope: 'all', counts: false });
+    expect(page.items.map(item => [item.ghostId, item.scope, item.organizationAdopted])).toEqual([
+      ['cindy-test', 'public', true], ['plain-helper', 'public', undefined],
+    ]);
+    const teamPage = { schemaVersion: 2 as const, plugins: [adopted], currentOrganization: runtime.currentOrganization, counts: null, nextCursor: null };
+    h.api.catalog.mockResolvedValueOnce(teamPage);
+    const team = await h.service.query({ scope: 'organization', counts: false });
+    expect(team.items.map(item => [item.ghostId, item.scope, item.organizationId, item.organizationAdopted]))
+      .toEqual([['cindy-test', 'public', null, true]]);
+  });
+
   it('does not re-enable an installed defaultInstall package disabled by the user', async () => {
     const item = summary({ defaultInstall: true });
     runtime.ghosts = [

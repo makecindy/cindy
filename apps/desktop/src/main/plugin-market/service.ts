@@ -186,6 +186,7 @@ import {
   pluginMarketLedgerRevision,
   ghostManifestDigest,
   type PluginMarketInstallationRecord,
+  withOrganizationAdopted,
 } from './ledger.js';
 import {
   installedMarketManifestIdentity,
@@ -481,6 +482,8 @@ function recordFrom(
     organizationId: plugin.organizationId,
     source,
     ...(['market', 'legacy-adopted'].includes(source) ? { defaultInstall: plugin.defaultInstall } : {}),
+    ...(['market', 'legacy-adopted'].includes(source) && plugin.scope === 'public' && plugin.organizationAdopted === true
+      ? { organizationAdopted: true as const } : {}),
     installed: true,
     updatedAt: new Date().toISOString(),
     manifestDigest: identity.legacyManifestDigest,
@@ -1143,7 +1146,8 @@ function catalogReconciliationFingerprint(catalog: MarketCatalog): string {
     plugins: catalog.plugins.map((plugin) => ({
       id: plugin.id, ghostId: plugin.ghostId, namespace: plugin.namespace,
       scope: plugin.scope, organizationId: plugin.organizationId,
-      defaultInstall: plugin.defaultInstall, release: { ...plugin.currentRelease, icon: undefined },
+      defaultInstall: plugin.defaultInstall, organizationAdopted: plugin.organizationAdopted === true,
+      release: { ...plugin.currentRelease, icon: undefined },
     })).sort((a, b) => a.id.localeCompare(b.id)),
     removals: [...catalog.removals].sort((a, b) => a.pluginId.localeCompare(b.pluginId)),
     organization: catalog.currentOrganization,
@@ -2433,10 +2437,16 @@ export class PluginMarketService {
               const plugin = pluginsById.get(record.pluginId);
               if (!plugin || !record.installed || (record.source !== 'market' && record.source !== 'legacy-adopted')
                 || record.ghostId !== plugin.ghostId || record.scope !== plugin.scope || record.organizationId !== plugin.organizationId
-                || (record.serverRoot && record.serverRoot !== catalogServerRoot) || knownDeliveryNamespacesDiffer(record, plugin)
-                || record.defaultInstall === plugin.defaultInstall) continue;
-              if (ledger.updateDefaultInstall(record, plugin.defaultInstall)) {
-                installations[key] = { ...record, defaultInstall: plugin.defaultInstall };
+                || (record.serverRoot && record.serverRoot !== catalogServerRoot) || knownDeliveryNamespacesDiffer(record, plugin)) continue;
+              let current = record;
+              if (current.defaultInstall !== plugin.defaultInstall && ledger.updateDefaultInstall(current, plugin.defaultInstall)) {
+                current = { ...current, defaultInstall: plugin.defaultInstall };
+                installations[key] = current;
+                placementChanged = true;
+              }
+              const adopted = plugin.organizationAdopted === true;
+              if ((current.organizationAdopted === true) !== adopted && ledger.updateOrganizationAdopted(current, adopted)) {
+                installations[key] = withOrganizationAdopted(current, adopted);
                 placementChanged = true;
               }
             }
@@ -4504,6 +4514,7 @@ export class PluginMarketService {
       scope: plugin.scope,
       organizationId: plugin.organizationId,
       defaultInstall: plugin.defaultInstall,
+      ...(plugin.scope === 'public' && plugin.organizationAdopted === true ? { organizationAdopted: true as const } : {}),
       releaseId: plugin.currentRelease.id,
       version: plugin.currentRelease.version,
       sizeBytes: plugin.currentRelease.sizeBytes,

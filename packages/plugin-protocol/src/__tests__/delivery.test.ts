@@ -53,6 +53,22 @@ describe('plugin delivery contract', () => {
     organizationId: null, defaultInstall: false,
     currentRelease: { id: 'release-1', version: '1.0.0', sha256: 'a'.repeat(64), sizeBytes: 42,
       publishedAt: '2026-07-19T00:00:00.000Z', icon: null } };
+  it('keeps the organization-adopted mark only when it is true on a public plugin', () => {
+    const page = (plugin: Record<string, unknown>) => ({ schemaVersion: 2, plugins: [plugin], nextCursor: null });
+    expect(parseListPluginsResponse(page(candidate)).plugins[0]).not.toHaveProperty('organizationAdopted');
+    expect(parseListPluginsResponse(page({ ...candidate, organizationAdopted: true })).plugins[0]).toMatchObject({
+      scope: 'public', organizationId: null, organizationAdopted: true,
+    });
+    for (const value of [false, 'true', 1, null, {}]) {
+      expect(parseListPluginsResponse(page({ ...candidate, organizationAdopted: value })).plugins[0]).not.toHaveProperty('organizationAdopted');
+    }
+    const organization = { ...candidate, publisherKind: undefined, scope: 'organization', namespace: 'acme', organizationId: 'org-1' };
+    expect(parseListPluginsResponse(page({ ...organization, organizationAdopted: true })).plugins[0]).not.toHaveProperty('organizationAdopted');
+    const resolved = parsePluginResolveResponse({ schemaVersion: 2, removals: [],
+      results: [{ key: 'a', status: 'available', matchesQuery: true, plugin: { ...candidate, organizationAdopted: true } }] },
+      [{ key: 'a', pluginId }]);
+    expect(resolved.results[0]).toMatchObject({ status: 'available', plugin: { organizationAdopted: true } });
+  });
   it('validates the optional official model filter acknowledgement', () => {
     const page = { schemaVersion: 2, plugins: [candidate], nextCursor: null, counts: null };
     expect(parsePluginCatalogPage(page)).not.toHaveProperty('filterApplied');
