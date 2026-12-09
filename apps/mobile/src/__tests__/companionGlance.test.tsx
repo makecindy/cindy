@@ -140,7 +140,7 @@ it("lists only this teammate's finished deliverables, newest first, each opening
 
 import { CompanionGlanceSheet } from '@/session/CompanionGlanceSheet';
 
-it('uses project mute, active follow-up and group ownership when rendering the Inbox sections', async () => {
+it('hides active tasks in muted projects without treating them as archived', async () => {
   const host = document.createElement('div');
   await act(async () => root.unmount());
   root = createRoot(host);
@@ -149,6 +149,7 @@ it('uses project mute, active follow-up and group ownership when rendering the I
   const handledAt = '2026-12-08T12:00:00Z';
   h.queried = [
     { id: 'muted', title: 'Quiet project task', workingDir: '/muted', status: 'active', taskTeammate: { id: 'cindy-default' } },
+    { id: 'archived', title: 'Archived project task', workingDir: '/muted', status: 'archived', taskTeammate: { id: 'cindy-default' } },
     { id: 'following', title: 'Scheduled follow-up', workingDir: '/project', status: 'active', inboxHandledAt: handledAt, lastActivityAt: handledAt, taskTeammate: { id: 'cindy-default' } },
     { id: 'group', title: 'Default group task', workingDir: '/test/owners/u/bots/cindy-default/workspace', status: 'active' },
   ];
@@ -162,8 +163,9 @@ it('uses project mute, active follow-up and group ownership when rendering the I
     onOpenCindy={() => {}} onSwitchHome={() => {}} />));
   expect(host.textContent).not.toContain('devices.list.menu.inbox.inbox');
   expect(host.textContent).not.toContain('Default group task');
+  expect(host.textContent).not.toContain('Quiet project task');
   expect(host.textContent).toMatch(/devices\.list\.menu\.inbox\.workingScheduled follow-up/);
-  expect(host.textContent).toMatch(/devices\.list\.menu\.inbox\.archivedQuiet project task/);
+  expect(host.textContent).toMatch(/devices\.list\.menu\.inbox\.archivedArchived project task/);
 });
 
 it('opens attributed tasks on their own host, with existing unread and true PR titles', async () => {
