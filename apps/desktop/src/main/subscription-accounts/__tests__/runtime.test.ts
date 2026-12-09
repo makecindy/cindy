@@ -1011,7 +1011,10 @@ it('keeps a switched non-pool Pi provider on later same-provider calls', async (
 });
 
 it('selects a subscription account when switching existing Pi history into the OpenAI pool', async () => {
-  h.pools.openai = { strategy: 'order', accounts: [{ ...account('default'), paused: true }, account('second')] };
+  h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+  h.rpc.mockImplementation(async (directory: string) => ({
+    data: [{ id: directory.endsWith('default') ? 'other-model' : 'gpt-6' }], nextCursor: null,
+  }));
   const start = vi.fn<BaseAgent['startSession']>(async () => ({ id: 'pi-history', close: async () => {} } as unknown as AgentSessionHandle));
   const agent = withSubscriptionAccounts({ kind: 'pi', startSession: start } as unknown as BaseAgent);
   const previous = await agent.startSession({ providerId: 'ai-deepseek', model: 'deepseek-v4.1-flash', sessionId: 'old-pi' } as StartSessionOptions);
@@ -1025,7 +1028,6 @@ it('selects a subscription account when switching existing Pi history into the O
   expect(h.bindings.get('native:pi-history')?.accountId).toBe('second');
   await handle.close();
   h.pools.openai.accounts[1].paused = true;
-  h.pools.openai.accounts[0].paused = false;
   await expect(agent.startSession({ providerId: 'openai', model: 'chatgpt/gpt-6', sessionId: 'old-pi', resumeSessionId: previous.id } as StartSessionOptions)).rejects.toThrow();
   expect(start).toHaveBeenCalledTimes(2);
 });
