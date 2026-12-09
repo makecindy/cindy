@@ -881,6 +881,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Beralih ke {{label}} dan lanjutkan",
+    "pluginSwitchUnavailable": "Komputer ini tidak lagi tersedia. Coba lagi.",
     "management": {
       "note": "Mengelola grup penyedia di {{device}}. Perubahan disimpan di komputer itu; jaga agar tetap online.",
       "unsupported": "Versi Cindy di komputer pembuat grup belum mendukung pengelolaan jarak jauh. Perbarui Cindy di komputer itu dulu."

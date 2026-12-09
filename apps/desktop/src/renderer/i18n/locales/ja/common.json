@@ -877,6 +877,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "{{label}} に切り替えて続ける",
+    "pluginSwitchUnavailable": "このコンピューターは利用できなくなりました。もう一度お試しください。",
     "management": {
       "note": "{{device}} のコンピューターグループを管理しています。変更はそのパソコンに保存されます。オンラインの状態にしておいてください。",
       "unsupported": "グループを作成したパソコンの Cindy は、まだリモート管理に対応していません。先にそのパソコンの Cindy を更新してください。"

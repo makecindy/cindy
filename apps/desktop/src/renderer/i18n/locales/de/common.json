@@ -881,6 +881,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Zu {{label}} wechseln und fortfahren",
+    "pluginSwitchUnavailable": "Dieser Computer ist nicht mehr verfügbar. Versuche es erneut.",
     "management": {
       "note": "Du verwaltest die Computergruppe auf {{device}}. Änderungen werden auf diesem Computer gespeichert. Lass ihn online.",
       "unsupported": "Die Cindy-Version auf dem Computer mit dieser Gruppe unterstützt noch keine Fernverwaltung. Aktualisiere zuerst Cindy auf diesem Computer."

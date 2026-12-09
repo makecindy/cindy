@@ -297,6 +297,7 @@ import {
 } from '@/lib/controlledTaskAgentLocation';
 import { resolveUsageAccountLocation } from '@/lib/usageAccountLocation';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
+import { PluginGroupContinueOffer } from '@/features/provider-group/PluginGroupContinueOffer';
 import { offerSessionRebalance, useSessionRebalancePrefetch } from '@/features/provider-group/sessionRebalancePrompt';
 import {
   canExposeWritableDirsChange,
@@ -2185,7 +2186,7 @@ function CCAgentSessionContent({
   sessionRef.current = session;
   const isRunningRef = useRef(agentStatus.isRunning);
   isRunningRef.current = agentStatus.isRunning;
-  useSessionRebalancePrefetch(sessionId, remoteDeviceId, !awaitingCreation && !agentStatus.isRunning && !readOnly);
+  useSessionRebalancePrefetch(sessionId, remoteDeviceId, !pluginEngineTask && !awaitingCreation && !agentStatus.isRunning && !readOnly);
   const { providers: localProviders, loading: localProvidersLoading, error: localProvidersError } = useProviders();
   const { mode: authMode, user: authUser, dataOwnerId, dataOwnerGeneration, deviceId: selfDeviceId } = useAuth();
   const {
@@ -6160,6 +6161,16 @@ function CCAgentSessionContent({
                   style={{ width: '100%' }}
                 />
               ))}
+
+            {showErrorTailBanner && errorTailKind === 'error' && sessionId && pluginEngineTask && (
+              <PluginGroupContinueOffer
+                key={errorTailMsg!.clientId}
+                sessionId={sessionId}
+                hostDeviceId={remoteDeviceId}
+                errorId={errorTailMsg!.clientId}
+                onContinue={handleErrorTailContinue}
+              />
+            )}
 
             {!readOnly &&
               !errorTailMsg &&
