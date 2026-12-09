@@ -297,7 +297,7 @@ import {
 } from '@/lib/controlledTaskAgentLocation';
 import { resolveUsageAccountLocation } from '@/lib/usageAccountLocation';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
-import { PluginGroupContinueOffer } from '@/features/provider-group/PluginGroupContinueOffer';
+import { usePluginGroupContinueOffer } from '@/features/provider-group/PluginGroupContinueOffer';
 import { offerSessionRebalance, useSessionRebalancePrefetch } from '@/features/provider-group/sessionRebalancePrompt';
 import {
   canExposeWritableDirsChange,
@@ -5914,6 +5914,17 @@ function CCAgentSessionContent({
     pendingGoalConsumedRef.current = false;
   }, [sessionId]);
 
+  const recoveryPending = syntheticContinuationPending || !!activeReconnect?.recoveryAction;
+  const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
+    && !recoveryPending && !error && !credentialSwitchWait
+    && !isStreaming && !agentStatus.isRunning && !!sessionId;
+  const providerGroupSwitch = usePluginGroupContinueOffer({
+    sessionId,
+    hostDeviceId: remoteDeviceId,
+    errorId: showErrorTailBanner && errorTailKind === 'error' && pluginEngineTask ? errorTailMsg?.clientId : undefined,
+    onContinue: handleErrorTailContinue,
+  });
+
   if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session?.source)) {
     return <Navigate to="/cc-agent" replace />;
   }
@@ -6085,10 +6096,6 @@ function CCAgentSessionContent({
       }}
     /> : null;
   };
-  const recoveryPending = syntheticContinuationPending || !!activeReconnect?.recoveryAction;
-  const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
-    && !recoveryPending && !error && !credentialSwitchWait
-    && !isStreaming && !agentStatus.isRunning && !!sessionId;
   const showLiveErrorBanner = !readOnly && !!error && !hasInlineOverloadRetry({
     error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
   });
@@ -6130,6 +6137,7 @@ function CCAgentSessionContent({
                 <ErrorTailErrorBanner
                   onReselectFailedModel={reselectFailedModel}
                   onChooseComputer={sharedTaskRecovery.askAgain}
+                  providerGroupSwitch={providerGroupSwitch}
                   errorText={errorTailText}
                   dismissOnEscape={viewVisible && ownsHardwareTaskActions}
                   errorReason={errorTailMsg?.errorReason}
@@ -6161,16 +6169,6 @@ function CCAgentSessionContent({
                   style={{ width: '100%' }}
                 />
               ))}
-
-            {showErrorTailBanner && errorTailKind === 'error' && sessionId && pluginEngineTask && (
-              <PluginGroupContinueOffer
-                key={errorTailMsg!.clientId}
-                sessionId={sessionId}
-                hostDeviceId={remoteDeviceId}
-                errorId={errorTailMsg!.clientId}
-                onContinue={handleErrorTailContinue}
-              />
-            )}
 
             {!readOnly &&
               !errorTailMsg &&

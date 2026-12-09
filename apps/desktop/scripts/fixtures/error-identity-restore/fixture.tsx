@@ -6,7 +6,7 @@ import { ErrorBanner } from '../../../src/renderer/components/chat/ErrorBanner';
 import { EMPTY_SESSION_STATE, getLiveErrorMessageClientId, handleStreamEvent, makerChatStore, type ChatMessage } from '../../../src/renderer/lib/makerChatStore';
 import { findErrorTailMessage } from '../../../src/renderer/lib/errorTailMessage';
 import { ErrorTailErrorBanner } from '../../../src/renderer/components/chat/InterruptedTurnBanner';
-import { PluginGroupContinueOffer } from '../../../src/renderer/features/provider-group/PluginGroupContinueOffer';
+import { usePluginGroupContinueOffer } from '../../../src/renderer/features/provider-group/PluginGroupContinueOffer';
 import type { AgentInputProjection } from '../../../src/shared/agentInputQueue';
 
 const sessionId = 'error-identity-fixture';
@@ -143,6 +143,9 @@ function RoutedCapacityRecovery() {
 function PluginGroupErrorTask() {
   const [continued, setContinued] = useState(false);
   const continueTask = async () => setContinued(true);
+  const providerGroupSwitch = usePluginGroupContinueOffer({
+    sessionId: 'plugin-group-fixture', errorId: continued ? undefined : 'plugin-error', onContinue: continueTask,
+  });
   return <div className="flex h-screen min-w-0 flex-col bg-[var(--surface)]" data-ui-page-subject>
     <div className="min-h-0 flex-1">
       <MessageStream workingDir="" historyLoaded messages={[
@@ -153,8 +156,7 @@ function PluginGroupErrorTask() {
     <div className="shrink-0 p-4" data-testid="tail-error">
       {continued ? <div data-testid="plugin-group-continued">已请求继续任务</div> : <>
         <ErrorTailErrorBanner errorText="The subscription account requires sign-in." errorReason="acp-auth-required"
-          agentKind="acp" onContinue={continueTask} onDismiss={() => setContinued(true)} style={{ width: '100%' }} />
-        <PluginGroupContinueOffer sessionId="plugin-group-fixture" errorId="plugin-error" onContinue={continueTask} />
+          agentKind="acp" onContinue={continueTask} onDismiss={() => setContinued(true)} providerGroupSwitch={providerGroupSwitch} style={{ width: '100%' }} />
       </>}
     </div>
   </div>;
@@ -174,7 +176,7 @@ void mountPage({
   host: (context) => ({
     ...(context.data.pluginGroupError ? {
       providerGroup: { command: async (request: { action: string }) => request.action === 'rebalance-suggestion'
-        ? { kind: 'plugin-switch', memberKey: 'device:fixture:acp-plugin:example:engine', label: 'Studio Mac' }
+        ? { kind: 'plugin-switch', memberKey: 'device:fixture:acp-plugin:example:engine', label: typeof context.data.computerName === 'string' ? context.data.computerName : 'Studio Mac' }
         : { ok: request.action === 'rebalance-decision' } },
     } : {}),
     agentIsland: { onSessionActivity: subscription('activity') },

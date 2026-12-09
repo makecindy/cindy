@@ -1,8 +1,22 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { PluginGroupContinueOffer } from '../PluginGroupContinueOffer';
+import { usePluginGroupContinueOffer } from '../PluginGroupContinueOffer';
+import { ErrorTailErrorBanner } from '@/components/chat/InterruptedTurnBanner';
 import { i18n } from '@/i18n';
+
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useConfirmDialog: () => ({ confirm: async () => true }),
+}));
+vi.mock('@/hooks/useCodexRuntimeRoute', () => ({
+  useCodexRuntimeRoute: () => ({ authInjection: 'env-key' }),
+}));
+
+function ErrorTail({ onContinue }: { onContinue(): Promise<void> }) {
+  const providerGroupSwitch = usePluginGroupContinueOffer({ sessionId: 's', errorId: 'e', onContinue });
+  return <ErrorTailErrorBanner errorText="The subscription account requires sign-in." errorReason="acp-auth-required"
+    agentKind="acp" onContinue={onContinue} onDismiss={() => {}} providerGroupSwitch={providerGroupSwitch} />;
+}
 
 afterEach(() => {
   cleanup();
@@ -15,8 +29,13 @@ it('offers a single explicit switch and continues only after the server accepts 
     ? { kind: 'plugin-switch', memberKey, label: 'Mini' } : { ok: true });
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { providerGroup: { command } } });
   const onContinue = vi.fn(async () => {});
-  render(<PluginGroupContinueOffer sessionId="s" errorId="e" onContinue={onContinue} />);
+  render(<ErrorTail onContinue={onContinue} />);
   const button = await screen.findByRole('button', { name: i18n.t('providerGroup.pluginSwitchContinue', { label: 'Mini' }) });
+  const retry = screen.getByRole('button', { name: i18n.t('chat.errorBanner.retry') });
+  const details = screen.getByRole('button', { name: i18n.t('chat.errorBanner.networkShowRaw') });
+  expect(button.parentElement).toBe(retry.parentElement);
+  expect(button.parentElement).toBe(details.parentElement);
+  expect(button.getAttribute('title')).toBe(i18n.t('providerGroup.pluginSwitchContinue', { label: 'Mini' }));
   expect(onContinue).not.toHaveBeenCalled();
   expect(command).toHaveBeenCalledTimes(1);
   fireEvent.click(button);
@@ -28,8 +47,23 @@ it('does not show an automatic cross-computer offer if no eligible member has be
   const command = vi.fn(async () => null);
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { providerGroup: { command } } });
   const onContinue = vi.fn(async () => {});
-  render(<PluginGroupContinueOffer sessionId="s" errorId="e" onContinue={onContinue} />);
+  render(<ErrorTail onContinue={onContinue} />);
   await waitFor(() => expect(command).toHaveBeenCalledTimes(1));
-  expect(screen.queryByRole('button')).toBeNull();
+  expect(screen.getByRole('button', { name: i18n.t('chat.errorBanner.retry') })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Mini/ })).toBeNull();
   expect(onContinue).not.toHaveBeenCalled();
+});
+
+it('leaves normal recovery actions available when the switch is rejected', async () => {
+  const command = vi.fn(async (request: { action: string }) => request.action === 'rebalance-suggestion'
+    ? { kind: 'plugin-switch', memberKey: 'device:mini:acp-plugin:example:ag', label: 'Mini' } : { ok: false });
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { providerGroup: { command } } });
+  const onContinue = vi.fn(async () => {});
+  render(<ErrorTail onContinue={onContinue} />);
+  const button = await screen.findByRole('button', { name: i18n.t('providerGroup.pluginSwitchContinue', { label: 'Mini' }) });
+  fireEvent.click(button);
+  await waitFor(() => expect(screen.queryByRole('button', { name: button.textContent ?? '' })).toBeNull());
+  expect(onContinue).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.errorBanner.retry') }));
+  expect(onContinue).toHaveBeenCalledOnce();
 });
