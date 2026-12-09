@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { Activity } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import type { BotModelRoute } from '../../../../shared/botModelChain';
@@ -145,4 +146,87 @@ it('keeps a saved default when an older same-device roster refresh finishes', as
   host.bots = initialBots;
   view.rerender(<RemoteBuddyModelsPage deviceId="B" onBack={vi.fn()} />);
   await waitFor(() => expect(screen.getByLabelText(label).textContent).toBe('B-updated-elsewhere'));
+});
+
+it.each(['hidden', 'visible'] as const)('settles a default save across Activity reentry when its receipt arrives while %s', async (receiptMode) => {
+  const write = Promise.withResolvers<unknown>();
+  const reentryRead = Promise.withResolvers<unknown>();
+  const saved = route('B-saved', 'B-only');
+  const resolveWrite = () => act(async () => write.resolve(ok({ modelChain: [saved] })));
+  let defaultReads = 0;
+  connect((device, op) => {
+    if (op === 'models.default') return ++defaultReads === 1 ? ok(defaults(device)) : reentryRead.promise;
+    return write.promise;
+  });
+  const label = 'modelGroups.buddies.defaultLabel';
+  const button = () => screen.getByRole<HTMLButtonElement>('button', { name: `${label} / B only` });
+  const page = <RemoteBuddyModelsPage deviceId="B" onBack={vi.fn()} />;
+  const view = render(<Activity mode="visible">{page}</Activity>);
+  fireEvent.click(await screen.findByRole('button', { name: `${label} / B only` }));
+  await waitFor(() => expect(settingsCalls('models.setDefault')).toMatchObject([{ device: 'B' }]));
+
+  view.rerender(<Activity mode="hidden">{page}</Activity>);
+  expect(screen.queryByRole('button', { name: `${label} / B only` })).toBeNull();
+  if (receiptMode === 'hidden') await resolveWrite();
+  view.rerender(<Activity mode="visible">{page}</Activity>);
+  await waitFor(() => expect(settingsCalls('models.default')).toHaveLength(2));
+  if (receiptMode === 'visible') {
+    expect(button().disabled).toBe(true);
+    await resolveWrite();
+  }
+  expect(button().disabled).toBe(false);
+  expect(screen.getByLabelText(label).textContent).toBe('B-saved');
+
+  await act(async () => reentryRead.resolve(ok(defaults('B', receiptMode === 'hidden' ? saved : route('B-default')))));
+  expect(button().disabled).toBe(false);
+  expect(screen.getByLabelText(label).textContent).toBe('B-saved');
+});
+
+it('refreshes existing buddy profiles on Activity reentry even when the roster is unchanged', async () => {
+  let hostProfile = profile('B');
+  connect((device) => ok(defaults(device)), () => ok({ profile: hostProfile }));
+  const page = <RemoteBuddyModelsPage deviceId="B" onBack={vi.fn()} />;
+  const view = render(<Activity mode="visible">{page}</Activity>);
+  expect((await screen.findByLabelText('Buddy on B')).textContent).toBe('B-original');
+
+  view.rerender(<Activity mode="hidden">{page}</Activity>);
+  hostProfile = { ...profile('B', route('B-updated-while-hidden')), currentVersion: 2 };
+  view.rerender(<Activity mode="visible">{page}</Activity>);
+
+  await waitFor(() => expect(screen.getByLabelText('Buddy on B').textContent).toBe('B-updated-while-hidden'));
+  expect(settingsCalls('profile.get')).toMatchObject([
+    { device: 'B', resourceRef: { id: 'buddy-1' } },
+    { device: 'B', resourceRef: { id: 'buddy-1' } },
+  ]);
+});
+
+it.each(['success', 'version conflict'] as const)('settles a buddy save across Activity reentry after %s', async (result) => {
+  const write = Promise.withResolvers<unknown>();
+  const reentryRead = Promise.withResolvers<unknown>();
+  const settledModel = result === 'success' ? 'B-saved' : 'B-changed-on-host';
+  const settledProfile = { ...profile('B', route(settledModel)), currentVersion: 2 };
+  let defaultReads = 0;
+  let hostProfile = profile('B');
+  connect((device, op) => {
+    if (op === 'models.default') return ++defaultReads === 1 ? ok(defaults(device)) : reentryRead.promise;
+    return write.promise;
+  }, () => ok({ profile: hostProfile }));
+  const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Buddy on B / B only' });
+  const page = <RemoteBuddyModelsPage deviceId="B" onBack={vi.fn()} />;
+  const view = render(<Activity mode="visible">{page}</Activity>);
+  fireEvent.click(await screen.findByRole('button', { name: 'Buddy on B / B only' }));
+  await waitFor(() => expect(settingsCalls('profile.update')).toMatchObject([{ device: 'B', resourceRef: { id: 'buddy-1' } }]));
+
+  view.rerender(<Activity mode="hidden">{page}</Activity>);
+  view.rerender(<Activity mode="visible">{page}</Activity>);
+  await waitFor(() => expect(settingsCalls('models.default')).toHaveLength(2));
+  await act(async () => reentryRead.resolve(ok(defaults('B'))));
+  expect(button().disabled).toBe(true);
+
+  hostProfile = settledProfile;
+  await act(async () => write.resolve(result === 'success'
+    ? ok({ profile: settledProfile })
+    : { result: { ok: false, code: 'PRECONDITION_FAILED', message: 'Buddy profile changed' }, effects: [] }));
+  expect(button().disabled).toBe(false);
+  expect(screen.getByLabelText('Buddy on B').textContent).toBe(settledModel);
 });

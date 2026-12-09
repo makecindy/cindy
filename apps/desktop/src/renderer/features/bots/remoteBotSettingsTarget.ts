@@ -47,11 +47,12 @@ export function createRemoteProfileStore(deviceId: string, botId: string, accept
       return () => void listeners.delete(listener);
     },
     async refresh() {
+      if (writing > 0) return;
       const generation = ++readGeneration;
       const writes = writeGeneration;
       const raw = await invokeBotSettings(deviceId, 'profile.get', botId);
       if (generation !== readGeneration || writing > 0 || writes !== writeGeneration) return;
-      adopt(raw);
+      return adopt(raw);
     },
     async load() {
       const raw = await invokeBotSettings(deviceId, 'profile.get', botId);

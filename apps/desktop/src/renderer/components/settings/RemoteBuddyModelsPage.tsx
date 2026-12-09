@@ -43,8 +43,10 @@ function RemoteBuddyModelsForDevice({ deviceId, onBack }: RemoteBuddyModelsPageP
   const botIds = bots.map((bot) => bot.id).sort().join('\u0000');
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [failed, setFailed] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [savingDefault, setSavingDefault] = useState(false);
+  const [buddyWrites, setBuddyWrites] = useState(0);
   const defaultSaveVersion = useRef(0);
+  const refreshExistingProfiles = useRef(false);
   const saveFailed = useCallback(() => toast.error(t('modelGroups.buddies.saveFailed')), [t]);
   const latestRef = useRef({ loaded, saveFailed });
   latestRef.current = { loaded, saveFailed };
@@ -67,20 +69,35 @@ function RemoteBuddyModelsForDevice({ deviceId, onBack }: RemoteBuddyModelsPageP
       const supportsSelection = ops.has('profile.acceptModelSelection');
       const previousStores = previous?.ops.has('profile.acceptModelSelection') === supportsSelection ? previous.stores : undefined;
       const stores = new Map<string, RemoteProfileStore>();
+      const refreshedProfiles = new Map<string, BotProfile>();
+      const refreshExisting = refreshExistingProfiles.current;
       await Promise.all(ids.map(async (id) => {
         const existing = previousStores?.get(id);
-        const store = existing ?? createRemoteProfileStore(deviceId, id, supportsSelection);
-        if (existing || await store.load().catch(() => null)) stores.set(id, store);
+        if (existing) {
+          if (refreshExisting) {
+            const refreshed = await existing.refresh().catch(() => undefined);
+            if (refreshed) refreshedProfiles.set(id, refreshed);
+          }
+          stores.set(id, existing);
+        } else {
+          const store = createRemoteProfileStore(deviceId, id, supportsSelection);
+          if (await store.load().catch(() => null)) stores.set(id, store);
+        }
       }));
       if (cancelled) return;
+      refreshExistingProfiles.current = false;
       const keepSavedDefault = canReadDefault && versionAtRead !== defaultSaveVersion.current;
+      const latestProfiles = new Map([...stores].map(([id, store]) => [id, store.get()]));
       setLoaded((current) => ({
         ops,
         defaultChain: current && keepSavedDefault ? current.defaultChain : defaults.modelChain,
         ...(defaults.modelGroups?.routes.length ? { modelGroups: defaults.modelGroups } : {}),
         stores,
         profiles: Object.fromEntries([...stores].flatMap(([id, store]) => {
-          const profile = current?.stores.get(id) === store ? current.profiles[id] : store.get();
+          const latest = latestProfiles.get(id);
+          const profile = current?.stores.get(id) !== store || (latest && refreshedProfiles.get(id) === latest)
+            ? latest
+            : current.profiles[id];
           return profile ? [[id, profile]] : [];
         })),
       }));
@@ -90,23 +107,19 @@ function RemoteBuddyModelsForDevice({ deviceId, onBack }: RemoteBuddyModelsPageP
 
   const saveQueueRef = useRef<ReturnType<typeof createBuddyModelSaveQueue> | null>(null);
   const saveDefault = async (chain: BotModelRoute[]) => {
-    const sourceQueue = saveQueueRef.current;
-    if (!sourceQueue) return;
-    setSaving(true);
+    if (!saveQueueRef.current) return;
+    setSavingDefault(true);
     try {
       const saved = await invokeBotSettings<{ modelChain: BotModelRoute[] }>(deviceId, 'models.setDefault', null, { modelChain: chain });
-      if (saveQueueRef.current === sourceQueue) {
-        defaultSaveVersion.current += 1;
-        setLoaded((current) => current && { ...current, defaultChain: saved.modelChain });
-      }
+      defaultSaveVersion.current += 1;
+      setLoaded((current) => current && { ...current, defaultChain: saved.modelChain });
     } catch {
-      if (saveQueueRef.current === sourceQueue) saveFailed();
+      if (saveQueueRef.current) latestRef.current.saveFailed();
     } finally {
-      if (saveQueueRef.current === sourceQueue) setSaving(false);
+      setSavingDefault(false);
     }
   };
   useEffect(() => {
-    let active = true;
     const queue = createBuddyModelSaveQueue({
       async save(id, chain) {
         const currentLoaded = latestRef.current.loaded;
@@ -117,17 +130,22 @@ function RemoteBuddyModelsForDevice({ deviceId, onBack }: RemoteBuddyModelsPageP
           ? capabilitiesWithModelChain(profile.capabilities, chain)
           : capabilitiesFollowingDefault(profile.capabilities, currentLoaded.defaultChain);
         if (!next) return;
-        const saved = await store.update({ capabilities: modelSelectionPatch(profile.capabilities, next) });
-        if (active) setLoaded((current) => current?.stores.get(id) === store
-          ? { ...current, profiles: { ...current.profiles, [id]: saved } }
-          : current);
+        setBuddyWrites((count) => count + 1);
+        try {
+          await store.update({ capabilities: modelSelectionPatch(profile.capabilities, next) });
+        } finally {
+          const settledProfile = store.get();
+          if (settledProfile) setLoaded((current) => current?.stores.get(id) === store
+            ? { ...current, profiles: { ...current.profiles, [id]: settledProfile } }
+            : current);
+          setBuddyWrites((count) => count - 1);
+        }
       },
       onError: () => latestRef.current.saveFailed(),
-      onBusyChange: setSaving,
     });
     saveQueueRef.current = queue;
     return () => {
-      active = false;
+      refreshExistingProfiles.current = true;
       queue.dispose();
       if (saveQueueRef.current === queue) saveQueueRef.current = null;
     };
@@ -151,7 +169,7 @@ function RemoteBuddyModelsForDevice({ deviceId, onBack }: RemoteBuddyModelsPageP
             <BuddyModelPanel
               deviceId={deviceId}
               {...(loaded.modelGroups ? { hostModelGroups: loaded.modelGroups } : {})}
-              disabled={saving}
+              disabled={savingDefault || buddyWrites > 0}
               defaultChain={loaded.defaultChain}
               {...(loaded.ops.has('models.setDefault') ? {
                 onDefaultChange: (chain: BotModelRoute[]) => void saveDefault(chain),
