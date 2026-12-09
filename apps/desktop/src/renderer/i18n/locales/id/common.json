@@ -15547,6 +15547,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Topik dalam chat pribadi dengan rekan tidak tersedia dalam mode klien.",
       "newReply": "Ada balasan baru",
       "you": "Kamu",
       "rootNotLoaded": "Pesan asli tidak ada di riwayat yang dimuat",

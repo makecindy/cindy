@@ -532,6 +532,7 @@ import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/
 import { runOwnerLocationPicker } from './owner-location-picker.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createHostGitWatchClient } from './host-git-watch';
+import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
 import type { IpcHandlerRegistry } from './maker-ipc/ipcHandlerRegistry.js';
 import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from './ipcChannelUsage';
 import { registerHostTerminalLifecycle, registerHostTerminalClient } from './terminal/hostTerminalClient.js';
@@ -1751,6 +1752,13 @@ function installHostClientMode(): boolean {
   });
   hostManagementIpcProxy = ipcProxy;
   const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
+  const pinnedCardMode = createPinnedCardModeRelay({
+    send: async enabled => {
+      const entry = findHostIpcEntry(SET_PINNED_CARD_SUMMARIES_CHANNEL);
+      if (!entry) throw new Error('Pinned card summaries entry is not registered');
+      return ipcProxy.invoke(entry, [enabled]);
+    },
+  });
   const forwardSkillhubRefresh = (
     channel: typeof SKILLHUB_LOCAL_STATE_CHANGED | 'skillhub:usage-analytics-refreshed',
     ownerStamp: unknown,
@@ -1791,6 +1799,10 @@ function installHostClientMode(): boolean {
         if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
         return handoffFolders.folder(event.sender, args[0], args[1], args[2] === true,
           (key, identity) => ipcProxy.invoke(entry, [args[0], key, identity], document));
+      }
+      if (entry.channel === SET_PINNED_CARD_SUMMARIES_CHANNEL) {
+        pinnedCardMode.remember(args[0]);
+        return ipcProxy.invoke(entry, args, document);
       }
       if (entry.channel === 'local-db:orca-workflows:get-by-worker-session'
         || entry.channel === 'local-db:orca-workflows:list-workers-by-lead' || entry.channel === 'local-db:orca-workflows:list-workers-by-leads') {
@@ -2134,6 +2146,8 @@ function installHostClientMode(): boolean {
         await applyHostAuthStateImpl(auth);
         if (signal.aborted) return;
         finishRosterAttach(auth);
+        await pinnedCardMode.replay();
+        if (signal.aborted) return;
         if (!ownerWillChange && auth.dataOwnerId !== null) {
           void ghostsSync?.refresh().catch(() => undefined);
           void ghostMirrors?.refresh({ broadcast: true }).catch(() => undefined);

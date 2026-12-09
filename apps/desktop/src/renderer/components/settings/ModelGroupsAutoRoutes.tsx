@@ -52,6 +52,7 @@ import {
   type ModelGroupsConfig,
   type ModelGroupSource,
   type ModelGroupRoute,
+  type ModelGroupSourceRowEdit,
   type ModelGroupSourceRoute,
 } from '../../../shared/modelGroups';
 import { ModelGroupRouteExceptions } from './ModelGroupRouteExceptions';
@@ -743,7 +744,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
   config: ModelGroupsConfig;
   options: readonly SourceOption[];
   localProvidersLoaded?: boolean;
-  save(change: (latest: ModelGroupsConfig) => ModelGroupsConfig): Promise<boolean>;
+  save(change: (latest: ModelGroupsConfig) => ModelGroupsConfig, rowEdit?: ModelGroupSourceRowEdit): Promise<boolean>;
   onBack(): void;
   onSwitchToModel?: (fromKeyboard: boolean) => void;
   switchingKind?: boolean;
@@ -809,7 +810,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
   const setExceptions = (next: ModelGroupException[]) => save((latest) => (route.auto
     ? { ...latest, autoExceptions: { ...(latest.autoExceptions ?? {}), [route.id]: next } }
     : { ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? { ...item, exceptions: next } : item)) }));
-  const setSources = (change: (sources: ModelGroupSource[]) => ModelGroupSource[]) => save((latest) => {
+  const setSources = (change: (sources: ModelGroupSource[]) => ModelGroupSource[], rowEdit?: ModelGroupSourceRowEdit) => save((latest) => {
     const current = (latest.sourceRoutes ?? []).find((item) => item.id === route.id)?.sources ?? route.sources;
     if (!route.auto) {
       return { ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? { ...item, sources: change(item.sources) } : item)) };
@@ -818,9 +819,9 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
     const shown = new Set(next.map(optionKey));
     const away = (latest.autoSources?.[route.id] ?? []).filter((item) => !shown.has(optionKey(item)));
     return { ...latest, autoSources: { ...(latest.autoSources ?? {}), [route.id]: [...next, ...away] } };
-  });
-  const patchSource = (key: string, patch: (source: ModelGroupSource) => ModelGroupSource) =>
-    setSources((sources) => sources.map((item) => (optionKey(item) === key ? patch(item) : item)));
+  }, route.auto ? undefined : rowEdit);
+  const patchSource = (key: string, field: 'off' | 'weight' | 'tier', patch: (source: ModelGroupSource) => ModelGroupSource) =>
+    setSources((sources) => sources.map((item) => (optionKey(item) === key ? patch(item) : item)), { id: route.id, change: 'setting', key, field });
   const optionOf = (source: ModelGroupSource) => options.find((item) => item.key === optionKey(source))
     ?? (source.accountId ? options.find((item) => item.key === optionKey({ providerId: source.providerId })) : undefined);
   const sourceLabel = (source: ModelGroupSource) => optionOf(source)?.label ?? source.providerId;
@@ -832,7 +833,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
     const [item] = next.splice(index, 1);
     next.splice(to, 0, item!);
     return next;
-  });
+  }, { id: route.id, change: 'order' });
   const hasSources = route.sources.length > 0;
   return (
     <SettingsPageScope>
@@ -922,7 +923,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                 items={route.sources}
                 getId={optionKey}
                 nameOf={sourceLabel}
-                onReorder={(keys) => setSources((sources) => orderByKeys(sources, optionKey, keys))}
+                onReorder={(keys) => setSources((sources) => orderByKeys(sources, optionKey, keys), { id: route.id, change: 'order' })}
                 onMove={moveSource}
                 renderRow={(source, index, handle) => {
                 const key = optionKey(source);
@@ -975,7 +976,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                             <TierSelect
                               value={tier}
                               label={t('modelGroups.settings.tierAria', { name: label })}
-                              onChange={(next) => void patchSource(key, (item) => ({ ...item, tier: next }))}
+                              onChange={(next) => void patchSource(key, 'tier', (item) => ({ ...item, tier: next }))}
                             />
                           </span>
                         )}
@@ -985,7 +986,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                               key={`${key}:${modelGroupWeight(source.weight)}`}
                               value={modelGroupWeight(source.weight)}
                               label={t('modelGroups.settings.weightAria', { name: label })}
-                              onCommit={(weight) => patchSource(key, (item) => {
+                              onCommit={(weight) => patchSource(key, 'weight', (item) => {
                                 const { weight: _weight, ...rest } = item;
                                 void _weight;
                                 return weight === 1 ? rest : { ...rest, weight };
@@ -1002,7 +1003,7 @@ export function SourceRouteDetail({ route, config, options, localProvidersLoaded
                           className="ml-2"
                           checked={!source.off}
                           aria-label={t('modelGroups.settings.useSource', { name: label })}
-                          onCheckedChange={(on) => void patchSource(key, (item) => {
+                          onCheckedChange={(on) => void patchSource(key, 'off', (item) => {
                             const { off: _off, ...rest } = item;
                             void _off;
                             return on ? rest : { ...rest, off: true };

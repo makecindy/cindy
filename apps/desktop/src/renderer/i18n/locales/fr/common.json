@@ -15701,6 +15701,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Les fils de discussion des conversations privées avec des amis sont indisponibles en mode client.",
       "newReply": "Nouvelle réponse",
       "you": "Vous",
       "rootNotLoaded": "Le message d'origine ne figure pas dans l'historique chargé",
