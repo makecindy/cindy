@@ -8,8 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { createPackage } from '@electron/asar';
 import { FuseV1Options } from '@electron/fuses';
+import ts from 'typescript';
 import { packagedDesktopLayout } from '../../apps/desktop/scripts/ci/package-lib.mjs';
 import {
   assembleNativeAbiReport, bundleHostProbe, checkNativeAbiReport, checkProbeReport, checkWrongAbi, packageProbe, packageRelative, readPackagedFile, runHostProbe, scanHelpers,
@@ -451,6 +453,54 @@ test('packaged smoke forwards the native ABI request and fails when the app omit
     assert.match(failed.stderr, /child failed/);
     await assert.rejects(readFile(output), { code: 'ENOENT' });
   });
+});
+
+test('ordinary Desktop startup stays on its original path without both packaged smoke switches', () => {
+  const mainFile = (name: string) => {
+    const file = path.join(repo, 'apps/desktop/src/main', name);
+    return ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.ESNext, true);
+  };
+  const entry = mainFile('index.ts');
+  const [branch, ...otherStartup] = entry.statements.filter(statement => !ts.isImportDeclaration(statement));
+  assert.deepEqual(otherStartup, [], 'Startup must be contained in the selected branch');
+  assert.ok(branch && ts.isIfStatement(branch) && branch.elseStatement && ts.isBlock(branch.elseStatement));
+  const smoke = mainFile('packagedNativeAbiSmoke.ts');
+  const selector = smoke.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === 'isPackagedNativeAbiSmoke');
+  assert.ok(selector && ts.isFunctionDeclaration(selector) && selector.body);
+  const startup = ts.transpileModule([
+    'function isPackagedNativeAbiSmoke() ' + selector.body.getText(smoke),
+    'if (' + branch.expression.getText(entry) + ') ' + branch.thenStatement.getText(entry) + ' else startOrdinaryDesktop();',
+  ].join('\n'), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  for (const isPackaged of [false, true]) {
+    for (const argv of [[], ['--smoke-test'], ['--smoke-native-abi'], ['--smoke-test', '--smoke-native-abi']]) {
+      const selected: string[] = [];
+      runInNewContext(startup, {
+        app: { isPackaged },
+        process: { argv, env: { CINDY_NATIVE_ABI_SMOKE_DIR: '/isolated-smoke' } },
+        runPackagedNativeAbiSmoke: () => selected.push('ABI'),
+        startOrdinaryDesktop: () => selected.push('ordinary'),
+      });
+      assert.deepEqual(selected, [isPackaged && argv.length === 2 ? 'ABI' : 'ordinary'], JSON.stringify({ isPackaged, argv }));
+    }
+  }
+  const ordinaryStages = [
+    'initializeInstanceConfig', 'prepareCindyVersionStartup', 'configureUserDataDir',
+    'configureGpuRenderingPolicy', 'dispatchCindyVersionStartup', 'beginDesktopDevInstance',
+    'bootstrap-electron', 'bootstrapElectron', 'dispatch',
+  ];
+  const calls: string[] = [];
+  function visit(node: ts.Node) {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      if (ts.isIdentifier(callee)) calls.push(callee.text);
+      if (ts.isPropertyAccessExpression(callee)) calls.push(callee.name.text);
+      if (callee.kind === ts.SyntaxKind.ImportKeyword && ts.isStringLiteral(node.arguments[0])
+        && node.arguments[0].text === './bootstrap-electron.js') calls.push('bootstrap-electron');
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(branch.elseStatement);
+  assert.deepEqual(calls.filter(call => ordinaryStages.includes(call)), ordinaryStages);
 });
 
 test('Desktop ABI runner prints the trace even if the smoke child is killed without output', { skip: process.platform === 'win32' && 'POSIX shell stands in for the packaged app' }, async () => {
