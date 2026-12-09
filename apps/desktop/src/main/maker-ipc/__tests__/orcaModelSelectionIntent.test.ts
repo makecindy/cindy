@@ -766,8 +766,9 @@ describe('recovered baseline route idle boundary', () => {
     const idleLease = await directSend(sessionId, undefined, undefined, async () => false);
     expect(apply).toHaveBeenCalledOnce();
     expect(pending.get(sessionId)).toBeUndefined();
-    idleLease.release();
     expect(release).toHaveBeenCalledTimes(2);
+    idleLease.release();
+    expect(release).toHaveBeenCalledTimes(3);
   });
 });
 
