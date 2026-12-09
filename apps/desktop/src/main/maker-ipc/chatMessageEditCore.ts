@@ -11,7 +11,8 @@ type ManualContinue = (groupId: unknown, onSending?: (messageId: string, revisio
 export function createChatMessageEdits(ports: {
   current(): boolean;
   self(): string;
-  groupRoom(groupId: string): Promise<string>;
+  resolveRoomId(groupId: string): string | Promise<string>;
+  validateRoom(room: string): Promise<unknown>;
   api: ChatRequest;
   postContinue(route: string, body: { operationId: string }, check: () => void): Promise<unknown>;
   changed(room: string): void;
@@ -24,7 +25,7 @@ export function createChatMessageEdits(ports: {
   needsHistoryRefresh?(room: string): boolean;
   invalidateMessage?(room: string, messageId: string, threadRootId: string | null | undefined, deleted: boolean): void;
 }) {
-  const { api, current, changed, groupRoom, retirePlanning } = ports;
+  const { api, current, changed, resolveRoomId, validateRoom, retirePlanning } = ports;
   const pendingEditReruns = new Map<string, {
     room: string;
     messageId: string;
@@ -131,20 +132,23 @@ export function createChatMessageEdits(ports: {
     if (scopeInput !== 'all') {
       const parsed = id.safeParse(roomId);
       if (parsed.success) {
-        const resolvedRoom = await groupRoom(parsed.data).catch(() => undefined);
-        if (resolvedRoom) {
-          const inFlight = editContinuesFor(resolvedRoom);
-          cancelRoomPendingEditReruns(resolvedRoom);
-          if (inFlight.length > 0) await Promise.all(inFlight);
-        }
+        let room: string;
+        try {
+          room = await resolveRoomId(parsed.data);
+          await validateRoom(room);
+        } catch { return; }
+        const inFlight = editContinuesFor(room);
+        cancelRoomPendingEditReruns(room);
+        if (inFlight.length > 0) await Promise.all(inFlight);
       }
     }
   }
 
-  async function continueRound(groupId: unknown, run: ManualContinue) {
+  async function continueRound(groupId: unknown, run: ManualContinue, authorized?: Promise<void>) {
     const parsed = id.safeParse(groupId);
-    const resolvedRoom = parsed.success ? await groupRoom(parsed.data).catch(() => undefined) : undefined;
-    if (!resolvedRoom) return run(groupId);
+    if (!parsed.success) return run(groupId);
+    const roomId = resolveRoomId(parsed.data);
+    const resolvedRoom = typeof roomId === 'string' ? roomId : await roomId;
     const stopGenAtStart = roomEditStopGenerations.get(resolvedRoom) ?? 0;
     let manualSource: ManualContinueSource | undefined;
     const done = Promise.withResolvers<ManualContinueSource | undefined>();
@@ -152,6 +156,8 @@ export function createChatMessageEdits(ports: {
     roomSet.add(done.promise);
     inFlightManualContinues.set(resolvedRoom, roomSet);
     try {
+      if (authorized) await authorized;
+      await validateRoom(resolvedRoom);
       while (current()) {
         const waits = [
           ...Array.from(inFlightEditPatches.get(resolvedRoom)?.keys() ?? []),
@@ -180,7 +186,8 @@ export function createChatMessageEdits(ports: {
         rerunIfActive: z.boolean().optional(),
       }).strict().parse(input);
       const stopGenerationAtStart = stopGeneration;
-      const room = await groupRoom(i.groupId);
+      const roomId = resolveRoomId(i.groupId);
+      const room = typeof roomId === 'string' ? roomId : await roomId;
       const rerunKey = `${room}:${i.messageId}:${i.clientId}`;
       const msgKey = messageEditKey(room, i.messageId);
       const stopRerunsThrough = (revision: number) => {
@@ -208,6 +215,7 @@ export function createChatMessageEdits(ports: {
       const atStopRequest = i.rerunIfActive === false ? inFlightContinuations(i.expectedRevision + 1) : [];
       const stoppedSinceCheck = () => (roomEditStopGenerations.get(room) ?? 0) > stopGenerationAtStart
         || (messageEditStopGenerations.get(msgKey) ?? 0) > stopGenerationAtStart;
+      await validateRoom(room);
       if (!ports.self()) await ports.ensureRegistered?.();
       const now = Date.now();
       for (const [key, entry] of pendingEditReruns) {

@@ -74,7 +74,8 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   const quoteSnapshot = createChatGroupQuote(request, projection);
   const controllerRoom = async (id: string) => (await controllerSnapshot(chatId.parse(id))).room.id;
   const edits = createChatMessageEdits({
-    current, self: () => selfId, groupRoom: controllerRoom, api: controllerRequest, changed, postContinue: ports.postContinue,
+    current, self: () => selfId, resolveRoomId: id => id, validateRoom: controllerSnapshot,
+    api: controllerRequest, changed, postContinue: ports.postContinue,
     checkRoomLeases: room => executor.core.checkRoomLeases(room),
     hasSourcePlanning: (room, sourceId) => send.planning.get(room)?.sourceMessageId === sourceId,
     planningContinueFor: (room, sourceId) => send.planningContinueFor(room, sourceId),
@@ -130,7 +131,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   return {
     current, refreshOwnership: executor.refreshOwnership,
     sendMessage: send.sendMessage, editMessage: edits.editMessage, cancelMessageEdits: edits.cancelMessagePendingEditReruns,
-    continueRound: (id: string) => action(() => edits.continueRound(id, control.continueRound)),
+    continueRound: (id: string, authorized?: Promise<void>) => action(() => edits.continueRound(id, control.continueRound, authorized)),
     stopRound: (id: string, scope?: unknown) => action(async () => {
       await edits.beforeStop(id, scope);
       return control.stopRound(id, scope);

@@ -829,6 +829,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   };
   const provider = createBotGroupRemoteResourceProvider(() => disposed ? null : service, {
     captureScope,
+    continueAfterValidation: async (id, authorized) => activeExecution().continueRound(chatId.parse(id), authorized),
     captureWrite(context) { return ports.captureAccess(context.controllerDeviceId, true); },
     runWrite(context, run) {
       const assertAccess = ports.captureAccess(context.controllerDeviceId, true);

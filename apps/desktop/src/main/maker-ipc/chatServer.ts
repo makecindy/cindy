@@ -806,7 +806,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const threadBackfillState = new Map<string, { status: 'running' | 'done' | 'failed'; retryAt?: number; coveredCursor?: string }>();
   const threadIndexRevisions = new Map<string, string>();
   const edits = createChatMessageEdits({
-    current, self: () => selfId, groupRoom, api, changed, history, ensureRegistered,
+    current, self: () => selfId, resolveRoomId: id => resolveGroup(id), validateRoom: validateGroupRoom,
+    api, changed, history, ensureRegistered,
     postContinue: (route, body, check) => request(
       route, 'POST', body,
       undefined, false, undefined, undefined, false, { check },
@@ -1698,9 +1699,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     subscribe(roomId, value.cursor);
     return value;
   }
+  async function validateGroupRoom(room: string) {
+    if (!verifiedGroups.has(room)) await groupSnapshot(room);
+  }
   async function groupRoom(groupId: string) {
     const room = await resolveGroup(groupId);
-    if (!verifiedGroups.has(room)) await groupSnapshot(room);
+    await validateGroupRoom(room);
     return room;
   }
   function managementActor(s: Snapshot) {

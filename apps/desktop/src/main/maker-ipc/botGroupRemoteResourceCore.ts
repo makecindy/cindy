@@ -415,6 +415,7 @@ export interface BotGroupRemoteResourcePorts {
   markRead?(groupId: string, at: number): void;
   captureWrite?(context: RemoteResourceHostContext): () => void;
   runWrite?(context: RemoteResourceHostContext, run: () => Promise<RemoteActionInvokeResponse>): Promise<RemoteActionInvokeResponse>;
+  continueAfterValidation?(groupId: string, authorized: Promise<void>): ReturnType<BotGroupChatService['continueRound']>;
   executionAvailable?: boolean;
   hostExecutionReady?(): boolean;
 }
@@ -562,11 +563,20 @@ export function createBotGroupRemoteResourceProvider(
       const executionProjection = ['assistantDevice', 'cancelAssistantDeviceWait', 'set-assistant', 'plan-auto-continue'].includes(actionId);
       const sourceMessageId = actionId === 'read' && typeof input.failureNoticeId === 'string' && typeof input.sourceMessageId === 'string'
         ? input.sourceMessageId : undefined;
-      const visibleGroup = await readVisibleGroup(groupId, executionProjection && executionNegotiated(request.client), sourceMessageId);
-      if (visibleGroup.serverBacked && input.expectedRevision !== undefined) {
-        if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision !== visibleGroup.revision)
+      const checkedGroup = readVisibleGroup(groupId, executionProjection && executionNegotiated(request.client), sourceMessageId).then(group => {
+        if (group.serverBacked && input.expectedRevision !== undefined &&
+          (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision !== group.revision)) {
           throw new RemoteResourceRegistryError('INVALID_PARAMS', 'PRECONDITION_FAILED');
+        }
+        return group;
+      });
+      if (actionId === 'continue' && ports.continueAfterValidation) {
+        const authorized = checkedGroup.then(() => { ownerService(); assertExecution(); });
+        const [, result] = await Promise.all([authorized, ports.continueAfterValidation(groupId, authorized)]);
+        if (!result.ok) refuse(result);
+        return { effects: [{ kind: 'refresh-resource', ref: groupRef(groupId) }] };
       }
+      const visibleGroup = await checkedGroup;
       if (actionId === 'add-member') {
         if (!visibleGroup.serverBacked || typeof input.botId !== 'string')
           throw new RemoteResourceRegistryError('INVALID_PARAMS', 'INVALID_PARAMS');

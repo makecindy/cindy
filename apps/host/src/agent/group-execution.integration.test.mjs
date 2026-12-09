@@ -160,6 +160,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   async function request(route, _signal, method = 'GET', body, actorId, beforeHop, _readOnly, prepareHop) {
     if (prepareHop) await prepareHop();
     beforeHop?.();
+    if (beforeRequest) await beforeRequest(route, method);
     requests.push({ route, method, body, actorId, at: Date.now() });
     if (route === '/me') {
       lose('identity');
@@ -324,7 +325,6 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
         for await (const chunk of req) chunks.push(chunk);
         const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
         const route = req.url.slice(3);
-        await beforeRequest?.(route, req.method);
         const result = await request(route, undefined, req.method, body, req.headers['x-chat-actor']);
         if (dropEditReceipt && req.method === 'PATCH' && body?.expectedRevision !== undefined) {
           req.socket.destroy();
@@ -723,6 +723,70 @@ test('Stop wins while a Host edit is waiting for its room snapshot', { timeout: 
   } finally {
     snapshot.resume.resolve(); control.resume.resolve(); patch.resume.resolve();
   }
+});
+
+for (const [action, snapshot] of [['manual Continue', 'visibility'], ['manual Continue', 'execution'], ['stop-only retry', 'execution']]) {
+  test(`Host coordinates a ${action} waiting for the ${snapshot} snapshot with an outstanding edit PATCH`, async t => {
+    const patchReceived = Promise.withResolvers();
+    const patch = Promise.withResolvers();
+    const lookup = Promise.withResolvers();
+    let snapshotsUntilGate = 0;
+    const f = await fixture(t, { beforeRequest(route, method) {
+      if (method === 'PATCH' && route.includes('/messages/')) {
+        patchReceived.resolve();
+        return patch.promise;
+      }
+      if (route.endsWith('/snapshot') && snapshotsUntilGate > 0 && --snapshotsUntilGate === 0) return lookup.promise;
+    } });
+    const source = f.say(f.human, 'Original instruction');
+    const old = f.enqueue(source, { bot_id: f.peerActor, status: 'running' });
+    const input = { groupId: f.scope.id, messageId: source.id, expectedRevision: 1,
+      text: 'Updated instruction', clientId: randomUUID() };
+    const edit = options => f.groupEntry().editMessage({ ...input, ...options }, f.assertWritable, new AbortController().signal);
+    const saving = edit({ rerunIfActive: true });
+    await patchReceived.promise;
+    assert.equal(source.revision, 1);
+    snapshotsUntilGate = action === 'manual Continue' && snapshot === 'execution' ? 2 : 1;
+    const competing = action === 'manual Continue' ? f.act('continue', {}) : edit({ rerunIfActive: false });
+    try {
+      await until(() => snapshotsUntilGate === 0, 'the competing request waiting for the room snapshot');
+      patch.resolve();
+      if (action === 'manual Continue') {
+        await tick();
+        for (const e of f.executions.values()) if (e.id !== old.id && e.source_message_id === source.id) e.status = 'succeeded';
+      } else {
+        assert.equal((await saving).rerun, 'restarted');
+      }
+      lookup.resolve();
+      const [saved, result] = await Promise.all([saving, competing]);
+      assert.equal(saved.revision, 2);
+      assert.equal(old.status, 'cancelled');
+      const newRuns = [...f.executions.values()].filter(e => e.id !== old.id && e.source_message_id === source.id);
+      assert.equal(newRuns.length, 1);
+      if (action === 'manual Continue') {
+        assert.equal(saved.rerun, 'skipped');
+        assert.equal(result.effects[0].kind, 'refresh-resource');
+      } else {
+        assert.deepEqual(result, { ok: true, revision: 2, unchanged: true });
+        assert.ok(['stopping', 'cancelled'].includes(newRuns[0].status), newRuns[0].status);
+      }
+    } finally {
+      patch.resolve();
+      lookup.resolve();
+    }
+  });
+}
+
+test('Host rejects manual Continue on a stale group revision and releases the room for subsequent edits', async t => {
+  const f = await fixture(t);
+  const source = f.say(f.human, 'Original instruction');
+  f.enqueue(source, { bot_id: f.peerActor, status: 'running' });
+  await assert.rejects(f.act('continue', { expectedRevision: f.scope.revision + 1 }), /PRECONDITION_FAILED/);
+  assert.ok(!f.requests.some(r => r.route.endsWith('/continue')));
+  const saved = await f.groupEntry().editMessage({ groupId: f.scope.id, messageId: source.id, expectedRevision: 1,
+    text: 'Updated instruction', clientId: randomUUID() }, f.assertWritable, new AbortController().signal);
+  assert.deepEqual(saved, { ok: true, revision: 2, rerun: 'restarted' });
+  assert.equal(f.requests.filter(r => r.route.endsWith('/continue')).length, 1);
 });
 
 async function outboxFixture(t, afterService, options = {}) {
