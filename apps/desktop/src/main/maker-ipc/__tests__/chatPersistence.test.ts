@@ -54,9 +54,22 @@ it('restores display snapshots, removes them durably and rejects late writes fro
   expect(accessChatDisplayCache({ action: 'read', key: 'companion:bot', owner })).toEqual(value);
   accessChatDisplayCache({ action: 'remove', key: 'companion:bot', owner });
   expect(accessChatDisplayCache({ action: 'read', key: 'companion:bot', owner })).toBeNull();
+  accessChatDisplayCache({ action: 'write', key: 'groups', owner, value });
   state.owner = { dataOwnerId: 'b', generation: 2 };
+  expect(() => accessChatDisplayCache({ action: 'read', key: 'groups', owner })).toThrow('OWNER_CHANGED');
   expect(() => accessChatDisplayCache({ action: 'write', key: 'groups', owner, value })).toThrow('OWNER_CHANGED');
   expect(accessChatDisplayCache({ action: 'read', key: 'groups', owner: state.owner })).toBeNull();
+  state.owner = { dataOwnerId: owner.dataOwnerId, generation: 3 };
+  expect(() => accessChatDisplayCache({ action: 'remove', key: 'groups', owner })).toThrow('OWNER_CHANGED');
+  expect(accessChatDisplayCache({ action: 'read', key: 'groups', owner: state.owner })).toEqual(value);
+});
+
+it('limits each serialized display snapshot to 8 MiB and preserves the last accepted value', () => {
+  const request = { key: 'groups', owner: state.owner };
+  const value = 'x'.repeat(8 * 1024 * 1024 - 2);
+  accessChatDisplayCache({ ...request, action: 'write', value });
+  expect(() => accessChatDisplayCache({ ...request, action: 'write', value: value + 'x' })).toThrow('CACHE_TOO_LARGE');
+  expect(accessChatDisplayCache({ ...request, action: 'read' })).toBe(value);
 });
 
 it('replays the frozen intent after restart, compacts its receipt and fences another owner', () => {

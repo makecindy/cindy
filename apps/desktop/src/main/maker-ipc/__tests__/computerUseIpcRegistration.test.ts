@@ -254,12 +254,13 @@ describe('computer-use IPC registration', () => {
       '      return;\n    }\n',
     );
     const registerClientDesktopCommands = vi.fn();
+    const registerChatDisplayCacheIpc = vi.fn();
     const registerFileBrowserTreeIpc = vi.fn();
     const run = (registerComputerUseIpc: () => void, consoleError = vi.fn()) =>
       compile<() => { runtimeAssembled: boolean; registered: boolean }>(
         `return () => {\n  let makerIpcsRegistered = false;\n  const runtimeAssembled = (() => {\n${branch}\n    return true;\n  })() === true;\n  return { runtimeAssembled, registered: makerIpcsRegistered };\n};`,
         {
-          hostClientMode: true, registerComputerUseIpc, registerClientDesktopCommands, registerFileBrowserTreeIpc,
+          hostClientMode: true, registerComputerUseIpc, registerClientDesktopCommands, registerFileBrowserTreeIpc, registerChatDisplayCacheIpc,
           ipcMain: {}, console: { error: consoleError },
         },
       )();
@@ -268,6 +269,7 @@ describe('computer-use IPC registration', () => {
     expect(run(register)).toEqual({ runtimeAssembled: false, registered: true });
     expect(register).toHaveBeenCalledTimes(1);
     expect(registerClientDesktopCommands).toHaveBeenCalledTimes(1);
+    expect(registerChatDisplayCacheIpc).toHaveBeenCalledTimes(1);
 
     const consoleError = vi.fn();
     const failing = vi.fn(() => { throw new Error('Attempted to register a second handler'); });
