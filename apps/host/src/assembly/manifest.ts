@@ -18,6 +18,7 @@ import { makerAgentBinariesFamily } from './maker-agent-binaries.js';
 import { makerAgentResourceSettingsFamily } from './maker-agent-resource-settings.js';
 import { makerAuxiliaryModelsFamily } from './maker-auxiliary-models.js';
 import { makerBackgroundTaskControlAssembly } from './maker-background-task-control.js';
+import { makerCollaborationSettingsFamily } from './maker-collaboration-settings.js';
 import { makerGoalAssembly } from './maker-goal.js';
 import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
@@ -47,6 +48,7 @@ const families = [
   makerAgentResourceSettingsFamily,
   makerAuxiliaryModelsFamily,
   makerBackgroundTaskControlAssembly,
+  makerCollaborationSettingsFamily,
   makerGoalAssembly,
   makerProjectAutomationAssembly,
   makerProviderAuthFamily,
