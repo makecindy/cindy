@@ -282,7 +282,7 @@ export interface HostDeviceLinkPorts {
   hasPendingInteraction(sessionId: string): boolean;
   onProjectTaskStatus(sessionId: string, status: 'active' | 'archived'): void;
   preparePiSkillRuntime(id: string, workingDir: string, route?: { model: string; nextInputChars?: number }): Promise<void>;
-  createRuntimeSession(input: unknown): Promise<unknown>;
+  createRuntimeSession(input: unknown, assertCurrent: () => void): Promise<unknown>;
   closeRuntimeSession(sessionId: string, opts?: unknown): Promise<void>;
   deleteMessage?: (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => Promise<unknown>;
   abortRuntimeSession: HostSessionAbort;
@@ -1294,7 +1294,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const scope = captureDeviceWorktreeWrite();
     const create = async () => {
       scope.assertWriteAllowed();
-      const result = await deps.createRuntimeSession(input) as { sessionId?: unknown };
+      const result = await deps.createRuntimeSession(input, scope.assertWriteAllowed) as { sessionId?: unknown };
       if (typeof result?.sessionId === 'string') {
         try { await worktrees.backfillWorktreePath(result.sessionId, scope.assertWriteAllowed); }
         catch (error) { log.warn('Worktree path backfill failed', error); }

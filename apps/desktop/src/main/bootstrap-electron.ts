@@ -2100,6 +2100,7 @@ function installHostClientMode(): boolean {
       if (!win.isDestroyed()) win.webContents.send(channel, ...args);
     }
   };
+  let connectedInstance = delegation.instanceId;
   let hostConnectionState: HostConnectionState | null = null;
   const refreshWindowBindings = (disconnected = false) => {
     for (const win of BrowserWindow.getAllWindows()) {
@@ -2154,6 +2155,7 @@ function installHostClientMode(): boolean {
       const finishRosterAttach = rosterSync.beginAttach(eventClient, signal);
       const auth = await eventClient.request('/api/auth/state', null, signal) as authManager.AuthState;
       if (!signal.aborted) {
+        connectedInstance = instanceId;
         const ownerWillChange = !matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp());
         await applyHostAuthStateImpl(auth);
         if (signal.aborted) return;
@@ -2175,8 +2177,8 @@ function installHostClientMode(): boolean {
       }
       const wasConnected = hostConnectionState?.status === 'connected';
       const recovered = state.recovery > (hostConnectionState?.recovery ?? 0);
-      hostConnectionState = state;
-      sendToAllWindows('host-client:connection', state);
+      hostConnectionState = { ...state, instanceId: connectedInstance };
+      sendToAllWindows('host-client:connection', hostConnectionState);
       if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
         hostTerminalClient.recover();
       }
@@ -2364,6 +2366,10 @@ function installHostClientMode(): boolean {
         .catch(() => console.warn('[host-platform] owner transition unavailable'));
     },
     broadcast: (payload) => {
+      if (payload && typeof payload === 'object' && 'type' in payload && payload.type === 'error' && 'ownerStamp' in payload) {
+        sendStampedSessionEvent(MAKER_PUSH.EVENT, payload, payload.ownerStamp);
+        return;
+      }
       sendToAllWindows(MAKER_PUSH.EVENT, payload);
     },
     onSettingsChanged: (domain, value) => {
@@ -2403,11 +2409,13 @@ function installHostClientMode(): boolean {
       }
     },
     onMessageCreated: (event: any) => {
+      const payload = { sessionId: event?.sessionId, message: event?.message };
       if (event?.sessionAction === true) {
-        sendStampedSessionEvent('local-db:messages:created', { sessionId: event.sessionId, message: event.message }, event.ownerStamp);
+        sendStampedSessionEvent('local-db:messages:created', payload, event.ownerStamp);
         return;
       }
-      sendToAllWindows('local-db:messages:created', { sessionId: event?.sessionId, message: event?.message });
+      if (isDataOwnerPushStamp(event?.ownerStamp)) sendToAllWindows('local-db:messages:created', payload, event.ownerStamp);
+      else sendToAllWindows('local-db:messages:created', payload);
     },
     onMessageDeleted: event => sendToAllWindows('local-db:messages:deleted', event),
     onErrorPersisted: event => sendToAllWindows('local-db:session:error-persisted', event),

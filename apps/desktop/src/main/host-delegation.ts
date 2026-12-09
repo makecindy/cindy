@@ -744,6 +744,12 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
     },
     onError: input.onError,
     onEvent: payload => {
+      if ((payload?.type === 'input_projection' || payload?.type === 'message_created' || payload?.type === 'error')
+        && Object.hasOwn(payload, 'ownerStamp')) {
+        const owner = input.owner?.();
+        if (!owner?.dataOwnerId || !subscribedOwner || !matchesHostIpcOwnerStamp(payload.ownerStamp, subscribedOwner)
+          || !matchesHostIpcOwnerStamp(payload.ownerStamp, owner)) return;
+      }
       if (payload?.type === 'project_search') {
         input.onProjectSearch?.(payload.streamId, payload.batch);
       } else if (payload?.type === 'orca_worker_changed') {

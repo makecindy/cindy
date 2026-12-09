@@ -45,6 +45,7 @@ import { MAKER_RUNTIME_ROUTES_IPC } from './hostIpcEntries/makerRuntimeRoutes.js
 import { MAKER_SCHEDULE_IPC } from './hostIpcEntries/makerSchedule.js';
 import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSessionBackgroundActivity.js';
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
+import { MAKER_SESSION_LIFECYCLE_IPC } from './hostIpcEntries/makerSessionLifecycle.js';
 import { MAKER_SESSION_STOP_IPC } from './hostIpcEntries/makerSessionStop.js';
 import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
 import { MAKER_SUBSCRIPTION_ACCOUNTS_IPC } from './hostIpcEntries/makerSubscriptionAccounts.js';
@@ -253,6 +254,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-schedule': MAKER_SCHEDULE_IPC,
   'maker-session-background-activity': MAKER_SESSION_BACKGROUND_ACTIVITY_IPC,
   'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
+  'maker-session-lifecycle': MAKER_SESSION_LIFECYCLE_IPC,
   'maker-session-stop': MAKER_SESSION_STOP_IPC,
   'maker-side-chat': MAKER_SIDE_CHAT_IPC,
   'maker-subscription-accounts': MAKER_SUBSCRIPTION_ACCOUNTS_IPC,

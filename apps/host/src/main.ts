@@ -88,6 +88,7 @@ import { createHostSessionHandoff } from './agent/session-handoff.js';
 import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
 import { createHostWriteAdmission, createProfileHoldNotifier, holdError } from './agent/profile-hold.js';
+import { hostSessionRowPorts } from './assembly/maker-session-lifecycle.js';
 import { assertHostSshTaskUnsupported, createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
 import {
   createHostProfileCoexistenceMonitor, createHostProfileHoldInput, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
@@ -2362,6 +2363,7 @@ const inputQueue = createInputQueue({
   getTaskRuntimePlugins: () => taskRuntimePlugins,
   prepareDeviceLinkAutoTitle: (sessionId: string, queued: any) => hostAutoTitle.prepareDeviceLinkAutoTitle(sessionId, queued),
   getOwner: getCurrentDbClientSnapshot,
+  readOwnerStamp: getActiveDataOwnerPushStamp,
   usage: usageRecording,
   touchSessionActivity: createHostSessionActivity({ getOwner: getCurrentDbClientSnapshot, publish: event => eventHub.publish(event) }),
   ...hostRuntimeSelectionQueueHooks(() => runtimeSelection, {
@@ -3220,6 +3222,17 @@ const companionCloudReads = createHostCompanionCloudReadPort({
   readOwner: () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp(),
   holdGeneration: taskWriteAdmission.profileHoldGeneration,
 });
+function runtimeCreatePorts(): HostRuntimeSessionCreatePorts {
+  return explicitPorts<HostRuntimeSessionCreatePorts>({
+    serverDeps,
+    getAgentGraph: () => agentGraph,
+    isPiSelectionInvalid: harnessBinaries.isPiSelectionInvalid,
+    assertProviderExecutionSupported,
+    admitLocalRoute: opts => runtimeSelection.admitLocalRoute(opts),
+    ...hostSessionRowPorts(),
+  });
+}
+
 const hostAssemblyContext = createHostAssemblyContext({
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
   billing: {
@@ -3229,6 +3242,8 @@ const hostAssemblyContext = createHostAssemblyContext({
     ...taskWriteAdmission,
   },
   localDbAdmission: taskWriteAdmission,
+  runtimeCreatePorts,
+  readHostErrorBinding: (id, instance) => inputQueue.readErrorBinding(id, instance),
   waitForSessionError: (sid, cid) => inputQueue.whenTurnErrorPersisted(sid, cid),
   canPublishSkillhub,
   companionCloudReads: () => companionCloudReads,
@@ -4048,7 +4063,10 @@ const serverDeps = {
     return { discarded, remaining: Boolean(await sessionStorage?.get(sessionId)) };
   }),
   commitProvisionalSession: commitClientProvisionalSession,
-  createSession: async (input: Record<string, unknown>) => {
+  createSession: async (input: Record<string, unknown>, guard?: {
+    assertCurrent(): void; beforeInsert(): void; didInsert(): void; expectedWorkspaceKind?: 'project' | 'dialogue';
+  }) => {
+    guard?.assertCurrent();
     assertHostSshTaskUnsupported(input);
     if (agentGraph && agentGraph.maker.listAvailableAgents().length === 0 && !agentGraph.hasEngine('acp')
       && sessionStorage && runtime.state === 'ready') throwHostEngineUnavailable(harnessBinaries.isPiSelectionInvalid());
@@ -4066,10 +4084,13 @@ const serverDeps = {
     } else if (input.workspaceKind !== 'dialogue') {
       throw new Error('choose a project directory or create a dialogue task');
     }
+    guard?.assertCurrent();
     const row = await createUserSession({ ...input, agentKind: input.agentKind === 'claude-code' ? 'cc' : input.agentKind }, {
-      senderId: 0, userDataDir: profileDir,
+      senderId: 0, userDataDir: profileDir, assertCurrent: guard?.assertCurrent,
+      expectedWorkspaceKind: guard?.expectedWorkspaceKind, assertBeforeInsert: guard?.beforeInsert, didInsert: guard?.didInsert,
       notifyPluginSessionCreated: sessionDraftPorts.notifyPluginSessionCreated,
     });
+    guard?.assertCurrent();
     if (input.provisional !== true) {
       eventHub.publish({ type: 'session_changed', action: 'create', session: row, sessionId: row.id });
     }
@@ -5617,25 +5638,7 @@ function startDeviceLink(): void {
         .from(sessionTable).where(eq(sessionTable.id, sessionId)).limit(1);
       return !!row;
     },
-    createRuntimeSession: input => {
-      return createHostRuntimeSession(explicitPorts<HostRuntimeSessionCreatePorts>({
-      serverDeps,
-      getAgentGraph: () => agentGraph,
-      isPiSelectionInvalid: harnessBinaries.isPiSelectionInvalid,
-      assertProviderExecutionSupported,
-      admitLocalRoute: opts => runtimeSelection.admitLocalRoute(opts),
-      readStoredSession: async id => {
-        const [row] = await getDbClient().drizzle.select({
-          status: sessionTable.status, workingDir: sessionTable.workingDir, agentKind: sessionTable.agentKind,
-          model: sessionTable.model, effort: sessionTable.effort, permissionMode: sessionTable.permissionMode,
-          providerId: sessionTable.providerId, fastMode: sessionTable.fastMode,
-          planModeEnabled: sessionTable.planModeEnabled, sdkSessionId: sessionTable.sdkSessionId,
-          orcaRemoteLead: sessionTable.orcaRemoteLead,
-        }).from(sessionTable).where(eq(sessionTable.id, id)).limit(1);
-        return row ? { ...row, workingDir: row.workingDir || null } : null;
-      },
-    }), input);
-    },
+    createRuntimeSession: (input, check) => createHostRuntimeSession(runtimeCreatePorts(), input, { assertCurrent: check }, true),
     send: (sessionId, message, createOpts, sendOpts) => inputQueue.send(sessionId, message, createOpts, sendOpts),
     assertRemoteInputControlBoundary: (sessionId, opts) => inputQueue.assertRemoteInputControlBoundary(sessionId, opts),
     setExtraDirs: setSessionExtraDirs,

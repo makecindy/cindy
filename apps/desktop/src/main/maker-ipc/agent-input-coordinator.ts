@@ -485,7 +485,8 @@ export interface AgentInputCoordinatorDeps {
     opts: { retainForRetry: boolean },
   ) => void;
   onRejectedUserTurn?: (sessionId: string, item: AgentInputQueuedMessage) => void;
-  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) => string | void;
+  persistTerminalSendError?: (sessionId: string, message: string, attemptToken?: number) =>
+    string | { persistId: string; errorInstanceId: string } | void;
   onPersistedSendRejected?: (
     sessionId: string, message: string, item?: AgentInputQueuedMessage, recovering?: boolean,
   ) => void;
@@ -649,6 +650,7 @@ interface SessionInputState {
     recoveryClientId?: string;
   } | null;
   errorReason: string | null;
+  errorInstanceId?: string;
   errorPersistBinding: { message: string; persistId: string } | null;
   errorCanContinue: boolean;
   toolLoop: AgentInputToolLoopDetails | null;
@@ -721,11 +723,13 @@ interface SessionInputState {
 interface PendingAutoResumeRecovery {
   sessionId: string;
   stateRef: SessionInputState;
+  failureEpoch: number;
   recoveryOwner: 'interrupted' | 'quota-reset' | 'provider-group' | 'network-recovery';
   beforeDispatch?: () => Promise<void>;
   recovery: Extract<AgentInputRecovery, { kind: 'active-turn' }>;
   error: string | null;
   errorReason: string | null;
+  errorInstanceId: string | undefined;
   errorPersistBinding: SessionInputState['errorPersistBinding'];
   toolLoop: AgentInputToolLoopDetails | null;
   outputLimit: OutputLimitDetails | null;
@@ -1004,9 +1008,10 @@ function requiresTailRecoveryChange(error: string): boolean {
 }
 
 function clearErrorProjectionSignals(
-  state: Pick<SessionInputState, 'errorReason' | 'errorPersistBinding' | 'toolLoop' | 'outputLimit' | 'errorCanContinue'>,
+  state: Pick<SessionInputState, 'errorReason' | 'errorInstanceId' | 'errorPersistBinding' | 'toolLoop' | 'outputLimit' | 'errorCanContinue'>,
 ): void {
   state.errorReason = null;
+  state.errorInstanceId = undefined;
   state.errorPersistBinding = null;
   state.toolLoop = null;
   state.outputLimit = null;
@@ -1014,9 +1019,10 @@ function clearErrorProjectionSignals(
 }
 
 function setErrorProjectionSignals(
-  state: Pick<SessionInputState, 'errorReason' | 'toolLoop' | 'outputLimit' | 'errorCanContinue'>,
+  state: Pick<SessionInputState, 'errorReason' | 'errorInstanceId' | 'toolLoop' | 'outputLimit' | 'errorCanContinue'>,
   signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
 ): void {
+  state.errorInstanceId = signals?.errorInstanceId;
   state.errorReason =
     typeof signals?.reason === 'string' && signals.reason.length > 0 ? signals.reason : null;
   state.toolLoop = parseAgentInputToolLoopDetails(signals?.toolLoop) ?? null;
@@ -3134,6 +3140,7 @@ export class AgentInputCoordinator {
     }
     const priorError = accepted.error;
     const priorErrorReason = accepted.errorReason;
+    const priorErrorInstanceId = accepted.errorInstanceId;
     const priorErrorPersistBinding = accepted.errorPersistBinding;
     const priorToolLoop = accepted.toolLoop;
     const priorOutputLimit = accepted.outputLimit;
@@ -3231,6 +3238,7 @@ export class AgentInputCoordinator {
       if (priorError || priorRecovery) {
         latest.error = priorError;
         latest.errorReason = priorErrorReason;
+        latest.errorInstanceId = priorErrorInstanceId;
         latest.errorPersistBinding = priorErrorPersistBinding;
         latest.toolLoop = priorToolLoop;
         latest.outputLimit = priorOutputLimit;
@@ -3764,8 +3772,10 @@ export class AgentInputCoordinator {
       });
       return { projection: this.getProjection(sessionId), outcome: 'no-progress' };
     }
+    const previousFailureEpoch = this.tailFailureEpochs.get(state) ?? 0;
     const previousError = state.error;
     const previousErrorReason = state.errorReason;
+    const previousErrorInstanceId = state.errorInstanceId;
     const previousErrorPersistBinding = state.errorPersistBinding;
     const previousToolLoop = state.toolLoop;
     const previousOutputLimit = state.outputLimit;
@@ -3912,11 +3922,13 @@ export class AgentInputCoordinator {
         this.pendingAutoResumeRecoveries.set(item.clientId, {
           sessionId,
           stateRef: state,
+          failureEpoch: previousFailureEpoch,
           recoveryOwner: usageWait?.recoveryOwner ?? (networkWait ? 'network-recovery' : 'interrupted'),
           ...(opts?.beforeRecoveryDispatch ? { beforeDispatch: opts.beforeRecoveryDispatch } : {}),
           recovery,
           error: previousError,
           errorReason: previousErrorReason,
+          errorInstanceId: previousErrorInstanceId,
           errorPersistBinding: previousErrorPersistBinding,
           toolLoop: previousToolLoop,
           outputLimit: previousOutputLimit,
@@ -4836,7 +4848,6 @@ export class AgentInputCoordinator {
       });
       return;
     }
-    if (type === 'error') this.tailFailureEpochs.set(state, (this.tailFailureEpochs.get(state) ?? 0) + 1);
     const active = state.activeTurn;
     let directItem: AgentInputQueuedMessage | undefined;
     let directGroupOnlyItem: AgentInputQueuedMessage | undefined;
@@ -4891,19 +4902,6 @@ export class AgentInputCoordinator {
     state.abortBoundaryToken = null;
     if (type === 'error') {
       state.providerContinuationCandidate = undefined;
-      if (directGroupOnlyItem) {
-        state.error = message ?? state.error;
-        setErrorProjectionSignals(state, signals);
-        this.setActiveTurnRecovery(state, directGroupOnlyItem);
-        this.holdForProviderGroupSwitch(sessionId, state, directGroupOnlyItem, message, signals);
-        if (state.providerGroupSwitchHold) {
-          this.markPendingExternalTerminalDone(sessionId, state);
-          this.emit(sessionId);
-          this.notifyUsageLimitedTurnError(sessionId, directGroupOnlyItem, message, signals);
-          return;
-        }
-        state.recovery = null;
-      }
       if (
         active &&
         state.recovery?.kind === 'queue-head' &&
@@ -4924,6 +4922,32 @@ export class AgentInputCoordinator {
           ? steerRecovery.item : undefined;
       const activePastDispatchHooks =
         Boolean(active?.persisted) && active?.dispatchLifecycle !== 'awaiting-dispatch-hooks';
+      const activeDispatched = active && isActiveTurnDispatched(active);
+      if (active && !activePastDispatchHooks && !pendingSteerWorkerItem && !active.persisting && !activeDispatched) {
+        log.warn('stray turn-error ignored for pre-dispatch active turn', {
+          sessionId,
+          clientId: active.item?.clientId,
+          controlKind: active.controlKind,
+          dispatchLifecycle: active.dispatchLifecycle,
+          persisted: active.persisted,
+        });
+        this.emit(sessionId);
+        return;
+      }
+      this.tailFailureEpochs.set(state, (this.tailFailureEpochs.get(state) ?? 0) + 1);
+      if (directGroupOnlyItem) {
+        state.error = message ?? state.error;
+        setErrorProjectionSignals(state, signals);
+        this.setActiveTurnRecovery(state, directGroupOnlyItem);
+        this.holdForProviderGroupSwitch(sessionId, state, directGroupOnlyItem, message, signals);
+        if (state.providerGroupSwitchHold) {
+          this.markPendingExternalTerminalDone(sessionId, state);
+          this.emit(sessionId);
+          this.notifyUsageLimitedTurnError(sessionId, directGroupOnlyItem, message, signals);
+          return;
+        }
+        state.recovery = null;
+      }
       if (activePastDispatchHooks || directItem || pendingSteerWorkerItem) {
         const item = pendingSteerWorkerItem ?? active?.item ?? directItem ?? null;
         const steerPersistenceError = active?.workerSteerPersistenceError;
@@ -5028,7 +5052,7 @@ export class AgentInputCoordinator {
         this.emit(sessionId);
         return;
       }
-      if (active && isActiveTurnDispatched(active)) {
+      if (activeDispatched) {
         state.activeTurn = null;
         const stickyError = state.stickyError;
         state.error = stickyError ?? message ?? state.error;
@@ -5038,17 +5062,6 @@ export class AgentInputCoordinator {
         state.recovery = null;
         this.emit(sessionId);
         this.scheduleDrain(sessionId, 'terminal-error-after-unpersisted-dispatch');
-        return;
-      }
-      if (active) {
-        log.warn('stray turn-error ignored for pre-dispatch active turn', {
-          sessionId,
-          clientId: active.item?.clientId,
-          controlKind: active.controlKind,
-          dispatchLifecycle: active.dispatchLifecycle,
-          persisted: active.persisted,
-        });
-        this.emit(sessionId);
         return;
       }
       state.error = message ?? state.error;
@@ -5451,6 +5464,7 @@ export class AgentInputCoordinator {
       queueEditLocks: [...new Set([...state.queueEditLocks, ...state.pendingEdits.keys()])],
       queueAbortPending: state.queueAbortPending,
       error,
+      ...(turnError && state.errorInstanceId ? { errorInstanceId: state.errorInstanceId } : {}),
       ...(turnError && state.errorPersistBinding?.message === turnError
         ? { errorPersistId: state.errorPersistBinding.persistId }
         : {}),
@@ -6935,15 +6949,15 @@ export class AgentInputCoordinator {
         }
       }
       this.notifyRejectedUserTurn(sessionId, item);
+      latest.error = result.message;
+      latest.stickyError = null;
+      clearErrorProjectionSignals(latest);
+      setErrorProjectionSignals(latest, { reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
       if (active.persisted) {
         this.notifyUndispatchedUserTurn(sessionId, item, 'failed', result.message);
         this.persistTerminalSendError(sessionId, result.message);
         this.notifyPersistedSendRejected(sessionId, result.message, item);
       }
-      latest.error = result.message;
-      latest.stickyError = null;
-      clearErrorProjectionSignals(latest);
-      setErrorProjectionSignals(latest, { reason: ACP_BYOK_MODEL_RELAY_REVOKED_REASON });
       latest.recovery = originalRecovery ? { ...originalRecovery } : null;
       this.emit(sessionId);
       this.deps.onQueueEmptied?.(sessionId);
@@ -8076,8 +8090,16 @@ export class AgentInputCoordinator {
     clientId: string,
     attemptToken: number | null,
   ): boolean {
+    return this.settleAutoResumeRecovery(sessionId, clientId, attemptToken) === 'restored';
+  }
+
+  private settleAutoResumeRecovery(
+    sessionId: string,
+    clientId: string,
+    attemptToken: number | null,
+  ): 'missing' | 'superseded' | 'restored' {
     const pending = this.pendingAutoResumeRecoveries.get(clientId);
-    if (!pending) return false;
+    if (!pending) return 'missing';
     const state = this.states.get(sessionId);
     if (
       pending.sessionId !== sessionId ||
@@ -8085,11 +8107,17 @@ export class AgentInputCoordinator {
       state !== pending.stateRef ||
       (attemptToken !== null && state.autoResumeAttemptToken !== attemptToken)
     ) {
-      return false;
+      return 'missing';
     }
     this.pendingAutoResumeRecoveries.delete(clientId);
+    if ((this.tailFailureEpochs.get(state) ?? 0) !== pending.failureEpoch ||
+      (state.errorInstanceId !== undefined && state.errorInstanceId !== pending.errorInstanceId)) {
+      this.autoResumeDispatchAttempts.delete(clientId);
+      return 'superseded';
+    }
     state.error = pending.error;
     state.errorReason = pending.errorReason;
+    state.errorInstanceId = pending.errorInstanceId;
     state.errorPersistBinding = pending.errorPersistBinding;
     state.toolLoop = pending.toolLoop;
     state.outputLimit = pending.outputLimit;
@@ -8097,7 +8125,7 @@ export class AgentInputCoordinator {
     state.recovery = pending.recovery;
     state.autoResumePending = pending.autoResumeInfo;
     this.emit(sessionId);
-    return true;
+    return 'restored';
   }
 
   private discardAutoResumeBeforeDispatch(sessionId: string, item: AgentInputQueuedMessage): void {
@@ -9449,16 +9477,7 @@ export class AgentInputCoordinator {
 
   releaseScheduledNetworkRecovery(sessionId: string, runId: string, retryClientId?: string): void {
     const state = this.getState(sessionId);
-    if (retryClientId) {
-      const pending = this.pendingAutoResumeRecoveries.get(retryClientId);
-      if (
-        pending?.recovery.kind === 'active-turn' &&
-        pending.recovery.item.origin?.kind === 'scheduler' &&
-        pending.recovery.item.origin.runId === runId
-      ) {
-        this.restoreAutoResumeRecovery(sessionId, retryClientId, null);
-      }
-    }
+    if (this.discardSupersededScheduledAutoResume(sessionId, state, runId, retryClientId)) return;
     const recovery = state.recovery;
     if (
       recovery?.kind !== 'active-turn' ||
@@ -9522,7 +9541,7 @@ export class AgentInputCoordinator {
       if (!item) return false;
       const pending = this.pendingAutoResumeRecoveries.get(item.clientId);
       if (pending?.recoveryOwner !== 'provider-group'
-        || !this.restoreAutoResumeRecovery(sessionId, item.clientId, pending.attemptToken)) return false;
+        || this.settleAutoResumeRecovery(sessionId, item.clientId, pending.attemptToken) === 'missing') return false;
       this.autoResumeDispatchAttempts.delete(item.clientId);
       return true;
     };
@@ -9542,13 +9561,7 @@ export class AgentInputCoordinator {
 
   releaseScheduledUsageLimitRecovery(sessionId: string, runId: string, retryClientId?: string): void {
     const state = this.getState(sessionId);
-    if (retryClientId) {
-      const pending = this.pendingAutoResumeRecoveries.get(retryClientId);
-      if (pending?.recovery.kind === 'active-turn' && pending.recovery.item.origin?.kind === 'scheduler' &&
-        pending.recovery.item.origin.runId === runId) {
-        this.restoreAutoResumeRecovery(sessionId, retryClientId, null);
-      }
-    }
+    if (this.discardSupersededScheduledAutoResume(sessionId, state, runId, retryClientId)) return;
     const recovery = state.recovery;
     if (recovery?.kind !== 'active-turn' || recovery.item.origin?.kind !== 'scheduler' ||
       recovery.item.origin.runId !== runId) return;
@@ -9557,6 +9570,31 @@ export class AgentInputCoordinator {
     state.usageLimitWait = null;
     state.recovery = { ...recovery, item: { ...recovery.item, origin: undefined } };
     this.emit(sessionId);
+  }
+
+  private discardSupersededScheduledAutoResume(
+    sessionId: string,
+    state: SessionInputState,
+    runId: string,
+    retryClientId?: string,
+  ): boolean {
+    if (!retryClientId) return false;
+    const origin = this.pendingAutoResumeRecoveries.get(retryClientId)?.recovery.item.origin;
+    if (origin?.kind !== 'scheduler' || origin.runId !== runId ||
+      this.settleAutoResumeRecovery(sessionId, retryClientId, null) !== 'superseded') return false;
+    const active = state.activeTurn;
+    if (active?.item?.clientId === retryClientId && isActiveTurnBeforeVendorDispatch(active)) {
+      this.cancelPreSendActiveTurn(sessionId, state, false);
+      this.emit(sessionId);
+      this.scheduleDrain(sessionId, 'auto-resume-cancelled');
+    } else {
+      const queued = state.pendingQueue.find(item => item.clientId === retryClientId);
+      if (queued) {
+        this.discardReplayFollowers(sessionId, queued);
+        this.remove(sessionId, retryClientId);
+      }
+    }
+    return true;
   }
 
   async continueAfterUsageLimitReset(
@@ -9591,7 +9629,7 @@ export class AgentInputCoordinator {
     return state.pendingQueue.find(item => item.clientId === recovery.clientId);
   }
 
-  abandonAutoResume(sessionId: string, message?: string, attemptToken?: number, persistId?: string): void {
+  abandonAutoResume(sessionId: string, message?: string, attemptToken?: number, persistId?: string, errorInstanceId?: string): void {
     const state = this.getState(sessionId);
     if (attemptToken !== undefined && state.autoResumeAttemptToken !== attemptToken) {
       return;
@@ -9608,6 +9646,7 @@ export class AgentInputCoordinator {
     if (surfacedMessage) {
       state.error = message ?? null;
       clearErrorProjectionSignals(state);
+      state.errorInstanceId = errorInstanceId;
       if (state.recovery && this.reconnectRecoveries.has(state.recovery)) state.errorReason = 'codex_reconnect_stalled';
     }
     const canBindPersistId = Boolean(
@@ -9745,12 +9784,16 @@ export class AgentInputCoordinator {
   private persistTerminalSendError(sessionId: string, message: string, attemptToken?: number): void {
     if (!message.trim()) return;
     try {
-      const persistId =
+      const state = this.states.get(sessionId);
+      const receipt =
         attemptToken === undefined
           ? this.deps.persistTerminalSendError?.(sessionId, message)
           : this.deps.persistTerminalSendError?.(sessionId, message, attemptToken);
-      if (typeof persistId === 'string' && persistId) {
-        this.bindErrorPersistId(sessionId, persistId, message);
+      if (typeof receipt === 'string') {
+        this.bindErrorPersistId(sessionId, receipt, message);
+      } else if (receipt && state?.error === message && this.states.get(sessionId) === state) {
+        state.errorInstanceId = receipt.errorInstanceId;
+        this.bindErrorPersistId(sessionId, receipt.persistId, message);
       }
     } catch (err) {
       log.warn('persistTerminalSendError failed', {
