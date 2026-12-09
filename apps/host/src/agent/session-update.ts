@@ -57,6 +57,7 @@ export function createHostSessionUpdate(deps: {
   restoreTaskToActive(sessionId: string, options?: { publish?: boolean }): Promise<void>;
   onSoftDelete?(sessionId: string, owner: CurrentDbClientSnapshot): Promise<void>;
   onManualTitleWrite?(sessionId: string): void;
+  onPinned(sessionId: string): void;
   setModel(sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown,
     settings: { useStoredRoute: true }): Promise<unknown>;
   move: {
@@ -210,6 +211,10 @@ export function createHostSessionUpdate(deps: {
       ? { archivedAt: result.archivedAt } : {};
     const clearedSummary = patch.pinnedAt === null ? { summary: null } : {};
     deps.publish({ type: 'session_changed', action: 'update', sessionId, patch: { ...published, ...clearedSummary, ...snooze, ...archive, ...handled }, status: row.status });
+    if (patch.pinnedAt !== undefined && row.pinnedAt !== null) {
+      try { deps.onPinned(sessionId); }
+      catch (error) { console.warn('[sessions] pinned summary trigger failed', { sessionId, error: error instanceof Error ? error.message : String(error) }); }
+    }
     if (hasBudget) {
       try {
         await deps.persistSessionFields(sessionId, { contextWindowBudget: budget });

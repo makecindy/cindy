@@ -70,20 +70,12 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
     if (worker.orcaRole !== 'worker' || worker.workspaceKind === 'dialogue') return null;
     const team = await deps.getTeamByWorkerSession(worker.id);
     if (!team) return null;
-    const { lead } = await workerProjectLead(event, team.leadSessionId);
-    if (!worker.workingDir || !lead.workingDir) return null;
-    const [workerProject, leadProject] = await Promise.all([
-      deps.probe(worker.workingDir, false),
-      deps.probe(lead.workingDir, false),
-    ]);
+    await workerProjectLead(event, team.leadSessionId);
+    if (!worker.workingDir) return null;
+    const workerProject = await deps.probe(worker.workingDir, false);
     if (deps.getOwner() !== owner) throwIpcError('PERMISSION_DENIED', 'Account changed');
     const workerBase = workerProject.baseRepo ?? worker.workingDir;
-    const leadBase = leadProject.baseRepo ?? lead.workingDir;
-    const sameProject =
-      process.platform === 'win32'
-        ? workerBase.toLowerCase() === leadBase.toLowerCase()
-        : workerBase === leadBase;
-    return sameProject ? null : { name: path.basename(workerBase), path: workerBase };
+    return { name: path.basename(workerBase) || workerBase, path: workerBase };
   }
 
   async function workerProjectOptions(

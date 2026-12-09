@@ -21,6 +21,7 @@ import { makerBackgroundTaskControlAssembly } from './maker-background-task-cont
 import { makerChatEmbeddingAssembly } from './maker-chat-embedding.js';
 import { makerCollaborationSettingsFamily } from './maker-collaboration-settings.js';
 import { makerGoalAssembly } from './maker-goal.js';
+import { makerInputEditAssembly } from './maker-input-edit.js';
 import { makerMessageTurnAssembly } from './maker-message-turn.js';
 import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
@@ -36,6 +37,7 @@ import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
 import { sessionActionsFamily } from './session-actions.js';
 import { sessionReadsAssembly } from './session-reads.js';
+import { sessionTaskSummaryFamily } from './session-task-summary.js';
 import { worktreeLifecycleFamily } from './worktree-lifecycle.js';
 
 const families = [
@@ -56,6 +58,7 @@ const families = [
   makerChatEmbeddingAssembly,
   makerCollaborationSettingsFamily,
   makerGoalAssembly,
+  makerInputEditAssembly,
   makerMessageTurnAssembly,
   makerProjectAutomationAssembly,
   makerProviderAuthFamily,
@@ -71,6 +74,7 @@ const families = [
   remoteSshAssembly,
   sessionActionsFamily,
   sessionReadsAssembly,
+  sessionTaskSummaryFamily,
   worktreeLifecycleFamily,
 ] as const satisfies readonly HostFamilyAssembly[];
 

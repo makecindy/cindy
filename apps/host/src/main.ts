@@ -14,6 +14,9 @@ import { createHostPlatformTools } from './platform/tools.js';
 import { readHostDeviceName, readHostMachineStatus } from './platform/machine-status.js';
 import { createHostCodexRuntime, createHostSubscriptionFastPolicies } from './agent/codex-runtime.js';
 import type { EngineKind } from '@cindy/maker-core';
+import { resolveMemoryScopeKey } from '@cindy/maker-core';
+import { createMakerMemoryEntriesService } from '../../desktop/src/main/maker-ipc/makerMemoryEntriesService.js';
+import { createMakerMemoryRemoteProvider } from '../../desktop/src/main/maker-ipc/makerMemoryRemoteResource.js';
 import { createHostClaudeProxyRuntime } from './agent/claude-proxy-runtime.js';
 import { createRuntimeModelRequestProxyPolicy } from '../../desktop/src/main/maker-ipc/runtimeModelRequestCore.js';
 import { readRuntimePluginSettings } from '../../desktop/src/main/maker-host/runtime-plugin-settings.js';
@@ -112,7 +115,9 @@ import { resolveRuntimeDeviceId } from '../../desktop/src/main/deviceId.js';
 import os from 'node:os';
 import path from 'node:path';
 import { existsSync, mkdirSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import fsPromises, { readFile } from 'node:fs/promises';
+import { withRehydrateCloseSuppressed } from '../../desktop/src/main/maker-host/rehydrateCloseSuppression.js';
+import { createHibernateTaskWorktreeService } from '../../desktop/src/main/mcp-integrations/hibernateTaskWorktreeCore.js';
 import WebSocket from 'ws';
 import { createHostWebSocketAgent, hostOutbound } from './outbound.mjs';
 import { DownloadError } from '../../desktop/src/main/downloader/types.js';
@@ -431,6 +436,7 @@ import { setBotSkillMigrationWriteAdmission } from '../../desktop/src/main/maker
 import { createHostMessageTurn } from './assembly/maker-message-turn.js';
 import { createHostSessionStop } from './assembly/maker-session-stop.js';
 import { createHostAutoTitle } from './agent/auto-title.ts';
+import { createHostTaskSummary } from './agent/task-summary.ts';
 import { createHostModelGroups } from './agent/model-groups.ts';
 import { installTaskTitleWriter } from '../../desktop/src/main/maker-ipc/createdTaskTitles.js';
 import { initializeHostTelegramRuntime, type createHostTelegramRuntime } from './telegram-runtime.js';
@@ -1502,6 +1508,68 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
     }),
+    hibernateTaskWorktree: createHibernateTaskWorktreeService({
+      fsOps: fsPromises,
+      withAccountContext: async (_callerSessionId, run) => {
+        const clientSnapshot = getCurrentDbClientSnapshot();
+        const holdGen = inputQueue.profileHoldGeneration();
+        const assertCurrent = () => {
+          if (!toolOwnerCurrent() || !clientSnapshot || getCurrentDbClientSnapshot() !== clientSnapshot) {
+            throwIpcError('OWNER_CHANGED', 'Host account changed.');
+          }
+          const held = inputQueue.profileHoldReason();
+          if (held) throw holdError(held);
+          if (inputQueue.profileHoldGeneration() !== holdGen) {
+            throwIpcError('PRECONDITION_FAILED', 'Host profile hold changed during worktree hibernation.');
+          }
+        };
+        try {
+          assertCurrent();
+          return await run({ client: clientSnapshot!.client, ownerId, assertCurrent });
+        } catch (error) {
+          if (isIpcError(error)) return { ok: false, errorCode: error.code, message: error.message };
+          throw error;
+        }
+      },
+      getScheduler: () => hostScheduler.getSchedulerIfInitialized(),
+      getWorktreeForSession: (sessionId) =>
+        (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir)).getForSession(
+          sessionId,
+          getActiveDataOwnerPushStamp(),
+          getCurrentDbClientSnapshot(),
+        ),
+      isSessionBusy: (sessionId) => isHostTaskBusyForArchive(sessionId),
+      isSessionWaitingOrPending: async (sessionId) =>
+        inputQueue.hasPendingQueuedWork(sessionId)
+        || interactionBroker.hasPending(sessionId)
+        || fileConfirmation.pendingSnapshots(sessionId).length > 0
+        || (plugins?.authorization.bridge.pendingSnapshots(sessionId).length ?? 0) > 0,
+      isSessionSharedTaskActive: (sessionId) => isSessionSharedTaskActive(sessionId),
+      hasLiveRuntime: (sessionId) => Boolean(agentGraph?.maker.getSession(sessionId)),
+      quiesceIdleRuntime: async (sessionId) => {
+        const maker = agentGraph?.maker;
+        const live = maker?.getSession(sessionId);
+        if (!maker || !live) return;
+        await withRehydrateCloseSuppressed(sessionId, () =>
+          maker.closeSessionIfCurrent(live, 'runtime-refresh', { onlyIfIdle: true }),
+        );
+        if (!maker.getSession(sessionId)) interactions.detach(sessionId, 'session_closed');
+      },
+      hibernateWorktree: (meta, params) =>
+        (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir)).hibernate(meta, {
+          ...params,
+          isSessionRuntimeAlive: (id) => Boolean(agentGraph?.maker.getSession(id)),
+        }),
+      onWorktreeChanged: (sessionId) => {
+        if (!toolOwnerCurrent()) return;
+        eventHub.publish({
+          type: 'plugin_push',
+          channel: 'worktree:changed',
+          payload: { sessionId },
+          ownerStamp: getActiveDataOwnerPushStamp(),
+        });
+      },
+    }),
     groupChat: {
       getService: () => groupEntry?.agentTools,
       authorizeGroupLane: async sessionId => {
@@ -2235,6 +2303,13 @@ const hostAutoTitle = createHostAutoTitle({
   publish: event => eventHub.publish(event),
 });
 installTaskTitleWriter(hostAutoTitle.createdTaskTitleWriter);
+const hostTaskSummary = createHostTaskSummary({
+  getAutoReview: () => agentGraph?.autoReview ?? null,
+  getMaker: () => agentGraph?.maker ?? null,
+  profileHoldReason: () => inputQueue.profileHoldReason(),
+  profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  publish: event => eventHub.publish(event),
+});
 const hostModelGroups = createHostModelGroups({
   listProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
   listLocalAgents: () => agentGraph?.agents ?? [],
@@ -2257,8 +2332,17 @@ const touchUserSend = createHostTouchUserSend({
   publish: event => eventHub.publish(event),
   broadcastRecentWorkdirsChanged: createRecentWorkdirsChangedPush(event => eventHub.publish(event)),
 });
+const ensureHostManagedWorktreeReady = (sessionId: string, workingDir: string) =>
+  (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir)).ensureReadyForSend(sessionId, workingDir, {
+    owner: getActiveDataOwnerPushStamp(),
+    client: getCurrentDbClientSnapshot(),
+    assertWritable: assertHostIpcWritable,
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  });
 const inputQueue = createInputQueue({
+  restoreManagedWorktree: ensureHostManagedWorktreeReady,
   memoryReceipts,
+  onTurnDone: hostTaskSummary.turnDone,
   beforeProfileReopen: () => {
     const ownerId = getActiveAppSession().dataOwnerId;
     if (makerMemory && ownerId) refreshHostMakerMemorySettings(makerMemory, profileDir, ownerId);
@@ -2511,6 +2595,7 @@ const hostScheduler = createHostScheduler({
     captureHome: async botId => (await companionAssembly?.runtime()?.captureScheduleHome(botId)) ?? null,
   },
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
+  getManagedWorktreeReadinessForSession: ensureHostManagedWorktreeReady,
   scriptBroker: createHostSchedulerScriptBroker({
     plugins: () => plugins,
     restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
@@ -3196,9 +3281,11 @@ const hostAssemblyContext = createHostAssemblyContext({
     profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   },
   auxiliaryModels: hostAuxiliaryModels.ipc,
+  moveQueuedInput: (id, clientId, index, opts, check) => inputQueue.moveLocal(id, clientId, index, opts, check),
   backgroundTaskControl: { piSubagent: piSubagentControl, readSources: hostBackgroundTaskReadSources({
     maker: () => agentGraph?.maker, db: getDbClient, homeDir: os.homedir,
   }) },
+  sessionTaskSummary: { setPinnedSectionCardMode: enabled => hostTaskSummary.setPinnedSectionCardMode(enabled) },
   sessionStop: hostSessionStop.ipc,
   chatEmbedding: {
     userDataDir: getUserDataDir,
@@ -3276,6 +3363,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     ownerLocations,
     readDesktopGroups: () => groupEntry?.listDesktopGroups(),
+    hiddenChatGroups: (input, ctx) => groupEntry?.hiddenChatGroups(input, ctx),
     ...assembleMakerBinaryVersion({
       binaries: harnessBinaries,
       isRuntimeReady: () => runtime.state === 'ready' && agentGraph !== null,
@@ -3838,6 +3926,7 @@ const serverDeps = {
   },
   listSessions: async (body?: Record<string, unknown>) => {
     if (!sessionStorage) return [];
+    void hostTaskSummary.sessionsListed();
     return readHostSessionList(getDbClient().drizzle, body);
   },
   readProjectInfo,
@@ -3870,6 +3959,7 @@ const serverDeps = {
       persistSessionFields: (sessionId, patch) => runtimeSelection.persistSessionFields(sessionId, patch),
       move: sessionMove.move,
       onManualTitleWrite: sessionId => hostAutoTitle.markManuallyRenamed(sessionId),
+      onPinned: hostTaskSummary.pinned,
       onSoftDelete: async (sessionId, owner) => {
         await inputQueue.disposeSession(sessionId, { deleted: true });
         if (getCurrentDbClientSnapshot() !== owner) return;
@@ -5350,10 +5440,10 @@ function startDeviceLink(): void {
       subscribeAuth: listener => eventHub.subscribe((event: { type?: string }) => {
         if (event.type === 'auth_changed') listener();
       }),
-      request(route, signal, method, body, actorId, beforeHop, readOnly, prepareHop, beforeDispatch) {
+      request(route, signal, ...options) {
         const endpoint = chatEndpoint();
         if (!endpoint) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
-        return chatRequest(endpoint, route, signal, method, body, actorId, beforeHop, readOnly, prepareHop, beforeDispatch);
+        return chatRequest(endpoint, route, signal, ...options);
       },
       changed: groupId => eventHub.publish({
         type: 'group_resource_changed', groupId, ownerStamp: captureDataOwnerBroadcastScope().ownerStamp,
@@ -5425,6 +5515,35 @@ function startDeviceLink(): void {
       assertRead: () => { if (!agentGraph) throw new Error('Pi kernel unavailable'); },
       assertWrite: () => { if (!agentGraph) throw new Error('Pi kernel unavailable'); },
     }) : undefined,
+    makerMemory: createMakerMemoryRemoteProvider((context, write) => {
+      const ownerScope = activeOwnerScopeKey();
+      const db = getCurrentDbClientSnapshot();
+      const assertCurrent = () => {
+        const held = inputQueue.profileHoldReason();
+        if (held) throw holdError(held);
+        if (write) context.assertWrite?.();
+        if (
+          isAppSessionBoundaryPending()
+          || activeOwnerScopeKey() !== ownerScope
+          || db !== getCurrentDbClientSnapshot()
+        ) {
+          throwIpcError('OWNER_CHANGED', 'Active memory entries account changed');
+        }
+      };
+      assertCurrent();
+      return createMakerMemoryEntriesService({
+        getManager: () => {
+          assertCurrent();
+          if (!makerMemory) throwIpcError('MAKER_MEMORY_NOT_READY', 'maker memory not initialized');
+          return makerMemory;
+        },
+        resolveTaskScopeKey: async (workingDir, remoteHostId) => {
+          assertCurrent();
+          return makerMemory?.memoryScopesFor(await resolveMemoryScopeKey(workingDir, remoteHostId)).project ?? null;
+        },
+        captureOwner: () => ({ assertCurrent }),
+      });
+    }),
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,
     usageService: hostUsageService ?? undefined,
