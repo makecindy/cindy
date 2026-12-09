@@ -95,7 +95,14 @@
     "placeholderPlanProposed": "Para mudar quem faz o quê, é só pedir…",
     "placeholderPlanWaiting": "Quer que {{name}} mude algo? É só pedir…",
     "placeholderPlanRunning": "Sua mensagem vai para {{name}}, que está trabalhando nisso…",
-    "send": "Enviar"
+    "send": "Enviar",
+    "topicPlaceholder": "Iniciar um novo tópico…",
+    "titlePlaceholder": "Adicionar título (opcional)",
+    "addTitle": "Adicionar título",
+    "removeTitle": "Remover título",
+    "managersOnlyTopicNotice": "Apenas o dono do grupo e os administradores podem criar novos tópicos. Abra um tópico existente para responder.",
+    "newTopic": "Novo tópico",
+    "closeNewTopic": "Fechar editor de tópico"
   },
   "timeline": {
     "newMessages_one": "{{count}} nova mensagem",
@@ -377,7 +384,17 @@
       "noneHint": "Desative todos os alertas do sistema deste grupo. As mensagens não lidas são mantidas.",
       "saving": "Salvando…",
       "saveFailed": "Não foi possível salvar as notificações. Tente novamente."
-    }
+    },
+    "topicModeSection": "Modo tópicos",
+    "topicMode": "Modo tópicos",
+    "topicModeHint": "Organiza o feed principal em tópicos. As respostas ficam dentro de cada tópico e não podem ser compartilhadas no feed principal.",
+    "topicModeSwitchTitle": "Ativar modo tópicos?",
+    "topicModeSwitchMessage": "A resposta automática está em “Todos os amigos respondem”. Ativar o modo tópicos também muda para “Somente @mencionados respondem”.",
+    "topicModeSwitchConfirm": "Ativar modo tópicos",
+    "topicPostPermission": "Quem pode criar novos tópicos",
+    "topicPostPermissionAll": "Todos os membros",
+    "topicPostPermissionManagers": "Apenas dono do grupo e administradores",
+    "replyModeTopicAllNote": "No modo tópicos, a resposta automática vale apenas para novos tópicos no feed principal. Respostas dentro de um tópico ainda exigem @menção ou citação."
   },
   "errors": {
     "memberLimit": "Uma conversa em grupo precisa de 2 a 6 amigos",
@@ -407,7 +424,11 @@
     "allHumansMentionForbidden": "Apenas o dono do grupo e os administradores podem usar @todos.",
     "turnAlreadyStarted": "Este amigo já começou e não pode ser pulado",
     "stopOwnershipUnknown": "Não foi possível parar parte do trabalho porque não foi possível verificar quem o solicitou.",
-    "nothingToStop": "Não há trabalho em andamento para parar."
+    "nothingToStop": "Não há trabalho em andamento para parar.",
+    "topicPostForbidden": "Apenas o dono do grupo e os administradores podem criar novos tópicos.",
+    "threadShareForbidden": "Compartilhar respostas no feed principal não está disponível no modo tópicos.",
+    "topicRootDeleted": "Este tópico foi excluído e não aceita mais respostas.",
+    "messageDeleteForbidden": "Você não tem permissão para excluir esta mensagem."
   },
   "followUp": {
     "next": "Plano · Próxima etapa",
@@ -532,7 +553,14 @@
       "card": "Cartão"
     },
     "selectText": "Selecionar texto",
-    "repliedToTopic": "Respondeu ao tópico"
+    "repliedToTopic": "Respondeu ao tópico",
+    "rootDeletedReadOnly": "O tópico original foi excluído. As respostas anteriores permanecem somente leitura.",
+    "deleteMessage": "Excluir mensagem",
+    "deleteMessageTitle": "Excluir esta mensagem?",
+    "deleteMessageBody": "Esta mensagem será removida permanentemente para todos no grupo.",
+    "deleteTopicTitle": "Excluir este tópico?",
+    "deleteTopicMessage": "O tópico original será removido permanentemente. As respostas existentes ficarão somente leitura.",
+    "deleteMessageConfirm": "Excluir"
   },
   "mask": {
     "toolAccess": "Acesso a ferramentas",
@@ -791,5 +819,10 @@
     "many_other": "{{count}} respostas com falha",
     "inlineMany": "{{names}} e {{count}} amigos falharam ao responder",
     "dismissAll": "Limpar tudo"
+  },
+  "topicCard": {
+    "replyTopic": "Responder ao tópico",
+    "expand": "Expandir",
+    "collapse": "Recolher"
   }
 }

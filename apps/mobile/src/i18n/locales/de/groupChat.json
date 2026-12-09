@@ -93,7 +93,14 @@
     "placeholderPlanProposed": "Sag einfach, wenn du die Aufgabenverteilung ändern möchtest…",
     "placeholderPlanWaiting": "Soll {{name}} etwas ändern? Sag es einfach…",
     "placeholderPlanRunning": "{{name}} arbeitet gerade daran und erhält deine Nachricht…",
-    "send": "Senden"
+    "send": "Senden",
+    "topicPlaceholder": "Neues Thema starten…",
+    "titlePlaceholder": "Titel hinzufügen (optional)",
+    "addTitle": "Titel hinzufügen",
+    "removeTitle": "Titel entfernen",
+    "managersOnlyTopicNotice": "Nur der Gruppeninhaber und Admins können neue Themen starten. Öffne ein bestehendes Thema, um zu antworten.",
+    "newTopic": "Neues Thema",
+    "closeNewTopic": "Eingabefeld schließen"
   },
   "timeline": {
     "newMessages_one": "{{count}} neue Nachricht",
@@ -370,7 +377,17 @@
       "noneHint": "Deaktiviere alle Systembenachrichtigungen für diese Gruppe. Ungelesene Nachrichten bleiben erhalten.",
       "saving": "Wird gespeichert…",
       "saveFailed": "Benachrichtigungseinstellungen konnten nicht gespeichert werden. Versuche es erneut."
-    }
+    },
+    "topicModeSection": "Themenmodus",
+    "topicMode": "Themenmodus",
+    "topicModeHint": "Ordnet den Gruppen-Feed in Themen. Antworten bleiben im jeweiligen Thema und können nicht zurück in den Haupt-Feed geteilt werden.",
+    "topicModeSwitchTitle": "Themenmodus aktivieren?",
+    "topicModeSwitchMessage": "Die automatische Antwort steht auf „Alle Freunde antworten“. Beim Aktivieren des Themenmodus wird zugleich auf „Nur mit @ Erwähnte antworten“ umgestellt.",
+    "topicModeSwitchConfirm": "Themenmodus aktivieren",
+    "topicPostPermission": "Wer darf neue Themen starten",
+    "topicPostPermissionAll": "Alle Mitglieder",
+    "topicPostPermissionManagers": "Nur Gruppeninhaber und Admins",
+    "replyModeTopicAllNote": "Im Themenmodus gilt die automatische Antwort nur für neue Themen im Haupt-Feed. Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat."
   },
   "errors": {
     "memberLimit": "Ein Gruppenchat braucht 2–6 Freunde",
@@ -400,7 +417,11 @@
     "allHumansMentionForbidden": "Nur der Gruppeninhaber und Admins können @Alle verwenden.",
     "turnAlreadyStarted": "Dieser Freund hat bereits begonnen und kann nicht übersprungen werden",
     "stopOwnershipUnknown": "Ein Teil der Arbeit konnte nicht gestoppt werden, da nicht überprüft werden konnte, wer sie angefordert hat.",
-    "nothingToStop": "Es gibt keine laufende Arbeit zum Stoppen."
+    "nothingToStop": "Es gibt keine laufende Arbeit zum Stoppen.",
+    "topicPostForbidden": "Nur der Gruppeninhaber und Admins können neue Themen starten.",
+    "threadShareForbidden": "Das Teilen von Antworten in den Haupt-Feed ist im Themenmodus nicht verfügbar.",
+    "topicRootDeleted": "Dieses Thema wurde gelöscht und akzeptiert keine Antworten mehr.",
+    "messageDeleteForbidden": "Du hast keine Berechtigung, diese Nachricht zu löschen."
   },
   "followUp": {
     "next": "Plan · Nächster Schritt",
@@ -522,7 +543,14 @@
       "card": "Karte"
     },
     "selectText": "Text auswählen",
-    "repliedToTopic": "Auf Thema geantwortet"
+    "repliedToTopic": "Auf Thema geantwortet",
+    "rootDeletedReadOnly": "Das ursprüngliche Thema wurde gelöscht. Vorhandene Antworten bleiben schreibgeschützt.",
+    "deleteMessage": "Nachricht löschen",
+    "deleteMessageTitle": "Diese Nachricht löschen?",
+    "deleteMessageBody": "Diese Nachricht wird für alle Gruppenmitglieder dauerhaft entfernt.",
+    "deleteTopicTitle": "Dieses Thema löschen?",
+    "deleteTopicMessage": "Das ursprüngliche Thema wird dauerhaft entfernt. Vorhandene Antworten bleiben schreibgeschützt.",
+    "deleteMessageConfirm": "Löschen"
   },
   "mask": {
     "toolAccess": "Tool-Zugriff",
@@ -779,5 +807,10 @@
     "many_other": "{{count}} fehlgeschlagene Antworten",
     "inlineMany": "{{names}} und {{count}} Freunde konnten nicht antworten",
     "dismissAll": "Alle löschen"
+  },
+  "topicCard": {
+    "replyTopic": "Auf Thema antworten",
+    "expand": "Erweitern",
+    "collapse": "Einklappen"
   }
 }

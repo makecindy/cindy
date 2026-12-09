@@ -93,7 +93,14 @@
     "placeholderPlanProposed": "欲易人或改步驟，直言之…",
     "placeholderPlanWaiting": "欲令{{name}}改之，直言之…",
     "placeholderPlanRunning": "所言將轉告方行事之{{name}}…",
-    "send": "遣"
+    "send": "遣",
+    "topicPlaceholder": "開新題…",
+    "titlePlaceholder": "擬題名（可省）",
+    "addTitle": "加題名",
+    "removeTitle": "去題名",
+    "managersOnlyTopicNotice": "今唯群主與管事可開新題，君可入舊題共議。",
+    "newTopic": "新啟一題",
+    "closeNewTopic": "斂此撰框"
   },
   "timeline": {
     "newMessages_one": "新訊 {{count}} 則",
@@ -370,7 +377,17 @@
       "noneHint": "止本群一切系統告知，未讀之訊仍存。",
       "saving": "方存…",
       "saveFailed": "告知之設未能存，請再試。"
-    }
+    },
+    "topicModeSection": "話題之制",
+    "topicMode": "話題之制",
+    "topicModeHint": "既啟，群首以新題陳列，諸議各歸其題，不復同步至群首。",
+    "topicModeSwitchTitle": "欲啟話題之制乎？",
+    "topicModeSwitchMessage": "今同伴自答設於「諸同伴皆答」。為免喧擾，啟話題之制時將並改作「唯被 @ 者答」。",
+    "topicModeSwitchConfirm": "啟話題之制",
+    "topicPostPermission": "孰可開新題",
+    "topicPostPermissionAll": "諸成員皆可",
+    "topicPostPermissionManagers": "唯群主與管事",
+    "replyModeTopicAllNote": "話題之制下，自答唯行於群首新題；題內對答須 @ 或引述該同伴。"
   },
   "errors": {
     "memberLimit": "一群議須同伴 2–6 位",
@@ -400,7 +417,11 @@
     "allHumansMentionForbidden": "惟群主與管事可 @所有人。",
     "turnAlreadyStarted": "此同伴已啟，不可略過",
     "stopOwnershipUnknown": "部分工作未能停止：無從確認由誰發起",
-    "nothingToStop": "目前無可停止之工作"
+    "nothingToStop": "目前無可停止之工作",
+    "topicPostForbidden": "今唯群主與管事可開新題。",
+    "threadShareForbidden": "話題之制下不可同步回覆至群首。",
+    "topicRootDeleted": "原題已刪，不可續議。",
+    "messageDeleteForbidden": "君無權刪此言。"
   },
   "followUp": {
     "next": "分職 · 次步",
@@ -522,7 +543,14 @@
       "card": "箋卡"
     },
     "selectText": "擇文",
-    "repliedToTopic": "復話題"
+    "repliedToTopic": "復話題",
+    "rootDeletedReadOnly": "原題已刪，今唯可閱舊議。",
+    "deleteMessage": "刪此言",
+    "deleteMessageTitle": "欲刪此言乎？",
+    "deleteMessageBody": "既刪不可復，群中諸人皆不復見。",
+    "deleteTopicTitle": "欲刪此題乎？",
+    "deleteTopicMessage": "原題既刪不可復，舊議唯留唯讀。",
+    "deleteMessageConfirm": "刪除"
   },
   "mask": {
     "toolAccess": "工具之權柄",
@@ -779,5 +807,10 @@
     "many_other": "{{count}} 語未復",
     "inlineMany": "{{names}} 等 {{count}} 同伴未克作復",
     "dismissAll": "盡釋"
+  },
+  "topicCard": {
+    "replyTopic": "續議此題",
+    "expand": "展閱",
+    "collapse": "收卷"
   }
 }

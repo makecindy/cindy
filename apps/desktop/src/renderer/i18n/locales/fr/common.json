@@ -114,6 +114,9 @@
     },
     "openDashboard": "Ouvrir le tableau de bord de consommation DeepSeek",
     "deepSeek": {
+      "refresh": "Actualiser le solde",
+      "lastSuccessfulRead": "Dernière consultation réussie : {{time}}",
+      "refreshFailed": "L’actualisation a échoué. Le solde précédent reste affiché.",
       "balanceLine": "Solde {{total}} (rechargé {{toppedUp}} / offert {{granted}})",
       "chipBalance": "Solde {{balance}}",
       "unavailable": "Ce compte DeepSeek ne peut actuellement pas être débité. Ouvrez le tableau de bord de consommation pour vérifier le compte."
@@ -12520,6 +12523,7 @@
         "hook-generation": "Scripts d’automatisation",
         "automation-verification": "Vérification des imports",
         "plugin-text": "Texte des plugins",
+        "decisions": "Modèles de décision",
         "voice-dialogue": "Conversations vocales",
         "voice-exit": "Décisions de fin d’appel",
         "voice-refinement": "Amélioration du texte vocal",
@@ -14165,7 +14169,15 @@
         "placeholderQueueRunning": "Ce que vous dites est transmis à {{name}}, qui a la parole…",
         "tooManyAttachments": "Trop de pièces jointes. La limite est de {{max}} par message.",
         "attachmentsFailed": "Pièces jointes non envoyées. Vérifiez que les fichiers existent toujours, ou retirez-les et réessayez.",
-        "folderNotSupported": "Impossible de joindre des dossiers. Choisissez plutôt les fichiers qu'ils contiennent."
+        "folderNotSupported": "Impossible de joindre des dossiers. Choisissez plutôt les fichiers qu'ils contiennent.",
+        "topicPlaceholder": "Lancer un nouveau sujet…",
+        "topicTitlePlaceholder": "Titre du sujet (facultatif)",
+        "topicTitleLabel": "Titre du sujet",
+        "addTopicTitle": "Ajouter un titre de sujet",
+        "removeTopicTitle": "Retirer le titre du sujet",
+        "topicPostManagersOnly": "Seuls le propriétaire et les administrateurs peuvent lancer un nouveau sujet. Ouvrez un sujet existant pour participer.",
+        "newTopic": "Nouveau sujet",
+        "closeNewTopic": "Fermer la zone de saisie"
       },
       "outbox": {
         "sending": "Envoi…",
@@ -14204,7 +14216,11 @@
         "planDone_other": "Les {{count}} étapes sont terminées",
         "planDoneGeneric": "Répartition du travail terminée",
         "endTalk": "Terminer",
-        "planDone_many": "Les {{count}} étapes sont terminées"
+        "planDone_many": "Les {{count}} étapes sont terminées",
+        "deleteMessage": "Supprimer",
+        "deleteMessageTitle": "Supprimer ce message ?",
+        "deleteMessageHint": "Ce message sera retiré pour tous les membres du groupe.",
+        "deleteMessageFailed": "Impossible de supprimer le message."
       },
       "notice": {
         "memberJoined": "{{name}} a rejoint le groupe",
@@ -14334,7 +14350,11 @@
         "lastOwner": "Transférez la propriété ou dissolvez ce groupe avant de le quitter.",
         "allBotsMentionDisabled": "Le propriétaire du groupe n’a pas encore activé @Tous les amis.",
         "allHumansMentionForbidden": "Seuls le propriétaire du groupe et les administrateurs peuvent utiliser @tous.",
-        "turnAlreadyStarted": "Cet ami a déjà commencé et ne peut plus être ignoré"
+        "turnAlreadyStarted": "Cet ami a déjà commencé et ne peut plus être ignoré",
+        "topicPostForbidden": "Seuls le propriétaire et les administrateurs peuvent créer de nouveaux sujets.",
+        "threadShareForbidden": "En mode sujet, les réponses ne peuvent pas être partagées dans le fil principal.",
+        "topicRootDeleted": "Ce sujet a été supprimé. Les nouvelles réponses sont désactivées.",
+        "messageDeleteForbidden": "Vous ne pouvez pas supprimer ce message."
       },
       "organizer": "Organisateur",
       "plan": {
@@ -14813,7 +14833,19 @@
               "pausedNotice": "Réponses aux membres mises en pause après {{count}} réponses consécutives sans intervention de votre part.",
               "resume": "Reprendre"
             }
-          }
+          },
+          "topicModeSection": "Mode sujet",
+          "topicMode": "Mode sujet",
+          "topicModeHint": "Chaque publication principale crée un sujet et les réponses restent à l’intérieur. Le propriétaire et les administrateurs peuvent changer de mode à tout moment.",
+          "topicModeSwitchTitle": "Passer en mode sujet ?",
+          "topicModeSwitchHint": "Pour éviter trop de réponses automatiques dans les grands groupes, les réponses sans @mention passeront à « Uniquement si @mentionné ». Modifiable à tout moment.",
+          "topicModeSwitchConfirm": "Passer en mode sujet",
+          "topicPostPermission": "Qui peut lancer de nouveaux sujets",
+          "topicPostPermissionAll": "Tous les membres",
+          "topicPostPermissionManagers": "Propriétaire et administrateurs uniquement",
+          "topicPostPermissionAllHint": "Tous les membres du groupe peuvent lancer de nouveaux sujets.",
+          "topicPostPermissionManagersHint": "Seuls le propriétaire et les administrateurs peuvent lancer de nouveaux sujets ; les autres membres peuvent répondre dans les sujets existants.",
+          "replyModeTopicAllNote": "En mode sujet, les réponses automatiques sans @mention s’appliquent uniquement aux nouveaux sujets ; dans un sujet, une @mention ou citation reste nécessaire."
         },
         "replyCount_many": "{{count}} réponses",
         "reactorsUnavailable_many": "Noms indisponibles pour {{count}} autres membres",
@@ -14857,6 +14889,11 @@
         "many_other": "{{count}} réponses échouées",
         "inlineMany": "{{names}} et {{count}} amis n’ont pas pu répondre",
         "dismissAll": "Tout effacer"
+      },
+      "topicCard": {
+        "replyTopic": "Répondre au sujet",
+        "expand": "Déplier",
+        "collapse": "Replier"
       }
     },
     "joined": {
@@ -16339,7 +16376,9 @@
           "telegramOfficialBot": "bot officiel Telegram"
         },
         "dispatch": {
-          "dirUnmapped": "Le répertoire de cette tâche n'appartient plus à aucun projet : ce message n'a pas été exécuté. Ajoutez son répertoire comme projet dans la barre latérale, puis renvoyez-le."
+          "dirUnmapped": "Le répertoire de cette tâche n'appartient plus à aucun projet : ce message n'a pas été exécuté. Ajoutez son répertoire comme projet dans la barre latérale, puis renvoyez-le.",
+          "preparingWorktree": "Préparation du worktree…",
+          "preparingWorktreeProgress": "Préparation du worktree ({{percent}} %)…"
         }
       },
       "wecom": {

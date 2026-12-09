@@ -193,13 +193,20 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
                 throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
               }
             };
+            const prepOptions =
+              options?.signal || options?.onProgress
+                ? {
+                    ...(options.signal ? { signal: options.signal } : {}),
+                    ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+                  }
+                : undefined;
             const prepared = await prepareHandoffWorktree({
               getForSession, listAll, resolveCommit: revParseCommit, resolveFreshSource: resolveFreshSourceBranch,
               detectCwd: worktree.detect, listBranches: worktree.listBranches, suggestName: worktree.suggestName,
-              createId: randomUUID,
+              createId: () => options?.sessionId ?? randomUUID(),
               createWorktree: (request, createOptions) =>
                 worktree.createWorktree(request, { ...createOptions, awaitFullCheckout: true, assertWriteAllowed }),
-            }, undefined, workingDir, options?.signal ? { signal: options.signal } : undefined);
+            }, undefined, workingDir, prepOptions);
             if (!prepared.ok) return { ok: false, message: prepared.message };
             return {
               ok: true, sessionId: prepared.sessionId, path: prepared.meta.path,

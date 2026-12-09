@@ -22,10 +22,11 @@
 | 　S·本地 | 同步·本地（窗口读 profile：界面设置与首帧提示） |
 | 　S·镜像 | 同步·数据归 Host（需窗口缓存镜像） |
 | **R** | 回执通道：主进程向界面要数据，界面回执；先不排期 |
-| **C** | 跨两边。两段式按接通状态区分，只有待接通的两段式计入 Host 待办 |
+| **C** | 跨两边。两段式按接通状态区分；已接通的两段式和设备互联入口不计入 Host 待办 |
 | 　C-后台 | |
 | 　C-两段式（窗口做界面动作，数据调 Host） | |
 | 　C-两段式（两半已接通） | |
+| 　C-设备互联（两半已接通） | |
 | 　C-窗口本地 | |
 | 　C-专项设计（安全边界） | |
 
@@ -48,6 +49,11 @@
 
 | 归属 | 原因 | 通道名 | 注册模块 |
 |---|---|---|---|
+| C-设备互联（两半已接通） | 设备协商交接版本与本机接收能力（apps/host/src/device-link.ts:447） | `invoke:^maker:companion-cloud:caps$` | — |
+| C-设备互联（两半已接通） | 当前主力按可选 botId 列出实际可接收的目标（apps/host/src/agent/companion-runtime.ts:932） | `invoke:^maker:companion-cloud:targets$` | — |
+| C-设备互联（两半已接通） | 当前主力按伙伴、目标及忙时策略执行交接（apps/host/src/agent/companion-runtime.ts:933） | `invoke:^maker:companion-cloud:hand-over$` | — |
+| C-设备互联（两半已接通） | 当前主力按 botId 刷写源伙伴副本（apps/host/src/agent/companion-runtime.ts:937） | `invoke:^maker:companion-cloud:flush$` | — |
+| C-设备互联（两半已接通） | 设备端按 sessionKey 读取当前账号的草稿和修订（apps/host/src/device-link.ts:727） | `invoke:^maker:composer-draft:get$` | — |
 | W | 窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新 | `^maker:sync-new-maker-draft$` | — |
 | W | 可信窗口按账号和端点读写对话展示缓存 | `^maker:chat:display-cache$` | — |
 | C-两段式（窗口半段） | 窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道 | `^ghosts:take-pending-install$` | — |
@@ -875,11 +881,11 @@
 | `maker:compaction:set-pct` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:companion-avatar:resolve` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:attachment` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
-| `maker:companion-cloud:caps` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
+| `maker:companion-cloud:caps` | invoke | C-设备互联（两半已接通）（设备协商交接版本与本机接收能力（apps/host/src/device-link.ts:447）） | — | 0 | `companion-cloud/control.ts` |
 | `maker:companion-cloud:cindy-copies` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:companion-cloud:dismiss-notices` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
-| `maker:companion-cloud:flush` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
-| `maker:companion-cloud:hand-over` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
+| `maker:companion-cloud:flush` | invoke | C-设备互联（两半已接通）（当前主力按 botId 刷写源伙伴副本（apps/host/src/agent/companion-runtime.ts:937）） | — | 0 | `companion-cloud/control.ts` |
+| `maker:companion-cloud:hand-over` | invoke | C-设备互联（两半已接通）（当前主力按伙伴、目标及忙时策略执行交接（apps/host/src/agent/companion-runtime.ts:933）） | — | 0 | `companion-cloud/control.ts` |
 | `maker:companion-cloud:home-choices` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:companion-cloud:merge` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
 | `maker:companion-cloud:merge-cindy` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
@@ -888,11 +894,11 @@
 | `maker:companion-cloud:state` | invoke | contract | — | 1 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:companion-cloud:switch-home` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:companion-cloud:take-over` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
-| `maker:companion-cloud:targets` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
+| `maker:companion-cloud:targets` | invoke | C-设备互联（两半已接通）（当前主力按可选 botId 列出实际可接收的目标（apps/host/src/agent/companion-runtime.ts:932）） | — | 0 | `companion-cloud/control.ts` |
 | `maker:companion-cloud:transcript` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:companion-live:read` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-payload-plugins` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
-| `maker:composer-draft:get` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
+| `maker:composer-draft:get` | invoke | C-设备互联（两半已接通）（设备端按 sessionKey 读取当前账号的草稿和修订（apps/host/src/device-link.ts:727）） | — | 0 | `maker-ipc/composerDraftSync.ts` |
 | `maker:composer-draft:list` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
 | `maker:composer-draft:mutate` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/composerDraftSync.ts` |
 | `maker:computer:cancel-permission-grant` | invoke | B（图形能力，由窗口替 Agent 执行（平台 RPC）） | 窗口本地照常处理（源码判定：客户端分支调用其注册函数；客户端快照早于这次改动，未实测） | 0 | `maker-ipc/register.ts` |
