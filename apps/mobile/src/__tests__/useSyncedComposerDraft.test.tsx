@@ -1446,6 +1446,352 @@ describe('useSyncedComposerDraft', () => {
     expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
   });
 
+  it.each(['push-first', 'ack-first', 'cold-storage-push-first', 'settled-dirty-late-echo'] as const)(
+    'preserves restored follow-up text when reopening a session and receiving a local clear echo (%s)',
+    async mode => {
+      const deviceId = 'mac-mini';
+      const sessionKey = `sess-reopen-${mode}`;
+      if (mode === 'settled-dirty-late-echo') {
+        writeSyncedComposerDraft(
+          deviceId,
+          sessionKey,
+          {
+            deviceId,
+            sessionKey,
+            text: 'NEXT',
+            attachments: [],
+            revision: 2,
+            updatedAt: 2100,
+            dirtyText: true,
+          },
+          { immediate: true },
+        );
+      } else {
+        writeSyncedComposerDraft(
+          deviceId,
+          sessionKey,
+          {
+            deviceId,
+            sessionKey,
+            text: 'NEXT',
+            attachments: [],
+            revision: 1,
+            updatedAt: 2100,
+            dirtyText: true,
+            pendingClear: { baseRevision: 1, clearedAt: 2000, reason: 'sent' },
+          },
+          { immediate: true },
+        );
+        if (mode === 'cold-storage-push-first') {
+          await act(async () => { await Promise.resolve(); });
+          resetSyncedComposerDraftStoreForTest();
+        }
+      }
+
+      let resolveClear!: (value: unknown) => void;
+      const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return { sessionKey, revision: 3, draft: { sessionKey, text: 'NEXT', attachments: [], revision: 3, updatedAt: 3000 } };
+        }
+        const mutation = args[0] as { op: string; text?: string };
+        if (mutation.op === 'clear') {
+          return new Promise(resolve => { resolveClear = resolve; });
+        }
+        return {
+          applied: true,
+          revision: 3,
+          draft: { sessionKey, text: mutation.text ?? '', attachments: [], revision: 3, updatedAt: 3000 },
+        };
+      });
+
+      let text = '';
+      const onRemoteCleared = vi.fn(() => { text = ''; });
+      mountHook({
+        deviceId,
+        sessionKey,
+        localDeviceId: 'mobile',
+        invoke: invoke as unknown as RemoteInvoke,
+        connected: true,
+        getCurrentText: () => text,
+        getCurrentAttachments: () => [],
+        onApplyRemoteText: next => { text = next; },
+        onApplyRemoteAttachments: () => {},
+        onRemoteCleared,
+      });
+
+      if (mode === 'cold-storage-push-first') {
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      }
+      expect(text).toBe('NEXT');
+
+      const emitEcho = () => act(() => emitPush(deviceId, {
+        sessionKey, op: 'clear', revision: 2, draft: null, updatedAt: 2000,
+        clearedAt: 2000, sourceDeviceId: 'mobile',
+      }));
+
+      if (mode === 'settled-dirty-late-echo') {
+        emitEcho();
+        await act(async () => { await Promise.resolve(); });
+        expect(text).toBe('NEXT');
+        expect(onRemoteCleared).not.toHaveBeenCalled();
+        expect(invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([
+          [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+            sessionKey, op: 'setText', text: 'NEXT', baseRevision: 2,
+          })]],
+        ]);
+        return;
+      }
+
+      const ackClear = () => act(async () => {
+        resolveClear({ applied: true, revision: 2, draft: null, clearedAt: 2000 });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      if (mode === 'ack-first') {
+        await ackClear();
+        emitEcho();
+      } else {
+        emitEcho();
+        expect(text).toBe('NEXT');
+        expect(onRemoteCleared).not.toHaveBeenCalled();
+        await ackClear();
+      }
+
+      expect(text).toBe('NEXT');
+      expect(onRemoteCleared).not.toHaveBeenCalled();
+      expect(invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([
+        [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+          sessionKey, op: 'clear', baseRevision: 1,
+        })]],
+        [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({
+          sessionKey, op: 'setText', text: 'NEXT', baseRevision: 2,
+        })]],
+      ]);
+      const cached = readSyncedComposerDraftSync(deviceId, sessionKey);
+      expect(cached).toMatchObject({ text: 'NEXT', revision: 3 });
+      expect(cached?.dirtyText).toBeUndefined();
+      expect(cached?.pendingClear).toBeUndefined();
+    },
+  );
+
+  it.each(['buffered-push', 'conflict-ack', 'initiator-next-preserved'] as const)(
+    'replays settled clear drafts to retained same-scope composers without clobbering active edits (%s)',
+    async mode => {
+      const deviceId = 'mac-mini';
+      const sessionKey = `sess-retained-replay-${mode}`;
+      const initialDraft = {
+        sessionKey, text: 'sent text', attachments: [], revision: 1, updatedAt: 1000,
+      };
+      const peerDraft = {
+        sessionKey, text: 'peer draft', attachments: [], revision: 3, updatedAt: 3000,
+      };
+      let resolveClear!: (value: unknown) => void;
+      const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return { sessionKey, revision: 1, draft: initialDraft };
+        }
+        const mutation = args[0] as { op: string; text?: string };
+        if (mutation.op === 'clear') {
+          return new Promise(resolve => { resolveClear = resolve; });
+        }
+        return {
+          applied: true,
+          revision: 4,
+          draft: { sessionKey, text: mutation.text ?? '', attachments: [], revision: 4, updatedAt: 4000 },
+        };
+      });
+      const composers = Array.from({ length: 2 }, () => ({
+        text: '',
+        attachments: [] as RemoteSerializedAttachment[],
+        result: undefined as UseSyncedComposerDraftResult | undefined,
+      }));
+      function Composer({ index }: { index: number }) {
+        const state = composers[index];
+        state.result = useSyncedComposerDraft({
+          deviceId,
+          sessionKey,
+          localDeviceId: 'mobile',
+          invoke: invoke as unknown as RemoteInvoke,
+          connected: true,
+          getCurrentText: () => state.text,
+          getCurrentAttachments: () => state.attachments,
+          onApplyRemoteText: next => { state.text = next; },
+          onApplyRemoteAttachments: next => { state.attachments = next; },
+          onRemoteCleared: () => {
+            state.text = '';
+            state.attachments = [];
+          },
+        });
+        return null;
+      }
+      act(() => root.render(<><Composer index={0} /><Composer index={1} /></>));
+      await act(async () => { await Promise.resolve(); });
+      const [retained, initiating] = composers;
+      expect(retained.text).toBe('sent text');
+      expect(initiating.text).toBe('sent text');
+
+      act(() => {
+        initiating.text = '';
+        initiating.result!.clearSyncedDraft('sent');
+        if (mode === 'initiator-next-preserved') {
+          initiating.text = 'NEXT';
+          initiating.result!.syncText('NEXT');
+        }
+      });
+      expect(retained.text).toBe('');
+
+      if (mode !== 'conflict-ack') {
+        act(() => emitPush(deviceId, {
+          sessionKey, op: 'setText', revision: 3, draft: peerDraft, updatedAt: 3000, sourceDeviceId: 'peer',
+        }));
+        expect(retained.text).toBe('');
+        expect(initiating.text).toBe(mode === 'initiator-next-preserved' ? 'NEXT' : '');
+      }
+
+      await act(async () => {
+        resolveClear(
+          mode === 'conflict-ack'
+            ? { applied: false, revision: 3, draft: peerDraft }
+            : { applied: true, revision: 2, draft: null, clearedAt: 2000 },
+        );
+        await Promise.resolve();
+      });
+
+      if (mode === 'initiator-next-preserved') {
+        expect(initiating.text).toBe('NEXT');
+        expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({
+          text: 'NEXT', dirtyText: true, revision: 3,
+        });
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+        expect(invoke.mock.calls.filter(call => call[1] === COMPOSER_DRAFT_MUTATE_CHANNEL)).toEqual([
+          [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ sessionKey, op: 'clear', baseRevision: 1 })]],
+          [deviceId, COMPOSER_DRAFT_MUTATE_CHANNEL, [expect.objectContaining({ sessionKey, op: 'setText', text: 'NEXT', baseRevision: 3 })]],
+        ]);
+        expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({
+          text: 'NEXT', revision: 4,
+        });
+        expect(readSyncedComposerDraftSync(deviceId, sessionKey)?.dirtyText).toBeUndefined();
+      } else {
+        expect(initiating.text).toBe('peer draft');
+        expect(retained.text).toBe('peer draft');
+        expect(readSyncedComposerDraftSync(deviceId, sessionKey)).toMatchObject({
+          text: 'peer draft', revision: 3,
+        });
+      }
+    },
+  );
+
+  it.each(['buffered-add-attachment', 'conflict-ack-matching-text', 'buffered-text-then-attachment'] as const)(
+    'preserves inline quotes and buffered op semantics when a sent clear settles (%s)',
+    async mode => {
+      const deviceId = 'mac-mini';
+      const sessionKey = `sess-quote-clear-${mode}`;
+      const quote = { text: '引用的消息' };
+      const att = {
+        id: 'att-peer',
+        name: 'photo.png',
+        mimeType: 'image/png',
+        size: 512,
+        ext: '.png',
+        category: 'image' as const,
+        mediaUrl: `cindy-media://blobs/${'a'.repeat(64)}.png`,
+        addedAt: 3000,
+      };
+      let document = textComposerDocument('already sent');
+      let attachments: RemoteSerializedAttachment[] = [];
+      let resolveClear!: (value: unknown) => void;
+      const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+        if (channel === COMPOSER_DRAFT_GET_CHANNEL) {
+          return {
+            sessionKey,
+            revision: 1,
+            draft: { sessionKey, text: 'already sent', attachments: [], revision: 1, updatedAt: 1000 },
+          };
+        }
+        const mutation = args[0] as { op: string };
+        if (mutation.op === 'clear') {
+          return new Promise(resolve => { resolveClear = resolve; });
+        }
+        return { applied: true, revision: 5, draft: null };
+      });
+      const hook = mountHook({
+        deviceId,
+        sessionKey,
+        localDeviceId: 'mobile',
+        invoke: invoke as unknown as RemoteInvoke,
+        connected: true,
+        getCurrentText: () => composerDocumentProjectedText(document),
+        getCurrentAttachments: () => attachments,
+        onApplyRemoteText: next => { document = textComposerDocument(next); },
+        onApplyRemoteAttachments: next => { attachments = next; },
+        onRemoteCleared: () => {
+          document = textComposerDocument('');
+          attachments = [];
+        },
+      });
+      await act(async () => { await Promise.resolve(); });
+
+      act(() => {
+        document = textComposerDocument('');
+        hook.current.clearSyncedDraft('sent');
+        if (mode !== 'buffered-text-then-attachment') {
+          document = appendComposerNode(document, { type: 'quote', quote });
+        }
+      });
+
+      if (mode === 'buffered-add-attachment') {
+        act(() => emitPush(deviceId, {
+          sessionKey,
+          op: 'addAttachment',
+          revision: 3,
+          updatedAt: 3000,
+          sourceDeviceId: 'peer',
+          draft: { sessionKey, text: '', attachments: [att], revision: 3, updatedAt: 3000 },
+        }));
+      } else if (mode === 'buffered-text-then-attachment') {
+        act(() => emitPush(deviceId, {
+          sessionKey,
+          op: 'setText',
+          revision: 3,
+          updatedAt: 3000,
+          sourceDeviceId: 'peer',
+          draft: { sessionKey, text: 'from desktop', attachments: [], revision: 3, updatedAt: 3000 },
+        }));
+        act(() => emitPush(deviceId, {
+          sessionKey,
+          op: 'addAttachment',
+          revision: 4,
+          updatedAt: 4000,
+          sourceDeviceId: 'peer',
+          draft: { sessionKey, text: 'from desktop', attachments: [att], revision: 4, updatedAt: 4000 },
+        }));
+      }
+
+      await act(async () => {
+        resolveClear(
+          mode === 'conflict-ack-matching-text'
+            ? {
+                applied: false,
+                revision: 2,
+                draft: { sessionKey, text: '', attachments: [att], revision: 2, updatedAt: 2500 },
+              }
+            : { applied: true, revision: 2, draft: null, clearedAt: 2000 },
+        );
+        await Promise.resolve();
+      });
+
+      expect(attachments).toHaveLength(1);
+      expect(attachments[0].id).toBe('att-peer');
+      if (mode === 'buffered-text-then-attachment') {
+        expect(composerDocumentProjectedText(document)).toBe('from desktop');
+      } else {
+        expect(composerDocumentProjectedText(document)).toBe('');
+        expect(composerDocumentQuotes(document)).toEqual([quote]);
+      }
+    },
+  );
+
   it.each(['ack-first', 'push-first'] as const)('preserves post-send edits when a superseded clear commits later with %s echo', async order => {
     const race = mountSentDraftRace('mobile');
     await race.beginClear();
