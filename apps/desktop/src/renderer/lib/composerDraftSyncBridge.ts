@@ -475,6 +475,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   ): void {
     if (pendingRemoteClearsByKey.get(key) !== pending) return;
     pendingRemoteClearsByKey.delete(key);
+    if (!currentDraft) rememberSyncedText(hostRevisionKey(key, pending.deviceId), revision, '', 'null');
     const record = pending.latestRecord && pending.latestRecord.revision > revision
       ? pending.latestRecord
       : currentDraft;
@@ -503,7 +504,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         revision > Math.max(pending.baseRevision ?? 0, localClearedRev)) {
       lastRevisionByKey.set(revKey, revision);
       localClearRevisionByKey.set(revKey, revision);
-      rememberSyncedText(revKey, revision, '', 'null');
       settleRemoteClear(key, pending, revision);
       return;
     }
@@ -667,7 +667,6 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       }
       lastRevisionByKey.set(revKey, Math.max(lastRevisionByKey.get(revKey) ?? 0, res.revision));
       if (res.applied) {
-        rememberSyncedText(revKey, res.revision, '', 'null');
         localClearRevisionByKey.set(
           revKey,
           Math.max(localClearRevisionByKey.get(revKey) ?? 0, res.revision),

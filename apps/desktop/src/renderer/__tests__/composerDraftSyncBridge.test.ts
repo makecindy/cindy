@@ -1499,6 +1499,47 @@ describe('composerDraftSyncBridge', () => {
     expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith(deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]);
   });
 
+  it.each(['direct', 'after a lost reply'] as const)(
+    'sends retyped text after the host confirms an already empty draft (%s)',
+    async (path) => {
+      const deviceId = 'mac-mini';
+      const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+      const key = remoteNewMakerDraftKey(deviceId);
+      const doc = plainTextToComposerDocument('same text');
+      const bridge = createBridge();
+      await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+
+      activeText.set(key, doc);
+      remoteInvoke.mockResolvedValueOnce({ applied: true, draft: null, revision: 1 });
+      await bridge.pushText(key, doc);
+
+      activeText.set(key, null);
+      if (path === 'after a lost reply') {
+        remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] clear response lost'));
+        await bridge.pushClear(key);
+      }
+      remoteInvoke.mockResolvedValueOnce({ applied: false, draft: null, revision: 2, clearedAt: 2000 });
+      if (path === 'direct') {
+        await bridge.pushClear(key);
+      } else {
+        remoteInvoke.mockRejectedValueOnce(new Error('[NOT_CONNECTED] reconnect read interrupted'));
+        await bridge.syncRemoteDraft(deviceId, sessionKey);
+      }
+
+      remoteInvoke.mockReset();
+      remoteInvoke.mockResolvedValue({ applied: true, draft: null, revision: 3 });
+      activeText.set(key, doc);
+      await bridge.pushText(key, doc);
+      expect(remoteInvoke).toHaveBeenCalledExactlyOnceWith(
+        deviceId,
+        COMPOSER_DRAFT_MUTATE_CHANNEL,
+        [expect.objectContaining({ op: 'setText', text: 'same text', baseRevision: 2 })],
+      );
+      await bridge.pushText(key, doc);
+      expect(remoteInvoke).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('clears dirty remote state when empty pushText receives applied=false with draft=null', async () => {
     const key = remoteNewMakerDraftKey('mac-mini');
     const bridge = createBridge();
