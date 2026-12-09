@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { Session, AgentEvent } from '@cindy/maker-core';
 import type { DbClient } from '../../localDb/client/DbClient.js';
+import { pluginTaskRequests } from '../../localDb/schema.js';
 import { createPluginTargetStore } from '../../maker-ipc/pluginTargetStore.js';
 import { captureProductTurnFailureOwner, createDeferredProductTurnFailureGate, createProductTurnFailureFinalizer } from '../../maker-ipc/productTurnFailureOwner.js';
 
@@ -445,6 +446,48 @@ describe('plugin target queries and delivery', () => {
     expect(await f.call({ kind: 'capabilities' })).toMatchObject({ remoteRoutes: true,
       delegation: { execution: false } });
   });
+  it.each(['accepted', 'pending', 'cancelled'] as const)('replays a pre-remote-route SQLite receipt after upgrade with status %s', async status => {
+    const db = new Database(':memory:');
+    db.exec(`CREATE TABLE plugin_task_requests (id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL,
+      operation TEXT NOT NULL, target_id TEXT NOT NULL, request_key TEXT NOT NULL,
+      fingerprint TEXT NOT NULL, payload TEXT NOT NULL, revision INTEGER NOT NULL, created_at INTEGER NOT NULL,
+      UNIQUE(plugin_id, operation, target_id, request_key));`);
+    try {
+      const receipt = {
+        id: 'plugin-target:df6c18b9-9a5f-4cb4-9b59-6dece6e14533', pluginId: 'plugin', requestKey: 'send',
+        hash: '46de348137c068bf1671058fe99e0a3d4c992f90f44620508ddfe4a2868467b0',
+        target: { kind: 'project', id: 'chosen' }, approvalRevision: 'approved-install', status,
+        taskId: '704a37cf-d138-479b-a513-0d2028d3426c', ...(status === 'accepted' ? { delivery: 'queue' } : {}),
+      };
+      const payload = JSON.stringify(receipt);
+      const dbClient = { drizzle: drizzle(db) } as unknown as DbClient;
+      await dbClient.drizzle.insert(pluginTaskRequests).values({
+        id: receipt.id, pluginId: receipt.pluginId, operation: 'target', targetId: '',
+        requestKey: receipt.requestKey, fingerprint: receipt.hash, payload, revision: 0, createdAt: 1,
+      });
+      const f = fixture();
+      f.slot.adapter!.store = () => createPluginTargetStore(dbClient, () => {});
+      const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: 'high', fastMode: false,
+        agentDeviceId: 'share:provider', modelGroup: 'src:shared-model' };
+      const request = { ...f.request, target: receipt.target, route };
+      if (status === 'accepted') {
+        await expect(f.call(request)).resolves.toEqual({ taskId: receipt.taskId, accepted: true, delivery: 'queue' });
+        await expect(f.call({ ...request, route: { ...route, agentDeviceId: undefined, modelGroup: undefined } }))
+          .resolves.toEqual({ taskId: receipt.taskId, accepted: true, delivery: 'queue' });
+      } else {
+        await expect(f.call(request)).rejects.toMatchObject({ code: status === 'pending' ? 'DELIVERY_UNCERTAIN' : 'SUPERSEDED' });
+      }
+      await expect(f.call({ ...request, text: 'changed' }))
+        .rejects.toMatchObject({ code: status === 'cancelled' ? 'SUPERSEDED' : 'REQUEST_KEY_CONFLICT' });
+      await expect(f.call({ ...request, route: { ...route, model: 'changed' } }))
+        .rejects.toMatchObject({ code: status === 'cancelled' ? 'SUPERSEDED' : 'REQUEST_KEY_CONFLICT' });
+      expect(f.create).not.toHaveBeenCalled();
+      expect(f.send).not.toHaveBeenCalled();
+      expect(await dbClient.drizzle.select({ fingerprint: pluginTaskRequests.fingerprint,
+        payload: pluginTaskRequests.payload, revision: pluginTaskRequests.revision }).from(pluginTaskRequests))
+        .toEqual([{ fingerprint: receipt.hash, payload, revision: 0 }]);
+    } finally { db.close(); }
+  });
   it.each([
     { agentDeviceId: 'other-computer' },
     { agentDeviceId: 'share:provider' },
@@ -455,6 +498,7 @@ describe('plugin target queries and delivery', () => {
     const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: 'high', fastMode: false, ...selection };
     const request = { ...f.request, target: { kind: 'project', id: 'chosen' }, route };
     const result = await f.call(request);
+    expect([...receipts.values()][0]?.hash).toMatch(/^v2:[0-9a-f]{64}$/);
     expect(f.create.mock.calls[0]?.[4]).toEqual(route);
     const restarted = new PluginTargetSlot();
     restarted.adapter = f.slot.adapter;
@@ -470,6 +514,7 @@ describe('plugin target queries and delivery', () => {
     const route = { agentKind: 'codex', providerId: 'provider', model: 'model', effort: '', fastMode: false };
     const request = { ...f.request, target: { kind: 'project', id: 'chosen' }, route };
     await f.call(request);
+    expect([...receipts.values()][0]?.hash).toMatch(/^v2:[0-9a-f]{64}$/);
     const restarted = new PluginTargetSlot();
     restarted.adapter = f.slot.adapter;
     await expect(restarted.handle('plugin', { ...request, route: { ...route, ...selection } }, f.guard))

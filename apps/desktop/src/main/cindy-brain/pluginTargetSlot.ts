@@ -222,9 +222,12 @@ export class PluginTargetSlot {
         (typeof route.fastMode !== 'boolean' && route.fastMode !== 'ultrafast')
       ) return fail('INVALID_PARAMS');
     }
-    const route = request.route && {
+    const legacyRoute = request.route && {
       agentKind: request.route.agentKind, providerId: request.route.providerId,
       model: request.route.model, effort: request.route.effort, fastMode: request.route.fastMode,
+    };
+    const route = request.route && {
+      ...legacyRoute!,
       ...(request.route.agentDeviceId !== undefined ? { agentDeviceId: request.route.agentDeviceId } : {}),
       ...(request.route.modelGroup !== undefined ? { modelGroup: request.route.modelGroup } : {}),
     };
@@ -235,9 +238,13 @@ export class PluginTargetSlot {
         ...(delegation ? [{ delegation: { task: delegationTask } }] : []),
         ...(request.autoTitle ? [{ autoTitle: true }] : []),
         ...(request.permissionMode !== undefined ? [{ permissionMode: request.permissionMode }] : [])];
-      const hash = createHash('sha256')
-        .update(JSON.stringify(request.invocationId === undefined ? contentIdentity : [...contentIdentity, request.invocationId]))
+      const fingerprint = (identity: unknown[]) => createHash('sha256')
+        .update(JSON.stringify(request.invocationId === undefined ? identity : [...identity, request.invocationId]))
         .digest('hex');
+      const hash = `v2:${fingerprint(contentIdentity)}`;
+      const legacyIdentity = [...contentIdentity];
+      legacyIdentity[4] = legacyRoute;
+      const legacyHash = fingerprint(legacyIdentity);
       const pending = this.inFlight.get(runtimeKey);
       if (pending) {
         if (pending.cancelled) return fail('SUPERSEDED');
@@ -253,7 +260,7 @@ export class PluginTargetSlot {
       };
       const replay = (previous: PluginTargetReceipt) => {
         if (previous.status === 'cancelled') return fail('SUPERSEDED');
-        if (previous.hash !== hash) return fail('REQUEST_KEY_CONFLICT');
+        if (previous.hash !== hash && previous.hash !== legacyHash) return fail('REQUEST_KEY_CONFLICT');
         if (previous.status === 'accepted')
           return { taskId: previous.taskId, accepted: true, delivery: previous.delivery,
             ...(previous.delegation ? { executionId: previous.id, requestKey: previous.requestKey, target: previous.target } : {}) };
