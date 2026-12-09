@@ -18,11 +18,6 @@ export interface InterruptedResumeCandidateRow {
 }
 
 const messageRowid = sql<number>`rowid`;
-const isBlockingAskCard = sql`CASE WHEN json_valid(${messages.content}) THEN
-  COALESCE(json_extract(${messages.content}, '$.delivery') <> 'async', 1)
-  AND COALESCE(json_extract(${messages.content}, '$.requestId') NOT GLOB 'async-question:*', 1)
-  AND COALESCE(json_extract(${messages.content}, '$.requestId') NOT GLOB 'codex:*:async:*', 1)
-  ELSE 0 END`;
 
 function parseToolUse(raw: string | null): InterruptedTurnToolUse | null {
   if (!raw) return null;
@@ -76,6 +71,11 @@ export async function findInterruptedAwaitingAnswerCards(
 ): Promise<Map<string, string>> {
   if (rows.length === 0) return new Map();
   const db = (client ?? getDbClient()).drizzle;
+  const isBlockingAskCard = sql`CASE WHEN json_valid(${messages.content}) THEN
+    COALESCE(json_extract(${messages.content}, '$.delivery') <> 'async', 1)
+    AND COALESCE(json_extract(${messages.content}, '$.requestId') NOT GLOB 'async-question:*', 1)
+    AND COALESCE(json_extract(${messages.content}, '$.requestId') NOT GLOB 'codex:*:async:*', 1)
+    ELSE 0 END`;
   const matches = await Promise.all(
     rows.map(async ({ sessionId, startedAt }) => {
       const [card] = await db
