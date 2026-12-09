@@ -293,7 +293,6 @@
     "invoke:local-db:sessions:patch-meta",
     "invoke:local-db:sessions:project-archive",
     "invoke:local-db:sessions:restore-if-archived",
-    "invoke:local-db:sessions:set-pinned-card-summaries",
     "invoke:local-themes:import",
     "invoke:local-themes:open-dir",
     "invoke:local-themes:write",

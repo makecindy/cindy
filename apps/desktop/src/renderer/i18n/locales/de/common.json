@@ -15564,6 +15564,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Themen in privaten Chats mit Freunden sind im Clientmodus nicht verfügbar.",
       "newReply": "Neue Antwort",
       "you": "Du",
       "rootNotLoaded": "Die ursprüngliche Nachricht ist nicht im geladenen Verlauf",
