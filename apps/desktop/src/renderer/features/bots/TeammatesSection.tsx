@@ -11,6 +11,7 @@ import {
   BotNestedExpandToggle,
   BotSidebarNestedTasks,
   type BotNestedTaskAction,
+  type CompletePartnerTask,
   type IconStripPartnerTaskEntry,
 } from './BotSidebarNestedTasks';
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
@@ -160,10 +161,11 @@ function useAvatarRowCapacity(element: HTMLDivElement | null): number {
   return width > 0 ? Math.max(1, Math.floor((width + 4) / AVATAR_SLOT_PX)) : Number.POSITIVE_INFINITY;
 }
 
-export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction }: {
+export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onCompleteTask }: {
   onNestedTaskKeys?: (keys: ReadonlySet<string>) => void;
   inboxNow?: number;
   onTaskAction?: BotNestedTaskAction;
+  onCompleteTask?: CompletePartnerTask;
 } = {}) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -807,6 +809,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction }: {
     if (!summary || summary.sidebarTasks.length === 0) return null;
     return (
       <BotSidebarNestedTasks
+        onCompleteTask={onCompleteTask}
         bot={identity}
         partnerRoute={partnerRoute}
         partnerRouteState={partnerRouteState}
@@ -999,6 +1002,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction }: {
       >
         {hasGroupNested ? (
           <BotSidebarNestedTasks
+            onCompleteTask={onCompleteTask}
             bot={null}
             partnerRoute={groupRoute}
             partnerSelected={group.id === selectedGroupId}
@@ -1492,6 +1496,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction }: {
       ) : null}
       {showIconStrip ? (
         <BotIconStripActiveTasks
+          onCompleteTask={onCompleteTask}
           entries={collectIconTaskEntries(visibleChats)}
           expanded={collapsed ? collapsedTasksExpanded : iconTasksExpanded}
           activeTaskId={activeGlanceTaskId ?? activeMainTaskId}
@@ -1933,6 +1938,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction }: {
         const hiddenActiveChats = visibleChats.filter((entry) => !shownChatSet.has(entry));
         return (
           <BotIconStripActiveTasks
+            onCompleteTask={onCompleteTask}
             entries={collectIconTaskEntries(hiddenActiveChats)}
             expanded={collapsedTasksExpanded}
             activeTaskId={activeGlanceTaskId ?? activeMainTaskId}

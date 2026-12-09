@@ -44,7 +44,8 @@ export function TeammateSessionMenu({ fallbackAction, onStartRename, ...props }:
             <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
             <Dialog.Content
               aria-describedby={undefined}
-              className="fixed left-1/2 top-1/2 z-modal w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-4 shadow-[shadow:var(--shadow-menu)]"
+              className="modal-panel fixed left-1/2 top-1/2 z-modal w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 p-4 outline-none"
+              onInteractOutside={(event) => event.preventDefault()}
               onCloseAutoFocus={(event) => { event.preventDefault(); returnFocus(); }}
             >
               <Dialog.Title className="mb-3 text-14 font-medium text-[var(--text-primary)]">

@@ -129,8 +129,16 @@ const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(v
 function boundInsightsFrame(result: ProviderShareInsights): void {
   if (result.memberBudget && jsonBytes({ ...result, usage: null, quota: null }) > INSIGHTS_MAX_BYTES) result.memberBudget = null;
   if (result.quota && jsonBytes({ ...result, usage: null }) > INSIGHTS_MAX_BYTES) {
-    result.quota = null;
-    result.status.quota = 'unavailable';
+    if (result.quota.accounts.some(account => account.routing !== undefined)) {
+      result.quota = {
+        ...result.quota,
+        accounts: result.quota.accounts.map(({ routing: _routing, ...account }) => account),
+      };
+    }
+    if (jsonBytes({ ...result, usage: null }) > INSIGHTS_MAX_BYTES) {
+      result.quota = null;
+      result.status.quota = 'unavailable';
+    }
   }
   const usage = result.usage;
   if (!usage || jsonBytes(result) <= INSIGHTS_MAX_BYTES) return;

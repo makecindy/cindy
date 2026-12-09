@@ -169,7 +169,7 @@ const loadBotTaskDispatch = new Function(
   remoteExecWake: (input: { sessionId: string; clientId: string; message: string; assertDispatchCurrent(): void }) => Promise<{ ok: boolean }>;
   enqueueGroupMessage: (input: Record<string, unknown>) => Promise<void>;
   sendToSessionInternal: (input: Record<string, unknown>) => Promise<OrcaInterAgentSendToSessionInternalResult>;
-  sendToSession: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
+  sendToSession: (input: Record<string, unknown>, fromSessionTool?: true) => Promise<{ ok: boolean; wakeKind?: string }>;
   ensureGroupAssistantSession: (input: { title: string; projectDir: null }) => Promise<{ ok: boolean; sessionId?: string }>;
   groupDispatch: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
   dispatchBotSessionMessage: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
@@ -659,6 +659,67 @@ it('advances an accepted send_to_session with a dispatcher without touching huma
 });
 
 describe('external handoff to hidden group lanes', () => {
+  it('queues a verified card task return through the session tool without inheriting owner claims', async () => {
+    const guard = { validate: vi.fn(async () => undefined), assertCurrent: vi.fn() };
+    const captureTaskReturn = vi.fn(() => guard);
+    const source = { getStatus: () => 'active', remoteHostId: undefined };
+    const links = {};
+    let table: unknown;
+    const dbChain = { from: (value: unknown) => { table = value; return dbChain; }, where: () => dbChain,
+      limit: async () => table === links ? [{ role: 'group', botId: 'companion' }] : [] };
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      getDbClient: () => ({ drizzle: { select: () => dbChain } }), botSessionLinks: links,
+      botGroupChatServiceHolder: { captureTaskReturn },
+      sessionQueueOriginForDispatcher,
+      readSenderIdentity: async () => ({ dispatcherSessionTitle: 'Card task', dispatcherMessageClientId: 'child-turn' }),
+      isDeviceLinkInvoke: () => false,
+      maker: { getSession: (id: string) => id === 'source' ? source : undefined,
+        getSessionMeta: async () => ({ id: 'child', agentKind: 'codex' }) },
+      captureSessionAgentRequest: async () => ({ message: 'Finished', autoReviewUserText: { kind: 'agent-request',
+        request: { sessionId: 'owner', clientId: 'owner-request', delegatedText: 'Deploy' } } }),
+      withPluginTaskService: async () => undefined,
+    });
+    expect(await h.sendToSession({ targetSessionId: 'child', dispatcherSessionId: 'source', message: 'Finished' }, true))
+      .toMatchObject({ ok: true, wakeKind: 'queued' });
+    expect(captureTaskReturn).toHaveBeenCalledWith('source', 'child', 'companion');
+    expect(guard.validate).toHaveBeenCalled();
+    expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledWith(expect.objectContaining({
+      targetSessionId: 'child', authorizationGuard: expect.any(Object),
+      autoReviewUserText: { kind: 'agent-request' },
+      origin: { kind: 'session', senderSessionId: 'source', senderSessionTitle: 'Card task', senderMessageClientId: 'child-turn', displayText: 'Finished' },
+    }));
+    expect(h.sentTo).toEqual([]);
+  });
+
+  it.each(['unrelated', 'revoked', 'source-replaced', 'explicit-origin', 'remote-source', 'not-session-tool'] as const)
+  ('keeps the group gate closed for %s returns', async mode => {
+    let sourceCurrent = true;
+    const source = { getStatus: () => 'active', remoteHostId: mode === 'remote-source' ? 'remote' : undefined };
+    const proof = { assertCurrent: vi.fn(), validate: vi.fn(async () => {
+      if (mode === 'source-replaced') sourceCurrent = false;
+      if (mode === 'revoked') throw new Error('revoked');
+    }) };
+    const links = {};
+    let table: unknown;
+    const dbChain = { from: (value: unknown) => { table = value; return dbChain; }, where: () => dbChain,
+      limit: async () => table === links ? [{ role: 'group', botId: 'companion' }] : [] };
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      getDbClient: () => ({ drizzle: { select: () => dbChain } }), botSessionLinks: links,
+      botGroupChatServiceHolder: { captureTaskReturn: () => mode === 'unrelated' ? null : proof },
+      isDeviceLinkInvoke: () => false,
+      maker: { getSession: (id: string) => id === 'source' && sourceCurrent ? source : undefined,
+        getSessionMeta: async () => ({ id: 'child', agentKind: 'codex' }) },
+      captureSessionAgentRequest: async () => ({ message: 'Finished', autoReviewUserText: { kind: 'agent-request' } }),
+      withPluginTaskService: async () => undefined,
+    });
+    expect(await h.sendToSession({ targetSessionId: 'child', dispatcherSessionId: 'source', message: 'Finished',
+      ...(mode === 'explicit-origin' ? { origin: { kind: 'session', senderSessionId: 'owner' } } : {}) },
+      mode === 'not-session-tool' ? undefined : true)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+    expect(h.sentTo).toEqual([]);
+    expect(h.bootstrapped).toEqual([]);
+  });
+
   function groupHarness(live: boolean, overrides: Record<string, unknown> = {}) {
     const sync = vi.fn(async () => undefined);
     const persist = vi.fn(async () => undefined);

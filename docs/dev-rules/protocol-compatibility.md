@@ -57,6 +57,12 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - `maker:input:resume` 沿用原通道，追加可选的 `options.resumeExecution`。Desktop 仅在显式传 `true` 且不属于共享任务协作者时解除任务暂停；Node Host 保留无参数的旧行为，传 `false` 时只恢复队列，不释放任务暂停或延迟交互。
 - 新客户端补交回答时，若入队回执已包含 `execution-pause`，不发送恢复请求，兼容忽略新选项的旧宿主；否则发送 `resumeExecution: false`，由支持该选项的宿主在提交时保留随后加上的任务暂停。不新增通道或往返。
 
+## 失败任务的收尾恢复
+
+- 输入投影追加可选的 `tailRecovery: { id, action, targetClientId? }`，由 Desktop 与 Node Host 共用的输入协调器声明。`action` 为 `retry`（`targetClientId` 指向待重试的输入）、`continue` 或 `dismiss`；需要改配置或换模型才能成功的失败只给 `dismiss`，投影里只要有协调器给出的 `error` 就带该字段（Node Host 用本地存储错误覆盖 `error` 时不带）。`id` 绑定失败的那一次发生：同一次失败在落库或补上重试目标后保持不变；错误清除或再次失败（即使文案相同）后重新生成。
+- `maker:input:retry-last-error` 与 `maker:input:clear-error` 沿用原通道，选项追加可选的 `expectedTailRecoveryId`。宿主在入口和修改队列前各核对一次，仅在它等于当前 `tailRecovery.id`（重试还要求仍有可重试的输入，因此改配置后对同一次失败重试仍被接受）时执行，否则原样返回投影，重试结果记为 `superseded`；值存在但格式不合法时返回 `INVALID_PARAMS`。
+- 旧宿主不发 `tailRecovery`，控制端不带该选项，沿用原行为；新手机端在字段存在时按 `action` 决定是否显示“重试”“继续”；旧控制端不带该选项，新宿主按原逻辑执行。“继续”仍由控制端入队续写提示，本字段只提供宿主判断，暂不按 `id` 去重。无新通道、无新 frame，relay 原样透传。
+
 ## 跨电脑任务窗口与退出智能路由
 
 - `DL_SESSION_HANDOFF_CHANNEL` 追加 `get-context-window` / `set-context-window` 动作（`window` 为 `default`、`max` 或整数 tokens），接收端在 `task-action-capability` 申报 `sessionControlContextWindow: 1`；`set-runtime` 的 `patch.modelGroup` 可为 `null`（退出智能路由，必须单独提交），接收端申报 `sessionControlModelGroupDetach: 1`。
@@ -107,6 +113,7 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 - `provider-share:insights:v1` 的 `quota.accounts[].windows[]` 追加可选 append-only 字段 `models?: string[]`（最多 200 项、每项 1–256 字符、去重清洗；缺省表示不限模型，空数组表示不匹配任何模型），供多配额池插件引擎（如 Antigravity）在跨账号分享时保留各窗口所属模型 ID。
 - 旧接收端的 Zod 校验（非 `.strict()`）自动忽略未知字段，正常解析其余额度；新接收端智能路由优先按显式 `models` 匹配，不以窗口的周期分类决定模型范围；缺省时仍按整账号限额，仅对已知 Antigravity 的旧版模型分组标签（`labelHasModelScope` / `scopedLabelAppliesToModel`）隔离模型池，避免单一子池耗尽误判其他模型池为 `limited`。不新增通道或往返，自建中转按原通道透传。
+- Antigravity 好友分享额度的 `quota.accounts[]` 追加可选 `routing: { models: string[], coolingScopes: Record<string, number> }`，仅在原额度阅读授权下发送。模型限于同次已披露额度窗口的模型 ID（最多 200 项），并经宿主账号准入及模型目录校验；冷却只保留账号级及这些模型对应的作用域和截止时刻（最多 64 项）。不附带账号标识、身份或错误详情。旧接收端忽略字段并保留额度展示；新接收端在任一可读账号缺失或无法解析该信息、或仍含旧版仅标签分池窗时，沿用原代表账号选路。默认模型及没有目标模型额度证据时仍沿用原处理。无需新通道、往返或存量插件迁移。
 
 ## Lead 所在电脑的独立 Worker 对话目录
 
