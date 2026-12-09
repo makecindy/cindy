@@ -5,7 +5,8 @@ import { createHostFrameDecoder } from '@cindy/maker-shared/host-event-stream';
 import type { HostDelegationConfig } from '../host-delegation.js';
 import type { MigrationFrame } from '../../shared/localDbMigration.js';
 
-export type MigrationConfig = HostDelegationConfig & { confirmedInstance?: () => string | undefined; attachmentSignal?: () => AbortSignal };
+export type MigrationConfig = HostDelegationConfig & { confirmedInstance?: () => string | undefined; attachmentSignal?: () => AbortSignal;
+  waitForAttachment?: (signal: AbortSignal) => Promise<unknown> };
 class UnsupportedMigrationProgress extends Error {}
 
 export interface MigrationScope { owner: string; generation: number; realm: string }
@@ -13,10 +14,20 @@ export interface MigrationScope { owner: string; generation: number; realm: stri
 export async function readHostMigration(config: MigrationConfig, signal: AbortSignal,
   current: (scope: MigrationScope) => boolean, receive?: (frame: MigrationFrame) => void) {
   const instance = () => config.instanceId ?? config.confirmedInstance?.();
-  for (let attempt = 1; ; attempt++) {
+  if (!receive) signal = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+  for (;;) {
     signal.throwIfAborted();
     const instanceId = instance();
-    if (!instanceId) throw new Error('Host instance has not been confirmed');
+    if (!instanceId) {
+      if (!config.waitForAttachment) throw new UnsupportedMigrationProgress('Migration attachment unavailable');
+      const fallback = receive && setTimeout(() => receive({ seq: 0, progress: null, done: false, waiting: true }), 5000);
+      try { await config.waitForAttachment(signal); }
+      catch (error) {
+        if (signal.reason?.name === 'TimeoutError') throw new UnsupportedMigrationProgress('Migration attachment unavailable after timeout');
+        throw error;
+      } finally { if (fallback) clearTimeout(fallback); }
+      continue;
+    }
     const lifetime = config.instanceId ? undefined : config.attachmentSignal?.();
     const attached = () => instance() === instanceId && (!lifetime || (!lifetime.aborted && lifetime === config.attachmentSignal?.()));
     const check = () => {
@@ -30,7 +41,7 @@ export async function readHostMigration(config: MigrationConfig, signal: AbortSi
       return result;
     } catch (error) {
       if (signal.aborted || attached()) throw error;
-      if (receive || attempt >= 5) throw new Error('Host attachment changed');
+      receive?.({ seq: 0, progress: null, done: false });
     }
   }
 }
@@ -54,7 +65,7 @@ async function readBoundMigration(config: MigrationConfig, instanceId: string, s
     await bound.body?.cancel();
     throw new UnsupportedMigrationProgress('Host does not support startup progress');
   }
-  if (!bound.ok) throw new Error('Host refused migration binding');
+  if (!bound.ok) { await bound.body?.cancel(); throw new Error('Host refused migration binding'); }
   const binding = await bound.json();
   if (typeof binding.handle !== 'string' || typeof binding.owner !== 'string' || !binding.owner
     || typeof binding.realm !== 'string' || !Number.isSafeInteger(binding.generation)) throw new Error('Invalid migration binding');

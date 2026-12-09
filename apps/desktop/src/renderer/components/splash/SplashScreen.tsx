@@ -207,7 +207,7 @@ export function SplashScreen() {
           if (subscription !== generation || owner !== getDataOwnerGeneration() || done || frame.seq <= seq) return;
           seq = frame.seq;
           done = frame.done || !!frame.unavailable;
-          setHostOpening(!done);
+          setHostOpening(!done && !frame.waiting);
           setDbMigrationProgress(done ? null : frame.progress);
         });
       };

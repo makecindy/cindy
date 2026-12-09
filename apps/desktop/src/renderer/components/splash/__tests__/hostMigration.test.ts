@@ -2,7 +2,7 @@
 import { createElement as h } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from 'electron';
 import { afterEach, expect, it, vi } from 'vitest';
 import { HOST_MIGRATION_PROGRESS as route } from '@cindy/maker-shared/host-channel-contract';
@@ -127,11 +127,16 @@ it('drops a queued old progress or finish after the receiving Splash changes sub
   expect(screen.queryByTestId('splash-panel')).toBeNull();
 });
 
-it.each([false, 'false'])('ends repeated EOF with unavailable (wire done=%j)', async done => {
+it.each([false, 'false', 503])('releases failed streams and bind errors (fixture=%j)', async done => {
   let binds = 0;
+  let open = 0;
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     if (String(url).endsWith(route.bind)) {
       if (++binds > 5) return new Response(null, { status: 204 });
+      if (done === 503) {
+        open++;
+        return new Response(new ReadableStream({ cancel() { open--; } }), { status: 503 });
+      }
       return Response.json({ handle: 'fixture', owner: 'alice', realm: 'global', generation: 1,
         challenge: new Headers(init?.headers).get(route.challenge) });
     }
@@ -141,6 +146,7 @@ it.each([false, 'false'])('ends repeated EOF with unavailable (wire done=%j)', a
   await observeHostMigration({ baseUrl: 'http://127.0.0.1', token: 'fixture', instanceId: 'pinned' },
     new AbortController().signal, () => true, send);
   expect(binds).toBe(5);
+  expect(open).toBe(0);
   expect(send.mock.lastCall?.[0]).toMatchObject({ unavailable: true, done: false });
 });
 
@@ -205,3 +211,42 @@ it.each(['bind', 'snapshot', 'stream', 'reattach'])('refetches from the new atta
   if (point === 'snapshot') expect(result).toMatchObject({ progress: 72 });
   else expect(delivered).toEqual(['72', 'done']);
 });
+
+it('resumes the same window and snapshot after a 3.2s attachment gap', async () => {
+  const confirmations = new EventEmitter();
+  const first = Promise.withResolvers<void>();
+  let confirmed = true;
+  let lifetime = new AbortController();
+  const config = { baseUrl: 'http://127.0.0.1', token: 'fixture', confirmedInstance: () => confirmed ? 'H0' : undefined,
+    attachmentSignal: () => lifetime.signal, waitForAttachment: (signal: AbortSignal) => once(confirmations, 'ready', { signal }) };
+  let binds = 0;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (String(url).endsWith(route.bind)) {
+      binds++;
+      return Response.json({ handle: 'job', owner: 'alice', realm: 'global', generation: 1, challenge: new Headers(init?.headers).get(route.challenge) });
+    }
+    const frame = { seq: 1, done: false, progress: { progress: binds === 1 ? 41 : 72 } };
+    if (init?.method === 'POST') return Response.json(frame);
+    return new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n'));
+      if (binds === 1) init!.signal!.addEventListener('abort', () => controller.error(new Error('detached')), { once: true });
+      else { controller.enqueue(new TextEncoder().encode('data: {"seq":2,"done":true,"progress":null}\n\n')); controller.close(); }
+    } }));
+  });
+  const frames: unknown[] = [];
+  const stream = observeHostMigration(config, AbortSignal.timeout(10000), () => true, f => {
+    if (f.progress || f.done || f.unavailable) frames.push(f.progress?.progress ?? (f.done ? 'done' : 'unavailable'));
+    if (f.progress?.progress === 41) first.resolve();
+  });
+  await first.promise;
+  confirmed = false; lifetime.abort(); lifetime = new AbortController();
+  const snapshot = readHostMigration(config, AbortSignal.timeout(5000), () => true).catch(error => error);
+  // real-wait: cross the original observer’s 2.5s native retry budget before confirming the attachment.
+  await new Promise(resolve => setTimeout(resolve, 3200));
+  expect(binds).toBe(1);
+  confirmed = true; confirmations.emit('ready');
+  await stream;
+  expect(frames).toEqual([41, 72, 'done']);
+  expect(await snapshot).toMatchObject({ progress: 72 });
+  expect(binds).toBe(3);
+}, 15000);

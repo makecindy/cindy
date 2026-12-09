@@ -45,7 +45,7 @@ export function registerMigrationWindow(ipc: Pick<IpcMain, 'handle'>, config: Mi
     sender.once('render-process-gone', revoke);
     sender.on('did-start-navigation', navigate);
     try {
-      if (id === undefined) return await readHostMigration(config, AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]), valid);
+      if (id === undefined) return await readHostMigration(config, abort.signal, valid);
       await observeHostMigration(config, abort.signal, valid, packet => {
         if (!abort.signal.aborted && original()) frame!.send(changed, packet, id);
       });

@@ -1560,6 +1560,7 @@ import { registerLearnIpc, broadcastLearnEvent } from './learn-host/registerIpc.
 import { registerGoalHandlers, broadcastGoalStatus } from './maker-ipc/goal.js';
 import { createLogger as createSchedulerLogger } from './logger.js';
 import { forwardProjectWrite } from './host-platform/project-writes.desktop.js';
+import { EventEmitter, once } from 'node:events';
 import { readDelegatedMigrationScope } from './delegatedHostAuth.js';
 import { registerMigrationWindow } from './localDb/migrationWindow.js';
 import { registerWindowImTaskDefaults } from './im/taskDefaultsAdmission.js';
@@ -1569,6 +1570,7 @@ import { prewarmSshPassphraseWindow } from './host-platform/ssh-window.desktop.j
 
 let makerProviderRefreshConfigured = false;
 
+const migrationConfirmations = new EventEmitter();
 let migrationAttachment = new AbortController();
 let confirmedMigrationInstance: (() => string | undefined) | undefined;
 let hostDelegationConfig: HostDelegationConfig | null | undefined;
@@ -2124,6 +2126,7 @@ function installHostClientMode(): boolean {
     onProjectSearch: projectSearch.forward,
     beforeEvents: async (signal, instanceId) => {
       confirmedMigrationInstance = () => signal.aborted ? undefined : instanceId;
+      if (confirmedMigrationInstance()) migrationConfirmations.emit('confirmed');
       ipcProxy.invalidate();
       const eventClient = instanceId === delegation.instanceId ? hostClient : createHostClient({ ...delegation, instanceId });
       const finishRosterAttach = rosterSync.beginAttach(eventClient, signal);
@@ -9776,7 +9779,8 @@ const registerIpcHandlers = () => {
     });
     const migrationDelegation = hostDelegation();
     if (migrationDelegation) registerMigrationWindow(ipcMain,
-      { ...migrationDelegation, confirmedInstance: () => confirmedMigrationInstance?.(), attachmentSignal: () => migrationAttachment.signal }, () => mainWindowRef,
+      { ...migrationDelegation, confirmedInstance: () => confirmedMigrationInstance?.(), attachmentSignal: () => migrationAttachment.signal,
+        waitForAttachment: signal => once(migrationConfirmations, 'confirmed', { signal }) }, () => mainWindowRef,
       readDelegatedMigrationScope, assertTrustedAppRendererEvent);
     else ipcMain.handle('local-db:migration:startup-progress', (event) => {
       assertTrustedAppRendererEvent(event);

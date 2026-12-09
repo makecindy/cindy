@@ -21,6 +21,7 @@ export interface MigrationFrame {
   seq: number;
   done: boolean;
   unavailable?: boolean;
+  waiting?: boolean;
   progress: DbMigrationStartupProgress | null;
 }
 
