@@ -1,0 +1,315 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { isDeepStrictEqual as equal } from 'node:util';
+import { isArchiveInstanceKey } from '../../shared/pluginIdentity.js';
+import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
+import { stageExclusiveFileSync } from '../utils/atomicWriteFile.js';
+import { readBoundedFileNoFollowWithStat } from '../utils/readBoundedFile.js';
+import { isLibraryBindingRecord, isLibraryOwnerId, relocateLibraryMetaOwner, syncDirectory,
+  type LibraryBindingFileData } from './libraryBinding.js';
+import { holdBothLibrarySlots } from './libraryDrain.js';
+import { isLegacyLibraryReattachJournal, type LegacyLibraryReattachJournal } from './libraryLegacyReattach.js';
+import { type LibraryOperationRequest, type LibraryOperationStore } from '../localDb/libraryOperationStore.js';
+import { relocateLibraryStagingOwner } from './libraryStaging.js';
+import { tryAcquirePluginStorageLock, type PluginStorageResources, type PluginStorageWriter } from './pluginStorageLock.js';
+
+type Pending = NonNullable<LibraryBindingFileData['pendingRelocation']>;
+type Endpoint = Parameters<typeof holdBothLibrarySlots>[1];
+type Exact = { dev: string; ino: string };
+type Identity = { dev: bigint; ino: bigint };
+type Paths = {
+  bindingFile: string; reattachFile: string;
+  defaultRoot(id: string): string; stagingRoot(id: string): string; trashRoot: string;
+};
+type SourceEvidence = { owner: string; fromId: string; toId: string; operationId: string; bindingGeneration: number | null;
+  library: Exact | null; staging: Exact | null };
+type Reattach = { journal: LegacyLibraryReattachJournal; source?: SourceEvidence };
+
+function requireEvidence(ok: unknown): asserts ok {
+  if (!ok) throw new Error('Library recovery evidence is insufficient');
+}
+
+function hash(value: string | Buffer) { return createHash('sha256').update(value).digest('hex'); }
+
+async function jsonSnapshot(file: string) {
+  try {
+    const read = await readBoundedFileNoFollowWithStat(file, 8 * 1024 * 1024,
+      { rejectHardLinks: true, verifyContentStability: true, nonBlocking: true, containWithin: path.dirname(file) });
+    requireEvidence(read?.stat.ino);
+    return { value: JSON.parse(read.bytes.toString('utf8')),
+      stamp: [read.stat.dev, read.stat.ino, read.stat.birthtimeNs, hash(read.bytes)].join(':') };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function legacyIdentity(value: unknown): boolean {
+  const identity = value as { dev?: unknown; ino?: unknown } | null;
+  return typeof identity?.dev === 'number' && typeof identity.ino === 'number';
+}
+
+function validExact(value: unknown): value is Exact {
+  const v = value as Exact | null;
+  return !!v && typeof v.dev === 'string' && /^(0|[1-9]\d*)$/.test(v.dev) &&
+    typeof v.ino === 'string' && /^[1-9]\d*$/.test(v.ino);
+}
+
+export function libraryReattachRequest(journal: LegacyLibraryReattachJournal, source: Omit<SourceEvidence,'operationId'>): LibraryOperationRequest {
+  return { action: 'reattach-legacy', scope: JSON.stringify([journal.fromId,journal.toId]), target: journal.toId,
+    fingerprint: hash(JSON.stringify([journal,source.owner,source.fromId,source.toId,source.bindingGeneration,
+      source.library?.dev,source.library?.ino,source.staging?.dev,source.staging?.ino])) };
+}
+
+function parseReattach(raw: unknown): Reattach {
+  if (isLegacyLibraryReattachJournal(raw)) return { journal: raw };
+  const r = raw as Partial<Reattach> & { version?: number };
+  requireEvidence(r?.version === 3 && isLegacyLibraryReattachJournal(r.journal) && r.source &&
+    r.source.fromId === r.journal.fromId && r.source.toId === r.journal.toId &&
+    (r.journal.oldLocation === 'default' ? r.source.bindingGeneration === null : Number.isSafeInteger(r.source.bindingGeneration)) &&
+    typeof r.source.owner === 'string' && typeof r.source.operationId === 'string' && r.source.operationId &&
+    (r.source.library === null || validExact(r.source.library)) &&
+    (r.source.staging === null || validExact(r.source.staging)));
+  return { journal: r.journal, source: r.source };
+}
+
+export async function discoverLibraryRecovery(paths: Paths) {
+  const [binding, reattach] = await Promise.all([jsonSnapshot(paths.bindingFile), jsonSnapshot(paths.reattachFile)]);
+  const data: LibraryBindingFileData = binding ? binding.value : { version: 1, bindings: {} };
+  requireEvidence(data?.version === 1 && data.bindings && typeof data.bindings === 'object' &&
+    !Array.isArray(data.bindings) && Object.entries(data.bindings).every(([id,r]) => isLibraryOwnerId(id) && isLibraryBindingRecord(r)));
+  const pending = data.pendingRelocation;
+  if (pending !== undefined) requireEvidence(
+    legacyIdentity(pending?.rootIdentity) && (pending.libraryIdentity === null || legacyIdentity(pending.libraryIdentity)) &&pending?.version === 1 && pending.ownerFile === path.resolve(paths.bindingFile) &&
+    isLibraryOwnerId(pending.fromGhostId) && isLibraryOwnerId(pending.toGhostId) &&
+    pending.fromGhostId !== pending.toGhostId && isLibraryBindingRecord(pending.record));
+  const pair = reattach ? parseReattach(reattach.value) : null;
+  const journal = pair?.journal;
+  const ids = [...new Set([pending?.fromGhostId,pending?.toGhostId,journal?.fromId,journal?.toId].filter(
+    (id): id is string => id !== undefined))];
+  return { data, pair, ids, bindingStamp: binding?.stamp, reattachStamp: reattach?.stamp };
+}
+
+export function readUnaffectedLibraryBinding(view: Awaited<ReturnType<typeof discoverLibraryRecovery>>, id: string) {
+  requireEvidence(isLibraryOwnerId(id) && !view.ids.includes(id));
+  return Object.hasOwn(view.data.bindings,id) ? view.data.bindings[id]! : null;
+}
+
+export async function readLibraryDirectoryIdentity(dir: string): Promise<Identity | null> {
+  try {
+    const handle = await fs.promises.open(dir, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) |
+      (fs.constants.O_DIRECTORY ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    try {
+      const stat = await handle.stat({ bigint: true });
+      const named = await fs.promises.lstat(dir, { bigint: true });
+      requireEvidence(stat.isDirectory() && named.isDirectory() && stat.ino > 0n && stat.dev >= 0n &&
+        stat.ino === named.ino && stat.dev === named.dev && stat.birthtimeNs === named.birthtimeNs);
+      return { dev: stat.dev, ino: stat.ino };
+    } finally { await handle.close(); }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function exact(value: Pending['libraryIdentity'] | Exact): Identity | null {
+  if (value === null) return null;
+  if (typeof value.dev === 'number') {
+    requireEvidence(Number.isSafeInteger(value.dev) && Number.isSafeInteger(value.ino) &&
+      typeof value.ino === 'number' &&
+      value.dev >= 0 && value.ino > 0);
+  } else requireEvidence(validExact(value));
+  return { dev: BigInt(value.dev), ino: BigInt(value.ino) };
+}
+
+function sourceIdentity(old: Pending['libraryIdentity'], witness?: SourceEvidence): Identity | null {
+  const identity = exact(old);
+  if (witness) requireEvidence(equal(identity,exact(witness.library)));
+  return identity;
+}
+
+type Rename = { from: string; to: string; identity: Identity };
+
+async function planMoves(read: typeof readLibraryDirectoryIdentity, from: string, to: string, trash: string,
+  source: Identity | null, occupied: Identity | null): Promise<Rename[]> {
+  const [old, next, saved] = await Promise.all([read(from),read(to),read(trash)]);
+  const moves: Rename[] = [];
+  requireEvidence(!source || !equal(source,occupied));
+  if (occupied && !saved) {
+    requireEvidence(equal(next,occupied) && equal(old,source));
+    moves.push({ from: to, to: trash, identity: occupied });
+  } else {
+    requireEvidence(equal(saved,occupied));
+    if (!old && equal(next,source)) return moves;
+    requireEvidence(!next);
+  }
+  requireEvidence(equal(old,source));
+  if (source) moves.push({ from, to, identity: source });
+  return moves;
+}
+
+interface RecoveryPorts extends Paths {
+  writer: PluginStorageWriter;
+  currentWriter(): PluginStorageWriter | null;
+  records(): NonNullable<PluginStorageResources['bindings']>['records'];
+  host: Endpoint;
+  desktop: Endpoint;
+  operations: LibraryOperationStore;
+  readIdentity?: typeof readLibraryDirectoryIdentity;
+}
+
+type View = Awaited<ReturnType<typeof discoverLibraryRecovery>>;
+
+async function writeBindings(file: string, data: LibraryBindingFileData, check: () => void) {
+  const temporary = stageExclusiveFileSync(file, JSON.stringify(data, null, 2), 0o600);
+  try {
+    check();
+    await fs.promises.rename(temporary,file);
+    await syncDirectory(path.dirname(file));
+  } finally { await fs.promises.rm(temporary,{ force: true }); }
+}
+
+async function executeLocked(deps: RecoveryPorts, view: View, check: () => void) {
+  const read = deps.readIdentity ?? readLibraryDirectoryIdentity;
+  const pair = view.pair;
+  const j = pair?.journal;
+  const pending = view.data.pendingRelocation;
+  const anchor = view.reattachStamp ?? hash(JSON.stringify(pending));
+  const previous = deps.operations.recovery(anchor);
+  let p = pending;
+  if (j?.oldLocation === 'custom' && !p) {
+    requireEvidence(previous?.result && previous.evidence && JSON.parse(previous.result).status === 'committed');
+    p = JSON.parse(previous.evidence) as Pending;
+  }
+  const from = j?.fromId ?? p!.fromGhostId;
+  const to = j?.toId ?? p!.toGhostId;
+  const request: LibraryOperationRequest = j && pair?.source ? libraryReattachRequest(j,pair.source) : { action: 'reattach-legacy', scope: JSON.stringify([from,to]),
+    target: to, fingerprint: hash(JSON.stringify([view.reattachStamp,p])) };
+  const clearReattach = async () => {
+    const file = await jsonSnapshot(deps.reattachFile);
+    requireEvidence(file && file.stamp === view.reattachStamp);
+    check();
+    await fs.promises.unlink(deps.reattachFile);
+    await syncDirectory(path.dirname(deps.reattachFile));
+  };
+  const witnessed = pair?.source;
+  if (witnessed) requireEvidence(witnessed.owner === deps.writer.ownerId &&
+    witnessed.bindingGeneration === (p?.record.generation ?? null));
+  if (p && j) requireEvidence(j.oldLocation === 'custom' && p.fromGhostId === from && p.toGhostId === to);
+  const moves: Rename[] = [];
+  let library = deps.defaultRoot(to);
+  let beforeCommit = false;
+  if (p) {
+    const record = p.record;
+    const sourceBinding = view.data.bindings[from];
+    const targetBinding = view.data.bindings[to];
+    beforeCommit = equal(sourceBinding,record) && targetBinding === undefined;
+    requireEvidence(beforeCommit || (sourceBinding === undefined && equal(targetBinding,record)));
+    const real = await fs.promises.realpath(record.root);
+    const root = await read(real);
+    requireEvidence(root && real === record.realPathAtGrant && equal(root,exact(p.rootIdentity)) &&
+      (!record.identity || equal(root,exact(record.identity))));
+    const expected = sourceIdentity(p.libraryIdentity,witnessed);
+    const sourceDir = path.join(real,from);
+    library = path.join(real,to);
+    const [old, next] = await Promise.all([read(sourceDir),read(library)]);
+    if (expected && beforeCommit && equal(old,expected) && !next) {
+      moves.push({ from: sourceDir,to: library,identity: expected });
+    } else requireEvidence(!old && equal(next,expected) && (expected || record.libraryReady === false));
+  } else {
+    requireEvidence(j && witnessed && j.oldLocation === 'default' && !view.data.bindings[from] && !view.data.bindings[to]);
+  }
+  if (j) {
+    const target = j.version === 1 ? j.precise ?? j : j;
+    const trash = path.join(deps.trashRoot,j.trashName);
+    if (j.oldLocation === 'default') {
+      moves.push(...await planMoves(read,deps.defaultRoot(from),library,trash,
+        exact(witnessed!.library),exact(target.newLibrary)));
+    } else {
+      requireEvidence(!await read(deps.defaultRoot(to)) && equal(await read(trash),exact(target.newLibrary)));
+    }
+    if (!witnessed) requireEvidence(!target.newStaging && !await read(deps.stagingRoot(from)) &&
+      !await read(deps.stagingRoot(to)) && !await read(trash + '-staging'));
+    else moves.push(...await planMoves(read,deps.stagingRoot(from),deps.stagingRoot(to),trash + '-staging',
+      exact(witnessed.staging),exact(target.newStaging)));
+  }
+  check();
+  const op = deps.operations.acceptRecovery(anchor,request,p ? JSON.stringify(p) : null,witnessed?.operationId);
+  if (op.committed) requireEvidence(!moves.length && !beforeCommit);
+  if (!op.committed) {
+    for (const move of moves) {
+      check();
+      await fs.promises.mkdir(path.dirname(move.to),{ recursive: true });
+      requireEvidence(equal(await read(move.from),move.identity) && !await read(move.to));
+      check();
+      await fs.promises.rename(move.from,move.to);
+      await syncDirectory(path.dirname(move.from));
+      if (path.dirname(move.to) !== path.dirname(move.from)) await syncDirectory(path.dirname(move.to));
+    }
+    if (p) {
+      const root = await fs.promises.realpath(p.record.root);
+      requireEvidence(root === p.record.realPathAtGrant && equal(await read(root),exact(p.rootIdentity)) &&
+        !await read(path.join(root,from)) && equal(await read(library),sourceIdentity(p.libraryIdentity,witnessed)));
+    }
+    if (p && beforeCommit) {
+      view.data.bindings[to] = p.record;
+      delete view.data.bindings[from];
+      await writeBindings(deps.bindingFile,view.data,check);
+    }
+    if (j) {
+      check();
+      await relocateLibraryMetaOwner(library,from,to,check);
+      await relocateLibraryStagingOwner(deps.stagingRoot(to),from,to,deps.writer.ownerId,check);
+    }
+    check();
+    const result = { status: 'committed' as const, generation: deps.writer.generation,
+      binding: hash(JSON.stringify(view.data.bindings[to] ?? null)) };
+    deps.operations.publish(op.id,request,result);
+  }
+  if (pending) {
+    delete view.data.pendingRelocation;
+    await writeBindings(deps.bindingFile,view.data,check);
+  }
+  if (j) await clearReattach();
+  check();
+  deps.operations.finishCleanup(op.id);
+  return op.id;
+}
+
+export function beginLibraryRecovery(deps: RecoveryPorts, discovered: View) {
+  if (!discovered.ids.length) return null;
+  const ids = [...discovered.ids];
+  const writer = { ...deps.writer };
+  const resources = (): PluginStorageResources => ({ bindings: { storageParts: ids.filter(id => !isArchiveInstanceKey(id)),
+    records: deps.records() }, archiveIds: ids.filter(isArchiveInstanceKey) });
+  const lock = tryAcquirePluginStorageLock(writer,deps.currentWriter,resources());
+  if (!lock) return null;
+  let holds: ReturnType<typeof holdBothLibrarySlots>;
+  try {
+    holds = holdBothLibrarySlots({ operationId: discovered.reattachStamp ?? discovered.bindingStamp!,
+      ids, generation: writer.generation },deps.desktop,deps.host);
+  } catch (error) { lock.release(); throw error; }
+  let work: Promise<string> | undefined;
+  const finish = async (signal?: AbortSignal) => {
+    await holds.drain(signal);
+    const check = () => { lock.assertCovers(writer,resources()); holds.assertDrained(); };
+    try {
+      check();
+      return await withCrossProcessLock(deps.bindingFile + '.lock',
+        { label: 'library-binding', waitMs: 0, beforeAttempt: check },async status => {
+          requireEvidence(status.held);
+          const locked = await discoverLibraryRecovery(deps);
+          requireEvidence(equal(locked,discovered));
+          check();
+          return executeLocked(deps,locked,check);
+        });
+    } finally {
+      try { holds.release(); } finally { lock.release(); }
+    }
+  };
+  return { finish(signal?: AbortSignal) {
+    work ??= finish(signal).catch(error => { work = undefined; throw error; });
+    return work;
+  } };
+}

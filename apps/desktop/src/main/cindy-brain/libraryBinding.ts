@@ -67,7 +67,7 @@ function isDirectoryIdentity(value: unknown, allowZeroInode = false): value is {
     (identity.ino > 0 || (allowZeroInode && identity.ino === 0));
 }
 
-function isLibraryBindingRecord(value: unknown): value is LibraryBindingRecord {
+export function isLibraryBindingRecord(value: unknown): value is LibraryBindingRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const record = value as Partial<LibraryBindingRecord>;
   return typeof record.root === 'string' && path.isAbsolute(record.root) &&
