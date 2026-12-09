@@ -12166,7 +12166,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         agentSwitchPending.get(sessionId)?.preserveScheduledBaseline === true &&
         !isSessionIdleForRouteApply(sessionId)
       ) {
-        deferPendingApply = true;
+        // The recovery route is deliberately waiting for the full idle boundary.
+        // Dispatching now would leak the automation's model/settings into an
+        // ordinary send while the owner's frozen baseline remains unavailable.
+        throw new ScheduledModelSelectionBusyError('Scheduled baseline recovery is waiting for the session to become idle');
       }
       const pendingBeforeApply = agentSwitchPending.get(sessionId);
       if (!deferPendingApply) {
