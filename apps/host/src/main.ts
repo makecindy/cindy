@@ -3531,9 +3531,10 @@ const serverDeps = {
     if (!agentGraph?.instances[kind]) return { authenticated: false, errorReason: 'runtime_unavailable' };
     return agentGraph.maker.getAgentAuthState(kind);
   },
-  agentStatus: async (kind: 'claude-code' | 'codex' | 'pi') => {
+  agentStatus: async (kind: 'claude-code' | 'codex' | 'pi', binaryOnly = false) => {
     if (!HOST_HARNESS_KINDS.includes(kind)) throw new Error('Invalid agent kind');
-    return agentGraph?.maker.getAgentStatus(kind) ?? { binaryReady: false, binaryPath: null, authReady: false };
+    return (binaryOnly ? agentGraph?.maker.getAgentStatus(kind, { binaryOnly: true }) : agentGraph?.maker.getAgentStatus(kind))
+      ?? { binaryReady: false, binaryPath: null, authReady: false };
   },
   agentAuthInvoke: (channel: string, args: unknown[], caller: string) => {
     if (!agentAuth) throw new Error('Agent runtime is unavailable');
