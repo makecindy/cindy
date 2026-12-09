@@ -40,7 +40,7 @@ import { useBotSettingsTarget } from './useBotSettingsTarget';
 import { BotRosterView } from './BotRosterView';
 import { BotAvatar } from './BotAvatar';
 import { BotBasicProfileFields } from './BotBasicProfileFields';
-import { normalizeBotName } from '../../../shared/botCreation';
+import { hasConflictingLocalBotName } from '../../../shared/botCreation';
 import { withBotSystemSkill } from '../../../shared/botSystemSkills';
 import {
   botEntryTarget,
@@ -118,9 +118,7 @@ export function BotSettings({
   const [description, setDescription] = useState(bot.description);
   const profiles = target.useRoster();
   // Same identity rule as creation and the host: NFKC, trimmed, case-insensitive.
-  const nameTaken = !!name.trim() && profiles.some((other) => other.id !== bot.id && other.status !== 'archived'
-    && !other.shadowedForLocalNameCheck
-    && normalizeBotName(other.name) === normalizeBotName(name));
+  const nameTaken = hasConflictingLocalBotName(name, profiles, bot.id);
   const [portraitRetryFailed, setPortraitRetryFailed] = useState(false);
   const [identitySource, setIdentitySource] = useState(bot.identitySource ?? '');
   const [userContextSource, setUserContextSource] = useState(bot.userContextSource ?? '');
