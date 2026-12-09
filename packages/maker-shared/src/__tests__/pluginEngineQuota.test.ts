@@ -137,7 +137,6 @@ describe('pluginEngineQuota', () => {
     expect(gpt.groupName).toBe('Claude and GPT models');
   });
 
-  // #14178: a lone named window without model declarations remains shared by every model.
   it('retains generic single-group windows for unrelated model names', () => {
     const snapshot: PluginQuotaSnapshot = { updatedAt: NOW, windows: [
       { label: 'Premium · weekly', remainingPercent: 63, windowMinutes: 10080 },
