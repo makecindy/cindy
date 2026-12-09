@@ -1,3 +1,4 @@
+export const PLUGIN_RETIREMENT_TIMEOUT_MS = 15_000;
 export const PLUGIN_LIFECYCLE_INVALIDATED = 'PLUGIN_LIFECYCLE_INVALIDATED';
 
 export class PluginLifecycleInvalidated extends Error {
@@ -113,7 +114,7 @@ export class PluginRetirement {
       run.drained.clear();
       reject(error);
     };
-    timeout = setTimeout(() => fail(new Error('PLUGIN_RETIREMENT_TIMEOUT')), this.deps.timeoutMs ?? 15_000);
+    timeout = setTimeout(() => fail(new Error('PLUGIN_RETIREMENT_TIMEOUT')), this.deps.timeoutMs ?? PLUGIN_RETIREMENT_TIMEOUT_MS);
     try {
       retiringIdentity = run.accountBoundary ? run.identity : this.deps.identity(id);
       if (!run.accountBoundary && scopeOwner() !== run.identity.owner) throw new PluginLifecycleInvalidated();

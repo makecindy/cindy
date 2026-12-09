@@ -16,6 +16,10 @@ An in-memory generation binds the exact instance, account scope and approved ins
 
 After successful retirement, the first new operation uses the same admission check as runtime startup. This includes direct Host storage operations that do not start a browser or Node worker. It requires a current approved installation identity and never revalidates an old operation handle or bypasses the existing caller, page, account or permission checks.
 
+Enable and disable complete under the existing installation lock, including runtime changes and notifications. Update admission stays closed through receipt commit or rollback. Built-in reconciliation retires only when it changes an installation or approval, holds admission until that change settles, and resumes eligible residents afterward. An unchanged healthy receipt does not interrupt a running instance.
+
+Desktop account teardown allows the internal 15-second retirement deadline plus the existing 10-second cleanup budget. The enclosing deadline must not abandon a still-valid drain; timeout and drain failure still propagate to the account boundary.
+
 Asynchronous continuations recheck the generation and installation/account identity. A filesystem write already accepted may complete; the barrier waits for it and refuses its stale result. Long-lived watches use a generation predicate independent of the setup request's lifetime. This neither undoes accepted writes nor proves the outcome of remote services or unmanaged processes. Installation updates preserve the existing plugin-update stop attribution and permission checks.
 
 Browser sandbox idle disposal is not an instance retirement. The existing five-minute idle policy remains, including its browser-resident, activity, panel and subscription exemptions. Resident Node workers and ACP declarations do not permanently pin an otherwise idle browser. Browser disposal does not call the retirement barrier or stop/block the broker. Explicit instance stop still revokes the browser and Node/harness together. Existing browser resource cleanup remains in place.

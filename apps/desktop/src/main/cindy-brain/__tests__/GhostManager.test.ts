@@ -5920,6 +5920,28 @@ describe('GhostManager · Host approval receipt', () => {
     expect(manager.list()[0].approval.state).toBe('approved');
   });
 
+
+  it('retires before a bundled receipt change but leaves an unchanged receipt running', async () => {
+    await manager.install(await makeCindy('before-change.cindy', goodManifest()));
+    const original = manager.list()[0]!;
+    const source = await writeBundledSource(original.manifest);
+    const beforeChange = vi.fn(async (): Promise<void> => {
+      expect(manager.list()[0]!.approval).toEqual(original.approval);
+      throw new Error('drain failed');
+    });
+    const options = { ...source, beforeChange };
+    await expect(manager.approveTrustedBundledInstall(original.manifest, true, options)).rejects.toThrow('drain failed');
+    expect(beforeChange).toHaveBeenCalledOnce();
+    expect(manager.list()[0]!.approval).toEqual(original.approval);
+    beforeChange.mockResolvedValue(undefined);
+    expect(await manager.approveTrustedBundledInstall(original.manifest, true, options)).toBe(true);
+    expect(beforeChange).toHaveBeenCalledTimes(2);
+    const repaired = manager.list()[0]!.approval;
+    expect(await manager.approveTrustedBundledInstall(original.manifest, true, options)).toBe(false);
+    expect(beforeChange).toHaveBeenCalledTimes(2);
+    expect(manager.list()[0]!.approval).toEqual(repaired);
+  });
+
   it('keeps a receipt-pinned disable when the .disabled mirror was lost, and rewrites the mirror', async () => {
     await manager.install(await makeCindy('a.cindy', goodManifest()));
     const { manifest: approvedManifest } = JSON.parse(

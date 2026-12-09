@@ -1,8 +1,39 @@
+import { PluginRetirement } from '../pluginRetirement.js';
 import { describe, expect, it, vi } from 'vitest';
 import { setPluginEnabled, type PluginEnableServicePorts } from '../pluginEnableService';
 import type { InstalledGhost } from '../../../shared/ghost';
 
 describe('plugin enable commit boundary', () => {
+  it('queues re-enable behind disable cleanup and starts only after admission is released', async () => {
+    const ghost = { manifest: { id: 'toggle' }, dir: '/plugins/toggle', enabled: true,
+      approval: { state: 'approved', revision: 'r1' } } as InstalledGhost;
+    let finish!: () => void, entered!: () => void;
+    const cleanup = new Promise<void>(resolve => { finish = resolve; });
+    const disabling = new Promise<void>(resolve => { entered = resolve; });
+    const gate = new PluginRetirement({ identity: () => ({ owner: 'owner', revision: 'r1' }), invalidate() {}, revoke: async () => {} });
+    gate.admit('toggle');
+    let releaseAdmission: (() => void) | undefined;
+    const ports: PluginEnableServicePorts = {
+      find: () => ghost, requireAvailable() {}, notFound: message => { throw new Error(message); },
+      acquire: () => () => releaseAdmission?.(),
+      stop: async id => { releaseAdmission = gate.holdAdmission(id); await gate.retire(id); },
+      persist: vi.fn(async (_id, enabled) => { ghost.enabled = enabled; }),
+      start: vi.fn(id => { expect(gate.admit(id)).toBeNull(); }),
+      didChange: async (_id, enabled) => { if (!enabled) { entered(); await cleanup; } },
+    };
+    const off = setPluginEnabled(ports, 'toggle', false);
+    await disabling;
+    const on = setPluginEnabled(ports, 'toggle', true);
+    const result = Promise.allSettled([off, on]);
+    await Promise.resolve(); await Promise.resolve();
+    const startsBeforeCleanup = (ports.start as ReturnType<typeof vi.fn>).mock.calls.length;
+    finish();
+    expect(await result).toEqual([{ status: 'fulfilled', value: { ok: true } }, { status: 'fulfilled', value: { ok: true } }]);
+    expect(startsBeforeCleanup).toBe(0);
+    expect(ports.start).toHaveBeenCalledOnce();
+    expect(ghost.enabled).toBe(true);
+  });
+
   it.each([true, false])('finishes effects after persisting enabled=%s despite caller cancellation', async enabled => {
     let canceled = false;
     const release = vi.fn();

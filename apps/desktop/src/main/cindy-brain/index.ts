@@ -2094,6 +2094,33 @@ async function reconcileBuiltinGhostsLocked(
 ): Promise<boolean> {
   const instanceKeyFor = (relId: string): string =>
     manager.readInstanceForContent(relId)?.instanceKey ?? pluginInstallStoragePart(relId);
+  const held = new Map<string, { release: () => void; stopped: Promise<void> }>();
+  const restart = new Set<string>();
+  const beforeChange = (relId: string) => {
+    const key = instanceKeyFor(relId);
+    const previous = held.get(key);
+    if (previous) return previous.stopped;
+    const release = pluginRetirement.holdAdmission(key);
+    const stopped = pluginRetirement.retire(key, 'plugin-update').then(() => stopPluginAppInstance(key));
+    held.set(key, { release, stopped });
+    restart.add(key);
+    return stopped;
+  };
+  try {
+    return await applyBuiltinGhostReconcile(reason, dataOwnerId, manager, mutation, instanceKeyFor, beforeChange, restart);
+  } finally {
+    for (const { release } of held.values()) release();
+    for (const id of restart) {
+      const ghost = manager.findInstalledInstance(id);
+      if (ghost?.enabled && ghost.approval.state === 'approved' && pluginRetirement.admit(id) === null) spawnIfResident(ghost);
+    }
+  }
+}
+
+async function applyBuiltinGhostReconcile(
+  reason: string, dataOwnerId: string | null, manager: GhostManager, mutation: GhostExclusiveMutation,
+  instanceKeyFor: (relId: string) => string, beforeChange: (relId: string) => Promise<void>, restart: Set<string>,
+): Promise<boolean> {
   const renameDisabledCarry = new Map<string, boolean>();
   if (dataOwnerId !== null) {
     for (const [fromId, toId] of RENAMED_BUILTIN_GHOSTS) {
@@ -2111,6 +2138,7 @@ async function reconcileBuiltinGhostsLocked(
       repoRootDir: brainRootDir(),
       identity: currentProvisionIdentity(),
       beforeRemove: async (_id, installedRelId) => {
+        await beforeChange(installedRelId);
         const instanceKey = instanceKeyFor(installedRelId);
         getGhostRuntime().stop(instanceKey);
         getGhostNodeRuntimeBroker().stop(instanceKey);
@@ -2125,6 +2153,7 @@ async function reconcileBuiltinGhostsLocked(
         }
       },
       beforeReplace: async (id, installedRelId) => {
+        await beforeChange(installedRelId);
         if (!(await mutation.removeInstallApproval(installedRelId))) {
           throw new Error(`builtin ghost approval revoke failed: ${id}`);
         }
@@ -2172,7 +2201,7 @@ async function reconcileBuiltinGhostsLocked(
     try {
       const changed = await mutation.approveTrustedBundledInstall(
         manifest, !hasDisabledMarker(path.join(brainRootDir(), ...installedRelId.split('/'))),
-        { sourceDir: outcome.approvedSourceDirs[manifest.id], installedRelId },
+        { sourceDir: outcome.approvedSourceDirs[manifest.id], installedRelId, beforeChange: () => beforeChange(installedRelId) },
       );
       if (changed) changedApprovals.add(instanceKey);
       if (quenchedResidentBuiltinIds.delete(instanceKey)) {
@@ -2181,6 +2210,7 @@ async function reconcileBuiltinGhostsLocked(
       }
     } catch (err) {
       approvalNeedsRetry = true;
+      await beforeChange(installedRelId);
       await mutation.removeInstallApproval(installedRelId);
       getGhostRuntime().stop(instanceKey);
       getGhostNodeRuntimeBroker().stop(instanceKey);
@@ -2220,12 +2250,10 @@ async function reconcileBuiltinGhostsLocked(
   });
   broadcastGhostsChanged(manager.list(), true);
   for (const manifest of outcome.installed) {
-    const ghost = manager.findInstalledInstance(instanceKeyFor(outcome.approvedInstallRelIds[manifest.id]));
-    if (ghost) spawnIfResident(ghost);
+    restart.add(instanceKeyFor(outcome.approvedInstallRelIds[manifest.id]));
   }
   for (const id of healedResidentIds) {
-    const ghost = manager.findInstalledInstance(id);
-    if (ghost) spawnIfResident(ghost);
+    restart.add(id);
   }
   return approvalNeedsRetry;
 }
