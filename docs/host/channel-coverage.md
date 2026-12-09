@@ -727,7 +727,7 @@
 | `local-db:sessions:project-archive` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:resolve-references` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:restore-if-archived` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/sessions.ts` |
-| `local-db:sessions:set-pinned-card-summaries` | invoke | A（任务、消息与输入队列） | — | 1 | `localDb/ipc/sessions.ts` |
+| `local-db:sessions:set-pinned-card-summaries` | invoke | contract | — | 1 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:startup-auto-resume-summary` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:touchUserSend` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:update` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` |

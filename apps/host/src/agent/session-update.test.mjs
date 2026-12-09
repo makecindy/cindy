@@ -134,6 +134,7 @@ async function fixture(t, opts = {}) {
     restoreTaskToActive,
     persistSessionFields: (...args) => selection.persistSessionFields(...args),
     publish: event => events.push(event),
+    onPinned: opts.onPinned ?? (() => {}),
     setModel: (...args) => selection.setModel(...args),
     move: sessionMove.move,
     ...(opts.onSoftDelete ? { onSoftDelete: opts.onSoftDelete } : {}),
@@ -1444,4 +1445,23 @@ test('Host Worker runtime writes cannot stage a switch from an ACP source observ
   assert.equal(accepted.ok, true, JSON.stringify(accepted));
   assert.equal(accepted.effectiveProfile.agentKind, 'acp');
   assert.equal(accepted.pendingMutation?.profile.agentKind, 'claude-code');
+});
+
+test('pin: pinning through /sessions/update asks for the card summary once, unpinning does not, and a failing request leaves the update applied', { timeout: 30_000 }, async t => {
+  const pinned = [];
+  let failNext = false;
+  const f = await fixture(t, { onPinned: id => {
+    pinned.push(id);
+    if (failNext) throw new Error('summary trigger failed');
+  } });
+  await f.task('pin-a');
+  await f.update('pin-a', { pinnedAt: new Date(5000).toISOString() });
+  assert.deepEqual(pinned, ['pin-a']);
+  await f.update('pin-a', { title: 'Renamed while pinned' });
+  await f.update('pin-a', { pinnedAt: null });
+  assert.deepEqual(pinned, ['pin-a']);
+  failNext = true;
+  await f.update('pin-a', { pinnedAt: new Date(6000).toISOString() });
+  assert.deepEqual(pinned, ['pin-a', 'pin-a']);
+  assert.equal((await f.row('pin-a')).pinnedAt, 6000);
 });

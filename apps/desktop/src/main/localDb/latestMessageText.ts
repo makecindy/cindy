@@ -75,8 +75,11 @@ export async function latestVisiblePreviewRow(
   return row ?? null;
 }
 
-export async function latestVisiblePreview(sessionId: string): Promise<string | null> {
-  const row = await latestVisiblePreviewRow(sessionId);
+export async function latestVisiblePreview(
+  sessionId: string,
+  client: DbClient = getDbClient(),
+): Promise<string | null> {
+  const row = await latestVisiblePreviewRow(sessionId, client);
   return extractMessagePreview(row?.content, row?.role);
 }
 
@@ -158,8 +161,8 @@ function selectionStartsAtCompleteTurn(
   return source ? isTitleTurnBoundaryUser(source.agentMeta) : false;
 }
 
-async function sessionClearedAt(sessionId: string): Promise<number | null> {
-  const [sess] = await getDbClient()
+async function sessionClearedAt(sessionId: string, client: DbClient = getDbClient()): Promise<number | null> {
+  const [sess] = await client
     .drizzle.select({ clearedAt: sessions.clearedAt })
     .from(sessions)
     .where(eq(sessions.id, sessionId))
@@ -170,9 +173,10 @@ async function sessionClearedAt(sessionId: string): Promise<number | null> {
 export async function latestMessage(
   sessionId: string,
   role: 'user' | 'assistant',
+  client: DbClient = getDbClient(),
 ): Promise<LatestMessage> {
-  const db = getDbClient().drizzle;
-  const clearedAt = await sessionClearedAt(sessionId);
+  const db = client.drizzle;
+  const clearedAt = await sessionClearedAt(sessionId, client);
   const conds = [
     eq(messages.sessionId, sessionId),
     eq(messages.role, role),
@@ -191,8 +195,9 @@ export async function latestMessage(
 export async function latestMessageText(
   sessionId: string,
   role: 'user' | 'assistant',
+  client: DbClient = getDbClient(),
 ): Promise<string> {
-  return (await latestMessage(sessionId, role)).text;
+  return (await latestMessage(sessionId, role, client)).text;
 }
 
 const NON_EMPTY_SCAN_LIMIT = 20;

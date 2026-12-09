@@ -20,17 +20,17 @@ describe('custom auxiliary chain does not hit the session agent', () => {
   });
 
   it('pinned-card summaries skip agent oneShot when the auxiliary list is customized', () => {
-    const source = readFileSync(path.join(root, 'sessionTaskSummary.ts'), 'utf8');
-    expect(source).toContain('const auxiliaryChain = getEffectiveAuxiliaryModelChain();');
-    expect(source).toContain("auxiliaryChain.source !== 'auto' ||");
+    const source = readFileSync(path.join(root, 'sessionTaskSummaryCore.ts'), 'utf8');
+    expect(source).toContain('const chain = ports.readAuxiliaryChain();');
+    expect(source).toContain("chain.source !== 'auto' ||");
     expect(source).not.toContain('isAuxiliaryModelCustomized');
-    expect(source).toContain('await getMaker().oneShot');
-    expect(source).toContain('const ownerScopeKey = activeOwnerScopeKey();');
+    expect(source).toContain('await ports.oneShot(agentKind, prompt');
+    expect(source).toContain('const isCurrent = () => isScopeCurrent(scope, chain.snapshot);');
     expect(source).toContain('const beforeSessionAgentDispatch = async (route?: { model?: string }) =>');
     expect(source).toContain('beforeDispatch: beforeSessionAgentDispatch');
-    expect(source).toContain('isAgentOneShotRouteDisabled(agentKind, route?.model)');
-    const disabledCheck = source.indexOf('isAgentOneShotRouteDisabled(agentKind, route?.model)');
-    const ownerRecheck = source.indexOf('return isAuxiliaryOwnerScopeCurrent(ownerScopeKey, auxiliaryChainSnapshot);', disabledCheck);
+    expect(source).toContain('ports.isAgentOneShotRouteDisabled(agentKind, route?.model)');
+    const disabledCheck = source.indexOf('ports.isAgentOneShotRouteDisabled(agentKind, route?.model)');
+    const ownerRecheck = source.indexOf('return isCurrent();', disabledCheck);
     expect(ownerRecheck).toBeGreaterThan(disabledCheck);
   });
 

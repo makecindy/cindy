@@ -410,6 +410,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { projectHistoryView } from '@cindy/maker-shared/message-window';
 import { createHostProvisionalSessionCommit } from './agent/provisional-session-commit.js';
 import { createHostAutoTitle } from './agent/auto-title.ts';
+import { createHostTaskSummary } from './agent/task-summary.ts';
 import { createHostModelGroups } from './agent/model-groups.ts';
 import { installTaskTitleWriter } from '../../desktop/src/main/maker-ipc/createdTaskTitles.js';
 import { initializeHostTelegramRuntime, type createHostTelegramRuntime } from './telegram-runtime.js';
@@ -2203,6 +2204,13 @@ const hostAutoTitle = createHostAutoTitle({
   publish: event => eventHub.publish(event),
 });
 installTaskTitleWriter(hostAutoTitle.createdTaskTitleWriter);
+const hostTaskSummary = createHostTaskSummary({
+  getAutoReview: () => agentGraph?.autoReview ?? null,
+  getMaker: () => agentGraph?.maker ?? null,
+  profileHoldReason: () => inputQueue.profileHoldReason(),
+  profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+  publish: event => eventHub.publish(event),
+});
 const hostModelGroups = createHostModelGroups({
   listProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
   listLocalAgents: () => agentGraph?.agents ?? [],
@@ -2227,6 +2235,7 @@ const touchUserSend = createHostTouchUserSend({
 });
 const inputQueue = createInputQueue({
   memoryReceipts,
+  onTurnDone: (id: string) => hostTaskSummary.maybeGenerate(id, { force: true }),
   beforeProfileReopen: () => {
     const ownerId = getActiveAppSession().dataOwnerId;
     if (makerMemory && ownerId) refreshHostMakerMemorySettings(makerMemory, profileDir, ownerId);
@@ -3044,6 +3053,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   backgroundTaskControl: { piSubagent: piSubagentControl, readSources: hostBackgroundTaskReadSources({
     maker: () => agentGraph?.maker, db: getDbClient, homeDir: os.homedir,
   }) },
+  sessionTaskSummary: { setPinnedSectionCardMode: enabled => hostTaskSummary.setPinnedSectionCardMode(enabled) },
   claudeOAuth: hostClaudeOAuthPorts({
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     refresh: async maxAgeMs => { await providerConfig?.claudeNative.readClaudeCliLoginStatus({ maxAgeMs }); },
@@ -3686,6 +3696,7 @@ const serverDeps = {
   },
   listSessions: async (body?: Record<string, unknown>) => {
     if (!sessionStorage) return [];
+    void hostTaskSummary.backfill();
     return readHostSessionList(getDbClient().drizzle, body);
   },
   readProjectInfo,
@@ -3737,6 +3748,7 @@ const serverDeps = {
       persistSessionFields: (sessionId, patch) => runtimeSelection.persistSessionFields(sessionId, patch),
       move: sessionMove.move,
       onManualTitleWrite: sessionId => hostAutoTitle.markManuallyRenamed(sessionId),
+      onPinned: sessionId => { void hostTaskSummary.maybeGenerate(sessionId, { force: true }); },
       onSoftDelete: async (sessionId, owner) => {
         await inputQueue.disposeSession(sessionId, { deleted: true });
         if (getCurrentDbClientSnapshot() !== owner) return;

@@ -28,6 +28,7 @@ import { providerCatalogFamily } from './provider-catalog.js';
 import { providerCustomFamily } from './provider-custom.js';
 import { remoteSshAssembly } from './remote-ssh.js';
 import { sessionReadsAssembly } from './session-reads.js';
+import { sessionTaskSummaryFamily } from './session-task-summary.js';
 import { worktreeLifecycleFamily } from './worktree-lifecycle.js';
 
 const families = [
@@ -55,6 +56,7 @@ const families = [
   providerCustomFamily,
   remoteSshAssembly,
   sessionReadsAssembly,
+  sessionTaskSummaryFamily,
   worktreeLifecycleFamily,
 ] as const satisfies readonly HostFamilyAssembly[];
 
