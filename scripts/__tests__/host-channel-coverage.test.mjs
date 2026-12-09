@@ -610,7 +610,7 @@ function virtualService(ts, root, files) {
   const map = new Map(Object.entries(files).map(([name, text]) => [slash(name), text]));
   const fileNames = [...map.keys()];
   const require = createRequire(path.join(root, 'apps/desktop/package.json'));
-  for (const dependency of ['electron/electron.d.ts', 'typescript/lib/lib.es5.d.ts']) {
+  for (const dependency of ['electron/electron.d.ts', '@types/node/events.d.ts', 'typescript/lib/lib.es5.d.ts']) {
     const name = require.resolve(dependency);
     map.set(slash(name), fs.readFileSync(name, 'utf8'));
   }
@@ -775,6 +775,7 @@ test('five global registrations incur debt across method forms and injected rece
     'declare function opaque(arg: unknown): void; const renamed = ipcMain; opaque(renamed);',
     'const { handle: extracted } = ipcMain; extracted("opaque", () => {});',
     'const subjects = [ipcMain];',
+    'const options = { ipcMain }; declare function opaque(o: unknown): void; opaque(options);',
 
   ]) assert.ok(scan(extra).unresolved.length, extra);
 });
@@ -803,4 +804,70 @@ test('generation with unresolved registrations preserves the coverage document a
   assert.throws(() => handleCoverageFiles(summary, { root }), /unresolved.*IPC/);
   assert.equal(fs.readFileSync(baseline, 'utf8'), before);
   assert.equal(fs.readFileSync(document, 'utf8'), 'original');
+});
+
+function scanDesktopFixture(body, filename = 'review.ts') {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, main(filename));
+  const { service, program, sources } = virtualService(ts, root, { [file]: body });
+  const result = scanIpcRegistrations(program, service, sources);
+  return { ...result, rows: summarize({ ...result, contract: new Set() }).rows };
+}
+
+test('proxy call entries incur debt even when the forwarding body stays unchanged', () => {
+  const body = `
+    function registerHostIpcProxies(opts: { entries?: readonly unknown[] }) {}
+    const extra = { channel: 'review:proxy', ipcKind: 'invoke' } as const;
+    const entries = [extra] as const;
+    function installHostClientMode() { registerHostIpcProxies({ entries: [...entries] }); }
+  `;
+  const result = scanDesktopFixture(body, 'host-ipc-proxy.ts');
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey), ['invoke:review:proxy']);
+  assert.ok(scanDesktopFixture(body + 'registerHostIpcProxies({ entries: load() });', 'host-ipc-proxy.ts').unresolved.length);
+  assert.ok(scanDesktopFixture(body.replace('[extra] as const', '[extra]') + 'entries.push(load());', 'host-ipc-proxy.ts').unresolved.length);
+});
+
+test('structural IPC provenance survives two different interfaces and refuses opaque receivers', () => {
+  const body = `
+    import { ipcMain } from 'electron';
+    interface Outer { handle(ch: string, cb: Function): void }
+    interface Inner { handle(ch: string, cb: Function): void }
+    function finish(last: Inner) { last.handle('review:inner', () => {}); }
+    function forward(first: Outer) { finish(first); }
+    forward(ipcMain);
+  `;
+  const result = scanDesktopFixture(body);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey), ['invoke:review:inner']);
+  assert.ok(scanDesktopFixture(body.replace('finish(first)', 'opaque(first)') + 'declare function opaque(x: unknown): void;').unresolved.length);
+});
+
+test('inherited Electron prepend methods register IPC while ordinary event emitters do not', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain } from 'electron';
+    declare const events: NodeJS.EventEmitter;
+    events.prependListener('ordinary', () => {});
+    ipcMain.prependListener('review:first', () => {});
+    ipcMain.prependOnceListener('review:once', () => {});
+  `);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.map(debtKey).sort(), ['event:review:first', 'event:review:once']);
+});
+
+test('window receiver provenance follows parameters and shorthand fields at each call site', () => {
+  const result = scanDesktopFixture(`
+    import { ipcMain, type IpcMain, type WebContents } from 'electron';
+    declare const wc: WebContents;
+    const ipc = wc.ipc;
+    const opts = { ipc };
+    opts.ipc.handle('review:shorthand', () => {});
+    function add(port: IpcMain, channel: string) { port.handle(channel, () => {}); }
+    add(ipcMain, 'review:main');
+    add(wc.ipc, 'review:param');
+  `);
+  assert.deepEqual(result.unresolved, []);
+  assert.deepEqual(result.rows.filter(isWindowClass).map(debtKey).sort(), ['invoke:review:param', 'invoke:review:shorthand']);
+  assert.deepEqual(result.rows.filter(isDebt).map(debtKey), ['invoke:review:main']);
 });

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -403,13 +402,22 @@ export function createConstResolver(checker, wrapperArguments = () => null) {
   return { literalStrings, constValues };
 }
 
-const reviewedDynamicIpc = new Map([
-  ['host-delegation.ts:claimProxiedChannels', '1c1c08e3b6b9480ddb46eca097551a96b1623ddec59ea0c5282cf0b8440e6627'],
-  ['host-delegation.ts:installUnsupportedMakerFallbacks', '63f45545ea1a7710b9cfb80c3167ec6019dc6e252926092d6abb4b3c363e2566'],
-  ['ipcChannelUsage.ts:registeredIpcChannels', '394dfaaef43e030c46c9fb7a43e9be0594ec779101960f180323eab846cdad70'],
-  ['ipcChannelUsage.ts:guardIpcRegistration', '59f1b952b67d3af9a1f02fb17134ccca3cd103bad192c71f8dad8e21a4574c4d'],
-  ['ipcChannelUsage.ts:tapIpcChannelUsage', '31af33fdec7b0b69fcd88df5ab8567496b014164e9db3be59cacd3bde41391c9'],
-  ['host-ipc-proxy.ts:registerHostIpcProxies', 'fbb113cf371e3455171ad5c618be6d3f684f32f4560ffef8aed38857b3c24798'],
+function delegatedTable(sf) {
+  const table = sf.statements.filter(ts.isVariableStatement)
+    .flatMap(stmt => [...stmt.declarationList.declarations]).find(d => d.name.getText() === 'PROXIED_CHANNELS');
+  if (!table?.initializer) throw new Error('Desktop PROXIED_CHANNELS table not found');
+  return table.initializer;
+}
+
+const IPC_PROXY_INPUTS = new Map([
+  ['host-ipc-proxy.ts:registerHostIpcProxies', 'entries'],
+  ['host-delegation.ts:installUnsupportedMakerFallbacks', 'channels'],
+  ['host-delegation.ts:claimProxiedChannels', 'observe'],
+  ['host-delegation.ts:claimProxiedEventChannels', 'observe'],
+  ['host-delegation.ts:registerHostDelegatedIpc', 'delegated'],
+  ['ipcChannelUsage.ts:registeredIpcChannels', 'observe'],
+  ['ipcChannelUsage.ts:guardIpcRegistration', 'observe'],
+  ['ipcChannelUsage.ts:tapIpcChannelUsage', 'observe'],
 ]);
 
 export function scanIpcRegistrations(program, service, sources) {
@@ -440,16 +448,24 @@ export function scanIpcRegistrations(program, service, sources) {
     const decl = localDeclaration(node);
     if (!decl || seen.has(decl)) return false;
     if (ownedBy(decl, electronFile, ['WebContents', 'WebFrameMain', 'ServiceWorkerMain']) && decl.name?.text === 'ipc') return true;
+    if (injectedScopes.has(decl)) return injectedScopes.get(decl) === 'window';
     seen.add(decl);
+    if (ts.isShorthandPropertyAssignment(decl)) {
+      const source = checker.getShorthandAssignmentValueSymbol(decl)?.valueDeclaration;
+      return source && (injectedScopes.get(source) === 'window' || source.initializer && windowReceiver(source.initializer, seen));
+    }
     return decl.initializer && windowReceiver(decl.initializer, seen);
   };
-  const reviewed = new Set();
+  const proxyInputs = new Map();
+  const injectedScopes = new Map();
   const injected = new Set();
   const registrar = (receiver, method) => {
     const type = checker.getTypeAtLocation(receiver);
     const decls = type.getProperty(method)?.declarations ?? [];
     if (type.symbol?.declarations?.some(decl => decl.getSourceFile() === electronFile && decl.name?.text === 'IpcMainServiceWorker')) return 'window';
-    if (decls.some(decl => injected.has(decl))) return 'global';
+    if (decls.some(decl => injected.has(decl)) || decls.length && carriesRegistrar(type)) {
+      return windowReceiver(receiver) ? 'window' : 'global';
+    }
     for (const decl of decls) {
       if (ownedBy(decl, electronFile, ['IpcMainServiceWorker'])) return 'window';
       if (ownedBy(decl, electronFile, ['IpcMain'])) return windowReceiver(receiver) ? 'window' : 'global';
@@ -475,12 +491,7 @@ export function scanIpcRegistrations(program, service, sources) {
     const collect = node => {
       if (ts.isFunctionDeclaration(node) && node.name) {
         const id = `${rel(sf.fileName).slice(MAIN_PREFIX.length)}:${node.name.text}`;
-        const expected = reviewedDynamicIpc.get(id);
-        if (expected) {
-          const digest = createHash('sha256').update(node.getText().replaceAll('\r\n', '\n')).digest('hex');
-          if (digest === expected) reviewed.add(node);
-          else unresolved.push({ ...position(node), expression: `动态转发或观测函数已变更，请复核覆盖登记 ${id}` });
-        }
+        if (IPC_PROXY_INPUTS.has(id)) proxyInputs.set(node, IPC_PROXY_INPUTS.get(id));
       }
       if ((ts.isVariableDeclaration(node) || ts.isPropertyAssignment(node)) && node.initializer && ts.isIdentifier(node.name)) {
         const value = node.initializer;
@@ -504,14 +515,48 @@ export function scanIpcRegistrations(program, service, sources) {
     } while (potentialReceivers.size !== size);
     receiverNames.set(sf, potentialReceivers);
   }
-  function traceInjection(target) {
+  let flowVersion = 0;
+  function traceInjection(target, destination, source) {
     if (!target) return false;
     const type = checker.getNonNullableType(target);
-    if (carriesRegistrar(type)) return true;
     const members = [...REGISTER_METHODS.keys()].flatMap(key => type.getProperty(key)?.declarations ?? []);
-    if (!members.length || members.some(decl => !sources.includes(decl.getSourceFile().fileName))) return false;
-    for (const decl of members) injected.add(decl);
+    if (!carriesRegistrar(type) && (!members.length || members.some(decl => !sources.includes(decl.getSourceFile().fileName)))) return false;
+    const scope = windowReceiver(source) ? 'window' : 'global';
+    if (destination && injectedScopes.get(destination) !== scope && injectedScopes.get(destination) !== 'global') {
+      injectedScopes.set(destination, scope);
+      flowVersion++;
+    }
+    if (carriesRegistrar(type)) return true;
+    for (const decl of members) {
+      if (!injected.has(decl)) { injected.add(decl); flowVersion++; }
+    }
     return true;
+  }
+  const containerUses = new Map();
+  function traceContainer(decl, field, source, seen = new Set()) {
+    if (seen.has(decl)) return false;
+    const visited = new Set([...seen, decl]);
+    if (!decl || !ts.isIdentifier(decl.name)) return false;
+    if (!containerUses.has(decl)) {
+      const sf = decl.getSourceFile();
+      const refs = service.getReferencesAtPosition(sf.fileName, decl.name.getStart()) ?? [];
+      containerUses.set(decl, refs.filter(ref => sources.includes(ref.fileName))
+        .map(ref => findNode(program.getSourceFile(ref.fileName), ref.textSpan.start)).filter(use => use && use !== decl.name));
+    }
+    return containerUses.get(decl).every(use => {
+      const parent = use.parent;
+      if (member(parent) && parent.expression === use && memberName(parent)) return true;
+      if (!ts.isCallExpression(parent)) return false;
+      const target = checker.getResolvedSignature(parent)?.declaration;
+      const parameter = target?.parameters[parent.arguments.indexOf(use)];
+      if (!parameter || !target.body) return false;
+      if (proxyInputs.has(target) && field === 'ipcMain' && parameter === target.parameters[0]) return true;
+      const type = checker.getTypeAtLocation(parameter);
+      if (isOpenObjectType(type)) return false;
+      const prop = type.getProperty(field);
+      if (prop && !traceInjection(checker.getTypeOfSymbolAtLocation(prop, parameter), prop.valueDeclaration, source)) return false;
+      return traceContainer(parameter, field, source, visited);
+    });
   }
   function checkReceiverFlow(node) {
     if (!ts.isExpression(node) || !(ts.isIdentifier(node) || member(node))) return;
@@ -523,23 +568,36 @@ export function scanIpcRegistrations(program, service, sources) {
       || ts.isReturnStatement(parent) || ts.isBinaryExpression(parent) || ts.isSpreadAssignment(parent) || ts.isArrayLiteralExpression(parent)
       || ts.isTypeAssertionExpression(parent))) return;
     if (parent.name === node && !ts.isShorthandPropertyAssignment(parent)) return;
-    if (!carriesRegistrar(checker.getTypeAtLocation(node))) return;
+    const type = checker.getTypeAtLocation(node);
+    if (!carriesRegistrar(type) && !injectedScopes.has(localDeclaration(node)) &&
+      ![...REGISTER_METHODS.keys()].some(key => type.getProperty(key)?.declarations?.some(decl => injected.has(decl)))) return;
     if (ts.isCallExpression(parent)) {
       if (member(parent.expression) && memberName(parent.expression) === 'bind') return;
       const index = parent.arguments.indexOf(node);
       const decl = checker.getResolvedSignature(parent)?.declaration;
       const parameter = decl?.parameters[index];
-      if (reviewed.has(decl)) return;
-      if (parameter && traceInjection(checker.getTypeAtLocation(parameter))) return;
+      if (proxyInputs.has(decl) && index === 0) return;
+      if (parameter && decl.body && traceInjection(checker.getTypeAtLocation(parameter), parameter, node)) {
+        receiverNames.get(decl.getSourceFile())?.add(parameter.name.getText());
+        return;
+      }
     } else if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)
       && carriesRegistrar(checker.getTypeAtLocation(parent.name))) return;
     else if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)) {
       const call = parent.parent.parent;
-      if (ts.isCallExpression(call) && reviewed.has(checker.getResolvedSignature(call)?.declaration)) return;
+      if (ts.isCallExpression(call) && proxyInputs.has(checker.getResolvedSignature(call)?.declaration) && parent.name.getText() === 'ipcMain') return;
       const contextual = checker.getContextualType(parent.parent);
       const target = contextual?.getProperty(parent.name.getText());
-      if (!contextual || (target && traceInjection(checker.getTypeOfSymbolAtLocation(target, node)))) return;
-    } else if (ts.isAsExpression(parent) && carriesRegistrar(checker.getTypeAtLocation(parent))) return;
+      const holder = parent.parent.parent;
+      if (ts.isVariableDeclaration(holder) && !traceContainer(holder, parent.name.getText(), node)) return unsupported(node);
+      if (target && traceInjection(checker.getTypeOfSymbolAtLocation(target, node), target.valueDeclaration, node)) return;
+      if (!contextual && ts.isVariableDeclaration(holder)) return;
+    } else if (ts.isAsExpression(parent)) {
+      if (carriesRegistrar(checker.getTypeAtLocation(parent))) return;
+      const fn = ts.findAncestor(parent, ts.isFunctionDeclaration);
+      if (proxyInputs.get(fn) === 'delegated' && member(node) && memberName(node) === 'ipcMain'
+        && localDeclaration(node.expression) === fn.parameters[0]) return;
+    }
     unsupported(node);
   }
   const unsupported = node => unresolved.push({ ...position(node), expression: node.getText().slice(0, 110) });
@@ -816,7 +874,7 @@ export function scanIpcRegistrations(program, service, sources) {
     return [...found].sort();
   };
 
-  function register(call, method, scope, bound = false) {
+  function register(call, method, scope, bound = false, receiver) {
     const kind = REGISTER_METHODS.get(method);
     if (call.arguments.length < 2) return unsupported(call);
     const registeredAt = position(call);
@@ -834,10 +892,17 @@ export function scanIpcRegistrations(program, service, sources) {
         } else unsupported(site);
         continue;
       }
+      let atWindow = scope === 'window';
+      const receiverParam = receiver && parameterOf(receiver);
+      const channelParam = parameterOf(call.arguments[0]);
+      if (receiverParam && channelParam?.parent === receiverParam.parent && ts.isCallExpression(site.parent)) {
+        const source = site.parent.arguments[receiverParam.parent.parameters.indexOf(receiverParam)];
+        if (source) atWindow = Boolean(windowReceiver(source));
+      }
       const gui = handlerGui(site);
       const sync = kind === 'event' && handlerSync(site);
       for (const channel of values) registrations.push({
-        gui, sync, channel, kind, ...at, enclosing, perWebContents: scope === 'window',
+        gui, sync, channel, kind, ...at, enclosing, perWebContents: atWindow,
         registeredAt: at.file === registeredAt.file && at.line === registeredAt.line ? undefined : `${registeredAt.file}:${registeredAt.line}`,
       });
     }
@@ -851,13 +916,13 @@ export function scanIpcRegistrations(program, service, sources) {
       && parent.right === value ? parent : undefined;
   }
 
-  function followMethod(value, method, scope, bound = false) {
+  function followMethod(value, method, scope, bound = false, receiver = value.expression) {
     const parent = value.parent;
-    if (ts.isParenthesizedExpression(parent) || ts.isNonNullExpression(parent)) return followMethod(parent, method, scope, bound);
-    if (ts.isCallExpression(parent) && parent.expression === value) return register(parent, method, scope, bound);
+    if (ts.isParenthesizedExpression(parent) || ts.isNonNullExpression(parent)) return followMethod(parent, method, scope, bound, receiver);
+    if (ts.isCallExpression(parent) && parent.expression === value) return register(parent, method, scope, bound, receiver);
     if (member(parent) && memberName(parent) === 'bind' && ts.isCallExpression(parent.parent)
       && parent.parent.arguments.length === 1 && parent.parent.expression === parent) {
-      return followMethod(parent.parent, method, scope, true);
+      return followMethod(parent.parent, method, scope, true, receiver);
     }
     if (ts.isVariableDeclaration(parent) && parent.initializer === value && ts.isIdentifier(parent.name)
       && (parent.parent.flags & ts.NodeFlags.Const)) {
@@ -866,7 +931,7 @@ export function scanIpcRegistrations(program, service, sources) {
       for (const ref of service.getReferencesAtPosition(sf.fileName, offset) ?? []) {
         if (ref.fileName === sf.fileName && ref.textSpan.start === offset) continue;
         const use = findNode(program.getSourceFile(ref.fileName), ref.textSpan.start);
-        if (use && ts.isCallExpression(use.parent) && use.parent.expression === use) register(use.parent, method, scope, bound);
+        if (use && ts.isCallExpression(use.parent) && use.parent.expression === use) register(use.parent, method, scope, bound, receiver);
         else unsupported(use ?? value);
       }
       return;
@@ -877,19 +942,24 @@ export function scanIpcRegistrations(program, service, sources) {
     unsupported(value);
   }
 
-  for (const file of sources) {
-    const collect = node => {
-      if (ts.isTypeNode(node)) return;
-      checkReceiverFlow(node);
-      ts.forEachChild(node, collect);
-    };
-    collect(program.getSourceFile(file));
-  }
+  let previous;
+  do {
+    previous = flowVersion;
+    unresolved.length = 0;
+    for (const file of sources) {
+      const collect = node => {
+        if (ts.isTypeNode(node)) return;
+        checkReceiverFlow(node);
+        ts.forEachChild(node, collect);
+      };
+      collect(program.getSourceFile(file));
+    }
+  } while (previous !== flowVersion);
   for (const file of sources) {
     const sf = program.getSourceFile(file);
     if (!sf) continue;
     const visit = node => {
-      if (ts.isTypeNode(node) || reviewed.has(node)) return;
+      if (ts.isTypeNode(node)) return;
       if (member(node)) {
         const method = memberName(node);
         if (REGISTER_METHODS.has(method)) {
@@ -902,6 +972,108 @@ export function scanIpcRegistrations(program, service, sources) {
     visit(sf);
   }
 
+  function scanProxyInputs() {
+    const stable = new Map();
+    function stableInput(decl) {
+      if (stable.has(decl)) return stable.get(decl);
+      const sf = decl.getSourceFile();
+      const refs = service.getReferencesAtPosition(sf.fileName, decl.name.getStart()) ?? [];
+      const safe = refs.every(ref => {
+        if (!sources.includes(ref.fileName)) return true;
+        const use = findNode(program.getSourceFile(ref.fileName), ref.textSpan.start);
+        if (!use || use === decl.name || ts.isImportSpecifier(use.parent) || ts.isExportSpecifier(use.parent)) return true;
+        let expr = use;
+        while (member(expr.parent) && expr.parent.expression === expr) expr = expr.parent;
+        const parent = expr.parent;
+        if (ts.isCallExpression(parent)) return proxyInputs.has(checker.getResolvedSignature(parent)?.declaration)
+          && parent.arguments.includes(expr);
+        return ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)
+          || ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent) || ts.isArrayLiteralExpression(parent)
+          || ts.isVariableDeclaration(parent) && parent.initializer === expr && Boolean(parent.parent.flags & ts.NodeFlags.Const);
+      });
+      stable.set(decl, safe);
+      return safe;
+    }
+
+    function constant(expr, seen = new Set()) {
+      if (!expr) return;
+      expr = unwrapExpr(expr);
+      if (!ts.isIdentifier(expr)) return expr;
+      let sym = checker.getSymbolAtLocation(expr);
+      if (ts.isShorthandPropertyAssignment(expr.parent)) sym = checker.getShorthandAssignmentValueSymbol(expr.parent);
+      if (sym?.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
+      const decl = sym?.valueDeclaration;
+      if (!decl || seen.has(decl) || !ts.isVariableDeclaration(decl) || !(decl.parent.flags & ts.NodeFlags.Const)) return;
+      if (rel(decl.getSourceFile().fileName) === 'packages/maker-shared/src/hostIpcRegistry.ts' && decl.name.text === 'HOST_IPC_ENTRIES') return decl;
+      if (!stableInput(decl)) return;
+      return constant(decl.initializer, new Set([...seen, decl]));
+    }
+
+    function field(expr, name, depth = 0) {
+      const obj = constant(expr);
+      if (depth > 16 || !obj || !ts.isObjectLiteralExpression(obj)) return null;
+      for (const prop of [...obj.properties].reverse()) {
+        if (ts.isSpreadAssignment(prop)) {
+          const value = field(prop.expression, name, depth + 1);
+          if (value !== undefined) return value;
+        } else if (!prop.name || ts.isComputedPropertyName(prop.name)) return null;
+        else if (prop.name.text === name) return prop.initializer ?? (ts.isShorthandPropertyAssignment(prop) ? prop.name : null);
+      }
+    }
+
+    function record(kind, channel, site) {
+      registrations.push({ kind, channel, ...position(site), proxyInput: true, enclosing: enclosingFunctionName(site), gui: [], sync: false, perWebContents: false });
+    }
+
+    function registry(site) {
+      for (const sf of program.getSourceFiles().filter(sf => rel(sf.fileName).startsWith(HOST_IPC_ENTRIES_PREFIX))) {
+        const part = collectContractChannels(sf, 'channel', constValues);
+        unresolved.push(...part.unresolved);
+        for (const key of part.values) {
+          const colon = key.indexOf(':');
+          record(key.slice(0, colon), key.slice(colon + 1), site);
+        }
+      }
+    }
+
+    function entries(expr, mode, depth = 0) {
+      const array = constant(expr);
+      if (mode === 'entries' && array && ts.isVariableDeclaration(array)) return registry(expr);
+      if (depth > 16 || !array || !ts.isArrayLiteralExpression(array)) return unsupported(expr);
+      for (const item of array.elements) {
+        if (ts.isSpreadElement(item)) { entries(item.expression, mode, depth + 1); continue; }
+        const ch = mode === 'entries' ? field(item, 'channel') : item;
+        const tag = mode === 'entries' ? field(item, 'ipcKind') : undefined;
+        const name = constant(ch);
+        const kind = tag === undefined ? 'invoke' : constant(tag)?.text;
+        if (!name || !ts.isStringLiteralLike(name) || !['invoke', 'event'].includes(kind)) unsupported(item);
+        else record(kind, name.text, item);
+      }
+    }
+
+    for (const [decl, mode] of proxyInputs) {
+      if (mode === 'observe') continue;
+      for (const ref of service.getReferencesAtPosition(decl.getSourceFile().fileName, decl.name.getStart()) ?? []) {
+        if (!sources.includes(ref.fileName)) continue;
+        const node = findNode(program.getSourceFile(ref.fileName), ref.textSpan.start);
+        if (node === decl.name || ts.isImportSpecifier(node.parent) || ts.isExportSpecifier(node.parent)) continue;
+        const callee = member(node.parent) && node.parent.name === node ? node.parent : node;
+        const call = callee.parent;
+        if (!ts.isCallExpression(call) || call.expression !== callee) { unsupported(node); continue; }
+        if (mode === 'delegated') {
+          const part = collectContractChannels(delegatedTable(decl.getSourceFile()), 'channel', constValues);
+          unresolved.push(...part.unresolved);
+          for (const key of part.values) record('invoke', key.slice('invoke:'.length), call);
+          continue;
+        }
+        const value = field(call.arguments[0], mode);
+        if (value === null) unsupported(call);
+        else if (value) entries(value, mode);
+        else if (mode === 'entries') registry(call);
+      }
+    }
+  }
+  scanProxyInputs();
   return { registrations, unresolved, adapters, constValues };
 }
 
@@ -944,11 +1116,12 @@ function enclosingFunctionName(node) {
   return undefined;
 }
 
-export function collectContractChannels(sf, property, constValues, { within, defaultKind = 'invoke' } = {}) {
+export function collectContractChannels(sf, property, constValues, { within, callee, defaultKind = 'invoke' } = {}) {
   const values = [];
   const unresolved = [];
   const visit = (node) => {
-    if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && node.name.text === property) {
+    if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && node.name.text === property
+      && (!callee || ts.isCallExpression(node.parent.parent) && node.parent.parent.expression.getText() === callee)) {
       const resolved = isContractPassThrough(node.initializer) ? [] : constValues(node.initializer);
       const ipcKind = node.parent.properties.find((sibling) => ts.isPropertyAssignment(sibling)
         && ts.isIdentifier(sibling.name) && sibling.name.text === 'ipcKind');
@@ -1079,8 +1252,8 @@ export function readContract(program, checker, constValues) {
   if (!registryFiles.length) throw new Error(`host IPC registry entries (${HOST_IPC_ENTRIES_PREFIX}) not found`);
   const parts = [
     collectContractChannels(contractFile, 'desktopChannel', constValues),
-    collectContractChannels(delegationFile, 'channel', constValues),
-    collectContractChannels(bootstrapFile, 'channel', constValues, { within: 'installHostClientMode', defaultKind: 'sync' }),
+    collectContractChannels(delegatedTable(delegationFile), 'channel', constValues),
+    collectContractChannels(bootstrapFile, 'channel', constValues, { within: 'installHostClientMode', callee: 'registerHostDelegatedSync', defaultKind: 'sync' }),
     ...registryFiles.map((sf) => collectContractChannels(sf, 'channel', constValues)),
   ];
   requireResolvedContract(parts.flatMap((part) => part.unresolved));
@@ -1178,7 +1351,7 @@ function contractKey({ kind = 'invoke', channel, sync }) {
 
 export function classify(registration, contract) {
   if (contract.has(contractKey(registration))) return { category: 'contract' };
-  if (registration.enclosing === 'installHostClientMode') return { category: 'client' };
+  if (!registration.proxyInput && registration.enclosing === 'installHostClientMode') return { category: 'client' };
   if (registration.perWebContents) return { category: 'B', reason: '单个窗口内的插件页面 IPC（webContents.ipc）', basis: 'rule' };
   const module = owningFile(registration).replace(MAIN_PREFIX, '');
   const rule = OWNERSHIP_RULES.find((r) => r.channel?.test(registration.channel) || r.module?.test(module));
@@ -1365,6 +1538,7 @@ export function summarize({ registrations, unresolved, adapters = [], contract, 
       existing.sites.push(`${registration.file}:${registration.line}`);
       existing.gui = [...new Set([...existing.gui, ...(registration.gui ?? [])])].sort();
       existing.sync ||= Boolean(registration.sync);
+      if (registration.proxyInput) existing.proxyInput = true;
       continue;
     }
     channels.set(key, {
@@ -1597,7 +1771,7 @@ export function checkCoverageInvariants(summary) {
   const issues = [];
   if (summary.unresolved.length > 0) {
     const sites = summary.unresolved.map((e) => `${e.file}:${e.line} ${e.expression}`).join('\n  ');
-    issues.push(`unresolved IPC channel registrations (${summary.unresolved.length})，请改用可静态识别的注册方式或补充覆盖登记：\n  ${sites}`);
+    issues.push(`unresolved IPC channel registrations (${summary.unresolved.length})，请在调用点传入字面量或可静态展开的常量，保留可追踪的 IPC 来源；新增动态代理须登记 IPC_PROXY_INPUTS 并补充调用方测试：\n  ${sites}`);
   }
   const skippedInSource = (summary.rows ?? [])
     .filter((row) => isWindowClass(row) && row.skippedInClientSource)
