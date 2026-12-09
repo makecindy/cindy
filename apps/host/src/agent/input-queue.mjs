@@ -956,6 +956,7 @@ export function createInputQueue(deps) {
       refreshQueuedRoute: (id, route) => coordinator.refreshQueuedRoute(id, route),
       noteContextRecoveryRebuilt: id => executor.noteRecoveryRebuilt(id),
       wakeSession: (id, reason) => coordinator.wakeSession(id, reason),
+      refreshTailRecovery: id => coordinator.refreshTailRecovery(id),
       profileRouteStartupSignal: () => routeStartup.signal,
       capturePiSkillPreparation(id) {
         refuseWhileHeld();

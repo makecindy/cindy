@@ -5995,6 +5995,9 @@ function resolveSwitchedSessionVendorOptions(sessionId: string): Record<string, 
 }
 let gitSnapshotCoordinator: GitSnapshotCoordinator | null = null;
 const sessionTurnActivityTracker = new SessionTurnActivityTracker();
+sessionTurnActivityTracker.addDispatchBoundaryIdleObserver((sessionId) => {
+  queueMicrotask(() => agentInputCoordinatorHolder?.refreshTailRecovery(sessionId));
+});
 const sessionListActivityTracker = new SessionListActivityTracker((sessionId, atMs) => {
   void touchSessionActivityInDb(sessionId, atMs, true);
 });
@@ -27240,6 +27243,7 @@ function broadcastToAllWindows(
     if (getPendingInteractionsForSession(sessionId).length === 0) {
       dismissSessionInteractionNotifications(sessionId);
     }
+    queueMicrotask(() => agentInputCoordinatorHolder?.refreshTailRecovery(sessionId));
   }
   const ownerStamp = ownerScope ? ownerScope.ownerStamp : getActiveDataOwnerPushStamp();
   if (

@@ -7133,9 +7133,13 @@ export class AgentInputCoordinator {
     this.scheduleCredentialSwitchRetry(sessionId);
   }
 
+  refreshTailRecovery(sessionId: string): void {
+    const state = this.states.get(sessionId);
+    if (state) this.republishTailRecoveryIfChanged(sessionId, state);
+  }
+
   onExternalTurnSettled(settledSessionId: string): void {
-    const settled = this.states.get(settledSessionId);
-    if (settled) this.republishTailRecoveryIfChanged(settledSessionId, settled);
+    this.refreshTailRecovery(settledSessionId);
     for (const [sessionId, state] of this.states) {
       if (sessionId === settledSessionId) continue;
       const wait = state.credentialSwitchWait;
