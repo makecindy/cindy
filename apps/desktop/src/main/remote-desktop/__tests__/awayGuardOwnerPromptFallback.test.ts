@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import os from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 interface MaskLike {
@@ -61,7 +62,7 @@ vi.mock('../ownerPrompt', () => ({
   },
 }));
 vi.mock('electron', () => ({
-  app: { focus: vi.fn() },
+  app: { focus: vi.fn(), getPath: () => os.tmpdir() },
   powerMonitor: new EventEmitter(),
   powerSaveBlocker: { start: () => 1, stop: vi.fn() },
   ipcMain: { handle: vi.fn() },
