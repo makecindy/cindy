@@ -3013,6 +3013,10 @@ const hostAssemblyContext = createHostAssemblyContext({
     getImBindingWrites: () => telegram?.bindingWrites,
   },
   remoteSsh: { getSshRuntime: () => hostSsh },
+  mediaPlan: {
+    recover: generatedImages.retry, pending: interactionBroker.pending,
+    readSession: readSessionForRun, control: inputQueue.assertRemoteInputControlBoundary,
+  },
   sessionReads: {
     startupResumeSummary: () => startupResume.summary(),
     resolveContextWindow: session => resolveSessionContextWindow(getActiveCatalog(), session),

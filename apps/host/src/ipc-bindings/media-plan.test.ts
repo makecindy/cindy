@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { forwardSessionImage } from '../../../desktop/src/main/cindy-media/sessionImageClient.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { mediaPlanAssembly as family } from '../assembly/media-plan.js';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { testAssemblyContext } from '../test-support/assembly-context.mjs';
+import { holdError } from '../agent/profile-hold.js';
+
+async function fixture(t: TestContext) {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'host-media-plan-')));
+  const profile = path.join(root, 'profile');
+  const project = path.join(root, 'project');
+  await fs.mkdir(profile);
+  await fs.mkdir(project);
+  const file = path.join(project, 'plan.md');
+  await fs.writeFile(file, 'initial');
+  configureUserDataDir(profile);
+  const db = new Database(':memory:');
+  db.exec('CREATE TABLE media_blobs (hash TEXT PRIMARY KEY, ext TEXT, mime_type TEXT, bytes INTEGER, is_cache INTEGER, created_at INTEGER, last_access_at INTEGER)');
+  const owner = { dataOwnerId: 'fixture-owner', ownerGeneration: 1 };
+  const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
+  setCurrentDbClient(client, owner.dataOwnerId);
+  t.after(async () => { clearCurrentDbClient(); db.close(); await fs.rm(root, { recursive: true, force: true }); });
+  const request = { kind: 'plan_review', requestId: 'open-plan', planFilePath: file };
+  const recovered: string[][] = [];
+  const state = { pending: true, held: false, remoteHostId: '', beforeSessionRead: async () => {}, checkControl: () => {} };
+  const assertWritable = () => { if (state.held) throw holdError('Held'); };
+  const context = testAssemblyContext({ profileDir: profile, assertWritable,
+    localDbAdmission: { readOwnerStamp: () => owner, isOwnerBoundaryPending: () => false, assertWritable, profileHoldGeneration: () => 0 },
+    mediaPlan: {
+    pending: (id: string) => id === 'task' && state.pending ? [{ request }] : [],
+    readSession: async (id: string) => {
+      await state.beforeSessionRead();
+      return id === 'task' ? { workingDir: project, remoteHostId: state.remoteHostId } : null;
+    },
+    control: async () => { state.checkControl(); return {}; },
+    recover: async (sessionId: string, imageId: string, check: () => void) => { check(); recovered.push([sessionId, imageId]); },
+  } });
+  const route = createHostIpcRoute({ entries: HOST_IPC_FAMILIES[family.family], instanceId: 'fixture',
+    bindings: family.bind(context), readOwnerStamp: () => owner, assertWritable, captureReplyScope: family.replyScope });
+  async function call(channel: string, args: unknown[], trustedNativeClient = true) {
+    const entry = HOST_IPC_FAMILIES[family.family].find(e => e.channel === channel)!;
+    return route.handle({ channel, body: { args, owner }, caller: 'local-api:fixture', trustedNativeClient,
+      headers: { [HOST_INSTANCE_HEADER]: 'fixture', [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(entry) } });
+  }
+  const edit = (overrides = {}) => call('maker:write-plan-file', [{ sessionId: 'task', requestId: request.requestId,
+    planFilePath: request.planFilePath, content: 'edited', ...overrides }]);
+  return { call, edit, recovered, state, profile, project, root, file, db, request, owner };
+}
+
+test('image retry selects the requested image once and refuses stale or held calls', async t => {
+  const { call, state, recovered } = await fixture(t);
+  const image = 'b'.repeat(64);
+  const retry = (value: string) => call('maker:images:retry', ['task', value]);
+  assert.equal((await retry('bad')).status, 400);
+  assert.equal((await call('maker:images:retry', ['task', image], false)).status, 403);
+  assert.equal((await retry(image)).status, 200);
+  state.checkControl = () => { state.held = true; };
+  assert.equal((await retry(image)).status, 409);
+  assert.deepEqual(recovered, [['task', image]]);
+});
+
+test('plan autosave publishes only the current local review inside its project', async t => {
+  const { edit, file, request, state, root } = await fixture(t);
+  assert.equal((await edit({ requestId: 'expired' })).body.result.success, false);
+  assert.equal((await fs.readFile(file, 'utf8')), 'initial');
+  state.remoteHostId = 'ssh';
+  assert.equal((await edit()).body.result.success, false);
+  state.remoteHostId = '';
+  assert.deepEqual((await edit()).body.result, { success: true });
+  assert.equal(await fs.readFile(file, 'utf8'), 'edited');
+  const outside = path.join(root, 'notes.md');
+  request.planFilePath = outside;
+  assert.equal((await edit()).body.result.success, false);
+  await assert.rejects(fs.stat(outside), { code: 'ENOENT' });
+  const linked = path.join(path.dirname(file), 'linked.md');
+  await fs.link(file, linked);
+  request.planFilePath = linked;
+  assert.equal((await edit({ content: 'through link' })).body.result.success, false);
+  assert.equal(await fs.readFile(file, 'utf8'), 'edited');
+  await fs.unlink(linked);
+  request.planFilePath = file;
+  state.pending = false;
+  assert.equal((await edit({ content: 'late' })).body.result.success, false);
+  assert.equal(await fs.readFile(file, 'utf8'), 'edited');
+});
+
+test('client image handover ingests exact bytes into the active ledger and checks managed images against that ledger', async t => {
+  const { call, db, profile, root } = await fixture(t);
+  const bytes = Buffer.alloc(1024 * 1024 + 1, 37);
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  const name = 'photo.jpeg';
+  const local = path.join(root, name);
+  await fs.writeFile(local, bytes);
+  const wire: unknown[] = [];
+  const forward = (url: string) => forwardSessionImage([{ sessionId: 'task', url }], {
+    profileDir: profile, now: () => 0, resolveLegacy: () => assert.fail(), check() {},
+    fetchRemoteImage: async () => assert.fail(), fetchRemoteMediaImage: async () => ({ buffer: bytes, mimeType: 'image/jpeg' }),
+    invoke: async input => {
+      wire.push(input);
+      const reply = await call('media:cache-for-session', [input]);
+      assert.equal(reply.status, 200, JSON.stringify(reply.body));
+      return reply.body.result;
+    },
+  });
+  const cached = await forward('xdt-file://local/?path=' + encodeURIComponent(local)) as { url: string };
+  assert.deepEqual(cached, { url: 'cindy-media://blobs/' + hash + '.jpg', name, ext: '.jpeg', mimeType: 'image/jpeg', size: bytes.length });
+  assert.ok(JSON.stringify(wire[0]).length < 512);
+  assert.deepEqual(db.prepare('SELECT hash, bytes, is_cache FROM media_blobs').all(), [{ hash, bytes: bytes.length, is_cache: 0 }]);
+  assert.deepEqual(await forward('cindy-remote-media://fixture/image'), { ...cached, name: 'image-0.png', ext: '.jpg' });
+  assert.deepEqual(await forward(cached.url), { ...cached, name: hash + '.jpg', ext: '.jpg' });
+  db.exec('DELETE FROM media_blobs');
+  assert.equal((await call('media:cache-for-session', [{ sessionId: 'task', url: cached.url }])).status, 404);
+  assert.deepEqual(db.prepare('SELECT count(*) AS n FROM media_blobs').get(), { n: 0 });
+});
+
+test('plan save rechecks the live review and account when the session lookup finishes', async t => {
+  const { edit, file, state, owner } = await fixture(t);
+  for (const change of ['review', 'owner']) {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    state.beforeSessionRead = () => { entered.resolve(); return release.promise; };
+    const saving = edit();
+    try {
+      await entered.promise;
+      if (change === 'review') state.pending = false;
+      else owner.ownerGeneration++;
+    } finally { release.resolve(); }
+    const result = await saving;
+    if (change === 'review') assert.deepEqual(result.body.result.success, false);
+    else assert.equal(result.status, 409);
+    assert.equal(await fs.readFile(file, 'utf8'), 'initial');
+    state.pending = true;
+  }
+});

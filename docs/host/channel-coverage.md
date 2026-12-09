@@ -974,7 +974,7 @@
 | `maker:im-default-settings:get` | invoke | contract | — | 6 | `bootstrap-electron.ts` |
 | `maker:im-default-settings:reset` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:im-default-settings:set` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
-| `maker:images:retry` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
+| `maker:images:retry` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:cancel-usage-limit-wait` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:clear-error` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:clear-session` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
@@ -1307,11 +1307,11 @@
 | `maker:worker:switch-focus` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
 | `maker:worker:update` | invoke | A（Orca） | — | 0 | `maker-ipc/orcaWorkerControlHandlers.ts` |
 | `maker:working-status` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/workingStatus.ts` |
-| `maker:write-plan-file` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/plan-write.ts` |
+| `maker:write-plan-file` | invoke | contract | — | 0 | `maker-ipc/plan-write.ts` |
 | `maker:xai-oauth:cancel` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `maker:xai-oauth:login` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `maker:xai-oauth:logout` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
-| `media:cache-for-session` | invoke | A（附件与媒体库） | — | 0 | `lightboxMediaIpc.ts` |
+| `media:cache-for-session` | invoke | contract | — | 0 | `lightboxMediaIpc.ts` |
 | `media:copy-png-to-clipboard` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `media:copy-to-clipboard` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `media:open-with-default-app` | invoke | B（原生对话框、剪贴板、系统外壳与通知） | 窗口本地照常处理 | 0 | `lightboxMediaIpc.ts` |
