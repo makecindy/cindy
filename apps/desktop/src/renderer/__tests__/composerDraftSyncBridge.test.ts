@@ -246,6 +246,43 @@ describe('composerDraftSyncBridge', () => {
     expect(remoteInvoke).not.toHaveBeenCalled();
   });
 
+  it.each(['failed', 'superseded'] as const)('keeps a reconnect refresh queued after an earlier read is %s', async (readResult) => {
+    const deviceId = 'mac-mini';
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const localKey = remoteNewMakerDraftKey(deviceId);
+    const oldDraft = { sessionKey, text: 'old draft', attachments: [], revision: 1, updatedAt: 1000 };
+    const supersededDraft = { ...oldDraft, text: 'stale connection', revision: 2 };
+    const newDraft = { ...oldDraft, text: 'latest on host', revision: 3 };
+    remoteInvoke.mockResolvedValueOnce({ sessionKey, draft: oldDraft, revision: 1 });
+    const bridge = createBridge();
+    const stopWatching = bridge.watchRemoteDraft(deviceId, sessionKey);
+    await vi.waitFor(() => expect(activeText.get(localKey)).toEqual(plainTextToComposerDocument('old draft')));
+
+    let finishRead!: () => void;
+    remoteInvoke.mockClear();
+    remoteInvoke.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finishRead = readResult === 'failed'
+        ? () => reject(new Error('[NOT_CONNECTED] previous connection closed'))
+        : () => resolve({ sessionKey, draft: supersededDraft, revision: 2 });
+    }));
+    remoteInvoke.mockResolvedValueOnce({ sessionKey, draft: newDraft, revision: 3 });
+    const firstReconnect = bridge.markRemoteDeviceReconnected(deviceId);
+    await vi.waitFor(() => expect(remoteInvoke).toHaveBeenCalledTimes(1));
+    const nextReconnect = bridge.markRemoteDeviceReconnected(deviceId);
+    finishRead();
+    await Promise.all([firstReconnect, nextReconnect]);
+    expect(activeText.get(localKey)).toEqual(plainTextToComposerDocument('latest on host'));
+    expect(appliedCalls.map(({ update }) => update.text)).toEqual([
+      plainTextToComposerDocument('old draft'),
+      plainTextToComposerDocument('latest on host'),
+    ]);
+    expect(remoteInvoke.mock.calls).toEqual([
+      [deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]],
+      [deviceId, COMPOSER_DRAFT_GET_CHANNEL, [sessionKey]],
+    ]);
+    stopWatching();
+  });
+
   it('queues offline remote clear and flushes it when the remote device reconnects', async () => {
     const bridge = createBridge();
     await bridge.hydrateOwner(ownerId, ownerPrefix);
@@ -1060,6 +1097,7 @@ describe('composerDraftSyncBridge', () => {
 
     const unsyncedDoc = plainTextToComposerDocument('typed before debounce');
     activeText.set(key, unsyncedDoc);
+    pendingLocalTimerKeys.add(key);
     activeAttachments.set(key, [
       {
         id: 'att-last',
@@ -1088,6 +1126,42 @@ describe('composerDraftSyncBridge', () => {
 
     expect(composerDocumentToPlainText(activeText.get(key) ?? null)).toBe('typed before debounce');
     expect(activeAttachments.get(key)).toEqual([]);
+  });
+
+  it('ignores the text and attachments from a read overtaken by removal of the last image', async () => {
+    const deviceId = 'mac-mini';
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    const imageOnlyDraft = {
+      sessionKey,
+      text: '',
+      revision: 1,
+      updatedAt: 1000,
+      attachments: [{
+        id: 'last-image',
+        name: 'last.png',
+        mimeType: 'image/png',
+        size: 128,
+        ext: '.png',
+        category: 'image',
+        mediaUrl: `cindy-media://blobs/${'9'.repeat(64)}.png`,
+        addedAt: 1000,
+      }],
+    };
+    const bridge = createBridge();
+    let finishRead!: (result: unknown) => void;
+    remoteInvoke.mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }));
+    const read = bridge.syncRemoteDraft(deviceId, sessionKey);
+    remotePushCb?.({
+      deviceId,
+      channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: { sessionKey, op: 'removeAttachment', draft: null, revision: 2, updatedAt: 2000, clearedAt: 2000 },
+    });
+    expect(appliedCalls).toHaveLength(1);
+
+    finishRead({ sessionKey, draft: imageOnlyDraft, revision: 1 });
+    await read;
+
+    expect(appliedCalls).toHaveLength(1);
   });
 
   it('preserves unsynced local text when an empty setText push arrives with draft=null', async () => {
