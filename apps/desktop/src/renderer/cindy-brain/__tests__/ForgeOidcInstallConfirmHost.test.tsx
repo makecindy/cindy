@@ -30,6 +30,7 @@ describe('ForgeOidcInstallConfirmHost', () => {
         ghostId: string;
         ghostName: string;
         hosts: string[];
+        purpose?: 'debug';
       }) => void)
     | undefined;
   const resolveConfirm = vi.fn();
@@ -89,6 +90,33 @@ describe('ForgeOidcInstallConfirmHost', () => {
     expect(screen.getByText('files.acme.test')).toBeTruthy();
     expect(screen.queryByRole('button')).toBeNull();
     expect(resolveConfirm).toHaveBeenCalledWith('request-1', true);
+  });
+
+  it('uses the debug copy for a local development copy and still requires the typed id', async () => {
+    render(<ForgeOidcInstallConfirmHost />);
+    await act(async () => {
+      push?.({
+        requestId: 'request-2',
+        ghostId: 'acme-tool',
+        ghostName: 'Acme Tool',
+        hosts: ['api.acme.test'],
+        purpose: 'debug',
+      });
+    });
+
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    const options = mocks.confirm.mock.calls[0][0] as {
+      title: string;
+      description: string;
+      content: ReactNode;
+      requireTypedConfirmation: { expected: string };
+    };
+    expect(options.title).toBe('settings.ghosts.forgeOidcInstallConfirm.debugTitle');
+    expect(options.description).toBe('settings.ghosts.forgeOidcInstallConfirm.debugDescription');
+    expect(options.requireTypedConfirmation.expected).toBe('acme-tool');
+    render(<>{options.content}</>);
+    expect(screen.getByText('settings.ghosts.forgeOidcInstallConfirm.debugHostsLabel')).toBeTruthy();
+    expect(resolveConfirm).toHaveBeenCalledWith('request-2', true);
   });
 
   it.each([

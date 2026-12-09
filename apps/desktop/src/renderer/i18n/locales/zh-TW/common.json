@@ -10034,6 +10034,9 @@
         "pluginNameLabel": "插件",
         "pluginIdLabel": "插件 id",
         "hostsLabel": "企業身分請求網域",
+        "debugTitle": "確認 Cindy 身份自測",
+        "debugDescription": "安裝後，這個開發副本可以使用你目前的個人身份，向下列網域請求除錯用的插件專屬 ID 權杖。請確認這是你剛剛建置的插件。",
+        "debugHostsLabel": "Cindy 身份接收網域",
         "typedIdLabel": "輸入插件 id <strong>{{id}}</strong> 以確認",
         "confirm": "安裝並允許自測",
         "cancel": "取消"

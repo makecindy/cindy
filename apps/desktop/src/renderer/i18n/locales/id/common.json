@@ -10081,6 +10081,9 @@
         "pluginNameLabel": "Plugin",
         "pluginIdLabel": "ID Plugin",
         "hostsLabel": "Host permintaan identitas organisasi",
+        "debugTitle": "Konfirmasi uji identitas Cindy",
+        "debugDescription": "Setelah dipasang, salinan pengembangan ini bisa memakai identitas pribadi kamu saat ini untuk meminta token debug berisi ID khusus Plugin ke host berikut. Pastikan ini Plugin yang baru kamu buat.",
+        "debugHostsLabel": "Host penerima identitas Cindy",
         "typedIdLabel": "Masukkan id Plugin <strong>{{id}}</strong> untuk konfirmasi",
         "confirm": "Pasang dan izinkan uji",
         "cancel": "Batal"

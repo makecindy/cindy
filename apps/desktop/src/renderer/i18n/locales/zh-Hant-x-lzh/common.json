@@ -10034,6 +10034,9 @@
         "pluginNameLabel": "法器",
         "pluginIdLabel": "法器 id",
         "hostsLabel": "企業身分請求之網域",
+        "debugTitle": "確認 Cindy 身分自測",
+        "debugDescription": "納後，此開發副本可用君當前之個人身分，向下列網域請求除錯用之法器專屬 ID 令牌。請確認此即君方才所建之法器。",
+        "debugHostsLabel": "Cindy 身分接收之網域",
         "typedIdLabel": "輸入法器 id <strong>{{id}}</strong> 以確認",
         "confirm": "納之並許自測",
         "cancel": "罷"

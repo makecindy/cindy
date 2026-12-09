@@ -10034,6 +10034,9 @@
         "pluginNameLabel": "プラグイン",
         "pluginIdLabel": "プラグイン id",
         "hostsLabel": "組織 ID のリクエスト先ホスト",
+        "debugTitle": "Cindy ID のセルフテストを確認",
+        "debugDescription": "インストール後、この開発用コピーは現在の個人 ID を使用して、以下のホスト向けにプラグイン専用 ID を含むデバッグ用トークンをリクエストできます。今ビルドしたプラグインであることを確認してください。",
+        "debugHostsLabel": "Cindy ID の受信ホスト",
         "typedIdLabel": "確認するにはプラグイン id <strong>{{id}}</strong> を入力",
         "confirm": "インストールしてテストを許可",
         "cancel": "キャンセル"

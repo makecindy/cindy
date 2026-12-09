@@ -79,6 +79,29 @@ describe('forgeInstallOriginForMembership', () => {
   });
 });
 
+describe('forgeOidcInstallConfirmFacts for local development copies', () => {
+  it('asks a personal identity for a debug confirmation with the declared hosts', () => {
+    expect(forgeOidcInstallConfirmFacts(OIDC, 'personal', 'local')).toEqual({
+      ghostId: 'acme-tool',
+      ghostName: 'Acme Tool',
+      hosts: ['api.acme.test'],
+      purpose: 'debug',
+    });
+  });
+
+  it('never asks an organization identity to confirm a local copy', () => {
+    expect(forgeOidcInstallConfirmFacts(OIDC, 'org', 'local')).toBeNull();
+  });
+
+  it('does not ask when the local copy declares no oidc-token', () => {
+    expect(forgeOidcInstallConfirmFacts(manifest([]), 'personal', 'local')).toBeNull();
+  });
+
+  it('keeps the organization confirmation free of a debug purpose', () => {
+    expect(forgeOidcInstallConfirmFacts(OIDC, 'org')).not.toHaveProperty('purpose');
+  });
+});
+
 describe('forgeOidcInstallConfirmFacts', () => {
   it('requires confirmation only for organization installs that declare oidc-token', () => {
     expect(forgeOidcInstallConfirmFacts(OIDC, 'org')).toEqual({

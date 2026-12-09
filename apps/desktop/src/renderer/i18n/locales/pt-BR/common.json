@@ -10196,6 +10196,9 @@
         "pluginNameLabel": "Plugin",
         "pluginIdLabel": "ID do plugin",
         "hostsLabel": "Hosts de solicitação de identidade da organização",
+        "debugTitle": "Confirmar teste de identidade Cindy",
+        "debugDescription": "Após a instalação, esta cópia de desenvolvimento poderá usar sua identidade pessoal atual para solicitar tokens de depuração com um ID específico do plugin para os hosts abaixo. Confirme que este é o plugin que você acabou de criar.",
+        "debugHostsLabel": "Hosts que recebem a identidade Cindy",
         "typedIdLabel": "Digite o ID do plugin <strong>{{id}}</strong> para confirmar",
         "confirm": "Instalar e permitir testes",
         "cancel": "Cancelar"

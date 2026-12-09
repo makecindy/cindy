@@ -10196,6 +10196,9 @@
         "pluginNameLabel": "Plugin",
         "pluginIdLabel": "ID du plugin",
         "hostsLabel": "Hôtes de requête d'identité de l'organisation",
+        "debugTitle": "Confirmer le test de l'identité Cindy",
+        "debugDescription": "Après l'installation, cette copie de développement pourra utiliser votre identité personnelle actuelle pour demander des jetons de débogage contenant un identifiant propre au plugin pour les hôtes ci-dessous. Confirmez qu'il s'agit bien du plugin que vous venez de créer.",
+        "debugHostsLabel": "Hôtes recevant l'identité Cindy",
         "typedIdLabel": "Saisissez l'ID du plugin <strong>{{id}}</strong> pour confirmer",
         "confirm": "Installer et autoriser le test",
         "cancel": "Annuler"

@@ -8666,16 +8666,16 @@ export async function installOrUpdateLocalGhostPackageFromForge(
     inspected.manifest,
     inspected.packageSha256,
   );
-  const confirmFacts = forgeOidcInstallConfirmFacts(inspected.manifest, forgeNamespace === null || forgeNamespace === LOCAL_PLUGIN_NAMESPACE ? 'personal' : membershipKind);
+  const confirmFacts = forgeOidcInstallConfirmFacts(inspected.manifest, forgeNamespace === null ? 'personal' : membershipKind, forgeNamespace === LOCAL_PLUGIN_NAMESPACE ? 'local' : 'other');
   if (confirmFacts) {
     let confirmed = false;
     try {
       confirmed = await ensureForgeOidcInstallConfirmBridge().request(confirmFacts);
     } catch {
-      throwIpcError('PRECONDITION_FAILED', '当前无法显示企业身份使用确认，请稍后重试');
+      throwIpcError('PRECONDITION_FAILED', '当前无法显示 Cindy 身份使用确认，请稍后重试');
     }
     if (!confirmed) {
-      throwIpcError('MUTATION_CANCELLED', '用户取消了企业身份插件安装');
+      throwIpcError('MUTATION_CANCELLED', '用户取消了 Cindy 身份插件安装');
     }
   }
   if (expected.isCurrent?.() === false) {

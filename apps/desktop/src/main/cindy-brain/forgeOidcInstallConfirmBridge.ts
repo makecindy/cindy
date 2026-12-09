@@ -9,12 +9,14 @@ export interface ForgeOidcInstallConfirmPush {
   ghostId: string;
   ghostName: string;
   hosts: string[];
+  purpose?: 'debug';
 }
 
 export interface ForgeOidcInstallConfirmFacts {
   ghostId: string;
   ghostName: string;
   hosts: string[];
+  purpose?: 'debug';
 }
 
 export function forgeInstallOriginForMembership(membershipKind: 'personal' | 'org'): 'agent-forge' {
@@ -25,10 +27,17 @@ export function forgeInstallOriginForMembership(membershipKind: 'personal' | 'or
 export function forgeOidcInstallConfirmFacts(
   manifest: GhostManifest,
   membershipKind: 'personal' | 'org',
+  installTarget: 'local' | 'other' = 'other',
 ): ForgeOidcInstallConfirmFacts | null {
-  if (membershipKind !== 'org') return null;
   const hosts = declaredOidcTokenHosts(manifest);
-  return hosts.length > 0 ? { ghostId: manifest.id, ghostName: manifest.name, hosts } : null;
+  if (hosts.length === 0) return null;
+  if (installTarget === 'local') {
+    return membershipKind === 'personal'
+      ? { ghostId: manifest.id, ghostName: manifest.name, hosts, purpose: 'debug' }
+      : null;
+  }
+  if (membershipKind !== 'org') return null;
+  return { ghostId: manifest.id, ghostName: manifest.name, hosts };
 }
 
 export interface ForgeOidcInstallConfirmBridgeDeps {

@@ -10095,6 +10095,9 @@
         "pluginNameLabel": "Plugin",
         "pluginIdLabel": "Plugin id",
         "hostsLabel": "Organization identity request hosts",
+        "debugTitle": "Confirm Cindy identity testing",
+        "debugDescription": "After installation, this development copy can use your current personal identity to request debug tokens carrying a plugin-specific ID for the hosts below. Confirm that this is the plugin you just built.",
+        "debugHostsLabel": "Cindy identity receiving hosts",
         "typedIdLabel": "Enter the plugin id <strong>{{id}}</strong> to confirm",
         "confirm": "Install and allow testing",
         "cancel": "Cancel"
