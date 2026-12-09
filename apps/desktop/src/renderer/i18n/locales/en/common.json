@@ -1512,6 +1512,7 @@
     "openPermissionInNewWindow": "Open in a new window"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "An older version saved this off setting without linking it to an account. Disconnect from the Cindy background service, then use the same account to restore the default in the desktop app while it has exclusive access to this profile.",
     "TERMINAL_JOB_LIMIT": "The limit for running terminals has been reached. Close a running terminal and try again.",
     "taskActionSourceControlOff": "Remote control is off on the computer that started this action. To continue, open the target task and perform the action there.",
     "DEVICE_LINK_STANDBY": "Another Cindy instance on this computer is using the remote connection. Close it and this instance takes over automatically.",
@@ -6034,7 +6035,11 @@
         "userScope": "About you",
         "userScopeNote": "Applies in every project",
         "deleteConfirm": "Cindy will no longer refer to “{{title}}”.",
-        "changed": "Cindy just updated this memory"
+        "changed": "Cindy just updated this memory",
+        "openInSettings": "View in Saved Memories",
+        "missing": "This memory was deleted or no longer exists.",
+        "remoteUnsupported": "Cindy on this computer doesn’t support viewing saved memories remotely yet. Update it to view and edit memories here.",
+        "remoteScopeNote": "Stored on another computer"
       },
       "maker": {
         "label": "Cindy",
@@ -14725,6 +14730,8 @@
         "hide": "Remove from my list",
         "hiddenGroups": "Hidden group chats",
         "hiddenGroupsEmpty": "No hidden group chats",
+        "checkingRestore": "The group chat may already be restored. Checking the latest list…",
+        "restoreUnverified": "Couldn’t verify whether the group chat was restored. Retry to refresh the list.",
         "unhide": "Unhide",
         "hideNote": "Remove this chat from your list on all your devices. This does not change membership, delete history, stop ongoing work, or affect other members.",
         "leave": "Leave group",
@@ -15563,6 +15570,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "Threads in buddy chats are unavailable in client mode.",
       "newReply": "New reply",
       "you": "You",
       "rootNotLoaded": "The original message is not in the loaded history",
@@ -18690,6 +18698,7 @@
       "failures": {
         "gone": "The restore branch no longer exists, so it cannot be restored in the app",
         "noWorktree": "This session has no restorable worktree",
+        "referencesUnverified": "Could not verify whether another task still uses this worktree",
         "gitError": "Git could not recreate this worktree",
         "unknown": "Unknown error"
       },

@@ -10,8 +10,10 @@ sources:
   - "apps/desktop/src/main/maker-ipc/botCompactRuntimeRefresh.ts"
   - "apps/desktop/src/renderer/features/bots/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
+  - "apps/mobile/src/session/InlineQueueSection.tsx"
+  - "apps/mobile/src/session/inputProjectionError.ts"
 verified: 2026-12-09
-verifiedRevision: debcd90d1a745d30f31276024b9852523e8d24b4
+verifiedRevision: 1c165b00a1a7c8f4525a829f858439c140755fc4
 ---
 
 复制报错里的代码，用本站搜索或打开[错误代码速查](/docs/zh-cn/reference/errors/)。速查中的提示与当前仓库桌面版的文案一起更新。
@@ -19,7 +21,7 @@ verifiedRevision: debcd90d1a745d30f31276024b9852523e8d24b4
 - **模型返回 400**：先在原任务中记下模型和来源。在模型连接设置核对服务地址、接口协议和模型 ID，然后在新任务里用一条纯文字消息重试。供应商返回的说明可以区分模型不支持某项输入和请求参数错误。
 - **手机找不到电脑**：核对账号和版本，检查电脑是否在线以及是否开启同账号设备控制。[手机连接步骤](/docs/zh-cn/devices/mobile/)
 - **SSH 密钥代理不可用**：打开远端机器的 **管理密钥**，检查所选密钥对应的代理。[SSH 连接步骤](/docs/zh-cn/devices/ssh/)
-- **`LAZY_CREATE_FAILED`**：任务会话启动失败。查看代码后面更具体的报错；如果提示账号额度受限，先检查该账号的可用额度，或选择其他可用连接后重试。
+- **`LAZY_CREATE_FAILED`**：任务会话启动失败。查看代码后面更具体的报错；如果提示账号额度受限，先检查该账号的可用额度，或选择其他可用连接后重试。手机提示「Pi 恢复任务超时。消息未发送，仍在队列」时，点 **重试发送** 可重试队首的原消息，无需重新输入。
 
 群自带的 Cindy 提示「当前没有可用模型」时，请发起请求的成员打开群设置，确认自己为群助手选择的**执行电脑**。在那台电脑的**新建任务**中选择可用模型或智能路由，然后在新话题里 @ 群助手验证。已有话题可能沿用原任务。若报错的是受邀伙伴，请其所属成员在伙伴设置中检查模型。
 

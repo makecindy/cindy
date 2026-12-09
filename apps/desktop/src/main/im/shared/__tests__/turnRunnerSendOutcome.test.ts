@@ -7599,6 +7599,426 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       }
     });
 
+    it('preserves waiting retry across runtime self-close, force-rebuilds live ACP session on Antigravity 404, recovers 2nd-turn live sessions, blocks non-Antigravity ACP, and cleans up on explicit close or stop', async () => {
+      vi.useFakeTimers();
+      let localRunner: ReturnType<typeof createTurnRunner> | null = null;
+      let explicitRunner: ReturnType<typeof createTurnRunner> | null = null;
+      let nonAgyRunner: ReturnType<typeof createTurnRunner> | null = null;
+      let stopRunner: ReturnType<typeof createTurnRunner> | null = null;
+      try {
+        const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+        const agy404Error = {
+          message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+          reason: 'acp-request-failed',
+          isTerminal: true,
+        };
+        const sentMessages: unknown[] = [];
+        const createdOpts: Array<{ id?: string; resumeSessionId?: string }> = [];
+        const makeAcpHarness = (closedByRuntime: boolean) => {
+          const h = createSessionHarness(async (msg) => {
+            sentMessages.push(msg);
+            return { accepted: true };
+          }, SESSION_ID);
+          Object.assign(h.session, {
+            agentKind: 'acp',
+            resumedFromNativeSession: false,
+            wasClosedByRuntime: vi.fn(() => closedByRuntime),
+          });
+          return h;
+        };
+        const firstHarness = makeAcpHarness(true);
+        const secondHarness = makeAcpHarness(false);
+        const thirdHarness = makeAcpHarness(false);
+        const fourthHarness = makeAcpHarness(true);
+        const fifthHarness = makeAcpHarness(false);
+
+        const agyRow: ImSessionRow = {
+          id: SESSION_ID,
+          workingDir: '/tmp/workspace',
+          workspaceKind: 'project',
+          agentKind: 'acp',
+          model: 'gemini-4-neon',
+          effort: 'xhigh',
+          permissionMode: 'default',
+          fastMode: false,
+          sdkSessionId: null,
+          remoteHostId: null,
+          providerId: agyProvider,
+          agentDeviceId: null,
+        };
+        mocks.findActiveSession.mockResolvedValue(agyRow);
+        mocks.peekSessionById.mockResolvedValue(agyRow);
+
+        let activeSession: Session | undefined = firstHarness.session;
+        let createCall = 0;
+        const harnessSequence = [
+          firstHarness.session,
+          secondHarness.session,
+          thirdHarness.session,
+          fourthHarness.session,
+          fifthHarness.session,
+        ];
+        const closeSessionIfCurrent = vi.fn(async (target: Session, reason = 'runtime-refresh') => {
+          if (activeSession === target) {
+            activeSession = undefined;
+            for (const listener of [...makerEventListeners]) {
+              listener({
+                type: 'session:closed',
+                sessionId: SESSION_ID,
+                session: target,
+                reason,
+              } as MakerEvent);
+            }
+          }
+          return 'closed' as const;
+        });
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => activeSession),
+          createSession: vi.fn(async (opts: { id?: string; resumeSessionId?: string }) => {
+            createdOpts.push({ ...opts });
+            const next = harnessSequence[createCall] ?? fifthHarness.session;
+            createCall += 1;
+            activeSession = next;
+            return next;
+          }),
+          closeSessionIfCurrent,
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+        const agyDbRow = {
+          id: SESSION_ID,
+          status: 'active',
+          agentKind: 'acp',
+          workingDir: '/tmp/workspace',
+          model: 'gemini-4-neon',
+          effort: 'xhigh',
+          permissionMode: 'default',
+          fastMode: false,
+          providerId: agyProvider,
+          agentDeviceId: null,
+          sdkSessionId: 'native-agy-im-1',
+        };
+        mocks.desktopSessionRows.mockResolvedValue([agyDbRow]);
+
+        localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+          acquirePendingAgentSwitch: vi.fn(async () => () => {}),
+          prepareUnhealthySession: vi.fn(async () => false),
+        });
+        const onTurnComplete = vi.fn();
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: '帮我查反重力报错',
+          attachments: [],
+          userMessageId: 'msg-agy-im-1',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-agy-im-1' },
+          onTurnComplete,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+
+        firstHarness.emit({ type: 'tool_use', data: { toolName: 'Bash', toolUseId: 'tu-agy-im-1', input: {} } });
+        firstHarness.emit({ type: 'error', data: agy404Error });
+        await vi.advanceTimersByTimeAsync(250);
+
+        firstHarness.getStatus.mockReturnValue('closed');
+        activeSession = undefined;
+        for (const listener of [...makerEventListeners]) {
+          listener({
+            type: 'session:closed',
+            sessionId: SESSION_ID,
+            session: firstHarness.session,
+            reason: 'unexpected',
+          } as MakerEvent);
+        }
+
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(createdOpts).toHaveLength(2);
+        expect(createdOpts[1]?.resumeSessionId).toBe('native-agy-im-1');
+        expect(sentMessages).toHaveLength(2);
+        expect(String((sentMessages[1] as { content: unknown }).content)).toContain('previous turn errored partway');
+
+        secondHarness.emit({ type: 'error', data: agy404Error });
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        expect(closeSessionIfCurrent).toHaveBeenCalledWith(secondHarness.session, 'runtime-refresh');
+        expect(createdOpts).toHaveLength(3);
+        expect(createdOpts[2]?.resumeSessionId).toBe('native-agy-im-1');
+        expect(sentMessages).toHaveLength(3);
+
+        thirdHarness.emit({ type: 'text', data: { text: '个人 IM 自动续跑完成。', isFinal: true } });
+        thirdHarness.emit({ type: 'done', data: {} });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(onTurnComplete).toHaveBeenCalledTimes(1);
+
+        const onTurn2Complete = vi.fn();
+        await localRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: '第二轮首拍 404 也应自动续跑',
+          attachments: [],
+          userMessageId: 'msg-agy-im-turn2',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-agy-im-turn2' },
+          onTurnComplete: onTurn2Complete,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        thirdHarness.emit({ type: 'error', data: agy404Error });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(closeSessionIfCurrent).toHaveBeenCalledWith(thirdHarness.session, 'runtime-refresh');
+        expect(createdOpts).toHaveLength(4);
+        fourthHarness.emit({ type: 'text', data: { text: '第二轮恢复成功。', isFinal: true } });
+        fourthHarness.emit({ type: 'done', data: {} });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(onTurn2Complete).toHaveBeenCalledTimes(1);
+
+        await localRunner.disposeAllSessions();
+        localRunner = null;
+
+        sentMessages.length = 0;
+        const explicitCloseHarness = makeAcpHarness(false);
+        activeSession = explicitCloseHarness.session;
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => activeSession),
+          createSession: vi.fn(async () => explicitCloseHarness.session),
+          closeSessionIfCurrent,
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+        explicitRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+          acquirePendingAgentSwitch: vi.fn(async () => () => {}),
+          prepareUnhealthySession: vi.fn(async () => false),
+        });
+        await explicitRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: '手动关闭不应续跑',
+          attachments: [],
+          userMessageId: 'msg-agy-im-2',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-agy-im-2' },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        explicitCloseHarness.emit({ type: 'tool_use', data: { toolName: 'Bash', toolUseId: 'tu-agy-im-2', input: {} } });
+        explicitCloseHarness.emit({ type: 'error', data: agy404Error });
+        await vi.advanceTimersByTimeAsync(250);
+        for (const listener of [...makerEventListeners]) {
+          listener({
+            type: 'session:closed',
+            sessionId: SESSION_ID,
+            session: explicitCloseHarness.session,
+            reason: 'requested',
+          } as MakerEvent);
+        }
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(sentMessages).toHaveLength(1);
+        await explicitRunner.disposeAllSessions();
+        explicitRunner = null;
+
+        sentMessages.length = 0;
+        closeSessionIfCurrent.mockClear();
+        const nonAgyRow: ImSessionRow = {
+          ...agyRow,
+          providerId: 'acp-plugin:grok-acp:grok',
+          model: 'grok-4.7',
+        };
+        mocks.findActiveSession.mockResolvedValue(nonAgyRow);
+        mocks.peekSessionById.mockResolvedValue(nonAgyRow);
+        mocks.desktopSessionRows.mockResolvedValue([{
+          ...agyDbRow,
+          providerId: nonAgyRow.providerId,
+          model: nonAgyRow.model,
+        }]);
+        const nonAgyHarness = makeAcpHarness(false);
+        activeSession = nonAgyHarness.session;
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => activeSession),
+          createSession: vi.fn(async () => nonAgyHarness.session),
+          closeSessionIfCurrent,
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+        nonAgyRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+          acquirePendingAgentSwitch: vi.fn(async () => () => {}),
+          prepareUnhealthySession: vi.fn(async () => false),
+        });
+        const nonAgyDone = vi.fn();
+        await nonAgyRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: '非反重力 ACP 不应误重建',
+          attachments: [],
+          userMessageId: 'msg-non-agy-im-1',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-non-agy-im-1' },
+          onTurnComplete: nonAgyDone,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        nonAgyHarness.emit({ type: 'tool_use', data: { toolName: 'Bash', toolUseId: 'tu-non-agy-1', input: {} } });
+        nonAgyHarness.emit({ type: 'error', data: agy404Error });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(sentMessages).toHaveLength(1);
+        expect(closeSessionIfCurrent).not.toHaveBeenCalled();
+        expect(nonAgyDone).toHaveBeenCalledTimes(1);
+        await nonAgyRunner.disposeAllSessions();
+        nonAgyRunner = null;
+
+        sentMessages.length = 0;
+        mocks.findActiveSession.mockResolvedValue(agyRow);
+        mocks.peekSessionById.mockResolvedValue(agyRow);
+        mocks.desktopSessionRows.mockResolvedValue([agyDbRow]);
+        const stopHarness1 = makeAcpHarness(true);
+        const stopHarness2 = makeAcpHarness(false);
+        let stopCreateCount = 0;
+        activeSession = stopHarness1.session;
+        mocks.getMaker.mockReturnValue({
+          getSession: vi.fn(() => activeSession),
+          createSession: vi.fn(async () => {
+            stopCreateCount += 1;
+            const next = stopCreateCount === 1 ? stopHarness1.session : stopHarness2.session;
+            activeSession = next;
+            return next;
+          }),
+          closeSessionIfCurrent,
+          recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+          on: vi.fn((listener: (event: MakerEvent) => void) => {
+            makerEventListeners.push(listener);
+            return () => {
+              makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+            };
+          }),
+        });
+        stopRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {});
+        await stopRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: '等待重试期间停止后应清理闭态会话',
+          attachments: [],
+          userMessageId: 'msg-stop-after-selfclose-1',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-stop-1' },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        stopHarness1.emit({ type: 'tool_use', data: { toolName: 'Bash', toolUseId: 'tu-stop-1', input: {} } });
+        stopHarness1.emit({ type: 'error', data: agy404Error });
+        await vi.advanceTimersByTimeAsync(250);
+        stopHarness1.getStatus.mockReturnValue('closed');
+        activeSession = undefined;
+        for (const listener of [...makerEventListeners]) {
+          listener({
+            type: 'session:closed',
+            sessionId: SESSION_ID,
+            session: stopHarness1.session,
+            reason: 'unexpected',
+          } as MakerEvent);
+        }
+        const stopped = await stopRunner.stopActiveTurn({ botContextId: BOT_ID, userId: USER_ID });
+        expect(stopped.stopped).toBe(true);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(sentMessages).toHaveLength(1);
+
+        await stopRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: '停止后的下一轮应正常重建新会话',
+          attachments: [],
+          userMessageId: 'msg-stop-after-selfclose-2',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-stop-2' },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(stopCreateCount).toBe(2);
+        expect(sentMessages).toHaveLength(2);
+      } finally {
+        await stopRunner?.disposeAllSessions();
+        await nonAgyRunner?.disposeAllSessions();
+        await explicitRunner?.disposeAllSessions();
+        await localRunner?.disposeAllSessions();
+        mocks.desktopSessionRows.mockResolvedValue([]);
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not treat the native id written at fresh session creation as prior progress', async () => {
+      vi.useFakeTimers();
+      let freshRunner: ReturnType<typeof createTurnRunner> | null = null;
+      try {
+        const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+        const agy404Error = {
+          message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+          reason: 'acp-request-failed',
+          isTerminal: true,
+        };
+        const harness = createSessionHarness(async () => ({ accepted: true }), SESSION_ID);
+        Object.assign(harness.session, {
+          agentKind: 'acp',
+          resumedFromNativeSession: false,
+        });
+        const maker = createMakerHarness(harness.session);
+        const closeSessionIfCurrent = vi.fn(async () => 'closed' as const);
+        mocks.getMaker.mockReturnValue({ ...maker, closeSessionIfCurrent });
+        const freshRow: ImSessionRow = {
+          id: SESSION_ID,
+          workingDir: '/tmp/workspace',
+          workspaceKind: 'project',
+          agentKind: 'acp',
+          model: 'gemini-4-neon',
+          effort: 'xhigh',
+          permissionMode: 'default',
+          fastMode: false,
+          sdkSessionId: null,
+          remoteHostId: null,
+          providerId: agyProvider,
+          agentDeviceId: null,
+        };
+        mocks.findActiveSession.mockResolvedValue(freshRow);
+        mocks.peekSessionById.mockResolvedValue(freshRow);
+        maker.createSession.mockImplementation(async () => {
+          const persistedRow = { ...freshRow, sdkSessionId: 'native-agy-fresh-1' };
+          mocks.peekSessionById.mockResolvedValue(persistedRow);
+          mocks.desktopSessionRows.mockResolvedValue([{ ...persistedRow, status: 'active' }]);
+          return harness.session;
+        });
+        freshRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+          acquirePendingAgentSwitch: vi.fn(async () => () => {}),
+          prepareUnhealthySession: vi.fn(async () => false),
+        });
+        const onTurnComplete = vi.fn();
+        await freshRunner.runAgentTurn({
+          botContextId: BOT_ID,
+          userId: USER_ID,
+          text: '全新会话首拍就遇到 404',
+          attachments: [],
+          userMessageId: 'msg-agy-fresh-1',
+          prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'client-agy-fresh-1' },
+          onTurnComplete,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(maker.createSession).toHaveBeenCalledTimes(1);
+
+        harness.emit({ type: 'error', data: agy404Error });
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        expect(harness.send).toHaveBeenCalledTimes(1);
+        expect(maker.createSession).toHaveBeenCalledTimes(1);
+        expect(closeSessionIfCurrent).not.toHaveBeenCalled();
+        expect(onTurnComplete).toHaveBeenCalledTimes(1);
+      } finally {
+        await freshRunner?.disposeAllSessions();
+        mocks.desktopSessionRows.mockResolvedValue([]);
+        vi.useRealTimers();
+      }
+    });
+
     it.each([
       { path: 'prepared', prepareUnhealthySession: vi.fn(async () => undefined) },
       { path: 'pre-wire', prepareUnhealthySession: undefined },
