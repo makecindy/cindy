@@ -1474,6 +1474,67 @@ it('keeps SDK negotiation hashes out of the initialized page hostContext', async
   expect(JSON.stringify(reply.result.hostContext)).not.toContain(hash);
 });
 
+it('delivers the hidden window context before pausing and rejects new calls until the visible context is restored', async () => {
+  let visible = true;
+  let changed = () => {};
+  const f = await fixture('renderer:1', true, undefined, {
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe(callback) { changed = callback; return () => {}; },
+    }),
+  });
+  const initial = await f.poll(0);
+  const cursor = initial.at(-1)!.seq;
+  visible = false;
+  changed();
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
+  const retention = f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now(), true);
+  const hidden = await f.poll(cursor);
+  expect(hidden).toContainEqual(expect.objectContaining({ message: expect.objectContaining({
+    method: 'ui/notifications/host-context-changed',
+    params: expect.objectContaining({ cindy: { region: 'global', window: { visible: false, focused: false } } }),
+  }) }));
+  const delivered = vi.fn();
+  const waiting = f.poll(hidden.at(-1)!.seq).then(events => { delivered(events); return events; });
+  await f.dispatch({ jsonrpc: '2.0', id: 801, method: 'tools/call', params: { name: 'form', arguments: {} } });
+  expect(delivered).not.toHaveBeenCalled();
+  expect(f.methods.callTool).not.toHaveBeenCalled();
+  visible = true;
+  changed();
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, false);
+  await expect(retention).resolves.toBe(false);
+  const resumed = await waiting;
+  expect(resumed).toContainEqual(expect.objectContaining({ message: expect.objectContaining({
+    method: 'ui/notifications/host-context-changed',
+    params: expect.objectContaining({ cindy: { region: 'global', window: { visible: true, focused: true } } }),
+  }) }));
+  expect(resumed).toContainEqual(expect.objectContaining({ message: expect.objectContaining({ id: 801, error: expect.anything() }) }));
+  expect(f.methods.callTool).not.toHaveBeenCalled();
+});
+
+it('expires a hidden ordinary card after thirty seconds without extending an unconfirmed hidden window', async () => {
+  let visible = true;
+  const f = await fixture('renderer:1', true, undefined, {
+    localPluginEnvironment: () => ({
+      read: () => ({ region: 'global', window: { visible, focused: visible } }),
+      subscribe: () => () => {},
+    }),
+  });
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
+  await expect(f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now(), true)).resolves.toBe(true);
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, false);
+  visible = false;
+  vi.useFakeTimers();
+  await f.host.setSuspended('renderer:1', 'task', f.viewId, true, true);
+  const released = vi.fn();
+  const eviction = f.host.waitForRetentionRelease('renderer:1', 'task', f.viewId, Date.now(), true).then(released);
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(released).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await eviction;
+  expect(released).toHaveBeenCalledExactlyOnceWith(true);
+});
+
 it('defers local tools and resource reads, pauses poll reads, and executes each once after resume', async () => {
   const f = await fixture('renderer:1', true);
   const assertPlugin = vi.spyOn(f.config.plugin!, 'assertCurrent');

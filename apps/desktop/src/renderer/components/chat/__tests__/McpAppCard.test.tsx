@@ -364,6 +364,50 @@ it('treats a hidden main window as offscreen for local and remote cards, then re
   } finally { hiddenWindow.__xdtHiddenAnimationGateLastHidden = undefined; await act(async () => root.unmount()); container.remove(); }
 });
 
+it.each([false, true])('retains a revealed local plugin view through a hidden window until its deadline (named=%s)', async named => {
+  vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('electronAPI', {
+    maker: { mcpApps: vi.fn(() => new Promise(() => {})) },
+    onWindowHiddenChange: (callback: (hidden: boolean) => void) => {
+      state.windowHiddenListeners.add(callback);
+      return () => state.windowHiddenListeners.delete(callback);
+    },
+  });
+  vi.stubGlobal('IntersectionObserver', class { constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {} observe(element: Element) { state.intersections.set(element, this.callback); } disconnect() {} });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.createElement('div'); document.body.appendChild(container); const root = createRoot(container);
+  const setHidden = (hidden: boolean) => act(async () => state.windowHiddenListeners.forEach(callback => callback(hidden)));
+  try {
+    await act(async () => root.render(<McpAppCard title="Plugin" sessionId="task" clientId="card"
+      plugin={{ name: 'Plugin' }} source={named ? { instanceId: 'plugin', viewId: 'named' } : undefined} />));
+    await act(async () => [...state.intersections.values()][0]([{ isIntersecting: true }]));
+    const controller = state.controllers[0];
+    await act(async () => {
+      controller.message({ method: 'ui/notifications/initialized' });
+      controller.message({ method: 'ui/notifications/sandbox-result-delivered' });
+      controller.message({ method: 'ui/notifications/size-changed', params: { height: 420 } });
+    });
+    const frame = container.querySelector('iframe')!;
+    expect(frame.style.opacity).toBe('1');
+    await setHidden(true);
+    expect(controller.suspend).toHaveBeenCalledExactlyOnceWith(true);
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    await setHidden(false);
+    expect(container.querySelector('iframe')).toBe(frame);
+    expect(controller.close).not.toHaveBeenCalled();
+    await setHidden(true);
+    const timeout = named ? 300_000 : 30_000;
+    await act(() => vi.advanceTimersByTimeAsync(timeout - 1));
+    expect(controller.close).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(controller.close).toHaveBeenCalledOnce();
+    await setHidden(false);
+    expect(state.controllers).toHaveLength(2);
+  } finally { await act(async () => root.unmount()); container.remove(); }
+});
+
 it('keeps a reconnecting iframe inert until initialization, result, and size are ready', async () => {
   vi.useFakeTimers(); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');

@@ -40,6 +40,34 @@ it('changes only the wrapper scheme on an exact theme message from its parent', 
   expect(f.fetch).toHaveBeenCalledOnce();
 });
 
+it('parks the trusted wrapper after delivering the hidden context and restarts only when its parent resumes it', async () => {
+  const f = fixture();
+  const receive = f.handlers.get('message')!;
+  const control = (paused: boolean) => ({ type: 'cindy:sandbox-window-paused', paused });
+  const context = (visible: boolean) => ({
+    jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: {
+      cindy: { region: 'global', window: { visible, focused: visible } },
+    },
+  });
+  receive({ source: f.parent, data: control(true) });
+  f.pending[0](Response.json([{ seq: 1, message: context(false) }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(context(false), '*');
+  receive({ source: f.frame.contentWindow, data: control(false) });
+  receive({ source: f.frame.contentWindow, data: { jsonrpc: '2.0', method: 'tools/list', id: 1 } });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.fetch).toHaveBeenCalledOnce();
+  expect(f.parent.postMessage).toHaveBeenCalledWith({
+    jsonrpc: '2.0', method: 'ui/notifications/sandbox-hidden-activity',
+  }, '*');
+  receive({ source: f.parent, data: control(false) });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(f.fetch.mock.calls[1][1].body)).toEqual({ op: 'poll', after: 1 });
+  f.pending[1](Response.json([{ seq: 2, message: context(true) }]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.frame.contentWindow.postMessage).toHaveBeenCalledWith(context(true), '*');
+});
+
 it('reports a loaded resource only from its own resource window and origin', () => {
   const f = fixture();
   const receive = f.handlers.get('message')!;

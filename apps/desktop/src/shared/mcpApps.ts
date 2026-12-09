@@ -1,6 +1,8 @@
 ﻿export * from '@cindy/maker-shared/mcp-apps';
 
 export const MCP_APP_OFFSCREEN_KEEP_MS = 5_000;
+export const MCP_APP_HIDDEN_CARD_KEEP_MS = 30_000;
+export const MCP_APP_HIDDEN_PAGE_KEEP_MS = 5 * 60_000;
 export const MCP_APP_WINDOW_RETENTION_LIMIT = 2;
 
 export function hasExecutionComputerFile(value: unknown): boolean {
