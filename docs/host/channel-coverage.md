@@ -509,7 +509,7 @@
 | `ghosts:acknowledge-retirement` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:acquire-panel-slot` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/ghostPanelGuestRegistry.ts` |
 | `ghosts:activate-browser` | invoke | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
-| `ghosts:background-tasks:list` | invoke | A（插件、技能与 MCP） | — | 0 | `maker-ipc/register.ts` |
+| `ghosts:background-tasks:list` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `ghosts:background-tasks:reveal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `maker-ipc/register.ts` |
 | `ghosts:builtin-status` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:card:action` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
@@ -535,7 +535,7 @@
 | `ghosts:form:resolve` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:github-release` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.getFocusedWindow；窗口做界面动作，数据那一半调 Host） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:handoff-delete` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:handoff-folder` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:handoff-folder` | invoke | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:handoff-list` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:inspect` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:install` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
@@ -568,7 +568,7 @@
 | `ghosts:resolve-panel-media` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:restore-builtin` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:retry-legacy-recovery` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:reusable-accounts` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:reusable-accounts` | invoke | contract | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:reuse-account` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:runtime-states` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:session-focused` | event | contract | — | 32 | `cindy-brain/sessionFocusIpc.ts` 等 2 个文件 |
@@ -732,7 +732,7 @@
 | `local-db:messages:view` | invoke | contract | — | 16 | `localDb/ipc/messages.ts` |
 | `local-db:messages:view-intent` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/messages.ts` |
 | `local-db:messages:work-details` | invoke | contract | — | 0 | `localDb/ipc/messages.ts` |
-| `local-db:migration:startup-progress` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `bootstrap-electron.ts` |
+| `local-db:migration:startup-progress` | invoke | contract | — | 0 | `bootstrap-electron.ts` 等 2 个文件 |
 | `local-db:orca-workflows:get-by-lead` | invoke | C-设备互联（两半已接通）（窗口预载和远端 transport 都有包装，未找到本机调用 getByLeadSession 的产品动作。Host 注册到当前编排 store。 见 apps/host/src/agent/orca.ts:907、apps/host/src/device-link.ts:1065、apps/host/src/main.ts:5261。） | — | 0 | `localDb/ipc/orcaTeams.ts` |
 | `local-db:orca-workflows:get-by-worker-session` | invoke | contract | — | 0 | `localDb/ipc/orcaTeams.ts` 等 2 个文件 |
 | `local-db:orca-workflows:list-workers-by-lead` | invoke | contract | — | 0 | `localDb/ipc/orcaTeams.ts` 等 2 个文件 |
@@ -768,6 +768,7 @@
 | `local-db:sessions:error-tail-pending` | invoke | contract | — | 36 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:get` | invoke | contract | — | 32 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:get-many` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
+| `local-db:sessions:interrupted-awaiting-answer` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
 | `local-db:sessions:interrupted-pending` | invoke | contract | — | 1 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:interrupted-resume-candidates` | invoke | contract | — | 1 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:list` | invoke | contract | — | 12 | `localDb/ipc/sessions.ts` |
@@ -775,7 +776,7 @@
 | `local-db:sessions:project-archive` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/sessions.ts` |
 | `local-db:sessions:resolve-references` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
 | `local-db:sessions:restore-if-archived` | invoke | A（任务、消息与输入队列） | — | 0 | `localDb/ipc/sessions.ts` |
-| `local-db:sessions:set-pinned-card-summaries` | invoke | A（任务、消息与输入队列） | — | 1 | `localDb/ipc/sessions.ts` |
+| `local-db:sessions:set-pinned-card-summaries` | invoke | contract | — | 1 | `localDb/ipc/sessions.ts` 等 2 个文件 |
 | `local-db:sessions:startup-auto-resume-summary` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
 | `local-db:sessions:touchUserSend` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` 等 2 个文件 |
 | `local-db:sessions:update` | invoke | contract | — | 0 | `localDb/ipc/sessions.ts` |
@@ -866,7 +867,7 @@
 | `maker:chat-server:acceptInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:createInvite` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:followThread` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
-| `maker:chat-server:hiddenGroups` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
+| `maker:chat-server:hiddenGroups` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:chat-server:listThreads` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:manage` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
 | `maker:chat-server:mask` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
@@ -955,7 +956,7 @@
 | `maker:fork-strip-encrypted` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/fork.ts` |
 | `maker:generate-title` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/title.ts` |
 | `maker:get-capabilities` | invoke | contract | — | 15 | `maker-ipc/register.ts` |
-| `maker:get-context-breakdown` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/contextBreakdown.ts` |
+| `maker:get-context-breakdown` | invoke | contract | — | 0 | `maker-ipc/contextBreakdown.ts` 等 2 个文件 |
 | `maker:get-context-usage` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:get-context-window-bounds` | invoke | contract | — | 16 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:get-new-maker-defaults` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
@@ -1024,7 +1025,7 @@
 | `maker:input:compact` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:enqueue` | invoke | contract | — | 1 | `maker-ipc/register.ts` |
 | `maker:input:get-projection` | invoke | contract | — | 15 | `maker-ipc/register.ts` |
-| `maker:input:move` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
+| `maker:input:move` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:input:remove` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:resume` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:input:retry-last-error` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
@@ -1094,7 +1095,7 @@
 | `maker:memory:tidy-run` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
 | `maker:memory:tidy-set-cadence` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
 | `maker:memory:tidy-status` | invoke | A（记忆、学习与钩子） | — | 0 | `maker-ipc/register.ts` |
-| `maker:message:delete` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/messageDeleteHandler.ts` |
+| `maker:message:delete` | invoke | contract | — | 0 | `maker-ipc/messageDeleteHandler.ts` 等 2 个文件 |
 | `maker:model-catalog:read` | invoke | A（供应商与模型） | — | 0 | `maker-ipc/register.ts` |
 | `maker:model-compaction:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` 等 2 个文件 |
 | `maker:model-context-limit:get` | invoke | contract | — | 20 | `maker-ipc/providerHandlers.ts` 等 2 个文件 |
@@ -1328,7 +1329,7 @@
 | `maker:sync-worker-creation-prefs` | event | contract | — | 5 | `maker-ipc/workerCreationPrefsIpc.ts` 等 2 个文件 |
 | `maker:team:end` | invoke | C-设备互联（两半已接通）（远端 transport 有该方法；MCP 直接走 endTeam。共享处理器由 Host 编排注册器装入设备路由；本机停止协作走 disableOrca。 见 apps/host/src/agent/orca-mcp.ts:128、apps/host/src/device-link.ts:1065、apps/host/src/agent/orca.ts:857、apps/desktop/src/main/maker-ipc/orcaTeamUiHandlers.ts:350、apps/host/src/main.ts:5261。） | — | 0 | `maker-ipc/orcaTeamUiHandlers.ts` |
 | `maker:turn-change-set:apply` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
-| `maker:turn-change-sets:get` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
+| `maker:turn-change-sets:get` | invoke | contract | — | 0 | `maker-ipc/register.ts` 等 2 个文件 |
 | `maker:turn-change-sets:list` | invoke | contract | — | 15 | `maker-ipc/register.ts` |
 | `maker:usage:account` | invoke | contract | — | 7 | `maker-ipc/usageHandlers.ts` 等 2 个文件 |
 | `maker:usage:claude-subscription` | invoke | contract | — | 6 | `maker-ipc/usageHandlers.ts` 等 2 个文件 |
@@ -1431,7 +1432,7 @@
 | `plugin-market:add-source` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:author-usage` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `plugin-market:cached-server-icon` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
-| `plugin-market:cancel-official-model-plugins` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
+| `plugin-market:cancel-official-model-plugins` | invoke | contract | — | 0 | `plugin-market/registerIpc.ts` 等 2 个文件 |
 | `plugin-market:consume-removal-notice` | invoke | A（插件、技能与 MCP） | — | 1 | `plugin-market/registerIpc.ts` |
 | `plugin-market:delete-my-review` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:detail` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
@@ -1443,7 +1444,7 @@
 | `plugin-market:local-share-detail` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:lookup` | invoke | A（插件、技能与 MCP） | — | 1 | `plugin-market/registerIpc.ts` |
 | `plugin-market:my-review` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
-| `plugin-market:official-model-plugins` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
+| `plugin-market:official-model-plugins` | invoke | contract | — | 0 | `plugin-market/registerIpc.ts` 等 2 个文件 |
 | `plugin-market:pick-local-source` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:prepare-local-share` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |
 | `plugin-market:prepare-share` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-market/registerIpc.ts` |

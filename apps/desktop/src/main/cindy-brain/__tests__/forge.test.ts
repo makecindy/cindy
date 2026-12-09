@@ -1817,9 +1817,18 @@ describe('FORGE_GUIDE', () => {
       forgePageManual: async () => FORGE_PAGE_MANUAL,
     } as unknown as CindyGhostsMcpDeps;
     const read = async (section: string) => (await handleForgeGuide(deps, { section })).content[0].text;
-    expect(await read('4.23')).toMatch(/^## 4\.23 交互页面 MCP Apps/);
+    expect((await read('4.23')).split('\n', 1)[0]).toBe('## 4.23 插件交互视图（交互页面，兼容 MCP Apps 标准，`mcpApps.ui`）');
     expect(await read('4.24')).toMatch(/^## 4\.24 随包浏览器扩展/);
     expect(await read('pages')).toBe(FORGE_PAGE_MANUAL);
+  });
+
+  it('still resolves chapter 4.23 by its previous search terms', async () => {
+    const deps = { forgeGuide: async () => FORGE_GUIDE } as unknown as CindyGhostsMcpDeps;
+    const read = async (section: string) => (await handleForgeGuide(deps, { section })).content[0].text;
+    const chapter = await read('4.23');
+
+    expect(await read('mcp app')).toBe(chapter);
+    expect(await read('交互页面')).toBe(chapter);
   });
 
   it('resolves referenced authoring subsections from the shipped guide', async () => {

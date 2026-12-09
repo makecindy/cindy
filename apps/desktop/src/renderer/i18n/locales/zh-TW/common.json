@@ -1499,6 +1499,7 @@
     "openPermissionInNewWindow": "在新視窗開啟"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "舊版的停用設定尚未歸屬帳號。請離開連線至 Cindy 背景服務的模式，以同一帳號在獨佔這份設定檔的桌面版恢復預設值。",
     "TERMINAL_JOB_LIMIT": "同時執行的終端機數量已達上限。請關閉一個執行中的終端機後再試一次。",
     "taskActionSourceControlOff": "發起操作的電腦已關閉遠端控制。請開啟目標任務，直接在該任務中操作。",
     "DEVICE_LINK_STANDBY": "本機另一個 Cindy 執行個體正在使用遠端連線。關閉它後，此執行個體會自動接管。",
@@ -5973,7 +5974,11 @@
         "userScope": "關於你",
         "userScopeNote": "在每個專案裡都生效",
         "deleteConfirm": "Cindy 之後不會再參考「{{title}}」。",
-        "changed": "Cindy 剛更新了這條記憶"
+        "changed": "Cindy 剛更新了這條記憶",
+        "openInSettings": "在記憶頁中查看",
+        "missing": "這條記憶已被刪除或不再存在。",
+        "remoteUnsupported": "這台電腦上的 Cindy 版本暫不支援遠端查看已存記憶，更新後即可直接查看與編輯。",
+        "remoteScopeNote": "位於另一台電腦"
       },
       "maker": {
         "label": "Cindy",
@@ -6579,6 +6584,7 @@
         "description": "一個 Agent 專用的獨立瀏覽器，與你日常的 Chrome 互不影響",
         "toggleAria": "切換瀏覽器自動化",
         "toggleHint": "此專案的瀏覽器設定在該專案的 Agent 會話啟動或重新啟動時生效。",
+        "userDefaultScopeHint": "這裡修改的是本機預設值。若要修改遠端專案的設定，請在專案所在的電腦開啟設定。",
         "userDefaultToggleHint": "變更瀏覽器預設值後，Cindy 會在本機 Codex 閒置時自動重新載入。原任務和對話記錄會保留。Codex 會重新讀取所有內建工具設定，並優先採用專案覆蓋。Pi 等其他 Agent 在下次啟動或重新啟動時採用瀏覽器預設值。",
         "noProjectHint": "從專案任務中開啟「設定」可針對該專案開關瀏覽器自動化。",
         "detected": "已偵測到 {{browser}}",
@@ -14657,6 +14663,8 @@
         "hide": "從我的列表移除",
         "hiddenGroups": "已隱藏的群聊",
         "hiddenGroupsEmpty": "沒有已隱藏的群聊",
+        "checkingRestore": "群聊可能已恢復，正在核對最新清單。",
+        "restoreUnverified": "暫時無法確認群聊是否已恢復。請重試以重新整理清單。",
         "unhide": "取消隱藏",
         "hideNote": "從你所有裝置的列表中移除此群聊。不改變成員關係，不刪除歷史訊息、不停止進行中的工作，也不影響其他成員。",
         "leave": "退出群組",
@@ -15493,6 +15501,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "用戶端模式下無法使用夥伴私聊話題。",
       "newReply": "有新回覆",
       "you": "你",
       "rootNotLoaded": "原訊息不在已載入的紀錄裡",

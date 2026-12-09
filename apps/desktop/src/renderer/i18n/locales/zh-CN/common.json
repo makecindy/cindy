@@ -1499,6 +1499,7 @@
     "openPermissionInNewWindow": "在新窗口打开"
   },
   "ipcError": {
+    "CHAT_EMBEDDING_LEGACY_OPT_OUT_UNCLAIMED": "旧版关闭设置尚未归属账号。请退出连接 Cindy 后台服务的模式，用同一账号在独占这份配置的桌面端恢复默认。",
     "TERMINAL_JOB_LIMIT": "同时运行的终端数已达上限。请关闭一个运行中的终端后重试。",
     "taskActionSourceControlOff": "发起操作的电脑关闭了远程控制。请打开目标任务，直接在任务里操作。",
     "DEVICE_LINK_STANDBY": "本机另一 Cindy 实例正在使用远程连接。关闭它后，本实例会自动接管。",
@@ -5973,7 +5974,11 @@
         "userScope": "关于你",
         "userScopeNote": "在每个项目里都生效",
         "deleteConfirm": "Cindy 之后不会再参考「{{title}}」。",
-        "changed": "Cindy 刚更新了这条记忆"
+        "changed": "Cindy 刚更新了这条记忆",
+        "openInSettings": "在记忆页中查看",
+        "missing": "这条记忆已被删除或不再存在。",
+        "remoteUnsupported": "这台电脑上的 Cindy 版本暂不支持远程查看已存记忆，更新后即可直接查看与编辑。",
+        "remoteScopeNote": "位于另一台电脑"
       },
       "maker": {
         "label": "Cindy",
@@ -6579,6 +6584,7 @@
         "description": "一个 Agent 专用的独立浏览器，与你日常的 Chrome 互不影响",
         "toggleAria": "切换浏览器自动化",
         "toggleHint": "此项目的浏览器设置在该项目的 Agent 会话启动或重启时生效。",
+        "userDefaultScopeHint": "这里修改的是本机默认值。要修改远程项目的设置，请到项目所在的电脑打开设置。",
         "userDefaultToggleHint": "更改浏览器默认值后，Cindy 会在本地 Codex 空闲时自动刷新。原任务和对话记录会保留。Codex 会重新读取所有内置工具设置，并优先采用项目覆盖。Pi 等其他 Agent 在下次启动或重启时采用浏览器默认值。",
         "noProjectHint": "从项目任务中打开「设置」可针对该项目开关浏览器自动化。",
         "detected": "已检测到 {{browser}}",
@@ -14657,6 +14663,8 @@
         "hide": "从我的列表移除",
         "hiddenGroups": "已隐藏的群聊",
         "hiddenGroupsEmpty": "没有已隐藏的群聊",
+        "checkingRestore": "群聊可能已恢复，正在核对最新列表。",
+        "restoreUnverified": "暂时无法核对群聊是否已恢复。请重试以刷新列表。",
         "unhide": "取消隐藏",
         "hideNote": "从你所有设备的列表中移除此群聊。不改变成员关系，不删除历史消息、不停止进行中的工作，也不影响其他成员。",
         "leave": "退出群聊",
@@ -15493,6 +15501,7 @@
       }
     },
     "dmThread": {
+      "clientUnavailable": "客户端模式下无法使用伙伴私聊话题。",
       "newReply": "有新回复",
       "you": "你",
       "rootNotLoaded": "原消息不在已加载的记录里",

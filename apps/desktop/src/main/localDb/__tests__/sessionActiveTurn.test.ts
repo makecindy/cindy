@@ -1194,8 +1194,71 @@ describe('sessionActiveTurn', () => {
     ]);
   });
 
+  it('leaves turns interrupted on an unanswered question out of resume candidates', async () => {
+    const { findInterruptedAwaitingAnswerCards, listInterruptedResumeCandidateRows } =
+      await import('../interruptedResumeCandidates.js');
+    const client = createTestDbClient();
+    const startedAt = Date.now() - 10_000;
+    const insert = (
+      id: string, sid: string, role: string, content: unknown, createdAt: number,
+      extra: { rewindAt?: number; resolvedAt?: number } = {},
+    ) =>
+      client.exec(
+        'INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [
+          id, id, sid, role, JSON.stringify(content),
+          extra.resolvedAt === undefined ? null : JSON.stringify({ autoReviewUserText: { acceptedAt: extra.resolvedAt, text: '' } }),
+          createdAt, extra.rewindAt ?? null,
+        ],
+      );
+    const ask = (status: string, withdrawalReason?: string) =>
+      ({ requestId: 'r', questions: [{ question: 'a or b?' }], status, answers: null, ...(withdrawalReason ? { withdrawalReason } : {}) });
+    const askTool = { toolName: 'dynamic:cindy__ask_user_question', input: {} };
+    const ids = [
+      's-pending', 's-waiting-line', 's-closed-by-exit', 's-closed-by-user', 's-answered',
+      's-withdrawn', 's-old-question', 's-no-question', 's-async-pending', 's-async-closed',
+      's-legacy-async', 's-legacy-codex-async', 's-blocking-with-async',
+    ];
+    for (const id of ids) await seedSession(client, id, { startedAt });
+    await insert('p-1', 's-pending', 'ask_user', ask('pending'), startedAt + 100);
+    await insert('p-2', 's-pending', 'tool_use', askTool, startedAt + 100);
+    await insert('w-1', 's-waiting-line', 'ask_user', ask('pending'), startedAt + 100);
+    await insert('w-2', 's-waiting-line', 'assistant', 'sent the question, waiting for your choice', startedAt + 200);
+    await insert('e-1', 's-closed-by-exit', 'ask_user', ask('cancelled'), startedAt + 100, { resolvedAt: startedAt + 500 });
+    await insert('e-2', 's-closed-by-exit', 'assistant', 'waiting for your choice', startedAt + 200);
+    await insert('u-1', 's-closed-by-user', 'ask_user', ask('cancelled'), startedAt + 100, { resolvedAt: startedAt + 500 });
+    await insert('u-2', 's-closed-by-user', 'tool_use', { toolName: 'Bash', input: {} }, startedAt + 600);
+    await insert('a-1', 's-answered', 'ask_user', ask('answered'), startedAt + 100);
+    await insert('x-1', 's-withdrawn', 'ask_user', ask('cancelled', 'superseded'), startedAt + 100);
+    await insert('o-1', 's-old-question', 'ask_user', ask('pending'), startedAt - 1);
+    await insert('n-1', 's-no-question', 'tool_use', { toolName: 'Bash', input: {} }, startedAt + 100);
+    await insert('ap-1', 's-async-pending', 'ask_user', { ...ask('pending'), delivery: 'async' }, startedAt + 100);
+    await insert('ap-2', 's-async-pending', 'tool_use', { toolName: 'Bash', input: {} }, startedAt + 200);
+    await insert('ac-1', 's-async-closed', 'ask_user', { ...ask('cancelled'), delivery: 'async' }, startedAt + 100, { resolvedAt: startedAt + 500 });
+    await insert('la-1', 's-legacy-async', 'ask_user', { ...ask('pending'), requestId: 'async-question:id' }, startedAt + 100);
+    await insert('lc-1', 's-legacy-codex-async', 'ask_user', { ...ask('pending'), requestId: 'codex:connection:async:turn:item' }, startedAt + 100);
+    await insert('ba-1', 's-blocking-with-async', 'ask_user', ask('pending'), startedAt + 100);
+    await insert('ba-2', 's-blocking-with-async', 'ask_user', { ...ask('pending'), delivery: 'async' }, startedAt + 200);
+
+    expect(await findInterruptedAwaitingAnswerCards(ids.map((sessionId) => ({ sessionId, startedAt })))).toEqual(new Map([
+      ['s-pending', 'p-1'], ['s-waiting-line', 'w-1'], ['s-closed-by-exit', 'e-1'], ['s-blocking-with-async', 'ba-1'],
+    ]));
+    expect((await listInterruptedResumeCandidateRows(() => true)).map((row) => row.sessionId).sort()).toEqual([
+      's-answered',
+      's-async-closed',
+      's-async-pending',
+      's-closed-by-user',
+      's-legacy-async',
+      's-legacy-codex-async',
+      's-no-question',
+      's-old-question',
+      's-withdrawn',
+    ]);
+  });
+
   it('offers interrupted companion tasks for resume but keeps hidden lanes and red dots out', async () => {
-    const { listInterruptedResumeCandidateRows } = await import('../interruptedResumeCandidates.js');
+    const { listInterruptedAwaitingAnswer, listInterruptedResumeCandidateRows } =
+      await import('../interruptedResumeCandidates.js');
     const { listInterruptedPendingSessionIds } = await import('../sessionActiveTurn.js');
     const { botSessionInputBlockReason, isShadowedCompanionSession } = await import('../../maker-ipc/botSessionInputGuard.js');
     const canResume = ({ botId, role, profileStatus }: { botId: string; role: string; profileStatus: string }) =>
@@ -1223,13 +1286,24 @@ describe('sessionActiveTurn', () => {
       ['link-shadowed', 'bot-shadowed', 'bot-shadowed-canonical', 'canonical', startedAt],
     );
     await seedSession(client, 'bot-unlinked', { startedAt, source: 'bot' });
+    await seedSession(client, 'bot-hidden', { startedAt, source: 'bot' });
+    await client.exec("INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at) VALUES ('link-hidden', 'bot-1', 'bot-hidden', 'routine', ?)", [startedAt]);
+    await client.exec("UPDATE sessions SET hidden_at = ? WHERE id = 'bot-hidden'", [startedAt + 1]);
+    for (const sessionId of ['bot-channel', 'bot-history', 'bot-hidden', 'bot-unlinked']) {
+      await client.exec(
+        'INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [`card-${sessionId}`, `card-${sessionId}`, sessionId, 'ask_user', '{"status":"pending"}', startedAt + 100],
+      );
+    }
 
     expect((await listInterruptedResumeCandidateRows(canResume)).map((r) => r.sessionId).sort()).toEqual([
       'bot-canonical',
-      'bot-channel',
       'bot-delegation',
       'bot-routine',
       's-desktop',
+    ]);
+    expect(await listInterruptedAwaitingAnswer(client)).toEqual([
+      { sessionId: 'bot-channel', askClientId: 'card-bot-channel' },
     ]);
     expect(await listInterruptedPendingSessionIds()).toEqual(['s-desktop']);
   });
