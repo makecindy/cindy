@@ -142,5 +142,57 @@
     "ok": false,
     "code": "NAV_ICON_NO_GRAPHICS",
     "reasonContains": "嵌入的位图"
+  },
+  "css-animation-infinite.svg": {
+    "ok": true,
+    "contains": [
+      "@keyframes spin"
+    ],
+    "warningCodes": [
+      "NAV_ICON_ANIMATION"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_ANIMATION",
+        "infinite": true
+      }
+    ],
+    "messagesContain": [
+      "含有 CSS 动画（无限循环）",
+      "prefers-reduced-motion: reduce"
+    ]
+  },
+  "css-animation-finite.svg": {
+    "ok": true,
+    "warningCodes": [
+      "NAV_ICON_ANIMATION"
+    ],
+    "expectedWarnings": [
+      {
+        "code": "NAV_ICON_ANIMATION",
+        "infinite": false
+      }
+    ],
+    "messagesContain": [
+      "含有 CSS 动画（播放 3 次后停止）"
+    ]
+  },
+  "keyframes-unused.svg": {
+    "ok": true,
+    "contains": [
+      "@keyframes spin"
+    ],
+    "warnings": []
+  },
+  "smil-animate.svg": {
+    "ok": true,
+    "absent": [
+      "animate"
+    ],
+    "changesContain": [
+      "已移除 animate",
+      "已移除 animateTransform"
+    ],
+    "warnings": []
   }
 }

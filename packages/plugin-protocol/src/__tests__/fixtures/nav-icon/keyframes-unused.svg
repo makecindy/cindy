@@ -1,0 +1,1 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><style>@keyframes spin{to{transform:rotate(360deg)}}.a{animation:none}.b{transition:opacity .2s}.c{animation:spin 0s infinite}</style><rect class="a b c" x="6" y="6" width="12" height="12" fill="#3b82f6"/></svg>

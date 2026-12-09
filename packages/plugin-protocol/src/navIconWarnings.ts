@@ -1,3 +1,4 @@
+import { TokenType, tokenize, type CSSToken } from '@csstools/css-tokenizer';
 import type { Element } from '@xmldom/xmldom';
 import { color, rgb } from 'd3-color';
 import postcss from 'postcss';
@@ -6,7 +7,8 @@ const backgrounds = { light: '#eeeee9', dark: '#181818' } as const;
 type Scheme = keyof typeof backgrounds;
 export type NavIconWarning =
   | { code: 'NAV_ICON_NO_DARK_SCHEME'; file: string; message: string }
-  | { code: 'NAV_ICON_LOW_CONTRAST'; file: string; message: string; color: string; ratio: number; scheme: Scheme; background: string; source: string };
+  | { code: 'NAV_ICON_LOW_CONTRAST'; file: string; message: string; color: string; ratio: number; scheme: Scheme; background: string; source: string }
+  | { code: 'NAV_ICON_ANIMATION'; file: string; message: string; infinite: boolean };
 const paints = new Set(['fill', 'stroke', 'stop-color', 'color', 'flood-color', 'lighting-color']);
 const opacities = new Set(['opacity', 'fill-opacity', 'stroke-opacity', 'stop-opacity']);
 const unpainted = new Set(['mask', 'clippath', 'filter']);
@@ -179,6 +181,8 @@ export function navIconWarnings(elements: Element[], file: string, changes: Set<
     if (undarkened.includes(f)) continue;
     warnings.push({ code: 'NAV_ICON_LOW_CONTRAST', file, color: f.color, ratio: f.ratio, scheme: f.scheme, background: backgrounds[f.scheme], source: f.source, message: contrastMessage(f, file) });
   }
+  const motion = animationWarning(elements, file);
+  if (motion) warnings.push(motion);
   return warnings;
 }
 
@@ -201,4 +205,94 @@ function contrastMessage(f: Finding, file: string) {
     ? '请在 <style> 的 @media (prefers-color-scheme: dark) 规则里把它换成更亮的颜色'
     : '请把 SVG 默认配色里的这个颜色换成更暗的颜色';
   return `${file} 中 ${f.source} 为 ${f.color}，${contrast}。${adjustment}，对比度至少要达到 3:1。`;
+}
+
+type AnimationLists = { names?: (string | undefined)[]; durations?: number[]; counts?: number[] };
+const keyframesRule = /^(?:-(?:webkit|moz|o)-)?keyframes$/i;
+
+function cssLayers(value: string) {
+  const layers: CSSToken[][] = [[]];
+  let depth = 0;
+  for (const token of tokenize({ css: value })) {
+    if (token[0] === TokenType.Function || token[0] === TokenType.OpenParen) depth++;
+    else if (token[0] === TokenType.CloseParen) depth = Math.max(0, depth - 1);
+    else if (depth === 0 && token[0] === TokenType.Comma) layers.push([]);
+    else if (depth === 0 && ![TokenType.Whitespace, TokenType.Comment, TokenType.EOF].includes(token[0])) layers.at(-1)!.push(token);
+  }
+  return layers;
+}
+
+function seconds(token: CSSToken) {
+  if (token[0] !== TokenType.Dimension) return;
+  const unit = token[4].unit.toLowerCase();
+  return unit === 's' ? token[4].value : unit === 'ms' ? token[4].value / 1000 : undefined;
+}
+
+function iterations(token: CSSToken) {
+  if (token[0] === TokenType.Number) return token[4].value;
+  if (token[0] === TokenType.Ident && token[4].value.toLowerCase() === 'infinite') return Infinity;
+}
+
+function readAnimation(declarations: [string, string][], keyframes: Set<string>): AnimationLists {
+  const lists: AnimationLists = {};
+  for (const [rawProp, value] of declarations) {
+    const prop = rawProp.toLowerCase().replace(/^-(?:webkit|moz|o)-/, '');
+    const layers = cssLayers(value);
+    if (prop === 'animation') {
+      lists.names = layers.map(layer => layer.map(t => t[0] === TokenType.Ident || t[0] === TokenType.String ? t[4].value : undefined).find(name => name !== undefined && keyframes.has(name)));
+      lists.durations = layers.map(layer => layer.map(seconds).find(time => time !== undefined) ?? 0);
+      lists.counts = layers.map(layer => layer.map(iterations).find(count => count !== undefined) ?? 1);
+    } else if (prop === 'animation-name') {
+      lists.names = layers.map(layer => layer[0]?.[0] === TokenType.Ident || layer[0]?.[0] === TokenType.String ? layer[0][4].value as string : undefined);
+    } else if (prop === 'animation-duration') {
+      lists.durations = layers.map(layer => (layer[0] && seconds(layer[0])) ?? 0);
+    } else if (prop === 'animation-iteration-count') {
+      lists.counts = layers.map(layer => (layer[0] && iterations(layer[0])) ?? 1);
+    }
+  }
+  return lists;
+}
+
+function animationWarning(elements: Element[], file: string): NavIconWarning | undefined {
+  const keyframes = new Set<string>();
+  const blocks: [string, string][][] = [];
+  for (const sheet of elements.filter(el => el.tagName === 'style')) {
+    try {
+      const root = postcss.parse(sheet.textContent ?? '');
+      root.walkAtRules(keyframesRule, rule => { keyframes.add(rule.params.trim().replace(/^(['"])(.*)\1$/, '$2')); });
+      root.walkRules(rule => {
+        for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) if (p.type === 'atrule' && keyframesRule.test(p.name)) return;
+        blocks.push(rule.nodes.filter(node => node.type === 'decl').map(decl => [decl.prop, decl.value]));
+      });
+    } catch { continue; }
+  }
+  for (const el of elements) {
+    const style = el.getAttribute('style');
+    if (!style) continue;
+    try {
+      const declarations: [string, string][] = [];
+      postcss.parse(style).walkDecls(decl => { declarations.push([decl.prop, decl.value]); });
+      blocks.push(declarations);
+    } catch { continue; }
+  }
+  if (!keyframes.size) return;
+  const parsed = blocks.map(block => readAnimation(block, keyframes));
+  const anyDuration = Math.max(0, ...parsed.flatMap(lists => lists.durations ?? []));
+  const anyCount = Math.max(1, ...parsed.flatMap(lists => lists.counts ?? []));
+  const counts: number[] = [];
+  for (const lists of parsed) {
+    (lists.names ?? []).forEach((name, i) => {
+      if (name === undefined || !keyframes.has(name)) return;
+      const duration = lists.durations ? lists.durations[i % lists.durations.length] : anyDuration;
+      const count = lists.counts ? lists.counts[i % lists.counts.length] : anyCount;
+      if (duration > 0 && count > 0) counts.push(count);
+    });
+  }
+  if (!counts.length) return;
+  const infinite = counts.includes(Infinity);
+  const playback = infinite ? '无限循环' : `播放 ${Math.max(...counts)} 次后停止`;
+  return {
+    code: 'NAV_ICON_ANIMATION', file, infinite,
+    message: `${file} 含有 CSS 动画（${playback}）。导航图标会一直显示在侧栏，上架审核时会重点检查动画是否干扰使用。建议只在表示状态时使用动画，并在 @media (prefers-reduced-motion: reduce) 里停止动画。`,
+  };
 }
