@@ -211,13 +211,13 @@ it('keeps the cold owner legacy root intact during handoff lookup', () => {
 it('proves the exact handoff installation before checking session visibility', async () => {
   await stampLegacyOrganizationInstall();
   const fresh = await manager.install(await makeCindy('hello', true), { namespace: 'other' });
-  if (!fresh.ghost) throw new Error(JSON.stringify(fresh.rejection));
+  if ('rejection' in fresh) throw new Error(JSON.stringify(fresh.rejection));
   const visible = (item: InstalledGhost['manifest']) => !!item.skill;
   expect(manager.readHandoffStorageKey('hello', visible)).toBeNull();
   const key = installedGhostStoragePart(fresh.ghost);
   expect(manager.readHandoffStorageKey(key, visible)).toBe(key);
   const other = await manager.install(await makeCindy('helper'), { namespace: 'acme' });
-  if (!other.ghost) throw new Error(JSON.stringify(other.rejection));
+  if ('rejection' in other) throw new Error(JSON.stringify(other.rejection));
   const otherKey = installedGhostStoragePart(other.ghost);
   await manager.setEnabled(otherKey, false);
   expect(manager.readHandoffStorageKey('helper', () => true)).toBe(otherKey);

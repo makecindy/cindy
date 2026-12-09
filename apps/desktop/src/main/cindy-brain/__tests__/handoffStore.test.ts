@@ -16,7 +16,7 @@ function store(now: { value: number }, quota?: { files: number; bytes: number })
 const bytes = (text: string) => new TextEncoder().encode(text);
 
 describe('handoff folder receipts', () => {
-  function fixture(key = (id: string) => id === 'art' ? id : null) {
+  function fixture(key: (id: string) => string | null = id => id === 'art' ? id : null) {
     const dir = fs.mkdtempSync(path.join(temp, 'profiles-'));
     const profile = (name: string) => path.join(dir, name, 'owners', 'synthetic', 'ghost-handoff');
     let root = profile('desktop');
