@@ -278,6 +278,28 @@ export function createHostServer(input) {
         }
         return;
       }
+      if (deps.maintenanceControl && request.method === 'POST' && url.pathname === '/control/maintenance-restart') {
+        if (!isTrustedNativeClient()) { send(response, 403, { error: 'maintenance_forbidden' }); return; }
+        const ingress = deps.readOwnerStamp?.();
+        const currentOwner = () => {
+          const current = deps.readOwnerStamp?.();
+          return Boolean(ingress?.dataOwnerId && current?.dataOwnerId === ingress.dataOwnerId
+            && current.ownerGeneration === ingress.ownerGeneration && !ownerRequestUnavailable()
+            && ownerDrainGeneration === ingressOwnerDrain);
+        };
+        if (!currentOwner()) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
+        const body = await readJson(request, 1024);
+        const replyAccepted = onCommitted => {
+          response.writeHead(202, JSON_HEADERS);
+          onCommitted();
+          response.end(JSON.stringify({ accepted: true }));
+        };
+        const result = await deps.maintenanceControl(body, deps.instanceId, response, currentOwner, replyAccepted);
+        if (response.headersSent) return;
+        if (!result || !currentOwner()) { send(response, 409, { error: 'maintenance_scope_changed' }); return; }
+        send(response, result.status, result.body);
+        return;
+      }
       if (request.method === 'POST' && url.pathname === '/control/stop') {
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
         const body = await readJson(request);
