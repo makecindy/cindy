@@ -313,7 +313,8 @@ describe('composerDraftSyncBridge', () => {
     const bridge = createBridge();
     await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
     notify({ status: 'disconnected', connection: 1, recovery: 0 });
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(2000);
+    const clearedAt = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(clearedAt);
     try {
       bridge.markLocalTextEdit(key);
     } finally {
@@ -323,7 +324,7 @@ describe('composerDraftSyncBridge', () => {
     activeText.set(key, retyped);
     await bridge.pushText(key, retyped);
     expect(localMutate).not.toHaveBeenCalled();
-    localList.mockResolvedValue({ drafts: [], revision: 2, clearedBySessionKey: { [key]: 2000 } });
+    localList.mockResolvedValue({ drafts: [], revision: 2, clearedBySessionKey: { [key]: clearedAt } });
     localMutate.mockResolvedValueOnce({ applied: true, draft: { ...original, revision: 3 }, revision: 3 });
     notify({ status: 'connected', connection: 2, recovery: 1 });
     await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
@@ -383,6 +384,64 @@ describe('composerDraftSyncBridge', () => {
     expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({ sessionKey: key, baseRevision: 2, text: 'new' }));
     expect(activeText.get(key)).toEqual(text);
     reopened.resetForTest();
+  });
+
+  it.each(['acknowledged base', 'unrelated base'] as const)('restores newer pending text over a reopened %s', async base => {
+    const { bridge, notify, key, text, original } = await prepareLocalReplay();
+    const savedFirst = { ...original, revision: 3, text: 'new', richDocText: 'new', richDoc: text };
+    const firstWrite = Promise.withResolvers<{ applied: boolean; revision: number; draft: typeof savedFirst }>();
+    localMutate.mockReturnValueOnce(firstWrite.promise).mockRejectedValueOnce(new Error('newer text did not commit'));
+    notify({ status: 'connected', connection: 2, recovery: 1 });
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledOnce());
+    const newer = plainTextToComposerDocument('newer');
+    activeText.set(key, newer);
+    bridge.markLocalTextEdit(key);
+    await bridge.pushText(key, newer);
+    firstWrite.resolve({ applied: true, revision: 3, draft: savedFirst });
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
+    bridge.resetForTest();
+    activeText.clear();
+
+    const hostDraft = base === 'acknowledged base' ? savedFirst : { ...original, revision: 4, text: 'other window' };
+    localList.mockResolvedValue({ drafts: [hostDraft], revision: hostDraft.revision, clearedBySessionKey: {} });
+    localMutate.mockResolvedValue({ applied: true, revision: 5, draft: null });
+    const reopened = createBridge();
+    await reopened.hydrateOwner(ownerId, currentOwnerPrefix());
+    expect(activeText.get(key)).toEqual(newer);
+    if (base === 'acknowledged base') {
+      expect(localMutate).toHaveBeenCalledTimes(3);
+      expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({ sessionKey: key, baseRevision: 3, text: 'newer' }));
+    } else {
+      await reopened.pushText(key, newer);
+      expect(localMutate).toHaveBeenCalledTimes(2);
+    }
+    reopened.resetForTest();
+  });
+
+  it.each(['host reconnect', 'route change'] as const)('resumes a local replay after returning to the local route on %s', async trigger => {
+    const { bridge, notify, key, text, original } = await prepareLocalReplay();
+    const firstWrite = Promise.withResolvers<never>();
+    localMutate.mockReturnValueOnce(firstWrite.promise);
+    const writing = bridge.pushText(key, text);
+    notify({ status: 'connected', connection: 2, recovery: 1 });
+    await vi.waitFor(() => expect(localList).toHaveBeenCalledTimes(2));
+    resolveRemoteDevice = () => 'mac-mini';
+    if (trigger === 'route change') bridge.recheckLocalReplayRoutes?.();
+    firstWrite.reject(new Error('write did not commit'));
+    await writing;
+    const written = { ...original, revision: 3, text: 'new', richDocText: 'new', richDoc: text };
+    localMutate.mockResolvedValueOnce({ applied: true, revision: 3, draft: written });
+    resolveRemoteDevice = () => null;
+    if (trigger === 'route change') bridge.recheckLocalReplayRoutes?.();
+    else {
+      notify({ status: 'disconnected', connection: 2, recovery: 1 });
+      notify({ status: 'connected', connection: 3, recovery: 2 });
+    }
+    await vi.waitFor(() => expect(localMutate).toHaveBeenCalledTimes(2));
+    expect(localMutate).toHaveBeenLastCalledWith(expect.objectContaining({ sessionKey: key, baseRevision: 2, text: 'new' }));
+    expect(remoteInvoke).not.toHaveBeenCalled();
+    expect(readPersistedRemoteComposerDrafts(currentOwnerPrefix())).toEqual([]);
+    bridge.resetForTest();
   });
 
   it('keeps queued local replay state out of the remote draft queue', async () => {

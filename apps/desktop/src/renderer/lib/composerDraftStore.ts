@@ -369,6 +369,10 @@ export function setComposerDraftRemoteSessionResolver(
   remoteSessionDeviceResolver = resolver;
 }
 
+export function recheckLocalComposerDraftReplayRoutes(): void {
+  syncBridge.recheckLocalReplayRoutes();
+}
+
 export function syncRemoteComposerDraft(deviceId: string, sessionKey: string): Promise<void> {
   return syncBridge.syncRemoteDraft(deviceId, sessionKey);
 }

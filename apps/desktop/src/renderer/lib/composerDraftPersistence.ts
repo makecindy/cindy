@@ -182,11 +182,14 @@ export function clearMigratedPersistedComposerDrafts(
 export interface PersistedLocalComposerDraftReplay extends StoredComposerDraft {
   clearedAt: number;
   revision: number;
+  confirmedRevision?: number;
 }
 
 function parseLocalReplay(raw: string, now: number): PersistedLocalComposerDraftReplay | null {
   const draft = parseStored(raw) as PersistedLocalComposerDraftReplay | null;
   return draft && Number.isSafeInteger(draft.revision) && draft.revision > 0 &&
+    (draft.confirmedRevision === undefined ||
+      (Number.isSafeInteger(draft.confirmedRevision) && draft.confirmedRevision > draft.revision)) &&
     Number.isFinite(draft.clearedAt) && draft.updatedAt >= draft.clearedAt &&
     now - draft.updatedAt <= COMPOSER_DRAFT_TTL_MS ? draft : null;
 }
