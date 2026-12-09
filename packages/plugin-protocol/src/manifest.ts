@@ -101,6 +101,7 @@ export interface GhostMainViewDecl {
   title?: string;
   icon?: GhostMainViewIcon;
   preferredIcon?: string;
+  navIcon?: string;
   html: string;
   open?: GhostMainViewOpenMode;
   side?: GhostTabSide;
@@ -1204,7 +1205,8 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
       }
     }
     mainView = {
-      ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'open', 'side', 'multiple']),
+      ...unknownDeclarationFields(raw.mainView, ['html', 'title', 'icon', 'preferredIcon', 'navIcon', 'open', 'side', 'multiple']),
+      ...(isSafeGhostRelativePath(raw.mainView.navIcon) && /\.svg$/i.test(raw.mainView.navIcon) ? { navIcon: raw.mainView.navIcon } : {}),
       ...(typeof raw.mainView.preferredIcon === 'string' ? { preferredIcon: raw.mainView.preferredIcon } : {}),
       ...(raw.mainView.title !== undefined ? { title: raw.mainView.title } : {}),
       ...(raw.mainView.icon !== undefined ? { icon: raw.mainView.icon as GhostMainViewIcon } : {}),

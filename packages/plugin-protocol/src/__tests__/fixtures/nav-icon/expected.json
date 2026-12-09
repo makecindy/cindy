@@ -1,0 +1,59 @@
+{
+  "palette.svg": {
+    "ok": true,
+    "contains": [
+      "@media (prefers-color-scheme: dark)"
+    ],
+    "warnings": []
+  },
+  "clean.svg": {
+    "ok": true,
+    "contains": [
+      "viewBox=\"0 0 24 24\"",
+      "M2 2L22 22"
+    ],
+    "absent": [
+      "design",
+      "script",
+      "foreignObject",
+      "feImage",
+      "image",
+      "onclick",
+      "@import",
+      "other.svg",
+      "draft"
+    ],
+    "warningIncludes": [
+      "深色模式会沿用相同颜色",
+      "#1f2937 在深色侧栏背景"
+    ]
+  },
+  "gradient.svg": {
+    "ok": true,
+    "contains": [
+      "stop-color=\"#abcdef\"",
+      "stop-opacity=\".8\"",
+      "url(#g)"
+    ]
+  },
+  "no-graphics.svg": {
+    "ok": false,
+    "code": "no_graphic"
+  },
+  "bad-viewbox.svg": {
+    "ok": false,
+    "code": "view_box"
+  },
+  "missing-viewbox.svg": {
+    "ok": false,
+    "code": "view_box"
+  },
+  "malformed.svg": {
+    "ok": false,
+    "code": "xml"
+  },
+  "oversize.svg": {
+    "ok": false,
+    "code": "output_size"
+  }
+}
