@@ -268,7 +268,26 @@ describe.each(SUPPORTED_LOCALES)('error presentation in %s', locale => {
     expect(screen.getByText(locales[next].chat.errorBanner.networkShowRaw)).toBeTruthy();
   });
 
-  it('does not offer Cindy billing for an auxiliary review provider quota failure', async () => {
+  it('keeps auto-review quota guidance above shared-provider recovery on shared tasks', async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
+  const choose = vi.fn();
+  const rawQuotaError = '[AUTO_REVIEW_UNAVAILABLE] The automatic review model gateway quota is exhausted. '
+    + 'Check usage or billing, then confirm this action.';
+  render(<I18nextProvider i18n={i18n}><ErrorBanner
+    error={remoteErrorMessageForBanner(rawQuotaError)}
+    agentDeviceId="share:team"
+    onRetry={vi.fn()}
+    onChooseComputer={choose}
+  /></I18nextProvider>);
+
+  expect(screen.getByText(en.chat.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA)).toBeTruthy();
+  expect(screen.queryByText(en.sharedTaskRecovery.reason.budget)).toBeNull();
+  expect(screen.queryByRole('button', { name: en.sharedTaskRecovery.choose })).toBeNull();
+  expect(choose).not.toHaveBeenCalled();
+});
+
+it('does not offer Cindy billing for an auxiliary review provider quota failure', async () => {
   const i18n = createInstance();
   await i18n.init({ lng: 'en', resources: { en: { translation: en } } });
   const onViewBalance = vi.fn();
