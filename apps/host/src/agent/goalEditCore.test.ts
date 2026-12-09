@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { commitGoalEdit, createGoalEditBoundary } from '../../../desktop/src/main/goal-host/goalEditCore.ts';
+import type { GoalState, GoalUpdatePatch, GoalTurnEventObserver, GoalTurnReservation, SessionLike } from '../../../desktop/src/main/goal-host/types.ts';
+import { type GoalEditTransaction, commitGoalEdit, createGoalEditBoundary } from '../../../desktop/src/main/goal-host/goalEditCore.ts';
 import { GoalController } from '../../../desktop/src/main/goal-host/controller.ts';
 import { GoalStorage } from '../../../desktop/src/main/goal-host/storage.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
@@ -13,7 +14,7 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 
-async function fixture(t) {
+async function fixture(t: TestContext) {
   const root = mkdtempSync(path.join(tmpdir(), 'cindy-goal-edit-'));
   configureUserDataDir(root);
   configureAppDataDir(path.join(root, 'app'));
@@ -26,21 +27,22 @@ async function fixture(t) {
   const id = 'task';
   drizzle.insert(sessions).values({
     id, status: 'active', title: id, workingDir: root, agentKind: 'cc', model: 'fixture',
-    workspaceKind: 'directory', createdAt: 1, updatedAt: 1,
+    workspaceKind: 'project', createdAt: 1, updatedAt: 1,
   }).run();
   const storage = new GoalStorage(() => drizzle);
   const maker = createFakeMaker();
-  const session = await maker.createSession({ id, agentKind: 'claude-code', workingDir: root });
-  let reservation;
-  let original;
-  let goal;
-  let observe;
-  let finishing;
+  const fakeSession = await maker.createSession({ id, agentKind: 'claude-code', workingDir: root });
+  const session = fakeSession as typeof fakeSession & SessionLike;
+  let reservation: GoalTurnReservation | undefined;
+  let original: GoalTurnReservation;
+  let goal: object;
+  let observe: GoalTurnEventObserver | undefined;
+  let finishing: Promise<void>;
   let retired = 0;
   let held = false;
   const boundary = createGoalEditBoundary(
-    () => controller.turns.get(id) === goal,
-    () => controller.turns.get(id)?.reservation === original,
+    () => controller['turns'].get(id) === goal,
+    () => controller['turns'].get(id)?.reservation === original,
     () => { retired++; observe = undefined; },
   );
   const defaults = { maxTurns: 10, budgetTokens: null, noProgressLimit: null };
@@ -63,12 +65,19 @@ async function fixture(t) {
   t.after(() => controller.dispose());
   await controller.startGoal({ sessionId: id, objective: 'old objective', agentKind: 'claude-code' },
     new AbortController().signal);
+  assert.ok(reservation);
   original = reservation;
-  goal = controller.turns.get(id);
-  assert.equal(goal.reservation, original);
+  const current = controller['turns'].get(id);
+  assert.ok(current);
+  goal = current;
+  assert.equal(current.reservation, original);
   await storage.update(id, { turnsUsed: 3, tokensUsed: 11 });
-  const read = () => drizzle.select().from(sessionGoals).where(eq(sessionGoals.sessionId, id)).get();
-  const tx = {
+  const read = (): GoalState => {
+    const row = drizzle.select().from(sessionGoals).where(eq(sessionGoals.sessionId, id)).get();
+    assert.ok(row);
+    return row;
+  };
+  const tx: GoalEditTransaction = {
     read,
     write(state) { drizzle.update(sessionGoals).set(state).where(eq(sessionGoals.sessionId, id)).run(); },
     insertUpdatedObjective(sessionId, clientId, content, createdAt) {
@@ -79,16 +88,16 @@ async function fixture(t) {
     },
     assertWritable() { if (held) throw new Error('held'); },
   };
-  const edit = (patch, expected = read()) => commitGoalEdit({
+  const edit = (patch: GoalUpdatePatch, expected = read()) => commitGoalEdit({
     expected, normalized: patch, clientId: 'edit-message', at: 30,
   }, work => db.transaction(() => work(tx))());
-  const firstObserver = observe;
+  const firstObserver = observe!;
   function done() {
     session.running = false;
     firstObserver({
       type: 'done', data: { usage: { promptTokens: 5, completionTokens: 2 } },
       sessionInstanceId: session.instanceId, sessionTurnGeneration: original.generation,
-      turnOrigin: { kind: 'goal', goalSessionId: id }, turnScope: 'foreground',
+      turnOrigin: { kind: 'goal', goalSessionId: id }, turnScope: 'turn',
     });
     return finishing;
   }
@@ -96,7 +105,7 @@ async function fixture(t) {
     db, edit, read, storage, boundary, done, maker, session, controller,
     history: () => drizzle.select().from(messages).all(),
     retirementCount: () => retired,
-    hold: value => { held = value; },
+    hold: (value: boolean) => { held = value; },
   };
 }
 
@@ -107,15 +116,15 @@ for (const during of [false, true]) {
     { timeout: 10_000 }, async t => {
       const f = await fixture(t);
       f.db.exec("CREATE TRIGGER deny_history BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'history refused'); END");
-      const entered = Promise.withResolvers();
-      const proceed = Promise.withResolvers();
+      const entered = Promise.withResolvers<void>();
+      const proceed = Promise.withResolvers<void>();
       const edit = f.boundary.edit(async () => {
         entered.resolve();
         await proceed.promise;
         return f.edit(lower);
       });
       await entered.promise;
-      const sent = Promise.withResolvers();
+      const sent = Promise.withResolvers<void>();
       f.maker.onSent(() => sent.resolve());
       if (during) f.done();
       proceed.resolve();
@@ -188,8 +197,8 @@ test('reentrant lowering with unchanged text leaves the turn live on a refused s
 
 test('an earlier terminal write settles once before a lower limit is evaluated', async t => {
   const f = await fixture(t);
-  const started = Promise.withResolvers();
-  const proceed = Promise.withResolvers();
+  const started = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
   let settlements = 0;
   const finish = async () => {
     started.resolve();
@@ -215,7 +224,7 @@ test('a real done releases its reservation before an edit of the same goal commi
   const first = f.done();
   const edit = f.boundary.edit(async () => f.edit({ objective: 'after done', maxTurns: 4 }));
   await Promise.all([first, edit]);
-  assert.equal(f.controller.turns.get('task')?.reservation, undefined);
+  assert.equal(f.controller['turns'].get('task')?.reservation, undefined);
   assert.equal(f.retirementCount(), 0);
   assert.deepEqual([f.read().objective, f.read().turnsUsed, f.read().tokensUsed, f.read().status],
     ['after done', 4, 18, 'budgetLimited']);
@@ -247,7 +256,7 @@ test('a refused real done fences edits and duplicate events until its accounting
       .run('task', startedAt);
     assert.equal(receipt.changes, 1);
   };
-  await assert.rejects(f.boundary.reconcileDone(confirm), /accounting refused/);
+  await assert.rejects(f.boundary.reconcileDone(async () => confirm()), /accounting refused/);
   await assert.rejects(f.boundary.done(async () => assert.fail('duplicate done replayed')), /accounting refused/);
   await assert.rejects(edit(), /accounting refused/);
   assert.deepEqual([f.read().objective, f.read().status, f.read().turnsUsed, f.history().length],

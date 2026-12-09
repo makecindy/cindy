@@ -19,21 +19,21 @@ db.exec(`CREATE TABLE IF NOT EXISTS audit (action TEXT);
     BEGIN INSERT INTO audit VALUES ('activated'); END;
   CREATE TRIGGER IF NOT EXISTS observed_cleanup AFTER UPDATE OF record ON goal WHEN old.record IS NOT NULL AND new.record IS NULL
     BEGIN INSERT INTO audit VALUES ('cleaned'); END;`);
-const read = () => db.prepare('SELECT * FROM goal').get();
+type GoalRow = { status: string; marker: number; record: string | null; lifecycle: string };
 const owned = "lifecycle = json_extract(record,'$.lifecycleId') AND json_extract(record,'$.operationId') = ?";
-function requireOne(write, operation) {
+function requireOne(write: Database.RunResult, operation: string) {
   if (write.changes !== 1) throw new Error(operation + ' lost ownership');
 }
-function activate(id) {
+function activate(id: string) {
   db.transaction(() => {
-    const row = db.prepare("SELECT status FROM goal WHERE " + owned + " AND json_extract(record,'$.phase')='accepted'").get(id);
+    const row = db.prepare<[string], Pick<GoalRow, 'status'>>("SELECT status FROM goal WHERE " + owned + " AND json_extract(record,'$.phase')='accepted'").get(id);
     if (!row) throw new Error('activation lost ownership');
     if (row.status === 'active') return;
     requireOne(db.prepare("UPDATE goal SET status='active' WHERE status='paused' AND " + owned).run(id), 'activation');
   })();
   if (phase === 'after-activation') process.exit(74);
 }
-function remove(id) {
+function remove(id: string) {
   requireOne(db.prepare('UPDATE goal SET record=NULL WHERE ' + owned).run(id), 'cleanup');
 }
 if (phase === 'replace-before-receipt') {
@@ -49,8 +49,9 @@ if (phase === 'replace-before-cleanup') {
     BEGIN UPDATE goal SET status='paused', record=json_set(record,'$.operationId','new-operation','$.phase','attempting'); END;`);
 }
 if (phase === 'restart') {
-  const row = read();
-  const record = JSON.parse(row.record);
+  const row = db.prepare<[], GoalRow>('SELECT * FROM goal').get();
+  if (!row) throw new Error('Missing goal fixture');
+  const record = row.record === null ? null : JSON.parse(row.record);
   const action = recoverGoalAttempt({ ...attempt, lifecycleId: row.lifecycle, interruptedAt: row.marker }, record);
   if (action === 'settle-accepted') {
     activate(record.operationId);
@@ -79,8 +80,8 @@ if (phase === 'restart') {
         + owned + " AND json_extract(record,'$.phase')='attempting'").run(id), 'receipt');
       if (phase === 'after-receipt') process.exit(73);
     },
-    activate,
-    remove,
+    async activate(id) { activate(id); },
+    async remove(id) { remove(id); },
   });
 }
 vendor.close();
