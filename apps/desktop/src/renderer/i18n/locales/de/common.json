@@ -2839,11 +2839,14 @@
         "checkFailed": "Cindy konnte die Berechtigung für den Sichtschutz auf diesem Computer nicht prüfen.",
         "saveFailed": "Die Einstellung für den Sichtschutz konnte nicht gespeichert werden.",
         "shortcut": {
-          "label": "Tastenkürzel für den Sichtschutz",
-          "hint": "Drücke es, wenn du kurz weggehst, um den Bildschirm sofort zu verdecken – auch wenn die Option oben aus ist. Die KI arbeitet weiter; ein Tastendruck oder Klick sperrt den Mac.",
+          "label": "Sichtschutz per Tastenkürzel sofort öffnen",
+          "hint": "Verdeckt beim Drücken sofort alle Bildschirme. Die KI arbeitet weiter; ein Tastendruck oder Klick sperrt den Mac.",
           "change": "Ändern",
-          "set": "Festlegen",
-          "lockKeys": "Die Touch ID-Taste und ⌃⌘Q öffnen zuerst den Sichtschutz. Drücke erneut, um zu sperren."
+          "set": "Tastenkürzel festlegen",
+          "lockKeys": "Wenn das aktiv ist, öffnen die Touch ID-Taste und ⌃⌘Q zuerst den Sichtschutz. Drücke erneut, um zu sperren.",
+          "lockKeysOn": "„Sichtschutz statt Sperren verwenden“ ist aktiv: Die Touch ID-Taste und ⌃⌘Q öffnen ebenfalls den Sichtschutz.",
+          "permissionMissing": "Der Sichtschutz braucht die Berechtigung für Bedienungshilfen.",
+          "grant": "Zugriff erlauben"
         }
       }
     },

@@ -14,6 +14,7 @@ import { isAwayGuardDelaySeconds } from '../../../shared/awayGuard';
 import { awayFromComputerSettings } from './AwayFromComputerSection.settings-search';
 import { AwayGuardShortcutRow, useAwayGuardShortcutAvailable } from './AwayGuardShortcutRow';
 import { BehaviorRow } from './BehaviorRow';
+import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 
 export function AwayFromComputerSection() {
   const { t } = useTranslation();
@@ -24,12 +25,18 @@ export function AwayFromComputerSection() {
   const platform = window.electronAPI?.platform;
   const canPreview = platform !== 'linux';
   const shortcutAvailable = useAwayGuardShortcutAvailable() && awayGuard.available && platform === 'darwin';
+  const { entry: searchEntry } = useSettingsSearchNavigation();
+  const shortcutWantsPermission = shortcutAvailable && !privacyOn && (
+    awayGuard.state?.shortcutNeedsPermission === true ||
+    searchEntry?.id === awayFromComputerSettings.awayGuardShortcut.id
+  );
 
   const idle = awayGuard.preview === 'idle';
   const permissionUnknown = awayGuard.preview === 'checkFailed' ||
     (idle && (awayGuard.readFailed || (privacyOn && awayGuard.state?.permission === 'unknown')));
   const permissionMissing = awayGuard.preview === 'permission' ||
-    (idle && !awayGuard.readFailed && privacyOn && awayGuard.state?.permission === 'missing');
+    (idle && !awayGuard.readFailed && (privacyOn || shortcutWantsPermission) && awayGuard.state?.permission === 'missing');
+  const noticeAtShortcut = idle && shortcutWantsPermission;
   const failed = awayGuard.preview === 'unavailable' || (idle && !!awayGuard.state?.backgroundFailure);
   const appPath = awayGuard.state?.permissionAppPath;
   const modernPermissions = usesMacProtectionOverride(platform, window.electronAPI?.osRelease);
@@ -139,10 +146,10 @@ export function AwayFromComputerSection() {
           ariaLabel={t(awayFromComputerSettings.awayGuard.titleKey)}
           note={
             <div className="flex flex-col items-start gap-2 pt-1">
-              {privacyOn && shortcutAvailable && (
+              {shortcutAvailable && (
                 <span>{t('settings.windowBehavior.awayGuard.shortcut.lockKeys')}</span>
               )}
-              {permissionNotice}
+              {!noticeAtShortcut && permissionNotice}
               {canPreview && (
                 <div className="flex flex-wrap items-center gap-2" aria-live="polite">
                   <Button
@@ -205,7 +212,7 @@ export function AwayFromComputerSection() {
   if (shortcutAvailable) {
     rows.push({
       key: 'away-guard-shortcut',
-      node: <AwayGuardShortcutRow />,
+      node: <AwayGuardShortcutRow notice={noticeAtShortcut ? permissionNotice : undefined} />,
     });
   }
 

@@ -2887,11 +2887,14 @@
         "checkFailed": "Cindy no pudo comprobar los permisos de la pantalla de privacidad en este equipo.",
         "saveFailed": "No se pudo guardar el ajuste de la pantalla de privacidad.",
         "shortcut": {
-          "label": "Atajo de la pantalla de privacidad",
-          "hint": "Púlsalo al ausentarte para cubrir la pantalla al instante, aunque la opción de arriba esté desactivada. La IA sigue trabajando; pulsar una tecla o hacer clic bloquea el Mac.",
+          "label": "Abrir la pantalla de privacidad con un atajo",
+          "hint": "Al pulsarlo cubre al instante todas las pantallas. La IA sigue trabajando; pulsar una tecla o hacer clic bloquea el Mac.",
           "change": "Cambiar",
-          "set": "Configurar",
-          "lockKeys": "El botón Touch ID y ⌃⌘Q abren primero la pantalla de privacidad. Vuelve a pulsar para bloquear."
+          "set": "Configurar atajo",
+          "lockKeys": "Si está activado, el botón Touch ID y ⌃⌘Q abren primero la pantalla de privacidad. Vuelve a pulsar para bloquear.",
+          "lockKeysOn": "«Usar pantalla de privacidad en lugar de bloquear» está activado: el botón Touch ID y ⌃⌘Q también abren la pantalla de privacidad.",
+          "permissionMissing": "La pantalla de privacidad necesita permiso de accesibilidad.",
+          "grant": "Dar acceso"
         }
       }
     },

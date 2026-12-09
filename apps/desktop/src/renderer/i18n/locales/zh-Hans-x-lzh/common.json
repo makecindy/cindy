@@ -2801,11 +2801,14 @@
         "checkFailed": "暂时无法确认这台电脑的隐私屏权限。",
         "saveFailed": "未能保存隐私屏设置。",
         "shortcut": {
-          "label": "隐私画面捷键",
-          "hint": "暂离时一按，即蔽其屏；上项虽未启，亦可用之。AI 续作，有人按键或点按则锁屏。",
+          "label": "以捷键即启隐私画面",
+          "hint": "一按即蔽诸屏，AI 续作；有人按键或点按则锁屏。",
           "change": "更易",
-          "set": "设之",
-          "lockKeys": "按 Touch ID 键或 ⌃⌘Q，先启隐私画面；再按方锁屏。"
+          "set": "设捷键",
+          "lockKeys": "既启此项，按 Touch ID 键或 ⌃⌘Q 亦先启隐私画面；再按方锁屏。",
+          "lockKeysOn": "「以隐私画面代锁屏」已启：Touch ID 键与 ⌃⌘Q 亦启隐私画面。",
+          "permissionMissing": "隐私画面须辅助功能之权。",
+          "grant": "往授之"
         }
       }
     },

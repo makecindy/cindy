@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AwayFromComputerSection } from '@/components/settings/AwayFromComputerSection';
 import { awayFromComputerSettings } from '@/components/settings/AwayFromComputerSection.settings-search';
+import { SettingsSearchNavigationContext } from '@/components/settings/SettingsSearchNavigation';
+import { takeShortcutRecordingRequest } from '@/lib/shortcutRecordingRequest';
 import { WindowBehaviorSection } from '@/components/settings/WindowBehaviorSection';
 import { windowBehaviorSettings } from '@/components/settings/WindowBehaviorSection.settings-search';
 import type { LoginItemState } from '../../shared/loginItem';
@@ -379,14 +381,15 @@ describe('AwayFromComputerSection privacy screen shortcut', () => {
     shortcutStore.combos = [L];
     renderSection();
     expect(row()?.textContent).toContain('settings.windowBehavior.awayGuard.shortcut.label');
-    expect(screen.queryByText('settings.windowBehavior.awayGuard.shortcut.lockKeys')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'settings.windowBehavior.awayGuard.shortcut.change' }));
     expect(screen.getByTestId('location').textContent).toBe('/settings?tab=shortcuts&section=shortcuts.away-guard');
+    expect(takeShortcutRecordingRequest()).toBe('away-guard');
   });
 
   it('offers to set a shortcut when none is bound and reports a shortcut another app holds', () => {
     installMac('24.0.0');
     renderSection();
+    expect(row()?.textContent).toContain('settings.shortcuts.none');
     expect(screen.getByRole('button', { name: 'settings.windowBehavior.awayGuard.shortcut.set' })).toBeTruthy();
     cleanup();
     shortcutStore.combos = [L];
@@ -405,12 +408,37 @@ describe('AwayFromComputerSection privacy screen shortcut', () => {
     expect(screen.queryByText('settings.windowBehavior.awayGuard.permissionMissing')).toBeNull();
   });
 
-  it('explains the Touch ID and ⌃⌘Q takeover while the automatic privacy screen is on', () => {
+  it.each([false, true])('explains the Touch ID and ⌃⌘Q takeover whether or not the automatic privacy screen is %s', (enabled) => {
     installMac('24.0.0');
     shortcutStore.combos = [L];
-    awayGuard.state = { ...awayGuard.state, enabled: true };
+    awayGuard.state = { ...awayGuard.state, enabled };
     renderSection();
     expect(screen.getByText('settings.windowBehavior.awayGuard.shortcut.lockKeys')).toBeTruthy();
+  });
+
+  it('shows the permission notice on the shortcut row after the shortcut was refused for permission', () => {
+    installMac('24.0.0');
+    shortcutStore.combos = [L];
+    awayGuard.preview = 'idle' as never;
+    awayGuard.state = { ...awayGuard.state, permission: 'missing', shortcutNeedsPermission: true } as typeof awayGuard.state;
+    renderSection();
+    expect(row()?.textContent).toContain('settings.windowBehavior.awayGuard.permissionMissing');
+    expect(screen.getAllByText('settings.windowBehavior.awayGuard.permissionMissing')).toHaveLength(1);
+  });
+
+  it('shows the permission notice on the shortcut row when opened from the shortcuts page', () => {
+    installMac('24.0.0');
+    shortcutStore.combos = [L];
+    awayGuard.preview = 'idle' as never;
+    awayGuard.state = { ...awayGuard.state, permission: 'missing' };
+    render(
+      <SettingsSearchNavigationContext.Provider value={{ entry: awayFromComputerSettings.awayGuardShortcut, activation: 1 }}>
+        <MemoryRouter>
+          <AwayFromComputerSection />
+        </MemoryRouter>
+      </SettingsSearchNavigationContext.Provider>,
+    );
+    expect(row()?.textContent).toContain('settings.windowBehavior.awayGuard.permissionMissing');
   });
 
   it('hides the shortcut row before macOS 14', () => {

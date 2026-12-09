@@ -14,9 +14,10 @@ const state: AwayGuardState = {
 subscription('systemGrant')(() => { state.permission = 'granted'; });
 
 void mountPage({
-  cases: ['default', 'shortcut'],
+  cases: ['default', 'shortcut', 'shortcut-permission'],
   host: (ctx) => {
     if (ctx.case === 'shortcut') Object.assign(state, { enabled: true, permission: 'granted' });
+    if (ctx.case === 'shortcut-permission') Object.assign(state, { shortcutNeedsPermission: true });
     return {
       platform: 'darwin',
       osRelease: '27.3.0',

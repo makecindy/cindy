@@ -2887,11 +2887,14 @@
         "checkFailed": "Cindy n’a pas pu vérifier les autorisations de l’écran de confidentialité sur cet ordinateur.",
         "saveFailed": "Impossible d’enregistrer le réglage de l’écran de confidentialité.",
         "shortcut": {
-          "label": "Raccourci de l’écran de confidentialité",
-          "hint": "Appuyez dessus quand vous vous absentez pour masquer l’écran aussitôt, même si l’option ci-dessus est désactivée. L’IA continue de travailler ; une touche ou un clic verrouille le Mac.",
+          "label": "Ouvrir l’écran de confidentialité avec un raccourci",
+          "hint": "Masque aussitôt tous les écrans. L’IA continue de travailler ; une touche ou un clic verrouille le Mac.",
           "change": "Modifier",
-          "set": "Définir",
-          "lockKeys": "Le bouton Touch ID et ⌃⌘Q ouvrent d’abord l’écran de confidentialité. Appuyez à nouveau pour verrouiller."
+          "set": "Définir un raccourci",
+          "lockKeys": "Une fois activé, le bouton Touch ID et ⌃⌘Q ouvrent d’abord l’écran de confidentialité. Appuyez à nouveau pour verrouiller.",
+          "lockKeysOn": "« Utiliser l'écran de confidentialité au lieu du verrouillage » est activé : le bouton Touch ID et ⌃⌘Q ouvrent aussi l’écran de confidentialité.",
+          "permissionMissing": "L’écran de confidentialité a besoin de l’autorisation Accessibilité.",
+          "grant": "Autoriser"
         }
       }
     },

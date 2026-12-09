@@ -23,8 +23,14 @@ const away = vi.hoisted(() => ({
   quit: () => {},
   lock: vi.fn<() => Promise<void>>(),
   helperLock: vi.fn<() => Promise<boolean>>(),
+  shortcut: async () => {},
 }));
-vi.mock('../awayGuardShortcut', () => ({ installAwayGuardShortcut: () => () => {} }));
+vi.mock('../awayGuardShortcut', () => ({
+  installAwayGuardShortcut: (activate: () => Promise<void>) => {
+    away.shortcut = activate;
+    return () => {};
+  },
+}));
 vi.mock('../awayGuardLockKeys', () => ({ installAwayGuardLockKeys: () => ({ sync: () => {}, stop: () => {} }) }));
 vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), release: vi.fn(() => '24.0.0') }));
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
@@ -726,7 +732,7 @@ it('retries from a held mask click when the native watcher cannot re-arm', async
   expect(retry).toHaveBeenCalledOnce();
 });
 
-it('recovers away-guard failure masks after OS unlock, including late lock failures', async () => {
+it('routes a shortcut refused for access to its row and recovers failure masks after OS unlock, including late lock failures', async () => {
   vi.useFakeTimers();
   vi.stubGlobal(
     'process',
@@ -737,12 +743,13 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     }),
   );
   let enabled = true;
+  const notifyFailure = vi.fn();
   away.lock.mockRejectedValue(new Error('DESKTOP_LOCK_FAILED'));
   away.helperLock.mockResolvedValue(false);
   try {
     startAwayGuard({
       excludedWindows: () => {},
-      notifyFailure: vi.fn(),
+      notifyFailure,
       needsDisplay: () => false,
       enabled: () => enabled,
       delaySeconds: () => 30,
@@ -755,8 +762,17 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     });
     const preview = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_PREVIEW_CHANNEL)![1];
     const event = {} as Electron.IpcMainInvokeEvent;
-    away.permission.mockResolvedValue('unknown');
     const readState = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_GET_STATE_CHANNEL)![1];
+    away.permission.mockResolvedValue('missing');
+    await expect(readState(event)).resolves.toMatchObject({ shortcutNeedsPermission: false });
+    await away.shortcut();
+    expect(notifyFailure.mock.calls).toEqual([['permission', 'shortcut']]);
+    await expect(readState(event)).resolves.toMatchObject({ shortcutNeedsPermission: true });
+    away.permission.mockResolvedValue('granted');
+    await expect(readState(event)).resolves.toMatchObject({ shortcutNeedsPermission: false });
+    away.permission.mockResolvedValue('missing');
+    await expect(readState(event)).resolves.toMatchObject({ shortcutNeedsPermission: false });
+    away.permission.mockResolvedValue('unknown');
     await expect(readState(event)).resolves.toMatchObject({
       permission: 'unknown', permissionAppPath: '/Applications/Cindy Personal.app',
     });

@@ -2836,11 +2836,14 @@
         "checkFailed": "Belum bisa memastikan izin Layar privasi di komputer ini.",
         "saveFailed": "Pengaturan Layar privasi gagal disimpan.",
         "shortcut": {
-          "label": "Pintasan penutup layar",
-          "hint": "Tekan saat Anda pergi sebentar untuk langsung menutupi layar, meski opsi di atas nonaktif. AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac.",
+          "label": "Buka penutup layar dengan pintasan",
+          "hint": "Tekan untuk langsung menutupi semua layar. AI tetap bekerja; menekan tombol atau mengeklik akan mengunci Mac.",
           "change": "Ubah",
-          "set": "Atur",
-          "lockKeys": "Tombol Touch ID dan ⌃⌘Q membuka penutup layar terlebih dahulu. Tekan sekali lagi untuk mengunci."
+          "set": "Atur pintasan",
+          "lockKeys": "Jika ini aktif, tombol Touch ID dan ⌃⌘Q membuka penutup layar terlebih dahulu. Tekan sekali lagi untuk mengunci.",
+          "lockKeysOn": "“Pakai penutup layar alih-alih mengunci” aktif: tombol Touch ID dan ⌃⌘Q juga membuka penutup layar.",
+          "permissionMissing": "Penutup layar memerlukan izin Aksesibilitas.",
+          "grant": "Beri izin"
         }
       }
     },

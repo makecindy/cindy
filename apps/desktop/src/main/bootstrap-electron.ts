@@ -5625,11 +5625,15 @@ const registerIpcHandlers = () => {
     });
     startAwayGuard({
       excludedWindows: setAwayCaptureExcludedWindows,
-      notifyFailure: (reason) => showPrivacyScreenNotification(
+      notifyFailure: (reason, origin) => showPrivacyScreenNotification(
         t('settings.windowBehavior.awayGuard.label'),
         t(reason === 'permission' ? 'settings.windowBehavior.awayGuard.permissionMissing' : 'settings.windowBehavior.awayGuard.previewUnavailable'),
         () => openMainWindowSettingsNavigation({
-          deviceId: authManager.getDeviceId(), tab: 'general', section: 'settings.windowBehavior.awayGuard.label',
+          deviceId: authManager.getDeviceId(),
+          tab: 'general',
+          section: origin === 'shortcut'
+            ? 'settings.windowBehavior.awayGuard.shortcut.label'
+            : 'settings.windowBehavior.awayGuard.label',
         }),
       ),
       needsDisplay: () => displayDemand.needed(),

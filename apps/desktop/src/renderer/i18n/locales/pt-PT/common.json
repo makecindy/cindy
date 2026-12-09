@@ -2887,11 +2887,14 @@
         "checkFailed": "O Cindy não conseguiu verificar as permissões do ecrã de privacidade neste computador.",
         "saveFailed": "Não foi possível guardar a definição do ecrã de privacidade.",
         "shortcut": {
-          "label": "Atalho do ecrã de privacidade",
-          "hint": "Prima-o quando se ausentar para tapar o ecrã de imediato, mesmo com a opção acima desativada. A IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac.",
+          "label": "Abrir o ecrã de privacidade com um atalho",
+          "hint": "Ao premir, tapa de imediato todos os ecrãs. A IA continua a trabalhar; premir uma tecla ou clicar bloqueia o Mac.",
           "change": "Alterar",
-          "set": "Definir",
-          "lockKeys": "O botão Touch ID e ⌃⌘Q abrem primeiro o ecrã de privacidade. Prima novamente para bloquear."
+          "set": "Definir atalho",
+          "lockKeys": "Com isto ativado, o botão Touch ID e ⌃⌘Q abrem primeiro o ecrã de privacidade. Prima novamente para bloquear.",
+          "lockKeysOn": "“Utilizar ecrã de privacidade em vez de bloquear” está ativado: o botão Touch ID e ⌃⌘Q também abrem o ecrã de privacidade.",
+          "permissionMissing": "O ecrã de privacidade precisa da permissão de Acessibilidade.",
+          "grant": "Permitir acesso"
         }
       }
     },

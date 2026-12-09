@@ -2801,11 +2801,14 @@
         "checkFailed": "目前無法確認這台電腦的隱私畫面權限。",
         "saveFailed": "無法儲存隱私畫面設定。",
         "shortcut": {
-          "label": "隱私畫面捷鍵",
-          "hint": "暫離時一按，即蔽其屏；上項雖未啟，亦可用之。AI 續作，有人按鍵或點按則鎖屏。",
+          "label": "以捷鍵即啟隱私畫面",
+          "hint": "一按即蔽諸屏，AI 續作；有人按鍵或點按則鎖屏。",
           "change": "更易",
-          "set": "設之",
-          "lockKeys": "按 Touch ID 鍵或 ⌃⌘Q，先啟隱私畫面；再按方鎖屏。"
+          "set": "設捷鍵",
+          "lockKeys": "既啟此項，按 Touch ID 鍵或 ⌃⌘Q 亦先啟隱私畫面；再按方鎖屏。",
+          "lockKeysOn": "「以隱私畫面代鎖屏」已啟：Touch ID 鍵與 ⌃⌘Q 亦啟隱私畫面。",
+          "permissionMissing": "隱私畫面須輔助使用之權。",
+          "grant": "往授之"
         }
       }
     },

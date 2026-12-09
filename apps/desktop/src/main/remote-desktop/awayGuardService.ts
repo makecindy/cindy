@@ -46,7 +46,7 @@ const LOCK_SCREEN_SETTLE_MS = 1500;
 
 export interface AwayGuardServiceDeps {
   excludedWindows(ids: number[]): void;
-  notifyFailure(reason: AwayGuardFailure): void;
+  notifyFailure(reason: AwayGuardFailure, origin?: 'shortcut'): void;
   enabled(): boolean;
   delaySeconds(): AwayGuardDelaySeconds | null;
   screenLocked(): boolean;
@@ -120,6 +120,7 @@ export async function coverRemoteDesktopExit(): Promise<void> {
 }
 
 let lockKeys: AwayGuardLockKeys | null = null;
+let shortcutNeedsPermission = false;
 let holdLockFailure: (() => void) | null = null;
 export async function coverDesktopLockFailure(): Promise<void> {
   const target = controller;
@@ -387,14 +388,18 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
     const target = controller;
     if (!target || target.masked || deps.screenLocked()) return;
     if ((await prepareAwayGuardPermission()) !== 'granted') {
-      deps.notifyFailure('permission');
+      shortcutNeedsPermission = true;
+      deps.notifyFailure('permission', 'shortcut');
       return;
     }
+    shortcutNeedsPermission = false;
     try {
       await target.activate();
     } catch (error) {
       log.warn('manual away cover failed', error);
-      deps.notifyFailure(awayGuardFailure(error));
+      const failure = awayGuardFailure(error);
+      shortcutNeedsPermission = failure === 'permission';
+      deps.notifyFailure(failure, 'shortcut');
     }
   };
   const stopShortcut = installAwayGuardShortcut(coverNow);
@@ -449,11 +454,13 @@ export async function readAwayGuardState(
   if (!privacyScreenAvailable())
     return { available: false, enabled: false, delaySeconds: null, permission: 'unknown' };
   const status = knownPermission ?? await readDesktopInputPermission();
+  if (status === 'granted' || status === 'notRequired') shortcutNeedsPermission = false;
   return {
     available: true,
     enabled: settings.enabled,
     permissionAppPath: macPermissionAppPath(process.platform, process.execPath),
     backgroundFailure: settings.enabled ? controller?.backgroundFailure : undefined,
+    shortcutNeedsPermission: shortcutNeedsPermission && status === 'missing',
     delaySeconds: settings.delaySeconds,
     permission:
       status === 'granted' || status === 'notRequired'

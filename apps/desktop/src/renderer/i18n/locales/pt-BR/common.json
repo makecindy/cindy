@@ -2887,11 +2887,14 @@
         "checkFailed": "O Cindy não conseguiu verificar as permissões da tela de privacidade neste computador.",
         "saveFailed": "Não foi possível salvar a configuração da tela de privacidade.",
         "shortcut": {
-          "label": "Atalho da tela de privacidade",
-          "hint": "Pressione ao se ausentar para cobrir a tela na hora, mesmo com a opção acima desativada. A IA continua trabalhando; pressionar uma tecla ou clicar bloqueia o Mac.",
+          "label": "Abrir a tela de privacidade com um atalho",
+          "hint": "Ao pressionar, cobre todas as telas na hora. A IA continua trabalhando; pressionar uma tecla ou clicar bloqueia o Mac.",
           "change": "Alterar",
-          "set": "Definir",
-          "lockKeys": "O botão Touch ID e ⌃⌘Q abrem primeiro a tela de privacidade. Pressione de novo para bloquear."
+          "set": "Definir atalho",
+          "lockKeys": "Com isso ativado, o botão Touch ID e ⌃⌘Q abrem primeiro a tela de privacidade. Pressione de novo para bloquear.",
+          "lockKeysOn": "“Usar tela de privacidade em vez de bloquear” está ativado: o botão Touch ID e ⌃⌘Q também abrem a tela de privacidade.",
+          "permissionMissing": "A tela de privacidade precisa da permissão de Acessibilidade.",
+          "grant": "Permitir acesso"
         }
       }
     },

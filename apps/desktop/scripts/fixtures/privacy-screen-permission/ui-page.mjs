@@ -9,12 +9,20 @@ export default {
   cases: {
     default: { about: 'The running Cindy copy is denied access on macOS 27.3.' },
     shortcut: { about: 'Privacy screen on with access granted: the shortcut row with ⌃⌘L and the Touch ID and ⌃⌘Q note.' },
+    'shortcut-permission': { about: 'Automatic privacy screen off; the shortcut was just refused for missing access, so the permission notice sits on the shortcut row.' },
   },
   async check(page, ui) {
     const shortcutLabel = await ui.t('settings.windowBehavior.awayGuard.shortcut.label');
     await page.getByText(shortcutLabel).waitFor();
+    await page.getByText(await ui.t('settings.windowBehavior.awayGuard.shortcut.lockKeys')).waitFor();
+    if (ui.case === 'shortcut-permission') {
+      const row = page.locator('#settings-search-away-guard-shortcut');
+      await row.getByRole('alert').getByText(await ui.t('settings.windowBehavior.awayGuard.permissionMissing')).waitFor();
+      assert.equal(await page.getByRole('alert').count(), 1);
+      await ui.capture('shortcut-permission');
+      return;
+    }
     if (ui.case === 'shortcut') {
-      await page.getByText(await ui.t('settings.windowBehavior.awayGuard.shortcut.lockKeys')).waitFor();
       await page.getByRole('button', { name: await ui.t('settings.windowBehavior.awayGuard.shortcut.change') }).waitFor();
       assert.equal(await page.getByRole('alert').count(), 0);
       await ui.capture('shortcut-row');

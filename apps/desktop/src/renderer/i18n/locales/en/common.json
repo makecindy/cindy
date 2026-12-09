@@ -2839,11 +2839,14 @@
         "checkFailed": "Cindy couldn’t check the privacy screen permissions on this computer.",
         "saveFailed": "Could not save the privacy screen setting.",
         "shortcut": {
-          "label": "Privacy screen shortcut",
-          "hint": "Press it when you step away to cover the screen right away, even with the option above off. AI keeps working; a key press or click locks the Mac.",
+          "label": "Open privacy screen with a shortcut",
+          "hint": "Press it to cover every display right away. AI keeps working; a key press or click locks the Mac.",
           "change": "Change",
-          "set": "Set",
-          "lockKeys": "The Touch ID button and ⌃⌘Q open the privacy screen first. Press again to lock."
+          "set": "Set shortcut",
+          "lockKeys": "When this is on, the Touch ID button and ⌃⌘Q open the privacy screen first. Press again to lock.",
+          "lockKeysOn": "“Use privacy screen instead of locking” is on, so the Touch ID button and ⌃⌘Q also open the privacy screen.",
+          "permissionMissing": "The privacy screen needs Accessibility permission.",
+          "grant": "Grant access"
         }
       }
     },
