@@ -3,8 +3,8 @@ import type { TFunction } from 'i18next';
 import { prStatusKey, type SessionPrRef } from '@cindy/maker-shared';
 import type { TaskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import {
-  classifyPartnerTaskItem,
   classifyPartnerTaskList,
+  type ClassifiedPartnerTask,
   type PartnerTaskBucket,
 } from '@cindy/maker-shared/partner-workspace-tasks';
 import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
@@ -65,7 +65,7 @@ export type BotTaskBucket = PartnerTaskBucket;
 
 export interface BotWorkspaceTaskItem {
   session: Session;
-  bucket: BotTaskBucket;
+  bucket: BotTaskBucket | null;
   status: BotTaskVisualStatus;
   inboxSection: TaskInboxSection | null;
   attention: AttentionKind | null;
@@ -260,7 +260,7 @@ export function classifyBotWorkspaceTasks(
 
   const shared = classifyPartnerTaskList(inputs, options?.nowMs ?? Date.now(), { historyLimit });
   const toDesktopItem = (
-    classified: ReturnType<typeof classifyPartnerTaskItem<Session>>,
+    classified: ClassifiedPartnerTask<Session>,
   ): BotWorkspaceTaskItem => {
     const meta = metaBySession.get(classified.session)!;
     const attention: AttentionKind | null =
@@ -291,7 +291,8 @@ export function classifyBotWorkspaceTasks(
   const working = shared.working.map(toDesktopItem);
   const snoozed = shared.snoozed.map(toDesktopItem);
   const archived = shared.archived.map(toDesktopItem);
-  const allTasks = [...inbox, ...working, ...snoozed, ...archived];
+  const allTasks = [...inbox, ...working, ...snoozed, ...archived,
+    ...shared.allTasks.filter((item) => item.bucket === null).map(toDesktopItem)];
   const sidebarSessionSet = new Set(shared.sidebarTasks.map((item) => item.session));
   const sidebarTasks = allTasks.filter((item) => sidebarSessionSet.has(item.session));
 

@@ -15,6 +15,7 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('lucide-react-native', () => ({
   ChevronDown: () => null,
+  Circle: () => null,
   ChevronRight: () => null,
   CircleCheck: () => null,
   CircleDashed: () => null,
@@ -105,11 +106,12 @@ afterEach(async () => {
 });
 
 describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
-  it('groups active partner tasks using shared Inbox rules, recedes settled teammate tasks, and deduplicates lower Home list without touching pinned tasks', () => {
+  it('keeps read partner tasks pending and deduplicates lower Home without touching pinned tasks', () => {
     const errTask = makeSession({ id: 't-err', title: 'Fix CI timeout', updatedAt: '2026-12-06T09:40:00Z' });
     const runTask = makeSession({ id: 't-run', title: 'Run OIDC tests', updatedAt: '2026-12-06T09:45:00Z' });
     const unreadDone = makeSession({ id: 't-unread', title: 'Fresh summary', workingDir: '/repo/app', projectDir: '/repo/app', updatedAt: '2026-12-06T09:35:00Z' });
-    const settledTask = makeSession({ id: 't-settled', title: 'Old read summary', createdAt: '2026-12-01T08:00:00Z', updatedAt: '2026-12-01T09:00:00Z', lastActivityAt: '2026-12-01T09:00:00Z' });
+    const readTask = makeSession({ id: 't-read', title: 'Continue editing the draft', source: 'desktop', createdAt: '2026-12-01T08:00:00Z', updatedAt: '2026-12-01T09:00:00Z', lastActivityAt: '2026-12-01T09:00:00Z' });
+    const silentTask = makeSession({ id: 't-silent', title: 'Quiet sync', source: 'desktop' });
     const pinnedTask = makeSession({ id: 't-pinned', title: 'Pinned active task', pinnedAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T09:50:00Z' });
     const mainChat = makeSession({ id: 'main-s1', title: 'Cindy' });
     const userTask = makeSession({ id: 't-user', title: 'Owner standalone task', workingDir: '/repo/app', projectDir: '/repo/app', taskTeammate: null });
@@ -117,10 +119,11 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     const activities = new Map<string, any>([
       ['t-err', { phase: 'error', attention: true }],
       ['t-unread', { phase: 'completed', attention: true }],
+      ['t-silent', { phase: 'completed', attention: false, turnInboxPolicy: 'silent' }],
     ]);
 
     const grouping = groupHomeTeammateTasks({
-      sessions: [errTask, runTask, unreadDone, settledTask, pinnedTask, mainChat, userTask],
+      sessions: [errTask, runTask, unreadDone, readTask, silentTask, pinnedTask, mainChat, userTask],
       teammates: [makeTeammateRow('cindy-default')],
       cloudIds: new Set(),
       cindyIds: new Set(['cindy-default']),
@@ -137,21 +140,24 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     expect(summary.sidebarTasks.map((t) => t.session.id)).toEqual([
       't-err',
       't-unread',
+      't-read',
       't-pinned',
       't-run',
     ]);
-    expect(summary.archived.map((t) => t.session.id)).toContain('t-settled');
+    expect(summary.archived).toHaveLength(0);
     expect(mergeMobileTeammateStatus('idle', summary)).toBe('error');
 
     expect(grouping.claimedSessionKeys.has('mac-1:t-err')).toBe(true);
     expect(grouping.claimedSessionKeys.has('mac-1:t-run')).toBe(true);
+    expect(grouping.claimedSessionKeys.has('mac-1:t-read')).toBe(true);
+    expect(grouping.claimedSessionKeys.has('mac-1:t-silent')).toBe(true);
     expect(grouping.claimedSessionKeys.has('mac-1:t-pinned')).toBe(false);
 
     const home = {
       pinned: [{ session: pinnedTask, pendingInteractionCount: 0 }],
-      chats: [{ session: errTask, pendingInteractionCount: 1 }, { session: userTask, pendingInteractionCount: 0 }],
+      chats: [{ session: errTask, pendingInteractionCount: 1 }, { session: userTask, pendingInteractionCount: 0 }, { session: silentTask, pendingInteractionCount: 0 }],
       projects: [{ key: 'p1', sessionCount: 2, pendingInteractionCount: 0, sessions: [{ session: runTask, pendingInteractionCount: 0 }, { session: userTask, pendingInteractionCount: 0 }] }],
-      overview: { all: 5, chats: 2, devices: 1, pinned: 1, projects: 1, waiting: 1 },
+      overview: { all: 6, chats: 3, devices: 1, pinned: 1, projects: 1, waiting: 1 },
       deviceFilters: [],
       selectedDeviceId: null,
       primaryDevice: null,
@@ -223,7 +229,10 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
 
     const botASummary = grouping.byTeammateKey.get(JSON.stringify(['mac-1', 'bot-a']))!;
     expect(botASummary).toBeDefined();
-    expect(botASummary.inbox.map((t) => t.session.id)).toEqual(['t-orca']);
+    expect(botASummary.inbox.map((t) => [t.session.id, t.status])).toEqual([
+      ['t-offline', 'pending'],
+      ['t-orca', 'awaiting'],
+    ]);
     expect(botASummary.working).toHaveLength(0);
     expect(mergeMobileTeammateStatus('idle', botASummary)).toBe('awaiting');
   });
@@ -318,9 +327,10 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
 describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
   it('renders List Mode nested active tasks without a home-chat row and opens the task directly on tap', async () => {
     const tRun = makeSession({ id: 't-run', title: 'Run unit tests' });
-    const tSettled = makeSession({ id: 't-settled', title: 'Old done task' });
+    const tSettled = makeSession({ id: 't-settled', title: 'Old done task', status: 'archived' });
+    const tRead = makeSession({ id: 't-read', title: 'Continue reviewing the draft', source: 'desktop', lastTurnEndedAt: 1765012000000 });
     const summary = classifyMobileTeammateTasks(
-      [tRun, tSettled],
+      [tRun, tSettled, tRead],
       { runningSessionIds: new Set(['t-run']), getLiveActivity: () => null },
       Date.now(),
     );
@@ -340,10 +350,10 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
 
     expect(container.textContent).toContain('Run unit tests');
     expect(container.textContent).not.toContain('Old done task');
-    const btn = container.querySelector<HTMLButtonElement>('[data-testid="home.teammateTask.t-run"]');
+    const btn = container.querySelector<HTMLButtonElement>('[data-testid="home.teammateTask.t-read"]');
     expect(btn).toBeTruthy();
     await act(async () => btn!.click());
-    expect(onOpenTask).toHaveBeenCalledWith(tRun);
+    expect(onOpenTask).toHaveBeenCalledWith(tRead);
 
     await act(async () => {
       root.render(
