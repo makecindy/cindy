@@ -1568,6 +1568,78 @@ describe('server group feature parity', () => {
     }
   });
 
+  it.each([
+    { snapshotFirst: true, committed: true, recovering: false },
+    { snapshotFirst: false, committed: true, recovering: false },
+    { snapshotFirst: false, committed: true, recovering: true },
+    { snapshotFirst: true, committed: false, recovering: false },
+  ])('reconciles a lost manual Continue receipt (snapshotFirst=$snapshotFirst, committed=$committed, recovering=$recovering)', async ({
+    snapshotFirst, committed, recovering,
+  }) => {
+    arrange();
+    const message = { id: execution.source_message_id, seq: '10', authorId: selfId, origin: 'user',
+      author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Original' }], revision: 1 };
+    const route = `/conversations/${roomId}/messages/${message.id}`;
+    const runs = [{ ...execution }];
+    const snapshotStarted = Promise.withResolvers<void>();
+    const releaseSnapshot = Promise.withResolvers<void>();
+    const manualPosted = Promise.withResolvers<void>();
+    const loseReceipt = Promise.withResolvers<void>();
+    const base = fixture.handle.getMockImplementation()!;
+    let snapshotHeld = false;
+    let posts = 0;
+    fixture.handle.mockImplementation(async (path, method, body) => {
+      if (path === route && method === 'GET') return { body: message };
+      if (path === route && method === 'PATCH') {
+        message.content = body.content;
+        message.revision++;
+        runs[0]!.status = 'cancelled';
+        if (recovering) throw new Error('REQUEST_TIMEOUT');
+        return { body: { id: message.id, revision: message.revision } };
+      }
+      if (path.includes('/messages?')) return { body: [message] };
+      if (path.endsWith('/executions')) {
+        const snapshot = structuredClone(runs);
+        if (message.revision === 2 && !snapshotHeld) {
+          snapshotHeld = true;
+          snapshotStarted.resolve();
+          await releaseSnapshot.promise;
+        }
+        return { body: snapshot };
+      }
+      if (path === `${route}/continue`) {
+        posts++;
+        if (committed || posts > 1) runs.push({ ...execution, id: crypto.randomUUID(), status: 'succeeded' });
+        if (posts === 1) {
+          manualPosted.resolve();
+          await loseReceipt.promise;
+          throw new Error('ECONNRESET');
+        }
+        return { body: { round: 2 } };
+      }
+      return base(path, method, body);
+    });
+    const save = () => service.chatServer!.editMessage!({ groupId: roomId, messageId: message.id, text: 'Revised',
+      expectedRevision: 1, clientId: 'edit-lost-manual-receipt' });
+    if (recovering) expect((await save()).ok).toBe(false);
+    const edit = save();
+    await snapshotStarted.promise;
+    const manual = service.continueRound(roomId);
+    await manualPosted.promise;
+    if (snapshotFirst) {
+      releaseSnapshot.resolve();
+      await flush();
+    }
+    loseReceipt.resolve();
+    expect((await manual).ok).toBe(false);
+    releaseSnapshot.resolve();
+    const saved = await edit;
+    expect(saved).toMatchObject({ ok: true, revision: 2 });
+    if (!recovering) expect(saved).toHaveProperty('rerun', committed ? 'skipped' : 'restarted');
+    expect(posts).toBe(committed ? 1 : 2);
+    expect(runs.filter(e => e.status === 'succeeded')).toHaveLength(1);
+  });
+
   it.each(['same', 'different'] as const)('honors a stop-only save retry while manually continuing a %s source', async source => {
     arrange();
     const message = { id: execution.source_message_id, seq: '10', authorId: selfId, origin: 'user',

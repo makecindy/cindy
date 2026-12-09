@@ -37,6 +37,7 @@ export function createChatMessageEdits(ports: {
     inFlightPatch?: Promise<void>;
     expectedText?: string;
     knownExecutionIds: Set<string>;
+    manualContinueCount: number;
     createdAt: number;
   }>();
   const inFlightEditContinues = new Map<Promise<void>, { room: string; messageId: string; revision: number }>();
@@ -169,6 +170,14 @@ export function createChatMessageEdits(ports: {
       if ((roomEditStopGenerations.get(resolvedRoom) ?? 0) !== stopGenAtStart) return { ok: true as const };
       return await run(groupId, (messageId, revision) => { manualSource = { messageId, revision }; });
     } finally {
+      if (manualSource) {
+        for (const entry of pendingEditReruns.values()) {
+          if (entry.room === resolvedRoom && entry.messageId === manualSource.messageId
+            && (manualSource.revision === undefined || entry.targetRevision === manualSource.revision)) {
+            entry.manualContinueCount++;
+          }
+        }
+      }
       roomSet.delete(done.promise);
       if (roomSet.size === 0) inFlightManualContinues.delete(resolvedRoom);
       done.resolve(manualSource);
@@ -227,7 +236,7 @@ export function createChatMessageEdits(ports: {
       const runPendingEditRerun = async (
         continueOpId: string,
         targetRev: number,
-        needsExecutionCheck = true,
+        checkedManualContinueCount?: number,
       ) => {
         const isRerunSuperseded = () => {
           if (stoppedSinceCheck()) return true;
@@ -272,13 +281,14 @@ export function createChatMessageEdits(ports: {
           let waitMs = 0;
           let done = false;
           try {
-            if (needsExecutionCheck) {
+            const manualContinueCount = activeEntry.manualContinueCount;
+            if (checkedManualContinueCount !== manualContinueCount) {
               const executions = await api<Execution[]>(`/conversations/${room}/executions`);
               if (executions.some(e => matchesExecution(e) && !activeEntry.knownExecutionIds.has(e.id))) {
                 rerun = 'skipped';
                 break;
               }
-              needsExecutionCheck = false;
+              checkedManualContinueCount = manualContinueCount;
               continue;
             }
             continueDone = Promise.withResolvers<void>();
@@ -333,7 +343,7 @@ export function createChatMessageEdits(ports: {
             }
           }
           if (done) break;
-          needsExecutionCheck = true;
+          checkedManualContinueCount = undefined;
           await new Promise(resolve => setTimeout(resolve, waitMs));
         }
         if (!current() && rerun !== 'restarted') rerun = 'skipped';
@@ -420,6 +430,7 @@ export function createChatMessageEdits(ports: {
                 await Promise.all(inFlight);
                 continue;
               }
+              const manualContinueCount = pending.manualContinueCount;
               const executions = await api<Execution[]>(`/conversations/${room}/executions`);
               if (inFlightContinuations(currentRevision).length) continue;
               if (!current() || stoppedSinceCheck() || pendingEditReruns.get(rerunKey) !== pending
@@ -427,7 +438,7 @@ export function createChatMessageEdits(ports: {
                 || executions.some(e => matchesExecution(e) && !pending.knownExecutionIds.has(e.id))) break;
               pending.phase = 'waiting_stop';
               ports.checkRoomLeases(room);
-              const rerun = await runPendingEditRerun(pending.continueOpId, currentRevision, false);
+              const rerun = await runPendingEditRerun(pending.continueOpId, currentRevision, manualContinueCount);
               if (pendingEditReruns.get(rerunKey) === pending) pendingEditReruns.delete(rerunKey);
               return { ok: true, revision: currentRevision, unchanged: true, rerun };
             }
@@ -497,6 +508,7 @@ export function createChatMessageEdits(ports: {
           inFlightPatch: patchDone,
           expectedText: i.text,
           knownExecutionIds,
+          manualContinueCount: 0,
           createdAt: Date.now(),
         });
       } else {
