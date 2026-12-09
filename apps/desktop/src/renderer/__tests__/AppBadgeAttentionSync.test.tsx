@@ -126,6 +126,7 @@ import {
   persistCreators,
   persistHideIm,
   persistHideTaskCreated,
+  persistLastActivity,
 } from '../features/cc-agent/hooks/helpers/sidebarFilterCore';
 import { useSessionDisplayRunningState } from '../features/cc-agent/hooks/useSessionDisplayRunningState';
 import { useTaskListMode } from '../hooks/useTaskListMode';
@@ -145,6 +146,9 @@ afterEach(() => {
   persistHideIm(false, 'inbox');
   persistCreators('all', state.owner.dataOwnerId, 'tasks');
   persistCreators('all', state.owner.dataOwnerId, 'inbox');
+  persistLastActivity('all', 'tasks');
+  persistLastActivity('all', 'inbox');
+  vi.useRealTimers();
   botState.bots = []; botState.unread = {}; botState.groups = []; botState.unreadGroups = new Set(); botState.remote = [];
   vi.unstubAllGlobals();
   state.publish.mockClear();
@@ -687,3 +691,81 @@ it.each(['win32', 'linux'] as const)(
     }));
   },
 );
+
+it('refreshes lastActivity cutoff on session updates without keeping expired unread tasks in the badge', () => {
+  vi.useFakeTimers();
+  const start = Date.parse('2026-12-09T10:00:00.000Z');
+  vi.setSystemTime(start);
+  vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
+  state.sessions = [
+    {
+      id: 'aging',
+      status: 'active',
+      workingDir: '/repo',
+      projectDir: '/repo',
+      workspaceKind: 'project',
+      updatedAt: new Date(start - 23 * 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 'fresh',
+      status: 'active',
+      workingDir: '/repo',
+      projectDir: '/repo',
+      workspaceKind: 'project',
+      updatedAt: new Date(start - 10 * 60 * 1000).toISOString(),
+    },
+  ];
+  state.attention = new Map([
+    ['aging', 'done'],
+    ['fresh', 'done'],
+  ]);
+
+  act(() => {
+    persistLastActivity('1d', 'tasks');
+  });
+
+  const view = render(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 2 }));
+
+  vi.setSystemTime(start + 2 * 60 * 60 * 1000);
+  state.sessions = [
+    state.sessions[0],
+    { ...state.sessions[1], updatedAt: new Date(start + 2 * 60 * 60 * 1000).toISOString() },
+  ];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 1 }));
+});
+
+it('evaluates inbox snooze deadlines against current time when sessions arrive after mount', () => {
+  vi.useFakeTimers();
+  const mountAt = Date.parse('2026-12-09T10:00:00.000Z');
+  const snoozeDeadline = mountAt + 10_000;
+  vi.setSystemTime(mountAt);
+  vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
+  state.sessions = [];
+  state.attention = new Map([['snoozed', 'done']]);
+
+  const modeHook = renderHook(useTaskListMode);
+  act(() => {
+    modeHook.result.current.setMode('inbox');
+  });
+
+  const view = render(<AppBadgeAttentionSync />);
+  const navigation = renderHook(useNavigationAttention);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 0 }));
+
+  vi.setSystemTime(snoozeDeadline + 5_000);
+  state.sessions = [
+    {
+      id: 'snoozed',
+      status: 'active',
+      workingDir: '/repo',
+      projectDir: '/repo',
+      workspaceKind: 'project',
+      snoozedUntil: new Date(snoozeDeadline).toISOString(),
+    },
+  ];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 1 }));
+  expect(navigation.result.current).toEqual({ tasks: 1, teammates: 0 });
+});

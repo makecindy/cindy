@@ -135,10 +135,6 @@ export function AppBadgeAttentionSync() {
       },
     };
   }, [visibilityContext, attentionKinds, orcaLeadWorkerAttention, localActivities]);
-  const isSessionHidden = useMemo(
-    () => createSidebarVisibilityMatcher(badgeVisibilityContext),
-    [badgeVisibilityContext],
-  );
   const running = useSyncExternalStore(
     makerChatStore.subscribeAll,
     makerChatStore.getRunningSnapshot,
@@ -171,9 +167,12 @@ export function AppBadgeAttentionSync() {
       localActivities,
       runningSessionIds: displayRunningSessionIds,
       orcaLeadWorkerAttention,
-      isSessionHidden,
+      isSessionHidden: createSidebarVisibilityMatcher({
+        ...badgeVisibilityContext,
+        now: Date.now(),
+      }),
     }),
-    [allSessions, localSchedules, attentionKinds, localActivities, displayRunningSessionIds, orcaLeadWorkerAttention, isSessionHidden],
+    [allSessions, localSchedules, attentionKinds, localActivities, displayRunningSessionIds, orcaLeadWorkerAttention, badgeVisibilityContext],
   );
   const count = visibleTaskAttentionStatuses.size;
   useEffect(() => {
