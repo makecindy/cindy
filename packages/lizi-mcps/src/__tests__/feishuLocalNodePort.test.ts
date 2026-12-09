@@ -130,10 +130,30 @@ afterEach(async () => {
 });
 
 describe('Feishu local CLI Node port', () => {
-  it('marks outputs above the byte cap as truncated CLI failures', async () => {
-    const spawnFn = fakeSpawn((_argv, _env, child) => {
+  it('withholds the saved profile from an unsupported binary', async () => {
+    const spawnFn = fakeSpawn((argv, _env, child) => {
+      expect(argv).toEqual(['--version']);
       setImmediate(() => {
-        child.stdout.emit('data', Buffer.alloc(MAX_OUTPUT_BYTES + 1, 0x61));
+        child.stdout.emit('data', '2.0.0\n');
+        child.emit('close', 0);
+      });
+    });
+    const initial = archive('fixture-managed-profile');
+    const { port, homeDir, credentials } = await createPort({ spawnFn, initial });
+
+    await expect(port.readAuth()).resolves.toMatchObject({ reason_code: 'LOCAL_CLI_VERSION_UNSUPPORTED' });
+    await expect(port.runCli({ argv: ['auth', 'status', '--json'], withCredential: true }))
+      .resolves.toMatchObject({ ok: false, reasonCode: 'LOCAL_CLI_VERSION_UNSUPPORTED' });
+    expect(spawnFn).toHaveBeenCalledTimes(2);
+    expect(spawnFn.mock.calls.every(([, , options]) => options.env?.HOME === homeDir)).toBe(true);
+    expect(credentials.value).toBe(initial);
+    expect(credentials.writes).toEqual([]);
+  });
+
+  it('marks outputs above the byte cap as truncated CLI failures', async () => {
+    const spawnFn = fakeSpawn((argv, _env, child) => {
+      setImmediate(() => {
+        child.stdout.emit('data', argv[0] === '--version' ? '1.0.57\n' : Buffer.alloc(MAX_OUTPUT_BYTES + 1, 0x61));
         child.emit('close', 0);
       });
     });
@@ -396,10 +416,12 @@ describe('Feishu local CLI Node port', () => {
           binary, argv, nodeBin: options.env?.PATH?.split(path.delimiter)[0], shell: options.shell,
         }))).toEqual([
           { binary: path.join(binDir, 'lark-cli'), argv: ['--version'], nodeBin: binDir, shell: false },
+          { binary: path.join(binDir, 'lark-cli'), argv: ['--version'], nodeBin: binDir, shell: false },
           { binary: path.join(binDir, 'lark-cli'), argv: ['auth', 'status'], nodeBin: binDir, shell: false },
         ]);
         expect(spawnFn.mock.calls[0][2].env?.HOME).toBe(homeDir);
-        expect(spawnFn.mock.calls[1][2].env?.HOME).not.toBe(homeDir);
+        expect(spawnFn.mock.calls[1][2].env?.HOME).toBe(homeDir);
+        expect(spawnFn.mock.calls[2][2].env?.HOME).not.toBe(homeDir);
       } finally {
         process.execPath = originalExecPath;
       }
@@ -514,7 +536,14 @@ describe('Feishu local CLI Node port', () => {
     let markSpawned!: () => void;
     const delayed = new Promise<void>(resolve => { release = resolve; });
     const spawned = new Promise<void>(resolve => { markSpawned = resolve; });
-    const spawnFn = fakeSpawn((_argv, env, child) => {
+    const spawnFn = fakeSpawn((argv, env, child) => {
+      if (argv[0] === '--version') {
+        setImmediate(() => {
+          child.stdout.emit('data', '1.0.57\n');
+          child.emit('close', 0);
+        });
+        return;
+      }
       markSpawned();
       void (async () => {
         const dir = path.join(env.HOME ?? '', '.config', 'lark-cli');

@@ -541,6 +541,16 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     return result;
   }
 
+  async function probeVersion(binary: string, assertCurrent: () => void): Promise<string | null> {
+    const result = await spawnCli(binary, ['--version'], baseEnv(options.homeDir, platform), options.profileDir, 10_000, assertCurrent);
+    assertCurrent();
+    return result.ok ? parseVersionOutput(result.stdout) : null;
+  }
+
+  async function supportsCredentialProfile(bound: BoundCredentials, binary: string): Promise<boolean> {
+    return isVersionSupported(await probeVersion(binary, () => assertBound(bound)));
+  }
+
   async function probeBinary(operation?: FeishuLocalOperationBinding): Promise<FeishuLocalBinaryProbe> {
     const now = Date.now();
     if (cachedProbe && cachedProbe.expiresAt > now) return cachedProbe.value;
@@ -551,8 +561,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         cachedProbe = { expiresAt: now + 60_000, value };
         return value;
       }
-      const result = await spawnCli(resolved.path, ['--version'], baseEnv(options.homeDir, platform), options.profileDir, 10_000, () => assertOperation(operation));
-      const version = result.ok ? parseVersionOutput(result.stdout) : null;
+      const version = await probeVersion(resolved.path, () => assertOperation(operation));
       const value: FeishuLocalBinaryProbe = {
         installed: true,
         binary_source: resolved.source,
@@ -644,6 +653,9 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         if (!bound) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'SETUP_UNAVAILABLE' };
         const raw = await withCredentialQueue(queueKey, () => readBound(bound)).catch(() => null);
         if (!raw) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'SETUP_REQUIRED' };
+        if (!await supportsCredentialProfile(bound, resolved.path)) {
+          return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'LOCAL_CLI_VERSION_UNSUPPORTED' };
+        }
         const result = await withMaterializedProfile(bound, async home =>
           spawnBoundCli(bound, resolved.path, ['auth', 'status', '--json'], baseEnv(home, platform), options.profileDir, 15_000));
         assertOperation(operation);
@@ -685,6 +697,9 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
           return result;
         }
         if (!bound) return setupRequiredCliResult();
+        if (!await supportsCredentialProfile(bound, resolved.path)) {
+          return { ok: false, stdout: '', stderr: '', exitCode: -1, reasonCode: 'LOCAL_CLI_VERSION_UNSUPPORTED' };
+        }
         const result = await withMaterializedProfile(bound, async home =>
           spawnBoundCli(bound, resolved.path, invocation.argv, baseEnv(home, platform), invocation.cwd ?? options.profileDir, invocation.timeoutMs ?? 30_000));
         assertOperation(operation);

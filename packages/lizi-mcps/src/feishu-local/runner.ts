@@ -227,16 +227,19 @@ export class FeishuLocalRunner {
     refreshVersion: boolean,
     operation: FeishuLocalOperationBinding,
   ): Promise<BaseStatus> {
-    const [deviceId, probe, auth] = await Promise.all([
+    const [deviceId, probe] = await Promise.all([
       this.port.deviceId(),
       this.port.probeBinary(operation),
-      this.port.readAuth(operation),
     ]);
+    const auth: FeishuLocalAuthState = probe.installed && probe.version_supported
+      ? await this.guarded(operation, () => this.port.readAuth(operation))
+      : { state: 'missing', identity_alias: null, scopes: [] };
     const update = refreshVersion ? await this.port.checkUpdate(operation) : null;
     let reasonCode: FeishuLocalReasonCode = 'OK';
     if (!probe.installed) reasonCode = 'LOCAL_CLI_NOT_INSTALLED';
     else if (!probe.version_supported) reasonCode = 'LOCAL_CLI_VERSION_UNSUPPORTED';
-    else if (auth.reason_code === 'SETUP_REQUIRED' || auth.reason_code === 'SETUP_UNAVAILABLE' || auth.reason_code === 'CLI_FAILED') {
+    else if (auth.reason_code === 'SETUP_REQUIRED' || auth.reason_code === 'SETUP_UNAVAILABLE' || auth.reason_code === 'CLI_FAILED'
+      || auth.reason_code === 'LOCAL_CLI_VERSION_UNSUPPORTED' || auth.reason_code === 'LOCAL_CLI_NOT_INSTALLED') {
       reasonCode = auth.reason_code;
     }
     else if (auth.state === 'missing' || auth.state === 'expired') reasonCode = 'NOT_AUTHORIZED';
