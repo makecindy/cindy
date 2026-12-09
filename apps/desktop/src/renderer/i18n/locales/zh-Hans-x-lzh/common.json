@@ -15335,7 +15335,10 @@
         "send": "此讯未获接收，文已留。",
         "speech": "回复朗读未成，文字回复仍留言谈中。",
         "guideOutdated": "模型之语音设置已变，请开启语音设置再试。",
-        "speechTimeout": "声应逾时"
+        "speechTimeout": "声应逾时",
+        "modelUnavailable": "彼机尚未设可用语音模型，请赴彼机「设置 → 声语」查之。",
+        "unsupportedHost": "彼机暂不支远程声谈，请升级彼机应用后再试。",
+        "hostOffline": "彼机已离网或断连，俟复连再启。"
       },
       "voiceIdHint": "填该供方名籍可用之音色 ID。",
       "speed": "诵速",

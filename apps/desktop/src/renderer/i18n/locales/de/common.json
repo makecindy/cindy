@@ -15406,7 +15406,10 @@
         "send": "Diese Nachricht wurde nicht angenommen. Dein Text bleibt unten erhalten.",
         "speech": "Die Antwort konnte nicht vorgelesen werden. Die Textantwort bleibt im Gespräch.",
         "guideOutdated": "Die Spracheinstellungen des Modells wurden geändert. Öffne die Spracheinstellungen und versuche es erneut.",
-        "speechTimeout": "Zeitüberschreitung bei der Sprachantwort"
+        "speechTimeout": "Zeitüberschreitung bei der Sprachantwort",
+        "modelUnavailable": "Auf dem entfernten Computer ist kein Sprachmodell eingerichtet. Prüfe dort Einstellungen → Sprache.",
+        "unsupportedHost": "Der entfernte Computer unterstützt keine entfernten Sprachanrufe. Aktualisiere dort die App und versuche es erneut.",
+        "hostOffline": "Der entfernte Computer ist offline oder getrennt. Stelle die Verbindung wieder her und versuche es erneut."
       },
       "voiceIdHint": "Gib eine Stimmen-ID ein, die für dieses Anbieterkonto verfügbar ist.",
       "speed": "Sprechgeschwindigkeit",

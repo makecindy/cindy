@@ -15543,7 +15543,10 @@
         "send": "Ce message n'a pas été accepté. Votre texte est conservé ci-dessous.",
         "speech": "Impossible de lire la réponse à voix haute. La réponse écrite reste dans la conversation.",
         "guideOutdated": "Les paramètres vocaux du modèle ont changé. Ouvrez les paramètres vocaux et réessayez.",
-        "speechTimeout": "Délai de réponse vocale dépassé"
+        "speechTimeout": "Délai de réponse vocale dépassé",
+        "modelUnavailable": "Aucun modèle vocal n’est configuré sur l’ordinateur distant. Vérifiez Paramètres → Voix sur cet ordinateur.",
+        "unsupportedHost": "L’ordinateur distant ne prend pas en charge les appels vocaux à distance. Mettez l’application à jour puis réessayez.",
+        "hostOffline": "L’ordinateur distant est hors ligne ou déconnecté. Reconnectez-vous puis réessayez."
       },
       "voiceIdHint": "Saisissez un ID de voix disponible pour ce compte fournisseur.",
       "speed": "Vitesse de lecture",
