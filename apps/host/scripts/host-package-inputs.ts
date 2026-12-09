@@ -18,3 +18,7 @@ export const HOST_PACKAGE_PR_INPUTS = [
   'apps/host/src/web-client-build.mjs',
   'scripts/shared/client-endpoint-build-env.mjs',
 ] as const;
+
+export function isElectronPackage(specifier: string): boolean {
+  return specifier === 'electron' || specifier.startsWith('electron/');
+}
