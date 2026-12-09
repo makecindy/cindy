@@ -104,12 +104,13 @@ export function createHostGoalRuntime(deps: {
         if (retired || deps.getOwner() !== owner) throwIpcError('PRECONDITION_FAILED', 'Goal account changed');
         return owner.client.drizzle;
       }, assertWrite),
-      async commitEdit(edit, assertCurrent) {
+      async commitEdit(edit, assertCurrent, noteCommitted) {
         const { result, history } = await writeGoalEdit(owner.client, edit, () => {
           assertWrite();
           assertCurrent();
           assertTaskAcceptsInput(edit.expected.sessionId);
         });
+        noteCommitted();
         if (history && deps.getOwner() === owner && !retired) {
           await deps.insertMessage(history.sessionId, { ...history, content: result.state.objective },
             { deferMediaRefs: true }, history);

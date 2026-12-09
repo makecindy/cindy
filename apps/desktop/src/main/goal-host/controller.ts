@@ -739,7 +739,7 @@ export class GoalController {
       if (current.status === 'active' && exceedsGoalBudget(current)) {
         const boundary = this.turns.get(sessionId) ?? freshTurn();
         if (!this.turns.has(sessionId)) this.turns.set(sessionId, boundary);
-        const limited = await this.commitEdit(boundary, current, {});
+        const limited = await this.commitEdit(boundary, current, {}, noteCommitted);
         this.emit(limited.state, current.status);
         return limited.state;
       }
@@ -765,8 +765,7 @@ export class GoalController {
         }
       }
       const beforeTerminal = operationBoundary.terminalRevision;
-      const committed = await this.commitEdit(operationBoundary, state, normalized, deadline);
-      noteCommitted();
+      const committed = await this.commitEdit(operationBoundary, state, normalized, noteCommitted, deadline);
       if (operationBoundary.editTerminal || operationBoundary.terminalRevision !== beforeTerminal) {
         await operationBoundary.editTerminal;
         return reconcileLifecycleChange();
@@ -829,7 +828,9 @@ export class GoalController {
     }
   }
 
-  private commitEdit(turn: TurnAccumulator, expected: GoalState, normalized: GoalUpdatePatch, deadline?: AbortSignal) {
+  private commitEdit(
+    turn: TurnAccumulator, expected: GoalState, normalized: GoalUpdatePatch, noteCommitted: () => void, deadline?: AbortSignal,
+  ) {
     const { sessionId } = expected;
     const generation = turn.generation;
     const reservation = turn.reservation;
@@ -849,7 +850,7 @@ export class GoalController {
       ) };
     }
     const operation = turn.editing.gate.edit(() => commit(
-      { expected, normalized, clientId: randomUUID(), at: this.now() }, assertCurrent,
+      { expected, normalized, clientId: randomUUID(), at: this.now() }, assertCurrent, noteCommitted,
     ));
     return this.trackPersistence(turn, operation);
   }

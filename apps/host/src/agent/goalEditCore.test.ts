@@ -279,8 +279,9 @@ for (const timeout of [false, true]) {
     const durable = Promise.withResolvers<void>();
     let settled: Promise<void> | undefined;
     const deps = f.controller['deps'];
-    deps.commitEdit = async input => {
+    deps.commitEdit = async (input, _assertCurrent, noteCommitted) => {
       const result = f.edit(input.normalized, input.expected);
+      noteCommitted();
       committed.resolve();
       await releaseEdit.promise;
       return result;

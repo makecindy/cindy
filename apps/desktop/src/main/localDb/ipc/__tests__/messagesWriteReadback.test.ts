@@ -65,7 +65,10 @@ vi.mock('../../client/current', () => ({
   tryGetDbClient: () => h.client,
 }));
 
-import { broadcastMessageRow, createMessage, patchMessageAgentMetaWithResult, updateMessageContent } from '../messages';
+import { GoalController } from '../../../goal-host/controller';
+import { GoalStorage } from '../../../goal-host/storage';
+import * as previews from '../../latestMessageText';
+import { broadcastMessageRow, commitDesktopGoalEdit, createMessage, patchMessageAgentMetaWithResult, updateMessageContent } from '../messages';
 import { messageToCamel } from '../../mapper';
 import { getMessagesForHistory } from '../../chatHistoryReader';
 import { setTaskChangeListener } from '../../taskEvents';
@@ -133,6 +136,53 @@ describe('message write paths avoid large-content readback', () => {
     h.mediaRefCalls.length = 0;
     setupDb();
   });
+
+  it.each(['before commit', 'during preview'] as const)(
+    'goal edit timeout matches the database receipt when held %s', async stage => {
+      const db = h.sqlite!;
+      db.exec(`CREATE TABLE session_goals (session_id TEXT PRIMARY KEY, objective TEXT, status TEXT,
+        budget_tokens INTEGER, max_turns INTEGER, no_progress_limit INTEGER, turns_used INTEGER,
+        tokens_used INTEGER, no_progress_streak INTEGER, usage_reset_at INTEGER, network_first_failed_at INTEGER,
+        network_online_attempts INTEGER, last_reason TEXT, agent_kind TEXT, started_at INTEGER, updated_at INTEGER);
+        INSERT INTO session_goals VALUES ('s1','old','active',NULL,10,NULL,3,11,0,NULL,NULL,0,NULL,'codex',1,1);`);
+      const reached = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const wait = () => { reached.resolve(); return release.promise; };
+      const preview = vi.spyOn(previews, 'latestVisiblePreviewRow');
+      if (stage === 'before commit') {
+        h.client.tx.mockImplementationOnce(async (name: string, args: unknown, _: unknown, check: () => void) => {
+          await wait();
+          check();
+          return runInprocTx(db, { name, args });
+        });
+      } else {
+        preview.mockImplementationOnce(async () => { await wait(); return null; });
+      }
+      const controller = new GoalController({
+        storage: new GoalStorage(() => h.client.drizzle), commitEdit: commitDesktopGoalEdit,
+        getSession: () => undefined, ensureSession: async () => undefined, isSessionInTurn: () => false,
+        stopActiveGoalTurn() {}, emitStatus() {}, logger: console,
+        getDefaults: () => ({ maxTurns: 10, budgetTokens: null, noProgressLimit: null }),
+      });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const reply = controller.updateGoal('s1', { objective: 'new' });
+        const expected = stage === 'before commit' ? /edit outcome pending.*refresh/i : /edit committed.*refresh/i;
+        const checked = expect(reply).rejects.toThrow(expected);
+        await reached.promise;
+        vi.advanceTimersByTime(10_000);
+        await checked;
+        expect(db.prepare('SELECT objective FROM session_goals').pluck().get()).toBe(stage === 'before commit' ? 'old' : 'new');
+        expect(db.prepare('SELECT count(*) FROM messages').pluck().get()).toBe(stage === 'before commit' ? 0 : 1);
+      } finally {
+        release.resolve();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await controller.dispose();
+        preview.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('does no extra owner lookup or DB work for an unsubscribed message broadcast', () => {
     const stamp = vi.mocked(getSafeDataOwnerPushStamp);

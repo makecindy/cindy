@@ -389,7 +389,7 @@ function makeController(depOverrides: Partial<GoalControllerDeps> = {}) {
   let hydratable = true;
   const deps: GoalControllerDeps = {
     storage,
-    commitEdit: async ({ expected, normalized, at }, assertCurrent) => {
+    commitEdit: async ({ expected, normalized, at }, assertCurrent, noteCommitted) => {
       assertCurrent();
       const state = { ...expected, ...normalized };
       const over = (state.maxTurns !== null && state.turnsUsed >= state.maxTurns)
@@ -401,6 +401,7 @@ function makeController(depOverrides: Partial<GoalControllerDeps> = {}) {
       if (!updated) throw new Error('Goal disappeared');
       const edited = normalized.objective !== undefined && normalized.objective !== expected.objective;
       if (edited) await deps.persistUserMessage?.(expected.sessionId, updated.objective, { goalObjective: { updated: true } });
+      noteCommitted();
       return { state: updated, retireTurn, resume: edited && ['paused','blocked','usageLimited'].includes(updated.status)
         ? 'objective' : updated.status === 'budgetLimited' && !over ? 'budget' : null };
     },

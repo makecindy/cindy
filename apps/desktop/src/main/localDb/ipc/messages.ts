@@ -1212,7 +1212,7 @@ export async function updateMessageContent(
   return row ? messageToCamel(row) : null;
 }
 
-export async function commitDesktopGoalEdit(edit: GoalEdit, assertCurrent: () => void) {
+export async function commitDesktopGoalEdit(edit: GoalEdit, assertCurrent: () => void, noteCommitted: () => void) {
   const dbClient = getDbClient();
   const ownerScope = captureOwnerBroadcastScope();
   const { result, history } = await writeGoalEdit(dbClient, edit, () => {
@@ -1220,6 +1220,7 @@ export async function commitDesktopGoalEdit(edit: GoalEdit, assertCurrent: () =>
     if (getDbClient() !== dbClient) throw new Error('Goal database changed');
     assertTaskAcceptsInput(edit.expected.sessionId);
   });
+  noteCommitted();
   if (history) {
     await finishCreatedMessage(dbClient, history.sessionId, { role: 'user', clientId: edit.clientId },
       history, ownerScope);
