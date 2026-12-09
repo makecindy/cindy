@@ -201,6 +201,7 @@ function buildForkRecoveryMarker(opts: {
   const handoffRows = opts.rows.filter((row) => nativeCodexRecovery
     || (row.role !== 'context_rebuild' && row.role !== 'agent_switch'));
   const replayRows = handoffRows.map((row) => ({
+    clientId: row.clientId,
     role: row.role,
     content: parseJsonContent(row.content),
     createdAt: row.createdAt,

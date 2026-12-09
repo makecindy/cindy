@@ -434,7 +434,7 @@ function cacheCreate1hTokensFromUsage(usage: unknown): number | undefined {
   const split = (usage as { cache_creation?: unknown }).cache_creation;
   if (!split || typeof split !== 'object') return undefined;
   const value = (split as { ephemeral_1h_input_tokens?: unknown }).ephemeral_1h_input_tokens;
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 function resultUsageToTurnDelta(
@@ -1519,7 +1519,7 @@ function handleAssistant(
           ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
           complete: hasCompleteUsageSnapshot,
         },
-        { updateContext: !parentToolUseId },
+        { updateContext: !parentToolUseId, streamPrompt: 'provisional' },
       );
     }
   }
@@ -1825,7 +1825,7 @@ function handleStreamEvent(
         'input_tokens',
         'output_tokens',
         'cache_read_input_tokens',
-      ].every((field) => Object.prototype.hasOwnProperty.call(usage, field));
+      ].every((field) => Number.isFinite(usage[field]) && usage[field]! >= 0);
       const previousOutput = ctx.tracker.getTurnUsage().output;
       ctx.tracker.upsertApiCallUsage(segmentId, {
         id: segmentId,
@@ -1834,10 +1834,10 @@ function handleStreamEvent(
         inputTokens: dIn,
         outputTokens: dOut,
         cacheReadTokens: dCacheRead,
-        cacheCreateTokens: dCacheCreate,
+        cacheCreateTokens: usage.cache_creation_input_tokens ?? undefined,
         ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
         complete: hasCompleteUsageSnapshot,
-      }, { updateContext: !parentToolUseId });
+      }, { updateContext: !parentToolUseId, streamPrompt: hasCompleteUsageSnapshot ? 'final' : 'provisional' });
       if (parentToolUseId) noteClaudeSubagent(ctx.rt.generation);
       else {
         if (ctx.tracker.getTurnUsage().output > previousOutput) {
@@ -1930,7 +1930,7 @@ function handleStreamEvent(
           cacheCreateTokens: dCacheCreate,
           ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
           complete: false,
-        }, { updateContext: !parentToolUseId });
+        }, { updateContext: !parentToolUseId, streamPrompt: 'provisional' });
       }
     }
 

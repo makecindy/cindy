@@ -262,7 +262,8 @@
     "uploaded": "Registos enviados. Código de envio: {{code}}. Inclua este código ao comunicar o problema.",
     "close": "Fechar",
     "uploadDescription": "Inclua o código de envio ao comunicar o problema.",
-    "uploadDetails": "O que é enviado"
+    "uploadDetails": "O que é enviado",
+    "openOfficialGroup": "Abrir comunidade Cindy"
   },
   "taskMove": {
     "sourceProjects": "Projetos no computador da tarefa",
@@ -891,6 +892,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Mudar para {{label}} e continuar",
+    "pluginSwitchUnavailable": "Este computador já não está disponível. Tenta novamente.",
     "management": {
       "note": "A gerir o grupo de computadores em {{device}}. As alterações são guardadas nesse computador; mantenha-o online.",
       "unsupported": "A versão do Cindy no computador com este grupo ainda não suporta gestão remota. Atualize primeiro o Cindy nesse computador."
@@ -3182,7 +3185,10 @@
       "panelAriaLabel": "Painel do assistente de ajuda",
       "newSession": "Nova sessão",
       "threadEmptyTitle": "Pergunte-me o que quiser",
-      "threadEmptyHint": "Diga-me o que pretende fazer. Pode fazer perguntas de seguimento."
+      "threadEmptyHint": "Diga-me o que pretende fazer. Pode fazer perguntas de seguimento.",
+      "communityTitle": "Comunidade Cindy",
+      "communityDescription": "Adira ao grupo oficial no Cindy para reportar problemas, partilhar sugestões e trocar dicas com a equipa e outros utilizadores.",
+      "joinCommunity": "Aderir ao grupo"
     },
     "about": {
       "title": "Acerca de",
@@ -3286,8 +3292,8 @@
       },
       "social": {
         "title": "Ligue-se ao Cindy",
-        "discordLabel": "Discord",
-        "discordDescription": "Junte-se à comunidade",
+        "officialGroupLabel": "Comunidade Cindy",
+        "officialGroupDescription": "Adira ao grupo oficial no Cindy",
         "xLabel": "X",
         "xDescription": "Acompanhar novidades",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -13071,7 +13077,11 @@
       "collapseAllAria": "Recolher todos os ficheiros",
       "fileCount_many": "{{count}} ficheiros",
       "unmodifiedLines_many": "{{count}} linhas não modificadas",
-      "touchCountAria_many": "Editado {{count}} vezes"
+      "touchCountAria_many": "Editado {{count}} vezes",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "A impressão digital deste servidor ainda não foi confirmada. Liga-te uma vez em Ligação remota, nas Definições, e confirma a impressão digital; depois volta aqui para rever as alterações.",
+        "SSH_PASSPHRASE_REQUIRED": "A chave deste servidor precisa da frase de acesso. Liga-te uma vez em Ligação remota, nas Definições, e introduz a frase de acesso; depois volta aqui para rever as alterações."
+      }
     },
     "subagents": {
       "running": "Em execução",
@@ -13998,7 +14008,7 @@
         "hours": "Horário de resposta",
         "ownerOnly": "Estas definições só são visíveis e editáveis por si."
       },
-      "migrationPending": "Parte do histórico anterior ainda está a ser carregada. Será efetuada uma nova tentativa automaticamente; esta conversa continua disponível.",
+      "migrationPending": "Parte do histórico anterior ainda está a sincronizar e voltará a tentar automaticamente.\nPode continuar a conversar neste grupo.",
       "memberSeparator": ", ",
       "ownerOf": "Com {{name}}",
       "elapsed": {
@@ -14174,11 +14184,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} não começou a processar dentro do prazo de espera. Este pedido terminou.\nPeça ao proprietário do amigo para verificar se a Cindy está a funcionar e se o respetivo computador está ligado à rede."
         },
+        "modelUnavailableRecovery": {
+          "assistant": "Se enviou o pedido, verifique nas definições do grupo o computador escolhido para o assistente. Nesse computador, escolha um modelo disponível ou uma rota inteligente em Nova tarefa e tente novamente num novo tópico.",
+          "buddy": "Escolha um modelo ligado e disponível nas definições do amigo e volte a enviar a mensagem.",
+          "unknown": "Verifique que membro ia responder e se o respetivo modelo está disponível. Depois, volte a enviar a mensagem."
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} não pode responder: o dispositivo do amigo atingiu o limite de sessões remotas.\nPeça ao proprietário do amigo para arquivar sessões não utilizadas ou ao proprietário do computador remoto para aumentar o limite em Acesso remoto e partilha.",
           "REMOTE_TOTAL_LIMIT": "{{name}} não pode responder: o computador remoto atingiu o limite total de sessões remotas.\nPeça ao proprietário desse computador para libertar sessões não utilizadas ou aumentar o limite em Acesso remoto e partilha.",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}} não conseguiu responder: o modelo atual não suporta imagens.\nEscolha um modelo que suporte imagens.",
-          "MODEL_UNAVAILABLE": "{{name}} não conseguiu responder: não há nenhum modelo disponível.\nEscolha um modelo ligado e disponível nas definições do amigo e volte a enviar a mensagem.",
+          "MODEL_UNAVAILABLE": "{{name}} não conseguiu responder: não há nenhum modelo disponível.",
           "AUTH_REQUIRED": "{{name}} não conseguiu responder: a ligação ao modelo requer autenticação.\nVolte a ligar o fornecedor do modelo nas Definições e volte a enviar a mensagem.",
           "RATE_LIMITED": "{{name}} não conseguiu responder: demasiados pedidos ao modelo.\nVolte a enviar a mensagem mais tarde ou escolha outro modelo disponível.",
           "UPSTREAM_OVERLOADED": "{{name}} não conseguiu responder: o serviço do modelo está temporariamente sobrecarregado.\nTente enviar novamente mais tarde ou escolha outro modelo disponível.",
@@ -14194,15 +14209,15 @@
           "copied": "Copiado"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não pôde executar a ferramenta: a autorização do grupo expirou ou não permite esta ação. O proprietário do amigo pode repetir o pedido neste grupo.",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "Não foi possível verificar a autorização de grupo de {{name}}, pelo que a ferramenta não foi executada. Tente novamente quando a ligação for restabelecida.",
-          "ATTACHMENTS_UNAVAILABLE": "Alguns anexos não foram entregues a {{name}} devido a uma falha na transferência ou ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "Alguns anexos não foram entregues a {{name}} devido a uma falha na transferência. Reenvie os anexos necessários para este pedido.",
-          "ATTACHMENTS_LIMIT_REACHED": "Alguns anexos não foram entregues a {{name}} devido ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alguns anexos não foram entregues a {{name}} devido a uma falha na transferência e ao limite de anexos. Reenvie os anexos necessários para este pedido.",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, ligue o seu Cindy para que o Cindy possa trabalhar por si (nenhum Cindy seu está online neste momento).",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, escolha um computador para este grupo para continuar o pedido.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador que {{name}} escolheu para este grupo está offline.",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} não conseguiu executar esta ação porque a autorização do grupo expirou ou não está permitida.\nPeça à pessoa responsável pelo companheiro para refazer o pedido neste grupo.",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "Não foi possível verificar a autorização do grupo para {{name}}, pelo que esta ação não foi executada.\nTente novamente quando a ligação voltar.",
+          "ATTACHMENTS_UNAVAILABLE": "Alguns anexos não foram entregues a {{name}} por falha na transferência ou pelo limite de anexos.\nReenvie os ficheiros necessários.",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "Alguns anexos falharam ao transferir e não foram entregues a {{name}}.\nReenvie os ficheiros necessários.",
+          "ATTACHMENTS_LIMIT_REACHED": "Foi atingido o limite de anexos nesta ronda e alguns não foram entregues a {{name}}.\nEnvie os restantes por partes.",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Alguns anexos falharam ao transferir e outros ultrapassaram o limite para {{name}}.\nReenvie-os em lotes mais pequenos.",
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} não tem nenhum Cindy online num computador neste momento.\nAbra e ligue o Cindy no seu computador e tente novamente.",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} ainda não escolheu um computador para este grupo.\nEscolha um computador para continuar este pedido automaticamente.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "O computador escolhido por {{name}} para este grupo está offline.\nColoque o Cindy online nesse computador ou escolha outro.",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} não pode responder aqui: o modelo atual não permite abrir o projeto apenas para leitura. O proprietário do amigo pode mudá-lo, neste grupo, para um modelo Codex, Claude Code ou Pi no computador dele."
         }
       },
@@ -19834,6 +19849,9 @@
       "licenseRequired": "A conta Google desta tarefa não tem licença para este serviço. Se for uma conta de trabalho ou escola, pede ao administrador que te atribua uma licença. Se for uma conta pessoal, atualiza o Antigravity para a versão mais recente, inicia sessão novamente e tenta outra vez. Também podes mudar para outra conta nas definições do fornecedor de modelos.",
       "signingIn": "O início de sessão na conta de subscrição desta tarefa está em curso. Tenta novamente quando terminar.",
       "unavailable": "A conta de subscrição atribuída a esta tarefa não pode ser utilizada neste pedido. Verifica a conta nas definições do fornecedor de modelos no computador que executa a tarefa ou escolhe outra origem de modelos.",
+      "providerGroupMemberPaused": "O computador atribuído a esta tarefa está em pausa no grupo de computadores e não há substituto disponível. Verifica as definições do grupo de computadores ou escolhe outra origem de modelos.",
+      "providerGroupMemberRemoved": "O computador atribuído a esta tarefa foi removido do grupo de computadores e não há substituto disponível. Verifica as definições do grupo de computadores ou escolhe outra origem de modelos.",
+      "providerGroupMemberUnavailable": "O computador atribuído a esta tarefa está em pausa ou deixou de estar disponível no grupo de computadores. Verifica as definições do grupo de computadores ou escolhe outra origem de modelos.",
       "legacy": "A conta de subscrição atribuída a esta tarefa não está disponível. Verifica o início de sessão e a utilização no computador que executa a tarefa ou escolhe outra origem de modelos. A conta não muda automaticamente."
     },
     "forkRecovery": {

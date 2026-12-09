@@ -1436,7 +1436,7 @@ describe('Chat Server result delivery and refresh', () => {
       expect(result.group.messages[0]).toMatchObject({ kind: 'message', authorKind: 'user' });
       expect(result.group.messages[0].runtimeFailureCode).toBeUndefined();
     } else {
-      expect(result.group.messages[0]).toMatchObject({ kind: 'notice', authorKind: 'system', authorName: 'Bot', runtimeFailureCode: 'AUTH_REQUIRED', content: '' });
+      expect(result.group.messages[0]).toMatchObject({ kind: 'notice', authorKind: 'system', authorBotId: null, authorName: 'Bot', runtimeFailureCode: 'AUTH_REQUIRED', content: '' });
       expect(JSON.stringify(result.group.messages)).not.toContain('cindy-runtime-error:');
     }
   });
@@ -2581,6 +2581,57 @@ describe('Chat Server result delivery and refresh', () => {
 
   const request = { messageId: '70000000-0000-4000-8000-0000000000aa', authorName: 'Owner', authorKind: 'user' as const,
     excerpt: 'Please fix the login', attachmentCount: 0, attachmentName: null, sequence: 3 };
+  it.each([null, '70000000-0000-4000-8000-000000000009'])('accepts only the created card return and posts the opener answer at its origin (%s)', async threadRootId => {
+    const cardId = '70000000-0000-4000-8000-000000000001';
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId, accessRevision: 1 },
+      { id: selfId, kind: 'human', name: 'Owner', state: 'joined', ownerActorId: selfId },
+    ];
+    const posts: Array<{ operationId: string; threadRootId?: string; mentions: string[]; content: unknown[] }> = [];
+    deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
+    deps.readInputSenderTask = vi.fn(async (_id, clientId) => clientId === 'return-input' ? 'task-1' : null);
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+      if (route === `/conversations/${roomId}/messages/${execution.source_message_id}`) return { body: {
+        id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Owner' },
+        origin: 'user', deleted: false, threadRootId, content: [{ type: 'text', text: request.excerpt }],
+      } };
+      if (route.endsWith('/members')) return { body: members };
+      if (route === `/conversations/${roomId}/messages` && method === 'POST') {
+        posts.push(body); return { body: { id: cardId, revision: 1 } };
+      }
+      return response(route);
+    });
+    await start();
+    expect(service.captureTaskReturn?.('task-1', 'lane', 'local-bot')).toBeNull();
+    reportGroupTaskCreated('lane', { taskId: 'task-1', deviceId: null, title: 'Fix login' });
+    await vi.advanceTimersByTimeAsync(0);
+    const proof = service.captureTaskReturn!('task-1', 'lane', 'local-bot');
+    expect(proof).not.toBeNull();
+    await proof!.validate();
+    expect(service.captureTaskReturn!('unrelated', 'lane', 'local-bot')).toBeNull();
+    expect(service.captureTaskReturn!('task-1', 'other-opener', 'local-bot')).toBeNull();
+    expect(service.captureTaskReturn!('task-1', 'lane', 'other-bot')).toBeNull();
+    await service.settleLaneTurn({ ...terminal, resultText: 'Working' });
+    await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: 'child-input', resultMessageClientId: 'child-reply', resultText: 'Fixed' });
+    const answer = { ...terminal, activeInputClientId: 'return-input', resultMessageClientId: 'opener-reply', resultText: 'Login fixed' };
+    await service.settleLaneTurn(answer);
+    await service.settleLaneTurn(answer);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts.filter(p => p.operationId.startsWith('task-reply:'))).toEqual([
+      expect.objectContaining({ threadRootId: threadRootId ?? cardId, content: [{ type: 'text', text: 'Fixed' }] }),
+    ]);
+    expect(posts.filter(p => p.operationId.startsWith('task-result:'))).toEqual([
+      expect.objectContaining({ ...(threadRootId ? { threadRootId } : {}), mentions: [selfId], content: [
+        expect.objectContaining({ namespace: 'cindy.quote', data: expect.objectContaining({ messageId: execution.source_message_id }) }),
+        { type: 'text', text: '@Owner Login fixed' },
+      ] }),
+    ]);
+    members[0]!.state = 'left';
+    await expect(proof!.validate()).rejects.toThrow('GROUP_TASK_RETURN_UNAVAILABLE');
+  });
+
   it('posts a task card for a task opened from the group and keeps it in step with the task', async () => {
     const posted: unknown[] = [];
     const edits: Array<{ route: string; body: Record<string, unknown> }> = [];
@@ -3152,6 +3203,20 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deliveries()[0][2].content[0]).toEqual({ type: 'text', text: 'Fixed in #12' });
       expect(fixture.requests.filter(r => r.url.includes('/executions/') && r.url.endsWith(request(5).id)).every(r => r.actor === cindyId)).toBe(true);
       expect(deps.abortLane).not.toHaveBeenCalled();
+    });
+
+    it.each(['main', 'topic'])('reports only the public model failure when starting a new %s group assistant task', async scope => {
+      deps.ensureGroupAssistantSession = vi.fn(async () => ({ ok: false as const, errorCode: 'MODEL_UNAVAILABLE', message: 'private route details' }));
+      const root = message(1, peerId, 'Topic');
+      history.push(root, message(5, selfId, '@Cindy hello', { threadRootId: scope === 'topic' ? root.id : null }));
+      queue.push(request(5));
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(deps.ensureGroupAssistantSession).toHaveBeenCalledOnce();
+      expect(deps.dispatch).not.toHaveBeenCalled();
+      const failures = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
+      expect(failures).toHaveLength(1);
+      expect(failures[0]![2]).toMatchObject({ detail: 'cindy-runtime-error:MODEL_UNAVAILABLE' });
+      expect(JSON.stringify(failures[0][2])).not.toContain('private route details');
     });
 
     it('names the substitute model even when the task settles before dispatch returns', async () => {

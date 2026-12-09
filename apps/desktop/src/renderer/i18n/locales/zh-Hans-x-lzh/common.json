@@ -260,7 +260,8 @@
     "uploaded": "日志已上呈，上传编号：{{code}}。回报时请附此编号。",
     "close": "阖",
     "uploadDescription": "上呈之后，请于回报中附上传编号。",
-    "uploadDetails": "察上呈之内容"
+    "uploadDetails": "察上呈之内容",
+    "openOfficialGroup": "赴议事群陈言"
   },
   "taskMove": {
     "sourceProjects": "差事所在之机上之案",
@@ -877,6 +878,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "移至组中 {{label}} 续行",
+    "pluginSwitchUnavailable": "此机暂不可用，请复试。",
     "management": {
       "note": "方理 {{device}} 上之机组。所改将存于彼机，请保其在线。",
       "unsupported": "立组之机上之 Cindy 版本，暂不支持远程管理。请先更新彼机之 Cindy。"
@@ -3096,7 +3099,10 @@
       "panelAriaLabel": "求助问答面板",
       "newSession": "新差事",
       "threadEmptyTitle": "有疑但问吾",
-      "threadEmptyHint": "君欲何为，但告吾知；未明之处，尽可追问。"
+      "threadEmptyHint": "君欲何为，但告吾知；未明之处，尽可追问。",
+      "communityTitle": "Cindy 议事群",
+      "communityDescription": "于 Cindy 中入官群，与同道商榷得失、陈言献策、共论妙用。",
+      "joinCommunity": "入群论道"
     },
     "about": {
       "title": "关于",
@@ -3200,8 +3206,8 @@
       },
       "social": {
         "title": "与 Cindy 通音",
-        "discordLabel": "Discord",
-        "discordDescription": "入社区",
+        "officialGroupLabel": "Cindy 议事群",
+        "officialGroupDescription": "于 Cindy 中入官群论道",
         "xLabel": "X",
         "xDescription": "观动态",
         "xiaohongshuLabel": "小红书",
@@ -12890,7 +12896,11 @@
       "touchCountAria_one": "已改 {{count}} 次",
       "touchCountAria_other": "已改 {{count}} 次",
       "expandAllAria": "尽展诸卷",
-      "collapseAllAria": "尽收诸卷"
+      "collapseAllAria": "尽收诸卷",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "此服务器之指纹尚未确认。请先于设置「远程连接」中连之一次并确认指纹，再归而观其改动。",
+        "SSH_PASSPHRASE_REQUIRED": "此服务器所用之密钥需 passphrase。请先于设置「远程连接」中连之一次并输 passphrase，再归而观其改动。"
+      }
     },
     "subagents": {
       "running": "方行",
@@ -13808,7 +13818,7 @@
         "hours": "代答时辰",
         "ownerOnly": "此处之设，唯君自见自改。"
       },
-      "migrationPending": "部分旧录尚未上呈毕，将自行再试。今群议仍可照用。",
+      "migrationPending": "部分旧录尚在同步上呈，稍后自当重试。\n今群议仍可照常。",
       "memberSeparator": "、",
       "ownerOf": "携 {{name}}",
       "elapsed": {
@@ -13981,11 +13991,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}}逾候未始处理，此请已终。\n请带入该同伴之成员查其机上之 Cindy 是否运行、网络是否连接。"
         },
+        "modelUnavailableRecovery": {
+          "assistant": "请发此讯者于群设中察己所择之机，于其「新建任务」择可用模型或智能路由，另启话题再试。",
+          "buddy": "请于同伴之设中择已连接之可用模型，再遣之。",
+          "unknown": "请察应答者为何人，俟其模型可用，再遣此讯。"
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}}不能回复：同伴所在设备所留之远程差事数已达上限。\n请带入该同伴之成员封存暂不用之差事，或请远方之机拥有者于「远程与分享」中提高上限。",
           "REMOTE_TOTAL_LIMIT": "{{name}}不能回复：远方之机所留差事总数已达上限。\n请彼机拥有者释暂不用之差事，或于「远程与分享」中提高上限。",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}}不能作覆：今之模型不支持图。\n请易以支持图之模型。",
-          "MODEL_UNAVAILABLE": "{{name}}不能回复：今无可用之模型。\n请于同伴之设中择已连接之可用模型，再遣之。",
+          "MODEL_UNAVAILABLE": "{{name}}不能回复：今无可用之模型。",
           "AUTH_REQUIRED": "{{name}}不能回复：模型连接须重新验证。\n请于规制中重连对应之模型来源，再遣之。",
           "RATE_LIMITED": "{{name}}不能回复：模型请求过频。\n请稍后再遣，或择他可用模型。",
           "UPSTREAM_OVERLOADED": "{{name}}不能回复：模型服务暂繁忙。\n请稍后再遣，或择他可用模型。",
@@ -14001,15 +14016,15 @@
           "copied": "已录"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 的工具调用未执行：群内授权已失效或不允许此操作。请由该伙伴的所属成员在当前群重新发起。",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "暂时无法核验 {{name}} 的群聊授权，这次工具调用未执行。请在连接恢复后重试。",
-          "ATTACHMENTS_UNAVAILABLE": "部分附件未交给 {{name}}（下载失败或数量限制）。请重新发送本次需要的附件。",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件下载失败，未能交给 {{name}}。请重新发送需要的附件。",
-          "ATTACHMENTS_LIMIT_REACHED": "本轮附件数量超过上限，部分附件未能交给 {{name}}。请分批发送需要的附件。",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件下载失败，另一些超出本轮数量上限，未能交给 {{name}}。请分批重新发送需要的附件。",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}，连君之 Cindy，而后 Cindy 可代君行事（君之电脑今无在线之 Cindy）。",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}，请择本群执行之机，既择即续此事。",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 于本群所择之机已离线。",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} 未能行此举，群中授权已逾或未许。\n请由携该同伴之成员于群中重发。",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "暂未能核验 {{name}} 之群议授权，此举未行。\n俟连线复常后再试。",
+          "ATTACHMENTS_UNAVAILABLE": "部分附件未能递予 {{name}}，或因取之未成，或因逾额。\n请重发此番所需之附件。",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "部分附件取之未成，未能递予 {{name}}。\n请重发所需之附件。",
+          "ATTACHMENTS_LIMIT_REACHED": "本轮附件逾限，部分未能递予 {{name}}。\n请分批遣之。",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "部分附件取之未成，余者逾限，未能递予 {{name}}。\n请分批重发所需之附件。",
+          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 之机今无在线之 Cindy，暂未能代君行事。\n请启机上 Cindy 并连之，而后重试。",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 尚未择定本群执行之机。\n先择一机，既择即自续此事。",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 为本群所择之机已离线。\n请先确其机上 Cindy 已在线，或改择他机。",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 今所用之模型不能以只读观项目，此番无以回应。请其所属之人于本群改用其机上之 Codex、Claude Code 或 Pi 模型。"
         }
       },
@@ -19511,6 +19526,9 @@
       "licenseRequired": "此差事所用 Google 账号无此服务之许可。公司或学校之号，请告管理员分配许可；私人之号，请将 Antigravity 更至最新版并重新登录，再重试。亦可在模型供应商设置中改用他号。",
       "signingIn": "此差事所用订阅账号正在登录，请完成登录后重试。",
       "unavailable": "此差事所系订阅账号，无法用于本次请求。请于执行差事的电脑检查模型供方的账号设置，或另选模型来源。",
+      "providerGroupMemberPaused": "此差事所配之机已于所属机组中暂停分配，且无可用替补。请察对应机组设置，或另选模型来源。",
+      "providerGroupMemberRemoved": "此差事所配之机已自所属机组中移出，且无可用替补。请察对应机组设置，或另选模型来源。",
+      "providerGroupMemberUnavailable": "此差事所配之机于所属机组中已暂停分配或不可再用。请察对应机组设置，或另选模型来源。",
       "legacy": "此差事所系订阅账号，暂不可用。请于执行差事的电脑检查登录与用量，或另选模型来源。此差事不自动更换账号。"
     },
     "forkRecovery": {

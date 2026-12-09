@@ -690,5 +690,10 @@
   },
   "sharing": {
     "title": "分享与礼卡"
+  },
+  "community": {
+    "sectionTitle": "群贤",
+    "officialGroupLabel": "Cindy 议事群",
+    "officialGroupHint": "于 Cindy 中入官群，与同道商榷得失、陈言献策。"
   }
 }

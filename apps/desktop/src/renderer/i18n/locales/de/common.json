@@ -260,7 +260,8 @@
     "uploaded": "Protokolle hochgeladen. Upload-Code: {{code}}. Gib diesen Code an, wenn du das Problem meldest.",
     "close": "Schließen",
     "uploadDescription": "Gib den Upload-Code an, wenn du das Problem meldest.",
-    "uploadDetails": "Was hochgeladen wird"
+    "uploadDetails": "Was hochgeladen wird",
+    "openOfficialGroup": "Cindy-Community öffnen"
   },
   "taskMove": {
     "sourceProjects": "Projekte auf dem Computer der Aufgabe",
@@ -881,6 +882,8 @@
     }
   },
   "providerGroup": {
+    "pluginSwitchContinue": "Zu {{label}} wechseln und fortfahren",
+    "pluginSwitchUnavailable": "Dieser Computer ist nicht mehr verfügbar. Versuche es erneut.",
     "management": {
       "note": "Du verwaltest die Computergruppe auf {{device}}. Änderungen werden auf diesem Computer gespeichert. Lass ihn online.",
       "unsupported": "Die Cindy-Version auf dem Computer mit dieser Gruppe unterstützt noch keine Fernverwaltung. Aktualisiere zuerst Cindy auf diesem Computer."
@@ -3134,7 +3137,10 @@
       "panelAriaLabel": "Bereich des Hilfeassistenten",
       "newSession": "Neue Sitzung",
       "threadEmptyTitle": "Frag mich alles",
-      "threadEmptyHint": "Sag mir, was du tun möchtest. Du kannst Folgefragen stellen."
+      "threadEmptyHint": "Sag mir, was du tun möchtest. Du kannst Folgefragen stellen.",
+      "communityTitle": "Cindy-Community",
+      "communityDescription": "Tritt der offiziellen Gruppe in Cindy bei, um Probleme zu melden, Vorschläge zu teilen und Tipps mit dem Team und anderen Nutzern auszutauschen.",
+      "joinCommunity": "Gruppe beitreten"
     },
     "about": {
       "title": "Info",
@@ -3238,8 +3244,8 @@
       },
       "social": {
         "title": "Mit Cindy vernetzen",
-        "discordLabel": "Discord",
-        "discordDescription": "Der Community beitreten",
+        "officialGroupLabel": "Cindy-Community",
+        "officialGroupDescription": "Offizieller Gruppe in Cindy beitreten",
         "xLabel": "X",
         "xDescription": "Updates verfolgen",
         "xiaohongshuLabel": "Xiaohongshu",
@@ -12957,7 +12963,11 @@
       "touchCountAria_one": "{{count}} Mal bearbeitet",
       "touchCountAria_other": "{{count}} Mal bearbeitet",
       "expandAllAria": "Alle Dateien ausklappen",
-      "collapseAllAria": "Alle Dateien einklappen"
+      "collapseAllAria": "Alle Dateien einklappen",
+      "sshError": {
+        "SSH_HOST_UNVERIFIED": "Der Fingerabdruck dieses Servers wurde noch nicht bestätigt. Verbinde dich einmal in den Einstellungen unter Remote-Verbindung und bestätige den Fingerabdruck. Danach kannst du die Änderungen hier ansehen.",
+        "SSH_PASSPHRASE_REQUIRED": "Der Schlüssel für diesen Server braucht seine Passphrase. Verbinde dich einmal in den Einstellungen unter Remote-Verbindung und gib die Passphrase ein. Danach kannst du die Änderungen hier ansehen."
+      }
     },
     "subagents": {
       "running": "Wird ausgeführt",
@@ -13877,7 +13887,7 @@
         "hours": "Antwortzeiten",
         "ownerOnly": "Nur du kannst diese Einstellungen sehen und ändern."
       },
-      "migrationPending": "Ein Teil des bisherigen Verlaufs wird noch hochgeladen. Der Upload wird automatisch erneut versucht; dieser Chat bleibt verfügbar.",
+      "migrationPending": "Ein Teil des bisherigen Verlaufs wird noch synchronisiert und automatisch erneut versucht.\nDu kannst in dieser Gruppe weiterchatten.",
       "memberSeparator": ", ",
       "ownerOf": "Mit {{name}}",
       "elapsed": {
@@ -14050,11 +14060,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} hat die Verarbeitung nicht innerhalb der Wartezeit begonnen. Diese Anfrage ist beendet.\nBitte den Besitzer des Freundes zu prüfen, ob Cindy auf dem zugehörigen Computer läuft und eine Netzwerkverbindung besteht."
         },
+        "modelUnavailableRecovery": {
+          "assistant": "Wenn du die Anfrage gesendet hast, prüfe deinen Ausführungscomputer in den Gruppeneinstellungen. Wähle dort unter Neue Aufgabe ein verfügbares Modell oder eine intelligente Route und versuche es in einem neuen Thema erneut.",
+          "buddy": "Wähle in den Einstellungen des Freundes ein verbundenes, verfügbares Modell und sende deine Nachricht erneut.",
+          "unknown": "Prüfe, welches Mitglied antworten wollte und ob dessen Modell verfügbar ist. Sende die Nachricht dann erneut."
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} kann nicht antworten: Das Gerät des Freundes hat sein Limit für Remote-Sitzungen erreicht.\nBitte den Besitzer des Freundes, ungenutzte Sitzungen zu archivieren, oder den Besitzer des Remote-Computers, das Limit unter „Remote & Freigabe“ zu erhöhen.",
           "REMOTE_TOTAL_LIMIT": "{{name}} kann nicht antworten: Der Remote-Computer hat sein Gesamtlimit für Remote-Sitzungen erreicht.\nBitte den Besitzer dieses Computers, ungenutzte Sitzungen freizugeben oder das Limit unter „Remote & Freigabe“ zu erhöhen.",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}} konnte nicht antworten: Das aktuelle Modell unterstützt keine Bilder.\nWähle ein Modell mit Bildunterstützung.",
-          "MODEL_UNAVAILABLE": "{{name}} konnte nicht antworten: Kein Modell verfügbar.\nWähle in den Einstellungen des Freundes ein verbundenes, verfügbares Modell und sende deine Nachricht erneut.",
+          "MODEL_UNAVAILABLE": "{{name}} konnte nicht antworten: Kein Modell verfügbar.",
           "AUTH_REQUIRED": "{{name}} konnte nicht antworten: Die Modellverbindung erfordert eine Authentifizierung.\nVerbinde den Modellanbieter in den Einstellungen erneut und sende deine Nachricht noch einmal.",
           "RATE_LIMITED": "{{name}} konnte nicht antworten: Zu viele Modellanfragen.\nSende deine Nachricht später erneut oder wähle ein anderes verfügbares Modell.",
           "UPSTREAM_OVERLOADED": "{{name}} konnte nicht antworten: Der Modelldienst ist vorübergehend überlastet.\nVersuche es später erneut oder wähle ein anderes verfügbares Modell.",
@@ -14070,15 +14085,15 @@
           "copied": "Kopiert"
         },
         "capability": {
-          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} konnte dieses Werkzeug nicht ausführen: Die Gruppenberechtigung ist abgelaufen oder erlaubt diese Aktion nicht. Der Besitzer des Freundes kann die Anfrage in dieser Gruppe erneut stellen.",
-          "GROUP_AUTHORIZATION_UNAVAILABLE": "Die Gruppenberechtigung für {{name}} konnte nicht überprüft werden. Dieses Werkzeug wurde daher nicht ausgeführt. Versuche es erneut, sobald die Verbindung wiederhergestellt ist.",
-          "ATTACHMENTS_UNAVAILABLE": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers oder der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-          "ATTACHMENTS_DOWNLOAD_FAILED": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-          "ATTACHMENTS_LIMIT_REACHED": "Einige Anhänge wurden {{name}} wegen der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers und der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-          "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, verbinde dein Cindy, damit Cindy für dich arbeiten kann (gerade ist kein Cindy von dir online).",
-          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, wähle einen Computer für diese Gruppe, um die Anfrage fortzusetzen.",
-          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline.",
+          "GROUP_AUTHORIZATION_REQUIRED": "{{name}} konnte diese Aktion nicht ausführen, da die Gruppenberechtigung abgelaufen oder nicht erlaubt ist.\nDie zugehörige Person kann die Anfrage in dieser Gruppe erneut starten.",
+          "GROUP_AUTHORIZATION_UNAVAILABLE": "Die Gruppenberechtigung für {{name}} konnte nicht geprüft werden, daher wurde die Aktion nicht ausgeführt.\nVersuche es erneut, sobald die Verbindung wiedersteht.",
+          "ATTACHMENTS_UNAVAILABLE": "Einige Anhänge konnten {{name}} wegen eines Downloadfehlers oder des Anhangslimits nicht übergeben werden.\nSende die benötigten Anhänge erneut.",
+          "ATTACHMENTS_DOWNLOAD_FAILED": "Einige Anhänge konnten nicht heruntergeladen und {{name}} nicht übergeben werden.\nSende die benötigten Anhänge erneut.",
+          "ATTACHMENTS_LIMIT_REACHED": "Das Anhangslimit für diese Runde wurde erreicht, sodass einige Dateien {{name}} nicht übergeben wurden.\nSende die übrigen Anhänge aufgeteilt erneut.",
+          "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Einige Anhänge konnten nicht heruntergeladen werden und andere überschritten das Limit für {{name}}.\nSende die benötigten Anhänge in kleineren Paketen erneut.",
+          "GROUP_ASSISTANT_UNAVAILABLE": "Für {{name}} ist gerade kein Cindy auf einem Computer online.\nÖffne und verbinde Cindy auf deinem Computer und versuche es erneut.",
+          "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} hat für diese Gruppe noch keinen Computer ausgewählt.\nWähle einen Computer aus, dann läuft diese Anfrage automatisch weiter.",
+          "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline.\nBringe Cindy dort online oder wähle einen anderen Computer.",
           "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell unterstützt keinen schreibgeschützten Projektzugriff. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen."
         }
       },
@@ -19622,6 +19637,9 @@
       "licenseRequired": "Das Google-Konto dieser Aufgabe hat keine Lizenz für diesen Dienst. Bei einem Arbeits- oder Schulkonto bitte deinen Administrator, dir eine Lizenz zuzuweisen. Bei einem privaten Konto aktualisiere Antigravity auf die neueste Version, melde dich erneut an und versuche es dann noch einmal. Du kannst in den Modellanbieter-Einstellungen auch zu einem anderen Konto wechseln.",
       "signingIn": "Die Anmeldung für das Abonnementkonto dieser Aufgabe läuft. Versuche es nach Abschluss der Anmeldung erneut.",
       "unavailable": "Das dieser Aufgabe zugewiesene Abonnementkonto kann für diese Anfrage nicht verwendet werden. Prüfe das Konto in den Modellanbieter-Einstellungen auf dem ausführenden Computer oder wähle eine andere Modellquelle.",
+      "providerGroupMemberPaused": "Der dieser Aufgabe zugewiesene Computer ist in seiner Computergruppe pausiert, und es ist kein Ersatz verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
+      "providerGroupMemberRemoved": "Der dieser Aufgabe zugewiesene Computer wurde aus seiner Computergruppe entfernt, und es ist kein Ersatz verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
+      "providerGroupMemberUnavailable": "Der dieser Aufgabe zugewiesene Computer ist in seiner Computergruppe pausiert oder nicht mehr verfügbar. Prüfe die Einstellungen der Computergruppe oder wähle eine andere Modellquelle.",
       "legacy": "Das dieser Aufgabe zugewiesene Abonnementkonto ist nicht verfügbar. Prüfe Anmeldung und Nutzung auf dem ausführenden Computer oder wähle eine andere Modellquelle. Das Konto wird nicht automatisch gewechselt."
     },
     "forkRecovery": {

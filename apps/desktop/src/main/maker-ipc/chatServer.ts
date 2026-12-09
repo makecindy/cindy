@@ -86,6 +86,7 @@ import { readAllRoomMessages } from '../companion-cloud/room.js';
 import type { ChatMaskState, ChatMaskSettings, ChatMaskMention } from '../../shared/botGroupChat.js';
 import { groupRepositoryKey, groupRepositoryLabel, parseGroupRepository, readGroupRepository, type GroupRepository } from '../../shared/botGroupChat.js';
 import { createChatExecutionCore, type Execution, type RoomExecution, type ServerPlan } from './chatExecutionCore.js';
+import { captureGroupTaskReturn } from './groupTaskReturn.js';
 import { isPermanentMediaDownloadFailure } from './chatServerMediaCore.js';
 import { desktopChatExecutionPorts } from './chatExecution.desktop.js';
 import { createChatServerAgentTools, type GroupMessageWriteGuard } from './chatServerAgentTools.js';
@@ -225,6 +226,7 @@ export function withChatServer(local: BotGroupChatService, deps: BotGroupChatSer
     retryPlan: (...args) => service().retryPlan(...args),
     editPlanStep: (...args) => service().editPlanStep(...args),
     settleLaneTurn: (...args) => service().settleLaneTurn(...args),
+    captureTaskReturn: (...args) => service().captureTaskReturn?.(...args) ?? null,
     refreshPendingInteraction: local.refreshPendingInteraction,
     dispose: () => { active.dispose(); local.dispose(); },
   };
@@ -3696,6 +3698,15 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }),
     stopRound: (roomId, scopeInput) => safe(() => executionCore.stopRound(roomId, scopeInput)),
     settleLaneTurn: terminal => executionCore.settleLaneTurn(terminal, input => local.settleLaneTurn(input)),
+    captureTaskReturn: (taskId, openerTaskId, botId) => captureGroupTaskReturn({
+      current, selfId: () => selfId, target: executionCore.taskReturnTarget,
+      canPostAsBot: (actorId, localId) => {
+        const bot = localBot(actorId);
+        const actor = actors.find(a => a.id === actorId);
+        return bot?.id === localId && bot.status === 'active' && !!actor && claimable(actor);
+      },
+      members: roomId => api<Member[]>(`/conversations/${roomId}/members`),
+    }, taskId, openerTaskId, botId),
     setMembers: input => safe(async () => {
       const parsed = groupMembersInput.parse(input);
       const i = { ...parsed, botIds: parsed.botIds.filter(botId => !keptLocal(botId)) };

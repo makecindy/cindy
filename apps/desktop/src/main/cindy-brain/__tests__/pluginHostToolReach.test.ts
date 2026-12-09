@@ -10,7 +10,7 @@ const TASK_ONLY_SETTINGS = new Set([
 ]);
 const CURRENT_TASK_ONLY = new Set([
   'set_current_session_title', 'create_task_worktree', 'get_shared_task_state', 'create_shared_task_invitation',
-  'request_phone_diagnostic_logs',
+  'request_phone_diagnostic_logs', 'list_dispatched_tasks',
 ]);
 const pluginContext: Parameters<typeof createXdtHelperMcpServer>[1] = {
   agentKind: 'claude-code', workingDir: '',
