@@ -11,7 +11,7 @@ import { HOST_IPC_FAMILIES, findHostIpcEntry } from '@cindy/maker-shared/host-ip
 import type { BotModelRoute } from '../../../desktop/src/shared/botModelChain.js';
 import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
-import { clearCurrentDbClient, getDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, getDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { createBotCanonicalSessionCore } from '../../../desktop/src/main/localDb/ipc/botCanonicalSessionCore.js';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.js';
@@ -34,6 +34,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 import { recoverHostCompanionInvitations } from './companion-profile.js';
+import { createHostMessageStore } from '../message-store.js';
 
 const ownerId = 'companion-profile-fixture';
 const instanceId = 'companion-profile-instance';
@@ -224,10 +225,12 @@ async function prepareFixture(
   const stamp = () => getActiveDataOwnerPushStamp();
   const gate = createHostWriteAdmission(() => held ? 'Fixture hold' : null, () => false);
   const assertWritable = () => { gate.assertWritable(); onAdmission?.(); };
+  const messageEvents: unknown[] = [];
   const ports = {
     readOwnerStamp: stamp, isOwnerBoundaryPending: () => false,
     profileHoldGeneration: () => generation, assertWritable,
     async readEffectiveBotModelChain() { await onModelRead?.(); return [route]; },
+    insertMessage: createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: event => messageEvents.push(event) }),
     closeSession: async () => {}, onChanged() {}, onProjectAliasesChanged() {}, async validateTaskModel() { return true; }, log,
   };
   setBotSkillMigrationWriteAdmission(() => captureHostTaskWriteAdmission(ports));
@@ -265,7 +268,7 @@ async function prepareFixture(
     readOwner: () => ({ ...stamp(), canEnterApp: true }), applyAuthState() {},
   });
   return {
-    opened, workspace, profileDir, ownerRoot, previousId, ports,
+    opened, workspace, profileDir, ownerRoot, previousId, ports, messageEvents,
     addCleanup: after,
     invoke: (channel: string, ...args: unknown[]) => proxy.invoke(findHostIpcEntry(channel)!, args),
     renew: () => proxy.invoke(findHostIpcEntry(canonical)!, [{
@@ -324,6 +327,8 @@ for (const existingCanonical of [false, true]) test(
   await welcomeStored.promise;
   if (previous) assert.equal(await readCanonical(), previous);
   else assert.ok(await readCanonical());
+  assert.equal(host.messageEvents.length, 1);
+  assert.equal((host.messageEvents[0] as { type: string }).type, 'message_created');
 });
 
 test('cancelling fixture setup prevents a late listener and removes the profile', { timeout: 12_000 }, async t => {
@@ -358,10 +363,11 @@ test('local companion creation writes on the Host and rejects drafts and profile
   await assert.rejects(f.invoke(create, { name: 'Held companion' }), /PRECONDITION_FAILED/);
   assert.equal(f.writes(), before);
   f.hold(false);
-  const profile = await f.invoke(create, { id: 'host-created', name: 'New companion' });
+  const profile = await f.invoke(create, { id: 'host-created', name: 'New companion', capabilities: { modelChain: [route] } });
   assert.ok(profile && typeof profile === 'object');
   assert.equal(Reflect.get(profile, 'id'), 'host-created');
   assert.equal(Reflect.get(profile, 'name'), 'New companion');
+  assert.equal(Reflect.get(profile, 'capabilities').projectMode, true);
   assert.equal(f.opened.db.prepare('SELECT COUNT(*) FROM bot_profiles WHERE id = ?').pluck().get('host-created'), 1);
 });
 

@@ -43,6 +43,7 @@ export function testAssemblyContext(sources = {}) {
       async validateTaskModel() { return false; },
       onProjectAliasesChanged() {},
       async closeSession() {},
+      async insertMessage() { throw new Error('No companion message writer configured for this test'); },
       onChanged() {},
       log: { warn() {} },
     },

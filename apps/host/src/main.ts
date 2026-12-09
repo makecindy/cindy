@@ -3135,6 +3135,7 @@ const hostAssemblyContext = createHostAssemblyContext({
   profile: hostProfile,
   companionProfile: {
     ...taskWriteAdmission, ...companionProfilePorts,
+    insertMessage: insertSessionMessage,
     async validateTaskModel(route) {
       if (route.harness === 'acp' || route.agentDeviceId) return false;
       await waitForModelVisibilityMirror();

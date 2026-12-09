@@ -203,16 +203,21 @@ async function runDesktopTest() {
     console.log('PASS: Desktop uses the same authorized owner and loopback model');
 
     stage = 'choose model';
-    const lang = await page.evaluate(() => document.documentElement.lang);
-    const locale = lang.startsWith('zh') ? 'zh-CN' : 'en';
-    const { bots } = JSON.parse(await readFile(new URL('../src/renderer/i18n/locales/' + locale + '/common.json', import.meta.url), 'utf8'));
+    const catalogs = await Promise.all(['zh-CN', 'en'].map(async locale =>
+      JSON.parse(await readFile(new URL('../src/renderer/i18n/locales/' + locale + '/common.json', import.meta.url), 'utf8')).bots));
+    const title = page.getByRole('button', { name: catalogs[0].title, exact: true })
+      .or(page.getByRole('button', { name: catalogs[1].title, exact: true }));
     const terms = page.getByTestId('legal-terms-update-dialog');
-    const header = page.locator('[class~="group/sidebar-header"]').filter({ has: page.getByRole('button', { name: bots.title, exact: true }) });
+    const header = page.locator('[class~="group/sidebar-header"]').filter({ has: title });
     await header.or(terms).first().waitFor({ state: 'visible' });
     if (await terms.isVisible()) {
       await terms.getByTestId('legal-terms-update-agree').click();
       await terms.waitFor({ state: 'hidden' });
     }
+    await header.waitFor({ state: 'visible' });
+    const heading = (await header.locator(title).innerText()).trim();
+    const bots = catalogs.find(catalog => catalog.title === heading);
+    assert.ok(bots, 'Expected a supported fixture locale');
     await header.hover();
     await header.getByRole('button', { name: bots.list.createMenu, exact: true }).click();
     await page.getByRole('menuitem', { name: bots.list.createTeammate, exact: true }).click();

@@ -4,7 +4,6 @@ import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext } from '@cindy/mak
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { readBotProfileProjection } from '../../../desktop/src/main/localDb/ipc/botDirectoryCore.js';
-import { writeMessageRow } from '../../../desktop/src/main/localDb/messageWrite.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { SUPPORTED_LOCALES } from '../../../desktop/src/shared/locale.js';
 import { queueBotInvitation, setBotInvitationRuntimeReady } from '../../../desktop/src/main/maker-ipc/botInvitationCore.js';
@@ -22,12 +21,14 @@ import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import { createHostCompanionProfileWriter, type HostCompanionProfilePorts } from '../agent/companion-local.js';
 import type { HostIpcBinding } from './index.js';
+import type { createHostMessageStore } from '../message-store.js';
 
 export interface CompanionProfileIpcPorts extends HostTaskWriteAdmissionDeps {
   readonly validateTaskModel: HostCompanionProfilePorts['validateTaskModel'];
   readonly onProjectAliasesChanged: HostCompanionProfilePorts['onProjectAliasesChanged'];
   readonly readEffectiveBotModelChain: HostCompanionProfilePorts['readEffectiveBotModelChain'];
   readonly closeSession: HostCompanionProfilePorts['closeSession'];
+  readonly insertMessage: ReturnType<typeof createHostMessageStore>;
   onChanged(botId: string, change?: 'created' | 'updated'): void;
   readonly log: HostCompanionProfilePorts['log'];
 }
@@ -86,8 +87,10 @@ function enqueueCompanionInvitation(profileDir: string, ports: CompanionProfileI
     },
     canStartWelcome: config => validateInvitationRoute(ports, config),
     broadcastProfileChanged: ({ botId: id }) => ports.onChanged(id),
-  }, false, { translate: t, insertOpening: (client, sessionId, message, assertCommit) =>
-    writeMessageRow(client, sessionId, message, { requireNoUserMessage: true, assertCommit }),
+  }, false, { translate: t, insertOpening: (_client, sessionId, message, assertCommit) => {
+    assertCommit();
+    return ports.insertMessage(sessionId, { ...message }, { requireNoUserMessage: true, assertCommit });
+  },
   });
 }
 
@@ -156,7 +159,9 @@ export function companionProfileIpcBindings(profileDir: string, ports: Companion
           enqueueCompanionInvitation(profileDir, ports, botId, owner, assertBackground);
         },
       });
-      return writer.createBotProfile(body);
+      const capabilities = body.capabilities && typeof body.capabilities === 'object' && !Array.isArray(body.capabilities)
+        ? body.capabilities : {};
+      return writer.createBotProfile({ ...body, capabilities: { projectMode: true, ...capabilities } });
     },
     async 'local-db:bots:create-canonical-session'([raw], ctx) {
       const body = requireObject(raw);
