@@ -787,6 +787,33 @@ describe('composerDraftSyncBridge', () => {
     expect(flushedAfterRestart).toEqual(['AB']);
   });
 
+  it.each([
+    { incomingRevision: 1, applied: true, nextText: null },
+    { incomingRevision: 3, applied: true, nextText: 'next draft' },
+    { incomingRevision: 2, applied: false, nextText: 'next draft' },
+  ])('reconciles remote draft revision $incomingRevision with a sent clear (applied=$applied)', async ({
+    incomingRevision, applied, nextText,
+  }) => {
+    const sessionKey = 'remote-sess-partner';
+    const bridge = createBridge();
+    await bridge.hydrateOwner(ownerId, currentOwnerPrefix());
+    let confirmClear!: (value: unknown) => void;
+    remoteInvoke.mockImplementationOnce(() => new Promise(resolve => { confirmClear = resolve; }));
+    const cleared = bridge.pushClear(sessionKey, 'sent');
+    const draft = {
+      sessionKey, text: nextText ?? 'already sent', attachments: [],
+      revision: incomingRevision, updatedAt: 2000,
+    };
+    remotePushCb?.({
+      deviceId: 'mac-mini', channel: COMPOSER_DRAFT_CHANGED_CHANNEL,
+      payload: { sessionKey, op: 'setText', draft, revision: incomingRevision, updatedAt: 2000 },
+    });
+    expect(activeText.get(sessionKey)).toBeUndefined();
+    confirmClear({ revision: 2, applied, draft: applied ? null : draft });
+    await cleared;
+    expect(composerDocumentToPlainText(activeText.get(sessionKey) ?? null)).toBe(nextText ?? '');
+  });
+
   it('preserves post-clear edits when the locally initiated clear push echoes before or after RPC completion, while honoring later remote clears', async () => {
     const key = remoteNewMakerDraftKey('mac-mini');
     const bridge = createBridge();
