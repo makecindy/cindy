@@ -76,6 +76,38 @@ it('reads task cards as the file now is, through the cache of its last read', ()
   expect(() => store.read()).toThrow('OWNER_CHANGED');
 });
 
+it('restores private group task returns only for the original account, device and opener', () => {
+  fixture.root = mkdtempSync(path.join(tmpdir(), 'cindy-private-task-returns-'));
+  const endpoint = 'https://chat.example.test';
+  const target = { roomId: '10000000-0000-4000-8000-000000000001',
+    botId: '10000000-0000-4000-8000-000000000002', requesterId: '10000000-0000-4000-8000-000000000003' };
+  let current = true;
+  const create = (actor = 'alice', deviceId = 'desktop', server = endpoint) => createGroupTaskCards({
+    current: () => current, store: () => chatServerTaskCards(server, actor, () => current), deviceId: () => deviceId,
+    post: vi.fn(), edit: vi.fn(), competingMentionLabels: async () => [], refusal: () => ({ final: true, gone: false }),
+    storedReply: async () => null, inputSender: async () => null,
+    labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+    changed() {},
+  });
+  create().trackPrivateOpener('child', 'opener', 'desktop', target);
+  const recreated = create();
+  expect(recreated.taskReturnTarget('child', 'opener')).toEqual(target);
+  expect(recreated.isTaskCardOpener('child', 'opener')).toBe(true);
+  expect(recreated.taskReturnTarget('child', 'wrong-opener')).toBeNull();
+  expect(create('bob').taskReturnTarget('child', 'opener')).toBeNull();
+  expect(create('alice', 'remote').taskReturnTarget('child', 'opener')).toBeNull();
+  expect(create('alice', 'desktop', 'https://other.example.test').taskReturnTarget('child', 'opener')).toBeNull();
+  expect(recreated.hasRecentCard(target.roomId, 'child')).toBe(false);
+  const store = chatServerTaskCards(endpoint, 'alice', () => current);
+  expect(store.read()).toEqual({});
+  const openers = store.readPrivateOpeners();
+  openers.child!.createdAt -= 8 * 24 * 60 * 60_000;
+  store.savePrivateOpeners(openers);
+  expect(recreated.taskReturnTarget('child', 'opener')).toBeNull();
+  current = false;
+  expect(() => store.readPrivateOpeners()).toThrow('OWNER_CHANGED');
+});
+
 it.each([
   { text: '@Alice done', attempts: 1 },
   { text: '@Alice done', attempts: undefined },

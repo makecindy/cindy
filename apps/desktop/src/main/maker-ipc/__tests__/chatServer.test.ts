@@ -28,6 +28,7 @@ vi.mock('../botGroupAttachments.js', () => ({ safeAttachmentFileName: (name: str
 vi.mock('../chatServerReplyImages.js', () => ({ prepareChatReplyImages: replyImages }));
 const workspaceSettings = vi.hoisted(() => new Map<string, unknown>());
 const taskCardStore = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
+const privateTaskOpeners = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 const assistantStore = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({
   read: (room: string) => workspaceSettings.get(room) ?? null,
@@ -35,11 +36,13 @@ vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({
 }), chatServerTaskCards: () => ({
   read: () => structuredClone(taskCardStore.value),
   save: (value: Record<string, unknown>) => { taskCardStore.value = structuredClone(value); },
+  readPrivateOpeners: () => structuredClone(privateTaskOpeners.value),
+  savePrivateOpeners: (value: Record<string, unknown>) => { privateTaskOpeners.value = structuredClone(value); },
 }), chatServerAssistantSessions: () => ({
   read: () => structuredClone(assistantStore.value),
   save: (value: Record<string, unknown>) => { assistantStore.value = structuredClone(value); },
 }) }));
-beforeEach(() => { workspaceSettings.clear(); taskCardStore.value = {}; assistantStore.value = {}; });
+beforeEach(() => { workspaceSettings.clear(); taskCardStore.value = {}; privateTaskOpeners.value = {}; assistantStore.value = {}; });
 const migration = vi.hoisted(() => ({ read: vi.fn<(_groupId: string) => { roomId: string; sequence: number; version: 2 } | null>(() => null), save: vi.fn() }));
 const sendJournal = vi.hoisted(() => ({ enabled: false, rows: new Map<string, { intent?: unknown; receipt?: string }>() }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({
@@ -2024,7 +2027,13 @@ describe('Chat Server result delivery and refresh', () => {
       steps: [{ position: 0, botId, botName: 'Bot', task: 'Discuss', status: 'running' }] };
     const source = { id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' },
       origin: 'user', deleted: false, threadRootId: null, content: [{ type: 'text', text: 'Discuss' }] };
-    const leased = phase === 'reply already posted' ? { ...execution, plan_id: planId, plan_step: 0 } : execution;
+    const leased = phase === 'reply already posted'
+      ? { ...execution, requester_id: selfId, access_mode: 'owner', plan_id: planId, plan_step: 0 }
+      : execution;
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', state: 'joined', role: 'member', ownerActorId: selfId, accessRevision: 1 },
+      { id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner', ownerActorId: selfId },
+    ];
     const trace: string[] = [];
     let posted = false;
     if (phase === 'preparing reply') {
@@ -2043,13 +2052,19 @@ describe('Chat Server result delivery and refresh', () => {
         return { body: { execution: next } };
       }
       if (route.endsWith('/executions')) return { body: [leased] };
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+      if (route.endsWith('/members')) return { body: members };
       if (route.includes('/messages?')) return { body: [source] };
       if (route.endsWith(`/messages/${source.id}`)) return { body: source };
       if (route.endsWith(`/plans?ids=${planId}`)) {
         if (posted) { trace.push('read step'); await hold.promise; }
         return { body: [plan] };
       }
-      if (body?.action === 'complete') { trace.push('complete'); posted = true; }
+      if (body?.action === 'complete') {
+        trace.push('complete'); posted = true;
+        return { body: { message: { id: '70000000-0000-4000-8000-000000000040', revision: 1 } } };
+      }
+      if (body?.operationId?.startsWith('failed-execution-tasks:')) trace.push('duplicate task cards');
       if (body?.action === 'stop') trace.push('stop');
       if (body?.action === 'cancel') {
         trace.push('cancel');
@@ -2059,6 +2074,7 @@ describe('Chat Server result delivery and refresh', () => {
       return response(route);
     });
     await start();
+    if (phase === 'reply already posted') reportGroupTaskCreated('lane', { taskId: 'child', deviceId: null, title: 'Prepare draft' });
     const finishing = phase === 'cancel receipt pending' ? undefined : service.settleLaneTurn(terminal);
     const beforeStop = phase === 'preparing reply' ? ['prepare']
       : phase === 'reply already posted' ? ['complete', 'read step'] : [];
@@ -2081,6 +2097,8 @@ describe('Chat Server result delivery and refresh', () => {
     expect(fixture.handle.mock.calls.find(([, , body]) => body?.action === 'cancel')?.[2]).toMatchObject({
       epoch: execution.epoch, operationId: `chat:${execution.id}:${execution.epoch}:cancel`,
     });
+    if (phase === 'reply already posted')
+      expect(taskCardStore.value['70000000-0000-4000-8000-000000000040:child']).toMatchObject({ allowsTaskReturn: true });
   });
 
   it.each(['owner', 'tools', 'chat'] as const)('uses the group folder for every access mode and only lets the owner use tools (%s)', async mode => {
@@ -2902,35 +2920,47 @@ describe('Chat Server result delivery and refresh', () => {
     expect(taskCardStore.value[`${replyId}:task-1`]).toMatchObject({ summary: 'Done quickly', outbox: [] });
   });
 
-  it.each(['direct', 'wrapped'])('tracks accepted public tasks after a failed opening turn with a %s message receipt', async shape => {
-    const replyId = '70000000-0000-4000-8000-000000000020';
-    const posts: Array<Record<string, unknown>> = [];
-    fixture.handle.mockImplementation((route, method, body) => {
-      if (route === '/executions/claim') {
-        const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' };
-        claimed = true;
-        return { body: { execution: next } };
+  it.each([['fail', 'direct'], ['fail', 'wrapped'], ['cancel', 'direct'], ['server stop', 'direct']])(
+    'tracks accepted public tasks after %s with a %s message receipt', async (action, shape) => {
+      const replyId = '70000000-0000-4000-8000-000000000020';
+      const posts: Array<Record<string, unknown>> = [];
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/executions/claim') {
+          const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' };
+          claimed = true;
+          return { body: { execution: next } };
+        }
+        if (route === `/conversations/${roomId}/executions`) return { body: [execution] };
+        if (action === 'server stop' && body?.action === 'complete')
+          return { status: 409, body: { error: { code: 'STOP_REQUESTED' } } };
+        if (route === `/conversations/${roomId}/messages` && method === 'POST') {
+          posts.push(body);
+          const receipt = { id: replyId, revision: 2 };
+          return { body: shape === 'direct' ? receipt : { message: receipt } };
+        }
+        return response(route);
+      });
+      await start();
+      reportGroupTaskCreated('lane', { taskId: 'task-a', deviceId: null, title: 'Task A' });
+      reportGroupTaskCreated('lane', { taskId: 'task-b', deviceId: null, title: 'Task B' });
+      reportGroupTaskCreated('lane', { taskId: 'task-silent', deviceId: null, title: 'Secret', silent: true });
+      if (action === 'cancel') {
+        expect(await service.stopRound(roomId)).toMatchObject({ ok: true });
+        expect(deps.abortLane).toHaveBeenCalledExactlyOnceWith('lane');
+      } else if (action === 'server stop') {
+        await service.settleLaneTurn(terminal);
+        await vi.advanceTimersByTimeAsync(15_000);
+      } else {
+        await service.settleLaneTurn({ ...terminal, outcome: 'error', resultText: '' });
       }
-      if (route === `/conversations/${roomId}/messages` && method === 'POST') {
-        posts.push(body);
-        const receipt = { id: replyId, revision: 2 };
-        return { body: shape === 'direct' ? receipt : { message: receipt } };
-      }
-      return response(route);
+      expect(fixture.handle.mock.calls.some(([, , body]) => body?.action === (action === 'fail' ? 'fail' : 'cancel'))).toBe(true);
+      expect(posts).toHaveLength(1);
+      expect(posts[0]?.content).toEqual(['task-a', 'task-b'].map(taskId =>
+        expect.objectContaining({ namespace: 'cindy.task', data: expect.objectContaining({ taskId }) })));
+      expect(Object.keys(taskCardStore.value)).toEqual([`${replyId}:task-a`, `${replyId}:task-b`]);
+      expect(Object.values(taskCardStore.value)).toEqual([expect.objectContaining({ revision: 2, allowsTaskReturn: true }),
+        expect.objectContaining({ revision: 2, allowsTaskReturn: true })]);
     });
-    await start();
-    reportGroupTaskCreated('lane', { taskId: 'task-a', deviceId: null, title: 'Task A' });
-    reportGroupTaskCreated('lane', { taskId: 'task-b', deviceId: null, title: 'Task B' });
-    reportGroupTaskCreated('lane', { taskId: 'task-silent', deviceId: null, title: 'Secret', silent: true });
-    await service.settleLaneTurn({ ...terminal, outcome: 'error', resultText: '' });
-    expect(fixture.handle.mock.calls.some(([, , body]) => body?.action === 'fail')).toBe(true);
-    expect(posts).toHaveLength(1);
-    expect(posts[0]?.content).toEqual(['task-a', 'task-b'].map(taskId =>
-      expect.objectContaining({ namespace: 'cindy.task', data: expect.objectContaining({ taskId }) })));
-    expect(Object.keys(taskCardStore.value)).toEqual([`${replyId}:task-a`, `${replyId}:task-b`]);
-    expect(Object.values(taskCardStore.value)).toEqual([expect.objectContaining({ revision: 2, allowsTaskReturn: true }),
-      expect.objectContaining({ revision: 2, allowsTaskReturn: true })]);
-  });
 
   it('attaches multiple tasks, allows NO_REPLY with public tasks, hides silent tasks from public blocks, and avoids duplicating resumed cards', async () => {
     const replyId = '70000000-0000-4000-8000-000000000010';

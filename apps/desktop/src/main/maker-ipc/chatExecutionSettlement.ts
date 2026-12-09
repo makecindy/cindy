@@ -187,6 +187,46 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
     pending.retryAt = 0;
     return true;
   }
+  async function preparePublicTasks(run: Running, pending: Settlement): Promise<Running['attachedTasks']> {
+    const items = (run.startedTasks ?? []).filter(item => item.visibility === 'public');
+    const first = items[0];
+    if (!first) return;
+    const views: BotGroupLiveTaskView[] = [];
+    for (const item of items) {
+      const live = await deps.readGroupTaskStatus?.(item.taskId).catch(() => null);
+      if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
+      views.push({
+        taskId: item.taskId, deviceId: item.deviceId ?? ports.selfDeviceId ?? null, title: live?.title || item.title,
+        state: live?.state ?? 'running', requesterName: item.requesterName, botName: item.botName,
+        ...(live?.prUrl ? { prUrl: live.prUrl } : {}),
+      });
+    }
+    const quote = await first.quote?.catch(() => undefined);
+    if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
+    return { views, threadRootId: first.threadRootId, requesterId: first.requesterId, ...(quote ? { quote } : {}) };
+  }
+
+  async function attachPublicTasks(run: Running, pending: Settlement, tasks: NonNullable<Running['attachedTasks']>) {
+    const { views, threadRootId, requesterId, quote, completeReceipt } = tasks;
+    const { conversation_id: roomId, bot_id: botId, id: executionId, epoch } = run.execution;
+    const message = tasks.message ?? (completeReceipt
+      ? parseSettledMessage(completeReceipt.response, 'execution') ?? await findSettledMessage(run, threadRootId, new Set(views.map(view => view.taskId)))
+      : parseSettledMessage(await api(`/conversations/${roomId}/messages`, 'POST', {
+        operationId: `failed-execution-tasks:${executionId}:${epoch}`,
+        content: views.map(taskCards.cardBlock),
+        mentions: [],
+        ...(threadRootId ? { threadRootId } : {}),
+      }, botId), 'message'));
+    if (message) tasks.message = message;
+    if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
+    if (!message) {
+      discardPendingTasks(run);
+      return;
+    }
+    await taskCards.attach({ ...message, roomId, botId, threadRootId, openerTaskId: run.sessionId, requesterId,
+      ...(quote ? { quote } : {}), tasks: views });
+  }
+
   function deliverSettlement(run: Running): Promise<void> {
     if (run.delivery) return run.delivery;
     const pending = run.settlement;
@@ -286,39 +326,11 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
             }
           }
           const startedTasks = run.startedTasks ?? [];
-          const publicTaskItems = startedTasks.filter(item => item.visibility === 'public');
           const privateTaskRefs = startedTasks
             .filter(item => item.visibility === 'owner-only')
             .map(item => ({ taskId: item.taskId, ...(item.deviceId ? { deviceId: item.deviceId } : {}) }));
-          let publicTaskViews: BotGroupLiveTaskView[] = [];
-          if (publicTaskItems.length) {
-            if (!pending.attachedTasks) {
-              const views: BotGroupLiveTaskView[] = [];
-              for (const item of publicTaskItems) {
-                const live = await deps.readGroupTaskStatus?.(item.taskId).catch(() => null);
-                assertCurrent();
-                views.push({
-                  taskId: item.taskId,
-                  deviceId: item.deviceId ?? ports.selfDeviceId ?? null,
-                  title: live?.title || item.title,
-                  state: live?.state ?? 'running',
-                  requesterName: item.requesterName,
-                  botName: item.botName,
-                  ...(live?.prUrl ? { prUrl: live.prUrl } : {}),
-                });
-              }
-              const first = publicTaskItems[0]!;
-              const quote: BotGroupQuoteView | undefined = first.quote ? await first.quote.catch(() => undefined) : undefined;
-              assertCurrent();
-              pending.attachedTasks = {
-                views,
-                threadRootId: first.threadRootId,
-                requesterId: first.requesterId,
-                ...(quote ? { quote } : {}),
-              };
-            }
-            publicTaskViews = pending.attachedTasks.views;
-          }
+          run.attachedTasks ??= await preparePublicTasks(run, pending);
+          const publicTaskViews = run.attachedTasks?.views ?? [];
           const noReplyText = isBotGroupNoReplyText(text);
           const hasPublicContent = !noReplyText || files.length > 0 || publicTaskViews.length > 0;
           const textBlocks = noReplyText && !files.length ? [] : [{ type: 'text', text: trimGroupReplyText(contentText, 16000) || '已完成' }];
@@ -367,38 +379,12 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
         if (!pending.settled) {
           const response = await settleRun(run, action, pending);
           pending.settled = { response };
+          if (action === 'complete' && run.attachedTasks) run.attachedTasks.completeReceipt = pending.settled;
         }
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
-        if (action !== 'cancel' && pending.attachedTasks?.views.length) {
-          const { views, threadRootId, requesterId, quote } = pending.attachedTasks;
-          const taskIds = new Set(views.map(view => view.taskId));
-          const settledMessage = action === 'fail'
-            ? parseSettledMessage(await api(
-              `/conversations/${run.execution.conversation_id}/messages`, 'POST', {
-                operationId: `failed-execution-tasks:${run.execution.id}:${run.execution.epoch}`,
-                content: views.map(taskCards.cardBlock),
-                mentions: [],
-                ...(threadRootId ? { threadRootId } : {}),
-              }, run.execution.bot_id), 'message')
-            : parseSettledMessage(pending.settled.response, 'execution') ?? await findSettledMessage(run, threadRootId, taskIds);
-          if (settledMessage && current() && running.get(run.execution.id) === run) {
-            await taskCards.attach({
-              messageId: settledMessage.messageId,
-              revision: settledMessage.revision,
-              roomId: run.execution.conversation_id,
-              botId: run.execution.bot_id,
-              threadRootId,
-              openerTaskId: run.sessionId,
-              requesterId,
-              ...(quote ? { quote } : {}),
-              tasks: views,
-            });
-          } else {
-            discardPendingTasks(run);
-          }
-        } else {
-          discardPendingTasks(run);
-        }
+        if (action === 'cancel') run.attachedTasks ??= await preparePublicTasks(run, pending);
+        if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
+        if (run.attachedTasks) await attachPublicTasks(run, pending, run.attachedTasks);
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         run.lifecycle.markSettled();
         if (pending.cancelled || pending.terminal.outcome === 'error') textProgress.delete(run.sessionId);

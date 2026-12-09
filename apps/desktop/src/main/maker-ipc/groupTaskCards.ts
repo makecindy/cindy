@@ -6,12 +6,12 @@ import {
 } from '../../shared/botGroupChat.js';
 import type { BotGroupLaneTerminal } from './botGroupChatService.js';
 import { chatErrorDiagnostic } from './chatServerErrors.js';
-import type { ChatLiveTaskCardRecord } from './chatServerWorkspaces.js';
+import type { chatServerTaskCards, ChatLiveTaskCardRecord } from './chatServerWorkspaces.js';
 import type { GroupTaskReturnTarget } from './groupTaskReturn.js';
 
 export interface GroupTaskCardsDeps {
   current: () => boolean;
-  store: () => { read(): Record<string, ChatLiveTaskCardRecord>; save(value: Record<string, ChatLiveTaskCardRecord>): void };
+  store: () => ReturnType<typeof chatServerTaskCards>;
   deviceId: () => string | null | undefined;
   post: (roomId: string, actorId: string, body: { operationId: string; content: unknown[]; mentions: string[]; threadRootId?: string }) =>
     Promise<{ id?: string; revision?: number } | undefined>;
@@ -64,7 +64,6 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   type PendingCard = { openerTaskId: string; deviceId: string | null; target: GroupTaskReturnTarget | null;
     turns: Array<[BotGroupLaneTerminal, boolean]>; answers: BotGroupLaneTerminal[] };
   const posting = new Map<string, PendingCard>();
-  const privateTaskOpeners = new Map<string, { openerTaskId: string; target: GroupTaskReturnTarget; createdAt: number }>();
   const isRecent = (record: { createdAt: number }) => Date.now() - record.createdAt <= FOLLOW_MS;
 
   function trackPending(taskId: string, openerTaskId: string, deviceId: string | null, target: GroupTaskReturnTarget | null) {
@@ -72,11 +71,16 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     posting.set(taskId, { openerTaskId, deviceId, target, turns: [], answers: [] });
   }
 
-  function trackPrivateOpener(taskId: string, openerTaskId: string, target: GroupTaskReturnTarget) {
-    for (const [id, ref] of privateTaskOpeners) {
-      if (!isRecent(ref)) privateTaskOpeners.delete(id);
+  function trackPrivateOpener(taskId: string, openerTaskId: string, deviceId: string | null, target: GroupTaskReturnTarget) {
+    if (!deps.current()) return;
+    try {
+      const store = deps.store();
+      const openers = Object.fromEntries(Object.entries(store.readPrivateOpeners()).filter(([, ref]) => isRecent(ref)));
+      openers[taskId] = { openerTaskId, deviceId, target, createdAt: Date.now() };
+      store.savePrivateOpeners(openers);
+    } catch (error) {
+      deps.log?.warn('Private group task return could not be saved', chatErrorDiagnostic(error));
     }
-    privateTaskOpeners.set(taskId, { openerTaskId, target, createdAt: Date.now() });
   }
 
   function discardPending(taskId: string, openerTaskId: string) {
@@ -414,13 +418,20 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
 
   function taskReturnTarget(taskId: string, openerTaskId: string): GroupTaskReturnTarget | null {
     if (!deps.current()) return null;
-    const privateOpener = privateTaskOpeners.get(taskId);
-    if (privateOpener?.openerTaskId === openerTaskId && isRecent(privateOpener)) return privateOpener.target;
     const local = (deviceId: string | null) => deviceId === null || deviceId === deps.deviceId();
     const pending = posting.get(taskId);
     if (pending?.openerTaskId === openerTaskId && pending.target && local(pending.deviceId)) return pending.target;
-    return Object.values(deps.store().read()).find(card => card.taskId === taskId && card.openerTaskId === openerTaskId
-      && local(card.deviceId) && isRecent(card) && (card.allowsTaskReturn === true || !card.embedded)) ?? null;
+    const store = deps.store();
+    const card = Object.values(store.read()).find(card => card.taskId === taskId && card.openerTaskId === openerTaskId
+      && local(card.deviceId) && isRecent(card) && (card.allowsTaskReturn === true || !card.embedded));
+    if (card) return card;
+    try {
+      const opener = store.readPrivateOpeners()[taskId];
+      return opener?.openerTaskId === openerTaskId && isRecent(opener) && local(opener.deviceId) ? opener.target : null;
+    } catch (error) {
+      deps.log?.warn('Private group task return could not be read', chatErrorDiagnostic(error));
+      return null;
+    }
   }
 
   return {

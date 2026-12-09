@@ -68,12 +68,18 @@ const liveTaskCard = z.object({
   editRetryAt: z.number().optional(),
 });
 export type ChatLiveTaskCardRecord = z.infer<typeof liveTaskCard>;
+const privateTaskReturns = z.record(z.string(), z.object({
+  openerTaskId: z.string(), deviceId: z.string().nullable(), createdAt: z.number(),
+  target: z.object({ roomId: z.string().uuid(), botId: z.string().uuid(), requesterId: z.string().uuid().nullable() }),
+}));
+export type ChatPrivateTaskReturnRecord = z.infer<typeof privateTaskReturns>[string];
 let taskCardsRead: { file: string; stamp: string; cards: Record<string, ChatLiveTaskCardRecord> } | null = null;
 const fileStamp = (file: string) => {
   try { const s = statSync(file); return `${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`; } catch { return null; }
 };
 export function chatServerTaskCards(endpoint: string, actorId: string, current: () => boolean) {
   const file = ownerScopedUserDataPath('chat-workspace-settings', createHash('sha256').update(`${endpoint}\n${actorId}`).digest('hex'), 'task-cards.json');
+  const privateFile = path.join(path.dirname(file), 'private-task-returns.json');
   const forget = () => { if (taskCardsRead?.file === file) taskCardsRead = null; };
   const check = () => { if (!current()) { forget(); throw new Error('OWNER_CHANGED'); } };
   return {
@@ -94,6 +100,17 @@ export function chatServerTaskCards(endpoint: string, actorId: string, current: 
       check(); mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       forget();
       atomicWriteFileSync(file, JSON.stringify(value));
+    },
+    readPrivateOpeners(): Record<string, ChatPrivateTaskReturnRecord> {
+      check();
+      const raw = readAtomicFileSync(privateFile);
+      if (!raw) return {};
+      const parsed = privateTaskReturns.safeParse(JSON.parse(raw));
+      return parsed.success ? parsed.data : {};
+    },
+    savePrivateOpeners(value: Record<string, ChatPrivateTaskReturnRecord>) {
+      check(); mkdirSync(path.dirname(privateFile), { recursive: true, mode: 0o700 });
+      atomicWriteFileSync(privateFile, JSON.stringify(value));
     },
   };
 }

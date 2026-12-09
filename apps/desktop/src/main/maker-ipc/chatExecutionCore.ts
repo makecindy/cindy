@@ -174,17 +174,19 @@ export interface ChatExecutionRun {
   modelNotice?: string;
   textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean };
   startedTasks?: ChatExecutionStartedTask[];
+  attachedTasks?: {
+    views: BotGroupLiveTaskView[];
+    threadRootId: string | null;
+    requesterId: string | null;
+    quote?: BotGroupQuoteView;
+    completeReceipt?: { response: unknown };
+    message?: { messageId: string; revision: number };
+  };
   settlement?: {
     terminal: BotGroupLaneTerminal;
     cancelled?: boolean;
     payload?: Record<string, unknown>;
     autoQuote?: ReturnType<typeof buildBotGroupQuoteCard>;
-    attachedTasks?: {
-      views: BotGroupLiveTaskView[];
-      threadRootId: string | null;
-      requesterId: string | null;
-      quote?: BotGroupQuoteView;
-    };
     settled?: { response: unknown };
     reply?: { sourceText: string; text: string; attachments: ChatUploadAttachment[]; unavailableImages?: number };
     fileReply?: Awaited<ReturnType<typeof prepareChatReplyFiles>>;
@@ -416,7 +418,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const returnTarget = { roomId: execution.conversation_id, botId: execution.bot_id, requesterId };
     if (visibility === 'owner-only') {
       if (task.resumed) void taskCards.sync(true);
-      else if (!task.deviceId || task.deviceId === ports.selfDeviceId) taskCards.trackPrivateOpener(task.taskId, run.sessionId, returnTarget);
+      else if (!task.deviceId || task.deviceId === ports.selfDeviceId)
+        taskCards.trackPrivateOpener(task.taskId, run.sessionId, task.deviceId ?? ports.selfDeviceId ?? null, returnTarget);
       run.startedTasks = [...(run.startedTasks ?? []), {
         taskId: task.taskId,
         deviceId: task.deviceId ?? ports.selfDeviceId ?? null,
