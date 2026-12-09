@@ -979,7 +979,7 @@ function replayBudgetSource({ agentMeta, record }: ReplayEntry): { text: string 
       || typeof receipt !== 'string' || !receipt.trim() || source.userText !== receipt) return;
     return record.text === receipt || record.text.startsWith(receipt + '\n') ? { text: receipt } : undefined;
   }
-  if (!origin) return meta.hookSource || asRecord(receipt) ? undefined : record;
+  if (!origin) return meta.autoResume === true || meta.hookSource || asRecord(receipt) ? undefined : record;
   const channel = asRecord(meta.hookSource)?.im;
   if (origin.kind === 'scheduler' && typeof origin.scheduleId === 'string' && origin.scheduleId.startsWith('hook:')
     && (channel === 'slack' || channel === 'discord' || channel === 'telegram' || channel === 'feishu')
@@ -989,8 +989,11 @@ function replayBudgetSource({ agentMeta, record }: ReplayEntry): { text: string 
     const words = verifiedOwnerRequestText(receipt);
     if (words !== undefined) {
       if (record.text === words) return record;
-      const quote = JSON.stringify(words);
-      if (asRecord(asRecord(receipt)?.request)?.plainBody !== true && record.text.includes(quote)) return { text: quote };
+      if (asRecord(asRecord(receipt)?.request)?.plainBody !== true) {
+        if (record.text.includes('\n\n' + words + '\n\n')) return { text: words };
+        const quote = JSON.stringify(words);
+        if (record.text.includes(quote)) return { text: quote };
+      }
     }
   }
   return 'background';
@@ -1546,7 +1549,7 @@ function buildHandoffJointBudget(
   const byteRoom = byteLimit - utf8Bytes(condensedFrame);
   const condensed = charRoom > 0 && unitRoom > 0 && byteRoom > 0
     ? condenseReplay(entries, charRoom, effectiveCharScale, unitRoom, byteRoom,
-      opts.companion === true && opts.mode !== 'delta' && !opts.visibleProgressOnly)
+      opts.companion === true && opts.mode === 'full')
     : [];
   const text = render(condensed, true);
   if (fitsAll(text)) {

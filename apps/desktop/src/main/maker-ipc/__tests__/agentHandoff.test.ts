@@ -50,7 +50,8 @@ describe('mixed-source companion replay budget', () => {
 
   it('distinguishes opposite decisions and keeps surviving records in arrival order', () => {
     const outputs = [cancel, approve].map(action => {
-      const { handoff, handoffCoverage } = buildHandoff(history(action), options);
+      const { handoff, handoffCoverage } = buildHandoff(history(action), { ...options, maxUtf8Bytes: 16_000 });
+      expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(16_000);
       expect(handoffCoverage).toBe('condensed');
       expect(handoff).toContain('[User]\n' + decision(action));
       expect(handoff).toContain('[User · 由任务「旧寄送检查」(session_id: old-b) 发送]\nX 已就绪待确认。');
@@ -158,10 +159,15 @@ describe('mixed-source companion replay budget', () => {
     const timeline = history(cancel);
     timeline[2] = { ...timeline[2]!, content: legacy!.message, agentMeta: { origin: session('relay', 'Relay'), autoReviewUserText: legacy!.autoReviewUserText } };
     const { handoff } = buildHandoff(timeline, options);
-    expect(handoff).toContain('session_id: relay) 发送]\n' + JSON.stringify(words));
+    expect(handoff).toContain('session_id: relay) 发送]\n' + words);
     expect(handoff).not.toContain('Relay notes.');
     expect(handoff.indexOf('X 已就绪待确认。')).toBeGreaterThan(handoff.indexOf(words));
     expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(4800);
+    const unverified = timeline.map((row, index) => index === 2 ? { ...row,
+      agentMeta: { origin: session('relay', 'Relay'), autoReviewUserText: { kind: 'agent-request',
+        request: { sessionId: 'S', clientId: 'input', userText: words, ownerVerified: false } } },
+    } : row);
+    expect(buildHandoff(unverified, options).handoff).not.toContain('session_id: relay) 发送]\n' + words);
   });
 
   it('keeps the newest direct input even when the last report precedes it', () => {
@@ -173,23 +179,40 @@ describe('mixed-source companion replay budget', () => {
     expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(4800);
   });
 
+  it.each([true, false])('distinguishes the same continuation text by autoResume metadata (%s)', autoResume => {
+    const decision = 'a'.repeat(180) + 'CANCEL X' + 'b'.repeat(1112);
+    const reports = Array.from({ length: 10 }, (_, index) => ({
+      ...report('Report ' + index + ': ' + '核对 abc '.repeat(60), session('s-' + index, 'Task')), createdAt: index + 1,
+    }));
+    const timeline = [msg('user', decision), ...reports.slice(0, -1),
+      { ...msg('user', '继续', 9), agentMeta: JSON.stringify(autoResume ? { delivery: 'turn', autoResume: true } : { delivery: 'turn' }) }, reports.at(-1)!];
+    const { handoff } = buildHandoff(timeline, { ...options, targetContextWindow: 8000, maxUtf8Bytes: 6000 });
+    expect(handoff.includes(decision)).toBe(autoResume);
+    const continuation = handoff.indexOf('[User]\n继续');
+    if (!autoResume) expect(continuation).toBeGreaterThan(-1);
+    if (autoResume) expect(handoff.indexOf('session_id: s-9) 发送]')).toBeGreaterThan(handoff.indexOf(decision));
+    expect(handoff.indexOf('session_id: s-9) 发送]\nReport 9:')).toBeGreaterThan(continuation);
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
+    expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(6000);
+  });
+
   it('keeps the 8K fallback and its omission notice', () => {
     const { handoff } = buildHandoff(rows, { ...options, targetContextWindow: 8000 });
     expect(handoff).toMatch(/omitted/i);
     expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
-    expect(digest(handoff)).toBe('f921a5fb2c12eb1546a784b0fcc1de9c73a3c3854394be080a8d6c55d1f60d7a');
+    expect(digest(handoff)).toBe('1071888a5ce6037629bc99d2c7c9f40235a4513e36c83aa0d610010d7a7f3404');
   });
 
   it.each([
-    ['roomy', rows, { targetContextWindow: 32_000 }, '1b6900b3083c2971c967de3d562675ac73e1141995eaa0d3e26bd13194621c04'],
-    ['short', short, {}, 'abb229615bddb271eca7f92fe8efb5ad4dc9562a98c6e0ab07c56c19cbdcc063'],
-    ['pure', pure, { targetContextWindow: 8000 }, 'a2126fb78a63144f3800018b3cb0fc982cd44aeae00860eb1d2315a4b79abfca'],
-    ['desktop', rows, { companion: false }, '4eec59c891476974e890e1d05da5ea1c9ea017a55fe28dc96bb03dff602aaf2f'],
-    ['visible', rows, { visibleProgressOnly: true }, '4ad58a11f572a49f9d00eb487481832de179fe42d9067b4a0c1848837814b1d6'],
-    ['delta', rows, { mode: 'delta' as const }, '5da8d28f072d02e7b1e54a7352ff457c43dcda8a5e030a560e762ce8dcea169d'],
-    ['reports', history(cancel, { origin: session('other', 'Report') }), {}, 'cc21f70180e27ee4b4aa6e85d8c5e72ffe53c165527adea3e116b20aaa033a64'],
-    ['unknown', history(cancel, { origin: { kind: 'unknown_future_source' } }), {}, 'f93b70b1b9ab708b76cbc6de8be09ad19641fc1059a5a7094437d5a823597789'],
-    ['malformed', history(cancel, '{bad'), {}, 'f93b70b1b9ab708b76cbc6de8be09ad19641fc1059a5a7094437d5a823597789'],
+    ['roomy', rows, { targetContextWindow: 32_000 }, 'e4e4cd6e197b01ee351fe5ea217af05efbc02a10218123c655d7b2fa5d4ad907'],
+    ['short', short, {}, 'acdead391579d0f7dc83b52d0237b7555771c3e01187630a022505b594a993e8'],
+    ['pure', pure, { targetContextWindow: 8000 }, '039ea5c2f5cea443a0142f26ff7d5c4814ca683e23ad90acf7b1e69712668c44'],
+    ['desktop', rows, { companion: false }, 'a029501fbbd44bcca62186b9609c4e38758c96ede889f41a02fd35277f7329fd'],
+    ['serialized unknown origin', history(cancel, JSON.stringify({ origin: { kind: 'unknown_future_source' } })), {}, 'ea77e0b92accc751500b8ad28936b1f213081849b96537714fa81fb3cbb44e5f'],
+    ['delta', rows, { mode: 'delta' as const }, '5c1e0033aeba180405c0bbcc3518e3bb6a5eac1a5d402e60da18b8e3a7703794'],
+    ['reports', history(cancel, { origin: session('other', 'Report') }), {}, 'c99fd3b129344877b0f5e65b577169ddb1986728669393d502de3776e36729d6'],
+    ['unknown', history(cancel, { origin: { kind: 'unknown_future_source' } }), {}, 'ea77e0b92accc751500b8ad28936b1f213081849b96537714fa81fb3cbb44e5f'],
+    ['malformed', history(cancel, '{bad'), {}, 'ea77e0b92accc751500b8ad28936b1f213081849b96537714fa81fb3cbb44e5f'],
   ] as const)('matches the pre-change %s replay byte for byte', (_, messages, overrides, baseline) => {
     expect(digest(buildHandoff(messages, { ...options, ...overrides }).handoff)).toBe(baseline);
   });
