@@ -190,9 +190,13 @@ export function createInteractionBroker(deps) {
         resolve: decision => entry.resolve(finalDecision(entry, decision)) };
     },
 
-    settlePendingForSession(sessionId, reason) {
+    captureSessionBinding(sessionId) {
+      return bindings.get(sessionId);
+    },
+
+    settlePendingForBinding(binding, reason) {
       for (const entry of [...pending.values()]) {
-        if (entry.binding.sessionId !== sessionId) continue;
+        if (entry.binding !== binding) continue;
         if (reason === 'session_aborted' && entry.request.kind === 'ask_user_question' && entry.request.delivery === 'async') continue;
         settle(entry, defaultDecisionForPending(entry.request.kind, reason), reason);
       }

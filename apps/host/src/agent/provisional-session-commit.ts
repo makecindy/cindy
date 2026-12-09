@@ -60,6 +60,7 @@ export interface HostProvisionalDiscardDeps extends HostTaskWriteAdmissionDeps {
   readonly isBusy: (id: string) => boolean;
   readonly getLiveSession: (id: string) => { isTurnRunning(): boolean; closeIfIdle(): Promise<boolean> } | null | undefined;
   readonly forgetRuntimeIntent: (id: string) => void;
+  readonly suspendInput: <T>(id: string, work: () => Promise<T>) => Promise<T>;
 }
 
 export function createHostProvisionalSessionDiscard(deps: HostProvisionalDiscardDeps) {
@@ -73,11 +74,13 @@ export function createHostProvisionalSessionDiscard(deps: HostProvisionalDiscard
       const live = deps.getLiveSession(id);
       if (deps.isBusy(id) || live?.isTurnRunning()) return false;
       if (live) await live.closeIfIdle();
-      assertCurrent();
-      if (deps.getLiveSession(id)) return false;
-      const removed = await discardProvisionalSessionRow(id, deps.drafts);
-      if (removed) deps.forgetRuntimeIntent(id);
-      return removed;
+      return deps.suspendInput(id, async () => {
+        assertCurrent();
+        if (!isProvisionalSession(id) || deps.isBusy(id) || deps.getLiveSession(id)) return false;
+        const removed = await discardProvisionalSessionRow(id, deps.drafts);
+        if (removed) deps.forgetRuntimeIntent(id);
+        return removed;
+      });
     });
     return { discarded, remaining: !discarded && isProvisionalSession(id) };
   };

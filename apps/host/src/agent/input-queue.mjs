@@ -676,11 +676,14 @@ export function createInputQueue(deps) {
       return project(coordinator.getProjection(id));
     }
     const pauseGoalForStop = id => profileHold ? undefined : deps.beforeGoalStop?.(id);
+    const liveSessionOf = id => {
+      try { return deps.getMaker()?.getSession(id) ?? null; } catch { return null; }
+    };
     const directAbort = createDirectAbortReconcile({
       isCurrent,
       isTurnRunning: id => executor.isRunning(id),
       readLiveTurn: id => {
-        const session = deps.getMaker()?.getSession(id);
+        const session = liveSessionOf(id);
         return session ? { session, generation: session.getTurnGeneration?.() ?? null } : undefined;
       },
       reconcileIdle: id => executor.reconcileIdle(id),
@@ -690,10 +693,15 @@ export function createInputQueue(deps) {
       pauseGoal: pauseGoalForStop,
       resetAutoResume: id => autoResume.resetForExplicitStop(id),
       isLive: id => executor.isRunning(id) || Boolean(deps.getMaker()?.getSession(id)),
+      captureBoundary: id => ({ session: liveSessionOf(id), interactions: deps.interactions?.captureSessionBinding?.(id) }),
       abortTurn: id => directAbort.around(id, () => coordinatorDeps.abortSession(id)),
-      settlePendingInteractions: id => {
-        deps.interactions?.settlePendingForSession?.(id, 'session_aborted');
-        if (!closing) coordinator.wakeSession(id, 'abort-interactions-settled');
+      settlePendingInteractions: (id, boundary) => {
+        if (closing || !isCurrent()) return;
+        deps.interactions?.settlePendingForBinding?.(boundary.interactions, 'session_aborted');
+        const live = liveSessionOf(id);
+        if (live && live === boundary.session && !states.get(id)?.closed) {
+          coordinator.wakeSession(id, 'abort-interactions-settled');
+        }
       },
     });
     if (deps.createContextRecoveryRollover) {

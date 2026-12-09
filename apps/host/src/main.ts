@@ -2891,6 +2891,7 @@ const hostSessionStop = createHostSessionStop({
     hasQueuedItems: id => inputQueue.hasQueuedItems(id),
     resetAutoResumeForExplicitStop: id => inputQueue.resetAutoResumeForExplicitStop(id),
     pauseGoalForExplicitStop: id => inputQueue.pauseGoalForExplicitStop(id),
+    withTaskInputSuspended: (ids, work) => inputQueue.withTaskInputSuspended(ids, work),
   },
   isProvisional: isProvisionalSession,
   hasPendingInteraction: hostHasPendingInteraction,

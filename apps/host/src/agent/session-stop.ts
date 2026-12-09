@@ -6,8 +6,9 @@ export interface HostSessionStopPort {
   pauseGoal(sessionId: string): Promise<void> | undefined;
   resetAutoResume(sessionId: string): void;
   isLive(sessionId: string): boolean;
+  captureBoundary(sessionId: string): unknown;
   abortTurn(sessionId: string): Promise<void>;
-  settlePendingInteractions(sessionId: string): void;
+  settlePendingInteractions(sessionId: string, boundary: unknown): void;
 }
 
 export interface HostDirectAbortReconcilePort {
@@ -54,22 +55,25 @@ export function createHostSessionAbort(port: HostSessionStopPort): HostSessionAb
       port.resetAutoResume(sessionId);
       return settleExplicitStop(Promise.resolve(), goalPause);
     }
+    const boundary = port.captureBoundary(sessionId);
     const aborted = attemptStopStep(() => port.abortTurn(sessionId))
-      .finally(() => port.settlePendingInteractions(sessionId));
+      .finally(() => port.settlePendingInteractions(sessionId, boundary));
     return settleExplicitStop(aborted, goalPause);
   };
 }
 
 export function createDirectAbortReconcile(port: HostDirectAbortReconcilePort) {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  let disposed = false;
   const cancel = (sessionId: string) => {
     clearTimeout(timers.get(sessionId));
     timers.delete(sessionId);
   };
   const reconcile = (sessionId: string, boundary: NonNullable<ReturnType<HostDirectAbortReconcilePort['readLiveTurn']>>) => {
     const current = () => {
+      if (disposed || !port.isCurrent()) return false;
       const live = port.readLiveTurn(sessionId);
-      return port.isCurrent() && live?.session === boundary.session && live.generation === boundary.generation;
+      return live?.session === boundary.session && live.generation === boundary.generation;
     };
     if (!current() || !port.isTurnRunning(sessionId)) return;
     port.reconcileIdle(sessionId);
@@ -93,6 +97,7 @@ export function createDirectAbortReconcile(port: HostDirectAbortReconcilePort) {
       }
     },
     dispose() {
+      disposed = true;
       for (const timer of timers.values()) clearTimeout(timer);
       timers.clear();
     },

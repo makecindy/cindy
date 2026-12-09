@@ -11,7 +11,9 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryP
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
-import { configureProvisionalSessions, isProvisionalSession, markProvisionalSession } from '../../../desktop/src/main/localDb/provisionalSessions.js';
+import {
+  configureProvisionalSessions, forgetProvisionalSession, isProvisionalSession, markProvisionalSession,
+} from '../../../desktop/src/main/localDb/provisionalSessions.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import {
@@ -48,6 +50,7 @@ type Listener = (request: Record<string, unknown>, signal: AbortSignal) => Promi
 type FakeSession = {
   id: string; running: boolean; aborted: number; sent: string[]; backgroundTasks: unknown[];
   listener?: Listener; abort(): Promise<void>; closeIfIdle(): Promise<boolean>; isTurnRunning(): boolean;
+  emit(event: { type: string; data?: unknown }): void;
 };
 
 async function until(condition: () => boolean) {
@@ -58,7 +61,7 @@ async function until(condition: () => boolean) {
   }
 }
 
-async function fixture(input: TestContext, hooks: { beforeGoalStop?: (id: string) => Promise<void> } = {}) {
+async function fixture(input: TestContext, hooks: { beforeGoalStop?: (id: string) => Promise<void>; readSession?: (id: string) => Promise<void> } = {}) {
   const t = lifoCleanup(input);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-session-stop-'));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
@@ -78,9 +81,11 @@ async function fixture(input: TestContext, hooks: { beforeGoalStop?: (id: string
   t.after(() => resetClaudeBackgroundActivityForTests());
 
   const maker = createFakeMaker();
+  const created: string[] = [];
   const createSession = maker.createSession.bind(maker);
   maker.createSession = async (opts: Record<string, unknown>) => {
     const session = await createSession(opts) as unknown as FakeSession;
+    created.push(session.id);
     Object.assign(session, {
       setInteractionListener(listener: Listener | null) { session.listener = listener ?? undefined; },
       async closeIfIdle() {
@@ -103,8 +108,9 @@ async function fixture(input: TestContext, hooks: { beforeGoalStop?: (id: string
   const queue = createInputQueue({
     hub,
     getMaker: () => maker,
+    getOwner: activeOwnerScopeKey,
     interactions: broker,
-    readSession: async (id: string) => ({ id, source: 'user', status: 'active', agentKind: 'claude-code',
+    readSession: async (id: string) => (await hooks.readSession?.(id), { id, source: 'user', status: 'active', agentKind: 'claude-code',
       model: 'fixture-model', providerId: 'xd', workingDir: profile, permissionMode: 'ask', planModeEnabled: false }),
     readAuthorizationHistory: async () => [],
     persistMessage: async () => {},
@@ -112,7 +118,8 @@ async function fixture(input: TestContext, hooks: { beforeGoalStop?: (id: string
     admitLocalRoute: async () => {},
     beforeGoalStop: async (id: string) => { goalStops.push(id); await hooks.beforeGoalStop?.(id); },
   });
-  t.after(() => queue.dispose());
+  const firstOwner = activeOwnerScopeKey();
+  t.after(() => queue.dispose().catch((error: unknown) => { if (activeOwnerScopeKey() === firstOwner) throw error; }));
 
   const { assertWritable } = createHostWriteAdmission(() => (queue.isHeldForDesktop() ? 'desktop owns the profile' : null), () => false);
   const listChanges: string[] = [];
@@ -136,6 +143,7 @@ async function fixture(input: TestContext, hooks: { beforeGoalStop?: (id: string
       hasQueuedItems: id => queue.hasQueuedItems(id),
       resetAutoResumeForExplicitStop: id => queue.resetAutoResumeForExplicitStop(id),
       pauseGoalForExplicitStop: id => queue.pauseGoalForExplicitStop(id),
+      withTaskInputSuspended: (ids, work) => queue.withTaskInputSuspended(ids, work),
     },
     isProvisional: isProvisionalSession,
     hasPendingInteraction: id => broker.hasPending(id),
@@ -191,7 +199,7 @@ async function fixture(input: TestContext, hooks: { beforeGoalStop?: (id: string
     markProvisionalSession(id);
   };
   return {
-    profile, maker, queue, broker, goalStops, listChanges, forgotten, started, idle, draft,
+    profile, maker, queue, broker, goalStops, listChanges, forgotten, created, started, idle, draft,
     call: (channel: string, args: unknown[]) => proxy.invoke(findHostIpcEntry(channel)!, args),
     row: (id: string) => drizzle.select({ id: schema.sessions.id }).from(schema.sessions).where(eq(schema.sessions.id, id)).get(),
     switchOwner: () => signIn('replacement-owner'),
@@ -255,6 +263,89 @@ test('a turn that stays running after abort is reconciled once the live session 
   live.running = false;
   await until(() => live.sent.length === 2);
   assert.deepEqual(live.sent, ['first', 'second']);
+});
+
+function heldAbort(session: FakeSession) {
+  const release = Promise.withResolvers<void>();
+  session.abort = async () => {
+    session.aborted += 1;
+    session.emit({ type: 'done', data: { cancelled: true } });
+    await release.promise;
+  };
+  return release;
+}
+
+async function settled() {
+  for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
+  // real-wait: 迟到的中止若误唤醒队列，重建会话与发送没有可等的事件；留一段真实时间让它们落地再断言
+  await new Promise(resolve => setTimeout(resolve, 100));
+}
+
+test('a late abort after close neither recreates the task nor sends its queued input', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const live = await f.started('task');
+  void ask(live, 'perm-1');
+  await until(() => f.broker.hasPending('task'));
+  await f.queue.enqueue('task', { clientId: 'task-second', text: 'second' });
+  const release = heldAbort(live);
+  const aborting = f.call(ABORT, ['task']);
+  await until(() => live.aborted === 1);
+
+  assert.equal(await f.call(CLOSE, ['task']), undefined);
+  assert.equal(f.maker.getSession('task'), null);
+  release.resolve();
+  assert.equal(await aborting, undefined);
+  await settled();
+
+  assert.equal(f.maker.getSession('task'), null);
+  assert.deepEqual(f.created, ['task']);
+  assert.deepEqual(live.sent, ['first']);
+  assert.equal(f.queue.hasQueuedItems('task'), true);
+});
+
+test('a late abort leaves the prompts of a task reopened under the same id', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const live = await f.started('task');
+  void ask(live, 'perm-old');
+  await until(() => f.broker.hasPending('task'));
+  const release = heldAbort(live);
+  const aborting = f.call(ABORT, ['task']);
+  await until(() => live.aborted === 1);
+  assert.equal(await f.call(CLOSE, ['task']), undefined);
+
+  const reopened = await f.idle('task');
+  f.broker.attach(reopened as never, 'task');
+  void ask(reopened, 'perm-new');
+  await until(() => f.broker.hasPending('task'));
+  release.resolve();
+  assert.equal(await aborting, undefined);
+  await settled();
+
+  assert.deepEqual(f.broker.pending('task').map(entry => entry.requestId), ['perm-new']);
+  assert.deepEqual(reopened.sent, []);
+});
+
+test('an abort that loses its owner leaves the next owner\'s prompts and queue alone', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const live = await f.started('task');
+  void ask(live, 'perm-old');
+  await until(() => f.broker.hasPending('task'));
+  const release = heldAbort(live);
+  const aborting = f.call(ABORT, ['task']);
+  await until(() => live.aborted === 1);
+
+  f.switchOwner();
+  await f.maker.closeSession('task');
+  const reopened = await f.idle('task');
+  f.broker.attach(reopened as never, 'task');
+  void ask(reopened, 'perm-new');
+  await until(() => f.broker.pending('task').some(entry => entry.requestId === 'perm-new'));
+  release.resolve();
+  await assert.rejects(aborting, { code: 'OWNER_CHANGED' });
+  await settled();
+
+  assert.deepEqual(f.broker.pending('task').map(entry => entry.requestId), ['perm-new']);
+  assert.deepEqual(reopened.sent, []);
 });
 
 test('abort refuses bad input, a profile hold and a stale owner before touching the turn', { timeout: 20_000 }, async t => {
@@ -382,6 +473,91 @@ test('discard removes an idle draft and its runtime, and keeps a draft whose tur
   assert.ok(f.maker.getSession('queued'));
   assert.deepEqual(await f.call(DISCARD, ['committed']), { discarded: false, remaining: false });
   await assert.rejects(f.call(DISCARD, ['']), { code: 'INVALID_PARAMS' });
+});
+
+test('discard keeps a draft that accepts new input while its runtime is closing', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  f.draft('draft');
+  const live = await f.idle('draft');
+  await f.queue.setInteractionLock('draft', 'fixture', true);
+  const closing = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  const closeIfIdle = live.closeIfIdle.bind(live);
+  live.closeIfIdle = async () => {
+    closing.resolve();
+    await proceed.promise;
+    return closeIfIdle();
+  };
+  const discarding = f.call(DISCARD, ['draft']);
+  await closing.promise;
+  await f.queue.enqueue('draft', { clientId: 'draft-1', text: 'hello' });
+  assert.equal(f.queue.hasQueuedItems('draft'), true);
+  proceed.resolve();
+
+  assert.deepEqual(await discarding, { discarded: false, remaining: true });
+  assert.ok(f.row('draft'));
+  assert.equal(isProvisionalSession('draft'), true);
+  assert.deepEqual(f.listChanges, []);
+  assert.deepEqual(f.forgotten, []);
+});
+
+test('discard turns away input still on its way in, so nothing is accepted for the deleted draft', { timeout: 20_000 }, async t => {
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let hold = true;
+  const f = await fixture(t, { readSession: async () => {
+    if (!hold) return;
+    hold = false;
+    reading.resolve();
+    await release.promise;
+  } });
+  f.draft('draft');
+  const sending = f.queue.enqueue('draft', { clientId: 'draft-late', text: 'late' });
+  void sending.catch(() => {});
+  await reading.promise;
+
+  assert.deepEqual(await f.call(DISCARD, ['draft']), { discarded: true, remaining: false });
+  release.resolve();
+  await assert.rejects(sending, /cancelled before acceptance/);
+  await settled();
+  assert.equal(f.queue.hasQueuedItems('draft'), false);
+  assert.deepEqual(f.created, []);
+});
+
+test('a late abort after an owner change leaves that task\'s prompts and queue alone', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const live = await f.started('task');
+  let answered = false;
+  void ask(live, 'perm-old').then(() => { answered = true; });
+  await until(() => f.broker.hasPending('task'));
+  const release = heldAbort(live);
+  const aborting = f.call(ABORT, ['task']);
+  await until(() => live.aborted === 1);
+
+  f.switchOwner();
+  release.resolve();
+  await assert.rejects(aborting, { code: 'OWNER_CHANGED' });
+  await settled();
+  assert.equal(answered, false);
+  assert.deepEqual(f.created, ['task']);
+});
+
+test('discard that waited for the task lock leaves a draft committed meanwhile and its runtime alone', { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  f.draft('draft');
+  await f.idle('draft');
+  const release = Promise.withResolvers<void>();
+  const holding = withSendToSessionLock('draft', () => release.promise);
+  const holder = sendToSessionLocks.get('draft');
+  const discarding = f.call(DISCARD, ['draft']);
+  await until(() => sendToSessionLocks.get('draft') !== holder);
+  forgetProvisionalSession('draft');
+  release.resolve();
+  await holding;
+
+  assert.deepEqual(await discarding, { discarded: false, remaining: false });
+  assert.ok(f.row('draft'));
+  assert.ok(f.maker.getSession('draft'));
 });
 
 test('discard rechecks the owner after waiting for the task lock', { timeout: 20_000 }, async t => {
