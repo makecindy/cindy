@@ -23,6 +23,7 @@ export interface OrcaQueuedMember {
 }
 
 type StopReason = 'owner-changed' | 'team-changed' | 'device-unavailable' | 'stopped';
+type MemberBlockReason = StopReason | 'access-revoked';
 type NotStartedReason = StopReason
   | 'state-unavailable'
   | 'capacity'
@@ -71,9 +72,11 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
   const members = input.members.map(({ id, form }) => ({ id, form: { ...form } }));
   let leadDeviceId = input.leadDeviceId ?? getStickySessionDeviceId(input.leadSessionId);
   const executionDevice = (index: number) => members[index].form.executionDeviceId ?? leadDeviceId;
+  const memberDevices = (index: number) => [executionDevice(index), members[index].form.agentDeviceId];
   const listeners = new Set<() => void>();
   const observedWorkerIds = new Set<string>();
   const blockedDevices = new Set<string>();
+  const blockedBeforeWriteByRevocation = new Set<number>();
   let snapshot: OrcaMemberCreationQueueSnapshot = {
     status: 'idle',
     leadSessionId: input.leadSessionId,
@@ -117,12 +120,21 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     return stopReason === null;
   }
 
-  function memberBlockReason(index: number): StopReason | null {
+  function hasRevokedMemberDevice(index: number) {
+    return memberDevices(index).some(device => device && revokedDevicesStore.has(device));
+  }
+
+  function memberBlockReason(index: number): MemberBlockReason | null {
     if (!canSend()) return stopReason ?? 'stopped';
-    const devices = [executionDevice(index), members[index].form.agentDeviceId];
-    return devices.some(device => device && (blockedDevices.has(device) || revokedDevicesStore.has(device)))
-      ? 'device-unavailable'
-      : null;
+    if (hasRevokedMemberDevice(index)) return 'access-revoked';
+    return memberDevices(index).some(device => device && blockedDevices.has(device)) ? 'device-unavailable' : null;
+  }
+
+  function markBlockedMember(index: number, reason: MemberBlockReason, noWrite: boolean) {
+    if (reason === 'access-revoked' && noWrite) blockedBeforeWriteByRevocation.add(index);
+    updateMember(index, {
+      progress: { status: 'not-started', reason: reason === 'access-revoked' ? 'device-unavailable' : reason },
+    });
   }
 
   async function readState(leadSessionId: string) {
@@ -165,21 +177,25 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     if (member.progress.status !== 'pending' || member.label === null) return null;
     const blocked = memberBlockReason(index);
     if (blocked) {
-      updateMember(index, { progress: { status: 'not-started', reason: blocked } });
+      markBlockedMember(index, blocked, true);
       return null;
     }
     updateMember(index, { progress: { status: 'creating' } });
     const beforeRequest = memberBlockReason(index);
     if (beforeRequest) {
-      updateMember(index, { progress: { status: 'not-started', reason: beforeRequest } });
+      markBlockedMember(index, beforeRequest, true);
       return null;
     }
 
+    let writeBlock: MemberBlockReason | null = null;
     let result: OrcaMemberCreationResult;
     try {
       result = await request({
         leadSessionId, form: members[index].form, label: member.label,
-        shouldProceed: () => memberBlockReason(index) === null,
+        shouldProceed: () => {
+          writeBlock = memberBlockReason(index);
+          return writeBlock === null;
+        },
       });
     } catch (cause) {
       result = { status: 'uncertain', leadSessionId, error: { code: 'OTHER', cause } };
@@ -193,7 +209,8 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
       result = { status: 'uncertain', leadSessionId: null, error: { code: 'OTHER', cause: new Error('Orca creation account changed') } };
     }
     if (result.status === 'not-created' && result.error.code === 'CANCELLED') {
-      updateMember(index, { progress: { status: 'not-started', reason: memberBlockReason(index) ?? 'stopped' } });
+      const noNewLead = result.leadSessionId === null || result.leadSessionId === leadSessionId;
+      markBlockedMember(index, writeBlock ?? 'stopped', noNewLead);
       return null;
     }
     updateMember(index, { label: result.status === 'created' ? result.label : member.label, progress: result });
@@ -405,16 +422,22 @@ export function createOrcaMemberCreationQueue(input: OrcaMemberCreationQueueInpu
     },
     retry(selectedIds?: readonly string[]) {
       if (active || snapshot.status !== 'finished' || !canSend()) return active ?? Promise.resolve(snapshot);
-      const isRetryable = (member: OrcaQueuedMemberProgress) => member.progress.status === 'not-created'
-        && (!selectedIds || selectedIds.includes(member.id));
+      const isRetryable = ({ id, progress }: OrcaQueuedMemberProgress, index: number) =>
+        (!selectedIds || selectedIds.includes(id))
+        && (progress.status === 'not-created'
+          || (progress.status === 'not-started' && progress.reason === 'device-unavailable'
+            && blockedBeforeWriteByRevocation.has(index) && !hasRevokedMemberDevice(index)));
       if (!snapshot.members.some(isRetryable)) return Promise.resolve(snapshot);
       return run(() => {
-        const retryFirst = input.enableFirst && isRetryable(snapshot.members[0]);
+        const retryFirst = input.enableFirst && isRetryable(snapshot.members[0], 0);
         publish({
-          members: snapshot.members.map(member => isRetryable(member)
-            || (retryFirst && member.progress.status === 'not-started' && member.progress.reason === 'first-member-failed')
-            ? { ...member, progress: { status: 'pending' } }
-            : member),
+          members: snapshot.members.map((member, index) => {
+            const waitingForFirst = retryFirst
+              && member.progress.status === 'not-started' && member.progress.reason === 'first-member-failed';
+            if (!isRetryable(member, index) && !waitingForFirst) return member;
+            blockedBeforeWriteByRevocation.delete(index);
+            return { ...member, progress: { status: 'pending' } };
+          }),
         });
       });
     },

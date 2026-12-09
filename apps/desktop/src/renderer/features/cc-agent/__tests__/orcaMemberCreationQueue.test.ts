@@ -158,6 +158,72 @@ describe('Orca member creation queue', () => {
     expect(append).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: 'tester-2' }));
   });
 
+  it('retries a blocked first member after access is restored and waits for its receipt before appending', async () => {
+    const planned = members(undefined, 'office');
+    planned[0].form.agentDeviceId = 'model-computer';
+    revokedDevicesStore.markRevoked('model-computer');
+    const first = gatedWrite();
+    const enableFirst = vi.fn((request: Request) => {
+      first.started.resolve(request);
+      return first.receipt.promise;
+    });
+    const append = writes();
+    let current = state({ teamId: null });
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId, members: planned, readActiveTeamState: async () => current, enableFirst, append,
+    });
+
+    const blocked = await queue.start();
+    expect(blocked.members.map(member => member.progress)).toEqual([
+      { status: 'not-started', reason: 'device-unavailable' },
+      { status: 'not-started', reason: 'first-member-failed' },
+    ]);
+    await expect(queue.retry(['row-1'])).resolves.toEqual(blocked);
+    expect(enableFirst).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
+
+    revokedDevicesStore.clearRevoked('model-computer');
+    const retrying = queue.retry(['row-1']);
+    await expect(Promise.race([first.started.promise, retrying])).resolves.toMatchObject({ label: 'tester' });
+    expect(append).not.toHaveBeenCalled();
+
+    const receipt = created('tester');
+    current = state({ workers: [worker(receipt)] });
+    first.receipt.resolve(receipt);
+    const finished = await retrying;
+    expect(enableFirst).toHaveBeenCalledTimes(1);
+    expect(append).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: 'tester-2' }));
+    expect(finished.members.map(member => member.progress.status)).toEqual(['created', 'created']);
+  });
+
+  it('does not retry a cancelled first member when its companion Lead has already been created', async () => {
+    const planned = members(undefined, 'office');
+    planned[0].form.agentDeviceId = 'model-computer';
+    const createLead = vi.fn(() => 'new-companion-lead');
+    const enableFirst = vi.fn<NonNullable<OrcaMemberCreationQueueInput['enableFirst']>>(async request => {
+      expect(request.shouldProceed()).toBe(true);
+      const newLead = createLead();
+      revokedDevicesStore.markRevoked('model-computer');
+      expect(request.shouldProceed()).toBe(false);
+      return {
+        status: 'not-created', leadSessionId: newLead,
+        error: { code: 'CANCELLED', cause: new Error('stopped before enable') },
+      };
+    });
+    const append = writes();
+    const queue = createOrcaMemberCreationQueue({
+      leadSessionId, members: planned, readActiveTeamState: async () => state({ teamId: null }), enableFirst, append,
+    });
+
+    const finished = await queue.start();
+    expect(finished.members[0].progress).toEqual({ status: 'not-started', reason: 'device-unavailable' });
+    revokedDevicesStore.clearRevoked('model-computer');
+    await expect(queue.retry(['row-1'])).resolves.toEqual(finished);
+    expect(createLead).toHaveBeenCalledTimes(1);
+    expect(enableFirst).toHaveBeenCalledTimes(1);
+    expect(append).not.toHaveBeenCalled();
+  });
+
   it('keeps a first-member timeout and the rest of the batch unsent even if the refreshed roster has that label', async () => {
     const actualLead = 'new-companion-lead';
     const firstTimeout: OrcaMemberCreationResult = {
@@ -376,18 +442,21 @@ describe('Orca member creation queue', () => {
     expect(append.mock.calls.map(([request]) => request.label)).toEqual(['tester', 'tester-2', 'tester-3']);
   });
 
-  it('checks cached model access at the actual write boundary', async () => {
+  it('retries only the append that was blocked at the write boundary after model access is restored', async () => {
     const planned = members('execution-computer', 'execution-computer');
-    planned[0].form = { ...planned[0].form, agentDeviceId: 'model-computer' };
+    planned[1].form.agentDeviceId = 'model-computer';
     const pending = Promise.withResolvers<Request>();
     const preflight = Promise.withResolvers<void>();
-    const append = writes().mockImplementationOnce(async request => {
-      pending.resolve(request);
-      await preflight.promise;
+    const write = writes();
+    const append: OrcaMemberCreationQueueInput['append'] = async request => {
+      if (request.label === 'tester-2') {
+        pending.resolve(request);
+        await preflight.promise;
+      }
       return request.shouldProceed()
-        ? created(request.label)
+        ? write(request)
         : { status: 'not-created', leadSessionId, error: { code: 'CANCELLED', cause: new Error('stopped before write') } };
-    });
+    };
     const queue = createOrcaMemberCreationQueue({
       expectedTeamId: 'team-1',
       leadSessionId,
@@ -402,8 +471,15 @@ describe('Orca member creation queue', () => {
     revokedDevicesStore.markRevoked('model-computer');
     preflight.resolve();
     const finished = await running;
-    expect(finished.members[0].progress).toEqual({ status: 'not-started', reason: 'device-unavailable' });
-    expect(finished.members[1].progress).toEqual(created('tester-2'));
+    expect(finished.members[0].progress).toEqual(created('tester'));
+    expect(finished.members[1].progress).toEqual({ status: 'not-started', reason: 'device-unavailable' });
+    await expect(queue.retry(['row-2'])).resolves.toEqual(finished);
+    expect(write.mock.calls.map(([request]) => request.label)).toEqual(['tester']);
+
+    revokedDevicesStore.clearRevoked('model-computer');
+    const retried = await queue.retry(['row-2']);
+    expect(retried.members.map(member => member.progress)).toEqual([created('tester'), created('tester-2')]);
+    expect(write.mock.calls.map(([request]) => request.label)).toEqual(['tester', 'tester-2']);
   });
 
   it('checks the team captured by an append queue on the first roster read', async () => {
