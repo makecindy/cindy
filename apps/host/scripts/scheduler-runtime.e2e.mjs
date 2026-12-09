@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
+import { hostSchedulerWorkingDirectoryPorts } from '../src/agent/working-directory.ts';
 import { createHostScheduleAgentStarter } from '../src/agent/scheduler-agent-starter.ts';
 import { hostedAttachmentPreservation } from '../../desktop/src/main/maker-host/attachmentPreservation.ts';
 import { createHostScheduleAgentLocation } from '../src/agent/scheduler-agent-location.ts';
@@ -478,6 +479,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       },
     },
     schedulerQueue: queue.schedulerQueue,
+    profileHoldGeneration: () => queue.profileHoldGeneration(),
+    workingDirectory: hostSchedulerWorkingDirectoryPorts(() => queue.workingDirectoryRecovery()),
     scriptBroker: new SchedulerScriptCapabilityBroker({}, {
       findTrustedXdGhostForScript: unexpected, findTrustedPublicFeishuGhostForScript: unexpected,
       isScriptGhostAccountConnected: unexpected, getGhostCardService: unexpected,

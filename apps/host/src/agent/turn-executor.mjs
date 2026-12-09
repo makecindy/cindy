@@ -928,7 +928,13 @@ export function createTurnExecutor(deps) {
     stat: deps.statDirectory,
     readBoundWorkingDir: async id => [deps.getMaker().getSession(id)?.workDir || null,
       await readExecutionSession(id).then(row => row.workingDir ?? null, () => null)],
+    readSessionWorktreeMeta: async id => {
+      const row = await deps.readSession(id);
+      return row ? { worktreePath: row.worktreePath ?? null, projectDir: row.projectDir ?? null } : null;
+    },
     listActiveSessions: () => deps.getMaker().listActiveSessions?.() ?? [],
+    isCurrent: () => deps.isCurrent?.() !== false && !deps.isStoppingRuntime?.(),
+    isProfileHeld: deps.isProfileHeld,
     restoreManagedWorktree: deps.restoreManagedWorktree,
     log,
   });
@@ -1347,6 +1353,7 @@ export function createTurnExecutor(deps) {
       broadcastSessionCreated: transactionDeps.broadcastSessionCreated,
     },
     discardWorkingDirectoryRecovery: id => workingDirectory.discardWorkingDirectoryRecovery(id),
+    workingDirectoryRecovery: workingDirectory,
     sessionDbAgentKind: id => histories.get(id)?.getSessionDbAgentKind(id) ?? null,
     liveHistory: id => histories.get(id)?.getSessionThinkingSnapshots(id) ?? [],
     drainRecoveriesForShutdown: () => recovery?.drainForShutdown(),
