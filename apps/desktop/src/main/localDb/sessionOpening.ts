@@ -43,6 +43,7 @@ export async function openSession<T = void>(input: {
   deferGitInit?: boolean;
   ignoreLocalDraftDefaults?: boolean;
   assertCurrent?: () => void;
+  assertWritable?: () => void;
   admitRuntime?(id: string, selection: SessionOpenBody): Promise<SessionOpenBody>;
   finalize?: () => Pick<SessionOpenBody, 'permissionMode' | 'parentSessionId'>;
   onPersistenceStarted?: () => void;
@@ -79,11 +80,12 @@ export async function openSession<T = void>(input: {
   }
   const workspaceKind = selected.workspaceKind ?? 'project';
   const explicitDir = normalizeWorkingDirForStorage(selected.workingDir) ?? undefined;
+  if (workspaceKind === 'dialogue' && !explicitDir) input.assertWritable?.();
   const workingDir = workspaceKind === 'dialogue' && !explicitDir
     ? ensureDialogueWorkspaceDir(id, now) : explicitDir;
   const prepared = { ...selected, workspaceKind, workingDir };
   if (!input.deferGitInit) {
-    await ensureOpenedProjectGit({ id, workingDir, workspaceKind, remoteHostId: prepared.remoteHostId ?? null });
+    await ensureOpenedProjectGit({ id, workingDir, workspaceKind, remoteHostId: prepared.remoteHostId ?? null }, input.assertWritable);
     assertCurrent();
   }
   const mapped = sessionCreateToRow(id, { ...prepared, ...input.finalize?.() }, now);

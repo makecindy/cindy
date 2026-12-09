@@ -50,7 +50,7 @@ it('distinguishes an authoritative absence in client mode from a rejected read',
   f.resolveSession.mockResolvedValueOnce({ attached: false });
   const view = renderHook(() => useSessionBinding('task'));
   await act(async () => undefined);
-  expect(view.result.current).toEqual({ attached: false, identity: null, displayName: null });
+  expect(view.result.current).toEqual({ attached: false, identity: null, displayName: null, refresh: expect.any(Function) });
 });
 
 it('invalidates an editable local task until its replacement binding result arrives', async () => {

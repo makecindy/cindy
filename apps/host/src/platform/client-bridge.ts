@@ -8,7 +8,7 @@ import { WebSocket } from 'ws';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 import { createPlatformClientHandoff } from './client-handoff.mjs';
 
-type PlatformIdentity = { id: string; pid: number; protocol: number; frozen?: boolean; sshWindowRegistrationId?: string };
+type PlatformIdentity = { id: string; pid: number; protocol: number; imTaskDefaults?: boolean; frozen?: boolean; sshWindowRegistrationId?: string };
 
 export function createPlatformClientBridge(options: {
   assertCurrent(): void;
@@ -45,6 +45,23 @@ export function createPlatformClientBridge(options: {
   });
   return {
     call: gate.call,
+    async readImTaskDefaults(signal: AbortSignal, register: (check: () => void) => void): Promise<unknown> {
+      options.assertCurrent();
+      const selected = current;
+      const status = gate.status();
+      if (!selected || selected.imTaskDefaults !== true || !status.attached || status.paused
+        || selected.socket.readyState !== WebSocket.OPEN) return null;
+      const check = () => {
+        options.assertCurrent();
+        if (current !== selected || selected.socket.readyState !== WebSocket.OPEN || gate.status().paused)
+          throw Error('PLATFORM_CLIENT_CHANGED');
+      };
+      register(check);
+      signal.throwIfAborted();
+      const result = await gate.call({ method: 'im.readTaskDefaults' }, { signal });
+      check();
+      return result;
+    },
     async requestSshWindow(request: SshWindowRequest, signal: AbortSignal) {
       const selected = current;
       if (!selected) throw Error('PLATFORM_WINDOW_UNAVAILABLE');

@@ -9,6 +9,7 @@ import {
   appendQuoteToDraft,
   captureDraftDiscardToken,
   clearDraft,
+  clearComposerVoiceDictation,
   clearDraftAndNotify,
   discardDraft,
   discardDraftTree,
@@ -19,7 +20,9 @@ import {
   getDraftPresence,
   getComposerDraftSessionIds,
   getOrCreateRemoteOptimisticTransitionCheckpoint,
+  hasComposerVoiceDictation,
   isDraftDiscardTokenCurrent,
+  markComposerVoiceDictation,
   plainTextToTiptapDoc,
   quickStartTextToTiptapDoc,
   removeRemoteOptimisticDraftFragment,
@@ -341,6 +344,58 @@ describe('owner isolation', () => {
           value: previousWindow,
         });
       }
+    }
+  });
+});
+
+describe('voice dictation marker', () => {
+  it('is owner scoped and resets when the draft is cleared, sent or emptied', () => {
+    setComposerDraftOwner('voice-owner-a');
+    try {
+      markComposerVoiceDictation('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(true);
+      expect(hasComposerVoiceDictation('other-session')).toBe(false);
+      setComposerDraftOwner('voice-owner-b');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      setComposerDraftOwner('voice-owner-a');
+      clearDraft('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      markComposerVoiceDictation('voice-session');
+      clearDraftAndNotify('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      markComposerVoiceDictation('voice-session');
+      clearComposerVoiceDictation('voice-session');
+      expect(hasComposerVoiceDictation('voice-session')).toBe(false);
+      markComposerVoiceDictation(undefined);
+      expect(hasComposerVoiceDictation(undefined)).toBe(false);
+    } finally {
+      clearComposerVoiceDictation('voice-session');
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('restores the marker with a failed dictated first message and only adds it', () => {
+    try {
+      restoreRemoteOptimisticDraft('voice-restore-dictated', {
+        clientId: 'first-dictated', text: plainTextToTiptapDoc('spoken first message'),
+        attachments: [], browserComments: [], voiceDictation: true,
+      });
+      expect(hasComposerVoiceDictation('voice-restore-dictated')).toBe(true);
+
+      restoreRemoteOptimisticDraft('voice-restore-typed', {
+        clientId: 'first-typed', text: plainTextToTiptapDoc('typed first message'),
+        attachments: [], browserComments: [],
+      });
+      expect(hasComposerVoiceDictation('voice-restore-typed')).toBe(false);
+
+      markComposerVoiceDictation('voice-restore-kept');
+      restoreRemoteOptimisticDraft('voice-restore-kept', {
+        clientId: 'first-typed-kept', text: plainTextToTiptapDoc('typed first message'),
+        attachments: [], browserComments: [],
+      });
+      expect(hasComposerVoiceDictation('voice-restore-kept')).toBe(true);
+    } finally {
+      for (const key of ['voice-restore-dictated', 'voice-restore-typed', 'voice-restore-kept']) clearDraft(key);
     }
   });
 });
@@ -1361,6 +1416,40 @@ describe('restart persistence (text only)', () => {
       fresh.setComposerDraftOwner('persist-dave');
       expect(fresh.getDraft('old-task')).toBeUndefined();
       expect(storage.getItem(key)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('forwards explicit sent clear reason to host composer draft sync while defaulting discards to manual', async () => {
+    const mutate = vi.fn(async (_mutation: unknown) => ({ applied: true, draft: null, revision: 1 }));
+    const list = vi.fn(async () => ({ drafts: [], revision: 0, clearedBySessionKey: {} }));
+    vi.stubGlobal('window', {
+      electronAPI: {
+        composerDraft: { mutate, list },
+      },
+    });
+    try {
+      setComposerDraftOwner('reason-owner');
+      await Promise.resolve();
+      mutate.mockClear();
+
+      saveDraft('send-session', draft({ text: plainTextToTiptapDoc('ship it') }), { silent: true });
+      clearDraft('send-session', { reason: 'sent' });
+      saveDraft('handoff-session', draft({ text: plainTextToTiptapDoc('handoff') }), { silent: true });
+      clearDraftAndNotify('handoff-session', { reason: 'sent' });
+      saveDraft('discard-session', draft({ text: plainTextToTiptapDoc('drop it') }), { silent: true });
+      clearDraft('discard-session');
+
+      const clearMutations = mutate.mock.calls
+        .map(([mutation]) => mutation as { op: string; sessionKey: string; reason?: string })
+        .filter((mutation) => mutation.op === 'clear');
+      expect(clearMutations).toEqual([
+        expect.objectContaining({ op: 'clear', sessionKey: 'send-session', reason: 'sent' }),
+        expect.objectContaining({ op: 'clear', sessionKey: 'handoff-session', reason: 'sent' }),
+        expect.objectContaining({ op: 'clear', sessionKey: 'discard-session', reason: 'manual' }),
+      ]);
     } finally {
       vi.unstubAllGlobals();
       setComposerDraftOwner(null);

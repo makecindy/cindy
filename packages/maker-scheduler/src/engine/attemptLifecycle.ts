@@ -5,7 +5,8 @@ export const LEGAL_PHASE_TRANSITIONS: Readonly<
 > = Object.freeze({
   claiming: ['persisting'],
   loading: ['persisting'],
-  persisting: ['running', 'finalizing'],
+  persisting: ['precheck', 'running', 'finalizing'],
+  precheck: ['running', 'cancelling', 'finalizing'],
   running: ['queued', 'finalizing'],
   queued: ['running', 'cancelling', 'finalizing'],
   cancelling: ['finalizing'],

@@ -64,6 +64,7 @@ vi.mock('../runners/_shared', () => ({
 
 import { RemoteAgentRemoteError } from '../../remote-agent/controller/runClient';
 import { MakerScheduleRunner } from '../runner.desktop';
+import { ChannelReplyUnavailableError, onChannelTurn, publishChannelTurn } from '../../maker-ipc/channelTurnSignal';
 import { ScheduledModelSelectionBusyError } from '../../maker-ipc/scheduledModelSelection';
 import { isHeadlessGhostSetupTurn } from '../../mcp-integrations/ghostSetupInteractionSurface';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator.js';
@@ -262,6 +263,29 @@ describe('MakerScheduleRunner send outcome policy', () => {
     mocks.getSessionRowSnapshot.mockResolvedValue({
       status: 'active',
     });
+  });
+
+  it('reports unavailable reply provenance without dispatching the scheduled prompt', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const { runner, notifier } = createRunnerHarness(h.session, {
+      replyRequest: async () => { throw new ChannelReplyUnavailableError(); },
+    });
+    await expect(runner.fire(baseSchedule(), createFireContext())).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+    expect(h.send).not.toHaveBeenCalled();
+    expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: expect.stringContaining('CHANNEL_REPLY_SOURCE_UNAVAILABLE') });
+  });
+
+  it.each([undefined, { sessionId: 'original-task', clientId: 'accepted-input' }])('marks legacy and input-bound Desktop dispatches as scheduled followups (%j)', async (request) => {
+    const listener = vi.fn();
+    const stop = onChannelTurn(listener);
+    onTestFinished(stop);
+    const h = createSessionHarness(async () => {
+      await publishChannelTurn(h.session, 'starting');
+      return { accepted: false, reason: 'cancelled-before-dispatch' };
+    });
+    const { runner } = createRunnerHarness(h.session, { replyRequest: async () => request });
+    await expect(runner.fire(baseSchedule(), createFireContext())).rejects.toThrow('cancelled-before-dispatch');
+    expect(listener).toHaveBeenCalledWith(h.session, 'starting', 'scheduled-followup', request);
   });
 
   it('marks accepted:false scheduler runs failed without waiting for terminal events; review-pr inherits this runner policy', async () => {

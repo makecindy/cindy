@@ -378,6 +378,7 @@ function formatMainChatTurnTime(
 
 export class CompanionCallDialogue {
   private context: VoiceCallContext | undefined;
+  private readonly excludedFromNativeResume = new Set<string>();
   private readonly db = getCurrentDbClientSnapshot();
   private readonly owner = activeOwnerScopeKey();
   private readonly broadcastScope = captureDataOwnerBroadcastScope();
@@ -1045,10 +1046,18 @@ export class CompanionCallDialogue {
     if (!trimmed) return false;
     return this.context?.recordNativeTurn(`opening-greeting:${this.input.callId}`, 'assistant', trimmed, true) ?? false;
   }
-  nativeReconnectContext(): NativeVoiceCallReference {
+  nativeReconnectContext(options?: { excludeTurnId?: string }): NativeVoiceCallReference {
     this.assertActive();
+    const excludeTurnId = options?.excludeTurnId;
     const callResumeTurns = (this.context?.record.turns ?? [])
-      .filter((turn) => turn.complete !== false && !turn.failed && turn.text.trim().length > 0)
+      .filter(
+        (turn) =>
+          turn.complete !== false &&
+          !turn.failed &&
+          !this.excludedFromNativeResume.has(turn.id) &&
+          turn.id !== excludeTurnId &&
+          turn.text.trim().length > 0,
+      )
       .slice(-12)
       .map((turn) => ({ role: turn.role, content: turn.text }));
     const liveSessionState = this.attachInFlightHandoffs(this.latestLiveState);
@@ -1071,10 +1080,19 @@ export class CompanionCallDialogue {
     this.assertActive();
     return this.transcriptionLanguageValue;
   }
+  hasCompletedNativeUserTurn(id: string): boolean {
+    if (!id) return false;
+    return Boolean(
+      this.context?.record.turns.some(
+        (turn) => turn.id === id && turn.role === 'user' && turn.complete,
+      ),
+    );
+  }
   beginNativeTurn(id: string, role?: 'user' | 'assistant'): void {
     this.assertActive();
     this.context?.beginNativeTurn(id);
     if (role === 'user' && id) {
+      if (this.hasCompletedNativeUserTurn(id)) return;
       const now = (this.input.now ?? Date.now)();
       if (!this.pendingNativeUserInputs.some((item) => item.id === id)) {
         this.pendingNativeUserInputs.push({ id, at: now });
@@ -1416,7 +1434,11 @@ export class CompanionCallDialogue {
       };
     }
   }
-  nativeInterrupt(id: string): void { if (!this.ended) this.context?.interruptNativeTurn(id); }
+  nativeInterrupt(id: string, omitFromResume = false): void {
+    if (this.ended) return;
+    if (omitFromResume) this.excludedFromNativeResume.add(id);
+    this.context?.interruptNativeTurn(id);
+  }
 
   requestChatSync(): void {
     this.forceActiveTasksCheck = true;

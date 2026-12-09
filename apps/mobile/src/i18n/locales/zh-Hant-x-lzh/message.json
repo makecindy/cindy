@@ -600,7 +600,11 @@
   "learning": {
     "memory": "已記之：{{title}}",
     "skillCreated": "已立技藝：{{title}}",
-    "skillUpdated": "已更技藝：{{title}}"
+    "skillUpdated": "已更技藝：{{title}}",
+    "memoryReads_other": "已閱記憶 {{count}} 則",
+    "memoryScopeUser": "關於君",
+    "memoryScopeProject": "案",
+    "memoryReads_one": "已閱記憶 {{count}} 則"
   },
   "richAnswer": {
     "send": "遣訊",
@@ -806,6 +810,13 @@
     "untitled": "無名之差事",
     "startedOne": "已啟差事",
     "handedToOne": "付與差事",
+    "orcaHandedTo": "已付與",
+    "orcaSeparator": "、",
+    "orcaAnd": "及",
+    "orcaUnnamed_one": "未名 Worker {{count}} 人",
+    "orcaUnnamed_other": "未名 Worker {{count}} 人",
+    "orcaMore": "凡 Worker {{count}} 人",
+    "orcaCollapse": "斂",
     "status": {
       "running": "方行",
       "needsAction": "候君示下",

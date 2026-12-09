@@ -312,6 +312,7 @@ export function PinnedSection({
       return (
         <SessionCard
           session={session}
+          pinnedRow
           inboxMode={inboxMode}
           hideInboxActions={inboxMode}
           variant={mode === 'list' ? 'list' : 'card'}
@@ -359,6 +360,7 @@ export function PinnedSection({
     ) : (
       <SessionItem
         session={entry.session}
+        pinnedRow
         inboxMode={inboxMode}
         hideInboxActions={inboxMode}
         isActive={entry.session.id === activeSessionId}

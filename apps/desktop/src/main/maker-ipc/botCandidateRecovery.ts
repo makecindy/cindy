@@ -10,6 +10,7 @@ import {
 import {
   isAcceptedTurnContinuationOnlyReason,
   isAcpTransientEntityNotFoundError,
+  isAcpTransientInvalidArgumentError,
   isRemoteAgentRouteLostReason,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
@@ -123,7 +124,13 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   ) {
     return true;
   }
-  if ([400, 413, 422].includes(signals.errorStatus ?? 0) || NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)) return false;
+  const transientInvalidArgument =
+    !['invalid_request', 'invalid_request_error', 'context_length_exceeded'].includes(tag) &&
+    isAcpTransientInvalidArgumentError(signals);
+  if (
+    ([400, 413, 422].includes(signals.errorStatus ?? 0) && !(signals.errorStatus === 400 && transientInvalidArgument)) ||
+    NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)
+  ) return false;
   if (signals.codexErrorInfo === 'sessionBudgetExceeded') return false;
   if (
     signals.usageLimit === true ||
@@ -145,6 +152,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   const sessionLimit = (!tag || tag === 'unknown') && /\byou['’]ve hit your session limit\b/i.test(message);
   return sessionLimit || isNetworkishErrorMessage(message) || isOverloadErrorMessage(message, signals.errorStatus)
     || isAcpTransientEntityNotFoundError(signals)
+    || transientInvalidArgument
     || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)
     || SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT.test(message)
     || SUBSCRIPTION_LOGIN_TEXT.test(message)
@@ -214,7 +222,8 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   const agentCode = parseAgentErrorCode(message)?.code;
   if (agentCode && REMOTE_UNCONFIRMED_ERROR_CODES.has(agentCode)) return null;
   const status = input.errorStatus ?? leadingHttpStatus(message);
-  if ([400, 413, 422].includes(status ?? 0) ||
+  const transientInvalidArgument = status === 400 && isAcpTransientInvalidArgumentError(input);
+  if (([400, 413, 422].includes(status ?? 0) && !transientInvalidArgument) ||
     isContextOverflowErrorMessage(message) || MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message) ||
     NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)) return null;
   const signals = status !== undefined && input.errorStatus === undefined ? { ...input, errorStatus: status } : input;

@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
-import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE, ACP_BYOK_MODEL_RELAY_REVOKED_REASON, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
@@ -20,6 +20,13 @@ const STREAM_RAW =
 afterEach(cleanup);
 
 describe('ErrorMessageCard', () => {
+  it('explains enterprise BYOK model revocation without offering retry', () => {
+    render(<ErrorMessageCard reason={ACP_BYOK_MODEL_RELAY_REVOKED_REASON}
+      message={ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE} onRetry={vi.fn()} />);
+    expect(screen.getByText('chat.errorBanner.byokModelRelayRevoked')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeNull();
+  });
+
   it.each([
     { update: true, reason: 'acp-agent-exited', prefix: '' },
     { update: false, reason: 'acp-agent-exited', prefix: '' },
@@ -111,6 +118,7 @@ describe('ErrorMessageCard', () => {
     ['stream interrupt', STREAM_RAW, UPSTREAM_STREAM_INTERRUPTED_REASON, 'chat.errorBanner.streamInterrupted'],
     ['network', 'fetch failed: ECONNRESET', undefined, 'chat.errorBanner.networkUnreachable'],
     ['certificate', 'Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)', 'pi-gateway-drop', 'providerError.CERT_ERROR'],
+    ['upstream SSE server error', 'The upstream model service returned a server error.', 'upstream-server-error', 'chat.errorBanner.upstreamServerError'],
     ['upstream 5xx', '550 status code (no body)', undefined, 'chat.errorBanner.upstreamStatusError'],
   ])('offers retry on a dismissed %s tail failure', async (_kind, message, reason, copy) => {
     let finish!: () => void;

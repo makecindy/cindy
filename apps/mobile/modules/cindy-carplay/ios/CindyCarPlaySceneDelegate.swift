@@ -1,6 +1,13 @@
 import CarPlay
 import UIKit
 
+private func carPlayLabel(_ key: String) -> String {
+  let bundle = Bundle(for: CindyCarPlayUnsupportedSceneDelegate.self)
+  let resources = bundle.url(forResource: "CindyCarPlay", withExtension: "bundle")
+    .flatMap(Bundle.init(url:)) ?? bundle
+  return resources.localizedString(forKey: key, value: key, table: nil)
+}
+
 @available(iOS 26.4, *)
 @MainActor
 final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
@@ -57,10 +64,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   private var state = "unavailable"
 
   private func label(_ key: String) -> String {
-    let bundle = Bundle(for: CarPlayVoiceController.self)
-    let resources = bundle.url(forResource: "CindyCarPlay", withExtension: "bundle")
-      .flatMap(Bundle.init(url:)) ?? bundle
-    return resources.localizedString(forKey: key, value: key, table: nil)
+    carPlayLabel(key)
   }
 
   private func carScale() -> CGFloat {
@@ -842,11 +846,29 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   }
 }
 
+@objc(CindyCarPlayUnsupportedSceneDelegate)
+public final class CindyCarPlayUnsupportedSceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
+  public func templateApplicationScene(_ scene: CPTemplateApplicationScene,
+                                      didConnect interfaceController: CPInterfaceController) {
+    CindyCarPlayBootstrap.markSceneConnected()
+    let item = CPListItem(text: carPlayLabel("requiresNewerIOS"), detailText: nil)
+    item.isEnabled = false
+    let fallback = CPListTemplate(title: "Cindy", sections: [CPListSection(items: [item])])
+    interfaceController.setRootTemplate(fallback, animated: false, completion: nil)
+  }
+}
+
+extension CindyCarPlayUnsupportedSceneDelegate {
+  public func templateApplicationScene(_ scene: CPTemplateApplicationScene,
+                                      didDisconnect interfaceController: CPInterfaceController) {}
+}
+
 @available(iOS 26.4, *)
 @objc(CindyCarPlaySceneDelegate)
 public final class CindyCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
   public func templateApplicationScene(_ scene: CPTemplateApplicationScene,
                                       didConnect interfaceController: CPInterfaceController) {
+    CindyCarPlayBootstrap.markSceneConnected()
     CindyCarPlayBootstrap.ensureStarted()
     CarPlayVoiceController.shared.connect(
       interfaceController,

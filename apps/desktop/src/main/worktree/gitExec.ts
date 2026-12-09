@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess, type ExecFileOptions } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import os from 'node:os';
 import path from 'node:path';
 import { assertGitDirectoryReady, currentOperationBudget, quarantineGitDirectory } from '../utils/operationBudget';
@@ -21,6 +22,12 @@ import {
 export { getGitAvailableEpoch };
 
 const log = createLogger('gitExec');
+
+const worktreeAdmission = new AsyncLocalStorage<() => void>();
+
+export function withWorktreeGitAdmission<T>(assertCurrent: () => void, run: () => Promise<T>): Promise<T> {
+  return worktreeAdmission.run(assertCurrent, run);
+}
 
 export interface GitExecResult {
   stdout: string;
@@ -649,6 +656,17 @@ export async function gitExec(
   cwd?: string,
   opts?: GitExecOpts,
 ): Promise<GitExecResult> {
+  const assertCurrent = worktreeAdmission.getStore();
+  if (assertCurrent) {
+    const assertBeforeSpawn = opts?.assertBeforeSpawn;
+    opts = {
+      ...opts,
+      assertBeforeSpawn: () => { assertBeforeSpawn?.(); assertCurrent(); },
+      repairSafeDirectory: false,
+      disableAutoMaintenance: true,
+      extraEnv: { ...opts?.extraEnv, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+    };
+  }
   const operation = currentOperationBudget();
   operation?.check();
   if (operation) {

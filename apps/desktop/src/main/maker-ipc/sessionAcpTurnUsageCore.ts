@@ -1,5 +1,5 @@
-import { isTerminalAgentErrorEvent, type AgentEvent, type Session } from '@cindy/maker-core';
-import type { RegionalMoney } from '../../shared/regionalMoney.js';
+import { acpHostProviderIdFromProviderId, isTerminalAgentErrorEvent, type AgentEvent, type Session } from '@cindy/maker-core';
+import { sumMoneyByCurrency, type RegionalMoney } from '../../shared/regionalMoney.js';
 import { buildTurnUsageDetails } from '../../shared/turnUsageDetails.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { getSessionProvider } from '../maker-host/session-provider-store.js';
@@ -7,6 +7,7 @@ import { mayRecordTurnUsage } from '../usage/turnUsageAdmission.js';
 import {
   rebroadcastTodaySpend,
   recordModelTurnUsage,
+  recordSchedulerTurnCost,
   recordSubscriptionCapacityTurn,
   recordTurnUsageOnMessage,
 } from './turnUsagePorts.js';
@@ -65,6 +66,7 @@ export function recordSessionAcpTurnUsage(
   pluginEngine?: { providerId: string; engineName?: string },
 ): void {
   if (session.agentKind !== 'acp' || session.remoteHostId || event.runtimeRecovery) return;
+  if (acpHostProviderIdFromProviderId(pluginEngine?.providerId ?? getSessionProvider(session.id))?.startsWith('byok-')) return;
   const data = event.data as {
     type?: string;
     usageParts?: unknown;
@@ -157,10 +159,23 @@ export function recordSessionAcpTurnUsage(
     trace: data.generationTrace,
   });
   if (!turnUsageDetails) return;
-  void recordTurnUsageOnMessage({
+  const message = {
     sessionId: session.id,
     clientId: turnAssistantPersistId,
     turnUsageDetails,
     ...(event.turnOrigin?.kind === 'scheduler' ? { turnOrigin: event.turnOrigin } : {}),
-  });
+  };
+  const estimatedAmounts = sumMoneyByCurrency(deltas.flatMap(delta => delta.money ? [delta.money] : []))
+    .filter(money => money.amount >= 1e-10);
+  const [money] = estimatedAmounts;
+  if (money) {
+    void recordSchedulerTurnCost({
+      ...message,
+      money,
+      estimatedAmounts,
+      requireMessage: true,
+    });
+  } else {
+    void recordTurnUsageOnMessage(message);
+  }
 }

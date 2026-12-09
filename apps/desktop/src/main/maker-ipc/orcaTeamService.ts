@@ -64,6 +64,10 @@ export type SendToWorkerFailureCode =
 export type SendToWorkerResult =
   | {
       ok: true;
+      workerId: string;
+      workerSessionId: string;
+      workerLabel?: string;
+      workerRole?: string;
       agentKind: EngineKind;
       wakeKind: 'resumed' | 'already-active' | 'queued' | 'steered';
       targetTitle: string | null;
@@ -85,6 +89,10 @@ export type WorkerInterruptStopOutcome =
 export type InterruptWorkerResult =
   | {
       ok: true;
+      workerId: string;
+      workerSessionId: string;
+      workerLabel?: string;
+      workerRole?: string;
       agentKind: EngineKind;
       queuedMessageId: string;
       stopOutcome: WorkerInterruptStopOutcome;
@@ -150,7 +158,7 @@ export type DispatchWorkerTaskResult =
     };
 
 export type OrcaOkResult =
-  | { ok: true; workerId?: string; withdrawnFailureNotices?: number }
+  | { ok: true; workerId?: string; withdrawnFailureNotices?: number; remoteRuntimeRetained?: true }
   | { ok: false; errorCode: string; message: string };
 
 export const ORCA_AUTO_BRIDGE_FAILURE_HEADER = ORCA_AUTO_BRIDGE_FAILURE_MARKER;
@@ -1460,6 +1468,12 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             : resolved.message,
       };
     }
+    const workerIdentity = {
+      workerId: resolved.link.workerId,
+      workerSessionId: resolved.link.workerSessionId,
+      ...(resolved.worker.label ? { workerLabel: resolved.worker.label } : {}),
+      ...(resolved.worker.role ? { workerRole: resolved.worker.role } : {}),
+    };
     const staleFailureNotices = resolved.worker.status === 'error'
       ? await listQueuedFailureNotices(params.callerLeadSessionId, resolved.worker.sessionId).catch(() => [])
       : [];
@@ -1492,6 +1506,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       }
       return {
         ok: true,
+        ...workerIdentity,
         agentKind: resolved.worker.session.agentKind,
         queuedMessageId: execution.result.clientId,
         stopOutcome: execution.stopResult?.stopOutcome ?? 'unconfirmed',
@@ -1508,6 +1523,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
 
     return {
       ok: true,
+      ...workerIdentity,
       agentKind: dispatchResult.agentKind,
       wakeKind: dispatchResult.wakeKind,
       targetTitle: dispatchResult.targetTitle,
@@ -1631,12 +1647,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       deps.cancelWorkerResume?.(worker.sessionId);
       await assertAfterIdle();
       clearRuntimeState(worker.sessionId);
+      const remoteRuntimeRetained = !params.expectedStatus && await deps.isRemoteWorkerSession?.(worker.sessionId) === true;
       if (!params.expectedStatus) {
         await closeWorkerSessionBestEffort(worker.sessionId, 'idleWorker', opts?.assertCurrent);
       }
       deferredDoneAcknowledgements.delete(worker.id);
       deps.broadcastOrcaWorkerChanged(link.leadSessionId);
-      return { ok: true, workerId: worker.id };
+      return { ok: true, workerId: worker.id, ...(remoteRuntimeRetained ? { remoteRuntimeRetained: true as const } : {}) };
     };
 
     if (!params.expectedStatus) return performIdle(found);

@@ -4,8 +4,9 @@ import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
 import type { IMMessageEvent, WecomIM } from '@cindy/im';
-import { decodeWecomLane } from '@cindy/im';
+import { decodeWecomLane, encodeWecomGroupLane } from '@cindy/im';
 
+import { companionConnectionRouteKeyPrefix } from '../shared/imBotBindingRoute';
 import { captureImContext } from '../../../shared/imMessageSource';
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import {
@@ -56,8 +57,13 @@ export function buildWecomAdapter(
   wecomIm: WecomIM,
   _interactions: WecomTextInteractions | null,
   config: ImOrchestratorConfig,
-  _options: WecomAdapterOptions = {},
+  options: WecomAdapterOptions = {},
 ): ImChannelAdapter {
+  const connectedBotContext = (botId: string) => {
+    const companion = typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId;
+    const status = wecomIm.getStatus();
+    return botId && companion === botId && status.kind === 'connected' && wecomIm.getOwnerUserId() ? status.appId : null;
+  };
   const laneBotIds = new Map<string, string>();
   const botIdForLane = (userId: string): string => {
     const known = laneBotIds.get(userId);
@@ -117,6 +123,20 @@ export function buildWecomAdapter(
       source: 'wecom',
       wecomConversationId: userId,
     }),
+    connectedOwnerChatForInput(botId, input) {
+      const direct = input.wecomDirectReply;
+      const appId = connectedBotContext(botId);
+      return appId && direct?.companionId === botId && direct.botContextId === appId &&
+        direct.userId === wecomIm.getOwnerUserId() ? direct.userId : undefined;
+    },
+    connectedChatForLane(botId, routeKey) {
+      const appId = connectedBotContext(botId);
+      if (!appId) return undefined;
+      const prefix = companionConnectionRouteKeyPrefix('wecom', appId) + 'g:';
+      if (!routeKey.startsWith(prefix)) return undefined;
+      const chatId = routeKey.slice(prefix.length);
+      return /^[A-Za-z0-9_-]+$/.test(chatId) ? encodeWecomGroupLane(chatId) : undefined;
+    },
     companionLane: (userId) => {
       let lane: ReturnType<typeof decodeWecomLane> | null = null;
       try {

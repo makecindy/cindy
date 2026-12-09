@@ -111,6 +111,9 @@ export function createMessageHandler(
       }
     }
 
+    if (event.replyThread) {
+      event = { ...event, scopeKey: event.scopeKey?.startsWith('feishu-topic:') ? event.scopeKey : event.replyThread.rootMessageId };
+    }
     let notificationSessionId: string | undefined;
     if (event.replyThread && adapter.resolveNotificationReply) {
       try {
@@ -119,16 +122,13 @@ export function createMessageHandler(
         if (isImAccountScopeClosedError(error)) throw error;
         log.warn('notification reply route unavailable');
         await im.sendMarkdownText(event.senderId, adapter.notificationReplyText!.unavailable, {
-          threadTs: event.replyThread.rootMessageId,
+          threadTs: event.scopeKey,
         });
         return;
       }
-      if (notificationSessionId) {
-        event = { ...event, scopeKey: event.replyThread.rootMessageId };
-        if (pureTextCommandInput && looksLikeSlashCommand(event.text)) {
-          await im.sendMarkdownText(event.senderId, adapter.notificationReplyText!.commands, { threadTs: event.scopeKey });
-          return;
-        }
+      if (notificationSessionId && pureTextCommandInput && looksLikeSlashCommand(event.text)) {
+        await im.sendMarkdownText(event.senderId, adapter.notificationReplyText!.commands, { threadTs: event.scopeKey });
+        return;
       }
     }
 
@@ -175,7 +175,7 @@ export function createMessageHandler(
         const result = await turnRunner.stopActiveTurn({
           botContextId: event.contextId,
           userId: event.senderId,
-          scopeKey: notificationSessionId || threadScoped ? event.scopeKey : undefined,
+          scopeKey: event.replyThread || threadScoped ? event.scopeKey : undefined,
           ...(notificationSessionId ? { notificationSessionId } : {}),
         });
         reply = result.stopped || droppedExternal > 0
@@ -234,6 +234,7 @@ export function createMessageHandler(
         await slash.handleSlashCommand(event.text, {
           botContextId: event.contextId,
           userId: event.senderId,
+          ...(event.replyThread && event.scopeKey ? { scopeKey: event.scopeKey } : {}),
           ...(directChat ? { directChat: { chatId: event.chatId, generation: accountGeneration } } : {}),
           consumePendingOpener: sink,
         });
@@ -378,7 +379,7 @@ export function createMessageHandler(
             (await turnRunner.persistInboundUserMessageEarly?.({
               botContextId: event.contextId,
               userId: event.senderId,
-              scopeKey: threadScoped ? event.scopeKey : undefined,
+              scopeKey: event.replyThread || threadScoped ? event.scopeKey : undefined,
               text: event.text,
               attachments: event.attachments,
               requesterIsOwner,
@@ -488,7 +489,7 @@ export function createMessageHandler(
           : {}),
         attachments: event.attachments,
         ...(deliveredReply ? { replyContext: deliveredReply } : {}),
-        scopeKey: notificationSessionId || threadScoped ? event.scopeKey : undefined,
+        scopeKey: event.replyThread || threadScoped ? event.scopeKey : undefined,
         trackBackgroundTask: (operation) => {
           void runInImAccountGeneration(accountGeneration, operation).catch((err) => {
             if (isImAccountScopeClosedError(err)) {

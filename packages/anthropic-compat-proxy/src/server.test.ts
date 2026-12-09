@@ -865,6 +865,25 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     ]);
   });
 
+  it('settles request-scoped transform state for each locally handled route', async () => {
+    const onRequestSettled = vi.fn();
+    const requestTransform: RequestTransform = vi.fn((body) => body);
+    requestTransform.onRequestSettled = onRequestSettled;
+    proxy = await createAnthropicCompatProxy({
+      upstream: 'http://127.0.0.1:1',
+      routingTransform: () => ({
+        localHandler: async ({ res }) => { res.writeHead(200).end('{}'); },
+      }),
+      transformRequest: [requestTransform],
+    });
+
+    for (const model of ['first', 'second']) {
+      expect((await post(proxy.url, { model })).status).toBe(200);
+    }
+    expect(requestTransform).not.toHaveBeenCalled();
+    expect(onRequestSettled.mock.calls).toEqual([[1], [2]]);
+  });
+
   it('settles request-scoped transform state after a non-2xx response', async () => {
     const upstream = await startFakeUpstream((_idx, _body, res) => {
       res.writeHead(503, { 'content-type': 'application/json' });

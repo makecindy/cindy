@@ -103,6 +103,35 @@ const devices = [
   { deviceId: 'dev-b', deviceName: 'Laptop', connected: false },
 ];
 
+it.each(['indexed', 'offline', 'legacy'] as const)('finds archived Worker history through %s remote search', async (mode) => {
+  const cached = [
+    session({ id: 'archived-worker', title: 'needle', status: 'archived', orcaRole: 'worker' }),
+    session({ id: 'live-worker', title: 'needle', status: 'active', orcaRole: 'worker' }),
+    session({ id: 'ordinary', title: 'needle', status: 'archived' }),
+  ];
+  const archivedHit = {
+    ...result('archived-worker', 10, { title: 'needle', status: 'archived', orcaRole: 'worker' }),
+    matchKind: 'content' as const,
+  };
+  const invokeRemote = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'local-db:conversations:search') {
+      if (mode === 'legacy') throw new Error('CHANNEL_NOT_ALLOWED');
+      return response([archivedHit, result('live-worker', 9, { orcaRole: 'worker' }), result('ordinary', 8, { status: 'archived' })]);
+    }
+    return cached;
+  });
+  const page = await searchConversationsAcrossOrigins({ query: 'needle', filters: { status: 'all' } }, {
+    origins: [{ kind: 'remote', deviceId: 'dev-a', deviceName: 'Studio', connected: mode !== 'offline', sessionIds: null }],
+    searchLocal: vi.fn(), invokeRemote, listCachedRemoteSessions: () => cached,
+  });
+  expect(page.results.map(item => item.session.id).sort()).toEqual(['archived-worker', 'ordinary']);
+  const worker = page.results.find(item => item.session.id === 'archived-worker');
+  expect(worker?.session.deviceLinkDeviceId).toBe('dev-a');
+  expect(worker?.matchKind).toBe(mode === 'indexed' ? 'content' : 'title');
+  if (mode === 'offline') expect(invokeRemote).not.toHaveBeenCalled();
+  if (mode === 'legacy') expect(invokeRemote).toHaveBeenCalledWith('dev-a', 'local-db:sessions:list', expect.any(Array));
+});
+
 it('applies pinned project membership before limiting offline mirror results', async () => {
   const cached = [
     session({ id: 'dialogue', title: 'needle', workspaceKind: 'dialogue' }),

@@ -1,3 +1,4 @@
+import { checkSshDispatch, requireSshTaskDispatch } from '../ssh/task-dispatch.ts';
 import { createExclusiveTurnReceipt } from './exclusive-turn-dispatch.js';
 import { EventEmitter, addAbortListener } from 'node:events';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -86,12 +87,17 @@ export function createTurnExecutor(deps) {
     const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
     if (scheduledDeviceAgent && facts.agentDeviceId !== stored.agentDeviceId)
       throwIpcError('PRECONDITION_FAILED', 'The scheduled Agent computer changed');
-    assertSupported(facts, Boolean(deps.getOrca?.()),
+    const ssh = stored.remoteHostId ? requireSshTaskDispatch(stored.id, stored) : checkSshDispatch(stored.id, stored);
+    if (ssh && (facts.remoteHostId !== stored.remoteHostId || facts.agentKind !== 'codex'
+        || (facts.workDir ?? facts.workingDir) !== ssh.workingDir)) {
+      throwIpcError('PRECONDITION_FAILED', 'The stored SSH task route changed');
+    }
+    assertSupported(ssh ? { ...facts, remoteHostId: null } : facts, Boolean(deps.getOrca?.()),
       facts.companionReady === true || deps.assertGroupLaneAdmission?.(stored.id, facts) === true,
       scheduledDeviceAgent);
   };
   const assertLocalProvider = (id, facts) => {
-    if (!facts.agentDeviceId) deps.assertProviderExecutionSupported?.(id, facts.providerId, facts.sdkSessionId);
+    if (!facts.agentDeviceId && !facts.remoteHostId) deps.assertProviderExecutionSupported?.(id, facts.providerId, facts.sdkSessionId);
   };
   const recovery = deps.getRecoveryRollover ? createHostContextRecovery({ getRollover: deps.getRecoveryRollover,
     isRecoverable: deps.isContextRecoveryOpen, isErrorSuppressed: deps.isSessionErrorSuppressed,
@@ -252,6 +258,10 @@ export function createTurnExecutor(deps) {
     history.flushAssistantBlock(sessionId, agentMeta);
     const consumed = history.consumeLastAssistantPersistId(sessionId);
     if (usageSlot) usageSlot.consumed = consumed;
+    if (event.turnScope !== 'background') {
+      const boundSession = bindings.get(sessionId)?.session;
+      if (boundSession) deps.memoryReceipts?.sealTurn(boundSession, event, consumed);
+    }
     history.flushOrphanToolResults(sessionId, agentMeta);
     sealLastReply(sessionId, history, event.type !== 'done', event);
     history.preserveTurnPersistStateForBackground(sessionId);
@@ -278,6 +288,7 @@ export function createTurnExecutor(deps) {
     history.flushAssistantBlock(sessionId);
     const consumed = history.consumeLastAssistantPersistId(sessionId);
     if (usageSlot) usageSlot.consumed = consumed;
+    if (turn.session) deps.memoryReceipts?.sealTurn(turn.session, event, consumed);
     history.flushOrphanToolResults(sessionId, event?.agentMeta ?? null);
     sealLastReply(sessionId, history, Boolean(error), event);
     if (error && !recoveryOwnsError) {
@@ -294,7 +305,9 @@ export function createTurnExecutor(deps) {
         if (event && isTerminalTurnErrorEvent(event)) autoResumeStepDeps()?.autoResumeBookkeeping.discardReplacementProvenByProviderEvent(sessionId);
       }
     }
-    if (error) history.persistCodexPlanOnTerminalError(sessionId);
+    if (turn.dbKind === 'acp') {
+      if (event) history.persistAcpPlanTerminal(sessionId, event);
+    } else if (error) history.persistCodexPlanOnTerminalError(sessionId);
     else if (event) history.persistCodexPlanOnDone(sessionId, event.data);
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
@@ -611,6 +624,7 @@ export function createTurnExecutor(deps) {
         }
         if (event.type === 'status' && event.data?.isRunning === true
           && !(event.source === 'codex' && event.data?.manualCompact === true)) {
+          deps.memoryReceipts?.observeTurn(session, event.sessionTurnGeneration, history);
           deps.turnNotificationRegistry?.bindProjectKey?.(
             sessionId,
             sessionHostProjectKey({
@@ -652,6 +666,7 @@ export function createTurnExecutor(deps) {
           rawTurn && rawTurn.status !== 'completed' ? 'partial' : 'complete');
       }
       if (turn.changeRecordStarted && isTerminalTurnErrorEvent(event)) void finalizeTurnChangeSet(sessionId, null, 'partial');
+      deps.memoryReceipts?.observeEvent(session, event, history);
       const stream = history.event(session, event);
       const steps = autoResumeStepDeps();
       if (steps) noteAutoResumeProgress(steps, session, event);
@@ -848,18 +863,39 @@ export function createTurnExecutor(deps) {
     return rows;
   }
 
-  async function closeRuntime(id, onlyIfCurrent = false) {
-    const maker = deps.getMaker();
-    const session = maker.getSession(id);
-    const turn = turns.get(id);
+  function releaseRuntimeBinding(id) {
     deps.interactions?.detach(id);
     releaseBinding(id);
     bindings.get(id)?.unsubscribe();
     bindings.delete(id);
     wireNotes.reset(id);
+  }
+
+  async function closeRuntime(id, onlyIfCurrent = false) {
+    const maker = deps.getMaker();
+    const session = maker.getSession(id);
+    const turn = turns.get(id);
+    releaseRuntimeBinding(id);
     if (onlyIfCurrent && session) await maker.closeSessionIfCurrent(session, 'runtime-refresh');
     else await maker.closeSession(id);
     if (session) confirmLearnDrain(turn, session, histories.get(id), 'closed');
+  }
+
+  async function refreshRuntimeIfIdle(id) {
+    const maker = deps.getMaker();
+    const session = maker.getSession(id);
+    if (!session) return true;
+    if (session.hasStartedClosing() || (deps.interactions?.pending(id)?.length ?? 0) > 0) return false;
+    const turn = turns.get(id);
+    const closing = maker.closeSessionIfCurrent(session, 'runtime-refresh', { onlyIfIdle: true });
+    if (!session.hasStartedClosing()) {
+      await closing;
+      return false;
+    }
+    releaseRuntimeBinding(id);
+    await closing;
+    confirmLearnDrain(turn, session, histories.get(id), 'closed');
+    return true;
   }
 
   function bindTurnSession(id, session) {
@@ -906,13 +942,18 @@ export function createTurnExecutor(deps) {
     getSessionMeta: id => deps.getMaker().getSessionMeta(id),
     ensureRemoteReadyForSessionStart: async ({ session, createOpts }) => {
       const deviceId = session?.agentDeviceId ?? createOpts?.agentDeviceId;
-      const stored = deviceId ? await readExecutionSession(session?.id ?? createOpts?.id) : undefined;
+      const stored = deviceId || session?.remoteHostId || createOpts?.remoteHostId
+        ? await readExecutionSession(session?.id ?? createOpts?.id) : undefined;
       if (session) assertHostTaskExecutionSupported(session, stored ?? session);
       if (createOpts) assertHostTaskExecutionSupported(createOpts, stored ?? createOpts);
     },
-    checkWorkDirExists: async (id, ...args) => {
-      await readExecutionSession(id);
-      return workingDirectory.checkWorkDirExists(id, ...args);
+    checkWorkDirExists: async (id, workingDir, agentKind, remoteHostId, options) => {
+      const row = await readExecutionSession(id);
+      if (row.remoteHostId) {
+        assertHostTaskExecutionSupported({ remoteHostId, agentKind, workingDir }, row);
+        return true;
+      }
+      return workingDirectory.checkWorkDirExists(id, workingDir, agentKind, remoteHostId, options);
     },
     resolveRecoveredWorkingDir: workingDirectory.resolveRecoveredWorkingDir,
     isPersistedWorktreeFallback: workingDirectory.isPersistedWorktreeFallback,
@@ -944,7 +985,7 @@ export function createTurnExecutor(deps) {
       const preparing = (async () => {
         const stored = await readExecutionSession(opts.id);
         assertHostTaskExecutionSupported(opts, stored);
-        await prepareDirectoryGrantsForBootstrap(opts, {
+        if (!stored.remoteHostId) await prepareDirectoryGrantsForBootstrap(opts, {
           preservePersistedGrants: true,
           statDirectory,
           readPersistedWritableDirs: deps.readSessionWritableDirs ?? (async () => []),
@@ -955,7 +996,7 @@ export function createTurnExecutor(deps) {
         turn?.check();
         opts.resumeSessionId = opts.resumeSessionId ?? (opts.agentKind === makerKind(stored.agentKind) ? stored.sdkSessionId || undefined : undefined);
         const runtimeOverride = applySessionRuntimeOverrideForStart(opts, false);
-        if (!opts.agentDeviceId) await deps.admitLocalRoute(opts);
+        if (!opts.agentDeviceId && !opts.remoteHostId) await deps.admitLocalRoute(opts);
         assertAccess?.();
         turn?.check();
         const turnSignal = turn?.sendOpts.signal;
@@ -1040,7 +1081,9 @@ export function createTurnExecutor(deps) {
       assertLocalProvider(id, turn.createOpts);
     },
     ackInterruptedTurnDispatched: deps.ackInterruptedTurnDispatched,
-    peekPendingHandoff: deps.pendingHandoff ? id => deps.pendingHandoff.peek(id) : undefined,
+    peekPendingHandoff: deps.pendingHandoff
+      ? (id, retryClientId) => deps.pendingHandoff.peek(id, retryClientId)
+      : undefined,
     consumePendingHandoff: deps.pendingHandoff ? id => deps.pendingHandoff.consume(id) : undefined,
     isClearBoundaryCurrent: deps.isClearBoundaryCurrent,
     rewindPersistedUserMessageAfterClear: deps.rewindPersistedUserMessageAfterClear,
@@ -1070,7 +1113,10 @@ export function createTurnExecutor(deps) {
     peekPlanReconcileNote: async id => {
       const snapshot = await behindDurableWrites(id, `plan-reconcile-read:${id}`, () => readCodexPlanState(id));
       if (!snapshot) return null;
-      if (snapshot.state === 'sealed') return { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId };
+      if (snapshot.state === 'sealed') {
+        return snapshot.plan.every(item => item.status === 'completed')
+          ? { note: buildCompletedPlanGuardNote(), sealedTurnId: snapshot.turnId } : null;
+      }
       const openSteps = snapshot.plan.filter(item => item.status !== 'completed').map(item => item.step);
       if (openSteps.length === 0 && snapshot.state !== 'interrupted') return null;
       return { note: buildPlanReconcileNote({ openSteps, totalSteps: snapshot.plan.length }) };
@@ -1170,6 +1216,7 @@ export function createTurnExecutor(deps) {
     turn.check = () => {
       if (getActiveAppSession().generation !== ownerGeneration) throw new Error('input runtime owner changed');
       deps.assertCurrent();
+      checkSshDispatch(sessionId, createOpts);
       group?.assertCurrent();
       sendOpts.signal?.throwIfAborted();
       sendOpts.assertOrcaAuthority?.();
@@ -1230,6 +1277,7 @@ export function createTurnExecutor(deps) {
         session = null;
       }
       if (session) {
+        if (stored.remoteHostId || session.remoteHostId) assertHostTaskExecutionSupported(session, stored);
         await applyQueuedSessionSettings(session, createOpts, stored);
         check();
         bindTurnSession(sessionId, session);
@@ -1293,6 +1341,7 @@ export function createTurnExecutor(deps) {
     async drainHistories() { await Promise.all([...histories.values()].map(history => history.drain())); },
     resetWireNotes: id => wireNotes.reset(id),
     closeRuntime: id => closeRuntime(id),
+    refreshRuntimeIfIdle,
     boundSession: id => bindings.get(id)?.session,
     startGitBaseline,
     async beforeDispatchUserTurn(id, item, signal, prepareSnapshot) {
@@ -1488,6 +1537,7 @@ export function createTurnExecutor(deps) {
       });
     },
     recordRuntimeControlError(id, data) { historyFor(id).onTurnErrorEvent(id, data, null); },
+    recordStartupError(id, message, requestId) { historyFor(id).recordStartupError(id, message, requestId); },
     isRunning(id) { return turns.get(id)?.running === true; },
     isSettling(id) { const turn = turns.get(id); return turn?.terminal === true && turn.running === true; },
     isInputRunning(id, clientId) {

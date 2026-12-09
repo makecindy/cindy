@@ -92,7 +92,7 @@ export {
 
 const OFFSET_PX = 30;
 
-export const SECONDARY_WINDOW_MIN_WIDTH = 360;
+export const NARROW_CHAT_WINDOW_MIN_WIDTH = 360;
 export const SECONDARY_WINDOW_MIN_HEIGHT = 420;
 
 let quittingFlag = false;
@@ -238,7 +238,7 @@ function createSecondaryBrowserWindow(
   const { winBackdropConfig } = ctx;
   const win = new BrowserWindow({
     ...bounds,
-    minWidth: SECONDARY_WINDOW_MIN_WIDTH,
+    minWidth: NARROW_CHAT_WINDOW_MIN_WIDTH,
     minHeight: SECONDARY_WINDOW_MIN_HEIGHT,
     title: BRAND_NAME,
     icon: app.isPackaged
@@ -303,7 +303,7 @@ function createSecondaryBrowserWindow(
   installMacFullscreenDesyncRecovery(win, {
     windowLabel: 'secondary',
     trafficLightPosition: { x: 12, y: 16 },
-    minSize: { width: SECONDARY_WINDOW_MIN_WIDTH, height: SECONDARY_WINDOW_MIN_HEIGHT },
+    minSize: { width: NARROW_CHAT_WINDOW_MIN_WIDTH, height: SECONDARY_WINDOW_MIN_HEIGHT },
     shouldShowWindowButtons: () => {
       const regions = readPluginUiRegions(win);
       return regions.workspace && regions.windowControls;

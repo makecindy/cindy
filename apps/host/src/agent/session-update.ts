@@ -75,6 +75,21 @@ export function createHostSessionUpdate(deps: {
     assertSessionWorkspaceKindPatch(patch);
     assertSessionContextWindowBudgetPatch(patch);
     normalizeSessionWorkingDirPatch(patch);
+    let preserveSshProjectDir = false;
+    if (patch.workingDir !== undefined || patch.workspaceKind === 'project') {
+      const [stored] = await db.select({
+        remoteHostId: sessionTable.remoteHostId,
+        workingDir: sessionTable.workingDir,
+        workspaceKind: sessionTable.workspaceKind,
+      }).from(sessionTable).where(eq(sessionTable.id, sessionId)).limit(1);
+      if (stored?.remoteHostId) {
+        if ((patch.workingDir !== undefined && patch.workingDir !== stored.workingDir) ||
+            (patch.workspaceKind === 'project' && stored.workspaceKind !== 'project')) {
+          throwIpcError('PERMISSION_DENIED', 'Changing a saved SSH project requires a confirmed remote directory');
+        }
+        preserveSshProjectDir = patch.workspaceKind === 'project';
+      }
+    }
     await assertReviewSessionPatchAllowed({ db, sid: sessionId, p: patch });
     if (patch.status === 'archived') assertTaskNotBusyForArchive(sessionId, deps.isBusyForArchive);
     const beforeMove = await prepareSessionWorkingDirMove(explicitPorts<Parameters<typeof prepareSessionWorkingDirMove>[0]>({
@@ -125,6 +140,7 @@ export function createHostSessionUpdate(deps: {
       inboxHandled: patch.inboxHandled as string | null | undefined,
       status: undefined,
     } as Parameters<typeof sessionPatchToRow>[0], { bumpUpdatedAt: false });
+    if (preserveSshProjectDir) delete setObj.projectDir;
     await relocateClaudeTranscriptsForMove(explicitPorts<Parameters<typeof relocateClaudeTranscriptsForMove>[0]>({
       sid: sessionId, p: patch, beforeMove,
       moveGuard: undefined,
@@ -183,7 +199,9 @@ export function createHostSessionUpdate(deps: {
       broadcastRecentWorkdirsChanged: path => deps.move.broadcastRecentWorkdirsChanged(path),
     });
     const { inboxHandled, ...fieldPatch } = patch;
-    const published = setObj.projectDir !== undefined ? { ...fieldPatch, projectDir: row.projectDir } : fieldPatch;
+    const published = preserveSshProjectDir || setObj.projectDir !== undefined
+      ? { ...fieldPatch, projectDir: row.projectDir }
+      : fieldPatch;
     const result = sessionToCamel({ ...row, messageCount: 0 });
     const handled = inboxHandled !== undefined ? { inboxHandledAt: result.inboxHandledAt } : {};
     const snooze = patch.snoozedUntil !== undefined || patch.status === 'active' || patch.status === 'archived' || patch.status === 'deleted'

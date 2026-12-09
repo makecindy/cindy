@@ -12,6 +12,7 @@ import {
   getSelectedNewMakerRoute,
   getRemoteNewMakerDefaults,
   getRemoteNewMakerDefaultsByVendor,
+  resolveRemoteAgentDeviceDraftPref,
   getThinkingEnabledFromMemory,
   getWorkerDefaultsFromNewMaker,
   setNewMakerDraftCache,
@@ -189,6 +190,170 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
     });
     expect(getRemoteNewMakerDefaults('pi').selectedAgentKind).toBe('claude-code');
     expect(getRemoteNewMakerDefaultsByVendor().codex.selectedAgentKind).toBe('claude-code');
+  });
+
+  it('被控端默认模型运行在其他 Agent 设备上时，镜像该选择与引擎，供控制端跟随到同一模型', () => {
+    const owner = { dataOwnerId: 'E', ownerGeneration: 1 };
+    const shareDeviceId = 'share:40e7a801-4437-4b5e-b33e-52aff6a8fc81';
+    expect(syncNewMakerDraftCache({
+      ownerStamp: owner,
+      selectedAppDefaultRoute: {
+        harness: 'claude',
+        providerId: 'anthropic-sub-44037dfa',
+        model: 'claude-opus-5-5',
+        effort: 'medium',
+        fastMode: false,
+        agentDeviceId: shareDeviceId,
+      },
+      agentDeviceModelMemory: {
+        [shareDeviceId]: {
+          'claude-code:anthropic-sub-44037dfa': { effortByModel: { 'claude-opus-5-5': 'xhigh' }, fastByModel: {} },
+        },
+      },
+      lastByVendor: { cc: { model: 'xai/grok-4.6', effort: 'medium', providerId: null } },
+      effortByModel: {},
+      fastModeByModel: {},
+    }, owner, 'E:1', false)).toBe(true);
+
+    const expected = {
+      deviceId: shareDeviceId,
+      providerId: 'anthropic-sub-44037dfa',
+      model: 'claude-opus-5-5',
+      effort: 'xhigh',
+      fastMode: false,
+    };
+    expect(getRemoteNewMakerDefaults('claude-code')).toMatchObject({
+      model: 'xai/grok-4.6',
+      providerId: null,
+      selectedAgentKind: 'claude-code',
+      selectedAgentDevice: expected,
+    });
+    expect(getRemoteNewMakerDefaultsByVendor().claudeCode.selectedAgentDevice).toEqual(expected);
+    expect(getRemoteNewMakerDefaults('codex').selectedAgentDevice).toBeUndefined();
+    expect(getRemoteNewMakerDefaults('pi').selectedAgentDevice).toBeUndefined();
+    expect(getRemoteNewMakerDefaults('codex').selectedAgentKind).toBe('claude-code');
+  });
+
+  it('本机备用路由与跨设备应用默认路由引擎不同时，selectedAgentKind 优先回报应用默认路由的引擎', () => {
+    const owner = { dataOwnerId: 'E2', ownerGeneration: 1 };
+    const shareDeviceId = 'share:40e7a801-4437-4b5e-b33e-52aff6a8fc81';
+    expect(syncNewMakerDraftCache({
+      ownerStamp: owner,
+      selectedRoute: {
+        harness: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        effort: 'medium',
+        fastMode: false,
+      },
+      selectedAppDefaultRoute: {
+        harness: 'claude',
+        providerId: 'anthropic-sub-44037dfa',
+        model: 'claude-opus-5-5',
+        effort: 'xhigh',
+        fastMode: false,
+        agentDeviceId: shareDeviceId,
+      },
+      lastByVendor: {
+        cc: { model: 'xai/grok-4.6', effort: 'medium', providerId: null },
+        codex: { model: 'gpt-5.4', effort: 'medium', providerId: 'openai' },
+      },
+      effortByModel: {},
+      fastModeByModel: {},
+    }, owner, 'E2:1', false)).toBe(true);
+
+    expect(getRemoteNewMakerDefaults('codex').selectedAgentKind).toBe('claude-code');
+    expect(getRemoteNewMakerDefaults('claude-code')).toMatchObject({
+      selectedAgentKind: 'claude-code',
+      selectedAgentDevice: {
+        deviceId: shareDeviceId,
+        providerId: 'anthropic-sub-44037dfa',
+        model: 'claude-opus-5-5',
+        effort: 'xhigh',
+        fastMode: false,
+      },
+    });
+  });
+
+  it('selectedAgentDevice 没有该设备的记忆时沿用路由自带的 effort / fastMode', () => {
+    const owner = { dataOwnerId: 'F', ownerGeneration: 2 };
+    syncNewMakerDraftCache({
+      ownerStamp: owner,
+      selectedAppDefaultRoute: {
+        harness: 'pi',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        effort: 'high',
+        fastMode: 'ultrafast',
+        agentDeviceId: 'studio-mac',
+      },
+      lastByVendor: {},
+      effortByModel: {},
+      fastModeByModel: {},
+    }, owner, 'F:2', false);
+
+    expect(getRemoteNewMakerDefaults('pi').selectedAgentDevice).toEqual({
+      deviceId: 'studio-mac',
+      providerId: 'openai',
+      model: 'gpt-5.4',
+      effort: 'high',
+      fastMode: 'ultrafast',
+    });
+  });
+
+  it('插件引擎默认与被控端本机默认都不提供 selectedAgentDevice', () => {
+    const owner = { dataOwnerId: 'G', ownerGeneration: 3 };
+    syncNewMakerDraftCache({
+      ownerStamp: owner,
+      selectedAppDefaultRoute: {
+        harness: 'acp',
+        providerId: 'acp-plugin:agy:agy',
+        model: 'gemini-3-pro',
+        effort: 'high',
+        fastMode: false,
+        agentDeviceId: 'imac-1',
+      },
+      lastByVendor: {},
+      effortByModel: {},
+      fastModeByModel: {},
+    }, owner, 'G:3', false);
+    expect(getRemoteNewMakerDefaults('claude-code').selectedAgentDevice).toBeUndefined();
+    expect(getRemoteNewMakerDefaults('claude-code').selectedAgentKind).toBeUndefined();
+
+    syncNewMakerDraftCache({
+      ownerStamp: owner,
+      selectedAppDefaultRoute: {
+        harness: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        effort: 'high',
+        fastMode: false,
+      },
+      lastByVendor: {},
+      effortByModel: {},
+      fastModeByModel: {},
+    }, owner, 'G:3', false);
+    expect(getRemoteNewMakerDefaults('codex').selectedAgentDevice).toBeUndefined();
+    expect(getRemoteNewMakerDefaults('codex').selectedAgentKind).toBe('codex');
+  });
+
+  it('Agent 设备 ID 不符合分享设备命名规则时不提供 selectedAgentDevice', () => {
+    const owner = { dataOwnerId: 'H', ownerGeneration: 4 };
+    syncNewMakerDraftCache({
+      ownerStamp: owner,
+      selectedAppDefaultRoute: {
+        harness: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        effort: 'high',
+        fastMode: false,
+        agentDeviceId: 'share:_invalid',
+      },
+      lastByVendor: {},
+      effortByModel: {},
+      fastModeByModel: {},
+    }, owner, 'H:4', false);
+    expect(getRemoteNewMakerDefaults('codex').selectedAgentDevice).toBeUndefined();
   });
 
   it('镜像每个 vendor 的显式模型选择状态，供控制端决定是否应用区域默认', () => {
@@ -507,4 +672,32 @@ it('keeps local built-in fallback isolated from remote app default even when pro
   }, owner, 'D:5', false)).toBe(true);
   expect(getSelectedAppDefaultRoute('D:5')).toEqual(remoteDefault);
   expect(getSelectedNewMakerRoute('D:5')).toBeUndefined();
+});
+
+describe('resolveRemoteAgentDeviceDraftPref', () => {
+  const shareDeviceId = 'share:40e7a801-4437-4b5e-b33e-52aff6a8fc81';
+
+  it('接受合法的 Agent 设备 ID 并整理设备名', () => {
+    expect(resolveRemoteAgentDeviceDraftPref({})).toBeUndefined();
+    expect(resolveRemoteAgentDeviceDraftPref({
+      agentDeviceId: ` ${shareDeviceId} `,
+      agentDeviceName: ' 来自 李毅 的分享 ',
+    })).toEqual({ agentDeviceId: shareDeviceId, agentDeviceName: '来自 李毅 的分享' });
+    expect(resolveRemoteAgentDeviceDraftPref({ agentDeviceId: 'studio-mac' })).toEqual({ agentDeviceId: 'studio-mac' });
+  });
+
+  it('设备 ID 不合法、只带设备名或设备名为空时判为无效', () => {
+    for (const invalid of [
+      { agentDeviceId: 'bad device' },
+      { agentDeviceId: 'share:_invalid' },
+      { agentDeviceId: null },
+      { agentDeviceId: '' },
+      { agentDeviceName: 'name only' },
+      { agentDeviceId: shareDeviceId, agentDeviceName: '  ' },
+      { agentDeviceId: shareDeviceId, agentDeviceName: 3 },
+      { agentDeviceId: shareDeviceId, agentDeviceName: 'x'.repeat(257) },
+    ]) {
+      expect(resolveRemoteAgentDeviceDraftPref(invalid)).toBeNull();
+    }
+  });
 });

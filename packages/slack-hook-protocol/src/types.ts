@@ -456,6 +456,7 @@ export interface QueryResponsePayload {
   ok: boolean;
   error: string | null;
   workspaces?: string[];
+  replyTarget?: 'companion';
   agents?: QueryAgentModels[];
   sessions?: QuerySessionEntry[];
   sessionId?: string;

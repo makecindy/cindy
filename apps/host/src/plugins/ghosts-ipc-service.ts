@@ -1,7 +1,8 @@
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 import type { GhostReadmeContent } from '@cindy/plugin-protocol';
-import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import type { HostIpcFocusRequest, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type {
   GhostControlPointCandidate,
   GhostControlPointId,
@@ -80,7 +81,7 @@ import {
   type PluginTaskConfig,
 } from '../../../desktop/src/main/cindy-brain/pluginTaskPrefsStore.js';
 import {
-  pluginUiPromptDeclined,
+  readDeclinedPluginUiPrompts,
 } from '../../../desktop/src/main/cindy-brain/pluginUiPreferences.js';
 import {
   createGhostPrimarySessionFocusTracker,
@@ -137,21 +138,42 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
 
   setPluginTaskConfigValidator((config, previous) => deps.validateTaskConfig(config, previous));
 
-  let focus: {
+  type WindowFocus = {
     runtime: PluginRuntime;
     current(): boolean;
     tracker: ReturnType<typeof createGhostPrimarySessionFocusTracker>;
-  } | null = null;
+    generation: number;
+    prepared?: { ticket: string; sessionId: string | null; commit(signal: AbortSignal): Promise<boolean> };
+  };
+  const focus = new Map<string, WindowFocus>();
+  const legacyFocus = new Map<string, WindowFocus>();
+  const clearedFocusGenerations = new Map<string, number>();
 
-  function resetFocusTracker(): void {
-    focus = null;
+  function focusGeneration(document: string): number {
+    return focus.get(document)?.generation ?? clearedFocusGenerations.get(document) ?? 0;
   }
 
-  function ensureFocusTracker(runtime: PluginRuntime, owner: HostIpcOwnerStamp) {
-    if (focus?.runtime === runtime && focus.current()) return focus.tracker;
+  function clearDocumentFocus(document: string, generation: number): void {
+    if (generation <= focusGeneration(document)) return;
+    focus.delete(document);
+    clearedFocusGenerations.set(document, generation);
+  }
+
+  function resetFocusTracker(): void {
+    focus.clear();
+    legacyFocus.clear();
+    clearedFocusGenerations.clear();
+  }
+
+  function ensureFocusTracker(runtime: PluginRuntime, owner: HostIpcOwnerStamp, document: string,
+    trackers: Map<string, WindowFocus>): WindowFocus {
+    const existing = trackers.get(document);
+    if (existing?.runtime === runtime && existing.current()) return existing;
     const assertRunEpoch = runtime.captureManagementMutation();
+    const database = getCurrentDbClientSnapshot();
     const current = (): boolean => {
-      if (focus?.current !== current) return false;
+      if (trackers.get(document)?.current !== current || getCurrentDbClientSnapshot() !== database
+        || !database || database.userId !== owner.dataOwnerId) return false;
       try {
         assertMutationStillValid(runtime, owner);
         assertRunEpoch();
@@ -161,45 +183,48 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       }
     };
     const tracker = createGhostPrimarySessionFocusTracker(
-      (sessionId) =>
-        resolveGhostPrimarySessionId(
+      (sessionId, isLatest) => current() && isLatest()
+        ? resolveGhostPrimarySessionId(
           sessionId,
-          getSessionRowSnapshot,
-          async (workerSessionId) =>
-            (await getTeamByWorkerSession(workerSessionId))?.leadSessionId ?? null,
-        ),
-      (sessionId, claim, releaseRaw) => {
-        void (async () => {
-          try {
-            if (!current()) return;
-            let publishSessionEvent;
-            try {
-              publishSessionEvent = await runtime.taskPlugins.getGhostSubscriptionGateway().preparePublish('session');
-            } catch {
-              if (current()) releaseRaw(true);
-              return;
-            }
-            if (!current()) return;
-            if (!publishSessionEvent) {
-              await claim();
-              return;
-            }
-            const info = await runtime.taskPlugins.isGhostEligibleSession(sessionId, 'session-switch');
-            if (!current()) return;
-            if (info.outcome !== 'eligible') {
-              if (info.outcome === 'retry') releaseRaw();
-              return;
-            }
-            if (!(await claim()) || !current()) return;
-            const payload = info.workdir !== undefined ? { sessionId, workdir: info.workdir } : { sessionId };
-            publishSessionEvent('did-session-switched', payload);
-          } catch {
-          }
-        })();
+          id => current() && isLatest() ? getSessionRowSnapshot(id) : Promise.resolve(null),
+          async workerId => current() && isLatest() ? (await getTeamByWorkerSession(workerId))?.leadSessionId ?? null : null,
+        )
+        : Promise.resolve(null),
+      async (sessionId, claim, releaseRaw, isLatest) => {
+        const mayDeliver = () => current() && isLatest();
+        if (!mayDeliver()) return;
+        let publish;
+        try {
+          publish = await runtime.taskPlugins.getGhostSubscriptionGateway().preparePublish('session');
+        } catch {
+          if (mayDeliver()) releaseRaw(true);
+          return;
+        }
+        if (!mayDeliver()) return;
+        if (!publish) {
+          await claim();
+          return;
+        }
+        const info = await runtime.taskPlugins.isGhostEligibleSession(sessionId, 'session-switch');
+        if (!mayDeliver()) return;
+        if (info.outcome !== 'eligible') {
+          if (info.outcome === 'retry') releaseRaw();
+          return;
+        }
+        await claim(() => {
+          if (!mayDeliver()) return false;
+          publish('did-session-switched', { sessionId, ...(info.workdir !== undefined && { workdir: info.workdir }) });
+          return true;
+        });
       },
     );
-    focus = { runtime, current, tracker };
-    return tracker;
+    const state = { runtime, current, tracker, generation: existing?.generation ?? 0 };
+    if (trackers === legacyFocus) {
+      trackers.delete(document);
+      if (trackers.size >= 128) trackers.delete(trackers.keys().next().value!);
+    }
+    trackers.set(document, state);
+    return state;
   }
 
   function requireRuntime(): PluginRuntime {
@@ -616,14 +641,50 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
       return result;
     },
 
-    noteSessionFocused(sessionId: string | null | undefined, owner: HostIpcOwnerStamp): void {
+    async noteSessionFocused(sessionId: string | null | undefined, owner: HostIpcOwnerStamp, signal: AbortSignal,
+      document = '', request?: HostIpcFocusRequest): Promise<string | undefined> {
+      if (request && !request.ticket && sessionId === null) {
+        signal.throwIfAborted();
+        if (!deps.isOwnerCurrent(owner) || deps.isOwnerBoundaryPending()) {
+          throwIpcError('OWNER_CHANGED', 'Active account changed');
+        }
+        clearDocumentFocus(document, request.generation);
+        return;
+      }
       const runtime = requireRuntime();
       assertMutationStillValid(runtime, owner);
       const normalized =
         typeof sessionId === 'string' && sessionId.trim().length > 0 && sessionId.trim().length <= 128
           ? sessionId.trim()
           : null;
-      ensureFocusTracker(runtime, owner).note(normalized);
+      signal.throwIfAborted();
+      if (request?.ticket) {
+        const state = focus.get(document);
+        const prepared = state?.prepared;
+        if (!state?.current() || request.generation !== state.generation || prepared?.ticket !== request.ticket
+          || prepared.sessionId !== normalized) return;
+        state.prepared = undefined;
+        await prepared.commit(signal);
+        return;
+      }
+      if (request) {
+        if (normalized === null) {
+          clearDocumentFocus(document, request.generation);
+          return;
+        }
+        if (request.generation <= focusGeneration(document)) return;
+      }
+      const state = ensureFocusTracker(runtime, owner, document, request ? focus : legacyFocus);
+      const generation = state.generation = request?.generation ?? state.generation + 1;
+      if (request) clearedFocusGenerations.delete(document);
+      state.prepared = undefined;
+      let ticket: string | undefined;
+      await state.tracker.note(normalized, signal, request && (commit => {
+        if (!state.current() || state.generation !== generation) return;
+        ticket = randomUUID();
+        state.prepared = { ticket, sessionId: normalized, commit };
+      }));
+      return ticket;
     },
 
     getSetupStatus(id: string, locale?: SupportedLocale): GhostSetupStatus {
@@ -663,7 +724,8 @@ export function createHostGhostsIpcService(deps: HostGhostsIpcServiceDeps) {
 
     listUiPrompts(locale?: SupportedLocale): GhostUiPromptSummary[] {
       const runtime = requireRuntime();
-      return listGhostUiPrompts(runtime.availableGhostsReadOnly({ locale }), pluginUiPromptDeclined);
+      const declined = readDeclinedPluginUiPrompts();
+      return listGhostUiPrompts(runtime.availableGhostsReadOnly({ locale }), (id, version) => declined[id] === version);
     },
 
     getWorkdirPrefs(workdir: string): { disabled: string[]; workdirKey: string } {

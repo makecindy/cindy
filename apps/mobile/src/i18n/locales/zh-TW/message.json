@@ -600,7 +600,11 @@
   "learning": {
     "memory": "已記住：{{title}}",
     "skillCreated": "已建立技能：{{title}}",
-    "skillUpdated": "已更新技能：{{title}}"
+    "skillUpdated": "已更新技能：{{title}}",
+    "memoryReads_other": "讀取了 {{count}} 條記憶",
+    "memoryScopeUser": "關於你",
+    "memoryScopeProject": "專案",
+    "memoryReads_one": "讀取了 {{count}} 條記憶"
   },
   "richAnswer": {
     "send": "傳送訊息",
@@ -806,6 +810,13 @@
     "untitled": "未命名任務",
     "startedOne": "開了任務",
     "handedToOne": "交給任務",
+    "orcaHandedTo": "已交給",
+    "orcaSeparator": "、",
+    "orcaAnd": " 和 ",
+    "orcaUnnamed_one": "{{count}}\u00a0位未命名 Worker",
+    "orcaUnnamed_other": "{{count}}\u00a0位未命名 Worker",
+    "orcaMore": "等 {{count}}\u00a0位 Worker",
+    "orcaCollapse": "收合",
     "status": {
       "running": "執行中",
       "needsAction": "待確認",

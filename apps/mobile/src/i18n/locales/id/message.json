@@ -600,7 +600,11 @@
   "learning": {
     "memory": "Diingat: {{title}}",
     "skillCreated": "Skill dibuat: {{title}}",
-    "skillUpdated": "Skill diperbarui: {{title}}"
+    "skillUpdated": "Skill diperbarui: {{title}}",
+    "memoryReads_other": "Membaca {{count}} memori",
+    "memoryScopeUser": "Tentangmu",
+    "memoryScopeProject": "Proyek",
+    "memoryReads_one": "Membaca {{count}} memori"
   },
   "richAnswer": {
     "send": "Kirim pesan",
@@ -806,6 +810,13 @@
     "untitled": "Tugas tanpa judul",
     "startedOne": "Dimulai",
     "handedToOne": "Diserahkan kepada",
+    "orcaHandedTo": "Diserahkan kepada",
+    "orcaSeparator": ", ",
+    "orcaAnd": " dan ",
+    "orcaUnnamed_one": "{{count}} Worker tanpa nama",
+    "orcaUnnamed_other": "{{count}} Worker tanpa nama",
+    "orcaMore": "total {{count}} Worker",
+    "orcaCollapse": "Ciutkan",
     "status": {
       "running": "Berjalan",
       "needsAction": "Menunggu kamu",

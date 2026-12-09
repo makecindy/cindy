@@ -730,7 +730,7 @@
       "sourceReads": 1
     },
     "apps/desktop/src/renderer/__tests__/chatAttachmentSave.test.ts": {
-      "sourceReads": 2
+      "sourceReads": 1
     },
     "apps/desktop/src/renderer/__tests__/chatInputGhostSnapshot.test.ts": {
       "sourceReads": 1

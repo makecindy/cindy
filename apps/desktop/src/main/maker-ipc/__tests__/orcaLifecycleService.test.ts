@@ -829,6 +829,15 @@ describe('OrcaLifecycleService', () => {
     ]);
   });
 
+  it('passes the explicit independent dialogue intent through the first Worker lifecycle', async () => {
+    const { deps, service } = createDeps();
+    await expect(service.enableTeam({
+      leadSessionId: 'lead-1', workerAgent: 'codex', role: 'reader', workerDialogue: true,
+    })).resolves.toMatchObject({ ok: true });
+    expect(deps.createWorkerInTeam).toHaveBeenCalledWith(expect.objectContaining({ workerDialogue: true }), undefined, expect.any(Function));
+    expect(vi.mocked(deps.createWorkerInTeam).mock.calls[0]![0]).not.toHaveProperty('workingDir');
+  });
+
   it('places the first worker on another computer and sends its task as plain text', async () => {
     const { deps, service } = createDeps();
     const create = vi.mocked(deps.createWorkerInTeam);

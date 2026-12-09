@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -10,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemoteAgentPoller } from '../controller/poller';
 import { RemoteAgentRunClient } from '../controller/runClient';
 import { createRemoteAgentHost, hostSessionIdFor, type HostedStartInput } from '../host/runHost';
+import { isRecoveryArchiveRunId } from '../archiveIdentity';
+import { parseOrcaArchiveTarget, parseRemoteAgentRequest } from '@cindy/device-link';
 import { encodeSendOptions } from '../wire';
 import {
   DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY,
@@ -400,7 +403,7 @@ describe('idle reclaim by the provider', () => {
   }
 
   async function openBusy(minutes: number, busy: Busy, kind: 'claude-code' | 'codex' | 'pi' = 'claude-code',
-    isOwnerCurrent = () => true, firstRunId = RUN_1) {
+    isOwnerCurrent = () => true, firstRunId = RUN_1, options: { archiveStartupId?: string; archiveGenerationLimit?: number } = {}) {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     let handle!: ReturnType<typeof busyHandle>;
     const started = whenStarted();
@@ -409,7 +412,7 @@ describe('idle reclaim by the provider', () => {
       isAgentAvailable: () => true,
       startHosted: async (input) => { handle = busyHandle(input, busy); started.resolve(); return handle; },
       isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent, runsRoot,
-      now: () => clock,
+      now: () => clock, ...options,
     });
     await host.handle('controller-1', { op: 'open', runId: firstRunId, agentKind: kind, payload: { json: openPayload('task-1') } });
     await started.promise;
@@ -439,7 +442,11 @@ describe('idle reclaim by the provider', () => {
     const stop = { ...target, runId: RUN_1 };
     const close = vi.spyOn(handle(), 'close');
     try {
-      await expect(host.handle('foreign', target)).rejects.toThrow();
+      await expect(host.handle('foreign', stop)).rejects.toThrow(/cannot be confirmed/);
+      const foreign = await host.handle('foreign', target) as { runId: string };
+      expect(isRecoveryArchiveRunId(foreign.runId)).toBe(true);
+      await expect(host.handle('controller-1', { ...target, runId: foreign.runId })).rejects.toThrow(/cannot be confirmed/);
+      expect(close).not.toHaveBeenCalled();
       await expect(host.handle('controller-1', target)).rejects.toThrow(/busy/);
       await expect(host.handle('controller-1', stop)).rejects.toThrow(/busy/);
       busy.turn = false;
@@ -462,7 +469,7 @@ describe('idle reclaim by the provider', () => {
     } finally { await host.dispose(); }
   });
 
-  it.each([false, true])('retains an unconfirmed Worker after sweep and reopen (restart=%s)', async restart => {
+  it.each([false, true])('retains a same-epoch unconfirmed Worker after sweep and reopen (reinstall=%s)', async restart => {
     const busy = { turn: false, background: 0, wake: 0 };
     let fixture = await openBusy(0, busy);
     const controller = 'controller-1';
@@ -492,6 +499,203 @@ describe('idle reclaim by the provider', () => {
       await expect(fixture.host.handle(controller, target)).rejects.toThrow(/unconfirmed/);
       await expect(fixture.host.handle(controller, { ...target, runId: RUN_2 })).rejects.toThrow(/unconfirmed/);
     } finally { await fixture.host.dispose(); }
+  });
+
+  it.each(['none', 'legacy', 'previous epoch'] as const)('recovers a stopped Worker after process restart (%s marker)', async marker => {
+    const controller = 'controller-1';
+    const target = { op: 'worker-archive', sessionId: 'task-1' };
+    const scopeDir = path.join(runsRoot, 'worker-archive', createHash('sha256').update(`${controller}\0${target.sessionId}`).digest('hex'));
+    const original = await openBusy(0, { turn: false, background: 0, wake: 0 });
+    try {
+      if (marker !== 'none') vi.spyOn(original.handle(), 'close').mockRejectedValueOnce(new Error('unconfirmed close'));
+      if (marker === 'none') await original.host.handle(controller, { ...target, runId: RUN_1 });
+      else await expect(original.host.handle(controller, { ...target, runId: RUN_1 })).rejects.toThrow(/unconfirmed/);
+    } finally { await original.host.dispose(); }
+    if (marker === 'legacy') {
+      const names = fs.readdirSync(scopeDir);
+      expect(names).toHaveLength(1);
+      fs.renameSync(path.join(scopeDir, names[0]!), path.join(scopeDir, randomUUID()));
+    }
+    const oldNames = fs.existsSync(scopeDir) ? fs.readdirSync(scopeDir) : [];
+    expect(oldNames).toHaveLength(marker === 'none' ? 0 : 1);
+    const makeRestarted = () => createRemoteAgentHost({
+      runsRoot, archiveStartupId: randomUUID(), isAgentAvailable: () => true,
+      isControllerAuthorized: () => true, captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      startHosted: vi.fn(async input => idleHandle(input)),
+    });
+    let restarted = makeRestarted();
+    try {
+      const receipt = await restarted.handle(controller, target) as { sessionId: string; runId: string; runtimeClosed: boolean };
+      expect(receipt).toEqual({ sessionId: target.sessionId, runId: expect.any(String), runtimeClosed: true });
+      expect(isRecoveryArchiveRunId(receipt.runId)).toBe(true);
+      expect(parseOrcaArchiveTarget({ deviceId: 'provider', runId: receipt.runId }).runId).toBe(receipt.runId);
+      const confirm = parseRemoteAgentRequest({ ...target, runId: receipt.runId });
+      expect(fs.existsSync(scopeDir) ? fs.readdirSync(scopeDir) : []).toEqual(oldNames);
+      await expect(restarted.handle(controller, confirm)).resolves.toEqual(receipt);
+      expect(fs.existsSync(scopeDir) ? fs.readdirSync(scopeDir) : []).toEqual([]);
+      await expect(restarted.handle(controller, confirm)).resolves.toEqual(receipt);
+      await expect(restarted.handle(controller, { op: 'open', agentKind: 'claude-code', runId: receipt.runId,
+        payload: { json: openPayload(target.sessionId) } })).rejects.toThrow(/recovery ID/);
+      await restarted.dispose();
+      restarted = makeRestarted();
+      await expect(restarted.handle(controller, confirm)).rejects.toThrow(/cannot be confirmed/);
+      const next = await restarted.handle(controller, target) as { runId: string };
+      expect(next.runId).not.toBe(receipt.runId);
+      await expect(restarted.handle(controller, confirm)).rejects.toThrow(/cannot be confirmed/);
+    } finally { await restarted.dispose(); }
+  });
+
+  it('uses the existing executor archive handler with restarted current and historical providers', async () => {
+    const controller = 'execution', sessionId = 'task-1';
+    const probe = { op: 'worker-archive', sessionId };
+    const markerOn = (root: string) => path.join(root, 'worker-archive',
+      createHash('sha256').update(`${controller}\0${sessionId}`).digest('hex'), randomUUID());
+    const currentRoot = path.join(runsRoot, 'current'), previousRoot = path.join(runsRoot, 'previous');
+    const currentMarker = markerOn(currentRoot), previousMarker = markerOn(previousRoot);
+    fs.mkdirSync(currentMarker, { recursive: true });
+    fs.mkdirSync(previousMarker, { recursive: true });
+    const startHosted = vi.fn(async (input: HostedStartInput) => idleHandle(input));
+    const makeProvider = (root: string) => createRemoteAgentHost({
+      runsRoot: root, archiveStartupId: randomUUID(), isAgentAvailable: () => true,
+      isControllerAuthorized: id => id === controller, captureOwner: () => 'owner', isOwnerCurrent: () => true, startHosted,
+    });
+    const current = makeProvider(currentRoot), previous = makeProvider(previousRoot);
+    const save = vi.fn(async () => {}), closeRuntime = vi.fn(async () => {});
+    const execution = createOrcaRemoteWorkerHost({
+      getCaller: () => ({ controllerDeviceId: 'lead' }),
+      readSession: async () => ({ status: 'active', workingDir: '/', model: 'm', agentKind: 'claude-code', agentDeviceId: 'current',
+        orcaRemoteLead: { leadDeviceId: 'lead', leadDeviceName: '', leadSessionId: 'lead-1', leadTitle: '', workerLabel: 'w', previousProviderDevices: ['previous'] } }),
+      openSession: async () => { throw new Error('unused'); }, writeRemoteLead: save,
+      withSessionLock: (_id, task) => task(), now: () => clock, closeRuntime,
+      previousProviderReceipt: () => previous.handle(controller, probe),
+      providerArchive: (_device, id, runId) => current.handle(controller, { op: 'worker-archive', sessionId: id, runId }),
+    });
+    try {
+      const prepared = await execution.archive({ sessionId, prepare: true });
+      expect(prepared).toEqual({ sessionId, target: { deviceId: 'current', runId: expect.any(String) } });
+      expect(fs.existsSync(currentMarker)).toBe(true);
+      await expect(execution.archive(prepared)).resolves.toEqual({ runtimeClosed: true });
+      expect(fs.existsSync(currentMarker)).toBe(false);
+      expect(fs.existsSync(previousMarker)).toBe(true);
+      expect(closeRuntime).toHaveBeenCalledOnce();
+      expect(save).toHaveBeenCalledWith(sessionId, expect.objectContaining({ runtimeClosed: true, releasedAt: clock }), undefined);
+      expect(startHosted).not.toHaveBeenCalled();
+    } finally { await current.dispose(); await previous.dispose(); }
+  });
+
+  it('closes a new native generation despite a marker from an earlier process epoch', async () => {
+    const target = { op: 'worker-archive', sessionId: 'task-1' };
+    const controller = 'controller-1';
+    const original = await openBusy(0, { turn: false, background: 0, wake: 0 });
+    try {
+      vi.spyOn(original.handle(), 'close').mockRejectedValueOnce(new Error('unconfirmed close'));
+      await expect(original.host.handle(controller, { ...target, runId: RUN_1 })).rejects.toThrow(/unconfirmed/);
+    } finally { await original.host.dispose(); }
+    const replacement = await openBusy(0, { turn: false, background: 0, wake: 0 }, 'claude-code', () => true, RUN_2, { archiveStartupId: randomUUID() });
+    try {
+      const close = vi.spyOn(replacement.handle(), 'close');
+      await expect(replacement.host.handle(controller, target)).resolves.toEqual({ sessionId: target.sessionId, runId: RUN_2 });
+      await expect(replacement.host.handle(controller, { ...target, runId: RUN_1 })).rejects.toThrow(/cannot be confirmed/);
+      expect(close).not.toHaveBeenCalled();
+      await expect(replacement.host.handle(controller, { ...target, runId: RUN_2 }))
+        .resolves.toEqual({ sessionId: target.sessionId, runId: RUN_2, runtimeClosed: true });
+      expect(close).toHaveBeenCalledOnce();
+    } finally { await replacement.host.dispose(); }
+  });
+
+  it('recovers an evicted live generation, preserves busy and same-epoch marker checks', async () => {
+    const busy = { turn: true, background: 0, wake: 0 };
+    const { host, handle } = await openBusy(0, busy, 'claude-code', () => true, RUN_1, { archiveGenerationLimit: 1 });
+    const controller = 'controller-1', target = { op: 'worker-archive', sessionId: 'task-1' };
+    try {
+      await host.handle(controller, { ...target, sessionId: 'another-task' });
+      await expect(host.handle(controller, target)).rejects.toThrow(/busy/);
+      busy.turn = false;
+      await expect(host.handle(controller, target)).resolves.toEqual({ sessionId: target.sessionId, runId: RUN_1 });
+      const close = vi.spyOn(handle(), 'close').mockRejectedValueOnce(new Error('process still running'));
+      await expect(host.handle(controller, { ...target, runId: RUN_1 })).rejects.toThrow(/unconfirmed/);
+      await host.handle(controller, { ...target, sessionId: 'another-task' });
+      await expect(host.handle(controller, target)).rejects.toThrow(/unconfirmed/);
+      expect(close).toHaveBeenCalledOnce();
+    } finally { await host.dispose(); }
+  });
+
+  it('rejects a recovery confirmation if a new open is admitting or was admitted', async () => {
+    const entered = whenStarted(), resume = whenStarted(), started = whenStarted();
+    const host = createRemoteAgentHost({
+      runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      providerAccess: { resolve: async () => { entered.resolve(); await resume.promise; return 'provider'; }, isAllowed: () => true },
+      startHosted: async input => { started.resolve(); return busyHandle(input, { turn: true, wake: 0, background: 0 }); },
+    });
+    const controller = 'controller-1', target = { op: 'worker-archive', sessionId: 'task-1' };
+    const receipt = await host.handle(controller, target) as { runId: string };
+    const confirm = { ...target, runId: receipt.runId };
+    const opening = host.handle(controller, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload(target.sessionId) } });
+    try {
+      await entered.promise;
+      await expect(host.handle(controller, confirm)).rejects.toThrow(/starting/);
+      resume.resolve();
+      await opening;
+      await started.promise;
+      await expect(host.handle(controller, confirm)).rejects.toThrow(/cannot be confirmed/);
+      await expect(host.handle(controller, target)).rejects.toThrow(/busy/);
+    } finally { resume.resolve(); await opening.catch(() => undefined); await host.dispose(); }
+  });
+
+  it('does not confirm recovery across an open racing with old-marker cleanup', async () => {
+    const controller = 'controller-1', target = { op: 'worker-archive', sessionId: 'task-1' };
+    const scopeDir = path.join(runsRoot, 'worker-archive', createHash('sha256').update(`${controller}\0${target.sessionId}`).digest('hex'));
+    const oldMarker = path.join(scopeDir, randomUUID());
+    fs.mkdirSync(oldMarker, { recursive: true });
+    const host = createRemoteAgentHost({
+      runsRoot, isAgentAvailable: () => true, isControllerAuthorized: () => true,
+      captureOwner: () => 'owner', isOwnerCurrent: () => true,
+      startHosted: async input => busyHandle(input, { turn: true, wake: 0, background: 0 }),
+    });
+    const receipt = await host.handle(controller, target) as { runId: string };
+    const entered = whenStarted(), resume = whenStarted();
+    const remove = fsp.rmdir.bind(fsp);
+    const gate = vi.spyOn(fsp, 'rmdir').mockImplementation(async targetPath => {
+      if (targetPath === oldMarker) { entered.resolve(); await resume.promise; }
+      return remove(targetPath);
+    });
+    const confirming = expect(host.handle(controller, { ...target, runId: receipt.runId })).rejects.toThrow();
+    try {
+      await entered.promise;
+      await host.handle(controller, { op: 'open', runId: RUN_1, agentKind: 'claude-code', payload: { json: openPayload(target.sessionId) } });
+      resume.resolve();
+      await confirming;
+      expect(fs.readdirSync(scopeDir)).toHaveLength(1);
+      expect(fs.existsSync(oldMarker)).toBe(false);
+      await vi.waitFor(async () => { await expect(host.handle(controller, target)).rejects.toThrow(/busy/); });
+    } finally { resume.resolve(); await confirming; gate.mockRestore(); await host.dispose(); }
+  });
+
+  it('names an unconfirmed instance only to executors that accept archive reasons', async () => {
+    const { host, handle } = await openBusy(0, { turn: false, background: 0, wake: 0 });
+    const controller = 'controller-1', sessionId = 'task-1';
+    const probe = { op: 'worker-archive', sessionId };
+    const reasons = { ...probe, acceptsArchiveReasons: true };
+    try {
+      vi.spyOn(handle(), 'close').mockRejectedValue(new Error('process still running'));
+      await expect(host.handle(controller, { ...reasons, runId: RUN_1 })).rejects.toThrow(/^\[REMOTE_AGENT_WORKER_UNCLOSED\] Worker provider stop is unconfirmed/);
+      await expect(host.handle(controller, { ...probe, runId: RUN_1 })).rejects.toThrow(/^\[REMOTE_AGENT_UNAVAILABLE\] Worker provider stop is unconfirmed/);
+      const save = vi.fn(async () => {}), closeRuntime = vi.fn(async () => {});
+      const execution = createOrcaRemoteWorkerHost({
+        getCaller: () => ({ controllerDeviceId: 'lead' }),
+        readSession: async () => ({ status: 'active', workingDir: '/', model: 'm', agentKind: 'claude-code', agentDeviceId: 'P',
+          orcaRemoteLead: { leadDeviceId: 'lead', leadDeviceName: '', leadSessionId: 'lead-1', leadTitle: '', workerLabel: 'w' } }),
+        openSession: async () => { throw new Error('unused'); }, writeRemoteLead: save,
+        withSessionLock: (_id, task) => task(), now: () => clock, closeRuntime,
+        providerArchive: (_device, id, runId) => host.handle(controller, { ...reasons, sessionId: id, ...(runId ? { runId } : {}) }),
+      });
+      const pinned = await execution.archive({ sessionId, prepare: true });
+      expect(pinned).toEqual({ sessionId, target: { deviceId: 'P', runId: RUN_1 } });
+      await expect(execution.archive(pinned)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 供应电脑上这个 Worker 还有未确认关闭的运行实例/);
+      expect(save).not.toHaveBeenCalled();
+      expect(closeRuntime).not.toHaveBeenCalled();
+    } finally { await host.dispose(); }
   });
 
   it.each(['startup', 'startup-unprobed', 'provider', 'capacity'])('archives on B only after provider A settles its new startup (%s)', async refusal => {
@@ -540,7 +744,7 @@ describe('idle reclaim by the provider', () => {
       admission = open(RUN_2);
       await entered.promise;
       if (refusal !== 'startup-unprobed') {
-        await expect(execution.archive(pinned)).rejects.toThrow(/starting/);
+        await expect(execution.archive(pinned)).rejects.toThrow(/^\[WORKER_STATE_CHANGED\] 先前的供应电脑上的 Worker 仍在执行任务或正在启动/);
         expect(save).not.toHaveBeenCalled();
       }
       resume.resolve();

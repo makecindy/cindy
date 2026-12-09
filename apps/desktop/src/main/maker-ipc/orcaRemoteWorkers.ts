@@ -748,6 +748,12 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
         if (codeOf(err) === 'CHANNEL_NOT_ALLOWED') {
           throw new Error('[UNSUPPORTED_CAPABILITY] 请更新 Worker 所在电脑上的 Cindy 后重试归档。');
         }
+        if (codeOf(err) === 'UNSUPPORTED_CAPABILITY' && err instanceof Error) {
+          const caps = await probeSupported(row.deviceId);
+          if (caps && caps.archiveReasons !== true) {
+            throw new Error(`${err.message} 若 Worker 所在电脑上的 Cindy 不是最新版本，请先更新它后重试归档。`);
+          }
+        }
         throw err;
       }
     };

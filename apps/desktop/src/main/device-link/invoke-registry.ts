@@ -8,8 +8,12 @@ const log = createLogger('device-link-invoke-registry');
 type InvokeHandler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown;
 
 const handlers = createInvokeRegistry();
+export function registerDeviceLinkInvokeHandler(channel: string, handler: (...args: unknown[]) => unknown): void {
+  handlers.register(channel, args => handler(...args));
+}
+
 function register(channel: string, handler: InvokeHandler): void {
-  handlers.register(channel, args => handler({
+  registerDeviceLinkInvokeHandler(channel, (...args) => handler({
     sender: undefined, frameId: -1, processId: -1,
   } as unknown as IpcMainInvokeEvent, ...args));
 }

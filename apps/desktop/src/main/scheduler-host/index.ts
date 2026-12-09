@@ -1,9 +1,10 @@
 import { primaryHostTargetIsRemote, withPluginAutomationHost } from './pluginAutomationHostGuard.js';
+import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, eq, or } from 'drizzle-orm';
 import { Scheduler, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type SchedulerOptions, type Notifier } from '@cindy/maker-scheduler';
-import { isGitlabMrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
+import { isGitlabMrTriggerUrl, isGithubPrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import type { Maker } from '@cindy/maker-core';
 import type { GhostControlPointResult, GhostScheduleRunPointData } from '../../shared/ghost.js';
 import type { DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
@@ -11,8 +12,9 @@ import type { PluginSkillProjectionRemapTarget } from './hookCommandCore';
 import { schedules, sessions } from '../localDb/schema.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import { dbToMakerEngineKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
-import { assertScheduledHarnessSupported } from '../maker-ipc/scheduledModelSelection';
+import { assertScheduledCompanionModelSupported, assertScheduledHarnessSupported } from '../maker-ipc/scheduledModelSelection';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
+import { effectiveScheduledTargetModel } from '../../shared/scheduledCompanionModel';
 import type { DrizzleScheduleStorage, SchedulerDrizzleDb } from './storage';
 import { ProjectAutomationLoader } from './project-automation-loader';
 import type { TeammateProjectState } from './ownTeammateProject';
@@ -60,11 +62,12 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   automationAccount?: Parameters<typeof withPluginAutomationHost>[1];
   captureFireContext?: () => () => void;
   createBackgroundInterval?: SchedulerOptions['createBackgroundInterval'];
-  canTick?: () => boolean;
+  canTick?: SchedulerOptions['canTick'];
   assertScheduleAvailable?: (schedule: Schedule) => void;
   assertMutationAdmitted?: () => void;
   noteMutationCommitted?: () => void;
   validateScheduleModel?: (schedule: Schedule) => Promise<void>;
+  modelGroupExists?: (groupId: string) => boolean;
   beforeAutomaticTimers?: (active: Iterable<Schedule>, deps: Deps) => Promise<void>;
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   projectAutomations?: boolean | 'explicit';
@@ -73,6 +76,41 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   validateProjectSchedule?: ConstructorParameters<typeof ProjectAutomationLoader>[0]['validateSchedule'];
   touchUserSendInDb?: (sessionId: string, atMs?: number) => Promise<void>;
   beforeReset(): Promise<void>;
+}
+
+const GIB = 1024 ** 3;
+const MIB = 1024 ** 2;
+
+export interface DynamicConcurrencyInput {
+  totalMemBytes?: number;
+  freeMemBytes?: number;
+  cpuCount?: number;
+  platform?: NodeJS.Platform;
+  envOverride?: string;
+}
+
+export function computeDynamicMaxConcurrentRuns(input?: DynamicConcurrencyInput): number {
+  const overrideRaw = input?.envOverride ?? process.env.CINDY_MAX_CONCURRENT_RUNS;
+  if (overrideRaw !== undefined && overrideRaw.trim() !== '') {
+    const parsed = Number(overrideRaw.trim());
+    if (Number.isInteger(parsed) && parsed >= 1) {
+      return Math.min(64, parsed);
+    }
+  }
+  const totalMem = input?.totalMemBytes ?? os.totalmem();
+  const freeMem = input?.freeMemBytes ?? os.freemem();
+  const cpuCount = input?.cpuCount ?? Math.max(1, os.cpus().length);
+  const platform = input?.platform ?? process.platform;
+  const totalGb = totalMem / GIB;
+  const memCap = totalGb >= 64 ? 20 : totalGb >= 32 ? 14 : totalGb >= 24 ? 12 : 8;
+  const cpuCap = Math.max(8, Math.min(24, cpuCount * 2));
+  let limit = Math.max(8, Math.min(24, memCap, cpuCap));
+  const severeLowMem = totalMem > 0 && freeMem < 256 * MIB && freeMem / totalMem < 0.01;
+  const softLowMem = platform !== 'darwin' && totalMem > 0 && freeMem < GIB && freeMem / totalMem < 0.05;
+  if (severeLowMem || softLowMem) {
+    limit = Math.max(4, Math.floor(limit / 2));
+  }
+  return limit;
 }
 
 export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime: SchedulerHostRuntime<Deps>) {
@@ -163,7 +201,12 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
             }
             ctx.assertFireContext?.();
           }
-          if (reconciliation) return { sessionId: '', skipped: true };
+          if (reconciliation) return {
+            sessionId: '', skipped: true,
+            ...(isGithubPrTriggerUrl(trigger.url) && trigger.change !== 'any' && schedule.preRunHook?.command.trim()
+              ? { resultText: '[PR_HOOK_STATUS_ONLY] Scheduled round checked PR status only; the pre-run hook was not executed. The hook runs when the selected PR change occurs. Set the trigger to any to run the hook every scheduled round.' }
+              : {}),
+          };
           const stopped = deps.screenControlPoint
             ? await screenScheduleRun(deps.screenControlPoint, schedule, ctx,
               (errorMsg) => notifyPluginStop(schedule, ctx, errorMsg), deps.onPluginControlApplied)
@@ -183,6 +226,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     const scheduler = new Scheduler({
       storage,
       runner,
+      getMaxConcurrentRuns: () => computeDynamicMaxConcurrentRuns(),
       captureFireContext: runtime.captureFireContext,
       createBackgroundInterval: runtime.createBackgroundInterval,
       canTick: runtime.canTick,
@@ -222,6 +266,11 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
         if (isReviewSessionSource(row?.source)) {
           throw new Error('Review tasks cannot be targets of scheduled automations');
         }
+        if (row && row.status !== 'deleted' && selection.modelGroup?.trim()) {
+          selection = effectiveScheduledTargetModel(selection, runtime.modelGroupExists?.(selection.modelGroup.trim()) ?? false);
+        }
+        assertScheduledCompanionModelSupported(row ? { ...row, agentKind: dbToMakerEngineKind(row.agentKind) } : null,
+          selection);
         if (selection.modelAgentKind === 'acp') {
           if (row?.remoteHostId) {
             throw new Error('SSH automation targets must keep their current Harness');

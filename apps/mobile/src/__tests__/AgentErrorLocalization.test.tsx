@@ -154,6 +154,20 @@ it('offers diagnosis after expanding details with a redacted prompt for the fail
   expect(prompt).not.toContain('private-reason-value');
 });
 
+it('shows buddy model setup in the live send error and waits for an explicit retry', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const retry = vi.fn();
+  const error = '[PRECONDITION_FAILED] 请先选择已开启的伙伴模型';
+  await act(async () => root.render(<InlineQueueSection
+    projection={{ error, errorRetryText: 'original' } as InputProjection}
+    onRetryError={retry} onClearError={vi.fn()} onResume={vi.fn()}
+  />));
+  expect(host.textContent).toContain(i18n.t('session.tail.companionModelRequired'));
+  expect(retry).not.toHaveBeenCalled();
+  await act(async () => clickText(i18n.t('message.queue.retrySend')));
+  expect(retry).toHaveBeenCalledOnce();
+});
+
 describe.each(SUPPORTED_LOCALES)('mobile errors in %s', locale => {
   it.each(['live', 'tail'] as const)('offers explicit %s recovery without automatically retrying', async surface => {
     await i18n.changeLanguage(locale);
@@ -396,7 +410,7 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     expect(normalizeRemoteMessages([row(message)])[0]?.body).toBe(expected);
   });
 
-  it.each(['REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY', 'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED', 'REMOTE_LOCAL_ONLY_PROVIDER', 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'MCP_APPROVAL_CONFIRMATION_TIMEOUT', 'SSH_HARNESS_SWITCH_UNSUPPORTED', 'MODEL_SELECTION_UNAVAILABLE', 'MODEL_CATALOG_UNCONFIRMED', 'HARNESS_SWITCH_NOT_READY', 'SNAPSHOT_DISPATCH_INTENT_TIMEOUT'])(
+  it.each(['REMOTE_AGENT_TIMEOUT', 'REMOTE_AGENT_LINK_BUSY', 'REMOTE_AGENT_UNRESPONSIVE', 'REMOTE_AGENT_OFFLINE', 'REMOTE_AGENT_ACCESS_DENIED', 'REMOTE_LOCAL_ONLY_PROVIDER', 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'MCP_APPROVAL_CONFIRMATION_TIMEOUT', 'SSH_HARNESS_SWITCH_UNSUPPORTED', 'MODEL_SELECTION_UNAVAILABLE', 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN', 'MODEL_CATALOG_UNCONFIRMED', 'HARNESS_SWITCH_NOT_READY', 'SNAPSHOT_DISPATCH_INTENT_TIMEOUT'])(
     'preserves %s guidance across history, live and tail, including language changes', async code => {
       await i18n.changeLanguage(locale);
       const message = `Error invoking remote method 'maker:send': Error: [${code}] upstream diagnostic; api_key=private-test-value`;

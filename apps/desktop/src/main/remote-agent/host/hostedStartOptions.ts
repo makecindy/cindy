@@ -80,7 +80,14 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
         ? { guestProvider: { ...input.guestProvider, modelIds: [...input.guestProvider.modelIds] } }
         : {}),
       ...(input.controllerManagedSkills
-        ? { controllerManagedSkills: { claudePluginRoots: [...input.controllerManagedSkills.claudePluginRoots] } }
+        ? {
+            controllerManagedSkills: {
+              claudePluginRoots: [...input.controllerManagedSkills.claudePluginRoots],
+              ...(input.controllerManagedSkills.hostedManagedSkillDirs
+                ? { hostedManagedSkillDirs: [...input.controllerManagedSkills.hostedManagedSkillDirs] }
+                : {}),
+            },
+          }
         : {}),
       ...(input.onClaudeConfigDir ? { onClaudeConfigDir: input.onClaudeConfigDir } : {}),
     },

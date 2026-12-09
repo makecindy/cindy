@@ -33,6 +33,7 @@ import {
   __testing as precreatedWorktreeTesting,
 } from '../remotePrecreatedWorktree';
 import { prepareLocalGoalWorktree } from '../localGoalWorktree';
+import { parseReleasedRemoteWorktreeCreateResult } from './releasedRemoteWorktreeCreateParser';
 import { create as createSessionViaIpc } from '@/lib/sessionService';
 import type { Effort } from '@/lib/userPreferences.types';
 import type { AgentSkillCommand } from '@cindy/maker-core';
@@ -53,10 +54,16 @@ import { askPluginModelRoute, writePluginModelRouteNote } from '../pluginModelRo
 import { recallAgentDeviceSelection } from '../agentDeviceDraftMemory';
 import { filterHealthyDraftProviders, resolveDraftProviderForModel } from '../../../../shared/draftModelCalibration';
 import type { GhostStartTaskRouteResult } from '../../../../shared/ghost';
+import { pluginEngineHostRoutedProviderId } from '../../../../shared/pluginEngines';
 import { sshModel, sshNativeCodexProvider } from './sshModelFixtures';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
-import { buildTaskCreationPreview, createRemoteSessionForPreview, previewRemoteCreation } from '../remoteSessionHandoff';
+import {
+  buildTaskCreationPreview,
+  createRemoteSessionForPreview,
+  previewRemoteCreation,
+  updateRemoteCreationPrecreatedWorktree,
+} from '../remoteSessionHandoff';
 import {
   pluginEnginePermissionMode,
   pluginEngineSessionCreateFields,
@@ -333,6 +340,8 @@ async function submit(options: {
   sendAccepted?: boolean;
   createRemote?: (id: string) => Promise<{ sessionId: string; workDir: string }>;
   probeRemote?: (id: string) => unknown;
+  remoteWorktreeCreate?: (request: { sessionId: string; recoveryKey: string }) => unknown;
+  parseRemoteWorktreeCreateResult?: typeof parseRemoteWorktreeCreateResult;
   copyAttachments?: () => Promise<AttachedFile[]>;
   leaveDuringPreflight?: boolean;
   worktreeSkillsAfterCollab?: AgentSkillCommand[];
@@ -438,6 +447,7 @@ async function submit(options: {
     if (channel === 'worktree:detect-cwd') return detectCwd();
     if (channel === 'maker:list-agent-skills') return listAgentSkills(args[0], args[1]);
     if (channel === 'maker:list-agent-commands') return { success: true, commands: [] };
+    if (channel === 'worktree:create' && options.remoteWorktreeCreate) return options.remoteWorktreeCreate(args[0]);
     if (channel === 'worktree:create') return { ok: true,
       meta: { ...args[0], path: worktreePath, branch: 'cindy/creator', createdAt: new Date().toISOString() } };
     if (channel === 'local-db:sessions:get' && options.probeRemote) return options.probeRemote(args[0]);
@@ -649,13 +659,15 @@ async function submit(options: {
     rewritePiSkillMessageForSend: async ({ message }: { message: string }) => message,
     clearComposerDraftAndNotify: clearDraft, attachmentState: { clearFiles: vi.fn() },
     resetDraftWorkspaceAfterSend: noop, navigate: options.navigate ?? vi.fn(), setWtCreatingInfo: vi.fn(),
-    makeDraftSessionId: () => nextId++ === 0 ? 'remote-created' : `submission-${nextId}`, resolveDeviceLinkSubmission, parseRemoteWorktreeCreateResult,
+    makeDraftSessionId: () => nextId++ === 0 ? 'remote-created' : `submission-${nextId}`, resolveDeviceLinkSubmission,
+    parseRemoteWorktreeCreateResult: options.parseRemoteWorktreeCreateResult ?? parseRemoteWorktreeCreateResult,
     recoverPendingRemotePrecreatedWorktrees: vi.fn(async () => ({ storageReadable: true, retained: 0 })),
-    registerPendingRemotePrecreatedWorktree: async () => true,
+    registerPendingRemotePrecreatedWorktree: vi.fn(async () => true),
+    forgetPendingRemotePrecreatedWorktree: vi.fn(async () => true),
     createRemoteSessionWithPrecreatedWorktree: async ({ invoke, createArgs }: {
       invoke: (channel: string, args: unknown[]) => Promise<{ sessionId: string }>; createArgs: unknown;
     }) => (await invoke('maker:create-session', [createArgs])).sessionId,
-    getDraft: () => ({}), flushDraft: noop, patchDraft: vi.fn(), remoteCreationRetryId: () => undefined, rememberRemoteCreationRetry: noop, updateRemoteCreationAttachments: noop, createRemoteSessionForPreview,
+    getDraft: () => ({}), flushDraft: noop, patchDraft: vi.fn(), remoteCreationRetryId: () => undefined, rememberRemoteCreationRetry: noop, updateRemoteCreationAttachments: noop, updateRemoteCreationPrecreatedWorktree, createRemoteSessionForPreview,
     previewRemoteCreation: (...args: Parameters<typeof previewRemoteCreation>) => {
       previewRemoteCreation(...args);
       options.onPreview?.(args[0], args[1], { ...args[2], createdAt: args[0].nowIso });
@@ -1056,6 +1068,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
     const activeEngine = (targetDevice: string): ActivePluginEngine | null =>
       runInNewContext(executable('activePluginEngine'), {
         controlledPluginEnginesAllowed: true, resolveActivePluginEngine, pluginEngineChoices: [engine],
+        deviceLinkHostProviders: [],
         dlPluginEngine: remoteDraftPluginEngine?.selection,
         remoteDraftPermissionForDevice: permission?.deviceId === targetDevice ? permission.permissionMode : null,
       })();
@@ -2842,6 +2855,32 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
     expect(result.errors.length).toBeGreaterThan(0);
     expect(result.setGoal).not.toHaveBeenCalled();
   });
+  describe.each([
+    ['a released Desktop', parseReleasedRemoteWorktreeCreateResult, 'unknown'],
+    ['this Desktop', parseRemoteWorktreeCreateResult, 'preserved'],
+  ] as const)('read by %s', (_client, parse, lastFailureKind) => {
+    it.each([
+      ['a failed checkout', 'checkout failed'],
+      ['a repeated delivery', 'Worktree creation already has a receipt for this task'],
+    ])('keeps the goal reservation on another computer after %s that kept a receipt', async (_case, message) => {
+      const result = await submit({
+        entry: 'goal', deviceId: 'task-b', parseRemoteWorktreeCreateResult: parse,
+        worktree: { enabled: true, sourceBranch: 'main', supportsRecoveryKeyDiscard: true },
+        remoteWorktreeCreate: request => ({ ok: false, error: { kind: 'unknown', message }, recoverable: true, meta: {
+          ...request, path: '/fixture/repo/.cindy-worktrees/creator', branch: 'cindy/creator', createdAt: '2026-12-08T00:00:00.000Z',
+          generation: 'kept-generation', backgroundCheckoutPending: true, ownerStamp: { dataOwnerId: 'fixture' },
+        } }),
+      });
+      const request = result.invokeRemote.mock.calls.find(([, channel]) => channel === 'worktree:create')?.[2]?.[0];
+      expect(request).toMatchObject({ baseRepo: '/fixture/repo', sourceBranch: 'main' });
+      expect(result.environment.forgetPendingRemotePrecreatedWorktree).not.toHaveBeenCalled();
+      expect(result.environment.registerPendingRemotePrecreatedWorktree).toHaveBeenLastCalledWith(expect.objectContaining({
+        deviceId: 'task-b', sessionId: request.sessionId, recoveryKey: request.recoveryKey, phase: 'reserved', lastFailureKind,
+      }), expect.any(Function));
+      expect(result.invokeRemote.mock.calls.some(([, channel]) => channel === 'maker:create-session')).toBe(false);
+      expect(result.setGoal).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe.each(['send', 'goal'] as const)('%s draft model identity', entry => {
@@ -2878,6 +2917,56 @@ const syntheticPluginEngine: ActivePluginEngine = {
   effort: 'high',
   permissionMode: 'default',
 };
+
+describe('local draft submission with a host-routed plugin engine', () => {
+  const byokRelayEngine = {
+    ...syntheticPluginEngine.engine,
+    key: '_ns__test__droid:droid',
+    providerId: 'acp-plugin:_ns__test__droid:droid',
+    ghostId: '_ns__test__droid',
+    harnessId: 'droid',
+    name: 'Droid',
+    models: [],
+    byokModelRelay: true as const,
+    hostModelRouting: { protocols: ['anthropic-messages' as const] },
+  };
+  const ordinaryEngine = {
+    ...syntheticPluginEngine.engine,
+    key: 'grok-plugin:grok',
+    providerId: 'acp-plugin:grok-plugin:grok',
+    ghostId: 'grok-plugin',
+    harnessId: 'grok',
+    name: 'Grok',
+    models: [],
+    hostModelRouting: { protocols: ['openai-chat' as const] },
+  };
+
+  it.each([
+    { engine: byokRelayEngine, hostProviderId: 'byok-claude-code', modelId: 'byok-claude-code/claude-sonnet-5-5' },
+    { engine: ordinaryEngine, hostProviderId: 'xai', modelId: 'grok-4.7' },
+  ])('creates the ACP task and sends the selected $hostProviderId model', async ({ engine, hostProviderId, modelId }) => {
+    const providerId = pluginEngineHostRoutedProviderId(engine.key, hostProviderId);
+    const activePluginEngine = resolveActivePluginEngine([engine], { providerId, modelId });
+    const result = await submit({ activePluginEngine, workingDir: '' });
+    expect(result.ipcCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'acp', providerId, model: modelId,
+    }));
+    const [[created]] = result.ipcCreate.mock.calls;
+    expect(result.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      created.id, 'hello', modelId, '', 'default', '/isolated/dialogue', [], [], expect.any(Object),
+    );
+  });
+
+  it.each([
+    { engine: { ...byokRelayEngine, hostModelRouting: undefined }, hostProviderId: 'xai', modelId: 'grok-4.7' },
+    { engine: ordinaryEngine, hostProviderId: 'byok-claude-code', modelId: 'byok-claude-code/claude-sonnet-5-5' },
+  ])('does not resolve $engine.name for $hostProviderId without its matching capability', ({ engine, hostProviderId, modelId }) => {
+    expect(resolveActivePluginEngine([engine], {
+      providerId: pluginEngineHostRoutedProviderId(engine.key, hostProviderId),
+      modelId,
+    })).toBeNull();
+  });
+});
 
 describe('plugin engine draft collaboration', () => {
   it.each([null, '/cindy:cindy-plugin-creator hello'])('delivers remote plugin pending text without a stale built-in lookup (%s)', async rewritten => {
@@ -3059,7 +3148,7 @@ describe('local plugin engine worktree submission', () => {
       created.id, 'Read marker.txt', syntheticPluginEngine.modelId, '', 'default',
       '/fixture/repo/.cindy-worktrees/creator', [], [], expect.any(Object),
     );
-    expect(result.clearDraft).toHaveBeenCalledOnce();
+    expect(result.clearDraft).toHaveBeenCalledExactlyOnceWith('fixture', { reason: 'sent' });
     expect(result.environment.rememberCreatedWorkspace).toHaveBeenCalledOnce();
     expect(result.environment.navigate).toHaveBeenCalledWith(`/cc-agent/${created.id}`, expect.any(Object));
   });
@@ -3825,6 +3914,7 @@ describe('controlled-computer plugin engine submission', () => {
           isDeviceLinkDraft: false,
           effectiveRemoteHostId: null,
           pluginEngineChoices: [activePluginEngine.engine],
+          localProviders: [],
           resolveActivePluginEngine,
           attachedSourceRouteForPluginEngine,
           modelGroupDevices: [],
@@ -4170,6 +4260,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
           setRouteTaskEffort: vi.fn(),
           rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
           patchDraft: draftStore.patchDraft,
+          localProviders: [],
           resolveActivePluginEngine,
           attachedSourceRouteForPluginEngine,
           buildBuiltinWorkdirModelChoice: workdirModelMemory.buildBuiltinWorkdirModelChoice,

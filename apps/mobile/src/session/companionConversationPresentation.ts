@@ -1,4 +1,5 @@
-import { collapseLegacyIdleGapCards, groupTeammateProcess } from '@cindy/maker-shared/message-render';
+import { collectOrcaDispatchEvidence, orcaDispatchToolFromCall, type OrcaDispatchEvidence } from '@cindy/maker-shared/orca-team';
+import { collapseLegacyIdleGapCards, groupTeammateProcess, isSteerUserRow } from '@cindy/maker-shared/message-render';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botTaskResultKey, readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
@@ -202,11 +203,21 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
 function collectItemStartedTasks(
   item: MobileMessageRenderItem | MobileWorkChildItem,
   tasks: Map<string, MobileBotStartedTask>,
+  pendingBatches: Set<string>,
 ): void {
+  function addEvidence(evidence?: OrcaDispatchEvidence) {
+    for (const task of collectOrcaDispatchEvidence(evidence, pendingBatches)) {
+      const key = `orca:${task.orcaWorkerRef ? 'ref:' : ''}${task.sessionId}`;
+      tasks.set(key, { ...task, title: task.title ?? tasks.get(key)?.title ?? null });
+    }
+  }
+  if (item.type === 'message') addEvidence(item.message.orcaDispatchEvidence);
   if (item.type === 'tool_group') {
     for (const tool of item.tools) {
+      addEvidence(tool.orcaDispatchEvidence);
       if (!tool.secondaryBody || !/(?:send_to_session|call_tool)$/.test(tool.label)) continue;
-      const { toolName, input } = parseMessageToolUse(tool.source);
+      const { toolName, mcpToolName, input } = parseMessageToolUse(tool.source);
+      if (orcaDispatchToolFromCall(mcpToolName ?? toolName, input)) continue;
       const task = startedTaskFromTool(toolName, input, tool.secondaryBody);
       if (!task) continue;
       const previous = tasks.get(task.sessionId);
@@ -217,11 +228,11 @@ function collectItemStartedTasks(
     return;
   }
   if (item.type === 'work_group') {
-    for (const child of item.children) collectItemStartedTasks(child, tasks);
+    for (const child of item.children) collectItemStartedTasks(child, tasks, pendingBatches);
     return;
   }
   if (item.type === 'subagent_group') {
-    for (const child of item.childItems) collectItemStartedTasks(child, tasks);
+    for (const child of item.childItems) collectItemStartedTasks(child, tasks, pendingBatches);
   }
 }
 
@@ -237,13 +248,15 @@ function isVisibleCompanionReply(
 
 function isStartedTaskTurnBoundary(item: MobileMessageRenderItem): boolean {
   if (item.type === 'pending_send' || item.type === 'fork_origin') return true;
-  return item.type === 'message' && item.message.kind === 'user' && !item.message.systemCardType;
+  return item.type === 'message' && item.message.kind === 'user' && !item.message.systemCardType
+    && !isSteerUserRow(item.message.source);
 }
 
 export function attachCompanionStartedTasks(items: MobileMessageRenderItem[]): MobileMessageRenderItem[];
 export function attachCompanionStartedTasks(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[];
 export function attachCompanionStartedTasks(items: readonly MobileMessageRenderItem[]): readonly MobileMessageRenderItem[] {
   const tasks = new Map<string, MobileBotStartedTask>();
+  const pendingBatches = new Set<string>();
   let output: MobileMessageRenderItem[] | undefined;
   let firstKey: string | undefined;
   let replyIndex = -1;
@@ -257,10 +270,12 @@ export function attachCompanionStartedTasks(items: readonly MobileMessageRenderI
       if (reply?.type === 'message') {
         output[replyIndex] = { ...reply, message: { ...reply.message, botStartedTasks: started } };
       } else {
-        output.push({ type: 'bot_started_tasks', key: `started-tasks-${firstKey}`, tasks: started });
+        const standalone = started.filter(task => !task.orcaDispatch);
+        if (standalone.length) output.push({ type: 'bot_started_tasks', key: `started-tasks-${firstKey}`, tasks: standalone });
       }
       tasks.clear();
     }
+    pendingBatches.clear();
     firstKey = undefined;
     replyIndex = -1;
   }
@@ -277,7 +292,7 @@ export function attachCompanionStartedTasks(items: readonly MobileMessageRenderI
     firstKey ??= item.key;
     const position = output?.length ?? index;
     output?.push(item);
-    collectItemStartedTasks(item, tasks);
+    collectItemStartedTasks(item, tasks, pendingBatches);
     if (isVisibleCompanionReply(item)) {
       replyIndex = position;
       if (item.message.turnCompleted) finishTurn(index + 1);

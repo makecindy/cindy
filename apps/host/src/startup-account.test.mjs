@@ -1,3 +1,4 @@
+import { createHostProfile } from './ipc-bindings/profile.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -60,9 +61,10 @@ test('owner storage closes only after retained auxiliary usage has settled', asy
   } finally { release(); await closing; }
   assert.deepEqual(events, ['clear', 'usage-settled', 'dispose']);
 });
+const accountReadFunctions = ['resolveAccountUser', 'adoptAuthenticatedAccount', 'adoptAccountRead'];
 const functions = [];
 function visit(node) {
-  if (ts.isFunctionDeclaration(node) && ['ensureRuntime', 'resolveAccountUser'].includes(node.name?.text)) {
+  if (ts.isFunctionDeclaration(node) && ['ensureRuntime', ...accountReadFunctions].includes(node.name?.text)) {
     functions.push(node.getText(source).replaceAll('import.meta.url', "'file:///test/main.ts'"));
   } else if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'validateTaskConfig') {
     functions.push(`const validatePluginTaskConfig = ${node.initializer.getText(source)};`);
@@ -72,6 +74,7 @@ visit(source);
 const compiled = ts.transpileModule(`
 let activeOwner = null, runtimeLease = null, currentSessionToken = null, accountUser = null, currentDeviceId = null, remoteIdentityReady = false;
 let closeStorage = null, sessionStorage = null;
+let authClosed = false, authRefreshEpoch = 0;
 let account = { authenticated: false, realm: 'global' };
 const runtime = { owner: null };
 ${functions.join('\n')}
@@ -96,12 +99,20 @@ function setup(overrides = {}) {
     path: { join: (...parts) => parts.join('/') }, layout: { packaged: false, drizzleDir: 'desktop/drizzle', sqliteVecPath: 'desktop/vec0' }, process,
     resolveHostRegion: () => 'global', readAuthEndpoints: () => ({ authApiBaseUrl: 'https://example.invalid' }),
     createCredentialStore: async () => ({ read: () => null }), createRequire: () => () => ({ machineIdSync: () => 'test-device' }),
-    CindyAuthClient: class { async getMe() { return { membership: { id: 'account-b' } }; } },
+    CindyAuthClient: class {
+      constructor(options) { this.fetch = options.fetch; }
+      async getMe() {
+        await this.fetch('https://example.invalid/api/me', { method: 'GET' });
+        return { membership: { id: 'account-b' } };
+      }
+    },
     refreshHostSession: async () => ({ sessionToken: 'synthetic-test-value' }),
     hostAccountVaultLock: () => task => task(),
     ACCOUNT_DEFAULT_MODEL: 'test-model', ACCOUNT_DEFAULT_EFFORT: 'medium',
     refreshAuthSession: async () => false,
-    assertHostSessionRegion, hostPackageRegion: () => 'global', hostAuthFetch: () => { throw new Error('no network in this harness'); },
+    assertHostSessionRegion, hostPackageRegion: () => 'global',
+    hostAuthFetch: (_input, _init, beforeDispatch) => beforeDispatch(),
+    hostProfile: createHostProfile({}),
     ...overrides,
   };
   const code = compiled.replaceAll('import.meta.url', "'file:///test/main.ts'");
@@ -197,7 +208,8 @@ async function adoptStoredSession(packageRegion, sessionRealm, kind) {
     createCredentialStore: async () => store,
     readAdoptedSessionState: async () => projectAdoptedSession(store),
     readAuthEndpoints: (realm) => ({ authApiBaseUrl: servers[realm].url }),
-    CindyAuthClient: RealAuthClient, refreshHostSession: realRefreshHostSession, hostAuthFetch: (input, init) => fetch(input, init),
+    CindyAuthClient: RealAuthClient, refreshHostSession: realRefreshHostSession,
+    hostAuthFetch: (input, init, beforeDispatch) => { beforeDispatch?.(); return fetch(input, init); },
     hostPackageRegion: () => packageRegion,
   });
   const close = () => Promise.all(Object.values(servers).map(({ server }) => new Promise((resolve) => server.close(resolve))));
@@ -406,7 +418,7 @@ test('startup refuses an unknown identity before sleeping past the retry budget'
 });
 
 const renewalSource = ['refreshAuthSession', 'clearAuthRefreshTimer', 'scheduleAuthRefresh', 'deferAuthRefresh',
-  'armAuthRefreshTimer', 'performAuthRefresh', 'endAuthRefreshes', 'resolveAccountUser'];
+  'armAuthRefreshTimer', 'performAuthRefresh', 'endAuthRefreshes', ...accountReadFunctions];
 const renewalConstants = ['MAX_TIMER_DELAY_MS', 'DUE_ACCESS_TOKEN_RENEWAL_DELAY_MS'];
 const renewalParts = [];
 (function visitRenewal(node) {
@@ -439,9 +451,18 @@ function renewalHarness(t, server) {
     waitForRetainedDbClient,
     syncHostRemoteDaemonEdgeConfig: async () => {},
     resolveHostDataDir: () => 'isolated-test-profile', resolveHostRegion: () => 'global', hostPackageRegion: () => 'global',
-    readAuthEndpoints: () => ({ authApiBaseUrl: 'https://example.invalid' }), assertHostSessionRegion, hostAuthFetch: () => assert.fail('no network'),
+    readAuthEndpoints: () => ({ authApiBaseUrl: 'https://example.invalid' }), assertHostSessionRegion,
+    hostAuthFetch: (_input, _init, beforeDispatch) => beforeDispatch(),
+    hostProfile: createHostProfile({}),
     createCredentialStore: async () => store, createRequire: () => () => ({ machineIdSync: () => 'test-device' }),
-    CindyAuthClient: class { refresh(token) { return server.refresh(token); } async getMe() { return { membership: server.membership, passportId: 'passport-a' }; } },
+    CindyAuthClient: class {
+      constructor(options) { this.fetch = options.fetch; }
+      refresh(token) { return server.refresh(token); }
+      async getMe() {
+        await this.fetch('https://example.invalid/api/me', { method: 'GET' });
+        return { membership: server.membership, passportId: 'passport-a' };
+      }
+    },
     refreshHostSession: realRefreshHostSession, hostAccountVaultLock: () => task => task(),
     AuthRefreshBackoff, accessTokenRefreshDelayMs, isDefinitiveRefreshError, HostSessionMissingError, HostRefreshDeferredError,
     HostCrossRegionPersonalAccountError,

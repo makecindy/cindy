@@ -51,10 +51,13 @@ export interface GitWorktreeLifecycleReads {
   listAll(owner: OwnerStampLike, client?: CurrentDbClientSnapshot | null): Promise<HostWorktreeMeta[]>;
   browse: HostWorktreeLifecycle['browse'];
   restoreStatus: HostWorktreeLifecycle['restoreStatus'];
+  restore: HostWorktreeLifecycle['restore'];
   branchSyncStatus(request: BranchSyncRequest, options: HostBranchSyncReadOptions): Promise<BranchSyncStatus>;
 }
 
 export interface GitWorktreeDeps {
+  assertWritable(): void;
+  profileHoldGeneration(): number;
   getWorktree(): GitWorktreeLifecycleReads;
   listWorktreeProvisioning?(): WorktreeProvisioningSnapshot[];
   isOwnerCurrent?(stamp: HostIpcHandlerContext['owner']): boolean;
@@ -144,6 +147,7 @@ export const GIT_WORKTREE_RESULT_FIELDS = {
       unmerged: 'optional',
     } satisfies ResultFields<Omit<WorktreeRemovalPreview, 'canDiscardChanges'>>,
   },
+  'worktree:restore-for-session': { result: { ok: 'required', snapshotApplied: 'optional', reason: 'optional' } },
   'worktree:restore-status': {
     'result|0': { state: 'required' },
     'result|1': { state: 'required', worktreePath: 'required', hasSnapshot: 'optional' },
@@ -196,6 +200,15 @@ function normalizePrRefs(rows: SessionPrRef[]): SessionPrRef[] {
 }
 
 export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, HostIpcBinding> {
+  return gitWorktreeAccess(deps).bindings;
+}
+
+export function gitWorktreeRepositoryAccess(deps: GitWorktreeDeps) {
+  const { withRepository, authorizeGitDir } = gitWorktreeAccess(deps);
+  return { withRepository, authorizeGitDir };
+}
+
+function gitWorktreeAccess(deps: GitWorktreeDeps) {
   const isOwnerCurrent = deps.isOwnerCurrent ?? (stamp => {
     const now = getActiveDataOwnerPushStamp();
     return now.dataOwnerId === stamp.dataOwnerId && now.ownerGeneration === stamp.ownerGeneration;
@@ -411,7 +424,7 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
     };
   }
 
-  return {
+  const bindings: Record<string, HostIpcBinding> = {
     'git-context:find-linked-worktree': (args, ctx) => read(ctx, async (admission) => {
       const body = (args[0] ?? {}) as { sessionId?: unknown };
       const sessionId = requireSessionId(body.sessionId);
@@ -531,6 +544,25 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
       if (!scan) throwIpcError('PERMISSION_DENIED', 'Primary worktree is outside this account projects');
       return deps.getWorktree().browse.workspaceClutterSummary(scan.root, scan.input);
     }),
+    'worktree:restore-for-session': (args, ctx) => read(ctx, async admission => {
+      const generation = deps.profileHoldGeneration();
+      const sessionId = requireSessionId(args[0]);
+      const worktree = deps.getWorktree();
+      const result = await worktree.restore(sessionId, admission.owner.dataOwnerId!, async () => {
+        const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
+        return { scope, owner: admission.owner, budget: budgetFor(ctx),
+          checkoutAdmission: registry => worktree.browse.checkoutAdmission({ scope, owner: admission.owner }, registry) };
+      }, () => {
+        assertCurrent(ctx);
+        deps.assertWritable();
+        if (deps.profileHoldGeneration() !== generation) {
+          throwIpcError('PRECONDITION_FAILED', 'Profile hold changed during worktree restore');
+        }
+        if (getCurrentDbClientSnapshot() !== admission.client) throw new HostIpcOwnerScopeChangedError();
+      });
+      const { ok, snapshotApplied, reason } = result;
+      return { ok, ...(snapshotApplied === undefined ? {} : { snapshotApplied }), ...(reason ? { reason } : {}) };
+    }),
     'worktree:restore-status': async (args, ctx) => {
       try {
         return await read(ctx, async (admission) => {
@@ -570,4 +602,5 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
     'worktree:list-all': (_args, ctx) => read(ctx, (admission) =>
       deps.getWorktree().listAll(admission.owner, admission.client)),
   };
+  return { bindings, withRepository, authorizeGitDir };
 }

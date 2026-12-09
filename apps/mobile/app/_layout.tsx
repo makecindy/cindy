@@ -142,6 +142,20 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
   const { instant, run: switchFromTaskList, finish: finishTaskListSwitch } = useTaskListTransition();
   const sessionHeaderShown = Platform.OS === 'ios'
     && (windowGeometry.barEdge !== 'none' || !sessionPaneLayout(windowGeometry).persistent);
+  const iosSearchScreenHeaderOptions = useMemo(
+    () =>
+      Platform.OS === 'ios'
+        ? {
+            headerShown: true,
+            headerTransparent: false,
+            headerShadowVisible: false,
+            headerBackVisible: false,
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.textPrimary,
+          }
+        : undefined,
+    [colors.surface, colors.textPrimary],
+  );
   return useMemo(() => (
     <TaskListTransitionContext.Provider value={switchFromTaskList}><SharedTaskListProvider key={accountGeneration}><Stack
       key={accountGeneration}
@@ -163,6 +177,9 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
         headerBackVisible: false,
         headerStyle: { backgroundColor: 'transparent' },
       }} />
+      <Stack.Screen name="automations/index" options={iosSearchScreenHeaderOptions} />
+      <Stack.Screen name="automations/[deviceId]" options={iosSearchScreenHeaderOptions} />
+      <Stack.Screen name="plugins" options={iosSearchScreenHeaderOptions} />
       <Stack.Screen name="sessions/new" options={({ route }) => ({
         animation: readComposerEntry((route.params as { composerMorph?: string } | undefined)?.composerMorph) ? 'none' : 'default',
       })} />
@@ -178,7 +195,7 @@ function AdaptiveNavigationStack({ accountGeneration, statusBarStyle }: {
         }}
       />
     </Stack></SharedTaskListProvider></TaskListTransitionContext.Provider>
-  ), [accountGeneration, sessionHeaderShown, colors.surface, statusBarStyle, instant, switchFromTaskList, finishTaskListSwitch]);
+  ), [accountGeneration, sessionHeaderShown, iosSearchScreenHeaderOptions, colors.surface, statusBarStyle, instant, switchFromTaskList, finishTaskListSwitch]);
 }
 
 function NavigationGate() {

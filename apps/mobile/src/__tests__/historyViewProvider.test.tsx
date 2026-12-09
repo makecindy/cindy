@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1,
   DeviceLinkError,
@@ -755,6 +756,40 @@ describe('Provider device roster reads', () => {
     expect(context.getConnectionState?.('M')?.usingRetainedDirect).toBe(true);
     expect(mutating).not.toHaveBeenCalled();
     mutating.mockRestore();
+  });
+
+  it('trusts Worker run state only while the computer link advertises Worker activity', async () => {
+    const client = transport.clients.at(-1)!;
+    const presence = (online: boolean): PresenceSnapshot => ({ deviceId: 'host', deviceName: 'Host', platform: 'darwin',
+      appVersion: 'test', online, remoteControlEnabled: online, busy: false, lastSeenAt: 1 });
+    remoteSessionStore.setOrcaWorkerActivityHost('host', false);
+
+    client.openLink.mockResolvedValue(accepted([CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]));
+    await act(async () => { await context.openLink('host'); });
+    expect(client.openLink).toHaveBeenCalledWith('host', expect.objectContaining({
+      capabilities: expect.arrayContaining([CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]),
+    }));
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(true);
+
+    const scoped = sharedTaskHostPeer('worker-activity', 'host');
+    await act(async () => { await context.openLink(scoped); });
+    expect(client.openLink).toHaveBeenCalledWith(scoped, expect.objectContaining({
+      capabilities: expect.not.arrayContaining([CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1]),
+    }));
+
+    await act(async () => client.frame({ v: 1, kind: 'link-close', src: 'host', dst: 'mobile',
+      payload: { reason: 'shutdown' } } as Parameters<typeof client.frame>[0]));
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(false);
+
+    await act(async () => { await context.openLink('host'); });
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(true);
+    await act(async () => client.presenceChanged(presence(false)));
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(false);
+
+    client.openLink.mockResolvedValue(accepted([DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1]));
+    await act(async () => client.presenceChanged(presence(true)));
+    await act(async () => { await context.openLink('host'); });
+    expect(remoteSessionStore.hasOrcaWorkerActivity('host')).toBe(false);
   });
 
   it('negotiates group changes and refreshes only the observed catalogs on the sending computer', async () => {
@@ -2682,6 +2717,7 @@ describe('Provider Agent-Net peer redial window', () => {
     expect(result()).toMatchObject({ done: true, settled: { code: 'LINK_NOT_OPEN' } });
     expect(client.openLink).not.toHaveBeenCalled();
 
+    client.openLink.mockResolvedValue(accepted());
     await act(async () => { await context.openLink('host'); });
     expect(client.openLink).toHaveBeenCalledTimes(1);
   });

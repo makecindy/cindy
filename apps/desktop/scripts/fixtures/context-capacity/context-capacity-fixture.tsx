@@ -34,6 +34,71 @@ mountPage({
         ] };
         return null;
       },
+      getContextBreakdown: async () =>
+        ctx.data.breakdown
+          ? {
+              sessionId: 'fixture-session',
+              reportedContextTokens: 250_240,
+              reportedContextWindow: 272_000,
+              estimatedVisibleTokens: 196_240,
+              totalBasisTokens: 250_240,
+              messageCount: 18,
+              categories: [
+                { key: 'user', estimatedTokens: 18_400, share: 0.0735, itemCount: 5 },
+                { key: 'assistant', estimatedTokens: 42_600, share: 0.1702, itemCount: 5 },
+                { key: 'tools', estimatedTokens: 112_840, share: 0.4509, itemCount: 6 },
+                { key: 'media', estimatedTokens: 22_400, share: 0.0895, itemCount: 2 },
+                { key: 'unattributed', estimatedTokens: 54_000, share: 0.2158, itemCount: 1 },
+              ],
+              topItems: [
+                {
+                  clientId: 'msg-tool-1',
+                  category: 'tools',
+                  role: 'tool_result',
+                  label: 'Bash',
+                  preview: 'pnpm test --run — 144 test files passed, 1607 tests passed...',
+                  estimatedTokens: 64_200,
+                  share: 0.2566,
+                  createdAt: 1700000500000,
+                  truncated: true,
+                },
+                {
+                  clientId: 'msg-tool-2',
+                  category: 'tools',
+                  role: 'tool_result',
+                  label: 'Read',
+                  preview: 'apps/desktop/src/renderer/components/chat/MessageStream.tsx',
+                  estimatedTokens: 38_400,
+                  share: 0.1535,
+                  createdAt: 1700000400000,
+                },
+                {
+                  clientId: 'msg-media-1',
+                  category: 'media',
+                  role: 'tool_result',
+                  label: 'Screenshot',
+                  preview: '桌面窗口截图（cindy_process_media）',
+                  estimatedTokens: 22_400,
+                  share: 0.0895,
+                  createdAt: 1700000300000,
+                  mediaCount: 2,
+                },
+                {
+                  clientId: 'msg-asst-1',
+                  category: 'assistant',
+                  role: 'assistant',
+                  label: 'Assistant',
+                  preview: '已定位到 ContextCapacityRing 浮层的三处样式和跳转锚点问题...',
+                  estimatedTokens: 19_800,
+                  share: 0.0791,
+                  createdAt: 1700000200000,
+                },
+              ],
+              hasTruncatedToolResults: true,
+              hasContextRebuild: true,
+              computedAt: Date.now(),
+            }
+          : null,
       getSessionContextWindowBounds: async () => {
         if (ctx.data.unknown) return null;
         if (ctx.data.claude) {

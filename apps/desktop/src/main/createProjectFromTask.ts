@@ -200,7 +200,7 @@ export function createProjectFromTaskHandlers(deps: {
       if (selected) pickedDirectories.add(path.normalize(selected));
       return selected ? path.normalize(selected) : null;
     },
-    create: async (input: unknown) => {
+    create: async (input: unknown, writeRoot = deps.writeRoot) => {
       const value = (input ?? {}) as Record<string, unknown>;
       const sessionId = sessionIdOf(value.sessionId);
       if (typeof value.parentDir !== 'string') throwIpcError('INVALID_PARAMS', 'parentDir is required.');
@@ -217,7 +217,7 @@ export function createProjectFromTaskHandlers(deps: {
         createParent: isRoot && root.source === 'default',
       });
       if (value.remember === true && !(isRoot && root.source === 'setting')) {
-        await deps.writeRoot(parentDir).catch((error: unknown) => {
+        await writeRoot(parentDir).catch((error: unknown) => {
           log.warn('could not save the projects root after creating a project', { error: String(error) });
         });
       }

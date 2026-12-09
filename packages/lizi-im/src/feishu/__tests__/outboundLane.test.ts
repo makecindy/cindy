@@ -103,7 +103,8 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
 
 import * as outbound from '../outbound.js';
 import { start } from '../streamingText.js';
-import { createFeishuScope, runInScope } from '../moduleScope.js';
+import { createFeishuScope, getScope, runInScope } from '../moduleScope.js';
+import type { IMHost } from '../../types.js';
 
 const creds = { appId: 'cli_test', appSecret: 'secret', service: 'feishu' as const };
 const otherCreds = { appId: 'cli_other_account', appSecret: 'secret', service: 'feishu' as const };
@@ -996,7 +997,45 @@ describe('feishu card lane registry', () => {
 });
 
 describe('private notification topic output', () => {
-  beforeEach(() => { vi.clearAllMocks(); rebindFresh(); });
+  const stored = new Map<string, string>();
+  const host = { secrets: {
+    readResult: (key: string) => stored.has(key) ? { kind: 'value', value: stored.get(key)! } : { kind: 'missing' },
+    write: (key: string, value: string) => { stored.set(key, value); return true; },
+  } } as IMHost;
+  beforeEach(() => { vi.clearAllMocks(); stored.clear(); getScope().host = host; rebindFresh(); });
+
+  it.each([true, false])('keeps unknown writes across restart (accepted id: %s)', async hasReceipt => {
+    const location = { message_id: 'om_answer', chat_id: 'oc_private', thread_id: 'omt_private' };
+    const options = { threadTs: 'feishu-topic:om_root:omt_private:oc_private' };
+    const enter = (run: () => Promise<void>) => runInScope(createFeishuScope({ host }), async () => {
+      outbound.bindClient(creds);
+      try { await run(); } finally { outbound.unbindClient(); }
+    });
+    if (hasReceipt) larkMocks.reply.mockResolvedValueOnce({ data: { message_id: 'om_answer' } });
+    else larkMocks.reply.mockRejectedValueOnce(new Error('connection lost after POST'));
+    larkMocks.getMessage.mockRejectedValueOnce(new Error('lookup unavailable'));
+    await enter(async () => { await expect(outbound.sendText('ou_owner', 'sensitive-body-sentinel', options)).rejects.toThrow(); });
+    expect([...stored.values()].join('')).not.toContain('sensitive-body-sentinel');
+    larkMocks.getMessage.mockReset();
+    larkMocks.getMessage.mockResolvedValue({ data: { items: [location] } });
+    await enter(async () => {
+      if (hasReceipt) await expect(outbound.sendText('ou_owner', 'sensitive-body-sentinel', options)).resolves.toEqual({ messageId: 'om_answer' });
+      else await expect(outbound.sendText('ou_owner', 'sensitive-body-sentinel', options)).rejects.toThrow(/reconciliation/);
+    });
+    expect(larkMocks.reply).toHaveBeenCalledTimes(1);
+    expect(larkMocks.create).not.toHaveBeenCalled();
+    if (!hasReceipt) expect(larkMocks.getMessage).not.toHaveBeenCalled();
+    larkMocks.reply.mockResolvedValueOnce({ data: { ...location, message_id: 'om_new_answer' } });
+    await enter(async () => {
+      await expect(outbound.sendText('ou_owner', 'a new response', options))
+        .resolves.toEqual({ messageId: 'om_new_answer' });
+      if (!hasReceipt) await expect(outbound.sendText('ou_owner', 'sensitive-body-sentinel', options))
+        .rejects.toThrow(/reconciliation/);
+    });
+    expect(larkMocks.reply).toHaveBeenCalledTimes(2);
+    expect(larkMocks.create).not.toHaveBeenCalled();
+    larkMocks.getMessage.mockReset();
+  });
 
   it('keeps text, interactive cards and streaming openers on the explicit topic root', async () => {
     await outbound.sendText('ou_owner', 'first', { threadTs: 'om_notification_a' });
@@ -1039,6 +1078,55 @@ describe('private notification topic output', () => {
       expect(larkMocks.reply.mock.calls[1]?.[0].data).not.toHaveProperty('reply_in_thread');
       expect(larkMocks.reply.mock.calls[1]?.[0].path).toEqual({ message_id: 'om_merge_root' });
       expect(larkMocks.create).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['body', 'thrown'] as const)('does not downgrade a known topic on 230072 (%s)', async shape => {
+    const lane = 'g/oc_topic_chat/omt_existing';
+    outbound.pushPatchableOpener(lane, 'om_opener', 'om_trigger');
+    outbound.claimPatchableOpener(lane);
+    expect(outbound.rearmAnchorToTrigger(lane, 'om_opener')).toBe(true);
+    if (shape === 'body') {
+      larkMocks.reply.mockResolvedValueOnce({ code: 230072, data: { message_id: '' } } as never);
+    } else {
+      larkMocks.reply.mockRejectedValueOnce(Object.assign(new Error('unsupported'), { code: 230072 }));
+    }
+    await expect(outbound.sendText(lane, 'topic answer')).rejects.toThrow();
+    expect(larkMocks.reply).toHaveBeenCalledTimes(1);
+    expect(larkMocks.reply.mock.calls[0]?.[0].data).toHaveProperty('reply_in_thread', true);
+    expect(larkMocks.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['receipt', 'lookup', 'wrong-topic', 'wrong-chat', 'missing', 'unsupported'] as const)(
+    'verifies private topic delivery without a second POST (%s)', async shape => {
+      const location = { message_id: 'om_answer', chat_id: 'oc_private', thread_id: 'omt_private' };
+      larkMocks.reply.mockResolvedValueOnce(shape === 'unsupported'
+        ? { code: 230072, data: { message_id: '' } } as never
+        : { data: shape === 'receipt' ? location : { message_id: 'om_answer' } });
+      larkMocks.getMessage.mockResolvedValueOnce({ data: { items: shape === 'missing' ? [] : [
+        { ...location, ...(shape === 'wrong-topic' ? { thread_id: 'omt_other' } : {}),
+          ...(shape === 'wrong-chat' ? { chat_id: 'oc_other' } : {}) },
+      ] } });
+      const result = outbound.sendText('ou_owner', 'verification', {
+        threadTs: 'feishu-topic:om_root:omt_private:oc_private',
+      });
+      if (shape === 'receipt' || shape === 'lookup') {
+        await expect(result).resolves.toEqual({ messageId: 'om_answer' });
+      } else {
+        await expect(result).rejects.toThrow();
+        if (shape !== 'unsupported') {
+          await expect(outbound.sendText('ou_owner', 'verification', {
+            threadTs: 'feishu-topic:om_root:omt_private:oc_private',
+          })).rejects.toThrow(/reconciliation/);
+        }
+      }
+      expect(larkMocks.reply).toHaveBeenCalledTimes(1);
+      expect(larkMocks.reply.mock.calls[0]?.[0]).toMatchObject({
+        path: { message_id: 'om_root' }, data: { reply_in_thread: true },
+      });
+      expect(larkMocks.create).not.toHaveBeenCalled();
+      expect(larkMocks.getMessage).toHaveBeenCalledTimes(shape === 'receipt' || shape === 'unsupported' ? 0 : shape === 'lookup' ? 1 : 2);
+      larkMocks.getMessage.mockReset();
     },
   );
 

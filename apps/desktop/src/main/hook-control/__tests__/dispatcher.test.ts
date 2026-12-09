@@ -6527,7 +6527,10 @@ describe('official X companion assignment', () => {
       const resolver = vi.fn(async () => ({ sessionId: 'companion-lane', workingDir: '/companion/home' }));
       const dispatcher = createHookDispatcher({ getConnection: () => config, bindings: memoryBindings(),
         runner: fake.runner, resolveCompanionTarget: resolver, log: noopLog });
-      dispatcher.handleDispatch(config.id, dispatch({ externalKey: `${provider}:dm:principal`, source: { im: provider } }), out.send);
+      dispatcher.handleDispatch(config.id, dispatch({
+        externalKey: `${provider}:dm:principal`, source: { im: provider },
+        ...(provider === 'slack' ? { workspace: 'chat', sessionId: null } : {}),
+      }), out.send);
       await tick(30);
       expect(resolver).toHaveBeenCalledWith('bot-one', `${provider}:dm:principal`, undefined, provider);
       expect(fake.calls[0]).toMatchObject({ sessionId: 'companion-lane', companionBotId: 'bot-one', isNew: false });

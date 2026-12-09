@@ -129,10 +129,9 @@ it.each(['light', 'dark'] as const)('protects the offline cloud identity in its 
   }
 });
 
-it.each(['dark', 'light'] as const)('protects offline cloud replies over fully visible wallpaper in %s mode', async mode => {
+it.each(['dark', 'light'] as const)('keeps offline cloud replies transparent over wallpaper in %s mode', async mode => {
   h.platform = 'android';
   h.mode = mode;
-  const { palettes } = await import('@/theme/tokens');
   const rich = '```cindy-ui\n{"version":1,"seq":1,"op":"create","id":"t","kind":"text","props":{"text":"hello"}}\n```';
   h.room.messages = [message(2, id(1), [{ type: 'text', text: 'hello' }]), message(3, id(1), [{ type: 'text', text: rich }])];
   for (const selected of ['custom', 'none'] as const) {
@@ -142,12 +141,7 @@ it.each(['dark', 'light'] as const)('protects offline cloud replies over fully v
       const parent = container.querySelector(selector)!.parentElement!;
       const style = JSON.parse(parent.dataset.style!);
       const fill = Object.assign({}, ...[style].flat()).backgroundColor;
-      if (selected === 'none') {
-        expect(fill).toBeUndefined();
-      } else {
-        const frame = mode === 'dark' ? '#ffffff' : '#000000';
-        expect(contrastRatio(palettes[mode].textPrimary, compositeFill(fill, frame))).toBeGreaterThanOrEqual(4.5);
-      }
+      expect(fill).toBeUndefined();
     }
   }
 });

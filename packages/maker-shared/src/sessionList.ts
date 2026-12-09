@@ -55,6 +55,8 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
     deviceName?: string;
     botId?: string;
     botName?: string;
+    groupId?: string;
+    groupName?: string;
   } | null;
   permissionMode?: string | null;
   pinnedAt?: string | null;
@@ -100,6 +102,7 @@ export type RemoteSessionListMessage = RemoteSessionListMessageLike;
 export type RemoteSessionLiveActivityPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
 export interface RemoteSessionLiveActivity {
+  completionToken?: string;
   turnInboxPolicy?: 'silent' | 'notify';
   workingPhase?: string;
   sessionId: string;

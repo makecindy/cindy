@@ -5,15 +5,11 @@ import { createHash } from 'node:crypto';
 import { isReviewSensitiveCredentialPath } from '@cindy/maker-core';
 import { and, desc, eq, inArray, isNull, lt, ne, notLike, or } from 'drizzle-orm';
 
-import { getDbClient } from '../localDb/client/current.js';
+import type { DbClient } from '../localDb/client/DbClient.js';
 import { visibleMessageTextForConversationSearch } from '../localDb/conversationSearch.pure.js';
 import { messages } from '../localDb/schema.js';
-import * as imageCacheStore from '../imageCacheStore.desktop.js';
-import * as cindyChatAttachments from '../cindy-media/chatAttachments.js';
-import * as cindyMediaBlobStore from '../cindy-media/blobStore.desktop.js';
-import { readReviewBranchDiff, readReviewData } from '../git-review/ipc.js';
-import { getTurnChangeSets, listTurnChangeSets } from '../turn-change-set/store.js';
-import type { TurnChangeSetDetail } from '../../shared/turnChangeSet.js';
+import type { ReviewBranchDiffData, ReviewData } from '../../shared/gitReviewWire.js';
+import type { TurnChangeSetDetail, TurnChangeSetSummary } from '../../shared/turnChangeSet.js';
 import { readReviewRunFromAgentMeta } from '../../shared/reviewRun.js';
 import type {
   ReviewArtifactLabel,
@@ -31,6 +27,7 @@ import {
   extractReviewArtifactContent,
   type ReviewArtifactExcerpt,
   type ReviewArtifactWarning,
+  type ReviewPdfTextExtractor,
 } from './reviewArtifactContent.js';
 import {
   assertReviewInlineAttachmentGranted,
@@ -42,8 +39,23 @@ import {
   fingerprintReviewCappedWorkspaceFiles,
   ReviewCappedWorkspaceChangedError,
 } from './reviewCappedWorkspaceFingerprint.js';
-import { readStagedIndexIdentity } from '../git-review/indexIdentityReader.js';
-import { readReviewSubmoduleIdentity } from './reviewSubmoduleIdentity.js';
+import type { readStagedIndexIdentity } from '../git-review/indexIdentityReader.js';
+import type { readReviewSubmoduleIdentity } from './reviewSubmoduleIdentity.js';
+
+export interface ReviewEvidencePorts {
+  readDb(): DbClient['drizzle'];
+  collectSessionImageUrls(content: unknown): string[];
+  collectCindyMediaUrls(content: unknown): string[];
+  resolveImageCacheUrl(url: string): { absPath: string; mimeType: string };
+  resolveCindyMediaUrl(url: string): { absPath: string; mimeType: string };
+  readReviewData(sessionId: string): Promise<ReviewData>;
+  readReviewBranchDiff(sessionId: string, baseRef: string | null): Promise<ReviewBranchDiffData>;
+  readStagedIndexIdentity: typeof readStagedIndexIdentity;
+  readSubmoduleIdentity: typeof readReviewSubmoduleIdentity;
+  listTurnChangeSets(sessionId: string): Promise<TurnChangeSetSummary[]>;
+  getTurnChangeSets(sessionId: string, ids: string[]): Promise<TurnChangeSetDetail[]>;
+  extractPdfText: ReviewPdfTextExtractor;
+}
 
 export interface ReviewAttachmentInput {
   name: string;
@@ -90,7 +102,7 @@ const MAX_TOTAL_ARTIFACT_EXCERPT_CHARS = 72_000;
 const MAX_EXTRACTED_PDFS = 4;
 
 function mapReviewWorkspace(
-  reviewData: Awaited<ReturnType<typeof readReviewData>>,
+  reviewData: ReviewData,
 ): ReviewWorkspaceEvidence {
   const sanitized = sanitizeReviewDiffBucket(reviewData.diffs);
   return {
@@ -107,9 +119,9 @@ function mapReviewWorkspace(
 
 export async function loadReviewBranchEvidence(
   sessionId: string,
-  readBranchDiff: typeof readReviewBranchDiff,
+  readBranchDiff: ReviewEvidencePorts['readReviewBranchDiff'],
 ): Promise<{ branch: ReviewBranchEvidence | null; unavailableReason?: string }> {
-  let data: Awaited<ReturnType<typeof readReviewBranchDiff>>;
+  let data: ReviewBranchDiffData;
   try {
     data = await readBranchDiff(sessionId, null);
   } catch (error) {
@@ -160,18 +172,11 @@ interface ReviewWorkspaceSnapshot {
 }
 
 interface ReviewWorkspaceSnapshotDeps {
-  readReviewData: typeof readReviewData;
+  readReviewData: ReviewEvidencePorts['readReviewData'];
   fingerprintCappedWorkspaceFiles: typeof fingerprintReviewCappedWorkspaceFiles;
   readStagedIndexIdentity: typeof readStagedIndexIdentity;
   readSubmoduleIdentity: typeof readReviewSubmoduleIdentity;
 }
-
-const defaultReviewWorkspaceSnapshotDeps: ReviewWorkspaceSnapshotDeps = {
-  readReviewData,
-  fingerprintCappedWorkspaceFiles: fingerprintReviewCappedWorkspaceFiles,
-  readStagedIndexIdentity,
-  readSubmoduleIdentity: readReviewSubmoduleIdentity,
-};
 
 function workspacePathsWithoutContent(workspace: ReviewWorkspaceEvidence): string[] {
   const capped = [workspace.diffs.capped?.staged, workspace.diffs.capped?.unstaged].flatMap(
@@ -215,7 +220,7 @@ function submoduleEvidencePaths(
 }
 
 async function buildReviewWorkspaceSnapshot(
-  reviewData: Awaited<ReturnType<typeof readReviewData>>,
+  reviewData: ReviewData,
   deps: Pick<
     ReviewWorkspaceSnapshotDeps,
     'fingerprintCappedWorkspaceFiles' | 'readStagedIndexIdentity' | 'readSubmoduleIdentity'
@@ -274,11 +279,10 @@ async function buildReviewWorkspaceSnapshot(
   };
 }
 
-export async function readReviewWorkspaceSnapshot(
+async function readReviewWorkspaceSnapshot(
   sourceSessionId: string,
-  depsInput: Partial<ReviewWorkspaceSnapshotDeps> = {},
+  deps: ReviewWorkspaceSnapshotDeps,
 ): Promise<{ workspace: ReviewWorkspaceEvidence; fingerprint: string | null } | null> {
-  const deps = { ...defaultReviewWorkspaceSnapshotDeps, ...depsInput };
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const reviewData = await deps.readReviewData(sourceSessionId);
     try {
@@ -298,20 +302,20 @@ export async function readReviewWorkspaceSnapshot(
   );
 }
 
-export async function reviewWorkspaceFingerprintIsCurrent(
+async function reviewWorkspaceFingerprintIsCurrent(
   sourceSessionId: string,
   expectedFingerprint: string | null,
-  depsInput: Partial<ReviewWorkspaceSnapshotDeps> = {},
+  deps: ReviewWorkspaceSnapshotDeps,
 ): Promise<boolean> {
   if (!expectedFingerprint) return true;
-  const current = await readReviewWorkspaceSnapshot(sourceSessionId, depsInput);
+  const current = await readReviewWorkspaceSnapshot(sourceSessionId, deps);
   return current?.fingerprint === expectedFingerprint;
 }
 
-export async function reviewBranchBaselineIsCurrent(
+async function reviewBranchBaselineIsCurrent(
   sourceSessionId: string,
   branch: ReviewBranchEvidence | null,
-  readBranchDiff: typeof readReviewBranchDiff = readReviewBranchDiff,
+  readBranchDiff: ReviewEvidencePorts['readReviewBranchDiff'],
 ): Promise<boolean> {
   if (!branch) return true;
   try {
@@ -355,8 +359,11 @@ type ReviewVisibleRow = {
   id: string;
 };
 
-async function readReviewVisibleRows(sourceSessionId: string): Promise<ReviewVisibleRow[]> {
-  const db = getDbClient().drizzle;
+async function readReviewVisibleRows(
+  ports: ReviewEvidencePorts,
+  sourceSessionId: string,
+): Promise<ReviewVisibleRow[]> {
+  const db = ports.readDb();
   const rows: ReviewVisibleRow[] = [];
   let cursor: { createdAt: number; id: string } | null = null;
 
@@ -396,7 +403,7 @@ async function readReviewVisibleRows(sourceSessionId: string): Promise<ReviewVis
       if (hasReviewRunMeta(visibleRow.agentMeta)) continue;
       const hasVisibleText =
         visibleMessageTextForConversationSearch(visibleRow.role, visibleRow.content).length > 0;
-      const hasHistoricalArtifact = historicalAttachmentsFromRows([visibleRow]).length > 0;
+      const hasHistoricalArtifact = historicalAttachmentsFromRows(ports, [visibleRow]).length > 0;
       if (visibleRow.role === 'assistant' && !isAssistantFinalAnswer(visibleRow) && !hasHistoricalArtifact) {
         continue;
       }
@@ -410,7 +417,10 @@ async function readReviewVisibleRows(sourceSessionId: string): Promise<ReviewVis
   return rows.reverse();
 }
 
-function fingerprintReviewContextRows(rows: readonly ReviewVisibleRow[]): string {
+function fingerprintReviewContextRows(
+  ports: ReviewEvidencePorts,
+  rows: readonly ReviewVisibleRow[],
+): string {
   const visibleMessages = rows.flatMap((row) => {
     const text = visibleMessageTextForConversationSearch(row.role, row.content);
     return text
@@ -424,7 +434,7 @@ function fingerprintReviewContextRows(rows: readonly ReviewVisibleRow[]): string
         ]
       : [];
   });
-  const historicalArtifacts = historicalAttachmentsFromRows(rows).map((attachment) => ({
+  const historicalArtifacts = historicalAttachmentsFromRows(ports, rows).map((attachment) => ({
     name: attachment.name,
     path: attachment.path,
     url: attachment.url,
@@ -435,10 +445,6 @@ function fingerprintReviewContextRows(rows: readonly ReviewVisibleRow[]): string
   return createHash('sha256')
     .update(JSON.stringify({ visibleMessages, historicalArtifacts }))
     .digest('hex');
-}
-
-export async function readReviewContextFingerprint(sourceSessionId: string): Promise<string> {
-  return fingerprintReviewContextRows(await readReviewVisibleRows(sourceSessionId));
 }
 
 function persistedFileRefs(content: unknown): Array<{ path: string; name?: string }> {
@@ -457,13 +463,16 @@ function persistedFileRefs(content: unknown): Array<{ path: string; name?: strin
   return refs;
 }
 
-function historicalAttachmentsFromRows(rows: readonly ReviewVisibleRow[]): ReviewAttachmentInput[] {
+function historicalAttachmentsFromRows(
+  ports: ReviewEvidencePorts,
+  rows: readonly ReviewVisibleRow[],
+): ReviewAttachmentInput[] {
   const attachments: ReviewAttachmentInput[] = [];
   for (const row of rows) {
-    for (const url of imageCacheStore.collectSessionImageUrls(row.content)) {
+    for (const url of ports.collectSessionImageUrls(row.content)) {
       attachments.push({ name: path.basename(url) || 'image', url, category: 'image' });
     }
-    for (const url of cindyChatAttachments.collectCindyMediaUrls(row.content)) {
+    for (const url of ports.collectCindyMediaUrls(row.content)) {
       attachments.push({ name: path.basename(url) || 'attachment', url });
     }
     for (const ref of persistedFileRefs(row.content)) {
@@ -474,12 +483,6 @@ function historicalAttachmentsFromRows(rows: readonly ReviewVisibleRow[]): Revie
     }
   }
   return attachments;
-}
-
-export async function listReviewHistoricalAttachments(
-  sourceSessionId: string,
-): Promise<ReviewAttachmentInput[]> {
-  return historicalAttachmentsFromRows(await readReviewVisibleRows(sourceSessionId));
 }
 
 function stripMatchingQuotes(value: string): string {
@@ -496,17 +499,18 @@ function stripMatchingQuotes(value: string): string {
 
 export class SensitiveReviewPathError extends Error {}
 
-export async function resolveReviewArtifactPath(
+async function resolveReviewArtifactPath(
+  ports: ReviewEvidencePorts,
   rawPath: string,
   workingDir: string,
 ): Promise<(ResolvedReviewArtifactPath & { mimeType?: string }) | null> {
   try {
     let candidate: { absPath: string; mimeType?: string; managed: boolean };
     if (rawPath.startsWith('xdt-image://')) {
-      const resolved = imageCacheStore.resolveSafe(rawPath);
+      const resolved = ports.resolveImageCacheUrl(rawPath);
       candidate = { absPath: resolved.absPath, mimeType: resolved.mimeType, managed: true };
     } else if (rawPath.startsWith('cindy-media://')) {
-      const resolved = cindyMediaBlobStore.resolveSafe(rawPath);
+      const resolved = ports.resolveCindyMediaUrl(rawPath);
       candidate = { absPath: resolved.absPath, mimeType: resolved.mimeType, managed: true };
     } else {
       if (rawPath.startsWith('clipboard://')) return null;
@@ -537,14 +541,18 @@ export async function resolveReviewArtifactPath(
   }
 }
 
-export async function loadReviewEvidence(input: {
-  sourceSessionId: string;
-  workingDir: string;
-  focus?: string;
-  attachments: ReviewAttachmentInput[];
-  explicitArtifactGrant: ReviewExplicitArtifactGrant;
-}): Promise<LoadedReviewEvidence> {
-  const visibleRows = await readReviewVisibleRows(input.sourceSessionId);
+async function loadReviewEvidence(
+  ports: ReviewEvidencePorts,
+  snapshotDeps: ReviewWorkspaceSnapshotDeps,
+  input: {
+    sourceSessionId: string;
+    workingDir: string;
+    focus?: string;
+    attachments: ReviewAttachmentInput[];
+    explicitArtifactGrant: ReviewExplicitArtifactGrant;
+  },
+): Promise<LoadedReviewEvidence> {
+  const visibleRows = await readReviewVisibleRows(ports, input.sourceSessionId);
   const context: ReviewContextMessage[] = visibleRows
     .map((row) => ({
       role: row.role as 'user' | 'assistant',
@@ -552,18 +560,18 @@ export async function loadReviewEvidence(input: {
     }))
     .filter((message) => message.text.length > 0);
 
-  const summaries = await listTurnChangeSets(input.sourceSessionId);
+  const summaries = await ports.listTurnChangeSets(input.sourceSessionId);
   const latestSummary =
     summaries.length > 0 ? [...summaries].sort((a, b) => b.completedAt - a.completedAt)[0] : null;
   const rawChangeSet = latestSummary
-    ? ((await getTurnChangeSets(input.sourceSessionId, [latestSummary.id]))[0] ?? null)
+    ? ((await ports.getTurnChangeSets(input.sourceSessionId, [latestSummary.id]))[0] ?? null)
     : null;
   const changeSet = sanitizeReviewChangeSet(rawChangeSet).value;
-  const workspaceSnapshot = await readReviewWorkspaceSnapshot(input.sourceSessionId);
+  const workspaceSnapshot = await readReviewWorkspaceSnapshot(input.sourceSessionId, snapshotDeps);
   const workspace = workspaceSnapshot?.workspace ?? null;
   const branchEvidence =
     workspace && !workspace.disabledReason
-      ? await loadReviewBranchEvidence(input.sourceSessionId, readReviewBranchDiff)
+      ? await loadReviewBranchEvidence(input.sourceSessionId, ports.readReviewBranchDiff)
       : { branch: null };
 
   const artifacts: ReviewArtifactLabel[] = [];
@@ -600,7 +608,7 @@ export async function loadReviewEvidence(input: {
     const result = await extractReviewArtifactContent({
       ...params,
       maxChars: Math.min(MAX_ARTIFACT_EXCERPT_CHARS, remaining),
-    });
+    }, ports.extractPdfText);
     if (result.excerpt) {
       artifactExcerpts.push(result.excerpt);
       artifactExcerptChars += result.excerpt.content.length;
@@ -620,7 +628,7 @@ export async function loadReviewEvidence(input: {
       artifactsOmitted = true;
       return false;
     }
-    const resolved = await resolveReviewArtifactPath(params.rawPath, input.workingDir);
+    const resolved = await resolveReviewArtifactPath(ports, params.rawPath, input.workingDir);
     if (!resolved) return false;
     const evidencePath = params.explicit
       ? assertReviewExplicitPathGranted(resolved.absPath, input.explicitArtifactGrant)
@@ -732,7 +740,7 @@ export async function loadReviewEvidence(input: {
     }
   }
 
-  for (const attachment of historicalAttachmentsFromRows(visibleRows)) {
+  for (const attachment of historicalAttachmentsFromRows(ports, visibleRows)) {
     if (artifacts.length >= MAX_ARTIFACTS) {
       artifactsOmitted = true;
       break;
@@ -750,7 +758,7 @@ export async function loadReviewEvidence(input: {
 
   return {
     context,
-    contextFingerprint: fingerprintReviewContextRows(visibleRows),
+    contextFingerprint: fingerprintReviewContextRows(ports, visibleRows),
     workspace,
     workspaceFingerprint: workspaceSnapshot?.fingerprint ?? null,
     branch: branchEvidence.branch,
@@ -768,3 +776,47 @@ export async function loadReviewEvidence(input: {
     artifactsOmitted,
   };
 }
+
+export function createReviewEvidence(ports: ReviewEvidencePorts) {
+  const snapshotDeps = (
+    overrides: Partial<ReviewWorkspaceSnapshotDeps> = {},
+  ): ReviewWorkspaceSnapshotDeps => ({
+    readReviewData: (sessionId) => ports.readReviewData(sessionId),
+    fingerprintCappedWorkspaceFiles: fingerprintReviewCappedWorkspaceFiles,
+    readStagedIndexIdentity: (repoRoot, paths, limits) =>
+      ports.readStagedIndexIdentity(repoRoot, paths, limits),
+    readSubmoduleIdentity: (repoRoot, paths, limits) =>
+      ports.readSubmoduleIdentity(repoRoot, paths, limits),
+    ...overrides,
+  });
+  const readBranchDiff: ReviewEvidencePorts['readReviewBranchDiff'] = (sessionId, baseRef) =>
+    ports.readReviewBranchDiff(sessionId, baseRef);
+  return {
+    loadReviewEvidence: (input: Parameters<typeof loadReviewEvidence>[2]) =>
+      loadReviewEvidence(ports, snapshotDeps(), input),
+    listReviewHistoricalAttachments: async (sourceSessionId: string) =>
+      historicalAttachmentsFromRows(ports, await readReviewVisibleRows(ports, sourceSessionId)),
+    readReviewContextFingerprint: async (sourceSessionId: string) =>
+      fingerprintReviewContextRows(ports, await readReviewVisibleRows(ports, sourceSessionId)),
+    readReviewWorkspaceSnapshot: (
+      sourceSessionId: string,
+      overrides?: Partial<ReviewWorkspaceSnapshotDeps>,
+    ) => readReviewWorkspaceSnapshot(sourceSessionId, snapshotDeps(overrides)),
+    reviewWorkspaceFingerprintIsCurrent: (
+      sourceSessionId: string,
+      expectedFingerprint: string | null,
+      overrides?: Partial<ReviewWorkspaceSnapshotDeps>,
+    ) => reviewWorkspaceFingerprintIsCurrent(sourceSessionId, expectedFingerprint, snapshotDeps(overrides)),
+    reviewBranchBaselineIsCurrent: (
+      sourceSessionId: string,
+      branch: ReviewBranchEvidence | null,
+      read: ReviewEvidencePorts['readReviewBranchDiff'] = readBranchDiff,
+    ) => reviewBranchBaselineIsCurrent(sourceSessionId, branch, read),
+    loadReviewBranchEvidence: (sourceSessionId: string) =>
+      loadReviewBranchEvidence(sourceSessionId, readBranchDiff),
+    resolveReviewArtifactPath: (rawPath: string, workingDir: string) =>
+      resolveReviewArtifactPath(ports, rawPath, workingDir),
+  };
+}
+
+export type ReviewEvidence = ReturnType<typeof createReviewEvidence>;

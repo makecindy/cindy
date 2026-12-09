@@ -1,5 +1,8 @@
 {
   "picker": {
+    "windowUnverified": "Jendela konteks belum terverifikasi",
+    "nativePermissions": "Aplikasi lokal · Akses penuh",
+    "clientPermissions": "Aplikasi lokal · Hanya alat aplikasi",
     "adjust": "Sesuaikan",
     "chooseToAdjust": "Pilih model untuk disesuaikan",
     "useModel": "Pakai model",

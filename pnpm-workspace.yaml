@@ -46,6 +46,7 @@ patchedDependencies:
   expo-image@58.0.18: dependency-patches/expo-image@58.0.18.patch
   '@expo/ui@58.0.27': dependency-patches/@expo__ui@58.0.27.patch
   react-native@0.88.1: dependency-patches/react-native@0.88.1.patch
+  react-native-reanimated@4.7.1: dependency-patches/react-native-reanimated@4.7.1.patch
 allowUnusedPatches: true
 allowBuilds:
   "@parcel/watcher": true

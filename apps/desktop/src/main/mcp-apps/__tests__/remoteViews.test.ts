@@ -29,6 +29,7 @@ vi.mock('../sandboxProtocol.js', () => ({
 }));
 import { MCP_APPS_MAX_REMOTE_BYTES } from '../protocol.js';
 import { RemoteMcpAppViews } from '../remoteViews.js';
+import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc.js';
 const document = { viewId: 'remote-view', html: '<p>Private server-authored App</p>',
   csp: "default-src 'none'; connect-src https://private-app.example.invalid", prefersBorder: true,
   policy: { connectDomains: ['https://private-app.example.invalid'] } };
@@ -50,6 +51,7 @@ function linkFixture(): { closeEpoch: (device: string) => number; close: (device
     cancelSubscriptionReplay: vi.fn(), linkedShareUpgrade: null, client: { closeLink }, stopFilePeers,
     daemonOutboundLinks: new Set<string>(), isDelegatedToLiveDaemon: () => false,
     closeOutboundLinkViaRemoteDaemon: vi.fn(),
+    broadcast: vi.fn(), DEVICE_LINK_PUSH,
   };
   const api = new Function(...Object.keys(deps), closeCode +
     '; return { closeEpoch: getRemoteLinkCloseEpoch, close: closeRemoteLink };')(...Object.values(deps));

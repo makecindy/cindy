@@ -7,6 +7,7 @@ import { stripTrailingPathSeparators } from '../../shared/pathText';
 import type { WecomGroupNotificationPublisher } from '../wecomGroupNotification';
 
 export interface ScheduleNotifierDeps {
+  shouldSendFeishuOwnerNotification?: (schedule: Schedule) => Promise<boolean>;
   hasUnrecoveredMatchingFailure?: (run: ScheduleRun) => Promise<boolean>;
   feishuIm: FeishuIM;
   logger: Logger;
@@ -104,6 +105,8 @@ export class ScheduleNotifier implements Notifier {
   }
 
   private async notifyFeishu(schedule: Schedule, run: ScheduleRun): Promise<void> {
+    if (this.deps.shouldSendFeishuOwnerNotification &&
+        !await this.deps.shouldSendFeishuOwnerNotification(schedule)) return;
     const ownerOpenId = this.deps.feishuIm.getOwnerOpenId();
     if (!ownerOpenId) {
       this.deps.logger.warn?.(

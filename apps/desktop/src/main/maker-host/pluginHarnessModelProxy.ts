@@ -6,10 +6,13 @@ import {
   appendProviderRequestPath,
   buildUserProvider,
   storedCustomProviderId,
+  type CatalogModel,
   type CustomProviderConfig,
 } from '@cindy/model-providers';
 import type { AgentKind } from '@cindy/maker-core';
 import type { GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
+import { matchesHostModelProviderAllowlist } from '../../shared/pluginEngines.js';
+import { getActiveCatalog, getBaseOfficialCatalog } from './active-catalog.js';
 import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from './copilot-account-url.js';
 import {
   getProviderRouteCredentialRevision,
@@ -50,7 +53,20 @@ export class ProxyAuthorizationError extends Error {
   }
 }
 
-export interface PluginHarnessModelProxyRoute {
+export interface HostModelProxyLimits {
+  contextWindow?: number;
+  maxOutputTokens?: number;
+}
+
+export function hostModelProxyLimits(model?: CatalogModel): HostModelProxyLimits {
+  const known = (value?: number): value is number => value !== undefined && Number.isSafeInteger(value) && value > 0;
+  return {
+    ...(model?.contextWindowVerified && known(model.contextWindow) ? { contextWindow: model.contextWindow } : {}),
+    ...(known(model?.maxOutput) ? { maxOutputTokens: model.maxOutput } : {}),
+  };
+}
+
+export interface PluginHarnessModelProxyRoute extends HostModelProxyLimits {
   providerId: string;
   protocol: GhostHarnessModelProtocol;
   upstreamBaseUrl: string;
@@ -62,11 +78,12 @@ export interface PluginHarnessModelProxyRoute {
   onUpstreamError?: (info: { status: number; body: string; requestHeaders: Record<string, string> }) => Promise<void> | void;
 }
 
-export interface PluginHarnessModelProxyHandle {
+export interface PluginHarnessModelProxyHandle extends HostModelProxyLimits {
   url: string;
   token: string;
   protocol: GhostHarnessModelProtocol;
   modelId: string;
+  byokRelay?: import('../cindy-brain/pluginHarnesses.js').PluginHarnessHostModelProxyConfig['byokRelay'];
   close: () => Promise<void>;
   onRevoked?: (listener: () => void) => () => void;
 }
@@ -84,10 +101,10 @@ function bearerTokenMatches(authHeader: string | undefined, expectedToken: strin
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function apiKeyHeaderMatches(req: IncomingMessage, expectedToken: string): boolean {
-  const auth = typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined;
+export function apiKeyHeaderMatches(headers: IncomingMessage['headers'], expectedToken: string): boolean {
+  const auth = typeof headers.authorization === 'string' ? headers.authorization : undefined;
   if (bearerTokenMatches(auth, expectedToken)) return true;
-  const xApiKey = typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'] : undefined;
+  const xApiKey = typeof headers['x-api-key'] === 'string' ? headers['x-api-key'] : undefined;
   if (!xApiKey) return false;
   const a = Buffer.from(xApiKey, 'utf8');
   const b = Buffer.from(expectedToken, 'utf8');
@@ -247,7 +264,7 @@ export async function openPluginHarnessModelProxy(
       sendJson(res, 503, { error: { message: 'Session model proxy is closed' } }, true);
       return;
     }
-    if (!apiKeyHeaderMatches(req, token)) {
+    if (!apiKeyHeaderMatches(req.headers, token)) {
       sendJson(res, 401, { error: { message: 'Invalid session proxy token' } });
       return;
     }
@@ -464,6 +481,8 @@ export async function openPluginHarnessModelProxy(
     token,
     protocol: route.protocol,
     modelId: route.upstreamModelId,
+    ...(route.contextWindow !== undefined ? { contextWindow: route.contextWindow } : {}),
+    ...(route.maxOutputTokens !== undefined ? { maxOutputTokens: route.maxOutputTokens } : {}),
     close: closeProxy,
     onRevoked(listener) {
       if (revoked) {
@@ -544,6 +563,25 @@ function stripCustomProviderModelPrefix(modelId: string, providerId: string, sto
   return trimmed;
 }
 
+function buildHostProxyProvider(config: CustomProviderConfig) {
+  const provider = buildUserProvider(config);
+  const openCodeAgents = RUNTIME_PREFERENCE.filter(agent => {
+    const presetId = config.runtimes[agent]?.catalogPresetId;
+    return presetId === 'opencode' || presetId === 'opencode-go';
+  });
+  if (openCodeAgents.length === 0) return provider;
+  const { presets, modelRegistry } = getBaseOfficialCatalog();
+  const runtimes = Object.fromEntries(
+    openCodeAgents.map(agent => [agent, config.runtimes[agent]]),
+  );
+  const openCode = buildUserProvider({ ...config, runtimes }, { presets, modelRegistry });
+  return {
+    ...provider,
+    routing: { ...provider.routing, ...openCode.routing },
+    models: { ...provider.models, ...openCode.models },
+  };
+}
+
 export async function resolveHostModelProxyRoute(
   input: {
     hostProviderId: string;
@@ -570,6 +608,12 @@ export async function resolveHostModelProxyRoute(
     }
     const initialRevision = getProviderRouteCredentialRevision(hostProviderId);
     const upstreamModelId = stripXaiSubscriptionModelPrefix(trimmedModel, hostProviderId);
+    const providers = getActiveCatalog().providers;
+    const catalogProvider = providers.find(provider => provider.id === hostProviderId)
+      ?? providers.find(provider => provider.id === 'xai');
+    const model = RUNTIME_PREFERENCE.map(agent => catalogProvider?.models[agent]?.find(entry =>
+      stripXaiSubscriptionModelPrefix(entry.id, hostProviderId) === upstreamModelId,
+    )).find(entry => entry !== undefined);
     const assertXaiCoherent = (): void => {
       deps.assertOwnerBoundary?.();
       if (isProviderRouteMutationInProgress(hostProviderId)) {
@@ -593,6 +637,7 @@ export async function resolveHostModelProxyRoute(
       protocol: 'openai-responses',
       upstreamBaseUrl: DEFAULT_XAI_OAUTH_UPSTREAM_BASE,
       upstreamModelId,
+      ...hostModelProxyLimits(model),
       assertAuthorized: assertXaiCoherent,
       resolveUpstreamHeaders: async () => {
         assertXaiCoherent();
@@ -622,7 +667,7 @@ export async function resolveHostModelProxyRoute(
     throw new Error(`Provider ${custom.name} OAuth mode is not supported for plugin harness routing`);
   }
 
-  const provider = buildUserProvider(custom);
+  const provider = buildHostProxyProvider(custom);
   const candidateModelId = stripCustomProviderModelPrefix(trimmedModel, hostProviderId, storedId);
   let matched: (ResolvedCustomRuntimeTarget & { upstreamModelId: string }) | null = null;
   let modelListedOnAnyRuntime = false;
@@ -678,7 +723,7 @@ export async function resolveHostModelProxyRoute(
         revokeProxy: true,
       });
     }
-    const liveProvider = buildUserProvider(liveCustom);
+    const liveProvider = buildHostProxyProvider(liveCustom);
     const liveWireModel = liveCustom.runtimes[agent]?.models?.some((item) => item.id === upstreamModelId)
       ? upstreamModelId
       : modelListedOnAnyRuntime
@@ -706,6 +751,9 @@ export async function resolveHostModelProxyRoute(
     upstreamBaseUrl: baseUrl,
     ...(requestPath ? { requestPath } : {}),
     upstreamModelId,
+    ...hostModelProxyLimits(modelListedOnAnyRuntime ? provider.models[agent]?.find(entry =>
+      stripCustomProviderModelPrefix(entry.id, hostProviderId, storedId) === upstreamModelId,
+    ) : undefined),
     assertAuthorized: assertCustomCoherent,
     ...(authMethod === 'oauth'
       ? {
@@ -767,11 +815,9 @@ export function createPluginHarnessModelProxyOpener(
     if (!harness?.hostModelRouting?.protocols.length) {
       throw new Error(`Task engine ${harness?.name ?? harnessKey} does not declare hostModelRouting`);
     }
-    if (
-      harness.hostModelRouting.providers?.length
-      && !harness.hostModelRouting.providers.some((slug) =>
-        route.providerId === slug || (slug === 'xai' && ports.routeDeps.isXaiSubscriptionProviderId(route.providerId)))
-    ) {
+    if (!matchesHostModelProviderAllowlist(harness.hostModelRouting.providers, route.providerId, {
+      xai: () => ports.routeDeps.isXaiSubscriptionProviderId(route.providerId),
+    })) {
       throw new Error(`Task engine ${harness.name} does not support host provider ${route.providerId}`);
     }
 

@@ -474,7 +474,10 @@ export class ScheduleWebhookRemote {
     const isCurrent = this.githubGuard(socket);
     if (!this.deps.onGithubPrs) throw new Error('GITHUB_RECEIVER_UNAVAILABLE');
     await this.deps.onGithubPrs(missing, isCurrent, { reason: 'reconnect', notify: missing });
-    if (isCurrent()) for (const url of missing) this.githubVerified.add(url.toLowerCase());
+    if (isCurrent()) {
+      for (const url of missing) this.githubVerified.add(url.toLowerCase());
+      this.deps.onChanged?.();
+    }
   }
 
   private refreshGithubHealth(): void {
@@ -965,7 +968,10 @@ export class ScheduleWebhookRemote {
         if (canAcknowledge() && socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: 'ack', batchId }));
       },
       (error) => {
-        if (canAcknowledge() && delivery.scheduleId === GITHUB_WATCH_SCHEDULE) this.githubBatchFailed = true;
+        if (canAcknowledge() && delivery.scheduleId === GITHUB_WATCH_SCHEDULE) {
+          this.githubBatchFailed = true;
+          this.deps.onChanged?.();
+        }
         this.deps.logger.warn?.('[schedule-webhook] batch not stored', { error: String(error) });
       },
     );
@@ -1017,6 +1023,7 @@ export class ScheduleWebhookRemote {
       }).catch((error) => {
         if (!sameConnection()) return;
         this.githubBatchFailed = true;
+        this.deps.onChanged?.();
         this.deps.logger.warn?.('[schedule-webhook] GitHub overflow recovery failed', { error: String(error) });
         this.scheduleGithubOverflowSweep(socket, RECONCILE_RETRY_MS);
       });

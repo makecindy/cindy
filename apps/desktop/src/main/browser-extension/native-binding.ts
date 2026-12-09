@@ -106,9 +106,15 @@ export function createNativeBinding(options: NativeBindingOptions): NativeBindin
     }
   }
 
-  async function privateDirectory(dir: string, admit?: () => void): Promise<void> {
+  async function privateDirectory(dir: string, admit?: () => void, existingParent = false): Promise<void> {
+    if (existingParent && !(await fs.lstat(path.dirname(dir), { bigint: true })).isDirectory())
+      throw new Error('NATIVE_PATH_UNSAFE');
     admit?.();
-    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    try {
+      await fs.mkdir(dir, { recursive: !existingParent, mode: 0o700 });
+    } catch (error) {
+      if (!existingParent || (error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
     admit?.();
     const stat = await fs.lstat(dir, { bigint: true });
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('NATIVE_PATH_UNSAFE');
@@ -166,7 +172,12 @@ $values = @(foreach ($key in $keys) {
     return values;
   }
 
-  async function registeredBinary(expectedBinary?: string, reader?: WindowsManifestReader): Promise<string | null> {
+  function isProfilePermissionError(error: unknown): boolean {
+    return ['EPERM', 'EACCES', 'EROFS'].includes((error as NodeJS.ErrnoException)?.code ?? '');
+  }
+
+  async function registeredBinary(expectedBinary?: string, reader?: WindowsManifestReader,
+    inaccessible?: Map<string, unknown>, profiles?: string[]): Promise<string | null> {
     const requiredFiles = new Set<string>();
     if (expectedBinary !== undefined && platform === 'win32') {
       let files: readonly string[];
@@ -180,7 +191,7 @@ $values = @(foreach ($key in $keys) {
       for (const file of files) requiredFiles.add(file);
     }
     const files = new Set([registrationFile, ...requiredFiles,
-      ...(platform === 'win32' ? [] : browserProfiles().map(profile =>
+      ...(platform === 'win32' ? [] : (profiles ?? await registrationProfiles()).map(profile =>
         path.join(profile, 'NativeMessagingHosts', options.hostName + '.json')))]);
     let matched: string | null = null;
     for (const file of files) {
@@ -188,12 +199,16 @@ $values = @(foreach ($key in $keys) {
       try { text = (await readBoundedFileNoFollow(file, 65536))?.toString('utf8') ?? ''; }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !requiredFiles.has(file)) continue;
+        if (inaccessible && file !== registrationFile && isProfilePermissionError(error)) {
+          inaccessible.set(file, error);
+          continue;
+        }
         throw error;
       }
       const target = (JSON.parse(text) as { path?: unknown }).path;
       if (typeof target !== 'string') throw new Error('NATIVE_PATH_UNSAFE');
-      if (expectedBinary === undefined || target !== expectedBinary) return target;
-      matched = target;
+      if (expectedBinary === undefined || (!inaccessible && target !== expectedBinary)) return target;
+      if (matched === null || matched === expectedBinary) matched = target;
     }
     return matched;
   }
@@ -217,6 +232,30 @@ $values = @(foreach ($key in $keys) {
             'BraveSoftware/Brave-Browser',
           ].map((p) => path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), p)))
     );
+  }
+
+  async function registrationProfiles(skipped?: Map<string, unknown>): Promise<string[]> {
+    const profiles = browserProfiles();
+    if (platform !== 'darwin') return profiles;
+    const eligible: string[] = [];
+    for (const profile of profiles) {
+      const file = path.join(profile, 'NativeMessagingHosts', options.hostName + '.json');
+      try {
+        if ((await fs.lstat(profile, { bigint: true })).isSymbolicLink()) {
+          skipped?.set(file, new Error('NATIVE_PATH_UNSAFE'));
+          continue;
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        if (!isProfilePermissionError(error)) throw error;
+        if (skipped) {
+          skipped.set(file, error);
+          continue;
+        }
+      }
+      eligible.push(profile);
+    }
+    return eligible;
   }
 
   function portListening(port: number): Promise<boolean> {
@@ -266,7 +305,8 @@ $values = @(foreach ($key in $keys) {
       await fs.rm(registrationFile, { force: true });
       return;
     }
-    for (const profile of browserProfiles()) {
+    let registrationStillInUse = false;
+    for (const profile of await registrationProfiles()) {
       const file = path.join(profile, 'NativeMessagingHosts', options.hostName + '.json');
       const registered = await fs.readFile(file, 'utf8').catch(() => null);
       let target: unknown = null;
@@ -275,9 +315,15 @@ $values = @(foreach ($key in $keys) {
       } catch {
         target = null;
       }
-      if (target === ours) await fs.rm(file, { force: true });
+      if (target !== ours) continue;
+      try {
+        await fs.rm(file, { force: true });
+      } catch (error) {
+        if (platform !== 'darwin' || !isProfilePermissionError(error)) throw error;
+        registrationStillInUse = true;
+      }
     }
-    await fs.rm(registrationFile, { force: true });
+    if (!registrationStillInUse) await fs.rm(registrationFile, { force: true });
   }
 
   async function liveExtensionIds(ownPort: number, own: readonly string[]): Promise<string[]> {
@@ -457,7 +503,7 @@ $values = @(foreach ($key in $keys) {
 
     async function anyManifestReferencesBinary(): Promise<boolean> {
       const files = platform === 'win32' ? [registrationFile] : [registrationFile,
-        ...browserProfiles().map(profile =>
+        ...(await registrationProfiles()).map(profile =>
           path.join(profile, 'NativeMessagingHosts', options.hostName + '.json'))];
       for (const file of files) {
         if (await manifestReferencesBinary(file)) return true;
@@ -492,7 +538,7 @@ $values = @(foreach ($key in $keys) {
 
     async function anyExternalManifestReferencesBinary(): Promise<boolean> {
       if (platform === 'win32') return false;
-      for (const profile of browserProfiles()) {
+      for (const profile of await registrationProfiles()) {
         const file = path.join(profile, 'NativeMessagingHosts', options.hostName + '.json');
         if (await manifestReferencesBinary(file)) return true;
       }
@@ -539,7 +585,9 @@ $values = @(foreach ($key in $keys) {
       admit();
       await privateDirectory(root, admit);
       admit();
-      const registered = await registeredBinary(binary, reader);
+      const inaccessible = platform === 'darwin' ? new Map<string, unknown>() : undefined;
+      const profiles = platform === 'win32' ? [] : await registrationProfiles(inaccessible);
+      const registered = await registeredBinary(binary, reader, inaccessible, profiles);
       if (registered !== null && registered !== binary) {
         if (!takeover || !await options.confirmTakeover?.())
           return { ok: false as const, error: 'NATIVE_BINDING_UNAVAILABLE' as const, reason: 'NATIVE_HOST_IN_USE' };
@@ -615,12 +663,27 @@ $values = @(foreach ($key in $keys) {
           admit();
         }
       } else {
-        for (const profile of browserProfiles()) {
+        let installed = false;
+        let profileError = inaccessible?.values().next().value;
+        for (const profile of profiles) {
           const dir = path.join(profile, 'NativeMessagingHosts');
           const manifestFile = path.join(dir, options.hostName + '.json');
           admit();
-          await privateDirectory(dir, admit);
-          await writeIfChanged(admit, manifestFile, manifestJson, 0o600);
+          if (inaccessible?.has(manifestFile)) continue;
+          try {
+            await privateDirectory(dir, admit, platform === 'darwin');
+            await writeIfChanged(admit, manifestFile, manifestJson, 0o600);
+            installed = true;
+          } catch (error) {
+            if (platform !== 'darwin') throw error;
+            if (isProfilePermissionError(error)) profileError = error;
+            else if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          }
+        }
+        admit();
+        if (platform === 'darwin' && !installed) {
+          state = 'unavailable';
+          throw profileError ?? Object.assign(new Error('No browser profile available'), { code: 'ENOENT' });
         }
       }
       admit();
@@ -658,7 +721,7 @@ $values = @(foreach ($key in $keys) {
     const admit = () => assertAdmission(request);
     const wasReady = state === 'ready';
     const settleState = async () => {
-      state = wasReady && await registrationStillOurs(port) ? 'ready' : 'unavailable';
+      state = wasReady && state === 'ready' && await registrationStillOurs(port) ? 'ready' : 'unavailable';
     };
     try {
       admit();

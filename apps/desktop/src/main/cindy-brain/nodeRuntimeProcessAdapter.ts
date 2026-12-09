@@ -1,3 +1,8 @@
+import {
+  GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV, GHOST_HARNESS_HOST_MODEL_ID_ENV,
+  GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV, GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV,
+  GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV, GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV,
+} from '@cindy/plugin-protocol';
 import { EventEmitter } from 'node:events';
 import type { NodeWorkerProcess, NodeWorkerStartupObservation, NodeWorkerStartupState } from './nodeRuntimeBroker.js';
 export interface PluginNodeProcess extends Pick<NodeJS.EventEmitter, 'on' | 'removeListener'> {
@@ -7,6 +12,20 @@ export interface PluginNodeProcess extends Pick<NodeJS.EventEmitter, 'on' | 'rem
   postMessage(message: unknown): void;
   kill(): boolean;
 }
+const HOST_MODEL_ENV_NAMES = new Set<string>([
+  GHOST_HARNESS_HOST_MODEL_CONTEXT_WINDOW_ENV, GHOST_HARNESS_HOST_MODEL_ID_ENV,
+  GHOST_HARNESS_HOST_MODEL_MAX_OUTPUT_TOKENS_ENV, GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV,
+  GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV, GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV,
+]);
+
+export function applyHarnessModelEnv(env: NodeJS.ProcessEnv, overrideEnv?: Readonly<Record<string, string>>): void {
+  if (overrideEnv === undefined) return;
+  for (const name of Object.keys(env)) {
+    if (HOST_MODEL_ENV_NAMES.has(name.toUpperCase())) delete env[name];
+  }
+  Object.assign(env, overrideEnv);
+}
+
 export function pluginNodeEnvironment(
   ghostId: string,
   inherited: NodeJS.ProcessEnv = process.env,

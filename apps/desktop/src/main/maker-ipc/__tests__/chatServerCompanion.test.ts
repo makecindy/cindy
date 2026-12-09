@@ -525,6 +525,35 @@ describe('Chat Server cloud companions', () => {
     expect(order.indexOf(`POST /actors/${botActor}/profile`)).toBeGreaterThan(order.indexOf(`PATCH /actors/${botActor}`));
   });
 
+  it('drains an in-flight profile publication and skips later publications for companions switching off', async () => {
+    const secondActor = '60000000-0000-4000-8000-0000000000b2';
+    const publication = Promise.withResolvers<{ body: object }>();
+    host.writeCloudSync = vi.fn(async () => undefined);
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Mia renamed', avatar: null, status: 'active' },
+      { id: 'later-bot', displayName: 'Later renamed', avatar: null, status: 'active' }];
+    home = 'desk-1'; claimed = true;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') return { body: [
+        ...respond(route, method, body).body as object[],
+        { id: secondActor, kind: 'bot', externalId: 'later-bot', name: 'Later', homeDeviceId: home },
+      ] };
+      if (route === `/actors/${botActor}/profile`) return publication.promise;
+      return respond(route, method, body);
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(1);
+    const runtime = activeCompanionCloud()!;
+    const first = runtime.setCloudSync('local-bot', false);
+    const second = runtime.setCloudSync('later-bot', false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.writeCloudSync).not.toHaveBeenCalled();
+    publication.resolve({ body: {} });
+    await expect(Promise.all([first, second])).resolves.toEqual([{ ok: true }, { ok: true }]);
+    expect(calls(`/actors/${secondActor}/profile`, 'POST')).toHaveLength(0);
+    expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(1);
+    expect(calls(`/actors/${secondActor}`, 'PATCH')).toHaveLength(1);
+  });
+
   it('never publishes the name or avatar from a copy whose home is another computer', async () => {
     fixture.profiles = [{ id: 'local-bot', displayName: 'Mia (stale copy)', avatar: null, status: 'active' }];
     home = 'laptop';

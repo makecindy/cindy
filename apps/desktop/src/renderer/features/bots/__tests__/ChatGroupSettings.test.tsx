@@ -74,6 +74,7 @@ const mocks = vi.hoisted(() => ({
   registeredDeviceIds: null as ReadonlySet<string> | null,
   directoryAuthoritative: false,
   ownerGeneration: 1,
+  demotedBotIds: [] as string[],
 }));
 const profiles = vi.hoisted(() => ({
   list: [{ id: 'bot', name: 'Partner', status: 'active', sessions: [] as Array<{ id: string }>, capabilities: {}, skills: [] as string[] }],
@@ -85,10 +86,19 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
 }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
-  ModelSelector: ({ modelId, onModelChange }: { modelId: string; onModelChange?: (id: string) => void }) => (
-    <button type="button" data-testid="mock-model-selector" onClick={() => onModelChange?.('gpt-5')}>
-      {modelId || 'default-model'}
-    </button>
+  ModelSelector: ({ modelId, deviceId, onModelChange, onUnifiedSelect }: Pick<
+    React.ComponentProps<typeof import('@/components/new-chat/ModelSelector').ModelSelector>,
+    'modelId' | 'deviceId' | 'onModelChange' | 'onUnifiedSelect'
+  >) => (
+    <>
+      <button type="button" onClick={() => onUnifiedSelect?.({
+        engine: 'cc', providerId: 'remote-sub', modelId: 'remote-opus', fast: false,
+        favoriteUid: null, agentDevice: { deviceId: 'linux', name: 'Linux' },
+      })}>Select remote model</button>
+      <button type="button" data-device={deviceId} data-testid="mock-model-selector" onClick={() => onModelChange?.('gpt-5')}>
+        {modelId || 'default-model'}
+      </button>
+    </>
   ),
 }));
 vi.mock('@/hooks/useModelPickerAgents', () => ({
@@ -107,7 +117,7 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useAccountRegisteredDeviceIds: () => mocks.directoryAuthoritative ? mocks.registeredDeviceIds : null,
 }));
 vi.mock('../RemoteBotSettings', () => ({ RemoteBotSettings: () => null }));
-vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => ({ demotedBotIds: [] as string[] }) }));
+vi.mock('../companionCloudStore', () => ({ useCompanionCloud: () => ({ demotedBotIds: mocks.demotedBotIds, selfDeviceId: 'win-a', actors: [] }) }));
 vi.mock('../BotsHomeView', () => ({
   BotSettings: ({ bot, initialPage }: { bot: { id: string; name: string }; initialPage?: string }) => (
     <div data-testid="bot-settings" data-bot-id={bot.id} data-initial-page={initialPage}>{bot.name}</div>
@@ -123,6 +133,8 @@ vi.mock('../botStore', () => ({ useBotProfiles: () => profiles.list }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => null }));
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
+  isDataOwnerPushCurrent: () => true,
   getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: mocks.ownerGeneration }),
   isDataOwnerGenerationCurrent: (owner: { generation: number }) => owner.generation === mocks.ownerGeneration,
 }));
@@ -493,6 +505,7 @@ beforeEach(() => {
   vi.clearAllMocks(); mocks.manage.mockResolvedValue({ ok: true }); mocks.ownedBots.mockResolvedValue({ ok: true, bots: [] });
   mocks.confirm.mockResolvedValue(true);
   mocks.ownerGeneration = 1;
+  mocks.demotedBotIds = [];
   Object.defineProperty(window, 'electronAPI', {
     configurable: true,
     value: {
@@ -570,6 +583,20 @@ it('edits only this member avatar and hides editing on older servers', async () 
   await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({
     groupId: 'room', action: { type: 'avatar', actorId: 'me', avatar: { type: 'reset' } },
   }));
+  expect(mocks.refresh).toHaveBeenCalledOnce();
+});
+it('lets owners and admins change the group picture on servers that support it', async () => {
+  const admin = (value: BotGroupSummary): BotGroupSummary => ({ ...value, members: value.members.map(member => member.isSelf ? { ...member, role: 'admin' } : member) });
+  const view = renderAt({ ...group(), supportsGroupAvatar: true });
+  expect(screen.queryByRole('button', { name: key('changeGroupPicture') })).toBeNull();
+  view.update(admin(group()));
+  expect(screen.queryByRole('button', { name: key('changeGroupPicture') })).toBeNull();
+  view.update({ ...admin(group()), supportsGroupAvatar: true, archived: true });
+  expect(screen.queryByRole('button', { name: key('changeGroupPicture') })).toBeNull();
+  view.update({ ...admin(group()), supportsGroupAvatar: true, avatarUrl: 'https://example.com/group.png' });
+  fireEvent.click(screen.getByRole('button', { name: key('changeGroupPicture') }));
+  fireEvent.click(screen.getByRole('button', { name: key('groupPictureHint') }));
+  await waitFor(() => expect(mocks.manage).toHaveBeenCalledWith({ groupId: 'room', action: { type: 'groupAvatar', avatar: { type: 'reset' } } }));
   expect(mocks.refresh).toHaveBeenCalledOnce();
 });
 it('lets a member change their own nickname while group management and another owner’s grant stay out of reach', async () => {
@@ -867,6 +894,31 @@ it('supports left-click and right-click @-mention in the Members tab without add
   const mentionItem = await screen.findByRole('menuitem', { name: 'bots.groupChat.mention.memberAction:Lin' });
   fireEvent.click(mentionItem);
   expect(onMention).toHaveBeenCalledTimes(2);
+});
+
+it('reads the saved remote model from its own catalog and follows the profile again on reset', async () => {
+  renderAt(group(true), 'companion:bot');
+  await screen.findByTestId('chat-group-bot-controls');
+  await waitFor(() => expect(mocks.groupBotSettingsGet).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole('button', { name: 'Select remote model' }));
+  await waitFor(() => expect(mocks.groupBotSettingsSet).toHaveBeenCalledWith({
+    groupId: 'room', botId: 'bot', patch: { modelRoute: expect.objectContaining({
+      model: 'remote-opus', providerId: 'remote-sub', agentDeviceId: 'linux',
+    }) },
+  }));
+  expect(screen.getByTestId('mock-model-selector').getAttribute('data-device')).toBe('linux');
+  fireEvent.click(screen.getByRole('button', { name: key('botControls.model.resetToBot') }));
+  await waitFor(() => expect(screen.getByTestId('mock-model-selector').hasAttribute('data-device')).toBe(false));
+});
+
+it.each(['group-home', 'demoted-copy'])('keeps local-only override controls off a remote companion: %s', async source => {
+  const data = group(true);
+  if (source === 'group-home') data.members[1]!.homeDeviceId = 'win-b';
+  else mocks.demotedBotIds = ['bot'];
+  renderAt(data, 'companion:bot');
+  expect(await screen.findByText(key('removeOwn'))).toBeTruthy();
+  expect(screen.queryByTestId('chat-group-bot-controls')).toBeNull();
+  expect(mocks.groupBotSettingsGet).not.toHaveBeenCalled();
 });
 
 it('renders full per-group companion controls and persists prompt, read-only project tier, and guest resume', async () => {

@@ -230,6 +230,33 @@ describe('model harness choices', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it('offers the byok provider category only on eligible enterprise model rows', () => {
+    const engine = {
+      key: 'droid:droid',
+      availability: { state: 'available' as const },
+      byokModelRelay: true as const,
+      hostModelRouting: { protocols: ['anthropic-messages', 'openai-responses'] as const },
+    };
+    const byokId = 'byok-00000000-0000-4000-8000-000000000001';
+    const messages = { 'claude-code': { outboundApi: 'anthropic-messages' } };
+    const responses = { codex: { outboundApi: 'openai-responses' } };
+    const match = (providers?: string[]) => {
+      const candidate = { ...engine, hostModelRouting: { protocols: [...engine.hostModelRouting.protocols], providers } };
+      const rows = [
+        { providerId: byokId, capabilities: messages, provider: { source: 'organization' } },
+        { providerId: 'personal-messages', capabilities: messages, provider: { source: 'user' } },
+        { providerId: 'byok', capabilities: messages, provider: { source: 'user' } },
+        { providerId: 'xai~acct', capabilities: responses, provider: { source: 'user', auth: { native: 'xai' } } },
+      ];
+      return rows.filter(row => matchingHostRoutedPluginHarnesses([candidate], row, null, row.provider).length)
+        .map(row => row.providerId);
+    };
+    expect(match(['byok'])).toEqual([byokId]);
+    expect(match(['xai'])).toEqual(['xai~acct']);
+    expect(match(['byok', 'xai'])).toEqual([byokId, 'xai~acct']);
+    expect(match()).toEqual([byokId, 'personal-messages', 'byok', 'xai~acct']);
+  });
+
   it('renders and selects compatible host-routed plugin harnesses alongside built-in engines', () => {
     const onChange = vi.fn();
     const onSelectPlugin = vi.fn();
@@ -354,6 +381,21 @@ describe('model harness choices', () => {
         { source: 'user', auth: { native: null } },
       ),
     ).toEqual([chatHarness]);
+
+    const approvedMessages = { ...anthropicHarness, byokModelRelay: true as const };
+    expect(matchingHostRoutedPluginHarnesses(
+      [anthropicHarness, { ...approvedMessages, hostModelRouting: undefined },
+        { ...grokEngine, byokModelRelay: true as const }, approvedMessages],
+      { providerId: 'byok-00000000-0000-4000-8000-000000000001', capabilities: { 'claude-code': { outboundApi: 'anthropic-messages' } } },
+      null, { source: 'organization' },
+    )).toEqual([approvedMessages]);
+
+    const otherSupplier = { ...approvedMessages, hostModelRouting: { ...approvedMessages.hostModelRouting, providers: ['xai'] } };
+    expect(matchingHostRoutedPluginHarnesses(
+      [otherSupplier, approvedMessages],
+      { providerId: 'byok-00000000-0000-4000-8000-000000000001', capabilities: { 'claude-code': { outboundApi: 'anthropic-messages' } } },
+      null, { source: 'organization' },
+    )).toEqual([approvedMessages]);
 
     expect(
       matchingHostRoutedPluginHarnesses(

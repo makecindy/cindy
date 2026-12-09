@@ -1,4 +1,9 @@
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { readHostCollaborationSettings } from '../../maker-host/collaborationSettingsCore.js';
 import { resolveAgentCredentialMode, type AgentKind } from '@cindy/maker-core';
 import { describe, expect, it, vi } from 'vitest';
 import { remoteWorkerProjectFailure } from '../../../renderer/features/cc-agent/collaborationErrors';
@@ -800,6 +805,27 @@ describe('plugin engine Worker', () => {
     }));
   });
 
+  it('allocates a separate dialogue directory before bootstrapping a plugin engine Worker', async () => {
+    const directory = path.resolve('dialogues', WORKER_SESSION_ID);
+    const allocate = vi.fn(() => directory);
+    const { deps, service } = createDeps({
+      admitPluginEngineWorker: admitted(),
+      allocateDialogueWorkspace: allocate,
+    });
+    const lead = { ...(await deps.getLeadSessionRow('lead-1'))!, workingDir: path.resolve('lead-project') };
+    vi.mocked(deps.getLeadSessionRow).mockResolvedValue(lead);
+
+    await expect(service.createWorker({
+      leadSessionId: 'lead-1', role: 'developer', label: 'dialogue-worker', agent: 'acp',
+      providerId: PROVIDER, workerDialogue: true,
+    })).resolves.toMatchObject({ ok: true, workingDir: directory, resolved: { agent: 'acp', providerId: PROVIDER } });
+    expect(allocate).toHaveBeenCalledExactlyOnceWith(WORKER_SESSION_ID, expect.any(Number));
+    expect(deps.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      id: WORKER_SESSION_ID, agentKind: 'acp', workspaceKind: 'dialogue', workingDir: directory,
+    }));
+    expect(deps.resolveWorkerWorkingDir).not.toHaveBeenCalled();
+  });
+
   it('supports remote/shared agentDeviceId and remote executionDeviceId on plugin engine Workers', async () => {
     const admit = vi.fn(async () => ({ model: 'dsh-pro', effort: 'high', permissionMode: 'bypassPermissions' }));
     const { deps, service } = createDeps({ admitPluginEngineWorker: admit });
@@ -1054,6 +1080,41 @@ describe('Orca worker working directory', () => {
     initialTask: 'Run in the assigned project',
   };
 
+  it.each(['project', 'dialogue'] as const)('allocates an independent dialogue for a %s Lead and preserves the old default', async workspaceKind => {
+    const newDirectory = path.resolve('dialogues', WORKER_SESSION_ID);
+    const allocate = vi.fn(() => newDirectory);
+    const { deps, service } = createDeps({ allocateDialogueWorkspace: allocate });
+    const lead = { ...(await deps.getLeadSessionRow('lead-1'))!, workspaceKind, workingDir: path.resolve('lead-directory') };
+    vi.mocked(deps.getLeadSessionRow).mockResolvedValue(lead);
+    await expect(service.createWorker(params)).resolves.toMatchObject({ ok: true, workingDir: lead.workingDir });
+    expect(allocate).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({ workingDir: lead.workingDir, workspaceKind }));
+    await expect(service.createWorker({ ...params, label: 'isolated-worker', workerDialogue: true })).resolves.toMatchObject({ ok: true, workingDir: newDirectory });
+    expect(allocate).toHaveBeenCalledExactlyOnceWith(WORKER_SESSION_ID, expect.any(Number));
+    expect(deps.bootstrapSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      id: WORKER_SESSION_ID, workingDir: newDirectory, workspaceKind: 'dialogue',
+    }));
+    expect(deps.resolveWorkerWorkingDir).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { workingDir: path.resolve('project') },
+    { worktree: { sourceBranch: 'main' } },
+    { executionDeviceId: 'remote' },
+  ])('rejects conflicting dialogue options before allocation: %j', async fields => {
+    const allocate = vi.fn(() => path.resolve('dialogues', WORKER_SESSION_ID));
+    const { deps, service } = createDeps({ allocateDialogueWorkspace: allocate });
+    await expect(service.createWorker({ ...params, workerDialogue: true, ...fields })).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect(allocate).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects explicit dialogue when the host lacks an allocator', async () => {
+    const { deps, service } = createDeps();
+    await expect(service.createWorker({ ...params, workerDialogue: true })).resolves.toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
   it('binds the resolved directory before bootstrap (dispatch belongs to lifecycle)', async () => {
     const requested = path.resolve('candidate link ');
     const resolved = path.resolve('candidate real ');
@@ -1290,6 +1351,31 @@ describe('OrcaWorkerCreationService', () => {
       local.service.createWorker({ leadSessionId: 'lead-1', role: 'reviewer', agent: 'codex', label: 'reviewer' }),
     ).resolves.toMatchObject({ ok: true });
     expect(local.deps.ensureRemoteReadyForSessionStart).toBeUndefined();
+  });
+
+  it.each([undefined, 'peer'])('uses the imported hard limit when reserving a worker on %s', async executionDeviceId => {
+    const profile = await mkdtemp(path.join(os.tmpdir(), 'worker-reservation-'));
+    try {
+      const { deps, service } = createDeps({
+        readCollaborationSettings: () => readHostCollaborationSettings(profile),
+        async withLeadSendLock(_lead, reserve) {
+          await promisify(execFile)(process.execPath, ['-e', 'require("node:fs").writeFileSync(process.argv[1], process.argv[2])',
+            path.join(profile, 'collaboration-settings.json'), JSON.stringify({ workerHardLimit: 1, workerSoftLimit: 1 })]);
+          return reserve();
+        },
+        openRemoteWorker: vi.fn(), recordRemoteWorker: vi.fn(), discardRemoteWorker: vi.fn(),
+        reserveWorkerCreation: vi.fn(async ({ hardLimit }) => hardLimit <= 1
+          ? { ok: false as const, errorCode: 'WORKER_LIMIT_HARD_EXCEEDED' as const }
+          : { ok: true as const, occupiedSlotsBefore: 1 }),
+      });
+      const result = await service.createWorker({ leadSessionId: 'lead-1', role: 'reviewer', label: 'reviewer', agent: 'codex', executionDeviceId });
+      expect(result).toMatchObject({ ok: false, errorCode: 'WORKER_LIMIT_HARD_EXCEEDED', limit: { workerHardLimit: 1 } });
+      expect(deps.reserveWorkerCreation).toHaveBeenCalledWith(expect.objectContaining({ hardLimit: 1 }));
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(deps.openRemoteWorker).not.toHaveBeenCalled();
+    } finally {
+      await rm(profile, { recursive: true, force: true });
+    }
   });
 
   it('counts terminal workers toward the hard limit before any creation side effects', async () => {

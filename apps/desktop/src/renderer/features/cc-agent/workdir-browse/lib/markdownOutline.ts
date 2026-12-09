@@ -14,19 +14,15 @@ export const MAX_OUTLINE_HEADING_RAW_LENGTH = 2048;
 const FRONTMATTER_OPEN_RE = /^---\s*$/;
 const FRONTMATTER_CLOSE_RE = /^(?:---|\.\.\.)\s*$/;
 const BLOCKQUOTE_PREFIX_RE = /^ {0,3}>[ \t]?/;
-const LIST_MARKER_PREFIX_RE = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
+const LIST_MARKER_PREFIX_RE = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))([ \t]+|$)/;
 const ATX_HEADING_PREFIX_RE = /^ {0,3}(#{1,6})(?:[ \t]+|[ \t]*$)/;
 const ESCAPABLE_PUNCT = new Set('\\`*_{}[]()#+-.!~|<>');
+
+type ContainerPrefix = 'quote' | number;
 
 interface ActiveFence {
   ch: '`' | '~';
   minLen: number;
-  blockquoteDepth: number;
-  listContentIndent: number;
-}
-
-interface ActiveHtmlComment {
-  blockquoteDepth: number;
 }
 
 function isFenceCloseLine(text: string, ch: '`' | '~', minLen: number): boolean {
@@ -60,51 +56,49 @@ function stripLeadingColumns(text: string, maxCols: number): { consumed: number;
   return { consumed: cols, rest: text.slice(idx) };
 }
 
-function peelContainerPrefix(lineText: string): {
-  rest: string;
-  blockquoteDepth: number;
-  listContentIndent: number;
-} {
-  let rest = lineText;
-  let blockquoteDepth = 0;
-  let listContentIndent = 0;
+function continueContainers(line: string, containers: ContainerPrefix[]): { rest: string; depth: number } {
+  let rest = line;
+  let depth = 0;
+  for (const prefix of containers) {
+    if (prefix === 'quote') {
+      const quote = BLOCKQUOTE_PREFIX_RE.exec(rest);
+      if (!quote) break;
+      rest = rest.slice(quote[0].length);
+    } else {
+      const indent = stripLeadingColumns(rest, prefix);
+      if (indent.consumed < prefix && indent.rest !== '') break;
+      rest = indent.rest;
+    }
+    depth++;
+  }
+  return { rest, depth };
+}
 
+function openContainers(rest: string, containers: ContainerPrefix[]): string {
   while (true) {
-    const bq = BLOCKQUOTE_PREFIX_RE.exec(rest);
-    if (bq) {
-      blockquoteDepth++;
-      listContentIndent = 0;
-      rest = rest.slice(bq[0].length);
+    const quote = BLOCKQUOTE_PREFIX_RE.exec(rest);
+    if (quote) {
+      containers.push('quote');
+      rest = rest.slice(quote[0].length);
       continue;
     }
     const list = LIST_MARKER_PREFIX_RE.exec(rest);
-    if (list) {
-      listContentIndent += list[0].length;
-      rest = rest.slice(list[0].length);
-      continue;
-    }
-    break;
+    if (!list || /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,})$/.test(rest)) return rest;
+    const marker = list[1];
+    const whitespace = list[2];
+    const padding = whitespace.length > 4 ? 1 : whitespace.length;
+    containers.push(marker.length + Math.max(1, padding));
+    rest = rest.slice(marker.length + padding);
   }
-
-  return { rest, blockquoteDepth, listContentIndent };
 }
 
-function matchHtmlCommentOpen(
-  rest: string,
-  blockquoteDepth: number,
-): { closedOnLine: boolean; comment: ActiveHtmlComment } | null {
+function isHtmlCommentOpen(rest: string): boolean {
   let p = 0;
   while (p < 3 && p < rest.length && rest[p] === ' ') p++;
-  if (!rest.startsWith('<!--', p)) return null;
-  const closedOnLine = rest.indexOf('-->', p + 2) !== -1;
-  return { closedOnLine, comment: { blockquoteDepth } };
+  return rest.startsWith('<!--', p);
 }
 
-function matchFenceOpen(
-  rest: string,
-  blockquoteDepth: number,
-  listContentIndent: number,
-): ActiveFence | null {
+function matchFenceOpen(rest: string): ActiveFence | null {
   let p = 0;
   while (p < 3 && p < rest.length && rest[p] === ' ') p++;
   const ch = rest[p];
@@ -115,12 +109,7 @@ function matchFenceOpen(
   if (minLen < 3) return null;
   if (ch === '`' && rest.indexOf('`', q) !== -1) return null;
 
-  return {
-    ch,
-    minLen,
-    blockquoteDepth,
-    listContentIndent,
-  };
+  return { ch, minLen };
 }
 
 function isAsciiSpaceOrTab(ch: string): boolean {
@@ -477,85 +466,33 @@ export function extractMarkdownHeadings(source: string): MarkdownHeading[] {
     }
   }
 
-  let activeFence: ActiveFence | null = null;
-  let activeHtmlComment: ActiveHtmlComment | null = null;
+  const containers: ContainerPrefix[] = [];
+  let activeBlock: 'comment' | ActiveFence | null = null;
 
   for (; i < lines.length; i++) {
     const lineText = lines[i];
-
-    if (activeFence) {
-      let rest = lineText;
-      let bqMatched = 0;
-      while (bqMatched < activeFence.blockquoteDepth) {
-        const bq = BLOCKQUOTE_PREFIX_RE.exec(rest);
-        if (!bq) break;
-        bqMatched++;
-        rest = rest.slice(bq[0].length);
-      }
-
-      if (bqMatched < activeFence.blockquoteDepth) {
-        activeFence = null;
-      } else if (activeFence.listContentIndent > 0) {
-        if (rest.trim().length === 0) {
-          continue;
-        }
-        const { consumed, rest: afterIndent } = stripLeadingColumns(
-          rest,
-          activeFence.listContentIndent,
-        );
-        if (consumed < activeFence.listContentIndent) {
-          const isUnindentedCloser = isFenceCloseLine(rest, activeFence.ch, activeFence.minLen);
-          activeFence = null;
-          if (isUnindentedCloser) continue;
-        } else {
-          if (isFenceCloseLine(afterIndent, activeFence.ch, activeFence.minLen)) {
-            activeFence = null;
-          }
-          continue;
-        }
-      } else {
-        if (isFenceCloseLine(rest, activeFence.ch, activeFence.minLen)) {
-          activeFence = null;
-        }
-        continue;
-      }
+    const continuation = continueContainers(lineText, containers);
+    if (continuation.depth !== containers.length) {
+      containers.length = continuation.depth;
+      activeBlock = null;
     }
 
-    if (activeHtmlComment) {
-      let rest = lineText;
-      let bqMatched = 0;
-      while (bqMatched < activeHtmlComment.blockquoteDepth) {
-        const bq = BLOCKQUOTE_PREFIX_RE.exec(rest);
-        if (!bq) break;
-        bqMatched++;
-        rest = rest.slice(bq[0].length);
-      }
-
-      if (bqMatched < activeHtmlComment.blockquoteDepth) {
-        activeHtmlComment = null;
-      } else {
-        if (rest.includes('-->')) {
-          activeHtmlComment = null;
-        }
-        continue;
-      }
-    }
-
-    const { rest, blockquoteDepth, listContentIndent } = peelContainerPrefix(lineText);
-
-    const htmlCommentOpen = matchHtmlCommentOpen(rest, blockquoteDepth);
-    if (htmlCommentOpen) {
-      if (!htmlCommentOpen.closedOnLine) {
-        activeHtmlComment = htmlCommentOpen.comment;
-      }
+    if (activeBlock) {
+      const closes = activeBlock === 'comment'
+        ? continuation.rest.includes('-->')
+        : isFenceCloseLine(continuation.rest, activeBlock.ch, activeBlock.minLen);
+      if (closes) activeBlock = null;
       continue;
     }
 
-    const openedFence = matchFenceOpen(rest, blockquoteDepth, listContentIndent);
-    if (openedFence) {
-      activeFence = openedFence;
+    const rest = openContainers(continuation.rest, containers);
+    if (isHtmlCommentOpen(rest)) {
+      if (!rest.includes('-->')) activeBlock = 'comment';
       continue;
     }
+
+    activeBlock = matchFenceOpen(rest);
+    if (activeBlock) continue;
 
     const headingMatch = ATX_HEADING_PREFIX_RE.exec(lineText);
     if (!headingMatch) continue;

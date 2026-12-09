@@ -173,7 +173,7 @@ export function getBotMemoryService(): ReturnType<typeof createBotMemoryService>
 }
 
 import { coordinateBotModelSelection } from '../../maker-ipc/botModelSelectionCoordinator.js';
-import { searchConversations } from '../conversationSearch.js';
+import { readCompanionHistory, searchCompanionHistory } from './botHistoryCore.js';
 import { signalBotProfilesChanged } from '../../maker-ipc/botProfilesChangedSignal.js';
 import {
   BOT_FAILURE_REASONS,
@@ -207,7 +207,7 @@ export function ensureBotGroupLaneSession(input: BotGroupLaneInput, registeredPr
   return ensureBotGroupLane({
     captureOwner: () => captureBotOperationOwner(),
     db: () => getDbClient(),
-    readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
+    readPrimaryRoute: (config, options, pick) => readEffectiveBotPrimaryRoute(config, options, pick),
     syncLanePermission: id => syncBotLanePermission(id),
     syncLinkedPermissions: id => syncBotLinkedLanePermissions(id),
     sessionCreated: id => emitSessionCreated(id),
@@ -929,32 +929,7 @@ async function findExistingCindy(client: ReturnType<typeof getDbClient>) {
 }
 
 export async function searchBotHistory(botId: string, query: string, limit: number) {
-  const db = getDbClient().drizzle;
-  const [profile] = await db
-    .select({ id: botProfiles.id })
-    .from(botProfiles)
-    .where(eq(botProfiles.id, botId))
-    .limit(1);
-  if (!profile) throwIpcError('NOT_FOUND', 'Bot 不存在');
-  const links = await db
-    .select({ sessionId: botSessionLinks.sessionId })
-    .from(botSessionLinks)
-    .where(and(
-      eq(botSessionLinks.botId, botId),
-      ne(botSessionLinks.role, 'channel'),
-    ));
-  return searchConversations(
-    {
-      query,
-      limit,
-      semanticMode: 'hybrid',
-      filters: {
-        status: 'all',
-        sessionIds: links.map((row) => row.sessionId),
-      },
-    },
-    { sessionSources: null },
-  );
+  return searchCompanionHistory({ ...captureBotOperationOwner(), client: getDbClient() }, botId, query, limit);
 }
 
 export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, initialTitle: string) => void): void {
@@ -1306,29 +1281,6 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
   ipcMain.handle('local-db:bots:history', async (event, rawBotId: unknown) => {
     assertTrustedAppRendererEvent(event);
     const botId = readText(rawBotId, 'botId', 128, true);
-    const db = getDbClient().drizzle;
-    const links = await db
-      .select()
-      .from(botSessionLinks)
-      .where(and(eq(botSessionLinks.botId, botId), eq(botSessionLinks.role, 'history')))
-      .orderBy(desc(botSessionLinks.archivedAt));
-    const result = [];
-    for (const link of links) {
-      const [row] = await db
-        .select()
-        .from(sessions)
-        .where(eq(sessions.id, link.sessionId))
-        .limit(1);
-      if (!row) continue;
-      result.push(
-        sessionToCamel({
-          ...row,
-          messageCount: 0,
-          latestMessageContent: null,
-          latestMessageRole: null,
-        }),
-      );
-    }
-    return result;
+    return readCompanionHistory({ ...captureBotOperationOwner(), client: getDbClient() }, botId);
   });
 }

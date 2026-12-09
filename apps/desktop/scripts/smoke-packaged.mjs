@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, execSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { packagedDesktopLayout } from './ci/package-lib.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -41,40 +42,15 @@ if (!['x64', 'arm64'].includes(arch)) {
 
 console.log(`[smoke] platform=${platform} arch=${arch}`);
 
-function resolveExePath() {
-  const baseDir = outDir
-    ? path.resolve(outDir)
-    : path.join(DESKTOP_ROOT, 'out', `${appName}-${platform}-${arch}`);
-  if (!fs.existsSync(baseDir)) {
-    console.error(`[smoke] ERROR: packaged dir not found: ${baseDir}`);
-    console.error(`[smoke]        run 'pnpm --filter ./apps/desktop package' first, or pass --out-dir=<path>`);
-    process.exit(1);
-  }
-  if (platform === 'win32') {
-    const exe = path.join(baseDir, `${appName}.exe`);
-    if (!fs.existsSync(exe)) {
-      console.error(`[smoke] ERROR: ${appName}.exe not found under ${baseDir}`);
-      process.exit(1);
-    }
-    return exe;
-  }
-  if (platform === 'darwin') {
-    const exe = path.join(baseDir, `${appName}.app`, 'Contents', 'MacOS', appName);
-    if (!fs.existsSync(exe)) {
-      console.error(`[smoke] ERROR: ${appName} binary not found at ${exe}`);
-      process.exit(1);
-    }
-    return exe;
-  }
-  const exe = path.join(baseDir, appName);
-  if (!fs.existsSync(exe)) {
-    console.error(`[smoke] ERROR: ${appName} binary not found at ${exe}`);
-    process.exit(1);
-  }
-  return exe;
+const baseDir = outDir
+  ? path.resolve(outDir)
+  : path.join(DESKTOP_ROOT, 'out', `${appName}-${platform}-${arch}`);
+const exePath = path.join(baseDir, ...packagedDesktopLayout(platform, appName).executable.split('/'));
+if (!fs.statSync(exePath, { throwIfNoEntry: false })?.isFile()) {
+  console.error(`[smoke] ERROR: packaged Desktop executable not found: ${exePath}`);
+  console.error(`[smoke]        run 'pnpm --filter ./apps/desktop package' first, or pass --out-dir=<path>`);
+  process.exit(1);
 }
-
-const exePath = resolveExePath();
 console.log(`[smoke] exe: ${exePath}`);
 
 if (platform === 'darwin' && arch === 'x64') {

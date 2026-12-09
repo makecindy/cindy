@@ -43,6 +43,7 @@ vi.mock('../worktree/gitExec', () => ({
       this.cleanupUnconfirmed = typeof opts === 'object' && opts !== null ? Boolean(opts.cleanupUnconfirmed) : false;
     }
   },
+  withWorktreeGitAdmission: (_assert: () => void, run: () => Promise<unknown>) => run(),
   globalSafeDirectoryLockPath: () => path.join(profile.root, 'git-config.lock'),
   safeDirectorySpellings: (value: string) => [value],
 }));
@@ -54,6 +55,7 @@ vi.mock('../worktree/includePatternsEngine', () => ({
 
 vi.mock('../worktree/worktreeStore', () => ({
   get: (sessionId: string) => storeMap.get(sessionId) ?? null,
+  getForRead: (sessionId: string) => storeMap.get(sessionId) ?? null,
   getAll: () => [...storeMap.values()],
   getAllPaths: () => [...storeMap.values()].map((meta) => meta.path),
   set: (...args: unknown[]) => storeSetMock(...args),
@@ -73,6 +75,7 @@ describe('createWorktree naming authority', () => {
     tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-worktree-create-'));
     profile.root = path.join(tmpRoot, 'profile');
     fs.mkdirSync(profile.root);
+    (await import('../userDataPath')).configureUserDataDir(profile.root);
     baseRepo = path.join(tmpRoot, 'repo');
     fs.mkdirSync(baseRepo, { recursive: true });
     storeMap.clear();
@@ -131,6 +134,15 @@ describe('createWorktree naming authority', () => {
       sourceBranch: 'main',
     });
   }
+
+  it('reports the occupied managed directory without modifying the conflicting file', async () => {
+    const occupied = path.join(baseRepo, '.cindy-worktrees');
+    fs.writeFileSync(occupied, 'keep');
+    await expect(create('first')).resolves.toEqual({
+      ok: false, error: { kind: 'unknown', message: '项目中的 .cindy-worktrees 已被占用，无法创建工作树目录' },
+    });
+    expect(fs.readFileSync(occupied, 'utf8')).toBe('keep');
+  });
 
   it('appends the managed directory exclusion once without changing existing rules or .gitignore', async () => {
     const exclude = path.join(baseRepo, '.git', 'info', 'exclude');
@@ -249,6 +261,7 @@ describe('createWorktree naming authority', () => {
           for (const [id, meta] of Object.entries(records)) storeMap.set(id, meta);
         },
       }),
+      getSnapshotStore: () => ({ get: () => Object.fromEntries(storeMap) }),
       getCleanupStore: () => ({ get: () => [], set: () => {} }),
       getOwnerStamp: () => owner.stamp,
     });
@@ -303,6 +316,7 @@ describe('createWorktree naming authority', () => {
           for (const [id, meta] of Object.entries(records)) storeMap.set(id, meta);
         },
       }),
+      getSnapshotStore: () => ({ get: () => Object.fromEntries(storeMap) }),
       getCleanupStore: () => ({ get: () => [], set: () => {} }),
       getOwnerStamp: () => owner.stamp,
     });
@@ -616,18 +630,20 @@ describe('createWorktree naming authority', () => {
     });
     let reachedPersist!: () => void;
     const persist = new Promise<void>((resolve) => { reachedPersist = resolve; });
+    let rejectInRegistryLock = false;
     storeSetMock.mockImplementation(async (...args: unknown[]) => {
       reachedPersist();
+      rejectInRegistryLock = true;
       await (args[2] as (() => Promise<void>) | undefined)?.();
     });
-    let guardCalls = 0;
     let settled = false;
     const creating = manager.createWorktree({
       sessionId: 'locked-rejection', baseRepo, name: 'guarded', sourceBranch: 'main',
     }, {
       assertWriteAllowed: () => {
-        guardCalls++;
-        if (guardCalls === 3) throw new Error('profile held');
+        if (!rejectInRegistryLock) return;
+        rejectInRegistryLock = false;
+        throw new Error('profile held');
       },
     }).finally(() => { settled = true; });
     await persist;
@@ -714,6 +730,7 @@ describe('createWorktree naming authority', () => {
   it.each(['setup', 'metadata'])('serializes cancellation from a separate manager while creation awaits %s', async (stage) => {
     const creator = manager;
     vi.resetModules();
+    (await import('../userDataPath')).configureUserDataDir(profile.root);
     await import('../worktree/WorktreeManagerPorts.desktop');
     const canceller = await import('../worktree/WorktreeManager');
     let release!: () => void;

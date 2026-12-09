@@ -2,7 +2,6 @@ import {
   Fragment,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -68,6 +67,7 @@ import {
   type SidebarNavigationEntryId,
   type SidebarNavigationItemId,
 } from './sidebarNavigationPrefs';
+import { useSidebarIconMotion } from './sidebarIconMotion';
 
 const ROW_CLASS =
   'relative flex h-8 w-full items-center gap-2.5 rounded-full px-3 text-sm font-normal text-[var(--sidebar-nav-text)] transition-colors hover:bg-sidebar-item-hover';
@@ -226,6 +226,7 @@ function SidebarNavigationMoreMenu({
         sideOffset={8}
         collisionPadding={NAV_MENU_COLLISION_PADDING}
         className={NAV_MENU_CLASS}
+        data-sidebar-icon-motion=""
         {...menu.contentProps}
       >
         {hiddenIds.map((id) => {
@@ -385,6 +386,54 @@ export function SidebarRailNavigation({
   );
 }
 
+function observeStickySearchRow(row: HTMLDivElement | null) {
+  const scroller = row?.parentElement;
+  if (!row || !scroller) return;
+
+  const originalScrollPadding = scroller.style.scrollPaddingTop;
+  const originalClips = new Map<HTMLElement, string>();
+  const restoreClips = () => {
+    for (const [element, clip] of originalClips) element.style.clipPath = clip;
+    originalClips.clear();
+  };
+  const updateClip = () => {
+    const rowRect = row.getBoundingClientRect();
+    scroller.style.scrollPaddingTop = `${rowRect.height}px`;
+    const scrollTopEdge = scroller.getBoundingClientRect().top;
+    const fadeStart = rowRect.top < scrollTopEdge + 24 ? rowRect.bottom - scrollTopEdge : 0;
+    for (const [sibling, clip] of originalClips) {
+      const overlap = Math.max(0, rowRect.bottom - sibling.getBoundingClientRect().top);
+      sibling.style.clipPath = overlap > 0 ? `inset(${overlap}px 0 0)` : clip;
+    }
+    scroller.style.setProperty('--sidebar-scroll-fade-start', `${fadeStart}px`);
+  };
+  const resizeObserver = new ResizeObserver(updateClip);
+  const observeRows = () => {
+    resizeObserver.disconnect();
+    restoreClips();
+    resizeObserver.observe(scroller);
+    for (const sibling of scroller.children) {
+      resizeObserver.observe(sibling);
+      if (sibling instanceof HTMLElement && (row.compareDocumentPosition(sibling) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+        originalClips.set(sibling, sibling.style.clipPath);
+      }
+    }
+    updateClip();
+  };
+  observeRows();
+  scroller.addEventListener('scroll', updateClip, { passive: true });
+  const mutationObserver = new MutationObserver(observeRows);
+  mutationObserver.observe(scroller, { childList: true });
+  return () => {
+    scroller.removeEventListener('scroll', updateClip);
+    resizeObserver.disconnect();
+    mutationObserver.disconnect();
+    scroller.style.scrollPaddingTop = originalScrollPadding;
+    scroller.style.removeProperty('--sidebar-scroll-fade-start');
+    restoreClips();
+  };
+}
+
 export function SidebarTopNav({
   section = 'all',
 }: {
@@ -397,6 +446,7 @@ export function SidebarTopNav({
   const { search, allKnownProjects, openSignal } = useConversationSearchContext();
   const { dataOwnerId } = useAuth();
   const entries = useSidebarNavigationEntries();
+  useSidebarIconMotion();
   const [customizing, setCustomizing] = useState(false);
   const [showHiddenSearch, setShowHiddenSearch] = useState(false);
   const [searchOpenSignal, setSearchOpenSignal] = useState(0);
@@ -440,43 +490,6 @@ export function SidebarTopNav({
       return true;
     });
   }, [showScrollable]);
-  const pinSearch = section === 'scrollable' && search.query.trim().length > 0;
-  const searchRowRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const row = searchRowRef.current;
-    const scroller = row?.parentElement;
-    if (!pinSearch || !row || !scroller) return;
-
-    const originalClips = new Map<HTMLElement, string>();
-    const resizeObserver = new ResizeObserver(() => updateClip());
-    const updateClip = () => {
-      const rowRect = row.getBoundingClientRect();
-      let beforeRow = true;
-      for (const sibling of scroller.children) {
-        if (sibling === row) { beforeRow = false; continue; }
-        if (!(sibling instanceof HTMLElement)) continue;
-        if (!originalClips.has(sibling)) {
-          originalClips.set(sibling, sibling.style.clipPath);
-          resizeObserver.observe(sibling);
-        }
-        const overlap = beforeRow && rowRect.top > scroller.getBoundingClientRect().top + 1
-          ? 0 : Math.max(0, rowRect.bottom - sibling.getBoundingClientRect().top);
-        sibling.style.clipPath = overlap > 0 ? `inset(${overlap}px 0 0)` : originalClips.get(sibling)!;
-      }
-    };
-    updateClip();
-    scroller.addEventListener('scroll', updateClip, { passive: true });
-    resizeObserver.observe(row);
-    resizeObserver.observe(scroller);
-    const mutationObserver = new MutationObserver(updateClip);
-    mutationObserver.observe(scroller, { childList: true });
-    return () => {
-      scroller.removeEventListener('scroll', updateClip);
-      resizeObserver.disconnect();
-      mutationObserver.disconnect();
-      for (const [element, clip] of originalClips) element.style.clipPath = clip;
-    };
-  }, [pinSearch, customizing]);
   if (section === 'rail') return <></>;
   const renderActionRow = (id: Exclude<SidebarNavigationItemId, 'search'>) => {
     const action = actions[id];
@@ -575,7 +588,7 @@ export function SidebarTopNav({
             onDone={() => setCustomizing(false)}
           />
         ) : !showSearch ? (
-          <div className="flex flex-col gap-0.5 pr-0 pl-3">
+          <div data-sidebar-icon-motion="" className="flex flex-col gap-0.5 pr-0 pl-3">
             {orderedNavigationRows}
             {pluginRows}
             {customizeRow}
@@ -583,19 +596,18 @@ export function SidebarTopNav({
         ) : (
           <>
             {searchIndex > 0 && (
-              <div className="flex flex-col gap-0.5 pr-0 pl-3">{rowsBeforeSearch}</div>
+              <div data-sidebar-icon-motion="" className="flex flex-col gap-0.5 pr-0 pl-3">{rowsBeforeSearch}</div>
             )}
             <div
               className={cn(
-                'shrink-0 pr-0 pl-3',
+                'sticky top-0 z-page-overlay shrink-0 pr-0 pl-3',
                 searchIndex > 0 && '-mt-1.5',
-                pinSearch && 'sticky top-0 z-page-overlay',
               )}
-              ref={searchRowRef}
+              ref={observeStickySearchRow}
             >
               {searchRow}
             </div>
-            <div className="-mt-1.5 flex flex-col gap-0.5 pr-0 pl-3">
+            <div data-sidebar-icon-motion="" className="-mt-1.5 flex flex-col gap-0.5 pr-0 pl-3">
               {rowsAfterSearch}
               {pluginRows}
                 {customizeRow}
@@ -608,6 +620,7 @@ export function SidebarTopNav({
 
   return (
     <div
+      data-sidebar-icon-motion=""
       className={cn(
         'flex flex-col gap-0.5 pt-1 pr-3 pl-3',
         section === 'pinned' ? 'pb-0.5' : 'pb-2.5',

@@ -1,3 +1,4 @@
+import { acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import { beginCompanyTurn } from '../usage/companyTokenFacts.js';
 import { NATIVE_HISTORY_CHECKPOINT } from '../remote-agent/nativeHistoryTransfer.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
@@ -332,6 +333,7 @@ export function prepareSessionEvent(
         deps.turnModelPromiseBySession.set(session.id, deps.readSessionModelForUsage(session.id));
       }
       if (session.agentKind === 'acp' && !wasInTurn && !session.remoteHostId && !session.agentDeviceId
+        && !acpHostProviderIdFromProviderId(getSessionProvider(session.id))?.startsWith('byok-')
         && admitUsage?.() !== false) {
         beginCompanyTurn(session, getSessionProvider(session.id), 'acp', event.sessionTurnGeneration ?? session.getTurnGeneration());
       }

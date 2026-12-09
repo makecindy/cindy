@@ -84,9 +84,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     ownerGeneration: 1,
   });
   const pinnedOrder = () => Array.from(settingsMirror.sidebar.pinnedOrder ?? []);
-  function saveSidebar(next) {
-    settingsMirror.sidebar = { ...settingsMirror.sidebar, ...next };
-    return rpc('/settings/sidebar/set', { value: settingsMirror.sidebar }).then((saved) => {
+  function saveSidebar(change) {
+    return rpc('/settings/sidebar/set', { value: { ...change, dataOwnerId: ownerStamp().dataOwnerId } }).then((saved) => {
       if (saved && typeof saved === 'object') settingsMirror.sidebar = saved;
       return settingsMirror.sidebar;
     });
@@ -541,16 +540,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     }),
     'sidebarSettings.mutatePinnedOrder': async (args) => {
       requireOwner();
-      const mutation = args?.[0] ?? {};
-      let next = pinnedOrder();
-      if (mutation.kind === 'reorder' || mutation.kind === 'migrate-legacy') {
-        next = Array.from(mutation.order ?? []).filter((entry) => typeof entry === 'string');
-      } else if (mutation.kind === 'promote' && typeof mutation.entryId === 'string') {
-        next = [mutation.entryId, ...next.filter((entry) => entry !== mutation.entryId)];
-      } else if (mutation.kind === 'remove' && typeof mutation.entryId === 'string') {
-        next = next.filter((entry) => entry !== mutation.entryId);
-      }
-      const saved = await saveSidebar({ pinnedOrder: next });
+      const saved = await saveSidebar({ op: 'pinnedOrder', mutation: args?.[0] ?? {} });
       const order = Array.from(saved.pinnedOrder ?? []);
       emit('sidebarSettings.onPinnedOrderChanged', order, ownerStamp());
       return order;
@@ -560,11 +550,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       const projectKey = typeof args?.[0] === 'string' ? args[0] : '';
       const hidden = args?.[1] === true;
       if (!projectKey) return false;
-      const current = Array.from(settingsMirror.sidebar.hiddenProjectKeys ?? []);
-      const next = hidden
-        ? [...current.filter((key) => key !== projectKey), projectKey]
-        : current.filter((key) => key !== projectKey);
-      const saved = await saveSidebar({ hiddenProjectKeys: next });
+      const saved = await saveSidebar({ op: 'projectHidden', projectKey, hidden });
       emit('sidebarSettings.onHiddenProjectKeysChanged', Array.from(saved.hiddenProjectKeys ?? []), ownerStamp());
       return hidden;
     },
@@ -573,35 +559,24 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       const ghostId = typeof args?.[0] === 'string' ? args[0] : '';
       const hidden = args?.[1] === true;
       if (!ghostId) return Array.from(settingsMirror.sidebar.hiddenMainViewGhostIds ?? []);
-      const current = Array.from(settingsMirror.sidebar.hiddenMainViewGhostIds ?? []);
-      const next = hidden
-        ? [...current.filter((id) => id !== ghostId), ghostId]
-        : current.filter((id) => id !== ghostId);
-      const saved = await saveSidebar({ hiddenMainViewGhostIds: next });
+      const saved = await saveSidebar({ op: 'mainViewHidden', ghostId, hidden });
       const ids = Array.from(saved.hiddenMainViewGhostIds ?? []);
       emit('sidebarSettings.onHiddenMainViewGhostIdsChanged', ids, ownerStamp());
       return ids;
     },
     'appShortcuts.getState': () => settingsMirror.appShortcuts,
     'appShortcuts.setOverride': async (args) => {
-      const id = String(args?.[0] ?? '');
-      const combo = args?.[1] ?? null;
-      const overrides = { ...(settingsMirror.appShortcuts.overrides ?? {}) };
-      if (id) overrides[id] = combo;
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'set', id: args?.[0], combo: args?.[1] ?? null });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: settingsMirror.appShortcuts.overrides ?? {} };
     },
     'appShortcuts.clearOverride': async (args) => {
-      const id = String(args?.[0] ?? '');
-      const overrides = { ...(settingsMirror.appShortcuts.overrides ?? {}) };
-      delete overrides[id];
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'clear', id: args?.[0] });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: settingsMirror.appShortcuts.overrides ?? {} };
     },
     'appShortcuts.resetAll': async () => {
-      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { overrides: {} });
+      settingsMirror.appShortcuts = await rpc('/settings/shortcuts/set', { op: 'reset' });
       emit('appShortcuts.onChanged', settingsMirror.appShortcuts);
       return { overrides: {} };
     },

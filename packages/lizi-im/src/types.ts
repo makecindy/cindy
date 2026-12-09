@@ -153,7 +153,7 @@ export interface IMMessageEvent {
   };
   imessageReplyGuid?: string;
   feishuReplyAttachments?: AttachmentRef[];
-  replyThread?: { rootMessageId: string; threadId: string };
+  replyThread?: { rootMessageId: string; threadId: string; parentMessageId?: string };
   raw?: unknown;
   groupContextLane?: { chatId: string; threadId: string };
 }

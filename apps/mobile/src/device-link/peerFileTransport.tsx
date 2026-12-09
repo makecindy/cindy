@@ -1,10 +1,11 @@
-import { canStagePeerMedia, peerStreamTransport } from "./peerFileRegistry";
+import { canStagePeerMedia, peerStreamPath, peerStreamTransport } from "./peerFileRegistry";
 import {
   createFileReadQueue,
   createPeerTransferCooldown,
   createFileTransferWatchdog,
   fileTransferPath,
   filePeerReuseMs,
+  filePeerStreamReadsInFlight,
   FILE_PEER_WRITE_BATCH_BYTES,
   FILE_PEER_COMMAND_TIMEOUT_MS,
   FILE_PEER_RECEIVE_TIMEOUT_MS,
@@ -60,7 +61,6 @@ import {
 let swept = false;
 const origin = "https://cindy-file-peer.invalid";
 const PROGRESS_SAMPLE_MS = FILE_PEER_PROGRESS_SAMPLE_MS;
-const STREAM_READS_IN_FLIGHT = 4;
 const PROBE_BUDGET_MS = 5000;
 function parseTransportStats(raw: unknown): unknown {
   try {
@@ -229,7 +229,8 @@ export function PeerFileTransport() {
         const queue: Array<{ offset: number; bytes: number; data: Promise<string> }> = [];
         let next = 0, queuedEnd = false;
         const fill = () => {
-          while (queue.length < STREAM_READS_IN_FLIGHT && !queuedEnd && !done) {
+          const limit = filePeerStreamReadsInFlight(peerStreamPath(stream.device));
+          while (queue.length < limit && !queuedEnd && !done) {
             const bytes = Math.min(FILE_PEER_WRITE_BATCH_BYTES, size - next);
             const data = read(next, Math.max(1, bytes));
             data.catch(() => undefined);

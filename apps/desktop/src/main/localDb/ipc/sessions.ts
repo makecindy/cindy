@@ -1,6 +1,7 @@
 import type { SessionModelChoiceCommit } from '../sessionModelChoice.js';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import { assertTaskNotBusyForArchive } from '../archiveBusyGuard.js';
+import { getRemoteWorkerByProxySession } from '../orcaTeamStore.js';
 import type { ProjectArchiveGuard } from '../projectArchiveGuard.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../../shared/projectArchive.js';
 import { runProjectArchive } from '../projectArchive.js';
@@ -22,6 +23,7 @@ import { captureSessionCreationCancellation } from '../sessionRuntimeCleanup.js'
 import { pagePermissionSessionChanged } from '../../mcp-apps/pagePermissions.js';
 import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 import { removeSessionModelInterface } from '../../maker-host/session-model-interface.js';
+import { clearDesktopComposerDraftForLifecycle } from '../../maker-ipc/composerDraftLifecycle.js';
 import { getSilentContinuationTiming, isEndedWriteSuppressed } from '../sessionActiveTurn.js';
 import { isHostAutoContinuePending, noteHostAutoContinueSessionPatch } from '../sessionInterruptionBoot.js';
 import { writeSessionListActivity } from '../sessionActivityWrite.js';
@@ -72,8 +74,6 @@ import {
   touchUserSendRow,
   selectSessionWithCount,
   isSessionImAttachedInDb,
-  selectImAttachedSessionIds,
-  selectSessionsByIds,
   flattenSessionReadRow,
   projectSessionDetail,
   projectSessionReadResult,
@@ -93,7 +93,6 @@ import {
 import { throwIpcError, requireString, requireObject } from '../../utils/ipcValidate';
 import { bindDeletedPiSubagentCleanupCancel } from './piSubagentDeletion';
 import { resolveBusinessSessionId } from '../../sessionIds';
-import { normalizeDbAgentKind } from '../../../shared/agentKindConversion';
 import {
   projectSessionContextWindow,
   type ContextWindowSession,
@@ -124,7 +123,7 @@ import {
   writeSessionContextWindowBudget,
 } from '../../maker-host/session-context-budget-store.js';
 import { assertRendererSessionSourceAllowed } from './sessionSourceGuard.js';
-import type { SessionReference } from '../../../shared/sessionReference.js';
+import { projectSessionBatch, readSessionBatch, resolveSessionReferences } from '../sessionBatchReads';
 import * as broadcastTap from '../../device-link/broadcast-tap.js';
 import {
   persistSessionFieldsWith,
@@ -576,6 +575,9 @@ export function broadcastSessionPatched(
     : normalizedPatch;
   if (patch.status === 'deleted' || 'sdkSessionId' in patch || 'clearedAt' in patch || 'agentDeviceId' in patch) {
     scheduleNativeHistoryBackupCleanup(sessionId, patch.status === 'deleted');
+  }
+  if (patch.status === 'deleted' && !isProvisionalSession(sessionId)) {
+    void clearDesktopComposerDraftForLifecycle(sessionId, 'deleted');
   }
   pagePermissionSessionChanged(sessionId, patch);
   const hasCapturedScope = ownerScope !== undefined && ownerScope !== null;
@@ -1340,21 +1342,8 @@ export function registerSessionIpc(
     const ids = [...new Set(value.map((id) => requireString(id, 'sessionId')))];
     if (!ids.length) return [];
     const ownerScope = captureSessionReadOwner();
-    const db = getDbClient().drizzle;
-    const [rows, attachedIds] = await settleSessionRead(ownerScope, Promise.all([
-      selectSessionsByIds(db, ids, true),
-      selectImAttachedSessionIds(db, ids),
-    ]));
-    return rows.map((row) => {
-      const projected = projectSessionReadResult(row, opts.resolveContextWindow);
-      return {
-        ...projected,
-        ...(row.clearedAt != null && !projected.runtimeLastRouteChange
-          ? { runtimeLastRouteChange: null }
-          : {}),
-        imAttached: attachedIds.has(row.id),
-      };
-    });
+    const batch = await settleSessionRead(ownerScope, readSessionBatch(getDbClient().drizzle, ids));
+    return projectSessionBatch(batch, opts.resolveContextWindow);
   });
 
   ipcMain.handle('local-db:sessions:get', async (_e, id: unknown) => {
@@ -1405,34 +1394,8 @@ export function registerSessionIpc(
     const sessionIds = Array.from(
       new Set(value.map((id, index) => requireString(id, `sessionIds[${index}]`))),
     );
-    if (sessionIds.length === 0) return [] satisfies SessionReference[];
-
-    const db = getDbClient().drizzle;
-    const rows = await db
-      .select({
-        id: sessions.id,
-        status: sessions.status,
-        title: sessions.title,
-        agentKind: sessions.agentKind,
-        agentDeviceId: sessions.agentDeviceId,
-        remoteHostId: sessions.remoteHostId,
-      })
-      .from(sessions)
-      .where(inArray(sessions.id, sessionIds));
-    const rowsById = new Map(rows.map((row) => [row.id, row]));
-
-    return sessionIds.map((sessionId): SessionReference => {
-      const row = rowsById.get(sessionId);
-      if (!row) return { sessionId, state: 'missing' };
-      return {
-        sessionId,
-        state: row.status === 'deleted' ? 'deleted' : 'available',
-        status: row.status,
-        title: row.title,
-        agentKind: normalizeDbAgentKind(row.agentKind),
-        agentDeviceId: row.agentDeviceId && !row.remoteHostId ? row.agentDeviceId : null,
-      };
-    });
+    if (sessionIds.length === 0) return [];
+    return resolveSessionReferences(getDbClient().drizzle, sessionIds);
   });
 
   ipcMain.handle(
@@ -2355,6 +2318,14 @@ export async function setSessionsStatusInDb(
     return withWorktreeMutation(resources, async () => {
       await beforeMutation?.();
       if (status === 'archived') {
+        for (const id of new Set(sessionIds)) {
+          const remoteWorker = await getRemoteWorkerByProxySession(id);
+          await beforeMutation?.();
+          if (remoteWorker) {
+            throwIpcError('PRECONDITION_FAILED',
+              '跨设备 Worker 请使用 archive_worker 或协同界面的归档操作。未归档任何任务。');
+          }
+        }
         const busyId = sessionIds.find(isBusyForArchive);
         if (busyId !== undefined) {
           throwIpcError('PRECONDITION_FAILED', `Task ${busyId} is still running or preparing to run. No tasks were archived.`);

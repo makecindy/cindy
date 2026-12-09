@@ -6,7 +6,15 @@ import History from '@tiptap/extension-history';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getDraft, plainTextToTiptapDoc, registerDraftFlush, saveDraft } from '@/lib/composerDraftStore';
+import {
+  clearComposerVoiceDictation,
+  getDraft,
+  hasComposerVoiceDictation,
+  markComposerVoiceDictation,
+  plainTextToTiptapDoc,
+  registerDraftFlush,
+  saveDraft,
+} from '@/lib/composerDraftStore';
 import { createComposerDraftSaveScheduler } from '@/lib/composerDraftSaveScheduler';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import {
@@ -257,6 +265,7 @@ it.each(['append', 'replace'])('rejects %s while the actual composer is locked f
   let locked = true;
   const release = registerPluginUiDraftEditor(sessionId, editor, () => locked);
   saveDraft(sessionId, { text: original, attachments: [] });
+  markComposerVoiceDictation(sessionId);
   stops.push(subscribePluginUiDraft(sessionId, () => {}));
   render(<PluginUiHost />);
   const write = () => receive({ requestId: 'send-locked', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
@@ -266,13 +275,15 @@ it.each(['append', 'replace'])('rejects %s while the actual composer is locked f
     expect(getDraft(sessionId)?.text).toEqual(original);
     expect(editor.getText()).toBe('Message chosen by the user');
     expect(invoke).toHaveBeenLastCalledWith(null, expect.objectContaining({ error: 'MCP_APP_DRAFT_UNAVAILABLE' }));
+    expect(hasComposerVoiceDictation(sessionId)).toBe(true);
     locked = false;
     await act(async () => write());
     expect(getDraft(sessionId)?.text?.content).toEqual(mode === 'append'
       ? [...original.content!, ...plainTextToTiptapDoc('Plugin text').content!]
       : plainTextToTiptapDoc('Plugin text').content);
     expect(invoke).toHaveBeenLastCalledWith(null, expect.objectContaining({ error: undefined }));
-  } finally { release(); editor.destroy(); }
+    expect(hasComposerVoiceDictation(sessionId)).toBe(mode === 'append');
+  } finally { clearComposerVoiceDictation(sessionId); release(); editor.destroy(); }
 });
 
 it('applies and restores layout visibility through the original window command owner', async () => {

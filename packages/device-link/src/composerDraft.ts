@@ -1,0 +1,473 @@
+import { isAttachmentOssRef } from './attachmentOssRef.js';
+import { isPeerAttachmentRef } from './peerAttachment.js';
+
+export const COMPOSER_DRAFT_NEW_SESSION_KEY = '__new__';
+export const COMPOSER_DRAFT_GET_CHANNEL = 'maker:composer-draft:get';
+export const COMPOSER_DRAFT_LIST_CHANNEL = 'maker:composer-draft:list';
+export const COMPOSER_DRAFT_MUTATE_CHANNEL = 'maker:composer-draft:mutate';
+export const COMPOSER_DRAFT_CHANGED_CHANNEL = 'maker:composer-draft:changed';
+
+export const COMPOSER_DRAFT_MAX_TEXT_BYTES = 512 * 1024;
+export const COMPOSER_DRAFT_MAX_ATTACHMENTS = 20;
+export const COMPOSER_DRAFT_MAX_ENTRIES = 200;
+export const COMPOSER_DRAFT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const COMPOSER_DRAFT_TOMBSTONE_MAX_ENTRIES = 500;
+export const COMPOSER_DRAFT_ATTACHMENT_PREUPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+export const COMPOSER_DRAFT_MUTATE_TIMEOUT_MS = 30_000;
+
+export type ComposerDraftAttachmentCategory = 'image' | 'pdf' | 'audio' | 'video' | 'text' | 'file';
+
+const ATTACHMENT_CATEGORIES = new Set<ComposerDraftAttachmentCategory>([
+  'image',
+  'pdf',
+  'audio',
+  'video',
+  'text',
+  'file',
+]);
+
+const BLOB_URL_RE = /^cindy-media:\/\/blobs\/[0-9a-f]{64}\.[a-z0-9]{1,10}$/i;
+const SESSION_KEY_CONTROL_RE = /[\u0000-\u001f\u007f]/;
+
+export interface ComposerDraftAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  ext: string;
+  category: ComposerDraftAttachmentCategory;
+  mediaUrl?: string;
+  stagedPath?: string;
+  originalName?: string;
+  addedAt: number;
+  sourceDeviceId?: string;
+}
+
+export interface ComposerDraftAttachmentInput {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  ext: string;
+  category: ComposerDraftAttachmentCategory;
+  mediaUrl?: string;
+  stagedPath?: string;
+  remoteRef?: string;
+  originalName?: string;
+  addedAt?: number;
+}
+
+export interface ComposerDraftRecord {
+  sessionKey: string;
+  text: string;
+  richDoc?: Record<string, unknown> | null;
+  richDocText?: string;
+  attachments: ComposerDraftAttachment[];
+  revision: number;
+  updatedAt: number;
+  sourceDeviceId?: string;
+}
+
+export interface ComposerDraftGetResult {
+  sessionKey: string;
+  draft: ComposerDraftRecord | null;
+  revision: number;
+  clearedAt?: number;
+}
+
+export interface ComposerDraftListResult {
+  drafts: ComposerDraftRecord[];
+  revision: number;
+  clearedBySessionKey?: Record<string, number>;
+}
+
+export type ComposerDraftClearReason = 'sent' | 'manual' | 'deleted';
+
+export interface ComposerDraftLegacyEntry {
+  sessionKey: string;
+  text: string;
+  richDoc?: Record<string, unknown> | null;
+  updatedAt: number;
+}
+
+export type ComposerDraftMutation =
+  | {
+      op: 'setText';
+      sessionKey: string;
+      text: string;
+      richDoc?: Record<string, unknown> | null;
+      baseRevision?: number;
+      updatedAt?: number;
+      sourceDeviceId?: string;
+    }
+  | {
+      op: 'addAttachment';
+      sessionKey: string;
+      attachment: ComposerDraftAttachmentInput;
+      baseRevision?: number;
+      updatedAt?: number;
+      sourceDeviceId?: string;
+    }
+  | {
+      op: 'removeAttachment';
+      sessionKey: string;
+      attachmentId: string;
+      baseRevision?: number;
+      updatedAt?: number;
+      sourceDeviceId?: string;
+    }
+  | {
+      op: 'clear';
+      sessionKey: string;
+      reason?: ComposerDraftClearReason;
+      baseRevision?: number;
+      updatedAt?: number;
+      sourceDeviceId?: string;
+    }
+  | {
+      op: 'importLegacy';
+      entries: ComposerDraftLegacyEntry[];
+      sourceDeviceId?: string;
+    };
+
+export type ComposerDraftChangedOp = 'setText' | 'addAttachment' | 'removeAttachment' | 'clear';
+
+export interface ComposerDraftChangedEvent {
+  sessionKey: string;
+  op: ComposerDraftChangedOp;
+  draft: ComposerDraftRecord | null;
+  revision: number;
+  updatedAt: number;
+  clearedAt?: number;
+  sourceDeviceId?: string;
+}
+
+export interface ComposerDraftMutateResult {
+  applied: boolean;
+  draft: ComposerDraftRecord | null;
+  revision: number;
+  clearedAt?: number;
+  attachment?: ComposerDraftAttachment;
+}
+
+export function isValidComposerDraftSessionKey(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  if (value === COMPOSER_DRAFT_NEW_SESSION_KEY) return true;
+  if (value.length === 0 || value.length > 128) return false;
+  if (value.includes(':') || value.startsWith('__') || SESSION_KEY_CONTROL_RE.test(value)) {
+    return false;
+  }
+  return true;
+}
+
+export function isValidComposerDraftBlobUrl(value: unknown): value is string {
+  return typeof value === 'string' && BLOB_URL_RE.test(value);
+}
+
+export function isValidComposerDraftRemoteRef(value: unknown): value is string {
+  return typeof value === 'string' && (isAttachmentOssRef(value) || isPeerAttachmentRef(value));
+}
+
+export function shouldPreuploadComposerDraftAttachment(
+  category: ComposerDraftAttachmentCategory,
+  size: number,
+): boolean {
+  if (category === 'image') return true;
+  if (!Number.isFinite(size) || size < 0) return false;
+  return size <= COMPOSER_DRAFT_ATTACHMENT_PREUPLOAD_MAX_BYTES;
+}
+
+export function utf16ByteLength(text: string): number {
+  return text.length * 2;
+}
+
+function readOptionalShortString(value: unknown, maxLen: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLen) return undefined;
+  return trimmed;
+}
+
+function readFiniteNonNegativeInt(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
+  return Math.floor(value);
+}
+
+function readRichDoc(value: unknown): Record<string, unknown> | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const obj = value as Record<string, unknown>;
+  if (obj.type !== 'doc') return undefined;
+  try {
+    const serialized = JSON.stringify(obj);
+    if (utf16ByteLength(serialized) > COMPOSER_DRAFT_MAX_TEXT_BYTES) return undefined;
+    return obj;
+  } catch {
+    return undefined;
+  }
+}
+
+export function parseComposerDraftAttachment(value: unknown): ComposerDraftAttachment | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const id = readOptionalShortString(raw.id, 128);
+  const name = readOptionalShortString(raw.name, 512);
+  const mimeType = readOptionalShortString(raw.mimeType, 160) ?? 'application/octet-stream';
+  const size = readFiniteNonNegativeInt(raw.size);
+  const ext = typeof raw.ext === 'string' && raw.ext.length <= 32 ? raw.ext : '';
+  const category = typeof raw.category === 'string' && ATTACHMENT_CATEGORIES.has(raw.category as ComposerDraftAttachmentCategory)
+    ? (raw.category as ComposerDraftAttachmentCategory)
+    : null;
+  const addedAt = readFiniteNonNegativeInt(raw.addedAt);
+  if (!id || !name || size === undefined || !category || addedAt === undefined) return null;
+  const mediaUrl = isValidComposerDraftBlobUrl(raw.mediaUrl) ? raw.mediaUrl : undefined;
+  const stagedPath = readOptionalShortString(raw.stagedPath, 2048);
+  const originalName = readOptionalShortString(raw.originalName, 512);
+  const sourceDeviceId = readOptionalShortString(raw.sourceDeviceId, 160);
+  return {
+    id,
+    name,
+    mimeType,
+    size,
+    ext,
+    category,
+    ...(mediaUrl ? { mediaUrl } : {}),
+    ...(stagedPath ? { stagedPath } : {}),
+    ...(originalName ? { originalName } : {}),
+    addedAt,
+    ...(sourceDeviceId ? { sourceDeviceId } : {}),
+  };
+}
+
+export function parseComposerDraftAttachmentInput(value: unknown): ComposerDraftAttachmentInput | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const id = readOptionalShortString(raw.id, 128);
+  const name = readOptionalShortString(raw.name, 512);
+  const mimeType = readOptionalShortString(raw.mimeType, 160) ?? 'application/octet-stream';
+  const size = readFiniteNonNegativeInt(raw.size);
+  const ext = typeof raw.ext === 'string' && raw.ext.length <= 32 ? raw.ext : '';
+  const category = typeof raw.category === 'string' && ATTACHMENT_CATEGORIES.has(raw.category as ComposerDraftAttachmentCategory)
+    ? (raw.category as ComposerDraftAttachmentCategory)
+    : null;
+  if (!id || !name || size === undefined || !category) return null;
+  const mediaUrl = isValidComposerDraftBlobUrl(raw.mediaUrl) ? raw.mediaUrl : undefined;
+  const stagedPath = readOptionalShortString(raw.stagedPath, 2048);
+  const remoteRef = isValidComposerDraftRemoteRef(raw.remoteRef) ? raw.remoteRef : undefined;
+  if (!mediaUrl && !stagedPath && !remoteRef) return null;
+  const originalName = readOptionalShortString(raw.originalName, 512);
+  const addedAt = readFiniteNonNegativeInt(raw.addedAt);
+  return {
+    id,
+    name,
+    mimeType,
+    size,
+    ext,
+    category,
+    ...(mediaUrl ? { mediaUrl } : {}),
+    ...(stagedPath ? { stagedPath } : {}),
+    ...(remoteRef ? { remoteRef } : {}),
+    ...(originalName ? { originalName } : {}),
+    ...(addedAt !== undefined ? { addedAt } : {}),
+  };
+}
+
+export function parseComposerDraftRecord(value: unknown): ComposerDraftRecord | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (!isValidComposerDraftSessionKey(raw.sessionKey)) return null;
+  if (typeof raw.text !== 'string' || utf16ByteLength(raw.text) > COMPOSER_DRAFT_MAX_TEXT_BYTES) {
+    return null;
+  }
+  const revision = readFiniteNonNegativeInt(raw.revision);
+  const updatedAt = readFiniteNonNegativeInt(raw.updatedAt);
+  if (revision === undefined || updatedAt === undefined) return null;
+  const rawAttachments = Array.isArray(raw.attachments) ? raw.attachments : [];
+  const attachments: ComposerDraftAttachment[] = [];
+  for (const item of rawAttachments) {
+    if (attachments.length >= COMPOSER_DRAFT_MAX_ATTACHMENTS) break;
+    const parsed = parseComposerDraftAttachment(item);
+    if (parsed) attachments.push(parsed);
+  }
+  const richDoc = readRichDoc(raw.richDoc);
+  const richDocText = typeof raw.richDocText === 'string' ? raw.richDocText : undefined;
+  const sourceDeviceId = readOptionalShortString(raw.sourceDeviceId, 160);
+  return {
+    sessionKey: raw.sessionKey,
+    text: raw.text,
+    ...(richDoc ? { richDoc } : {}),
+    ...(richDoc && richDocText !== undefined ? { richDocText } : {}),
+    attachments,
+    revision,
+    updatedAt,
+    ...(sourceDeviceId ? { sourceDeviceId } : {}),
+  };
+}
+
+export function parseComposerDraftMutation(value: unknown): ComposerDraftMutation | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const op = raw.op;
+  const sourceDeviceId = readOptionalShortString(raw.sourceDeviceId, 160);
+  const baseRevision = readFiniteNonNegativeInt(raw.baseRevision);
+  const updatedAt = readFiniteNonNegativeInt(raw.updatedAt);
+
+  if (op === 'setText') {
+    if (!isValidComposerDraftSessionKey(raw.sessionKey)) return null;
+    if (typeof raw.text !== 'string' || utf16ByteLength(raw.text) > COMPOSER_DRAFT_MAX_TEXT_BYTES) {
+      return null;
+    }
+    const richDoc = readRichDoc(raw.richDoc);
+    return {
+      op,
+      sessionKey: raw.sessionKey,
+      text: raw.text,
+      ...(richDoc !== undefined ? { richDoc } : {}),
+      ...(baseRevision !== undefined ? { baseRevision } : {}),
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
+      ...(sourceDeviceId ? { sourceDeviceId } : {}),
+    };
+  }
+
+  if (op === 'addAttachment') {
+    if (!isValidComposerDraftSessionKey(raw.sessionKey)) return null;
+    const attachment = parseComposerDraftAttachmentInput(raw.attachment);
+    if (!attachment) return null;
+    return {
+      op,
+      sessionKey: raw.sessionKey,
+      attachment,
+      ...(baseRevision !== undefined ? { baseRevision } : {}),
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
+      ...(sourceDeviceId ? { sourceDeviceId } : {}),
+    };
+  }
+
+  if (op === 'removeAttachment') {
+    if (!isValidComposerDraftSessionKey(raw.sessionKey)) return null;
+    const attachmentId = readOptionalShortString(raw.attachmentId, 128);
+    if (!attachmentId) return null;
+    return {
+      op,
+      sessionKey: raw.sessionKey,
+      attachmentId,
+      ...(baseRevision !== undefined ? { baseRevision } : {}),
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
+      ...(sourceDeviceId ? { sourceDeviceId } : {}),
+    };
+  }
+
+  if (op === 'clear') {
+    if (!isValidComposerDraftSessionKey(raw.sessionKey)) return null;
+    const reason = raw.reason === 'sent' || raw.reason === 'manual' || raw.reason === 'deleted'
+      ? raw.reason
+      : undefined;
+    return {
+      op,
+      sessionKey: raw.sessionKey,
+      ...(reason ? { reason } : {}),
+      ...(baseRevision !== undefined ? { baseRevision } : {}),
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
+      ...(sourceDeviceId ? { sourceDeviceId } : {}),
+    };
+  }
+
+  if (op === 'importLegacy') {
+    if (!Array.isArray(raw.entries)) return null;
+    const entries: ComposerDraftLegacyEntry[] = [];
+    for (const item of raw.entries) {
+      if (entries.length >= COMPOSER_DRAFT_MAX_ENTRIES) break;
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const entry = item as Record<string, unknown>;
+      if (!isValidComposerDraftSessionKey(entry.sessionKey)) continue;
+      if (typeof entry.text !== 'string' || utf16ByteLength(entry.text) > COMPOSER_DRAFT_MAX_TEXT_BYTES) {
+        continue;
+      }
+      const entryUpdatedAt = readFiniteNonNegativeInt(entry.updatedAt);
+      if (entryUpdatedAt === undefined) continue;
+      const richDoc = readRichDoc(entry.richDoc);
+      entries.push({
+        sessionKey: entry.sessionKey,
+        text: entry.text,
+        ...(richDoc !== undefined ? { richDoc } : {}),
+        updatedAt: entryUpdatedAt,
+      });
+    }
+    return {
+      op,
+      entries,
+      ...(sourceDeviceId ? { sourceDeviceId } : {}),
+    };
+  }
+
+  return null;
+}
+
+export function parseComposerDraftGetResult(value: unknown): ComposerDraftGetResult | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (!isValidComposerDraftSessionKey(raw.sessionKey)) return null;
+  const revision = readFiniteNonNegativeInt(raw.revision);
+  if (revision === undefined) return null;
+  const draft = raw.draft === null || raw.draft === undefined
+    ? null
+    : parseComposerDraftRecord(raw.draft);
+  if (raw.draft !== null && raw.draft !== undefined && !draft) return null;
+  const clearedAt = readFiniteNonNegativeInt(raw.clearedAt);
+  return {
+    sessionKey: raw.sessionKey,
+    draft,
+    revision,
+    ...(clearedAt !== undefined ? { clearedAt } : {}),
+  };
+}
+
+export function parseComposerDraftChangedEvent(value: unknown): ComposerDraftChangedEvent | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (!isValidComposerDraftSessionKey(raw.sessionKey)) return null;
+  const op = raw.op;
+  if (op !== 'setText' && op !== 'addAttachment' && op !== 'removeAttachment' && op !== 'clear') {
+    return null;
+  }
+  const revision = readFiniteNonNegativeInt(raw.revision);
+  const updatedAt = readFiniteNonNegativeInt(raw.updatedAt);
+  if (revision === undefined || updatedAt === undefined) return null;
+  const draft = raw.draft === null || raw.draft === undefined
+    ? null
+    : parseComposerDraftRecord(raw.draft);
+  if (raw.draft !== null && raw.draft !== undefined && !draft) return null;
+  const clearedAt = readFiniteNonNegativeInt(raw.clearedAt);
+  const sourceDeviceId = readOptionalShortString(raw.sourceDeviceId, 160);
+  return {
+    sessionKey: raw.sessionKey,
+    op,
+    draft,
+    revision,
+    updatedAt,
+    ...(clearedAt !== undefined ? { clearedAt } : {}),
+    ...(sourceDeviceId ? { sourceDeviceId } : {}),
+  };
+}
+
+export function parseComposerDraftMutateResult(value: unknown): ComposerDraftMutateResult | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.applied !== 'boolean') return null;
+  const revision = readFiniteNonNegativeInt(raw.revision);
+  if (revision === undefined) return null;
+  const draft = raw.draft === null || raw.draft === undefined
+    ? null
+    : parseComposerDraftRecord(raw.draft);
+  if (raw.draft !== null && raw.draft !== undefined && !draft) return null;
+  const clearedAt = readFiniteNonNegativeInt(raw.clearedAt);
+  const attachment = raw.attachment ? parseComposerDraftAttachment(raw.attachment) ?? undefined : undefined;
+  return {
+    applied: raw.applied,
+    draft,
+    revision,
+    ...(clearedAt !== undefined ? { clearedAt } : {}),
+    ...(attachment ? { attachment } : {}),
+  };
+}
