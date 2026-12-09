@@ -251,6 +251,7 @@ import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostGoalDefaults, createHostGoalRuntime, startupResumeGoalPorts } from './agent/goal-runtime.js';
 import { BUILTIN_API_KEY_SILENT_CHANNELS } from './ipc-bindings/builtin-api-key.js';
 import { connectAssembledGitWatch, resumeAssembledGitWatches } from './assembly/git-github.js';
+import { workerChangeOwner } from './agent/orcaWorkerIndex.js';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
 import { assembleWindowTerminal } from './assembly/window-terminal.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
@@ -1429,9 +1430,6 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         if (!deviceLink) throw new Error('Lead connection is unavailable');
         return deviceLink.invokeOrcaWorkerBridge(peer, args);
       },
-    }),
-    broadcastWorkerChanged: leadSessionId => eventHub.publish({
-      type: 'orca_worker_changed', sessionId: leadSessionId, leadSessionId,
     }),
   });
   setSessionSenderAnchorCandidateReader(id => [
@@ -3534,7 +3532,7 @@ const serverDeps = {
   pluginChromium: () => chromiumReadiness,
   legacyPluginApprovals: () => plugins?.legacyPluginApprovals() ?? null,
   ipcRoute,
-  requiresNativeOwnerEvent,
+  requiresNativeOwnerEvent, workerChangeOwner,
   readSessionOwnerStamp,
   connectGitWatch: (stream: string, owner: HostIpcOwnerStamp) => connectAssembledGitWatch(hostAssemblyContext, stream, owner),
   beginOwnerBoundaryStop: () => ownerBoundary.begin(),
