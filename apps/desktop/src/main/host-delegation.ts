@@ -6,7 +6,7 @@ import type { IpcMainInvokeEvent } from 'electron';
 import { DEVICE_LINK_RECONCILIATION_PROBE_MARKER } from '@cindy/maker-shared/device-link-contract';
 import { PROJECT_SETTINGS_SET_CHANNEL } from '@cindy/maker-shared/project-alias-sync';
 import { HOST_CONTRACT_CHANNELS, type HostChannelDef } from '@cindy/maker-shared/host-channel-contract';
-import { HOST_GIT_WATCH_STREAM_HEADER, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_GIT_WATCH_STREAM_HEADER, HOST_STARTUP_RESUME_CAPABILITY, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createIpcError, isIpcErrorCode } from '../shared/ipc-errors.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../shared/ghostComposer.js';
@@ -127,9 +127,11 @@ export const HOST_CLIENT_CAPABILITIES = {
   ghostComposerList: 'ghosts-composer-list',
 } as const;
 
+export const HOST_ATTACHMENT_DECLARATION = { capabilities: [HOST_STARTUP_RESUME_CAPABILITY] } as const;
+
 export async function readHostCapabilities(client: HostClient): Promise<ReadonlySet<string>> {
   try {
-    const body = await client.request('/control/attachment', null) as { capabilities?: unknown } | null;
+    const body = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION) as { capabilities?: unknown } | null;
     const offered = Array.isArray(body?.capabilities) ? body.capabilities : [];
     return new Set(offered.filter((item): item is string => typeof item === 'string'));
   } catch {
@@ -652,7 +654,7 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
   const client = createHostClient(input);
   async function eventInstance(signal: AbortSignal): Promise<string | undefined> {
     if (input.instanceId || !input.owner) return input.instanceId;
-    const reply = await client.request('/control/attachment', null, signal) as {
+    const reply = await client.request('/control/attachment', HOST_ATTACHMENT_DECLARATION, signal) as {
       protocol?: unknown; instanceId?: unknown;
     } | null;
     if (reply?.protocol !== 1 || typeof reply.instanceId !== 'string'
