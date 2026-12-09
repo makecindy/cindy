@@ -79,7 +79,7 @@ export function createLibraryDrainEndpoint(deps: GhostLibrarySlotDeps & { window
           if (closing && closingSignal?.aborted) await untilAbort(closing.catch(() => {}),signal);
           closing ??= (async () => {
             closingSignal = signal;
-            for (const id of ids) windows?.invalidateInstallation(id);
+            for (const id of ids) issuer?.invalidateInstallation(id);
             for (const id of ids) {
               await Promise.allSettled(pending.get(id) ?? []);
               assertHeld();

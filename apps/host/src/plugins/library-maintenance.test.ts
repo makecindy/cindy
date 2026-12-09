@@ -459,6 +459,42 @@ function deferred() {
   return { promise, resolve };
 }
 
+for (const assembly of ['desktop', 'split'] as const) {
+  test(`${assembly} drain invalidates native tickets and readonly grants before waiting`, { timeout: 10_000 }, async t => {
+    const f = await routed(t, undefined, assembly);
+    await f.dispatch({ op: 'open' });
+    assert.equal(f.state.grant, path.dirname(f.source));
+    const entered = deferred();
+    const resume = deferred();
+    f.ports.showSaveDialog = async () => {
+      entered.resolve();
+      await resume.promise;
+      return f.destination;
+    };
+    const request = { op: 'saveAs', path: 'work.bin' };
+    let ticketIsLive = () => false;
+    const saving = f.desktop.request(f.doc, request, f.ports, ticket => {
+      ticketIsLive = () => f.desktop.ownsTicket(ticket);
+      return f.endpoint.library(f.id, request,
+        authorizeLibraryWindow(ticket, () => {}, (target, action) => f.desktop.deliver(target, action)));
+    });
+    await entered.promise;
+    assert.equal(ticketIsLive(), true);
+    const hold = f.endpoint.hold({ ...operation, ids: [f.id] });
+    const draining = hold.drain(new AbortController().signal);
+    try {
+      assert.throws(() => hold.assertDrained());
+      assert.deepEqual({ grant: f.state.grant, ticket: ticketIsLive() }, { grant: '', ticket: false });
+    } finally {
+      resume.resolve();
+      await draining;
+      hold.release();
+    }
+    assert.equal((await saving).ok, false);
+    assert.equal(fs.existsSync(f.destination), false);
+  });
+}
+
 test('both slots block staging and wait for the original prepare before granting maintenance', async t => {
   const f = await installation(t);
   const entered = deferred();
