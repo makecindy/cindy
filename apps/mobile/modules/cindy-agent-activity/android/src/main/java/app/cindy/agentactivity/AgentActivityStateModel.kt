@@ -89,6 +89,19 @@ object AgentActivityStateModel {
     return candidateVersion == previousVersion && candidateTimestampSec <= previousTimestampSec
   }
 
+  fun isForegroundObservationOlderThanRemote(
+    observedAtMs: Long,
+    lastRemoteTimestampSec: Long,
+    lastRemoteReceivedAtMs: Long,
+  ): Boolean {
+    val remoteBoundaryMs = maxOf(
+      if (lastRemoteTimestampSec >= 0L) lastRemoteTimestampSec * 1000L else Long.MIN_VALUE,
+      if (lastRemoteReceivedAtMs > 0L) lastRemoteReceivedAtMs else Long.MIN_VALUE,
+    )
+    if (remoteBoundaryMs == Long.MIN_VALUE) return false
+    return observedAtMs < remoteBoundaryMs
+  }
+
   fun computeRemainingFreshnessMs(nowMs: Long, staleAtSec: Double): Long? {
     if (!staleAtSec.isFinite() || staleAtSec <= 0.0) return null
     val remaining = (staleAtSec * 1000.0).toLong() - nowMs

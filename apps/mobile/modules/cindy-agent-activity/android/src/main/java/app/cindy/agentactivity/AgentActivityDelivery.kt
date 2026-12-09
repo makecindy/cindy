@@ -42,6 +42,7 @@ object AgentActivityDelivery {
   private const val KEY_DISMISSED_ACCOUNT = "dismissedAccount"
   private const val KEY_REMOTE_VERSION = "remoteVersion"
   private const val KEY_REMOTE_TIMESTAMP = "remoteTimestamp"
+  private const val KEY_REMOTE_RECEIVED_AT_MS = "remoteReceivedAtMs"
   private const val KEY_ACTIVE = "active"
   private const val KEY_IS_STALE = "isStale"
   private const val KEY_CONFIRMED_AT = "confirmedAt"
@@ -55,12 +56,16 @@ object AgentActivityDelivery {
   @Volatile var foregroundConflict: (() -> Unit)? = null
   @Volatile private var foregroundActive = false
   @Volatile private var foregroundObservedAtMs = 0L
+  @Volatile private var lastRecheckedRemoteKey: String? = null
 
   fun isSupported(): Boolean = Build.VERSION.SDK_INT >= MIN_LIVE_UPDATES_SDK
 
   @Synchronized fun setForegroundActive(active: Boolean) {
     foregroundActive = active
-    if (!active) foregroundObservedAtMs = 0L
+    if (!active) {
+      foregroundObservedAtMs = 0L
+      lastRecheckedRemoteKey = null
+    }
   }
 
   @Synchronized fun canPostPromoted(context: Context): Boolean {
@@ -86,6 +91,7 @@ object AgentActivityDelivery {
       .putString(KEY_CHANNEL_NAME, resolvedChannelName)
     if (previous != accountScope) {
       foregroundObservedAtMs = 0L
+      lastRecheckedRemoteKey = null
       clearActiveFields(editor, clearDismissed = true, clearVersion = true)
       cancelNotification(context)
     }
@@ -162,8 +168,21 @@ object AgentActivityDelivery {
     val persistedScope = prefs.getString(KEY_ACCOUNT_SCOPE, null)
     if (persistedScope != accountScope) return
     if (!prefs.getBoolean(KEY_PREFERENCE_ENABLED, true)) return
+    if (!observedAtMs.isFinite()) return
     val observedMs = observedAtMs.toLong()
     foregroundActive = true
+    val lastRemoteTimestamp = prefs.getLong(KEY_REMOTE_TIMESTAMP, -1L)
+    val lastRemoteReceivedAtMs = prefs.getLong(KEY_REMOTE_RECEIVED_AT_MS, -1L)
+    if (AgentActivityStateModel.isForegroundObservationOlderThanRemote(
+        observedMs,
+        lastRemoteTimestamp,
+        lastRemoteReceivedAtMs,
+      )
+    ) {
+      val remoteVersion = prefs.getString(KEY_REMOTE_VERSION, "") ?: ""
+      notifyForegroundConflict("$remoteVersion:$lastRemoteTimestamp:$lastRemoteReceivedAtMs")
+      return
+    }
     foregroundObservedAtMs = maxOf(foregroundObservedAtMs, observedMs)
     if (json == null) {
       endAndReset(context, prefs)
@@ -261,17 +280,20 @@ object AgentActivityDelivery {
     ) {
       return false
     }
-    val remoteTimestampMs = envelope.timestampSec * 1000L
-    if (foregroundActive && foregroundObservedAtMs > 0L && remoteTimestampMs < foregroundObservedAtMs) {
+    if (foregroundActive && foregroundObservedAtMs > 0L && envelope.timestampSec < foregroundObservedAtMs / 1000L) {
       return false
     }
+    val nowMs = System.currentTimeMillis()
+    val remoteKey = "${envelope.version}:${envelope.timestampSec}:$nowMs"
     if (envelope.event == "end" || envelope.state == null) {
       val editor = prefs.edit()
         .putString(KEY_REMOTE_VERSION, envelope.version)
         .putLong(KEY_REMOTE_TIMESTAMP, envelope.timestampSec)
+        .putLong(KEY_REMOTE_RECEIVED_AT_MS, nowMs)
       clearActiveFields(editor, clearDismissed = true, clearVersion = false)
       editor.apply()
       cancelNotification(context)
+      notifyForegroundConflict(remoteKey)
       registrationChanged?.invoke()
       return true
     }
@@ -283,7 +305,6 @@ object AgentActivityDelivery {
         .apply()
       return false
     }
-    val nowMs = System.currentTimeMillis()
     val confirmedSec = envelope.timestampSec.toDouble()
     val staleAtSec = (envelope.staleAtSec ?: (envelope.timestampSec + envelope.state.freshnessSeconds)).toDouble()
     val remainingMs = AgentActivityStateModel.computeRemainingFreshnessMs(nowMs, staleAtSec)
@@ -293,9 +314,11 @@ object AgentActivityDelivery {
         .putString(KEY_REMOTE_VERSION, envelope.version)
         .putLong(KEY_REMOTE_TIMESTAMP, envelope.timestampSec)
       if ((wasActive || prefs.getBoolean(KEY_ACTIVE, false)) && (existingConfirmedAt == null || confirmedSec >= existingConfirmedAt)) {
+        editor.putLong(KEY_REMOTE_RECEIVED_AT_MS, nowMs)
         clearActiveFields(editor, clearDismissed = false, clearVersion = false)
         editor.apply()
         cancelNotification(context)
+        notifyForegroundConflict(remoteKey)
         registrationChanged?.invoke()
       } else {
         editor.apply()
@@ -315,6 +338,7 @@ object AgentActivityDelivery {
     prefs.edit()
       .putString(KEY_REMOTE_VERSION, envelope.version)
       .putLong(KEY_REMOTE_TIMESTAMP, envelope.timestampSec)
+      .putLong(KEY_REMOTE_RECEIVED_AT_MS, nowMs)
       .putBoolean(KEY_ACTIVE, true)
       .putBoolean(KEY_IS_STALE, false)
       .putString(KEY_CONFIRMED_AT, confirmedSec.toString())
@@ -323,8 +347,8 @@ object AgentActivityDelivery {
       .putString(KEY_LAST_CONTENT, serialized)
       .apply()
     scheduleExpiryAlarm(context, nowMs + remainingMs)
-    if (foregroundActive && foregroundObservedAtMs > 0L && previousContent != null && previousContent != serialized) {
-      foregroundConflict?.invoke()
+    if (previousContent == null || previousContent != serialized) {
+      notifyForegroundConflict(remoteKey)
     }
     if (!wasActive) registrationChanged?.invoke()
     return true
@@ -484,6 +508,13 @@ object AgentActivityDelivery {
     return true
   }
 
+  private fun notifyForegroundConflict(remoteKey: String) {
+    if (!foregroundActive) return
+    if (remoteKey.isEmpty() || remoteKey == lastRecheckedRemoteKey) return
+    lastRecheckedRemoteKey = remoteKey
+    foregroundConflict?.invoke()
+  }
+
   private fun clearActiveFields(
     editor: android.content.SharedPreferences.Editor,
     clearDismissed: Boolean,
@@ -500,6 +531,7 @@ object AgentActivityDelivery {
     if (clearVersion) {
       editor.remove(KEY_REMOTE_VERSION)
       editor.remove(KEY_REMOTE_TIMESTAMP)
+      editor.remove(KEY_REMOTE_RECEIVED_AT_MS)
     }
   }
 

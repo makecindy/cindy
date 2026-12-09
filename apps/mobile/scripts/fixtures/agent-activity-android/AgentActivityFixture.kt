@@ -15,6 +15,13 @@ fun main() {
   check(!AgentActivityStateModel.isRemoteUpdateStale("42", 1001L, "42", 1000L))
   check(!AgentActivityStateModel.isRemoteUpdateStale("43", 500L, "42", 1000L))
 
+  check(!AgentActivityStateModel.isForegroundObservationOlderThanRemote(1_000_000L, -1L, -1L))
+  check(AgentActivityStateModel.isForegroundObservationOlderThanRemote(1_000_999L, 1_001L, -1L))
+  check(!AgentActivityStateModel.isForegroundObservationOlderThanRemote(1_001_000L, 1_001L, -1L))
+  check(AgentActivityStateModel.isForegroundObservationOlderThanRemote(1_001_200L, 1_001L, 1_001_450L))
+  check(!AgentActivityStateModel.isForegroundObservationOlderThanRemote(1_001_450L, 1_001L, 1_001_450L))
+  check(AgentActivityStateModel.isForegroundObservationOlderThanRemote(1_001_200L, 1_005L, 1_001_450L))
+
   check(AgentActivityStateModel.computeRemainingFreshnessMs(1_000_000L, 1_000.0) == null)
   check(AgentActivityStateModel.computeRemainingFreshnessMs(1_000_000L, 999.0) == null)
   check(AgentActivityStateModel.computeRemainingFreshnessMs(1_000_000L, 1_060.0) == 60_000L)
