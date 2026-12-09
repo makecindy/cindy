@@ -1,10 +1,9 @@
 import { SCRIPT_CAPABILITIES, type ScriptCapability } from '@cindy/maker-scheduler';
 
-const CAPABILITY_GHOST_DEPS: Partial<Record<ScriptCapability, string>> = {
-  'jira.read': 'xd-atlassian',
-  'jira.comment': 'xd-atlassian',
-  'feishu.read': 'xd-feishu',
-};
+import {
+  SCRIPT_CAPABILITY_GHOST_IDS, resolveScriptGhost, xdScriptGhostIdFor,
+  type ScriptGhostResolverRuntime,
+} from './script-capability-ghosts.js';
 
 export type ScriptCapabilityRuntimeState = 'ok' | 'ghost-missing' | 'ghost-asleep';
 
@@ -21,10 +20,25 @@ export interface GhostStateSnapshot {
 }
 
 export function resolveScriptCapabilityStatuses(
+  runtime: ScriptGhostResolverRuntime,
+): ScriptCapabilityStatus[] {
+  return SCRIPT_CAPABILITIES.map((capability) => {
+    const ghostIds = SCRIPT_CAPABILITY_GHOST_IDS[capability];
+    if (!ghostIds) return { capability, state: 'ok' as const };
+    const resolution = resolveScriptGhost(runtime, ghostIds);
+    if (resolution.state === 'ok') return { capability, state: 'ok' as const };
+    if (resolution.state === 'ghost-asleep') {
+      return { capability, state: 'ghost-asleep' as const, ghostName: resolution.ghost.manifest.name };
+    }
+    return { capability, state: 'ghost-missing' as const, ghostName: resolution.ghostId };
+  });
+}
+
+export function resolveScriptCapabilityStatusesFromGhostStates(
   ghosts: readonly GhostStateSnapshot[],
 ): ScriptCapabilityStatus[] {
   return SCRIPT_CAPABILITIES.map((capability) => {
-    const depId = CAPABILITY_GHOST_DEPS[capability];
+    const depId = xdScriptGhostIdFor(capability);
     if (!depId) return { capability, state: 'ok' as const };
     const ghost = ghosts.find((g) => g.id === depId);
     if (!ghost) return { capability, state: 'ghost-missing' as const, ghostName: depId };

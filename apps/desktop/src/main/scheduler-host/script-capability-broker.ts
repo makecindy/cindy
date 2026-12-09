@@ -10,7 +10,7 @@ import { providerReadInputSchema, providerShareMembersInputSchema, providerShare
   projectSubscriptionUsageError, type ProviderSharingRequest } from '@cindy/mcps';
 
 import type { GhostToolCallResult } from '../../shared/ghost.js';
-import { hasDeliveryNamespace, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { validateFsRelPath } from '../cindy-brain/fsSlot.js';
 import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessionInputPolicy';
 import { isManagedScheduledTarget } from './restore-target';
@@ -19,8 +19,12 @@ import { runProviderReadRequest, type ProviderReadPorts } from '../mcp-integrati
 import { runSubscriptionUsageRequest, type SubscriptionUsageRemotePorts } from '../mcp-integrations/subscriptionUsageRemote.js';
 import type { ProviderGroupLocalCommand } from '../../shared/providerGroup.js';
 import type { ScriptCapabilityBroker, ScriptCapabilityCall } from './script-runner.desktop';
+import {
+  FEISHU_SCRIPT_GHOST_IDS, JIRA_SCRIPT_GHOST_IDS, resolveScriptGhost, scriptGhostUnavailableMessage,
+  type ScriptGhostIds, type ScriptGhostResolverRuntime,
+} from './script-capability-ghosts.js';
 
-export interface SchedulerScriptRuntime {
+export interface SchedulerScriptRuntime extends ScriptGhostResolverRuntime {
   findTrustedXdGhostForScript: typeof import('../cindy-brain/index.js').findTrustedXdGhostForScript;
   getGhostCardService: typeof import('../cindy-brain/index.js').getGhostCardService;
   getGhostPipeDispatcher: typeof import('../cindy-brain/index.js').getGhostPipeDispatcher;
@@ -83,19 +87,14 @@ function rejectHostOwnedParams(params: Record<string, unknown>, keys: string[]):
 
 async function callGhostForScript(
   runtime: SchedulerScriptRuntime,
-  request: { ghostId: string; tool: string; args: Record<string, unknown> },
+  request: { ghostIds: ScriptGhostIds; tool: string; args: Record<string, unknown> },
   schedule: Pick<Schedule, 'workingDir'>,
   runId: string,
   active: Map<string, Set<string>>,
   writePath: string | null,
 ): Promise<GhostToolCallResult> {
-  const ghost = runtime.findTrustedXdGhostForScript(request.ghostId);
-  const pendingLegacy = ghost?.namespaceState === 'pending'
-    && !hasDeliveryNamespace(ghost) && ghost.approval.state === 'approved';
-  if (!ghost || ghost.manifest.id !== request.ghostId || ghost.namespaceState === 'unconfirmed' ||
-      (ghost.namespace !== 'xd' && !pendingLegacy)) {
-    fail('GHOST_NOT_FOUND', 'XD plugin ' + request.ghostId + ' is not available in the current session');
-  }
+  const ghost = resolveScriptGhost(runtime, request.ghostIds).dispatchTarget;
+  if (!ghost) fail('GHOST_NOT_FOUND', scriptGhostUnavailableMessage(request.ghostIds));
   const ghostId = installedGhostStoragePart(ghost);
   const callId = randomUUID();
   const rawWorkdir = typeof schedule.workingDir === 'string' ? schedule.workingDir : '';
@@ -116,7 +115,9 @@ async function callGhostForScript(
   }
   bucket.add(callId);
   try {
-    return await runtime.getGhostPipeDispatcher().callGhostTool({ ...request, ghostId, callId });
+    return await runtime.getGhostPipeDispatcher().callGhostTool({
+      ghostId, tool: request.tool, args: request.args, callId,
+    });
   } finally {
     bucket.delete(callId);
     if (bucket.size === 0) active.delete(runId);
@@ -143,7 +144,7 @@ async function callFeishu(
 ): Promise<unknown> {
   const result = await callGhostForScript(
     runtime,
-    { ghostId: 'xd-feishu', tool: 'call_tool', args: { name, args } },
+    { ghostIds: FEISHU_SCRIPT_GHOST_IDS, tool: 'call_tool', args: { name, args } },
     schedule,
     runId,
     active,
@@ -164,7 +165,7 @@ async function callJira(
 ): Promise<unknown> {
   const result = await callGhostForScript(
     runtime,
-    { ghostId: 'xd-atlassian', tool: 'jira_issues', args },
+    { ghostIds: JIRA_SCRIPT_GHOST_IDS, tool: 'jira_issues', args },
     schedule,
     runId,
     active,

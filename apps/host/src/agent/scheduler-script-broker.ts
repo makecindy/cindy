@@ -1,6 +1,8 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { isTrustedXdGhostForScriptTarget } from '../../../desktop/src/main/cindy-brain/ghostTrustedXdTarget.js';
+import { findTrustedPublicFeishuGhostForScriptTarget } from '../../../desktop/src/main/cindy-brain/ghostTrustedPublicFeishuTarget.js';
+import { hasConnectedDefaultOauthAccounts } from '../../../desktop/src/main/cindy-brain/ghostScriptAccountConnection.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { resolveDefaultScheduleRouteFromProviders } from '../../../desktop/src/main/maker-host/schedulerModelRouteCore.js';
 import { SchedulerScriptCapabilityBroker } from '../../../desktop/src/main/scheduler-host/script-capability-broker.js';
@@ -34,6 +36,17 @@ export function createHostSchedulerScriptBroker(ports: {
       return isTrustedXdGhostForScriptTarget(
         ghost, facts, runtime.manager.isPendingLegacyNamespace(instance),
       ) ? ghost : null;
+    },
+    findTrustedPublicFeishuGhostForScript() {
+      const runtime = plugins();
+      return findTrustedPublicFeishuGhostForScriptTarget(
+        runtime.availableGhosts(),
+        ghost => runtime.identity.loadFirstPartyFacts(installedGhostStoragePart(ghost), 'runtime'),
+      );
+    },
+    isScriptGhostAccountConnected(ghost) {
+      const { oauth } = plugins().authorization;
+      return hasConnectedDefaultOauthAccounts(ghost, (instance, key, decl) => oauth.listAccounts(instance, key, decl));
     },
     getGhostCardService: () => plugins().cards,
     getGhostPipeDispatcher: () => plugins().dispatcher,

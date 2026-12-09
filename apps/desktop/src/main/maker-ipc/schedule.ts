@@ -36,7 +36,8 @@ import {
   type GroupServiceGetter,
 } from '../scheduler-host/cindyGroupDelivery.js';
 import { resolveScriptCapabilityStatuses } from '../scheduler-host/script-capability-status.js';
-import { getActiveOwnerPluginSkillProjection, getGhostManager } from '../cindy-brain/index.js';
+import { desktopScriptGhostResolverRuntime } from '../scheduler-host/script-capability-ghosts.desktop.js';
+import { getActiveOwnerPluginSkillProjection } from '../cindy-brain/index.js';
 import { throwIpcError, requireString, requireObject } from '../utils/ipcValidate.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -642,10 +643,7 @@ export function registerScheduleHandlers(
 
   ipcMain.handle(MAKER_INVOKE.SCHEDULE_SCRIPT_CAPABILITY_STATUS, async () => {
     try {
-      const ghosts = getGhostManager()
-        .list()
-        .map((g) => ({ id: g.manifest.id, name: g.manifest.name, enabled: g.enabled }));
-      return { statuses: resolveScriptCapabilityStatuses(ghosts) };
+      return { statuses: resolveScriptCapabilityStatuses(desktopScriptGhostResolverRuntime) };
     } catch (err) {
       log.warn(`script capability status probe failed (non-fatal): ${String(err)}`);
       return { statuses: [] };
