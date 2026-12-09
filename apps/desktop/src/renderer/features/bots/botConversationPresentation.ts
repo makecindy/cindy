@@ -131,6 +131,7 @@ export function simplifyBotRenderItems(
   isStreaming: boolean,
   _visibleGeneratedFileKeys?: ReadonlySet<string>,
   tailReplyIds?: ReadonlySet<string>,
+  keepHiddenBoundaries = false,
 ): RenderItem[] {
   const result: RenderItem[] = [];
   let window: RenderItem[] = [];
@@ -141,14 +142,14 @@ export function simplifyBotRenderItems(
     const userBoundary = item.type === 'message' && item.message.role === 'user';
     if (!userBoundary && previousEnd !== null && start !== null
       && start - previousEnd > HISTORY_GAP_SPLIT_MS) {
-      result.push(...projectWindow(window, tailReplyIds));
+      result.push(...projectWindow(window, tailReplyIds, keepHiddenBoundaries));
       window = [];
     }
     window.push(item);
     if (userBoundary) previousEnd = end ?? previousEnd;
     else if (end !== null) previousEnd = previousEnd === null ? end : Math.max(previousEnd, end);
   }
-  result.push(...projectWindow(window, tailReplyIds));
+  result.push(...projectWindow(window, tailReplyIds, keepHiddenBoundaries));
   const attached = new Set(result.flatMap(item => item.type === 'message'
     && item.message.role === 'assistant' && item.message.turnCompleted === true && item.message.content.trim()
     ? (item.message.botTaskResults ?? []).map(botTaskResultKey) : []));
@@ -173,7 +174,7 @@ export function botProcessItems(
   isStreaming: boolean,
   tailReplyIds?: ReadonlySet<string>,
 ): RenderItem[] {
-  const projected = simplifyBotRenderItems(items, isStreaming, undefined, tailReplyIds);
+  const projected = simplifyBotRenderItems(items, isStreaming, undefined, tailReplyIds, true);
   const addressed = new Set<RenderItem>();
   let sealed = false;
   for (let i = projected.length - 1; i >= 0; i--) {
@@ -183,7 +184,7 @@ export function botProcessItems(
     if (sealed) addressed.add(item);
   }
   const lastUser = projected.findLastIndex(item => item.type === 'message' && item.message.role === 'user'
-    && !item.message.isSyntheticTrigger && !item.message.systemCardType);
+    && (isHiddenTurnBoundary(item) || (!item.message.isSyntheticTrigger && !item.message.systemCardType)));
   const lastCompleted = projected.findLastIndex(item => isProse(item) && isCompletedAssistantMessage(item.message));
   const liveItems = new Set(isStreaming ? projected.slice(Math.max(lastUser, lastCompleted) + 1) : []);
   return groupTeammateProcess(projected, {
@@ -195,6 +196,7 @@ export function botProcessItems(
     isRecovery: item => item.type === 'message' && ['auto-resume', 'context-rebuild'].includes(item.message.systemCardType ?? ''),
     start: itemSpanStartMs, end: itemSpanEndMs,
     isReply: isProse,
+    isHiddenBoundary: isHiddenTurnBoundary,
     isBoundaryStart: item => item.type === 'message' && item.message.role === 'user'
       && !isSteerUserRow(item.message) && !item.message.systemCardType,
     streaming: item => item.type === 'work_group' ? item.isStreaming === true
@@ -318,9 +320,14 @@ function startsNewTurn(message: ChatMessage): boolean {
   return message.role === 'user' && !isSteerUserRow(message) && !isContinuationMessage(message);
 }
 
+function isHiddenTurnBoundary(item: RenderItem): boolean {
+  return item.type === 'message' && item.message.isSyntheticTrigger === true && startsNewTurn(item.message);
+}
+
 function projectWindow(
   items: readonly RenderItem[],
-  tailReplyIds?: ReadonlySet<string>,
+  tailReplyIds: ReadonlySet<string> | undefined,
+  keepHiddenBoundaries: boolean,
 ): RenderItem[] {
   const expanded = expandWorkGroups(items);
   const sealedAnswers = new Set<ChatMessage>();
@@ -370,7 +377,8 @@ function projectWindow(
   lifted.forEach((item) => {
     if (item.type === 'turn_changes') return;
     if (item.type === 'message' && item.message.role === 'thinking') return;
-    if (item.type === 'message' && item.message.isSyntheticTrigger) return;
+    if (item.type === 'message' && item.message.isSyntheticTrigger
+      && !(keepHiddenBoundaries && isHiddenTurnBoundary(item))) return;
     if (isProse(item)) {
       if (!item.message.content.trim() && !hasAttachments(item.message) && !hasRichAnswer(item.message.content)) return;
       if (item.message.failedSamplingAttempt) return;

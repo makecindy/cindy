@@ -401,6 +401,7 @@ export function groupTeammateProcess<T extends { key: string }>(
     create(children: T[], key: string, streaming: boolean, start: number | null, end: number | null): T;
     isReply?(item: T): boolean;
     isBoundaryStart?(item: T): boolean;
+    isHiddenBoundary?(item: T): boolean;
   },
 ): T[] {
   const result: T[] = [];
@@ -438,12 +439,14 @@ export function groupTeammateProcess<T extends { key: string }>(
       anchor = undefined;
       boundaryStart = null;
     }
-    if (adapter.children(item) || adapter.isProgress(item) || adapter.isRecovery(item)) pending.push(item);
-    else {
-      flush(adapter.isReply?.(item) ? start : null);
-      result.push(item);
+    const hiddenBoundary = adapter.isHiddenBoundary?.(item) === true;
+    if (!hiddenBoundary && (adapter.children(item) || adapter.isProgress(item) || adapter.isRecovery(item))) {
+      pending.push(item);
+    } else {
+      flush(!hiddenBoundary && adapter.isReply?.(item) ? start : null);
+      if (!hiddenBoundary) result.push(item);
       anchor = item.key;
-      boundaryStart = adapter.isBoundaryStart?.(item) ? start : null;
+      boundaryStart = hiddenBoundary || adapter.isBoundaryStart?.(item) ? start : null;
     }
     const end = adapter.end(item);
     if (end !== null) previousEnd = previousEnd === null ? end : Math.max(previousEnd, end);

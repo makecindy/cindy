@@ -847,6 +847,25 @@ describe('botProcessItems duration', () => {
     ]);
   });
 
+  it('ends commentary at a hidden wake-up and times the new turn separately', () => {
+    const rows = [
+      message('u', 'user', 'Start check', { createdAt: at(0) }),
+      message('old-note', 'assistant', 'Checking', { createdAt: at(5_000), assistantPhase: 'commentary' }),
+      message('wake', 'user', '[UI_ACTION_TRIGGER] Wake up', { createdAt: at(300_000), isSyntheticTrigger: true }),
+      message('new-note', 'assistant', 'Checking again', { createdAt: at(305_000), assistantPhase: 'commentary' }),
+      message('final', 'assistant', 'Done', { createdAt: at(310_000), turnCompleted: true }),
+    ];
+    const items = botProcessItems(groupWorkRuns(rows, false), false);
+
+    expect(items.map(item => item.type === 'work_group'
+      ? [item.startedAtMs, item.durationMs, allKeys(item.children)] : item.key)).toEqual([
+      'msg-u',
+      [Date.parse(at(0)), 5_000, ['msg-old-note']],
+      [Date.parse(at(300_000)), 10_000, ['msg-new-note']],
+      'msg-final',
+    ]);
+  });
+
   it('spans standalone commentary from user boundary to reply without stretching across later turns or gaps', () => {
     const standalone = botProcessItems([
       message('u', 'user', 'Check status', { createdAt: at(0) }),

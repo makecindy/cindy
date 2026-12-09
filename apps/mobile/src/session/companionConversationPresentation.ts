@@ -6,7 +6,7 @@ import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
 import { collectBotTurnContinuations } from '@cindy/maker-shared/botTimeline';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { startedTaskFromTool, type MobileBotStartedTask } from './companionStartedTasks';
-import type { MobileMessageRenderItem, MobileWorkGroupItem, MobileWorkChildItem } from './messageRenderModel';
+import { isHiddenSyntheticTriggerItem, isHiddenTurnBoundary, type MobileMessageRenderItem, type MobileWorkGroupItem, type MobileWorkChildItem } from './messageRenderModel';
 
 function companionRowKind(item: MobileMessageRenderItem) {
   if (item.type === 'work_group') return 'process';
@@ -106,7 +106,10 @@ function withoutProcessFolds(items: readonly MobileMessageRenderItem[]): readonl
     item.type === 'work_group' && item.openTail !== undefined ? item.children : [item]);
 }
 
-export function companionConversationItems(items: readonly MobileMessageRenderItem[]): MobileMessageRenderItem[] {
+export function companionConversationItems(
+  items: readonly MobileMessageRenderItem[],
+  keepHiddenBoundaries = false,
+): MobileMessageRenderItem[] {
   items = withoutPrivateProse(withoutProcessFolds(items));
   const sealed = new Set<string>();
   let sealedRun = false;
@@ -142,6 +145,7 @@ export function companionConversationItems(items: readonly MobileMessageRenderIt
       && attached.has(botTaskResultKey(item.message.companion.meta))) return false;
     if (item.type === 'thinking') return false;
     if (item.type !== 'message') return true;
+    if (isHiddenSyntheticTriggerItem(item)) return keepHiddenBoundaries && isHiddenTurnBoundary(item);
     const message = item.message;
     if (message.kind === 'assistant' && message.failedSamplingAttempt) return false;
     if (message.isSyntheticTrigger && message.systemCardType === 'auto-resume') {
@@ -182,7 +186,7 @@ function itemEnd(item: MobileMessageRenderItem, start: number | null): number | 
 }
 
 export function companionProcessItems(items: readonly MobileMessageRenderItem[], isStreaming: boolean): MobileMessageRenderItem[] {
-  const visible = companionConversationItems(items);
+  const visible = companionConversationItems(items, true);
   const addressed = new Set<MobileMessageRenderItem>();
   let sealed = false;
   for (let i = visible.length - 1; i >= 0; i--) {
@@ -193,7 +197,7 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
     if (sealed || item.message.sourceGroup || item.message.explicitDelivery || hasRichAnswer(item.message.body)) addressed.add(item);
   }
   const lastUser = visible.findLastIndex(item => item.type === 'message' && item.message.kind === 'user'
-    && !item.message.isSyntheticTrigger && !item.message.systemCardType);
+    && (isHiddenTurnBoundary(item) || (!item.message.isSyntheticTrigger && !item.message.systemCardType)));
   const lastCompleted = visible.findLastIndex(item => item.type === 'message' && item.message.turnCompleted === true);
   const liveItems = new Set(isStreaming ? visible.slice(Math.max(lastUser, lastCompleted) + 1) : []);
   const grouped = groupTeammateProcess(visible, {
@@ -205,6 +209,7 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
     start: itemStart,
     end: item => itemEnd(item, itemStart(item)),
     isReply: item => item.type === 'message' && item.message.kind === 'assistant' && !item.message.systemCardType,
+    isHiddenBoundary: isHiddenTurnBoundary,
     isBoundaryStart: item => item.type === 'message' && item.message.kind === 'user'
       && !isSteerUserRow(item.message.source) && !item.message.systemCardType,
     streaming: item => item.type === 'work_group' ? item.isStreaming === true : liveItems.has(item),
