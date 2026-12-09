@@ -8003,5 +8003,128 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
         });
       }
     });
+
+    it('surfaces pre-wire Smart Routing switch notices across remote-auth, wiring, and cold preparation without duplicate finals', async () => {
+      const restoreBinding = bindImRuntimeFixture({
+        maker: getMaker,
+        createSession: options => getMaker().createSession(options),
+        sessionControl: control,
+        listProviders: mocks.listProviders,
+        persistUserMessage,
+        readGatewayKey: readXdGatewayApiKey,
+        interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+        pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+        readRemoteProviderRoute: () => mocks.readRemoteProviderRoute() as never,
+        resolveDeviceName: (id) => (id === 'peer-mac-mini' ? 'Cindy’s Mac mini' : null),
+        resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+      });
+      try {
+        const offlineErr = new Error(
+          '[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline\nrequestedTarget=peer-mac-mini; channel=maker:remote-agent:v1',
+        );
+        const baseOfflineRow: ImSessionRow = {
+          id: 'sess-prewire-notice',
+          agentKind: 'claude-code',
+          workingDir: 'F:\\XDMaker',
+          model: 'claude-opus-4-6',
+          effort: '',
+          permissionMode: 'bypassPermissions',
+          fastMode: false,
+          sdkSessionId: null,
+          providerId: 'anthropic',
+          agentDeviceId: 'peer-mac-mini',
+        };
+        const stages = ['remote-auth', 'wiring', 'cold-prep'] as const;
+        for (const stage of stages) {
+          const streamHandle = {
+            messageId: `stream-${stage}`,
+            append: vi.fn(),
+            replace: vi.fn(),
+            finalize: vi.fn(async (_text?: string) => undefined),
+            close: vi.fn(),
+          };
+          mocks.feishuIm.startStreamingText.mockResolvedValueOnce(streamHandle);
+          let currentRow: ImSessionRow = { ...baseOfflineRow, id: `sess-prewire-notice-${stage}` };
+          const switchedHarness = createSessionHarness(async () => ({ accepted: true }), currentRow.id);
+          let coldAttempt = 0;
+          mocks.readRemoteProviderRoute.mockImplementation(async () => {
+            if (stage === 'remote-auth' && currentRow.agentDeviceId === 'peer-mac-mini') throw offlineErr;
+            return { provider: { id: 'anthropic', name: 'Anthropic' } };
+          });
+          mocks.getMaker.mockReturnValue({
+            getSession: vi.fn(() => undefined),
+            createSession: vi.fn(async () => {
+              if (stage === 'wiring' && currentRow.agentDeviceId === 'peer-mac-mini') throw offlineErr;
+              return switchedHarness.session;
+            }),
+            recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+            on: vi.fn((listener: (event: MakerEvent) => void) => {
+              makerEventListeners.push(listener);
+              return () => {
+                makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+              };
+            }),
+          });
+          const stageRepo: ImSessionRepo = {
+            ...fakeRepo,
+            findActiveSession: vi.fn(async () => currentRow),
+            peekSessionById: vi.fn(async () => currentRow),
+          };
+          const stageRunner = createTurnRunner(fakeAdapter, stageRepo, fakeCards, {
+            prepareUnhealthySession: vi.fn(async () => false),
+            acquirePendingAgentSwitch: vi.fn(async () => {
+              coldAttempt += 1;
+              if (stage === 'cold-prep' && coldAttempt === 1) throw offlineErr;
+              return () => {};
+            }),
+            canUseModelGroupOverloadFallback: vi.fn(async () => true),
+            tryModelGroupOverloadFallback: vi.fn(async () => {
+              currentRow = { ...currentRow, agentDeviceId: null, providerId: 'xd', model: 'claude-opus-4-7' };
+              return {
+                outcome: 'switched' as const,
+                sourceSwitch: { from: 'Claude · Mac mini', to: 'Claude · Mac Studio' },
+              };
+            }),
+          });
+          try {
+            const dispatch = await stageRunner.dispatchAgentTurn({
+              botContextId: `bot-${stage}`,
+              userId: `ou_${stage}`,
+              text: `测试 ${stage}`,
+              attachments: [],
+              userMessageId: `msg-${stage}`,
+              queueMode: 'external',
+              beforeProviderStart: async () => undefined,
+            });
+            expect(dispatch.kind).toBe('accepted');
+            await vi.waitFor(() => expect(streamHandle.replace).toHaveBeenCalled());
+            expect(String(streamHandle.replace.mock.calls[0]?.[0] ?? '')).toContain(
+              'Claude · Mac mini 连不上，已换到 Claude · Mac Studio 继续',
+            );
+            switchedHarness.emit({ type: 'text', data: { text: `完成 ${stage}`, isFinal: true } });
+            switchedHarness.emit({ type: 'done', data: null });
+            if (dispatch.kind === 'accepted') await dispatch.terminal;
+            expect(streamHandle.finalize).toHaveBeenCalledTimes(1);
+            expect(String(streamHandle.finalize.mock.calls[0]?.[0] ?? '')).toContain(`完成 ${stage}`);
+          } finally {
+            await stageRunner.disposeAllSessions();
+          }
+        }
+      } finally {
+        restoreBinding();
+        bindImRuntimeFixture({
+          maker: getMaker,
+          createSession: options => getMaker().createSession(options),
+          sessionControl: control,
+          listProviders: mocks.listProviders,
+          persistUserMessage,
+          readGatewayKey: readXdGatewayApiKey,
+          interruptedTurnsResume: () => mocks.interruptedTurnsResume(),
+          pendingHandoff: { peek: mocks.peekPendingHandoff, consume: mocks.consumePendingHandoff },
+          readRemoteProviderRoute: () => mocks.readRemoteProviderRoute() as never,
+          resolveImageUrl: url => mocks.resolveXdtImageUrl(url).absPath,
+        });
+      }
+    });
   });
 });
