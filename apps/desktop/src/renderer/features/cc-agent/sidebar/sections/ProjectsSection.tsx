@@ -180,6 +180,7 @@ export interface ProjectsSectionProps {
   inboxLocalUrgentSessionIds?: ReadonlySet<string>;
   inboxPriorityContext?: MainListPriorityContext;
   onInboxAction?: TaskInboxProps['onAction'];
+  inboxCompletionSettlement?: TaskInboxProps['completionSettlement'];
   inboxHealthAlerts?: readonly EnvironmentHealthAlert[];
   onInboxHealthAlertAction?: (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => void;
   onDismissInboxHealthAlert?: (fingerprint: string) => void;
@@ -236,6 +237,7 @@ export function ProjectsSection({
   inboxLocalUrgentSessionIds,
   inboxPriorityContext,
   onInboxAction,
+  inboxCompletionSettlement,
   inboxHealthAlerts,
   onInboxHealthAlertAction,
   onDismissInboxHealthAlert,
@@ -1385,6 +1387,7 @@ export function ProjectsSection({
           selectedSessionIds={selectedSessionIds}
           onSessionClick={onSessionClick}
           onAction={onInboxAction ?? onAction}
+          completionSettlement={inboxCompletionSettlement}
           onRename={onRename}
           onTogglePin={onTogglePin}
           onMoveSession={onMoveSession}

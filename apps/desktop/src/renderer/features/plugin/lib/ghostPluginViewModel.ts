@@ -23,6 +23,7 @@ export interface GhostPluginListItem {
   description: string;
   publisherKind?: PluginMarketItem['publisherKind'];
   origin?: PluginPresentationOrigin;
+  organizationAdopted?: boolean;
   version: string;
   enabled: boolean;
   canUse: boolean;
@@ -239,6 +240,8 @@ export function toGhostPluginListItem(
       : ghost.publishingSource?.kind === 'local' || (ghost.namespaceState === 'confirmed' && ghost.namespace === 'local') ? 'local'
         : ghost.namespaceState === 'confirmed' && ghost.namespace && ghost.namespace !== 'local'
           ? 'organization' : undefined,
+    ...(ghost.organizationAdopted === true && (ghost.publishingSource === undefined || ghost.publishingSource.kind === 'public-market')
+      ? { organizationAdopted: true } : {}),
     version: manifest.version,
     enabled: ghost.enabled,
     canUse: Boolean(manifest.command),
