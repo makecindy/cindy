@@ -78,9 +78,6 @@ info(`step 1/5 ok — ${sqlFiles.length} sql file(s), seq 0000..${String(maxSeq)
 if (!fs.existsSync(JOURNAL_PATH)) {
   fail(`drizzle/meta/_journal.json 不存在，请恢复迁移历史`);
 }
-if (fs.readdirSync(META_DIR).some(file => /^\d+_snapshot\.json$/.test(file))) {
-  fail('不再提交数据库结构快照，请使用 pnpm db:generate 生成 SQL 与 journal');
-}
 
 let journal;
 try {
@@ -121,7 +118,23 @@ for (let i = 0; i < entries.length; i++) {
     );
   }
 }
-info(`step 2/5 ok — journal entries 与 SQL 文件对齐`);
+const snapshotFiles = fs.readdirSync(META_DIR).filter(file => /^\d{4}_snapshot\.json$/.test(file)).sort();
+let prevSnapshotId = '00000000-0000-0000-0000-000000000000';
+for (const file of snapshotFiles) {
+  const idx = Number(file.slice(0, 4));
+  if (!entries[idx]) fail(`孤儿 snapshot：${file}`);
+  let snapshot;
+  try {
+    snapshot = JSON.parse(fs.readFileSync(path.join(META_DIR, file), 'utf8'));
+  } catch (err) {
+    fail(`snapshot 解析失败：${file} — ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (typeof snapshot.id !== 'string' || snapshot.prevId !== prevSnapshotId) {
+    fail(`snapshot 链断裂：${file}`);
+  }
+  prevSnapshotId = snapshot.id;
+}
+info(`step 2/5 ok — journal entries 与 SQL 文件对齐，已有 ${snapshotFiles.length} 份 snapshot 链连续`);
 
 const SCRIPTS_DIR = path.join(DRIZZLE_DIR, 'scripts');
 const ESM_EXPORT_RE = /^[ \t]*export\b/m;

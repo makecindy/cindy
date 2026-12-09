@@ -65,7 +65,6 @@ it('removes only generated snapshots from the packaged migration metadata', () =
     const source = path.resolve('drizzle');
     const target = path.join(root, 'drizzle');
     fs.cpSync(source, target, { recursive: true });
-    expect(fs.readdirSync(path.join(source, 'meta')).filter(name => /^\d{4}_snapshot\.json$/.test(name))).toEqual([]);
     const original = new Map();
     function collect(dir, relative = '') {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -75,15 +74,20 @@ it('removes only generated snapshots from the packaged migration metadata', () =
       }
     }
     collect(source);
-    const legacySnapshot = path.join(target, 'meta', '0000_snapshot.json');
-    fs.writeFileSync(legacySnapshot, '{}');
     prunePackagedMigrationSnapshots(root);
     prunePackagedMigrationSnapshots(root);
-    expect(fs.existsSync(legacySnapshot)).toBe(false);
+    let removed = 0;
     for (const [relative, bytes] of original) {
-      expect(fs.readFileSync(path.join(target, relative)).equals(bytes)).toBe(true);
+      if (
+        path.dirname(relative) === 'meta' &&
+        /^\d{4}_snapshot\.json$/.test(path.basename(relative))
+      ) {
+        expect(fs.existsSync(path.join(target, relative))).toBe(false);
+        removed++;
+      } else expect(fs.readFileSync(path.join(target, relative)).equals(bytes)).toBe(true);
       expect(fs.readFileSync(path.join(source, relative)).equals(bytes)).toBe(true);
     }
+    expect(removed).toBeGreaterThan(0);
     expect(createMigrationRuntimeManifest(target)).toEqual(createMigrationRuntimeManifest(source));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
