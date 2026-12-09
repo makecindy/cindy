@@ -1,12 +1,14 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 
+import { orderEffortsForDisplay } from '@cindy/model-providers/effort-resolution';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import type { Effort } from '@/lib/userPreferences.types';
 import { cn } from '@/lib/utils';
@@ -62,7 +64,7 @@ interface ScrubGesture {
 }
 
 export function ComposerEffortTrigger({
-  shortcut,
+  shortcut: rawShortcut,
   ariaLabel,
   menuLabel,
   popoverSide = 'top',
@@ -82,6 +84,8 @@ export function ComposerEffortTrigger({
   triggerFastOn?: boolean | 'ultrafast';
   onOpenPopover?: () => void;
 }) {
+  const efforts = useMemo(() => orderEffortsForDisplay(rawShortcut.efforts), [rawShortcut.efforts]);
+  const shortcut = { ...rawShortcut, efforts };
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [scrubPos, setScrubPos] = useState<number | null>(null);
   const [pendingEffort, setPendingEffort] = useState<{ next: Effort } | null>(null);

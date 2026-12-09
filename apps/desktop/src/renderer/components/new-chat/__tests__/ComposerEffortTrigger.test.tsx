@@ -88,7 +88,7 @@ describe('ComposerEffortTrigger long-press drag scrubbing', () => {
     const onOpenPopover = vi.fn();
     render(
       <ComposerEffortTrigger
-        shortcut={makeShortcut({ effort: 'medium', onEffortChange })}
+        shortcut={makeShortcut({ effort: 'medium', efforts: ['max', 'high', 'low', 'medium'], onEffortChange })}
         ariaLabel="思考强度 · 中"
         menuLabel="思考强度"
         onOpenPopover={onOpenPopover}
