@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +11,7 @@ import {
   HOST_GHOST_MIRRORS_FILE, HOST_IPC_ENTRIES_PREFIX, OWNERSHIP_RULES, hostGhostMirrorChannels, SYNC_LOCAL_DOMAINS,
   checkCoverageInvariants, clientModeRegistrars, collectContractChannels, createConstResolver, createWindowApiScanner, classify, clientBehavior, embeddedOnlyRegistrars, isHostWork, isWindowClass,
   moduleGroup, owningFile, rankUsage, readContract, renderMarkdown, renderSummary, requireResolvedContract, scanIpcRegistrations, summarize,
-  checkDebtBaseline, debtRows, debtKey, isDebt, updateDebtBaseline,
+  handleCoverageFiles, DEBT_BASELINE_REL_PATH, DOC_REL_PATH, checkDebtBaseline, debtRows, debtKey, isDebt, updateDebtBaseline,
 } from '../host-channel-coverage.mjs';
 
 const main = (file) => `apps/desktop/src/main/${file}`;
@@ -607,9 +609,14 @@ function virtualService(ts, root, files) {
   const slash = name => name.replaceAll('\\', '/');
   const map = new Map(Object.entries(files).map(([name, text]) => [slash(name), text]));
   const fileNames = [...map.keys()];
+  const require = createRequire(path.join(root, 'apps/desktop/package.json'));
+  for (const dependency of ['electron/electron.d.ts', 'typescript/lib/lib.es5.d.ts']) {
+    const name = require.resolve(dependency);
+    map.set(slash(name), fs.readFileSync(name, 'utf8'));
+  }
   const options = { noResolve: true, noLib: true, types: [], target: ts.ScriptTarget.ESNext, strict: true };
   const host = {
-    getScriptFileNames: () => fileNames,
+    getScriptFileNames: () => [...map.keys()],
     getScriptVersion: () => '1',
     getScriptSnapshot: name => (map.has(slash(name)) ? ts.ScriptSnapshot.fromString(map.get(slash(name))) : undefined),
     getCurrentDirectory: () => slash(root),
@@ -627,8 +634,7 @@ test('scanIpcRegistrations resolves wrapper/object-map patterns and fails closed
   const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
   const file = path.join(root, 'apps/desktop/src/main/virtual-scan.ts');
   const source = [
-    'interface IpcMain { handle(channel: string, listener: (...args: any[]) => any): void; }',
-    'declare const ipcMain: IpcMain;',
+    'import { ipcMain } from "electron";',
     'declare function pickDyn(): string;',
     'declare const OPEN_MAP: Record<string, string>;',
     'declare const OPEN_HANDLERS: Record<string, () => void>;',
@@ -728,22 +734,73 @@ test('scanIpcRegistrations resolves wrapper/object-map patterns and fails closed
   ]);
 });
 
-test('scanIpcRegistrations recognizes typed IpcMain subsets and ignores same-named non-Ipc methods', () => {
+test('five global registrations incur debt across method forms and injected receiver names', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
-  const file = path.join(root, 'apps/desktop/src/main/virtual-injected-ipc.ts');
-  const source = [
-    'interface IpcMain { handle(channel: string, listener: (...args: any[]) => any): void; on(channel: string, listener: (...args: any[]) => any): void; }',
-    'interface Other { handle(channel: string, listener: (...args: any[]) => any): void; }',
-    'declare const ipcMain: IpcMain;',
-    'function registerInjected(ipc: Pick<IpcMain, "handle">) { ipc.handle("maker:memory-entries:list", () => {}); }',
-    'function registerOther(ipc: Other) { ipc.handle("should:not-count", () => {}); }',
-    'registerInjected(ipcMain);',
-    'declare const other: Other;',
-    'other.handle("also:not-count", () => {});',
-  ].join('\n');
-  const { service, program, sources } = virtualService(ts, root, { [file]: source });
-  const { registrations, unresolved } = scanIpcRegistrations(program, service, sources);
-  assert.deepEqual(registrations.map((row) => row.channel), ['maker:memory-entries:list']);
+  const file = path.join(root, main('virtual-injected-ipc.ts'));
+  const source = `
+    import { ipcMain, type IpcMain as ElectronIpc, type WebContents, type IpcMainServiceWorker } from 'electron';
+    ipcMain.addListener('review:listen', () => {});
+    ipcMain['handle']('review:index', () => {});
+    const bound = ipcMain.handle.bind(ipcMain);
+    bound('review:bind', () => {});
+    type Registrar = Pick<ElectronIpc, 'handleOnce'>;
+    function install(port: Registrar) { port.handleOnce('review:pick', () => {}); }
+    const ports = { ipc: ipcMain };
+    ports.ipc.handle('review:global', () => {});
+    declare const wc: WebContents, sw: IpcMainServiceWorker;
+    const per = wc.ipc;
+    per.handle('review:window', () => {});
+    sw.once('review:worker', () => {});
+    interface IpcMain { handle(channel: string, callback: () => void): void; }
+    declare const fake: Pick<IpcMain, 'handle'>;
+    fake.handle('review:ordinary', () => {});
+  `;
+  const scan = extra => {
+    const { service, program, sources } = virtualService(ts, root, { [file]: source + extra });
+    return scanIpcRegistrations(program, service, sources);
+  };
+  const { registrations, unresolved } = scan('');
   assert.deepEqual(unresolved, []);
+  const summary = summarize({ registrations, unresolved, contract: new Set() });
+  assert.deepEqual(summary.rows.filter(isDebt).map(debtKey).sort(), [
+    'event:review:listen', 'invoke:review:bind', 'invoke:review:global', 'invoke:review:index', 'invoke:review:pick',
+  ]);
+  assert.deepEqual(summary.rows.filter(isWindowClass).map(debtKey).sort(), ['event:review:worker', 'invoke:review:window']);
+  assert.equal(registrations.length, 7);
+  assert.throws(() => checkDebtBaseline(summary.rows, { channels: [] }), /review:global/);
+  for (const extra of [
+    'const bag = { later: ipcMain.handle }; bag.later("opaque", () => {});',
+    'function dynamic(ch: string) { ipcMain.on(ch, () => {}); }',
+    'declare function opaque(arg: unknown): void; const renamed = ipcMain; opaque(renamed);',
+    'const { handle: extracted } = ipcMain; extracted("opaque", () => {});',
+    'const subjects = [ipcMain];',
+
+  ]) assert.ok(scan(extra).unresolved.length, extra);
+});
+
+test('check and seed flags reject the CLI invocation before producing output files', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-coverage-flags-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const json = path.join(dir, 'inventory.json');
+  const script = fileURLToPath(new URL('../host-channel-coverage.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [script, '--check', '--seed-debt-baseline', '--json', json], { encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /不能同时使用/);
+  assert.equal(fs.existsSync(json), false);
+});
+
+test('generation with unresolved registrations preserves the coverage document and every baseline key', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'host-coverage-files-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const baseline = path.join(root, DEBT_BASELINE_REL_PATH);
+  const document = path.join(root, DOC_REL_PATH);
+  fs.mkdirSync(path.dirname(baseline), { recursive: true });
+  const before = JSON.stringify({ channels: ['invoke:old'] });
+  fs.writeFileSync(baseline, before);
+  fs.writeFileSync(document, 'original');
+  const summary = summarize({ registrations: [], unresolved: [{ file: main('new.ts'), line: 1, expression: 'dynamic' }], contract: new Set() });
+  assert.throws(() => handleCoverageFiles(summary, { root }), /unresolved.*IPC/);
+  assert.equal(fs.readFileSync(baseline, 'utf8'), before);
+  assert.equal(fs.readFileSync(document, 'utf8'), 'original');
 });

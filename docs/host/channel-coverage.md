@@ -193,6 +193,7 @@
 | `auth:exit-local` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
 | `auth:get-captcha-challenge-url` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `auth:get-login-state` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
+| `auth:has-persisted-session-hint-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·账号提示：只读 profile 里的首帧提示（事件流连上之前就要回答），登录状态仍以 Host 为准） | 窗口本地照常处理 | 4 | `orgSplashCache.ts` |
 | `auth:initialize` | invoke | A（账号与凭据） | — | 2 | `bootstrap-electron.ts` |
 | `auth:logout` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `auth:qr-handoff:create` | invoke | A（账号与凭据） | — | 0 | `bootstrap-electron.ts` |
@@ -469,7 +470,7 @@
 | `ghosts:activate-browser` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:background-tasks:list` | invoke | A（插件、技能与 MCP） | — | 0 | `maker-ipc/register.ts` |
 | `ghosts:background-tasks:reveal` | invoke | C-两段式（窗口做界面动作，数据调 Host）（在访达／资源管理器或系统浏览器里打开后台持有的内容） | — | 0 | `maker-ipc/register.ts` |
-| `ghosts:builtin-status` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:builtin-status` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:card:action` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:card:get` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:card:get-remote` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
@@ -484,7 +485,7 @@
 | `ghosts:control-points:get` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:defer-ui-prompt` | invoke | B（插件 UI 提示的稍后状态随桌面进程退出清空） | 窗口本地照常处理 | 0 | `cindy-brain/index.ts` |
 | `ghosts:dev-runtime` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:errand-prefs` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:errand-prefs` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:errand-prefs:set` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:event-sources` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:export` | invoke | C-两段式（窗口做界面动作，数据调 Host）（插件、技能与 MCP，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | — | 0 | `cindy-brain/index.ts` |
@@ -508,7 +509,7 @@
 | `ghosts:library-relocate` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:library-revert-default` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:library-unbind` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:list` | event | contract | — | 5 | `cindy-brain/index.ts` |
+| `ghosts:list` | event | contract | — | 5 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:mail-preview` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:mark-used` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:model-picker:resolve` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
@@ -516,8 +517,8 @@
 | `ghosts:open-retirement` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:pick-file` | invoke | C-两段式（窗口做界面动作，数据调 Host）（弹出系统选择框后写入后台数据：选择在窗口，结果归后台） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:readme` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:recent-usage` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 2 | `cindy-brain/index.ts` |
-| `ghosts:recommendations` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 8 | `cindy-brain/index.ts` |
+| `ghosts:recent-usage` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 2 | `cindy-brain/index.ts` 等 2 个文件 |
+| `ghosts:recommendations` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 8 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:record-view-activation` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:release-panel-slot` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/ghostPanelGuestRegistry.ts` |
 | `ghosts:reload` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
@@ -537,13 +538,13 @@
 | `ghosts:task-archive-status` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:ui-prompts` | invoke | contract | — | 19 | `cindy-brain/index.ts` |
 | `ghosts:uninstall` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
-| `ghosts:unread` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 1 | `cindy-brain/index.ts` |
+| `ghosts:unread` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 1 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:update` | invoke | A（插件、技能与 MCP） | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:usage-clear` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
 | `ghosts:usage-history` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
 | `ghosts:usage-history-summary` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
 | `ghosts:usage-summary` | invoke | A（插件、技能与 MCP） | — | 0 | `plugin-usage/ipc.ts` |
-| `ghosts:workdir-prefs` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 0 | `cindy-brain/index.ts` |
+| `ghosts:workdir-prefs` | event | 同步·数据归 Host（需窗口缓存镜像）（同步通道·插件、技能与 MCP：数据归 Host，需窗口缓存镜像（Host 经事件流推送，窗口同步回答缓存）或改界面为异步，放进对应小批单独设计） | — | 0 | `cindy-brain/index.ts` 等 2 个文件 |
 | `ghosts:workdir-prefs` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `ghosts:workdir-prefs:set` | invoke | contract | — | 0 | `cindy-brain/index.ts` |
 | `git-context:find-linked-worktree` | invoke | contract | — | 17 | `git-context/ipc.ts` |
@@ -859,15 +860,20 @@
 | `maker:compaction:set-pct` | invoke | contract | — | 0 | `bootstrap-electron.ts` |
 | `maker:companion-avatar:resolve` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:attachment` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:caps` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
 | `maker:companion-cloud:cindy-copies` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:dismiss-notices` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:flush` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
+| `maker:companion-cloud:hand-over` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
 | `maker:companion-cloud:home-choices` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:merge` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
 | `maker:companion-cloud:merge-cindy` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:repair-profile` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:set-sync` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:state` | invoke | contract | — | 1 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:switch-home` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-cloud:take-over` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
+| `maker:companion-cloud:targets` | invoke | A（伙伴与 IM） | — | 0 | `companion-cloud/control.ts` |
 | `maker:companion-cloud:transcript` | invoke | contract | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-live:read` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
 | `maker:companion-payload-plugins` | invoke | A（伙伴与 IM） | — | 0 | `maker-ipc/register.ts` |
@@ -907,6 +913,7 @@
 | `maker:fork-strip-encrypted` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/fork.ts` |
 | `maker:generate-title` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/title.ts` |
 | `maker:get-capabilities` | invoke | contract | — | 15 | `maker-ipc/register.ts` |
+| `maker:get-context-breakdown` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/contextBreakdown.ts` |
 | `maker:get-context-usage` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:get-context-window-bounds` | invoke | contract | — | 16 | `maker-ipc/register.ts` |
 | `maker:get-new-maker-defaults` | invoke | A（未登记前缀，处理函数没有用到窗口 API） | — | 0 | `maker-ipc/register.ts` |
@@ -1059,7 +1066,7 @@
 | `maker:model-price-override:get` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:model-price-override:reset` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
 | `maker:model-price-override:set` | invoke | contract | — | 0 | `maker-ipc/providerHandlers.ts` |
-| `maker:model-visibility:legacy-owner-claim-sync` | event | contract | — | 0 | `maker-host/model-visibility-owner-claim.ts` |
+| `maker:model-visibility:legacy-owner-claim-sync` | event | contract | — | 0 | `bootstrap-electron.ts` 等 2 个文件 |
 | `maker:model-visibility:sync` | invoke | contract | — | 7 | `maker-ipc/register.ts` |
 | `maker:navigate-session-tree` | invoke | A（任务、消息与输入队列） | — | 0 | `maker-ipc/register.ts` |
 | `maker:open-session-in-new-window` | invoke | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
@@ -1642,15 +1649,15 @@
 | `telegramBot:set-group-activation` | invoke | A（伙伴与 IM） | — | 0 | `im/host.ts` |
 | `telegramBot:set-online` | invoke | A（伙伴与 IM） | — | 0 | `packages/lizi-im/src/telegram/index.ts` |
 | `telegramBot:set-persona` | invoke | A（伙伴与 IM） | — | 0 | `im/host.ts` |
-| `terminal:create` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` |
-| `terminal:dispose` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` |
-| `terminal:get-default-shell-pref` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 1 | `maker-ipc/terminal-handlers.ts` |
-| `terminal:list-available-shells` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 1 | `maker-ipc/terminal-handlers.ts` |
-| `terminal:read` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` |
-| `terminal:resize` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` |
-| `terminal:restart` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` |
-| `terminal:set-default-shell-pref` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` |
-| `terminal:write` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` |
+| `terminal:create` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
+| `terminal:dispose` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
+| `terminal:get-default-shell-pref` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 1 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
+| `terminal:list-available-shells` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 1 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
+| `terminal:read` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
+| `terminal:resize` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
+| `terminal:restart` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
+| `terminal:set-default-shell-pref` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
+| `terminal:write` | invoke | C-后台（终端 PTY：换窗口时不能断，网页和手机也要用（优先级低，放后面批次）） | — | 0 | `maker-ipc/terminal-handlers.ts` 等 2 个文件 |
 | `text-file:read-preview` | invoke | C-窗口本地（用户在本窗口选择或拖入的本机文件、本机进程监视：窗口直接处理，客户端模式下照常注册） | 窗口本地照常处理 | 0 | `bootstrap-electron.ts` |
 | `theme:apply-vibrancy` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 10 | `bootstrap-electron.ts` |
 | `theme:set-sidebar-width` | event | B（窗口外壳、窗口布局与多窗口） | 窗口本地照常处理 | 3 | `bootstrap-electron.ts` |
