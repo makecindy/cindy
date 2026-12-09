@@ -172,7 +172,7 @@ export function createChatExecutionPlans(
       return { ok: true as const };
     } finally { changed(room); }
   }
-  async function continueRound(groupId: unknown) {
+  async function continueRound(groupId: unknown, onSending?: (messageId: string, revision?: number) => void) {
     const room = await ports.groupRoom(id.parse(groupId));
     const history = await api<Message[]>(`/conversations/${room}/messages?limit=100`);
     const executions = await api<RoomExecution[]>(`/conversations/${room}/executions`);
@@ -185,6 +185,7 @@ export function createChatExecutionPlans(
       && sourceMessage.revision > 0
       ? sourceMessage.revision
       : undefined;
+    onSending?.(sourceId, sourceRevision);
     await api(`/conversations/${room}/messages/${sourceId}/continue`, 'POST', { operationId: randomUUID() });
     ports.onManualContinue?.(room, sourceId, sourceRevision);
     changed(room); return { ok: true as const };

@@ -1479,7 +1479,7 @@ describe('server group feature parity', () => {
     expect(continueOps).toHaveLength(26);
   });
 
-  it.each(['planner first', 'edit first', 'edit fails'] as const)('orders edits and planner fallback for the same message: %s', async order => {
+  it.each(['planner first', 'edit first', 'edit fails', 'lost response', 'lost response after planner finishes', 'lost response and planner rejects'] as const)('orders edits and planner fallback for the same message: %s', async order => {
     arrange();
     const decision = Promise.withResolvers<void>();
     const planner = Promise.withResolvers<void>();
@@ -1493,11 +1493,13 @@ describe('server group feature parity', () => {
       createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null, revision: 1, origin: 'user' };
     const route = `/conversations/${roomId}/messages/${message.id}`;
     const events: string[] = [];
+    const lostResponse = order.startsWith('lost response');
     let active = false;
     const base = fixture.handle.getMockImplementation()!;
     fixture.handle.mockImplementation(async (path, method, body) => {
       if (path === '/me') return { body: { actor: { id: selfId }, capabilities: { groupSingleSpeaker: 1 } } };
-      if (path === `/conversations/${roomId}/executions`) return { body: active ? [execution] : [] };
+      if (path === `/conversations/${roomId}/executions`) return { body: active ? [{ ...execution,
+        status: order === 'lost response after planner finishes' ? 'succeeded' : 'running' }] : [] };
       if (path === route && method === 'GET') return { body: message };
       if (path === route && method === 'PATCH') {
         events.push('patch');
@@ -1506,12 +1508,16 @@ describe('server group feature parity', () => {
         active = false;
         message.revision++;
         message.content = body.content;
+        if (lostResponse) throw new Error('REQUEST_TIMEOUT');
         return { body: { id: message.id, revision: message.revision } };
       }
       if (path === `${route}/continue` && method === 'POST') {
         const isPlanner = body.operationId === `discuss:${message.id}`;
         events.push(isPlanner ? 'planner' : 'rerun');
-        if (isPlanner) await planner.promise;
+        if (isPlanner) {
+          await planner.promise;
+          if (order === 'lost response and planner rejects') return { status: 403, body: { error: { code: 'FORBIDDEN' } } };
+        }
         active = true;
         return { body: { round: message.revision } };
       }
@@ -1522,12 +1528,28 @@ describe('server group feature parity', () => {
     const plannerFirst = order === 'planner first';
     if (plannerFirst) decision.resolve();
     await flush();
-    const edit = service.chatServer!.editMessage!({ groupId: roomId, messageId: message.id,
+    const save = () => service.chatServer!.editMessage!({ groupId: roomId, messageId: message.id,
       text: 'Make a better draft', expectedRevision: 1, clientId: 'edit-fence-planner-1' });
+    const edit = save();
     await flush();
     decision.resolve();
     await flush();
     expect(events).toEqual([plannerFirst ? 'planner' : 'patch']);
+    if (lostResponse) {
+      patch.resolve();
+      expect((await edit).ok).toBe(false);
+      if (order === 'lost response after planner finishes') {
+        planner.resolve();
+        await flush();
+      }
+      const recovery = save();
+      await flush();
+      expect(events).toEqual(['patch', 'planner']);
+      planner.resolve();
+      expect(await recovery).toMatchObject({ ok: true, revision: 2, unchanged: true });
+      expect(events).toEqual(order === 'lost response and planner rejects' ? ['patch', 'planner', 'rerun'] : ['patch', 'planner']);
+      return;
+    }
     planner.resolve();
     patch.resolve();
     const result = await edit;
@@ -1539,6 +1561,57 @@ describe('server group feature parity', () => {
       expect(result).toEqual({ ok: true, revision: 2, rerun: 'restarted' });
       expect(events).toEqual(plannerFirst ? ['planner', 'patch', 'rerun'] : ['patch', 'rerun']);
     }
+  });
+
+  it.each(['same', 'different'] as const)('honors a stop-only save retry while manually continuing a %s source', async source => {
+    arrange();
+    const message = { id: execution.source_message_id, seq: '10', authorId: selfId, origin: 'user',
+      author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Original' }],
+      createdAt: '2026-10-03T00:00:00Z', revision: 1 };
+    const manualSource = source === 'same' ? message.id : '50000000-0000-4000-8000-000000000002';
+    const manualPosted = Promise.withResolvers<void>();
+    const finishManual = Promise.withResolvers<void>();
+    const saveRoute = `/conversations/${roomId}/messages/${message.id}`;
+    const stops: string[] = [];
+    let runs = [{ ...execution }];
+    const manualExecutionId = '40000000-0000-4000-8000-000000000099';
+    const base = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation(async (path, method, body) => {
+      if (path === saveRoute && method === 'GET') return { body: message };
+      if (path === saveRoute && method === 'PATCH') {
+        message.content = body.content;
+        message.revision++;
+        runs = [];
+        throw new Error('REQUEST_TIMEOUT');
+      }
+      if (path.includes('/messages?')) return { body: [{ ...message, id: manualSource }] };
+      if (path.endsWith('/executions')) return { body: runs };
+      if (path === `/conversations/${roomId}/messages/${manualSource}/continue`) {
+        manualPosted.resolve();
+        await finishManual.promise;
+        runs.push({ ...execution, id: manualExecutionId, source_message_id: manualSource });
+        if (source === 'different') runs.push({ ...execution });
+        return { body: { round: 2 } };
+      }
+      const controlled = runs.find(run => path.includes(`/executions/${run.id}/control`));
+      if (controlled && body.action === 'stop') {
+        stops.push(controlled.id);
+        controlled.status = 'stopping';
+        return { body: {} };
+      }
+      return base(path, method, body);
+    });
+    const input = { groupId: roomId, messageId: message.id, text: 'Revised', expectedRevision: 1 };
+    expect((await service.chatServer!.editMessage!({ ...input, clientId: 'edit-manual-timeout' })).ok).toBe(false);
+    const manual = service.continueRound(roomId);
+    await manualPosted.promise;
+    const retry = service.chatServer!.editMessage!({ ...input, clientId: 'edit-another-window', rerunIfActive: false });
+    await flush();
+    finishManual.resolve();
+    expect(await manual).toEqual({ ok: true });
+    expect(await retry).toEqual({ ok: true, unchanged: true, revision: 2 });
+    expect(stops).toEqual(source === 'same' ? [manualExecutionId] : []);
+    expect(runs.map(run => run.status)).toEqual(source === 'same' ? ['stopping'] : ['running', 'running']);
   });
 
   it('keeps another message pending edit rerun when manual continue resumes a different source', async () => {
