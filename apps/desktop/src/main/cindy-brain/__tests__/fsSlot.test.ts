@@ -188,7 +188,6 @@ describe('GhostFsSlot', () => {
     expect(slot.hasInFlightRequests(GHOST_ID)).toBe(false);
     if (point === 'before-write') { expect(write).not.toHaveBeenCalled(); expect(fs.existsSync(target)).toBe(false); }
     else expect(await fs.promises.readFile(target, 'utf8')).toBe('anonymous');
-    expect(gate.admit(GHOST_ID)).toBeNull();
     expect(await slot.handleFsRequest(GHOST_ID, { root: 'data', op: 'write', path: 'new.txt', content: 'new epoch' })).toMatchObject({ ok: true });
   });
 

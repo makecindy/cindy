@@ -3,6 +3,7 @@ import { PluginLifecycleInvalidated, PluginRetirement } from '../pluginRetiremen
 import { GhostConfirmDialogBridge } from '../ghostConfirmDialogBridge.js';
 import { GhostFormDialogBridge } from '../ghostFormDialogBridge.js';
 import { GhostConfirmSlot } from '../confirmSlot.js';
+import { GhostFormSlot } from '../formSlot.js';
 import { GhostRuntime } from '../runtime/GhostRuntime.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 
@@ -20,6 +21,48 @@ function setup(revoke = async (_id: string) => {}) {
 afterEach(() => vi.useRealTimers());
 
 describe('instance retirement', () => {
+  it.each(['confirm', 'form', 'host-tool'] as const)('accepts a fresh %s after successful retirement without a runtime startup', async kind => {
+    const f = setup();
+    const old = f.gate.begin('anonymous');
+    old.release();
+    await f.gate.retire('anonymous');
+    f.revision('r2');
+    const getGhost = () => ({ ...ghost, manifest: { ...ghost.manifest, form: true } });
+    const beginOperation = (id: string) => f.gate.begin(id);
+    if (kind === 'confirm') {
+      const slot = new GhostConfirmSlot({ getGhost, beginOperation, showConfirm: async () => true });
+      expect(await slot.handleRequest('anonymous', { body: 'New action' })).toEqual({ ok: true, confirmed: true });
+    } else if (kind === 'form') {
+      const slot = new GhostFormSlot({ getGhost, beginOperation, hasFocusedWindow: () => true,
+        showForm: async () => ({ outcome: 'cancel' }) });
+      expect(await slot.handleRequest('anonymous', { title: 'New action',
+        fields: [{ key: 'name', type: 'text', label: 'Name' }] })).toEqual({ ok: true, outcome: 'cancel' });
+    } else {
+      await expect(f.gate.run('anonymous', () => true, async current => current())).resolves.toBe(true);
+    }
+    expect(old.current()).toBe(false);
+    expect(old.generationCurrent()).toBe(false);
+  });
+
+  it('rejects missing identity and stale callers after retirement and preserves the new generation', async () => {
+    let identity: { owner: string; revision: string } | null = { owner: 'A', revision: 'r1' };
+    const gate = new PluginRetirement({ identity: () => identity, invalidate() {}, revoke: async () => {} });
+    const old = gate.begin('A'); old.release();
+    await gate.retire('A');
+    identity = null;
+    expect(() => gate.begin('A')).toThrow(PluginLifecycleInvalidated);
+    identity = { owner: 'B', revision: 'r2' };
+    const work = vi.fn(async () => true);
+    await expect(gate.run('A', old.generationCurrent, work)).rejects.toThrow(PluginLifecycleInvalidated);
+    expect(work).not.toHaveBeenCalled();
+    const next = gate.begin('A');
+    old.release();
+    expect(old.generationCurrent()).toBe(false);
+    expect(next.current()).toBe(true);
+    identity = { owner: 'A', revision: 'r1' };
+    expect(() => gate.begin('A')).toThrow(PluginLifecycleInvalidated);
+    expect(next.current()).toBe(false); next.release();
+  });
 
   it('seals admission synchronously, waits for accepted writes and process exit, then permits a new revision', async () => {
     const exit = deferred(), f = setup(() => exit.promise);
@@ -102,6 +145,7 @@ describe('instance retirement', () => {
     f.gate.admit('A'); const done = f.gate.retire('A'); const rejected = expect(done).rejects.toThrow(PluginLifecycleInvalidated);
     f[change]('changed'); exit.resolve(); await rejected;
     expect(f.gate.admit('A')).not.toBeNull();
+    expect(() => f.gate.begin('A')).toThrow(PluginLifecycleInvalidated);
   });
 
   it('timeout stays unknown after a late exit and cannot reopen a generation', async () => {
@@ -111,6 +155,7 @@ describe('instance retirement', () => {
     await vi.advanceTimersByTimeAsync(100); await rejected;
     exit.resolve(); await Promise.resolve(); await Promise.resolve();
     expect(f.gate.admit('A')).not.toBeNull();
+    expect(() => f.gate.begin('A')).toThrow(PluginLifecycleInvalidated);
   });
 
   it('blocks a new account while the previous account still owns an undrained operation', async () => {
@@ -142,6 +187,7 @@ describe('instance retirement', () => {
     const f = setup(async () => { throw new Error('exit failed'); }); f.gate.admit('A');
     await expect(f.gate.retire('A')).rejects.toThrow('exit failed');
     expect(f.gate.admit('A')).not.toBeNull();
+    expect(() => f.gate.begin('A')).toThrow(PluginLifecycleInvalidated);
   });
 
   it('tracks an accepted host operation until its result settles and rejects stale continuation', async () => {

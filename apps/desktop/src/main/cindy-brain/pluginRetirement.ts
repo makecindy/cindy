@@ -39,10 +39,9 @@ export class PluginRetirement {
   }
 
   begin(id: string): PluginOperation {
-    if (!this.runs.has(id)) this.admit(id);
+    if (this.admit(id) !== null) throw new PluginLifecycleInvalidated();
     const key = id;
-    const run = this.runs.get(key);
-    if (run?.state !== 'active' || !this.matches(run, this.deps.identity(id))) throw new PluginLifecycleInvalidated();
+    const run = this.runs.get(key)!;
     run.operations += 1;
     let released = false;
     const generationCurrent = () => run.state === 'active' && this.runs.get(key) === run &&
