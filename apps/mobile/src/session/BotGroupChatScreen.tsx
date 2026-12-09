@@ -1927,6 +1927,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       />
       <BotGroupInlineFailureSheet
         visible={inlineFailures !== null}
+        members={group?.members ?? []}
         failures={inlineFailures ?? []}
         onClose={() => setInlineFailures(null)}
       />
@@ -2583,6 +2584,7 @@ function BotGroupTimelineItem({
       return (
         <BotGroupRuntimeFailureNotice
           key={message.id}
+          member={member}
           code={message.runtimeFailureCode}
           reason={message.runtimeFailureReason}
           diagnostic={message.runtimeFailureDiagnostic}
