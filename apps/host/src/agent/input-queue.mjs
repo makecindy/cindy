@@ -327,8 +327,12 @@ export function createInputQueue(deps) {
     function project(projection) {
       const value = { ...projection, hostProjectionVersion: nextHostProjectionVersion() };
       const error = states.get(value.sessionId)?.persistenceError;
-      if (!error) return value.error ? { ...value,
-        errorPersistId: executor.readErrorBinding(value.sessionId, value.errorInstanceId) ?? null } : value;
+      if (!error) {
+        if (!value.error) return value;
+        const errorPersistId = executor.readErrorBinding(value.sessionId, value.errorInstanceId) ?? null;
+        const pendingCoordinatorReceipt = !errorPersistId && executor.isCoordinatorErrorReceipt(value.sessionId, value.errorInstanceId);
+        return { ...value, errorPersistId, ...(pendingCoordinatorReceipt ? { errorInstanceId: undefined } : {}) };
+      }
       const releaseError = profileHold && !ownerStopping &&
         (profileHold === drainingHold || typeof profileHold.reason !== 'string');
       const message = releaseError ? releaseFailure().message : error;
@@ -453,6 +457,7 @@ export function createInputQueue(deps) {
       isProfileHeld: () => profileHold !== null,
       isCoordinatorErrorCurrent: (id, instance) => !states.get(id)?.persistenceError &&
         coordinator.getProjection(id).errorInstanceId === instance,
+      publishCoordinatorProjection: id => publish(coordinator.getProjection(id)),
       resumeOriginOf: id => resumeOrigins.get(id),
       resumeAnswered: (id, origin) => { if (resumeOrigins.get(id) === origin) resumeOrigins.delete(id); },
       autoResumePendingOf: (id, origin) => {
@@ -1659,12 +1664,12 @@ export function createInputQueue(deps) {
           return clientId === null ? coordinator.releaseHold(id) : coordinator.hold(id, clientId);
         });
       },
-      setExpanded: (id, expanded) => command(id, () => coordinator.setExpanded(id, expanded)),
+      setExpanded: (id, expanded) => command(id, () => project(coordinator.setExpanded(id, expanded))),
       setInteractionLock: (id, lock, locked) => command(id, () => {
         if (lock === WORKTREE_PROVISIONING_LOCK_ID) {
           throwIpcError('PRECONDITION_FAILED', 'Worktree provisioning lock is managed by the host');
         }
-        return setInteractionLock(id, lock, locked);
+        return project(setInteractionLock(id, lock, locked));
       }),
       setWorktreeProvisioningLock: (id, locked) => {
         setInteractionLock(
@@ -1680,7 +1685,7 @@ export function createInputQueue(deps) {
         return command(id, () => {
           refuseWhileHeld();
           assertControlBoundary(id, boundary);
-          return coordinator.setEditLock(id, clientId, locked);
+          return project(coordinator.setEditLock(id, clientId, locked));
         });
       },
       clearSession: id => stop(id, { keepQueue: false }),

@@ -6115,7 +6115,7 @@ async function undispatchedFixture(t, failure, beforeErrorWrite) {
   return { db, h };
 }
 
-test('a stored user turn that fails to dispatch leaves a retryable error row', { timeout: 30_000 }, async t => {
+test('a stored user turn that fails to dispatch exposes only a committed error receipt in Host projections', { timeout: 30_000 }, async t => {
   const writing = Promise.withResolvers();
   const release = Promise.withResolvers();
   const committed = Promise.withResolvers();
@@ -6123,27 +6123,48 @@ test('a stored user turn that fails to dispatch leaves a retryable error row', {
     writing.resolve();
     await release.promise;
   });
-  t.after(h.onHubEvent(event => {
-    if (event.type === 'error_persisted' && event.sessionId === 'undispatched') committed.resolve(event);
-  }));
-  await db.createTask('undispatched');
   const id = 'undispatched';
-  const otherId = 'other-task';
+  t.after(h.onHubEvent(event => {
+    if (event.type === 'error_persisted' && event.sessionId === id) committed.resolve(event);
+  }));
+  await db.createTask(id);
+  const invoke = createHostService({ input: { ...h.queue, projection: h.queue.getProjection } });
+  const routes = [
+    ['set-expanded', { expanded: true }],
+    ['set-interaction-lock', { lockId: 'fixture', locked: true }],
+    ['set-edit-lock', { clientId: 'queued', locked: true }],
+    ['projection', {}],
+  ];
+  const readProjections = async () => {
+    const responses = [];
+    for (const [route, body] of routes) {
+      const response = await invoke('/api/input/' + route, { sessionId: id, ...body });
+      assert.equal(response.status, 200, route);
+      responses.push([route, response.body]);
+    }
+    return responses;
+  };
+  const pushed = () => h.events.filter(event => event.type === 'input_projection' && event.sessionId === id).at(-1)?.projection;
   await h.queue.enqueue(id, { clientId: 'lost', text: 'hello' });
-  let instance;
   try {
     await writing.promise;
-    const projection = h.queue.projection(id);
-    instance = projection.errorInstanceId;
-    assert.equal(typeof instance, 'string');
-    assert.equal(projection.errorPersistId, null);
-    assert.equal(h.queue.readErrorBinding(id, instance), undefined);
+    assert.deepEqual(db.errorRows(id), []);
+    for (const [route, projection] of [...await readProjections(), ['push', pushed()]]) {
+      assert.match(projection.error, /vendor failed/, route);
+      assert.equal(projection.errorPersistId, null, route);
+      assert.equal(projection.errorInstanceId, undefined, route);
+    }
+    assert.equal(h.events.some(event => event.type === 'error_persisted' && event.sessionId === id), false);
   } finally { release.resolve(); }
   const event = await committed.promise;
-  assert.equal(event.errorInstanceId, instance);
-  assert.equal(h.queue.projection(id).errorPersistId, event.persistId);
+  const instance = event.errorInstanceId;
+  assert.equal(typeof instance, 'string');
+  for (const [route, projection] of [['push', pushed()], ...await readProjections()]) {
+    assert.equal(projection.errorInstanceId, instance, route);
+    assert.equal(projection.errorPersistId, event.persistId, route);
+  }
   assert.equal(h.queue.readErrorBinding(id, instance), event.persistId);
-  assert.equal(h.queue.readErrorBinding(otherId, instance), undefined);
+  assert.equal(h.queue.readErrorBinding('other-task', instance), undefined);
   const rows = db.db.prepare("SELECT role, content, client_id FROM messages WHERE session_id = 'undispatched' ORDER BY rowid").all();
   assert.deepEqual(rows.map(row => row.role), ['user', 'error']);
   assert.match(rows[1].content, /vendor failed/);

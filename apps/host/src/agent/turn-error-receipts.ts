@@ -20,6 +20,11 @@ export class HostTurnErrorReceipts {
     this.current.delete(session);
   }
 
+  has(session: object | undefined, instance: unknown): boolean {
+    const entry = session && this.current.get(session);
+    return Boolean(entry && entry.instance === instance);
+  }
+
   commit(session: object | undefined, instance: unknown, persistId: string): boolean {
     const entry = session && this.current.get(session);
     if (!entry || entry.instance !== instance || !persistId) return false;

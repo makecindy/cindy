@@ -145,10 +145,13 @@ export function createTurnExecutor(deps) {
     if (!history) {
       history = createHostEventPersistence({ getOwner: deps.getOwner, isCurrent: deps.isCurrent,
         persistMessage: deps.persistMessage, publish: event => deps.hub.publish(event),
-        bindErrorReceipt: (id, instance, persistId) => deps.isCurrent() && (
-          errorReceipts.commit(deps.getMaker()?.getSession(id), instance, persistId) ||
-          (deps.isCoordinatorErrorCurrent(id, instance) && errorReceipts.commit(histories.get(id), instance, persistId))
-        ),
+        bindErrorReceipt: (id, instance, persistId) => {
+          if (!deps.isCurrent()) return false;
+          if (errorReceipts.commit(deps.getMaker()?.getSession(id), instance, persistId)) return true;
+          if (!deps.isCoordinatorErrorCurrent(id, instance) || !errorReceipts.commit(histories.get(id), instance, persistId)) return false;
+          deps.publishCoordinatorProjection(id);
+          return true;
+        },
         getOrcaTeam: () => deps.getOrca?.()?.team,
         onPersistenceError: error => {
           const turn = turns.get(id);
@@ -1531,6 +1534,7 @@ export function createTurnExecutor(deps) {
     behindDurableWrites,
     enqueueDurableWrite(id, label, fn) { return historyFor(id).enqueueDurableWrite(label, fn); },
     autoResumeHistory: id => historyFor(id),
+    isCoordinatorErrorReceipt: (id, instance) => errorReceipts.has(histories.get(id), instance),
     readErrorBinding(id, instance) {
       if (!deps.isCurrent() || !instance) return undefined;
       return errorReceipts.read(deps.getMaker()?.getSession(id), instance) ??
