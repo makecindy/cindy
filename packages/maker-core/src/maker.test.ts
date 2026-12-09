@@ -450,6 +450,23 @@ describe('application-owned session lifecycle', () => {
     expect(await storage.list()).toEqual([]);
     await maker.shutdown();
   });
+  it('stores the ordinary recovery mode from the first write for a visible application task', async () => {
+    const storage = createStorage();
+    const create = vi.spyOn(storage, 'create');
+    const maker = new Maker({ agents: { codex: createAgent(async () => createHandle({ id: 'app-thread' })) },
+      storage, logger: createLogger() });
+    try {
+      const session = await maker.createSession({ id: 'visible', agentKind: 'codex', workingDir: '/repo',
+        permissionMode: 'bypassPermissions', model: 'm',
+        [LOCAL_AGENT_CLIENT]: { url: 'http://127.0.0.1:1', token: 'invalid-fixture', hostToolsOnly: true } });
+      expect(session.permissionModeState.mode).toBe('bypassPermissions');
+      expect(create.mock.calls[0][0].permissionMode).toBe('ask');
+      expect((await storage.get('visible'))?.permissionMode).toBe('ask');
+    } finally {
+      await maker.shutdown();
+    }
+  });
+
   it('uses normal continuation settlement without storing an application transcript in Cindy tasks', async () => {
     const storage = createStorage(), queue = createAsyncQueue<AgentEvent>();
     const handle = createHandle({ id: 'native-client' });

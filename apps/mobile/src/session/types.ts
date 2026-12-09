@@ -25,6 +25,7 @@ export type RemoteMessageRole =
 
 export interface RemoteSession {
   archivedSchedule?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['archivedSchedule'];
+  localAppToolPolicy?: 'native' | 'client-only' | null;
   pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
   pluginPageActivityPhase?: import('@cindy/maker-shared/session-list').RemoteSessionListSessionLike['pluginPageActivityPhase'];
   projectDir?: string | null;
@@ -89,6 +90,8 @@ export interface RemoteSession {
     deviceName?: string;
     botId?: string;
     botName?: string;
+    groupId?: string;
+    groupName?: string;
   } | null;
   parentSessionId?: string | null;
   forkedAtMessageId?: string | null;
@@ -232,6 +235,7 @@ export interface QueuedRemoteMessage {
   userName?: string;
   uiLanguage?: string;
   classicalStyle?: string;
+  voiceDictation?: true;
   createOpts: {
     agentKind: 'claude-code' | 'codex' | 'pi';
     workingDir: string;

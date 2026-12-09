@@ -754,7 +754,9 @@
     "certificateError": "Die Zertifikatsprüfung ist fehlgeschlagen. Prüfe, ob der Hostname der Basis-URL zum Zertifikat passt, sowie die Zertifikatskette und die CA-Vertrauenseinstellungen deiner Organisation.",
     "networkUnreachable": "Netzwerkfehler: Der Dienst ist vorübergehend nicht erreichbar.",
     "networkUnreachableRetry": "Netzwerkfehler: Der Dienst ist vorübergehend nicht erreichbar. Tippe auf „Erneut versuchen“.",
+    "upstreamServerError": "Der Dienst des Modellanbieters meldete einen Fehler (server_error). Diese Antwort wurde nicht abgeschlossen.",
     "upstreamStatusError": "Der Dienst des Modellanbieters meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",
+    "upstreamServerErrorWithProvider": "Der Dienst von {{provider}} meldete einen Fehler (server_error). Diese Antwort wurde nicht abgeschlossen.",
     "upstreamStatusErrorWithProvider": "Der Dienst von {{provider}} meldete einen Fehler (HTTP {{status}}). Diese Antwort wurde nicht abgeschlossen.",
     "modelAccessDenied": "Dein aktuelles Modellanbieter-Konto hat keinen Zugriff auf dieses Modell. Wechsle das Modell oder prüfe die Zugriffsrechte.",
     "modelAccessDeniedWithProvider": "Dein {{provider}}-Konto hat keinen Zugriff auf dieses Modell. Wechsle das Modell oder prüfe die Zugriffsrechte.",
@@ -1031,6 +1033,8 @@
     "restore": "Standardwerte wiederherstellen"
   },
   "providerGroupRebalance": {
+    "pluginSwitchContinue": "Zu {{label}} wechseln und fortfahren",
+    "pluginSwitchUnavailable": "Dieser Computer ist nicht mehr verfügbar. Versuche es erneut.",
     "title": "Auf {{label}} fortsetzen?",
     "body": "Um das Kontingent aller Konten gleichmäßig zu nutzen, sende diese Nachricht über {{label}} ({{quota}}). Der Kontext aus diesem Chat wird übernommen. Ältere Nachrichten können verdichtet werden. Der vollständige Chatverlauf bleibt verfügbar.",
     "quota": "{{left}} % übrig",

@@ -45,6 +45,7 @@ import { toast } from '@/lib/toast';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
 import type { Session } from '@/lib/ccAgent.types';
+import { isArchivedOrcaWorkerSession } from '@/lib/orcaSessionIdentity';
 import { usePrActions, usePrRefsForSession } from '@/contexts/PrRefsContext';
 import { buildSessionInfoPieces, SessionInfoMeta, type SessionInfoPiece } from './SessionInfoMeta';
 import { useTaskInfoWorktree, type SessionWorktreeInfo } from './sessionWorktreeInfo';
@@ -297,7 +298,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canQueueOfflineArchive);
   const canInboxComplete =
     inboxMode && !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canOfflineInboxQueue);
-  const showCardUnarchiveAction = isArchived && (!remoteWritesBlocked || pendingOfflineArchive);
+  const canUnarchive = !isArchivedOrcaWorkerSession(session) && (!remoteWritesBlocked || pendingOfflineArchive);
+  const showCardUnarchiveAction = isArchived && canUnarchive;
   const showCardCompleteAction = canInboxComplete && inboxMode && !hideInboxActions;
   const bodyPreview = resolveSessionCardBody({
     variant,
@@ -537,12 +539,13 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     onAction(session.id, 'archive');
   }, [canQueueOfflineArchive, remoteWritesBlocked, session.id, onAction, t]);
   const handleUnarchiveSelect = useCallback(() => {
+    if (!canUnarchive) return;
     if (remoteWritesBlocked && !pendingOfflineArchive) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
       return;
     }
     onAction(session.id, 'unarchive');
-  }, [pendingOfflineArchive, remoteWritesBlocked, session.id, onAction, t]);
+  }, [canUnarchive, pendingOfflineArchive, remoteWritesBlocked, session.id, onAction, t]);
   const handleDeleteSelect = useCallback(() => {
     if (remoteWritesBlocked) {
       toast.warning(t('ccAgent.remoteSession.actionsUnavailable'));
@@ -966,7 +969,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                   if (!canOfflineInboxQueue) prefetchRemovalPreflight();
                   onAction(session.id, 'complete');
                 }}
-                canUnarchive={!remoteWritesBlocked || pendingOfflineArchive}
+                canUnarchive={canUnarchive}
                 onUnarchive={handleUnarchiveSelect}
                 yieldToOrdinalBadge={ordinalBadgeLabel != null}
                 ordinalBadgeLabel={ordinalBadgeLabel}

@@ -35,6 +35,7 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
     ['create_workers', 'Create multiple Workers with initial tasks.'],
     ['send_to_worker', 'Send a message to a Worker.'],
     ['list_workers', 'List the team\'s Workers.'],
+    ['read_report', 'Read one Worker report by report_id.'],
     ['read_worker', 'Read a Worker\'s latest output.'],
     ['list_available_models', 'List available Worker models.'],
     ['set_worker_runtime', 'Change a Worker runtime.'],

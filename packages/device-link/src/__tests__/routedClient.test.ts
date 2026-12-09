@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DeviceLinkClient, type DeviceLinkClientOptions, type WsLike } from '../client.js';
+import { DeviceLinkClient, SYSTEM_SUSPEND_RECONNECT_HOLD_MS, type DeviceLinkClientOptions, type WsLike } from '../client.js';
 import { RoutedDeviceLinkClient } from '../routedClient.js';
 import { PROTOCOL_VERSION, PROVIDER_SHARE_RELAY_CAPABILITY, SHARED_TASK_RELAY_CAPABILITY, providerShareGuestPeer, sharedTaskHostPeer, type Envelope } from '../protocol.js';
 import { RELAY_AUTH_CHANNEL } from '../selfHostedRelayAuth.js';
-import { MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES } from '../transport.js';
+import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, MAX_TRANSPORT_WEBSOCKET_BUFFERED_BYTES } from '../transport.js';
 
 type Handler = (...args: unknown[]) => void;
 
@@ -75,6 +75,22 @@ async function onlineSelfHosted() {
 describe('RoutedDeviceLinkClient', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+  it('observes hold expiry for both active relay connections even when the observer fails', async () => {
+    const h = await onlineSelfHosted();
+    const onHoldExpired = vi.fn(() => { throw new Error('diagnostics unavailable'); });
+    try {
+      const connected = h.sockets.length;
+      h.client.suspendConnectionsForSystemSleep('system-suspend', onHoldExpired);
+      await vi.advanceTimersByTimeAsync(SYSTEM_SUSPEND_RECONNECT_HOLD_MS - 1);
+      expect(onHoldExpired).not.toHaveBeenCalled();
+      expect(h.sockets.length).toBe(connected);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onHoldExpired).toHaveBeenCalledTimes(2);
+      expect(h.sockets.length).toBe(connected + 2);
+    } finally {
+      h.client.stop();
+    }
+  });
   it('forwards inbound releases from every connection and disposes late subscriptions', async () => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
@@ -709,7 +725,16 @@ describe('RoutedDeviceLinkClient', () => {
     client.stop();
   });
 
-  it('aborts primary reopen without sending a primary link-open when preSend is revoked during legacy probe', async () => {
+  it.each([
+    ['closes a V1 probe revoked at accept exactly once without business frames', true, 'none', 'none'],
+    ['closes a revoked V1 re-probe after the earlier legacy link was closed', true, 'closed-legacy', 'none'],
+    ['closes a revoked V1 re-probe after an earlier upgrade to primary', true, 'primary-upgrade', 'none'],
+    ['keeps a concurrent V1 link open and completes its current waiter when another waiter is revoked', true, 'none', 'pending'],
+    ['keeps an already-ready V1 link open when a revoked probe accept arrives later', true, 'none', 'ready'],
+    ['keeps an already-ready reliable V1 link open when a revoked probe accept arrives later', true, 'none', 'ready-reliable'],
+    ['keeps a half-open inbound V1 offer when a revoked probe accept arrives', true, 'none', 'inbound-offer'],
+    ['sends nothing for a revoked V1 accept that would stay on legacy', false, 'none', 'none'],
+  ] as const)('%s', async (_scenario, prefersPrimary, prior, concurrent) => {
     const sockets: FakeWs[] = [];
     const options = (url: string): DeviceLinkClientOptions => ({
       getWsUrl: () => url,
@@ -737,29 +762,74 @@ describe('RoutedDeviceLinkClient', () => {
     primary.ack();
     legacy.ack();
     await vi.advanceTimersByTimeAsync(1);
+    const opensOn = (socket: FakeWs) => socket.sent.filter((frame) => frame.kind === 'link-open' && frame.dst === 'mac-1');
+    const accept = (socket: FakeWs, id: string | undefined, capabilities: string[], stream?: string) => socket.push({
+      v: PROTOCOL_VERSION,
+      kind: 'link-accept',
+      id,
+      src: 'mac-1',
+      dst: 'dev-self',
+      payload: { appVersion: '1', allowlistHash: 'unit', capabilities, ...(stream ? { transportStreamId: stream, transportBaseSeq: 1 } : {}) },
+    });
+
+    if (prior !== 'none') {
+      const earlier = client.openLink('mac-1', { capabilities: ['agent-net-v2'] });
+      await vi.advanceTimersByTimeAsync(1);
+      accept(legacy, opensOn(legacy).at(-1)!.id, prior === 'primary-upgrade' ? ['agent-net-v2'] : []);
+      await vi.advanceTimersByTimeAsync(1);
+      if (prior === 'primary-upgrade') accept(primary, opensOn(primary).at(-1)!.id, ['agent-net-v2']);
+      await earlier;
+      if (prior === 'closed-legacy') client.closeLink('mac-1', 'user');
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    const primaryCallsBefore = openOnPrimary.mock.calls.length;
+    const primaryOpensBefore = opensOn(primary).length;
+    const legacyOpensBefore = opensOn(legacy).length;
 
     let authorized = true;
     const opening = client.openLink('mac-1', { capabilities: ['agent-net-v2'] }, undefined, {
       preSend: () => { if (!authorized) throw new Error('PLUGIN_REVOKED'); },
     });
     await vi.advanceTimersByTimeAsync(1);
-    const legacyOpen = legacy.sent.find((frame) => frame.kind === 'link-open' && frame.dst === 'mac-1')!;
-    expect(legacyOpen).toBeDefined();
+    expect(opensOn(legacy)).toHaveLength(legacyOpensBefore + 1);
+    const legacyOpen = opensOn(legacy).at(-1)!;
+
+    const concurrentOpening = concurrent === 'pending' || concurrent === 'ready' || concurrent === 'ready-reliable'
+      ? client.openLink('mac-1', { capabilities: [] })
+      : undefined;
+    if (concurrent === 'inbound-offer') {
+      legacy.push({ v: PROTOCOL_VERSION, kind: 'link-open', id: 'inbound-offer', src: 'mac-1', dst: 'dev-self',
+        payload: { controllerName: 'mac', protocolVersion: PROTOCOL_VERSION, appVersion: '1', capabilities: [] } });
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    const acceptConcurrent = async () => {
+      const concurrentOpen = opensOn(legacy).at(-1)!;
+      expect(concurrentOpen.id).not.toBe(legacyOpen.id);
+      const reliable = concurrent === 'ready-reliable';
+      const capabilities = reliable ? [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT] : [];
+      accept(legacy, concurrentOpen.id, capabilities, reliable ? 'mac-stream' : undefined);
+      await expect(concurrentOpening).resolves.toMatchObject({ capabilities });
+      if (reliable) expect(client.isLinkReady('mac-1')).toBe(true);
+    };
+    if (concurrent === 'ready' || concurrent === 'ready-reliable') await acceptConcurrent();
 
     authorized = false;
-    legacy.push({
-      v: PROTOCOL_VERSION,
-      kind: 'link-accept',
-      id: legacyOpen.id,
-      src: 'mac-1',
-      dst: 'dev-self',
-      payload: { appVersion: '1', allowlistHash: 'unit', capabilities: ['agent-net-v2'] },
-    });
+    const legacySentBefore = legacy.sent.length;
+    const primarySentBefore = primary.sent.length;
+    accept(legacy, legacyOpen.id, prefersPrimary ? ['agent-net-v2'] : []);
     await expect(opening).rejects.toThrow('PLUGIN_REVOKED');
+    await vi.advanceTimersByTimeAsync(1);
 
-    expect(legacy.sent.some((frame) => frame.kind === 'link-close' && frame.dst === 'mac-1')).toBe(true);
-    expect(openOnPrimary).not.toHaveBeenCalled();
-    expect(primary.sent.some((frame) => frame.kind === 'link-open')).toBe(false);
+    expect(legacy.sent.slice(legacySentBefore).map(({ kind, dst }) => ({ kind, dst })))
+      .toEqual(prefersPrimary && concurrent === 'none' ? [{ kind: 'link-close', dst: 'mac-1' }] : []);
+    expect(primary.sent.slice(primarySentBefore)).toEqual([]);
+    if (concurrent === 'pending') await acceptConcurrent();
+    if (concurrentOpening) {
+      expect(legacy.sent.filter((frame) => frame.kind === 'link-close')).toEqual([]);
+      expect(client.connectionFor('mac-1')).toBe(client.legacyConnection());
+    }
+    expect(openOnPrimary).toHaveBeenCalledTimes(primaryCallsBefore);
+    expect(opensOn(primary)).toHaveLength(primaryOpensBefore);
     client.stop();
   });
 

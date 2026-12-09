@@ -56,6 +56,8 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
     deviceName?: string;
     botId?: string;
     botName?: string;
+    groupId?: string;
+    groupName?: string;
   } | null;
   permissionMode?: string | null;
   pinnedAt?: string | null;
