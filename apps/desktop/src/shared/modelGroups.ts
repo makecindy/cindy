@@ -115,7 +115,7 @@ export function modelGroupsConfigForRemote(
   if (!options?.includeSourceRoutes) return { routes };
   const sourceRoutes = (config.sourceRoutes ?? [])
     .filter((route) => !route.hidden)
-    .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels')) as ModelGroupSourceRoute)
+    .map((route) => Object.fromEntries(Object.entries(route).filter(([key]) => key !== 'modelShown' && key !== 'stoppedModels' && key !== 'accountSettings' && key !== 'sourceOrder')) as ModelGroupSourceRoute)
     .map(legacyStrategyRoute);
   const expandedRoutes = config.routes
     .filter((route) => !route.hidden && !!route.parent)
@@ -235,6 +235,14 @@ export interface ModelGroupSource {
   sameModelsOnly?: true;
 }
 
+export interface ModelGroupAccountSettings {
+  providerId: string;
+  accountId: string;
+  off?: boolean;
+  weight?: number;
+  tier?: ModelGroupTier;
+}
+
 export function isMergedRouteSource(source: Pick<ModelGroupSource, 'off' | 'sameModelsOnly'>): boolean {
   return !source.off && !source.sameModelsOnly;
 }
@@ -244,6 +252,8 @@ export interface ModelGroupSourceRoute {
   name: string;
   strategy: ModelGroupStrategy;
   sources: ModelGroupSource[];
+  accountSettings?: ModelGroupAccountSettings[];
+  sourceOrder?: string[];
   effort?: string;
   autoSwitch?: false;
   exceptions?: ModelGroupException[];
@@ -267,10 +277,12 @@ export interface ModelGroupsConfig {
   autoModelShown?: Record<string, Record<string, boolean>>;
 }
 
-export interface ModelGroupSourceRouteEdit {
-  id: string;
-  change: 'metadata' | 'members' | 'remove';
-}
+export type ModelGroupSourceRowEdit =
+  | { id: string; change: 'order' }
+  | { id: string; change: 'setting'; key: string; field: 'off' | 'weight' | 'tier' };
+
+export type ModelGroupSourceRouteEdit = ModelGroupSourceRowEdit
+  | { id: string; change: 'metadata' | 'members' | 'remove' };
 
 export interface ModelGroupsSettingsUpdate extends ModelGroupsConfig {
   sourceRouteEdits?: ModelGroupSourceRouteEdit[];
@@ -746,6 +758,25 @@ function normalizeModelShown(raw: unknown): Record<string, boolean> {
     .slice(0, MODEL_GROUP_MODEL_SHOWN_LIMIT));
 }
 
+function normalizeAccountSettings(raw: unknown): ModelGroupAccountSettings[] {
+  const settings = new Map<string, ModelGroupAccountSettings>();
+  for (const row of Array.isArray(raw) ? raw : []) {
+    const providerId = text(row?.providerId, MODEL_GROUP_LIMITS.field);
+    const accountId = modelGroupAccountId(row?.accountId);
+    if (!providerId || !accountId) continue;
+    const tier = modelGroupTier(row.tier);
+    const setting = {
+      providerId, accountId,
+      ...(typeof row.off === 'boolean' ? { off: row.off } : {}),
+      ...(typeof row.weight === 'number' ? { weight: modelGroupWeight(row.weight) } : {}),
+      ...(tier ? { tier } : {}),
+    };
+    settings.set(modelGroupSourceKey(setting), setting);
+    if (settings.size >= MODEL_GROUP_LIMITS.candidates * MODEL_GROUP_LIMITS.candidates) break;
+  }
+  return [...settings.values()];
+}
+
 function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   if (!raw || typeof raw !== 'object') return null;
   const value = raw as Record<string, unknown>;
@@ -753,6 +784,10 @@ function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   const name = text(value.name, MODEL_GROUP_LIMITS.name);
   if (!id || !name || isExpandedModelGroupId(id)) return null;
   const sources = normalizeSources(value.sources);
+  const accountSettings = normalizeAccountSettings(value.accountSettings);
+  const sourceOrder = Array.isArray(value.sourceOrder)
+    ? [...new Set(value.sourceOrder.filter((key): key is string => typeof key === 'string' && key.length <= MODEL_GROUP_LIMITS.field * 3 + 2))].slice(0, MODEL_GROUP_LIMITS.candidates)
+    : [];
   const strategy = MODEL_GROUP_STRATEGIES.find((item) => item === value.pick)
     ?? MODEL_GROUP_STRATEGIES.find((item) => item === value.strategy) ?? 'expiring';
   const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
@@ -760,7 +795,10 @@ function normalizeSourceRoute(raw: unknown): ModelGroupSourceRoute | null {
   const exceptions = normalizeExceptions(value.exceptions);
   const modelShown = normalizeModelShown(value.modelShown);
   return {
-    id, name, strategy, sources, ...(effort ? { effort } : {}),
+    id, name, strategy, sources,
+    ...(accountSettings.length ? { accountSettings } : {}),
+    ...(sourceOrder.length ? { sourceOrder } : {}),
+    ...(effort ? { effort } : {}),
     ...(value.autoSwitch === false ? { autoSwitch: false as const } : {}),
     ...(exceptions.length > 0 ? { exceptions } : {}),
     ...(Object.keys(modelShown).length > 0 ? { modelShown } : {}),

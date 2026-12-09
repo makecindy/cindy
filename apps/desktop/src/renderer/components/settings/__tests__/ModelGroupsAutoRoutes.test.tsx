@@ -1106,7 +1106,7 @@ it('lets users rename an automatic smart provider inline and restore its default
   expect(normalizeModelGroupsConfig(changes[1]!).autoName).toBeUndefined();
 });
 
-it.each(['rename', 'autoSwitch'] as const)('keeps whole-provider members on disk after a settings %s', async (edit) => {
+it.each(['rename', 'autoSwitch', 'sourceSwitch'] as const)('keeps whole-provider members on disk after a settings %s', async (edit) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'route-settings-'));
   h.file = path.join(dir, 'model-groups.json');
   const previous = window.electronAPI;
@@ -1169,6 +1169,10 @@ it.each(['rename', 'autoSwitch'] as const)('keeps whole-provider members on disk
       fireEvent.change(input, { target: { value: 'Renamed pool' } });
       await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
       expect(onDisk().name).toBe('Renamed pool');
+    } else if (edit === 'sourceSwitch') {
+      await act(async () => { fireEvent.click(within(detail).getByRole('switch', { name: 'modelGroups.settings.useSource' })); });
+      expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([{ ...whole, accountId: 'slot-a', off: true }]);
+      expect(onDisk().sources).toEqual([whole]);
     } else {
       await act(async () => { fireEvent.click(within(detail).getByRole('switch', { name: 'modelGroups.settings.autoSwitch.title' })); });
       expect(onDisk().autoSwitch).toBe(false);
@@ -1191,6 +1195,13 @@ it.each(['rename', 'autoSwitch'] as const)('keeps whole-provider members on disk
     expect(activeRoute()).toBe(manual.id);
     expect(screen.getByTestId('model-groups-source-route').querySelector('[data-model-group-title-edit]')?.textContent)
       .toContain(edit === 'rename' ? 'Renamed pool' : manual.name);
+    if (edit === 'sourceSwitch') {
+      const toggle = within(screen.getByTestId('model-groups-source-route')).getByRole('switch', { name: 'modelGroups.settings.useSource' });
+      expect(toggle.getAttribute('aria-checked')).toBe('false');
+      await act(async () => { fireEvent.click(toggle); });
+      expect(readModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([{ ...whole, accountId: 'slot-a' }]);
+      expect(onDisk()).toEqual(before);
+    }
     const saved = onDisk();
     view.unmount();
     const accounts = render(<SubscriptionAccountsSection providerId="openai" />);
@@ -1202,6 +1213,13 @@ it.each(['rename', 'autoSwitch'] as const)('keeps whole-provider members on disk
     await act(async () => { render(<ModelGroupsSection focusRoute={{ routeId: manual.id, at: 3 }} />); });
     expect({ members: saved.sources, resumed: shown(), rows: screen.getByTestId('model-groups-source-route').querySelectorAll('[data-source-route-member]').length })
       .toEqual({ members: before.sources, resumed: ['slot-a', 'slot-b'], rows: 2 });
+    if (edit === 'sourceSwitch') {
+      slots.push({ ...slots[0]!, id: 'slot-c' });
+      publishSlots();
+      await act(async () => { await refreshModelGroups(); });
+      expect(screen.getByTestId('model-groups-source-route').querySelectorAll('[data-source-route-member]')).toHaveLength(3);
+      expect(readModelGroupsConfig().sourceRoutes!.find(route => route.id === pinned.id)!.sources).toEqual(pinned.sources);
+    }
   } finally {
     readReply.resolve({ routes: [] });
     saveReply.resolve();

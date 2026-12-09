@@ -16,6 +16,8 @@ import {
   MODEL_GROUP_EXPANDED_PREFIX,
   MODEL_GROUP_LIMITS,
   modelGroupAutoSwitchOn,
+  modelGroupSourceKey,
+  type ModelGroupSource,
   modelGroupsConfigForRemote,
   normalizeModelGroupsConfig,
   sanitizeModelGroupNote,
@@ -24,7 +26,7 @@ import {
 } from '../../../shared/modelGroups.js';
 import type { PluginEngineView } from '../../../shared/pluginEngines.js';
 import { createModelGroupRuntime } from '../runtimeCore.js';
-import { hasModelGroup, readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from '../store.js';
+import { hasModelGroup, readModelGroupsConfig, readModelGroupsConfigForSelected, readStoredModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../store.js';
 
 const ROUTE = { id: 'r1', name: 'R', strategy: 'order' as const, candidates: [{ agentKind: 'codex' as const, providerId: 'a', model: 'gpt' }] };
 
@@ -180,6 +182,35 @@ describe('model groups store', () => {
       { id: added.id, change: 'members' },
     ]);
     expect(saved.sourceRoutes).toEqual([pinned, elsewhere, added]);
+  });
+
+  it.each(['openai', 'acp-plugin:fixture:pool'])('keeps %s pool membership and individual settings through reorder, pause and new accounts', (providerId) => {
+    paths.file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mg-store-')), 'model-groups.json');
+    const whole = { providerId, weight: 5, tier: 'secondary' as const };
+    const route = { id: 'pool', name: 'Pool', strategy: 'order' as const, sources: [whole] };
+    const publish = (...ids: string[]) => setModelGroupSourceCatalog({
+      views: [], agents: [], available: () => true,
+      localAccounts: new Map([[providerId, ids.map(id => ({ id, label: id }))]]),
+    });
+    const read = () => readModelGroupsConfig().sourceRoutes![0]!;
+    const edit = (field: 'weight' | 'tier', patch: Partial<ModelGroupSource>) => writeModelGroupsConfig({
+      routes: [], sourceRoutes: [{ ...read(), sources: read().sources.map(row => row.accountId === 'a' ? { ...row, ...patch } : row) }],
+    }, [], [{ id: route.id, change: 'setting', key: modelGroupSourceKey({ providerId, accountId: 'a' }), field }]);
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [route] });
+    publish('a', 'b');
+    edit('weight', { weight: undefined });
+    edit('tier', { tier: 'fallback' });
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [{ ...read(), sources: [...read().sources].reverse() }] },
+      [], [{ id: route.id, change: 'order' }]);
+    expect(readStoredModelGroupsConfig().sourceRoutes![0]!.sources).toEqual([whole]);
+    publish('a');
+    expect(read().sources).toEqual([{ providerId, accountId: 'a', weight: 1, tier: 'fallback' }]);
+    publish('a', 'b', 'c');
+    expect(read().sources).toEqual([
+      { ...whole, accountId: 'b' }, { providerId, accountId: 'a', weight: 1, tier: 'fallback' }, { ...whole, accountId: 'c' },
+    ]);
+    writeModelGroupsConfig({ routes: [], sourceRoutes: [{ ...read(), sources: [] }] }, [], [{ id: route.id, change: 'members' }]);
+    expect(readStoredModelGroupsConfig().sourceRoutes).toEqual([{ ...route, sources: [] }]);
   });
 
   it('keeps the exceptions of an automatic provider route on disk', () => {
