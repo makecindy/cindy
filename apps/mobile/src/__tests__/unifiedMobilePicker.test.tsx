@@ -98,6 +98,35 @@ it.each([
   expect(test.view.options.context).toContain(expected);
 });
 
+it('shows the Pi window notice for a custom member of a builtin-led route', async () => {
+  const { mobileUnifiedEntries } = await vi.importActual<typeof import('@/session/unifiedMobileModels')>('@/session/unifiedMobileModels');
+  test.entriesFor = (providers, agents) => mobileUnifiedEntries(providers, agents, undefined, true);
+  const providers = ['builtin', 'user'].map(source => ({
+    id: source, name: source, source, agents: ['pi'], auth: { method: 'apiKey' }, connected: true, routing: { pi: {} },
+    models: { pi: [{ id: source + '-model', name: source, contextWindow: 500_000, efforts: [], defaultEffort: null }] },
+  }));
+  const route = { id: 'mixed', name: 'Mixed', sources: providers.map(p => ({ providerId: p.id })) };
+  await mount(undefined, {
+    agentKind: 'pi', activeModelId: 'builtin-model', selectedProviderId: 'builtin', providers,
+    unified: { scope: 'user-device', agents: ['pi'], onSelect: vi.fn(), loadCapabilities: async () => ({}),
+      modelGroups: { rows: [], onSelect: vi.fn(), onAttach: vi.fn(), sourceRoutesPayload: {
+        groups: [], sourceRoutes: [route], expandedRoutes: providers.map(p => ({
+          id: 'route-' + p.id, name: p.name, parent: route,
+          candidates: [{ agentKind: 'pi', providerId: p.id, model: p.models.pi[0].id }],
+        })),
+      } },
+    },
+  });
+  const rows = test.view.groups.flatMap((g: any) => g.rows).filter((r: any) => r.entry.providerId === 'sroute:mixed');
+  expect(rows.map((r: any) => r.config.modelId).sort()).toEqual(['builtin-model', 'user-model']);
+  const custom = rows.find((r: any) => r.config.modelId === 'user-model');
+  expect(rows.find((r: any) => r.config.modelId === 'builtin-model').windowNotice).toBeUndefined();
+  expect(custom.windowNotice).toBe('models.picker.windowUnverified');
+  await act(async () => test.view.onOptions(custom));
+  expect(test.view.options.context).toContain('models.picker.windowUnverified');
+  expect(test.view.options.context).not.toContain('models.picker.contextSuffix');
+});
+
 it('searches and previews a folded source then applies its complete configuration', async () => {
   const hidden = { ...test.entries[0], providerId: 'studio', displayName: 'Studio Reasoning' };
   test.entries.push(hidden);

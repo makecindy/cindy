@@ -1076,7 +1076,11 @@ function UnifiedModelPickerSheetBody(
   };
   const windowNotice = (entry: UnifiedModelEntry, config: MobileModelConfiguration, provider?: ProviderView | null) => {
     const capability = entry.capabilities.pi;
-    if (config.agent !== 'pi' || provider?.source !== 'user' || !capability || capability.contextWindowVerified) return undefined;
+    if (config.agent !== 'pi' || !capability || capability.contextWindowVerified) return undefined;
+    const source = isMobileSourceRouteProviderId(entry.providerId)
+      ? sourceRoutes.hit(entry.providerId, capability.wireModelId, 'pi')?.providerSource
+      : provider?.source;
+    if (source !== 'user') return undefined;
     const limit = capability.contextWindowOverride;
     if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) return undefined;
     return t("models.picker.windowUnverified");
