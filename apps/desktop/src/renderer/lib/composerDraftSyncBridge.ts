@@ -453,7 +453,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     });
   }
 
-  function resolveTarget(localKey: string): DraftSyncTarget | null {
+  function resolveTarget(localKey: string, rememberRemote = true): DraftSyncTarget | null {
     if (!adapter.getActiveOwnerId()) return null;
     if (localKey === NEW_MAKER_DRAFT_KEY) {
       return { kind: 'local', sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY };
@@ -471,7 +471,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     const remoteDeviceId =
       adapter.resolveRemoteSessionDeviceId?.(localKey) ?? knownRemoteDeviceByKey.get(key) ?? null;
     if (remoteDeviceId) {
-      knownRemoteDeviceByKey.set(key, remoteDeviceId);
+      if (rememberRemote) knownRemoteDeviceByKey.set(key, remoteDeviceId);
       return { kind: 'remote', deviceId: remoteDeviceId, sessionKey: localKey };
     }
     if (!isValidComposerDraftSessionKey(localKey)) return null;
@@ -479,7 +479,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   }
 
   function textRoute(localKey: string): TextRoute | undefined {
-    const target = resolveTarget(localKey);
+    const target = resolveTarget(localKey, false);
     if (!target) return;
     const key = scopedKey(localKey);
     const peer = targetRemoteDeviceId(target);
@@ -1099,8 +1099,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (localKey === NEW_MAKER_DRAFT_KEY) return true;
     if (adapter.resolveRemoteSessionDeviceId?.(localKey)) return false;
     const key = scopedKey(localKey);
-    if (verifiedLocalReplay && !hasRemoteTextWork(key, localKey)) knownRemoteDeviceByKey.delete(key);
-    return !knownRemoteDeviceByKey.has(key);
+    return !knownRemoteDeviceByKey.has(key) || (verifiedLocalReplay && !hasRemoteTextWork(key, localKey));
   }
 
   function hasRemoteTextWork(key: string, localKey: string): boolean {
@@ -1174,11 +1173,11 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
           if (mayProjectReplay) {
             pendingLocalTextReplayByKey.set(key, replay ?? { sessionKey: draft.sessionKey, snapshot: replaySnapshot });
             localTextEditedAt.set(key, replaySnapshot.updatedAt);
-            applyRecord(draft, 'hydrate', undefined, replaySnapshot.text, !initial);
+            applyRecord(draft, 'hydrate', undefined, replaySnapshot.text, !initial || knownRemoteDeviceByKey.has(key));
             continue;
           }
         }
-        if (initial || (!localTextEditedAt.has(key) && !adapter.getDraftSnapshot(localKey).text &&
+        if ((initial && !knownRemoteDeviceByKey.has(key)) || (!initial && !localTextEditedAt.has(key) && !adapter.getDraftSnapshot(localKey).text &&
             !adapter.getDraftSnapshot(localKey).hasPendingLocalTextTimer && !inFlightTextByKey.has(key))) {
           applyRecord(draft, 'hydrate', undefined, undefined, !initial);
         }
@@ -1204,9 +1203,9 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
   function reconcileTombstone(localKey: string, snapshotRevision: number, clearedAt: number, recovering: boolean): void {
     const key = scopedKey(localKey);
     const revKey = hostRevisionKey(key);
-    const target = resolveTarget(localKey);
     const pendingReplay = pendingLocalTextReplayByKey.get(key);
-    if (target?.kind !== 'local' || imeComposing || inFlightLocalClearsByKey.get(revKey) ||
+    const sessionKey = localKey === NEW_MAKER_DRAFT_KEY ? COMPOSER_DRAFT_NEW_SESSION_KEY : localKey;
+    if (!isValidComposerDraftSessionKey(sessionKey) || imeComposing || inFlightLocalClearsByKey.get(revKey) ||
         (lastRevisionByKey.get(revKey) ?? 0) > snapshotRevision) return;
     const saved = !pendingReplay && !localTextEditedAt.has(key)
       ? readPersistedLocalComposerDraftReplay(key)
@@ -1214,12 +1213,12 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
     if (saved && saved.clearedAt === clearedAt && snapshotRevision >= saved.revision &&
         !adapter.getDraftSnapshot(localKey).text) {
       localTextEditedAt.set(key, saved.updatedAt);
-      pendingLocalTextReplayByKey.set(key, { sessionKey: target.sessionKey, snapshot: saved });
+      pendingLocalTextReplayByKey.set(key, { sessionKey, snapshot: saved });
       adapter.applySyncedState(localKey, { op: 'hydrate', text: saved.text });
       return;
     }
     if (!confirmedLocalDrafts.has(key) && !localTextEditedAt.has(key)) return;
-    if (pendingReplay && (pendingReplay.sessionKey !== target.sessionKey ||
+    if (pendingReplay && (pendingReplay.sessionKey !== sessionKey ||
         snapshotRevision < pendingReplay.snapshot.revision)) return;
     adapter.flushEditor(localKey);
     const editor = adapter.getDraftSnapshot(localKey);
@@ -1241,13 +1240,13 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
       const replay = pendingReplay?.snapshot.clearedAt === clearedAt
         ? pendingReplay
         : {
-            sessionKey: target.sessionKey,
+            sessionKey,
             snapshot: { v: 1 as const, text: replayText, updatedAt: editedAt, clearedAt, revision: snapshotRevision },
           };
       pendingLocalTextReplayByKey.set(key, replay);
       retainLocalTextReplay(key, replay, replayText, editedAt);
       const attachments = editor.attachments.filter(file => !isSyncedAttachment(file));
-      if (pendingReplay && editRoute && editRoute !== textRoute(localKey) && !editor.hasPendingLocalTextTimer) {
+      if (pendingReplay && editRoute?.target.kind === 'remote' && !editor.hasPendingLocalTextTimer) {
         adapter.applySyncedState(localKey, { op: 'hydrate', text: replayText, attachments });
       } else if (attachments.length !== editor.attachments.length) {
         adapter.applySyncedState(localKey, { op: 'removeAttachment', attachments });
