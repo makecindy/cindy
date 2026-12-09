@@ -37,9 +37,11 @@ import {
 import { CURRENT_CINDY_REGION } from '../../../shared/brandRegion';
 import { LEGAL_LINKS } from '../../../shared/legalLinks';
 import {
-  DEFAULT_SCHEDULED_RELAUNCH_HOUR,
+  DEFAULT_SCHEDULED_RELAUNCH,
   formatScheduledRelaunchHour,
-} from '../../../shared/scheduledRelaunchHour';
+  SCHEDULED_RELAUNCH_WEEKDAY_ORDER,
+  type ScheduledRelaunchSetting,
+} from '../../../shared/scheduledRelaunch';
 
 type AgentKind = 'claude-code' | 'codex' | 'pi';
 
@@ -549,16 +551,58 @@ function SocialPlatformIcon({ id }: { id: (typeof DESKTOP_SOCIAL_LINKS)[number][
 
 const SCHEDULED_RELAUNCH_HOURS = Array.from({ length: 24 }, (_, hour) => hour);
 
+function ScheduledRelaunchWeekdays({
+  weekdays,
+  disabled,
+  onChange,
+}: {
+  weekdays: readonly number[];
+  disabled: boolean;
+  onChange: (weekdays: number[]) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+      {SCHEDULED_RELAUNCH_WEEKDAY_ORDER.map((day) => {
+        const active = weekdays.includes(day);
+        const lastSelected = active && weekdays.length === 1;
+        return (
+          <button
+            key={day}
+            type="button"
+            data-setting-id={aboutSettings.scheduledRelaunchDaysLabel.id}
+            aria-pressed={active}
+            aria-label={t(`scheduler.presentation.weekday.full.${day}`)}
+            disabled={disabled || lastSelected}
+            onClick={() =>
+              onChange(active ? weekdays.filter((item) => item !== day) : [...weekdays, day].sort((a, b) => a - b))
+            }
+            className={cn(
+              'flex h-7 min-w-8 items-center justify-center rounded-full border px-1.5 text-12 transition-colors',
+              'disabled:cursor-default',
+              active
+                ? 'border-transparent bg-[var(--accent-cta-bg)] font-medium text-[var(--surface-on-card)]'
+                : 'border-[var(--border-default)] text-[var(--text-secondary)] enabled:hover:bg-[var(--surface-hover)]',
+            )}
+          >
+            {t(`scheduler.presentation.weekday.short.${day}`)}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function ScheduledRelaunchRows({
-  hour,
+  setting,
   timeZone,
   disabled,
   onSave,
 }: {
-  hour: number | null;
+  setting: ScheduledRelaunchSetting | null;
   timeZone: string | null;
   disabled: boolean;
-  onSave: (hour: number | null, successKey: string) => Promise<void>;
+  onSave: (setting: ScheduledRelaunchSetting | null, successKey: string) => Promise<void>;
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
@@ -571,24 +615,32 @@ function ScheduledRelaunchRows({
     const confirmed = await confirm({
       title: t('settings.about.scheduledRelaunchConfirmTitle'),
       description: t('settings.about.scheduledRelaunchConfirmDescription', {
-        time: formatScheduledRelaunchHour(DEFAULT_SCHEDULED_RELAUNCH_HOUR),
+        time: formatScheduledRelaunchHour(DEFAULT_SCHEDULED_RELAUNCH.hour),
       }),
       confirmText: t('settings.about.scheduledRelaunchConfirm'),
       confirmVariant: 'destructive',
     });
     if (!confirmed) return;
-    await onSave(DEFAULT_SCHEDULED_RELAUNCH_HOUR, 'settings.about.scheduledRelaunchEnabledToast');
+    await onSave(
+      { hour: DEFAULT_SCHEDULED_RELAUNCH.hour, weekdays: [...DEFAULT_SCHEDULED_RELAUNCH.weekdays] },
+      'settings.about.scheduledRelaunchEnabledToast',
+    );
   };
 
   const handleHourChange = async (value: string) => {
-    const nextHour = Number(value);
-    if (!Number.isInteger(nextHour) || nextHour < 0 || nextHour > 23) return;
-    await onSave(nextHour, 'settings.about.scheduledRelaunchTimeSavedToast');
+    const hour = Number(value);
+    if (!setting || !Number.isInteger(hour) || hour < 0 || hour > 23) return;
+    await onSave({ ...setting, hour }, 'settings.about.scheduledRelaunchTimeSavedToast');
+  };
+
+  const handleWeekdaysChange = async (weekdays: number[]) => {
+    if (!setting || weekdays.length === 0) return;
+    await onSave({ ...setting, weekdays }, 'settings.about.scheduledRelaunchDaysSavedToast');
   };
 
   const hourOptions = SCHEDULED_RELAUNCH_HOURS.map((option) => ({
     value: String(option),
-    label: t('settings.about.scheduledRelaunchTimeOption', { time: formatScheduledRelaunchHour(option) }),
+    label: formatScheduledRelaunchHour(option),
   }));
 
   return (
@@ -603,14 +655,14 @@ function ScheduledRelaunchRows({
         trailing={
           <Switch
             data-setting-id={aboutSettings.scheduledRelaunchLabel.id}
-            checked={hour !== null}
+            checked={setting !== null}
             disabled={disabled}
             onCheckedChange={handleToggle}
             aria-label={t(aboutSettings.scheduledRelaunchLabel.titleKey)}
           />
         }
       />
-      {hour !== null && (
+      {setting !== null && (
         <SettingsRow
           title={
             <span id={aboutSettings.scheduledRelaunchTimeLabel.targetId}>
@@ -626,12 +678,29 @@ function ScheduledRelaunchRows({
             <Select
               data-setting-id={aboutSettings.scheduledRelaunchTimeLabel.id}
               label={t(aboutSettings.scheduledRelaunchTimeLabel.titleKey)}
-              value={String(hour)}
+              value={String(setting.hour)}
               options={hourOptions}
               onValueChange={handleHourChange}
               disabled={disabled}
               size="compact"
               width="sm"
+            />
+          }
+        />
+      )}
+      {setting !== null && (
+        <SettingsRow
+          title={
+            <span id={aboutSettings.scheduledRelaunchDaysLabel.targetId}>
+              {t(aboutSettings.scheduledRelaunchDaysLabel.titleKey)}
+            </span>
+          }
+          hint={t(aboutSettings.scheduledRelaunchDaysLabel.descriptionKey)}
+          trailing={
+            <ScheduledRelaunchWeekdays
+              weekdays={setting.weekdays}
+              disabled={disabled}
+              onChange={handleWeekdaysChange}
             />
           }
         />
@@ -647,7 +716,7 @@ export function AutoUpdateToggleRow({ showScheduledRelaunch = false }: { showSch
     state,
     setAutoRelaunchOnIdle,
     setAutoUpdateWindow,
-    setScheduledRelaunchHour,
+    setScheduledRelaunch,
     reset,
   } = useAutoUpdateSettings();
   const [saving, setSaving] = useState(false);
@@ -702,10 +771,10 @@ export function AutoUpdateToggleRow({ showScheduledRelaunch = false }: { showSch
     }
   };
 
-  const saveScheduledRelaunchHour = async (hour: number | null, successKey: string) => {
+  const saveScheduledRelaunch = async (setting: ScheduledRelaunchSetting | null, successKey: string) => {
     setSaving(true);
     try {
-      await setScheduledRelaunchHour(hour);
+      await setScheduledRelaunch(setting);
       toast.success(t(successKey));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('settings.about.autoUpdateSaveFailed'));
@@ -766,10 +835,10 @@ export function AutoUpdateToggleRow({ showScheduledRelaunch = false }: { showSch
       )}
       {showScheduledRelaunch && (
         <ScheduledRelaunchRows
-          hour={state.scheduledRelaunchHour}
+          setting={state.scheduledRelaunch}
           timeZone={state.timeZone}
           disabled={disabled}
-          onSave={saveScheduledRelaunchHour}
+          onSave={saveScheduledRelaunch}
         />
       )}
     </>

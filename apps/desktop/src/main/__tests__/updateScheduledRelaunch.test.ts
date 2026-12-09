@@ -9,31 +9,58 @@ import {
 } from '../updateScheduledRelaunch';
 import {
   formatScheduledRelaunchHour,
+  parseScheduledRelaunch,
   parseScheduledRelaunchHour,
-} from '../../shared/scheduledRelaunchHour';
+  parseScheduledRelaunchWeekdays,
+  type ScheduledRelaunchSetting,
+} from '../../shared/scheduledRelaunch';
 
 const at = (hour: number, minute = 0, day = 8) => new Date(2026, 11, day, hour, minute, 0).getTime();
+const EVERY_DAY: ScheduledRelaunchSetting = { hour: 3, weekdays: [0, 1, 2, 3, 4, 5, 6] };
+const WORKDAYS: ScheduledRelaunchSetting = { hour: 3, weekdays: [1, 2, 3, 4, 5] };
 
-describe('scheduled relaunch hour', () => {
+describe('scheduled relaunch setting', () => {
   it('accepts only whole local hours', () => {
     expect(parseScheduledRelaunchHour(0)).toBe(0);
     expect(parseScheduledRelaunchHour(23)).toBe(23);
     expect(parseScheduledRelaunchHour(24)).toBeNull();
-    expect(parseScheduledRelaunchHour(-1)).toBeNull();
     expect(parseScheduledRelaunchHour(3.5)).toBeNull();
     expect(parseScheduledRelaunchHour('3')).toBeNull();
-    expect(parseScheduledRelaunchHour(null)).toBeNull();
+  });
+
+  it('requires at least one valid weekday and normalizes the order', () => {
+    expect(parseScheduledRelaunchWeekdays([5, 1, 1, 0])).toEqual([0, 1, 5]);
+    expect(parseScheduledRelaunchWeekdays([])).toBeNull();
+    expect(parseScheduledRelaunchWeekdays([7])).toBeNull();
+    expect(parseScheduledRelaunchWeekdays([1.5])).toBeNull();
+    expect(parseScheduledRelaunchWeekdays('1')).toBeNull();
+  });
+
+  it('parses the stored setting only when both parts are valid', () => {
+    expect(parseScheduledRelaunch({ hour: 4, weekdays: [6, 0] })).toEqual({ hour: 4, weekdays: [0, 6] });
+    expect(parseScheduledRelaunch({ hour: 4, weekdays: [] })).toBeNull();
+    expect(parseScheduledRelaunch({ hour: 24, weekdays: [1] })).toBeNull();
+    expect(parseScheduledRelaunch(3)).toBeNull();
+    expect(parseScheduledRelaunch(null)).toBeNull();
   });
 
   it('formats the hour as a clock time', () => {
     expect(formatScheduledRelaunchHour(3)).toBe('03:00');
     expect(formatScheduledRelaunchHour(23)).toBe('23:00');
   });
+});
 
+describe('nextScheduledRelaunchAtMs', () => {
   it('picks the next occurrence strictly after now', () => {
-    expect(nextScheduledRelaunchAtMs(3, at(2, 59))).toBe(at(3));
-    expect(nextScheduledRelaunchAtMs(3, at(3))).toBe(at(3, 0, 9));
-    expect(nextScheduledRelaunchAtMs(3, at(14))).toBe(at(3, 0, 9));
+    expect(nextScheduledRelaunchAtMs(EVERY_DAY, at(2, 59))).toBe(at(3));
+    expect(nextScheduledRelaunchAtMs(EVERY_DAY, at(3))).toBe(at(3, 0, 9));
+    expect(nextScheduledRelaunchAtMs(EVERY_DAY, at(14))).toBe(at(3, 0, 9));
+  });
+
+  it('skips days that are not selected', () => {
+    expect(new Date(at(3, 0, 11)).getDay()).toBe(5);
+    expect(nextScheduledRelaunchAtMs(WORKDAYS, at(4, 0, 11))).toBe(at(3, 0, 14));
+    expect(nextScheduledRelaunchAtMs({ hour: 3, weekdays: [3] }, at(4, 0, 9))).toBe(at(3, 0, 16));
   });
 });
 
@@ -44,68 +71,74 @@ describe('stepScheduledRelaunch', () => {
   });
 
   it('stays idle while the switch is off', () => {
-    expect(stepScheduledRelaunch({ hour: 3, dueAtMs: at(3), checkedAtMs: at(2, 59) }, null, at(3)))
-      .toEqual({ arm: null, decision: 'wait' });
+    const armed = stepScheduledRelaunch(null, EVERY_DAY, at(2, 59)).arm;
+    expect(stepScheduledRelaunch(armed, null, at(3))).toEqual({ arm: null, decision: 'wait' });
   });
 
   it('arms for the next occurrence before it can fire', () => {
-    expect(stepScheduledRelaunch(null, 3, at(3))).toEqual({
-      arm: { hour: 3, dueAtMs: at(3, 0, 9), checkedAtMs: at(3) },
-      decision: 'wait',
-    });
+    const step = stepScheduledRelaunch(null, EVERY_DAY, at(3));
+    expect(step.decision).toBe('wait');
+    expect(step.arm?.dueAtMs).toBe(at(3, 0, 9));
   });
 
-  it('fires once when regular checks reach the scheduled time and re-arms for the next day', () => {
-    const armed = stepScheduledRelaunch(null, 3, at(2, 59)).arm;
-    const beforeDue = stepScheduledRelaunch(armed, 3, at(2, 59) + 30_000);
+  it('fires once when regular checks reach the scheduled time and re-arms for the next selected day', () => {
+    const armed = stepScheduledRelaunch(null, EVERY_DAY, at(2, 59)).arm;
+    const beforeDue = stepScheduledRelaunch(armed, EVERY_DAY, at(2, 59) + 30_000);
     expect(beforeDue.decision).toBe('wait');
-    const fired = stepScheduledRelaunch(beforeDue.arm, 3, at(3) + 30_000);
-    expect(fired).toEqual({ arm: { hour: 3, dueAtMs: at(3, 0, 9), checkedAtMs: at(3) + 30_000 }, decision: 'fire' });
-    expect(stepScheduledRelaunch(fired.arm, 3, at(3) + 60_000).decision).toBe('wait');
+    const fired = stepScheduledRelaunch(beforeDue.arm, EVERY_DAY, at(3) + 30_000);
+    expect(fired.decision).toBe('fire');
+    expect(fired.arm?.dueAtMs).toBe(at(3, 0, 9));
+    expect(stepScheduledRelaunch(fired.arm, EVERY_DAY, at(3) + 60_000).decision).toBe('wait');
+  });
+
+  it('does not fire on a day that is not selected', () => {
+    const saturday = 12;
+    expect(new Date(at(3, 0, saturday)).getDay()).toBe(6);
+    const armed = stepScheduledRelaunch(null, WORKDAYS, at(2, 59, saturday)).arm;
+    expect(armed?.dueAtMs).toBe(at(3, 0, 14));
+    expect(stepScheduledRelaunch(armed, WORKDAYS, at(3, 0, saturday) + 30_000).decision).toBe('wait');
   });
 
   it('still fires when a check is a little late', () => {
-    const armed = { hour: 3, dueAtMs: at(3), checkedAtMs: at(2, 59, 8) };
-    expect(stepScheduledRelaunch(armed, 3, at(2, 59) + SCHEDULED_RELAUNCH_MAX_CHECK_GAP_MS).decision).toBe('fire');
+    const armed = stepScheduledRelaunch(null, EVERY_DAY, at(3) - SCHEDULED_RELAUNCH_MAX_CHECK_GAP_MS + 1_000).arm;
+    expect(stepScheduledRelaunch(armed, EVERY_DAY, at(3) + 1_000).decision).toBe('fire');
   });
 
   it('skips the day when the computer slept across the scheduled time, even for a short sleep', () => {
-    const armed = { hour: 3, dueAtMs: at(3), checkedAtMs: at(2, 59) };
-    expect(stepScheduledRelaunch(armed, 3, at(3, 2))).toEqual({
-      arm: { hour: 3, dueAtMs: at(3, 0, 9), checkedAtMs: at(3, 2) },
-      decision: 'missed',
-    });
-    expect(stepScheduledRelaunch(armed, 3, at(3, 10)).decision).toBe('missed');
+    const armed = stepScheduledRelaunch(null, EVERY_DAY, at(2, 59)).arm;
+    const woke = stepScheduledRelaunch(armed, EVERY_DAY, at(3, 2));
+    expect(woke.decision).toBe('missed');
+    expect(woke.arm?.dueAtMs).toBe(at(3, 0, 9));
+    expect(stepScheduledRelaunch(armed, EVERY_DAY, at(3, 10)).decision).toBe('missed');
   });
 
-  it('re-arms when the hour changes', () => {
-    const armed = { hour: 3, dueAtMs: at(3), checkedAtMs: at(2, 59) };
-    expect(stepScheduledRelaunch(armed, 5, at(3, 1))).toEqual({
-      arm: { hour: 5, dueAtMs: at(5), checkedAtMs: at(3, 1) },
-      decision: 'wait',
-    });
+  it('re-arms when the hour or the selected days change', () => {
+    const armed = stepScheduledRelaunch(null, EVERY_DAY, at(2, 59)).arm;
+    const hourChanged = stepScheduledRelaunch(armed, { ...EVERY_DAY, hour: 5 }, at(3, 1));
+    expect(hourChanged.decision).toBe('wait');
+    expect(hourChanged.arm?.dueAtMs).toBe(at(5));
+    const daysChanged = stepScheduledRelaunch(armed, { hour: 3, weekdays: [0] }, at(2, 59) + 30_000);
+    expect(daysChanged.decision).toBe('wait');
+    expect(daysChanged.arm?.dueAtMs).toBe(at(3, 0, 13));
   });
 
   it('re-arms when the clock moves backwards', () => {
-    const armed = { hour: 3, dueAtMs: at(3, 0, 12), checkedAtMs: at(2, 0, 12) };
-    expect(stepScheduledRelaunch(armed, 3, at(2, 0))).toEqual({
-      arm: { hour: 3, dueAtMs: at(3), checkedAtMs: at(2, 0) },
-      decision: 'wait',
-    });
+    const armed = stepScheduledRelaunch(null, EVERY_DAY, at(2, 0, 12)).arm;
+    const moved = stepScheduledRelaunch(armed, EVERY_DAY, at(2, 0));
+    expect(moved.decision).toBe('wait');
+    expect(moved.arm?.dueAtMs).toBe(at(3));
   });
 
   it('follows the current local time zone after the computer changes time zones', () => {
     process.env.TZ = 'Asia/Shanghai';
-    const armed = stepScheduledRelaunch(null, 3, Date.UTC(2026, 11, 8, 17, 0)).arm;
+    const armed = stepScheduledRelaunch(null, EVERY_DAY, Date.UTC(2026, 11, 8, 17, 0)).arm;
     expect(armed?.dueAtMs).toBe(Date.UTC(2026, 11, 8, 19, 0));
     process.env.TZ = 'Asia/Tokyo';
-    const moved = stepScheduledRelaunch(armed, 3, Date.UTC(2026, 11, 8, 17, 30));
-    expect(moved).toEqual({
-      arm: { hour: 3, dueAtMs: Date.UTC(2026, 11, 8, 18, 0), checkedAtMs: Date.UTC(2026, 11, 8, 17, 30) },
-      decision: 'wait',
-    });
-    const beforeTokyoThree = stepScheduledRelaunch(moved.arm, 3, Date.UTC(2026, 11, 8, 17, 59, 45));
-    expect(stepScheduledRelaunch(beforeTokyoThree.arm, 3, Date.UTC(2026, 11, 8, 18, 0, 15)).decision).toBe('fire');
+    const moved = stepScheduledRelaunch(armed, EVERY_DAY, Date.UTC(2026, 11, 8, 17, 30));
+    expect(moved.decision).toBe('wait');
+    expect(moved.arm?.dueAtMs).toBe(Date.UTC(2026, 11, 8, 18, 0));
+    const beforeTokyoThree = stepScheduledRelaunch(moved.arm, EVERY_DAY, Date.UTC(2026, 11, 8, 17, 59, 45));
+    expect(stepScheduledRelaunch(beforeTokyoThree.arm, EVERY_DAY, Date.UTC(2026, 11, 8, 18, 0, 15)).decision).toBe('fire');
   });
 });
 

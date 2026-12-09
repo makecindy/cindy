@@ -66,7 +66,7 @@ import {
   getAutoRelaunchBlockReason,
   type AutoRelaunchBlockReason,
 } from './updateAutoRelaunchPolicy';
-import { parseScheduledRelaunchHour } from '../shared/scheduledRelaunchHour';
+import { parseScheduledRelaunch, type ScheduledRelaunchSetting } from '../shared/scheduledRelaunch';
 import {
   getScheduledRelaunchBlockReason,
   SCHEDULED_RELAUNCH_COUNTDOWN_MS,
@@ -348,7 +348,7 @@ function autoUpdateSettingsWire() {
     isCustomized: isIdleAutoUpdateCustomized(state),
     defaultAutoRelaunchOnIdle: state.defaults.autoRelaunchOnIdle,
     defaultAutoUpdateWindow: state.defaults.autoUpdateWindow,
-    scheduledRelaunchHour: parseScheduledRelaunchHour(state.value.scheduledRelaunchHour),
+    scheduledRelaunch: parseScheduledRelaunch(state.value.scheduledRelaunch),
     unattendedInstallSupported: supportsUnattendedAppUpdate(),
     ...(timeZone ? { timeZone } : {}),
   };
@@ -423,13 +423,13 @@ async function getAutoRelaunchBlockReasonForCurrentState(): Promise<AutoRelaunch
   });
 }
 
-function readScheduledRelaunchHour(): number | null {
-  return parseScheduledRelaunchHour(readAutoUpdateSettings().scheduledRelaunchHour);
+function readScheduledRelaunch(): ScheduledRelaunchSetting | null {
+  return parseScheduledRelaunch(readAutoUpdateSettings().scheduledRelaunch);
 }
 
 function getScheduledRelaunchBlockReasonForCurrentState(): AutoRelaunchBlockReason | null {
   return getScheduledRelaunchBlockReason({
-    enabled: readScheduledRelaunchHour() !== null,
+    enabled: readScheduledRelaunch() !== null,
     isDev: isDev(),
     status: currentStatus,
     hasUserActionInstallBlocker: hasUserActionInstallBlocker(),
@@ -587,9 +587,8 @@ async function runScheduledRelaunch(): Promise<void> {
 }
 
 function evaluateScheduledRelaunch(nowMs = Date.now()): void {
-  const hour = readScheduledRelaunchHour();
   const previousArm = scheduledRelaunchArm;
-  const step = stepScheduledRelaunch(previousArm, hour, nowMs);
+  const step = stepScheduledRelaunch(previousArm, readScheduledRelaunch(), nowMs);
   scheduledRelaunchArm = step.arm;
   if (step.arm && step.arm.dueAtMs !== previousArm?.dueAtMs) {
     log.info('scheduled relaunch armed for %s', new Date(step.arm.dueAtMs).toString());
@@ -602,7 +601,7 @@ function evaluateScheduledRelaunch(nowMs = Date.now()): void {
 }
 
 function syncScheduledRelaunchSetting(): void {
-  if (readScheduledRelaunchHour() === null) cancelScheduledRelaunchPrompt();
+  if (readScheduledRelaunch() === null) cancelScheduledRelaunchPrompt();
   if (autoRelaunchPollTimer) evaluateScheduledRelaunch();
 }
 
@@ -2168,22 +2167,25 @@ export function initUpdateService({
     const raw = payload as Record<string, unknown>;
     const hasAutoRelaunch = Object.prototype.hasOwnProperty.call(raw, 'autoRelaunchOnIdle');
     const hasWindow = Object.prototype.hasOwnProperty.call(raw, 'autoUpdateWindow');
-    const hasScheduledHour = Object.prototype.hasOwnProperty.call(raw, 'scheduledRelaunchHour');
-    if (!hasAutoRelaunch && !hasWindow && !hasScheduledHour) {
-      throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle, autoUpdateWindow or scheduledRelaunchHour required');
+    const hasScheduled = Object.prototype.hasOwnProperty.call(raw, 'scheduledRelaunch');
+    if (!hasAutoRelaunch && !hasWindow && !hasScheduled) {
+      throwIpcError('INVALID_PARAMS', 'autoRelaunchOnIdle, autoUpdateWindow or scheduledRelaunch required');
     }
     const patch: {
       autoRelaunchOnIdle?: boolean;
       autoUpdateWindow?: AutoUpdateWindow | null;
-      scheduledRelaunchHour?: number | null;
+      scheduledRelaunch?: ScheduledRelaunchSetting | null;
     } = {};
-    if (hasScheduledHour) {
+    if (hasScheduled) {
       assertTrustedAppRendererEvent(event);
-      const hour = parseScheduledRelaunchHour(raw.scheduledRelaunchHour);
-      if (raw.scheduledRelaunchHour !== null && hour === null) {
-        throwIpcError('INVALID_PARAMS', 'scheduledRelaunchHour must be null or an integer hour from 0 to 23');
+      const scheduled = parseScheduledRelaunch(raw.scheduledRelaunch);
+      if (raw.scheduledRelaunch !== null && scheduled === null) {
+        throwIpcError(
+          'INVALID_PARAMS',
+          'scheduledRelaunch must be null or { hour: 0-23, weekdays: non-empty list of 0-6 }',
+        );
       }
-      patch.scheduledRelaunchHour = hour;
+      patch.scheduledRelaunch = scheduled;
     }
     if (hasAutoRelaunch) {
       if (typeof raw.autoRelaunchOnIdle !== 'boolean') {
@@ -2204,7 +2206,7 @@ export function initUpdateService({
     }
     writeAutoUpdateSettings(patch);
     void evaluateAutoRelaunch('settings-set');
-    if (hasScheduledHour) syncScheduledRelaunchSetting();
+    if (hasScheduled) syncScheduledRelaunchSetting();
     return autoUpdateSettingsWire();
   });
 

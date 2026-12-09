@@ -79,6 +79,16 @@ export const aboutSettings = defineSettings({
     descriptionKey: 'settings.about.scheduledRelaunchTimeDescription',
     sectionKey: 'settings.tabs.about',
   },
+  scheduledRelaunchDaysLabel: {
+    id: 'settings.about.scheduledRelaunchDaysLabel',
+    isVisible: ({ platform }) => platform !== 'linux',
+    fallbackTargetId: 'settings-search-settings-about-scheduledRelaunchLabel',
+    tab: 'about',
+    targetId: 'settings-search-settings-about-scheduledRelaunchDaysLabel',
+    titleKey: 'settings.about.scheduledRelaunchDaysLabel',
+    descriptionKey: 'settings.about.scheduledRelaunchDaysDescription',
+    sectionKey: 'settings.tabs.about',
+  },
   analyticsLabel: {
     id: 'settings.about.analyticsLabel',
     fallbackTargetId: 'settings-panel-about',

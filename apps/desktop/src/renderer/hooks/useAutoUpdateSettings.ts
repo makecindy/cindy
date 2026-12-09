@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { parseAutoUpdateWindow, type AutoUpdateWindow } from '@cindy/device-link';
-import { parseScheduledRelaunchHour } from '../../shared/scheduledRelaunchHour';
+import { parseScheduledRelaunch, type ScheduledRelaunchSetting } from '../../shared/scheduledRelaunch';
 
 export interface AutoUpdateSettingsState {
   autoRelaunchOnIdle: boolean;
@@ -8,7 +8,7 @@ export interface AutoUpdateSettingsState {
   isCustomized: boolean;
   defaultAutoRelaunchOnIdle: boolean;
   defaultAutoUpdateWindow: AutoUpdateWindow | null;
-  scheduledRelaunchHour: number | null;
+  scheduledRelaunch: ScheduledRelaunchSetting | null;
   unattendedInstallSupported: boolean | null;
   timeZone: string | null;
   loading: boolean;
@@ -20,7 +20,7 @@ const INITIAL: AutoUpdateSettingsState = {
   isCustomized: false,
   defaultAutoRelaunchOnIdle: false,
   defaultAutoUpdateWindow: null,
-  scheduledRelaunchHour: null,
+  scheduledRelaunch: null,
   unattendedInstallSupported: null,
   timeZone: null,
   loading: true,
@@ -39,7 +39,7 @@ function normalize(payload: AutoUpdateSettingsPayload): AutoUpdateSettingsState 
       payload.defaultAutoUpdateWindow === null || payload.defaultAutoUpdateWindow === undefined
         ? null
         : parseAutoUpdateWindow(payload.defaultAutoUpdateWindow),
-    scheduledRelaunchHour: parseScheduledRelaunchHour(payload.scheduledRelaunchHour),
+    scheduledRelaunch: parseScheduledRelaunch(payload.scheduledRelaunch),
     unattendedInstallSupported: payload.unattendedInstallSupported !== false,
     timeZone: typeof payload.timeZone === 'string' && payload.timeZone.trim() ? payload.timeZone.trim() : null,
     loading: false,
@@ -50,7 +50,7 @@ export function useAutoUpdateSettings(): {
   state: AutoUpdateSettingsState;
   setAutoRelaunchOnIdle: (enabled: boolean) => Promise<void>;
   setAutoUpdateWindow: (window: AutoUpdateWindow | null) => Promise<void>;
-  setScheduledRelaunchHour: (hour: number | null) => Promise<void>;
+  setScheduledRelaunch: (setting: ScheduledRelaunchSetting | null) => Promise<void>;
   reset: () => Promise<void>;
 } {
   const [state, setState] = useState<AutoUpdateSettingsState>(INITIAL);
@@ -83,9 +83,9 @@ export function useAutoUpdateSettings(): {
     setState(normalize(payload));
   }, []);
 
-  const setScheduledRelaunchHour = useCallback(async (scheduledRelaunchHour: number | null) => {
+  const setScheduledRelaunch = useCallback(async (scheduledRelaunch: ScheduledRelaunchSetting | null) => {
     const payload = await window.electronAPI.setAutoUpdateSettings({
-      scheduledRelaunchHour,
+      scheduledRelaunch,
     });
     setState(normalize(payload));
   }, []);
@@ -95,5 +95,5 @@ export function useAutoUpdateSettings(): {
     setState(normalize(payload));
   }, []);
 
-  return { state, setAutoRelaunchOnIdle, setAutoUpdateWindow, setScheduledRelaunchHour, reset };
+  return { state, setAutoRelaunchOnIdle, setAutoUpdateWindow, setScheduledRelaunch, reset };
 }

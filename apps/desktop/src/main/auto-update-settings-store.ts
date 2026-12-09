@@ -10,7 +10,7 @@ import {
 } from './maker-host/override-settings-file.js';
 
 import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields } from './maker-host/settings-inspection.js';
-import { parseScheduledRelaunchHour } from '../shared/scheduledRelaunchHour.js';
+import { parseScheduledRelaunch, type ScheduledRelaunchSetting } from '../shared/scheduledRelaunch.js';
 
 const log = desktopMakerLogger.child('auto-update-settings-store');
 
@@ -18,8 +18,8 @@ function isSettingAutoUpdateWindow(value: unknown): boolean {
   return value === null || parseAutoUpdateWindow(value) !== null;
 }
 
-function isSettingScheduledRelaunchHour(value: unknown): boolean {
-  return value === null || parseScheduledRelaunchHour(value) !== null;
+function isSettingScheduledRelaunch(value: unknown): boolean {
+  return value === null || parseScheduledRelaunch(value) !== null;
 }
 
 export function inspectAutoUpdateSettings() {
@@ -31,7 +31,7 @@ export function inspectAutoUpdateSettings() {
       validateOptionalSettingsFields(raw, {
         autoRelaunchOnIdle: isSettingBoolean,
         autoUpdateWindow: isSettingAutoUpdateWindow,
-        scheduledRelaunchHour: isSettingScheduledRelaunchHour,
+        scheduledRelaunch: isSettingScheduledRelaunch,
       }),
   });
 }
@@ -39,16 +39,16 @@ export function inspectAutoUpdateSettings() {
 export interface AutoUpdateSettings {
   autoRelaunchOnIdle: boolean;
   autoUpdateWindow: AutoUpdateWindow | null;
-  scheduledRelaunchHour: number | null;
+  scheduledRelaunch: ScheduledRelaunchSetting | null;
 }
 
 const DEFAULTS: AutoUpdateSettings = {
   autoRelaunchOnIdle: false,
   autoUpdateWindow: null,
-  scheduledRelaunchHour: null,
+  scheduledRelaunch: null,
 };
 
-export const SCHEDULED_RELAUNCH_SETTING_KEY = 'scheduledRelaunchHour' satisfies keyof AutoUpdateSettings;
+export const SCHEDULED_RELAUNCH_SETTING_KEY = 'scheduledRelaunch' satisfies keyof AutoUpdateSettings;
 const IDLE_AUTO_UPDATE_KEYS: readonly string[] = ['autoRelaunchOnIdle', 'autoUpdateWindow'] satisfies Array<keyof AutoUpdateSettings>;
 
 function settingsFilePath(): string {
@@ -68,7 +68,7 @@ function normalize(raw: unknown): AutoUpdateSettings {
         ? r.autoRelaunchOnIdle
         : DEFAULTS.autoRelaunchOnIdle,
     autoUpdateWindow,
-    scheduledRelaunchHour: parseScheduledRelaunchHour(r.scheduledRelaunchHour),
+    scheduledRelaunch: parseScheduledRelaunch(r.scheduledRelaunch),
   };
 }
 

@@ -40,7 +40,7 @@ vi.mock('../agent-binaries/index.js', () => ({ prefetch: prefetchAgentBinary }))
 type TestAutoUpdateSettings = {
   autoRelaunchOnIdle: boolean;
   autoUpdateWindow?: { startHour: number; durationHours: number } | null;
-  scheduledRelaunchHour?: number | null;
+  scheduledRelaunch?: { hour: number; weekdays: number[] } | null;
 };
 const readAutoUpdateSettings = vi.fn<() => TestAutoUpdateSettings>(() => ({ autoRelaunchOnIdle: true }));
 const writeAutoUpdateSettings = vi.fn((patch: Partial<TestAutoUpdateSettings>) => {
@@ -3359,8 +3359,9 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
   });
 });
 
-describe('daily scheduled forced relaunch', () => {
+describe('scheduled forced relaunch', () => {
   const BEFORE_THREE = new Date(2026, 11, 8, 2, 59, 0);
+  const EVERY_DAY_AT_THREE = { hour: 3, weekdays: [0, 1, 2, 3, 4, 5, 6] };
 
   async function stageScheduledPatch(settings: TestAutoUpdateSettings) {
     vi.setSystemTime(BEFORE_THREE);
@@ -3377,7 +3378,7 @@ describe('daily scheduled forced relaunch', () => {
 
   it('restarts at the scheduled hour even while the user is active and tasks are running', async () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
-    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunchHour: 3 });
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunch: EVERY_DAY_AT_THREE });
     const { consumeStartupInterruptedResumeMarker } = await import('../maker-host/startupInterruptedResume');
     powerMonitorGetSystemIdleState.mockReturnValue('active');
     powerMonitorGetSystemIdleTime.mockReturnValue(0);
@@ -3399,7 +3400,7 @@ describe('daily scheduled forced relaunch', () => {
 
   it('keeps the update staged when the user skips today', async () => {
     promptScheduledRelaunch.mockResolvedValue('skip-today');
-    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunchHour: 3 });
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunch: EVERY_DAY_AT_THREE });
     try {
       expect(await service.checkForUpdate(updateManifest())).toBe('ready');
       await vi.advanceTimersByTimeAsync(5 * 60_000);
@@ -3412,7 +3413,7 @@ describe('daily scheduled forced relaunch', () => {
   });
 
   it('does not catch up when the computer slept across the scheduled time, even briefly', async () => {
-    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunchHour: 3 });
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunch: EVERY_DAY_AT_THREE });
     try {
       expect(await service.checkForUpdate(updateManifest())).toBe('ready');
       vi.setSystemTime(new Date(2026, 11, 8, 3, 2, 0));
@@ -3425,7 +3426,7 @@ describe('daily scheduled forced relaunch', () => {
   });
 
   it('does not count down when no update has been downloaded', async () => {
-    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunchHour: 3 });
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunch: EVERY_DAY_AT_THREE });
     try {
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       expect(promptScheduledRelaunch).not.toHaveBeenCalled();
@@ -3439,14 +3440,14 @@ describe('daily scheduled forced relaunch', () => {
     promptScheduledRelaunch.mockImplementation(({ signal }) => new Promise((resolve) => {
       signal.addEventListener('abort', () => resolve('aborted'), { once: true });
     }));
-    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunchHour: 3 });
+    const service = await stageScheduledPatch({ autoRelaunchOnIdle: false, scheduledRelaunch: EVERY_DAY_AT_THREE });
     try {
       expect(await service.checkForUpdate(updateManifest())).toBe('ready');
       await vi.advanceTimersByTimeAsync(60_000);
       expect(promptScheduledRelaunch).toHaveBeenCalledOnce();
       const set = ipcHandlers.get('update-auto-settings-set');
-      expect(set?.({ sender: { id: 1 } }, { scheduledRelaunchHour: null })).toMatchObject({ scheduledRelaunchHour: null });
-      expect(writeAutoUpdateSettings).toHaveBeenCalledWith({ scheduledRelaunchHour: null });
+      expect(set?.({ sender: { id: 1 } }, { scheduledRelaunch: null })).toMatchObject({ scheduledRelaunch: null });
+      expect(writeAutoUpdateSettings).toHaveBeenCalledWith({ scheduledRelaunch: null });
       await vi.advanceTimersByTimeAsync(120_000);
       expect(spawnProcess).not.toHaveBeenCalled();
     } finally {
@@ -3454,21 +3455,23 @@ describe('daily scheduled forced relaunch', () => {
     }
   });
 
-  it('only accepts the schedule from the trusted settings page with a whole hour', async () => {
+  it('only accepts the schedule from the trusted settings page with a whole hour and at least one day', async () => {
     const service = await stageScheduledPatch({ autoRelaunchOnIdle: false });
     const set = ipcHandlers.get('update-auto-settings-set');
     const event = { sender: { id: 1 } };
     try {
-      expect(() => set?.(event, { scheduledRelaunchHour: 24 })).toThrow('scheduledRelaunchHour');
-      expect(() => set?.(event, { scheduledRelaunchHour: '3' })).toThrow('scheduledRelaunchHour');
+      expect(() => set?.(event, { scheduledRelaunch: { hour: 24, weekdays: [1] } })).toThrow('scheduledRelaunch');
+      expect(() => set?.(event, { scheduledRelaunch: { hour: 3, weekdays: [] } })).toThrow('scheduledRelaunch');
+      expect(() => set?.(event, { scheduledRelaunch: 3 })).toThrow('scheduledRelaunch');
       expect(writeAutoUpdateSettings).not.toHaveBeenCalled();
       assertTrustedAppRendererEvent.mockImplementationOnce(() => {
         throw new Error('PERMISSION_DENIED');
       });
-      expect(() => set?.(event, { scheduledRelaunchHour: 3 })).toThrow('PERMISSION_DENIED');
+      expect(() => set?.(event, { scheduledRelaunch: EVERY_DAY_AT_THREE })).toThrow('PERMISSION_DENIED');
       expect(writeAutoUpdateSettings).not.toHaveBeenCalled();
-      expect(set?.(event, { scheduledRelaunchHour: 4 })).toMatchObject({ scheduledRelaunchHour: 4 });
-      expect(writeAutoUpdateSettings).toHaveBeenCalledWith({ scheduledRelaunchHour: 4 });
+      expect(set?.(event, { scheduledRelaunch: { hour: 4, weekdays: [5, 1] } }))
+        .toMatchObject({ scheduledRelaunch: { hour: 4, weekdays: [1, 5] } });
+      expect(writeAutoUpdateSettings).toHaveBeenCalledWith({ scheduledRelaunch: { hour: 4, weekdays: [1, 5] } });
     } finally {
       service.stopUpdateService();
     }
