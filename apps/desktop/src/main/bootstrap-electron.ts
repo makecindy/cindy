@@ -1628,7 +1628,7 @@ function installHostClientMode(): boolean {
     }
   });
   const projectSearch = registerHostProjectSearch({
-    ipc: ipcMain, client: hostClient,
+    ipc: ipcMain,
     owner: () => isAppSessionBoundaryPending() ? null : projectWindowOwnerStamp(),
     assertTrusted: assertTrustedAppRendererEvent,
     trusted: sender => !sender.isDestroyed() && isTrustedAppRendererWindow(BrowserWindow.fromWebContents(sender)),

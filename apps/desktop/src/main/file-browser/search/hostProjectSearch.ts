@@ -6,13 +6,12 @@ import type { DataOwnerPushStamp } from '../../../shared/dataOwnerPush.js';
 import { HOST_PROJECT_SEARCH } from '@cindy/maker-shared/host-channel-contract';
 import { extractIpcError } from '../../../shared/ipcError.js';
 
-type Stream = { id: string; owner: DataOwnerPushStamp; signal: AbortSignal };
+type Stream = { id: string; owner: DataOwnerPushStamp; signal: AbortSignal; client: HostClient };
 type Job = { id: string; uiId: string; target: WebContents; stream: Stream; window: WindowState };
 type WindowState = { id: string; generation: number; job?: Job };
 
 export function registerHostProjectSearch(input: {
   ipc: Pick<IpcMain, 'handle' | 'removeHandler'>;
-  client: HostClient;
   owner(): DataOwnerPushStamp | null;
   assertTrusted(event: IpcMainInvokeEvent): void;
   trusted(sender: WebContents): boolean;
@@ -33,7 +32,7 @@ export function registerHostProjectSearch(input: {
     forget(job);
     const { stream: s, window: w } = job;
     if (s !== stream || s.signal.aborted) return Promise.resolve();
-    return input.client.request(HOST_PROJECT_SEARCH.cancel.path, {
+    return s.client.request(HOST_PROJECT_SEARCH.cancel.path, {
       streamId: s.id, windowId: w.id, generation: ++w.generation, owner: s.owner,
     }, s.signal).then(result => {
       const reply = result as { ok?: boolean; code?: string } | null;
@@ -69,7 +68,7 @@ export function registerHostProjectSearch(input: {
     w.job = job;
     jobs.set(id, job);
     try {
-      const result = await input.client.request(HOST_PROJECT_SEARCH.start.path, {
+      const result = await s.client.request(HOST_PROJECT_SEARCH.start.path, {
         sessionId: args?.sessionId, workdir: args?.workdir, query: args?.query,
         maxMatches: args?.maxMatches, caseSensitive: args?.caseSensitive,
         streamId: s.id, windowId: w.id, generation: ++w.generation, owner: s.owner, searchId: id,

@@ -648,7 +648,7 @@ export interface HostEventBridgeInput {
   readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
-  readonly onGitWatchStream?: (stream?: { id: string; owner: HostIpcOwnerStamp; signal: AbortSignal }) => void;
+  readonly onGitWatchStream?: (stream?: { id: string; owner: HostIpcOwnerStamp; signal: AbortSignal; client: HostClient }) => void;
   readonly beforeEvents?: (signal: AbortSignal, instanceId?: string) => Promise<void>;
 }
 
@@ -688,7 +688,9 @@ export function startHostEventBridge(input: HostEventBridgeInput) {
       signal.throwIfAborted();
       const owner = input.owner?.();
       subscribedOwner = owner;
-      gitWatchStream = owner?.dataOwnerId && input.onGitWatchStream ? { id: randomUUID(), owner, signal } : undefined;
+      gitWatchStream = owner?.dataOwnerId && input.onGitWatchStream ? {
+        id: randomUUID(), owner, signal, client: createHostClient({ ...input, instanceId: instance }),
+      } : undefined;
       return fetch(`${input.baseUrl}/events${query}`, {
         headers: { authorization: 'Bearer ' + input.token,
           ...(instance ? { 'x-cindy-host-instance': instance } : {}),

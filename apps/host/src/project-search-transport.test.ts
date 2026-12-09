@@ -41,8 +41,8 @@ test('Desktop binds start, result and cancellation to the initiating document an
     requests.push({ url, body: raw as Record<string, unknown> }); return { ok: true };
   } };
   let owner = { ...stamp };
-  const api = registerHostProjectSearch({ ipc: h.ipc, assertTrusted, trusted, client, owner: () => owner, reconnect() {} });
-  const s = { id: 'stream', owner: stamp, signal: new AbortController().signal };
+  const api = registerHostProjectSearch({ ipc: h.ipc, assertTrusted, trusted, owner: () => owner, reconnect() {} });
+  const s = { id: 'stream', owner: stamp, signal: new AbortController().signal, client };
   api.update(s);
   const a = new WindowSender(), b = new WindowSender();
   const start = () => h.invoke(a, 'start', { clientSearchId: 'ui' });
@@ -89,7 +89,7 @@ test('native HTTP and SSE deliver search results only to the initiating Desktop 
   const sessions = new Map<string, (batch: { searchId: string; events: SearchEvent[] }) => boolean>();
   const token = 'fixture-token', instanceId = 'fixture-instance';
   const events = createEventHub();
-  const server = createHostServer({ events, token, instanceId, readSessionOwnerStamp: () => stamp,
+  const server = createHostServer({ events, token, instanceId, probe: () => ({}), readSessionOwnerStamp: () => stamp,
     connectProjectSearch(id: string, owner: typeof stamp, send: (batch: { searchId: string; events: SearchEvent[] }) => boolean) {
       assert.deepEqual(owner, stamp);
       sessions.set(id, send);
@@ -106,23 +106,20 @@ test('native HTTP and SSE deliver search results only to the initiating Desktop 
   const baseUrl = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   const config = { baseUrl, token, instanceId };
   const otherEvents: unknown[] = [];
-  const open = async (receive: (id: string, batch: { searchId: string; events: SearchEvent[] }) => void) => {
-    let id = '';
+  const open = async (receive: (id: string, batch: { searchId: string; events: SearchEvent[] }) => void,
+    update?: ReturnType<typeof registerHostProjectSearch>['update']) => {
     let ready!: () => void;
     const connected = new Promise<void>(resolve => { ready = resolve; });
-    const stop = startHostEventBridge({ ...config, owner: () => stamp, broadcast() {},
-      onProjectSearch: receive, onGitWatchStream: stream => { if (stream) { id = stream.id; ready(); } },
+    const stop = startHostEventBridge({ ...config, instanceId: update ? undefined : instanceId, owner: () => stamp, broadcast() {},
+      onProjectSearch: receive, onGitWatchStream: stream => { update?.(stream); if (stream) ready(); },
     });
     t.after(stop);
     await connected;
-    return id;
   };
-  const client = createHostClient(config);
   const h = handlers();
-  const bridge = registerHostProjectSearch({ ipc: h.ipc, assertTrusted, trusted, client, owner: () => stamp, reconnect() {} });
+  const bridge = registerHostProjectSearch({ ipc: h.ipc, assertTrusted, trusted, owner: () => stamp, reconnect() {} });
   await open((_id, batch) => otherEvents.push(batch));
-  const id = await open(bridge.forward);
-  bridge.update({ id, owner: stamp, signal: new AbortController().signal });
+  await open(bridge.forward, bridge.update);
   assert.equal(sessions.size, 2);
   const browser = await fetch(baseUrl + HOST_PROJECT_SEARCH.start.path, { method: 'POST',
     headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: '{}' });
@@ -133,6 +130,52 @@ test('native HTTP and SSE deliver search results only to the initiating Desktop 
   await delivered;
   assert.deepEqual(a.events, [end('ui-id')]);
   assert.deepEqual(otherEvents, []);
+});
+
+test('search start and cancel use the newly confirmed Host instance after reconnect', { timeout: 10000 }, async t => {
+  let instanceId = 'first-instance';
+  const requests: { path: string; instanceId: string | undefined }[] = [];
+  const server = createServer((req, res) => {
+    req.resume();
+    if (req.url === '/control/attachment') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ protocol: 1, instanceId }));
+    } else if (req.url?.startsWith('/events?')) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.flushHeaders();
+    } else {
+      requests.push({ path: req.url!, instanceId: req.headers['x-cindy-host-instance'] as string | undefined });
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ ok: true }));
+    }
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const h = handlers();
+  const api = registerHostProjectSearch({ ipc: h.ipc, owner: () => stamp, trusted, assertTrusted, reconnect() {} });
+  const connected = new EventEmitter();
+  const nextConnection = () => new Promise<void>(resolve => connected.once('connected', resolve));
+  let ready = nextConnection();
+  const stop = startHostEventBridge({ baseUrl: 'http://127.0.0.1:' + (server.address() as AddressInfo).port, token: 'fixture',
+    owner: () => stamp, broadcast() {}, onProjectSearch: api.forward,
+    onGitWatchStream: stream => { api.update(stream); if (stream) connected.emit('connected'); },
+  });
+  t.after(stop);
+  const sender = new WindowSender();
+  for (const expected of ['first-instance', 'second-instance']) {
+    await ready;
+    assert.deepEqual(await h.invoke(sender, 'start', { clientSearchId: 'ui' }), { ok: true, searchId: 'ui' });
+    await h.invoke(sender, 'cancel', { searchId: 'ui' });
+    assert.deepEqual(requests.splice(0), [
+      { path: HOST_PROJECT_SEARCH.start.path, instanceId: expected },
+      { path: HOST_PROJECT_SEARCH.cancel.path, instanceId: expected },
+    ]);
+    if (expected === 'first-instance') {
+      instanceId = 'second-instance';
+      ready = nextConnection();
+      stop.reconnect();
+    }
+  }
 });
 
 test('an unsupported search endpoint returns a capability error without cancel or shared reconnect', async t => {
@@ -149,8 +192,8 @@ test('an unsupported search endpoint returns a capability error without cancel o
   const h = handlers();
   let reconnects = 0;
   const client = createHostClient({ baseUrl: 'http://127.0.0.1:' + (server.address() as AddressInfo).port, token: 'fixture' });
-  const api = registerHostProjectSearch({ ipc: h.ipc, client, owner: () => stamp, trusted, assertTrusted, reconnect() { reconnects++; } });
-  api.update({ id: 'stream', owner: stamp, signal: new AbortController().signal });
+  const api = registerHostProjectSearch({ ipc: h.ipc, owner: () => stamp, trusted, assertTrusted, reconnect() { reconnects++; } });
+  api.update({ id: 'stream', owner: stamp, signal: new AbortController().signal, client });
   const sender = new WindowSender();
   for (const reply of [{ status: 404, body: '' }, { status: 404, body: '{"error":"not_found"}' },
     { status: 501, body: '' }, { status: 400, body: '{"error":"UNSUPPORTED_CAPABILITY"}' }]) {
