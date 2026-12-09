@@ -188,7 +188,7 @@
       "NETWORK_ERROR": {
         "summary": "{{name}} 暫時無法回覆，網路連線失敗。",
         "advice": "請檢查網路或 Proxy 設定後再重新傳送。",
-        "details": "請檢查網路或 Proxy 設定後再重新傳送。"
+        "details": "檢查執行這位夥伴的裝置能否連上模型服務。"
       },
       "RUNTIME_TIMEOUT": {
         "summary": "{{name}} 這次回覆逾時了。",
@@ -197,8 +197,8 @@
       },
       "RUNTIME_ERROR": {
         "summary": "{{name}} 這次沒能回覆。",
-        "advice": "請重新傳送試試；如果仍然失敗，可以展開錯誤詳情或回報問題。",
-        "details": "請重新傳送試試；如果仍然失敗，可以展開錯誤詳情或回報問題。"
+        "advice": "可以試著重新傳送訊息。",
+        "details": "如果還是失敗，可以回報問題，並附上出錯的時間。"
       }
     },
     "runtimeFailureSetupHint": "如需調整模型或設定，請在夥伴所屬電腦上處理。",

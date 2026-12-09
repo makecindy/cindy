@@ -1264,6 +1264,22 @@ describe('group timeline', () => {
     expect(all('botGroup.notice')[0]?.textContent).not.toContain(`groupChat.notice.runtimeFailure.${runtimeFailureCode}.details`);
   });
 
+  it.each(['en', 'zh-CN', 'zh-TW'])('shows distinct localized details for a generic failure in %s', async lng => {
+    const translate = i18n.getFixedT(lng);
+    h.translate = (key, options) => translate(key, options);
+    await render(group({ messages: [message('failure', 1, { kind: 'notice', authorKind: 'system',
+      authorName: 'Bot', noticeCode: 'member-failed', runtimeFailureCode: 'RUNTIME_ERROR' })] }));
+    const notice = all('botGroup.notice')[0]!;
+    const advice = translate('groupChat.notice.runtimeFailure.RUNTIME_ERROR.advice');
+    const details = translate('groupChat.notice.runtimeFailure.RUNTIME_ERROR.details');
+    expect(notice.textContent).toContain(advice);
+    expect(notice.textContent).not.toContain(details);
+    const showDetails = translate('session.tail.showErrorDetails');
+    const toggle = [...notice.querySelectorAll('button')].find(button => button.textContent === showDetails)!;
+    await act(async () => toggle.click());
+    expect(notice.textContent).toContain(details);
+  });
+
   it.each([false, true])('shows unclaimed timeout guidance in main and thread without model setup advice (thread=%s)', async thread => {
     h.chat.server = true;
     await render(group({ messages: [message('failure', 1, { kind: 'notice', authorKind: 'system',

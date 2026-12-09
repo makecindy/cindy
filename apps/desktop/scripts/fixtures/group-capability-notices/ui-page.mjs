@@ -10,9 +10,13 @@ export default {
       : ['GROUP_AUTHORIZATION_REQUIRED', 'GROUP_AUTHORIZATION_UNAVAILABLE', 'ATTACHMENTS_UNAVAILABLE'];
     for (const code of codes) {
       const full = await ui.t(`bots.groupChat.notice.capability.${code}`, { name: 'Aster' });
-      for (const line of full.split('\n').map(part => part.trim()).filter(Boolean)) {
-        await page.getByText(line, { exact: true }).waitFor();
-      }
+      const [summary, ...adviceLines] = full.split('\n');
+      const summaryText = summary.trim();
+      const notice = page.getByTestId('bot-group-capability-notice')
+        .filter({ has: page.getByText(summaryText, { exact: true }) });
+      await notice.getByText(summaryText, { exact: true }).waitFor();
+      const advice = adviceLines.join('\n').trim();
+      if (advice) await notice.getByText(advice, { exact: true }).waitFor();
     }
   },
 };

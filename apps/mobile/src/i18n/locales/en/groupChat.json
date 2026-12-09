@@ -188,7 +188,7 @@
       "NETWORK_ERROR": {
         "summary": "{{name}} can’t reply because the network connection failed.",
         "advice": "Check your network or proxy settings, then try again.",
-        "details": "Check your network or proxy settings, then try again."
+        "details": "Check whether the device running this group member can reach the model provider."
       },
       "RUNTIME_TIMEOUT": {
         "summary": "{{name}} timed out before replying.",
@@ -197,8 +197,8 @@
       },
       "RUNTIME_ERROR": {
         "summary": "{{name}} couldn’t reply this time.",
-        "advice": "Try sending again. If it keeps failing, check the error details or send feedback.",
-        "details": "Try sending again. If it keeps failing, check the error details or send feedback."
+        "advice": "Try sending your message again.",
+        "details": "If it keeps failing, send feedback and include when the error occurred."
       }
     },
     "runtimeFailureSetupHint": "To change the model or settings, use the computer where this buddy runs.",
