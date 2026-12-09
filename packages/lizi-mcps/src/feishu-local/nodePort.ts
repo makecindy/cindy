@@ -578,10 +578,10 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     }
   }
 
-  async function withMaterializedProfile<T>(
+  async function withMaterializedProfile(
     bound: BoundCredentials,
-    run: (home: string) => Promise<T>,
-  ): Promise<T | null> {
+    run: (home: string) => Promise<FeishuLocalCliResult>,
+  ): Promise<FeishuLocalCliResult | null> {
     let raw: string | null = null;
     let tempHome: string | null = null;
     try {
@@ -604,18 +604,17 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       assertBound(bound);
       const result = await run(home);
       assertBound(bound);
+      if (result.ok) {
+        const refreshed = await archiveDir(configDir(home, platform)).catch(() => null);
+        if (refreshed && !sameCredentialArchive(refreshed, profile)) {
+          await commitCredentialArchive(bound, profile, refreshed).catch(() => {});
+        }
+      }
       return result;
     } catch (error) {
       if (error instanceof OwnerBindingChangedError) return null;
       throw error;
     } finally {
-      const refreshed = await archiveDir(configDir(home, platform)).catch(() => null);
-      if (refreshed && !sameCredentialArchive(refreshed, profile)) {
-        await withCredentialQueue(queueKey, async () => {
-          const current = await readBound(bound);
-          if (current === profile) await writeBound(bound, refreshed);
-        }).catch(() => {});
-      }
       await fs.rm(home, { recursive: true, force: true }).catch(() => {});
     }
   }
@@ -740,6 +739,9 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
         const resolved = await resolveBoundBinary(connectBound);
         if (!resolved) return { ok: false as const, reasonCode: 'LOCAL_CLI_NOT_INSTALLED' as const };
         const binary = resolved.path;
+        if (!await supportsCredentialProfile(connectBound, binary)) {
+          return { ok: false as const, reasonCode: 'LOCAL_CLI_VERSION_UNSUPPORTED' as const };
+        }
         const validateAndCommitProfile = async (home: string) => {
           const status = await spawnBoundCli(connectBound, binary, ['auth', 'status', '--json'],
             baseEnv(home, platform), options.profileDir, 15_000);
