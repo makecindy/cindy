@@ -160,6 +160,7 @@ export const PARITY_SCENARIOS = Object.keys(scenarios);
 
 export interface AccessFailureDriver extends ParityDriver {
   accessFailure(shareId?: string): void;
+  stopOnDenial?(): void;
 }
 
 const accessFailureScenarios: Record<string, (driver: AccessFailureDriver, server: ParityServer, seen: (label: string) => Promise<void>, baseline: () => Promise<void>) => Promise<void>> = {
@@ -194,7 +195,17 @@ const accessFailureScenarios: Record<string, (driver: AccessFailureDriver, serve
   },
 };
 
+const desktopAccessFailureScenarios: typeof accessFailureScenarios = {
+  async 'a denial listener that stops the guest before the refresh'(driver, server, seen, baseline) {
+    server.reply({ rows: ['a'] });
+    await driver.start(); await baseline();
+    driver.stopOnDenial!();
+    driver.accessFailure('a'); await seen('refused a, guest stopped by its denial listener');
+  },
+};
+
 export const ACCESS_FAILURE_SCENARIOS = Object.keys(accessFailureScenarios);
+export const DESKTOP_ACCESS_FAILURE_SCENARIOS = [...ACCESS_FAILURE_SCENARIOS, ...Object.keys(desktopAccessFailureScenarios)];
 
 export async function runAccessFailureScenario(name: string, driver: AccessFailureDriver, server: ParityServer, events: string[]) {
   const trace: { label: string; hits: number; epochs: number[]; available: string[]; events: string[] }[] = [];
@@ -204,7 +215,7 @@ export async function runAccessFailureScenario(name: string, driver: AccessFailu
     if (!epochOrder.has(value)) epochOrder.set(value, epochOrder.size + 1);
     return epochOrder.get(value)!;
   };
-  await accessFailureScenarios[name]!(driver, server, async label => {
+  await (accessFailureScenarios[name] ?? desktopAccessFailureScenarios[name])!(driver, server, async label => {
     await driver.settle();
     trace.push({ label, hits: server.hits, epochs: ['a', 'b', 'unknown'].map(id => epoch(driver.accessEpoch(id))),
       available: driver.list().map(share => share.shareId), events: events.splice(0) });

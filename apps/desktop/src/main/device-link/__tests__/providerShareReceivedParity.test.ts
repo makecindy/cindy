@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  ACCESS_FAILURE_SCENARIOS, PARITY_ENDPOINT, PARITY_SCENARIOS, PARITY_START_MS, createParityServer, runAccessFailureScenario, runParityScenario,
+  DESKTOP_ACCESS_FAILURE_SCENARIOS, PARITY_ENDPOINT, PARITY_SCENARIOS, PARITY_START_MS, createParityServer, runAccessFailureScenario, runParityScenario,
   type ParityServer,
 } from './providerShareReceivedParity';
 import { ACCESS_FAILURE_GOLDEN } from './providerShareAccessFailureGolden';
@@ -114,9 +114,10 @@ it.each(PARITY_SCENARIOS)('the desktop received-share stack with Agent-Net off m
   expect(trace).toEqual(PARITY_GOLDEN[name]);
 });
 
-it.each(ACCESS_FAILURE_SCENARIOS)('the desktop access-failure entry keeps its epoch, invalidation, notification and GET order: %s', async name => {
-  vi.setSystemTime(PARITY_START_MS + 1_000_000 * (ACCESS_FAILURE_SCENARIOS.indexOf(name) + 1));
+it.each(DESKTOP_ACCESS_FAILURE_SCENARIOS)('the desktop access-failure entry keeps its epoch, invalidation, notification and GET order: %s', async name => {
+  vi.setSystemTime(PARITY_START_MS + 1_000_000 * (DESKTOP_ACCESS_FAILURE_SCENARIOS.indexOf(name) + 1));
   const off = guest.onProviderShareReceivedChanged(changed => { state.events.push('notify ' + changed); });
+  let offStop = () => {};
   try {
     const trace = await runAccessFailureScenario(name, {
       start: async () => { guest.startProviderShareGuest({ changed: () => {}, settled: () => {} }); await settle(); },
@@ -128,10 +129,12 @@ it.each(ACCESS_FAILURE_SCENARIOS)('the desktop access-failure entry keeps its ep
       list: options => guest.getReceivedShares(options),
       accessEpoch: guest.providerShareAccessEpoch,
       accessFailure: shareId => guest.noteProviderShareAccessFailure(shareId),
+      stopOnDenial: () => { offStop = guest.onProviderShareReceivedChanged(changed => { if (changed) guest.stopProviderShareGuest(); }); },
     }, server, state.events);
     if (process.env.CINDY_PARITY_PRINT === '1') console.log('ACCESS ' + JSON.stringify([name, trace]));
     expect(trace).toEqual(ACCESS_FAILURE_GOLDEN[name]);
   } finally {
     off();
+    offStop();
   }
 });
