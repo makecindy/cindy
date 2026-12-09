@@ -23,6 +23,7 @@ import { makerCollaborationSettingsFamily } from './maker-collaboration-settings
 import { makerGoalAssembly } from './maker-goal.js';
 import { makerProjectAutomationAssembly } from './maker-project-automation.js';
 import { makerProviderAuthFamily } from './maker-provider-auth.js';
+import { makerMessageTurnAssembly } from './maker-message-turn.js';
 import { makerSessionStopAssembly } from './maker-session-stop.js';
 import { makerSubscriptionPoolFamily } from './maker-subscription-pool.js';
 import { mediaPlanAssembly } from './media-plan.js';
@@ -54,6 +55,7 @@ const families = [
   makerChatEmbeddingAssembly,
   makerCollaborationSettingsFamily,
   makerGoalAssembly,
+  makerMessageTurnAssembly,
   makerProjectAutomationAssembly,
   makerProviderAuthFamily,
   makerSessionStopAssembly,

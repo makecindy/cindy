@@ -108,6 +108,11 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     subscribe: () => () => {},
     createRuntimeSession: async () => { throw new Error('Not part of this test'); },
     closeRuntimeSession: async () => { throw new Error('Not part of this test'); },
+    deleteMessage: async (sid: string, cid: string, access: { assert(): void; recheck(): Promise<void> }) => {
+      await access.recheck();
+      access.assert();
+      return { sessionId: sid, clientId: cid, clientIds: [cid] };
+    },
     abortRuntimeSession: (id: string, assertAuthority: () => void) => queue.abortSession(id, assertAuthority),
     disableShareAvailability: async () => { throw new Error('This fixture owns no standby grants'); },
   } as unknown as Parameters<typeof createHostDeviceLink>[0]);
@@ -133,7 +138,7 @@ async function harness(input: TestContext, beforeGoalStop?: (id: string) => Prom
     await until(() => maker.getSession(id)?.isTurnRunning() === true);
     return maker.getSession(id);
   };
-  return { host, maker, queue, goalStops, client, abort, startWorker };
+  return { host, maker, queue, goalStops, client, desktop, dbClient, abort, startWorker };
 }
 
 test('an authorized same-account controller aborts a Host turn like Desktop main and keeps the queue running', async t => {
@@ -253,4 +258,19 @@ test('an abort while Desktop holds the profile leaves the goal untouched', async
   assert.deepEqual(reply, { ok: true, result: undefined });
   assert.equal(live.aborted, 1);
   assert.deepEqual(h.goalStops, []);
+});
+
+test('message deletion is registered for the visible task of a same-account controller', async t => {
+  const h = await harness(t);
+  await h.dbClient.exec("INSERT INTO sessions(id,created_at,updated_at,working_dir) VALUES ('worker',1,1,'/fixture')");
+  const request = { channel: 'maker:message:delete', args: ['worker', 'selected'] };
+  assert.deepEqual(await h.desktop.invoke('host', request), { ok: true,
+    result: { sessionId: 'worker', clientId: 'selected', clientIds: ['selected'] } });
+  const guest = h.client('guest');
+  await until(() => guest.getStatus() === 'online');
+  await guest.openLink(TASK_HOST, { controllerName: 'guest', protocolVersion: PROTOCOL_VERSION,
+    appVersion: 'test', capabilities: [SHARED_TASK_CAPABILITY] });
+  assert.equal((await guest.invoke(TASK_HOST, request)).ok, false);
+  await h.dbClient.exec("UPDATE sessions SET hidden_at=1 WHERE id='worker'");
+  assert.equal((await h.desktop.invoke('host', request)).ok, false);
 });
