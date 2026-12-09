@@ -20,7 +20,7 @@ import {
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
   CONTROLLER_CAPABILITY_SET_MODEL_EXPLICIT_PROVIDER_NULL_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DL_HISTORY_MESSAGES_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, MACHINE_STATUS_CHANNEL,
-  ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, ORCA_REMOTE_WORKER_CAPS_CHANNEL, ORCA_WORKER_PERMISSION_PREFERENCE,
+  ORCA_REMOTE_WORKER_ARCHIVE_CHANNEL, ORCA_REMOTE_WORKER_BRIDGE_CHANNEL, ORCA_REMOTE_WORKER_CAPS_CHANNEL, ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite,
   ORCA_REMOTE_WORKER_MODELS_CHANNEL, ORCA_REMOTE_WORKER_OPEN_CHANNEL, ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
   WOL_WAKE_CHANNEL,
   readWolPeerLinkIdentity,
@@ -171,6 +171,7 @@ import {
 import { createStorageUsageChannel } from '../../desktop/src/main/instance-runtime/storageUsageChannel.js';
 
 export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
+  captureMemberAccess: 'service-gate',
   sameAccountCapabilities: 'read',
   allowBotGroupViewTopics: 'read',
   readUsageWidgetSnapshot: 'unbound',
@@ -1070,12 +1071,20 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   }
   deps.getOrca?.()?.register({
     handle(channel, handler) {
-      const readOnly = channel === MAKER_INVOKE.WORKER_LIST || channel.startsWith('local-db:orca-workflows:');
+      const project = channel === 'maker:worker:project-context';
+      const readOnly = project || channel === MAKER_INVOKE.WORKER_LIST || channel.startsWith('local-db:orca-workflows:');
       registry.register(channel, async args => {
         const caller = getDeviceLinkInvokeContext();
         if (!caller || caller.sharedTask) throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
         const readPreference = channel === ORCA_WORKER_PERMISSION_PREFERENCE && args.length === 0;
-        const assertAccess = captureControllerAccess(caller.controllerDeviceId, !readOnly && !readPreference);
+        const checkPeer = captureControllerAccess(caller.controllerDeviceId, !readOnly && !readPreference);
+        const assertAccess = () => {
+          if (project || isOrcaMemberWrite(channel)) {
+            if (!caller.assertOrcaMemberAccess) throwIpcError('PERMISSION_DENIED', 'Missing controller connection');
+            caller.assertOrcaMemberAccess();
+          }
+          checkPeer();
+        };
         assertAccess();
         const orca = deps.getOrca?.();
         if (!orca) throwIpcError('PRECONDITION_FAILED', 'Collaboration is unavailable');
@@ -1498,7 +1507,18 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const dispatchPorts = explicitPorts<InboundDispatchPorts>({
     allowBotGroupViewTopics: !!groupEntry,
     ...(unboundPorts as Record<UnboundDispatchPort, undefined>),
+    captureMemberAccess: (peer, write) => {
+      const generation = deps.getOrca?.();
+      const check = captureControllerAccess(peer, write);
+      const hold = write ? deps.profileHoldGeneration?.() : undefined;
+      return () => {
+        check();
+        if (!generation || deps.getOrca?.() !== generation || (write && deps.profileHoldGeneration?.() !== hold))
+          throwIpcError('PRECONDITION_FAILED', 'Member operation ownership changed');
+      };
+    },
     sameAccountCapabilities: () => [
+      ...(deps.getOrca?.() ? [ORCA_MEMBER_WRITE_V1] : []),
       DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
       ...(readMachineStatus || agentNetActive() ? [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1] : []),
       CONTROLLER_CAPABILITY_ORCA_WORKER_ACTIVITY_V1,

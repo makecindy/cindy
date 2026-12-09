@@ -2962,8 +2962,8 @@ const hostSessionStop = createHostSessionStop({
     const cleanupFileConfirmation = fileConfirmation.captureCleanupForSession(id, 'session_aborted');
     const cleanupSetup = plugins?.authorization.bridge.captureCleanupForSession(id, 'session_aborted');
     return () => {
-      if (!detach()) return;
       detachOrca?.();
+      if (!detach()) return;
       cleanupFileConfirmation();
       cleanupSetup?.();
     };
@@ -3094,6 +3094,7 @@ const companionCloudReads = createHostCompanionCloudReadPort({
   holdGeneration: taskWriteAdmission.profileHoldGeneration,
 });
 const hostAssemblyContext = createHostAssemblyContext({
+  memberOrca: () => orca,
   profileDir, runtime, eventHub, assertWritable: assertHostIpcWritable, goal: hostGoal,
   billing: {
     request: serverApi, token: () => currentSessionToken, membershipKind: () => accountUser?.membershipKind, now: () => Date.now(),

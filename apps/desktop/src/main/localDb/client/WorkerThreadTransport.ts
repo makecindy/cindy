@@ -1,3 +1,4 @@
+import { updateOrcaIdentity, markOrcaMemberRole } from '../worker/opHandlers/orcaMemberTx.js';
 import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
 import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
@@ -43,6 +44,8 @@ import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCor
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
 
 const WORKER_CODE = `
+const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
+const markOrcaMemberRole = ${markOrcaMemberRole.toString()};
 const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
 const startDbRequest = ${startDbRequest.toString()};
 const registerPluginPage = ${registerPluginPage.toString()};
@@ -533,6 +536,8 @@ function dispatchTransaction(readyDb, payload) {
       return orcaReleaseWorkerCreationReservation(readyDb, request.args);
     case 'orca.upsertWorker':
       return orcaUpsertWorker(readyDb, request.args);
+    case 'orca.updateWorkerIdentity': return updateOrcaIdentity(readyDb, request.args);
+    case 'orca.markMemberRole': return markOrcaMemberRole(readyDb, request.args);
     case 'orca.setWorkerFocus':
       return orcaSetWorkerFocus(readyDb, request.args);
     case 'orca.removeWorker':
@@ -1599,10 +1604,10 @@ function orcaSetWorkerFocus(readyDb, args) {
   const workerId = expectString(payload.workerId, 'workerId');
   const now = expectNumber(payload.now, 'now');
   const clearOthers = readyDb.prepare('UPDATE orca_workers SET focused = 0, updated_at = ? WHERE team_id = ? AND focused = 1');
-  const setOne = readyDb.prepare('UPDATE orca_workers SET focused = 1, updated_at = ? WHERE id = ?');
+  const setOne = readyDb.prepare("UPDATE orca_workers SET focused = 1, updated_at = ? WHERE id = ? AND team_id = ? AND EXISTS (SELECT 1 FROM orca_teams WHERE id = ? AND status = 'active' AND (? IS NULL OR lead_session_id = ?))");
   readyDb.transaction(() => {
     clearOthers.run(now, teamId);
-    setOne.run(now, workerId);
+    if (setOne.run(now, workerId, teamId, teamId, payload.leadSessionId ?? null, payload.leadSessionId ?? null).changes !== 1) throw new Error('WORKER_STATE_CHANGED');
   })();
 }
 

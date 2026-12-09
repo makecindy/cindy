@@ -14,6 +14,7 @@ const identity = (value: string) => (process.platform === 'win32' ? value.toLowe
 export async function probeWorkerProject(
   directory: string,
   details = true,
+  assertCurrent?: () => void,
 ): Promise<WorkerProjectProbe> {
   const result: WorkerProjectProbe = {
     directory,
@@ -36,6 +37,7 @@ export async function probeWorkerProject(
   if (!result.exists) return result;
   try {
     const options = { timeoutMs: 5000 };
+    assertCurrent?.();
     const { stdout } = await gitExec(
       ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--git-dir'],
       directory,
@@ -46,6 +48,7 @@ export async function probeWorkerProject(
     result.commonDir = await fs.realpath(common);
     result.isWorktree = identity(await fs.realpath(gitDir)) !== identity(result.commonDir);
     if (result.isWorktree) result.worktreeName = path.basename(root);
+    assertCurrent?.();
     const { stdout: list } = await gitExec(
       ['worktree', 'list', '--porcelain', '-z'],
       directory,
@@ -54,6 +57,7 @@ export async function probeWorkerProject(
     const first = list.split('\0').find((line) => line.startsWith('worktree '));
     result.baseRepo = first ? first.slice(9) : root;
     if (!details) return result;
+    assertCurrent?.();
     const { stdout: status } = await gitExec(
       ['status', '--porcelain=v2', '--branch', '--untracked-files=normal'],
       directory,

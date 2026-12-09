@@ -1,0 +1,8 @@
+{
+  "replyChannels": [
+    "maker:mark-orca-role",
+    "maker:worker:project-context",
+    "maker:worker:switch-focus",
+    "maker:worker:update"
+  ]
+}

@@ -410,12 +410,13 @@ export interface OrcaTeamServiceDeps {
   ): Promise<void>;
   hasPendingAgentSwitch?(sessionId: string): boolean;
   updateWorkerIdentity: (input: {
+    leadSessionId?: string;
     workerId: string;
     role: string;
     label: string | null;
     previousRole: string;
     previousLabel: string | null;
-  }) => Promise<{ ok: true } | { ok: false; errorCode: 'NOT_FOUND' | 'DUPLICATE_LABEL' }>;
+  }, assertCurrent?: () => void) => Promise<{ ok: true } | { ok: false; errorCode: 'NOT_FOUND' | 'DUPLICATE_LABEL' }>;
   cancelWorkerResume?(sessionId: string): void;
   updateWorkerStatus(workerId: string, status: OrcaWorkerStatus): Promise<void>;
   markWorkerIdle(workerId: string): Promise<void>;
@@ -532,7 +533,7 @@ export interface OrcaTeamService {
     workerId: string;
     role?: string;
     label?: string;
-  }): Promise<UpdateWorkerResult>;
+  }, assertCurrent?: () => void): Promise<UpdateWorkerResult>;
   resolveWorkerSession(params: { callerLeadSessionId: string; workerId: string }): Promise<
     | { ok: true; workerId: string; sessionId: string }
     | { ok: false; errorCode: 'WORKER_NOT_FOUND' | 'INTERNAL'; message: string }
@@ -1740,7 +1741,8 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     workerId: string;
     role?: string;
     label?: string;
-  }): Promise<UpdateWorkerResult> {
+  }, assertCurrent?: () => void): Promise<UpdateWorkerResult> {
+    assertCurrent?.();
     const initial = await resolveWorkerRef(params.callerLeadSessionId, params.workerId);
     if (!initial.ok) {
       if (initial.errorCode === 'NOT_FOUND') {
@@ -1774,17 +1776,19 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         label = normalized.value;
       }
 
+      assertCurrent?.();
       if (role === worker.role && label === worker.label) {
         return { ok: true as const, workerId: worker.id, role, label };
       }
 
       const updated = await deps.updateWorkerIdentity({
+        leadSessionId: params.callerLeadSessionId,
         workerId: worker.id,
         role,
         label,
         previousRole: worker.role,
         previousLabel: worker.label,
-      });
+      }, assertCurrent);
       if (!updated.ok) {
         if (updated.errorCode === 'DUPLICATE_LABEL') {
           return {

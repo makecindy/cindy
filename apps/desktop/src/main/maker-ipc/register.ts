@@ -108,6 +108,7 @@ import {
 } from './voiceSessionController.js';
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { buildBotMemoryScopeKey, resolveMemoryScopeKey, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
+import { createMemberProjectReader } from './orcaMemberProjectsCore.js';
 import { createOrcaWorkerProjectHandlers } from './orcaWorkerProjectHandlers';
 import { getTeamByWorkerSession } from '../localDb/orcaTeamStore';
 import { readWorkerProjectContext, createWorkerWorktree, rememberWorkerProject, probeWorkerProject, resolveWorkerWorktreeSourceSelection, getWorkerOwnedWorktree } from './orcaWorkerProject';
@@ -18418,6 +18419,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return session;
     },
     getTeamByWorkerSession,
+    readRemoteContext: (owner, id, directory) => {
+      const caller = getDeviceLinkInvokeContext();
+      const check = () => {
+        if (getCurrentDbClientSnapshot() !== owner || !caller?.assertOrcaMemberAccess)
+          throwIpcError('PERMISSION_DENIED', 'Project owner changed');
+        caller.assertOrcaMemberAccess();
+      };
+      return createMemberProjectReader(app.getPath('userData'), owner)(id, directory, true, check, undefined, caller?.prepareMemberReply);
+    },
     readContext: (lead, remote) => readWorkerProjectContext(lead, undefined, remote),
     probe: probeWorkerProject,
     remember: rememberWorkerProject,

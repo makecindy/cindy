@@ -1578,6 +1578,10 @@ function hostDelegation(): HostDelegationConfig | null {
 }
 
 const hostClientMode = hostDelegation() !== null;
+let capturePickerDocument: ((sender: Electron.WebContents) => { signal: AbortSignal }) | undefined;
+const memberProjectPicks = new WeakMap<AbortSignal, {
+  owner: ReturnType<typeof projectWindowOwnerStamp>; root: import('@cindy/maker-core/at-resources').ProjectRootIdentity;
+}>();
 let syncHostMirrorOwner: ((auth: authManager.AuthState) => void) | null = null;
 let hostGhostComposerRead: ReturnType<typeof createHostGhostComposerRead> | undefined;
 function projectWindowOwnerStamp() {
@@ -1764,11 +1768,19 @@ function installHostClientMode(): boolean {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
     },
     trackWebContents(track) {
+      capturePickerDocument = track;
       app.on('web-contents-created', (_event, contents) => track(contents));
       for (const win of BrowserWindow.getAllWindows()) track(win.webContents);
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
+      if (entry.channel === 'maker:worker:project-context' || entry.channel === 'maker:worker:switch-focus'
+        || entry.channel === 'maker:worker:update' || entry.channel === 'maker:mark-orca-role') {
+        const pick = entry.channel === 'maker:worker:project-context' ? memberProjectPicks.get(document.signal) : undefined;
+        const pickedProject = pick && args[1] === pick.root.path && matchesHostIpcOwnerStamp(pick.owner, projectWindowOwnerStamp())
+          ? pick.root : undefined;
+        return deliverOrcaMemberRead(readMemberOwner, document.signal, () => ipcProxy.invoke(entry, args, { ...document, pickedProject }));
+      }
       if (entry.channel === 'local-db:orca-workflows:get-by-worker-session'
         || entry.channel === 'local-db:orca-workflows:list-workers-by-lead' || entry.channel === 'local-db:orca-workflows:list-workers-by-leads') {
         if (entry.channel !== 'local-db:orca-workflows:get-by-worker-session') {
@@ -7707,14 +7719,23 @@ const registerIpcHandlers = () => {
 
   ipcMain.handle(
     'show-open-directory-dialog',
-    async (): Promise<{ canceled: boolean; path?: string }> => {
-      const targetWin = getWindow() ?? BrowserWindow.getFocusedWindow();
+    async (event): Promise<{ canceled: boolean; path?: string }> => {
+      const origin = hostClientMode && event.senderFrame === event.sender.mainFrame && isTrustedAppRendererEvent(event)
+        ? capturePickerDocument?.(event.sender) : undefined;
+      const owner = origin && projectWindowOwnerStamp();
+      const targetWin = origin ? BrowserWindow.fromWebContents(event.sender) : getWindow() ?? BrowserWindow.getFocusedWindow();
       if (!targetWin) return { canceled: true };
       const result = await dialog.showOpenDialog(targetWin, {
         properties: ['openDirectory', 'createDirectory'],
       });
       if (result.canceled || result.filePaths.length === 0) {
         return { canceled: true };
+      }
+      if (origin && owner?.dataOwnerId) {
+        const { captureProjectRoot } = await import('@cindy/maker-core/at-resources');
+        const root = await captureProjectRoot(result.filePaths[0]!).catch(() => null);
+        if (root && !origin.signal.aborted && matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp()))
+          memberProjectPicks.set(origin.signal, { owner, root });
       }
       return { canceled: false, path: result.filePaths[0] };
     },

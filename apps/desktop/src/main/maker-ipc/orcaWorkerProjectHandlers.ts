@@ -22,6 +22,7 @@ interface WorkerProjectHandlerDeps<Event, Owner> {
   getOwner(): Owner | null;
   getSession(owner: Owner, id: string): Promise<ProjectSession | undefined>;
   getTeamByWorkerSession(id: string): Promise<{ leadSessionId: string } | null>;
+  readRemoteContext?(owner: Owner, id: string, directory: unknown): Promise<WorkerProjectContext | WorkerProjectInfo>;
   readContext(lead: ProjectSession, remote: boolean): Promise<WorkerProjectContext>;
   probe(directory: string, details: boolean): Promise<WorkerProjectInfo>;
   remember(directory: string, ownerId: string): Promise<void>;
@@ -56,6 +57,7 @@ export function createOrcaWorkerProjectHandlers<Event, Owner extends { userId: s
     ) {
       throwIpcError('INVALID_PARAMS', 'Absolute project directory required');
     }
+    if (deps.isDeviceLinkInvoke() && deps.readRemoteContext) return deps.readRemoteContext(owner, lead.id, directory);
     const context =
       typeof directory === 'string'
         ? await deps.probe(directory, true)

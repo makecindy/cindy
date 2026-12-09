@@ -109,6 +109,49 @@ describe('orcaTeamStore', () => {
     expect(h.runtimeCleanup).not.toHaveBeenCalled();
   });
 
+  it('rolls back the original focus when a lead loses the target team', async () => {
+    const { setWorkerFocus } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner');
+    await seedOrcaWorkers(client);
+    await setWorkerFocus('team-1', 'worker-1', 'lead-session-1');
+    await expect(setWorkerFocus('team-1', 'worker-2', 'different-lead')).rejects.toThrow();
+    expect(await client.query('SELECT id FROM orca_workers WHERE focused = 1')).toEqual([{ id: 'worker-1' }]);
+    await client.exec("UPDATE orca_teams SET status = 'completed'");
+    await expect(setWorkerFocus('team-1', 'worker-2', 'lead-session-1')).rejects.toThrow();
+    expect(await client.query('SELECT id FROM orca_workers WHERE focused = 1')).toEqual([{ id: 'worker-1' }]);
+  });
+
+  it('requires a live relation for external role marks, including same-value requests', async () => {
+    const client = createTestDbClient();
+    await seedOrcaWorkers(client);
+    const mark = (sessionId: string, role: 'worker' | 'lead') => client.tx('orca.markMemberRole', { sessionId, role });
+    await expect(mark('lead-session-1', 'worker')).rejects.toThrow('PRECONDITION_FAILED');
+    await expect(mark('worker-session-1', 'lead')).rejects.toThrow('PRECONDITION_FAILED');
+    await expect(mark('missing', 'worker')).rejects.toThrow('PRECONDITION_FAILED');
+    await client.exec("UPDATE sessions SET orca_role = NULL WHERE id = 'worker-session-1'");
+    expect(await mark('worker-session-1', 'worker')).toEqual({ changed: true, lead: 'lead-session-1' });
+    expect(await mark('worker-session-1', 'worker')).toEqual({ changed: false, lead: 'lead-session-1' });
+    await client.exec("UPDATE orca_teams SET status = 'completed'");
+    await expect(mark('worker-session-1', 'worker')).rejects.toThrow('PRECONDITION_FAILED');
+  });
+
+  it('preserves both the archive label and title on a stale edit', async () => {
+    const { updateWorkerIdentity } = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'owner');
+    await seedOrcaWorkers(client);
+    await client.exec("UPDATE orca_workers SET label = 'claimed' WHERE id = 'worker-2'");
+    await client.exec("UPDATE sessions SET status = 'archived' WHERE id = 'worker-session-2'");
+    const before = await client.query('SELECT * FROM orca_workers ORDER BY id');
+    for (const [leadSessionId, previousRole] of [['other', 'developer'], ['lead-session-1', 'stale']]) {
+      expect(await updateWorkerIdentity({ workerId: 'worker-1', leadSessionId, role: 'tester', label: 'claimed',
+        previousLabel: null, previousRole })).toEqual({ ok: false, errorCode: 'NOT_FOUND' });
+      expect(await client.query('SELECT * FROM orca_workers ORDER BY id')).toEqual(before);
+    }
+    expect(h.tapWindowBroadcast).not.toHaveBeenCalled();
+  });
+
   it('updates worker identity and rewrites only the generated session title', async () => {
     const { updateWorkerIdentity } = await import('../orcaTeamStore.js');
     const client = createTestDbClient();

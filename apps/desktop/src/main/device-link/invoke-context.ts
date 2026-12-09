@@ -21,6 +21,8 @@ export interface DeviceLinkInvokeContext {
   assertInputDeliveryAccess?: () => void;
   assertSessionDeleteAccess?: () => void;
   assertSessionModelSelectionAccess?: () => void;
+  prepareMemberReply?: (prepare: () => Promise<() => void>) => void;
+  assertOrcaMemberAccess?: () => void;
   assertWorkerPreferenceAccess?: () => void;
   assertGithubPluginWriteAccess?: () => void;
 }

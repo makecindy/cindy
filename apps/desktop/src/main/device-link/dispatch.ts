@@ -189,7 +189,7 @@ import type {
 } from './remoteBotSessionBoundary.js';
 import { getControllerPlatform, isMobilePlatform, supportsRemoteGhostGrantPlatform } from './controllerPlatform';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from './invoke-context';
-import { ORCA_WORKER_PERMISSION_PREFERENCE } from '@cindy/device-link';
+import { ORCA_WORKER_PERMISSION_PREFERENCE, isOrcaMemberWrite } from '@cindy/device-link';
 import {
   redactInputProjectionForSharedGuest,
   redactMessageRowForSharedGuest,
@@ -343,6 +343,7 @@ interface CachedRemoteInvokeResult {
   fingerprint: string;
   channel?: string;
   remoteTerminalOp?: string;
+  memberGuard?: OutboundSendGuard;
   remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
 }
 interface InFlightRemoteInvoke {
@@ -351,6 +352,7 @@ interface InFlightRemoteInvoke {
   bytes: number;
   fingerprint: string;
   linkEpoch: number;
+  memberGuard?: OutboundSendGuard;
   remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
   coalescedWaiter?: boolean;
   coalescedWaiters?: number;
@@ -364,6 +366,7 @@ interface QueuedRemoteInvokeResult {
   fingerprint?: string;
   bytes: number;
   queuedAt: number;
+  memberGuard?: OutboundSendGuard;
   remoteTerminalAuth?: RemoteTerminalAuthSnapshot;
   coalescedWaiter?: boolean;
 }
@@ -416,6 +419,7 @@ export interface DaemonInboundBridge {
 }
 
 export interface InboundDispatchPorts {
+  captureMemberAccess?: (peer: string, write: boolean) => () => void;
   sameAccountCapabilities?: () => string[];
   allowBotGroupViewTopics?: boolean;
   readUsageWidgetSnapshot?: typeof readUsageWidgetSnapshot;
@@ -3674,6 +3678,27 @@ async function handleInvoke(
 ): Promise<void> {
   const cacheKey = `${src}\u0000${requestId}`;
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
+  const member = payload && (isOrcaMemberWrite(payload.channel) || payload.channel === 'maker:worker:project-context');
+  const assertMemberOrigin = member && ports.captureMemberAccess?.(src, false);
+  const assertMemberWrite = member && isOrcaMemberWrite(payload.channel) && ports.captureMemberAccess?.(src, true);
+  const link = member && captureInboundController(src);
+  const epoch = member && remoteInvokeEpoch(src);
+  const owner = member && broadcastTap.captureDataOwnerBroadcastScope();
+  const assertMemberAccess = () => {
+    if (assertMemberOrigin) assertMemberOrigin();
+    if (!link || !link() || remoteInvokeEpoch(src) !== epoch || !isSameAccountController(src) ||
+        !owner || !broadcastTap.isDataOwnerBroadcastScopeCurrent(owner) || isControllerRevoked(src) ||
+        !readDeviceLinkSettings().remoteControlEnabled)
+      throw new Error('[PERMISSION_DENIED] Team member access changed');
+  };
+  let prepareMemberReply: (() => Promise<() => void>) | undefined;
+  let checkProject: (() => void) | undefined;
+  const memberGuard: OutboundSendGuard | undefined = member ? {
+    isAuthorized: () => {
+      try { assertMemberAccess(); checkProject?.(); return true; }
+      catch { return false; }
+    },
+  } : undefined;
   const payloadJson = JSON.stringify(payload) ?? '';
   const fingerprint =
     payload?.channel === DL_REMOTE_TERMINAL_CHANNEL
@@ -3737,6 +3762,7 @@ async function handleInvoke(
       fingerprint,
       queued.coalescedWaiter,
       queued.remoteTerminalAuth,
+      queued.memberGuard,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'queued invoke-result could not be retried');
     }
@@ -3758,6 +3784,7 @@ async function handleInvoke(
       fingerprint,
       false,
       cached.remoteTerminalAuth,
+      cached.memberGuard,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'cached invoke-result could not be queued');
     }
@@ -3782,6 +3809,7 @@ async function handleInvoke(
       fingerprint,
       inFlight.coalescedWaiter,
       inFlight.remoteTerminalAuth,
+      inFlight.memberGuard,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'in-flight invoke-result could not be queued');
     }
@@ -3930,7 +3958,19 @@ async function handleInvoke(
   const invokeTerminalAuth =
     payload?.channel === DL_REMOTE_TERMINAL_CHANNEL ? captureRemoteTerminalAuth(src) : undefined;
   const executionPromise = Promise.resolve()
-    .then(() => executeInvoke(src, payload, timing))
+    .then(() => member ? runDeviceLinkInvokeContext({
+      channel: payload.channel, controllerDeviceId: src, assertOrcaMemberAccess: () => { assertMemberAccess(); if (assertMemberWrite) assertMemberWrite(); },
+      prepareMemberReply: prepare => { prepareMemberReply = prepare; },
+    }, async () => {
+      assertMemberAccess();
+      const result = await executeInvoke(src, payload, timing);
+      if (result.ok && assertMemberWrite) assertMemberWrite();
+      if (result.ok && prepareMemberReply) {
+        checkProject = await prepareMemberReply();
+        checkProject();
+      }
+      return result;
+    }) : executeInvoke(src, payload, timing))
     .catch((err): InvokeResultPayload => {
       const message = err instanceof Error ? err.message : String(err);
       log.error(`remote invoke escaped execution boundary from ${shortId(src)}: ${message}`);
@@ -3962,6 +4002,7 @@ async function handleInvoke(
     bytes: invokeBytes,
     fingerprint,
     linkEpoch: invokeLinkEpoch,
+    memberGuard,
     ...(invokeTerminalAuth !== undefined ? { remoteTerminalAuth: invokeTerminalAuth } : {}),
   };
   inFlightRemoteInvokeResults.set(cacheKey, inFlightEntry);
@@ -3977,6 +4018,9 @@ async function handleInvoke(
         + ` channel=${payload && REMOTE_INVOKE_ALLOWLIST.has(payload.channel) ? payload.channel : 'unknown'}`;
       log.debug(`remote invoke slow execution ${slowResultLabel}`
         + ` executionWaitMs=${executionWaitMs} ok=${result.ok} stagesMs=${JSON.stringify(timing.stages)}`);
+    }
+    if (member) {
+      try { assertMemberAccess(); } catch { return; }
     }
     if ((remoteInvokeLinkEpoch.get(src) ?? 0) !== invokeLinkEpoch) {
       if (slowResultLabel) log.debug(`remote invoke slow result dropped ${slowResultLabel} reason=link-reset`);
@@ -4001,6 +4045,7 @@ async function handleInvoke(
     fingerprint,
     false,
     invokeTerminalAuth,
+    memberGuard,
   );
   if (slowResultLabel) log.debug(`remote invoke slow result handed off ${slowResultLabel} accepted=${accepted}`);
   if (!accepted) {
@@ -4197,6 +4242,7 @@ function rememberRemoteInvokeResult(
   channel?: string,
   remoteTerminalOp?: string,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
+  memberGuard?: OutboundSendGuard,
 ): void {
   const serialized = safeJsonStringify(result);
   if (!serialized) return;
@@ -4212,6 +4258,7 @@ function rememberRemoteInvokeResult(
     fingerprint,
     ...(channel !== undefined ? { channel } : {}),
     ...(remoteTerminalOp !== undefined ? { remoteTerminalOp } : {}),
+    memberGuard,
     ...(remoteTerminalAuthAtCapture !== undefined
       ? { remoteTerminalAuth: remoteTerminalAuthAtCapture }
       : {}),
@@ -4367,6 +4414,7 @@ function sendInvokeResultSafe(
   fingerprint?: string,
   coalescedWaiter = false,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
+  memberGuard?: OutboundSendGuard,
 ): boolean {
   const key = `${src}\u0000${requestId}`;
   const sanitized = sanitizeMessageInvokeResult(
@@ -4406,6 +4454,7 @@ function sendInvokeResultSafe(
     args,
     !retryingQueued,
     remoteTerminalAuthAtCapture,
+    memberGuard,
   );
   const remoteTerminalOp = extractRemoteTerminalOp(channel, args);
   if (
@@ -4426,6 +4475,7 @@ function sendInvokeResultSafe(
       channel,
       remoteTerminalOp,
       remoteTerminalAuthAtCapture,
+      memberGuard,
     );
   }
   if (attempt.sent) {
@@ -4441,6 +4491,7 @@ function sendInvokeResultSafe(
     fingerprint,
     bytes: invokeResultOutboxBytes(attempt.result, fingerprint),
     queuedAt: Date.now(),
+    memberGuard,
     ...(remoteTerminalAuthAtCapture !== undefined
       ? { remoteTerminalAuth: remoteTerminalAuthAtCapture }
       : {}),
@@ -4457,6 +4508,7 @@ function trySendInvokeResult(
   args?: unknown[],
   logFailure = true,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
+  memberGuard?: OutboundSendGuard,
 ): { sent: true; result: InvokeResultPayload } | { sent: false; result: InvokeResultPayload } {
   if (isSharedTaskPeer(src)) {
     const sharedTask = captureSharedTaskPeer(src);
@@ -4497,9 +4549,11 @@ function trySendInvokeResult(
       handoffOnClose: true,
     };
   }
+  if (memberGuard && !memberGuard.isAuthorized()) return { sent: true, result: { ok: false,
+    error: { code: 'ACCESS_REVOKED', message: 'Member reply is no longer authorized' } } };
   let candidate = result;
   try {
-    if (terminalSendGuard) client.sendInvokeResult(src, requestId, candidate, terminalSendGuard);
+    if (memberGuard || terminalSendGuard) client.sendInvokeResult(src, requestId, candidate, memberGuard ?? terminalSendGuard);
     else client.sendInvokeResult(src, requestId, candidate);
     return { sent: true, result: candidate };
   } catch (err) {
@@ -4764,6 +4818,7 @@ function flushAuthorizedBotOutboxEntry(key: string, queued: QueuedRemoteInvokeRe
       queued.fingerprint,
       queued.coalescedWaiter,
       capturedTerminalAuth,
+      queued.memberGuard,
     );
   }).catch(() => log.warn('remote Bot reply authorization failed')).finally(() => {
     botInvokeOutboxChecks.delete(key);
@@ -4821,6 +4876,7 @@ function flushRemoteInvokeResultOutbox(
       queued.args,
       false,
       queued.remoteTerminalAuth,
+      queued.memberGuard,
     );
     if (!attempt.sent) {
       blockedPeers.add(queued.src);
@@ -5996,6 +6052,8 @@ async function abortProviderShareReshareRuns(
 async function runAuthorizedInvoke(
   src: string, payload: InvokePayload | undefined, timing: RemoteInvokeTiming,
 ): Promise<InvokeResultPayload> {
+  if (payload && isOrcaMemberWrite(payload.channel) && !ports.captureMemberAccess)
+    return { ok: false, error: { code: 'IPC_ERROR', message: '[UNSUPPORTED_CAPABILITY] Team member write admission is unavailable' } };
   return withRemoteDbAdmission(payload?.channel, () => executeRemoteInvoke(src, payload, timing));
 }
 
@@ -6641,6 +6699,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
           ? { providerPicker: providerPickerRequest(payload) } : {}),
         sharedTask: getDeviceLinkInvokeContext()?.sharedTask,
         sharedTaskSetting: getDeviceLinkInvokeContext()?.sharedTaskSetting,
+        assertOrcaMemberAccess: getDeviceLinkInvokeContext()?.assertOrcaMemberAccess,
+        prepareMemberReply: getDeviceLinkInvokeContext()?.prepareMemberReply,
         ...(workerPreferenceLink ? { assertWorkerPreferenceAccess: () => {
           if (!isSameAccountController(src) || !workerPreferenceLink() ||
               !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||

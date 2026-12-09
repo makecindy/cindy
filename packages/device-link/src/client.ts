@@ -1,3 +1,4 @@
+import { ORCA_MEMBER_WRITE_V1, isOrcaMemberWrite } from './orcaWorkerRoles.js';
 import {
   isPeerResetRetryableInvoke,
   isPeerResetRetryableReadChannel,
@@ -624,6 +625,7 @@ interface PeerTransportState {
   explicitlyClosed: boolean;
   linkAcceptedInbound: boolean;
   supportsGithubRead?: boolean;
+  supportsOrcaMemberWrite?: boolean;
   outboundExplicitlyClosed: boolean;
   supportsTransportTimeoutClose: boolean;
   acceptsPushDeflate?: boolean;
@@ -1797,6 +1799,8 @@ export class DeviceLinkClient {
         hooks.checkBeforeSend();
       }
       options?.cancelBeforeWrite?.throwIfAborted();
+      if (isOrcaMemberWrite(wirePayload.channel) && !this.getPeerTransport(dst).supportsOrcaMemberWrite)
+        return { ok: false as const, error: { code: 'IPC_ERROR' as const, message: '[UNSUPPORTED_CAPABILITY] Update the target to edit team members' } };
       if (wirePayload.channel === 'git-context:github-read' && !this.getPeerTransport(dst).supportsGithubRead) {
         return { ok: false as const, error: { code: 'IPC_ERROR' as const, message: 'GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries' } };
       }
@@ -6079,6 +6083,7 @@ export class DeviceLinkClient {
   ): void {
     const peer = this.getPeerTransport(dst);
     this.clearSameAccountDirectGrace(dst);
+    if (source === 'outbound-accept') peer.supportsOrcaMemberWrite = capabilities?.includes(ORCA_MEMBER_WRITE_V1) === true;
     if (source === 'outbound-accept') peer.supportsGithubRead = capabilities?.includes(DEVICE_LINK_CAPABILITY_GITHUB_READ_V1) === true;
     if (this.directNegotiator && this.opts.directRuntimeEnabled?.() !== false && capabilities?.includes(DIRECT_LINK_CAPABILITY)
       && (!isScopedPeer(dst) || (isProviderSharePeer(dst)

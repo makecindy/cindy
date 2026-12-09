@@ -1,3 +1,7 @@
+export const ORCA_MEMBER_WRITE_V1 = 'orca-member-write-v1';
+export function isOrcaMemberWrite(channel: string) {
+  return channel === 'maker:mark-orca-role' || channel === 'maker:worker:switch-focus' || channel === 'maker:worker:update';
+}
 export const ORCA_WORKER_ROLES_GET = "maker:worker-roles:get";
 export const ORCA_WORKER_ROLES_APPLY = "maker:worker-roles:apply";
 export const ORCA_WORKER_PERMISSION_PREFERENCE = "maker:worker-permission-preference";

@@ -7,12 +7,14 @@ export interface OrcaWorkerResumeSchedulerDeps<Target extends OrcaWorkerResumeTa
     target: Target,
     isCancelled: () => boolean,
     assertCurrent?: () => Promise<void>,
+    assertStartup?: () => void,
   ): Promise<boolean>;
   withSessionLock<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
   hasActiveSend?(sessionId: string): boolean;
 }
 
 export interface OrcaWorkerResumeRequestOptions {
+  assertStartup?: () => void;
   assertCurrent?: () => Promise<void>;
 }
 
@@ -47,7 +49,7 @@ export function createOrcaWorkerResumeScheduler<Target extends OrcaWorkerResumeT
     };
     entry.promise = deps
       .withSessionLock(target.sessionId, () =>
-        deps.resume(target, () => entry.cancelled, opts?.assertCurrent),
+        deps.resume(target, () => entry.cancelled, opts?.assertCurrent, opts?.assertStartup),
       )
       .finally(() => {
         if (inFlight.get(target.sessionId) === entry) inFlight.delete(target.sessionId);

@@ -24,6 +24,7 @@ interface OrcaTeamUiDeps {
   createWorker: OrcaLifecycleService['createWorker'];
   sendToWorker: OrcaTeamService['sendToWorker'];
   listWorkersByLead(leadSessionId: string): Promise<OrcaWorkerRecord[]>;
+  switchFocus?(leadId: string, workerIdOrLabel: string): Promise<{ ok: true; workerId: string } | { ok: false; errorCode: string; message: string }>;
   setWorkerFocus(teamId: string, workerId: string): Promise<void>;
   resumeFocusedWorker(worker: OrcaWorkerRecord): void;
   broadcastWorkerChanged(leadSessionId: string): void;
@@ -333,6 +334,11 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
     if (typeof b.workerIdOrLabel !== 'string')
       throwIpcError('INVALID_PARAMS', 'workerIdOrLabel required');
 
+    if (deps.switchFocus) {
+      const result = await deps.switchFocus(b.leadSessionId, b.workerIdOrLabel);
+      if (!result.ok) throwOrcaServiceFailure(result);
+      return result;
+    }
     const workers = await deps.listWorkersByLead(b.leadSessionId);
     const target = findFocusTargetWorker(workers, b.workerIdOrLabel);
     if (!target) throwIpcError('WORKER_NOT_FOUND', `no worker matching "${b.workerIdOrLabel}"`);
