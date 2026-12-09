@@ -1,9 +1,9 @@
-## 4.23 交互页面 MCP Apps（mcpApps.ui）
+## 4.23 插件交互视图（`mcpApps.ui`）
 
-需要独立页面、输入框/任务栏入口、消息展示或宿主草稿操作时，继续使用同一个 MCP Apps 资源，
+需要独立页面、输入框/任务栏入口、消息展示或宿主草稿操作时，继续使用同一个插件交互视图资源，
 并阅读[插件界面扩展](plugin-host-ui.md)。
 
-交互页面让一次工具结果变成可操作的页面。AI 根据用户意图打开页面；之后用户填写表单、
+插件交互视图让一次工具结果变成可操作的页面。AI 根据用户意图打开页面；之后用户填写表单、
 查询数据或点击按钮，由页面脚本调用插件工具完成，不必每次等 AI 再说一句。页面使用
 官方 `@modelcontextprotocol/ext-apps` 的 `App`，插件的 `main.js` 提供工具和网络能力。
 
@@ -20,7 +20,7 @@ Forge 示例表单连接宿主后，确认可以调用保存工具才启用保�
 
 | 用户要做什么 | 选哪种界面 |
 | --- | --- |
-| 在工具结果里看表格、填写表单、连续操作 | 本章交互页面 |
+| 在工具结果里看表格、填写表单、连续操作 | 本章的插件交互视图 |
 | 看简单结果、点固定按钮、让 AI 继续处理 | [聊天卡片 §4.5](plugin-chat-cards.md) |
 | 使用跨任务常驻的工作台 | [面板 §5](plugin-panels.md)或[主视图 §4.20](plugin-main-view.md) |
 | 使用当前任务的侧栏页面 | [任务页 §4.22](plugin-task-view.md) |
@@ -122,7 +122,7 @@ cindy.send({ type: 'tool-result', callId: msg.callId, ok: true, result: {
 页面调用的结果归属及告知 AI 的方法见 [§3](plugin-tools.md)；HTML 不放凭证或不必要的大数据。
 
 由 AI 写首屏时使用 show_page({title,html})，返回结构相同。生成页面的 LLM（后端模型或
-对话 AI）读[MCP Apps 页面生成手册](examples/interactive-pages/PAGE-GENERATION.md)；
+对话 AI）读[Cindy 交互视图生成手册](examples/interactive-pages/PAGE-GENERATION.md)；
 show_page 说明让 AI 先调 `ghost_forge_guide({section:"pages"})` 读宿主的这份
 （旧版可自带一份）。页面不能创造插件未提供的能力。
 
