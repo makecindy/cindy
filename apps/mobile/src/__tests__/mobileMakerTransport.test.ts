@@ -504,6 +504,9 @@ describe("mobile maker transport", () => {
       "maker:set-session-model-pref",
       "maker:apply-new-maker-draft-pref",
       "maker:get-new-maker-defaults",
+      "maker:composer-draft:get",
+      "maker:composer-draft:list",
+      "maker:composer-draft:mutate",
       "maker:apply-new-maker-worktree-pref",
       "maker:get-new-maker-worktree-branch-pref",
       "maker:apply-new-maker-worktree-branch-pref",
@@ -972,7 +975,11 @@ describe("mobile maker transport", () => {
       confirmedRecoveryClientId: { nativeEvent: {} } as unknown as string,
     });
     await maker.input.retryLastError("s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" });
+    await maker.input.retryLastError("s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1", expectedTailRecoveryId: "t-1" });
+    await maker.input.retryLastError("s1", { expectedTailRecoveryId: "t-1" });
     await maker.input.clearError("s1");
+    await maker.input.clearError("s1", { expectedTailRecoveryId: "t-1" });
+    await maker.input.clearError("s1", { expectedTailRecoveryId: "" });
     await maker.input.cancelUsageLimitWait("s1");
     await maker.input.updateText("s1", "queued-1", "updated");
     await maker.input.updateContent("s1", "queued-1", {
@@ -1053,7 +1060,11 @@ describe("mobile maker transport", () => {
       ["maker:input:retry-last-error", ["s1"]],
       ["maker:input:retry-last-error", ["s1"]],
       ["maker:input:retry-last-error", ["s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" }]],
+      ["maker:input:retry-last-error", ["s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1", expectedTailRecoveryId: "t-1" }]],
+      ["maker:input:retry-last-error", ["s1", { expectedTailRecoveryId: "t-1" }]],
       ["maker:input:clear-error", ["s1"]],
+      ["maker:input:clear-error", ["s1", { expectedTailRecoveryId: "t-1" }]],
+      ["maker:input:clear-error", ["s1", { expectedTailRecoveryId: "" }]],
       ["maker:input:cancel-usage-limit-wait", ["s1"]],
       ["maker:input:update-text", ["s1", "queued-1", "updated"]],
       [

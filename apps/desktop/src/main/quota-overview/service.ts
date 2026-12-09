@@ -16,6 +16,7 @@ import type {
 } from '../../shared/menubarQuota.js';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { providerWeeklyQuotaSource } from '../../shared/providerQuotaSource.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { getAppCapabilities, requireAppCapability } from '../appCapabilities.js';
@@ -179,7 +180,7 @@ export class QuotaOverviewService {
   private readonly pluginUsage = new Map<string, TimedCache<GhostHarnessUsage | null>>();
   private readonly pluginUsageInFlight = new Map<string, OwnedInFlight<GhostHarnessUsage | null>>();
   private sharedReader: SharedQuotaReader | null = null;
-  private shared: { scope: string; sources: MenubarSubscriptionInput[] } | null = null;
+  private shared: { scope: string; sources: MenubarSubscriptionInput[]; routingPools: QuotaRoutingPoolSummary[] } | null = null;
 
   private rebuildTimer: ReturnType<typeof setTimeout> | null = null;
   private remoteRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -448,7 +449,7 @@ export class QuotaOverviewService {
         const offSession = onAppSessionInvalidated(changed);
         return () => { offShares(); offAuth(); offSession(); };
       },
-      publish: (sources) => this.updateShared(sources),
+      publish: (sources, routingPools) => this.updateShared(sources, routingPools),
       pollMs: () => (this.interactive ? REMOTE_FRESH_WHILE_OPEN_MS : REMOTE_FRESH_WHILE_CLOSED_MS),
     });
     this.sharedReader.setOpen(true);
@@ -489,9 +490,9 @@ export class QuotaOverviewService {
     this.pluginUsageInFlight.clear();
   }
 
-  private updateShared(sources: MenubarSubscriptionInput[]): void {
+  private updateShared(sources: MenubarSubscriptionInput[], routingPools: QuotaRoutingPoolSummary[]): void {
     const scope = sharedQuotaScope();
-    this.shared = scope ? { scope, sources } : null;
+    this.shared = scope ? { scope, sources, routingPools } : null;
     this.republishCached(Date.now());
   }
 
@@ -508,7 +509,7 @@ export class QuotaOverviewService {
       ...(build.routing ? {
         routing: {
           subscriptions: build.routing.subscriptions.filter((source) => !isSharedSource(source)),
-          pools: build.routing.pools,
+          pools: build.routing.pools.filter(pool => !isProviderShareAgentDeviceId(pool.deviceId)),
         },
       } : {}),
     }, nowMs, build.stale);
@@ -670,6 +671,7 @@ export class QuotaOverviewService {
     const raw = (key: string) => rawMainString(key, locale);
     const t = createMenubarTranslate(locale, raw);
     const shared = gate ? [] : this.sharedSources(t);
+    const sharedRoutingPools = !gate && this.shared?.scope === sharedQuotaScope() ? this.shared.routingPools : [];
     const input: MenubarBuildInput = {
       nowMs,
       locale,
@@ -688,7 +690,7 @@ export class QuotaOverviewService {
     const routing: QuotaRoutingSnapshot | undefined = !gate && collected.routing
       ? {
           subscriptions: [...collected.routing.subscriptions, ...shared],
-          pools: collected.routing.pools,
+          pools: [...collected.routing.pools, ...sharedRoutingPools],
         }
       : undefined;
     const build: QuotaOverviewBuild = {

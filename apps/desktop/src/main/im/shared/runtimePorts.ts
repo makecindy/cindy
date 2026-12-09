@@ -45,13 +45,15 @@ export interface ImRuntimePorts {
       canUseBotRuntimeFallback?: typeof sessionControl.canUseBotRuntimeFallback;
       tryChannelModelGroupOverloadFallback?: typeof sessionControl.tryChannelModelGroupOverloadFallback;
     };
+  persistDispatchError(sessionId: string, content: { reason: string; message: string; source: string }): Promise<void>;
   persistUserMessage: typeof persistence.persistUserMessage;
+  recordStartupError(sessionId: string, message: string, requestId: string, category?: { source: string; reason: string }): void;
   readAutoReviewHistory?(sessionId: string): Promise<AutoReviewHistory>;
   enqueueDurableWrite<T>(sessionId: string, label: string, write: () => Promise<T>): Promise<T>;
   redactToolInputForUntrustedBoundary: typeof durableWrites.redactToolInputForUntrustedBoundary;
   resolveImageUrl(url: string): string;
   materializeTaskImageText: typeof materializeTaskImageText;
-  getTaskDefaults(): DesktopCcPrefs | undefined;
+  getTaskDefaults(register?: (check: () => void) => void): DesktopCcPrefs | undefined | Promise<DesktopCcPrefs | undefined>;
   resolveLenientSessionRoute: typeof resolveLenientSessionRoute;
   resolveNewTaskDefaultModelRoute: typeof resolveNewTaskDefaultModelRoute;
   listPluginEngineViews: typeof listPluginEngineViews;

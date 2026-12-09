@@ -83,6 +83,7 @@ import {
 import { useSessionReferences } from '../hooks/useSessionReferences';
 import {
   buildHookCommandForScriptFile,
+  buildPreRunHook,
   canSubmitSessionBinding,
   isExplicitScheduleModelUnavailable,
   missingRequiredTemplateParamLabel,
@@ -1969,6 +1970,12 @@ export function ScheduleFormDialog({
                           {!form.manual && <ScheduleChip cronExpr={form.cronExpr} intervalMs={form.intervalMs}
                             onChangeSchedule={value => { setField('cronExpr', value.cronExpr); setField('intervalMs', value.intervalMs); }} />}
                         </div>
+                      )}
+                      {eventMode && form.prEnabled && form.prUrl && isGithubPrTriggerUrl(form.prUrl)
+                        && (form.prChange ?? 'any') !== 'any' && buildPreRunHook(form) && (
+                        <p className="text-12 leading-relaxed text-[var(--text-secondary)]">
+                          {t(form.manual ? 'scheduler.prTrigger.githubHookEventHint' : 'scheduler.prTrigger.githubHookTimedHint')}
+                        </p>
                       )}
                       {!isScriptMode && (
                         <div className="flex flex-wrap items-start gap-2.5">

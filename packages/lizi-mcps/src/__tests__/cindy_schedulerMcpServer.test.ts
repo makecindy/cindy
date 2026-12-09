@@ -140,6 +140,7 @@ async function makeHarness(opts?: {
   schedulerNotReady?: boolean;
   getSessionProject?: SchedulerMcpDeps['getSessionProject'];
   provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
+  hookScript?: SchedulerMcpDeps['hookScript'];
   webhookManagement?: SchedulerMcpDeps['webhookManagement'];
   listModels?: SchedulerMcpDeps['listModels'];
   captureCindyGroupDeliveryOwner?: SchedulerMcpDeps['captureCindyGroupDeliveryOwner'];
@@ -159,6 +160,7 @@ async function makeHarness(opts?: {
   const server = createSchedulerMcpServer({
     getSessionProject: opts?.getSessionProject,
     provisionDedicatedSession: opts?.provisionDedicatedSession,
+    hookScript: opts?.hookScript,
     webhookManagement: opts?.webhookManagement,
     listModels: opts?.listModels,
     captureCindyGroupDeliveryOwner: opts?.captureCindyGroupDeliveryOwner,
@@ -212,6 +214,41 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
 
   beforeEach(async () => {
     h = await makeHarness();
+  });
+
+  it('warns on persisted GitHub PR condition and script combinations without modifying the schedule', async () => {
+    await h.cleanup();
+    h = await makeHarness({ hookScript: {
+      stabilizeCommand: async ({ command }) => command,
+      install: async () => { throw new Error('not used'); },
+    } });
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const { envelope } = parseToolResult(await h.hostTools.call(name, args));
+      if (!envelope.ok) throw new Error(envelope.message);
+      return envelope.data as Schedule & { prTriggerPreRunHookWarning?: { message: string } };
+    };
+    const url = 'https://github.com/example/project/pull/1';
+    const preRunHook = { command: 'node /repo/check.mjs' };
+    try {
+      const created = await call('schedule_create', { ...baseCreate, prTrigger: { url, change: 'review' }, preRunHook });
+      const id = created.id;
+      expect(created.prTriggerPreRunHookWarning?.message).toContain('any');
+      expect(await h.scheduler.get(id)).toMatchObject({ prTrigger: { url, change: 'review' }, preRunHook });
+      expect(await h.scheduler.get(id)).not.toHaveProperty('prTriggerPreRunHookWarning');
+      expect((await call('schedule_update', { id, name: 'renamed' })).prTriggerPreRunHookWarning).toBeDefined();
+      expect((await call('schedule_update', { id, manual: true })).prTriggerPreRunHookWarning?.message).toContain('仅');
+      expect((await call('schedule_update', { id, manual: false, prTrigger: { url, change: 'any' } })).prTriggerPreRunHookWarning).toBeUndefined();
+      expect((await call('schedule_update', { id, prTrigger: { url, change: 'ci' } })).prTriggerPreRunHookWarning).toBeDefined();
+      expect((await call('schedule_update', { id, preRunHook: null })).prTriggerPreRunHookWarning).toBeUndefined();
+      expect((await call('schedule_update', { id, preRunHook })).prTriggerPreRunHookWarning).toBeDefined();
+      expect((await call('schedule_update', { id, prTrigger: null })).prTriggerPreRunHookWarning).toBeUndefined();
+      const mr = await call('schedule_create', { ...baseCreate, prTrigger: { url: 'https://git.example.com/group/app/-/merge_requests/1', change: 'review' }, preRunHook });
+      expect(mr.prTriggerPreRunHookWarning).toBeUndefined();
+      const any = await call('schedule_create', { ...baseCreate, prTrigger: { url, change: 'any' }, preRunHook });
+      expect(any.prTriggerPreRunHookWarning).toBeUndefined();
+    } finally {
+      await h.cleanup();
+    }
   });
 
   it('manages a schedule through the shared Host handlers without a current task', async () => {
@@ -316,6 +353,11 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
       expect(metadata.tool.inputSchema.properties).toHaveProperty('timezone');
       expect(metadata.tool.inputSchema.properties.manual).toMatchObject({ type: 'boolean', description: expect.any(String) });
       expect(metadata.tool.inputSchema.required).not.toContain('manual');
+      const prDescription = metadata.tool.inputSchema.properties.prTrigger.description;
+      expect(prDescription).toContain('review 不含 PR 对话区普通评论');
+      expect(prDescription).toContain('包括 any');
+      expect(metadata.tool.description).not.toContain('review 不含 PR 对话区普通评论');
+      expect(prDescription).not.toContain('prTriggerPreRunHookWarning');
       expect(await h.storage.list()).toEqual([]);
     } finally { await h.cleanup(); }
   });
@@ -435,6 +477,32 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     }
 
     await h.cleanup();
+  });
+
+  it('preserves model selection warnings in compact lists and omits cleared warnings', async () => {
+    try {
+      const schedule = await h.scheduler.create(baseCreate);
+      const warning = 'Clear the model override to use the ACP companion model.';
+      await h.storage.update(schedule.id, { modelSelectionWarning: warning });
+      for (const expectedWarning of [warning, undefined]) {
+        for (const compact of [false, true]) {
+          const result = await h.client.callTool({ name: 'call_tool', arguments: {
+            name: 'schedule_list', args: { compact },
+          } });
+          const { envelope } = parseToolResult(result as { content: unknown[] });
+          if (!envelope.ok) throw new Error('schedule_list failed');
+          const rows = envelope.data as Array<Record<string, unknown>>;
+          expect(rows).toHaveLength(1);
+          expect(rows[0].id).toBe(schedule.id);
+          if (expectedWarning) expect(rows[0].modelSelectionWarning).toBe(expectedWarning);
+          else expect(rows[0]).not.toHaveProperty('modelSelectionWarning');
+          if (compact) expect(rows[0]).not.toHaveProperty('prompt');
+        }
+        await h.storage.update(schedule.id, { modelSelectionWarning: undefined });
+      }
+    } finally {
+      await h.cleanup();
+    }
   });
 
   it('saves the creating task project independently of the requested checkout', async () => {
@@ -1393,8 +1461,6 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     try {
       const sched = await scheduler.create({
         name: 'silent-real-test',
-        kind: 'cron',
-        useWorktree: false,
         prompt: 'check',
         kind: 'cron',
         cronExpr: '*/5 * * * *',
@@ -2088,7 +2154,7 @@ describe('schedule_set_pre_run_hook — 统一安装通道', () => {
         opts.scheduleRow === null ? null : (opts.scheduleRow as never),
       update: async (id: string, patch: Record<string, unknown>) => {
         updates.push({ id, patch });
-        return { id, ...patch } as never;
+        return { ...opts.scheduleRow, id, ...patch } as never;
       },
     };
     const registry = new SchedulerToolRegistry();
@@ -2138,6 +2204,20 @@ describe('schedule_set_pre_run_hook — 统一安装通道', () => {
     const text = (res.content[0] as { text: string }).text;
     return JSON.parse(text);
   }
+
+  it.each(['review', 'any'] as const)('warns only for an attached non-any GitHub PR script (%s)', async (change) => {
+    const { registry } = setup({ scheduleRow: {
+      id: 'sch-1', name: 'PR', workingDir: '/repo', manual: false,
+      prTrigger: { url: 'https://github.com/example/project/pull/1', change },
+    } });
+    const detached = await callTool(registry, { script: 'process.exit(2)' });
+    expect(detached.data?.prTriggerPreRunHookWarning).toBeUndefined();
+    const attached = await callTool(registry, { scheduleId: 'sch-1', script: 'process.exit(2)' });
+    expect(attached.ok).toBe(true);
+    expect(attached.data?.attached).toBe(true);
+    if (change === 'review') expect(attached.data?.prTriggerPreRunHookWarning).toBeDefined();
+    else expect(attached.data?.prTriggerPreRunHookWarning).toBeUndefined();
+  });
 
   it('host 未注入 hookScript 服务 → 工具不注册(UNKNOWN_TOOL)', async () => {
     const { registry } = setup({ withService: false });
@@ -2389,6 +2469,35 @@ describe('multi-PR single-session advisory', () => {
     });
     expect(updatedWarn.ok).toBe(true);
     expect(updatedWarn.data.multiPrSessionWarning?.siblingSchedules[0]?.id).toBe('sch-existing');
+  });
+
+  it('warns on remote persisted PR script combinations without additional RPCs', async () => {
+    const url = 'https://github.com/example/project/pull/1';
+    const preRunHook = { command: 'node /repo/check.mjs', timeoutMs: 5000 };
+    let data = { ...baseCreate, id: 'remote-pr', status: 'active', manual: false,
+      prTrigger: { url, change: 'review' }, preRunHook };
+    const invoke = vi.fn(async (_device: string, op: string, args: unknown[]) => {
+      if (op === 'create') data = { ...data, ...(args[0] as typeof data) };
+      else if (op === 'update') data = { ...data, ...(args[1] as typeof data) };
+      else throw new Error('unexpected RPC: ' + op);
+      return { ok: true as const, data };
+    });
+    const registry = new SchedulerToolRegistry();
+    const deps = { getScheduler: () => { throw new Error('local scheduler must not be called'); }, remote: {
+      listDevices: async () => [], invoke,
+    } };
+    registerScheduleCreateTool(registry, deps);
+    registerScheduleUpdateTool(registry, deps);
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const response = await registry.call(name, { ...args, device: 'mac-b' });
+      const envelope = JSON.parse((response.content[0] as { text: string }).text);
+      expect(envelope.ok).toBe(true);
+      return envelope.data;
+    };
+    expect((await call('schedule_create', { ...baseCreate, prTrigger: { url, change: 'review' }, preRunHook })).prTriggerPreRunHookWarning).toBeDefined();
+    expect((await call('schedule_update', { id: data.id, name: 'renamed' })).prTriggerPreRunHookWarning).toBeDefined();
+    expect((await call('schedule_update', { id: data.id, prTrigger: { url, change: 'any' } })).prTriggerPreRunHookWarning).toBeUndefined();
+    expect(invoke.mock.calls.map(call => call[1])).toEqual(['create', 'update', 'update']);
   });
 
   it('attaches multiPrSessionWarning for remote device schedule_create/update without extra RPCs on non-PR writes', async () => {
@@ -2904,7 +3013,7 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
     const captureCindyGroupDeliveryOwner = vi.fn(() => grant);
     const groupUuid = '20000000-0000-4000-8000-000000000100';
     const h = await makeHarness({
-      context: { sessionId: 'companion-dm-1' },
+      context: { sessionId: 'companion-dm-1', agentKind: 'codex', workingDir: '' },
       captureCindyGroupDeliveryOwner,
       resolveCallerCompanionBotId: async () => 'bot-helper-1',
     });
@@ -2937,7 +3046,7 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
           },
         },
       });
-      expect(captureCindyGroupDeliveryOwner).toHaveBeenCalledWith({ sessionId: 'companion-dm-1' });
+      expect(captureCindyGroupDeliveryOwner).toHaveBeenCalledWith({ sessionId: 'companion-dm-1', agentKind: 'codex', workingDir: '' });
       expect(grant).toHaveBeenCalledTimes(1);
 
       const scheduleId = ((created.envelope as { ok: true; data: { id: string } }).data).id;
@@ -3002,7 +3111,7 @@ describe('schedule_create dedicatedSession atomic provisioning', () => {
       resolveCallerCompanionBotId: async () => 'my-bot',
       remote: { invoke, listDevices: async () => [] },
     };
-    const context = () => ({ sessionId: 'companion-dm' });
+    const context = (): LiziMcpSessionContext => ({ sessionId: 'companion-dm', agentKind: 'codex', workingDir: '' });
     registerScheduleCreateTool(registry, deps, context);
     registerScheduleUpdateTool(registry, deps, context);
     const groupId = '20000000-0000-4000-8000-000000000100';

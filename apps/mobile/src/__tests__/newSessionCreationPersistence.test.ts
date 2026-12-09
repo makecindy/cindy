@@ -605,6 +605,25 @@ it('does not reserve or dispatch a worktree if saving its draft fails', async ()
   expect(h.bindings.removeRetainedOutboxFiles).toHaveBeenCalledOnce();
 });
 
+it.each(['kept a receipt', 'settled'] as const)('forgets the worktree reservation only when the Host failure %s', async (host) => {
+  const h = harness();
+  h.bindings.maker.worktree.create.mockImplementationOnce(async (request) => {
+    const error = { kind: 'unknown', message: '源分支 "topic" 不存在' };
+    if (host === 'settled') return { ok: false, error };
+    const { meta } = worktreeCreatedResult(request) as Extract<MobileWorktreeCreateResult, { ok: true }>;
+    return { ok: false, error, recoverable: true,
+      meta: { ...meta, generation: 'kept', backgroundCheckoutPending: true } } as unknown as MobileWorktreeCreateResult;
+  });
+  await h.run();
+  if (host === 'settled') {
+    expect(h.bindings.forgetPendingPrecreatedWorktree).toHaveBeenCalledOnce();
+    expect(h.bindings.setError).toHaveBeenCalledWith('源分支 "topic" 不存在');
+  } else {
+    expect(h.bindings.forgetPendingPrecreatedWorktree).not.toHaveBeenCalled();
+    expect(h.bindings.setError).toHaveBeenCalledWith('session.new.worktreeCleanupPending');
+  }
+});
+
 it('keeps the original durable input when patching the successful worktree path fails', async () => {
   const h = harness();
   h.bindings.maker.worktree.create.mockImplementationOnce(async (request) => {

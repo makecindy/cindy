@@ -4,10 +4,10 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.1.0';
+const revision = 'v3.4.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
-const publishedDeclaration = fileURLToPath(new URL('../author/v3.0.0/ghost.d.ts', import.meta.url));
+const publishedDeclaration = fileURLToPath(new URL('../author/v3.1.0/ghost.d.ts', import.meta.url));
 const program = ts.createProgram([
   ...['manifest.ts', 'recommendations.ts'].map(file => fileURLToPath(new URL(file, src))),
   publishedDeclaration,
@@ -105,6 +105,7 @@ subscription.fields.hooks.shape = { items: { type: 'string' } };
 subscription.index = { type: 'unknown' };
 manifest.fields.githubRelease.shape = { type: 'string' };
 manifest.fields.mcpApps.shape = reference('GhostMcpApps', declared('toolUi.ts', 'GhostMcpApps'));
+definitions.get('GhostUiResource').fields.browserFeatures.description = 'Local Desktop execution features enabled for this resource.';
 manifest.fields.recommendations.shape = { items: reference('GhostRecommendation', declared('recommendations.ts', 'GhostRecommendation')) };
 const cindy = definitions.get('GhostCindyNeeds');
 for (const field of Object.values(cindy.fields)) {
@@ -178,6 +179,9 @@ const windowsName = regexp('manifest.ts', 'WINDOWS_RESERVED_NAME_RE').slice(1, -
 const segment = regexp('internal/ghostPath.ts', 'GHOST_PATH_SEGMENT_RE').slice(1, -1);
 const path = { type: 'string', maxLength: 256, pattern: `^${segment}(?:/${segment})*$`, not: { pattern: `(?:^|/)${windowsName}(?:/|$)` } };
 const filename = extension => ({ ...path, allOf: [{ pattern: `\\.(?:${extension})$` }] });
+Object.assign(schema.definitions.GhostUiResource.properties.assetRoot, path, {
+  allOf: [{ not: { pattern: '\\.(?:/|$)' } }],
+});
 const maxSummary = number('manifest.ts', 'GHOST_MANIFEST_SUMMARY_MAX_CHARS');
 const semverPart = '(?:0|[1-9][0-9]*)';
 const prereleasePart = `(?:${semverPart}|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)`;
@@ -197,6 +201,7 @@ Object.assign(schema.properties, {
 });
 Object.assign(schema.properties.tools, { minItems: 1, maxItems: number('internal/toolsLimit.ts', 'GHOST_TOOLS_MAX') });
 Object.assign(schema.properties.subscribe, { minProperties: 1 });
+schema.definitions.GhostUiResource.properties.browserFeatures.uniqueItems = true;
 const eventNames = { minItems: 1, uniqueItems: true, items: { type: 'string', pattern: regexp('manifest.ts', 'GHOST_SLOT_NAME_RE') } };
 Object.assign(schema.definitions.GhostSubscribeNeeds.properties.topics, eventNames);
 Object.assign(schema.definitions.GhostSubscribeNeeds.properties.hooks, eventNames);

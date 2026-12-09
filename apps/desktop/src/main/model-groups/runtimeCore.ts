@@ -356,7 +356,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
 
   async function pickModelGroupRoute(
     groupId: string,
-    options: { dryRun: boolean; sshHostId?: string; location?: { agentDeviceId: string | null }; context?: ModelGroupResolveRequest['context'] },
+    options: { dryRun: boolean; sshHostId?: string; location?: { agentDeviceId: string | null }; readOnlyLocal?: boolean; context?: ModelGroupResolveRequest['context'] },
   ) {
     let result: Awaited<ReturnType<typeof resolver.resolve>>;
     try {
@@ -366,7 +366,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
         ...(options.sshHostId ? { sshHostId: options.sshHostId } : {}),
         ...(options.location ? { location: options.location } : {}),
         ...(options.context ? { context: options.context } : {}),
-      });
+      }, options.readOnlyLocal ? { readOnlyLocal: true } : undefined);
     } catch (error) {
       pickLog.warn('model group pick failed; keeping the saved model', { error: error instanceof Error ? error.message : String(error) });
       return null;

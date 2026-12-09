@@ -7,7 +7,8 @@ interface AuthorityObservation {
   incomplete: boolean;
   unavailableAll?: true;
   retainedShareIds?: ReadonlySet<string>;
-  receivedList?: { sourceKey: string; previousShareIds: ReadonlySet<string>; shares: readonly ProviderShareReceived[]; confirmedAt?: ConfirmedAt };
+  receivedList?: { sourceKey: string; previousShareIds: ReadonlySet<string>; shares: readonly ProviderShareReceived[];
+    confirmedAt?: ConfirmedAt; previousConfirmation?: ConfirmedAt; previouslyListedShareIds?: ReadonlySet<string> };
   shareIds: ReadonlySet<string>;
   unavailableSources?: ReadonlySet<string>;
   isCurrent(): boolean;

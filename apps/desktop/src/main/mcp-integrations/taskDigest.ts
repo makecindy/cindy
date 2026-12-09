@@ -247,7 +247,8 @@ export function createTaskDigestReader(deps: TaskDigestDeps) {
     }
 
     const facts = await deps.local.readSession(key);
-    if (!facts || facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '找不到这件任务,它可能已被删除' };
+    if (!facts) return { ok: false, errorCode: 'NOT_FOUND', message: '没有找到这件任务，请先核对任务 ID。' };
+    if (facts.status === 'deleted') return { ok: false, errorCode: 'NOT_FOUND', message: '这件任务已删除。' };
     const [activity, exchange, prStatus, queuedCount] = await Promise.all([
       settle(() => deps.local.readActivity(key), null),
       settle(() => deps.local.readLastExchange(key), { lastUserAsk: null, lastAssistantLine: null }),

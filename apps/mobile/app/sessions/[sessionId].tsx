@@ -94,6 +94,11 @@ import { canDiscardUncreatedSession, captureOutboxTimelineAnchor, hasUncreatedHo
 import { deletedSessionCreationDraft, retryCreationPatch } from '@/session/cancelledCreationDraft';
 import { isInFlightDeviceLinkError, isSharedTaskPeer, isScopedPeer, resolveRemoteText } from '@cindy/device-link';
 import type { UnsentInputMutation } from '@cindy/device-link';
+import {
+  useRemoteDraftImagePreviews,
+  useSyncedComposerDraft,
+  type UseSyncedComposerDraftResult,
+} from '@/session/useSyncedComposerDraft';
 import { takeRefinementContextTail, truncateRefinementReply } from '@cindy/voice-input-core';
 import {
   ArrowDown,
@@ -586,6 +591,9 @@ import { useRemoteAgentCatalogs, useRemoteAgentCatalogsWithStatus } from '@/sess
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
 import { useSessionProviderGroup } from '@/session/useSessionProviderGroup';
 import {
+  acceptMobilePluginGroupSwitchOffer,
+  matchesMobilePluginGroupMember,
+  useMobilePluginGroupSwitchOffer,
   askMobileSessionRebalance,
   offerMobileSessionRebalance,
   useMobileSessionRebalancePrefetch,
@@ -816,7 +824,7 @@ import {
   findHistoryWindowGap,
   historyWindowGapKey,
 } from '@/session/historyWindowGap';
-import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
+import { isHiddenSyntheticTriggerItem, type MobileMessageRenderItem } from '@/session/messageRenderModel';
 import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
 import { messageReadingPosition } from '@/session/messageReadingPosition';
 import {
@@ -904,6 +912,7 @@ import {
 } from '@/session/remoteSessionStore';
 import { useFailedCreationReturnToEdit } from '@/session/useFailedCreationReturnToEdit';
 import {
+  isDeviceUnresponsiveRemoteError,
   patchSessionWithDeleteTarget,
   type MobileGoalLimitsInput,
   type MobileGoalStatusPayload,
@@ -1501,6 +1510,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const mediaTapAcceptedRef = useRef(false);
   const [attachmentPreviews, setAttachmentPreviews] = useState<Record<string, string>>({});
   const [composerPreviewAttachmentId, setComposerPreviewAttachmentId] = useState<string | null>(null);
+  const syncedComposerDraftRef = useRef<UseSyncedComposerDraftResult | null>(null);
   const [goalBusy, setGoalBusy] = useState(false);
   const [goalError, setGoalError] = useState<string | null>(() => readRouteParam(params.goalError));
   const [goalRestore, setGoalRestore] = useState<{ sessionId: string; objective: string; limits?: MobileGoalLimitsInput;
@@ -1568,6 +1578,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         setMediaAssetAttachments((current) => ({ ...current, [sourceId]: attachment.id }));
       }
       setAttachments((current) => insertUploadedAttachment(current, attachment));
+      syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
     },
     onError: (message) => {
       setAttachmentError(message);
@@ -2459,7 +2470,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         archived: sessionArchivedForSchedule,
         onIndex: (index) => setScheduleFailure({ source: scheduleNoticeSource, run: index.get(sessionId)?.latestFailedRun }),
       })).catch((err) => {
-        if (isActive() && isTransientRemoteError(err)) {
+        if (isActive() && (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err))) {
           const incomingEpoch = remoteSessionStore.getSessionActivityIncomingEpoch?.(sessionId) ?? 0;
           markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [], {
             pendingReplay: true,
@@ -2481,7 +2492,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       })
       .catch((err) => {
         if (!isMobileAuthOwnerCurrent(owner)) return;
-        if (isTransientRemoteError(err)) {
+        if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) {
           markMobileScheduleRunsReadOptimistically(deviceId, sessionId, [completedRunId], { pendingReplay: true });
         } else {
           revertMobileScheduleRunRead(deviceId, completedRunId);
@@ -2518,7 +2529,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           })
           .catch((err) => {
             if (!isCurrent()) return;
-            if (isTransientRemoteError(err)) {
+            if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) {
               enqueueMobileRemoteAttentionReplay(deviceId, sessionId, 'explicit', incomingEpoch, receiptVersion);
               return;
             }
@@ -2688,7 +2699,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     invoke,
     hostDeviceId: deviceId,
     sessionId,
-    idle: status === 'online' && !remoteSessionRunning && !currentTurnStreaming,
+    idle: !pluginEngineTask && status === 'online' && !remoteSessionRunning && !currentTurnStreaming,
   });
   const canStopCurrentRun = (remoteSessionRunning || currentTurnStreaming)
     && !inputProjection.queueAbortPending;
@@ -3329,6 +3340,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (options?.persist !== false) {
       saveComposerDocumentDraft(sessionId, value);
       saveComposerDraft(sessionId, projected);
+      if (sendInFlightRef.current && projected.trim().length === 0) {
+        syncedComposerDraftRef.current?.clearSyncedDraft('sent');
+      } else {
+        syncedComposerDraftRef.current?.syncText(projected);
+      }
     }
   }, [composerDraftSource, sessionId, voiceDictationMarks, voiceDictationScope]);
 
@@ -4804,6 +4820,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             sessionId,
             sessionSource: currentSession?.source,
             pendingQuestionIds,
+            keepHiddenTurnBoundaries: companionChat,
           },
           prefixCache: streamingRenderPrefixRef,
           taskUpdates,
@@ -4816,11 +4833,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         forkOrigin, errorTailClientId, activeErrorClientId, previousRenderState: previousRenderItemsRef.current,
       });
     },
-    [pendingQuestionIds, effectiveOptimisticUsers, currentSession?.source, localUserClientIds, renderMessageStructureToken, historyView.snapshot, historyView.view, handoff.pending, handoff.tail, errorTailClientId, activeErrorClientId, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, projectedMessages, projectedMessageStructureChangedIndexes, sessionId, taskUpdates],
+    [pendingQuestionIds, companionChat, effectiveOptimisticUsers, currentSession?.source, localUserClientIds, renderMessageStructureToken, historyView.snapshot, historyView.view, handoff.pending, handoff.tail, errorTailClientId, activeErrorClientId, forkOrigin, i18nInstance.language, inputProjection.autoResumePending, isMessageListStreaming, makerTurnRunning, messageStructureToken, projectedMessages, projectedMessageStructureChangedIndexes, sessionId, taskUpdates],
   );
-  const renderItems = useMemo(() => optimisticClientIds.size === 0 ? renderWindow.items : renderWindow.items.filter((item) =>
-    !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
-  [renderWindow.items, optimisticClientIds]);
+  const renderItems = useMemo(() => !companionChat && optimisticClientIds.size === 0 ? renderWindow.items : renderWindow.items.filter((item) =>
+    !isHiddenSyntheticTriggerItem(item) && !(item.type === 'message' && optimisticClientIds.has(item.message.source.clientId))),
+  [companionChat, renderWindow.items, optimisticClientIds]);
   const timelineItems = useMemo(
     () => companionChat
       ? companionProcessItems(renderWindow.items, isMessageListStreaming)
@@ -5079,6 +5096,61 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   ) => {
     remoteMediaQueueRef.current?.queue.evict(sourceUrl);
   }, []);
+
+  const syncedComposerDraft = useSyncedComposerDraft({
+    deviceId: deviceId || undefined,
+    sessionKey: sessionId || undefined,
+    invoke,
+    connected: remoteHistoryAvailable && Boolean(deviceId) && !isSharedTaskPeer(deviceId),
+    paused: Boolean(
+      queueEditing ||
+        messageEditing ||
+        isCompanionSubpage ||
+        !sessionId ||
+        !deviceId ||
+        !composerDraftHydrated,
+    ),
+    getCurrentText: () => draftRef.current,
+    getCurrentAttachments: () => attachmentsRef.current,
+    onApplyRemoteText: (text) => {
+      replaceComposerDraft(text, { persist: true });
+    },
+    onApplyRemoteAttachments: (nextAttachments) => {
+      attachmentsRef.current = nextAttachments;
+      setAttachments(nextAttachments);
+    },
+    onRemoteCleared: () => {
+      replaceComposerDraft('', { persist: true });
+      attachmentsRef.current = [];
+      setAttachments([]);
+      setAttachmentPreviews({});
+      setMediaAssetAttachments({});
+    },
+    onAttachmentMaterialized: (attachmentId, materialized) => {
+      attachmentsRef.current = attachmentsRef.current.map((item) =>
+        item.id === attachmentId
+          ? { ...item, path: materialized.path, ...(materialized.url ? { url: materialized.url } : {}) }
+          : item,
+      );
+      setAttachments((current) =>
+        current.map((item) =>
+          item.id === attachmentId
+            ? { ...item, path: materialized.path, ...(materialized.url ? { url: materialized.url } : {}) }
+            : item,
+        ),
+      );
+    },
+  });
+  syncedComposerDraftRef.current = syncedComposerDraft;
+  useRemoteDraftImagePreviews({
+    enabled: Boolean(deviceId && remoteHistoryAvailable),
+    scopeKey: `${deviceId ?? ''}\u0000${sessionId}`,
+    attachments,
+    attachmentPreviews,
+    setAttachmentPreviews,
+    resolvePreviewUrl: (url) =>
+      resolveRemoteMedia({ kind: 'image', url, thumbnail: true }).then((resolved) => resolved.url),
+  });
 
   const shareLightboxImage = useCallback(async (
     media: { kind: 'image' | 'video' | 'audio'; url: string; previewable: boolean;
@@ -5970,6 +6042,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     });
     composerAnnotationsRef.current?.forgetAttachment(id);
     releaseUploadedSources([id]);
+    syncedComposerDraftRef.current?.syncRemovedAttachment(id);
     setAttachmentError(null);
   }, [attachments, auth]);
 
@@ -8522,7 +8595,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       : null;
   }, [inputProjection.recovery]);
 
-  const retryQueueErrorWithRecovery = (capturedRecoveryClientId?: string | null) => {
+  const retryQueueErrorWithRecovery = (capturedRecoveryClientId?: string | null, capturedTailRecoveryId?: string) => {
     if (queueAvailabilityReason || !inputProjection.errorRetryText || isHistoryRecoveryPending()) return;
     const confirmedRecoveryClientId = (
       typeof capturedRecoveryClientId === 'string' || capturedRecoveryClientId === null
@@ -8530,9 +8603,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : readCurrentRecoveryClientId()
     ) ?? undefined;
     invalidateHistoryRecoveryNavigation();
+    const expectedTailRecoveryId = capturedRecoveryClientId === undefined ? inputProjection.tailRecovery?.id : capturedTailRecoveryId;
     void runQueueAction(() => maker.input.retryLastError(
       sessionId,
-      confirmedRecoveryClientId ? { ownerConfirmed: true, confirmedRecoveryClientId } : undefined,
+      confirmedRecoveryClientId || expectedTailRecoveryId
+        ? { ...(confirmedRecoveryClientId ? { ownerConfirmed: true, confirmedRecoveryClientId } : {}), expectedTailRecoveryId }
+        : undefined,
     ));
   };
   const retryQueueError = () => {
@@ -8545,7 +8621,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     running: isSessionStreaming || inputProjection.queueAbortPending
       || !!inputProjection.credentialSwitchWait || inputProjection.pendingQueue.length > 0
       || settlingItemsForRender.length > 0,
-    hostCanContinue: inputProjection.errorCanContinue === true,
+    hostCanContinue: inputProjection.tailRecovery ? inputProjection.tailRecovery.action === 'continue' : inputProjection.errorCanContinue === true,
   });
   const continueQueueError = () => {
     if (!canContinueError || queueAvailabilityReason || isHistoryRecoveryPending()) return;
@@ -8561,7 +8637,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
 
   const clearQueueError = () => {
     if (queueAvailabilityReason) return;
-    void runQueueAction(() => maker.input.clearError(sessionId));
+    const expectedTailRecoveryId = inputProjection.tailRecovery?.id;
+    void runQueueAction(() => maker.input.clearError(sessionId, expectedTailRecoveryId ? { expectedTailRecoveryId } : undefined));
   };
 
   const cancelUsageLimitWait = () => {
@@ -8684,8 +8761,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     hiddenErrorClientIds: tailHiddenForBanner,
   }), [connectionEpoch, currentSession, i18nInstance.language, inputProjection, isSessionStreaming, messages, sessionId, sessionMetadataSyncedKey, tailContinuationInFlight, tailHiddenForBanner, tailInterruptAcked]);
 
-  const sendTailContinuation = useCallback(async (errorClientId: string | null, interrupted: boolean) => {
-    const sessionAtSend = currentSession;
+  const pluginGroupSwitchOffer = useMobilePluginGroupSwitchOffer({
+    invoke, hostDeviceId: deviceId, sessionId,
+    errorId: pluginEngineTask && status === 'online' && !isSharedTaskPeer(deviceId) && tailBannerState?.kind === 'error-tail'
+      ? tailBannerState.clientId : undefined,
+  });
+  const sendTailContinuation = useCallback(async (errorClientId: string | null, interrupted: boolean, freshSession?: RemoteSession) => {
+    const sessionAtSend = freshSession ?? currentSession;
     if (tailBannerBusy || !sessionId || isHistoryRecoveryPending()) return;
     if (!sessionAtSend || sessionAtSend.cacheSeeded) {
       setError(t('session.screen.sessionNotSyncedRetry'));
@@ -8731,6 +8813,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       state.kind === 'interrupted' || state.continueKind === 'interrupted',
     );
   }, [sendTailContinuation, tailBannerState]);
+  const applyPluginGroupSwitch = useCallback(async () => {
+    if (!pluginGroupSwitchOffer || tailBannerBusy || tailBannerState?.kind !== 'error-tail' || isHistoryRecoveryPending()) return;
+    setTailBannerBusy(true);
+    try {
+      if (!await acceptMobilePluginGroupSwitchOffer(invoke, deviceId, sessionId, pluginGroupSwitchOffer.memberKey)) {
+        setError(t('session.providerGroupRebalance.pluginSwitchUnavailable'));
+        return;
+      }
+      const fresh = await maker.getSession(sessionId);
+      if (!fresh || !isPluginEngineSessionKind(fresh.agentKind) || !matchesMobilePluginGroupMember(pluginGroupSwitchOffer, fresh)) {
+        setError(t('session.providerGroupRebalance.pluginSwitchUnavailable'));
+        return;
+      }
+      await sendTailContinuation(tailBannerState.clientId, false, fresh);
+    } catch (error) {
+      setError(formatRemoteError(error));
+    } finally {
+      setTailBannerBusy(false);
+    }
+  }, [pluginGroupSwitchOffer, tailBannerBusy, tailBannerState, isHistoryRecoveryPending, invoke, deviceId, sessionId, maker, sendTailContinuation, t]);
   const retryErrorClientId = useMemo(() => {
     if (isSessionTailContinuationSuppressed({
       projection: inputProjection,
@@ -10089,6 +10191,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const applyModelGroupSwitchOffer = useCallback(async (offer: HostModelGroupSwitchOffer, source: 'queue' | 'tail') => {
     if (!currentSession || !canConfigureSessionModel || controlBusy) return;
     const capturedRecoveryClientId = readCurrentRecoveryClientId();
+    const capturedTailRecoveryId = inputProjection.tailRecovery?.id;
     const applied = offer.agentKind === 'acp'
       ? await selectComposerPluginEngine({
           providerId: offer.providerId,
@@ -10121,12 +10224,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (source === 'tail') {
       await continueTailBanner();
     } else if (inputProjection.errorRetryText) {
-      retryQueueErrorWithRecovery(capturedRecoveryClientId);
+      retryQueueErrorWithRecovery(capturedRecoveryClientId, capturedTailRecoveryId);
     } else if (canContinueError) {
       continueQueueError();
     }
   }, [currentSession, canConfigureSessionModel, controlBusy, readCurrentRecoveryClientId, selectComposerPluginEngine, selectUnifiedComposerModel, maker, sessionId,
-    continueTailBanner, inputProjection.errorRetryText, retryQueueErrorWithRecovery, canContinueError, continueQueueError]);
+    continueTailBanner, inputProjection.errorRetryText, inputProjection.tailRecovery?.id, retryQueueErrorWithRecovery, canContinueError, continueQueueError]);
   const switchOfferRemoteDeviceId = sessionModelGroupSwitchOffer?.agentDeviceId ?? null;
   const switchOfferKeepDeviceIds = useMemo(
     () => (switchOfferRemoteDeviceId ? [switchOfferRemoteDeviceId] : []),
@@ -12678,6 +12781,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                             busy={tailBannerBusy || historyRecoveryBusy}
                             providerId={currentSession?.providerId}
                             providerName={errorProviderName(tailBannerState.kind === 'error-tail' ? tailBannerState.providerId ?? currentSession?.providerId : currentSession?.providerId)}
+                            providerGroupSwitchOffer={pluginGroupSwitchOffer ? {
+                              label: t('session.providerGroupRebalance.pluginSwitchContinue', { label: pluginGroupSwitchOffer.label }),
+                              onPress: () => void applyPluginGroupSwitch(),
+                            } : null}
                             modelGroupSwitchOffer={
                               tailBannerState.kind === 'error-tail' && sessionModelGroupSwitchOffer
                                 ? {

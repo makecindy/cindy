@@ -42,6 +42,7 @@ import { persistNewSessionCreationDraft } from '@/session/persistNewSessionCreat
 import { noteLocalSend } from '@/session/localSendMotion';
 import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
+import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { outboxCreationRetryIdentity } from '@/session/cancelledCreationDraft';
 import { prepareNewSessionCreation, reserveNewSessionCreation, type NewSessionCreationPreparationInput } from '@/session/prepareNewSessionCreation';
@@ -59,6 +60,7 @@ import {
 } from '@/session/newSessionForm';
 import {
   useNewSessionStashedDraft,
+  useStableNewSessionDefaultDeviceOptions,
   useNewSessionWorkspacePreferences,
   useNewSessionWorkspaceActions,
   useNewSessionInitialWorkspace,
@@ -92,7 +94,15 @@ import {
 } from '@/session/durableOutbox';
 import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
 import { workspacePathsEqual } from '@/session/workspaceSelection';
-import { isSharedTaskPeer } from '@cindy/device-link';
+import {
+  COMPOSER_DRAFT_NEW_SESSION_KEY,
+  isSharedTaskPeer,
+} from '@cindy/device-link';
+import {
+  useRemoteDraftImagePreviews,
+  useSyncedComposerDraft,
+  type UseSyncedComposerDraftResult,
+} from '@/session/useSyncedComposerDraft';
 import { takeRefinementContextTail } from '@cindy/voice-input-core';
 import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { NewTaskSelectionSheet } from '@/session/NewTaskSelectionSheet';
@@ -299,6 +309,7 @@ import {
   shouldRetryRemoteBrowseDrives,
   normalizeCreateSessionResult,
   isNewSessionDraftMissingPayloadOnly,
+  mergeLiveNewSessionDeviceOptions,
   parseNewSessionDeviceOptions,
   pickAgentDefaultRuntime,
   pickNewSessionDefaultDevice,
@@ -558,6 +569,7 @@ interface WorktreeBranchListSnapshot {
   target: { deviceId: string; workingDir: string };
   branches: string[];
   remoteDefaultBranch?: string;
+  remoteBranches?: string[];
   loading: boolean;
   failed: boolean;
 }
@@ -644,6 +656,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     getConnectionEpoch,
     getDevicePresenceEpoch,
     getPresenceAvailability,
+    getPresenceSnapshots,
     invoke,
     openLink,
     holdBackgroundConnection,
@@ -653,21 +666,52 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     status: deviceLinkStatus,
     connectionEpoch,
     presenceVersion,
+    availabilityVersion,
+    rosterVersion,
+    lastPresenceBatch,
   } = useDeviceLink();
+  const revokedDevices = useRevokedDevices();
   const deviceLinkStatusRef = useRef(deviceLinkStatus);
   deviceLinkStatusRef.current = deviceLinkStatus;
   const routeDeviceFallback = useMemo<NewSessionDeviceOption | null>(
     () => routeDeviceId ? { deviceId: routeDeviceId, name: deviceDisplayName(routeDeviceId, routeDeviceName) } : null,
     [routeDeviceId, routeDeviceName],
   );
-  const deviceOptions = useMemo(
+  const routeDeviceOptions = useMemo(
     () => parseNewSessionDeviceOptions(params.deviceOptions, routeDeviceFallback),
     [params.deviceOptions, routeDeviceFallback],
   );
   const routeDeviceExplicit = !!routeDeviceId
-    && (readRouteString(params.deviceExplicit) === '1' || !!initialWorkingDir || deviceOptions.length <= 1);
+    && (readRouteString(params.deviceExplicit) === '1' || !!initialWorkingDir || routeDeviceOptions.length <= 1);
   const [selectedDeviceId, setSelectedDeviceId] = useState(routeDeviceId);
   const [selectedDeviceName, setSelectedDeviceName] = useState(routeDeviceName);
+  const deviceOptions = useMemo(
+    () => {
+      void presenceVersion;
+      void availabilityVersion;
+      void rosterVersion;
+      void lastPresenceBatch;
+      return mergeLiveNewSessionDeviceOptions({
+        routeOptions: routeDeviceOptions,
+        presenceSnapshots: getPresenceSnapshots?.() ?? [],
+        revokedDeviceIds: revokedDevices,
+        selfDeviceId: auth.deviceId,
+        pinnedDeviceIds: selectedDeviceId ? [selectedDeviceId] : (routeDeviceId ? [routeDeviceId] : []),
+      });
+    },
+    [
+      auth.deviceId,
+      availabilityVersion,
+      getPresenceSnapshots,
+      lastPresenceBatch,
+      presenceVersion,
+      revokedDevices,
+      rosterVersion,
+      routeDeviceId,
+      routeDeviceOptions,
+      selectedDeviceId,
+    ],
+  );
   const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(null);
   const newSessionPreferencesRef = useRef(newSessionPreferences);
   newSessionPreferencesRef.current = newSessionPreferences;
@@ -675,14 +719,27 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const workspaceKindPreferenceOverridesRef = useRef<Record<string, NewSessionWorkspaceKind>>({});
   const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(false);
   const [devicePickerOpen, setDevicePickerOpen] = useState(false);
+  const defaultDeviceScopeKey = [
+    auth.deviceId ?? '',
+    routeDeviceId,
+    routeDeviceName,
+    initialWorkingDir ?? '',
+    routeDeviceExplicit ? 'explicit' : 'default',
+  ].join('|');
+  const defaultDeviceOptions = useStableNewSessionDefaultDeviceOptions({
+    routeDeviceOptions,
+    deviceOptions,
+    newSessionPreferencesLoaded,
+    scopeKey: defaultDeviceScopeKey,
+  });
   const preferredDefaultDevice = useMemo(
     () => pickNewSessionDefaultDevice({
-      deviceOptions,
+      deviceOptions: defaultDeviceOptions,
       preferredDeviceId: newSessionPreferences?.device?.deviceId,
       routeDevice: routeDeviceFallback,
       routeDeviceExplicit,
     }),
-    [deviceOptions, newSessionPreferences?.device?.deviceId, routeDeviceExplicit, routeDeviceFallback],
+    [defaultDeviceOptions, newSessionPreferences?.device?.deviceId, routeDeviceExplicit, routeDeviceFallback],
   );
   const selectedDeviceOption = useMemo(
     () => deviceOptions.find((option) => option.deviceId === selectedDeviceId) ?? routeDeviceFallback,
@@ -1191,6 +1248,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     },
   });
   const composerAnnotationsRef = useRef<UseComposerImageAnnotationsResult | null>(null);
+  const syncedComposerDraftRef = useRef<UseSyncedComposerDraftResult | null>(null);
   const {
     pendingUploads,
     pastePlaceholderCount,
@@ -1228,6 +1286,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         setMediaAssetAttachments((current) => ({ ...current, [sourceId]: attachment.id }));
       }
       setAttachments((current) => insertUploadedAttachment(current, attachment));
+      syncedComposerDraftRef.current?.syncUploadedAttachment(attachment);
     },
     onError: message => {
       latestUploadError.current = message;
@@ -1608,12 +1667,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     routeDeviceId,
     routeDeviceName,
     routeDeviceExplicit,
-    deviceOptions,
+    devicePickerOpen,
     appliedDefaultDeviceKeyRef,
     preferredDefaultDevice,
     setSelectedDeviceId,
     setSelectedDeviceName,
-    setDevicePickerOpen,
   });
 
   useNewSessionDefaultSelection({
@@ -2229,6 +2287,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
       patch,
     );
+    if (patch.firstMessage !== undefined) {
+      syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
+    }
   }, [editRecoveredDraft]);
   const holdToTalkCreatePendingRef = useRef<string | null>(null);
   const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
@@ -2301,6 +2362,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       },
       next,
     );
+    syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
   }, [editRecoveredDraft]);
 
   const handleFirstMessageInputContentSizeChange = useCallback((event: TextInputContentSizeChangeEvent) => {
@@ -3825,6 +3887,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           target,
           branches,
           remoteDefaultBranch,
+          remoteBranches: result.remoteBranches,
           loading: false,
           failed: false,
         });
@@ -4898,6 +4961,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
     composerAnnotationsRef.current?.forgetAttachment(id);
     releaseUploadedSources([id]);
+    syncedComposerDraftRef.current?.syncRemovedAttachment(id);
   }, [attachments, auth, editRecoveredDraft]);
 
   const composerAnnotations = useComposerImageAnnotations({
@@ -4949,6 +5013,89 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     );
   }, [attachments, mediaAssetAttachments]);
   const resolveComposerMedia = useBotGroupRemoteMedia(selectedDeviceId ?? "");
+  const newSessionDraftSyncPaused = Boolean(
+    outboxRecoveryRef.current ||
+      params.recoverySessionId ||
+      params.editSessionId ||
+      params.draft ||
+      params.suggestion ||
+      visualInitialDraft,
+  );
+  const prevSyncedDeviceIdRef = useRef<string>('');
+  useEffect(() => {
+    const prev = prevSyncedDeviceIdRef.current;
+    prevSyncedDeviceIdRef.current = selectedDeviceId;
+    if (!prev || !selectedDeviceId || prev === selectedDeviceId || newSessionDraftSyncPaused) {
+      return;
+    }
+    firstMessageRef.current = '';
+    setDraft((current) =>
+      current.firstMessage.length === 0 ? current : { ...current, firstMessage: '' },
+    );
+    attachmentsRef.current = [];
+    setAttachments([]);
+    setAttachmentPreviews({});
+    setMediaAssetAttachments({});
+  }, [selectedDeviceId, newSessionDraftSyncPaused]);
+  const syncedComposerDraft = useSyncedComposerDraft({
+    deviceId: selectedDeviceId || undefined,
+    sessionKey: COMPOSER_DRAFT_NEW_SESSION_KEY,
+    invoke,
+    connected:
+      deviceLinkStatus === 'online' &&
+      Boolean(selectedDeviceId) &&
+      deviceAvailable !== false &&
+      !isSharedTaskPeer(selectedDeviceId),
+    paused: newSessionDraftSyncPaused,
+    getCurrentText: () => firstMessageRef.current,
+    getCurrentAttachments: () => attachmentsRef.current,
+    onApplyRemoteText: (text) => {
+      firstMessageRef.current = text;
+      setDraft((current) =>
+        current.firstMessage === text ? current : { ...current, firstMessage: text },
+      );
+    },
+    onApplyRemoteAttachments: (nextAttachments) => {
+      attachmentsRef.current = nextAttachments;
+      setAttachments(nextAttachments);
+    },
+    onRemoteCleared: () => {
+      firstMessageRef.current = '';
+      setDraft((current) =>
+        current.firstMessage.length === 0 ? current : { ...current, firstMessage: '' },
+      );
+      attachmentsRef.current = [];
+      setAttachments([]);
+      setAttachmentPreviews({});
+      setMediaAssetAttachments({});
+    },
+    onAttachmentMaterialized: (attachmentId, materialized) => {
+      attachmentsRef.current = attachmentsRef.current.map((item) =>
+        item.id === attachmentId
+          ? { ...item, path: materialized.path, ...(materialized.url ? { url: materialized.url } : {}) }
+          : item,
+      );
+      setAttachments((current) =>
+        current.map((item) =>
+          item.id === attachmentId
+            ? { ...item, path: materialized.path, ...(materialized.url ? { url: materialized.url } : {}) }
+            : item,
+        ),
+      );
+    },
+  });
+  syncedComposerDraftRef.current = syncedComposerDraft;
+  useRemoteDraftImagePreviews({
+    enabled: Boolean(selectedDeviceId && deviceLinkStatus === 'online' && deviceAvailable !== false),
+    scopeKey: selectedDeviceId ?? '',
+    attachments,
+    attachmentPreviews,
+    setAttachmentPreviews,
+    resolvePreviewUrl: (url) =>
+      resolveComposerMedia({ kind: 'image', url, previewable: false, thumbnail: true }).then(
+        (resolved) => resolved.url,
+      ),
+  });
   const composerGalleryImages = useMemo<MobileMessageGalleryImage[]>(() => {
     const images: MobileMessageGalleryImage[] = [];
     for (const attachment of attachments) {
@@ -5414,6 +5561,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         setCollabDraft(null);
         voiceDictionaryLearningTrackerRef.current?.flush();
         composerAnnotationsRef.current?.forgetAllAttachments();
+        if (!newSessionDraftSyncPaused) syncedComposerDraftRef.current?.clearSyncedDraft('sent');
         handedOff = true;
         creationLeases.durable?.();
         creationLeases.durable = null;
@@ -5919,6 +6067,9 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       if (!legacyPlan) mobileDebugLog('debug', 'new-session', 'creation handed off', {
         client: firstMessageClientId.slice(-8), elapsedMs: Date.now() - startedAt,
       });
+      if (!editingRecovery && !newSessionDraftSyncPaused) {
+        syncedComposerDraftRef.current?.clearSyncedDraft('sent');
+      }
       if (navigation.isFocused()) {
         const destination = { pathname: '/sessions/[sessionId]' as const,
           params: { sessionId, deviceId: deviceIdSnapshot, deviceName: selectedDeviceName } };
@@ -5983,6 +6134,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     openLink,
     holdBackgroundConnection,
     navigation,
+    newSessionDraftSyncPaused,
     planModeCapability,
     planModeDraftOn,
     router,
@@ -7710,6 +7862,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         supportsCheckout={worktreeHostSupportsCheckout}
         activeBranch={displayedWorktreeBranch}
         remoteDefaultBranch={worktreeBranchListMatchesTarget ? worktreeBranchList?.remoteDefaultBranch : undefined}
+        remoteBranches={worktreeBranchListMatchesTarget && branchSelectsWorktreeSource ? worktreeBranchList.remoteBranches : undefined}
         branches={worktreeBranchListMatchesTarget ? worktreeBranchList.branches : []}
         loading={Boolean(worktreeBranchList?.loading)}
         failed={Boolean(worktreeBranchList?.failed)}

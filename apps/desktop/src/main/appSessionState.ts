@@ -76,6 +76,20 @@ let appSessionCommitBoundaryHook: (() => void) | null = null;
 const sessionInvalidationListeners = new Set<() => void>();
 const stableSessionListeners = new Set<() => void>();
 
+const sessionCommittedListeners = new Set<() => void>();
+
+export function onAppSessionCommitted(listener: () => void): () => void {
+  sessionCommittedListeners.add(listener);
+  return () => { sessionCommittedListeners.delete(listener); };
+}
+
+function notifySessionCommitted(): void {
+  for (const listener of sessionCommittedListeners) {
+    try { listener(); }
+    catch (error) { log.error('app session committed listener failed', error); }
+  }
+}
+
 export function onAppSessionInvalidated(listener: () => void): () => void {
   sessionInvalidationListeners.add(listener);
   return () => { sessionInvalidationListeners.delete(listener); };
@@ -191,6 +205,7 @@ export function commitActiveAppSession(
     generation: previous.generation + 1,
   };
   if (ownerChanged) dataOwnerLifetime++;
+  notifySessionCommitted();
   log.info('stable app session committed', {
     mode,
     dataOwnerId,
@@ -226,6 +241,7 @@ export function commitVolatileAppSession(
     generation: previous.generation + 1,
   };
   if (ownerChanged) dataOwnerLifetime++;
+  notifySessionCommitted();
   log.info('volatile app session committed', {
     mode,
     dataOwnerId,

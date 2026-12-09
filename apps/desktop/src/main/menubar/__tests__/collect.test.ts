@@ -31,7 +31,7 @@ import {
 } from '../collect';
 import { readRemoteSubscriptions, retainRemoteSubscriptions, REMOTE_RETAIN_MS, type RemoteSeen, type RemoteSubscriptionDeps } from '../remoteSubscriptions';
 import { buildMenubarView, topModels, type MenubarSubscriptionInput } from '../snapshot';
-import { ANTIGRAVITY_LOGO, logoForKind, MENUBAR_HARNESS_LOGOS, monogramLogo, providerLogo } from '../logos';
+import { ANTIGRAVITY_LOGO, logoForKind, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS, monogramLogo, providerLogo } from '../logos';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../strings';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { DEFAULT_MENUBAR_SETTINGS } from '../../../shared/menubarQuota';
@@ -2054,6 +2054,14 @@ describe('plugin engine quota collection', () => {
     expect(providerLogo('acp-plugin:_root__cindy-antigravity-acp:antigravity', 'Google Gemini')).toBe(
       logoForKind('google', 'Google Gemini'),
     );
+    expect(providerLogo('acp-plugin:legacy:cli', 'Antigravity')).toBe(
+      logoForKind('google', 'Google Gemini'),
+    );
+    expect(providerLogo('byok-custom', 'Custom', undefined, 'mark-claude')).toBe(
+      logoForKind('anthropic', 'Anthropic'),
+    );
+    expect(providerLogo('byok-custom', 'Custom', undefined, 'mark-cindy')).toBe(MENUBAR_CINDY_LOGO);
+    expect(logoForKind('openai-spectrum', 'OpenAI')).toBe(logoForKind('openai', 'OpenAI'));
   });
 
   it('#14509: classifies plugin windows by duration and label, preserving windowMinutes', () => {

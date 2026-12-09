@@ -144,3 +144,25 @@ test('while held, every other path is refused, typed, before its handler runs; o
   const saved = await invoke('/api/settings/automation-notifications/set', { enabled: false });
   assert.equal(saved.status, 200);
 });
+
+test('forwards the tail recovery guard on retry and clear-error', async () => {
+  const calls = [];
+  const invoke = createHostService({
+    input: {
+      retryLastError: async (...args) => { calls.push(['retry', ...args]); return {}; },
+      clearError: async (...args) => { calls.push(['clear', ...args]); return {}; },
+    },
+  });
+  await invoke('/api/input/retry-last-error', { sessionId: 's', expectedTailRecoveryId: 't' });
+  await invoke('/api/input/retry-last-error', { sessionId: 's', ownerConfirmed: true, confirmedRecoveryClientId: 'c', expectedTailRecoveryId: 't' });
+  await invoke('/api/input/retry-last-error', { sessionId: 's' });
+  await invoke('/api/input/clear-error', { sessionId: 's', expectedTailRecoveryId: 't' });
+  await invoke('/api/input/clear-error', { sessionId: 's' });
+  assert.deepEqual(calls, [
+    ['retry', 's', { expectedTailRecoveryId: 't' }],
+    ['retry', 's', { ownerConfirmed: true, confirmedRecoveryClientId: 'c', expectedTailRecoveryId: 't' }],
+    ['retry', 's', undefined],
+    ['clear', 's', { expectedTailRecoveryId: 't' }],
+    ['clear', 's'],
+  ]);
+});

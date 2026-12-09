@@ -23,6 +23,7 @@ export interface FileResult {
 export type SearchStatus = 'idle' | 'searching' | 'done' | 'truncated' | 'error';
 
 export interface UseProjectSearchParams {
+  sessionId?: string | null;
   workdir: string;
   remoteHostId?: string | null;
   deviceId?: string | null;
@@ -42,7 +43,7 @@ export interface UseProjectSearchReturn {
 }
 
 export function useProjectSearch(params: UseProjectSearchParams): UseProjectSearchReturn {
-  const { workdir, remoteHostId = null, deviceId = null, query, caseSensitive, maxMatches } = params;
+  const { sessionId, workdir, remoteHostId = null, deviceId = null, query, caseSensitive, maxMatches } = params;
 
   const resultsMapRef = useRef<Map<string, MatchLine[]>>(new Map());
   const fileOrderRef = useRef<string[]>([]);
@@ -88,7 +89,9 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
   }, []);
 
   const clear = useCallback(() => {
+    const current = activeSearchRef.current;
     activeSearchRef.current = null;
+    if (current && window.electronAPI.hostClientMode) void window.electronAPI.search.cancel({ searchId: current.id, remoteHostId: current.remoteHostId });
     resetAccum();
     setStatus('idle');
   }, [resetAccum]);
@@ -196,7 +199,10 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
             setStatus(collected.truncated ? 'truncated' : 'done');
             return;
           }
+          const clientSearchId = window.electronAPI.hostClientMode && !remoteHostId ? crypto.randomUUID() : undefined;
+          if (clientSearchId) activeSearchRef.current = { id: clientSearchId, remoteHostId };
           const res = await window.electronAPI.search.start({
+            ...(clientSearchId ? { sessionId, clientSearchId } : {}),
             workdir,
             remoteHostId,
             query: trimmed,
@@ -208,13 +214,16 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
             return;
           }
           if (!res.ok) {
+            activeSearchRef.current = null;
             log.warn('search start rejected', { message: res.message, code: res.code });
             setStatus('error');
             setErrorMessage(res.message);
             setErrorCode(res.code ?? null);
             return;
           }
-          activeSearchRef.current = { id: res.searchId, remoteHostId };
+          if (res.searchId !== clientSearchId || activeSearchRef.current) {
+            activeSearchRef.current = { id: res.searchId, remoteHostId };
+          }
           if (res.replay) {
             for (const evt of res.replay) {
               if (evt.searchId !== res.searchId) continue;
@@ -223,6 +232,7 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
           }
         } catch (err) {
           if (cancelled) return;
+          activeSearchRef.current = null;
           log.error('search start threw', { error: String(err) });
           setStatus('error');
           setErrorMessage(String(err));
@@ -234,7 +244,7 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [workdir, remoteHostId, deviceId, query, caseSensitive, maxMatches, resetAccum, applySearchEvent]);
+  }, [sessionId, workdir, remoteHostId, deviceId, query, caseSensitive, maxMatches, resetAccum, applySearchEvent]);
 
   useEffect(() => {
     return () => {

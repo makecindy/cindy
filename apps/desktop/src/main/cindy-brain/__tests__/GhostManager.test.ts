@@ -4,6 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import JSZip from 'jszip';
+import { getPluginToolUi } from '@cindy/plugin-protocol';
+import { evaluateGhostInstallConsent } from '../../../shared/ghostInstallConsent';
+import { obtainGhostInstallConsent, verifyGhostPackageApproval } from '../ghostInstallConsent';
 import { GhostSavedCredentialManager } from '../ghostSavedCredentials.js';
 import { GhostConnectionManager } from '../ghostConnections.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -37,7 +40,7 @@ import { blockedInstanceRegistryMarketError, createPluginLogicalIdentity, findIn
 import { runGhostSnapshotWorkerRequest } from '../ghostSnapshotWorkerProcess';
 import { writeTestCindyPackage } from './cindyPackageFixture';
 import { PluginMarketLedger, ghostManifestDigest } from '../../plugin-market/ledger';
-import { projectPluginPublishingSource, projectPluginInstallationSource, projectPluginDefaultSidebarPlacement } from '../pluginPublishingSource';
+import { projectPluginPublishingSource, projectPluginInstallationSource, projectPluginDefaultSidebarPlacement, projectPluginOrganizationAdopted } from '../pluginPublishingSource';
 import * as pluginInstanceRegistry from '../pluginInstanceRegistry';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture';
 import { hasPluginHostToolGroupApproval } from '../taskCapability';
@@ -612,6 +615,40 @@ describe('hashApprovedSkillContent · item.dir 路径段校验', () => {
 });
 
 describe('GhostManager · 存量插件一次性迁移(§5 升级无感)', () => {
+  it('retains page approval and shows per-page compute declarations across automatic updates', async () => {
+    const makePage = async (version: string, features?: ('worker' | 'wasm')[]) => {
+      const resource = { uri: 'ui://report', file: 'page.html', ...(features && { browserFeatures: features }) };
+      return makeCindy('report-' + version + '.cindy', {
+        schemaVersion: 3, minCindyVersion: '0.1.122', id: 'report', name: 'Report', version, entry: 'main.js',
+        mcpApps: { ui: { resources: [resource], tools: {} } },
+      }, { 'main.js': '// plugin', 'page.html': '<p>Report</p>' });
+    };
+    const first = await manager.install(await makePage('1.0.0'), { namespace: null, uiCapabilityApproved: true });
+    if (!('ghost' in first)) throw new Error(first.rejection.reason);
+    let current = first.ghost;
+    for (const [version, features] of [['1.1.0', undefined], ['1.2.0', ['worker', 'wasm']]] as const) {
+      const file = await makePage(version, features && [...features]);
+      const inspected = await manager.inspect(file);
+      if (!('manifest' in inspected)) throw new Error(inspected.rejection.reason);
+      const { manifest, packageSha256 } = inspected;
+      const expected = features && [{ uri: 'ui://report', features }];
+      const install = evaluateGhostInstallConsent(null, manifest);
+      expect(install?.kind === 'install' && install.permissions.find(item => item.key === 'ui:pages')?.pageBrowserFeatures).toEqual(expected);
+      const review = evaluateGhostInstallConsent(current, manifest, true);
+      expect(review?.kind === 'update' && review.unchangedPageBrowserFeatures).toEqual(expected);
+      const decision = await obtainGhostInstallConsent({ mode: 'automatic' }, current, manifest, packageSha256);
+      expect(decision).toEqual({ mode: 'unprompted' });
+      const updated = await manager.update(file, { namespace: null, expectedInstalledApproval: ghostInstallApprovalToken(current.approval),
+        ...verifyGhostPackageApproval(decision, current, manifest, packageSha256) });
+      if (!('ghost' in updated)) throw new Error(updated.rejection.reason);
+      current = updated.ghost;
+      expect(current).toMatchObject({ enabled: true, approval: { state: 'approved' }, uiCapabilityApproved: true });
+      const receipt = manager.readApprovedInstallReceipt(installedGhostStoragePart(current));
+      expect(receipt?.uiCapabilityApproved).toBe(true);
+      expect(getPluginToolUi(receipt!.manifest)?.resources[0].browserFeatures).toEqual(features);
+    }
+  });
+
   it.each([null, 'acme'] as const)('binds task approval to the selected instance %s', async (namespace) => {
     const manifest = { ...goodManifest(), slots: ['tool', 'agent'], agent: { tasks: true } };
     const pkg = await makeCindy('tasks.cindy', manifest, { 'main.js': '// plugin' });
@@ -4578,6 +4615,7 @@ describe('GhostManager · list', () => {
       projectPluginPublishingSource,
       projectPluginInstallationSource,
       projectPluginDefaultSidebarPlacement,
+      projectPluginOrganizationAdopted,
     }).getGhostManager();
   }
 
@@ -4597,7 +4635,7 @@ describe('GhostManager · list', () => {
       blockedInstanceRegistryMarketError, createPluginLogicalIdentity,
       findInstalledGhostByIdentity, organizationMarketPlacementError, hasDeliveryNamespace,
       ghostManifestDigest, throwIpcError, log, broadcastGhostsChanged: broadcast, spawnIfResident, recordGhostAdded,
-      getGhostManager: () => manager,
+      getGhostManager: () => manager, getActiveAppSession: () => ({ dataOwnerId: owner }),
       captureGhostMutationOwner: () => owner, isSameGhostMutationOwner: () => true, beginGhostMutation: () => () => {},
       rejectReservedPublisherSlug() {}, requireGhostAvailableForActiveSession() {},
       rejectUnauthorizedTokenBroker() {}, bindPluginUsage: async () => {},
@@ -4672,6 +4710,32 @@ describe('GhostManager · list', () => {
     const ghosts = await manager.listAsync();
     expect(ghosts).toMatchObject([expected]);
     expect(ghosts[0]?.defaultSidebarPlacement).toBeUndefined();
+  });
+
+  it('lists a public market install with the organization-added mark the ledger holds, and drops it with the ledger', async () => {
+    const pluginId = `c${'a'.repeat(24)}`;
+    const file = await makeCindy('market.cindy', goodManifest());
+    const ledger = new PluginMarketLedger(path.join(workDir, 'market', 'ledger.v1.json'));
+    const record = {
+      ghostId: 'hello', pluginId, namespace: null, scope: 'public' as const, organizationId: null,
+      releaseId: 'release', version: '1.0.0', source: 'market' as const, installed: true,
+      sha256: crypto.createHash('sha256').update(await fs.promises.readFile(file)).digest('hex'),
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    ledger.upsertInstallation(record);
+    manager = listingManager(ledger);
+    const installed = await manager.install(file, { namespace: null, registrySource: 'market', pluginId });
+    if (!('ghost' in installed)) throw new Error('market fixture did not install');
+    expect((await manager.listAsync())[0]?.organizationAdopted).toBeUndefined();
+    expect(ledger.updateOrganizationAdopted(record, true)).toBe(true);
+    const adopted = (await manager.listAsync())[0];
+    expect(adopted).toMatchObject({
+      organizationAdopted: true, namespace: null,
+      installationSource: { kind: 'market' }, publishingSource: { kind: 'public-market', pluginId },
+    });
+    expect(adopted?.defaultSidebarPlacement).toBeUndefined();
+    expect(ledger.updateOrganizationAdopted({ ...record, organizationAdopted: true }, false)).toBe(true);
+    expect((await manager.listAsync())[0]?.organizationAdopted).toBeUndefined();
   });
 
   it('shows unknown in installed plugin lists while the approval revision stays out of sync', async () => {
