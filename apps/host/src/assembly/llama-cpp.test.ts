@@ -19,7 +19,7 @@ const route = { providerId: MANAGED_LLAMACPP_PROVIDER_ID, remoteHostId: null };
 
 async function fixture(t: TestContext, afterStart?: () => Promise<void>) {
   const profileDir = await mkdtemp(path.join(tmpdir(), 'llama-host-'));
-  t.after(() => rm(profileDir, { recursive: true, force: true }));
+  const beforeRemove: Array<() => Promise<void>> = [];
   const owner = { dataOwnerId: 'a', ownerGeneration: 1 };
   const state = { generation: 0, held: false, activeTurn: false, failDispose: false, retired: false, starts: 0, stops: 0, cancels: 0 };
   const disposed = Promise.withResolvers<void>();
@@ -44,9 +44,22 @@ async function fixture(t: TestContext, afterStart?: () => Promise<void>) {
     hasActiveTurn: () => state.activeTurn, isRetired: () => state.retired,
     refreshCatalog: async () => {}, broadcastChanged: () => {},
   });
-  t.after(() => runtime.close());
+  t.after(async () => {
+    try {
+      await runtime.close();
+    } finally {
+      try {
+        for (const cleanup of beforeRemove) await cleanup();
+      } finally {
+        await rm(profileDir, { recursive: true, force: true });
+      }
+    }
+  });
   const ctx = { caller: 'local' as const, owner: { ...owner }, signal: new AbortController().signal };
-  return { runtime, state, owner, ctx, profileDir, disposed: disposed.promise, validateWith(fn: () => Promise<void>) { validate = fn; } };
+  return { runtime, state, owner, ctx, profileDir, disposed: disposed.promise,
+    validateWith(fn: () => Promise<void>) { validate = fn; },
+    beforeRemove(fn: () => Promise<void>) { beforeRemove.push(fn); },
+  };
 }
 
 test('preflight rejects a completed start when its executor disconnects before the reply', async t => {
@@ -229,8 +242,8 @@ test('ensure and status preserve the stored managed connection, including under 
   const opened = await openOwnerDatabase({ userDataDir: f.profileDir, ownerId: 'a', isPackaged: false,
     drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
   const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
+  f.beforeRemove(async () => { clearCurrentDbClient(client); await client.dispose(); });
   setCurrentDbClient(client, 'a');
-  t.after(async () => { clearCurrentDbClient(client); await client.dispose(); });
   const bind = f.runtime.family.bind();
   await bind['maker:llamacpp:ensure']([], f.ctx);
   const row = () => opened.db.prepare('SELECT * FROM custom_providers WHERE id = ?').get(MANAGED_LLAMACPP_PROVIDER_ID);
