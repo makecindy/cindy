@@ -1,3 +1,4 @@
+import { MODEL_CONNECTION_HEADER, MODEL_DOCUMENT_CONTROL, MODEL_DOCUMENT_LIMIT } from '../../desktop/src/shared/officialModelPaging.ts';
 import { captureSshTaskRequest } from './ipc-bindings/ssh-task-request.ts';
 import { createHostService } from './service.mjs';
 
@@ -146,6 +147,15 @@ export function createHostServer(input) {
         if (!deps.instanceId || expectedInstance !== deps.instanceId) {
           send(response, 409, { error: 'host_instance_changed' }); return;
         }
+      }
+      if (request.method === 'POST' && url.pathname === MODEL_DOCUMENT_CONTROL) {
+        if (!isTrustedNativeClient()) { send(response, 403, { error: 'unauthorized' }); return; }
+        const { connection, documents, sequence } = await readJson(request, 8192);
+        const ok = typeof connection === 'string' && Array.isArray(documents) && documents.length <= MODEL_DOCUMENT_LIMIT
+          && documents.every(id => typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id)) && Number.isSafeInteger(sequence) && sequence > 0
+          && deps.officialModelPages?.control(connection, documents, sequence);
+        send(response, ok ? 200 : 409, { ok: !!ok });
+        return;
       }
       if (request.method === 'POST' && url.pathname === '/control/attachment') {
         if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
@@ -452,6 +462,11 @@ export function createHostServer(input) {
         const requestedOwner = request.headers['x-cindy-host-owner'];
         const requestedGeneration = Number(request.headers['x-cindy-host-owner-generation']);
         const gitWatchStream = request.headers[HOST_GIT_WATCH_STREAM_HEADER];
+        const modelConnection = request.headers[MODEL_CONNECTION_HEADER];
+        const disconnectModelPages = native && versioned && typeof modelConnection === 'string'
+          && /^[0-9a-f-]{36}$/.test(modelConnection) && typeof requestedOwner === 'string' && Number.isSafeInteger(requestedGeneration)
+          ? deps.officialModelPages?.connect(modelConnection, { dataOwnerId: requestedOwner || null, ownerGeneration: requestedGeneration }) : undefined;
+        if (disconnectModelPages) response.once('close', disconnectModelPages);
         const disconnectGitWatch = native && versioned && typeof requestedOwner === 'string'
           && Number.isSafeInteger(requestedGeneration) && typeof gitWatchStream === 'string'
           && /^[a-f0-9-]{36}$/.test(gitWatchStream)

@@ -1740,7 +1740,9 @@ function installHostClientMode(): boolean {
   };
   const installed = registerHostDelegatedIpc(delegatedIpcDeps);
   const hostIpcLog = createLogger('host-ipc');
+  let modelConnection: import('../shared/officialModelPaging.js').ModelPageConnection | undefined;
   const ipcProxy = createHostIpcProxy({
+    readClientVersion: () => app.getVersion(), modelConnection: () => modelConnection, reconnectModelStream: () => eventBridge.reconnect(),
     isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
     preconditionMessage: () => t('ipcError.PRECONDITION_FAILED'),
     readUiLocale: getResolvedMainLocale,
@@ -1802,15 +1804,15 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
-      if (entry.channel === 'ghosts:handoff-folder') {
-        if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
-        return handoffFolders.folder(event.sender, args[0], args[1], args[2] === true,
-          (key, identity) => ipcProxy.invoke(entry, [args[0], key, identity], document));
-      }
       if (isAccountScopedPluginRead(entry.channel)) {
         return deliverPluginRead(document.signal, () =>
           isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
         () => ipcProxy.invoke(entry, args, document));
+      }
+      if (entry.channel === 'ghosts:handoff-folder') {
+        if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
+        return handoffFolders.folder(event.sender, args[0], args[1], args[2] === true,
+          (key, identity) => ipcProxy.invoke(entry, [args[0], key, identity], document));
       }
       if (entry.channel === SET_PINNED_CARD_SUMMARIES_CHANNEL) {
         pinnedCardMode.remember(args[0]);
@@ -2141,6 +2143,7 @@ function installHostClientMode(): boolean {
     instanceId: delegation.instanceId,
     owner: projectWindowOwnerStamp,
     orcaMemberRefresh: memberRefresh,
+    onModelConnection: stream => { modelConnection = stream; },
     onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
     onProjectSearch: projectSearch.forward,
     beforeEvents: async (signal, instanceId) => {

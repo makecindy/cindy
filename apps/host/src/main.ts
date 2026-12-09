@@ -1,5 +1,6 @@
 import './boot-env.js';
 import './boot-settings.js';
+import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 import {confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
@@ -319,7 +320,7 @@ import { isBotToolsetProviderAvailable } from '../../desktop/src/main/maker-host
 import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../desktop/src/shared/pluginEngines.js';
 import { createRequire } from 'node:module';
-import { readAuthEndpoints } from './auth/endpoints.mjs';
+import { createModelMarketEndpointReader, readAuthEndpoints } from './auth/endpoints.mjs';
 import { assertHostSessionRegion, HostCrossRegionPersonalAccountError, hostPackageRegion } from './auth/region-policy.js';
 import { logoutHostSession } from './auth/logout.mjs';
 import { listInstalledPlugins } from './plugins.mjs';
@@ -372,6 +373,7 @@ import { executeConversationSearch } from '../../desktop/src/main/localDb/ipc/se
 import { captureDataOwnerBroadcastScope, isDataOwnerBroadcastScopeCurrent, tapWindowBroadcast } from '../../desktop/src/main/device-link/broadcast-tap.js';
 import { createInputQueue } from './agent/input-queue.mjs';
 import { createHostScheduler } from './agent/scheduler.js';
+import { hostSchedulerWorkingDirectoryPorts } from './agent/working-directory.js';
 import { createHostScheduleAgentLocation } from './agent/scheduler-agent-location.js';
 import { createHostSchedulerScriptBroker } from './agent/scheduler-script-broker.js';
 import { createHostSessionActivity } from './agent/session-activity.ts';
@@ -2485,6 +2487,8 @@ const scheduleAgentLocation = createHostScheduleAgentLocation(() => deviceLink);
 const hostScheduler = createHostScheduler({
   agentLocation: scheduleAgentLocation,
   profileHold: inputQueue.profileHoldReason,
+  profileHoldGeneration: inputQueue.profileHoldGeneration,
+  workingDirectory: hostSchedulerWorkingDirectoryPorts(() => inputQueue.workingDirectoryRecovery()),
   getGroupChatService: () => groupEntry?.agentTools,
   listScheduleGroupRooms: async () => await groupEntry?.listScheduleGroupRooms() ?? [],
   resolvePluginSkillProjection: () => {
@@ -2957,9 +2961,10 @@ const hostAuxiliaryModels = createHostAuxiliaryModels({
 });
 
 const ipcLog = createLogger('host-ipc');
+const pluginMarketRealm = () => account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion();
 const pluginMarketBaseUrl = () => {
   try {
-    const realm = account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion();
+    const realm = pluginMarketRealm();
     return readAuthEndpoints(realm).pluginApiBaseUrl ?? '';
   } catch { return ''; }
 };
@@ -2968,6 +2973,10 @@ const pluginMarketApi = new PluginMarketApi(
   () => layout.version,
   pluginMarketBaseUrl,
 );
+const officialModelPages = createHostOfficialModelPages({
+  request: serverApi, endpoint: createModelMarketEndpointReader(pluginMarketRealm, layout.configDir),
+  ownerKey: () => JSON.stringify([getActiveDataOwnerPushStamp(), account.authenticated, isAppSessionBoundaryPending()]),
+});
 const pluginMarketReads = createHostPluginMarketReads({
   api: pluginMarketApi,
   endpoint: pluginMarketBaseUrl,
@@ -2989,6 +2998,7 @@ const { reason: hostWriteRefusal, assertWritable: assertHostIpcWritable } = crea
 );
 const hostAuxiliaryModelChain = createHostAuxiliaryModelChain({ userDataDir: profileDir });
 const ghostsIpcService = createHostGhostsIpcService({
+  getMaker: () => agentGraph?.maker ?? null,
   getPlugins: () => plugins,
   getOwnerId: () => runtime.owner ?? null,
   getProvisionIdentity: () => (account.authenticated && accountUser
@@ -3438,6 +3448,7 @@ const ipcRoute = createSkillhubHostIpcRoute({
     },
     pluginMarket: {
       reads: pluginMarketReads,
+      pages: officialModelPages,
       owner: () => {
         const stamp = getActiveDataOwnerPushStamp();
         return { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
@@ -3659,6 +3670,7 @@ const serverDeps = {
   requiresNativeOwnerEvent, workerChangeOwner,
   readSessionOwnerStamp,
   connectProjectSearch: projectSearch.connect,
+  officialModelPages,
   connectGitWatch: (stream: string, owner: HostIpcOwnerStamp) => connectAssembledGitWatch(hostAssemblyContext, stream, owner),
   beginOwnerBoundaryStop: () => ownerBoundary.begin(),
   isNativeSkillDraining: () => nativeSkillDraining?.() ?? false,
@@ -3732,11 +3744,7 @@ const serverDeps = {
       eventHub.publish({ type: 'settings_changed', domain: 'layout', value: applied });
       return applied;
     },
-    setSidebar: async (value: unknown) => {
-      const applied = await applySidebarSettingsChange(value);
-      eventHub.publish({ type: 'settings_changed', domain: 'sidebar', value: applied });
-      return applied;
-    },
+    setSidebar: (value: unknown) => applySidebarSettingsChange(value, event => eventHub.publish(event)),
     setShortcuts: async (change: unknown) => {
       const applied = await applyAppShortcutChange(hostProfileInput(), change);
       eventHub.publish({ type: 'settings_changed', domain: 'shortcuts', value: applied });

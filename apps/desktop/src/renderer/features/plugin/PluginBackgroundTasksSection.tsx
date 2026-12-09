@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useInRouterContext, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw } from 'lucide-react';
@@ -23,7 +23,7 @@ export interface PluginBackgroundTasksSectionProps {
 
 export function PluginBackgroundTasksSection(props: PluginBackgroundTasksSectionProps) {
   if (!props.installed) return null;
-  return <PluginBackgroundTasksSectionInner {...props} />;
+  return <PluginBackgroundTasksSectionInner key={props.ghostId} {...props} />;
 }
 
 function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: PluginBackgroundTasksSectionProps) {
@@ -33,21 +33,28 @@ function PluginBackgroundTasksSectionInner({ ghostId, hiddenTasksDeclared }: Plu
   const [loadFailed, setLoadFailed] = useState(false);
   const [revealing, setRevealing] = useState<string | null>(null);
 
+  const latestRefresh = useRef(0);
   const refresh = useCallback(async () => {
+    const request = ++latestRefresh.current;
     try {
       const result = await window.electronAPI.ghosts.listBackgroundTasks(ghostId);
+      if (request !== latestRefresh.current) return;
       setItems(Array.isArray(result?.items) ? result.items : []);
       setLoadFailed(false);
     } catch {
-      setLoadFailed(true);
+      if (request === latestRefresh.current) setLoadFailed(true);
     }
   }, [ghostId]);
 
   useEffect(() => {
     void refresh();
-    return sessionsStore.subscribePatches((_id, patch) => {
+    const unsubscribe = sessionsStore.subscribePatches((_id, patch) => {
       if (Object.prototype.hasOwnProperty.call(patch, 'hiddenAt')) void refresh();
     });
+    return () => {
+      latestRefresh.current++;
+      unsubscribe();
+    };
   }, [refresh]);
 
   const reveal = async (task: PluginBackgroundTask) => {
