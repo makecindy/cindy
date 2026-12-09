@@ -551,6 +551,24 @@ test('an undispatched Goal turn settles its start marker after the caller discon
   await executor.close('goal');
 });
 
+test('Host turn status pushes carry an opaque host runtime and the turn sequence', async t => {
+  const h = createHarness();
+  t.after(() => h.queue.dispose());
+  const session = await h.maker.createSession({ id: 'turn-id', agentKind: 'codex', workingDir: '/tmp' });
+  session.generation = 1;
+  h.queue.wireHostSession(session);
+  await h.queue.beginHostTurn(session.id);
+  const identity = { sessionInstanceId: 'fixture-instance', sessionTurnGeneration: session.generation };
+  session.emit({ type: 'status', data: { isRunning: true, outputTokens: 4 }, ...identity });
+  session.emit({ type: 'status', data: { isRunning: true }, ...identity, turnScope: 'background' });
+  const [foreground, background] = h.events.filter(item => item.type === 'status');
+  assert.match(foreground.event.hostTurn.runtime, /^[A-Za-z0-9_-]{1,64}$/);
+  assert.equal(foreground.event.hostTurn.seq, session.generation);
+  assert.deepEqual(foreground.event.hostTurn, redactEventForRenderer({ type: 'done', data: {}, ...identity }).hostTurn);
+  assert.equal(background?.event.hostTurn, undefined);
+  assert.equal(JSON.stringify(h.events).includes('fixture-instance'), false);
+});
+
 for (const terminal of ['done', 'error', 'stop']) {
   test(`a direct Host turn ending with ${terminal} does not settle an unstarted Git baseline`, async t => {
     const calls = [];

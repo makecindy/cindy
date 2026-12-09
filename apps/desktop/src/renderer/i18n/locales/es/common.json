@@ -14180,11 +14180,16 @@
         "runtimeFailureReason": {
           "unclaimed_timeout": "{{name}} no empezó a procesar dentro del plazo de espera. Esta solicitud ha finalizado.\nPide al propietario del amigo que compruebe que Cindy está funcionando y que su ordenador tiene conexión de red."
         },
+        "modelUnavailableRecovery": {
+          "assistant": "Si enviaste la solicitud, comprueba en los ajustes del grupo qué equipo elegiste para el asistente. En ese equipo, elige un modelo disponible o una ruta inteligente en Nueva tarea y vuelve a probar en un tema nuevo.",
+          "buddy": "Elige un modelo conectado y disponible en la configuración del amigo y vuelve a enviar tu mensaje.",
+          "unknown": "Comprueba qué miembro iba a responder y si su modelo está disponible. Después, reenvía el mensaje."
+        },
         "runtimeFailure": {
           "REMOTE_DEVICE_LIMIT": "{{name}} no puede responder: el dispositivo del amigo alcanzó su límite de sesiones remotas.\nPídele al propietario del amigo que archive las sesiones sin usar o al propietario de la computadora remota que aumente el límite en Acceso remoto y uso compartido.",
           "REMOTE_TOTAL_LIMIT": "{{name}} no puede responder: la computadora remota alcanzó su límite total de sesiones remotas.\nPídele al propietario de esa computadora que libere las sesiones sin usar o aumente el límite en Acceso remoto y uso compartido.",
           "IMAGE_INPUT_UNSUPPORTED": "{{name}} no pudo responder: el modelo actual no admite imágenes.\nElige un modelo compatible con imágenes.",
-          "MODEL_UNAVAILABLE": "{{name}} no pudo responder: no hay ningún modelo disponible.\nElige un modelo conectado y disponible en la configuración del amigo y vuelve a enviar tu mensaje.",
+          "MODEL_UNAVAILABLE": "{{name}} no pudo responder: no hay ningún modelo disponible.",
           "AUTH_REQUIRED": "{{name}} no pudo responder: la conexión del modelo requiere autenticación.\nVuelve a conectar el proveedor del modelo en Configuración y vuelve a enviar tu mensaje.",
           "RATE_LIMITED": "{{name}} no pudo responder: hay demasiadas solicitudes al modelo.\nVuelve a enviar tu mensaje más tarde o elige otro modelo disponible.",
           "UPSTREAM_OVERLOADED": "{{name}} no pudo responder: el servicio del modelo está sobrecargado temporalmente.\nIntenta enviarlo de nuevo más tarde o elige otro modelo disponible.",

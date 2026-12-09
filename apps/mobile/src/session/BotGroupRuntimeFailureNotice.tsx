@@ -1,6 +1,8 @@
 import { useTranslation } from 'react-i18next';
 import {
+  botGroupModelRecoveryTarget,
   readBotGroupRuntimeFailureReason,
+  type BotGroupMemberView,
   type BotGroupLocalFailureDiagnostic,
   type BotGroupRuntimeFailureCode,
 } from '@cindy/maker-shared/botGroupChat';
@@ -16,7 +18,8 @@ function formatLocalDiagnosticText(diagnostic: BotGroupLocalFailureDiagnostic): 
   return meta ? `[${meta}]\n${diagnostic.summary}` : diagnostic.summary;
 }
 
-export function BotGroupRuntimeFailureNotice({ code, name, reason, diagnostic }: {
+export function BotGroupRuntimeFailureNotice({ code, name, member, reason, diagnostic }: {
+  member?: BotGroupMemberView;
   code: BotGroupRuntimeFailureCode;
   name: string;
   reason?: unknown;
@@ -25,11 +28,13 @@ export function BotGroupRuntimeFailureNotice({ code, name, reason, diagnostic }:
   const { t } = useTranslation();
   const publicReason = readBotGroupRuntimeFailureReason(code, reason);
   const key = publicReason ? `groupChat.notice.runtimeFailureReason.${publicReason}` : `groupChat.notice.runtimeFailure.${code}`;
-  const needsComputer = !publicReason && (code === 'IMAGE_INPUT_UNSUPPORTED' || code === 'MODEL_UNAVAILABLE'
+  const recovery = code === 'MODEL_UNAVAILABLE' ? botGroupModelRecoveryTarget(member) : undefined;
+  const guidanceKey = recovery && recovery !== 'buddy' ? `groupChat.notice.modelUnavailableRecovery.${recovery}` : key;
+  const needsComputer = !publicReason && (code === 'IMAGE_INPUT_UNSUPPORTED' || recovery === 'buddy'
     || code === 'AUTH_REQUIRED' || code === 'QUOTA_EXCEEDED'
     || code === 'RATE_LIMITED' || code === 'UPSTREAM_OVERLOADED' || code === 'RUNTIME_TIMEOUT'
     || code === 'REMOTE_DEVICE_LIMIT' || code === 'REMOTE_TOTAL_LIMIT');
-  const guidance = t(`${key}.details`);
+  const guidance = t(`${guidanceKey}.details`);
   const baseDetails = needsComputer
     ? `${guidance}\n${t('groupChat.notice.runtimeFailureSetupHint')}`
     : guidance;
@@ -39,7 +44,7 @@ export function BotGroupRuntimeFailureNotice({ code, name, reason, diagnostic }:
   return <ErrorNotice
     testID="botGroup.notice"
     message={t(`${key}.summary`, { name })}
-    description={t(`${key}.advice`)}
+    description={t(`${guidanceKey}.advice`)}
   >
     <AgentErrorDetails message={details} />
   </ErrorNotice>;
